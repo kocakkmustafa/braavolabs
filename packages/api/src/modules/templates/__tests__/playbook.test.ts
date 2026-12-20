@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 vi.mock("../../../lib/db", () => ({ prisma: {}, tenantTx: vi.fn() }));
 import {
   agentsDigest, assertPlaybookEdit, canonicalJson, definitionDigest, inheritCap, isPlaybookConfig,
-  playbookCaptureEnabled, readPlaybookMarker, replayBudget,
+  playbookCaptureEnabled, playbookRunRefusal, readPlaybookMarker, replayBudget,
 } from "../playbook";
 
 const def = { steps: [{ name: "Draft", order: 0, agentRole: "writer", config: { b: 1, a: 2 } }], pipelineType: "SEQUENTIAL", managerAgentId: null, maxDelegationDepth: 3 };
@@ -44,6 +44,14 @@ describe("cap inheritance", () => {
     expect(cap).toEqual({ maxSteps: 3, warnRatio: 0.8 });
     expect(capSource).toEqual({ maxSteps: "observed" });
   });
+  it("treats budgetUsd 0 as no budget and caps USD at the observed spend when the run had no USD limit", () => {
+    expect(inheritCap({ jobBudget: null, budgetUsd: 0, observedSteps: 1 }).cap).toEqual({ maxSteps: 1, warnRatio: 0.8 });
+    const spent = inheritCap({ jobBudget: null, budgetUsd: null, observedSteps: 2, observedUsd: 0.3 });
+    expect(spent.cap).toEqual({ maxSteps: 2, maxUsd: 0.3, warnRatio: 0.8 });
+    expect(spent.capSource).toEqual({ maxSteps: "observed", maxUsd: "observed" });
+    expect(inheritCap({ jobBudget: null, budgetUsd: null, observedSteps: 2, observedUsd: 0 }).cap.maxUsd).toBeUndefined();
+    expect(inheritCap({ jobBudget: { maxUsd: 0.1, warnRatio: 0.8 }, budgetUsd: null, observedSteps: 2, observedUsd: 0.05 }).capSource.maxUsd).toBe("inherited");
+  });
   it("keeps a lower jobBudget USD over a higher budgetUsd", () => {
     expect(inheritCap({ jobBudget: { maxUsd: 1, warnRatio: 0.8 }, budgetUsd: 9, observedSteps: 1 }).cap.maxUsd).toBe(1);
   });
@@ -56,6 +64,9 @@ describe("replay limit", () => {
   });
   it("lets a request tighten the cap and add uncapped dimensions", () => {
     expect(replayBudget(cap, { maxUsd: 1, maxTokens: 50, warnRatio: 0.5 })).toEqual({ maxUsd: 1, maxSteps: 3, maxTokens: 50, warnRatio: 0.5 });
+  });
+  it("keeps the earlier warning ratio of cap and request", () => {
+    expect(replayBudget({ maxSteps: 3, warnRatio: 0.5 }, { maxSteps: 2, warnRatio: 0.8 }).warnRatio).toBe(0.5);
   });
   it("accepts exactly the cap", () => {
     expect(replayBudget(cap, { maxUsd: 2, maxSteps: 3, warnRatio: 0.8 })).toEqual(cap);
@@ -95,5 +106,31 @@ describe("marker and freeze", () => {
       process.env.PLAYBOOK_CAPTURE = "1"; expect(playbookCaptureEnabled()).toBe(false);
       process.env.PLAYBOOK_CAPTURE = "true"; expect(playbookCaptureEnabled()).toBe(true);
     } finally { if (prev === undefined) delete process.env.PLAYBOOK_CAPTURE; else process.env.PLAYBOOK_CAPTURE = prev; }
+  });
+});
+
+describe("runner gate", () => {
+  const agents = [{ id: "a", updatedAt: new Date(1) }];
+  const config = { playbook: marker({ definitionDigest: definitionDigest(def), agentsDigest: agentsDigest(agents), cap: { maxUsd: 1, maxSteps: 2, warnRatio: 0.8 }, capSource: { maxUsd: "inherited", maxSteps: "observed" } }) };
+  const run = (over: Record<string, unknown> = {}, pOver: Record<string, unknown> = {}) => ({
+    trigger: "manual", jobBudget: { maxUsd: 1, maxSteps: 2, warnRatio: 0.8 }, ...over,
+    pipeline: { ...def, trigger: "MANUAL", config, company: { agents }, ...pOver },
+  });
+  it("lets ordinary pipelines and capped hand-started replays through", () => {
+    expect(playbookRunRefusal(run({ trigger: "webhook:x", jobBudget: null }, { config: {}, trigger: "WEBHOOK" }))).toBeNull();
+    expect(playbookRunRefusal(run())).toBeNull();
+    expect(playbookRunRefusal(run({ jobBudget: { maxUsd: 0.5, maxSteps: 1, maxTokens: 9, warnRatio: 0.5 } }))).toBeNull();
+  });
+  it("refuses automatic, uncapped, over-cap, changed or damaged playbook runs", () => {
+    expect(playbookRunRefusal(run({ trigger: "webhook:orders" }, { trigger: "WEBHOOK" }))).toBe("playbook_not_manual");
+    expect(playbookRunRefusal(run({ trigger: "scheduled" }))).toBe("playbook_not_manual");
+    expect(playbookRunRefusal(run({}, { trigger: "WEBHOOK" }))).toBe("playbook_not_manual");
+    expect(playbookRunRefusal(run({ jobBudget: null }))).toBe("playbook_over_cap");
+    expect(playbookRunRefusal(run({ jobBudget: { maxSteps: 2 } }))).toBe("playbook_over_cap");
+    expect(playbookRunRefusal(run({ jobBudget: { maxUsd: 1.5, maxSteps: 2 } }))).toBe("playbook_over_cap");
+    expect(playbookRunRefusal(run({ jobBudget: { maxUsd: "x" } }))).toBe("playbook_over_cap");
+    expect(playbookRunRefusal(run({}, { steps: [] }))).toBe("playbook_definition_changed");
+    expect(playbookRunRefusal(run({}, { company: { agents: [{ id: "a", updatedAt: new Date(2) }] } }))).toBe("playbook_agents_changed");
+    expect(playbookRunRefusal(run({}, { config: { playbook: "x" } }))).toBe("playbook_damaged");
   });
 });

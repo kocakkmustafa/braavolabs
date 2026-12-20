@@ -33,7 +33,10 @@
  * claim): the playbook marker must parse, the definition and agent digests must still
  * match, the trigger must be MANUAL, and the requested budget may only TIGHTEN the
  * cap: a dimension above the cap is refused (409), a missing one is filled from the
- * cap. Automatic triggers are refused by the PATCH freeze guard (assertPlaybookEdit).
+ * cap. PATCH and revision restore refuse trigger/schedule/steps edits (assertPlaybookEdit);
+ * the runner refuses, at execution start, any playbook run that was not started by hand
+ * or whose stored budget is not within the cap (playbookRunRefusal), so a start path that
+ * bypasses POST /run (webhook template install, scheduler) still cannot run it.
  */
 import crypto from "node:crypto";
 import type { Prisma } from "@prisma/client";
@@ -132,6 +135,8 @@ export function inheritCap(args: {
   jobBudget: JobBudget | null;
   budgetUsd: number | null;
   observedSteps: number;
+  /** Settled cost of the source run. Becomes maxUsd when the run had no USD limit and spent something. */
+  observedUsd?: number;
 }): { cap: JobBudget; capSource: Partial<Record<CapKey, "inherited" | "observed">> } {
   const cap: Record<string, number> = {};
   const capSource: Partial<Record<CapKey, "inherited" | "observed">> = {};
@@ -139,11 +144,17 @@ export function inheritCap(args: {
     const v = args.jobBudget?.[key];
     if (v !== undefined) { cap[key] = v; capSource[key] = "inherited"; }
   }
-  if (args.budgetUsd !== null && args.budgetUsd >= 0 && (cap.maxUsd === undefined || args.budgetUsd < cap.maxUsd)) {
+  // budgetUsd 0 means "no budget" to the governance engine, so it is not a cap here either.
+  if (args.budgetUsd !== null && args.budgetUsd > 0 && (cap.maxUsd === undefined || args.budgetUsd < cap.maxUsd)) {
     cap.maxUsd = args.budgetUsd;
     capSource.maxUsd = "inherited";
   }
   if (cap.maxSteps === undefined) { cap.maxSteps = args.observedSteps; capSource.maxSteps = "observed"; }
+  // No USD limit on the source: a replay may not spend more than the authorized run did. A run that spent nothing
+  // keeps no USD cap (a 0 limit stops before the first step); it ran on local or free models with pinned agents.
+  if (cap.maxUsd === undefined && args.observedUsd !== undefined && args.observedUsd > 0) {
+    cap.maxUsd = args.observedUsd; capSource.maxUsd = "observed";
+  }
   const parsed = JobBudgetSchema.parse({ ...cap, ...(args.jobBudget?.warnRatio !== undefined ? { warnRatio: args.jobBudget.warnRatio } : {}) });
   return { cap: parsed, capSource };
 }
@@ -166,7 +177,8 @@ export function replayBudget(cap: JobBudget, requested: JobBudget | null): JobBu
     }
     out[key] = asked ?? limit;
   }
-  return JobBudgetSchema.parse({ ...out, warnRatio: requested?.warnRatio ?? cap.warnRatio });
+  // A parsed request always carries warnRatio (default 0.8): keep the earlier warning of the two.
+  return JobBudgetSchema.parse({ ...out, warnRatio: Math.min(requested?.warnRatio ?? cap.warnRatio, cap.warnRatio) });
 }
 
 /**
@@ -229,7 +241,8 @@ export async function capturePlaybook(
         id: true, status: true, state: true, resultStatus: true, tenantId: true, workspaceId: true,
         ownerUserId: true, deliveryApprovedAt: true, deliveryApprovedById: true,
         jobBudget: true, budgetUsd: true, costUsd: true, retryCount: true, createdAt: true,
-        steps: { select: { status: true, promptTokens: true, completionTokens: true } },
+        trigger: true,
+        steps: { select: { status: true, agentId: true, promptTokens: true, completionTokens: true } },
         approvals: { select: { status: true } },
         pipeline: {
           select: {
@@ -259,7 +272,8 @@ export async function capturePlaybook(
       throw new AppError(409, "Every step of the run must have completed");
     }
     // Authorized: a human started it, every gated action was approved, a human approved the delivery.
-    if (!run.ownerUserId) throw new AppError(409, "Only a run started by a person can become a playbook");
+    // trigger "manual" is written only by the manual start paths; an owner can be assigned later, so both are required.
+    if (!run.ownerUserId || run.trigger !== "manual") throw new AppError(409, "Only a run started by a person can become a playbook");
     if (run.approvals.some((a) => a.status !== "APPROVED")) {
       throw new AppError(409, "Every approval in the run must have been approved");
     }
@@ -284,7 +298,8 @@ export async function capturePlaybook(
       throw new AppError(409, "The job's steps changed after this run. Save a run made with the current steps.");
     }
     const agents = await tx.agent.findMany({ where: { companyId: run.pipeline.companyId, company: { tenantId: actor.tenantId } }, select: { id: true, updatedAt: true } });
-    if (agents.some((a) => a.updatedAt > run.createdAt)) {
+    const present = new Set(agents.map((a) => a.id));
+    if (agents.some((a) => a.updatedAt > run.createdAt) || run.steps.some((st) => st.agentId && !present.has(st.agentId))) {
       throw new AppError(409, "The workspace's agents changed after this run. Save a run made with the current agents.");
     }
     const existing = await tx.pipeline.findFirst({
@@ -293,7 +308,7 @@ export async function capturePlaybook(
     });
     if (existing) throw new AppError(409, "This run was already saved as a playbook");
 
-    const { cap, capSource } = inheritCap({ jobBudget: parsed.budget, budgetUsd, observedSteps: run.steps.length });
+    const { cap, capSource } = inheritCap({ jobBudget: parsed.budget, budgetUsd, observedSteps: run.steps.length, observedUsd: usd });
     const def = {
       steps: run.pipeline.steps, pipelineType: run.pipeline.pipelineType,
       managerAgentId: run.pipeline.managerAgentId, maxDelegationDepth: run.pipeline.maxDelegationDepth,
@@ -357,4 +372,31 @@ export async function capturePlaybook(
 export function isPlaybookConfig(config: unknown): boolean {
   return !!config && typeof config === "object" && !Array.isArray(config) &&
     Object.hasOwn(config, "playbook");
+}
+
+/**
+ * Runner gate (execution start, every trigger path). Returns a refusal reason, or null when the run may execute.
+ * Ordinary pipelines always pass. Pure apart from its arguments: the runner already loaded the company agents.
+ */
+export function playbookRunRefusal(run: {
+  trigger: string;
+  jobBudget: unknown;
+  pipeline: DefinitionFields & { trigger: string; config: unknown; company: { agents: ReadonlyArray<{ id: string; updatedAt: Date }> } };
+}): string | null {
+  if (!isPlaybookConfig(run.pipeline.config)) return null;
+  let marker: PlaybookMarker | null;
+  try { marker = readPlaybookMarker(run.pipeline.config); } catch { return "playbook_damaged"; }
+  if (!marker) return "playbook_damaged";
+  if (run.trigger !== "manual" || run.pipeline.trigger !== "MANUAL") return "playbook_not_manual";
+  if (definitionDigest(run.pipeline) !== marker.definitionDigest) return "playbook_definition_changed";
+  if (agentsDigest(run.pipeline.company.agents) !== marker.agentsDigest) return "playbook_agents_changed";
+  const parsed = parseJobBudget(run.jobBudget);
+  if (!parsed.ok || !parsed.budget) return "playbook_over_cap";
+  for (const key of CAP_KEYS) {
+    const limit = marker.cap[key];
+    if (limit === undefined) continue;
+    const v = parsed.budget[key];
+    if (v === undefined || v > limit) return "playbook_over_cap";
+  }
+  return null;
 }

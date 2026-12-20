@@ -98,6 +98,11 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("captures a playbook only f
     expect((await capture(await makeRun({ delivered: false }))).status).toBe(409);
     expect((await capture(await makeRun({ ownerUserId: null }), admin)).status).toBe(409);
     expect((await capture(await makeRun({ costUsd: 2 }))).status).toBe(409); // over its own maxUsd
+    const webhookRun = await makeRun();
+    await db.run.update({ where: { id: webhookRun }, data: { trigger: "webhook:orders" } }); // owner assigned later
+    const notManual = await capture(webhookRun, admin);
+    expect(notManual.status).toBe(409);
+    expect((await notManual.json() as { error?: string }).error ?? "").toMatch(/started by a person/);
     expect((await capture(await makeRun({ jobBudget: { maxUsd: "x" } }))).status).toBe(409); // malformed budget
     expect((await post("/templates/playbooks/from-run", { runId: good, extra: 1 })).status).toBe(400);
     expect(await db.pipeline.count({ where: { companyId } })).toBe(before);
@@ -117,7 +122,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("captures a playbook only f
     // An admin may capture another owner's run; a run with no budget inherits the observed step count.
     const noBudget = await capture(await makeRun({ jobBudget: null }), admin);
     expect(noBudget.status).toBe(201);
-    expect((await noBudget.json() as { cap: object }).cap).toEqual({ maxSteps: 2, warnRatio: 0.8 });
+    expect((await noBudget.json() as { cap: object }).cap).toEqual({ maxSteps: 2, maxUsd: 0.5, warnRatio: 0.8 });
 
     // Replay limit.
     const replay = "/pipelines/" + pb.pipelineId + "/run";
@@ -172,7 +177,9 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("captures a playbook only f
     expect((await post("/pipelines/" + pipelineId + "/run", {})).status).toBe(201);
     // Capturing a playbook replay is refused (save the original job's run).
     await db.run.update({ where: { id: r1Id }, data: { status: "COMPLETED", deliveryApprovedAt: new Date(), deliveryApprovedById: owner } });
-    expect((await capture(r1Id)).status).toBe(409);
+    const replayCapture = await capture(r1Id);
+    expect(replayCapture.status).toBe(409);
+    expect((await replayCapture.json() as { error?: string }).error ?? "").toMatch(/original job's run/);
   } finally {
     server.close();
     await dropTenants(db, tenants);
