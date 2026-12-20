@@ -108,3 +108,12 @@ BEGIN
     GRANT EXECUTE ON FUNCTION public.permission_policy_epoch() TO aicos_app;
   END IF;
 END $$;
+
+-- Schema batch (EKP-08): the runtime role reads a reviewer's live signing key only through the
+-- pinned read definer (it cannot read pairing_sessions or pairing_intents itself).
+DO $$
+BEGIN
+  IF to_regprocedure('public.lock_ordered_review_signer(text,text,text,text)') IS NOT NULL THEN
+    GRANT EXECUTE ON FUNCTION public.lock_ordered_review_signer(text,text,text,text) TO aicos_app;
+  END IF;
+END $$;

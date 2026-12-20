@@ -16,4 +16,6 @@ GRANT EXECUTE ON FUNCTION public.read_paired_receipt(text,text,text) TO aicos_pa
 GRANT EXECUTE ON FUNCTION public.read_paired_link(text,text,text) TO aicos_pairing;
 GRANT EXECUTE ON FUNCTION public.commit_signed_paired_stop(text,text,text,text,text,text,text,text,text,text,bigint) TO aicos_pairing;
 GRANT EXECUTE ON FUNCTION public.read_paired_stop_link(text,uuid,text) TO aicos_pairing;
+-- MOB-02: once-only consume of an executor-effect grant (schema batch 20261221000700).
+GRANT EXECUTE ON FUNCTION public.consume_execution_grant(text,text,text,text,uuid,uuid) TO aicos_pairing;
 COMMIT;
