@@ -145,10 +145,11 @@ d("global Stop and agent locks on a real Postgres (BRA-230 / ONY-05)", () => {
 
     const rel = await call(release, { auth: authA(), body: { scope: "company", id: A.companyId } }, A.tenantId);
     expect(rel.body.released).toEqual([r.body.latchId]);
-    // A run the latch refused carries the governance hard_stop record and stays stopped (the runner fails it);
-    // release only lets NEW runs in scope start again. Cancelled runs stay cancelled.
-    expect((await gate(late, A.tenantId)).allowed).toBe(false);
-    expect((await gate(await seedRun(db, A, "RUNNING"), A.tenantId)).allowed).toBe(true);
+    // A latch refusal is audited as governance.scope_stop, never as a per-run hard_stop, so after release the same
+    // run (for example retried) passes again. Cancelled runs stay cancelled.
+    expect(await db.activityLog.count({ where: { tenantId: A.tenantId, resourceId: late, action: "governance.scope_stop" } })).toBeGreaterThan(0);
+    expect(await db.activityLog.count({ where: { tenantId: A.tenantId, resourceId: late, action: "governance.hard_stop" } })).toBe(0);
+    expect((await gate(late, A.tenantId)).allowed).toBe(true);
     expect(await status(running)).toBe("CANCELLED");
   });
 

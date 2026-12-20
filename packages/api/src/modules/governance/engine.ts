@@ -79,7 +79,9 @@ export async function runGovernanceChecks(
       allowed: false, stopType: "hard_stop", reason: latch.reason,
       details: { scopeStop: latch.latch ? { latchId: latch.latch.id, resource: latch.latch.resource, resourceId: latch.latch.resourceId } : null },
     };
-    await reportGovernanceStop(tenantId, runId, "hard_stop", result, config);
+    // Audited as governance.scope_stop, NOT governance.hard_stop: checkHardStop must not turn a latch refusal (or an
+    // unreadable ledger) into a permanent per-run stop; once released, a retried run passes again.
+    await reportGovernanceStop(tenantId, runId, "scope_stop", result, config);
     return result;
   }
 
@@ -109,7 +111,7 @@ export async function runGovernanceChecks(
 async function reportGovernanceStop(
   tenantId: string,
   runId: string,
-  stopType: RiskStopType | "job_budget",
+  stopType: RiskStopType | "job_budget" | "scope_stop",
   result: GovernanceCheckResult,
   config: GovernanceConfig,
 ): Promise<void> {

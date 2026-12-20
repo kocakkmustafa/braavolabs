@@ -18,7 +18,7 @@ OFF unless `GOVERNANCE_SCOPE_STOP=true`. Off, the three routes answer 404 and th
 
 ## Enforcement
 
-`runGovernanceChecks` checks the latch first, before every order group of the sequential runner and before every delegation of the hierarchical runner, so a run that starts, resumes or is approved after the fan-out is failed by the runner before its next step (governance `hard_stop`, audited and pushed). A run refused this way keeps its hard-stop record; releasing the latch lets only new runs in. An unreadable ledger refuses the run (fail closed).
+`runGovernanceChecks` checks the latch first, before every order group of the sequential runner and before every delegation of the hierarchical runner, so a run that starts, resumes or is approved after the fan-out is failed by the runner before its next step (result `hard_stop`, audited as `governance.scope_stop` and pushed). The refusal is not a per-run hard-stop record, so after release a retried run passes again. An unreadable ledger refuses the run (fail closed) the same way, without a lasting mark.
 
 Agent reach is a superset of the executor matcher: exact role or name, case-insensitive name, loose prefix/contains, an executed step on the agent, the manager agent, and every HIERARCHICAL run of the agent's company (its manager may delegate to any agent).
 
@@ -28,7 +28,9 @@ Append-only rows in `activity_log` (the pattern of `governance.hard_stop` and th
 
 ## Not covered (remaining gap)
 
-- Paths that execute work without `runGovernanceChecks` (for example a direct step rerun or an external executor) are not gated.
+- HIERARCHICAL runs: the gate runs only before each delegation. The manager's own model turns and its non-delegate tools are not gated, either at start or at turn boundaries (needs a check before `runAgentLoop` in `pipeline/runner.ts` dispatchManager or `pipeline/hierarchical-runner.ts`; both files belong to other writers today).
+- `POST /runs/steps/:id/rerun` calls `executeStep` without the gate (`run/router.ts`, another writer's file today); an external executor is not gated either.
+- Scheduled ticks during a global Stop still create runs that the gate then fails; enough of them can trip the scheduled-failure pause, which release does not undo.
 - The work already in flight inside one step finishes that step (same as single-run Stop); the halt happens at the next check.
 - A dedicated table with row locks would replace the activity-log ledger if retention ever prunes `activity_log`; no pruning exists today.
 - Phone, desktop and CLI surfaces do not call these routes yet.
