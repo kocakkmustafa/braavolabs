@@ -383,7 +383,7 @@ function computerFailure(o: ComputerOutcome): string {
     case "unknown": return `Computer ${o.computerId.slice(-12)} did not settle this step in time; its effect is unknown ` +
       "and the step cannot be dispatched again until it settles or the owner abandons it.";
     case "unclaimed": return "No enrolled computer claimed this step in time; nothing was dispatched.";
-    case "blocked": return "An earlier computer effect of this run is still unknown; nothing was dispatched. " +
+    case "blocked": return "An earlier computer effect of this step is still unknown; nothing was dispatched. " +
       "It must settle or the owner must abandon it first.";
     case "not_running": return "Computer steps run only inside a running run; nothing was dispatched. Retry the run instead.";
     default: return "Computer execution is not available for this run.";
@@ -683,6 +683,10 @@ export async function executeStep(
     // loaded for such a step. The stored pipeline definition decides too, so
     // a caller that drops `config` (a rerun) can never run it on the server.
     if (stepDef.config?.executionHost === "computer" || storedOnComputer(run.pipeline.steps, stepIndex, stepDef.name)) {
+      if (Array.isArray(run.pipeline.steps) &&
+          (run.pipeline.steps as { name?: string }[]).filter(d => d?.name === stepDef.name).length > 1) {
+        throw new Error("Computer steps need a unique name in their pipeline; nothing was dispatched.");
+      }
       const { runStepOnComputer } = await import("../run/executor-worker");
       const outcome = run.ownerUserId
         ? await runStepOnComputer({ tenantId: run.pipeline.company.tenantId, userId: run.ownerUserId, runId,

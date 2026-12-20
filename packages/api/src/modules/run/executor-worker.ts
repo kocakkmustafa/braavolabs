@@ -139,13 +139,15 @@ export async function computerOffers(actor: Actor, runId?: string): Promise<Omit
     for (const step of run.steps) {
       // Same order the runner executes in; the stored step name must match too.
       const def = defs[step.stepIndex];
-      if (!step.startedAt || !isComputerStep(def) || def.name !== step.name) continue;
+      if (!step.startedAt || !isComputerStep(def) || def.name !== step.name ||
+          defs.filter(d => d.name === step.name).length !== 1) continue;
       const binding = await scoped(actor.tenantId, async tx => {
         const session = await readWorkSession(tx, actor, run.id);
         if (!session || session.closed) return null;
         const taken = await tx.executionAssignment.findFirst({ where: { tenantId: actor.tenantId, stepId: step.id,
           attempt: step.startedAt! }, select: { id: true } }) ?? await tx.executionEffect.findFirst({ where: {
-          tenantId: actor.tenantId, settledAt: null, assignment: { tenantId: actor.tenantId, runId: run.id } },
+          tenantId: actor.tenantId, settledAt: null, assignment: { tenantId: actor.tenantId, runId: run.id,
+            step: { runId: run.id, name: step.name } } },
           select: { id: true } });
         return taken ? null : { runId: run.id, stepId: step.id, attempt: step.startedAt!, sessionId: session.sessionId,
           revision: session.revision };

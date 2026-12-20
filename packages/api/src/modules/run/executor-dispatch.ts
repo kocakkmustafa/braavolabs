@@ -143,18 +143,19 @@ export async function reportAssignment(actor: Actor, body: unknown, now = Date.n
 // One effect per step. A retry, resume or recovery opens a new run_steps
 // row, and a pipeline edit can move a step to another position, so the
 // block does not key on the row or the position:
-// - while ANY effect of the run is unknown, nothing in that run is dispatched;
-// - once an effect of a step with the same name in the run succeeded (also a
-//   late success), that step is never dispatched again; the worker adopts
-//   the earlier success instead.
+// the rule keys on run and step name (computer steps must have unique names
+// in their pipeline, enforced by executeStep and the offers):
+// - while an effect of that step is unknown, it is not dispatched again;
+// - once an effect of that step succeeded (also a late success), it is never
+//   dispatched again; the worker adopts the earlier success instead.
 // Failed and owner-abandoned effects do not block. Residual: renaming a step
-// lifts its success block, and two attempts live at the same instant are not
+// lifts its block, and two attempts live at the same instant are not
 // serialized here (the runner opens a new row only after the previous one
 // stopped running).
 async function priorIn(tx: Tx, actor: Actor, runId: string, name: string) {
   const { tenantId } = actor;
   const unknown = await tx.executionEffect.findFirst({ where: { tenantId, settledAt: null,
-    assignment: { tenantId, runId } }, select: { id: true } });
+    assignment: { tenantId, runId, step: { runId, name } } }, select: { id: true } });
   const done = await tx.executionEffect.findFirst({ where: { tenantId, outcome: "succeeded",
     assignment: { tenantId, runId, step: { runId, name } } }, orderBy: { settledAt: "asc" }, select: { id: true } });
   const succeeded = done ? await readIn(tx, actor, { id: done.id }) : null;

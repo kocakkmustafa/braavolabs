@@ -165,9 +165,12 @@ server. Offers use the same order and name match.
 row, and a pipeline edit can move a step, so the rule does not key on the row
 or the position:
 
-- while any effect of the run is unknown, nothing in that run is offered or
-  dispatched (the worker reports `blocked`);
-- once an effect of a step with the same name in the run succeeded (also a
+- the rule keys on run and step name; computer steps must have unique names
+  in their pipeline (otherwise the step fails at once and is never offered);
+- while an effect of that step is unknown, it is not offered or dispatched
+  again (the worker reports `blocked`); other steps, including parallel ones,
+  are not held up;
+- once an effect of that step succeeded (also a
   late success after the step gave up, or after a pause), every later attempt
   adopts that settled success (COMPLETED, "not run again") and dispatches
   nothing;
@@ -230,7 +233,7 @@ grant, MOB-05, OTO-06, EK2-04, BIL-02) bind their own grant to `effectId` and
   key is enrolled elsewhere (needs the private key).
 - Deleting the user, run or step cascades credentials, assignments and
   effects: the evidence goes, and with it the position block.
-- Renaming a step lifts its success block (the rule keys on run and name).
+- Renaming a step lifts its block (the rule keys on run and name).
 - Two attempts of the same step live at the same instant are not
   serialized against each other (the runner opens a new row only after the
   previous one stopped running).

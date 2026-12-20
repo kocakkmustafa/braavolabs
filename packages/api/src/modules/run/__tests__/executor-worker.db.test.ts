@@ -289,4 +289,32 @@ describe.skipIf(!hasTestDb)("executor worker integration", { timeout: 30_000 }, 
     await db.runStep.update({ where: { id: o2.stepId }, data: { startedAt: new Date(Date.now() + 5) } });
     expect((await running2).lostOwnership).toBe(true);
   });
+
+  it("an unknown effect holds up only its own step; duplicate computer step names fail closed", async () => {
+    const READ = { name: "read", agentRole: "worker", order: 1, config: { executionHost: "computer" } };
+    await db.pipeline.update({ where: { id: seed.pipelineId }, data: { steps: [STEP, READ] as never } });
+    try {
+      vi.stubEnv("EXECUTOR_SETTLE_WAIT_MS", "600");
+      const runId = await newRun();
+      const a = step(runId, {});
+      const { assignmentId } = await claim(runId);
+      await until(() => x.readAssignedWork(actor, assignmentId, me.computerId));
+      expect((await a).reasoning).toMatch(/effect is unknown/);
+      // Another computer step of the same run is offered, dispatched and completes.
+      vi.stubEnv("EXECUTOR_SETTLE_WAIT_MS", "5000");
+      const b = runWithTenant(seed.tenantId, () => executeStep(runId, READ, 1, { q: 1 }));
+      const { assignmentId: bId } = await claim(runId);
+      const workB = await until(() => x.readAssignedWork(actor, bId, me.computerId));
+      expect(workB.step).toMatchObject({ stepIndex: 1, name: "read" });
+      await settle(workB, "succeeded", "2".repeat(64));
+      expect(await b).toMatchObject({ status: "COMPLETED" });
+
+      await db.pipeline.update({ where: { id: seed.pipelineId }, data: { steps: [STEP, { ...STEP, order: 1 }] as never } });
+      const dup = await step(await newRun(), {});
+      expect(dup.status).toBe("FAILED");
+      expect(dup.reasoning).toMatch(/unique name/);
+    } finally {
+      await db.pipeline.update({ where: { id: seed.pipelineId }, data: { steps: [STEP] as never } });
+    }
+  });
 });
