@@ -4,7 +4,9 @@ import { describe, expect, it } from "vitest";
 import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant } from "../../../__tests__/db/db-harness";
 import { runWithTenant } from "../../../lib/tenant-context";
 import { buildApprovalStamp } from "../exact-action";
-import { checkPermission, claimPermission, observePermissionRole, permissionAction, revokePermission } from "../scoped-policy";
+import {
+  checkPermission, claimPermission, currentPolicyRevision, observePermissionRole, permissionAction, revokePermission,
+} from "../scoped-policy";
 import { listSitePermissions } from "../site-inventory";
 
 bindEnvToTestDb();
@@ -29,7 +31,9 @@ describe.skipIf(!hasTestDb)("scoped approvals", () => {
       for (const scenario of ["once", "task", "membership", "user"]) {
         const duration = scenario === "membership" || scenario === "user" ? "always" : scenario;
         const authorizationRevision = await transact(tx => observePermissionRole(tx, target));
-        const scope = { ...target, authorizationRevision, role: "MEMBER", policyRevision: "p1",
+        const policyRevision = await transact(tx => currentPolicyRevision(tx));
+        expect(policyRevision).toMatch(/^[1-9][0-9]*$/);
+        const scope = { ...target, authorizationRevision, role: "MEMBER", policyRevision,
           toolName: "browser.read", origin: "https://example.org", mode: "auto", baseline: "inherit",
           restriction: "inherit", costMicros: 0, thresholdMicros: 1 };
         const selection = { duration, surface: duration === "always" ? "desktop" : "phone",
@@ -37,9 +41,15 @@ describe.skipIf(!hasTestDb)("scoped approvals", () => {
         const stamp = buildApprovalStamp(permissionAction(scope, selection));
         const { id } = await db.approval.create({ data: { ...stamp, runId, type: "INPUT", status: "APPROVED",
           description: "Synthetic permission", decidedBy: userId, decidedAt: new Date(), metadata: { keep: scenario } } });
-        const claim = (patch = {}) => transact(tx => claimPermission(tx, scope, { ...selection, ...patch }, id, duration === "always" ? "desktop" : "phone"));
+        const claim = (patch = {}) => transact(tx => claimPermission(tx, scope, { ...selection, ...patch }, id));
         const check = (patch = {}) => transact(tx => checkPermission(tx, { ...scope, ...patch }, id));
-        if (duration === "always") expect(await transact(tx => claimPermission(tx, scope, selection, id, "phone"))).toBe(false);
+        // Unstamped (no verified client) and wrong-channel decisions never claim.
+        expect(await claim()).toBe(false);
+        await db.approval.update({ where: { id }, data: { decidedChannel: duration === "always" ? "phone" : "desktop", decidedClientId: "client-1" } });
+        expect(await claim()).toBe(false);
+        await db.approval.update({ where: { id }, data: { decidedChannel: selection.surface, decidedClientId: "client-1" } });
+        // The policy revision must be the server epoch, not any caller value.
+        expect(await transact(tx => claimPermission(tx, { ...scope, policyRevision: "p1" }, selection, id))).toBe(false);
         expect(await claim({ actionHash: "v1:" + "2".repeat(64) })).toBe(false);
         expect(await claim({ duration: duration === "once" ? "task" : "once" })).toBe(false);
         expect((await Promise.all([claim(), claim()])).sort()).toEqual([false, true]);

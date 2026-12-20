@@ -1,6 +1,6 @@
 // Internal only. Neither a request body nor an agent may supply authority.
-// Resolve fresh, non-repeating role/policy revisions and the actual surface
-// server-side for each call. No browser issuer or dispatch bypass is enabled.
+// The policy revision is the server's epoch (currentPolicyRevision) and the
+// decision surface is the channel stamped on the approval by the decide route. No browser issuer or dispatch bypass is enabled.
 import { createHash } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import { z } from "zod";
@@ -106,28 +106,47 @@ export async function observePermissionRole(tx: Tx, target: {
   return member?.revision ?? null;
 }
 
+/**
+ * ONY-06. The bound tenant's policy epoch as a decimal string, share-locked
+ * until the transaction ends. Bumped by database triggers on every authority
+ * input (users, members, companies, agents, MCP bindings, grants and
+ * preferences). Use it as `policyRevision`; never accept one from a caller.
+ */
+export async function currentPolicyRevision(tx: Tx, tenantId?: string) {
+  const [row] = await tx.$queryRaw<Array<{ epoch: string | null; tenant: string | null }>>`
+    SELECT permission_policy_epoch()::text AS epoch, current_tenant_id() AS tenant`;
+  // Only the bound tenant's epoch; never another tenant's (owner role has no RLS).
+  if (!row?.tenant || (tenantId !== undefined && row.tenant !== tenantId)) return null;
+  return row.epoch ?? null;
+}
+
+// Lock order matches the writers: authority rows first, then the epoch row
+// (their AFTER triggers bump it), so a check and an admin change never deadlock.
 async function current(tx: Tx, a: Authority) {
   const { tenantId, userId, role } = a;
-  return await observePermissionRole(tx, a) === a.authorizationRevision &&
+  if (await observePermissionRole(tx, a) !== a.authorizationRevision) return false;
+  const epoch = await currentPolicyRevision(tx, tenantId);
+  return epoch !== null && epoch === a.policyRevision &&
     !!await tx.user.findFirst({ where: { tenantId, id: userId, role }, select: { id: true } });
 }
 
 // Call inside the same tenant transaction as the supervised action. Propagate
 // errors to abort the transaction. No result is a reusable dispatch token.
-export async function claimPermission(tx: Tx, input: unknown, selection: unknown, decisionId: string,
-  verifiedDecisionSurface: Choice["surface"]) {
+// The decision channel is the one the decide route stamped on the approval
+// from a verified client proof (decision-client.ts), never an argument.
+export async function claimPermission(tx: Tx, input: unknown, selection: unknown, decisionId: string) {
   const action = permissionAction(input, selection);
   const { authority: a, choice: c } = action.input;
-  // Independent decision-channel proof, never inferred from the challenge.
-  if (verifiedDecisionSurface !== c.surface) return false;
   const policy = scopedPolicy(a);
   if (policy === "deny" || a.costMicros !== 0 || (policy !== "eligible" && c.duration !== "once")) return false;
   const { tenantId, runId, userId } = a;
   const approval = await tx.approval.findFirst({
     where: { id: id.parse(decisionId), tenantId, runId, decidedBy: userId },
-    select: { id: true },
+    select: { id: true, decidedChannel: true, decidedClientId: true },
   });
-  if (!approval || !await current(tx, a)) return false;
+  // Independent decision-channel proof, never inferred from the challenge.
+  if (!approval || !approval.decidedChannel || !approval.decidedClientId ||
+      approval.decidedChannel !== c.surface || !await current(tx, a)) return false;
   const { grantClockIn } = await import("./grant-clock");
   const now = await grantClockIn(tx);
   if (c.expiresAt <= now.getTime()) return false;
@@ -146,9 +165,13 @@ export async function claimPermission(tx: Tx, input: unknown, selection: unknown
     } });
     // Abort the whole claim rather than mint a permission without its record.
     if (recorded.count !== 1) throw new Error("scoped permission record not written");
+    // Durable inventory: survives deletion of the run and this decision.
     await tx.scopedPermission.create({ data: {
       decisionId, tenantId, userId, duration: c.duration, surface: c.surface,
       expiresAt: new Date(c.expiresAt), scopeHash: permissionScopeHash(a, c.duration),
+      companyId: a.companyId, agentId: a.agentId, toolName: a.toolName, origin: a.origin,
+      policyEpoch: BigInt(a.policyRevision), decidedChannel: approval.decidedChannel,
+      clientId: approval.decidedClientId,
     } });
   }
   return true;
@@ -161,15 +184,22 @@ export async function checkPermission(tx: Tx, input: unknown, decisionId: string
   if (!await current(tx, a)) return false;
   const key = id.parse(decisionId);
   const [row] = await tx.$queryRaw<Array<{
-    duration: string; surface: string; scopeHash: string; expiresAt: Date;
+    duration: string; surface: string; scopeHash: string; expiresAt: Date; policyEpoch: string | null;
+    companyId: string | null; agentId: string | null; toolName: string | null; origin: string | null;
+    decidedChannel: string | null;
   }>>`
-    SELECT duration, surface, scope_hash AS "scopeHash", expires_at AS "expiresAt"
+    SELECT duration, surface, scope_hash AS "scopeHash", expires_at AS "expiresAt",
+      policy_epoch::text AS "policyEpoch", company_id AS "companyId", agent_id AS "agentId",
+      tool_name AS "toolName", origin, decided_channel AS "decidedChannel"
     FROM scoped_permissions WHERE tenant_id = ${a.tenantId} AND user_id = ${a.userId}
       AND decision_id = ${key} AND revoked_at IS NULL FOR SHARE`;
   const { grantClockIn } = await import("./grant-clock");
+  // Legacy rows (no epoch or channel) never authorize.
   if (!row || (row.duration !== "task" && row.duration !== "always") ||
       (row.surface === "phone" && row.duration === "always") ||
-      row.scopeHash !== permissionScopeHash(a, row.duration)) return false;
+      row.policyEpoch !== a.policyRevision || row.decidedChannel !== row.surface ||
+      row.companyId !== a.companyId || row.agentId !== a.agentId || row.toolName !== a.toolName ||
+      row.origin !== a.origin || row.scopeHash !== permissionScopeHash(a, row.duration)) return false;
   return row.expiresAt > await grantClockIn(tx);
 }
 

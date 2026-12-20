@@ -14,6 +14,7 @@ model Tenant {
   mcpBindingGrants McpBindingGrant[]
   jobAlerts JobAlert[]
   scopedPermissions ScopedPermission[]
+  permissionPolicyEpoch PermissionPolicyEpoch?
   slackInstallation SlackInstallation?
   mcpRunActors McpRunActor[]
   mcpBindings McpBinding[]
@@ -816,6 +817,10 @@ model Approval {
   nonce       String?        @unique
   actionHash  String?        @map("action_hash")
   consumedAt  DateTime?      @map("consumed_at")
+  // ONY-06. Stamped only by POST /approvals/:id/decide from a verified client
+  // proof (approval/decision-client.ts); never read from the request body.
+  decidedChannel  String? @map("decided_channel")
+  decidedClientId String? @map("decided_client_id")
 
   run     Run   @relation(fields: [runId], references: [id], onDelete: Cascade)
   user    User? @relation(fields: [decidedBy], references: [id])
@@ -2961,11 +2966,32 @@ model ScopedPermission {
   surface    String
   expiresAt  DateTime  @map("expires_at") @db.Timestamptz(3)
   revokedAt  DateTime? @map("revoked_at") @db.Timestamptz(3)
+  // ONY-06 durable inventory: survives deletion of the run and its decision.
+  // Null on legacy rows, which are never used or restored as verified.
+  companyId      String? @map("company_id")
+  agentId        String? @map("agent_id")
+  toolName       String? @map("tool_name")
+  origin         String?
+  policyEpoch    BigInt? @map("policy_epoch")
+  decidedChannel String? @map("decided_channel")
+  clientId       String? @map("client_id")
   tenant     Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([tenantId, userId, scopeHash])
   @@map("scoped_permissions")
+}
+
+// ONY-06. Per-tenant policy epoch, only ever increased by database triggers on
+// every authority input. Read through permission_policy_epoch(); the runtime
+// role has a SELECT-only policy.
+model PermissionPolicyEpoch {
+  tenantId  String   @id @map("tenant_id")
+  epoch     BigInt   @default(1)
+  updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)
+  tenant    Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@map("permission_policy_epochs")
 }
 
 // GOZ-05. A due date doubles as a crash-recovery lease until a terminal outcome.

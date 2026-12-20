@@ -4,7 +4,7 @@
 \set ON_ERROR_STOP on
 BEGIN;
 \ir _helpers.sql
-SELECT plan(15);
+SELECT plan(17);
 
 SELECT has_function('public', 'current_tenant_id', ARRAY[]::text[], 'current_tenant_id() exists');
 
@@ -35,25 +35,25 @@ SELECT is(
 -- Default is one tenant_rls policy. BRA-359 tenants and BRA-437 device pairing
 -- instead have exact per-command policy sets pinned below.
 SELECT is((SELECT count(*)::int FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace
-             AND c.relkind = 'r' AND c.relrowsecurity AND c.relname NOT IN ('tenants', 'device_credentials', 'pairing_challenges', 'mcp_bindings', 'mcp_issuer_operators', 'mcp_binding_grants', 'slack_installations')
+             AND c.relkind = 'r' AND c.relrowsecurity AND c.relname NOT IN ('tenants', 'device_credentials', 'pairing_challenges', 'mcp_bindings', 'mcp_issuer_operators', 'mcp_binding_grants', 'slack_installations', 'permission_policy_epochs')
              AND (SELECT count(*) FROM pg_policies p WHERE p.schemaname = 'public' AND p.tablename = c.relname) <> 1),
           0, 'every standard RLS table has exactly one policy');
-SELECT is((SELECT count(*)::int FROM pg_policies WHERE schemaname = 'public' AND tablename NOT IN ('tenants', 'device_credentials', 'pairing_challenges', 'mcp_bindings', 'mcp_issuer_operators', 'mcp_binding_grants', 'slack_installations')
+SELECT is((SELECT count(*)::int FROM pg_policies WHERE schemaname = 'public' AND tablename NOT IN ('tenants', 'device_credentials', 'pairing_challenges', 'mcp_bindings', 'mcp_issuer_operators', 'mcp_binding_grants', 'slack_installations', 'permission_policy_epochs')
              AND (policyname <> 'tenant_rls' OR cmd <> 'ALL' OR roles <> ARRAY['public']::name[])),
           0, 'every standard policy is tenant_rls FOR ALL TO PUBLIC');
 
 -- Every policy compares against current_tenant_id().
-SELECT is((SELECT count(*)::int FROM pg_policies WHERE schemaname = 'public' AND tablename NOT IN ('tenants', 'device_credentials', 'pairing_challenges', 'mcp_bindings', 'mcp_issuer_operators', 'mcp_binding_grants', 'slack_installations')
+SELECT is((SELECT count(*)::int FROM pg_policies WHERE schemaname = 'public' AND tablename NOT IN ('tenants', 'device_credentials', 'pairing_challenges', 'mcp_bindings', 'mcp_issuer_operators', 'mcp_binding_grants', 'slack_installations', 'permission_policy_epochs')
              AND (qual IS NULL OR qual NOT LIKE '%current_tenant_id()%')),
           0, 'every standard policy has a USING expression keyed on current_tenant_id()');
 
 -- An explicit WITH CHECK exists only where it was written on purpose, and it is
 -- keyed on the tenant as well (elsewhere WITH CHECK defaults to USING).
 SELECT is((SELECT array_agg(tablename::text ORDER BY tablename) FROM pg_policies
-            WHERE schemaname = 'public' AND tablename NOT IN ('tenants', 'device_credentials', 'pairing_challenges', 'mcp_bindings', 'mcp_issuer_operators', 'mcp_binding_grants', 'slack_installations') AND with_check IS NOT NULL),
+            WHERE schemaname = 'public' AND tablename NOT IN ('tenants', 'device_credentials', 'pairing_challenges', 'mcp_bindings', 'mcp_issuer_operators', 'mcp_binding_grants', 'slack_installations', 'permission_policy_epochs') AND with_check IS NOT NULL),
           ARRAY['google_purchase_aliases', 'push_sessions'],
           'only the two documented standard tables carry an explicit WITH CHECK');
-SELECT is((SELECT count(*)::int FROM pg_policies WHERE schemaname = 'public' AND tablename NOT IN ('tenants', 'device_credentials', 'pairing_challenges', 'mcp_bindings', 'mcp_issuer_operators', 'mcp_binding_grants', 'slack_installations')
+SELECT is((SELECT count(*)::int FROM pg_policies WHERE schemaname = 'public' AND tablename NOT IN ('tenants', 'device_credentials', 'pairing_challenges', 'mcp_bindings', 'mcp_issuer_operators', 'mcp_binding_grants', 'slack_installations', 'permission_policy_epochs')
              AND with_check IS NOT NULL AND with_check NOT LIKE '%current_tenant_id()%'),
           0, 'an explicit WITH CHECK is keyed on current_tenant_id()');
 
@@ -129,6 +129,28 @@ SELECT is(
   || E'CREATE TRIGGER immutable BEFORE DELETE OR UPDATE OR TRUNCATE ON paired_audit.stops FOR EACH STATEMENT EXECUTE FUNCTION paired_audit.immutable()\n'
   || 'CREATE TRIGGER project_stop AFTER INSERT ON paired_audit.stops FOR EACH ROW EXECUTE FUNCTION paired_audit.project_stop()',
   'Stop authority functions are pinned definers without PUBLIC execute and paired_audit.stops is immutable');
+
+-- ONY-06 policy epoch: the runtime role may only read its tenant's row; the
+-- epoch moves only through the pinned definers (owner, RLS not forced).
+SELECT is(
+  (SELECT string_agg(policyname || ':' || cmd || ':' || permissive || ':' || roles::text || ':' ||
+            coalesce(qual, '-') || ':' || coalesce(with_check, '-'), E'\n' ORDER BY policyname)
+     FROM pg_policies WHERE schemaname = 'public' AND tablename = 'permission_policy_epochs')
+   || E'\n' || (SELECT relrowsecurity::text || relforcerowsecurity::text FROM pg_class
+                 WHERE oid = 'public.permission_policy_epochs'::regclass),
+  E'epoch_read:SELECT:PERMISSIVE:{public}:(tenant_id = current_tenant_id()):-\ntruefalse',
+  'permission_policy_epochs is read-only for every non-owner role');
+SELECT is(
+  (SELECT string_agg(p.proname || ':' || p.prosecdef::text || ':' || coalesce(array_to_string(p.proconfig, ','), '-') || ':' ||
+            (p.proacl IS NOT NULL AND NOT EXISTS (SELECT 1 FROM aclexplode(p.proacl) a WHERE a.grantee = 0))::text, E'\n' ORDER BY p.proname)
+     FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace
+      AND p.proname IN ('bump_permission_epoch', 'permission_policy_epoch'))
+   || E'\n' || (SELECT string_agg(c.relname, ',' ORDER BY c.relname) FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+      WHERE t.tgname = 'permission_epoch' AND NOT t.tgisinternal
+        AND t.tgfoid = 'public.bump_permission_epoch()'::regprocedure),
+  E'bump_permission_epoch:true:search_path=pg_catalog:true\npermission_policy_epoch:true:search_path=pg_catalog:true\n'
+  || 'agents,companies,company_members,mcp_binding_grants,mcp_bindings,mcp_preferences,users',
+  'policy epoch definers are pinned without PUBLIC execute and bump on every authority input');
 
 SELECT * FROM finish();
 ROLLBACK;
