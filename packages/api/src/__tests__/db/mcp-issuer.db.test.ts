@@ -53,9 +53,17 @@ describe.skipIf(!hasTestDb)("isolated MCP issuer", () => {
       const inspect = { action: "inspect", target };
       await expect(manageBinding(fn => db.$transaction(fn), inspect)).rejects.toThrow("issuer refused");
       await expect(transaction(tx => tx.user.updateMany({ data: { role: "ADMIN" }, where: { id: accountId } }))).rejects.toThrow();
-      const issue = async () => ({ ...await run(inspect), action: "issue", target, githubId: 42,
-        baseline: "require-approval", restriction: "require-approval" });
+      let serial = 0;
+      const issue = async () => {
+        const { prior: _prior, ...seen } = await run(inspect);
+        return { ...seen, action: "issue", target, githubId: 42, baseline: "require-approval",
+          restriction: "require-approval", operator: "operator.alpha", grantRef: "CHG-" + ++serial };
+      };
+      expect((await run(inspect)).prior).toBeNull();
       const initial = await issue();
+      for (const bad of [{ operator: "Op" }, { operator: undefined }, { grantRef: "x" }, { grantRef: undefined }, { grantRef: "a b c" }]) {
+        await expect(run({ ...initial, ...bad })).rejects.toThrow();
+      }
       await expect(run({ ...initial, role: "other" })).rejects.toThrow();
       expect(send).not.toHaveBeenCalled();
       let during = async () => {};
@@ -67,8 +75,14 @@ describe.skipIf(!hasTestDb)("isolated MCP issuer", () => {
       });
       await expect(run({ ...initial, githubId: 43 })).rejects.toThrow();
       const first = await run(initial);
+      expect(await db.mcpBinding.findFirst({ where: { tenantId } })).toMatchObject({
+        id: first.id, grantedBy: "operator.alpha", grantRef: "CHG-1", grantedAt: expect.any(Date),
+      });
+      expect((await run(inspect)).prior).toMatchObject({ grantedBy: "operator.alpha", grantRef: "CHG-1" });
       await expect(run(initial)).rejects.toThrow();
       const renewal = await issue();
+      // A renewal cannot recycle the approval record of the grant it replaces.
+      await expect(run({ ...renewal, grantRef: "CHG-1" })).rejects.toThrow();
       const second = await run(renewal);
       expect(second.id).not.toBe(first.id);
       const pending = await issue();

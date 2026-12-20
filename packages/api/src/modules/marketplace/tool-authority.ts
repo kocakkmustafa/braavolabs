@@ -142,16 +142,20 @@ async function restrictionSnapshot(tx: Tx, target: Target, remember?: (ref: stri
   const source = await observeMcpTarget(tx, target);
   const [binding] = await tx.$queryRaw<Array<{
     id: string; stamp: string; baseline: "deny" | "require-approval"; restriction: string; ref: string;
+    by: string; grant: string; at: Date;
   }>>`
-    SELECT id, xmin::text AS stamp, baseline, restriction, provider_account_ref AS ref
+    SELECT id, xmin::text AS stamp, baseline, restriction, provider_account_ref AS ref,
+      granted_by AS by, grant_ref AS grant, granted_at AS at
     FROM mcp_bindings WHERE tenant_id = ${tenantId} AND account_id = ${accountId}
       AND agent_id = ${agentId} AND installation_id = ${installationId} AND tool_name = ${toolName}
-      AND source_revision = ${source} AND expires_at > clock_timestamp()`;
+      AND source_revision = ${source} AND expires_at > clock_timestamp()
+      AND granted_by IS NOT NULL AND grant_ref IS NOT NULL AND granted_at IS NOT NULL`;
   if (!binding) throw unavailable();
   remember?.(binding.ref);
   const { baseline, restriction } = binding;
   const preference = await tx.mcpPreference.findFirst({ where: preferenceKey(target) });
   const authorizationRevision = digest([version, source, binding.id, binding.stamp, binding.ref, baseline, restriction,
+    binding.by, binding.grant, binding.at.toISOString(),
     ...(preference ? [preference.revision, preference.mode] : [])]);
   const config: McpRestrictions = {
     agentId, installationId, authorizationRevision, baseline, runnable: [toolName],

@@ -14,6 +14,11 @@ import { readFileSync } from "node:fs";
 import { z } from "zod";
 import { issuerTarget } from "../modules/marketplace/authority-target";
 
+// Operator provenance. The operator names themselves and the approval record
+// that authorized this exact grant. Neither is a credential. Never reuse a
+// reference across grants; revocation and renewal each need a fresh one.
+const operator = z.string().regex(/^[a-z0-9][a-z0-9._-]{2,63}$/);
+const grantRef = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]{2,79}$/);
 const mode = z.enum(["deny", "require-approval"]);
 const request = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("inspect"), target: issuerTarget }),
@@ -22,6 +27,7 @@ const request = z.discriminatedUnion("action", [
     action: z.literal("issue"), target: issuerTarget, previous: z.string().uuid().nullable(),
     sourceRevision: z.string().regex(/^[0-9a-f]{64}$/), role: z.string().min(1),
     githubId: z.number().int().safe().positive(), baseline: mode, restriction: mode,
+    operator, grantRef,
   }),
 ]);
 
@@ -60,9 +66,11 @@ export async function manageBinding(transaction: Transaction, input: unknown) {
   const observed = await scoped(async tx => {
     const sourceRevision = await observeMcpTarget(tx, target);
     const { role } = await tx.agent.findFirstOrThrow({ where: { id: key.agentId, companyId }, select: { role: true } });
-    const prior = await tx.mcpBinding.findFirst({ where: key, select: { id: true } });
+    const prior = await tx.mcpBinding.findFirst({ where: key, select: { id: true, grantedBy: true, grantRef: true, grantedAt: true } });
     const previous = prior?.id ?? null;
-    if (command.action === "inspect") return { sourceRevision, role, previous };
+    if (command.action === "inspect") {
+      return { sourceRevision, role, previous, prior: prior && { grantedBy: prior.grantedBy, grantRef: prior.grantRef, grantedAt: prior.grantedAt } };
+    }
     if (command.sourceRevision !== sourceRevision || command.role !== role || command.previous !== previous) throw refuse();
     const install = await tx.tenantConnector.findFirstOrThrow({
       where: { tenantId, id: key.installationId },
@@ -87,9 +95,14 @@ export async function manageBinding(transaction: Transaction, input: unknown) {
   // installation after proof, then compare-and-swap the exact prior binding.
   return scoped(async tx => {
     const { sourceRevision, baseline, restriction, previous } = command;
+    if (previous !== null && (await tx.mcpBinding.findFirst({ where: { ...key, id: previous }, select: { grantRef: true } }))?.grantRef === command.grantRef) throw refuse();
     if (await observeMcpTarget(tx, target) !== sourceRevision) throw refuse();
-    const [{ expiresAt }] = await tx.$queryRaw<{ expiresAt: Date }[]>`SELECT clock_timestamp() + interval '5 minutes' AS "expiresAt"`;
-    const data = { id: randomUUID(), providerAccountRef, sourceRevision, baseline, restriction, expiresAt };
+    const [{ grantedAt, expiresAt }] = await tx.$queryRaw<{ grantedAt: Date; expiresAt: Date }[]>`
+      SELECT now.t AS "grantedAt", now.t + interval '5 minutes' AS "expiresAt" FROM (SELECT clock_timestamp() AS t) now`;
+    const data = {
+      id: randomUUID(), providerAccountRef, sourceRevision, baseline, restriction, expiresAt,
+      grantedBy: command.operator, grantRef: command.grantRef, grantedAt,
+    };
     if (previous === null) await tx.mcpBinding.create({ data: { ...key, ...data }, select: { id: true } });
     else if ((await tx.mcpBinding.updateMany({ where: { ...key, id: previous }, data })).count !== 1) throw refuse();
     return { id: data.id, expiresAt };

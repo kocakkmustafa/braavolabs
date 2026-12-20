@@ -23,7 +23,12 @@ inspect or issue. Revoke requires only the dedicated database connection.
    previous binding id (null initially) and sourceRevision against the intended
    assignment. Confirm the numeric GitHub user id independently.
 2. Issue with action "issue", the same target, role, previous, sourceRevision,
-   githubId, baseline and restriction. Both policy values must be "deny" or
+   githubId, baseline, restriction, operator and grantRef. The operator is
+   the named person or role that approves the grant (lowercase id) and grantRef
+   is the approval record for this exact grant. Both are stored with a
+   database-time grant timestamp and bound into the authorization revision.
+   A renewal must carry a new grantRef. Inspect shows the prior grant's
+   provenance. A binding without provenance never grants anything. Both policy values must be "deny" or
    "require-approval". Retain the returned id and expiresAt in the operator
    record. Each renewal needs fresh inspection, authorization and proof.
 3. Revoke with action "revoke", tenantId and bindingId. This rotates the id and

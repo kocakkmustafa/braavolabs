@@ -76,6 +76,7 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("MCP restriction snap
         tenantId, accountId, agentId: agent.id, installationId: install.id, toolName,
         providerAccountRef: "a".repeat(64), sourceRevision: await observe(),
         baseline: "require-approval", restriction: "require-approval", expiresAt: new Date(Date.now() + 60000),
+        grantedBy: "operator.alpha", grantRef: "CHG-100", grantedAt: new Date(),
       };
       if (hasRuntimeRoleDb) {
         await expect(runWithTenant(tenantId, () => tenantTx(tx => tx.mcpBinding.create({ data })))).rejects.toThrow();
@@ -273,7 +274,31 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("MCP restriction snap
       await db.mcpBinding.update({ where, data: { expiresAt: new Date(0) } });
       expect((await get()).status).toBe(404);
       await db.mcpBinding.update({ where, data: { expiresAt: data.expiresAt } });
-      const installation = { id: install.id };
+      // Provenance is part of the authority. A grant without it never applies,
+      // and a different operator or approval record is a different revision.
+      const before = (await snapshot()).authorizationRevision;
+      await db.mcpBinding.update({ where, data: { grantedBy: "operator.beta" } });
+      const byBeta = (await snapshot()).authorizationRevision;
+      expect(byBeta).not.toBe(before);
+      await db.mcpBinding.update({ where, data: { grantedBy: data.grantedBy, grantRef: "CHG-101" } });
+      const refChanged = (await snapshot()).authorizationRevision;
+      expect([before, byBeta]).not.toContain(refChanged);
+      await db.mcpBinding.update({ where, data: { grantRef: data.grantRef } });
+      expect((await snapshot()).authorizationRevision).not.toBe(before);
+      await expect(db.mcpBinding.update({ where, data: { grantedBy: null } })).rejects.toThrow();
+      await expect(db.mcpBinding.update({ where, data: { grantRef: "no" } })).rejects.toThrow();
+      await db.$executeRaw`ALTER TABLE mcp_bindings DROP CONSTRAINT mcp_binding_provenance`;
+      try {
+        await db.mcpBinding.update({ where, data: { grantedBy: null, grantRef: null, grantedAt: null } });
+        expect((await get()).status).toBe(404);
+      } finally {
+        await db.mcpBinding.update({ where, data: { grantedBy: data.grantedBy, grantRef: data.grantRef, grantedAt: data.grantedAt } });
+        await db.$executeRaw`ALTER TABLE mcp_bindings ADD CONSTRAINT mcp_binding_provenance CHECK (
+          (granted_by IS NULL AND grant_ref IS NULL AND granted_at IS NULL) OR
+          (granted_by IS NOT NULL AND grant_ref IS NOT NULL AND granted_at IS NOT NULL))`;
+      }
+      expect((await get()).status).toBe(200);
+      const installation ={ id: install.id };
       const update = (change: Parameters<typeof db.tenantConnector.update>[0]["data"]) =>
         db.tenantConnector.update({ where: installation, data: change });
       for (const [bad, good] of [
