@@ -33,6 +33,14 @@ const choice = z.strictObject({
 type Authority = z.infer<typeof authority>;
 export const PERMISSION_RECORD = "scopedPermission";
 export const permissionAuthority = authority;
+
+/** Never return the record (origin, revisions, role) through generic approval payloads. */
+export function withoutPermissionRecord<T extends { metadata: unknown }>(approval: T): T {
+  const meta = approval.metadata;
+  if (!meta || typeof meta !== "object" || Array.isArray(meta) || !(PERMISSION_RECORD in meta)) return approval;
+  const { [PERMISSION_RECORD]: _record, ...rest } = meta as Record<string, unknown>;
+  return { ...approval, metadata: rest };
+}
 export const permissionChoice = choice;
 type Choice = z.infer<typeof choice>;
 type Tx = Prisma.TransactionClient;
@@ -117,7 +125,7 @@ export async function claimPermission(tx: Tx, input: unknown, selection: unknown
   const { tenantId, runId, userId } = a;
   const approval = await tx.approval.findFirst({
     where: { id: id.parse(decisionId), tenantId, runId, decidedBy: userId },
-    select: { id: true, metadata: true },
+    select: { id: true },
   });
   if (!approval || !await current(tx, a)) return false;
   const { grantClockIn } = await import("./grant-clock");
@@ -129,11 +137,15 @@ export async function claimPermission(tx: Tx, input: unknown, selection: unknown
   if (c.duration !== "once") {
     // ONY-06. Keep the hashed action beside the decision so the site list can
     // be restored server-side. Display only: checkPermission never reads it.
-    const prior = approval.metadata && typeof approval.metadata === "object" && !Array.isArray(approval.metadata)
-      ? approval.metadata as Prisma.JsonObject : {};
-    await tx.approval.update({ where: { id: approval.id }, data: {
+    // Re-read after the CAS: the spent row is locked, so no concurrent key is lost.
+    const spent = await tx.approval.findFirst({ where: { id: approval.id, tenantId, runId }, select: { metadata: true } });
+    const prior = spent?.metadata && typeof spent.metadata === "object" && !Array.isArray(spent.metadata)
+      ? spent.metadata as Prisma.JsonObject : {};
+    const recorded = await tx.approval.updateMany({ where: { id: approval.id, tenantId, runId }, data: {
       metadata: { ...prior, [PERMISSION_RECORD]: { authority: a, choice: c } } as Prisma.InputJsonObject,
     } });
+    // Abort the whole claim rather than mint a permission without its record.
+    if (recorded.count !== 1) throw new Error("scoped permission record not written");
     await tx.scopedPermission.create({ data: {
       decisionId, tenantId, userId, duration: c.duration, surface: c.surface,
       expiresAt: new Date(c.expiresAt), scopeHash: permissionScopeHash(a, c.duration),

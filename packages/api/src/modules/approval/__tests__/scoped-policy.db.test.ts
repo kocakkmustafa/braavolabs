@@ -36,7 +36,7 @@ describe.skipIf(!hasTestDb)("scoped approvals", () => {
           actionHash: "v1:" + "1".repeat(64), expiresAt: Date.now() + 60000 };
         const stamp = buildApprovalStamp(permissionAction(scope, selection));
         const { id } = await db.approval.create({ data: { ...stamp, runId, type: "INPUT", status: "APPROVED",
-          description: "Synthetic permission", decidedBy: userId, decidedAt: new Date() } });
+          description: "Synthetic permission", decidedBy: userId, decidedAt: new Date(), metadata: { keep: scenario } } });
         const claim = (patch = {}) => transact(tx => claimPermission(tx, scope, { ...selection, ...patch }, id, duration === "always" ? "desktop" : "phone"));
         const check = (patch = {}) => transact(tx => checkPermission(tx, { ...scope, ...patch }, id));
         if (duration === "always") expect(await transact(tx => claimPermission(tx, scope, selection, id, "phone"))).toBe(false);
@@ -45,7 +45,7 @@ describe.skipIf(!hasTestDb)("scoped approvals", () => {
         expect((await Promise.all([claim(), claim()])).sort()).toEqual([false, true]);
         expect(await check()).toBe(duration !== "once");
         expect(await check({ runId: second })).toBe(duration === "always");
-        const list = (who = actor) => transact(tx => listSitePermissions(tx, who));
+        const list = async (who = actor) => (await transact(tx => listSitePermissions(tx, who))).entries;
         if (duration === "once") {
           expect((await list()).some(entry => entry.decisionId === id)).toBe(false);
           continue;
@@ -56,6 +56,9 @@ describe.skipIf(!hasTestDb)("scoped approvals", () => {
           runId: duration === "always" ? null : runId,
         });
         expect(await list({ tenantId, userId: randomUUID() })).toEqual([]);
+        // The claim keeps existing decision keys beside the record.
+        expect((await db.approval.findUniqueOrThrow({ where: { id }, select: { metadata: true } })).metadata)
+          .toMatchObject({ keep: scenario, scopedPermission: { authority: { origin: "https://example.org" } } });
         for (const patch of [{ origin: "https://sub.example.org" }, { userId: randomUUID() },
           { agentId: randomUUID() }, { tenantId: randomUUID() }, { companyId: randomUUID() },
           { policyRevision: "p2" }, { authorizationRevision: "old" }, { baseline: "deny" },
@@ -91,6 +94,7 @@ describe.skipIf(!hasTestDb)("scoped approvals", () => {
           expect((await list()).find(entry => entry.decisionId === id)).toMatchObject({ verified: false });
           expect(await check()).toBe(true);
           await db.approval.update({ where: { id }, data: { metadata: stored.metadata ?? {} } });
+          expect((await list()).find(entry => entry.decisionId === id)).toMatchObject({ verified: true });
           const revised = await seedRun(db, seed, "RUNNING");
           await db.run.updateMany({ where: { tenantId, id: revised }, data: { planVersion: 2 } });
           expect(await check({ runId: revised, planVersion: 2 })).toBe(false);

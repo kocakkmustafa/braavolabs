@@ -34,12 +34,19 @@ export interface StoredPermission {
 export interface StoredDecision {
   id: string;
   tenantId: string | null;
+  runId: string;
+  consumedAt: Date | null;
   decidedBy: string | null;
   status: string;
   actionHash: string | null;
   metadata: unknown;
 }
 
+/**
+ * `verified` proves only that the record matches its decision. It does not
+ * say the permission is usable now: an ended run, a changed role or policy
+ * revision still fail checkPermission. Show it as granted, not as active.
+ */
 export type SiteEntry = {
   decisionId: string;
   duration: "task" | "always";
@@ -71,13 +78,14 @@ export function verifySiteEntry(row: StoredPermission, decision: StoredDecision 
   const base = { decisionId: row.decisionId, duration, surface, expiresAt: row.expiresAt };
   const unverified: SiteEntry = { ...base, verified: false };
   if (!decision || decision.id !== row.decisionId || decision.tenantId !== row.tenantId ||
-      decision.decidedBy !== row.userId || decision.status !== "APPROVED" || !decision.actionHash) return unverified;
+      decision.decidedBy !== row.userId || decision.status !== "APPROVED" || !decision.actionHash ||
+      !decision.consumedAt) return unverified;
   const meta = decision.metadata;
   if (!meta || typeof meta !== "object" || Array.isArray(meta)) return unverified;
   const parsed = record.safeParse((meta as Record<string, unknown>)[PERMISSION_RECORD]);
   if (!parsed.success) return unverified;
   const { authority: a, choice: c } = parsed.data;
-  if (a.tenantId !== row.tenantId || a.userId !== row.userId || c.duration !== duration ||
+  if (a.tenantId !== row.tenantId || a.userId !== row.userId || a.runId !== decision.runId || c.duration !== duration ||
       c.surface !== surface || c.expiresAt !== row.expiresAt.getTime()) return unverified;
   try {
     if (computeActionHash(permissionAction(a, c)) !== decision.actionHash) return unverified;
@@ -96,22 +104,25 @@ export function verifySiteEntry(row: StoredPermission, decision: StoredDecision 
  * caller's tenant transaction. Never returns another user's rows. Revoke with
  * revokePermission(tx, principal, decisionId); revoke needs no current role.
  */
-export async function listSitePermissions(tx: Tx, input: unknown): Promise<SiteEntry[]> {
+export async function listSitePermissions(tx: Tx, input: unknown): Promise<{ entries: SiteEntry[]; truncated: boolean }> {
   const { tenantId, userId } = principal.parse(input);
   const { grantClockIn } = await import("./grant-clock");
   const now = await grantClockIn(tx);
   const rows = await tx.scopedPermission.findMany({
     where: { tenantId, userId, revokedAt: null, expiresAt: { gt: now } },
     orderBy: [{ expiresAt: "asc" }, { decisionId: "asc" }],
-    take: SITE_INVENTORY_LIMIT,
+    take: SITE_INVENTORY_LIMIT + 1,
     select: { decisionId: true, tenantId: true, userId: true, scopeHash: true, duration: true,
       surface: true, expiresAt: true },
   });
-  if (rows.length === 0) return [];
+  const truncated = rows.length > SITE_INVENTORY_LIMIT;
+  if (truncated) rows.length = SITE_INVENTORY_LIMIT;
+  if (rows.length === 0) return { entries: [], truncated };
   const decisions = await tx.approval.findMany({
     where: { tenantId, decidedBy: userId, id: { in: rows.map(r => r.decisionId) } },
-    select: { id: true, tenantId: true, decidedBy: true, status: true, actionHash: true, metadata: true },
+    select: { id: true, tenantId: true, runId: true, consumedAt: true, decidedBy: true, status: true,
+      actionHash: true, metadata: true },
   });
   const byId = new Map(decisions.map(d => [d.id, d]));
-  return rows.flatMap(row => verifySiteEntry(row, byId.get(row.decisionId)) ?? []);
+  return { entries: rows.flatMap(row => verifySiteEntry(row, byId.get(row.decisionId)) ?? []), truncated };
 }
