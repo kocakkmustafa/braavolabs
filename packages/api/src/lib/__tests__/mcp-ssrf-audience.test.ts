@@ -305,8 +305,9 @@ describe("BRA-504 guarded provider egress", () => {
       "https://api.github.com/user", "https://api.githubcopilot.com.evil.example/mcp/",
       "https://api.githubcopilot.com:443/mcp/", "https://api.githubcopilot.com:8443/mcp/",
       "https://api.githubcopilot.com/a/../mcp/", "https://x@api.githubcopilot.com/mcp/",
-      endpoint + "?token=x", endpoint + "#", endpoint + "other", endpoint.replace("https:", "http:"),
+      endpoint + "?token=x", endpoint + "#", endpoint + "other",
     ]) await expect(invoke(url)).rejects.toThrow("Provider destination denied");
+    await expect(invoke(endpoint.replace("https:", "http:"))).rejects.toThrow("HTTPS is required");
     expect(dns.lookup).not.toHaveBeenCalled();
     expect(https.request).not.toHaveBeenCalled();
     expect(http.request).not.toHaveBeenCalled();
@@ -365,5 +366,86 @@ describe("BRA-504 guarded provider egress", () => {
     await expect(invoke()).rejects.toThrow();
     expect(dns.lookup).toHaveBeenCalledTimes(3);
     expect(https.request).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("BRA-504 guarded discovery and credential egress (ONY-09)", () => {
+  const endpoint = "https://api.githubcopilot.com/mcp/";
+  const publicIp = { address: "93.184.216.34", family: 4 };
+  const ok = { status: 200, body: JSON.stringify({ jsonrpc: "2.0", id: "x", result: { tools: [] } }) };
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("refuses credential-bearing discovery outside the rule source under MCP authority, before DNS", async () => {
+    vi.stubEnv("MCP_RUN_AUTHORITY", "true");
+    for (const [url, method, c] of [
+      ["https://mcp.example/rpc", "API_KEY", creds],
+      ["https://mcp.example/rpc", "BASIC", { username: "u", password: "p" }],
+      ["https://mcp.example/rpc", "CUSTOM", { headers: JSON.stringify({ "X-Key": "k" }) }],
+      ["https://mcp.example/rpc?token=abc", "NONE", undefined],
+      [endpoint + "?token=abc", "API_KEY", creds],
+    ] as const) {
+      const err = await listTools(url, method, c as never).then(() => null, (e) => e);
+      expect(err).toBeInstanceOf(AppError);
+      expect((err as Error).message).toMatch(/Provider destination denied/);
+      expect((err as Error).message).not.toContain("SECRET");
+    }
+    expect(dns.lookup).not.toHaveBeenCalled();
+    expect(https.request).not.toHaveBeenCalled();
+  });
+
+  it("lets credential-bearing discovery reach only the rule destination on a fresh pinned socket", async () => {
+    vi.stubEnv("MCP_RUN_AUTHORITY", "true");
+    dns.lookup.mockResolvedValue([publicIp]);
+    const seen = mockHttps([ok]);
+    await expect(listTools(endpoint, "API_KEY", creds)).resolves.toEqual([]);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.options.hostname).toBe("api.githubcopilot.com");
+    expect(seen[0]!.options.agent).toBe(false);
+  });
+
+  it("does not replay credential-bearing discovery on a redirect under MCP authority", async () => {
+    vi.stubEnv("MCP_RUN_AUTHORITY", "true");
+    dns.lookup.mockResolvedValue([publicIp]);
+    const seen = mockHttps([{ status: 307, headers: { location: endpoint } }, ok]);
+    await expect(listTools(endpoint, "API_KEY", creds)).rejects.toThrow();
+    expect(seen).toHaveLength(1);
+  });
+
+  it("keeps the cleartext refusal for credentials under MCP authority, before DNS", async () => {
+    vi.stubEnv("MCP_RUN_AUTHORITY", "true");
+    for (const run of [
+      () => listTools("http://mcp.example/rpc", "API_KEY", creds),
+      () => callTool("http://mcp.example/rpc", "API_KEY", creds, "t", {}, true),
+    ]) {
+      const err = await run().then(() => null, (e) => e);
+      expect(err).toBeInstanceOf(AppError);
+      expect((err as Error).message).toMatch(/HTTPS is required/);
+    }
+    expect(dns.lookup).not.toHaveBeenCalled();
+  });
+
+  it("treats an empty auth map as credential-free discovery under MCP authority", async () => {
+    vi.stubEnv("MCP_RUN_AUTHORITY", "true");
+    dns.lookup.mockResolvedValue([publicIp]);
+    const seen = mockHttps([ok, ok]);
+    await expect(listTools("https://mcp.example/rpc", "API_KEY", {})).resolves.toEqual([]);
+    await expect(listTools("https://mcp.example/rpc", "CUSTOM", { headers: "{}" })).resolves.toEqual([]);
+    expect(seen.map(o => o.options.hostname)).toEqual(["mcp.example", "mcp.example"]);
+    expect(seen.every(o => !("authorization" in o.options.headers))).toBe(true);
+  });
+
+  it("leaves credential-free discovery on the SSRF guard (outside the rule source)", async () => {
+    vi.stubEnv("MCP_RUN_AUTHORITY", "true");
+    dns.lookup.mockResolvedValue([publicIp]);
+    const seen = mockHttps([ok]);
+    await expect(listTools("https://mcp.example/rpc", "NONE", undefined)).resolves.toEqual([]);
+    expect(seen[0]!.options.hostname).toBe("mcp.example");
+  });
+
+  it("keeps the legacy path unchanged when MCP authority is off", async () => {
+    dns.lookup.mockResolvedValue([publicIp]);
+    const seen = mockHttps([ok]);
+    await expect(listTools("https://mcp.example/rpc", "API_KEY", creds)).resolves.toEqual([]);
+    expect(seen[0]!.options.hostname).toBe("mcp.example");
   });
 });
