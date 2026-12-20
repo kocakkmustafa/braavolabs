@@ -9,16 +9,17 @@
  *
  * Two kinds of permitted delivery are read (GitHub payload shapes):
  *  - `pull_request` with action `closed` and `merged: true` → a merge record
- *    (activity_log `webhook.merge_record`): repository, merge commit SHA, PR number.
+ *    (activity_log `deploy_health.merge_record`): repository, merge commit SHA, PR number.
  *  - `deployment_status` → a deployment observation. Only events carrying the explicit
  *    simulation marker `deployment.payload.braavo_simulation === true` are correlated; any
  *    other deployment event is recorded as refused (`live_deployment_not_accepted`).
- *    The correlation matches the company's latest merge record with the same repository
+ *    The correlation matches the company's first merge record with the same repository
  *    and SHA, requires the deployment to be delivered after the merge and within the
- *    window, and writes the outcome (activity_log `webhook.deploy_health`).
+ *    window, and writes the outcome (activity_log `deploy_health.record`).
  *
- * Times come from the verified signed timestamp of each delivery (X-Webhook-Timestamp,
- * checked by the router), never from payload fields the sender can set freely.
+ * Times come from the signed timestamp of each delivery (X-Webhook-Timestamp): the router
+ * accepts it within ±5 minutes of server time and the HMAC binds it, so the sender can shift
+ * it by at most that much; payload dates are never used.
  *
  * Limits, stated plainly: the payload content (repository, SHA, state, simulation marker)
  * is what the signed sender says. The signature proves the sender held the company secret,
@@ -34,8 +35,17 @@ export const deployHealthCorrelationEnabled = (): boolean => process.env.DEPLOY_
 /** A deployment observed more than this long after the merge is not "post-merge health" of it. */
 export const POST_MERGE_WINDOW_MS = 24 * 60 * 60 * 1000;
 
-export const MERGE_RECORD_ACTION = "webhook.merge_record";
-export const DEPLOY_HEALTH_ACTION = "webhook.deploy_health";
+/**
+ * How far back merge records are read (window plus one hour, so a deployment just past the
+ * window is reported `stale`, not `no_merge_record`). Bounds the activity_log scan to a time
+ * range of the tenant's rows (tenant_id, created_at index).
+ */
+export const MERGE_LOOKBACK_MS = POST_MERGE_WINDOW_MS + 60 * 60 * 1000;
+
+// Not `webhook.*`: the router already writes `webhook.${event}` for every delivery and the route
+// accepts `_`, so `/hooks/<slug>/deploy_health` could otherwise forge a row with this action.
+export const MERGE_RECORD_ACTION = "deploy_health.merge_record";
+export const DEPLOY_HEALTH_ACTION = "deploy_health.record";
 
 const SHA_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const REPO_RE = /^[a-z0-9_.-]{1,100}\/[a-z0-9_.-]{1,100}$/;
@@ -182,7 +192,7 @@ export type DeployHealthContext = {
 
 export type DeployHealthResult =
   | { recorded: "none" }
-  | { recorded: "merge"; repository: string; mergeCommitSha: string }
+  | { recorded: "merge" | "merge_duplicate"; repository: string; mergeCommitSha: string }
   | { recorded: "health"; outcome: CorrelationOutcome; mergeRecordId: string | null };
 
 function storedMergeOf(row: { id: string; details: unknown } | null): StoredMerge | null {
@@ -196,6 +206,24 @@ function storedMergeOf(row: { id: string; details: unknown } | null): StoredMerg
 }
 
 /**
+ * The company's FIRST merge record for this repository and SHA inside the lookback range.
+ * First, not latest: a redelivered merge event must not restart the post-merge window.
+ */
+async function findMerge(db: DeployHealthDb, ctx: DeployHealthContext, repository: string, sha: string) {
+  return db.activityLog.findFirst({
+    where: {
+      tenantId: ctx.tenantId,
+      createdAt: { gte: new Date(ctx.signedAtMs - MERGE_LOOKBACK_MS) },
+      resourceId: ctx.companyId,
+      action: MERGE_RECORD_ACTION,
+      AND: [{ details: { path: ["mergeCommitSha"], equals: sha } }, { details: { path: ["repository"], equals: repository } }],
+    },
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    select: { id: true, details: true },
+  });
+}
+
+/**
  * Record a permitted delivery. The caller has already checked both flags and that the origin
  * gate allowed the event for at least one pipeline. Only activity_log rows are written.
  */
@@ -204,6 +232,11 @@ export async function recordDeployHealth(db: DeployHealthDb, ctx: DeployHealthCo
   if (!delivery) return { recorded: "none" };
 
   if (delivery.kind === "merge") {
+    // One merge record per repository and SHA in the lookback range (a concurrent duplicate can
+    // still slip in; the lookup then takes the first, so the window is anchored to the earliest).
+    if (await findMerge(db, ctx, delivery.repository, delivery.mergeCommitSha)) {
+      return { recorded: "merge_duplicate", repository: delivery.repository, mergeCommitSha: delivery.mergeCommitSha };
+    }
     await db.activityLog.create({
       data: {
         tenantId: ctx.tenantId,
@@ -224,23 +257,7 @@ export async function recordDeployHealth(db: DeployHealthDb, ctx: DeployHealthCo
   }
 
   // Only a simulated deployment is looked up; a live one is refused without reading merges.
-  const merge = delivery.simulated
-    ? storedMergeOf(
-        await db.activityLog.findFirst({
-          where: {
-            tenantId: ctx.tenantId,
-            resourceId: ctx.companyId,
-            action: MERGE_RECORD_ACTION,
-            AND: [
-              { details: { path: ["mergeCommitSha"], equals: delivery.sha } },
-              { details: { path: ["repository"], equals: delivery.repository } },
-            ],
-          },
-          orderBy: { createdAt: "desc" },
-          select: { id: true, details: true },
-        }),
-      )
-    : null;
+  const merge = delivery.simulated ? storedMergeOf(await findMerge(db, ctx, delivery.repository, delivery.sha)) : null;
 
   const outcome = correlate(delivery, merge, ctx.signedAtMs);
   await db.activityLog.create({

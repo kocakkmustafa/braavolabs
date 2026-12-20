@@ -6,7 +6,15 @@
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { PrismaClient } from "@prisma/client";
-import { TEST_DB_URL, TEST_RUNTIME_DB_URL, dropTenants, hasTestDb, makeClient, seedTenant, type Seed } from "../../../__tests__/db/db-harness";
+import {
+  TEST_DB_URL,
+  TEST_RUNTIME_DB_URL,
+  dropTenants,
+  hasTestDb,
+  makeClient,
+  seedTenant,
+  type Seed,
+} from "../../../__tests__/db/db-harness";
 import { recordDeployHealth, type DeployHealthDb } from "../deploy-health";
 
 const d = hasTestDb ? describe : describe.skip;
@@ -57,35 +65,83 @@ d("KOD-13 deploy health on real Postgres", () => {
     else expect(current_user).not.toBe("aicos_app");
   });
 
-  it("matches only the same tenant, company, repository and SHA, latest first", async () => {
+  it("matches only the same tenant, company, repository and SHA; the first merge anchors the window", async () => {
     // Decoys: same SHA in another tenant, another company of the same tenant, another repository.
-    await recordDeployHealth(db(), { tenantId: b.tenantId, companyId: b.companyId, event: "pull_request", payload: merged(), signedAtMs: T0 - 1000 });
-    await recordDeployHealth(db(), { tenantId: a.tenantId, companyId: a2CompanyId, event: "pull_request", payload: merged(), signedAtMs: T0 - 1000 });
-    await recordDeployHealth(db(), { tenantId: a.tenantId, companyId: a.companyId, event: "pull_request", payload: merged("acme/other"), signedAtMs: T0 - 1000 });
+    await recordDeployHealth(db(), {
+      tenantId: b.tenantId,
+      companyId: b.companyId,
+      event: "pull_request",
+      payload: merged(),
+      signedAtMs: T0 - 1000,
+    });
+    await recordDeployHealth(db(), {
+      tenantId: a.tenantId,
+      companyId: a2CompanyId,
+      event: "pull_request",
+      payload: merged(),
+      signedAtMs: T0 - 1000,
+    });
+    await recordDeployHealth(db(), {
+      tenantId: a.tenantId,
+      companyId: a.companyId,
+      event: "pull_request",
+      payload: merged("acme/other"),
+      signedAtMs: T0 - 1000,
+    });
 
-    const none = await recordDeployHealth(db(), { tenantId: a.tenantId, companyId: a.companyId, event: "deployment_status", payload: simDeploy(), signedAtMs: T0 });
+    const none = await recordDeployHealth(db(), {
+      tenantId: a.tenantId,
+      companyId: a.companyId,
+      event: "deployment_status",
+      payload: simDeploy(),
+      signedAtMs: T0,
+    });
     expect(none).toEqual({ recorded: "health", outcome: "no_merge_record", mergeRecordId: null });
 
-    await recordDeployHealth(db(), { tenantId: a.tenantId, companyId: a.companyId, event: "pull_request", payload: merged(), signedAtMs: T0 - 5000 });
-    const latest = await recordDeployHealth(db(), { tenantId: a.tenantId, companyId: a.companyId, event: "pull_request", payload: merged(), signedAtMs: T0 - 2000 });
-    expect(latest.recorded).toBe("merge");
-    const expectedId = (
-      await owner.activityLog.findFirst({
-        where: { tenantId: a.tenantId, resourceId: a.companyId, action: "webhook.merge_record", details: { path: ["signedAtMs"], equals: T0 - 2000 } },
-      })
-    )?.id;
-    expect(expectedId).toBeTruthy();
+    const first = await recordDeployHealth(db(), {
+      tenantId: a.tenantId,
+      companyId: a.companyId,
+      event: "pull_request",
+      payload: merged(),
+      signedAtMs: T0 - 5000,
+    });
+    expect(first.recorded).toBe("merge");
+    // A redelivery is not stored, so it cannot restart the post-merge window.
+    const again = await recordDeployHealth(db(), {
+      tenantId: a.tenantId,
+      companyId: a.companyId,
+      event: "pull_request",
+      payload: merged(),
+      signedAtMs: T0 - 2000,
+    });
+    expect(again.recorded).toBe("merge_duplicate");
+    const mergeRows = await owner.activityLog.findMany({
+      where: {
+        tenantId: a.tenantId,
+        resourceId: a.companyId,
+        action: "deploy_health.merge_record",
+        details: { path: ["repository"], equals: "acme/app" },
+      },
+    });
+    expect(mergeRows).toHaveLength(1);
+    const expectedId = mergeRows[0].id;
 
-    const hit = await recordDeployHealth(db(), { tenantId: a.tenantId, companyId: a.companyId, event: "deployment_status", payload: simDeploy("failure"), signedAtMs: T0 });
+    const hit = await recordDeployHealth(db(), {
+      tenantId: a.tenantId,
+      companyId: a.companyId,
+      event: "deployment_status",
+      payload: simDeploy("failure"),
+      signedAtMs: T0,
+    });
     expect(hit).toEqual({ recorded: "health", outcome: "unhealthy", mergeRecordId: expectedId });
 
     const rows = await owner.activityLog.findMany({
-      where: { tenantId: a.tenantId, action: "webhook.deploy_health" },
+      where: { tenantId: a.tenantId, action: "deploy_health.record" },
       orderBy: { createdAt: "asc" },
     });
     expect(rows.map((r) => (r.details as { outcome: string }).outcome)).toEqual(["no_merge_record", "unhealthy"]);
-    expect(rows[1].details).toMatchObject({ mergedAtMs: T0 - 2000, deliveredAtMs: T0, liveDeployment: false, prNumber: 11 });
+    expect(rows[1].details).toMatchObject({ mergedAtMs: T0 - 5000, deliveredAtMs: T0, liveDeployment: false, prNumber: 11 });
     // Nothing leaked into the other tenant.
-    expect(await owner.activityLog.count({ where: { tenantId: b.tenantId, action: "webhook.deploy_health" } })).toBe(0);
+    expect(await owner.activityLog.count({ where: { tenantId: b.tenantId, action: "deploy_health.record" } })).toBe(0);
   });
 });

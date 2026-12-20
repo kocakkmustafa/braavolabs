@@ -174,7 +174,7 @@ describe("KOD-13 deploy health wiring on POST /hooks", () => {
     const { res } = await invoke(handler, r);
     expect(res.statusCode).toBe(200);
     expect(res.body.triggeredRuns).toEqual(["run-1"]);
-    const row = activityLogCreate.mock.calls.find((c) => c[0].data.action === "webhook.merge_record")![0].data;
+    const row = activityLogCreate.mock.calls.find((c) => c[0].data.action === "deploy_health.merge_record")![0].data;
     expect(row).toMatchObject({
       tenantId: "tenant-1",
       resourceId: "company-1",
@@ -190,7 +190,7 @@ describe("KOD-13 deploy health wiring on POST /hooks", () => {
     // External response unchanged: no health details leak to the sender.
     expect(res.body).not.toHaveProperty("outcome");
     expect(activityLogFindFirst.mock.calls[0][0].where).toMatchObject({ tenantId: "tenant-1", resourceId: "company-1" });
-    const row = activityLogCreate.mock.calls.find((c) => c[0].data.action === "webhook.deploy_health")![0].data;
+    const row = activityLogCreate.mock.calls.find((c) => c[0].data.action === "deploy_health.record")![0].data;
     expect(row.details).toMatchObject({
       outcome: "unhealthy",
       mergeRecordId: "m-1",
@@ -200,23 +200,33 @@ describe("KOD-13 deploy health wiring on POST /hooks", () => {
     });
   });
 
-  it("writes nothing with DEPLOY_HEALTH_CORRELATION off", async () => {
+  it.each([
+    ["pull_request", mergedPr],
+    ["deployment_status", simDeploy],
+  ])("writes nothing with DEPLOY_HEALTH_CORRELATION off (%s)", async (event, payload) => {
     delete process.env.DEPLOY_HEALTH_CORRELATION;
-    await invoke(handler, req("pull_request", mergedPr));
-    expect(actions()).not.toContain("webhook.merge_record");
+    await invoke(handler, req(event as string, payload));
+    expect(actions().filter((a) => a.startsWith("deploy_health."))).toEqual([]);
+    expect(activityLogFindFirst).not.toHaveBeenCalled();
+  });
+
+  it("a delivery to /hooks/<slug>/deploy_health cannot produce a deploy_health.* row", async () => {
+    await invoke(handler, req("deploy_health", { outcome: "healthy" }));
+    expect(actions()).toContain("webhook.deploy_health");
+    expect(actions().filter((a) => a.startsWith("deploy_health."))).toEqual([]);
   });
 
   it("writes nothing with the origin gate off (no permitted evidence)", async () => {
     delete process.env.TRIGGER_ORIGIN_GATE;
     await invoke(handler, req("pull_request", mergedPr));
-    expect(actions()).not.toContain("webhook.merge_record");
+    expect(actions()).not.toContain("deploy_health.merge_record");
     expect(activityLogFindFirst).not.toHaveBeenCalled();
   });
 
   it("writes nothing when the gate refuses the event for every pipeline", async () => {
     pipelineFindMany.mockResolvedValue([pipelineFor(["push"])]);
     await invoke(handler, req("deployment_status", simDeploy));
-    expect(actions()).not.toContain("webhook.deploy_health");
+    expect(actions()).not.toContain("deploy_health.record");
     expect(activityLogFindFirst).not.toHaveBeenCalled();
   });
 
@@ -224,7 +234,7 @@ describe("KOD-13 deploy health wiring on POST /hooks", () => {
     claimQuotaMock.mockResolvedValue({ claimed: false, value: 100, limit: 100 });
     const { res } = await invoke(handler, req("pull_request", mergedPr));
     expect(res.body.triggeredRuns).toEqual([]);
-    expect(actions()).toContain("webhook.merge_record");
+    expect(actions()).toContain("deploy_health.merge_record");
   });
 
   it("a failing health write does not fail the delivery", async () => {

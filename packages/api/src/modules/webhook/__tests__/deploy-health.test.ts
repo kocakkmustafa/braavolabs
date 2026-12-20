@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import {
+  MERGE_LOOKBACK_MS,
   POST_MERGE_WINDOW_MS,
   correlate,
   healthOfState,
@@ -119,15 +120,22 @@ describe("recordDeployHealth", () => {
     const { db, create, findFirst } = fakeDb();
     const r = await recordDeployHealth(db, { ...CTX, event: "pull_request", payload: merged(), signedAtMs: 5000 });
     expect(r).toEqual({ recorded: "merge", repository: "acme/ai-platform", mergeCommitSha: SHA });
-    expect(findFirst).not.toHaveBeenCalled();
+    expect(findFirst).toHaveBeenCalledTimes(1);
     expect(create).toHaveBeenCalledWith({
       data: expect.objectContaining({
         tenantId: "tenant-1",
-        action: "webhook.merge_record",
+        action: "deploy_health.merge_record",
         resourceId: "company-1",
         details: { repository: "acme/ai-platform", mergeCommitSha: SHA, prNumber: 42, baseRef: "main", signedAtMs: 5000 },
       }),
     });
+  });
+
+  it("does not write a second merge record for the same repository and SHA (window not restarted)", async () => {
+    const { db, create } = fakeDb({ id: "m1", details: { signedAtMs: 1000, prNumber: 42 } });
+    const r = await recordDeployHealth(db, { ...CTX, event: "pull_request", payload: merged(), signedAtMs: 9000 });
+    expect(r).toEqual({ recorded: "merge_duplicate", repository: "acme/ai-platform", mergeCommitSha: SHA });
+    expect(create).not.toHaveBeenCalled();
   });
 
   it("looks the merge up by tenant, company, SHA and repository and writes a healthy record", async () => {
@@ -135,13 +143,15 @@ describe("recordDeployHealth", () => {
     const r = await recordDeployHealth(db, { ...CTX, event: "deployment_status", payload: deployStatus(), signedAtMs: 6000 });
     expect(r).toEqual({ recorded: "health", outcome: "healthy", mergeRecordId: "m1" });
     const where = findFirst.mock.calls[0][0].where;
-    expect(where).toMatchObject({ tenantId: "tenant-1", resourceId: "company-1", action: "webhook.merge_record" });
+    expect(where).toMatchObject({ tenantId: "tenant-1", resourceId: "company-1", action: "deploy_health.merge_record" });
+    expect(where.createdAt).toEqual({ gte: new Date(6000 - MERGE_LOOKBACK_MS) });
+    expect(findFirst.mock.calls[0][0].orderBy).toEqual([{ createdAt: "asc" }, { id: "asc" }]);
     expect(where.AND).toEqual([
       { details: { path: ["mergeCommitSha"], equals: SHA } },
       { details: { path: ["repository"], equals: "acme/ai-platform" } },
     ]);
     expect(create.mock.calls[0][0].data).toMatchObject({
-      action: "webhook.deploy_health",
+      action: "deploy_health.record",
       details: expect.objectContaining({
         outcome: "healthy",
         liveDeployment: false,
@@ -164,8 +174,11 @@ describe("recordDeployHealth", () => {
     expect(r).toEqual({ recorded: "health", outcome: "no_merge_record", mergeRecordId: null });
   });
 
-  it("treats a merge row with unusable details as missing", async () => {
-    const { db } = fakeDb({ id: "m1", details: { signedAtMs: "soon" } });
+  it.each([
+    ["a non-numeric time", { signedAtMs: "soon", prNumber: 42 }],
+    ["a missing PR number", { signedAtMs: 5000 }],
+  ])("treats a merge row with %s as missing", async (_label, details) => {
+    const { db } = fakeDb({ id: "m1", details });
     const r = await recordDeployHealth(db, { ...CTX, event: "deployment_status", payload: deployStatus(), signedAtMs: 6000 });
     expect(r).toMatchObject({ outcome: "no_merge_record", mergeRecordId: null });
   });
