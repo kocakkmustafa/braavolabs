@@ -140,27 +140,35 @@ export async function reportAssignment(actor: Actor, body: unknown, now = Date.n
   })) === true;
 }
 
-// One effect per step position. Every attempt of a step in a run (a retry,
-// a resume or a recovery opens a new run_steps row at the same position) is
-// blocked while an earlier effect of that position is unknown, and for good
-// once one succeeded (a late success is never run again). Failed and
-// owner-abandoned effects do not block. Residual: two attempts of the same
-// position live at the same instant are not serialized here (the runner
-// opens a new row only after the previous one stopped running).
-async function positionBlocked(tx: Tx, tenantId: string, runId: string, step: { stepIndex: number; name: string }) {
-  return Boolean(await tx.executionEffect.findFirst({ where: { tenantId,
-    assignment: { tenantId, runId, step: { runId, stepIndex: step.stepIndex, name: step.name } },
-    OR: [{ settledAt: null }, { outcome: "succeeded" }] }, select: { id: true } }));
+// One effect per step. A retry, resume or recovery opens a new run_steps
+// row, and a pipeline edit can move a step to another position, so the
+// block does not key on the row or the position:
+// - while ANY effect of the run is unknown, nothing in that run is dispatched;
+// - once an effect of a step with the same name in the run succeeded (also a
+//   late success), that step is never dispatched again; the worker adopts
+//   the earlier success instead.
+// Failed and owner-abandoned effects do not block. Residual: renaming a step
+// lifts its success block, and two attempts live at the same instant are not
+// serialized here (the runner opens a new row only after the previous one
+// stopped running).
+async function priorIn(tx: Tx, actor: Actor, runId: string, name: string) {
+  const { tenantId } = actor;
+  const unknown = await tx.executionEffect.findFirst({ where: { tenantId, settledAt: null,
+    assignment: { tenantId, runId } }, select: { id: true } });
+  const done = await tx.executionEffect.findFirst({ where: { tenantId, outcome: "succeeded",
+    assignment: { tenantId, runId, step: { runId, name } } }, orderBy: { settledAt: "asc" }, select: { id: true } });
+  const succeeded = done ? await readIn(tx, actor, { id: done.id }) : null;
+  return { unknown: Boolean(unknown), succeeded: succeeded?.status === "settled" ? succeeded : null };
 }
 
-// Whether a step's position is blocked by an earlier effect (worker reason text).
-export async function stepPositionBlocked(actor: Actor, runId: string, stepId: string) {
-  if (!executorContractEnabled()) return false;
-  return (await guarded(actor.tenantId, async tx => {
+// Earlier effects that decide a step's attempt (worker side).
+export async function stepPrior(actor: Actor, runId: string, stepId: string) {
+  if (!executorContractEnabled()) return null;
+  return guarded(actor.tenantId, async tx => {
     const step = await tx.runStep.findFirst({ where: { id: stepId, runId, run: { tenantId: actor.tenantId } },
-      select: { stepIndex: true, name: true } });
-    return step ? positionBlocked(tx, actor.tenantId, runId, step) : false;
-  })) === true;
+      select: { name: true } });
+    return step ? priorIn(tx, actor, runId, step.name) : null;
+  });
 }
 
 // Exact effect dispatcher. Server side only, after the executor has
@@ -196,7 +204,9 @@ export async function dispatchEffect(actor: Actor, assignmentId: string) {
       sessionId: a.session_id, revision: Number(a.revision) };
     const step = await tx.runStep.findFirst({ where: { id: a.step_id, runId: a.run_id, run: { tenantId } },
       select: { stepIndex: true, name: true, input: true } });
-    if (!step || await positionBlocked(tx, tenantId, a.run_id, step)) return null;
+    if (!step) return null;
+    const prior = await priorIn(tx, actor, a.run_id, step.name);
+    if (prior.unknown || prior.succeeded) return null;
     const hash = effectHash(binding, step);
     const effect = await tx.executionEffect.create({ data: { tenantId, assignmentId: a.id, effectHash: hash },
       select: { id: true } });

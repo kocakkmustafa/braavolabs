@@ -383,8 +383,9 @@ function computerFailure(o: ComputerOutcome): string {
     case "unknown": return `Computer ${o.computerId.slice(-12)} did not settle this step in time; its effect is unknown ` +
       "and the step cannot be dispatched again until it settles or the owner abandons it.";
     case "unclaimed": return "No enrolled computer claimed this step in time; nothing was dispatched.";
-    case "blocked": return "An earlier effect of this step is still unknown or already succeeded; nothing was dispatched. " +
-      "The owner can abandon an unknown effect.";
+    case "blocked": return "An earlier computer effect of this run is still unknown; nothing was dispatched. " +
+      "It must settle or the owner must abandon it first.";
+    case "not_running": return "Computer steps run only inside a running run; nothing was dispatched. Retry the run instead.";
     default: return "Computer execution is not available for this run.";
   }
 }
@@ -705,7 +706,9 @@ export async function executeStep(
       if (outcome.status !== "succeeded") throw new Error(computerFailure(outcome));
       const executed = { effectId: outcome.effectId, effectHash: outcome.effectHash, resultHash: outcome.resultHash,
         computer: outcome.computerId.slice(-12) };
-      const reasoning = `Ran on enrolled computer ${executed.computer}; its signed settlement reports success.`;
+      const reasoning = outcome.adopted
+        ? `An earlier attempt already ran on enrolled computer ${executed.computer} and its signed settlement reports success; not run again.`
+        : `Ran on enrolled computer ${executed.computer}; its signed settlement reports success.`;
       if (!await finishOwned({
         status: "COMPLETED", reasoning, output: { executor: executed } as Prisma.InputJsonValue,
         costUsd: priorCostUsd + replayUsd(), completedAt: new Date(), transcript: Prisma.DbNull,

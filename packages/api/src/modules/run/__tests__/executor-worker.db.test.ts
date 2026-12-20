@@ -201,7 +201,7 @@ describe.skipIf(!hasTestDb)("executor worker integration", { timeout: 30_000 }, 
     expect(loopMock).not.toHaveBeenCalled();
   });
 
-  it("an unsettled effect fails the step as unknown and blocks every later attempt of that position until abandoned", async () => {
+  it("an unknown effect fails the step and blocks the whole run until abandoned; a later success is adopted, never rerun", async () => {
     vi.stubEnv("EXECUTOR_SETTLE_WAIT_MS", "800");
     const runId = await newRun();
     const input = { k: "v" };
@@ -215,16 +215,14 @@ describe.skipIf(!hasTestDb)("executor worker integration", { timeout: 30_000 }, 
     expect((await db.executionAssignment.findFirst({ where: { id: assignmentId } }))!.ended).toBe(true);
     expect(await x.readSettlement(actor, work.effectId)).toMatchObject({ status: "unknown" });
 
-    // A retry opens a NEW row at the same position (real executeStep path): it is
-    // claimed and acknowledged, but nothing is dispatched while the effect is unknown.
+    // A retry opens a NEW row (real executeStep path): no offer is made and
+    // nothing is dispatched while an effect of the run is unknown.
     vi.stubEnv("EXECUTOR_CLAIM_WAIT_MS", "500");
-    const retry = step(runId, input);
-    const { assignmentId: blockedAssignment, offer: retryOffer } = await claim(runId);
-    const blocked = await retry;
-    expect(retryOffer.stepId).not.toBe(r.stepId);
+    const blocked = await step(runId, input);
+    expect(blocked.stepId).not.toBe(r.stepId);
     expect(blocked.status).toBe("FAILED");
-    expect(blocked.reasoning).toMatch(/earlier effect of this step is still unknown or already succeeded/);
-    expect(await x.readDispatch(actor, blockedAssignment)).toBeNull();
+    expect(blocked.reasoning).toMatch(/still unknown/);
+    expect(await db.executionEffect.count({ where: { tenantId: seed.tenantId, assignment: { runId } } })).toBe(1);
 
     // Owner abandons the unknown effect; the next attempt is dispatched and completes.
     expect(await x.abandonEffect(actor, work.effectId, { effectHash: work.effectHash })).toMatchObject({ status: "abandoned" });
@@ -237,14 +235,14 @@ describe.skipIf(!hasTestDb)("executor worker integration", { timeout: 30_000 }, 
     await settle(work2, "succeeded", "f".repeat(64));
     expect(await again).toMatchObject({ status: "COMPLETED" });
 
-    // Once that position succeeded, no later attempt is ever dispatched again.
-    vi.stubEnv("EXECUTOR_CLAIM_WAIT_MS", "500");
-    const third = step(runId, input);
-    await claim(runId);
-    expect(await third).toMatchObject({ status: "FAILED" });
+    // Once the step succeeded, a later attempt adopts that success and dispatches nothing.
+    const third = await step(runId, input);
+    expect(third).toMatchObject({ status: "COMPLETED", output: { effectId: work2.effectId, resultHash: "f".repeat(64) } });
+    expect(third.reasoning).toMatch(/not run again/);
+    expect(await db.executionEffect.count({ where: { tenantId: seed.tenantId, assignment: { runId } } })).toBe(2);
   });
 
-  it("a late success after the step gave up still blocks a retry and cannot be abandoned", async () => {
+  it("a late success after the step gave up is adopted by the retry and cannot be abandoned", async () => {
     vi.stubEnv("EXECUTOR_SETTLE_WAIT_MS", "600");
     const runId = await newRun();
     const running = step(runId, {});
@@ -253,10 +251,8 @@ describe.skipIf(!hasTestDb)("executor worker integration", { timeout: 30_000 }, 
     expect((await running).status).toBe("FAILED");
     expect(await settle(work, "succeeded", "1".repeat(64))).toMatchObject({ status: "settled", outcome: "succeeded" });
     expect(await x.abandonEffect(actor, work.effectId, { effectHash: work.effectHash })).toBeNull();
-    vi.stubEnv("EXECUTOR_CLAIM_WAIT_MS", "500");
-    const retry = step(runId, {});
-    await claim(runId);
-    expect((await retry).reasoning).toMatch(/already succeeded/);
+    const retry = await step(runId, {});
+    expect(retry).toMatchObject({ status: "COMPLETED", output: { effectId: work.effectId, resultHash: "1".repeat(64) } });
   });
 
   it("the stored definition decides: a caller that drops config never runs the step on the server", async () => {
@@ -269,7 +265,7 @@ describe.skipIf(!hasTestDb)("executor worker integration", { timeout: 30_000 }, 
     expect(loopMock).not.toHaveBeenCalled();
   });
 
-  it("pause or cancel while waiting parks the step PENDING; a replaced attempt is a lost claim", async () => {
+  it("pause or cancel while waiting parks the step PENDING; a finished run fails at once; a replaced attempt is lost", async () => {
     const runId = await newRun();
     const running = step(runId, {});
     const { assignmentId, offer } = await claim(runId);
@@ -280,6 +276,12 @@ describe.skipIf(!hasTestDb)("executor worker integration", { timeout: 30_000 }, 
     const row = (await db.runStep.findFirst({ where: { id: offer.stepId } }))!;
     expect(row.status).toBe("PENDING");
     expect(row.reasoning).toMatch(/left RUNNING/);
+
+    const finished = await newRun();
+    await db.run.update({ where: { id: finished }, data: { status: "FAILED" } });
+    const rerun = await step(finished, {});
+    expect(rerun.status).toBe("FAILED");
+    expect(rerun.reasoning).toMatch(/Retry the run instead/);
 
     const run2 = await newRun();
     const running2 = step(run2, {});

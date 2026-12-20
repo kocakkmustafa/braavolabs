@@ -149,23 +149,32 @@ usual, then `runStepOnComputer` (`executor-worker.ts`):
 3. `succeeded`: the step is COMPLETED with output
    `{executor:{effectId, effectHash, resultHash, computer}}` (the last 12
    characters of the computer id), no model cost; `failed`, `unclaimed`,
-   `blocked`, `unknown` or contract off: the step is FAILED with a plain
+   `blocked`, `not_running`, `unknown` or contract off: the step is FAILED with a plain
    reason; run paused or cancelled while waiting: the step goes back to
    PENDING (INTERRUPTED, audit `executor.step_interrupted`); attempt replaced:
    the claim is lost and nothing is written. Transient database errors while
-   waiting are retried until the deadline. Waits are capped at 4 min (claim)
-   and 10 min (settle) so the run heartbeat never goes stale.
+   waiting are retried until the deadline. Waits are capped at 4 min (claim),
+   10 min (settle) and 10 s (poll) so the run heartbeat never goes stale.
 
 Whether a step runs on a computer is decided by the passed definition OR the
 stored pipeline definition at that position (runner order, same name), so a
 caller that drops `config` (for example a rerun) can never run it on the
 server. Offers use the same order and name match.
 
-**One effect per step position.** A retry, resume or recovery opens a new
-`run_steps` row at the same position. Dispatch is refused for every attempt
-of a position while an earlier effect there is unknown, and for good once one
-succeeded (also a late success after the step gave up). Failed and abandoned
-effects do not block. The worker reports `blocked` with a plain reason.
+**One effect per step.** A retry, resume or recovery opens a new `run_steps`
+row, and a pipeline edit can move a step, so the rule does not key on the row
+or the position:
+
+- while any effect of the run is unknown, nothing in that run is offered or
+  dispatched (the worker reports `blocked`);
+- once an effect of a step with the same name in the run succeeded (also a
+  late success after the step gave up, or after a pause), every later attempt
+  adopts that settled success (COMPLETED, "not run again") and dispatches
+  nothing;
+- failed and owner-abandoned effects do not block.
+
+A run that is not RUNNING when the attempt begins (for example a rerun of a
+finished run) fails at once with "Retry the run instead".
 
 ## Owner abandon
 
@@ -221,7 +230,8 @@ grant, MOB-05, OTO-06, EK2-04, BIL-02) bind their own grant to `effectId` and
   key is enrolled elsewhere (needs the private key).
 - Deleting the user, run or step cascades credentials, assignments and
   effects: the evidence goes, and with it the position block.
-- Two attempts of the same step position live at the same instant are not
+- Renaming a step lifts its success block (the rule keys on run and name).
+- Two attempts of the same step live at the same instant are not
   serialized against each other (the runner opens a new row only after the
   previous one stopped running).
 - The work snapshot is the step row's current input; it is the dispatched
