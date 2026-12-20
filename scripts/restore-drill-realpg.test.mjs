@@ -160,6 +160,10 @@ function harness(opts = {}) {
     'done',
     'case "$*" in',
     '  "sh -c ls -1 /backups/"*) echo /backups/aicos_prod_20261202-030000.sql.gz; exit 0;;',
+    // rehearse: the fresh dump (the fixture stands in for it), its hash prefix and the off-site step
+    '  "timeout 600 sh -c set -e; set -o pipefail;"*pg_dump*) echo /backups/aicos_prod_20261221-010000.sql.gz; exit 0;;',
+    '  "sh -c sha256sum "*) echo 0123456789abcdef; exit 0;;',
+    '  "sh -c if [ -n "*BACKUP_S3_BUCKET*) echo not-configured; exit 0;;',
     '  "stat -c %s "*) echo $((50 * 1048576)); exit 0;;',
     '  "stat -c %Y "*) echo $((FX_NOW - 5 * 3600)); exit 0;;',
     '  "sh -c pgrep -x pg_dump"*) echo "rc=1"; exit 0;;',
@@ -179,10 +183,10 @@ function harness(opts = {}) {
     REAL_PSQL: pg("psql"), REAL_TIMEOUT: TIMEOUT_BIN, FX_PGPORT: String(port), FX_NOW: String(now),
     ...opts.env,
   };
-  const args = [SCRIPT, "full"];
+  const args = [SCRIPT, opts.mode ?? "full"];
   return {
     dir, env, state,
-    psqlErr: () => (existsSync(join(state, "psql.err")) ? readFileSync(join(state, "psql.err"), "utf8").slice(0, 600) : ""),
+    psqlErr: () => (existsSync(join(state, "psql.err")) ? readFileSync(join(state, "psql.err"), "utf8").slice(-1200) : ""),
     runSync() {
       const t0 = Date.now();
       const r = spawnSync("/bin/bash", args, { encoding: "utf8", env, timeout: 90000 });
@@ -368,4 +372,46 @@ test("real PG: the runbook's manual cleanup lines drop a leftover throw-away dat
     h.cleanup();
     spawnSync(pg("psql"), [...baseArgs(), "-d", "postgres", "-c", "DROP DATABASE IF EXISTS aicos_restore_probe WITH (FORCE)"], { encoding: "utf8" });
   }
+});
+
+test("real PG: rehearse: fresh dump restored, BRA-359 applied/rolled back/re-applied and the restricted role checked on the copy only; dropped; live untouched", SKIP, () => {
+  const read = (p) => readFileSync(join(ROOT, p), "utf8");
+  const fn = read("packages/db/prisma/migrations/20260616000000_tenant_rls/migration.sql").match(/CREATE OR REPLACE FUNCTION current_tenant_id\(\)[\s\S]*?\$\$;/)[0];
+  // the live fixture gets what production has: the tenant function and the users policy (before the dump is taken)
+  sql(fn, "aicos_prod");
+  sql("DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'users') THEN ALTER TABLE users ENABLE ROW LEVEL SECURITY; CREATE POLICY tenant_rls ON users USING (current_tenant_id() IS NULL OR tenant_id = current_tenant_id()); END IF; END $$", "aicos_prod");
+  const d = spawnSync(pg("pg_dump"), ["-h", "127.0.0.1", "-p", String(port), "-U", "postgres", "--no-owner", "--no-acl", "-d", "aicos_prod"], { encoding: "utf8", maxBuffer: 64 << 20 });
+  assert.equal(d.status, 0, d.stderr);
+  liveDumpSql = d.stdout; // the "fresh dump" the rehearsal restores
+  const b64 = (p) => Buffer.from(read(p)).toString("base64");
+  const h = harness({ mode: "rehearse", env: {
+    MIGRATION_SQL_B64: b64("packages/db/prisma/migrations/20261212100000_tenants_delete_policy/migration.sql"),
+    ROLLBACK_SQL_B64: b64("scripts/tenants-delete-policy-rollback.sql"),
+    SETUP_SQL_B64: b64("packages/db/scripts/app-role-setup.sql"),
+  } });
+  const liveBefore = sql("SELECT relrowsecurity || '/' || (SELECT count(*) FROM pg_policies WHERE tablename = 'tenants') || '/' || (SELECT count(*) FROM tenants) FROM pg_class WHERE oid = 'tenants'::regclass", "aicos_prod");
+  try {
+    const r = h.runSync();
+    assert.equal(r.status, 0, r.stdout + r.stderr + h.psqlErr());
+    const out = lines(r);
+    for (const l of ["result: PASS", "run mode: rehearse", "fresh dump taken: yes", "fresh dump name: aicos_prod_20261221-010000.sql.gz", "fresh dump sha256 prefix: 0123456789abcdef",
+      "fresh dump offsite: not-configured", "restore ok: yes", "rehearsal state restored: before", "rehearsal apply state: applied", "rehearsal rollback state: before",
+      "rehearsal reapply state: applied", "rehearsal role setup: yes", "rehearsal role is app: true", "rehearsal unbound tenants all: true", "rehearsal unbound users all: true",
+      "rehearsal unbound delete rows: 0", "rehearsal foreign delete rows: 0", "rehearsal bound users own: true", "rehearsal bound tenants all: true",
+      "rehearsal ledger denied: true", "rehearsal ok: yes", "temp db dropped: yes"]) {
+      assert.ok(out.includes(l), "missing line: " + l + "\n" + r.stdout + h.psqlErr());
+    }
+    assert.equal(dbExists(), "0");
+    assert.equal(sql("SELECT relrowsecurity || '/' || (SELECT count(*) FROM pg_policies WHERE tablename = 'tenants') || '/' || (SELECT count(*) FROM tenants) FROM pg_class WHERE oid = 'tenants'::regclass", "aicos_prod"), liveBefore, "live tenants untouched");
+  } finally { h.cleanup(); }
+});
+
+test("real PG: rehearse without the SQL payload is NOT RUN before anything is created", SKIP, () => {
+  const h = harness({ mode: "rehearse" });
+  try {
+    const r = h.runSync();
+    assert.equal(r.status, 10, r.stdout);
+    assert.ok(lines(r).includes("not run reason: payload-missing"), r.stdout);
+    assert.equal(dbExists(), "0");
+  } finally { h.cleanup(); }
 });
