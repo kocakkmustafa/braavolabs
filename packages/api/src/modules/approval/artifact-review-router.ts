@@ -21,8 +21,11 @@ export function artifactReviewRouter(
   transaction: Parameters<typeof artifactReview>[0],
   protocol: Parameters<typeof artifactReview>[1],
   verified: WeakMap<Request, Parameters<typeof artifactReview>[2]>,
-  transport?: { phone: RequestHandler; owner: RequestHandler; owners: WeakMap<Request, Scope> },
+  transport?: { verified: WeakMap<Request, Parameters<typeof artifactReview>[2]>;
+    phone: RequestHandler; owner: RequestHandler; owners: WeakMap<Request, Scope> },
 ) {
+  // One authority source per route: a transport always supplies its own map.
+  if (transport && transport.verified !== verified) throw new Error("Artifact review transport mismatch");
   const router = Router();
   const bind = (handler?: RequestHandler) => handler ? [handler] : [];
   for (const op of ["preview", "decide"] as const) {

@@ -62,7 +62,7 @@ export function artifactReviewTransport(
         const { tenantId, userId } = device;
         const context = await transaction(async tx => {
           const review = await tx.artifactReview.findFirst({
-            where: { id: approvalId, tenantId, userId, closedAt: null }, select: { runId: true },
+            where: { id: approvalId, tenantId, userId, closedAt: null }, select: { runId: true, refs: true },
           });
           const keys = await tx.deviceCredential.findMany({
             where: { tenantId, userId, phoneSession: device.sessionId, revokedAt: null,
@@ -71,6 +71,14 @@ export function artifactReviewTransport(
           });
           if (!review || keys.length !== 1 || keys[0].sessionId === device.sessionId) return null;
           const [{ sessionId, deviceId, keyId }] = keys;
+          // The review must belong to this exact origin and phone before the
+          // producer runs or the run is locked. #638 repeats the check.
+          const refs = review.refs as { sessionRef?: unknown; phoneSessionRef?: unknown } | null;
+          if (typeof refs?.sessionRef !== "string" || typeof refs.phoneSessionRef !== "string" ||
+              await tx.reviewSubject.count({ where: { tenantId, userId, domain: "session", OR: [
+                { subject: sessionId, ref: refs.sessionRef },
+                { subject: device.sessionId, ref: refs.phoneSessionRef },
+              ] } }) !== 2) return null;
           const run = Object.freeze({ tenantId, userId, runId: review.runId, sessionId });
           return {
             origin: { tenantId, userId, sessionId }, phone: { ...device },

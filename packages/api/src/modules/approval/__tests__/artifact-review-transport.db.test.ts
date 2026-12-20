@@ -86,6 +86,7 @@ describe.skipIf(!hasTestDb)("KOD-07 artifact review transport and committed read
       calls.push(scope);
       return current;
     });
+    expect(() => artifactReviewRouter(transaction, signed, new WeakMap(), transport)).toThrow(/mismatch/);
     const router = artifactReviewRouter(transaction, signed, transport.verified, transport);
     const route = (op: string) => router.stack.find((l: any) => l.route?.path === "/" + op)!.route!.stack;
     async function invoke(op: string, body: unknown, handle?: string, auth = { userId, tenantId }) {
@@ -99,6 +100,15 @@ describe.skipIf(!hasTestDb)("KOD-07 artifact review transport and committed read
       expect(res.set).toHaveBeenCalledWith("Cache-Control", "private, no-store");
       expect(transport.verified.has(req) || transport.owners.has(req)).toBe(false);
       return res.json.mock.calls[0][0];
+    }
+    // Run only the binder, so a denial is attributed to the transport itself.
+    async function binds(approvalId: string, handle: string) {
+      const req = { auth: { userId, tenantId }, body: { approvalId } } as Request;
+      handles.set(req, handle);
+      await new Promise<void>(resolve => route("preview").at(-2)!.handle(req, {}, () => resolve()));
+      const bound = transport.verified.has(req);
+      transport.verified.delete(req);
+      return bound;
     }
     const origin = { origin: p.owner, phone: p.phone, binding: p.binding, runId: run.id,
       currentClearedDraft: async () => current };
@@ -116,6 +126,12 @@ describe.skipIf(!hasTestDb)("KOD-07 artifact review transport and committed read
     vi.stubEnv("ARTIFACT_REVIEW", "false");
     expect(await invoke("preview", { approvalId: id }, p.phoneHandle)).toEqual(denied);
     vi.stubEnv("ARTIFACT_REVIEW", "true");
+    // Another live pairing of the same account cannot reach this review,
+    // and the producer never runs for it.
+    const q = await paired();
+    expect(await invoke("preview", { approvalId: id }, q.phoneHandle)).toEqual(denied);
+    expect(await binds(id, q.phoneHandle)).toBe(false);
+    expect(await binds(id, p.phoneHandle)).toBe(true);
     expect(calls).toHaveLength(0);
 
     const preview = await invoke("preview", { approvalId: id }, p.phoneHandle);
@@ -135,7 +151,7 @@ describe.skipIf(!hasTestDb)("KOD-07 artifact review transport and committed read
     };
     const confirmation = { version: "artifact-review.v1", complete: true, revision: preview.revision,
       digest: preview.digest, decision: "APPROVED", envelope: await sign("APPROVED") };
-    // Body-supplied authority is ignored: the stored credential decides.
+    // Unknown body fields are rejected outright; authority never comes from the body.
     expect(await invoke("decide", { approvalId: id, confirmation, sessionId: randomUUID() }, p.phoneHandle)).toEqual(denied);
     const receipt = await invoke("decide", { approvalId: id, confirmation }, p.phoneHandle);
     expect(receipt).toMatchObject({ decision: "APPROVED", receiptRef: expect.any(String) });
@@ -148,8 +164,8 @@ describe.skipIf(!hasTestDb)("KOD-07 artifact review transport and committed read
     expect(JSON.stringify(outcome)).not.toContain("Complete plan");
     expect((await db.run.findUniqueOrThrow({ where: { id: run.id } })).status).toBe("WAITING_APPROVAL");
 
-    // Another origin of the same account cannot read this outcome.
-    const q = await paired();
+    // Another origin of the same account cannot decide or read this outcome.
+    expect(await invoke("decide", { approvalId: id, confirmation }, q.phoneHandle)).toEqual(denied);
     expect(await invoke("outcome", { approvalId: id }, q.ownerHandle)).toEqual(denied);
     await runWithTenant(other, async () => {
       expect(await invoke("outcome", { approvalId: id }, p.ownerHandle, { userId, tenantId: other })).toEqual(denied);
@@ -170,18 +186,22 @@ describe.skipIf(!hasTestDb)("KOD-07 artifact review transport and committed read
     expect(await invoke("outcome", { approvalId: id }, p.ownerHandle)).toEqual(denied);
 
     // A revoked key or a second enrolled key on the phone session binds nothing.
+    expect(await invoke("preview", { approvalId: latest }, p.phoneHandle)).toMatchObject({ kind: "SPEC" });
     await db.deviceCredential.updateMany({ where: { publicKey: p.publicKey }, data: { revokedAt: new Date() } });
+    expect(await binds(latest, p.phoneHandle)).toBe(false);
     expect(await invoke("preview", { approvalId: latest }, p.phoneHandle)).toEqual(denied);
     const r = await paired();
     const second = await db.run.create({ data: { tenantId, pipelineId, status: "WAITING_APPROVAL", ownerUserId: userId } });
     const fresh = artifactReview(transaction, signed, { ...origin, origin: r.owner, phone: r.phone, binding: r.binding, runId: second.id });
     current = draft("PLAN", "Fresh pairing");
     const third = (await fresh.publish(null))!;
+    expect(await binds(third, r.phoneHandle)).toBe(true);
     expect(await invoke("preview", { approvalId: third }, r.phoneHandle)).toMatchObject({ kind: "PLAN" });
     await db.deviceCredential.create({ data: { tenantId, userId, publicKey: "04" + createHash("sha512").update(randomUUID()).digest("hex"),
       sessionId: r.owner.sessionId, phoneSession: r.phone.sessionId, deviceId: randomUUID(), keyId: randomUUID(),
       challengeHash: createHash("sha256").update(randomUUID()).digest("hex"), authorizedAt: new Date(Date.now() - 4000),
       validUntil: new Date(Date.now() + 110000), enrolledAt: new Date(Date.now() - 3000), delegationId: randomUUID() } });
+    expect(await binds(third, r.phoneHandle)).toBe(false);
     expect(await invoke("preview", { approvalId: third }, r.phoneHandle)).toEqual(denied);
   }), 30000);
 });
