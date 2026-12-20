@@ -1,0 +1,68 @@
+// BRA-504 / ONY-09. Binds the process-wide fetch to the egress rule source.
+//
+// Most outbound clients (research search APIs, GitHub SSO, voice, media, paid
+// tools, push, email, store billing, the Gemini client) call the global fetch.
+// installEgressGuard wraps it once at process start. With EGRESS_RULES_ENFORCE
+// off (default) the wrapper passes every call through unchanged. With it on,
+// a request leaves only if its URL and method match a rule in egress-rules.ts;
+// anything else, including a non-HTTPS scheme or an unparseable URL, is refused
+// before a socket opens, and redirects are refused so a rule destination cannot
+// bounce the request elsewhere. safeExternalFetch (lib/ssrf.ts) applies the same
+// check on its own transport. Clients with their own HTTP stack (Anthropic SDK,
+// google-auth-library, jose remote JWKS) stay outside: see egress-rules.md.
+
+import { egressRulesEnforced, guardedDestinationAllowed } from "./egress-rules";
+
+export class EgressDeniedError extends Error {
+  constructor() {
+    super("Destination denied by egress rules");
+    this.name = "EgressDeniedError";
+  }
+}
+
+const ORIGINAL = Symbol.for("braavo.egressGuard.original");
+
+type FetchFn = typeof globalThis.fetch;
+
+function requestTarget(input: unknown): { url: unknown; method: unknown } {
+  if (typeof Request !== "undefined" && input instanceof Request) {
+    return { url: input.url, method: input.method };
+  }
+  if (input instanceof URL) return { url: input.href, method: undefined };
+  return { url: typeof input === "string" ? input : undefined, method: undefined };
+}
+
+/** Throws EgressDeniedError when enforcement is on and the request has no rule. */
+export function assertEgressAllowed(input: unknown, init?: RequestInit): void {
+  if (!egressRulesEnforced()) return;
+  const { url, method } = requestTarget(input);
+  if (!guardedDestinationAllowed(url, init?.method ?? method ?? "GET")) throw new EgressDeniedError();
+}
+
+/** Wraps a fetch implementation with the rule check. Exported for tests. */
+export function guardFetch(original: FetchFn): FetchFn {
+  const existing = (original as unknown as Record<symbol, unknown>)[ORIGINAL];
+  if (existing) return original;
+  const guarded = function (this: unknown, input: Parameters<FetchFn>[0], init?: RequestInit) {
+    if (!egressRulesEnforced()) return original.call(this, input, init);
+    try {
+      assertEgressAllowed(input, init);
+    } catch (err) {
+      return Promise.reject(err);
+    }
+    return original.call(this, input, { ...init, redirect: "error" });
+  } as FetchFn;
+  Object.defineProperty(guarded, ORIGINAL, { value: original });
+  return guarded;
+}
+
+/** Idempotent. Called once at the top of each process entry point. */
+export function installEgressGuard(): void {
+  if (typeof globalThis.fetch !== "function") return;
+  globalThis.fetch = guardFetch(globalThis.fetch);
+}
+
+export function egressGuardInstalled(): boolean {
+  return typeof globalThis.fetch === "function" &&
+    Boolean((globalThis.fetch as unknown as Record<symbol, unknown>)[ORIGINAL]);
+}

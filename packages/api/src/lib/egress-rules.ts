@@ -66,3 +66,136 @@ export function egressRuleFor(purpose: EgressPurpose, target: unknown, method: u
   if (typeof target !== "string" || typeof method !== "string") return undefined;
   return RULES.find(r => r.url === target && r.method === method && r.purposes.includes(purpose));
 }
+
+// ── Service rules: fixed provider destinations of the other outbound clients ──
+//
+// LLM, research, SSO, voice, media, push, email and billing clients call fixed
+// provider APIs whose paths carry ids, models or query parameters, so these
+// rules match an exact origin plus a path prefix and a method set. Like the
+// exact rules above they are server-owned code: nothing a tenant, connector,
+// model or argument supplies can add one. Tenant-chosen destinations (custom
+// OpenAI-compatible base URLs, SSO issuers, external adapter base URLs,
+// connector OAuth token and revoke endpoints, credential-free MCP discovery,
+// research page fetches, custom voice endpoints) have no rule on purpose: with
+// EGRESS_RULES_ENFORCE on they are denied (fail closed) until a provisioning
+// path for per-tenant rules exists (separate, see egress-rules.md).
+
+export type ServiceEgressPurpose =
+  | "llm" | "research" | "sso" | "voice" | "media" | "push" | "email" | "billing";
+
+export interface ServiceEgressRule {
+  readonly id: string;
+  readonly purpose: ServiceEgressPurpose;
+  readonly origin: string;
+  readonly pathPrefix: string;
+  readonly methods: readonly ("GET" | "POST")[];
+  readonly providerProof: "none";
+}
+
+const UNSAFE_PATH = /%2f|%5c|%2e|\\/i;
+
+/** Validates one service rule. Exported only so the load-time checks are testable. */
+export function defineServiceEgressRule(spec: ServiceEgressRule): ServiceEgressRule {
+  const origin = new URL(spec.origin);
+  if (origin.origin !== spec.origin || origin.protocol !== "https:" || origin.port !== "" ||
+      !spec.pathPrefix.startsWith("/") || spec.pathPrefix.length < 2 || spec.pathPrefix.endsWith("/") ||
+      /[?#]/.test(spec.pathPrefix) || UNSAFE_PATH.test(spec.pathPrefix) ||
+      spec.pathPrefix.split("/").some(s => s === "." || s === "..") ||
+      new URL(spec.pathPrefix, spec.origin).pathname !== spec.pathPrefix ||
+      spec.methods.length === 0) {
+    throw new Error(`Invalid service egress rule ${spec.id}`);
+  }
+  return Object.freeze({ ...spec, methods: Object.freeze([...spec.methods]) });
+}
+
+const svc = (id: string, purpose: ServiceEgressPurpose, origin: string, pathPrefix: string,
+  methods: readonly ("GET" | "POST")[]) =>
+  defineServiceEgressRule({ id, purpose, origin, pathPrefix, methods, providerProof: "none" });
+
+const SERVICE_RULES: readonly ServiceEgressRule[] = Object.freeze([
+  // LLM providers (services/ai-client.ts defaults, settings/provider-models.ts listing).
+  svc("llm.anthropic", "llm", "https://api.anthropic.com", "/v1", ["GET", "POST"]),
+  svc("llm.openai", "llm", "https://api.openai.com", "/v1", ["GET", "POST"]),
+  svc("llm.mistral", "llm", "https://api.mistral.ai", "/v1", ["GET", "POST"]),
+  svc("llm.groq", "llm", "https://api.groq.com", "/openai/v1", ["GET", "POST"]),
+  svc("llm.openrouter", "llm", "https://openrouter.ai", "/api/v1", ["GET", "POST"]),
+  svc("llm.deepseek", "llm", "https://api.deepseek.com", "/v1", ["GET", "POST"]),
+  svc("llm.kimi", "llm", "https://api.moonshot.ai", "/v1", ["GET", "POST"]),
+  svc("llm.qwen", "llm", "https://dashscope-intl.aliyuncs.com", "/compatible-mode/v1", ["GET", "POST"]),
+  svc("llm.cerebras", "llm", "https://api.cerebras.ai", "/v1", ["GET", "POST"]),
+  svc("llm.zhipu", "llm", "https://api.z.ai", "/api/paas/v4", ["GET", "POST"]),
+  svc("llm.gemini", "llm", "https://generativelanguage.googleapis.com", "/v1beta/models", ["GET", "POST"]),
+  // Research search APIs (modules/research/research.service.ts).
+  svc("research.tavily", "research", "https://api.tavily.com", "/search", ["POST"]),
+  svc("research.serper", "research", "https://google.serper.dev", "/search", ["POST"]),
+  svc("research.brave", "research", "https://api.search.brave.com", "/res/v1/web/search", ["GET"]),
+  // Platform SSO (modules/auth/auth.service.ts GitHub sign-in).
+  svc("sso.github.token", "sso", "https://github.com", "/login/oauth/access_token", ["POST"]),
+  svc("sso.github.user", "sso", "https://api.github.com", "/user", ["GET"]),
+  // Voice providers (modules/voice/providers).
+  svc("voice.vapi", "voice", "https://api.vapi.ai", "/call", ["POST"]),
+  svc("voice.retell", "voice", "https://api.retellai.com", "/create-phone-call", ["POST"]),
+  // Media and paid tools (modules/media, modules/agent/registry.ts).
+  svc("media.fal", "media", "https://fal.run", "/fal-ai", ["POST"]),
+  svc("media.google-tts", "media", "https://texttospeech.googleapis.com", "/v1/text:synthesize", ["POST"]),
+  svc("media.elevenlabs", "media", "https://api.elevenlabs.io", "/v1/text-to-speech", ["POST"]),
+  svc("media.runway", "media", "https://api.dev.runwayml.com", "/v1/image_to_video", ["POST"]),
+  // Push and email.
+  svc("push.expo", "push", "https://exp.host", "/--/api/v2/push", ["POST"]),
+  svc("email.sendgrid", "email", "https://api.sendgrid.com", "/v3/mail/send", ["POST"]),
+  // Store billing verification (modules/billing/iap).
+  svc("billing.apple", "billing", "https://api.storekit.itunes.apple.com", "/inApps/v1", ["GET"]),
+  svc("billing.apple-sandbox", "billing", "https://api.storekit-sandbox.itunes.apple.com", "/inApps/v1", ["GET"]),
+  svc("billing.apple-receipt", "billing", "https://buy.itunes.apple.com", "/verifyReceipt", ["POST"]),
+  svc("billing.apple-receipt-sandbox", "billing", "https://sandbox.itunes.apple.com", "/verifyReceipt", ["POST"]),
+  svc("billing.google", "billing", "https://androidpublisher.googleapis.com", "/androidpublisher/v3", ["GET", "POST"]),
+]);
+
+if (new Set(SERVICE_RULES.map(r => r.id)).size !== SERVICE_RULES.length ||
+    SERVICE_RULES.some(r => RULES.some(e => e.id === r.id))) {
+  throw new Error("Duplicate egress rule");
+}
+
+export function serviceEgressRules(): readonly ServiceEgressRule[] {
+  return SERVICE_RULES;
+}
+
+/** Origin + path-prefix + method match. Undefined means the request is denied. */
+export function serviceEgressRuleFor(target: unknown, method: unknown): ServiceEgressRule | undefined {
+  if (typeof method !== "string") return undefined;
+  let url: URL;
+  try {
+    if (typeof target !== "string" && !(target instanceof URL)) return undefined;
+    url = new URL(typeof target === "string" ? target : target.href);
+  } catch {
+    return undefined;
+  }
+  if (url.protocol !== "https:" || url.username || url.password || url.port !== "") return undefined;
+  const raw = typeof target === "string" ? target : target instanceof URL ? target.href : "";
+  // A raw backslash, encoded separator or encoded dot could be re-normalized by
+  // the provider into a sibling path; refuse instead of guessing.
+  const rawPath = raw.replace(/^[a-z]+:\/\/[^/]*/i, "").split(/[?#]/)[0] ?? "";
+  if (UNSAFE_PATH.test(rawPath) || UNSAFE_PATH.test(url.pathname)) return undefined;
+  const m = method.toUpperCase();
+  return SERVICE_RULES.find(r => r.origin === url.origin &&
+    (url.pathname === r.pathPrefix || url.pathname.startsWith(`${r.pathPrefix}/`)) &&
+    (r.methods as readonly string[]).includes(m));
+}
+
+/** EGRESS_RULES_ENFORCE, read per call so a runtime toggle applies at once. Default OFF. */
+export function egressRulesEnforced(): boolean {
+  return process.env.EGRESS_RULES_ENFORCE === "true";
+}
+
+/**
+ * Whether an outbound request may leave under EGRESS_RULES_ENFORCE: an exact
+ * rule (any purpose; egressFetch still checks the purpose) or a service rule.
+ */
+export function guardedDestinationAllowed(target: unknown, method: unknown): boolean {
+  const m = typeof method === "string" ? method.toUpperCase() : undefined;
+  if (!m) return false;
+  const href = typeof target === "string" ? target : target instanceof URL ? target.href : undefined;
+  if (href === undefined) return false;
+  if (RULES.some(r => r.url === href && r.method === m)) return true;
+  return serviceEgressRuleFor(target, m) !== undefined;
+}

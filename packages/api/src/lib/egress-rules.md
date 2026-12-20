@@ -26,22 +26,48 @@ than a rule destination can be discovered, installed with a live probe or
 refreshed. Cleartext `http://` with credentials keeps the "HTTPS is required"
 refusal before DNS.
 
-## Outside the rule source (unchanged, recorded)
+## Other outbound clients (EGRESS_RULES_ENFORCE, default OFF)
 
-- MCP discovery without an auth header or query string: SSRF guard only (fresh
-  validation, same-origin redirects). The rule source does not cover a secret
-  placed in the URL path by a connector publisher; such a URL is treated as
-  credential-free.
-- Legacy mode with `MCP_RUN_AUTHORITY` off: SSRF guard only.
-- OAuth token refresh and upstream revoke (`oauth-refresh.ts`,
-  `connector-lifecycle.ts`): SSRF guard and same-site check. OAuth2 installs
-  cannot be pinned.
-- Other outbound clients (LLM providers, research, SSO, voice, external
-  adapters) and OS-level egress of the host.
+The rule source also holds service rules: a fixed provider origin, a path
+prefix matched on a segment boundary and a method set, for the LLM providers,
+research search APIs, platform GitHub sign-in, voice, media and paid tools,
+push, email and store billing. `guardedDestinationAllowed` accepts an exact
+rule (above) or a service rule and nothing else. Encoded or backslash path
+separators and dot segments, explicit ports, credentials and non-HTTPS schemes
+never match.
+
+With `EGRESS_RULES_ENFORCE=true` (read per call, so a toggle applies at once):
+
+| Transport | Binding |
+|---|---|
+| Global `fetch` (research search, GitHub SSO, voice, media, paid tools, push, email, billing, Gemini) | `installEgressGuard()` runs first in `index.ts` and `worker.ts`. A request without a rule is refused before any socket; a rule match is sent with `redirect: "error"`. |
+| `safeExternalFetch` (credential-free MCP discovery, OAuth token refresh, upstream revoke, SSO, external adapters, custom voice, research page reads, OpenAI-compatible clients, provider model listing) | The entry URL and every redirect hop must match a rule, checked before DNS. A request with `requireLocalDestination` (local models) is local, not external, and is not bound. |
+
+With the flag off both transports behave exactly as before.
+
+Intended side effect when ON, fail closed: every tenant-chosen destination
+(custom OpenAI-compatible base URLs, SSO issuers, external adapter base URLs,
+connector OAuth token and revoke endpoints, credential-free MCP discovery,
+research page reads, custom voice endpoints) is refused, because no
+server-owned rule names it. Turning the flag on in production therefore needs a
+trusted way to provision per-tenant rules first (not built; separate).
+
+## Outside the rule source (recorded)
+
+- Clients with their own HTTP stack: the Anthropic SDK (`node-fetch` with its
+  own agent, `services/ai-client.ts`, owned by MAL-01), `google-auth-library`
+  (Google sign-in and Play billing tokens, `gaxios` with `node-fetch`) and
+  `jose` remote JWKS (Apple sign-in keys). Their destinations have service
+  rules, but the transport does not consult them yet.
+- Legacy MCP mode with `MCP_RUN_AUTHORITY` off and `EGRESS_RULES_ENFORCE` off:
+  SSRF guard only. A secret placed in a URL path by a connector publisher is
+  still treated as credential-free.
+- Observability exporters (Sentry, OpenTelemetry) and OS-level egress of the
+  host.
 
 ## Provider coverage is separate
 
-Every rule has `providerProof: "none"`. A rule states where a guarded call may
+Every rule, exact or service, has `providerProof: "none"`. A rule states where a guarded call may
 go, never that the provider behind it was verified. Real provider proof (live
 GitHub identity and MCP behaviour, trusted provisioning of the provider
 account) is a separate gate recorded with a date outside this code. Tests use

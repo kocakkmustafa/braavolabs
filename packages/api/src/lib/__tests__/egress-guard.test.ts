@@ -1,0 +1,222 @@
+/**
+ * BRA-504 / ONY-09 — the other outbound clients, credential-free discovery and
+ * OAuth refresh/revoke are bound to the same egress rule source, fail closed
+ * under EGRESS_RULES_ENFORCE (default OFF). Mocked transports only.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { EventEmitter } from "node:events";
+
+const dns = vi.hoisted(() => ({ lookup: vi.fn() }));
+vi.mock("node:dns/promises", () => ({ lookup: dns.lookup }));
+const https = vi.hoisted(() => ({ request: vi.fn() }));
+vi.mock("node:https", () => ({ request: https.request }));
+const http = vi.hoisted(() => ({ request: vi.fn() }));
+vi.mock("node:http", () => ({ request: http.request }));
+vi.mock("../logger", () => ({ logger: { warn: vi.fn(), info: vi.fn(), error: vi.fn() } }));
+
+import { EgressDeniedError, assertEgressAllowed, egressGuardInstalled, guardFetch, installEgressGuard } from "../egress-guard";
+import { defineServiceEgressRule, egressRulesEnforced, guardedDestinationAllowed, serviceEgressRuleFor, serviceEgressRules } from "../egress-rules";
+import { safeExternalFetch, SsrfError } from "../ssrf";
+
+const saved = process.env.EGRESS_RULES_ENFORCE;
+beforeEach(() => { delete process.env.EGRESS_RULES_ENFORCE; });
+afterEach(() => {
+  if (saved === undefined) delete process.env.EGRESS_RULES_ENFORCE; else process.env.EGRESS_RULES_ENFORCE = saved;
+  dns.lookup.mockReset();
+  https.request.mockReset();
+  http.request.mockReset();
+});
+
+function mockHttps(responses: Array<{ status: number; headers?: Record<string, string>; body?: string }>) {
+  const seen: Array<Record<string, any>> = [];
+  const queue = [...responses];
+  https.request.mockImplementation((options, callback) => {
+    const request = new EventEmitter() as EventEmitter & { end: (b?: unknown) => void; destroy: () => void };
+    request.destroy = vi.fn();
+    request.end = () => {
+      seen.push(options);
+      const r = queue.shift();
+      if (!r) throw new Error("no response configured");
+      const message = new EventEmitter() as EventEmitter & Record<string, any>;
+      message.rawHeaders = Object.entries(r.headers ?? {}).flatMap(([k, v]) => [k, v]);
+      message.statusCode = r.status;
+      message.statusMessage = "TEST";
+      message.destroy = vi.fn();
+      callback(message);
+      queueMicrotask(() => {
+        if (r.body !== undefined) message.emit("data", Buffer.from(r.body));
+        message.emit("end");
+      });
+    };
+    return request;
+  });
+  return seen;
+}
+
+describe("service egress rules", () => {
+  it("are frozen, canonical HTTPS origins with clean path prefixes and no live proof", () => {
+    const rules = serviceEgressRules();
+    expect(Object.isFrozen(rules)).toBe(true);
+    expect(new Set(rules.map(r => r.providerProof))).toEqual(new Set(["none"]));
+    for (const r of rules) {
+      expect(Object.isFrozen(r)).toBe(true);
+      expect(new URL(r.origin).origin).toBe(r.origin);
+      expect(r.origin.startsWith("https://")).toBe(true);
+    }
+    expect(new Set(rules.map(r => r.purpose))).toEqual(
+      new Set(["llm", "research", "sso", "voice", "media", "push", "email", "billing"]));
+  });
+
+  it("rejects malformed rules at load", () => {
+    const ok = { id: "x", purpose: "llm" as const, origin: "https://a.example", pathPrefix: "/v1", methods: ["POST" as const], providerProof: "none" as const };
+    expect(defineServiceEgressRule(ok).id).toBe("x");
+    for (const bad of [
+      { origin: "http://a.example" }, { origin: "https://a.example:8443" }, { origin: "https://a.example/" },
+      { pathPrefix: "v1" }, { pathPrefix: "/" }, { pathPrefix: "/v1/" }, { pathPrefix: "/v1?x" },
+      { pathPrefix: "/a/../v1" }, { pathPrefix: "/a%2fb" }, { methods: [] },
+    ]) {
+      expect(() => defineServiceEgressRule({ ...ok, ...bad } as never)).toThrow(/Invalid service egress rule/);
+    }
+  });
+
+  it("match origin, path prefix on a segment boundary and method", () => {
+    expect(serviceEgressRuleFor("https://api.openai.com/v1/chat/completions", "POST")?.id).toBe("llm.openai");
+    expect(serviceEgressRuleFor("https://api.search.brave.com/res/v1/web/search?q=x", "GET")?.id).toBe("research.brave");
+    expect(serviceEgressRuleFor(new URL("https://generativelanguage.googleapis.com/v1beta/models/g:generateContent"), "post")?.id).toBe("llm.gemini");
+    expect(serviceEgressRuleFor("https://api.github.com/user/emails", "GET")?.id).toBe("sso.github.user");
+    for (const [url, method] of [
+      ["https://api.openai.com/v1x/chat", "POST"],
+      ["https://api.openai.com/v2/chat", "POST"],
+      ["http://api.openai.com/v1/chat", "POST"],
+      ["https://api.openai.com:8443/v1/chat", "POST"],
+      ["https://u:p@api.openai.com/v1/chat", "POST"],
+      ["https://api.openai.com.evil.example/v1/chat", "POST"],
+      ["https://api.openai.com/v1/..%2Fadmin", "POST"],
+      ["https://api.openai.com/v1/%2e%2e/admin", "POST"],
+      ["https://api.openai.com/v1\\..\\admin", "POST"],
+      ["https://api.tavily.com/search", "GET"],
+      ["https://api.github.com/users/x", "GET"],
+      ["https://api.githubcopilot.com/mcp/", "POST"],
+      ["not a url", "GET"],
+      [undefined, "GET"],
+      ["https://api.openai.com/v1/chat", undefined],
+    ] as const) {
+      expect(serviceEgressRuleFor(url, method), `${String(url)} ${String(method)}`).toBeUndefined();
+    }
+  });
+
+  it("guardedDestinationAllowed keeps exact rules exact and adds service rules", () => {
+    expect(guardedDestinationAllowed("https://api.githubcopilot.com/mcp/", "POST")).toBe(true);
+    expect(guardedDestinationAllowed("https://api.githubcopilot.com/mcp/x", "POST")).toBe(false);
+    expect(guardedDestinationAllowed("https://api.anthropic.com/v1/messages", "POST")).toBe(true);
+    expect(guardedDestinationAllowed("https://tenant-sso.example/token", "POST")).toBe(false);
+    expect(guardedDestinationAllowed("https://api.anthropic.com/v1/messages", 1)).toBe(false);
+  });
+
+  it("enforcement is OFF unless the flag is exactly true", () => {
+    expect(egressRulesEnforced()).toBe(false);
+    for (const v of ["1", "TRUE", "yes", ""]) {
+      process.env.EGRESS_RULES_ENFORCE = v;
+      expect(egressRulesEnforced()).toBe(false);
+    }
+    process.env.EGRESS_RULES_ENFORCE = "true";
+    expect(egressRulesEnforced()).toBe(true);
+  });
+});
+
+describe("global fetch guard", () => {
+  it("passes every call through unchanged while the flag is OFF", async () => {
+    const inner = vi.fn(async () => new Response("ok"));
+    const guarded = guardFetch(inner as unknown as typeof fetch);
+    const init = { method: "POST", redirect: "follow" as const };
+    await guarded("https://anywhere.example/x", init);
+    expect(inner).toHaveBeenCalledWith("https://anywhere.example/x", init);
+  });
+
+  it("refuses an unruled destination before any call and forbids redirects on a rule match", async () => {
+    process.env.EGRESS_RULES_ENFORCE = "true";
+    const inner = vi.fn(async () => new Response("ok"));
+    const guarded = guardFetch(inner as unknown as typeof fetch);
+    for (const [input, init] of [
+      ["https://tenant-adapter.example/hook", { method: "POST" }],
+      ["http://api.tavily.com/search", { method: "POST" }],
+      ["data:text/plain,hi", undefined],
+      [new Request("https://api.tavily.com/search", { method: "GET" }), undefined],
+      ["https://api.tavily.com/search", undefined],
+    ] as const) {
+      await expect(guarded(input as never, init as never)).rejects.toBeInstanceOf(EgressDeniedError);
+    }
+    expect(inner).not.toHaveBeenCalled();
+    await guarded("https://api.tavily.com/search", { method: "POST", redirect: "follow" });
+    expect(inner).toHaveBeenCalledWith("https://api.tavily.com/search", { method: "POST", redirect: "error" });
+    await guarded(new Request("https://api.vapi.ai/call", { method: "POST" }));
+    expect(inner).toHaveBeenLastCalledWith(expect.any(Request), { redirect: "error" });
+  });
+
+  it("assertEgressAllowed is a no-op OFF and fail-closed ON", () => {
+    expect(() => assertEgressAllowed("https://x.example/")).not.toThrow();
+    process.env.EGRESS_RULES_ENFORCE = "true";
+    expect(() => assertEgressAllowed("https://x.example/")).toThrow(EgressDeniedError);
+    expect(() => assertEgressAllowed("https://api.sendgrid.com/v3/mail/send", { method: "POST" })).not.toThrow();
+  });
+
+  it("installs once and is idempotent", () => {
+    const original = globalThis.fetch;
+    try {
+      installEgressGuard();
+      const first = globalThis.fetch;
+      installEgressGuard();
+      expect(globalThis.fetch).toBe(first);
+      expect(egressGuardInstalled()).toBe(true);
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+});
+
+describe("safeExternalFetch under the rule source (discovery, OAuth refresh/revoke, SSO, adapters)", () => {
+  it("is unchanged while the flag is OFF", async () => {
+    dns.lookup.mockResolvedValue([{ address: "93.184.216.34", family: 4 }]);
+    mockHttps([{ status: 200, body: "{}" }]);
+    const res = await safeExternalFetch("https://tenant-idp.example/token", { method: "POST" });
+    expect(res.status).toBe(200);
+  });
+
+  it("refuses an unruled destination before DNS or any socket when ON", async () => {
+    process.env.EGRESS_RULES_ENFORCE = "true";
+    for (const url of ["https://tenant-idp.example/token", "https://connector.example/oauth/revoke", "https://mcp.example/mcp"]) {
+      await expect(safeExternalFetch(url, { method: "POST" })).rejects.toThrow(SsrfError);
+    }
+    expect(dns.lookup).not.toHaveBeenCalled();
+    expect(https.request).not.toHaveBeenCalled();
+  });
+
+  it("lets a rule destination through and refuses a redirect hop off the rules", async () => {
+    process.env.EGRESS_RULES_ENFORCE = "true";
+    dns.lookup.mockResolvedValue([{ address: "93.184.216.34", family: 4 }]);
+    const seen = mockHttps([
+      { status: 200, body: "{}" },
+      { status: 307, headers: { location: "/v2/elsewhere" } },
+    ]);
+    expect((await safeExternalFetch("https://api.openai.com/v1/models", { method: "GET" })).status).toBe(200);
+    await expect(safeExternalFetch("https://api.openai.com/v1/models", { method: "GET" }))
+      .rejects.toThrow(/denied by egress rules/);
+    expect(seen).toHaveLength(2);
+  });
+
+  it("keeps the exact MCP rule working through safeExternalFetch", async () => {
+    process.env.EGRESS_RULES_ENFORCE = "true";
+    dns.lookup.mockResolvedValue([{ address: "93.184.216.34", family: 4 }]);
+    mockHttps([{ status: 200, body: "{}" }]);
+    const res = await safeExternalFetch("https://api.githubcopilot.com/mcp/", { method: "POST" });
+    expect(res.status).toBe(200);
+  });
+
+  it("does not bind a request that must resolve locally (local models)", async () => {
+    process.env.EGRESS_RULES_ENFORCE = "true";
+    dns.lookup.mockResolvedValue([{ address: "127.0.0.1", family: 4 }]);
+    http.request.mockImplementation(() => { throw new Error("socket reached"); });
+    await expect(safeExternalFetch("http://localhost:11434/api/tags", {}, { allowLoopback: true, requireLocalDestination: true }))
+      .rejects.not.toThrow(/egress rules/);
+  });
+});
