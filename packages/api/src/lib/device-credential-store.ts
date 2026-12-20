@@ -43,6 +43,12 @@ export function configureCredentialExecutor(transaction: AuthorityTransaction) {
   configured = transaction;
 }
 
+// EK1-06: read-only liveness checks of enrolled phones (media caller
+// identity) run in the same dedicated pairing executor; undefined when absent.
+export function pairingAuthority(): AuthorityTransaction | undefined {
+  return configured;
+}
+
 export function deviceCredentialStore(origin: Scope, authenticatedPhone?: string,
   delegation?: { id: string; transaction: AuthorityTransaction }, transaction?: AuthorityTransaction): PairingStore & {
   // Proof preflight only. Decision writes must independently lock/recheck the key.

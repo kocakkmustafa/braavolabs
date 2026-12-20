@@ -59,6 +59,7 @@ vi.mock("../media.service", () => ({
 
 import { bindMediaAuthority, type MediaAuthority } from "../media-access";
 import { mediaRouter } from "../media.router";
+import { mediaGenerateOperation } from "../caller-identity";
 import { estimateImage, estimateTts } from "../../../lib/mediaPricing";
 
 const historyFields = { id: true, tenantId: true, kind: true, provider: true, estimatedCostUsd: true, status: true, createdAt: true };
@@ -545,5 +546,26 @@ describe("GET /media/generations/:id", () => {
     mediaGenerationFindFirst.mockResolvedValue(null);
     const { nextErr } = await invoke(handler, { params: { id: "someone-elses-gen" } });
     expect(nextErr?.statusCode).toBe(404);
+  });
+});
+
+// ─── EK1-06 verified caller identity ──────────────────────────────────────
+
+describe("POST /media/generate caller identity (EK1-06)", () => {
+  it("runs requireVerifiedCaller before the handler; with the flag on, no caller header is refused", async () => {
+    const layer = (mediaRouter as any).stack.find((l: any) => l.route?.path === "/generate" && l.route.methods.post);
+    const stack = layer.route.stack;
+    expect(stack).toHaveLength(2);
+    expect(mediaGenerateOperation).toBe("media.generate");
+    process.env.MEDIA_CALLER_IDENTITY = "true";
+    try {
+      let err: any = "not-called";
+      await stack[0].handle({ auth: { tenantId: TENANT, userId: "user-1", role: "admin" }, headers: {}, body: {} }, mockRes(),
+        (e?: unknown) => { err = e; });
+      expect(err?.statusCode).toBe(403);
+      expect(err?.code).toBe("CALLER_IDENTITY_REQUIRED");
+    } finally {
+      delete process.env.MEDIA_CALLER_IDENTITY;
+    }
   });
 });
