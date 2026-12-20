@@ -256,3 +256,32 @@ export async function sendJobAlert(userId: string, runId: string, valid: (tx: im
   });
   return accepted;
 }
+
+// AJS-03: one budget threshold alert to one current recipient. The alert row is
+// already committed (the send); this is the delivery attempt. True only when
+// the push service accepted exactly one ticket. A ticket is not a handset
+// receipt. `valid` rechecks the recipient under the delivery lock.
+export async function sendBudgetAlert(userId: string, runId: string, valid: (tx: import("@prisma/client").Prisma.TransactionClient) => Promise<boolean>): Promise<boolean> {
+  const link = deepLinkDataFor({ kind: "run", id: runId });
+  if (link.dropped.length) return false;
+  const devices = await devicesForUserKind(userId, "risk");
+  const device = devices.filter(d => d.userId === userId).sort((a, b) => a.id.localeCompare(b.id))[0];
+  if (!device) return false;
+  let accepted = false;
+  await withCurrentPushDelivery([device], async ([live], tx) => {
+    if (!live || live.userId !== userId || !await valid(tx)) return [];
+    const response = await fetch(EXPO_ENDPOINT, {
+      method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify([{ to: live.pushToken, sound: "default", title: "Braavolabs",
+        body: live.locale?.startsWith("tr") ? "Bir bütçe sınırına ulaşıldı." : "A budget limit was reached.",
+        data: link.data, priority: "high", channelId: "risks" }]), signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) return [];
+    const result = await response.json() as ExpoPushResponse;
+    if (result.errors?.length || !Array.isArray(result.data) || result.data.length !== 1) return [];
+    const ticket = result.data[0]!;
+    accepted = ticket.status === "ok" && typeof ticket.id === "string" && !!ticket.id.trim();
+    return ticket.status === "error" && ticket.details?.error === "DeviceNotRegistered" ? [live] : [];
+  });
+  return accepted;
+}

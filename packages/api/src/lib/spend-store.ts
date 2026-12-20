@@ -5,6 +5,7 @@ import { validateBudgetInput } from "../modules/company/budget";
 import { SPEND_ACTION, SPEND_READ_CAP, sumRecordedSpend } from "../modules/approval/paid-spend";
 import { parseJobBudget } from "../modules/run/job-budget";
 import { thresholdCrossing } from "../modules/spend-cap/report";
+import { authorizedScopeLimits } from "../modules/spend-cap/scope-limits";
 import { money, scopes, type Balances, type Call, type Hold, type Scope, type SpendStore } from "../modules/spend-cap/reservation";
 
 type Tx = Prisma.TransactionClient;
@@ -84,9 +85,18 @@ async function overrunAlerts(tx: Tx, row: SpendHold, outside: Admission["outside
   const company = await tx.company.findFirst({ where: { tenantId, id: companyId }, select: { config: true } });
   const raw = (company?.config as Record<string, unknown> | null)?.monthlyBudgetUsd;
   const cap = raw == null ? null : validateBudgetInput(raw);
+  // AJS-03: project and agent thresholds only from the authorized source.
+  // Unauthorized data skips those alerts; the halt and overrun row stay.
+  const authorized = await authorizedScopeLimits(tx, { tenantId, projectId: row.projectId });
   for (const scope of monthly) {
     const base = outside[scope];
     let limit = base.limit;
+    if (scope !== "company") {
+      if (!authorized) continue;
+      const source = authorized[scope];
+      if (source === null) continue;
+      if (limit === null || source < limit) limit = source;
+    }
     if (scope === "company") {
       if (!company || (cap && !cap.ok)) continue;
       const configured = micros(cap?.value);
@@ -120,6 +130,10 @@ async function snapshot(tx: Tx, tenantId: string, a: Admission, start: Date) {
   const job = parseJobBudget(run.jobBudget);
   if (!job.ok || (company && !company.ok) || !a.outside) return { balances: null };
   if (!bound(a.outside, tenantId, a, start)) return { balances: null };
+  // AJS-03: project and agent limits come only from their authorized source.
+  // A stored project budget without its audited setter fails closed.
+  const authorized = await authorizedScopeLimits(tx, { tenantId, projectId });
+  if (!authorized) return { balances: null };
   const tools = await tx.activityLog.findMany({
     where: { tenantId, resourceId: runId, resource: "run", action: { in: [SPEND_ACTION.reserve, SPEND_ACTION.adjust] } },
     select: { id: true, action: true, details: true }, take: SPEND_READ_CAP,
@@ -128,7 +142,7 @@ async function snapshot(tx: Tx, tenantId: string, a: Admission, start: Date) {
   if (tools.length === SPEND_READ_CAP || recorded.micros === Number.MAX_SAFE_INTEGER) return { balances: null };
   const limits: Record<Scope, bigint | null> = {
     tenant: micros(tenant.monthlyBudgetUsd), company: micros(company?.value),
-    project: a.outside.project.limit, agent: a.outside.agent.limit, run: micros(run.budgetUsd), job: micros(job.budget?.maxUsd),
+    project: authorized.project, agent: authorized.agent, run: micros(run.budgetUsd), job: micros(job.budget?.maxUsd),
   };
   const filters = { tenant: {}, company: { companyId }, project: { projectId }, agent: { agentId }, run: { runId }, job: { runId } };
   // Existing Run and RunStep amounts may overlap posted provider calls.

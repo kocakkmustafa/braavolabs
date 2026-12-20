@@ -28,6 +28,8 @@ import { resolveTenantCompletionLink, commitTrialCompletion, refundTrialCompleti
 import { estimatePipelineCostUsd } from "../../lib/modelPricing";
 import { assertNoReservedStepNames } from "./reserved-step-names";
 import { planLimitHint } from "../../lib/subscription-copy";
+import { requirePermission } from "../../middleware/require-permission";
+import { PROJECT_BUDGET_ACTION, PROJECT_BUDGET_KEY, parseBudget } from "../spend-cap/scope-limits";
 
 // Expensive endpoints — per-tenant throttle to prevent Claude API cost abuse.
 const naturalLanguageBuilderLimiter = rateLimit({ windowMs: 60_000, maxRequests: 10, keyPrefix: "rl:pipeline:nl" });
@@ -652,6 +654,46 @@ pipelineRouter.get("/:id", async (req, res, next) => {
       throw new AppError(404, "Pipeline not found");
     }
     res.json({ ...pipeline, company: toPublicCompany(pipeline.company) });
+  } catch (err) { next(err); }
+});
+
+// PATCH /api/v1/pipelines/:id/budget — AJS-03: the authorized source of the
+// optional project monthly budget (Pipeline.config.monthlyBudgetUsd). ADMIN+
+// (billing:budget, same bar as the company and tenant budgets), company
+// membership required. The value and its audit record are written in ONE
+// transaction; the spend store enforces a stored budget only when it equals the
+// latest audit record (modules/spend-cap/scope-limits.ts). null clears it.
+const projectBudgetSchema = z.object({
+  monthlyBudgetUsd: z.unknown().refine((v) => v !== undefined, "monthlyBudgetUsd is required"),
+}).strict();
+pipelineRouter.patch("/:id/budget", requirePermission("billing:budget"), async (req, res, next) => {
+  try {
+    const body = projectBudgetSchema.parse(req.body ?? {});
+    const value = parseBudget(body.monthlyBudgetUsd);
+    if (value === false) throw new AppError(400, "monthlyBudgetUsd must be null or a number between 0 and 1000000 with at most 2 decimals");
+    const auth = req.auth!;
+    const saved = await tenantTx(async (tx) => {
+      const existing = await tx.pipeline.findFirst({
+        where: { id: req.params.id, company: memberCompany(auth) },
+        select: { id: true, config: true, updatedAt: true },
+      });
+      if (!existing) throw new AppError(404, "Pipeline not found");
+      const base = existing.config && typeof existing.config === "object" && !Array.isArray(existing.config)
+        ? { ...(existing.config as Record<string, unknown>) } : {};
+      if (value === null) delete base[PROJECT_BUDGET_KEY]; else base[PROJECT_BUDGET_KEY] = value;
+      const result = await tx.pipeline.updateMany({
+        where: { id: existing.id, updatedAt: existing.updatedAt, company: memberCompany(auth) },
+        data: { config: base as Prisma.InputJsonValue },
+      });
+      if (result.count !== 1) return false;
+      await tx.activityLog.create({ data: {
+        tenantId: auth.tenantId, actor: auth.userId, action: PROJECT_BUDGET_ACTION,
+        resource: "pipeline", resourceId: existing.id, details: { [PROJECT_BUDGET_KEY]: value },
+      } });
+      return true;
+    }, { isolationLevel: "RepeatableRead" });
+    if (!saved) throw new AppError(409, "Pipeline was modified concurrently; retry");
+    res.json({ success: true, monthlyBudgetUsd: value });
   } catch (err) { next(err); }
 });
 
