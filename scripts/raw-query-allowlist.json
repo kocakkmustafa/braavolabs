@@ -48,6 +48,12 @@
     "reason": "Dedicated tenant-bound pairing transaction, one parameterized receipt lookup by authenticated actor and approval. The function rechecks membership and returns only the private projection validated by receiptV1."
   },
   {
+    "file": "packages/api/src/modules/device-pairing/stop-claim.ts",
+    "kind": "queryRaw",
+    "count": 3,
+    "reason": "Isolated pairing executor in a tenant-bound transaction. Parameterized binding lookup from the received paired delivery, then the SECURITY DEFINER Stop claim and its link read with bound values; both functions recheck sessions, key, membership and run ownership under lock."
+  },
+  {
     "file": "packages/api/src/lib/paired-outbox.ts",
     "kind": "queryRaw",
     "count": 5,
