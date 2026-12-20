@@ -56,6 +56,8 @@ describe.skipIf(!hasTestDb)("scoped approvals", () => {
           runId: duration === "always" ? null : runId,
         });
         expect(await list({ tenantId, userId: randomUUID() })).toEqual([]);
+        expect(await transact(tx => listSitePermissions(tx, actor, { after: id }))).toMatchObject({ truncated: false, next: null });
+        expect((await transact(tx => listSitePermissions(tx, actor, { after: id }))).entries.some(entry => entry.decisionId === id)).toBe(false);
         // The claim keeps existing decision keys beside the record.
         expect((await db.approval.findUniqueOrThrow({ where: { id }, select: { metadata: true } })).metadata)
           .toMatchObject({ keep: scenario, scopedPermission: { authority: { origin: "https://example.org" } } });

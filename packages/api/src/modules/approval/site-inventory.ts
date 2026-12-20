@@ -13,6 +13,7 @@ type Tx = Prisma.TransactionClient;
 
 const id = z.string().regex(/^[a-zA-Z0-9_:-]{1,200}$/);
 const principal = z.strictObject({ tenantId: id, userId: id });
+const page = z.strictObject({ after: id.optional() });
 const record = z.object({ authority: permissionAuthority, choice: permissionChoice });
 
 const DURATIONS = ["task", "always"] as const;
@@ -104,25 +105,29 @@ export function verifySiteEntry(row: StoredPermission, decision: StoredDecision 
  * caller's tenant transaction. Never returns another user's rows. Revoke with
  * revokePermission(tx, principal, decisionId); revoke needs no current role.
  */
-export async function listSitePermissions(tx: Tx, input: unknown): Promise<{ entries: SiteEntry[]; truncated: boolean }> {
+export async function listSitePermissions(tx: Tx, input: unknown, cursor: unknown = {}):
+  Promise<{ entries: SiteEntry[]; truncated: boolean; next: string | null }> {
   const { tenantId, userId } = principal.parse(input);
+  const { after } = page.parse(cursor);
   const { grantClockIn } = await import("./grant-clock");
   const now = await grantClockIn(tx);
   const rows = await tx.scopedPermission.findMany({
-    where: { tenantId, userId, revokedAt: null, expiresAt: { gt: now } },
-    orderBy: [{ expiresAt: "asc" }, { decisionId: "asc" }],
+    where: { tenantId, userId, revokedAt: null, expiresAt: { gt: now }, ...(after ? { decisionId: { gt: after } } : {}) },
+    // Stable key order so a truncated list can be continued with `next`.
+    orderBy: { decisionId: "asc" },
     take: SITE_INVENTORY_LIMIT + 1,
     select: { decisionId: true, tenantId: true, userId: true, scopeHash: true, duration: true,
       surface: true, expiresAt: true },
   });
   const truncated = rows.length > SITE_INVENTORY_LIMIT;
   if (truncated) rows.length = SITE_INVENTORY_LIMIT;
-  if (rows.length === 0) return { entries: [], truncated };
+  const next = truncated ? rows[rows.length - 1].decisionId : null;
+  if (rows.length === 0) return { entries: [], truncated, next };
   const decisions = await tx.approval.findMany({
     where: { tenantId, decidedBy: userId, id: { in: rows.map(r => r.decisionId) } },
     select: { id: true, tenantId: true, runId: true, consumedAt: true, decidedBy: true, status: true,
       actionHash: true, metadata: true },
   });
   const byId = new Map(decisions.map(d => [d.id, d]));
-  return { entries: rows.flatMap(row => verifySiteEntry(row, byId.get(row.decisionId)) ?? []), truncated };
+  return { entries: rows.flatMap(row => verifySiteEntry(row, byId.get(row.decisionId)) ?? []), truncated, next };
 }
