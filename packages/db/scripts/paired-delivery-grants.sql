@@ -14,4 +14,6 @@ GRANT EXECUTE ON FUNCTION lock_paired_grant(text,text,text) TO aicos_pairing;
 GRANT EXECUTE ON FUNCTION commit_signed_paired_decision(text,text,text,text,text,text,text,text,text,text,text,bigint,text) TO aicos_pairing;
 GRANT EXECUTE ON FUNCTION public.read_paired_receipt(text,text,text) TO aicos_pairing;
 GRANT EXECUTE ON FUNCTION public.read_paired_link(text,text,text) TO aicos_pairing;
+GRANT EXECUTE ON FUNCTION public.commit_signed_paired_stop(text,text,text,text,text,text,text,text,text,text,bigint) TO aicos_pairing;
+GRANT EXECUTE ON FUNCTION public.read_paired_stop_link(text,uuid,text) TO aicos_pairing;
 COMMIT;
