@@ -1,0 +1,260 @@
+// Production ProviderAuthority for the founder spending policy (2026-12-20).
+// Design and decision record: modules/spend-cap/spend-policy.md.
+//
+// Only the tenant-key route is metered through the reservation path. The
+// platform route is refused (constant cap 0 = OFF), local endpoints are exempt
+// and never reach here, and an unpriced model is handled by the caller before
+// reservation (allowed only when no customer budget is set, cost recorded as
+// unknown). This module performs no I/O to a provider by itself: the agent loop
+// supplies the dialer for each turn.
+import type { AIProvider, Prisma } from "@prisma/client";
+import type { ChatCompletionResult } from "../services/ai-client";
+import { mintSingleSend, reachedWire, type SingleSend } from "./single-send";
+import type { ProviderAuthority, Attempt } from "./provider-reservation";
+import type { Admission } from "./spend-store";
+import type { Call } from "../modules/spend-cap/reservation";
+import { routeOf, validBound, worstCaseMicros, settledMicros, type CallBound } from "../modules/spend-cap/route-policy";
+import { validateBudgetInput } from "../modules/company/budget";
+import { parseJobBudget } from "../modules/run/job-budget";
+import { SPEND_ACTION, SPEND_READ_CAP, sumRecordedSpend } from "../modules/approval/paid-spend";
+
+type Tx = Prisma.TransactionClient;
+export type Permit = Readonly<Attempt & { maximum: bigint; expiresAt: number }>;
+/** Sends exactly one request carrying `token` (see lib/single-send). */
+export type Dialer = (permit: Permit, payload: readonly unknown[], token: SingleSend) => Promise<ChatCompletionResult>;
+export interface DialingAuthority extends ProviderAuthority {
+  /** The same authority (shared journal) sending through this turn's credential route. */
+  withDialer(dial: Dialer): ProviderAuthority;
+}
+
+/** A permit must be used promptly; a stale approval is re-taken, not sent. */
+export const PERMIT_TTL_MS = 120_000;
+const JOURNAL_LIMIT = 10_000;
+/** Runs read for period coverage; more fails closed. */
+const RUN_READ_CAP = 5_000;
+
+type Sent = { binding: string; model: string; outside: Admission["outside"];
+  usage?: { inputTokens: number; outputTokens: number } | "incomplete" | "no-wire" };
+
+/**
+ * Proven no charge: the request never reached the network layer (the
+ * transport marks the token right before it sends), or the provider refused it
+ * with a definite 4xx (408 excluded: a timeout may have been processed). The
+ * same refusal rule the paid-tool path uses.
+ */
+function noChargeFailure(err: unknown, token: SingleSend): boolean {
+  if (!reachedWire(token)) return true;
+  const status = (err as { name?: unknown; status?: unknown } | null);
+  return status?.name === "ProviderHttpError" && typeof status.status === "number" &&
+    status.status >= 400 && status.status < 500 && status.status !== 408;
+}
+
+const toMicros = (value: unknown): bigint | null => {
+  if (value == null) return null;
+  const amount = Number(value);
+  if (!Number.isFinite(amount) || amount < 0 || !Number.isSafeInteger(Math.round(amount * 1e6))) {
+    throw new Error("Invalid spend amount");
+  }
+  return BigInt(Math.round(amount * 1e6));
+};
+const max = (...values: bigint[]) => values.reduce((a, b) => (b > a ? b : a), 0n);
+
+/** Optional project budget: Pipeline.config.monthlyBudgetUsd, same validation as the company budget. */
+function projectLimit(config: unknown): bigint | null {
+  const raw = (config as Record<string, unknown> | null)?.monthlyBudgetUsd;
+  if (raw == null) return null;
+  const parsed = validateBudgetInput(raw);
+  if (!parsed.ok) throw new Error("Invalid project budget");
+  return toMicros(parsed.value);
+}
+
+/**
+ * Spend already recorded outside spend holds (legacy run and step costs,
+ * paid tools) for each scope, measured with the same filters spend-store's
+ * coverage check uses, so pre-governance spend counts against a budget
+ * instead of being treated as free. Never negative, never an estimate.
+ */
+async function outsideLedger(tx: Tx, tenantId: string, ids: { companyId: string; projectId: string; agentId: string; runId: string },
+    start: Date, projectBudget: bigint | null): Promise<NonNullable<Admission["outside"]>> {
+  const { companyId, projectId, agentId, runId } = ids;
+  const tools = await tx.activityLog.findMany({
+    where: { tenantId, resourceId: runId, resource: "run", action: { in: [SPEND_ACTION.reserve, SPEND_ACTION.adjust] } },
+    select: { id: true, action: true, details: true }, take: SPEND_READ_CAP,
+  });
+  const recorded = sumRecordedSpend(tools, { tenantId, runId });
+  if (tools.length === SPEND_READ_CAP || recorded.micros === Number.MAX_SAFE_INTEGER) throw new Error("Incomplete tool ledger");
+  const filters = { tenant: {}, company: { companyId }, project: { projectId }, agent: { agentId }, run: { runId }, job: { runId } };
+  // Runs created this period: their settled holds are already inside run/step costs.
+  const periodRuns = await tx.run.findMany({
+    where: { pipeline: { company: { tenantId } }, createdAt: { gte: start } }, select: { id: true }, take: RUN_READ_CAP + 1,
+  });
+  if (periodRuns.length > RUN_READ_CAP) throw new Error("Too many runs to cover");
+  const periodRunIds = periodRuns.map(r => r.id);
+  const result: Record<string, { limit: bigint | null; spent: bigint; open: bigint }> = {};
+  for (const scope of ["tenant", "company", "project", "agent", "run", "job"] as const) {
+    const lifetime = scope === "run" || scope === "job";
+    // Same population as the run/step sums below: lifetime for run/job, runs created
+    // this period otherwise. A late settlement of an older run is added by the
+    // spend store's own posted sum, never subtracted from this period's legacy cost.
+    const posted = await tx.spendHold.aggregate({
+      where: { tenantId, ...filters[scope], state: "settled", ...(lifetime ? {} : { runId: { in: periodRunIds } }) },
+      _sum: { actual: true },
+    });
+    const runFilter = {
+      pipeline: { company: { tenantId }, ...(scope === "company" ? { companyId } : {}) },
+      ...(scope === "project" ? { pipelineId: projectId } : {}),
+      ...(lifetime ? { id: runId } : { createdAt: { gte: start } }),
+    };
+    const runs = scope === "agent" ? 0n
+      : toMicros((await tx.run.aggregate({ where: runFilter, _sum: { costUsd: true } }))._sum.costUsd) ?? 0n;
+    const steps = toMicros((await tx.runStep.aggregate({
+      where: { run: runFilter, ...(scope === "agent" ? { agentId } : {}) }, _sum: { costUsd: true },
+    }))._sum.costUsd) ?? 0n;
+    const covered = posted._sum.actual ?? 0n;
+    const legacy = max(runs, steps) - covered;
+    const spent = max(legacy, lifetime ? BigInt(recorded.micros) : 0n);
+    result[scope] = { limit: scope === "project" ? projectBudget : null, spent, open: 0n };
+  }
+  const periodStartMs = start.getTime();
+  return {
+    ...result,
+    company: { ...result.company, tenantId, scope: "company", scopeId: companyId, periodStartMs },
+    project: { ...result.project, tenantId, scope: "project", scopeId: projectId, periodStartMs },
+    agent: { ...result.agent, tenantId, scope: "agent", scopeId: agentId, periodStartMs },
+  } as NonNullable<Admission["outside"]>;
+}
+
+/**
+ * True when the customer set any budget that applies to this step: tenant,
+ * company, project (pipeline), task (run budget or job budget). Unreadable or
+ * malformed budget data counts as set (fail closed).
+ */
+export async function customerBudgetSet(tx: Tx, scope: { tenantId: string; runId: string; companyId: string }): Promise<boolean> {
+  const { tenantId, runId, companyId } = scope;
+  const run = await tx.run.findFirst({
+    where: { id: runId, pipeline: { companyId, company: { tenantId } } },
+    select: { budgetUsd: true, jobBudget: true, pipeline: { select: { config: true, company: { select: { config: true } } } } },
+  });
+  if (!run) return true;
+  const tenant = await tx.tenant.findUnique({ where: { id: tenantId }, select: { monthlyBudgetUsd: true } });
+  if (!tenant) return true;
+  const job = parseJobBudget(run.jobBudget);
+  const company = (run.pipeline.company.config as Record<string, unknown> | null)?.monthlyBudgetUsd;
+  const project = (run.pipeline.config as Record<string, unknown> | null)?.monthlyBudgetUsd;
+  return !job.ok || job.budget?.maxUsd != null || run.budgetUsd !== null || tenant.monthlyBudgetUsd !== null ||
+    company != null || project != null;
+}
+
+/**
+ * Build the production authority. One journal per authority: approval,
+ * single-use send and receipt for a callId all go through it.
+ */
+export function tenantKeyProviderAuthority(options: { now?: () => number } = {}): DialingAuthority {
+  const now = options.now ?? Date.now;
+  const journal = new Map<string, Sent>();
+  const sent = new Set<string>();
+  const closed = new Set<string>();
+  const key = (tenantId: string, callId: string) => `${tenantId}\u0000${callId}`;
+  const remember = (k: string, value: Sent) => {
+    if (journal.size >= JOURNAL_LIMIT) journal.delete(journal.keys().next().value as string);
+    journal.set(k, value);
+  };
+
+  const base: ProviderAuthority = {
+    async approved(tx, attempt, period) {
+      const { tenantId, runId, stepId, companyId, provider, model, source, callId, binding } = attempt;
+      // Platform route: cap 0 = OFF. Local and subscription routes are not metered here.
+      if (routeOf(source, provider) !== "tenant-key") return null;
+      const bound = (attempt as Attempt & { bound?: CallBound }).bound;
+      if (!validBound(bound)) return null;
+      const maximum = worstCaseMicros(model, bound);
+      if (maximum === null) return null;
+      const step = await tx.runStep.findFirst({
+        where: { id: stepId, runId, status: "RUNNING",
+          run: { status: "RUNNING", pipeline: { companyId, company: { tenantId, status: "ACTIVE" } } } },
+        select: { agentId: true, startedAt: true, run: { select: { pipelineId: true, pipeline: { select: { config: true } } } } },
+      });
+      if (!step?.agentId || !step.startedAt) return null;
+      // The tenant's own credential for this provider must exist. The key itself is never read here.
+      const credential = await tx.userAIConfig.findFirst({
+        where: { tenantId, provider: provider as AIProvider, encryptedApiKey: { not: null } }, select: { id: true },
+      });
+      if (!credential) return null;
+      let outside: NonNullable<Admission["outside"]>;
+      try {
+        outside = await outsideLedger(tx, tenantId, { companyId, projectId: step.run.pipelineId, agentId: step.agentId, runId },
+          period, projectLimit(step.run.pipeline.config));
+      } catch {
+        return null;
+      }
+      remember(key(tenantId, callId), { binding, model, outside });
+      return {
+        tenantId, callId, binding, approved: true as const, expiresAt: now() + PERMIT_TTL_MS,
+        runId, stepId, claimAt: step.startedAt, agentId: step.agentId, companyId, projectId: step.run.pipelineId,
+        model, keySource: "tenant" as const, payer: "tenant" as const, maximum, outside,
+      };
+    },
+    async sendBounded() {
+      throw new Error("No dialer bound for this turn");
+    },
+    // Approved here but never handed to a dialer, or refused before the wire:
+    // proven no charge. Closing the key makes any later send refuse.
+    async noCharge(call: Call) {
+      const k = key(call.tenantId, call.callId);
+      const entry = journal.get(k);
+      if (!entry || entry.binding !== call.binding || (sent.has(k) && entry.usage !== "no-wire" && !closed.has(k))) return false;
+      closed.add(k);
+      sent.add(k);
+      return true;
+    },
+    async receipt(call: Call) {
+      const k = key(call.tenantId, call.callId);
+      const entry = journal.get(k);
+      if (entry && entry.binding === call.binding && closed.has(k)) {
+        return { tenantId: call.tenantId, callId: call.callId, binding: call.binding, outside: entry.outside,
+          kind: "proven-no-charge" as const };
+      }
+      // Lost response, missing or incomplete usage: pending. The hold stays open at its worst case.
+      if (!entry || entry.binding !== call.binding || typeof entry.usage !== "object") return null;
+      const actual = settledMicros(entry.model, entry.usage.inputTokens, entry.usage.outputTokens);
+      if (actual === null) return null;
+      return { tenantId: call.tenantId, callId: call.callId, binding: call.binding, outside: entry.outside,
+        kind: "final" as const, actual, inputTokens: entry.usage.inputTokens, outputTokens: entry.usage.outputTokens };
+    },
+  };
+
+  return {
+    ...base,
+    withDialer(dial: Dialer): ProviderAuthority {
+      return {
+        approved: base.approved,
+        receipt: base.receipt,
+        noCharge: base.noCharge,
+        async sendBounded(permit, payload) {
+          const k = key(permit.tenantId, permit.callId);
+          const entry = journal.get(k);
+          // Our gateway: expired permit, unapproved or changed request, or a second send of the same callId is refused before sending.
+          if (permit.expiresAt <= now() || !entry || entry.binding !== permit.binding || entry.model !== permit.model ||
+              routeOf(permit.source, permit.provider) !== "tenant-key" || sent.has(k)) {
+            throw new Error("Provider send refused by gateway");
+          }
+          sent.add(k);
+          if (sent.size > JOURNAL_LIMIT) sent.delete(sent.values().next().value as string);
+          let result: ChatCompletionResult;
+          const token = mintSingleSend();
+          try {
+            result = await dial(permit, payload, token);
+          } catch (err) {
+            if (noChargeFailure(err, token)) remember(k, { ...entry, usage: "no-wire" });
+            throw err;
+          }
+          const usage = result.usageIncomplete || !Number.isSafeInteger(result.inputTokens) || !Number.isSafeInteger(result.outputTokens) ||
+            result.inputTokens < 0 || result.outputTokens < 0
+            ? "incomplete" as const : { inputTokens: result.inputTokens, outputTokens: result.outputTokens };
+          remember(k, { ...entry, usage });
+          return result;
+        },
+      };
+    },
+  };
+}
