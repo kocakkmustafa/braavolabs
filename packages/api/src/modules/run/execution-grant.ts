@@ -1,0 +1,196 @@
+import { z } from "zod";
+import type { Prisma } from "@prisma/client";
+import { issuePairedGrant, pairedOutbox, type TaskAttestation } from "../../lib/paired-outbox";
+import type { AuthorityTransaction } from "../../lib/device-credential-store";
+import { currentTenantId } from "../../lib/tenant-context";
+import { prisma } from "../../lib/db";
+import { canonicalAction, computeActionHash, type ExactAction } from "../approval/exact-action";
+import { grantClockIn } from "../approval/grant-clock";
+import { scopeSchema, type Scope } from "../device-pairing/contract";
+import { executorContractEnabled, readSettlement } from "./executor-dispatch";
+import { uuidSchema } from "./executor-contract";
+
+// BRA-235 MOB-02 execution grant (G16 x G21). Internal, unmounted, OFF.
+// A phone decision that may let ONE dispatched executor effect run. It is
+// a separate tool from every review: `pipeline.step.review.v1` (paired
+// step review) and `computer.click.v1` (supervised click) never verify as
+// this tool and this tool never verifies as either. Delivery goes only to
+// the single verified phone of the authenticated owner session; the
+// paired_approvals row is the sender record (owner session, live relay host,
+// surface) and the paired_outbox row is the target record (that phone's
+// device and key). Consumption is once-only in the database and is not here:
+// see execution-grant.md (schema request).
+export const executionTool = "run.executor.effect.v1";
+export const executionGrantEnabled = () => executorContractEnabled() &&
+  process.env.PAIRED_APPROVAL_OUTBOX === "true" && process.env.PAIRED_PHONE_DECISIONS === "true" &&
+  process.env.EXECUTION_GRANTS === "true";
+
+type Tx = Prisma.TransactionClient;
+const id = scopeSchema.shape.sessionId;
+const hex64 = z.string().regex(/^[0-9a-f]{64}$/);
+const ms = z.number().int().safe().positive();
+
+// Every effect field comes from the server readback (readSettlement while
+// the effect is unknown), never from the host, the phone or the executor.
+export const effectSchema = z.strictObject({
+  effectId: uuidSchema, effectHash: hex64, assignmentId: uuidSchema, computerId: uuidSchema,
+  runId: id, stepId: id, attemptMs: ms, sessionId: uuidSchema,
+});
+export const executionInput = z.strictObject({
+  op: z.literal("execute"),
+  relaySessionId: id,
+  localTaskId: uuidSchema,
+  localActionId: id,
+  effect: effectSchema,
+}).refine(i => i.localTaskId === i.effect.assignmentId);
+export type ExecutionInput = z.infer<typeof executionInput>;
+export type Effect = z.infer<typeof effectSchema>;
+
+// SPEND is only the paired review envelope (the database accepts no other
+// paired type). No amount: an execution grant authorizes no spend.
+export function executionAction(tenantId: string, approvalRunId: string, input: unknown): ExactAction {
+  return { tenantId, runId: approvalRunId, type: "SPEND", toolName: executionTool, amountUsd: null,
+    input: Object.freeze(executionInput.parse(input)) };
+}
+
+type Readback = NonNullable<Awaited<ReturnType<typeof readSettlement>>>;
+function effectOf(r: Readback): Effect | null {
+  if (r.status !== "unknown") return null;
+  const parsed = effectSchema.safeParse({ effectId: r.effectId, effectHash: r.effectHash, assignmentId: r.assignmentId,
+    computerId: r.computerId, runId: r.runId, stepId: r.stepId, attemptMs: Date.parse(r.attempt), sessionId: r.sessionId });
+  return parsed.success ? parsed.data : null;
+}
+
+// Pure consumer check for the stored canonical review. True only for this
+// exact tool, tenant, approval run and the still-unknown effect as read back
+// from the server. A review grant, a click grant, a settled effect or any
+// changed field is false. Never permission on its own: the grant must also
+// be APPROVED by the phone and consumed once in the database.
+export function executionGrantAuthorizes(review: string, expected: {
+  tenantId: string; approvalRunId: string; actionHash: string; readback: Readback | null;
+}): boolean {
+  try {
+    const effect = expected.readback && effectOf(expected.readback);
+    if (!effect) return false;
+    const body = JSON.parse(review) as Record<string, unknown>;
+    if (body.toolName !== executionTool || body.type !== "SPEND" || body.amountUsd !== null) return false;
+    const input = executionInput.parse(body.input);
+    // Rebuild with the server effect: any differing effect field changes the bytes.
+    const action = executionAction(expected.tenantId, expected.approvalRunId, { ...input, effect });
+    return canonicalAction(action) === review && computeActionHash(action) === expected.actionHash;
+  } catch {
+    return false;
+  }
+}
+
+type Original = NonNullable<Awaited<ReturnType<TaskAttestation>>>["original"];
+export interface ExecutionGrantRequest {
+  // Authenticated owner pairing session (bindPairingRequest "owner"), never a body.
+  owner: Scope;
+  effectId: string;
+  // The phone the owner expects, compared with the one enrolled phone.
+  phone: { deviceId: string; keyId: string; challengeHash: string };
+  // Trusted task source under the pairing transaction: a server-created
+  // WAITING_APPROVAL approval run (never the executing run, never pr16_),
+  // the live desktop or CLI relay host and fresh local ids. Never a relay
+  // event, model output or user-supplied binding.
+  attest(tx: Tx): Promise<Pick<Original, "runId" | "companyId" | "pipelineId" | "surface" | "relaySessionId" | "localActionId"> | null>;
+}
+
+export type ExecutionGrantRecord = {
+  approvalId: string;
+  actionHash: string;
+  effect: Effect;
+  sender: { userId: string; ownerSessionId: string; relaySessionId: string; surface: "desktop" | "cli" };
+  target: { phoneSessionId: string; deviceId: string; keyId: string; publicKey: string };
+};
+
+const unavailable = (): null => null;
+
+// Exactly one verified phone: a live, delegated credential enrolled for this
+// owner session, matching the owner's expected device, key and challenge.
+// Zero or two candidates refuse; there is no account-wide fallback.
+async function onePhone(tx: Tx, owner: Scope, expected: ExecutionGrantRequest["phone"]) {
+  const now = await grantClockIn(tx);
+  const phones = await tx.deviceCredential.findMany({
+    where: { tenantId: owner.tenantId, userId: owner.userId, sessionId: owner.sessionId, revokedAt: null,
+      enrolledAt: { lte: now }, delegationId: { not: null } },
+    select: { publicKey: true, phoneSession: true, deviceId: true, keyId: true, challengeHash: true }, take: 2,
+  });
+  if (phones.length !== 1) return null;
+  const [p] = phones;
+  if (p.deviceId !== expected.deviceId || p.keyId !== expected.keyId ||
+      p.challengeHash !== expected.challengeHash) return null;
+  return p;
+}
+
+export async function requestExecutionGrant(transaction: AuthorityTransaction, request: ExecutionGrantRequest):
+  Promise<ExecutionGrantRecord | null> {
+  if (!executionGrantEnabled()) return unavailable();
+  const owner = scopeSchema.safeParse(request.owner);
+  if (!owner.success || owner.data.tenantId !== currentTenantId() || !uuidSchema.safeParse(request.effectId).success)
+    return unavailable();
+  const { tenantId, userId, sessionId } = owner.data;
+  // Server readback by the application role. The pairing role cannot read
+  // executor tables; the database consume re-checks every field atomically.
+  const readback = await readSettlement({ tenantId, userId }, request.effectId);
+  const effect = readback && effectOf(readback);
+  if (!effect || effect.effectId !== request.effectId) return unavailable();
+  // The approval run must belong to the executing run's company and pipeline.
+  const executing = await prisma.run.findFirst({ where: { id: effect.runId, tenantId, ownerUserId: userId },
+    select: { workspaceId: true, pipelineId: true } });
+  if (!executing) return unavailable();
+
+  const source = pairedOutbox(transaction);
+  let record: ExecutionGrantRecord;
+  try {
+    record = await transaction(async tx => {
+      const box: { bound?: { original: Original; phone: NonNullable<Awaited<ReturnType<typeof onePhone>>> } } = {};
+      const approvalId = await issuePairedGrant(work => work(tx), async inner => {
+        const task = await request.attest(inner);
+        const phone = await onePhone(inner, owner.data, request.phone);
+        if (!task || !phone || (task.surface !== "desktop" && task.surface !== "cli") ||
+            task.runId.startsWith("pr16_") || task.runId === effect.runId ||
+            task.companyId !== executing.workspaceId || task.pipelineId !== executing.pipelineId) return null;
+        // One live grant per assignment (and so per effect): an earlier grant
+        // must be revoked or rejected before another is sent.
+        if (await inner.pairedApproval.findFirst({ where: { tenantId, localTaskId: effect.assignmentId, revokedAt: null,
+          approval: { tenantId, status: { not: "REJECTED" } } }, select: { approvalId: true } })) return null;
+        const input = { op: "execute", relaySessionId: task.relaySessionId, localTaskId: effect.assignmentId,
+          localActionId: task.localActionId, effect };
+        const action = executionAction(tenantId, task.runId, input);
+        const original: Original = {
+          tenantId, recipientUserId: userId, ownerSessionId: sessionId, phoneSessionId: phone.phoneSession,
+          publicKey: phone.publicKey, relaySessionId: task.relaySessionId, surface: task.surface,
+          companyId: task.companyId, pipelineId: task.pipelineId, runId: task.runId,
+          localTaskId: effect.assignmentId, localActionId: task.localActionId, actionHash: computeActionHash(action),
+        };
+        box.bound = { original, phone };
+        return { original, action, description: "Executor effect execution" };
+      });
+      const issued = box.bound;
+      if (!approvalId || !issued) throw new Error("unavailable");
+      // Claim under the same locks and enqueue to that one phone, or roll back.
+      const row = await source.lock(tx, owner.data, { side: "owner", relaySessionId: issued.original.relaySessionId,
+        localActionId: issued.original.localActionId });
+      const again = await onePhone(tx, owner.data, request.phone);
+      if (!row || row.approvalId !== approvalId || !again || again.publicKey !== issued.phone.publicKey ||
+          again.phoneSession !== issued.phone.phoneSession ||
+          !await source.claimAndEnqueue(tx, row, { kind: "approval", id: approvalId })) throw new Error("unavailable");
+      const queued = await tx.pairedOutbox.findFirst({ where: { approvalId, tenantId }, select: { deviceId: true, keyId: true } });
+      if (!queued || queued.deviceId !== again.deviceId || queued.keyId !== again.keyId) throw new Error("unavailable");
+      return {
+        approvalId, actionHash: issued.original.actionHash, effect,
+        sender: { userId, ownerSessionId: sessionId, relaySessionId: issued.original.relaySessionId,
+          surface: issued.original.surface as "desktop" | "cli" },
+        target: { phoneSessionId: again.phoneSession, deviceId: queued.deviceId, keyId: queued.keyId, publicKey: again.publicKey },
+      };
+    });
+  } catch {
+    return unavailable();
+  }
+  await prisma.activityLog.create({ data: { tenantId, actor: "system", action: "approval.requested",
+    resource: "approval", resourceId: record.approvalId,
+    details: { gate: "execution-grant", effectId: effect.effectId, assignmentId: effect.assignmentId } } });
+  return record;
+}
