@@ -7,8 +7,9 @@ Code: `trigger-origin.ts`, wired into `POST /hooks/:companySlug/:event` in `rout
 
 A delivery that passes the router proves that the HTTP sender held this company's
 `webhookSecret` and signed `${X-Webhook-Timestamp}.${raw body}` with HMAC-SHA256
-inside the 5-minute window, and that the same signature was not seen in that window
-(Redis replay marker). Unchanged by this item: header checks, the window, per-company
+inside the 5-minute window, and (when Redis answers) that the same signature was not
+seen in that window. With the flag OFF and Redis down the replay check is skipped, as
+before; with the flag ON the delivery is refused with 503. Unchanged by this item: header checks, the window, per-company
 secret resolution across same-slug tenants, constant-time compare, JSON parsing only
 after verification.
 
@@ -80,4 +81,4 @@ queued for the shared schema writer (after AJS-08, per coordination 2026-12-20).
 Provider-native signatures (Shopify `X-Shopify-Hmac-Sha256`, Stripe `Stripe-Signature`,
 SendGrid signed event webhook) are not verified here; only the platform's own
 `X-Webhook-Signature` scheme is accepted, so provider deliveries without a signing
-relay fail closed (401 without the header; 403 when the company has no secret).
+relay fail closed (401 without the header; with a header, 403 when the company has no secret).

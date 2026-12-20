@@ -517,7 +517,7 @@ describe("POST /hooks/:companySlug/:event", () => {
       process.env.TRIGGER_ORIGIN_GATE = "true";
       pipelineFindMany.mockResolvedValue([
         pipe("p-bound", { webhookEvents: ["order.created"] }),
-        pipe("p-tpl", { webhookTemplate: { templateId: "shopify-order-created", provider: "Shopify", eventType: "order.created" } }),
+        pipe("p-tpl", { webhookTemplate: { templateId: "github-push-custom", provider: "GitHub", eventType: "order.created" } }),
         pipe("p-other", { webhookEvents: ["order.paid"] }),
         pipe("p-undeclared", {}),
         pipe("p-mail", { webhookSource: "email", webhookEvents: ["order.created"] }),

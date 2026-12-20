@@ -171,7 +171,8 @@ webhookRouter.post(
       } catch {
         // OTO-09: with the origin gate on, an unchecked replay is refused (provider retries later).
         if (gate) {
-          await prisma.activityLog.create({
+          // Not awaited: the 503 must not wait on a slow DB while Redis is down.
+          void prisma.activityLog.create({
             data: {
               tenantId: company.tenantId,
               actor: "webhook",
