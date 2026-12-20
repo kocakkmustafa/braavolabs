@@ -30,8 +30,9 @@ it.skipIf(!hasTestDb)("revalidates a private synthetic document across revocatio
     const join = () => db.companyMember.create({ data: { ...actor, role: "OWNER" } });
     await join();
     const source = (await bind())!;
-    expect(await source.retrieve(actor, "data")).toBe("synthetic data");
-    expect(await source.retrieve(actor, "absent")).toBeNull();
+    expect(await source.answer(actor, "absent")).toBeNull();
+    // No uncited path: the binding exposes a cited answer and revoke only.
+    expect(Object.keys(source).sort()).toEqual(["answer", "documentId", "revoke"]);
     expect(await source.answer(actor, "data")).toEqual({
       text: "synthetic data", citation: { documentId: source.documentId, line: 2 },
     });
@@ -49,11 +50,11 @@ it.skipIf(!hasTestDb)("revalidates a private synthetic document across revocatio
     for (const other of [{ userId: randomUUID() }, { tenantId: foreign.tenantId }, { companyId: foreign.companyId }]) {
       expect(await source.answer({ ...actor, ...other }, "data")).toBeNull();
     }
-    expect(await runWithTenant(foreign.tenantId, () => source.retrieve(actor, "data"))).toBeNull();
+    expect(await runWithTenant(foreign.tenantId, () => source.answer(actor, "data"))).toBeNull();
     expect(read).not.toHaveBeenCalled();
     await db.user.updateMany({ where: { tenantId, id: userId }, data: { role: "MEMBER" } });
     await db.user.updateMany({ where: { tenantId, id: userId }, data: { role: "ADMIN" } });
-    expect(await source.retrieve(actor, "data")).toBeNull();
+    expect(await source.answer(actor, "data")).toBeNull();
     expect(read).not.toHaveBeenCalled();
 
     const changed = (await bind())!;
@@ -80,6 +81,6 @@ it.skipIf(!hasTestDb)("revalidates a private synthetic document across revocatio
     expect(await cancelled.answer(actor, "data")).toBeNull();
     const lost = (await bind())!;
     controller.abort();
-    expect(await lost.retrieve(actor, "data")).toBeNull();
+    expect(await lost.answer(actor, "data")).toBeNull();
   });
 });
