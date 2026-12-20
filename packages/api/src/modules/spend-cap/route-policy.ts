@@ -71,9 +71,9 @@ export function assertNotPlatformRoute(route: SpendRoute): void {
  */
 export const WORST_CASE_FACTOR = 2n;
 /** Base-rate exceptions where a higher tier is more than the factor covers. */
-const TIER_OVERRIDES: Record<string, { inputPerM: number; outputPerM: number }> = {
+const TIER_OVERRIDES: Record<string, { inputPerM: number; outputPerM: number; aboveInputTokens: number }> = {
   // Haiku 5.5: $0.50 / $2.50 above 100K prompt tokens (table holds the base tier).
-  "claude-haiku-5-5": { inputPerM: 0.5, outputPerM: 2.5 },
+  "claude-haiku-5-5": { inputPerM: 0.5, outputPerM: 2.5, aboveInputTokens: 100_000 },
 };
 /** Per-message framing tokens and fixed overhead added to the byte bound. */
 const FRAME_TOKENS_PER_MESSAGE = 64;
@@ -89,15 +89,17 @@ function scale(perM: number): bigint | null {
 }
 
 /**
- * Exact-entry lookup only, plus a dated snapshot of an exact entry
- * (model-YYYYMMDD or model-YYYY-MM-DD). The display table's family prefix
+ * Exact-entry lookup only, plus an Anthropic dated snapshot of an exact
+ * claude-* entry (claude-…-YYYYMMDD shares its alias price). Other vendors'
+ * dated ids (gpt-4o-2024-05-13) can carry a different price: unknown. The display table's family prefix
  * fallback is NOT used: a prefix can map an expensive variant onto a cheap
  * entry. Anything else is "unknown", never zero.
  */
 function priceEntry(model: string): (Scaled & { key: string }) | null {
   if (typeof model !== "string") return null;
   const exact = model.toLowerCase().trim();
-  const key = Object.hasOwn(MODEL_PRICES, exact) ? exact : exact.replace(/-(\d{8}|\d{4}-\d{2}-\d{2})$/, "");
+  const key = Object.hasOwn(MODEL_PRICES, exact) ? exact
+    : exact.startsWith("claude-") ? exact.replace(/-\d{8}$/, "") : exact;
   if (!Object.hasOwn(MODEL_PRICES, key)) return null;
   const input = scale(MODEL_PRICES[key].inputPerM);
   const output = scale(MODEL_PRICES[key].outputPerM);
@@ -163,7 +165,12 @@ export function worstCaseMicros(model: string, bound: CallBound): bigint | null 
 /** Settled cost from reported usage at the base list price, or null (unknown). */
 export function settledMicros(model: string, inputTokens: number, outputTokens: number): bigint | null {
   if (![inputTokens, outputTokens].every(n => Number.isSafeInteger(n) && n >= 0)) return null;
-  const price = listPrice(model);
-  if (!price) return null;
-  return cost(BigInt(inputTokens), price.input) + cost(BigInt(outputTokens), price.output);
+  const entry = priceEntry(model);
+  if (!entry) return null;
+  // A listed higher tier applies to the whole call above its prompt threshold.
+  const tier = Object.hasOwn(TIER_OVERRIDES, entry.key) ? TIER_OVERRIDES[entry.key] : null;
+  const input = tier && inputTokens > tier.aboveInputTokens ? scale(tier.inputPerM) : entry.input;
+  const output = tier && inputTokens > tier.aboveInputTokens ? scale(tier.outputPerM) : entry.output;
+  if (!input || !output) return null;
+  return cost(BigInt(inputTokens), input) + cost(BigInt(outputTokens), output);
 }

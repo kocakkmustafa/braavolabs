@@ -1,6 +1,7 @@
 // MAL-01: the production tenant-key ProviderAuthority through the real agent
-// loop and the real spend store. Synthetic provider only: chatCompletion is
-// mocked, no request leaves the process and no key is decrypted.
+// loop, the real transport gate and the real spend store. Synthetic provider
+// only: the network fetch is mocked, no request leaves the process and no key
+// is decrypted.
 import { describe, expect, it, vi } from "vitest";
 import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant } from "./db-harness";
 import { runWithoutTenant } from "../../lib/tenant-context";
@@ -8,8 +9,8 @@ import { settledMicros, worstCaseMicros } from "../../modules/spend-cap/route-po
 
 bindEnvToTestDb();
 const dispatch = vi.hoisted(() => vi.fn());
-vi.mock("../../services/ai-client", async original => ({
-  ...await original<typeof import("../../services/ai-client")>(), chatCompletion: dispatch,
+vi.mock("../../lib/ssrf", async original => ({
+  ...await original<typeof import("../../lib/ssrf")>(), safeExternalFetch: dispatch,
 }));
 
 type Mode = { provider?: "DEEPSEEK" | "OLLAMA"; model?: string; source?: "byok-default" | "system" | "trial";
@@ -48,8 +49,10 @@ async function setup(mode: Mode = {}) {
   };
 }
 
-const reply = (model = "deepseek-chat", provider = "DEEPSEEK") =>
-  async () => ({ content: "done", inputTokens: 30, outputTokens: 10, model, provider });
+const reply = (model = "deepseek-chat", status = 200) => async () => status === 200
+  ? new Response(JSON.stringify({ model, choices: [{ message: { content: "done" }, finish_reason: "stop" }],
+    usage: { prompt_tokens: 30, completion_tokens: 10 } }), { status: 200, headers: { "content-type": "application/json" } })
+  : new Response("busy", { status });
 
 describe.skipIf(!hasTestDb)("MAL-01 tenant-key provider authority (founder spending policy)", () => {
   it("meters a priced tenant-key call: worst-case hold, one send, settled from usage", async () => {
@@ -74,6 +77,19 @@ describe.skipIf(!hasTestDb)("MAL-01 tenant-key provider authority (founder spend
       await expect(f.attempt()).rejects.toThrow(/spend blocked/i);
       expect(dispatch).toHaveBeenCalledTimes(1);
       expect(await f.holds()).toHaveLength(1);
+    } finally { vi.unstubAllEnvs(); await f.dispose(); }
+  }, 30000);
+
+  it("sends a governed call once even when the provider answers 503, and keeps the hold open", async () => {
+    vi.stubEnv("PROVIDER_SPEND_CAP", "true");
+    const f = await setup();
+    try {
+      dispatch.mockReset().mockImplementation(reply("deepseek-chat", 503));
+      await expect(f.attempt()).rejects.toThrow(/spend blocked/i);
+      expect(dispatch).toHaveBeenCalledTimes(1);
+      // The provider may have charged: the hold stays open at its worst case, never settled as zero.
+      const [hold] = await f.holds();
+      expect(hold).toMatchObject({ state: "open", actual: null });
     } finally { vi.unstubAllEnvs(); await f.dispose(); }
   }, 30000);
 
@@ -138,7 +154,7 @@ describe.skipIf(!hasTestDb)("MAL-01 tenant-key provider authority (founder spend
     vi.stubEnv("PROVIDER_SPEND_CAP", "true");
     const f = await setup({ provider: "OLLAMA", model: "llama3", companyBudgetUsd: 0.01 });
     try {
-      dispatch.mockReset().mockImplementation(reply("llama3", "OLLAMA"));
+      dispatch.mockReset().mockImplementation(reply("llama3"));
       await f.attempt();
       expect(dispatch).toHaveBeenCalledTimes(1);
       expect(await f.holds()).toHaveLength(0);

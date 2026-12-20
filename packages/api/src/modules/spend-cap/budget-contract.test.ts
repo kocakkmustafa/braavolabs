@@ -33,6 +33,8 @@ describe("metadata-only budget decision", () => {
       decision: "stop", reason: "project-budget", approval: "raise-or-terminate", scope: "project" });
     expect(decideBudget(query(), [budget("agent", 6_000n), budget("company", 1_000n)])).toMatchObject({ reason: "company-budget" });
     expect(decideBudget(query(), [budget("task", 4_999n)])).toMatchObject({ reason: "task-budget" });
+    // Every row of a scope counts, not only the first.
+    expect(decideBudget(query(), [budget("project", 10n ** 9n), budget("project", 100n)])).toMatchObject({ reason: "project-budget" });
   });
 
   it("treats a customer budget of 0 as no paid calls, never unlimited", () => {
@@ -71,7 +73,7 @@ describe("accept-once metadata ledger", () => {
     expect(ledger.reserve("call-1", "b1", allow)).toMatchObject({ status: "reserved" });
     expect(ledger.reserve("call-1", "b1", allow)).toMatchObject({ status: "duplicate" });
     expect(ledger.reserve("call-1", "b2", allow)).toEqual({ status: "conflict" });
-    expect(ledger.totals()).toEqual({ settledMicros: 0n, openMicros: 5000n, unknownCostCalls: 0 });
+    expect(ledger.totals()).toEqual({ settledMicros: 0n, openMicros: 5000n, unknownCostCalls: 0, unknownOpenCalls: 0 });
   });
 
   it("never reserves a stopped decision", () => {
@@ -81,19 +83,21 @@ describe("accept-once metadata ledger", () => {
 
   it("settles once from usage metadata; a different second report is a conflict", () => {
     const ledger = new MetadataLedger();
-    expect(ledger.settle(report())).toEqual({ status: "unknown-call" });
+    expect(ledger.settle(report(), "b1")).toEqual({ status: "unknown-call" });
     ledger.reserve("call-1", "b1", allow);
-    expect(ledger.settle(report())).toMatchObject({ status: "settled" });
-    expect(ledger.settle(report())).toMatchObject({ status: "already-settled" });
-    expect(ledger.settle(report({ costMicros: "301" }))).toEqual({ status: "conflict" });
-    expect(ledger.totals()).toEqual({ settledMicros: 300n, openMicros: 0n, unknownCostCalls: 0 });
+    expect(ledger.settle(report(), "b1")).toMatchObject({ status: "settled" });
+    expect(ledger.settle(report(), "b1")).toMatchObject({ status: "already-settled" });
+    expect(ledger.settle(report({ costMicros: "301" }), "b1")).toEqual({ status: "conflict" });
+    expect(ledger.settle(report(), "other-binding")).toEqual({ status: "conflict" });
+    expect(ledger.totals()).toEqual({ settledMicros: 300n, openMicros: 0n, unknownCostCalls: 0, unknownOpenCalls: 0 });
   });
 
   it("records an unknown cost as unknown, never zero", () => {
     const ledger = new MetadataLedger();
     ledger.reserve("call-1", "b1", decideBudget(query({ worstCaseMicros: null }), []));
-    expect(ledger.settle(report({ costMicros: null }))).toMatchObject({ status: "settled", entry: { costMicros: null } });
-    expect(ledger.totals()).toEqual({ settledMicros: 0n, openMicros: 0n, unknownCostCalls: 1 });
-    expect(ledger.settle(report({ costMicros: "0" }))).toEqual({ status: "conflict" });
+    expect(ledger.totals()).toEqual({ settledMicros: 0n, openMicros: 0n, unknownCostCalls: 0, unknownOpenCalls: 1 });
+    expect(ledger.settle(report({ costMicros: null }), "b1")).toMatchObject({ status: "settled", entry: { costMicros: null } });
+    expect(ledger.totals()).toEqual({ settledMicros: 0n, openMicros: 0n, unknownCostCalls: 1, unknownOpenCalls: 0 });
+    expect(ledger.settle(report({ costMicros: "0" }), "b1")).toEqual({ status: "conflict" });
   });
 });

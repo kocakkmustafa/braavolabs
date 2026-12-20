@@ -28,9 +28,18 @@ export interface DialingAuthority extends ProviderAuthority {
 /** A permit must be used promptly; a stale approval is re-taken, not sent. */
 export const PERMIT_TTL_MS = 120_000;
 const JOURNAL_LIMIT = 10_000;
+/** Runs read for period coverage; more fails closed. */
+const RUN_READ_CAP = 5_000;
 
 type Sent = { binding: string; model: string; outside: Admission["outside"];
-  usage?: { inputTokens: number; outputTokens: number } | "incomplete" };
+  usage?: { inputTokens: number; outputTokens: number } | "incomplete" | "no-wire" };
+
+/** Errors raised before any request reached the provider: proven no charge. */
+function preWire(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  return (err.name === "ToolsUnsupportedError" && /blocked pre-flight/.test(err.message)) ||
+    /Provider spend blocked: unbounded transport/.test(err.message);
+}
 
 const toMicros = (value: unknown): bigint | null => {
   if (value == null) return null;
@@ -67,11 +76,20 @@ async function outsideLedger(tx: Tx, tenantId: string, ids: { companyId: string;
   const recorded = sumRecordedSpend(tools, { tenantId, runId });
   if (tools.length === SPEND_READ_CAP || recorded.micros === Number.MAX_SAFE_INTEGER) throw new Error("Incomplete tool ledger");
   const filters = { tenant: {}, company: { companyId }, project: { projectId }, agent: { agentId }, run: { runId }, job: { runId } };
+  // Runs created this period: their settled holds are already inside run/step costs.
+  const periodRuns = await tx.run.findMany({
+    where: { pipeline: { company: { tenantId } }, createdAt: { gte: start } }, select: { id: true }, take: RUN_READ_CAP + 1,
+  });
+  if (periodRuns.length > RUN_READ_CAP) throw new Error("Too many runs to cover");
+  const periodRunIds = periodRuns.map(r => r.id);
   const result: Record<string, { limit: bigint | null; spent: bigint; open: bigint }> = {};
   for (const scope of ["tenant", "company", "project", "agent", "run", "job"] as const) {
     const lifetime = scope === "run" || scope === "job";
+    // Same population as the run/step sums below: lifetime for run/job, runs created
+    // this period otherwise. A late settlement of an older run is added by the
+    // spend store's own posted sum, never subtracted from this period's legacy cost.
     const posted = await tx.spendHold.aggregate({
-      where: { tenantId, ...filters[scope], state: "settled", ...(lifetime ? {} : { closedAt: { gte: start } }) },
+      where: { tenantId, ...filters[scope], state: "settled", ...(lifetime ? {} : { runId: { in: periodRunIds } }) },
       _sum: { actual: true },
     });
     const runFilter = {
@@ -127,6 +145,7 @@ export function tenantKeyProviderAuthority(options: { now?: () => number } = {})
   const now = options.now ?? Date.now;
   const journal = new Map<string, Sent>();
   const sent = new Set<string>();
+  const closed = new Set<string>();
   const key = (tenantId: string, callId: string) => `${tenantId}\u0000${callId}`;
   const remember = (k: string, value: Sent) => {
     if (journal.size >= JOURNAL_LIMIT) journal.delete(journal.keys().next().value as string);
@@ -170,10 +189,25 @@ export function tenantKeyProviderAuthority(options: { now?: () => number } = {})
     async sendBounded() {
       throw new Error("No dialer bound for this turn");
     },
+    // Approved here but never handed to a dialer, or refused before the wire:
+    // proven no charge. Closing the key makes any later send refuse.
+    async noCharge(call: Call) {
+      const k = key(call.tenantId, call.callId);
+      const entry = journal.get(k);
+      if (!entry || entry.binding !== call.binding || (sent.has(k) && entry.usage !== "no-wire" && !closed.has(k))) return false;
+      closed.add(k);
+      sent.add(k);
+      return true;
+    },
     async receipt(call: Call) {
-      const entry = journal.get(key(call.tenantId, call.callId));
+      const k = key(call.tenantId, call.callId);
+      const entry = journal.get(k);
+      if (entry && entry.binding === call.binding && closed.has(k)) {
+        return { tenantId: call.tenantId, callId: call.callId, binding: call.binding, outside: entry.outside,
+          kind: "proven-no-charge" as const };
+      }
       // Lost response, missing or incomplete usage: pending. The hold stays open at its worst case.
-      if (!entry || entry.binding !== call.binding || !entry.usage || entry.usage === "incomplete") return null;
+      if (!entry || entry.binding !== call.binding || typeof entry.usage !== "object") return null;
       const actual = settledMicros(entry.model, entry.usage.inputTokens, entry.usage.outputTokens);
       if (actual === null) return null;
       return { tenantId: call.tenantId, callId: call.callId, binding: call.binding, outside: entry.outside,
@@ -187,6 +221,7 @@ export function tenantKeyProviderAuthority(options: { now?: () => number } = {})
       return {
         approved: base.approved,
         receipt: base.receipt,
+        noCharge: base.noCharge,
         async sendBounded(permit, payload) {
           const k = key(permit.tenantId, permit.callId);
           const entry = journal.get(k);
@@ -197,7 +232,13 @@ export function tenantKeyProviderAuthority(options: { now?: () => number } = {})
           }
           sent.add(k);
           if (sent.size > JOURNAL_LIMIT) sent.delete(sent.values().next().value as string);
-          const result = await dial(permit, payload);
+          let result: ChatCompletionResult;
+          try {
+            result = await dial(permit, payload);
+          } catch (err) {
+            if (preWire(err)) remember(k, { ...entry, usage: "no-wire" });
+            throw err;
+          }
           const usage = result.usageIncomplete || !Number.isSafeInteger(result.inputTokens) || !Number.isSafeInteger(result.outputTokens) ||
             result.inputTokens < 0 || result.outputTokens < 0
             ? "incomplete" as const : { inputTokens: result.inputTokens, outputTokens: result.outputTokens };

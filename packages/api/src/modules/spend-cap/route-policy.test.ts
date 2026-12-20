@@ -70,6 +70,9 @@ describe("worst-case pre-call price", () => {
   it("accepts a dated snapshot of an exact entry, never a family prefix", () => {
     expect(listPrice("claude-sonnet-4-20250514")).toEqual(listPrice("claude-sonnet-4"));
     expect(listPrice("DeepSeek-Chat")).toEqual(listPrice("deepseek-chat"));
+    // Other vendors' dated ids may be priced differently (gpt-4o-2024-05-13 is $5/$15, not gpt-4o's $2.5/$10).
+    expect(listPrice("gpt-4o-2024-05-13")).toBeNull();
+    expect(listPrice("gpt-4o-20240513")).toBeNull();
     expect(listPrice("o1-pro")).toBeNull();
     expect(listPrice("gpt-4o-mini-realtime")).toBeNull();
     expect(listPrice("claude-opus-9")).toBeNull();
@@ -97,5 +100,8 @@ describe("worst-case pre-call price", () => {
     expect(settledMicros("unknown-model", 1000, 100)).toBeNull();
     expect(settledMicros("deepseek-chat", -1, 0)).toBeNull();
     expect(settledMicros("deepseek-chat", 0, 0)).toBe(0n);
+    // Haiku 5.5 above 100K prompt tokens settles at the higher tier ($0.50 / $2.50).
+    expect(settledMicros("claude-haiku-5-5", 100_000, 0)).toBe(10_000n);
+    expect(settledMicros("claude-haiku-5-5", 150_000, 1_000)).toBe(75_000n + 2_500n);
   });
 });

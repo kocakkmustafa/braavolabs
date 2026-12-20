@@ -38,10 +38,11 @@ No live call, no spend, no provider-account change.
 ## Worst-case pre-call price
 
 `worstCaseMicros(model, bound)`:
-- Price comes from `MODEL_PRICES` by **exact entry or a dated snapshot of an
-  exact entry only**. The display table's family-prefix fallback is not used
-  (a prefix can map `o1-pro` onto `o1`). Anything else is unknown (`null`),
-  never zero.
+- Price comes from `MODEL_PRICES` by **exact entry, or an Anthropic dated
+  snapshot (`claude-…-YYYYMMDD`) of an exact entry**. Other vendors' dated ids
+  can carry a different price (`gpt-4o-2024-05-13` is not `gpt-4o`), and the
+  display table's family-prefix fallback is not used (a prefix can map `o1-pro`
+  onto `o1`). Anything else is unknown (`null`), never zero.
 - Worst case = 2x the list price (`WORST_CASE_FACTOR`, covering cache-write
   1.25x and long-context 2x/1.5x premiums), with explicit tier overrides where
   2x is not enough (Haiku 5.5 above 100K prompt tokens).
@@ -71,13 +72,23 @@ when `PROVIDER_SPEND_CAP=true`.
   tools) with the same filters the spend store's coverage check uses, so
   earlier spend is never treated as free. Project budget is read from
   `Pipeline.config.monthlyBudgetUsd` with the company-budget validator.
+- **Single send.** With `PROVIDER_SPEND_CAP=true`, `chatCompletion` refuses
+  every cloud request that does not carry a single-use token from
+  `lib/single-send.ts`. The governed dialer and the unpriced path mint one token
+  per request; the token is consumed on first use and switches off every
+  transport retry (Anthropic SDK `maxRetries: 0`, our OpenAI-compatible loop to
+  one attempt, no `withRetry`). One approved call is one wire request. The
+  tenant's own local endpoints (OLLAMA / LMSTUDIO / CUSTOM) pass without a token.
 - `sendBounded`: our gateway. Refuses an expired permit, an unapproved call, a
   changed binding or model, a non-tenant route, or a second send of the same
   callId, before the dialer runs. The durable once-only guarantee across
   processes is the `spend_holds (tenant_id, call_id)` primary key and the
   open-hold check right before sending (existing #714 model).
 - `receipt`: settled-only, from the usage the customer's provider reported in
-  the response, priced at the list price. Missing, incomplete or lost usage
+  the response, priced at the list price or a listed higher tier above its
+  prompt threshold (Haiku 5.5 above 100K). A call approved but never handed to
+  the wire, or refused pre-flight by the transport, is a proven no-charge: the
+  hold is cancelled and the key closed against any later send. Missing, incomplete or lost usage
   returns `null`: the hold stays open at its worst case (conservative for the
   customer's budget) and nothing is settled as zero. An actual above the hold
   halts the tenant fence (existing overrun path).
@@ -126,6 +137,20 @@ is closed in code, B is a second net only.
 6. **Server persistence for client-side reports**: `MetadataLedger` is the
    executor-side reference; a server route storing `UsageReport`s per callId
    needs a table (schema request) and the MAL-04 phone flow.
-7. **Override paths** (`aiConfigOverride` takeover, cascade, multi-model
+7. **Ambiguous failures keep the hold open.** A timeout, 5xx or lost
+   response after the request left may have been charged; the hold stays open
+   at its worst case and counts against customer budgets until a later
+   readback (no provider readback API is used for tenant keys). A provider
+   usage-readback job is future work.
+8. **Flag-on regressions (all fail closed):** a governed error does not fail
+   over to the next link or downgrade to prompt tools; a step mixing priced and
+   unpriced/local turns breaks the settled-prefix check on resume; CASCADE and
+   compare legs reuse turn-0 call ids in one step; RUN_LOOP_BUDGET counts only
+   priced turns; image content would break the byte bound (text only today);
+   Gemini thinking tokens are outside `candidatesTokenCount` (an overrun then
+   halts the tenant fence). The run/step `costUsd` of an unpriced call still
+   holds the loop's fail-expensive estimate, while its activity record says
+   unknown. Deepseek-reasoner output may exceed max tokens (same overrun halt).
+9. **Override paths** (`aiConfigOverride` takeover, cascade, multi-model
    candidates) carry no chain source; under the cap they fail closed as
    platform. They need the link's source threaded through to be metered.

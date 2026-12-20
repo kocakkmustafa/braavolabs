@@ -27,7 +27,7 @@ function fakeTx(over: { step?: unknown; credential?: unknown; runCost?: number; 
     }) },
     activityLog: { findMany: vi.fn(async () => over.tools ?? []) },
     spendHold: { aggregate: vi.fn(async () => ({ _sum: { actual: over.posted ?? null } })) },
-    run: { aggregate: vi.fn(async () => ({ _sum: { costUsd: over.runCost ?? null } })) },
+    run: { aggregate: vi.fn(async () => ({ _sum: { costUsd: over.runCost ?? null } })), findMany: vi.fn(async () => [{ id: "r1" }]) },
   };
   return { tx: tx as unknown as Prisma.TransactionClient, calls, raw: tx };
 }
@@ -86,7 +86,6 @@ describe("tenant-key ProviderAuthority", () => {
     const authority = tenantKeyProviderAuthority({ now: () => now });
     const a = (await authority.approved(fakeTx().tx, attempt(), period))!;
     const permit = Object.freeze({ ...attempt(), maximum: a.maximum!, expiresAt: a.expiresAt }) as Permit;
-    expect(await authority.receipt(attempt())).toBeNull();
     await expect(authority.sendBounded(permit, [])).rejects.toThrow(/No dialer/);
     const dial = vi.fn(async () => reply());
     const turn = authority.withDialer(dial);
@@ -130,6 +129,34 @@ describe("tenant-key ProviderAuthority", () => {
     await expect(authority.withDialer(async () => { throw new Error("socket closed"); })
       .sendBounded({ ...attempt({ callId: "c-lost" }), maximum: lost.maximum!, expiresAt: lost.expiresAt } as Permit, [])).rejects.toThrow();
     expect(await authority.receipt(attempt({ callId: "c-lost" }))).toBeNull();
+  });
+
+  it("proves no charge only when nothing reached the provider, and then closes the key", async () => {
+    const authority = tenantKeyProviderAuthority();
+    const dial = vi.fn(async () => reply());
+    // Approved, never sent (stopped before the wire).
+    const a = (await authority.approved(fakeTx().tx, attempt({ callId: "c-unsent" }), period))!;
+    const permit = { ...attempt({ callId: "c-unsent" }), maximum: a.maximum!, expiresAt: a.expiresAt } as Permit;
+    expect(await authority.receipt(attempt({ callId: "c-unsent" }))).toBeNull();
+    expect(await authority.noCharge!(attempt({ callId: "c-unsent" }))).toBe(true);
+    expect(await authority.noCharge!(attempt({ callId: "c-unsent" }))).toBe(true);
+    expect(await authority.receipt(attempt({ callId: "c-unsent" }))).toMatchObject({ kind: "proven-no-charge" });
+    await expect(authority.withDialer(dial).sendBounded(permit, [])).rejects.toThrow(/refused by gateway/);
+    expect(dial).not.toHaveBeenCalled();
+    // Refused pre-flight by the transport: no request left the process.
+    const b = (await authority.approved(fakeTx().tx, attempt({ callId: "c-pre" }), period))!;
+    const preflight = Object.assign(new Error("blocked pre-flight (kill-switch)"), { name: "ToolsUnsupportedError" });
+    await expect(authority.withDialer(async () => { throw preflight; })
+      .sendBounded({ ...attempt({ callId: "c-pre" }), maximum: b.maximum!, expiresAt: b.expiresAt } as Permit, [])).rejects.toThrow();
+    expect(await authority.noCharge!({ ...attempt({ callId: "c-pre" }), binding: "x" })).toBe(false);
+    expect(await authority.noCharge!(attempt({ callId: "c-pre" }))).toBe(true);
+    expect(await authority.receipt(attempt({ callId: "c-pre" }))).toMatchObject({ kind: "proven-no-charge" });
+    // A binding mismatch never proves anything.
+    expect(await authority.receipt({ ...attempt({ callId: "c-pre" }), binding: "x" })).toBeNull();
+    // Sent and answered (or lost mid-flight): never a no-charge.
+    const c = (await authority.approved(fakeTx().tx, attempt({ callId: "c-sent" }), period))!;
+    await authority.withDialer(dial).sendBounded({ ...attempt({ callId: "c-sent" }), maximum: c.maximum!, expiresAt: c.expiresAt } as Permit, []);
+    expect(await authority.noCharge!(attempt({ callId: "c-sent" }))).toBe(false);
   });
 });
 

@@ -4,6 +4,7 @@ import { resumedTurnBase, reservedProviderCall, SpendBlocked, type ProviderAutho
 import { customerBudgetSet, type DialingAuthority } from "../../lib/provider-authority";
 import { tenantTx } from "../../lib/db";
 import { runWithTenant } from "../../lib/tenant-context";
+import { mintSingleSend, type SingleSend } from "../../lib/single-send";
 import { measureCall, routeOf, worstCaseMicros } from "../spend-cap/route-policy";
 import { observeServerLoop } from "../run/execution-host";
 import { ResumeClaimError, drainDispatches } from "./resume-claim";
@@ -963,6 +964,7 @@ async function callProvider(
   tools?: ChatToolDef[],
   reasoningEffort?: ReasoningEffort,
   assertResumeClaim?: () => Promise<void>,
+  singleSend?: SingleSend,
 ): Promise<ChatCompletionResult> {
   const invoke = async () => {
     if (assertResumeClaim) await assertResumeClaim();
@@ -970,8 +972,11 @@ async function callProvider(
       ...(tools?.length ? {tools} : {}),
       ...(reasoningEffort !== undefined ? {reasoningEffort} : {}),
       ...(assertResumeClaim ? { assertResumeClaim } : {}),
+      ...(singleSend ? { singleSend } : {}),
     });
   };
+  // MAL-01: a governed send is exactly one wire request, never retried here.
+  if (singleSend) return invoke();
   if (config.provider === "ANTHROPIC" || config.provider === "GOOGLE") {
     return withRetry(invoke);
   }
@@ -1334,6 +1339,7 @@ async function runProviderAgentLoopInner(
     let settled: { actual: bigint; overrun: boolean } | undefined;
     let unpriced = false;
     const attemptTurn = async (): Promise<ChatCompletionResult> => {
+      unpriced = false;
       // The active link can change between turns or after a provider failure.
       // Bind the effective effort to this attempt and recheck on transport retries.
       const effort = authorizeModel ? await authorizeModel(callConfig, config.reasoningEffort) : config.reasoningEffort;
@@ -1356,16 +1362,21 @@ async function runProviderAgentLoopInner(
         // Unknown price: allowed only when the customer set no budget; the cost is recorded as unknown, never zero.
         if (!priced) {
           await checkAttempt?.();
-          if (await runWithTenant(govContext.tenantId, () => tenantTx(tx => customerBudgetSet(tx, govContext)))) {
+          const budgeted = await runWithTenant(govContext.tenantId, () => tenantTx(tx => customerBudgetSet(tx, govContext)))
+            .catch(() => { throw new SpendBlocked("unavailable"); });
+          if (budgeted) {
             throw new SpendBlocked("price-unknown");
           }
           unpriced = true;
+          // One wire request, no transport retries (the cap flag refuses any other cloud send).
+          return await callProvider(callConfig, effectiveSystemPrompt, messages, maxTokens, tools, effort, undefined, mintSingleSend());
         } else {
           const pa = govContext.providerAuthority;
           const dialConfig = callConfig;
           const authority = pa && "withDialer" in pa
-            ? (pa as DialingAuthority).withDialer((_permit, sent) => callProvider(dialConfig, sent[0] as string,
-              sent[1] as ChatMessage[], sent[2] as number, sent[3] as ChatToolDef[] | undefined, sent[4] as ReasoningEffort | undefined))
+            // The exact request bound into the permit's binding (the serialized payload turns undefined into null).
+            ? (pa as DialingAuthority).withDialer(() => callProvider(dialConfig, effectiveSystemPrompt, messages, maxTokens, tools, effort,
+              undefined, mintSingleSend()))
             : pa;
           try {
             await checkAttempt?.();

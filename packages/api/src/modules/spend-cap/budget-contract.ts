@@ -85,9 +85,10 @@ export function decideBudget(raw: unknown, budgets: readonly ScopeBudget[]): Bud
     return { version: "budget-decision.v1", decision: "stop", reason: "price-unknown", approval: "raise-or-terminate" };
   }
   for (const scope of budgetScopes) {
-    const b = set.find(row => row.scope === scope);
-    if (b && b.spent + b.open + worst > b.limit!) {
-      return { version: "budget-decision.v1", decision: "stop", reason: `${scope}-budget`, approval: "raise-or-terminate", scope };
+    for (const b of set) {
+      if (b.scope === scope && b.limit !== null && b.spent + b.open + worst > b.limit) {
+        return { version: "budget-decision.v1", decision: "stop", reason: `${scope}-budget`, approval: "raise-or-terminate", scope };
+      }
     }
   }
   return allow("within-budget", worst);
@@ -122,12 +123,14 @@ export class MetadataLedger {
     return { status: "reserved", entry };
   }
 
-  settle(raw: unknown): LedgerResult {
+  /** `binding` is the request fingerprint the call was reserved under. */
+  settle(raw: unknown, binding: string): LedgerResult {
     const parsed = UsageReportSchema.safeParse(raw);
     if (!parsed.success) return { status: "invalid" };
     const report = parsed.data;
     const prior = this.rows.get(report.callId);
     if (!prior) return { status: "unknown-call" };
+    if (prior.binding !== binding) return { status: "conflict" };
     const cost = report.costMicros === null ? null : BigInt(report.costMicros);
     if (prior.state === "settled") {
       const same = prior.costMicros === cost && prior.inputTokens === report.inputTokens && prior.outputTokens === report.outputTokens;
@@ -141,12 +144,14 @@ export class MetadataLedger {
 
   /** Settled known cost, open worst-case holds, and calls whose cost is unknown. */
   totals() {
-    let settled = 0n, open = 0n, unknownCost = 0;
+    let settled = 0n, open = 0n, unknownCost = 0, unknownOpen = 0;
     for (const row of this.rows.values()) {
-      if (row.state === "open") open += row.holdMicros ?? 0n;
-      else if (row.costMicros === null) unknownCost++;
+      if (row.state === "open") {
+        if (row.holdMicros === null) unknownOpen++;
+        else open += row.holdMicros;
+      } else if (row.costMicros === null) unknownCost++;
       else settled += row.costMicros;
     }
-    return { settledMicros: settled, openMicros: open, unknownCostCalls: unknownCost };
+    return { settledMicros: settled, openMicros: open, unknownCostCalls: unknownCost, unknownOpenCalls: unknownOpen };
   }
 }

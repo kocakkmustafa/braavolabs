@@ -36,6 +36,9 @@ export interface ProviderAuthority {
   // Authenticated terminal readback by idempotency key, independent of transport outcome.
   // No-charge must irrevocably close that key against future acceptance.
   receipt(call: Call): Promise<Terminal | null>;
+  // Optional: true only when nothing reached the provider for this call. It must
+  // also close the key so a later send is refused; receipt then reports no charge.
+  noCharge?(call: Call): Promise<boolean>;
 }
 
 export async function reconcileProviderCall(key: Call, authority: Pick<ProviderAuthority, "receipt">) {
@@ -206,6 +209,8 @@ export async function reservedProviderCall(
   if (decision.decision !== "allow") throw new SpendBlocked(decision.reason);
   // A lost response, Stop or exception is NOT proof of no charge. Never
   // replay this attempt or use token-price estimates as final evidence.
+  let result: ChatCompletionResult;
+  try {
   await beforeSend?.();
   const live = await runWithTenant(tenantId, () => tenantTx(async tx => {
     const gate = await tx.spendFence.findUnique({ where: { tenantId } });
@@ -222,7 +227,15 @@ export async function reservedProviderCall(
   if (!authorized || authorized.expiresAt <= Date.now() || decision.maxMicroUsd !== String(authorized.maximum)) {
     throw new SpendBlocked("expired permit");
   }
-  const result = await providerAuthority.sendBounded(authorized, payload);
+  result = await providerAuthority.sendBounded(authorized, payload);
+  } catch (err) {
+    // Only a proven no-charge (nothing reached the provider) closes the hold here.
+    // Any other failure keeps it open at its maximum until a terminal receipt.
+    if (await providerAuthority.noCharge?.(attempt).catch(() => false)) {
+      await reconcileProviderCall(attempt, providerAuthority).catch(() => undefined);
+    }
+    throw err;
+  }
   if (result.provider !== provider) throw new SpendBlocked("provider mismatch");
   if (result.model !== model || (result.reportedModel !== undefined && result.reportedModel !== model)) {
     throw new SpendBlocked("model mismatch");
