@@ -99,7 +99,8 @@ it("blocks unbounded SDK and hosted routes before credentials but preserves isol
   const getApiKey = vi.fn();
   try {
     envMock.OFFLINE_MODE = false;
-    for (const provider of ["ANTHROPIC", "GOOGLE", "OPENAI", "CUSTOM", "OLLAMA"] as const) {
+    // MAL-01 (founder policy 2026-12-20): the tenant's own local endpoints are exempt; see single-send.test.ts.
+    for (const provider of ["ANTHROPIC", "GOOGLE", "OPENAI"] as const) {
       await expect(chatCompletion({ provider, model: "test", getApiKey }, "", [])).rejects.toThrow("spend blocked");
     }
     expect(getApiKey).not.toHaveBeenCalled();

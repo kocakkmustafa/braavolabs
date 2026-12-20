@@ -18,6 +18,7 @@ import { prisma } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import { writeLifecycle } from "../run/write-lifecycle";
 import { beatRun } from "../run/heartbeat";
+import { tenantKeyProviderAuthority } from "../../lib/provider-authority";
 import { runAgentLoop, type AgentGovContext, type TranscriptCheckpoint } from "../agent/claude";
 import { isStepApprovalGateEnabled, pipelineHasGatedSteps } from "./step-approval";
 import { requireToolNames, storedToolNames } from "./stored-tools";
@@ -370,6 +371,7 @@ function ensureDelegateToolRegistered(): void {
             autonomy: worker.autonomy,
             hierarchical: "worker",
             claimStartedAt: startedAt,
+            ...(process.env.PROVIDER_SPEND_CAP === "true" ? { providerAuthority: tenantKeyProviderAuthority() } : {}),
             ...(process.env.RUN_TOOL_LOOP === "true" ? {toolGuard:{agentId:worker.id,paused:false}} : {}),
             ...(ctx.assertManager ? { assertResumeClaim: ctx.assertManager } : {}),
             approvalStop: ctx.runStop,
@@ -664,6 +666,7 @@ export async function processHierarchicalRun(opts: {
           onPaid: managerSpend.onPaid,
           onUsage: managerSpend.onUsage,
           claimStartedAt: claimedAt,
+          ...(process.env.PROVIDER_SPEND_CAP === "true" ? { providerAuthority: tenantKeyProviderAuthority() } : {}),
             ...(process.env.RUN_TOOL_LOOP === "true" ? {toolGuard:{agentId:manager.id,paused:false}} : {}),
           onCheckpoint: (checkpoint, finalContent) => {
             managerCheckpoint = checkpoint;

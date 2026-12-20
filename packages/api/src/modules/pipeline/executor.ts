@@ -1,3 +1,4 @@
+import { tenantKeyProviderAuthority } from "../../lib/provider-authority";
 import { createResumeGuard, ResumeClaimError } from "../agent/resume-claim";
 import { Prisma } from "@prisma/client";
 import { prisma, tenantTx } from "../../lib/db";
@@ -795,6 +796,8 @@ export async function executeStep(
           runId: run.id,
           runStepId: runStep.id,
           claimStartedAt, ...(toolGuard ? {toolGuard} : {}),
+          // MAL-01: production authority for tenant-key routes (flag ON only). Platform keys stay OFF.
+          ...(process.env.PROVIDER_SPEND_CAP === "true" ? { providerAuthority: tenantKeyProviderAuthority() } : {}),
           ...(assertResumeClaim ? { assertResumeClaim } : {}),
           onPaid,
           // Graduated autonomy (D6): the agent's own setting decides whether
