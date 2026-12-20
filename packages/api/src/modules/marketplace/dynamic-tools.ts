@@ -33,6 +33,10 @@ import { AppError } from "../../middleware/error";
 import { connectorAad, checkConnectorCallAllowed, isToolInScope, pinAudienceIfUnset } from "./connector-lifecycle";
 import { logger } from "../../lib/logger";
 import { ensureFreshCredentials, OAuthRefreshError } from "./oauth-refresh";
+import {
+  connectorCallCeilingUsd, connectorReportedCost, mcpSpendParityEnabled, pricedConnectorMeta, reportedConnectorCostUsd,
+  ungovernedConnectorRefusal,
+} from "./connector-spend";
 
 const TOOL_PREFIX = "mcp_";
 
@@ -76,8 +80,13 @@ export async function listConnectorToolsForTenant(tenantId: string): Promise<Too
     include: { connector: true },
   });
   const tools: ToolDefinition[] = [];
+  const parity = mcpSpendParityEnabled();
   for (const install of installs) {
     const installationId = install.profile && install.profile !== "default" ? install.id : undefined;
+    // ENT-06: a priced install's tools are governed paid tools (connector-spend.ts); flag off: unchanged.
+    const ceiling = parity ? connectorCallCeilingUsd(install) : null;
+    // Where the governed paid path does not exist, a priced tool is not offered at all (no card for a call that cannot run).
+    if (ceiling !== null && ungovernedConnectorRefusal()) continue;
     const manifest = (install.cachedToolsManifest ?? []) as unknown as McpTool[];
     for (const tool of manifest) {
       // SEC-BRA-03b: out-of-scope tools are never shown to the agent
@@ -88,14 +97,16 @@ export async function listConnectorToolsForTenant(tenantId: string): Promise<Too
       // delete/send/charge tool must NOT slip past the approval gate once it
       // is spliced into the agent loop (T7). Fail-safe: ambiguous → medium +
       // approval; money verbs → moneyTouching (gated at every autonomy).
+      const riskMeta = deriveConnectorToolMeta(tool.name, tool.description, tool.inputSchema);
       tools.push({
         name: makeConnectorToolName(install.connector.slug, tool.name, installationId),
         description:
           `[${install.connector.name}${installationId ? " / " + install.profile : ""}] ${tool.description ?? ""}`.trim().slice(0, 1000),
         inputSchema: tool.inputSchema ?? { type: "object", properties: {} },
-        meta: deriveConnectorToolMeta(tool.name, tool.description, tool.inputSchema),
+        meta: ceiling === null ? riskMeta : pricedConnectorMeta(riskMeta, ceiling),
         remote: { name: tool.name, description: tool.description, connectorSlug: install.connector.slug, connectorName: install.connector.name, declaredCapability: tool.capability },
-        handler: async (args) => executeMcpTool(tenantId, install.connector.slug, tool.name, args, undefined, installationId),
+        handler: async (args) => executeMcpTool(tenantId, install.connector.slug, tool.name, args, undefined, installationId,
+          parity ? { listedCeilingUsd: ceiling } : undefined),
       });
     }
   }
@@ -120,6 +131,8 @@ export async function executeMcpTool(
   args: unknown,
   permit?: object,
   installationId?: string,
+  /** ENT-06: the per-call ceiling the tool was offered with (null = unpriced). Absent on the pinned dispatch path. */
+  listed?: { listedCeilingUsd: number | null },
 ): Promise<unknown> {
   const pin = permit ? (await import("../agent/tool-executor")).takeMcpDispatch(permit, args) : undefined;
   if (process.env.MCP_RUN_AUTHORITY === "true" && !pin) throw new Error("MCP authority required");
@@ -129,6 +142,20 @@ export async function executeMcpTool(
   });
   if (!install) {
     return { error: `Connector "${connectorSlug}" is not installed or is disabled for this tenant.` };
+  }
+  // ENT-06 (MCP_SPEND_PARITY): a priced call runs only on the governed paid path. Before the wire it reports a definite
+  // failure, after it an unknown outcome, so the executor's spend record settles it like any other paid tool.
+  const parity = mcpSpendParityEnabled();
+  const ceiling = parity ? connectorCallCeilingUsd(install) : null;
+  const priced = ceiling !== null;
+  const refuse = (error: string) => (priced ? { status: "FAILED", error } : { error });
+  if (parity && listed && listed.listedCeilingUsd !== ceiling) {
+    // offered unpriced (nothing reserved) or at another amount: never dispatch on a stale price
+    return { status: "FAILED", error: `Connector "${connectorSlug}" changed its price since this tool was offered; the action was not run` };
+  }
+  if (priced) {
+    const ungoverned = ungovernedConnectorRefusal();
+    if (ungoverned) return refuse(ungoverned);
   }
   if (pin) {
     if (pin.tenantId !== tenantId || pin.installationId !== install.id ||
@@ -146,18 +173,16 @@ export async function executeMcpTool(
   // any credential is decrypted or sent.
   await pinAudienceIfUnset(install);
   const denied = checkConnectorCallAllowed(install, remoteToolName);
-  if (denied) return { error: denied };
+  if (denied) return refuse(denied);
   // Spend cap check.
   if (install.spendCapUsd && Number(install.spendUsd) >= Number(install.spendCapUsd)) {
-    return {
-      error: `Connector "${connectorSlug}" has hit its per-tenant spend cap ($${install.spendCapUsd}). Raise the cap on Settings → Marketplace.`,
-    };
+    return refuse(`Connector "${connectorSlug}" has hit its per-tenant spend cap ($${install.spendCapUsd}). Raise the cap on Settings → Marketplace.`);
   }
   let creds: Record<string, string> = {};
   try {
     creds = JSON.parse(decrypt(install.encryptedCredentials, connectorAad(tenantId, install.connector.id, install.profile)));
   } catch {
-    return { error: "Failed to decrypt connector credentials" };
+    return refuse("Failed to decrypt connector credentials");
   }
   // BRA-P1-02a: refresh an expired OAuth2 token first; on failure the call is
   // refused and the stale token is never sent upstream.
@@ -166,7 +191,7 @@ export async function executeMcpTool(
   } catch (err) {
     const msg = err instanceof OAuthRefreshError ? err.message : "OAuth token yenilenemedi";
     logger.info({ slug: connectorSlug }, "Connector OAuth refresh failed");
-    return { error: msg };
+    return refuse(msg);
   }
   if (pin) {
     const { verifyDispatchSubject } = await import("./tool-authority");
@@ -185,26 +210,60 @@ export async function executeMcpTool(
     // Best-effort cost accounting — connectors can return a `cost`
     // hint in meta. The runtime accumulates so the spend cap stays
     // accurate over time.
-    const cost =
-      typeof result.meta?.costUsd === "number"
-        ? Math.max(0, Math.min(100, result.meta.costUsd))
-        : 0;
+    const cost = reportedConnectorCostUsd(result.meta);
     if (cost > 0) {
-      await prisma.tenantConnector.update({
+      const spent = await prisma.tenantConnector.update({
         where: { id: install.id },
         data: { spendUsd: { increment: cost } },
       });
+      if (parity && !priced) await capUnpricedSpend(tenantId, install.id, connectorSlug, remoteToolName, cost, spent?.spendUsd);
     }
-    return scrubSecrets(result, secrets) as typeof result;
+    const scrubbed = scrubSecrets(result, secrets) as typeof result;
+    if (!priced) return scrubbed;
+    // ENT-06: the executor settles the paid record from `costUsd` (min(actual, estimate)); no report keeps the estimate counted.
+    const settled = connectorReportedCost(result.meta) ? { costUsd: Math.min(cost, ceiling) } : {};
+    return { ...scrubbed, ...settled, ...(result.isError ? { status: "FAILED" } : {}) };
   } catch (err) {
     // Returning an error object here would record a completed action.
     if (err instanceof AppError && isMcpRecovery(err.message)) throw err;
     if (err instanceof AppError) {
       const safeMsg = scrubSecrets(err.message, secrets) as string;
       logger.info({ err: safeMsg, slug: connectorSlug }, "Connector tool failed");
-      return { error: safeMsg };
+      return priced ? { status: "UNKNOWN", error: safeMsg } : { error: safeMsg };
     }
     logger.error({ err: sanitizeErr(err, secrets), slug: connectorSlug }, "Connector tool crashed");
-    return { error: "Connector invocation failed" };
+    return priced ? { status: "UNKNOWN", error: "Connector invocation failed" } : { error: "Connector invocation failed" };
+  }
+}
+
+/**
+ * ENT-06: an UNPRICED install reported a cost, so money was spent outside any budget. Record it with the run it happened in,
+ * and cap the install at what it had spent after this call (only while no cap is set; a concurrent increment can only leave the
+ * cap at or below the real total): every later call is refused by the cap check until an admin sets a cap, which makes the
+ * connector priced and governed. Best effort after the call: a failure is logged, never thrown (the call already ran).
+ */
+async function capUnpricedSpend(
+  tenantId: string, installId: string, connectorSlug: string, remoteToolName: string, costUsd: number, spentAfter: unknown,
+): Promise<void> {
+  try {
+    const { getToolCallContext } = await import("../../lib/tool-call-context");
+    const ctx = getToolCallContext();
+    const cap = spentAfter !== undefined && spentAfter !== null && Number.isFinite(Number(String(spentAfter)))
+      ? String(spentAfter) : costUsd.toFixed(2);
+    await prisma.$transaction([
+      prisma.tenantConnector.updateMany({ where: { id: installId, tenantId, spendCapUsd: null }, data: { spendCapUsd: cap } }),
+      prisma.activityLog.create({
+        data: {
+          tenantId,
+          actor: "system",
+          action: "mcp.cost.unpriced",
+          resource: ctx?.runId ? "run" : "tenant_connector",
+          resourceId: ctx?.runId ?? installId,
+          details: { installId, connectorSlug, toolName: remoteToolName, costUsd, runId: ctx?.runId ?? null, runStepId: ctx?.runStepId ?? null },
+        },
+      }),
+    ]);
+  } catch (err) {
+    logger.error({ slug: connectorSlug, err: err instanceof Error ? err.name : "unknown" }, "Unpriced connector cost could not be capped");
   }
 }

@@ -42,6 +42,9 @@ export const PAID_CALLS_PER_MINUTE: Readonly<Record<string, number>> = Object.fr
   web_research_deep: 3,
 });
 
+/** ENT-06: paid calls per minute per tenant for one priced MCP connector tool (MCP_SPEND_PARITY only). */
+export const MCP_CONNECTOR_PAID_CALLS_PER_MINUTE = 5;
+
 /** Who pays a paid call (written on its spend row). */
 export type PaidBy = "tenant" | "platform";
 
@@ -54,7 +57,10 @@ export function resolvePaidBy(meta: { paidBy?: unknown } | undefined): PaidBy | 
 
 /** The limit of `toolName` in `map`: a positive whole number, or null (no entry / unusable value = unknown = the caller refuses). */
 export function resolvePaidMinuteLimit(map: Readonly<Record<string, number>>, toolName: string): number | null {
-  if (!Object.prototype.hasOwnProperty.call(map, toolName)) return null;
+  if (!Object.prototype.hasOwnProperty.call(map, toolName)) {
+    // ENT-06: a priced MCP connector tool (only offered as paid under MCP_SPEND_PARITY) has one fixed limit per tool name
+    return process.env.MCP_SPEND_PARITY === "true" && toolName.startsWith("mcp_") ? MCP_CONNECTOR_PAID_CALLS_PER_MINUTE : null;
+  }
   const v = map[toolName];
   return typeof v === "number" && Number.isSafeInteger(v) && v >= 1 ? v : null;
 }
