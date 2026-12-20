@@ -4,7 +4,7 @@
 \set ON_ERROR_STOP on
 BEGIN;
 \ir _helpers.sql
-SELECT plan(14);
+SELECT plan(15);
 
 SELECT has_function('public', 'current_tenant_id', ARRAY[]::text[], 'current_tenant_id() exists');
 
@@ -115,6 +115,20 @@ device_credentials:credential_change:UPDATE:PERMISSIVE:{public}:((tenant_id = cu
 device_credentials:credential_delegate:INSERT:PERMISSIVE:{public}:-:((CURRENT_USER = 'aicos_pairing'::name) AND (tenant_id = current_tenant_id()) AND (pg_trigger_depth() = 1) AND (delegation_id IS NOT NULL) AND (revoked_at IS NULL) AND (enrolled_at IS NULL))
 device_credentials:credential_read:SELECT:PERMISSIVE:{public}:(tenant_id = current_tenant_id()):-$policies$,
   'pairing policies forbid self-provisioning and deletion and restrict state transitions');
+
+-- BRA-408 Stop authority: both entry points run as definer with a pinned path
+-- and nobody but explicitly granted roles may call them; the record is immutable.
+SELECT is(
+  (SELECT string_agg(p.proname || ':' || p.prosecdef::text || ':' || coalesce(array_to_string(p.proconfig, ','), '-') || ':' ||
+            (p.proacl IS NOT NULL AND NOT EXISTS (SELECT 1 FROM aclexplode(p.proacl) a WHERE a.grantee = 0))::text, E'\n' ORDER BY p.proname)
+     FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace
+      AND p.proname IN ('commit_signed_paired_stop', 'read_paired_stop_link'))
+   || E'\n' || (SELECT string_agg(pg_get_triggerdef(t.oid), E'\n' ORDER BY t.tgname) FROM pg_trigger t
+      WHERE t.tgrelid = 'paired_audit.stops'::regclass AND NOT t.tgisinternal),
+  E'commit_signed_paired_stop:true:search_path=pg_catalog:true\nread_paired_stop_link:true:search_path=pg_catalog:true\n'
+  || E'CREATE TRIGGER immutable BEFORE DELETE OR UPDATE OR TRUNCATE ON paired_audit.stops FOR EACH STATEMENT EXECUTE FUNCTION paired_audit.immutable()\n'
+  || 'CREATE TRIGGER project_stop AFTER INSERT ON paired_audit.stops FOR EACH ROW EXECUTE FUNCTION paired_audit.project_stop()',
+  'Stop authority functions are pinned definers without PUBLIC execute and paired_audit.stops is immutable');
 
 SELECT * FROM finish();
 ROLLBACK;
