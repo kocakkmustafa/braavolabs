@@ -1,0 +1,163 @@
+// MAL-01: the production tenant-key ProviderAuthority through the real agent
+// loop, the real transport gate and the real spend store. Synthetic provider
+// only: the network fetch is mocked, no request leaves the process and no key
+// is decrypted.
+import { describe, expect, it, vi } from "vitest";
+import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant } from "./db-harness";
+import { runWithoutTenant } from "../../lib/tenant-context";
+import { settledMicros, worstCaseMicros } from "../../modules/spend-cap/route-policy";
+
+bindEnvToTestDb();
+const dispatch = vi.hoisted(() => vi.fn());
+vi.mock("../../lib/ssrf", async original => ({
+  ...await original<typeof import("../../lib/ssrf")>(), safeExternalFetch: dispatch,
+}));
+
+type Mode = { provider?: "DEEPSEEK" | "OLLAMA"; model?: string; source?: "byok-default" | "system" | "trial";
+  companyBudgetUsd?: number; credential?: boolean };
+
+async function setup(mode: Mode = {}) {
+  const db = makeClient();
+  const seed = await seedTenant(db, "mal01");
+  const { tenantId, companyId } = seed;
+  if (mode.companyBudgetUsd !== undefined) {
+    await db.company.update({ where: { id: companyId }, data: { config: { monthlyBudgetUsd: mode.companyBudgetUsd } } });
+  }
+  if (mode.credential !== false) {
+    await db.userAIConfig.create({ data: { tenantId, provider: mode.provider ?? "DEEPSEEK", model: mode.model ?? "deepseek-chat",
+      encryptedApiKey: "synthetic-not-a-key", isDefault: true } });
+  }
+  const agent = await db.agent.create({ data: { companyId, name: "test", role: "test", systemPrompt: "" } });
+  const claimAt = new Date();
+  const runId = await seedRun(db, seed, "RUNNING");
+  const step = await db.runStep.create({ data: { runId, agentId: agent.id, name: "synthetic", stepIndex: 0,
+    reasoning: "", status: "RUNNING", startedAt: claimAt } });
+  const { runProviderAgentLoop } = await import("../../modules/agent/claude");
+  const { tenantKeyProviderAuthority } = await import("../../lib/provider-authority");
+  const providerAuthority = tenantKeyProviderAuthority();
+  const provider = mode.provider ?? "DEEPSEEK";
+  const model = mode.model ?? "deepseek-chat";
+  const attempt = () => runWithoutTenant("worker:pipeline-runs", () => runProviderAgentLoop({
+    systemPrompt: "test", userMessage: "hello", toolNames: [], tenantId, maxTurns: 1, maxTokens: 20_000, budgetUsd: 1,
+    govContext: { tenantId, companyId, runId, runStepId: step.id, claimStartedAt: claimAt, providerAuthority },
+  }, { provider, model, apiKey: "synthetic" }, { source: mode.source ?? "byok-default" }));
+  return {
+    db, tenantId, runId, attempt,
+    holds: () => db.spendHold.findMany({ where: { tenantId } }),
+    events: (action: string) => db.activityLog.findMany({ where: { tenantId, action } }),
+    dispose: async () => { await dropTenants(db, [tenantId]); await db.$disconnect(); },
+  };
+}
+
+const reply = (model = "deepseek-chat", status = 200) => async () => status === 200
+  ? new Response(JSON.stringify({ model, choices: [{ message: { content: "done" }, finish_reason: "stop" }],
+    usage: { prompt_tokens: 30, completion_tokens: 10 } }), { status: 200, headers: { "content-type": "application/json" } })
+  : new Response("busy", { status });
+
+describe.skipIf(!hasTestDb)("MAL-01 tenant-key provider authority (founder spending policy)", () => {
+  it("meters a priced tenant-key call: worst-case hold, one send, settled from usage", async () => {
+    vi.stubEnv("PROVIDER_SPEND_CAP", "true");
+    const f = await setup();
+    try {
+      let openAtSend: bigint[] = [];
+      dispatch.mockReset().mockImplementation(async () => {
+        openAtSend = (await f.holds()).map(h => h.state === "open" ? h.maximum : 0n);
+        return reply()();
+      });
+      const result = await f.attempt();
+      expect(dispatch).toHaveBeenCalledTimes(1);
+      const [hold] = await f.holds();
+      const actual = settledMicros("deepseek-chat", 30, 10)!;
+      expect(hold).toMatchObject({ state: "settled", keySource: "tenant", payer: "tenant", actual, model: "deepseek-chat" });
+      expect(openAtSend).toEqual([hold.maximum]);
+      expect(hold.maximum).toBeGreaterThan(actual);
+      expect(result.totalCostUsd).toBe(Number(actual) / 1e6);
+      expect(await f.events("model.spend")).toHaveLength(1);
+      // Redelivery of the same turn is refused before the provider: accepted once.
+      await expect(f.attempt()).rejects.toThrow(/spend blocked/i);
+      expect(dispatch).toHaveBeenCalledTimes(1);
+      expect(await f.holds()).toHaveLength(1);
+    } finally { vi.unstubAllEnvs(); await f.dispose(); }
+  }, 30000);
+
+  it("sends a governed call once even when the provider answers 503, and keeps the hold open", async () => {
+    vi.stubEnv("PROVIDER_SPEND_CAP", "true");
+    const f = await setup();
+    try {
+      dispatch.mockReset().mockImplementation(reply("deepseek-chat", 503));
+      await expect(f.attempt()).rejects.toThrow(/spend blocked/i);
+      expect(dispatch).toHaveBeenCalledTimes(1);
+      // The provider may have charged: the hold stays open at its worst case, never settled as zero.
+      const [hold] = await f.holds();
+      expect(hold).toMatchObject({ state: "open", actual: null });
+    } finally { vi.unstubAllEnvs(); await f.dispose(); }
+  }, 30000);
+
+  it.each(["true", "false"])("refuses platform keys before sending (cap flag %s)", async flag => {
+    vi.stubEnv("PROVIDER_SPEND_CAP", flag);
+    for (const source of ["system", "trial"] as const) {
+      const f = await setup({ source });
+      try {
+        dispatch.mockReset().mockImplementation(reply());
+        await expect(f.attempt()).rejects.toThrow(/platform-off/);
+        expect(dispatch).not.toHaveBeenCalled();
+        expect(await f.holds()).toHaveLength(0);
+      } finally { await f.dispose(); }
+    }
+    vi.unstubAllEnvs();
+  }, 30000);
+
+  it("stops at a customer budget before sending", async () => {
+    vi.stubEnv("PROVIDER_SPEND_CAP", "true");
+    // 0.01 USD company budget, below the worst case of 20k output tokens.
+    const f = await setup({ companyBudgetUsd: 0.01 });
+    try {
+      dispatch.mockReset().mockImplementation(reply());
+      await expect(f.attempt()).rejects.toThrow(/spend blocked: company/i);
+      expect(dispatch).not.toHaveBeenCalled();
+      expect(await f.holds()).toHaveLength(0);
+    } finally { vi.unstubAllEnvs(); await f.dispose(); }
+  }, 30000);
+
+  it("refuses a tenant-key call without the tenant's own credential", async () => {
+    vi.stubEnv("PROVIDER_SPEND_CAP", "true");
+    const f = await setup({ credential: false });
+    try {
+      dispatch.mockReset().mockImplementation(reply());
+      await expect(f.attempt()).rejects.toThrow(/spend blocked/i);
+      expect(dispatch).not.toHaveBeenCalled();
+    } finally { vi.unstubAllEnvs(); await f.dispose(); }
+  }, 30000);
+
+  it("allows an unpriced model on the customer's own key only when no budget is set, recording the cost as unknown", async () => {
+    vi.stubEnv("PROVIDER_SPEND_CAP", "true");
+    expect(worstCaseMicros("deepseek-v9-preview", { inputBytes: 1, messageCount: 1, maxOutputTokens: 1 })).toBeNull();
+    const free = await setup({ model: "deepseek-v9-preview" });
+    try {
+      dispatch.mockReset().mockImplementation(reply("deepseek-v9-preview"));
+      await free.attempt();
+      expect(dispatch).toHaveBeenCalledTimes(1);
+      expect(await free.holds()).toHaveLength(0);
+      const [unknown] = await free.events("model.cost.unknown");
+      expect(unknown.details).toMatchObject({ model: "deepseek-v9-preview", inputTokens: 30, outputTokens: 10 });
+      expect(unknown.details).not.toHaveProperty("costUsd");
+    } finally { await free.dispose(); }
+    const capped = await setup({ model: "deepseek-v9-preview", companyBudgetUsd: 50 });
+    try {
+      dispatch.mockReset().mockImplementation(reply("deepseek-v9-preview"));
+      await expect(capped.attempt()).rejects.toThrow(/price-unknown/);
+      expect(dispatch).not.toHaveBeenCalled();
+    } finally { vi.unstubAllEnvs(); await capped.dispose(); }
+  }, 30000);
+
+  it("gives local models no token or task limit and no hold, even with a budget set", async () => {
+    vi.stubEnv("PROVIDER_SPEND_CAP", "true");
+    const f = await setup({ provider: "OLLAMA", model: "llama3", companyBudgetUsd: 0.01 });
+    try {
+      dispatch.mockReset().mockImplementation(reply("llama3"));
+      await f.attempt();
+      expect(dispatch).toHaveBeenCalledTimes(1);
+      expect(await f.holds()).toHaveLength(0);
+    } finally { vi.unstubAllEnvs(); await f.dispose(); }
+  }, 30000);
+});

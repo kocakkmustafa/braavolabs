@@ -105,7 +105,7 @@
     "file": "packages/api/src/modules/marketplace/tool-authority.ts",
     "kind": "queryRaw",
     "count": 2,
-    "reason": "Read scoped live membership, assignment, enabled installation and expiring issuer pin in one tenantTx snapshot. Bound values only. Credentials hashed inside PostgreSQL."
+    "reason": "Read scoped live membership, assignment, enabled installation and expiring issuer pin in one tenantTx snapshot, joined to the current designated operator and the latest matching grant ledger entry. Bound values only. Credentials hashed inside PostgreSQL."
   },
   {
     "file": "packages/api/src/modules/memory/edit.ts",
@@ -466,6 +466,12 @@
     "kind": "executeRaw",
     "count": 1,
     "reason": "Parameterized tenantTx compare-and-set by tenant, assignment and expected sequence after checking the authenticated channel and active attempt. Database clock prevents expired lease renewal."
+  },
+  {
+    "file": "packages/api/src/modules/run/executor-dispatch.ts",
+    "kind": "queryRaw",
+    "count": 3,
+    "reason": "Repeatable-read tenantTx with bound tenant, user and ids only. Share-lock the live executor credential and the verified ADMIN/OWNER enrolling user, and lock the acknowledged assignment last with database-clock expiry before the once-only effect insert."
   },
   {
     "file": "packages/api/src/services/member-provider-key.ts",

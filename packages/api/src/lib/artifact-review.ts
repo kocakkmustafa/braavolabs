@@ -197,3 +197,28 @@ export function artifactReview(
   }
   return { publish, cancel, preview, decide };
 }
+
+// Owner-side committed readback for the origin that published the review.
+// It reports a closed outcome only and never resumes, dispatches or reopens
+// work. A decision counts as committed only with its receipt and its single
+// decision audit row. Neither this readback nor a preview authorizes execution.
+export async function artifactReviewOutcome(transaction: AuthorityTransaction, origin: Scope, approvalId: string) {
+  const { tenantId, userId, sessionId } = scopeSchema.parse(origin);
+  const id = z.string().uuid().parse(approvalId);
+  if (process.env.ARTIFACT_REVIEW !== "true" || currentTenantId() !== tenantId) return null;
+  return transaction(async tx => {
+    const row = await tx.artifactReview.findFirst({ where: { id, tenantId, userId, closedAt: { not: null } } });
+    if (!row?.closedAt || !row.decision) return null;
+    const refs = row.refs as Subjects;
+    if (await tx.reviewSubject.count({ where: {
+      tenantId, userId, domain: "session", subject: sessionId, ref: refs.sessionRef,
+    } }) !== 1) return null;
+    const base = { version, approvalId: id, revision: row.revision, executes: false as const };
+    if (row.decision === "INVALIDATED") return { ...base, decision: "INVALIDATED" as const, committed: false as const };
+    if ((row.decision !== "APPROVED" && row.decision !== "REJECTED") || !row.receiptRef || !row.reviewedAt ||
+        await tx.activityLog.count({ where: { tenantId, actor: userId, resource: "artifact_review",
+          resourceId: refs.scope.approvalRef, action: "artifact.decided" } }) !== 1) return null;
+    return { ...base, decision: row.decision as Decision["decision"], committed: true as const,
+      receiptRef: row.receiptRef, decidedAtMs: row.closedAt.getTime() };
+  });
+}

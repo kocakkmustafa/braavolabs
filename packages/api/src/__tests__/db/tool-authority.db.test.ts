@@ -53,11 +53,12 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("MCP restriction snap
       const agent = await db.agent.create({ data: { companyId, name: "Agent", role: "research", systemPrompt: "test", tools: [toolName] } });
       const connector = await db.connector.create({ data: {
         slug, vendor: "test", description: "Test", name: "Demo", visibility: "PUBLIC", isApproved: true,
-        authMethod: "API_KEY", mcpServerUrl: "https://demo.invalid/tools",
+        // BRA-504: a guarded dispatch needs a server-owned egress rule. No request leaves (callTool is mocked).
+        authMethod: "API_KEY", mcpServerUrl: "https://api.githubcopilot.com/mcp/",
       } });
       const { encrypt } = await import("../../lib/encryption");
       const install = await db.tenantConnector.create({ data: {
-        tenantId, connectorId: connector.id, encryptedCredentials: encrypt(JSON.stringify({ apiKey: "synthetic-only" }), tenantId + "|tenant_connector|" + connector.id), audience: "https://demo.invalid",
+        tenantId, connectorId: connector.id, encryptedCredentials: encrypt(JSON.stringify({ apiKey: "synthetic-only" }), tenantId + "|tenant_connector|" + connector.id), audience: "https://api.githubcopilot.com",
         scopes: ["read"], cachedToolsManifest: [{ name: "read", description: "Read data" }],
       } });
       const params = { companyId, agentId: agent.id, installationId: install.id, toolName };
@@ -76,12 +77,43 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("MCP restriction snap
         tenantId, accountId, agentId: agent.id, installationId: install.id, toolName,
         providerAccountRef: "a".repeat(64), sourceRevision: await observe(),
         baseline: "require-approval", restriction: "require-approval", expiresAt: new Date(Date.now() + 60000),
+        grantedBy: "operator.alpha", grantRef: "CHG-100", grantedAt: new Date(),
       };
       if (hasRuntimeRoleDb) {
         await expect(runWithTenant(tenantId, () => tenantTx(tx => tx.mcpBinding.create({ data })))).rejects.toThrow();
       }
       const binding = await db.mcpBinding.create({ data });
       const where = { id: binding.id };
+      // Owner-side fixtures stand in for the isolated issuer: a designated
+      // operator and the ledger entry recorded with the binding.
+      const operators = ["operator.alpha", "operator.beta"].map(id => ({ tenantId, id, provisionedBy: "dba.one" }));
+      await db.mcpIssuerOperator.createMany({ data: operators });
+      const entry = {
+        tenantId, bindingId: binding.id, action: "issue", accountId, agentId: agent.id, installationId: install.id, toolName,
+        sourceRevision: data.sourceRevision, providerAccountRef: data.providerAccountRef, baseline: data.baseline,
+        restriction: data.restriction, operatorId: data.grantedBy, grantRef: data.grantRef,
+        recordedAt: data.grantedAt, expiresAt: data.expiresAt,
+      };
+      const ledger = await db.mcpBindingGrant.create({ data: entry });
+      // Owner-side stand-in for a reissue: binding and its ledger entry change together.
+      type Change = Parameters<typeof db.mcpBinding.update>[0]["data"];
+      const mirrored = ["sourceRevision", "providerAccountRef", "baseline", "restriction"] as const;
+      const rebind = async (change: Change) => {
+        await db.mcpBinding.update({ where, data: change });
+        const copy = Object.fromEntries(mirrored.filter(k => k in change).map(k => [k, change[k]]));
+        if (Object.keys(copy).length) await db.mcpBindingGrant.updateMany({ where: { tenantId, bindingId: where.id }, data: copy });
+      };
+      if (hasRuntimeRoleDb) {
+        await expect(runWithTenant(tenantId, () => tenantTx(tx => tx.mcpIssuerOperator.create({
+          data: { tenantId, id: "operator.self", provisionedBy: "operator.self" } })))).rejects.toThrow();
+        await expect(runWithTenant(tenantId, () => tenantTx(tx => tx.mcpBindingGrant.create({
+          data: { ...entry, bindingId: randomUUID(), grantRef: "CHG-SELF" } })))).rejects.toThrow();
+        expect(await runWithTenant(tenantId, () => tenantTx(tx => tx.mcpBindingGrant.updateMany({
+          where: { id: ledger.id }, data: { operatorId: "operator.beta" } })))).toEqual({ count: 0 });
+        expect(await runWithTenant(tenantId, () => tenantTx(tx => tx.mcpBindingGrant.deleteMany({ where: { id: ledger.id } })))).toEqual({ count: 0 });
+        expect(await runWithTenant(tenantId, () => tenantTx(tx => tx.mcpIssuerOperator.updateMany({
+          where: { tenantId }, data: { revokedAt: new Date() } })))).toEqual({ count: 0 });
+      }
       if (hasRuntimeRoleDb) {
         expect(await runWithTenant(tenantId, () => tenantTx(tx => tx.mcpBinding.updateMany({
           where, data: { baseline: "deny" },
@@ -243,11 +275,11 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("MCP restriction snap
           expect(await ask.json()).toMatchObject({ mode: "ask", authority: { effective: "require-approval" } });
           expect(await db.activityLog.count({ where: { tenantId, actor: accountId, action: "marketplace.tool-preference" } })).toBe(2);
         } else if (change === "subject") {
-          await db.mcpBinding.update({ where, data: { providerAccountRef: "c".repeat(64) } });
+          await rebind({ providerAccountRef: "c".repeat(64) });
         } else {
           for (const role of ["other", "research"]) await db.agent.update({ where: { id: agent.id }, data: { role } });
           expect((await get()).status).toBe(404);
-          await db.mcpBinding.update({ where, data: { sourceRevision: await observe() } });
+          await rebind({ sourceRevision: await observe() });
         }
         const [replacement] = await resolve();
         for (const candidate of [current, replacement]) {
@@ -262,17 +294,59 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("MCP restriction snap
       for (const change of [{ companyId: foreign.companyId }, { agentId: peer }, { installationId: peer }, { toolName: toolName + "2" }]) {
         expect((await get(change)).status).toBe(404);
       }
-      await db.mcpBinding.update({ where, data: { baseline: "deny" } });
+      await rebind({ baseline: "deny" });
       expect((await snapshot()).effective).toBe("deny");
       expect(await resolve()).toEqual([]);
       await expect(inTenant(() => recheckRunTool(pin))).rejects.toThrow();
-      await db.mcpBinding.update({ where, data: { baseline: "require-approval", restriction: "deny" } });
+      await rebind({ baseline: "require-approval", restriction: "deny" });
       expect((await snapshot()).effective).toBe("deny");
-      await db.mcpBinding.update({ where, data: { restriction: "require-approval", providerAccountRef: "b".repeat(64) } });
+      await rebind({ restriction: "require-approval", providerAccountRef: "b".repeat(64) });
       expect((await snapshot()).authorizationRevision).not.toBe(first.authorizationRevision);
-      await db.mcpBinding.update({ where, data: { expiresAt: new Date(0) } });
+      await rebind({ expiresAt: new Date(0) });
       expect((await get()).status).toBe(404);
-      await db.mcpBinding.update({ where, data: { expiresAt: data.expiresAt } });
+      await rebind({ expiresAt: data.expiresAt });
+      // Provenance is part of the authority. A grant applies only with a current
+      // designated operator and the latest ledger entry for the target, equal in
+      // every field. Owner-side edits below stand in for a misused issuer login.
+      const before = (await snapshot()).authorizationRevision;
+      const operatorKey = { tenantId_id: { tenantId, id: "operator.alpha" } };
+      await db.mcpIssuerOperator.update({ where: operatorKey, data: { revokedAt: new Date() } });
+      expect((await get()).status).toBe(404);
+      await db.mcpIssuerOperator.update({ where: operatorKey, data: { revokedAt: null } });
+      // Re-enabling an operator never restores earlier pins.
+      const reenabled = (await snapshot()).authorizationRevision;
+      expect(reenabled).not.toBe(before);
+      const current = await db.mcpBinding.findUniqueOrThrow({ where });
+      const { id: _ledgerId, ...recorded } = await db.mcpBindingGrant.findUniqueOrThrow({ where: { id: ledger.id } });
+      const later = new Date(current.expiresAt.getTime() + 1);
+      for (const change of [
+        { grantedBy: "operator.beta" }, { grantRef: "CHG-101" }, { grantedAt: new Date(current.grantedAt!.getTime() + 1) },
+        { expiresAt: later }, { baseline: "deny" }, { providerAccountRef: "d".repeat(64) },
+      ] as Change[]) {
+        await db.mcpBinding.update({ where, data: change });
+        expect((await get()).status).toBe(404);
+        await db.mcpBinding.update({ where, data: {
+          grantedBy: current.grantedBy, grantRef: current.grantRef, grantedAt: current.grantedAt, expiresAt: current.expiresAt,
+          baseline: current.baseline, providerAccountRef: current.providerAccountRef,
+        } });
+      }
+      const restored = (await snapshot()).authorizationRevision;
+      // A later ledger entry for the same target supersedes the older one.
+      const newer = await db.mcpBindingGrant.create({ data: {
+        ...recorded, bindingId: randomUUID(), grantRef: "CHG-102", recordedAt: new Date(recorded.recordedAt.getTime() + 1000),
+      } });
+      expect((await get()).status).toBe(404);
+      await db.mcpBindingGrant.delete({ where: { id: newer.id } });
+      await db.mcpBindingGrant.delete({ where: { id: ledger.id } });
+      expect((await get()).status).toBe(404);
+      // A different ledger entry for the same grant is a different revision.
+      await db.mcpBindingGrant.create({ data: recorded });
+      expect([before, reenabled, restored]).not.toContain((await snapshot()).authorizationRevision);
+      await expect(db.mcpBinding.update({ where, data: { grantedBy: null } })).rejects.toThrow();
+      await expect(db.mcpBinding.update({ where, data: { grantRef: "chg-100" } })).rejects.toThrow();
+      await expect(db.mcpBindingGrant.create({ data: { ...recorded, bindingId: randomUUID(), grantRef: "CHG-103",
+        expiresAt: new Date(recorded.recordedAt.getTime() + 301000) } })).rejects.toThrow();
+      expect((await get()).status).toBe(200);
       const installation = { id: install.id };
       const update = (change: Parameters<typeof db.tenantConnector.update>[0]["data"]) =>
         db.tenantConnector.update({ where: installation, data: change });
@@ -280,26 +354,26 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("MCP restriction snap
         [{ isEnabled: false }, { isEnabled: true }],
         [{ scopes: ["write"] }, { scopes: ["read"] }],
         [{ revokedAt: new Date() }, { revokedAt: null }],
-        [{ audience: null }, { audience: "https://demo.invalid" }],
+        [{ audience: null }, { audience: "https://api.githubcopilot.com" }],
         [{ cachedToolsManifest: [{ name: "read" }, { name: "read" }] }, { cachedToolsManifest: [{ name: "read" }] }],
       ] satisfies Array<[Parameters<typeof update>[0], Parameters<typeof update>[0]]>) {
         await update(bad);
         await expect(observe()).rejects.toThrow("Tool authority unavailable");
         await update(good);
         expect((await get()).status).toBe(404);
-        await db.mcpBinding.update({ where, data: { sourceRevision: await observe() } });
+        await rebind({ sourceRevision: await observe() });
         expect((await snapshot()).authorizationRevision).not.toBe(first.authorizationRevision);
       }
       // Synthetic non-key binding only. Allow inherits even a mandatory denial.
       for (const baseline of ["deny", "require-approval"]) {
         await db.connector.update({ where: { id: connector.id }, data: { authMethod: "CUSTOM" } });
-        await db.mcpBinding.update({ where, data: { baseline, sourceRevision: await observe() } });
+        await rebind({ baseline, sourceRevision: await observe() });
         const allow = await preference({ ...request, mode: "allow", authorizationRevision: (await snapshot()).authorizationRevision });
         expect(await allow.json()).toMatchObject({ mode: "allow", authority: { effective: baseline } });
         expect((await snapshot()).effective).toBe(baseline);
       }
       await db.connector.update({ where: { id: connector.id }, data: { authMethod: "API_KEY" } });
-      await db.mcpBinding.update({ where, data: { sourceRevision: await observe() } });
+      await rebind({ sourceRevision: await observe() });
       expect(await (await preference()).json()).toMatchObject({
         mode: null, modes: ["deny", "ask"], authority: { effective: "require-approval" },
       });
@@ -307,7 +381,7 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("MCP restriction snap
       await db.tenant.update({ where: { id: tenantId }, data: { plan: "TEAM" } });
       await db.tenant.update({ where: { id: tenantId }, data: { plan: "INDIVIDUAL" } });
       expect((await get()).status).toBe(404);
-      await db.mcpBinding.update({ where, data: { sourceRevision: await observe() } });
+      await rebind({ sourceRevision: await observe() });
       await snapshot();
       const event = await db.entitlementEvent.create({ data: {
         tenantId, streamId: randomUUID(), source: "stripe", sourceEventId: randomUUID(),
@@ -315,30 +389,30 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("MCP restriction snap
         expiresAt: new Date(Date.now() + 60000),
       } });
       expect((await get()).status).toBe(404);
-      await db.mcpBinding.update({ where, data: { sourceRevision: await observe() } });
+      await rebind({ sourceRevision: await observe() });
       await snapshot();
       await db.entitlementEvent.update({ where: { id: event.id }, data: { planTier: "TEAM" } });
       await db.entitlementEvent.update({ where: { id: event.id }, data: { planTier: "INDIVIDUAL" } });
       expect((await get()).status).toBe(404);
-      await db.mcpBinding.update({ where, data: { sourceRevision: await observe() } });
+      await rebind({ sourceRevision: await observe() });
       await snapshot();
       const [prior] = await resolve();
       const stale = boundRunTool(prior)!;
       await update({ cachedToolsManifest: [{ name: "read", riskHint: "money" }] });
-      await db.mcpBinding.update({ where, data: { sourceRevision: await observe() } });
+      await rebind({ sourceRevision: await observe() });
       const [risk] = await resolve();
       expect(risk.meta).toMatchObject({ moneyTouching: true, riskLevel: "high" });
       await update({ encryptedCredentials: "rotated" });
       await expect(inTenant(() => executeMcpTool(tenantId, slug, "read", {}, stale))).rejects.toThrow();
       expect(await scopedCall(prior)).toMatchObject({ status: "FAILED", replayRefused: true });
       expect((await get()).status).toBe(404);
-      await db.mcpBinding.update({ where, data: { sourceRevision: await observe() } });
-      await db.connector.update({ where: { slug }, data: { mcpServerUrl: "https://demo.invalid/new" } });
+      await rebind({ sourceRevision: await observe() });
+      await db.connector.update({ where: { slug }, data: { mcpServerUrl: "https://api.githubcopilot.com/mcp/new" } });
       expect((await get()).status).toBe(404);
-      await db.mcpBinding.update({ where, data: { sourceRevision: await observe() } });
+      await rebind({ sourceRevision: await observe() });
       await db.agent.update({ where: { id: agent.id }, data: { role: "other" } });
       expect((await get()).status).toBe(404);
-      await db.mcpBinding.update({ where, data: { sourceRevision: await observe() } });
+      await rebind({ sourceRevision: await observe() });
       await db.companyMember.deleteMany({ where: { tenantId, companyId, userId: accountId } });
       expect((await get()).status).toBe(404);
       await db.user.delete({ where: { id: accountId } });

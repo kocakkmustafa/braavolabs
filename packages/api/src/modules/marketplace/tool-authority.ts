@@ -137,21 +137,40 @@ export async function toolPreference(actor: Actor, params: unknown, write: boole
   });
 }
 
-async function restrictionSnapshot(tx: Tx, target: Target, remember?: (ref: string) => void) {
+// Who granted the authority. Bound into authorizationRevision, never a grant.
+export type McpGrantProvenance = { operator: string; grantRef: string; grantedAt: string; ledgerId: string };
+
+async function restrictionSnapshot(tx: Tx, target: Target, remember?: (ref: string, grant: McpGrantProvenance) => void) {
   const { tenantId, accountId, agentId, installationId, toolName } = target;
   const source = await observeMcpTarget(tx, target);
   const [binding] = await tx.$queryRaw<Array<{
     id: string; stamp: string; baseline: "deny" | "require-approval"; restriction: string; ref: string;
+    by: string; grant: string; at: Date; ledger: string; operator: string;
   }>>`
-    SELECT id, xmin::text AS stamp, baseline, restriction, provider_account_ref AS ref
-    FROM mcp_bindings WHERE tenant_id = ${tenantId} AND account_id = ${accountId}
-      AND agent_id = ${agentId} AND installation_id = ${installationId} AND tool_name = ${toolName}
-      AND source_revision = ${source} AND expires_at > clock_timestamp()`;
+    SELECT b.id, b.xmin::text AS stamp, b.baseline, b.restriction, b.provider_account_ref AS ref,
+      b.granted_by AS by, b.grant_ref AS grant, b.granted_at AS at, g.id AS ledger, o.xmin::text AS operator
+    FROM mcp_bindings b
+    JOIN mcp_binding_grants g ON g.tenant_id = b.tenant_id AND g.binding_id = b.id AND g.action = 'issue'
+      AND g.operator_id = b.granted_by AND g.grant_ref = b.grant_ref AND g.recorded_at = b.granted_at
+      AND g.account_id = b.account_id AND g.agent_id = b.agent_id AND g.installation_id = b.installation_id
+      AND g.tool_name = b.tool_name AND g.source_revision = b.source_revision
+      AND g.provider_account_ref = b.provider_account_ref AND g.baseline = b.baseline
+      AND g.restriction = b.restriction AND b.expires_at <= g.expires_at
+    JOIN mcp_issuer_operators o ON o.tenant_id = b.tenant_id AND o.id = b.granted_by AND o.revoked_at IS NULL
+    WHERE b.tenant_id = ${tenantId} AND b.account_id = ${accountId}
+      AND b.agent_id = ${agentId} AND b.installation_id = ${installationId} AND b.tool_name = ${toolName}
+      AND b.source_revision = ${source} AND b.expires_at > clock_timestamp()
+      AND NOT EXISTS (SELECT 1 FROM mcp_binding_grants later WHERE later.tenant_id = b.tenant_id
+        AND later.account_id = b.account_id AND later.agent_id = b.agent_id
+        AND later.installation_id = b.installation_id AND later.tool_name = b.tool_name
+        AND (later.recorded_at, later.id) > (g.recorded_at, g.id))`;
   if (!binding) throw unavailable();
-  remember?.(binding.ref);
+  const grant = { operator: binding.by, grantRef: binding.grant, grantedAt: binding.at.toISOString(), ledgerId: binding.ledger };
+  remember?.(binding.ref, grant);
   const { baseline, restriction } = binding;
   const preference = await tx.mcpPreference.findFirst({ where: preferenceKey(target) });
   const authorizationRevision = digest([version, source, binding.id, binding.stamp, binding.ref, baseline, restriction,
+    binding.by, binding.grant, grant.grantedAt, binding.ledger, binding.operator,
     ...(preference ? [preference.revision, preference.mode] : [])]);
   const config: McpRestrictions = {
     agentId, installationId, authorizationRevision, baseline, runnable: [toolName],
@@ -171,6 +190,7 @@ export type RunToolPin = RunScope & {
   installationId: string;
   agentId: string;
   authorizationRevision: string;
+  grant: McpGrantProvenance;
 };
 
 // Resolve the actor from the manual start, not the reassignable delivery owner
@@ -202,8 +222,10 @@ async function pinRunTool(scope: RunScope, toolName: string): Promise<{ ref: str
     // OAuth refresh can rotate credentials during dispatch. No implicit rebind.
     if (!install || install.connector.authMethod === "OAUTH2") throw unavailable();
     const request = query.parse({ companyId, toolName, agentId: step.agentId, installationId: install.id });
-    let ref = "";
-    const snapshot = await restrictionSnapshot(tx, { ...request, tenantId, accountId }, value => { ref = value; });
+    const seen: { ref?: string; grant?: McpGrantProvenance } = {};
+    const snapshot = await restrictionSnapshot(tx, { ...request, tenantId, accountId }, (ref, grant) => Object.assign(seen, { ref, grant }));
+    const { ref, grant } = seen;
+    if (!ref || !grant) throw unavailable();
     if (snapshot.effective !== "require-approval") throw unavailable();
     // Build the exact descriptor from the same snapshot that authorized it.
     const remote = z.array(connectorManifestToolSchema).parse(install.cachedToolsManifest)
@@ -211,7 +233,7 @@ async function pinRunTool(scope: RunScope, toolName: string): Promise<{ ref: str
     if (!remote) throw unavailable();
     const meta = deriveConnectorToolMeta(remote.name, remote.description, remote.inputSchema, remote.riskHint);
     return {
-      ref, pin: { claimMs: scope.claimMs, runId, runStepId, tenantId, ...request, authorizationRevision: snapshot.authorizationRevision },
+      ref, pin: { claimMs: scope.claimMs, runId, runStepId, tenantId, ...request, authorizationRevision: snapshot.authorizationRevision, grant: Object.freeze(grant) },
       tool: {
         name: toolName, description: ("[" + install.connector.name + (parsed.installationId ? " / " + install.profile : "") + "] " + remote.description).slice(0, 1000),
         inputSchema: remote.inputSchema, meta: Object.freeze(meta),

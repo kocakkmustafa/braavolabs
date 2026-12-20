@@ -1,6 +1,11 @@
 import { teamDispatch, TeamModelDenied } from "../../services/team-model-policy";
 import { observeTurn } from "../run/cost-attribution";
 import { resumedTurnBase, reservedProviderCall, SpendBlocked, type ProviderAuthority } from "../../lib/provider-reservation";
+import { customerBudgetSet, type DialingAuthority } from "../../lib/provider-authority";
+import { tenantTx } from "../../lib/db";
+import { runWithTenant } from "../../lib/tenant-context";
+import { mintSingleSend, type SingleSend } from "../../lib/single-send";
+import { measureCall, routeOf, worstCaseMicros } from "../spend-cap/route-policy";
 import { observeServerLoop } from "../run/execution-host";
 import { ResumeClaimError, drainDispatches } from "./resume-claim";
 import { Prisma } from "@prisma/client";
@@ -959,6 +964,7 @@ async function callProvider(
   tools?: ChatToolDef[],
   reasoningEffort?: ReasoningEffort,
   assertResumeClaim?: () => Promise<void>,
+  singleSend?: SingleSend,
 ): Promise<ChatCompletionResult> {
   const invoke = async () => {
     if (assertResumeClaim) await assertResumeClaim();
@@ -966,8 +972,11 @@ async function callProvider(
       ...(tools?.length ? {tools} : {}),
       ...(reasoningEffort !== undefined ? {reasoningEffort} : {}),
       ...(assertResumeClaim ? { assertResumeClaim } : {}),
+      ...(singleSend ? { singleSend } : {}),
     });
   };
+  // MAL-01: a governed send is exactly one wire request, never retried here.
+  if (singleSend) return invoke();
   if (config.provider === "ANTHROPIC" || config.provider === "GOOGLE") {
     return withRetry(invoke);
   }
@@ -1328,7 +1337,9 @@ async function runProviderAgentLoopInner(
      * prompt-embedding downgrade handled inline so provider errors from
      * either dial funnel into the failover catch below. */
     let settled: { actual: bigint; overrun: boolean } | undefined;
+    let unpriced = false;
     const attemptTurn = async (): Promise<ChatCompletionResult> => {
+      unpriced = false;
       // The active link can change between turns or after a provider failure.
       // Bind the effective effort to this attempt and recheck on transport retries.
       const effort = authorizeModel ? await authorizeModel(callConfig, config.reasoningEffort) : config.reasoningEffort;
@@ -1338,20 +1349,47 @@ async function runProviderAgentLoopInner(
         await authorizeModel(callConfig, config.reasoningEffort);
       } : beforeModel;
       const wantNativeTools = toolUseMode === "native" && toolDefs.length > 0;
-      if (govContext && capped && !offlineLocal) {
-        if (LOCAL_PROVIDERS.has(callConfig.provider)) throw new SpendBlocked("unverified local endpoint");
+      // Founder spending policy 2026-12-20: a platform-key paid call is refused
+      // before sending, whatever the flags (constant cap 0 = OFF).
+      if (activeSource === "system" || activeSource === "trial") throw new SpendBlocked("platform-off");
+      const route = govContext && capped && !offlineLocal ? routeOf(activeSource, callConfig.provider) : undefined;
+      if (route === "platform" || route === "subscription") throw new SpendBlocked(route === "platform" ? "platform-off" : "unbounded");
+      // route "local": the tenant's own endpoint, exempt from token and task limits (falls through, ungoverned).
+      if (govContext && route === "tenant-key") {
         const tools = wantNativeTools ? toolDefs : undefined;
-        try {
+        const bound = measureCall({ system: effectiveSystemPrompt, messages, tools, maxOutputTokens: maxTokens });
+        const priced = worstCaseMicros(callConfig.model, bound) !== null;
+        // Unknown price: allowed only when the customer set no budget; the cost is recorded as unknown, never zero.
+        if (!priced) {
           await checkAttempt?.();
-          const posted = await reservedProviderCall(govContext, {
-            provider: callConfig.provider, model: callConfig.model, source: activeSource, remaining: budgetUsd - totalCost, turn: turnBase + turn,
-            payload: [effectiveSystemPrompt, messages, maxTokens, tools, effort],
-          }, checkAttempt);
-          settled = posted;
-          return posted.result;
-        } catch (err) {
-          if (err instanceof HandoffInterrupt || err instanceof ResumeClaimError || err instanceof SpendBlocked) throw err;
-          throw new SpendBlocked("unavailable");
+          const budgeted = await runWithTenant(govContext.tenantId, () => tenantTx(tx => customerBudgetSet(tx, govContext)))
+            .catch(() => { throw new SpendBlocked("unavailable"); });
+          if (budgeted) {
+            throw new SpendBlocked("price-unknown");
+          }
+          unpriced = true;
+          // One wire request, no transport retries (the cap flag refuses any other cloud send).
+          return await callProvider(callConfig, effectiveSystemPrompt, messages, maxTokens, tools, effort, undefined, mintSingleSend());
+        } else {
+          const pa = govContext.providerAuthority;
+          const dialConfig = callConfig;
+          const authority = pa && "withDialer" in pa
+            // The exact request bound into the permit's binding (the serialized payload turns undefined into null).
+            ? (pa as DialingAuthority).withDialer((_permit, _payload, token) => callProvider(dialConfig, effectiveSystemPrompt, messages,
+              maxTokens, tools, effort, undefined, token))
+            : pa;
+          try {
+            await checkAttempt?.();
+            const posted = await reservedProviderCall({ ...govContext, providerAuthority: authority }, {
+              provider: callConfig.provider, model: callConfig.model, source: activeSource, remaining: budgetUsd - totalCost, turn: turnBase + turn,
+              payload: [effectiveSystemPrompt, messages, maxTokens, tools, effort], bound,
+            }, checkAttempt);
+            settled = posted;
+            return posted.result;
+          } catch (err) {
+            if (err instanceof HandoffInterrupt || err instanceof ResumeClaimError || err instanceof SpendBlocked) throw err;
+            throw new SpendBlocked("unavailable");
+          }
         }
       }
       try {
@@ -1463,6 +1501,15 @@ async function runProviderAgentLoopInner(
     if (result.usageIncomplete) notifyUsage(govContext, null, null);
     else notifyUsage(govContext, result.inputTokens, result.outputTokens);
 
+    if (govContext && unpriced) {
+      // Unknown price on the customer's own key: record usage with an unknown cost (never zero).
+      const gov = govContext;
+      await runWithTenant(gov.tenantId, () => tenantTx(tx => tx.activityLog.create({ data: {
+        tenantId: gov.tenantId, actor: "system", resource: "run", resourceId: gov.runId, action: "model.cost.unknown",
+        details: { runStepId: gov.runStepId, provider: callConfig.provider, model: result.model || callConfig.model,
+          inputTokens: result.usageIncomplete ? null : result.inputTokens, outputTokens: result.usageIncomplete ? null : result.outputTokens },
+      } })));
+    }
     if (govContext && process.env.RUN_COST_ATTRIBUTION === "true") await observeTurn(govContext, callConfig, result, activeSource);
     if (settled?.overrun) throw new SpendBlocked("overrun");
     const requestedCalls = (result.toolCalls ?? []).map((call) =>

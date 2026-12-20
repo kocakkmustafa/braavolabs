@@ -31,6 +31,17 @@ const choice = z.strictObject({
   expiresAt: z.number().int().positive().max(8640000000000000),
 }).refine(c => c.surface !== "phone" || c.duration !== "always");
 type Authority = z.infer<typeof authority>;
+export const PERMISSION_RECORD = "scopedPermission";
+export const permissionAuthority = authority;
+
+/** Never return the record (origin, revisions, role) through generic approval payloads. */
+export function withoutPermissionRecord<T extends { metadata: unknown }>(approval: T): T {
+  const meta = approval.metadata;
+  if (!meta || typeof meta !== "object" || Array.isArray(meta) || !(PERMISSION_RECORD in meta)) return approval;
+  const { [PERMISSION_RECORD]: _record, ...rest } = meta as Record<string, unknown>;
+  return { ...approval, metadata: rest };
+}
+export const permissionChoice = choice;
 type Choice = z.infer<typeof choice>;
 type Tx = Prisma.TransactionClient;
 
@@ -61,7 +72,8 @@ export function permissionAction(input: unknown, selection: unknown) {
     toolName: a.toolName, amountUsd: null, input: { authority: a, choice: c } };
 }
 
-function scopeHash(a: Authority, duration: Choice["duration"]) {
+// Exported for the restorable site inventory (site-inventory.ts) only.
+export function permissionScopeHash(a: Authority, duration: Choice["duration"]) {
   return createHash("sha256").update(canonicalize({
     version: 1, ...a, runId: duration === "always" ? null : a.runId,
     duration,
@@ -123,9 +135,20 @@ export async function claimPermission(tx: Tx, input: unknown, selection: unknown
     now, { approvalId: decisionId, useWindow: true });
   if (!result.ok) return false;
   if (c.duration !== "once") {
+    // ONY-06. Keep the hashed action beside the decision so the site list can
+    // be restored server-side. Display only: checkPermission never reads it.
+    // Re-read after the CAS: the spent row is locked, so no concurrent key is lost.
+    const spent = await tx.approval.findFirst({ where: { id: approval.id, tenantId, runId }, select: { metadata: true } });
+    const prior = spent?.metadata && typeof spent.metadata === "object" && !Array.isArray(spent.metadata)
+      ? spent.metadata as Prisma.JsonObject : {};
+    const recorded = await tx.approval.updateMany({ where: { id: approval.id, tenantId, runId }, data: {
+      metadata: { ...prior, [PERMISSION_RECORD]: { authority: a, choice: c } } as Prisma.InputJsonObject,
+    } });
+    // Abort the whole claim rather than mint a permission without its record.
+    if (recorded.count !== 1) throw new Error("scoped permission record not written");
     await tx.scopedPermission.create({ data: {
       decisionId, tenantId, userId, duration: c.duration, surface: c.surface,
-      expiresAt: new Date(c.expiresAt), scopeHash: scopeHash(a, c.duration),
+      expiresAt: new Date(c.expiresAt), scopeHash: permissionScopeHash(a, c.duration),
     } });
   }
   return true;
@@ -146,7 +169,7 @@ export async function checkPermission(tx: Tx, input: unknown, decisionId: string
   const { grantClockIn } = await import("./grant-clock");
   if (!row || (row.duration !== "task" && row.duration !== "always") ||
       (row.surface === "phone" && row.duration === "always") ||
-      row.scopeHash !== scopeHash(a, row.duration)) return false;
+      row.scopeHash !== permissionScopeHash(a, row.duration)) return false;
   return row.expiresAt > await grantClockIn(tx);
 }
 

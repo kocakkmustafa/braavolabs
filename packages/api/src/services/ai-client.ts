@@ -1,4 +1,5 @@
 import { teamDispatch } from "./team-model-policy";
+import { consumeSingleSend, markWire, type SingleSend } from "../lib/single-send";
 import { reportedModel } from "../lib/modelPricing";
 /**
  * Unified AI Client — routes to the correct provider based on tenant config.
@@ -121,6 +122,8 @@ export interface ChatCompletionOptions {
   /** Recheck a resumed step after transport backoff, before another wire request. */
   assertResumeClaim?: () => Promise<void>;
   reasoningEffort?: ReasoningEffort;
+  /** MAL-01: single-use capability (lib/single-send). One wire request, no transport retries. */
+  singleSend?: SingleSend;
   /** Normalized tool definitions. When the provider/model cannot do native
    * function-calling, chatCompletion throws ToolsUnsupportedError — the
    * agent loop catches it and downgrades to prompt-embedding (T4). */
@@ -666,11 +669,13 @@ async function callAnthropic(
   maxTokens: number,
   tools?: ChatToolDef[],
   guarded = false,
+  onWire?: () => void,
 ): Promise<ChatCompletionResult> {
   // On a resumed step the outer loop checks ownership between attempts.
   const client = new Anthropic({ apiKey: clientApiKey(config), ...(guarded ? { maxRetries: 0 } : {}) });
   let response: Awaited<ReturnType<typeof client.messages.create>>;
   try {
+    onWire?.();
     response = await client.messages.create({
       model: config.model,
       max_tokens: maxTokens,
@@ -721,6 +726,8 @@ async function callOpenAICompatible(
   tools?: ChatToolDef[],
   reasoningEffort?: ReasoningEffort,
   assertResumeClaim?: () => Promise<void>,
+  single = false,
+  onWire?: () => void,
 ): Promise<ChatCompletionResult> {
   // Resolve base URL: tenant-supplied override (Settings → AI Provider →
   // Custom base URL) wins over the per-provider hardcoded default. This
@@ -807,7 +814,7 @@ async function callOpenAICompatible(
   // not fail a whole run step. Retry 429 + transient 5xx with backoff,
   // honoring Retry-After when the provider sends one. Local providers
   // don't rate-limit; they keep the single-shot path.
-  const maxAttempts = LOCAL_PROVIDERS.has(config.provider) ? 1 : 3;
+  const maxAttempts = LOCAL_PROVIDERS.has(config.provider) || single ? 1 : 3;
   let response!: Response;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -816,6 +823,7 @@ async function callOpenAICompatible(
     const timer = setTimeout(() => controller.abort(), timeoutMs);
 
     try {
+      onWire?.();
       response = await safeExternalFetch(`${baseUrl}/chat/completions`, {
         method: "POST",
         body: JSON.stringify(requestBody),
@@ -916,6 +924,7 @@ async function callGoogle(
   messages: ChatMessage[],
   maxTokens: number,
   tools?: ChatToolDef[],
+  onWire?: () => void,
 ): Promise<ChatCompletionResult> {
   // Convert canonical transcript to Gemini format (functionCall /
   // functionResponse parts included — see toGeminiContents).
@@ -923,6 +932,7 @@ async function callGoogle(
 
   // API key travels in the x-goog-api-key header — NOT the URL query
   // string, which leaks into access logs and proxies (D-001).
+  onWire?.();
   const response = await fetch(
     `https://generativelanguage.googleapis.com/v1beta/models/${config.model}:generateContent`,
     {
@@ -1009,7 +1019,11 @@ export async function chatCompletion(
 ): Promise<ChatCompletionResult> {
   // This transport has no all-in price guarantee. Only the offline path
   // enforces a local destination on every hop, even for CUSTOM endpoints.
-  if (process.env.PROVIDER_SPEND_CAP === "true" && !(envOfflineMode() && LOCAL_PROVIDERS.has(config.provider))) {
+  // MAL-01: a governed send carries a single-use token (one request, no retries).
+  // Local endpoints are the tenant's own and exempt from spend limits (founder policy 2026-12-20).
+  const single = consumeSingleSend(options.singleSend);
+  const onWire = single ? () => markWire(options.singleSend) : undefined;
+  if (process.env.PROVIDER_SPEND_CAP === "true" && !single && !LOCAL_PROVIDERS.has(config.provider)) {
     throw new Error("Provider spend blocked: unbounded transport");
   }
   // Before credentials, DNS, retries or any transport; unsupported explicit controls fail closed.
@@ -1058,11 +1072,11 @@ export async function chatCompletion(
     case "ANTHROPIC": {
       // Canonical transcript → Anthropic MessageParam[] projection
       // (tool_use / tool_result blocks included — plan §2.2 / A8).
-      return callAnthropic(config, systemPrompt, toAnthropicMessages(messages), maxTokens, tools, !!options.assertResumeClaim);
+      return callAnthropic(config, systemPrompt, toAnthropicMessages(messages), maxTokens, tools, !!options.assertResumeClaim || single, onWire);
     }
 
     case "GOOGLE":
-      return callGoogle(config, systemPrompt, messages.filter((m) => m.role !== "system"), maxTokens, tools);
+      return callGoogle(config, systemPrompt, messages.filter((m) => m.role !== "system"), maxTokens, tools, onWire);
 
     case "OPENAI":
     case "MISTRAL":
@@ -1079,7 +1093,7 @@ export async function chatCompletion(
     case "OLLAMA":
     case "LMSTUDIO":
     case "CUSTOM":
-      return callOpenAICompatible(config, systemPrompt, messages.filter((m) => m.role !== "system"), maxTokens, tools, options.reasoningEffort, options.assertResumeClaim);
+      return callOpenAICompatible(config, systemPrompt, messages.filter((m) => m.role !== "system"), maxTokens, tools, options.reasoningEffort, options.assertResumeClaim, single, onWire);
 
     default:
       throw new Error(`Unsupported AI provider: ${config.provider}`);
