@@ -134,7 +134,8 @@ governanceRouter.post("/scope-stop", scopeStopGate, requirePermission("governanc
 });
 
 // POST /api/v1/governance/scope-stop/release — release the latch of one scope. Runs already cancelled stay cancelled.
-governanceRouter.post("/scope-stop/release", scopeStopGate, requirePermission("governance:hard-stop"), async (req, res, next) => {
+// Not flag-gated: a latch engaged before the flag was turned off must stay releasable.
+governanceRouter.post("/scope-stop/release", requirePermission("governance:hard-stop"), async (req, res, next) => {
   try {
     const { scope } = parseScope(req.body);
     await resolveOr404(req.auth!, scope);

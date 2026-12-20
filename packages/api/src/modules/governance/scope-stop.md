@@ -1,6 +1,6 @@
 # Global Stop and agent locks (BRA-230 / ONY-05)
 
-OFF unless `GOVERNANCE_SCOPE_STOP=true`. Off, the three routes answer 404 and the governance gate skips the check.
+OFF unless `GOVERNANCE_SCOPE_STOP=true`. Off, engage and list answer 404 and the governance gate skips the check; release stays available so a latch left from before can be cleared (it would otherwise come back when the flag is turned on again).
 
 ## How it differs from single-run Stop
 
@@ -33,4 +33,6 @@ Append-only rows in `activity_log` (the pattern of `governance.hard_stop` and th
 - Scheduled ticks during a global Stop still create runs that the gate then fails; enough of them can trip the scheduled-failure pause, which release does not undo.
 - The work already in flight inside one step finishes that step (same as single-run Stop); the halt happens at the next check.
 - A dedicated table with row locks would replace the activity-log ledger if retention ever prunes `activity_log`; no pruning exists today.
+- Tenant scope is a deliberate tenant-ADMIN emergency control: it cancels runs in every company, including ones the admin is not a member of, and returns their run ids.
+- Each refused run sends the usual "Risk halted a run" push, and ledger rows show in the governance activity views; one push per latch is not done yet.
 - Phone, desktop and CLI surfaces do not call these routes yet.

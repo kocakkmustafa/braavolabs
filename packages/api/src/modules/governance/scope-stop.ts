@@ -140,16 +140,21 @@ export interface ScopeCheck {
 export async function checkScopeLatch(run: RunLike, tenantId: string, companyId: string): Promise<ScopeCheck> {
   if (!scopeStopEnabled()) return { allowed: true };
   try {
-    const latches = await readActiveLatches(prisma, tenantId);
+    // Only the keys that can concern this run: the tenant, its company and that company's agents.
+    const agents = await prisma.agent.findMany({
+      where: { companyId, company: { tenantId } },
+      select: { id: true, name: true, role: true },
+    });
+    const latches = await readActiveLatches(prisma, tenantId, [
+      { resource: "tenant", resourceId: tenantId },
+      { resource: "company", resourceId: companyId },
+      ...agents.map((a) => ({ resource: "agent" as const, resourceId: a.id })),
+    ]);
     const global = latches.find((l) => l.resource === "tenant" && l.resourceId === tenantId)
       ?? latches.find((l) => l.resource === "company" && l.resourceId === companyId);
     if (global) return { allowed: false, latch: global, reason: `Global stop is engaged (${global.resource})` };
     const agentLatches = latches.filter((l) => l.resource === "agent");
     if (!agentLatches.length) return { allowed: true };
-    const agents = await prisma.agent.findMany({
-      where: { id: { in: agentLatches.map((l) => l.resourceId) }, companyId, company: { tenantId } },
-      select: { id: true, name: true, role: true },
-    });
     for (const agent of agents) {
       const latch = agentLatches.find((l) => l.resourceId === agent.id);
       if (latch && runCanReachAgent(run, agent)) {
@@ -246,6 +251,8 @@ export async function cancelRunForScope(actor: Actor, runId: string, latchId: st
       if (!o.ok) {
         const current = await tx.run.findFirst({ where: { id: runId, ...tenantScope }, select: { status: true } });
         if (current?.status !== "CANCELLED") throw new Ended();
+        // Cancelled by someone else (single-run Stop, expiry) and nothing closed here: not ours to report as stopped.
+        if (!closedIds.length) return "ended" as const;
       }
       for (const id of closedIds) {
         await tx.activityLog.create({

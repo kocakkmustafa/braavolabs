@@ -107,11 +107,13 @@ d("global Stop and agent locks on a real Postgres (BRA-230 / ONY-05)", () => {
   it("flag OFF: every scope-stop route is 404 and the gate allows", async () => {
     delete process.env.GOVERNANCE_SCOPE_STOP;
     const run = await seedRun(db, A, "RUNNING");
-    for (const stack of [engage, release, list]) {
+    for (const stack of [engage, list]) {
       expect((await call(stack, { auth: authA(), body: { scope: "tenant" } }, A.tenantId)).status).toBe(404);
     }
     expect((await gate(run, A.tenantId)).allowed).toBe(true);
     expect(await status(run)).toBe("RUNNING");
+    // Release is not flag-gated: a latch left from before the flag went off can still be cleared.
+    expect((await call(release, { auth: authA(), body: { scope: "tenant" } }, A.tenantId)).status).toBe(200);
   });
 
   it("company global Stop: cancels every stoppable run of that company, closes approvals, spares other companies, tenants and ended runs; latch refuses later runs until released", async () => {

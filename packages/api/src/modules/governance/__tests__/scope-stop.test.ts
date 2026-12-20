@@ -20,8 +20,8 @@ vi.mock("../../../lib/db", () => ({
       },
     },
     agent: {
-      findMany: async (args: { where: { id: { in: string[] }; companyId: string; company: { tenantId: string } } }) =>
-        store.agents.filter((a) => args.where.id.in.includes(a.id) && a.companyId === args.where.companyId && a.tenantId === args.where.company.tenantId),
+      findMany: async (args: { where: { companyId: string; company: { tenantId: string } } }) =>
+        store.agents.filter((a) => a.companyId === args.where.companyId && a.tenantId === args.where.company.tenantId),
     },
   },
 }));
