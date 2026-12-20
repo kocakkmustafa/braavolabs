@@ -81,9 +81,9 @@ it.skipIf(!hasTestDb || !redisUrl)("EKP-05: versioned company defaults guard rea
         const blocked = await tx.$queryRaw<{ waiting: boolean }[]>`
           SELECT EXISTS (SELECT FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))) AS waiting`;
         expect(blocked[0].waiting).toBe(true);
-      }, { timeout: 3000 });
+      }, { timeout: 30_000 }); // CI-FLAKY: the PUT must first authenticate and reach the row lock; 3 s was too tight under CI load, and a miss let the PUT succeed (200 instead of 403)
       await tx.companyMember.updateMany({ where, data: { role: "MEMBER" } });
-    });
+    }, { timeout: 60_000, maxWait: 30_000 }); // CI-FLAKY: Prisma's 5 s interactive-transaction default would close it while we wait for the PUT
     await pending;
     expect(await read()).toEqual(first);
     await db.companyMember.updateMany({ where, data: { role: "OWNER" } });
@@ -107,4 +107,4 @@ it.skipIf(!hasTestDb || !redisUrl)("EKP-05: versioned company defaults guard rea
     await dropTenants(db, tenants);
     await Promise.all([prisma.$disconnect(), db.$disconnect()]);
   }
-}, 30_000);
+}, 90_000);
