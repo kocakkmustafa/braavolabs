@@ -28,6 +28,7 @@ import {
   listPublicTemplates,
   rateTemplate,
 } from "./templates.service";
+import { capturePlaybook, captureSchema, playbookCaptureEnabled } from "./playbook";
 
 export const templatesRouter = Router();
 
@@ -76,6 +77,18 @@ tenantRouter.post("/file/import", authMiddleware, manageLibrary, async (req, res
     const { tenantId, userId, role } = req.auth!;
     const draft = await materialiseTemplate(null, tenantId, snapshot, {}, userId, { role });
     res.status(201).json({ ...draft, status: "DRAFT" });
+  } catch (err) { next(err); }
+});
+
+// EK1-08: save one successful, authorized run as a frozen playbook in its own workspace (flag PLAYBOOK_CAPTURE, off by default).
+// Owner-or-admin and every eligibility rule are checked in capturePlaybook; see playbook.md.
+tenantRouter.post("/playbooks/from-run", authMiddleware, async (req, res, next) => {
+  try {
+    if (!playbookCaptureEnabled()) throw new AppError(404, "Not found");
+    const body = captureSchema.parse(req.body);
+    const { tenantId, userId, role } = req.auth!;
+    const playbook = await capturePlaybook({ tenantId, userId, role }, body);
+    res.status(201).set("Cache-Control", "no-store").json(playbook);
   } catch (err) { next(err); }
 });
 
