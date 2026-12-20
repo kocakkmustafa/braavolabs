@@ -27,6 +27,7 @@ import { recoverCrashedRun } from "../run/crash-recovery";
 import { PENDING_MAX_AGE_MS } from "../run/pending-sweeper";
 import { jobStaleAfterMs } from "../run/job-bucket-query";
 import { parseJobBudget } from "../run/job-budget";
+import { playbookRunRefusal } from "../templates/playbook";
 import { incrementMeter, checkQuota, claimQuota } from "../billing/metering";
 import {
   withSpan,
@@ -248,6 +249,23 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
       await deliverToolNotice(tenantId,runId);
     }
     logger.warn({ runId, status: run.status, jobId: job.id }, "Pipeline runner: run is not PENDING/RUNNING — refusing to execute");
+    return;
+  }
+
+  // EK1-08: a playbook executes only as a hand-started replay within its inherited cap, whatever path enqueued it
+  // (a webhook template install or the scheduler never passes POST /pipelines/:id/run). Fail closed, before any step.
+  const playbookRefusal = playbookRunRefusal(run);
+  if (playbookRefusal) {
+    const failed = await prisma.run.updateMany({
+      where: { id: runId, status: { in: ["PENDING", "RUNNING"] } },
+      data: { status: "FAILED", ...(run.state ? { state: "FAILED" as const } : {}), error: `Playbook replay refused (${playbookRefusal}).`, completedAt: new Date() },
+    });
+    if (failed.count) {
+      await prisma.activityLog.create({ data: { tenantId, actor: "system", action: "run.failed", resource: "run", resourceId: runId,
+        details: { reason: playbookRefusal } } });
+      await publishRunEvent(runId, { type: "RUN_FAILED", error: `Playbook replay refused (${playbookRefusal}).`, costUsd: Number(run.costUsd ?? 0) });
+    }
+    logger.warn({ runId, reason: playbookRefusal }, "Pipeline runner: playbook replay refused");
     return;
   }
 
