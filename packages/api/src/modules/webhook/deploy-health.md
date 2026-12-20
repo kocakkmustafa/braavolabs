@@ -13,7 +13,7 @@ pipeline of the company (quota does not matter). Then, from GitHub payload shape
 
 | Delivery | Record (`activity_log`) |
 |---|---|
-| `pull_request`, `action: closed`, `pull_request.merged: true`, valid `merge_commit_sha` and `repository.full_name` | `deploy_health.merge_record`: repository (lowercase), merge commit SHA, PR number, base ref, `signedAtMs`. A second delivery for the same repository and SHA within 25 hours writes nothing (a redelivery cannot restart the window) |
+| `pull_request`, `action: closed`, `pull_request.merged: true`, valid `merge_commit_sha` and `repository.full_name` | `deploy_health.merge_record`: repository (lowercase), merge commit SHA, PR number, base ref, `signedAtMs`. A second delivery for the same repository and SHA within 25 hours writes nothing, so a redelivery within 25 hours cannot restart the window (one arriving later is stored again and does) |
 | `deployment_status` with `deployment.payload.braavo_simulation === true` | `deploy_health.record`: the company's first merge record with the same repository and SHA (read back 25 hours), and the outcome |
 | `deployment_status` without that exact marker | `deploy_health.record` with `live_deployment_not_accepted` (merge records are not read) |
 | anything else | nothing |
@@ -54,7 +54,7 @@ does not fail the delivery (runs are already enqueued).
 
 The merge lookup filters by tenant and a 25-hour `created_at` range (served by the
 `(tenant_id, created_at)` index), then by company, action and two JSON fields. There is no
-dedicated index for `deploy_health.*` rows (shared schema, not changed here). A delivery is
+composite index for `deploy_health.*` rows (only the single-column `action` index) (shared schema, not changed here). A delivery is
 "permitted" even when the run quota is exhausted, so the per-slug webhook rate limit is the
 only bound on lookups.
 

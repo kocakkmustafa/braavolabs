@@ -207,7 +207,9 @@ function storedMergeOf(row: { id: string; details: unknown } | null): StoredMerg
 
 /**
  * The company's FIRST merge record for this repository and SHA inside the lookback range.
- * First, not latest: a redelivered merge event must not restart the post-merge window.
+ * First, not latest: a redelivered merge event within the lookback must not restart the
+ * post-merge window. A redelivery more than 25 hours later is stored again and does restart it
+ * (the lookup is bounded on purpose; see deploy-health.md, Load).
  */
 async function findMerge(db: DeployHealthDb, ctx: DeployHealthContext, repository: string, sha: string) {
   return db.activityLog.findFirst({
