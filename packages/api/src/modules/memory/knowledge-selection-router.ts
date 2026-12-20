@@ -39,13 +39,12 @@ export function knowledgeSelectionRouter(selection: KnowledgeSelection, now = ()
     local.set(key, entry);
     next(entry.count > MAX_REQUESTS ? new AppError(429, "Too many requests") : undefined);
   };
-  const guard = [gate, authMiddleware, localLimit, shared];
   const auth = (req: Request) => {
     if (!req.auth) throw new AppError(401, "Unauthorized");
     return { tenantId: req.auth.tenantId, userId: req.auth.userId };
   };
 
-  router.post(PREFIX, ...guard, async (req: Request, res: Response, next: NextFunction) => {
+  router.post(PREFIX, gate, authMiddleware, localLimit, shared, async (req: Request, res: Response, next: NextFunction) => {
     try {
       const result = await selection.select(auth(req), req.body);
       if (!result) throw notFound();
@@ -53,7 +52,7 @@ export function knowledgeSelectionRouter(selection: KnowledgeSelection, now = ()
     } catch (err) { next(err); }
   });
 
-  router.post(`${PREFIX}/:documentId/answer`, ...guard, async (req: Request, res: Response, next: NextFunction) => {
+  router.post(`${PREFIX}/:documentId/answer`, gate, authMiddleware, localLimit, shared, async (req: Request, res: Response, next: NextFunction) => {
     try {
       const body = { ...(req.body ?? {}), documentId: req.params.documentId };
       const result = await selection.answer(auth(req), body);
@@ -62,7 +61,7 @@ export function knowledgeSelectionRouter(selection: KnowledgeSelection, now = ()
     } catch (err) { next(err); }
   });
 
-  router.delete(`${PREFIX}/:documentId`, ...guard, async (req: Request, res: Response, next: NextFunction) => {
+  router.delete(`${PREFIX}/:documentId`, gate, authMiddleware, localLimit, shared, async (req: Request, res: Response, next: NextFunction) => {
     try {
       if (!selection.revoke(auth(req), { documentId: req.params.documentId })) throw notFound();
       res.status(204).end();
