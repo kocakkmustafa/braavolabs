@@ -136,6 +136,11 @@ export async function executeMcpTool(
         !install.audience || install.connector.authMethod === "OAUTH2") throw new Error("MCP authority changed");
     const { recheckRunTool } = await import("./tool-authority");
     await recheckRunTool(pin);
+    // BRA-504: the endpoint is part of the source revision the pin was issued
+    // for, so the egress rule is a fixed function of the authorization. No rule,
+    // no dispatch: refuse before any credential is decrypted or verified.
+    const { egressRuleFor } = await import("../../lib/egress-rules");
+    if (!egressRuleFor("mcp", install.connector.mcpServerUrl, "POST")) throw new Error("MCP egress unavailable");
   }
   // SEC-BRA-03: revoked / audience-mismatch / out-of-scope → refuse before
   // any credential is decrypted or sent.

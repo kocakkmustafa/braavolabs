@@ -53,11 +53,12 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("MCP restriction snap
       const agent = await db.agent.create({ data: { companyId, name: "Agent", role: "research", systemPrompt: "test", tools: [toolName] } });
       const connector = await db.connector.create({ data: {
         slug, vendor: "test", description: "Test", name: "Demo", visibility: "PUBLIC", isApproved: true,
-        authMethod: "API_KEY", mcpServerUrl: "https://demo.invalid/tools",
+        // BRA-504: a guarded dispatch needs a server-owned egress rule. No request leaves (callTool is mocked).
+        authMethod: "API_KEY", mcpServerUrl: "https://api.githubcopilot.com/mcp/",
       } });
       const { encrypt } = await import("../../lib/encryption");
       const install = await db.tenantConnector.create({ data: {
-        tenantId, connectorId: connector.id, encryptedCredentials: encrypt(JSON.stringify({ apiKey: "synthetic-only" }), tenantId + "|tenant_connector|" + connector.id), audience: "https://demo.invalid",
+        tenantId, connectorId: connector.id, encryptedCredentials: encrypt(JSON.stringify({ apiKey: "synthetic-only" }), tenantId + "|tenant_connector|" + connector.id), audience: "https://api.githubcopilot.com",
         scopes: ["read"], cachedToolsManifest: [{ name: "read", description: "Read data" }],
       } });
       const params = { companyId, agentId: agent.id, installationId: install.id, toolName };
@@ -353,7 +354,7 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("MCP restriction snap
         [{ isEnabled: false }, { isEnabled: true }],
         [{ scopes: ["write"] }, { scopes: ["read"] }],
         [{ revokedAt: new Date() }, { revokedAt: null }],
-        [{ audience: null }, { audience: "https://demo.invalid" }],
+        [{ audience: null }, { audience: "https://api.githubcopilot.com" }],
         [{ cachedToolsManifest: [{ name: "read" }, { name: "read" }] }, { cachedToolsManifest: [{ name: "read" }] }],
       ] satisfies Array<[Parameters<typeof update>[0], Parameters<typeof update>[0]]>) {
         await update(bad);
@@ -406,7 +407,7 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("MCP restriction snap
       expect(await scopedCall(prior)).toMatchObject({ status: "FAILED", replayRefused: true });
       expect((await get()).status).toBe(404);
       await rebind({ sourceRevision: await observe() });
-      await db.connector.update({ where: { slug }, data: { mcpServerUrl: "https://demo.invalid/new" } });
+      await db.connector.update({ where: { slug }, data: { mcpServerUrl: "https://api.githubcopilot.com/mcp/new" } });
       expect((await get()).status).toBe(404);
       await rebind({ sourceRevision: await observe() });
       await db.agent.update({ where: { id: agent.id }, data: { role: "other" } });

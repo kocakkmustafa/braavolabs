@@ -23,7 +23,7 @@ import { interrupted, missingSession } from "./mcp-recovery";
 import { logger } from "./logger";
 import { AppError } from "../middleware/error";
 import { authHeaders, credentialSecrets, scrubSecrets } from "./mcp-auth";
-import { githubProviderFetch } from "./sandbox-egress";
+import { egressFetch } from "./sandbox-egress";
 import { safeExternalFetch, SsrfError, SsrfResponseTooLargeError } from "./ssrf";
 
 export interface McpTool {
@@ -86,8 +86,13 @@ async function callMcp<T>(
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     };
-    res = invoking && (guarded || process.env.MCP_RUN_AUTHORITY === "true")
-      ? await githubProviderFetch("mcp", baseUrl, init)
+    // BRA-504: under MCP authority every action, and every request that can
+    // carry a secret (auth header or query string), leaves only through an
+    // exact server-owned egress rule. Credential-free discovery stays on the
+    // SSRF guard below and is outside the rule source.
+    const authority = guarded || process.env.MCP_RUN_AUTHORITY === "true";
+    res = authority && (invoking || Object.keys(auth).length > 0 || hasQuery)
+      ? await egressFetch("mcp", baseUrl, init)
       : await safeExternalFetch(baseUrl, init, {
           // Credentials must never travel in cleartext: HTTPS is mandatory
           // (initial URL and every redirect hop) whenever auth headers are sent.
