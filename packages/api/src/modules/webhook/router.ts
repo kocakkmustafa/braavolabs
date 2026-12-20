@@ -11,6 +11,7 @@ import { claimQuota, releaseQuota } from "../billing/metering";
 import { sameUtcMonth } from "../billing/period";
 import { isJobStateDualWriteEnabled, tryWriteReceipt } from "../run/transition";
 import { getWebhookTemplates, getWebhookTemplateById, getWebhookTemplateCategories } from "./templates";
+import { decideTrigger, originEvidence, triggerOriginGateEnabled, type TriggerRefusal } from "./trigger-origin";
 import { authMiddleware } from "../../middleware/auth";
 import { systemScope } from "../../middleware/system-scope";
 import { AppError } from "../../middleware/error";
@@ -146,6 +147,8 @@ webhookRouter.post(
         return;
       }
 
+      const gate = triggerOriginGateEnabled();
+
       // FINDINGS H5 — replay deduplication WITHIN the 5-minute window.
       // The timestamp window alone lets a captured, validly-signed request
       // be re-sent unlimited times for up to 5 minutes, each replay
@@ -166,6 +169,11 @@ webhookRouter.post(
           return;
         }
       } catch {
+        // OTO-09: with the origin gate on, an unchecked replay is refused (provider retries later).
+        if (gate) {
+          res.status(503).json({ error: "Webhook replay check unavailable" });
+          return;
+        }
         /* Redis down — proceed; HMAC + timestamp window are the gate. */
       }
 
@@ -204,8 +212,17 @@ webhookRouter.post(
       });
 
       const runs: string[] = [];
+      const refused: Array<{ pipelineId: string; reason: TriggerRefusal }> = [];
 
       for (const pipeline of pipelines) {
+        // OTO-09 trigger origin gate: only declared events, never email-sourced content.
+        if (gate) {
+          const decision = decideTrigger(pipeline.config, event);
+          if (!decision.allow) {
+            refused.push({ pipelineId: pipeline.id, reason: decision.reason });
+            continue;
+          }
+        }
         // Atomic quota claim before enqueue (ISS-010). If the tenant has no
         // remaining runs, skip this pipeline rather than enqueuing a run that
         // would just fail downstream — avoids polluting the run history with
@@ -292,6 +309,24 @@ webhookRouter.post(
             "Webhook run enqueue failed — pipeline skipped",
           );
         }
+      }
+
+      if (gate) {
+        // Evidence of what the delivery proved (and did not: emailAuthenticated is always false).
+        // Pipeline ids and reasons stay internal; the external sender sees only triggeredRuns.
+        // Runs are already enqueued here: an audit write failure must not turn into a 500 (the
+        // provider would retry and hit the replay marker), so it is logged instead.
+        await prisma.activityLog.create({
+          data: {
+            tenantId: company.tenantId,
+            actor: "webhook",
+            action: "webhook.origin_gate",
+            resource: "company",
+            resourceId: company.id,
+            details: { origin: { ...originEvidence(event, ts) }, triggeredRuns: runs, refused } as any,
+          },
+        }).catch((auditErr: unknown) => logger.warn({ err: auditErr, companySlug, event }, "Webhook origin gate audit write failed"));
+        if (refused.length > 0) logger.info({ companySlug, event, refused }, "Webhook origin gate refused pipelines");
       }
 
       res.json({
