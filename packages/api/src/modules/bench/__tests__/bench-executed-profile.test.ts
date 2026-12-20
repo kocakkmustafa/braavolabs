@@ -104,17 +104,41 @@ describe("executed profile writer", () => {
     expect(db.create.mock.calls[0][0].data.scoresByTask[0]).not.toHaveProperty("role");
   });
 
-  it("sends a supported explicit effort and records the effort the loop applied", async () => {
+  it("sends a supported explicit effort to the candidate only and records it as executed", async () => {
     effort.supported = true;
-    loop.mockImplementation(async (cfg: { aiConfigOverride?: { provider: string } }) =>
-      isJudge(cfg)
-        ? result({ finalContent: '{"score": 7}', provider: "LMSTUDIO", model: "judge-local" })
-        : result({ provider: "OLLAMA", model: "qwen2.5:7b", effectiveReasoningEffort: "low" }),
-    );
     await runBenchSuite({ ...LOCAL, reasoningEffort: "medium" });
     expect(loop.mock.calls[0][0].reasoningEffort).toBe("medium");
     expect(loop.mock.calls[1][0]).not.toHaveProperty("reasoningEffort");
-    expect(db.create.mock.calls[0][0].data.scoresByTask[0].reasoningEffort).toBe("low");
+    expect(db.create.mock.calls[0][0].data.scoresByTask.map((t: any) => t.reasoningEffort)).toEqual(["medium", "medium"]);
+  });
+
+  it("refuses a platform key or a public host behind a local provider label", async () => {
+    process.env.BENCH_OLLAMA_KEY = "synthetic-not-a-key";
+    process.env.OLLAMA_API_KEY = "synthetic-not-a-key";
+    try {
+      await runBenchSuite(LOCAL);
+      expect(loop.mock.calls[0][0].aiConfigOverride.apiKey).toBe("");
+      loop.mockClear();
+      for (const url of ["https://ollama.com/v1", "http://203.0.113.9:11434/v1", "http://evil.example/v1", "ftp://127.0.0.1/"]) {
+        process.env.BENCH_OLLAMA_BASE_URL = url;
+        await expect(runBenchSuite(LOCAL)).resolves.toMatchObject({ skipped: true, reason: expect.stringContaining("private network") });
+      }
+      expect(loop).not.toHaveBeenCalled();
+      for (const url of ["http://127.0.0.1:11434/v1", "http://192.168.1.5:11434/v1", "http://[::1]:11434/v1", "http://localhost:1234/v1"]) {
+        process.env.BENCH_OLLAMA_BASE_URL = url;
+        await expect(runBenchSuite(LOCAL)).resolves.toMatchObject({ skipped: false });
+      }
+    } finally {
+      delete process.env.BENCH_OLLAMA_KEY;
+      delete process.env.OLLAMA_API_KEY;
+      delete process.env.BENCH_OLLAMA_BASE_URL;
+    }
+  });
+
+  it("a COST_CAP row records the served model, not only the requested one", async () => {
+    loop.mockImplementation(async () => result({ model: "qwen2.5:7b-served", totalCostUsd: 1 }));
+    await expect(runBenchSuite(LOCAL)).rejects.toBeInstanceOf(BenchCostCapError);
+    expect(db.create.mock.calls[0][0].data).toMatchObject({ errorCode: "COST_CAP", model: "qwen2.5:7b-served" });
   });
 
   it("keeps an unreported served provider/model as null, never the requested value", async () => {

@@ -41,7 +41,7 @@ describe("recordedJudge", () => {
 });
 
 describe("compareRuns", () => {
-  const now = run("now", 0.8, [task("a"), task("b")], { costUsd: 0.03, durationMs: 150 });
+  const now = run("now", 0.8, [task("a"), task("b")], { costUsd: 0.03, durationMs: 150, ranAt: new Date("2026-12-20T12:00:00Z") });
   it("picks the latest earlier run with the same profile and judge and computes deltas", () => {
     const out = compareRuns(now, [now, run("p1", 0.6, [task("a"), task("b")]), run("p2", 0.4, [task("a"), task("b")])], 10);
     expect(out).toMatchObject({ previousRunId: "p1", comparableRuns: 2, durationDeltaMs: 50, previousRanAt: "2026-12-20T10:00:00.000Z" });
@@ -57,6 +57,11 @@ describe("compareRuns", () => {
       run("mixed", 0.1, [task("a", { role: "writer" }), task("b")]),
     ];
     expect(compareRuns(now, history, 10)).toBeNull();
+  });
+  it("never compares across a changed task set or with a later run", () => {
+    expect(compareRuns(now, [run("fewer", 0.1, [task("a")])], 10)).toBeNull();
+    expect(compareRuns(now, [run("later", 0.1, [task("a"), task("b")], { ranAt: new Date("2026-12-21T10:00:00Z") })], 10)).toBeNull();
+    expect(compareRuns(now, [run("same-time", 0.1, [task("a"), task("b")], { ranAt: now.ranAt })], 10)).toBeNull();
   });
   it("a run without a recorded judge has no comparison", () => {
     const legacy = run("legacy", 0.5, [{ taskId: "a", score: 5 }]);

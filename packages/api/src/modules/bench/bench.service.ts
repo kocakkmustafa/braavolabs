@@ -165,10 +165,36 @@ export function resolveBenchProviderConfig(
   provider: BenchProviderName,
   model: string,
 ): AIClientConfig | null {
-  const apiKey = resolveBenchApiKey(provider);
+  // GOZ-10: a local endpoint never carries a platform/environment key (a key
+  // would let an OpenAI-compatible paid service bill our account).
+  const apiKey = LOCAL_PROVIDERS.has(provider) ? "" : resolveBenchApiKey(provider);
   if (!apiKey && !LOCAL_PROVIDERS.has(provider)) return null;
   const baseUrl = process.env[`BENCH_${provider}_BASE_URL`]?.trim() || undefined;
   return { provider, model, apiKey: apiKey ?? "", ...(baseUrl ? { baseUrl } : {}) };
+}
+
+/** GOZ-10: a bench endpoint counts as local only when it is a local provider
+ * AND its base URL (when overridden) is loopback or a private network address.
+ * A public host behind a local provider label is treated as a paid route. */
+export function isLocalBenchEndpoint(config: AIClientConfig): boolean {
+  if (!LOCAL_PROVIDERS.has(config.provider) || config.apiKey) return false;
+  if (!config.baseUrl) return true; // provider default: localhost
+  let host: string;
+  try {
+    const url = new URL(config.baseUrl);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return false;
+    host = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  } catch {
+    return false;
+  }
+  if (host === "localhost" || host.endsWith(".localhost") || host === "::1") return true;
+  const v4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (v4) {
+    const [a, b] = [Number(v4[1]), Number(v4[2])];
+    return a === 127 || a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+  }
+  // IPv6 unique-local (fc00::/7); names other than localhost are not trusted.
+  return /^f[cd][0-9a-f]{2}:/.test(host);
 }
 
 /** BRA-ADAY-3: an identical non-completed outcome (same suite, provider,
@@ -281,6 +307,12 @@ export async function runBenchSuite(opts: RunBenchOptions): Promise<RunBenchResu
   if (!judgeConfig) {
     return skip(BENCH_ERROR_CODE.NO_JUDGE_KEY, `No key for the LLM-as-judge (${judgeTarget.provider})`);
   }
+  if (!isLocalBenchEndpoint(candidateConfig) || !isLocalBenchEndpoint(judgeConfig)) {
+    return skip(
+      BENCH_ERROR_CODE.PLATFORM_SPEND_OFF,
+      "A bench endpoint outside loopback or a private network could be a paid route; use a local candidate and judge",
+    );
+  }
   try {
     assertReasoningEffortSupported(candidateConfig, opts.reasoningEffort);
   } catch (err) {
@@ -324,8 +356,8 @@ export async function runBenchSuite(opts: RunBenchOptions): Promise<RunBenchResu
         aiConfigOverride: candidateConfig,
         ...(opts.reasoningEffort !== undefined ? { reasoningEffort: opts.reasoningEffort } : {}),
       });
-      charge(answer.totalCostUsd);
       if (answer.model) actualModel = answer.model;
+      charge(answer.totalCostUsd);
 
       // 2) Have a fixed judge model score the answer against the rubric.
       const judge = await runAgentLoop({
@@ -408,7 +440,7 @@ export async function runBenchSuite(opts: RunBenchOptions): Promise<RunBenchResu
   const history = await compareWithHistory({
     suiteId: suite.id,
     maxScorePerTask: suite.maxScorePerTask,
-    run: { id: run.id, provider: opts.provider, model: actualModel, scoresByTask: scores, scoreNormalised: normalised, costUsd: totalCost, durationMs },
+    run: { id: run.id, ranAt: run.ranAt, provider: opts.provider, model: actualModel, scoresByTask: scores, scoreNormalised: normalised, costUsd: totalCost, durationMs },
   }).catch(() => null);
   return { skipped: false, runId: run.id, score: normalised, cost: totalCost, history };
 }

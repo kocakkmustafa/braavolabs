@@ -15,7 +15,7 @@ import { systemScope } from "../../middleware/system-scope";
 import { prisma } from "../../lib/db";
 import { AppError } from "../../middleware/error";
 import { runBenchSuite } from "./bench.service";
-import { profileFields, profileKey, recordedProfile } from "./bench-profile";
+import { profileFields, profileKey, recordedJudge, recordedProfile } from "./bench-profile";
 import { historySeries, loadHistory } from "./bench-history";
 import { BENCH_MAX_COST_CAP_USD, BENCH_RUN_STATUS } from "./bench-run-status";
 import crypto from "node:crypto";
@@ -61,10 +61,15 @@ benchRouter.get("/", systemScope("route:bench-public"), async (_req, res, next) 
           ranAt: true,
         },
       });
-      const rows = runs.map(({ scoresByTask, ...row }) => ({ ...row, ...recordedProfile(scoresByTask, s.maxScorePerTask) }));
+      // GOZ-10: the recorded judge is part of the ranking key and shown, so a
+      // self-judged score is never presented as comparable to another judge's.
+      const rows = runs.map(({ scoresByTask, ...row }) => {
+        const judge = recordedJudge(scoresByTask);
+        return { ...row, ...recordedProfile(scoresByTask, s.maxScorePerTask), judge: judge ? (JSON.parse(judge) as string[]).join("/") : null };
+      });
       const latestByKey = new Map<string, typeof rows[number]>();
       for (const row of rows) {
-        const key = profileKey(row);
+        const key = JSON.stringify([profileKey(row), row.judge]);
         if (!latestByKey.has(key)) latestByKey.set(key, row);
       }
       const leaderboard = Array.from(latestByKey.values()).sort(

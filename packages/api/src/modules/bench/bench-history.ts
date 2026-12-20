@@ -55,7 +55,9 @@ export function comparableKey(run: Pick<BenchHistoryRun, "provider" | "model" | 
   // recordedProfile rejects invalid score rows; a present-but-unaccepted dimension stays unknown.
   const first = (run.scoresByTask as any[])[0];
   if ((first?.role ?? null) !== profile.role || (first?.reasoningEffort ?? null) !== profile.reasoningEffort) return null;
-  return JSON.stringify([profileKey({ ...run, ...profile }), judge]);
+  // The task set is part of the key: a suite whose tasks changed is a different test.
+  const taskIds = (run.scoresByTask as any[]).map((t) => String(t?.taskId)).sort();
+  return JSON.stringify([profileKey({ ...run, ...profile }), judge, taskIds]);
 }
 
 /** Pure part: pick the latest earlier comparable run and compute deltas. */
@@ -66,7 +68,9 @@ export function compareRuns(
 ): BenchHistoryComparison | null {
   const key = comparableKey(run, maxScorePerTask);
   if (!key) return null;
-  const matches = history.filter((h) => h.id !== run.id && comparableKey(h, maxScorePerTask) === key);
+  // Only strictly earlier runs (a concurrent later run is never "previous").
+  const earlier = (h: BenchHistoryRun) => !run.ranAt || !h.ranAt || h.ranAt.getTime() < run.ranAt.getTime();
+  const matches = history.filter((h) => h.id !== run.id && earlier(h) && comparableKey(h, maxScorePerTask) === key);
   const previous = matches[0];
   if (!previous) return null;
   const cost = usd(run.costUsd) - usd(previous.costUsd);
@@ -102,9 +106,13 @@ export async function compareWithHistory(opts: {
 /** Public history series: each run with its recorded profile, judge and the
  * delta to the previous comparable run (null when none or unattributable). */
 export function historySeries(runs: BenchHistoryRun[], maxScorePerTask: number) {
+  // Keys once per run (linear parse work), then each run's previous match.
+  const keys = runs.map((run) => comparableKey(run, maxScorePerTask));
   return runs.map((run, i) => {
-    const comparison = compareRuns(run, runs.slice(i + 1), maxScorePerTask);
+    const j = keys[i] ? keys.indexOf(keys[i], i + 1) : -1;
+    const previous = j >= 0 ? runs[j] : undefined;
     const judge = recordedJudge(run.scoresByTask);
+    const cost = previous ? usd(run.costUsd) - usd(previous.costUsd) : NaN;
     return {
       id: run.id,
       provider: run.provider,
@@ -115,8 +123,13 @@ export function historySeries(runs: BenchHistoryRun[], maxScorePerTask: number) 
       costUsd: usd(run.costUsd),
       durationMs: run.durationMs,
       ranAt: run.ranAt ? run.ranAt.toISOString() : null,
-      previous: comparison
-        ? { runId: comparison.previousRunId, scoreDelta: comparison.scoreDelta, costDeltaUsd: comparison.costDeltaUsd, durationDeltaMs: comparison.durationDeltaMs }
+      previous: previous
+        ? {
+            runId: previous.id,
+            scoreDelta: run.scoreNormalised - previous.scoreNormalised,
+            costDeltaUsd: Number.isFinite(cost) ? cost : null,
+            durationDeltaMs: run.durationMs - previous.durationMs,
+          }
         : null,
     };
   });
