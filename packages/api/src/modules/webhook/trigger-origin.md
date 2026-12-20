@@ -49,7 +49,10 @@ by the signature; the gate makes no claim about its author either.
 Events are compared in canonical form (lowercase, anything outside `[a-z0-9_.]` becomes
 `_`), because the route only accepts `^[a-z0-9_.]+$`: the Shopify template's
 `orders/create` is reached as `/hooks/<slug>/orders_create`, Jira's
-`jira:issue_created` as `jira_issue_created`.
+`jira:issue_created` as `jira_issue_created`. (Pre-existing, not changed here: the
+template install response still builds `webhookUrl` from the raw eventType, e.g.
+`/hooks/<slug>/orders/create`, which the route never matches. Owners of those templates
+must use the canonical URL until the install handler is fixed.)
 
 Refused pipelines claim no quota and create no run. The external sender's response
 is unchanged (`triggeredRuns` only); pipeline ids and reasons go to the tenant's
@@ -72,7 +75,7 @@ Authorizing an email source needs (1) a verified sender identity from an inbound
 path the platform does not have, and (2) a durable, revocable per-sender consent grant
 checked against a durable policy epoch. (2) depends on the ONY-06 schema request
 (durable per-tenant policy epoch and durable `scoped_permissions` inventory columns),
-not yet assigned to the shared schema writer. Until both exist, email stays refused.
+queued for the shared schema writer (after AJS-08, per coordination 2026-12-20). Until both exist, email stays refused.
 
 Provider-native signatures (Shopify `X-Shopify-Hmac-Sha256`, Stripe `Stripe-Signature`,
 SendGrid signed event webhook) are not verified here; only the platform's own
