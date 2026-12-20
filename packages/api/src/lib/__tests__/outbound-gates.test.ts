@@ -187,7 +187,7 @@ describe("B-06 outbound gates", () => {
     // Just under the cap is scanned (not blindly blocked) and stays linear.
     const t1 = performance.now();
     expect(isDeployMergeTool("run", "a ".repeat(120000))).toBe(false);
-    expect(performance.now() - t1).toBeLessThan(20000);
+    expect(performance.now() - t1).toBeLessThan(6000);
   });
 
   it("separator-padded verbs are caught at every window-edge position", () => {

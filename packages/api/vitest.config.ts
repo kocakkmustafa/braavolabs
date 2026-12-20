@@ -8,9 +8,9 @@ export default defineConfig({
     environment: "node",
     // CI-FLAKY: the 5 s / 10 s vitest defaults are tight for the real-Postgres files, which run in parallel
     // workers against one shared database on a 2-core runner. Slow-but-correct runs failed intermittently with
-    // plain timeouts. Generous but bounded: a real hang still fails, in at most 30 s (test) / 60 s (hook).
+    // plain timeouts. Generous but bounded: a real hang still fails, in at most 30 s (test and hook).
     testTimeout: 30_000,
-    hookTimeout: 60_000,
+    hookTimeout: 30_000,
     coverage: {
       provider: "v8",
       include: ["src/**/*.{ts,tsx}"],

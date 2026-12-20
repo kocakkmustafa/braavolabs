@@ -83,7 +83,7 @@ it.skipIf(!hasTestDb || !redisUrl)("EKP-05: versioned company defaults guard rea
         expect(blocked[0].waiting).toBe(true);
       }, { timeout: 30_000 }); // CI-FLAKY: the PUT must first authenticate and reach the row lock; 3 s was too tight under CI load, and a miss let the PUT succeed (200 instead of 403)
       await tx.companyMember.updateMany({ where, data: { role: "MEMBER" } });
-    });
+    }, { timeout: 60_000, maxWait: 30_000 }); // CI-FLAKY: Prisma's 5 s interactive-transaction default would close it while we wait for the PUT
     await pending;
     expect(await read()).toEqual(first);
     await db.companyMember.updateMany({ where, data: { role: "OWNER" } });
