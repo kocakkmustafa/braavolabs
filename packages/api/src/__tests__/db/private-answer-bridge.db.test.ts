@@ -71,10 +71,10 @@ describe.skipIf(!hasTestDb)("private document answer over the authenticated brid
 
   afterAll(async () => {
     vi.unstubAllEnvs();
-    await new Promise<void>(resolve => server?.close(() => resolve()));
+    if (server) await new Promise<void>(resolve => server.close(() => resolve()));
     const { prisma } = await import("../../lib/db");
-    await dropTenants(db, tenants);
-    await Promise.all([db.$disconnect(), prisma.$disconnect()]);
+    if (db) await dropTenants(db, tenants);
+    await Promise.all([db?.$disconnect(), prisma.$disconnect()]);
   });
 
   it("answers only through a host grant redeemed by the verified actor", async () => {
@@ -87,8 +87,10 @@ describe.skipIf(!hasTestDb)("private document answer over the authenticated brid
     const grant = (await grantFor(owner))!;
     expect(grant).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect((await post("", { companyId: own.companyId, grant })).status).toBe(401);
-    // Identity in the body is refused by the strict selector (and burns nothing it does not own).
-    expect((await post("", { companyId: own.companyId, grant, userId: peer }, token(peer))).status).toBe(404);
+    // Identity in the body is refused by the strict selector, even from the
+    // grant's own actor, before the grant is consumed.
+    expect((await post("", { companyId: own.companyId, grant, userId: owner }, token(owner))).status).toBe(404);
+    expect((await post("", { companyId: own.companyId, grant, tenantId: own.tenantId }, token(owner))).status).toBe(404);
 
     // Another verified member cannot redeem the owner's grant; it is consumed.
     const stolen = (await grantFor(owner))!;
@@ -99,7 +101,8 @@ describe.skipIf(!hasTestDb)("private document answer over the authenticated brid
     const crossed = (await grantFor(owner))!;
     expect((await post("", { companyId: own.companyId, grant: crossed }, token(owner, foreign.tenantId))).status).toBe(401);
 
-    const fresh = (await grantFor(owner))!;
+    // The refused body-identity attempts above did not consume the grant.
+    const fresh = grant;
     const selected = await post("", { companyId: own.companyId, grant: fresh }, token(owner));
     expect(selected.status).toBe(201);
     expect(selected.headers.get("cache-control")).toBe("private, no-store");
@@ -116,12 +119,16 @@ describe.skipIf(!hasTestDb)("private document answer over the authenticated brid
     // The peer cannot use the owner's selection, nor name the owner in the body.
     expect((await post(`/${documentId}/answer`, { companyId: own.companyId, query: "fact" }, token(peer))).status).toBe(404);
     expect((await post(`/${documentId}/answer`, { companyId: own.companyId, query: "fact", userId: owner }, token(peer))).status).toBe(404);
+    expect((await post(`/${documentId}/answer`, { companyId: own.companyId, query: "fact", userId: owner }, token(owner))).status).toBe(404);
     // ...and the owner's selection is still live afterwards.
     expect((await post(`/${documentId}/answer`, { companyId: own.companyId, query: "fact" }, token(owner))).status).toBe(200);
 
     // The private text never became a memory row.
     expect(await memoryRows()).toBe(before);
     expect(before).toBe(0);
+    // Nor did it reach the activity log of the tenant.
+    const logs = await db.activityLog.findMany({ where: { tenantId: own.tenantId } });
+    expect(JSON.stringify(logs)).not.toContain(secret);
   });
 
   it("drops the answer when the verified actor loses authority and never revives it", async () => {
@@ -144,10 +151,15 @@ describe.skipIf(!hasTestDb)("private document answer over the authenticated brid
 
     // Flag off: same 404 before authentication, and everything is destroyed.
     const kept = (await grantFor(owner))!;
-    const live = await (await post("", { companyId: own.companyId, grant: kept }, token(owner))).json() as { documentId: string };
+    const picked = await post("", { companyId: own.companyId, grant: kept }, token(owner));
+    expect(picked.status).toBe(201);
+    const live = await picked.json() as { documentId: string };
+    expect((await post(`/${live.documentId}/answer`, { companyId: own.companyId, query: "fact" }, token(owner))).status).toBe(200);
+    read.mockClear();
     vi.stubEnv("KNOWLEDGE_SELECTION", "false");
     expect((await post(`/${live.documentId}/answer`, { companyId: own.companyId, query: "fact" })).status).toBe(404);
     vi.stubEnv("KNOWLEDGE_SELECTION", "true");
     expect((await post(`/${live.documentId}/answer`, { companyId: own.companyId, query: "fact" }, token(owner))).status).toBe(404);
+    expect(read).not.toHaveBeenCalled();
   });
 });

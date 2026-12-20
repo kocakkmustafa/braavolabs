@@ -1,8 +1,8 @@
 /**
  * BRA-533 (EK1-02). The private document answer is reachable only through the
  * trusted selector: a host-issued grant redeemed on the authenticated bridge.
- * This census fails when any other module reaches the private reader, when the
- * HTTP bridge can mint a grant itself, or when memory search (vector, text,
+ * This census fails when any other module reaches the private reader, when a
+ * non-host module can mint a grant, or when memory search (vector, text,
  * hybrid) is wired to private documents. The hybrid search proof stays
  * separate in __tests__/db/memory-search.db.test.ts.
  */
@@ -12,66 +12,71 @@ import { describe, expect, it } from "vitest";
 
 const SRC = join(__dirname, "..", "..", "..");
 const PACKAGES = join(SRC, "..", "..");
+const SKIP = new Set(["node_modules", "dist", "build", ".next", ".turbo", "coverage", "__tests__"]);
 
 function sources(root: string): string[] {
   const out: string[] = [];
   for (const entry of readdirSync(root, { withFileTypes: true })) {
-    if (entry.name === "node_modules" || entry.name === "dist" || entry.name === "__tests__") continue;
+    if (SKIP.has(entry.name)) continue;
     const path = join(root, entry.name);
     if (entry.isDirectory()) out.push(...sources(path));
-    else if (/\.(ts|tsx|js|mjs|cjs)$/.test(entry.name) && !/\.(test|spec)\.[a-z]+$/.test(entry.name)) out.push(path);
+    else if (/\.(ts|tsx|js|jsx|mjs|cjs|mts|cts)$/.test(entry.name) && !/\.(test|spec)\.[a-z]+$/.test(entry.name)) out.push(path);
   }
   return out;
 }
 
+// Comments may name these modules freely; only code counts.
+const code = (text: string) => text.replace(/\/\*[\s\S]*?\*\/|(^|[^:"'`])\/\/.*$/gm, "$1");
 const rel = (path: string) => relative(SRC, path).split(sep).join("/");
-const files = sources(SRC).map(path => ({ path: rel(path), text: readFileSync(path, "utf8") }));
-// Static, dynamic and require forms of a module specifier ending in `name`.
+const files = sources(SRC).map(path => ({ path: rel(path), text: code(readFileSync(path, "utf8")) }));
+// Static, side-effect, re-export, dynamic and require forms of a specifier
+// whose last segment is exactly `name`.
 const imports = (text: string, name: string) =>
-  new RegExp(`(?:from|import\\s*\\(|require\\s*\\()\\s*["'][^"']*/${name}(?:\\.[jt]s)?["']`).test(text);
+  new RegExp(`(?:\\bfrom|\\bimport|\\brequire)\\s*\\(?\\s*["'\`][^"'\`]*/${name}(?:\\.[cm]?[jt]s)?["'\`]`).test(text);
 
 describe("private document answer boundary", () => {
   it("lets only the trusted selector reach the private reader", () => {
     expect(files.length).toBeGreaterThan(100);
     const readers = files.filter(f => imports(f.text, "knowledge-source")).map(f => f.path);
     expect(readers).toEqual(["modules/memory/knowledge-selection.ts"]);
-    const binders = files.filter(f => f.text.includes("bindKnowledgeDocument")).map(f => f.path).sort();
-    expect(binders).toEqual(["modules/memory/knowledge-selection.ts", "modules/memory/knowledge-source.ts"]);
+    const named = files.filter(f => /knowledge-source|\bbindKnowledgeDocument\b/.test(f.text)).map(f => f.path).sort();
+    expect(named).toEqual(["modules/memory/knowledge-selection.ts", "modules/memory/knowledge-source.ts"]);
   });
 
-  it("keeps the selection registry inside the memory selection modules", () => {
+  it("keeps the selection registry and the grant issuer inside the host side", () => {
     const users = files.filter(f => imports(f.text, "knowledge-selection")).map(f => f.path);
-    expect(users.length).toBeGreaterThan(0);
-    for (const path of users) expect(path).toMatch(/^modules\/memory\/knowledge-selection-[a-z-]+\.ts$/);
+    expect(users).toContain("modules/memory/knowledge-selection-router.ts");
+    for (const path of users) {
+      expect(["modules/memory/knowledge-selection-router.ts", "modules/memory/knowledge-selection-host.ts"]).toContain(path);
+    }
+    // Only the registry and the trusted host composition may name the issuer.
+    const issuers = files.filter(f => /\bissueGrant\b/.test(f.text)).map(f => f.path);
+    expect(issuers).toContain("modules/memory/knowledge-selection.ts");
+    for (const path of issuers) {
+      expect(["modules/memory/knowledge-selection.ts", "modules/memory/knowledge-selection-host.ts"]).toContain(path);
+    }
   });
 
-  it("never lets the HTTP bridge mint a grant or take identity from the body", () => {
+  it("takes the bridge actor from the verified session only", () => {
     const bridge = files.find(f => f.path === "modules/memory/knowledge-selection-router.ts");
     expect(bridge).toBeDefined();
-    expect(bridge!.text).not.toMatch(/\bissueGrant\b/);
     expect(bridge!.text).toMatch(/authMiddleware/);
-    // The actor passed to the registry is built from req.auth only.
-    expect(bridge!.text).not.toMatch(/req\.body\??\.(?:userId|tenantId)\b/);
-    // Only host modules (never a router) may call the trusted grant issuer.
-    const issuers = files.filter(f => /\.issueGrant\s*\(/.test(f.text)).map(f => f.path);
-    for (const path of issuers) {
-      expect(path).toMatch(/^modules\/memory\/knowledge-selection(?:-host)?\.ts$/);
-    }
+    expect(bridge!.text).not.toMatch(/\b(?:body|params|query|headers)\??\.(?:userId|tenantId)\b/);
   });
 
   it("keeps memory search, including hybrid, apart from private documents", () => {
     const search = files.find(f => f.path === "modules/memory/router.ts");
     expect(search).toBeDefined();
     expect(search!.text).toMatch(/"hybrid"/);
-    for (const name of ["knowledge-source", "knowledge-selection", "knowledge-selection-router"]) {
-      expect(imports(search!.text, name)).toBe(false);
-    }
-    // The shared memory package (index, embeddings) never sees a private document.
-    const memoryPkg = sources(join(PACKAGES, "memory", "src"));
-    expect(memoryPkg.length).toBeGreaterThan(0);
-    for (const path of memoryPkg) {
-      const text = readFileSync(path, "utf8");
-      expect(/knowledge-(?:source|selection)|bindKnowledgeDocument/.test(text)).toBe(false);
-    }
+    expect(/knowledge-(?:source|selection)|\bbindKnowledgeDocument\b/.test(search!.text)).toBe(false);
+  });
+
+  it("is not reached from any other package", () => {
+    const others = readdirSync(PACKAGES, { withFileTypes: true })
+      .filter(entry => entry.isDirectory() && entry.name !== "api")
+      .flatMap(entry => sources(join(PACKAGES, entry.name)));
+    expect(others.some(path => path.includes(`${sep}memory${sep}src${sep}`))).toBe(true);
+    const leaks = others.filter(path => /knowledge-(?:source|selection)|\bbindKnowledgeDocument\b/.test(code(readFileSync(path, "utf8"))));
+    expect(leaks).toEqual([]);
   });
 });
