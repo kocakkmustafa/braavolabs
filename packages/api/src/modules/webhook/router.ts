@@ -12,6 +12,7 @@ import { sameUtcMonth } from "../billing/period";
 import { isJobStateDualWriteEnabled, tryWriteReceipt } from "../run/transition";
 import { getWebhookTemplates, getWebhookTemplateById, getWebhookTemplateCategories } from "./templates";
 import { decideTrigger, originEvidence, triggerOriginGateEnabled, type TriggerRefusal } from "./trigger-origin";
+import { deployHealthCorrelationEnabled, recordDeployHealth } from "./deploy-health";
 import { authMiddleware } from "../../middleware/auth";
 import { systemScope } from "../../middleware/system-scope";
 import { AppError } from "../../middleware/error";
@@ -224,6 +225,8 @@ webhookRouter.post(
 
       const runs: string[] = [];
       const refused: Array<{ pipelineId: string; reason: TriggerRefusal }> = [];
+      // KOD-13: deliveries the origin gate allowed for at least one pipeline (quota aside).
+      let permitted = 0;
 
       for (const pipeline of pipelines) {
         // OTO-09 trigger origin gate: only declared events, never email-sourced content.
@@ -233,6 +236,7 @@ webhookRouter.post(
             refused.push({ pipelineId: pipeline.id, reason: decision.reason });
             continue;
           }
+          permitted++;
         }
         // Atomic quota claim before enqueue (ISS-010). If the tenant has no
         // remaining runs, skip this pipeline rather than enqueuing a run that
@@ -338,6 +342,24 @@ webhookRouter.post(
           },
         }).catch((auditErr: unknown) => logger.warn({ err: auditErr, companySlug, event }, "Webhook origin gate audit write failed"));
         if (refused.length > 0) logger.info({ companySlug, event, refused }, "Webhook origin gate refused pipelines");
+      }
+
+      // KOD-13 (BRA-520): a permitted merged-PR delivery becomes a merge record; a permitted
+      // simulated deployment_status is matched to it and written as a health record. Only
+      // activity_log rows; nothing is deployed. Both flags must be on. Runs are already
+      // enqueued, so a failure here is logged, not turned into a 500.
+      if (gate && permitted > 0 && deployHealthCorrelationEnabled()) {
+        try {
+          await recordDeployHealth(prisma, {
+            tenantId: company.tenantId,
+            companyId: company.id,
+            event,
+            payload: parsedBody,
+            signedAtMs: ts,
+          });
+        } catch (healthErr) {
+          logger.warn({ err: healthErr, companySlug, event }, "Webhook deploy health record failed");
+        }
       }
 
       res.json({
