@@ -1,6 +1,7 @@
 import { tenantTx } from "../../lib/db";
 import { runWithTenant } from "../../lib/tenant-context";
 import { receiptSubtotal } from "../spend-cap/work-session";
+import { readRunCoverage } from "./receipt-coverage";
 
 // An authorized run is not evidence of session membership. Report only the
 // immutable provider receipts, never a session total or an estimate.
@@ -69,11 +70,17 @@ export async function readReceiptUsage(tenantId: string, runId: string) {
       const tokens = validTokens && counted.size === charges.size &&
         Number.isSafeInteger(inputTokens) && Number.isSafeInteger(outputTokens)
         ? { inputTokens, outputTokens } : null;
+      // MAL-03: what the receipts do not cover (unpriced calls, paid tools,
+      // recorded cost outside holds). Unreadable coverage is null; the
+      // receipts themselves stay shown. It is read at this revision only.
+      const settledMicros = rows.reduce((sum, row) => row.state === "settled" && row.actual !== null ? sum + row.actual : sum, 0n);
+      const coverage = await readRunCoverage(tx, tenantId, runId, { heldCalls: rows.length, pending, settledMicros });
       // DB triggers prohibit deletion, reopening and edits after closure.
       // One revision per insert and one per close, including zero-cost calls.
+      // Clients check this formula; coverage never changes it.
       const revision = rows.length * 2 - pending;
       return { ...base, status: "partial", revision, pending, cancelled,
-        settled: settled ? { ...settled, tokens } : null } as const;
+        settled: settled ? { ...settled, tokens } : null, coverage } as const;
     }, { isolationLevel: "RepeatableRead" }));
   } catch {
     return unknown;

@@ -6,7 +6,10 @@ import { reserve, resolveHold, type Call } from "../modules/spend-cap/reservatio
 import { currentTenantContext, runWithTenant } from "./tenant-context";
 import { tenantTx } from "./db";
 import { spendStore, type Admission } from "./spend-store";
-import { validBound, type CallBound } from "../modules/spend-cap/route-policy";
+import { samePricedModel, validBound, type CallBound } from "../modules/spend-cap/route-policy";
+
+/** Activity marker: the provider answered a call with another provider or model than approved. */
+export const HOLD_IDENTITY_MISMATCH = "model.hold.identity-mismatch";
 
 export class SpendBlocked extends Error {
   constructor(readonly reason: string) { super("Provider spend blocked: " + reason); }
@@ -138,6 +141,8 @@ export async function reservedProviderCall(
   const { provider, model, source, turn } = request;
   if (!Number.isSafeInteger(turn) || turn < 0) throw new SpendBlocked("invalid turn");
   if (source === "trial") throw new SpendBlocked("trial unsupported");
+  // Founder spending policy: the platform key is OFF here too, not only in the production authority.
+  if (source !== "byok-default" && source !== "byok-fallback") throw new SpendBlocked("platform-off");
   // Same logical attempt on redelivery cannot spend again. The separate
   // binding also detects changed model, credential route or request.
   const callId = attemptId(tenantId, runId, stepId, turn);
@@ -162,8 +167,9 @@ export async function reservedProviderCall(
       permit = Object.freeze({ ...attempt, maximum: a.maximum, expiresAt: a.expiresAt });
       if (!a || a.runId !== runId || a.stepId !== stepId || a.companyId !== companyId ||
           a.claimAt.getTime() !== claimStartedAt.getTime() || a.model !== model) return null;
-      if (!Number.isFinite(request.remaining) || request.remaining < 0 ||
-          (a.maximum !== null && a.maximum > BigInt(Math.floor(request.remaining * 1e6)))) return null;
+      // remaining = +Infinity: the customer set no task budget (no platform-imposed allowance on their own key).
+      if (Number.isNaN(request.remaining) || request.remaining < 0 || (request.remaining !== Infinity &&
+          (!Number.isFinite(request.remaining) || (a.maximum !== null && a.maximum > BigInt(Math.floor(request.remaining * 1e6)))))) return null;
       // Recheck under the spend fence, including between checkpoint read
       // and dispatch. A timeout cannot be bypassed by advancing the turn.
       if (!await settledPrefix(tx, { ...a, tenantId }, turn)) return null;
@@ -236,9 +242,22 @@ export async function reservedProviderCall(
     }
     throw err;
   }
-  if (result.provider !== provider) throw new SpendBlocked("provider mismatch");
-  if (result.model !== model || (result.reportedModel !== undefined && result.reportedModel !== model)) {
-    throw new SpendBlocked("model mismatch");
+  // A provider may answer an alias with its dated snapshot; that is the same billed model (MAL-01 gap 9).
+  const mismatch = result.provider !== provider ? "provider mismatch"
+    : !samePricedModel(model, result.model) || (result.reportedModel !== undefined && !samePricedModel(model, result.reportedModel))
+      ? "model mismatch" : null;
+  if (mismatch) {
+    // Answered by something other than the approved model: its real cost may exceed the hold.
+    // Mark the hold so the worst-case settlement sweep never closes it; it stays open for review.
+    // Retried: a lost marker would let the worst-case sweep close a hold whose real cost may exceed it.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const ok = await runWithTenant(tenantId, () => tenantTx(tx => tx.activityLog.create({ data: {
+        tenantId, actor: "system", resource: "run", resourceId: runId, action: HOLD_IDENTITY_MISMATCH,
+        details: { callId, runStepId: stepId, reason: mismatch },
+      } }))).then(() => true, () => false);
+      if (ok) break;
+    }
+    throw new SpendBlocked(mismatch);
   }
   const { state, proof } = await reconcileProviderCall(attempt, providerAuthority);
   if (proof.kind !== "final" || (state !== "settled" && state !== "duplicate" && state !== "overrun")) throw new SpendBlocked(state);

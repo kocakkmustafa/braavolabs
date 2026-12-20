@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   PLATFORM_SPEND_POLICY, PlatformSpendOff, WORST_CASE_FACTOR, assertNotPlatformRoute, capAllows, listPrice,
-  measureCall, platformRouteAllows, routeOf, settledMicros, validBound, worstCaseMicros,
+  measureCall, platformRouteAllows, routeOf, samePricedModel, settledMicros, validBound, worstCaseMicros,
 } from "./route-policy";
 
 describe("platform cap (founder spending policy 2026-12-20)", () => {
@@ -103,5 +103,26 @@ describe("worst-case pre-call price", () => {
     // Haiku 5.5 above 100K prompt tokens settles at the higher tier ($0.50 / $2.50).
     expect(settledMicros("claude-haiku-5-5", 100_000, 0)).toBe(10_000n);
     expect(settledMicros("claude-haiku-5-5", 150_000, 1_000)).toBe(75_000n + 2_500n);
+  });
+});
+
+describe("answered model identity after send (MAL-01 gap 9)", () => {
+  it("accepts the identical id and an Anthropic dated snapshot of the requested alias", () => {
+    expect(samePricedModel("deepseek-chat", "deepseek-chat")).toBe(true);
+    expect(samePricedModel("claude-haiku-5-5", "claude-haiku-5-5-20261001")).toBe(true);
+    expect(samePricedModel("claude-sonnet-5-5", "claude-sonnet-5-5-20261115")).toBe(true);
+  });
+  it("refuses siblings, other families, unpriced or undated suffixes and non-strings", () => {
+    // Same price but a different model: not a snapshot.
+    expect(samePricedModel("claude-sonnet-5", "claude-sonnet-5-5")).toBe(false);
+    expect(samePricedModel("gpt-4o", "gpt-4o-mini")).toBe(false);
+    // Another vendor's dated id is unpriced in our table: fail closed (gpt-4o-2024-05-13 is dearer than gpt-4o).
+    expect(samePricedModel("gpt-4o", "gpt-4o-2024-05-13")).toBe(false);
+    expect(samePricedModel("gpt-4o", "gpt-4o-2024-08-06")).toBe(false);
+    expect(samePricedModel("claude-haiku-5-5", "claude-haiku-5-5-latest")).toBe(false);
+    expect(samePricedModel("claude-haiku-5-5", "claude-haiku-5-5-2026100")).toBe(false);
+    expect(samePricedModel("synthetic", "synthetic-20261001")).toBe(false);
+    expect(samePricedModel("claude-haiku-5-5", "claude-sonnet-5-5-20261001")).toBe(false);
+    expect(samePricedModel("claude-haiku-5-5", undefined as unknown as string)).toBe(false);
   });
 });

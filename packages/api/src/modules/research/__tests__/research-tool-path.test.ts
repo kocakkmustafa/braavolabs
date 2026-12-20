@@ -34,7 +34,7 @@ vi.mock("../../../lib/ssrf", () => ({
   SsrfError: class SsrfError extends Error {},
 }));
 
-import { startResearch } from "../research.service";
+import { startResearch, setSearchProviderForTests, TavilyProvider } from "../research.service";
 import { compareAcrossModels } from "../../../services/multi-model";
 import { RESEARCH_LIMITS, clampResearchLimits } from "../research-limits";
 import { getTool } from "../../agent/registry";
@@ -69,6 +69,8 @@ beforeEach(() => {
   safeExternalFetchMock.mockReset();
   process.env.WEB_RESEARCH_PROVIDER = "tavily";
   process.env.TAVILY_API_KEY = "test-placeholder";
+  // MAL-01: platform search keys are OFF; tests drive the loop through the test-only seam.
+  setSearchProviderForTests(new TavilyProvider("test-placeholder"));
   sessionMock.create.mockResolvedValue({ id: "sess-1" });
   sessionMock.findUnique.mockResolvedValue(persisted());
   sessionMock.update.mockImplementation(async ({ data }: { data: unknown }) => data);
@@ -79,6 +81,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  setSearchProviderForTests(null);
   vi.unstubAllGlobals();
   if (saved.p === undefined) delete process.env.WEB_RESEARCH_PROVIDER; else process.env.WEB_RESEARCH_PROVIDER = saved.p;
   if (saved.k === undefined) delete process.env.TAVILY_API_KEY; else process.env.TAVILY_API_KEY = saved.k;
@@ -314,22 +317,35 @@ describe("BRA-340 — stop paid work at the session budget", () => {
   });
 });
 
-describe("(c) no search provider key", () => {
-  beforeEach(() => { delete process.env.TAVILY_API_KEY; });
+describe("(c) web search on platform keys is OFF (MAL-01, founder 2026-12-20)", () => {
+  // A platform search key in the environment must not be used: no seam, key present.
+  beforeEach(() => { setSearchProviderForTests(null); process.env.TAVILY_API_KEY = "platform-key-present"; });
 
   it("the tool call fails with a clear error and starts no session", async () => {
     await expect(
       getTool("web_research_deep")!.handler({ companyId: "company-1", query: "a research question" }),
-    ).rejects.toThrow(/No web-research search provider configured/);
+    ).rejects.toThrow(/Web search on platform keys is off/);
     expect(sessionMock.create).not.toHaveBeenCalled();
   });
 
-  it("a session that is created anyway ends FAILED with that message, not stuck RUNNING", async () => {
+  it("a session that is created anyway ends FAILED with that message before any search or LLM call", async () => {
+    const fetchSpy = vi.fn();
+    vi.stubGlobal("fetch", fetchSpy);
     await startResearch({ tenantId: "tenant-1", companyId: "company-1", query: "q" });
     await settled("FAILED");
     expect(sessionMock.update).toHaveBeenCalledWith(expect.objectContaining({
-      data: expect.objectContaining({ status: "FAILED", error: expect.stringMatching(/No web-research search provider configured/) }),
+      data: expect.objectContaining({ status: "FAILED", error: expect.stringMatching(/Web search on platform keys is off/) }),
     }));
+    expect(fetchSpy).not.toHaveBeenCalled();
     expect(runAgentLoopMock).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
+  });
+
+  it("the test seam is refused outside NODE_ENV=test", () => {
+    const env = process.env.NODE_ENV;
+    process.env.NODE_ENV = "production";
+    try {
+      expect(() => setSearchProviderForTests(new TavilyProvider("x"))).toThrow(/test-only/);
+    } finally { process.env.NODE_ENV = env; }
   });
 });

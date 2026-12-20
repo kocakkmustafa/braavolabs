@@ -106,6 +106,31 @@ function priceEntry(model: string): (Scaled & { key: string }) | null {
   return input && output ? { key, input, output } : null;
 }
 
+/** A snapshot suffix: `-YYYYMMDD` or `-YYYY-MM-DD`. */
+const SNAPSHOT_SUFFIX = /^-(\d{8}|\d{4}-\d{2}-\d{2})$/;
+
+/**
+ * True when the provider's answered model id bills the same as the requested
+ * one: identical, or a dated snapshot of it (`<requested>-YYYYMMDD` or
+ * `<requested>-YYYY-MM-DD`) that resolves to the same price-table entry or to
+ * an exact entry with the same price. A sibling model (`claude-sonnet-5` vs
+ * `claude-sonnet-5-5`), a cheaper/dearer snapshot or an unpriced snapshot is
+ * not the same model (fail closed).
+ */
+export function samePricedModel(requested: string, answered: string): boolean {
+  if (typeof requested !== "string" || typeof answered !== "string") return false;
+  if (answered === requested) return true;
+  const want = requested.toLowerCase().trim();
+  const got = answered.toLowerCase().trim();
+  if (!got.startsWith(want) || !SNAPSHOT_SUFFIX.test(got.slice(want.length))) return false;
+  const a = priceEntry(want);
+  const b = priceEntry(got);
+  if (!a || !b) return false;
+  if (a.key === b.key) return true;
+  return a.input === b.input && a.output === b.output &&
+    !Object.hasOwn(TIER_OVERRIDES, a.key) && !Object.hasOwn(TIER_OVERRIDES, b.key);
+}
+
 export function listPrice(model: string): Scaled | null {
   const entry = priceEntry(model);
   return entry ? { input: entry.input, output: entry.output } : null;

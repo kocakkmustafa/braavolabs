@@ -1,7 +1,7 @@
 import { teamDispatch, TeamModelDenied } from "../../services/team-model-policy";
 import { observeTurn } from "../run/cost-attribution";
 import { resumedTurnBase, reservedProviderCall, SpendBlocked, type ProviderAuthority } from "../../lib/provider-reservation";
-import { customerBudgetSet, type DialingAuthority } from "../../lib/provider-authority";
+import { customerBudgetSet, tenantBudgetSet, type DialingAuthority } from "../../lib/provider-authority";
 import { tenantTx } from "../../lib/db";
 import { runWithTenant } from "../../lib/tenant-context";
 import { mintSingleSend, type SingleSend } from "../../lib/single-send";
@@ -1006,6 +1006,12 @@ export interface ProviderAgentLoopConfig {
   /** Acting tenant for ungoverned tool-id scoping (SEC-BRA-06c). */
   tenantId?: string;
   /**
+   * MAL-01: credential source of an aiConfigOverride (the tenant link it came
+   * from). Classifies the override's spend route exactly like a chain link;
+   * absent = platform (refused under PROVIDER_SPEND_CAP).
+   */
+  overrideSource?: ProviderChainSource;
+  /**
    * E3/T6 handoff resume (§2.5): the frozen canonical transcript the LEAVING
    * provider left off at (handoff_ledger.checkpoint.messages). When present the
    * loop SEEDS its canonical transcript with these messages followed by a short
@@ -1152,7 +1158,7 @@ async function runProviderAgentLoopInner(
   // canonical transcript onto the next provider (one-way projection — no
   // bidirectional converters needed, plan A8).
   const pendingLinks: ProviderChainLink[] = [...(failover?.chain ?? [])];
-  let activeSource: ProviderChainSource | undefined = failover?.source;
+  let activeSource: ProviderChainSource | undefined = failover?.source ?? config.overrideSource;
   let effectiveReasoningEffort: ReasoningEffort | undefined;
   const authorizeModel = teamDispatch(config.tenantId, govContext, failover?.tenantId);
   const cbTenant = failover?.tenantId ?? govContext?.tenantId;
@@ -1392,6 +1398,18 @@ async function runProviderAgentLoopInner(
           }
         }
       }
+      // MAL-01: outside a governed run (research, compare, cascade) under the cap flag a cloud call needs
+      // the customer's own key and goes out as one wire request. There is no run to hold against, so it
+      // proceeds only while no customer budget applies (run-less holds need a schema change).
+      const ungoverned = !govContext && capped && !LOCAL_PROVIDERS.has(callConfig.provider);
+      if (ungoverned) {
+        const free = routeOf(activeSource, callConfig.provider);
+        if (free !== "tenant-key") throw new SpendBlocked(free === "subscription" ? "unbounded" : "platform-off");
+        const budgeted = toolTenant
+          ? await runWithTenant(toolTenant, () => tenantTx(tx => tenantBudgetSet(tx, toolTenant))).catch(() => true)
+          : true;
+        if (budgeted) throw new SpendBlocked("budget requires a governed run");
+      }
       try {
         return await callProvider(
           callConfig,
@@ -1401,6 +1419,7 @@ async function runProviderAgentLoopInner(
           wantNativeTools ? toolDefs : undefined,
           effort,
           beforeModel,
+          ungoverned ? mintSingleSend() : undefined,
         );
       } catch (err) {
         if (err instanceof ToolsUnsupportedError && wantNativeTools) {
@@ -1415,7 +1434,8 @@ async function runProviderAgentLoopInner(
             { provider: callConfig.provider, model: callConfig.model, detail: err.message },
             "Native tool-use unsupported — downgrading to prompt-embedded tools",
           );
-          return await callProvider(callConfig, effectiveSystemPrompt, messages, maxTokens, undefined, effort, beforeModel);
+          return await callProvider(callConfig, effectiveSystemPrompt, messages, maxTokens, undefined, effort, beforeModel,
+            ungoverned ? mintSingleSend() : undefined);
         }
         throw err;
       }
@@ -1691,6 +1711,13 @@ export async function runAgentLoop(config: {
    */
   aiConfigOverride?: AIClientConfig;
   /**
+   * MAL-01: the tenant link source behind aiConfigOverride (takeover, cascade,
+   * compare). Lets the override be metered on the customer's own key instead
+   * of failing closed as a platform route under PROVIDER_SPEND_CAP. Ignored
+   * without aiConfigOverride.
+   */
+  overrideSource?: ProviderChainSource;
+  /**
    * E3/T6 handoff resume (§2.5): the frozen checkpoint transcript to seed the
    * takeover loop with (ending in the handoff-note user turn). Threaded straight
    * through to runProviderAgentLoop. Only ever set alongside aiConfigOverride on
@@ -1719,6 +1746,8 @@ export async function runAgentLoop(config: {
   if (config.aiConfigOverride) {
     return await runProviderAgentLoop(config, config.aiConfigOverride);
   }
+  const { overrideSource: _ignored, ...loopConfig } = config;
+  config = loopConfig;
 
   // Route to local CLI if configured
   if (env.LLM_PROVIDER === "local") {
@@ -1847,12 +1876,9 @@ export async function runAgentLoop(config: {
     return result;
   }
 
-  // Tenant-less invocations (onboarding, composer, NL builder — no BYOK
-  // context exists): system Anthropic key, exactly as before. The loop
-  // throws the historical "not initialized" error when the key is absent.
-  return await runProviderAgentLoop(config, {
-    provider: "ANTHROPIC",
-    model: env.CLAUDE_MODEL,
-    apiKey: env.ANTHROPIC_API_KEY ?? "",
-  });
+  // Founder spending policy 2026-12-20 (MAL-01): a tenant-less loop has no
+  // customer key to run on, and the platform (system) key is OFF for paid
+  // calls whatever the flags. Callers name a provider explicitly
+  // (aiConfigOverride) or a tenant whose chain serves the loop.
+  throw new SpendBlocked("platform-off");
 }

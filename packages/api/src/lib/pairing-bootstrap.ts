@@ -60,6 +60,10 @@ export async function bootstrapPairing() {
             WHERE ns.nspname = 'paired_audit' AND c.relname = 'receipts'
               AND t.tgname = 'link_receipt' AND t.tgenabled IN ('O','A'))
           AND NOT has_schema_privilege('paired_audit','USAGE')))
+        AND (NOT ${process.env.PAIRED_PHONE_STOP === "true"} OR (has_function_privilege(
+          to_regprocedure('public.commit_signed_paired_stop(text,text,text,text,text,text,text,text,text,text,bigint)'), 'EXECUTE')
+          AND has_function_privilege(to_regprocedure('public.read_paired_stop_link(text,uuid,text)'), 'EXECUTE')
+          AND NOT has_schema_privilege('paired_audit','USAGE')))
         AND NOT has_any_column_privilege('users','INSERT')
         AND NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid = 'users'::regclass AND attnum > 0
           AND NOT attisdropped AND attname <> 'updated_at' AND has_column_privilege(attrelid,attnum,'UPDATE'))
