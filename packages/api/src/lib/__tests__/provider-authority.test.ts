@@ -3,6 +3,7 @@ import type { Prisma } from "@prisma/client";
 import { PERMIT_TTL_MS, customerBudgetSet, tenantKeyProviderAuthority, type Permit } from "../provider-authority";
 import type { Attempt } from "../provider-reservation";
 import { worstCaseMicros } from "../../modules/spend-cap/route-policy";
+import { markWire } from "../single-send";
 
 const bound = { inputBytes: 2_000, messageCount: 1, maxOutputTokens: 500 };
 const attempt = (over: Partial<Attempt> = {}): Attempt => Object.freeze({
@@ -90,7 +91,7 @@ describe("tenant-key ProviderAuthority", () => {
     const dial = vi.fn(async () => reply());
     const turn = authority.withDialer(dial);
     await expect(turn.sendBounded(permit, ["payload"])).resolves.toMatchObject({ content: "ok" });
-    expect(dial).toHaveBeenCalledWith(permit, ["payload"]);
+    expect(dial).toHaveBeenCalledWith(permit, ["payload"], expect.objectContaining({ kind: "single-send.v1" }));
     // Single use at acceptance: a second send of the same callId never reaches the provider.
     await expect(turn.sendBounded(permit, ["payload"])).rejects.toThrow(/refused by gateway/);
     await expect(authority.withDialer(dial).sendBounded(permit, ["payload"])).rejects.toThrow(/refused by gateway/);
@@ -126,9 +127,21 @@ describe("tenant-key ProviderAuthority", () => {
       expect(await authority.receipt(attempt({ callId }))).toBeNull();
     }
     const lost = (await authority.approved(fakeTx().tx, attempt({ callId: "c-lost" }), period))!;
-    await expect(authority.withDialer(async () => { throw new Error("socket closed"); })
+    await expect(authority.withDialer(async (_p, _pl, token) => { markWire(token); throw new Error("socket closed"); })
       .sendBounded({ ...attempt({ callId: "c-lost" }), maximum: lost.maximum!, expiresAt: lost.expiresAt } as Permit, [])).rejects.toThrow();
     expect(await authority.receipt(attempt({ callId: "c-lost" }))).toBeNull();
+    expect(await authority.noCharge!(attempt({ callId: "c-lost" }))).toBe(false);
+  });
+
+  it("treats a definite 4xx refusal as no charge, but never a 5xx or 408", async () => {
+    const authority = tenantKeyProviderAuthority();
+    const http = (status: number) => Object.assign(new Error(`DEEPSEEK API error ${status}`), { name: "ProviderHttpError", status });
+    for (const [callId, status, expected] of [["c-429", 429, true], ["c-400", 400, true], ["c-408", 408, false], ["c-503", 503, false]] as const) {
+      const a = (await authority.approved(fakeTx().tx, attempt({ callId }), period))!;
+      await expect(authority.withDialer(async (_p, _pl, token) => { markWire(token); throw http(status); })
+        .sendBounded({ ...attempt({ callId }), maximum: a.maximum!, expiresAt: a.expiresAt } as Permit, [])).rejects.toThrow();
+      expect(await authority.noCharge!(attempt({ callId }))).toBe(expected);
+    }
   });
 
   it("proves no charge only when nothing reached the provider, and then closes the key", async () => {

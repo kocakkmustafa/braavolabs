@@ -87,8 +87,12 @@ when `PROVIDER_SPEND_CAP=true`.
 - `receipt`: settled-only, from the usage the customer's provider reported in
   the response, priced at the list price or a listed higher tier above its
   prompt threshold (Haiku 5.5 above 100K). A call approved but never handed to
-  the wire, or refused pre-flight by the transport, is a proven no-charge: the
-  hold is cancelled and the key closed against any later send. Missing, incomplete or lost usage
+  the wire is a proven no-charge: the transport marks the single-send token
+  immediately before the network request, so any failure before that mark
+  (pre-flight tool refusal, reasoning-effort check, key resolution) cancels the
+  hold and closes the key. A definite 4xx refusal (408 excluded) counts as no
+  charge, the same rule the paid-tool path uses; 5xx, 408, timeouts and lost
+  responses keep the hold open. Missing, incomplete or lost usage
   returns `null`: the hold stays open at its worst case (conservative for the
   customer's budget) and nothing is settled as zero. An actual above the hold
   halts the tenant fence (existing overrun path).
@@ -151,6 +155,12 @@ is closed in code, B is a second net only.
    halts the tenant fence). The run/step `costUsd` of an unpriced call still
    holds the loop's fail-expensive estimate, while its activity record says
    unknown. Deepseek-reasoner output may exceed max tokens (same overrun halt).
-9. **Override paths** (`aiConfigOverride` takeover, cascade, multi-model
+9. **Model identity after send**: the #714 check refuses a result whose
+   `model` differs from the requested id. If a provider answers an alias with a
+   dated id, the call fails after sending and its hold stays open. Needs an
+   alias-aware comparison (unchanged here to keep the #714 contract).
+10. **Scale threshold**: the outside ledger reads at most 5,000 runs created
+    this month per tenant; above that the tenant-key call fails closed.
+11. **Override paths** (`aiConfigOverride` takeover, cascade, multi-model
    candidates) carry no chain source; under the cap they fail closed as
    platform. They need the link's source threaded through to be metered.

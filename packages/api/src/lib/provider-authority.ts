@@ -9,6 +9,7 @@
 // supplies the dialer for each turn.
 import type { AIProvider, Prisma } from "@prisma/client";
 import type { ChatCompletionResult } from "../services/ai-client";
+import { mintSingleSend, reachedWire, type SingleSend } from "./single-send";
 import type { ProviderAuthority, Attempt } from "./provider-reservation";
 import type { Admission } from "./spend-store";
 import type { Call } from "../modules/spend-cap/reservation";
@@ -19,7 +20,8 @@ import { SPEND_ACTION, SPEND_READ_CAP, sumRecordedSpend } from "../modules/appro
 
 type Tx = Prisma.TransactionClient;
 export type Permit = Readonly<Attempt & { maximum: bigint; expiresAt: number }>;
-export type Dialer = (permit: Permit, payload: readonly unknown[]) => Promise<ChatCompletionResult>;
+/** Sends exactly one request carrying `token` (see lib/single-send). */
+export type Dialer = (permit: Permit, payload: readonly unknown[], token: SingleSend) => Promise<ChatCompletionResult>;
 export interface DialingAuthority extends ProviderAuthority {
   /** The same authority (shared journal) sending through this turn's credential route. */
   withDialer(dial: Dialer): ProviderAuthority;
@@ -34,11 +36,17 @@ const RUN_READ_CAP = 5_000;
 type Sent = { binding: string; model: string; outside: Admission["outside"];
   usage?: { inputTokens: number; outputTokens: number } | "incomplete" | "no-wire" };
 
-/** Errors raised before any request reached the provider: proven no charge. */
-function preWire(err: unknown): boolean {
-  if (!(err instanceof Error)) return false;
-  return (err.name === "ToolsUnsupportedError" && /blocked pre-flight/.test(err.message)) ||
-    /Provider spend blocked: unbounded transport/.test(err.message);
+/**
+ * Proven no charge: the request never reached the network layer (the
+ * transport marks the token right before it sends), or the provider refused it
+ * with a definite 4xx (408 excluded: a timeout may have been processed). The
+ * same refusal rule the paid-tool path uses.
+ */
+function noChargeFailure(err: unknown, token: SingleSend): boolean {
+  if (!reachedWire(token)) return true;
+  const status = (err as { name?: unknown; status?: unknown } | null);
+  return status?.name === "ProviderHttpError" && typeof status.status === "number" &&
+    status.status >= 400 && status.status < 500 && status.status !== 408;
 }
 
 const toMicros = (value: unknown): bigint | null => {
@@ -233,10 +241,11 @@ export function tenantKeyProviderAuthority(options: { now?: () => number } = {})
           sent.add(k);
           if (sent.size > JOURNAL_LIMIT) sent.delete(sent.values().next().value as string);
           let result: ChatCompletionResult;
+          const token = mintSingleSend();
           try {
-            result = await dial(permit, payload);
+            result = await dial(permit, payload, token);
           } catch (err) {
-            if (preWire(err)) remember(k, { ...entry, usage: "no-wire" });
+            if (noChargeFailure(err, token)) remember(k, { ...entry, usage: "no-wire" });
             throw err;
           }
           const usage = result.usageIncomplete || !Number.isSafeInteger(result.inputTokens) || !Number.isSafeInteger(result.outputTokens) ||

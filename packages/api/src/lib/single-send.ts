@@ -7,6 +7,8 @@
 // several provider requests. Minting is server-only: never from a request
 // body, tool input or model output.
 const live = new WeakSet<object>();
+/** Tokens whose request reached the network layer (or may have). */
+const wired = new WeakSet<object>();
 
 export type SingleSend = Readonly<{ kind: "single-send.v1" }>;
 
@@ -14,6 +16,16 @@ export function mintSingleSend(): SingleSend {
   const token = Object.freeze({ kind: "single-send.v1" as const });
   live.add(token);
   return token;
+}
+
+/** Called by the transport immediately before the network request. */
+export function markWire(token: unknown): void {
+  if (typeof token === "object" && token !== null) wired.add(token);
+}
+
+/** False only when the token's request provably never reached the network layer. */
+export function reachedWire(token: unknown): boolean {
+  return typeof token !== "object" || token === null || wired.has(token);
 }
 
 /** True exactly once per minted token. */

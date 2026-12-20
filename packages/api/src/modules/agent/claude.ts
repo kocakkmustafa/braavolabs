@@ -1375,8 +1375,8 @@ async function runProviderAgentLoopInner(
           const dialConfig = callConfig;
           const authority = pa && "withDialer" in pa
             // The exact request bound into the permit's binding (the serialized payload turns undefined into null).
-            ? (pa as DialingAuthority).withDialer(() => callProvider(dialConfig, effectiveSystemPrompt, messages, maxTokens, tools, effort,
-              undefined, mintSingleSend()))
+            ? (pa as DialingAuthority).withDialer((_permit, _payload, token) => callProvider(dialConfig, effectiveSystemPrompt, messages,
+              maxTokens, tools, effort, undefined, token))
             : pa;
           try {
             await checkAttempt?.();
