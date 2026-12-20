@@ -45,28 +45,30 @@ export async function commitPairedStop(tx: Tx, phone: Scope, approvalId: string,
   const key = await crypto.subtle.importKey("raw", new Uint8Array(Buffer.from(b.publicKey, "hex")),
     { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
   const now = (await grantClockIn(tx)).getTime();
-  let link: z.infer<typeof pairedLink> | null = null;
-  let claimedId: string | null = null;
+  // Closure-assigned state in a box so TypeScript does not narrow it to null.
+  const box: { link?: z.infer<typeof pairedLink>; attempted?: boolean } = {};
   const receipt = await stopReceipt({
     origin, phone, expected,
     activeKey: async (scope, binding) =>
       scope.sessionId === b.ownerSessionId && binding.deviceId === b.deviceId && binding.keyId === b.keyId ? key : null,
     claimOnce: async verified => {
+      box.attempted = true;
       const [claimed] = await tx.$queryRaw<{ id: string | null }[]>`
         SELECT public.commit_signed_paired_stop(${phone.tenantId},${phone.userId},${verified.sessionId},${phone.sessionId},
           ${b.publicKey},${verified.deviceId},${verified.keyId},${verified.runId},${verified.relaySessionId},
           ${verified.nonce},${BigInt(verified.expiresAtMs)})::text AS id`;
-      if (!claimed?.id) return null;
-      claimedId = claimed.id;
+      if (!claimed?.id) { box.attempted = false; return null; } // replay or no authority: nothing written
       const [read] = await tx.$queryRaw<{ value: unknown }[]>`
         SELECT public.read_paired_stop_link(${phone.tenantId},${claimed.id}::uuid,${phone.userId}) AS value`;
-      link = pairedLink.parse(read?.value);
+      const link = pairedLink.parse(read?.value);
       if (link.receipt.receiptRef !== claimed.id.replace(/-/g, "")) return null;
+      box.link = link;
       return { status: "committed", stop: verified, phoneSessionId: phone.sessionId, receipt: link.receipt };
     },
   }, envelope, () => now);
-  // A committed row whose readback does not match must not survive: throw so
-  // the caller's transaction rolls the Stop row and its chain link back.
-  if (claimedId && !(receipt && link)) throw new Error("Paired Stop audit mismatch");
-  return receipt && link ? { receipt, link } : null;
+  // A database error, or a committed row whose readback does not match, must
+  // surface: throw so the caller's transaction rolls back instead of a silent
+  // null over an aborted transaction or an unverified Stop row.
+  if (box.attempted && !(receipt && box.link)) throw new Error("Paired Stop audit failed");
+  return receipt && box.link ? { receipt, link: box.link } : null;
 }

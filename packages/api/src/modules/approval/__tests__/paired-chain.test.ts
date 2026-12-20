@@ -70,7 +70,9 @@ it("chains a distinct Stop event in the same stream and rejects a Stop forged fr
   expect(rows[2]!.receipt).toMatchObject({ protocol: "braavo.stop-audit", decision: "STOPPED" });
   expect(verifyPairedChain(rows, head)).toBe(true);
   // A decision relabelled as a Stop, or a Stop relabelled as a decision, breaks the digest or schema.
-  for (const edit of [{ decision: "APPROVED" }, { protocol: "braavo.decision-audit" }, { decision: "REJECTED" }]) {
+  // The last edit is schema-valid as a decision receipt, so only the digest rejects it.
+  for (const edit of [{ decision: "APPROVED" }, { protocol: "braavo.decision-audit" }, { decision: "REJECTED" },
+    { protocol: "braavo.decision-audit", decision: "APPROVED" }]) {
     expect(verifyPairedChain([rows[0]!, rows[1]!, { ...rows[2]!, receipt: { ...rows[2]!.receipt, ...edit } }], head)).toBe(false);
   }
   // Dropping or reordering the Stop is a gap.

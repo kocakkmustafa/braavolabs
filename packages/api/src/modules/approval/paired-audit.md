@@ -123,7 +123,10 @@ that delivery and not finished. One Stop per relay session and per nonce; a
 replay returns no receipt. The insert projects a strict `braavo.stop-audit`
 receipt (decision STOPPED, approvalRef = Stop event alias, actionRef = (run,
 relay)) into paired_audit.receipts, and link_receipt chains it in the same
-per-actor company stream as decisions. read_paired_stop_link reads it back
+immutable links table and braavo.daily.v1 digest, in its own per (tenant,
+actor, company) stream `chain-stop-v1`. Decision streams keep `chain-v1`
+unchanged, so read_paired_link and the contiguous decision CSV export are not
+affected. Run and relay rows are KEY SHARE locked so a legacy kill never waits. read_paired_stop_link reads it back
 under the same authority as read_paired_link; a mismatch throws so the
 transaction rolls back.
 

@@ -74,11 +74,13 @@ it("rejects unbound, forged, expired, unenrolled and cross-scope stops without c
     await sign({ ...stop, runId: "run2" }),
     await sign({ ...stop, sessionId: "desktop2" }),
     await sign({ ...stop, expiresAtMs: NOW }), // expired at claim time
-    { ...good, payload: { ...stop, nonce: "t".repeat(32) } }, // payload edited after signing
     { ...good, extra: true }, { ...good, version: 2 }, { ...good, protocol: "braavo.signed-approval" },
     null, "stop",
   ]) expect(await run(a, bad)).toBeNull();
   expect(await run(authority({ activeKey: async () => null }, claims), good)).toBeNull();
+  // Payload edited after signing, with the server expecting the edited payload: only the signature fails.
+  const edited = { ...stop, nonce: "t".repeat(32) };
+  expect(await run(authority({ expected: edited }, claims), { ...good, payload: edited })).toBeNull();
   // Phone-chosen expiry beyond the bounded Stop lifetime, even when matched and signed.
   const long = { ...stop, expiresAtMs: NOW + 120001 };
   expect(await run(authority({ expected: long }, claims), await sign(long))).toBeNull();

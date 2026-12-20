@@ -50,7 +50,7 @@ function link(receiptRef = ref, over: object = {}) {
     head: { stream, position: 1, digest } };
 }
 
-function tx(opts: { binding?: object | null; claim?: string | null; read?: unknown } = {}) {
+function tx(opts: { binding?: object | null; claim?: string | null | Error; read?: unknown } = {}) {
   const calls: { sql: string; values: unknown[] }[] = [];
   const binding = opts.binding === undefined ? { ownerSessionId: "desktop1", runId: "run1", relaySessionId: "relay1",
     publicKey: publicHex, deviceId: "phone2", keyId: "key2" } : opts.binding;
@@ -60,7 +60,10 @@ function tx(opts: { binding?: object | null; claim?: string | null; read?: unkno
       const sql = strings.join("?");
       calls.push({ sql, values });
       if (sql.includes("FROM paired_approvals")) return binding ? [binding] : [];
-      if (sql.includes("commit_signed_paired_stop")) return [{ id: opts.claim === undefined ? claimId : opts.claim }];
+      if (sql.includes("commit_signed_paired_stop")) {
+        if (opts.claim instanceof Error) throw opts.claim;
+        return [{ id: opts.claim === undefined ? claimId : opts.claim }];
+      }
       if (sql.includes("read_paired_stop_link")) return [{ value: opts.read === undefined ? link() : opts.read }];
       throw new Error("unexpected " + sql);
     },
@@ -109,6 +112,8 @@ it("stays OFF, tenant-bound and never claims for a forged, rebound, decision or 
 it("treats a replay as no receipt and rolls back a committed row whose readback disagrees", async () => {
   const good = await sign(stop);
   expect(await go(tx({ claim: null }), good)).toBeNull();
+  // A database error inside the claim (lock timeout, stream race) is never a silent null.
+  await expect(go(tx({ claim: new Error("lock timeout") }), good)).rejects.toThrow("Paired Stop audit failed");
   for (const read of [link("b".repeat(32)), link(ref, { decision: "APPROVED", protocol: "braavo.decision-audit" }),
     link(ref, { decidedAtMs: stop.expiresAtMs }), null, { receipt: {} }]) {
     await expect(go(tx({ read }), good)).rejects.toThrow();
