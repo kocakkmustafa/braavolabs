@@ -33,17 +33,18 @@ describe.skipIf(!hasTestDb)("executor contract", () => {
     const stranger = { tenantId, userId: strangerId };
     try {
       await db.user.createMany({ data: [
-        { id: userId, tenantId, email: userId + "@example.test" },
-        { id: strangerId, tenantId, email: strangerId + "@example.test" },
+        { id: userId, tenantId, email: userId + "@example.test", role: "OWNER", emailVerifiedAt: new Date() },
+        { id: strangerId, tenantId, email: strangerId + "@example.test", role: "MEMBER", emailVerifiedAt: new Date() },
       ] });
       await db.companyMember.create({ data: { tenantId, companyId, userId, role: "OWNER" } });
       const { sessionId } = await db.$transaction(tx => changeWorkSession(tx, actor, companyId));
       const run = await db.$transaction(async tx => {
         await joinWorkSession(tx, actor, companyId, sessionId);
         return tx.run.create({ data: { tenantId, workspaceId: companyId, ownerUserId: userId,
-          pipelineId, trigger: "manual", status: "RUNNING" } });
+          pipelineId, trigger: "manual", status: "PENDING" } });
       });
       const runId = run.id;
+      await db.run.update({ where: { id: runId }, data: { status: "RUNNING" } });
       const attempt = new Date();
       const input = { path: "notes.md", text: "hello" };
       const { id: stepId } = await db.runStep.create({ data: {
@@ -57,8 +58,8 @@ describe.skipIf(!hasTestDb)("executor contract", () => {
       const b = await keypair();
       const ca = { computerId: randomUUID(), keyId: "desk-a", connectionId: randomUUID() };
       const cb = { computerId: randomUUID(), keyId: "cli-b", connectionId: randomUUID() };
-      const enrollBody = async (k: typeof a, c: typeof ca, who = actor) => {
-        const body = { computerId: c.computerId, keyId: c.keyId, publicKey: k.publicKey, issuedAtMs: Date.now() };
+      const enrollBody = async (k: typeof a, c: typeof ca, who = actor, issuedAtMs = Date.now()) => {
+        const body = { computerId: c.computerId, keyId: c.keyId, publicKey: k.publicKey, issuedAtMs };
         return { ...body, signature: await k.sign(statement.enroll(who, body)) };
       };
       const claimBody = async (k: typeof a, c: typeof ca, at = binding) => {
@@ -81,8 +82,13 @@ describe.skipIf(!hasTestDb)("executor contract", () => {
 
       // Enrollment requires possession of the key and the authenticated owner.
       expect(await x.enrollExecutor(actor, { ...await enrollBody(a, ca), signature: (await enrollBody(b, ca)).signature })).toBeNull();
-      expect(await x.enrollExecutor(actor, { ...await enrollBody(a, ca), issuedAtMs: Date.now() - 60_000 })).toBeNull();
-      expect(await x.enrollExecutor({ tenantId: other.tenantId, userId }, await enrollBody(a, ca))).toBeNull();
+      // Validly signed but stale, a foreign-tenant actor, an ineligible member, an uppercase id.
+      expect(await x.enrollExecutor(actor, await enrollBody(a, ca, actor, Date.now() - 60_000))).toBeNull();
+      const foreign = { tenantId: other.tenantId, userId };
+      expect(await x.enrollExecutor(foreign, await enrollBody(a, ca, foreign))).toBeNull();
+      expect(await x.enrollExecutor(stranger, await enrollBody(a, ca, stranger))).toBeNull();
+      const upper = { ...ca, computerId: ca.computerId.toUpperCase() };
+      expect(await x.enrollExecutor(actor, await enrollBody(a, upper))).toBeNull();
       expect(await x.enrollExecutor(actor, await enrollBody(a, ca))).toEqual({ computerId: ca.computerId, keyId: ca.keyId });
       expect(await x.enrollExecutor(actor, await enrollBody(a, ca))).toBeNull();
       expect(await x.enrollExecutor(actor, await enrollBody(b, cb))).toEqual({ computerId: cb.computerId, keyId: cb.keyId });
@@ -121,8 +127,22 @@ describe.skipIf(!hasTestDb)("executor contract", () => {
         attempt: attempt.toISOString(), step: { stepIndex: 0, name: "write", input } });
       expect(effect.effectHash).toBe(effectHash({ ...binding, revision: effect.revision }, { stepIndex: 0, name: "write", input }));
       expect(await x.dispatchEffect(actor, assignmentId)).toBeNull();
+      // A lost dispatch reply is recoverable by assignment, never by dispatching again.
+      expect(await x.readDispatch(actor, assignmentId)).toMatchObject({ status: "unknown", effectId: effect.effectId });
+      expect(await x.readDispatch(stranger, assignmentId)).toBeNull();
       expect(await x.readSettlement(actor, effect.effectId)).toMatchObject({ status: "unknown", effectHash: effect.effectHash });
       expect(await x.readSettlement(stranger, effect.effectId)).toBeNull();
+
+      // While this effect is unknown, a new attempt of the same step on another live computer gets no effect.
+      const early = new Date(attempt.getTime() + 5);
+      await db.runStep.update({ where: { id: stepId }, data: { startedAt: early } });
+      const earlyAt = { ...binding, attempt: early, revision: await revisionNow() };
+      const parallel = (await x.claimAssignment(actor, earlyAt, await claimBody(b, cb, earlyAt)))!;
+      expect(parallel).toBeTruthy();
+      expect(await x.reportAssignment(actor, await reportBody(b, cb, parallel, 1))).toBe(true);
+      expect(await x.dispatchEffect(actor, parallel)).toBeNull();
+      expect(await x.readDispatch(actor, parallel)).toBeNull();
+      expect(await x.reportAssignment(actor, await reportBody(b, cb, parallel, 2, "end"))).toBe(true);
 
       // Settlement only by the assigned computer, key and connection over the server effect hash.
       const d = { effectId: effect.effectId, assignmentId, effectHash: effect.effectHash };
@@ -141,16 +161,21 @@ describe.skipIf(!hasTestDb)("executor contract", () => {
       expect(await x.reportAssignment(actor, await reportBody(a, ca, assignmentId, 2))).toBe(false);
 
       // Revocation ends the live assignment; the unsettled effect stays unknown and is never redispatched.
-      const retry = new Date(attempt.getTime() + 1);
+      const retry = new Date(attempt.getTime() + 10);
       await db.runStep.update({ where: { id: stepId }, data: { startedAt: retry } });
       const next = { ...binding, attempt: retry, revision: await revisionNow() };
       const second = (await x.claimAssignment(actor, next, await claimBody(a, ca, next)))!;
       expect(await x.reportAssignment(actor, await reportBody(a, ca, second, 1))).toBe(true);
       const effect2 = (await x.dispatchEffect(actor, second))!;
       expect(effect2.effectHash).not.toBe(effect.effectHash);
-      expect(await x.revokeExecutor(stranger, ca.computerId)).toBe(false);
-      expect(await x.revokeExecutor(actor, ca.computerId)).toBe(true);
-      expect(await x.revokeExecutor(actor, ca.computerId)).toBe(false);
+      expect(await x.revokeExecutor(stranger, ca.computerId)).toBe("absent");
+      // Revocation racing a live heartbeat still lands.
+      const [revoked] = await Promise.all([
+        x.revokeExecutor(actor, ca.computerId),
+        reportBody(a, ca, second, 2).then(r => x.reportAssignment(actor, r)),
+      ]);
+      expect(revoked).toBe("revoked");
+      expect(await x.revokeExecutor(actor, ca.computerId)).toBe("absent");
       expect((await db.executionAssignment.findFirst({ where: { id: second } }))!.ended).toBe(true);
       expect(await x.settleEffect(actor, await settleBody(a, ca,
         { effectId: effect2.effectId, assignmentId: second, effectHash: effect2.effectHash }))).toBeNull();

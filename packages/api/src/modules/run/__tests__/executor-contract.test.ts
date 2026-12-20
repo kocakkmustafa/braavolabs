@@ -76,6 +76,8 @@ describe("executor contract v1", () => {
     expect(await verifyStatement(k.publicKey, "A".repeat(86), input)).toBe(false);
     expect(claimSchema.safeParse({ ...identity, issuedAtMs: 1, signature: sig, tenantId: "x" }).success).toBe(false);
     expect(claimSchema.safeParse({ ...identity, computerId: "not-a-uuid", issuedAtMs: 1, signature: sig }).success).toBe(false);
+    expect(claimSchema.safeParse({ ...identity, computerId: identity.computerId.toUpperCase(), issuedAtMs: 1,
+      signature: sig }).success).toBe(false);
     expect(enrollSchema.safeParse({ computerId: identity.computerId, keyId: "k", publicKey: "03" + "a".repeat(64),
       issuedAtMs: 1, signature: sig }).success).toBe(false);
     expect(settleSchema.safeParse({ ...identity, effectId: randomUUID(), outcome: "unknown", resultHash: "a".repeat(64),
@@ -102,5 +104,8 @@ describe("executor contract v1", () => {
     expect(effectHash({ ...attempt, attempt: new Date(attempt.attempt.getTime() + 1) }, step)).not.toBe(h);
     expect(canonical({ b: 1, a: [null, true, "s"] })).toBe('{"a":[null,true,"s"],"b":1}');
     expect(() => canonical({ a: Number.NaN })).toThrow();
+    expect(() => canonical({ a: new Date(0) })).toThrow();
+    expect(() => canonical({ a: 1n })).toThrow();
+    expect(() => canonical([undefined])).toThrow();
   });
 });

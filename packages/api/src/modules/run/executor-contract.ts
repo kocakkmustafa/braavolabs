@@ -11,7 +11,9 @@ export const executorVersion = 1;
 export const effectDomain = "braavo.execution-effect";
 
 const id = z.string().regex(/^[A-Za-z0-9_:-]{1,200}$/);
-const uuid = z.string().uuid().transform(v => v.toLowerCase());
+// Lowercase canonical UUIDs only: the server verifies the exact signed text.
+export const uuidSchema = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+const uuid = uuidSchema;
 const ms = z.number().int().positive().max(8_640_000_000_000_000);
 const hex64 = z.string().regex(/^[0-9a-f]{64}$/);
 // Uncompressed P-256 point, same encoding as device_credentials.
@@ -80,12 +82,17 @@ export async function verifyStatement(publicKey: string, signature: string, inpu
 }
 
 // Deterministic JSON with sorted keys. Only JSON values reach this (Prisma Json).
+// Throws on anything that is not plain JSON (Date, Decimal, bigint, NaN).
 export function canonical(value: unknown): string {
   if (value === null || typeof value !== "object") {
     if (typeof value === "number" && !Number.isFinite(value)) throw new Error("non-finite");
-    return JSON.stringify(value ?? null);
+    if (typeof value !== "string" && typeof value !== "number" && typeof value !== "boolean" && value !== null) {
+      throw new Error("not JSON");
+    }
+    return JSON.stringify(value);
   }
   if (Array.isArray(value)) return "[" + value.map(canonical).join(",") + "]";
+  if (Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null) throw new Error("not JSON");
   const entries = Object.entries(value as Record<string, unknown>)
     .filter(([, v]) => v !== undefined).sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0));
   return "{" + entries.map(([k, v]) => JSON.stringify(k) + ":" + canonical(v)).join(",") + "}";
@@ -93,6 +100,7 @@ export function canonical(value: unknown): string {
 
 const sha256 = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
 
+// The hash is opaque to consumers: compare it, never recompute it.
 // The exact effect is the server-side snapshot of the one running step
 // attempt: identity, position, name and input. The executor never supplies
 // it. A changed input, revision or attempt yields a different hash.
