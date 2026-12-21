@@ -25,6 +25,7 @@ import { logger } from "./lib/logger";
 import "./modules/agent/registry";
 import { startupSchedulePolicy } from "./modules/pipeline/schedule-policy";
 import { runStandaloneWorker } from "./modules/pipeline/runner";
+import { bootstrapWorkerPairing } from "./modules/run/execution-gate";
 
 process.on("unhandledRejection", (reason: unknown) => {
   logger.error({ err: reason }, "Unhandled promise rejection");
@@ -37,5 +38,14 @@ process.on("uncaughtException", (err: Error) => {
   setTimeout(() => process.exit(1), 1000).unref();
 });
 
-runStandaloneWorker(shutdownTelemetry, startupSchedulePolicy());
-logger.info("Run worker process started");
+// MOB-04 c: with EXECUTION_GRANTS on, computer-step results bind only through
+// the pairing executor; configure it before taking jobs or do not start.
+bootstrapWorkerPairing().then(() => {
+  runStandaloneWorker(shutdownTelemetry, startupSchedulePolicy());
+  logger.info("Run worker process started");
+}, (err: unknown) => {
+  // Never log the error itself: it may carry a DSN.
+  logger.fatal({ reason: err instanceof Error ? err.message : "unknown" }, "Run worker refused to start");
+  process.exitCode = 1;
+  setTimeout(() => process.exit(1), 1000).unref();
+});

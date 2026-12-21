@@ -4,8 +4,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("../../../lib/redis", () => ({ redis: {} }));
 const readAssignedWork = vi.fn();
 const readSettlement = vi.fn();
+const verifyFetch = vi.fn();
 vi.mock("../executor-dispatch", async (orig) => ({
-  ...(await orig<typeof import("../executor-dispatch")>()), readAssignedWork, readSettlement,
+  ...(await orig<typeof import("../executor-dispatch")>()), readAssignedWork, readSettlement, verifyFetch,
 }));
 
 const { computeActionHash } = await import("../../approval/exact-action");
@@ -45,7 +46,7 @@ describe("execution gate (MOB-04 b)", () => {
     expect(gate.executionGrantsRequired()).toBe(false);
     readAssignedWork.mockResolvedValue({ effectId: effect.effectId });
     const actor = { tenantId, userId: "u1" };
-    expect(await gate.releaseAssignedWork(actor, effect.assignmentId, effect.computerId, "", undefined))
+    expect(await gate.releaseAssignedWork(actor, effect.assignmentId, { computerId: effect.computerId }, undefined))
       .toEqual({ effectId: effect.effectId });
     vi.stubEnv("EXECUTION_GRANTS", "1");
     expect(gate.executionGrantsRequired()).toBe(false);
@@ -57,10 +58,18 @@ describe("execution gate (MOB-04 b)", () => {
     vi.stubEnv("EXECUTION_GRANTS", "true");
     const actor = { tenantId, userId: "u1" };
     const tx = vi.fn();
-    expect(await gate.releaseAssignedWork(actor, effect.assignmentId, effect.computerId, randomUUID(), undefined)).toBeNull();
-    expect(await gate.releaseAssignedWork(actor, effect.assignmentId, effect.computerId, "x", tx)).toBeNull();
+    const bare = { computerId: effect.computerId, connectionId: randomUUID() };
+    expect(await gate.releaseAssignedWork(actor, effect.assignmentId, bare, undefined)).toBeNull();
+    expect(verifyFetch).not.toHaveBeenCalled();
+    // MOB-04 c: a bare connection id (no or a forged proof) is never enough.
+    verifyFetch.mockResolvedValue(null);
+    readAssignedWork.mockResolvedValue({ effectId: effect.effectId });
+    expect(await gate.releaseAssignedWork(actor, effect.assignmentId, bare, tx)).toBeNull();
+    expect(verifyFetch).toHaveBeenCalledWith(actor, effect.assignmentId, bare);
+    expect(readAssignedWork).not.toHaveBeenCalled();
+    verifyFetch.mockResolvedValue({ computerId: effect.computerId, connectionId: bare.connectionId });
     readAssignedWork.mockResolvedValue(null);
-    expect(await gate.releaseAssignedWork(actor, effect.assignmentId, effect.computerId, randomUUID(), tx)).toBeNull();
+    expect(await gate.releaseAssignedWork(actor, effect.assignmentId, bare, tx)).toBeNull();
     expect(readAssignedWork).toHaveBeenCalledTimes(1);
     expect(tx).not.toHaveBeenCalled();
     expect(await gate.settlementBound(actor, effect.effectId, effect.computerId, undefined)).toBe(false);
@@ -73,5 +82,22 @@ describe("execution gate (MOB-04 b)", () => {
     readSettlement.mockRejectedValue(new Error("db"));
     expect(await gate.settlementBound(actor, effect.effectId, effect.computerId, tx)).toBe(false);
     expect(tx).not.toHaveBeenCalled();
+  });
+
+  it("worker process: configures the pairing executor with grants required, else refuses to start", async () => {
+    const bootstrap = vi.fn(async () => null);
+    expect(await gate.bootstrapWorkerPairing(bootstrap)).toBeNull();
+    expect(bootstrap).not.toHaveBeenCalled();
+    vi.stubEnv("EXECUTION_GRANTS", "true");
+    await expect(gate.bootstrapWorkerPairing(bootstrap)).rejects.toThrow("pairing executor");
+    expect(bootstrap).toHaveBeenCalledTimes(1);
+    const { configureCredentialExecutor, pairingAuthority } = await import("../../../lib/device-credential-store");
+    const transaction = vi.fn();
+    const configure = vi.fn(async () => { configureCredentialExecutor(transaction as never); return null; });
+    expect(await gate.bootstrapWorkerPairing(configure)).toBe(transaction);
+    expect(pairingAuthority()).toBe(transaction);
+    // Already configured (the API process running the worker in-process): reused.
+    expect(await gate.bootstrapWorkerPairing(configure)).toBe(transaction);
+    expect(configure).toHaveBeenCalledTimes(1);
   });
 });

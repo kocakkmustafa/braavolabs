@@ -3,7 +3,9 @@ import { runWithTenant } from "../../lib/tenant-context";
 import { computeActionHash } from "../approval/exact-action";
 import { consumeExecutionGrant, executionAction, type Effect } from "./execution-grant";
 import { uuidSchema, type Actor } from "./executor-contract";
-import { readAssignedWork, readSettlement } from "./executor-dispatch";
+import { readAssignedWork, readSettlement, verifyFetch } from "./executor-dispatch";
+import { grantClockIn } from "../approval/grant-clock";
+import { closeGrantAnchor } from "./execution-grant-request";
 import { scoped } from "./execution-assignment";
 
 // BRA-428 MOB-04 b: the executor side of the MOB-02 execution grant. While
@@ -16,6 +18,20 @@ import { scoped } from "./execution-assignment";
 // or revoked grant, no pairing executor. Flag off: the MOB-04 contract is
 // unchanged. Fail closed: an unproven effect stays unknown, never success.
 export const executionGrantsRequired = () => process.env.EXECUTION_GRANTS === "true";
+
+// MOB-04 c: the dedicated run-worker process (worker.ts) believes a settled
+// result only through the pairing executor (resultBound). With grants
+// required it configures the same aicos_pairing executor as the API
+// (PAIRING_DATABASE_URL, bootstrapPairing) or refuses to start, so a
+// settled result is never left unbound there for want of an executor.
+export async function bootstrapWorkerPairing(
+  bootstrap = async () => (await import("../../lib/pairing-bootstrap")).bootstrapPairing()) {
+  if (!executionGrantsRequired()) return null;
+  if (!pairingAuthority()) await bootstrap();
+  const transaction = pairingAuthority();
+  if (!transaction) throw new Error("Execution grants require the pairing executor");
+  return transaction;
+}
 
 type Readback = NonNullable<Awaited<ReturnType<typeof readSettlement>>>;
 type Bound = Pick<Readback, "effectId" | "effectHash" | "assignmentId" | "computerId" | "runId" | "stepId" | "attempt" |
@@ -70,28 +86,42 @@ const leaseMs = 15_000;
 const minDate = (...d: Date[]) => new Date(Math.min(...d.map(x => x.getTime())));
 
 export type ReleasedWork = NonNullable<Awaited<ReturnType<typeof readAssignedWork>>> & {
-  grant?: { approvalId: string; startBy: string };
+  grant?: { approvalId: string; startBy: string; startWithinMs: number };
 };
 
-// GET /assignments/:id/effect. With grants required, the computer names its
-// connection (the one it signed the claim with); the work is returned only
-// after a grant bound to this effect was consumed once for this computer and
-// connection, together with `grant.startBy`: the computer must not begin the
-// effect at or after it. A repeated read by the same connection after a lost
-// reply gets the same work under the already consumed grant (never a second
-// consumption). null (204) while no approved grant exists or on any refusal.
-export async function releaseAssignedWork(actor: Actor, assignmentId: string, computerId: string, connectionId: string,
-  transaction: AuthorityTransaction | undefined = pairingAuthority(), now = () => Date.now()): Promise<ReleasedWork | null> {
-  if (!executionGrantsRequired()) return readAssignedWork(actor, assignmentId, computerId);
-  if (!transaction || !uuidSchema.safeParse(connectionId).success) return null;
+// MOB-04 c: the horizon is compared with the database clock (the clock the
+// definer computed it with), never the API host's.
+const dbClock = (tenantId: string) => scoped(tenantId, grantClockIn);
+
+// GET /assignments/:id/effect. Flag off: `query.computerId` only (MOB-04).
+// With grants required the query is the signed `fetch` proof of the enrolled
+// computer key for the connection its claim signed (verifyFetch); a bare or
+// forged connection id gets nothing. The work is returned only after a grant
+// bound to this effect was consumed once for this computer and connection,
+// together with `grant.startBy` (a database-clock instant) and
+// `grant.startWithinMs` (startBy minus the database clock at reply): the
+// computer must not begin the effect at or after either. A repeated read by
+// the same connection after a lost reply gets the same work under the
+// already consumed grant (never a second consumption). null (204) while no
+// approved grant exists or on any refusal.
+export async function releaseAssignedWork(actor: Actor, assignmentId: string, query: Record<string, unknown>,
+  transaction: AuthorityTransaction | undefined = pairingAuthority(),
+  clock: () => Promise<Date> = () => dbClock(actor.tenantId)): Promise<ReleasedWork | null> {
+  if (!executionGrantsRequired()) return readAssignedWork(actor, assignmentId, String(query.computerId ?? ""));
+  if (!transaction) return null;
+  const channel = await verifyFetch(actor, assignmentId, query);
+  if (!channel) return null;
+  const { computerId, connectionId } = channel;
   const work = await readAssignedWork(actor, assignmentId, computerId);
   if (!work || work.assignmentId !== assignmentId || work.computerId !== computerId) return null;
   const lease = await scoped(actor.tenantId, tx => tx.executionAssignment.findFirst({ where: {
     id: assignmentId, tenantId: actor.tenantId, userId: actor.userId, computerId, connectionId, ended: false,
   }, select: { expiresAt: true } }));
   if (!lease) return null;
-  const serve = (approvalId: string, startBy: Date): ReleasedWork | null =>
-    startBy.getTime() > now() ? { ...work, grant: { approvalId, startBy: startBy.toISOString() } } : null;
+  const serve = async (approvalId: string, startBy: Date): Promise<ReleasedWork | null> => {
+    const within = startBy.getTime() - (await clock()).getTime();
+    return within > 0 ? { ...work, grant: { approvalId, startBy: startBy.toISOString(), startWithinMs: within } } : null;
+  };
   // Re-read after a lost reply: the grant was consumed for this effect and is
   // not revoked since. The definer's horizon is not stored, so the re-read
   // never extends past what it can have been: the grant expiry, the current
@@ -106,11 +136,18 @@ export async function releaseAssignedWork(actor: Actor, assignmentId: string, co
   const done = grants.find(g => consumed(g) && grantBindsEffect(actor.tenantId, g, work));
   if (done) return reread(done);
   for (const g of grants) {
+    // A revoked or rejected grant can never be consumed: close its anchor.
+    if (g.revokedAt || g.approval.status === "REJECTED") await closeGrantAnchor(actor, g.runId).catch(() => undefined);
     if (g.revokedAt || g.approval.status !== "APPROVED" || g.approval.consumedAt ||
         !grantBindsEffect(actor.tenantId, g, work)) continue;
     const horizon = await runWithTenant(actor.tenantId, () => consumeExecutionGrant(transaction, {
       owner: actor, approvalId: g.approvalId, effectId: work.effectId, computerId, connectionId }));
-    if (horizon) return serve(g.approvalId, horizon);
+    if (horizon) {
+      // The approval anchor run is needed WAITING_APPROVAL only up to this
+      // commit; close it so it no longer holds the pipeline's scheduled ticks.
+      await closeGrantAnchor(actor, g.runId).catch(() => undefined);
+      return serve(g.approvalId, horizon);
+    }
   }
   // A concurrent read (another grant for the same effect) may have consumed
   // first: the effect's one consumption then covers this connection too.
