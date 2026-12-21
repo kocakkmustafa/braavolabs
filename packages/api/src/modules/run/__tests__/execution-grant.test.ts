@@ -12,7 +12,9 @@ vi.mock("../executor-dispatch", () => ({
 vi.mock("../../../lib/paired-outbox", () => ({ issuePairedGrant: vi.fn(), pairedOutbox: vi.fn() }));
 vi.mock("../../approval/grant-clock", () => ({ grantClockIn: vi.fn() }));
 vi.mock("../../../lib/db", () => ({ prisma: {} }));
-import { executionAction, executionGrantAuthorizes, executionGrantEnabled, executionTool, requestExecutionGrant } from "../execution-grant";
+import { consumeExecutionGrant, executionAction, executionGrantAuthorizes, executionGrantEnabled, executionTool,
+  requestExecutionGrant } from "../execution-grant";
+import { runWithTenant } from "../../../lib/tenant-context";
 
 const tenantId = "t1";
 const approvalRunId = "approval-run";
@@ -99,5 +101,34 @@ describe("MOB-02 execution grant", () => {
     })).toBeNull();
     expect(transaction).not.toHaveBeenCalled();
     expect(readSettlement).not.toHaveBeenCalled();
+  });
+
+  it("consumes nothing while off, for another tenant, a malformed id or another computer", async () => {
+    const flags = ["RUN_EXECUTION_HOST", "COMPUTER_ASSIGNMENTS", "EXECUTOR_CONTRACT", "PAIRED_APPROVAL_OUTBOX",
+      "PAIRED_PHONE_DECISIONS", "EXECUTION_GRANTS"];
+    const transaction = vi.fn();
+    const request = { owner: { tenantId, userId: "u" }, approvalId: "p16_" + randomUUID(), effectId: effect.effectId,
+      computerId: effect.computerId, connectionId: randomUUID() };
+    const consume = (over: Partial<typeof request> = {}) =>
+      runWithTenant(tenantId, () => consumeExecutionGrant(transaction as never, { ...request, ...over }));
+    expect(await consume()).toBeNull();
+    for (const key of flags) vi.stubEnv(key, "true");
+    expect(await consume({ owner: { tenantId: "t2", userId: "u" } })).toBeNull();
+    expect(await consume({ approvalId: "pr16_" + randomUUID() })).toBeNull();
+    expect(await consume({ approvalId: randomUUID() })).toBeNull();
+    expect(await consume({ connectionId: "not-a-uuid" })).toBeNull();
+    expect(readSettlement).not.toHaveBeenCalled();
+    try {
+      readSettlement.mockResolvedValue(readback());
+      expect(await consume({ computerId: randomUUID() })).toBeNull();
+      readSettlement.mockResolvedValue(readback({ status: "settled" }));
+      expect(await consume()).toBeNull();
+      // A failing readback is "do not run", never a throw.
+      readSettlement.mockRejectedValue(new Error("db down"));
+      expect(await consume()).toBeNull();
+      expect(transaction).not.toHaveBeenCalled();
+    } finally {
+      readSettlement.mockReset();
+    }
   });
 });
