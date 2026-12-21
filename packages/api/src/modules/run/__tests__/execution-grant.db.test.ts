@@ -9,7 +9,7 @@ import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant } from 
 import { enrollmentInput } from "../../device-pairing/contract";
 import { fingerprint, possessionInput } from "../../device-pairing/delegation-contract";
 import { canonicalAction } from "../../approval/exact-action";
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient, type Prisma } from "@prisma/client";
 import { signedApproval } from "@braavo/core";
 import type { AuthorityTransaction } from "../../../lib/device-credential-store";
 
@@ -107,7 +107,8 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       const { reserveComputer, reportComputer } = await import("../execution-assignment");
       const { dispatchEffect, readSettlement } = await import("../executor-dispatch");
       const { readPairedReview, commitPairedDecision } = await import("../../../lib/paired-outbox");
-      const { requestExecutionGrant, executionGrantAuthorizes, executionTool } = await import("../execution-grant");
+      const { requestExecutionGrant, executionGrantAuthorizes, executionTool, consumeExecutionGrant } =
+        await import("../execution-grant");
       const transaction: AuthorityTransaction = (work) =>
         pairing.$transaction(async (tx) => {
           await tx.$queryRaw`SELECT set_config('app.tenant_id', ${tenantId}, true)`;
@@ -202,6 +203,11 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
         expiresAtMs: review.binding.expiresAt.getTime() };
       const envelope = { protocol: "braavo.signed-approval", version: 1, algorithm: "ES256", payload,
         signature: await pair.sign(signedApproval.signingInput(payload)!) };
+      const consume = (over: { computerId?: string; connectionId?: string; approvalId?: string } = {}) =>
+        runWithTenant(tenantId, () => consumeExecutionGrant(transaction, { owner: account, approvalId,
+          effectId: dispatched.effectId, computerId: host.computerId, connectionId: host.connectionId, ...over }));
+      // Undecided: nothing to consume.
+      expect(await consume()).toBeNull();
       const decide = () => runWithTenant(tenantId, () => transaction((tx) =>
         commitPairedDecision(tx, pair.phone, approvalId, "APPROVED", envelope)));
       expect(await decide()).toBe(true);
@@ -211,6 +217,50 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       expect(await db.approval.findUniqueOrThrow({ where: { id: approvalId } })).toMatchObject({ status: "APPROVED", consumedAt: null });
       expect((await readSettlement(account, dispatched.effectId))?.status).toBe("unknown");
       expect(await dispatchEffect(account, assignmentId)).toBeNull();
+
+      // MOB-02 b: once-only consume through the pairing role's definer.
+      // Keep the assignment lease (15 s) live for the rest of the test, so a
+      // slow runner cannot turn the positive consume below into a timeout.
+      await db.executionAssignment.update({ where: { id: assignmentId }, data: { expiresAt: new Date(Date.now() + 120_000) } });
+      // Another connection or computer, flag off, or the runtime role refuses.
+      expect(await consume({ connectionId: randomUUID() })).toBeNull();
+      expect(await consume({ computerId: randomUUID() })).toBeNull();
+      vi.stubEnv("EXECUTION_GRANTS", "false");
+      expect(await consume()).toBeNull();
+      vi.stubEnv("EXECUTION_GRANTS", "true");
+      // The exact stored review straight into the definer: another actor or
+      // computer gets NULL even as aicos_pairing.
+      const exact = canonicalAction(review.action);
+      type Run = (work: (tx: Prisma.TransactionClient) => Promise<Date | null>) => Promise<Date | null>;
+      const viaPairing: Run = (work) => pairing.$transaction(work);
+      const viaRuntime: Run = (work) => prisma.$transaction(work);
+      const definer = (run: Run, actor: string, computer: string) =>
+        run(async (tx) => {
+          await tx.$queryRaw`SELECT set_config('app.tenant_id', ${tenantId}, true)`;
+          const [row] = await tx.$queryRaw<{ deadline: Date | null }[]>`SELECT public.consume_execution_grant(${tenantId},
+            ${actor},${approvalId},${exact},${computer}::uuid,${host.connectionId}::uuid) AS deadline`;
+          return row?.deadline ?? null;
+        });
+      expect(await definer(viaPairing, randomUUID(), host.computerId)).toBeNull();
+      expect(await definer(viaPairing, userId, randomUUID())).toBeNull();
+      // The runtime role: owner run is not aicos_pairing (NULL); the aicos_app
+      // run has no EXECUTE (permission denied).
+      if (process.env.TEST_RUNTIME_DATABASE_URL)
+        await expect(definer(viaRuntime, userId, host.computerId)).rejects.toThrow(/permission denied for function consume_execution_grant/);
+      else expect(await definer(viaRuntime, userId, host.computerId)).toBeNull();
+      expect(await db.approval.findUniqueOrThrow({ where: { id: approvalId } })).toMatchObject({ consumedAt: null });
+      // The owner's committing pairing executor stamps once; replay refused.
+      const horizon = await consume();
+      expect(horizon).toBeInstanceOf(Date);
+      expect(horizon!.getTime()).toBeGreaterThan(Date.now());
+      const consumed = await db.approval.findUniqueOrThrow({ where: { id: approvalId } });
+      expect(consumed.consumedAt).toBeInstanceOf(Date);
+      expect(await consume()).toBeNull();
+      expect((await db.approval.findUniqueOrThrow({ where: { id: approvalId } })).consumedAt).toEqual(consumed.consumedAt);
+      expect(await db.$queryRaw<{ n: number }[]>`SELECT count(*)::int AS n FROM execution_grant_consumptions
+        WHERE effect_id = ${dispatched.effectId}::uuid AND approval_id = ${approvalId}`).toEqual([{ n: 1 }]);
+      // Consuming hands nothing over by itself: the effect is still unknown.
+      expect((await readSettlement(account, dispatched.effectId))?.status).toBe("unknown");
 
       // A settled effect cannot be granted; nor can any effect once the phone is revoked.
       await db.executionEffect.update({ where: { id: dispatched.effectId },

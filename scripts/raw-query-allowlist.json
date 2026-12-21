@@ -210,6 +210,12 @@
     "reason": "Restricted tenant-bound pairing executor. Parameterized single-use computer spend verifies the exact signed review and current assignment under lock before commit."
   },
   {
+    "file": "packages/api/src/modules/run/execution-grant.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "Restricted tenant-bound pairing executor. Parameterized once-only execution grant consume (definer) rechecks the exact signed review, live assignment, connection and unsettled effect under lock before commit."
+  },
+  {
     "file": "packages/api/src/modules/agent/version-control.ts",
     "kind": "queryRaw",
     "count": 1,
