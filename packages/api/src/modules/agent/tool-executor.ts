@@ -7,7 +7,7 @@ import { effectiveAutonomy } from "../company/team-defaults";
 
 import { pinN8n } from "../external/n8n-approval";
 import { retryStopEnabled } from "../external/adapters/types";
-import { allowedTarget, controlInput, usesWebhook } from "../external/webhook";
+import { allowedTarget, controlBinding, controlInput, usesWebhook } from "../external/webhook";
 import { prisma, tenantTx } from "../../lib/db";
 import { mcpRestriction, type McpRestrictions } from "./tool-policy-config";
 import { openBoundedQuestion } from "./question-limit";
@@ -901,9 +901,13 @@ export async function executeTool(
       };
     }
     // connectionId was already tenant-validated by the secondary-id guard; load
-    // platform + label for a human-readable approval card.
+    // platform + label for a human-readable approval card. AJS-12: the same
+    // tenant-or-acting-company scope the decision enforces, so an agent never
+    // opens an approval for another company's automation.
     const conn = await prisma.externalConnection.findFirst({
-      where: { id: connectionId, tenantId: context.tenantId },
+      // Without an acting company only tenant-wide connections qualify (Prisma drops an undefined filter).
+      where: { id: connectionId, tenantId: context.tenantId,
+        OR: context.companyId ? [{ companyId: null }, { companyId: context.companyId }] : [{ companyId: null }] },
       select: { id: true, tenantId: true, platform: true, label: true, enabled: true, encryptedCredentials: true, companyId: true, updatedAt: true, baseUrl: true },
     });
     if (!conn) {
@@ -941,7 +945,8 @@ export async function executeTool(
         type: "EXTERNAL_CONTROL",
         description: description.slice(0, 2000),
         // BRA-UX-API-01c: riskLevel registry meta'sından; TRIGGER geri alınamaz, PAUSE/RESUME birbirinin tersi.
-        metadata: { toolName, ...(n8n ? { n8n } : {}), connectionId, action, targetId, riskLevel: meta.riskLevel, reversible: action === "PAUSE" || action === "RESUME",
+        // AJS-12: binding is a digest of the connection the target was verified on (never the credential).
+        metadata: { toolName, ...(n8n ? { n8n } : {}), connectionId, action, targetId, binding: controlBinding(conn), riskLevel: meta.riskLevel, reversible: action === "PAUSE" || action === "RESUME",
           // OTO-03: STOP ends an in-flight execution; its decision needs a written reason.
           ...(action === "STOP" ? { destructive: true } : {}) } as any,
         status: "PENDING",
