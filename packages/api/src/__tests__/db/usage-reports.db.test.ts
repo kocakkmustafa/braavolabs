@@ -29,12 +29,15 @@ const reply = (model = "deepseek-chat") => async () =>
   new Response(JSON.stringify({ model, choices: [{ message: { content: "done" }, finish_reason: "stop" }],
     usage: { prompt_tokens: 30, completion_tokens: 10 } }), { status: 200, headers: { "content-type": "application/json" } });
 
-async function loop(companyBudgetUsd?: number) {
+async function loop(companyBudgetUsd?: number, more: { tenantBudgetUsd?: number } = {}) {
   const db = makeClient();
   const seed = await seedTenant(db, "mal01b");
   const { tenantId, companyId } = seed;
   if (companyBudgetUsd !== undefined) {
     await db.company.update({ where: { id: companyId }, data: { config: { monthlyBudgetUsd: companyBudgetUsd } } });
+  }
+  if (more.tenantBudgetUsd !== undefined) {
+    await db.tenant.update({ where: { id: tenantId }, data: { monthlyBudgetUsd: more.tenantBudgetUsd } });
   }
   await db.userAIConfig.create({ data: { tenantId, provider: "DEEPSEEK", model: "deepseek-chat",
     encryptedApiKey: "synthetic-not-a-key", isDefault: true } });
@@ -123,7 +126,7 @@ describe.skipIf(!hasTestDb)("MAL-01 b usage_reports store", () => {
       const { tenantTx } = await import("../../lib/db");
       const seen = await runWithTenant(b.tenantId, () => tenantTx(tx => tx.usageReport.findMany({ select: { tenantId: true } })));
       // Under the runtime role RLS hides tenant A; as owner the app-layer filter is what isolates.
-      if (process.env.TEST_RUNTIME_DATABASE_URL) expect(seen.every(r => r.tenantId === b.tenantId)).toBe(true);
+      if (process.env.TEST_RUNTIME_DATABASE_URL) expect(seen).toEqual([{ tenantId: b.tenantId }]);
     } finally { await dropTenants(db, [a.tenantId, b.tenantId]); await db.$disconnect(); }
   }, 30000);
 });
@@ -141,6 +144,35 @@ describe.skipIf(!hasTestDb)("MAL-01 b client usage counts against the customer's
       expect(await f.holds()).toHaveLength(0);
     } finally { vi.unstubAllEnvs(); await f.dispose(); }
   }, 30000);
+
+  it("stops at a tenant budget filled by client spend in another company", async () => {
+    vi.stubEnv("PROVIDER_SPEND_CAP", "true");
+    // (A project budget needs AJS-03's audited setter; a raw one fails closed before this check.)
+    const f = await loop(undefined, { tenantBudgetUsd: 1 });
+    try {
+      const other = await f.db.company.create({ data: { tenantId: f.seed.tenantId, name: "Other",
+        slug: `other-${f.seed.tenantId.slice(0, 8)}`, status: "ACTIVE" } });
+      const r = report(f.seed, { inputTokens: 100_000_000 }, { companyId: other.id, projectId: undefined });
+      expect((await record(f.seed.tenantId, r)).status).toBe("recorded");
+      dispatch.mockReset().mockImplementation(reply());
+      await expect(f.attempt()).rejects.toThrow(/spend blocked: tenant/i);
+      expect(dispatch).not.toHaveBeenCalled();
+    } finally { vi.unstubAllEnvs(); await f.dispose(); }
+  }, 30000);
+
+  it("refuses a new report past the tenant's daily quota but still answers a redelivery", async () => {
+    const db = makeClient();
+    const a = await seedTenant(db, "mal01b-q");
+    try {
+      expect((await record(a.tenantId, report(a))).status).toBe("recorded");
+      const { DAILY_REPORT_QUOTA } = await import("../../lib/usage-report-store");
+      await db.usageReport.createMany({ data: Array.from({ length: DAILY_REPORT_QUOTA }, (_, i) => ({
+        tenantId: a.tenantId, callId: `fill-${i}`, binding: "x", companyId: a.companyId, route: "local", provider: "OLLAMA",
+        model: "llama3", reportedAt: new Date() })) });
+      expect(await record(a.tenantId, report(a, { callId: "over" }))).toEqual({ status: "quota" });
+      expect((await record(a.tenantId, report(a))).status).toBe("duplicate");
+    } finally { await dropTenants(db, [a.tenantId]); await db.$disconnect(); }
+  }, 60000);
 
   it("still sends when the client spend fits the budget (positive control)", async () => {
     vi.stubEnv("PROVIDER_SPEND_CAP", "true");
@@ -170,5 +202,30 @@ describe.skipIf(!hasTestDb)("MAL-01 b client usage counts against the customer's
       await free.attempt();
       expect(dispatch).toHaveBeenCalledTimes(1);
     } finally { vi.unstubAllEnvs(); await free.dispose(); }
+  }, 30000);
+
+  it("counts an unknown-cost report in another company against a tenant budget", async () => {
+    vi.stubEnv("PROVIDER_SPEND_CAP", "true");
+    const f = await loop(undefined, { tenantBudgetUsd: 50 });
+    try {
+      const other = await f.db.company.create({ data: { tenantId: f.seed.tenantId, name: "Other", slug: `other-${f.seed.tenantId.slice(0, 8)}`,
+        status: "ACTIVE" } });
+      const r = report(f.seed, { model: "deepseek-v9-preview" }, { companyId: other.id, projectId: undefined });
+      expect((await record(f.seed.tenantId, r)).status).toBe("recorded");
+      dispatch.mockReset().mockImplementation(reply());
+      await expect(f.attempt()).rejects.toThrow(/spend blocked/i);
+      expect(dispatch).not.toHaveBeenCalled();
+    } finally { vi.unstubAllEnvs(); await f.dispose(); }
+  }, 30000);
+
+  it("never blocks on a local report, whose cost is not metered", async () => {
+    vi.stubEnv("PROVIDER_SPEND_CAP", "true");
+    const f = await loop(50);
+    try {
+      await record(f.seed.tenantId, report(f.seed, { route: "local", provider: "OLLAMA", model: "llama3" }));
+      dispatch.mockReset().mockImplementation(reply());
+      await f.attempt();
+      expect(dispatch).toHaveBeenCalledTimes(1);
+    } finally { vi.unstubAllEnvs(); await f.dispose(); }
   }, 30000);
 });

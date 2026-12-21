@@ -255,10 +255,15 @@ estimate beside the bound stays the existing `GET /:id/cost-estimate`.
    refused); the server prices the call from its own price table (unpriced or
    missing usage = cost null, never zero); accept-once by a server-side
    fingerprint (identical = duplicate, different = conflict); every scope id
-   must belong to the tenant. The tenant-key authority adds known client cost
-   to the tenant/company/project/agent/run spend of each admission, and
-   refuses while a client call of unknown cost sits in the company's period
-   and a customer budget applies. Still open: token counts are the customer's
+   must belong to the tenant. Writing a report needs `billing:budget` (ADMIN,
+   the same bar as changing a budget); at most 10,000 new rows per tenant per
+   rolling 24 h (rows are retained). The tenant-key authority adds known client
+   cost to the tenant/company/project/agent/run spend of each admission, and
+   refuses while a tenant-key client call of unknown cost sits anywhere in the
+   tenant's period (or on this run) and a customer budget applies (fail
+   closed: until month end, or until the budget is removed; there is no
+   per-row override yet). A retry must resend the identical report (same
+   `reportedAt`), else it is a conflict. Still open: token counts are the customer's
    own claim (they can only tighten the customer's own budget); no pre-call
    server reservation for client calls (a client `BudgetQuery` endpoint and
    the MAL-04 phone flow); the agent budget (`agents.monthly_budget_usd`) is

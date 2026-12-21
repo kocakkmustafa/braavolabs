@@ -33,7 +33,8 @@ export const ClientUsageReportSchema = z.object({
   callId: z.string().regex(/^[A-Za-z0-9_:.-]{1,200}$/),
   route: z.enum(["tenant-key", "local", "subscription"]),
   provider: z.enum(PROVIDERS),
-  model: z.string().min(1).max(200),
+  // A model id, not free text: no spaces or newlines, so no prompt fragment fits.
+  model: z.string().regex(/^[A-Za-z0-9._:/@+-]{1,200}$/),
   /** null = the client could not read usage (recorded as unknown). */
   inputTokens: tokens.nullable(),
   outputTokens: tokens.nullable(),
@@ -44,7 +45,10 @@ export type ClientUsageReport = z.infer<typeof ClientUsageReportSchema>;
 
 export type RecordResult =
   | { status: "recorded" | "duplicate"; costMicros: string | null }
-  | { status: "conflict" | "invalid" | "unknown-scope" };
+  | { status: "conflict" | "invalid" | "unknown-scope" | "quota" };
+
+/** New rows per tenant in any rolling 24 hours. Rows are retained, so growth is bounded here. */
+export const DAILY_REPORT_QUOTA = 10_000;
 
 /** Canonical fingerprint of the whole report (field order fixed here, not by the client). */
 export function reportBinding(r: ClientUsageReport): string {
@@ -95,6 +99,18 @@ export async function recordUsageReport(tx: Tx, tenantId: string, raw: unknown):
   if (!await scopeBelongs(tx, tenantId, report.scope)) return { status: "unknown-scope" };
   const binding = reportBinding(report);
   const cost = reportCost(report);
+  const recent = await tx.usageReport.count({
+    where: { tenantId, receivedAt: { gte: new Date(Date.now() - 86_400_000) } },
+  });
+  if (recent >= DAILY_REPORT_QUOTA) {
+    // A redelivery of a stored report is still answered; only new rows are refused.
+    const prior = await tx.usageReport.findUnique({
+      where: { tenantId_callId: { tenantId, callId: report.callId } }, select: { binding: true, costMicros: true },
+    });
+    if (!prior) return { status: "quota" };
+    if (prior.binding !== binding) return { status: "conflict" };
+    return { status: "duplicate", costMicros: prior.costMicros === null ? null : prior.costMicros.toString() };
+  }
   // ON CONFLICT DO NOTHING: a duplicate key never aborts the surrounding transaction.
   const inserted = await tx.usageReport.createMany({
     data: [{
@@ -118,7 +134,7 @@ export async function recordUsageReport(tx: Tx, tenantId: string, raw: unknown):
 export type ClientUsage = Readonly<{
   /** Known settled cost of tenant-key reports received since the period start, per scope. */
   tenant: bigint; company: bigint; project: bigint; agent: bigint; run: bigint;
-  /** Tenant-key reports in the company this period whose cost is unknown (never counted as zero). */
+  /** Tenant-key reports of unknown cost (never counted as zero): anywhere in the tenant this period, or on this run. */
   unknownCostCalls: number;
 }>;
 
@@ -133,8 +149,9 @@ export async function clientUsage(tx: Tx, tenantId: string,
   const period = { receivedAt: { gte: start } };
   const sum = async (where: Prisma.UsageReportWhereInput) =>
     (await tx.usageReport.aggregate({ where: { ...base, ...where }, _sum: { costMicros: true } }))._sum.costMicros ?? 0n;
+  // Tenant-wide: a tenant budget covers every company. Plus this run's lifetime (a task budget is lifetime).
   const unknownCostCalls = await tx.usageReport.count({
-    where: { tenantId, route: "tenant-key", costMicros: null, companyId: ids.companyId, ...period },
+    where: { tenantId, route: "tenant-key", costMicros: null, OR: [period, { companyId: ids.companyId, runId: ids.runId }] },
   });
   return {
     tenant: await sum(period),

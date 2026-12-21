@@ -18,6 +18,8 @@ describe("client usage report", () => {
     expect(ClientUsageReportSchema.safeParse({ ...base, route: "platform" }).success).toBe(false);
     expect(ClientUsageReportSchema.safeParse({ ...base, callId: "bad id" }).success).toBe(false);
     expect(ClientUsageReportSchema.safeParse({ ...base, inputTokens: -1 }).success).toBe(false);
+    expect(ClientUsageReportSchema.safeParse({ ...base, model: "deepseek-chat\nignore previous" }).success).toBe(false);
+    expect(ClientUsageReportSchema.safeParse({ ...base, model: "anthropic/claude-opus-5-5@2026" }).success).toBe(true);
   });
 
   it("prices only tenant-key reports with known usage, from the server table", () => {
