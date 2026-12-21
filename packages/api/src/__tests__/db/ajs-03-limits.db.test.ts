@@ -101,8 +101,9 @@ describe.skipIf(!hasTestDb)("AJS-03 authorized project limit in the spend store"
     try {
       const adminId = await seedAdmin(db, tenantId, companyId, "ADMIN");
       await db.pipeline.update({ where: { id: pipelineId }, data: { config: { monthlyBudgetUsd: 25 } } });
+      const agent = await db.agent.create({ data: { companyId, name: "test", role: "test", systemPrompt: "" } });
       const read = () => runWithTenant(tenantId, () => db.$transaction(tx =>
-        authorizedScopeLimits(tx, { tenantId, projectId: pipelineId })));
+        authorizedScopeLimits(tx, { tenantId, projectId: pipelineId, agentId: agent.id })));
       await audit(db, tenantId, pipelineId, "system", 25);
       expect(await read()).toBeNull();
       await audit(db, tenantId, pipelineId, adminId, 10);
@@ -112,7 +113,7 @@ describe.skipIf(!hasTestDb)("AJS-03 authorized project limit in the spend store"
       const peer = await seedTenant(db, "ajs03p");
       try {
         expect(await runWithTenant(peer.tenantId, () => db.$transaction(tx =>
-          authorizedScopeLimits(tx, { tenantId: peer.tenantId, projectId: pipelineId })))).toBeNull();
+          authorizedScopeLimits(tx, { tenantId: peer.tenantId, projectId: pipelineId, agentId: agent.id })))).toBeNull();
       } finally { await dropTenants(db, [peer.tenantId]); }
     } finally { await dropTenants(db, [tenantId]); await db.$disconnect(); }
   }, 30000);
@@ -159,7 +160,8 @@ describe.skipIf(!hasTestDb)("AJS-03 PATCH /pipelines/:id/budget", () => {
       const stored = await db.pipeline.findUniqueOrThrow({ where: { id: pipelineId } });
       expect(stored.config).toEqual({ webhookTemplate: { id: "keep" }, monthlyBudgetUsd: 12.5 });
       expect((await logs()).map(l => [l.actor, l.details])).toEqual([[admin, { monthlyBudgetUsd: 12.5 }]]);
-      const read = () => runWithTenant(tenantId, () => db.$transaction(tx => authorizedScopeLimits(tx, { tenantId, projectId: pipelineId })));
+      const agent = await db.agent.create({ data: { companyId, name: "test", role: "test", systemPrompt: "" } });
+      const read = () => runWithTenant(tenantId, () => db.$transaction(tx => authorizedScopeLimits(tx, { tenantId, projectId: pipelineId, agentId: agent.id })));
       expect(await read()).toEqual({ project: 12_500_000n, agent: null });
       expect((await patch(admin, tenantId, { monthlyBudgetUsd: null })).status).toBe(200);
       expect((await db.pipeline.findUniqueOrThrow({ where: { id: pipelineId } })).config).toEqual({ webhookTemplate: { id: "keep" } });
@@ -195,7 +197,7 @@ describe.skipIf(!hasTestDb)("AJS-03 budget alert delivery (separate from the sen
     const { drainBudgetAlerts } = await import("../../modules/spend-cap/alert-delivery");
     const drain = (send: (u: string, r: string, v: (tx: never) => Promise<boolean>) => Promise<boolean>, at = new Date()) =>
       runWithTenant(tenantId, () => drainBudgetAlerts(tenantId, send as never, at));
-    const deliveries = () => db.activityLog.findMany({ where: { tenantId, action: "budget.alert.delivery" }, orderBy: { createdAt: "asc" } });
+    const deliveries = () => db.budgetAlertDelivery.findMany({ where: { tenantId }, orderBy: { userId: "asc" } });
     return { db, tenantId, runId, alert, admin, owner, drain, deliveries,
       dispose: async () => { await dropTenants(db, [tenantId]); await db.$disconnect(); } };
   }
@@ -215,9 +217,10 @@ describe.skipIf(!hasTestDb)("AJS-03 budget alert delivery (separate from the sen
       // Second pass: nothing is re-sent.
       await f.drain(send);
       expect(send).toHaveBeenCalledTimes(2);
-      const rows = (await f.deliveries()).map(r => r.details as Record<string, unknown>);
-      expect(rows.filter(r => r.outcome === "sending")).toHaveLength(2);
-      expect(rows.filter(r => r.outcome === "accepted").map(r => r.userId).sort()).toEqual([f.admin, f.owner].sort());
+      // One ledger row per (alert, recipient), one attempt each.
+      const rows = await f.deliveries();
+      expect(rows.map(r => [r.alertId, r.userId, r.outcome, r.attempts, r.dueAt])).toEqual(
+        [f.admin, f.owner].sort().map(u => [f.alert.id, u, "accepted", 1n, null]));
       // The alert row itself (the send) is untouched.
       expect(await f.db.activityLog.findUniqueOrThrow({ where: { id: f.alert.id } })).toMatchObject({ action: "budget.project.warn" });
     } finally { await f.dispose(); }
@@ -235,9 +238,10 @@ describe.skipIf(!hasTestDb)("AJS-03 budget alert delivery (separate from the sen
       // Move the pass clock past each backoff (rows keep their database time).
       for (let i = 1; i < MAX_ATTEMPTS + 1; i++) await f.drain(send, new Date(Date.now() + i * 3_600_000));
       expect(send).toHaveBeenCalledTimes(MAX_ATTEMPTS);
-      const outcomes = (await f.deliveries()).map(r => (r.details as Record<string, unknown>).outcome);
-      expect(outcomes.filter(o => o === "abandoned")).toHaveLength(1);
-      expect(outcomes).not.toContain("accepted");
+      expect((await f.deliveries()).map(r => [r.userId, r.outcome, r.attempts])).toEqual([[f.admin, "abandoned", BigInt(MAX_ATTEMPTS)]]);
+      // Final: a later pass changes nothing and sends nothing.
+      await f.drain(send, new Date(Date.now() + 100 * 3_600_000));
+      expect(send).toHaveBeenCalledTimes(MAX_ATTEMPTS);
     } finally { await f.dispose(); }
   }, 30000);
 
@@ -253,7 +257,7 @@ describe.skipIf(!hasTestDb)("AJS-03 budget alert delivery (separate from the sen
         return runWithTenant(f.tenantId, () => f.db.$transaction(tx => valid(tx as never)));
       });
       expect(await f.drain(racing)).toMatchObject({ retry: 1, accepted: 0 });
-      expect((await f.deliveries()).map(r => (r.details as Record<string, unknown>).outcome)).toEqual(["sending", "retry"]);
+      expect((await f.deliveries()).map(r => [r.outcome, r.attempts])).toEqual([["retry", 1n]]);
       // No admin left: nobody to deliver to, and nothing is sent.
       await f.drain(send, new Date(Date.now() + 3_600_000));
       expect(send).not.toHaveBeenCalled();
@@ -278,8 +282,38 @@ describe.skipIf(!hasTestDb)("AJS-03 budget alert delivery (separate from the sen
       });
       expect(await f.drain(send as never)).toMatchObject({ alerts: 2, duplicates: 1, accepted: 2 });
       expect(levels.sort()).toEqual(["limit", "warn"]);
-      const delivered = new Set((await f.deliveries()).map(r => r.resourceId));
+      const delivered = new Set((await f.deliveries()).map(r => r.alertId));
       expect(delivered).toEqual(new Set([f.alert.id, limit.id]));
+    } finally { await f.dispose(); }
+  }, 30000);
+
+  it("a due retry is claimed by one drain only, and a stale attempt never overwrites a newer one", async () => {
+    const f = await setup();
+    try {
+      await f.db.user.update({ where: { id: f.owner }, data: { role: "MEMBER" } });
+      expect(await f.drain(vi.fn(async () => false))).toMatchObject({ retry: 1 });
+      // Three drains at once on the due retry row: one compare-and-set wins.
+      let calls = 0;
+      const slow = vi.fn(async () => { calls++; await new Promise(r => setTimeout(r, 50)); return false; });
+      const later = new Date(Date.now() + 3_600_000);
+      await Promise.all([f.drain(slow, later), f.drain(slow, later), f.drain(slow, later)]);
+      expect(calls).toBe(1);
+      expect((await f.deliveries()).map(r => [r.outcome, r.attempts])).toEqual([["retry", 2n]]);
+      // While attempt 3 is pushing, its lease is taken over by attempt 4
+      // (another drain): attempt 3's outcome must not overwrite it.
+      const takeover = vi.fn(async () => {
+        await f.db.budgetAlertDelivery.updateMany({ where: { tenantId: f.tenantId }, data: { attempts: 4n, outcome: "sending" } });
+        return true;
+      });
+      await f.drain(takeover, new Date(Date.now() + 2 * 3_600_000));
+      expect(takeover).toHaveBeenCalledTimes(1);
+      expect((await f.deliveries()).map(r => [r.outcome, r.attempts])).toEqual([["sending", 4n]]);
+      // An expired sending lease at the attempt limit is abandoned, not sent again.
+      await f.db.budgetAlertDelivery.updateMany({ where: { tenantId: f.tenantId }, data: { attempts: 5n, dueAt: new Date(Date.now() - 1000) } });
+      const never = vi.fn(async () => true);
+      expect(await f.drain(never)).toMatchObject({ abandoned: 1 });
+      expect(never).not.toHaveBeenCalled();
+      expect((await f.deliveries()).map(r => [r.outcome, r.attempts])).toEqual([["abandoned", 5n]]);
     } finally { await f.dispose(); }
   }, 30000);
 
@@ -291,8 +325,8 @@ describe.skipIf(!hasTestDb)("AJS-03 budget alert delivery (separate from the sen
       await Promise.all([f.drain(send), f.drain(send), f.drain(send)]);
       await f.drain(send);
       expect(calls).toBe(2);
-      const accepted = (await f.deliveries()).filter(r => (r.details as Record<string, unknown>).outcome === "accepted");
-      expect(accepted).toHaveLength(2);
+      const rows = await f.deliveries();
+      expect(rows.map(r => [r.outcome, r.attempts])).toEqual([["accepted", 1n], ["accepted", 1n]]);
     } finally { await f.dispose(); }
   }, 30000);
 });
