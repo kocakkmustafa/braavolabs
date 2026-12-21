@@ -54,6 +54,7 @@ import { lockRunForSteering } from "./steering";
 import { editChat, loadChat, postChat, CHAT_RATE_LIMIT } from "./chat";
 import { rowSummarySelect, withRowSummary } from "./row-summary";
 import { ownRunStep } from "./own-run-step";
+import { withRunOwnerActor } from "../../services/team-model-policy";
 
 export const runRouter = Router();
 runRouter.use(authMiddleware);
@@ -1431,14 +1432,16 @@ runRouter.post("/steps/:id/rerun", async (req, res, next) => {
       },
     });
 
-    const result = await executeStep(
+    // MAL-11 b: under a team model policy the rerun dispatches only as the run's
+    // server-recorded owner (never the requester or a body field), rechecked per model call.
+    const result = await withRunOwnerActor(step.runId, req.auth!.tenantId, () => executeStep(
       step.runId,
       stepDef,
       step.stepIndex,
       step.input,
       undefined,
       { budget },
-    );
+    ));
 
     // BRA-P0-03d: kapı adımı çalıştırmadı (onay bekliyor): satır RUNNING'te takılı kalmasın.
     // teyit #391 r3 Y-r3-2: the same when another worker had already COMPLETED this step (`lateCompleted`: stepId is the finished row, not "")
