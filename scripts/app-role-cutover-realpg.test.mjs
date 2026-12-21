@@ -9,7 +9,7 @@
 // Skipped without PostgreSQL server binaries or as root; REQUIRE_REAL_PG=1 (CI) turns a skip into a failure.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -92,7 +92,7 @@ const apiUser = () => sql("SELECT coalesce(string_agg(DISTINCT usename, ','), ''
 
 before(async () => {
   if (skipReason) return;
-  tmp = mkdtempSync(join(tmpdir(), "braavo-cutover-"));
+  tmp = realpathSync(mkdtempSync(join(tmpdir(), "braavo-cutover-"))); // real path: the script refuses symlinked compose paths
   pgdata = join(tmp, "pgdata"); sock = join(tmp, "s"); mkdirSync(sock);
   port = await freePort();
   let r = spawnSync(pg("initdb"), ["-D", pgdata, "-U", "aicos", "--auth=trust", "-E", "UTF8"], { encoding: "utf8" });
@@ -122,7 +122,8 @@ before(async () => {
   writeFileSync(join(root, `releases/${RELEASE}/compose.digest-override.yaml`), "services: {}\n");
 
   binDir = join(tmp, "bin"); mkdirSync(binDir);
-  const configFiles = `${root}/releases/${RELEASE}/input/ENV/compose.prod.yaml,${root}/releases/${RELEASE}/compose.digest-override.yaml`;
+  // the api container's config_files label: $FAKE_ROOT/config-files when a test sets it, else the release's two files
+  writeFileSync(join(root, "config-files.default"), releaseFiles());
   sh("sudo", `#!/bin/bash
 [ "$1" = "-n" ] && shift
 case "$1" in
@@ -153,13 +154,14 @@ case "$1" in
     case "$f" in
       *State.Running*) echo true ;;
       *State.Health.Status*) if [ -e "$FAKE_ROOT/unhealthy" ]; then echo unhealthy; else echo healthy; fi ;;
-      *compose.project.config_files*) echo "${configFiles}" ;;
+      *compose.project.config_files*) if [ -f "$FAKE_ROOT/config-files" ]; then cat "$FAKE_ROOT/config-files"; else cat "$FAKE_ROOT/config-files.default"; fi ;;
       *compose.project*) echo env ;;
       *compose.service*) echo api ;;
       *Networks*) echo "127.0.0.1 " ;;
     esac; exit 0 ;;
   compose)
-    envf=""; while [ $# -gt 0 ]; do [ "$1" = "--env-file" ] && envf="$2"; shift; done
+    envf=""; files=""; while [ $# -gt 0 ]; do [ "$1" = "--env-file" ] && envf="$2"; [ "$1" = "-f" ] && files="$files\${files:+,}$2"; shift; done
+    printf '%s\n' "$files" >> "$FAKE_ROOT/compose-calls"
     start_api "$envf"; exit 0 ;;
   exec)
     shift; opts=""
@@ -191,6 +193,8 @@ after(() => {
 function fakeEnv() {
   return { PATH: `${binDir}:/usr/bin:/bin`, HOME: tmp, FAKE_PGBIN: PGBIN, FAKE_PGPORT: String(port), FAKE_SOCK: sock, FAKE_ROOT: root, CUTOVER_HERMETIC_ROOT: root };
 }
+const releaseFiles = () => `${root}/releases/${RELEASE}/input/ENV/compose.prod.yaml,${root}/releases/${RELEASE}/compose.digest-override.yaml`;
+const composeCalls = () => (existsSync(join(root, "compose-calls")) ? readFileSync(join(root, "compose-calls"), "utf8").split("\n").filter(Boolean) : []);
 const b64 = (s) => Buffer.from(s).toString("base64");
 function run(mode) {
   const r = spawnSync("bash", ["-s", "--", mode], {
@@ -312,6 +316,66 @@ test("real PG: a SEPARATE_WORKER host is refused (this tool switches the api onl
     assert.equal(r.status, 10);
     assert.equal(r.get("not_run_reason"), "separate-worker-unsupported");
   } finally { writeFileSync(envFile, ENV_BASE); }
+});
+
+test("real PG: a third root-owned override (signing) is kept: api recreated with all files in order, only the count printed", SKIP, () => {
+  sql(MIGRATION.replace("SET LOCAL lock_timeout = '5s';", ""));
+  assert.equal(sql("SELECT count(*) FROM pg_stat_activity WHERE client_addr IS NOT NULL AND application_name = 'fake-api'"), "1", "one fake API connection before the run");
+  const signing = join(root, "app/compose.signing-override.yaml");
+  writeFileSync(signing, "services:\n  api:\n    environment:\n      RELEASE_SIGNING_ENABLED: \"true\"\n");
+  chmodSync(signing, 0o600);
+  const label = `${releaseFiles()},${signing}`;
+  writeFileSync(join(root, "config-files"), label);
+  try {
+    let r = run("check");
+    assert.equal(r.status, 0, r.stdout);
+    assert.equal(r.get("api_compose_files"), "3");
+    assert.ok(!r.stdout.includes(root) && !r.stdout.includes("signing"), "no path in the output");
+    const callsBefore = composeCalls().length;
+    r = run("apply");
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.equal(r.get("result"), "PASS");
+    assert.equal(r.get("api_compose_files"), "3");
+    assert.equal(apiUser(), "aicos_app");
+    assert.deepEqual(composeCalls().slice(callsBefore), [label], "recreated with the same three files, in order");
+    r = run("rollback");
+    assert.equal(r.status, 0, r.stdout);
+    assert.deepEqual(composeCalls().slice(-1), [label], "rollback keeps the override too");
+    assert.equal(apiUser(), "aicos");
+    assert.equal(role(), "false/false");
+    assert.equal(readFileSync(envFile, "utf8"), ENV_BASE);
+  } finally { rmSync(join(root, "config-files"), { force: true }); rmSync(signing, { force: true }); }
+  sql(ROLLBACK.replace("SET LOCAL lock_timeout = '5s';", ""));
+});
+
+test("real PG: unsafe config_files labels are refused before any write", SKIP, () => {
+  const extra = join(root, "app/compose.extra.yaml");
+  const cases = [
+    ["wrong order", () => { writeFileSync(extra, "services: {}\n"); return `${root}/releases/${RELEASE}/compose.digest-override.yaml,${root}/releases/${RELEASE}/input/ENV/compose.prod.yaml`; }, "api-config-files-differ"],
+    ["one file only", () => `${root}/releases/${RELEASE}/input/ENV/compose.prod.yaml`, "api-config-files-count"],
+    ["empty entry", () => `${releaseFiles()},`, "api-config-files-unreadable"],
+    ["outside the root", () => `${releaseFiles()},${tmp}/outside.yaml`, "api-config-file-path"],
+    ["dot-dot", () => `${releaseFiles()},${root}/app/../app/compose.extra.yaml`, "api-config-file-path"],
+    ["missing file", () => `${releaseFiles()},${root}/app/compose.missing.yaml`, "api-config-file-not-root-owned"],
+    ["world-writable", () => { writeFileSync(extra, "services: {}\n"); chmodSync(extra, 0o666); return `${releaseFiles()},${extra}`; }, "api-config-file-not-root-owned"],
+    ["symlink", () => { rmSync(extra, { force: true }); writeFileSync(join(root, "app/real.yaml"), "services: {}\n"); chmodSync(join(root, "app/real.yaml"), 0o600); symlinkSync(join(root, "app/real.yaml"), extra); return `${releaseFiles()},${extra}`; }, "api-config-file-not-root-owned"],
+    ["duplicate", () => `${releaseFiles()},${root}/releases/${RELEASE}/compose.digest-override.yaml`, "api-config-file-duplicate"],
+    ["override sets DATABASE_URL", () => { rmSync(extra, { force: true }); writeFileSync(extra, "services:\n  api:\n    environment:\n      DATABASE_URL: postgresql://aicos:x@postgres/aicos_prod\n"); chmodSync(extra, 0o600); return `${releaseFiles()},${extra}`; }, "api-override-sets-database-url"],
+  ];
+  try {
+    for (const [name, label, reason] of cases) {
+      writeFileSync(join(root, "config-files"), label());
+      const callsBefore = composeCalls().length;
+      const r = run("apply");
+      assert.equal(r.status, 10, name + "\n" + r.stdout);
+      assert.equal(r.get("not_run_reason"), reason, name);
+      assert.equal(composeCalls().length, callsBefore, name + ": no recreate");
+      assert.equal(role(), "false/false", name);
+      assert.equal(readFileSync(envFile, "utf8"), ENV_BASE, name);
+    }
+  } finally {
+    for (const f of ["config-files", "app/compose.extra.yaml", "app/real.yaml"]) rmSync(join(root, f), { force: true });
+  }
 });
 
 test("real PG: SIGTERM after the role change (outer timeout) still rolls back to the owner connection", SKIP, async () => {

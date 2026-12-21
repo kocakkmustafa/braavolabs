@@ -20,7 +20,7 @@
 #             whole run). Steps: copy .env (root-only, without any new secret), generate a 48-hex password, ALTER ROLE
 #             aicos_app LOGIN PASSWORD in a session with statement logging off, write RUNTIME_DATABASE_URL (pool
 #             settings kept: connection_limit=20&pool_timeout=15) atomically into .env, recreate ONLY the api service
-#             with the release's own compose files, wait for docker health, then read back: API connections all
+#             with the compose files it was created from (validated; only their count is printed), wait for docker health, then read back: API connections all
 #             aicos_app (none as owner), verify reading equal except app_role_login=true, no 42501 lines after 60 s.
 #             Any failure after the role change runs the rollback in the same run (auto_rolled_back=).
 #   rollback  from `applied` (or a half-applied state): remove RUNTIME_DATABASE_URL from .env, recreate the api service,
@@ -42,13 +42,14 @@ readonly BACKUP_CT="aicos-backup"
 readonly DB_USER="aicos"
 readonly LIVE_DB="aicos_prod"
 # Tests (scripts/app-role-cutover-realpg.test.mjs) point the script at a temp directory; production never sets this.
+# FILE_OWNER_UID: the owner every compose file must have (root in production; the test user in the temp root).
 if [[ -n "${CUTOVER_HERMETIC_ROOT:-}" ]]; then
   [[ "$CUTOVER_HERMETIC_ROOT" =~ ^/(tmp|private/tmp|private/var/folders|var/folders)/[A-Za-z0-9._/-]+$ ]] || { printf 'result=NOT-RUN\n'; exit 10; }
-  APP_ROOT="$CUTOVER_HERMETIC_ROOT"; HEALTH_WAIT_S=10; WATCH_S=1
+  APP_ROOT="$CUTOVER_HERMETIC_ROOT"; HEALTH_WAIT_S=10; WATCH_S=1; FILE_OWNER_UID="$(id -u)"
 else
-  APP_ROOT="/opt/braavolabs"; HEALTH_WAIT_S=180; WATCH_S=60
+  APP_ROOT="/opt/braavolabs"; HEALTH_WAIT_S=180; WATCH_S=60; FILE_OWNER_UID=0
 fi
-readonly APP_ROOT HEALTH_WAIT_S WATCH_S
+readonly APP_ROOT HEALTH_WAIT_S WATCH_S FILE_OWNER_UID
 readonly ENV_FILE="$APP_ROOT/app/.env"
 readonly PREVIOUS_GOOD="$APP_ROOT/releases/previous-good.json"
 readonly DEPLOY_LOCK="$APP_ROOT/deploy.lock"
@@ -133,10 +134,35 @@ release="$(sudo -n cat "$PREVIOUS_GOOD" 2>/dev/null </dev/null | sed -n 's/.*"re
 readonly COMPOSE_FILE="$APP_ROOT/releases/$release/input/ENV/compose.prod.yaml"
 readonly OVERRIDE_FILE="$APP_ROOT/releases/$release/compose.digest-override.yaml"
 sudo -n test -f "$COMPOSE_FILE" </dev/null && sudo -n test -f "$OVERRIDE_FILE" </dev/null || not_run "release-files-missing"
-# The api container must have been created from exactly these compose files, so recreating it changes only the env.
+# Recreating the api must change only its env, so it is recreated from the SAME compose files it was created from (its
+# config_files label, in order): the release's compose and digest override first, then any later override the host added
+# (e.g. the protected API-only signing override). Every entry must be an existing regular file under APP_ROOT, its real
+# path, owned by root and not group/other-writable; a later override must not set DATABASE_URL. Paths are never printed.
 [[ "$(dk inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$API_CT" || true)" == "$COMPOSE_PROJECT" ]] || not_run "api-not-in-project"
 [[ "$(dk inspect -f '{{index .Config.Labels "com.docker.compose.service"}}' "$API_CT" || true)" == api ]] || not_run "api-not-api-service"
-[[ "$(dk inspect -f '{{index .Config.Labels "com.docker.compose.project.config_files"}}' "$API_CT" || true)" == "$COMPOSE_FILE,$OVERRIDE_FILE" ]] || not_run "api-config-files-differ"
+config_label="$(dk inspect -f '{{index .Config.Labels "com.docker.compose.project.config_files"}}' "$API_CT" || true)"
+compose_path_re="^${APP_ROOT}/[A-Za-z0-9._/-]+\.ya?ml$"
+[[ -n "$config_label" && "$config_label" != *,,* && "$config_label" != ,* && "$config_label" != *, ]] || not_run "api-config-files-unreadable"
+IFS=',' read -r -a COMPOSE_FILES <<< "$config_label"
+(( ${#COMPOSE_FILES[@]} >= 2 && ${#COMPOSE_FILES[@]} <= 8 )) || not_run "api-config-files-count"
+[[ "${COMPOSE_FILES[0]}" == "$COMPOSE_FILE" && "${COMPOSE_FILES[1]}" == "$OVERRIDE_FILE" ]] || not_run "api-config-files-differ"
+COMPOSE_ARGS=()
+seen=","
+for i in "${!COMPOSE_FILES[@]}"; do
+  f="${COMPOSE_FILES[$i]}"
+  [[ "$f" =~ $compose_path_re && "$f" != *//* && "$f" != */../* && "$f" != */./* ]] || not_run "api-config-file-path"
+  [[ "$seen" != *",$f,"* ]] || not_run "api-config-file-duplicate"
+  seen="$seen$f,"
+  [[ "$(sudo -n find "$f" -maxdepth 0 -type f -user "$FILE_OWNER_UID" ! -perm -020 ! -perm -002 -print 2>/dev/null </dev/null || true)" == "$f" ]] \
+    || not_run "api-config-file-not-root-owned"
+  [[ "$(sudo -n realpath "$f" 2>/dev/null </dev/null || true)" == "$f" ]] || not_run "api-config-file-not-real-path"
+  if (( i >= 2 )); then
+    [[ "$(sudo -n grep -c -E 'DATABASE_URL' "$f" 2>/dev/null </dev/null || true)" == 0 ]] || not_run "api-override-sets-database-url"
+  fi
+  COMPOSE_ARGS+=(-f "$f")
+done
+readonly COMPOSE_ARGS
+emit api_compose_files "${#COMPOSE_FILES[@]}"
 emit api_matches_release true
 # The release's compose must read RUNTIME_DATABASE_URL for the api's DATABASE_URL.
 [[ "$(sudo -n grep -c -F 'DATABASE_URL: ${RUNTIME_DATABASE_URL:-' "$COMPOSE_FILE" 2>/dev/null </dev/null || true)" =~ ^[1-9] ]] || not_run "compose-ignores-runtime-url"
@@ -242,7 +268,7 @@ health_wait() {  # waits for docker health=healthy of a NEW api container; 0 ok
   return 1
 }
 recreate_api() {
-  sudo -n timeout -k 10 180 docker compose -p "$COMPOSE_PROJECT" --env-file "$ENV_FILE" -f "$COMPOSE_FILE" -f "$OVERRIDE_FILE" \
+  sudo -n timeout -k 10 180 docker compose -p "$COMPOSE_PROJECT" --env-file "$ENV_FILE" "${COMPOSE_ARGS[@]}" \
     up -d --no-deps --force-recreate api </dev/null >/dev/null 2>&1 3>&-
 }
 # Rewrites .env through a 0600 temp file in the same directory (owner and mode copied from .env), then mv: atomic.
