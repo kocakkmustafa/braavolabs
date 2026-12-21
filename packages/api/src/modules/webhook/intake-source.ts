@@ -1,0 +1,208 @@
+/**
+ * ENT-07 (BRA-519) — per-source authorization for issue and chat intake.
+ *
+ * Behind SOURCE_INTAKE_AUTH (default OFF) and only together with the OTO-09
+ * trigger origin gate (TRIGGER_ORIGIN_GATE). With either flag off the webhook
+ * router keeps its earlier behaviour byte for byte.
+ *
+ * The gap: one company-wide `webhookSecret` signs every delivery to
+ * POST /hooks/:companySlug/:event. Whoever holds it (a GitHub repo admin who
+ * configured the issue hook, a Zapier owner, a former contractor) can inject a
+ * "new Jira issue" or a "Slack message" into any pipeline of the company. A
+ * signed delivery proves the sender held that one secret; it says nothing about
+ * which source the entry came from.
+ *
+ * The rule (ON):
+ *  1. Every issue or chat source (GitHub issues, Jira issues, Slack messages,
+ *     Twilio SMS, plus the email-capable Intercom/HubSpot channels that OTO-09
+ *     already refuses) is authorized separately: an admin grants that one source
+ *     its own signing secret for one company. The grant is revocable and
+ *     rotatable; revocation is effective on the next delivery (read fresh).
+ *  2. A delivery names its source in `X-Webhook-Source` and must be signed with
+ *     that source's own secret. The company-wide secret is not tried for it.
+ *  3. An intake pipeline (classified from its installed template, the stored
+ *     template copy, its declared events or its `webhookSource` label) runs only
+ *     on a delivery verified by a grant for exactly its source. The company-wide
+ *     secret no longer starts an intake pipeline (`intake_source_unverified`),
+ *     another source's grant does not either (`intake_source_mismatch`), and a
+ *     pipeline that maps to more than one source runs on none
+ *     (`intake_source_ambiguous`).
+ *  4. A source grant authorizes only that source's intake pipelines: it never
+ *     starts a generic pipeline (`source_grant_not_for_pipeline`).
+ *
+ * Classification reads tenant-written pipeline config (like OTO-09): a pipeline
+ * editor can make a pipeline stricter, and can avoid the intake rule only by
+ * declaring no intake event at all, in which case intake events never reach it
+ * (OTO-09 runs a pipeline only for events it declared).
+ */
+import crypto from "crypto";
+import { getWebhookTemplateById } from "./templates";
+import { canonicalEvent, triggerOriginGateEnabled } from "./trigger-origin";
+
+export const sourceIntakeAuthEnabled = (): boolean =>
+  process.env.SOURCE_INTAKE_AUTH === "true" && triggerOriginGateEnabled();
+
+export const SOURCE_HEADER = "x-webhook-source";
+
+export type IntakeKind = "issue" | "chat";
+
+/** Each intake source, the provider name the catalog uses, and what it carries. */
+export const INTAKE_SOURCES = {
+  github: { provider: "github", kind: "issue" },
+  jira: { provider: "jira", kind: "issue" },
+  hubspot: { provider: "hubspot", kind: "issue" },
+  slack: { provider: "slack", kind: "chat" },
+  twilio: { provider: "twilio", kind: "chat" },
+  intercom: { provider: "intercom", kind: "chat" },
+} as const satisfies Record<string, { provider: string; kind: IntakeKind }>;
+
+export type IntakeSourceId = keyof typeof INTAKE_SOURCES;
+
+export const isIntakeSourceId = (v: unknown): v is IntakeSourceId =>
+  typeof v === "string" && Object.prototype.hasOwnProperty.call(INTAKE_SOURCES, v);
+
+/** Issue and chat events per source, in canonical form (see canonicalEvent). */
+const INTAKE_EVENTS: ReadonlyMap<string, IntakeSourceId> = new Map<string, IntakeSourceId>([
+  ["issues", "github"],
+  ["issue_comment", "github"],
+  ["jira_issue_created", "jira"],
+  ["jira_issue_updated", "jira"],
+  ["ticket.creation", "hubspot"],
+  ["message", "slack"],
+  ["app_mention", "slack"],
+  ["reaction_added", "slack"],
+  ["sms.received", "twilio"],
+  ["conversation.created", "intercom"],
+  ["conversation.user.replied", "intercom"],
+]);
+
+const sourceOfProvider = (provider: unknown): IntakeSourceId | undefined => {
+  if (typeof provider !== "string") return undefined;
+  const p = provider.toLowerCase();
+  return (Object.keys(INTAKE_SOURCES) as IntakeSourceId[]).find((s) => INTAKE_SOURCES[s].provider === p);
+};
+
+/** The intake source of one (provider, event) pair, when the event is an issue or chat entry of that provider. */
+function sourceOfPair(provider: unknown, event: unknown): IntakeSourceId | undefined {
+  if (typeof event !== "string" || !event) return undefined;
+  const byEvent = INTAKE_EVENTS.get(canonicalEvent(event));
+  return byEvent && sourceOfProvider(provider) === byEvent ? byEvent : undefined;
+}
+
+const asRecord = (v: unknown): Record<string, unknown> | undefined =>
+  v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
+
+/**
+ * Every intake source a pipeline config maps to. Any one signal is enough (a tampered
+ * templateId must not launder a stored issue/chat provider, nor the other way round).
+ */
+export function intakeSourcesOf(pipelineConfig: unknown): Set<IntakeSourceId> {
+  const config = asRecord(pipelineConfig) ?? {};
+  const out = new Set<IntakeSourceId>();
+  const add = (s: IntakeSourceId | undefined) => {
+    if (s) out.add(s);
+  };
+  const tpl = asRecord(config.webhookTemplate);
+  if (tpl) {
+    const catalog = typeof tpl.templateId === "string" ? getWebhookTemplateById(tpl.templateId) : undefined;
+    if (catalog) add(sourceOfPair(catalog.provider, catalog.eventType));
+    add(sourceOfPair(tpl.provider, tpl.eventType));
+    // A stored intake event under a different (or missing) provider still maps to its source.
+    if (typeof tpl.eventType === "string") add(INTAKE_EVENTS.get(canonicalEvent(tpl.eventType)));
+  }
+  if (Array.isArray(config.webhookEvents)) {
+    for (const e of config.webhookEvents) if (typeof e === "string") add(INTAKE_EVENTS.get(canonicalEvent(e)));
+  }
+  if (isIntakeSourceId(config.webhookSource)) add(config.webhookSource);
+  return out;
+}
+
+export type IntakeRefusal =
+  | "intake_source_unverified"
+  | "intake_source_mismatch"
+  | "intake_source_ambiguous"
+  | "source_grant_not_for_pipeline";
+
+export type IntakeDecision =
+  | { allow: true; source: IntakeSourceId | null }
+  | { allow: false; reason: IntakeRefusal };
+
+/**
+ * Decide whether a delivery verified by `verifiedSource` (a source grant) or by the
+ * company-wide secret (`null`) may start a pipeline with this config.
+ */
+export function decideIntake(pipelineConfig: unknown, verifiedSource: IntakeSourceId | null): IntakeDecision {
+  const sources = intakeSourcesOf(pipelineConfig);
+  if (sources.size === 0) {
+    return verifiedSource ? { allow: false, reason: "source_grant_not_for_pipeline" } : { allow: true, source: null };
+  }
+  if (sources.size > 1) return { allow: false, reason: "intake_source_ambiguous" };
+  const [source] = sources;
+  if (!verifiedSource) return { allow: false, reason: "intake_source_unverified" };
+  if (verifiedSource !== source) return { allow: false, reason: "intake_source_mismatch" };
+  return { allow: true, source };
+}
+
+// ─── Source grants (stored in Company.config.intakeSources) ─────────────
+//
+// Company.config is private by default (company/redact.ts allowlist) and not
+// user-writable (company/router.ts allowlist), like the existing webhookSecret.
+
+export const GRANTS_KEY = "intakeSources";
+
+export type SourceGrant = {
+  kind: IntakeKind;
+  secret?: string;
+  grantedBy: string;
+  grantedAt: string;
+  revokedBy?: string;
+  revokedAt?: string;
+};
+
+const SECRET_RE = /^[a-f0-9]{64}$/;
+
+function grantsOf(companyConfig: unknown): Record<string, unknown> {
+  return asRecord(asRecord(companyConfig)?.[GRANTS_KEY]) ?? {};
+}
+
+/** The signing secret of an active grant for `source`, or undefined (never granted, revoked, malformed). */
+export function activeSourceSecret(companyConfig: unknown, source: IntakeSourceId): string | undefined {
+  const g = asRecord(grantsOf(companyConfig)[source]);
+  if (!g || g.revokedAt !== undefined) return undefined;
+  return typeof g.secret === "string" && SECRET_RE.test(g.secret) ? g.secret : undefined;
+}
+
+/** Grant list without secrets, for the admin API and audit. */
+export function describeGrants(companyConfig: unknown) {
+  const grants = grantsOf(companyConfig);
+  return (Object.keys(INTAKE_SOURCES) as IntakeSourceId[]).map((source) => {
+    const g = asRecord(grants[source]);
+    return {
+      source,
+      kind: INTAKE_SOURCES[source].kind,
+      active: activeSourceSecret(companyConfig, source) !== undefined,
+      grantedAt: typeof g?.grantedAt === "string" ? g.grantedAt : null,
+      revokedAt: typeof g?.revokedAt === "string" ? g.revokedAt : null,
+    };
+  });
+}
+
+/** New company config with a fresh grant (rotation replaces any earlier secret) and the new secret. */
+export function withGrant(companyConfig: unknown, source: IntakeSourceId, actor: string, now: Date) {
+  const secret = crypto.randomBytes(32).toString("hex");
+  const grant: SourceGrant = { kind: INTAKE_SOURCES[source].kind, secret, grantedBy: actor, grantedAt: now.toISOString() };
+  const base = asRecord(companyConfig) ?? {};
+  return { config: { ...base, [GRANTS_KEY]: { ...grantsOf(companyConfig), [source]: grant } }, secret };
+}
+
+/** New company config with the grant revoked and its secret dropped, or undefined when nothing is active. */
+export function withRevokedGrant(companyConfig: unknown, source: IntakeSourceId, actor: string, now: Date) {
+  const g = asRecord(grantsOf(companyConfig)[source]);
+  if (!g || activeSourceSecret(companyConfig, source) === undefined) return undefined;
+  const { secret: _dropped, ...rest } = g;
+  const base = asRecord(companyConfig) ?? {};
+  return {
+    ...base,
+    [GRANTS_KEY]: { ...grantsOf(companyConfig), [source]: { ...rest, revokedBy: actor, revokedAt: now.toISOString() } },
+  };
+}

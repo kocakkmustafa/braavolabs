@@ -13,6 +13,11 @@ import { isJobStateDualWriteEnabled, tryWriteReceipt } from "../run/transition";
 import { getWebhookTemplates, getWebhookTemplateById, getWebhookTemplateCategories } from "./templates";
 import { decideTrigger, originEvidence, triggerOriginGateEnabled, type TriggerRefusal } from "./trigger-origin";
 import { deployHealthCorrelationEnabled, recordDeployHealth } from "./deploy-health";
+import {
+  SOURCE_HEADER, activeSourceSecret, decideIntake, describeGrants, intakeSourcesOf, isIntakeSourceId,
+  sourceIntakeAuthEnabled, withGrant, withRevokedGrant, type IntakeRefusal, type IntakeSourceId,
+} from "./intake-source";
+import { requirePermission } from "../../middleware/require-permission";
 import { authMiddleware } from "../../middleware/auth";
 import { systemScope } from "../../middleware/system-scope";
 import { AppError } from "../../middleware/error";
@@ -120,13 +125,30 @@ webhookRouter.post(
       const signedPayload = Buffer.concat([Buffer.from(`${timestamp}.`), rawBuffer]);
       const sigBuf = Buffer.from(signature);
 
+      // ENT-07: with SOURCE_INTAKE_AUTH (and the OTO-09 gate) on, a delivery that names its
+      // issue/chat source is verified ONLY with that source's own grant secret, never with the
+      // company-wide secret. Without the header the company-wide secret is used and the delivery
+      // proves no source (verifiedSource null). Flag off: the header is ignored (legacy).
+      const intakeAuth = sourceIntakeAuthEnabled();
+      let verifiedSource: IntakeSourceId | null = null;
+      const sourceHeader = intakeAuth ? req.headers[SOURCE_HEADER] : undefined;
+      if (sourceHeader !== undefined) {
+        if (!isIntakeSourceId(sourceHeader)) {
+          res.status(401).json({ error: "Unknown webhook source" });
+          return;
+        }
+        verifiedSource = sourceHeader;
+      }
+
       // Per-company secret only — the previous `process.env.WEBHOOK_SECRET`
       // fallback was a process-wide global, so any tenant that learned the
       // value could sign payloads for any other tenant's hook.
       let company: (typeof candidates)[number] | undefined;
       let sawConfiguredSecret = false;
       for (const candidate of candidates) {
-        const secret = (candidate.config as Record<string, any>)?.webhookSecret;
+        const secret = verifiedSource
+          ? activeSourceSecret(candidate.config, verifiedSource)
+          : (candidate.config as Record<string, any>)?.webhookSecret;
         if (!secret || typeof secret !== "string") continue;
         sawConfiguredSecret = true;
         const expectedBuf = Buffer.from(
@@ -141,7 +163,11 @@ webhookRouter.post(
         // No candidate had a usable secret → misconfiguration (403);
         // otherwise the signature didn't match any candidate → 401.
         if (!sawConfiguredSecret) {
-          res.status(403).json({ error: "Webhook secret not configured for this company" });
+          res.status(403).json({
+            error: verifiedSource
+              ? "Webhook source not authorized for this company"
+              : "Webhook secret not configured for this company",
+          });
         } else {
           res.status(401).json({ error: "Invalid webhook signature" });
         }
@@ -224,7 +250,7 @@ webhookRouter.post(
       });
 
       const runs: string[] = [];
-      const refused: Array<{ pipelineId: string; reason: TriggerRefusal }> = [];
+      const refused: Array<{ pipelineId: string; reason: TriggerRefusal | IntakeRefusal }> = [];
       // KOD-13: deliveries the origin gate allowed for at least one pipeline (quota aside).
       let permitted = 0;
 
@@ -235,6 +261,14 @@ webhookRouter.post(
           if (!decision.allow) {
             refused.push({ pipelineId: pipeline.id, reason: decision.reason });
             continue;
+          }
+          // ENT-07: an issue/chat intake pipeline runs only on its own source's grant.
+          if (intakeAuth) {
+            const intake = decideIntake(pipeline.config, verifiedSource);
+            if (!intake.allow) {
+              refused.push({ pipelineId: pipeline.id, reason: intake.reason });
+              continue;
+            }
           }
           permitted++;
         }
@@ -338,7 +372,13 @@ webhookRouter.post(
             action: "webhook.origin_gate",
             resource: "company",
             resourceId: company.id,
-            details: { origin: originEvidence(event, ts), triggeredRuns: runs, refused },
+            details: {
+              origin: originEvidence(event, ts),
+              triggeredRuns: runs,
+              refused,
+              // ENT-07: which credential verified the delivery (a source grant or the company secret).
+              ...(intakeAuth ? { intakeSource: verifiedSource ?? "company_secret" } : {}),
+            },
           },
         }).catch((auditErr: unknown) => logger.warn({ err: auditErr, companySlug, event }, "Webhook origin gate audit write failed"));
         if (refused.length > 0) logger.info({ companySlug, event, refused }, "Webhook origin gate refused pipelines");
@@ -481,6 +521,16 @@ webhookTemplateRouter.post("/templates/:id/install", async (req, res, next) => {
     // misconfigured deployment.
     const webhookUrl = `${env.APP_URL}/hooks/${company.slug}/${template.eventType}`;
 
+    let intakeHint: { source: IntakeSourceId; header: "X-Webhook-Source"; granted: boolean } | undefined;
+    if (sourceIntakeAuthEnabled()) {
+      const [source, ...more] = intakeSourcesOf({
+        webhookTemplate: { templateId: template.id, provider: template.provider, eventType: template.eventType },
+      });
+      if (source && more.length === 0) {
+        intakeHint = { source, header: "X-Webhook-Source", granted: activeSourceSecret(company.config, source) !== undefined };
+      }
+    }
+
     await prisma.activityLog.create({
       data: {
         tenantId: req.auth!.tenantId,
@@ -516,6 +566,109 @@ webhookTemplateRouter.post("/templates/:id/install", async (req, res, next) => {
       setupInstructions: template.setupInstructions,
       fieldMapping: template.fieldMapping,
       pipelineId: pipeline.id,
+      // ENT-07: an issue/chat template is not started by webhookSecret once SOURCE_INTAKE_AUTH is on;
+      // the source needs its own grant (POST /api/v1/webhooks/intake-sources/:source).
+      ...(intakeHint ? { intakeSource: intakeHint } : {}),
     });
   } catch (err) { next(err); }
 });
+
+// ─── ENT-07 · per-source intake grants ──────────────────────
+// Admin-only (integration:credentials-manage) and company-member-scoped. Inert (404) unless
+// SOURCE_INTAKE_AUTH and TRIGGER_ORIGIN_GATE are on. A grant secret is returned once, on
+// grant or rotation; list and audit never carry it. The write is a compare-and-set on
+// Company.updatedAt so a concurrent grant/revoke cannot be silently lost.
+
+async function intakeCompany(req: import("express").Request) {
+  const companyId = typeof req.body?.companyId === "string" ? req.body.companyId
+    : typeof req.query.companyId === "string" ? req.query.companyId : undefined;
+  if (!companyId) throw new AppError(400, "companyId is required");
+  const company = await prisma.company.findFirst({ where: { id: companyId, ...memberCompany(req.auth!) } });
+  if (!company) throw new AppError(404, "Company not found");
+  return company;
+}
+
+function intakeSourceParam(req: import("express").Request): IntakeSourceId {
+  const source = req.params.source;
+  if (!isIntakeSourceId(source)) throw new AppError(404, "Unknown intake source");
+  return source;
+}
+
+const intakeEnabledOnly: import("express").RequestHandler = (_req, res, next) => {
+  if (!sourceIntakeAuthEnabled()) {
+    res.status(404).json({ error: "Not found" });
+    return;
+  }
+  next();
+};
+
+async function writeIntakeConfig(
+  company: { id: string; tenantId: string; updatedAt: Date },
+  config: Record<string, unknown>,
+  actor: string,
+  action: "webhook.intake_source.grant" | "webhook.intake_source.revoke",
+  source: IntakeSourceId,
+) {
+  return tenantTx(async (tx) => {
+    const written = await tx.company.updateMany({
+      where: { id: company.id, tenantId: company.tenantId, updatedAt: company.updatedAt },
+      data: { config: config as any },
+    });
+    if (written.count !== 1) return false;
+    await tx.activityLog.create({
+      data: {
+        tenantId: company.tenantId,
+        actor,
+        action,
+        resource: "company",
+        resourceId: company.id,
+        details: { source, companyId: company.id },
+      },
+    });
+    return true;
+  });
+}
+
+// GET /api/v1/webhooks/intake-sources?companyId= — grants without secrets
+webhookTemplateRouter.get(
+  "/intake-sources", intakeEnabledOnly, requirePermission("integration:credentials-manage"),
+  async (req, res, next) => {
+    try {
+      const company = await intakeCompany(req);
+      res.json({ companyId: company.id, sources: describeGrants(company.config) });
+    } catch (err) { next(err); }
+  },
+);
+
+// POST /api/v1/webhooks/intake-sources/:source { companyId } — grant or rotate; secret returned once
+webhookTemplateRouter.post(
+  "/intake-sources/:source", intakeEnabledOnly, requirePermission("integration:credentials-manage"),
+  async (req, res, next) => {
+    try {
+      const source = intakeSourceParam(req);
+      const company = await intakeCompany(req);
+      const { config, secret } = withGrant(company.config, source, req.auth!.userId, new Date());
+      if (!await writeIntakeConfig(company, config, req.auth!.userId, "webhook.intake_source.grant", source)) {
+        throw new AppError(409, "Company changed concurrently, retry");
+      }
+      res.status(201).json({ source, secret, header: "X-Webhook-Source" });
+    } catch (err) { next(err); }
+  },
+);
+
+// POST /api/v1/webhooks/intake-sources/:source/revoke { companyId } — effective on the next delivery
+webhookTemplateRouter.post(
+  "/intake-sources/:source/revoke", intakeEnabledOnly, requirePermission("integration:credentials-manage"),
+  async (req, res, next) => {
+    try {
+      const source = intakeSourceParam(req);
+      const company = await intakeCompany(req);
+      const config = withRevokedGrant(company.config, source, req.auth!.userId, new Date());
+      if (!config) throw new AppError(404, "No active grant for this source");
+      if (!await writeIntakeConfig(company, config, req.auth!.userId, "webhook.intake_source.revoke", source)) {
+        throw new AppError(409, "Company changed concurrently, retry");
+      }
+      res.json({ source, revoked: true });
+    } catch (err) { next(err); }
+  },
+);
