@@ -100,8 +100,8 @@ format.
   keyId, challengeHash}`) reads the dispatched unknown effect of that
   assignment from the server, creates the approval anchor run (`pex_<uuid>`,
   `WAITING_APPROVAL` / `NEEDS_APPROVAL`, deadline 5 min on the database
-  clock, the executing run's company and pipeline, idempotent per
-  `requestId`) and calls `requestExecutionGrant` for the owner session's one
+  clock, the executing run's company and pipeline, once per `requestId`:
+  a reused one is 409) and calls `requestExecutionGrant` for the owner session's one
   verified phone (sender `paired_approvals`, target `paired_outbox`). A
   refused request closes its anchor (`CANCELLED`); the gate closes it after
   the consumption or when the grant is rejected or revoked. The effect read

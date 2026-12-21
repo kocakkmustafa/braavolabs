@@ -53,7 +53,8 @@ function grantsFor(transaction: AuthorityTransaction, actor: Actor, assignmentId
     where: { tenantId: actor.tenantId, recipientUserId: actor.userId, localTaskId: assignmentId },
     select: { approvalId: true, runId: true, relaySessionId: true, localActionId: true, actionHash: true,
       expiresAt: true, revokedAt: true, approval: { select: { status: true, consumedAt: true } } },
-    orderBy: { approvalId: "asc" }, take: 16,
+    // Newest first: old rejected or expired grants never hide a new one.
+    orderBy: { approval: { createdAt: "desc" } }, take: 16,
   })));
 }
 

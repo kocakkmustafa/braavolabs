@@ -61,8 +61,8 @@ per minute per user, shared by all of that user's computers.
 | `POST /claims` | `{runId, stepId, computerId, keyId, connectionId, issuedAtMs, signature}` | `201 {assignmentId}`. The verified binding is the server's current offer for that step; sign exactly the offer you read |
 | `POST /reports` | signed `report` body | `200 {ok:true}`. Sequence 1 acknowledges; then heartbeat `running` with sequence+1 about every 5 s. The lease is 15 s; a lapsed lease is never renewed and the attempt cannot be claimed again |
 | `GET /assignments/:id/effect?computerId=` (`EXECUTION_GRANTS` off) | none | `204` until the server dispatched; then `200` work (below) while the effect is unknown and the assignment live |
-| `GET /assignments/:id/effect?computerId=&keyId=&connectionId=&issuedAtMs=&signature=` (`EXECUTION_GRANTS` on, MOB-04 b, c) | the signed `fetch` statement as query values (`issuedAtMs` a decimal string without leading zeros) | As above, but only with a fresh `fetch` signature by the enrolled key of `computerId` for the `connectionId` the claim signed and this assignment; a bare, forged, stale or other connection's request gets `204` and consumes nothing. The reply stays `204` until the owner's phone-approved execution grant for this effect is consumed once for this computer and connection; the work then carries `grant:{approvalId, startBy, startWithinMs}`. A query without a valid lowercase `computerId` is 409 |
-| `POST /assignments/:id/grant` (MOB-04 c) | header `X-Braavo-Pairing-Handle` of the owner pairing session (side `owner`); body exactly `{relaySessionId, surface:"desktop"\|"cli", requestId, deviceId, keyId, challengeHash}` | `201 {approvalId, effectId, phone:{deviceId, keyId}}`: the run.executor.effect.v1 grant for this assignment's dispatched unknown effect was sent to the owner session's one verified phone. 409 for flags off, no pairing executor, a missing or phone-side handle, a phone that does not match, zero or two phones, no dispatched unknown effect, a live grant already sent for this assignment, a used `requestId`, an inactive relay host or any other refusal |
+| `GET /assignments/:id/effect?computerId=&keyId=&connectionId=&issuedAtMs=&signature=` (`EXECUTION_GRANTS` on, MOB-04 b, c) | the signed `fetch` statement as query values (`issuedAtMs` a decimal string without leading zeros), exactly these five and no other parameter (anything else answers `204`) | As above, but only with a fresh `fetch` signature by the enrolled key of `computerId` for the `connectionId` the claim signed and this assignment; a bare, forged, stale or other connection's request gets `204` and consumes nothing. The reply stays `204` until the owner's phone-approved execution grant for this effect is consumed once for this computer and connection; the work then carries `grant:{approvalId, startBy, startWithinMs}`. A query without a valid lowercase `computerId` is 409 |
+| `POST /assignments/:id/grant` (MOB-04 c) | header `X-Braavo-Pairing-Handle` of the owner pairing session (side `owner`); body exactly `{relaySessionId, surface:"desktop"\|"cli", requestId, deviceId, keyId, challengeHash}` | `201 {approvalId, effectId, phone:{deviceId, keyId}}`: the run.executor.effect.v1 grant for this assignment's dispatched unknown effect was sent to the owner session's one verified phone. The handle is read only over HTTPS, with no query string in the URL and exactly one `Authorization: Bearer` header (`device-pairing/handle.ts`); otherwise the answer is a plain 409. The grant's approval anchor run is never executable (no resume, retry or redelivery). 404 while the executor contract is off and 401 without the access token, as every route; 409 for the execution grant flags off, no pairing executor, a missing or phone-side handle, a phone that does not match, zero or two phones, no dispatched unknown effect, a live grant already sent for this assignment, a used `requestId`, an inactive relay host or any other refusal |
 | `POST /settlements` | signed `settle` body | `200` settlement readback |
 | `GET /effects/:effectId` | none | `200` readback, `404` |
 | `POST /effects/:effectId/abandon` | `{effectHash}` | `200 {status:"abandoned", ...}` |
@@ -73,13 +73,14 @@ Work (`GET .../effect`):
 
 With `EXECUTION_GRANTS` on (MOB-04 b, c, `execution-gate.ts`):
 
-- `grant.startBy` is an ISO 8601 instant of the **database** clock (the clock
-  the grant horizon was computed with); `grant.startWithinMs` is `startBy`
-  minus the database clock when the reply was built (always > 0). The
-  computer must not begin the effect at or after the earlier of `startBy` and
-  (the moment it sent the request + `startWithinMs`), measured on its own
-  monotonic clock, so its wall-clock skew does not matter. Too late: do
-  nothing and do not settle; the effect stays unknown.
+- `grant.startWithinMs` is the binding limit: `startBy` minus the database
+  clock when the reply was built (always > 0). The computer must not begin
+  the effect at or after (the moment it sent the request + `startWithinMs`),
+  measured on its own monotonic clock, so its wall-clock skew does not
+  matter. `grant.startBy` is the same limit as an ISO 8601 instant of the
+  **database** clock, for logs and display only; never compare it with the
+  computer's wall clock. Too late: do nothing and do not settle; the effect
+  stays unknown.
 - A repeated read by the same connection after a lost reply (with a new
   `fetch` signature) gets the same work under the already consumed grant
   (never a second consumption), never later than one lease length (15 s)

@@ -18,6 +18,7 @@
  * Tek çekirdek nokta: `executeStep` (sıralı + paralel runner, /resume ve /continue
  * ile yeniden kuyruğa alma, retry, /steps/:id/rerun hepsi buradan geçer).
  */
+import { nonExecutableRun } from "../run/anchor-run";
 import { createHash } from "node:crypto";
 import { prisma } from "../../lib/db";
 import { logger } from "../../lib/logger";
@@ -122,7 +123,7 @@ export async function requireStepApproval(input: StepGateInput): Promise<StepGat
   if (input.config && typeof input.config === "object" && "orderedApprovers" in input.config) {
     return { proceed: false, reason: "gate_unavailable", message: "Ordered review cannot authorize execution" };
   }
-  if (input.runId.startsWith("pr16_")) {
+  if (nonExecutableRun(input.runId)) {
     return { proceed: false, reason: "gate_unavailable", message: "Paired review cannot execute a step" };
   }
   if (!isStepApprovalGateEnabled() || !stepRequiresApproval(input.config)) {

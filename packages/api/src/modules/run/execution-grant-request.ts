@@ -11,6 +11,7 @@ import { executionGrantEnabled, requestExecutionGrant } from "./execution-grant"
 import { readDispatch, readSettlement } from "./executor-dispatch";
 import { scoped } from "./execution-assignment";
 import { uuidSchema, type Actor } from "./executor-contract";
+import { executionAnchorPrefix } from "./anchor-run";
 
 // BRA-428 MOB-04 c / BRA-235 MOB-02 c: the production caller of
 // requestExecutionGrant. While EXECUTION_GRANTS is on, a dispatched executor
@@ -27,7 +28,7 @@ import { uuidSchema, type Actor } from "./executor-contract";
 // Server-created approval anchor run (the paired grant's approval run). The
 // consume definer needs it WAITING_APPROVAL / NEEDS_APPROVAL, of the executing
 // run's company and pipeline, and never the executing run or a pr16_ run.
-export const anchorPrefix = "pex_";
+export const anchorPrefix = executionAnchorPrefix;
 const anchorTtlMs = 300_000;
 
 const request = z.strictObject({
@@ -89,6 +90,17 @@ export async function requestEffectGrant(req: Request, assignmentId: string): Pr
     const effect = await readSettlement(actor, dispatched.effectId);
     if (!effect || effect.status !== "unknown" || effect.assignmentId !== assignmentId) return null;
     await closeExpiredAnchors(actor);
+    // Cheap refusals before any run row is written: a live grant already
+    // sent for this assignment (read by the pairing role, the only role that
+    // sees paired_approvals) or a used requestId. requestExecutionGrant and
+    // the unique idempotency key recheck both under their own locks.
+    const live = await transaction(async tx => tx.pairedApproval.findFirst({ where: { tenantId: actor.tenantId,
+      localTaskId: assignmentId, revokedAt: null, approval: { tenantId: actor.tenantId, status: { not: "REJECTED" } },
+      OR: [{ expiresAt: { gt: await grantClockIn(tx) } }, { approval: { consumedAt: { not: null } } }] },
+    select: { approvalId: true } })).catch(() => null);
+    const idempotencyKey = "executor-grant:" + actor.userId + ":" + body.requestId;
+    if (live || await scoped(actor.tenantId, tx => tx.run.findFirst({ where: { tenantId: actor.tenantId, idempotencyKey },
+      select: { id: true } }))) return null;
     const anchor = await scoped(actor.tenantId, async tx => {
       const executing = await tx.run.findFirst({ where: { id: effect.runId, tenantId: actor.tenantId,
         ownerUserId: actor.userId, status: "RUNNING" }, select: { workspaceId: true, pipelineId: true } });
@@ -98,7 +110,7 @@ export async function requestEffectGrant(req: Request, assignmentId: string): Pr
         workspaceId: executing.workspaceId, pipelineId: executing.pipelineId, ownerUserId: actor.userId,
         trigger: "manual", status: "WAITING_APPROVAL", state: "NEEDS_APPROVAL", input: {},
         deadline: new Date(now.getTime() + anchorTtlMs),
-        idempotencyKey: "executor-grant:" + actor.userId + ":" + body.requestId }, select: { id: true } });
+        idempotencyKey }, select: { id: true } });
       return { runId: run.id, companyId: executing.workspaceId, pipelineId: executing.pipelineId };
     }).catch(() => null);
     if (!anchor) return null;

@@ -237,6 +237,10 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       const anchor = await db.run.findUniqueOrThrow({ where: { id: bound.runId } });
       expect(anchor).toMatchObject({ status: "WAITING_APPROVAL", state: "NEEDS_APPROVAL", workspaceId: companyId,
         pipelineId, ownerUserId: userId, completedAt: null });
+      // The anchor is never resumed into execution (the runner and transition guard refuse it).
+      const { transitionRun } = await import("../transition");
+      expect(await db.$transaction((tx) => transitionRun(tx, bound.runId, "RESUMING", { tenantId })))
+        .toMatchObject({ ok: false, reason: "illegal_transition" });
       expect(await db.pairedOutbox.findMany({ where: { tenantId }, select: { approvalId: true, deviceId: true, keyId: true } }))
         .toEqual([{ approvalId: out.approvalId, ...phoneA.binding }]);
       // The same request id, or a second grant while this one is live, refuses.

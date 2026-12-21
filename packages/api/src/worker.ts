@@ -41,11 +41,17 @@ process.on("uncaughtException", (err: Error) => {
 // MOB-04 c: with EXECUTION_GRANTS on, computer-step results bind only through
 // the pairing executor; configure it before taking jobs or do not start.
 bootstrapWorkerPairing().then(() => {
-  runStandaloneWorker(shutdownTelemetry, startupSchedulePolicy());
+  try {
+    runStandaloneWorker(shutdownTelemetry, startupSchedulePolicy());
+  } catch (err) {
+    // Same outcome as a synchronous startup throw before: log and exit 1.
+    process.emit("uncaughtException", err as Error);
+    return;
+  }
   logger.info("Run worker process started");
-}, (err: unknown) => {
-  // Never log the error itself: it may carry a DSN.
-  logger.fatal({ reason: err instanceof Error ? err.message : "unknown" }, "Run worker refused to start");
+}, () => {
+  // Never log the error or its message: a connection error may carry a host or user.
+  logger.fatal("Run worker refused to start (execution grants need the pairing executor)");
   process.exitCode = 1;
   setTimeout(() => process.exit(1), 1000).unref();
 });
