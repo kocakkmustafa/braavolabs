@@ -79,7 +79,9 @@ describe("index.ts mount order", () => {
     // 52 → 53: BRA-053 Slack customer OAuth.
     // 53 → 54: BRA-532 knowledge selection bridge at `/memory` (before memoryRouter, 404 while KNOWLEDGE_SELECTION is off).
     // 54 → 55: BRA-428 G21 executor transport `/executor/v1` (404 while EXECUTOR_CONTRACT is off).
-    expect(mounts().length).toBe(56);
+    // 55 → 56: BRA-424 KOD-09 coding completion receipt `/coding-completions/v1` (404 while CODING_COMPLETION_RECEIPTS is off).
+    // 56 → 57: BIL-05 approval frames `/approval-frames/v1` (404 while APPROVAL_FRAMES is off).
+    expect(mounts().length).toBe(57);
   });
 
   it("mounts /bench/compare before the public /bench router (BRA-P1-05-N1)", () => {

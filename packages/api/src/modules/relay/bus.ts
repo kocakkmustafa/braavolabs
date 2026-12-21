@@ -36,6 +36,7 @@ import {
   type ControlCommand,
   type ControlCommandMessage,
 } from "./protocol";
+import type { SealedDirection, SealedInput } from "./sealed";
 
 const BUFFER_MAX = 250;
 const TTL_SECONDS = 3600;
@@ -159,7 +160,7 @@ const BUFFER_AND_PUBLISH = `
 `;
 
 async function publishFrame(session: SessionRecord, direction: "commands" | "events",
-  redacted: ControlCommand | SessionEventInput, hostEnd = false): Promise<void> {
+  redacted: ControlCommand | SessionEventInput | SealedInput, hostEnd = false): Promise<void> {
   const { tenantId, sessionId, userId } = session;
   const proposed = nextSequence(session, direction);
   const payload = JSON.stringify({ ...redacted, sessionId, ts: new Date().toISOString() });
@@ -201,6 +202,24 @@ export async function publishControlCommand(session: SessionRecord, cmd: Control
       { sessionId, tenantId, type: cmd.type, err },
       "Relay command delivery could not be confirmed",
     );
+    return false;
+  }
+}
+
+/**
+ * ONY-15: buffer and publish an end-to-end sealed frame exactly as the client
+ * sent it. No redaction, decoding or parsing of the ciphertext: the relay
+ * cannot read it and must not alter it. A sealed frame is never terminal
+ * (a Stop stays a cleartext `kill`). Reports delivery like
+ * publishControlCommand; never throws.
+ */
+export async function publishSealedFrame(session: SessionRecord, direction: SealedDirection, frame: SealedInput): Promise<boolean> {
+  const { sessionId, tenantId } = session;
+  try {
+    await publishFrame(session, direction, frame);
+    return true;
+  } catch (err) {
+    logger.warn({ sessionId, tenantId, direction, type: frame.type, err }, "Relay sealed frame delivery could not be confirmed");
     return false;
   }
 }

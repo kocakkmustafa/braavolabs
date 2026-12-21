@@ -192,7 +192,8 @@ d("BRA-227 PR-4b: the four paid tools, end to end", () => {
       expect(fetchCalls).toHaveLength(0);
       const card = await db.approval.findUniqueOrThrow({ where: { id: approvalId, tenantId: seed.tenantId } });
       expect(Number(card.amountUsd)).toBeGreaterThan(0);
-      expect(card.metadata).toMatchObject({ toolName: n, moneyTouching: true });
+      // ONY-07: the card names the step whose persisted agent asked (approval/pending-advisory.ts).
+      expect(card.metadata).toMatchObject({ toolName: n, moneyTouching: true, paidAgentStep: r.stepId });
 
       const one = await replay(r, approvalId, n);
       expect(one.outcomes[0].state).toBe("RAN");

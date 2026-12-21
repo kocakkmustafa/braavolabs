@@ -6,6 +6,7 @@ import { effectiveAutonomy } from "../company/team-defaults";
  */
 
 import { pinN8n } from "../external/n8n-approval";
+import { retryStopEnabled } from "../external/adapters/types";
 import { allowedTarget, controlInput, usesWebhook } from "../external/webhook";
 import { prisma, tenantTx } from "../../lib/db";
 import { mcpRestriction, type McpRestrictions } from "./tool-policy-config";
@@ -889,12 +890,14 @@ export async function executeTool(
     const connectionId = typeof ci.connectionId === "string" ? ci.connectionId : "";
     const action = typeof ci.action === "string" ? ci.action.toUpperCase() : "";
     const targetId = typeof ci.targetId === "string" ? ci.targetId : "";
-    if (!connectionId || !["TRIGGER", "PAUSE", "RESUME"].includes(action) || !targetId) {
+    // OTO-03: RETRY and STOP (one execution) exist only while EXTERNAL_RETRY_STOP is ON.
+    const actions = retryStopEnabled() ? ["TRIGGER", "PAUSE", "RESUME", "RETRY", "STOP"] : ["TRIGGER", "PAUSE", "RESUME"];
+    if (!connectionId || !actions.includes(action) || !targetId) {
       return {
         output: null,
         status: "FAILED",
         durationMs: Date.now() - start,
-        error: "external_control needs connectionId, action (TRIGGER|PAUSE|RESUME) and targetId",
+        error: `external_control needs connectionId, action (${actions.join("|")}) and targetId`,
       };
     }
     // connectionId was already tenant-validated by the secondary-id guard; load
@@ -913,6 +916,10 @@ export async function executeTool(
     }
     if (!allowedTarget(conn, action, targetId)) {
       return { output: null, status: "FAILED", durationMs: Date.now() - start, error: "Invalid control target" };
+    }
+    const execution = action === "RETRY" || action === "STOP";
+    if (execution && conn.platform !== "N8N") {
+      return { output: null, status: "FAILED", durationMs: Date.now() - start, error: `${conn.platform} does not support ${action}` };
     }
     const approvalId = randomUUID();
     const n8n = conn.platform === "N8N" ? await pinN8n(conn, {
@@ -934,7 +941,9 @@ export async function executeTool(
         type: "EXTERNAL_CONTROL",
         description: description.slice(0, 2000),
         // BRA-UX-API-01c: riskLevel registry meta'sından; TRIGGER geri alınamaz, PAUSE/RESUME birbirinin tersi.
-        metadata: { toolName, ...(n8n ? { n8n } : {}), connectionId, action, targetId, riskLevel: meta.riskLevel, reversible: action !== "TRIGGER" } as any,
+        metadata: { toolName, ...(n8n ? { n8n } : {}), connectionId, action, targetId, riskLevel: meta.riskLevel, reversible: action === "PAUSE" || action === "RESUME",
+          // OTO-03: STOP ends an in-flight execution; its decision needs a written reason.
+          ...(action === "STOP" ? { destructive: true } : {}) } as any,
         status: "PENDING",
       },
     });
@@ -1309,6 +1318,8 @@ export async function executeTool(
             autonomy,
             // BRA-111 P2: lets the hierarchical runner find the decisions of ITS delegation on resume.
             ...(context.hierarchical && context.runStepId ? { runStepId: context.runStepId } : {}),
+            // ONY-07: the step whose persisted agent asked for this paid call (read only by approval/pending-advisory.ts).
+            ...(paidTool && !context.hierarchical && context.runStepId ? { paidAgentStep: context.runStepId } : {}),
             riskLevel: meta?.riskLevel,
             ...(money ? { reversible: false } : {}),
           } as any,

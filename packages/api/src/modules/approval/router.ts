@@ -361,6 +361,10 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
     const external = approval.type === "EXTERNAL_CONTROL" && decision === "APPROVED";
     if (review && note?.trim()) throw new AppError(400, "Use reason for a control decision");
     if (review && !external) throw new AppError(409, "Control changed");
+    // OTO-03: stopping a live execution is destructive; approving it needs a written reason.
+    if (external && prevMeta.action === "STOP" && !auditReason) {
+      throw new AppError(400, "A reason is required to stop an execution");
+    }
     const companyId = approval.run.pipeline.company.id;
     const actor = req.auth!;
     const checkControl = async (conn: import("@prisma/client").ExternalConnection) => {
@@ -557,7 +561,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
           ? (approval.metadata as Record<string, unknown>)
           : {};
       const connectionId = typeof meta.connectionId === "string" ? meta.connectionId : "";
-      const action = (typeof meta.action === "string" ? meta.action : "") as "TRIGGER" | "PAUSE" | "RESUME";
+      const action = (typeof meta.action === "string" ? meta.action : "") as "TRIGGER" | "PAUSE" | "RESUME" | "RETRY" | "STOP";
       const targetId = typeof meta.targetId === "string" ? meta.targetId : "";
       let resultText: string;
       try {
