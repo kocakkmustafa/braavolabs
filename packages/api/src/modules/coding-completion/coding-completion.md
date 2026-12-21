@@ -3,9 +3,13 @@
 Internal and OFF. Mounted at `/api/v1/coding-completions/v1`, 404 unless the
 executor contract flags (`RUN_EXECUTION_HOST`, `COMPUTER_ASSIGNMENTS`,
 `EXECUTOR_CONTRACT`) and `CODING_COMPLETION_RECEIPTS` are each literally
-`true` **and** a store is configured. No store is configured on main: the
-tables and the once-only function are a pending shared-schema request
-(side-notes `KOD-09-schema-request.md`). Synthetic tests only.
+`true`. The store is `prisma-store.ts` over schema batch 2 (migration
+`20261221100000_coding_completion_receipts`: table
+`coding_completion_attestations`, definers `attest_coding_completion` and
+`consume_coding_completion`; the runtime role reads the table under the
+tenant policy and writes it only through the definers, guarded by
+`guard_coding_completion`). Tests may configure another store. Synthetic
+tests only.
 
 ## What it serves
 
@@ -70,16 +74,16 @@ ambiguous reply.
 - `contract.ts`: kinds, key, schemas, signing statements.
 - `service.ts`: `attestCompletion`, `lookupCompletion`, `deliverCompletion`
   over the injected `CodingCompletionStore`; `configureCodingCompletionStore`.
-- `router.ts`: transport; generic 409, `Cache-Control: private, no-store`.
+- `router.ts`: transport; generic 409, `Cache-Control: private, no-store`;
+  default store is the configured one, else the database store.
+- `prisma-store.ts`: the database store; each method one tenant-bound
+  transaction, refusals are null.
+- `__tests__/prisma-store.db.test.ts`: real Postgres as the owner and the
+  restricted `aicos_app` role.
 - `__tests__/memory-store.ts`: test-only reference store.
 
 ## Open
 
-- Shared schema (`KOD-09-schema-request.md`): table
-  `coding_completion_attestations`, definer `consume_coding_completion`,
-  RLS, grants, allowlist, catalog test. Then a Prisma store and
-  `configureCodingCompletionStore` at boot, plus a PG18 test as owner and
-  `aicos_app`.
 - CLI: bind `CompletionAuthority` to these routes (sign with the executor
   key, attest after durable local closure), flag OFF.
 - The server attests the enrolled computer's signed statement, not the work.

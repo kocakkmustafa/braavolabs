@@ -1,5 +1,11 @@
 [
   {
+    "file": "packages/api/src/modules/coding-completion/prisma-store.ts",
+    "kind": "queryRaw",
+    "count": 2,
+    "reason": "KOD-09 tenant transaction only. Calls the SECURITY DEFINER functions attest_coding_completion and consume_coding_completion (schema batch 2), which lock the live executor key and the attestation and write once. Bound tenant, actor, run, attempt, computer, key, receipt and ttl only."
+  },
+  {
     "file": "packages/api/src/modules/company/team-defaults.ts",
     "kind": "queryRaw",
     "count": 2,
