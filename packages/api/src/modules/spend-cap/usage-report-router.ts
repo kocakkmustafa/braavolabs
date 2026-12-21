@@ -18,7 +18,8 @@ usageReportRouter.use((_req, res, next) => {
   if (process.env.PROVIDER_SPEND_CAP !== "true") { res.sendStatus(404); return; }
   next();
 });
-usageReportRouter.use(authMiddleware, requirePermission("billing:budget"));
+usageReportRouter.use(authMiddleware);
+usageReportRouter.use(requirePermission("billing:budget"));
 
 usageReportRouter.post("/usage-reports", async (req, res, next) => {
   try {
