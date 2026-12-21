@@ -86,7 +86,8 @@ describe("index.ts mount order", () => {
     // 59 → 60: BRA-483 ENT-03 skill install issuer `/skill-install/v1` (404 while SKILL_INSTALL_AUTHORITY is off).
     // 60 → 61: MAL-01 b client usage reports `/spend` (usageReportRouter, 404 while PROVIDER_SPEND_CAP is off, ADMIN).
     // 61 → 62: MOB-12 Watch decisions `/watch-decisions/v1` (404 while WATCH_DECISIONS is off).
-    expect(mounts().length).toBe(62);
+    // 62 → 63: BRA-474 ONY-06 c site permissions `/site-permissions/v1` (404 while EXECUTOR_CONTRACT or EXACT_ACTION_APPROVAL is off).
+    expect(mounts().length).toBe(63);
   });
 
   it("mounts /bench/compare before the public /bench router (BRA-P1-05-N1)", () => {
