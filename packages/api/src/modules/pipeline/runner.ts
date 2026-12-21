@@ -1425,9 +1425,23 @@ export async function processScheduledTick(
   }
 
   const scope = { tenantId: pipeline.company.tenantId, companyId: pipeline.companyId, pipelineId };
+  // SOH-09: a digest pipeline's frequency and cost are bound to the shared
+  // limit before the schedule lock, quota or run. It reads in its own
+  // tenant-bound transaction (spend holds are tenant-only) and never holds a
+  // second connection under the lock. Two ticks of one pipeline stay apart by
+  // the slot claim and the overlap guards (the locked one below included).
+  const digest = await admitDigest(scope);
+  if (digest.kind === "skip") {
+    logger.info({ pipelineId, reason: digest.reason, slotMs }, "Scheduled digest skipped — frequency or shared limit");
+    await logTickSkip(scope.tenantId, pipelineId, digest.reason, { slotMs, ...digest.details });
+    return;
+  }
   const data = {
     pipelineId, trigger: "scheduled", status: "PENDING" as const, input: {},
     tenantId: scope.tenantId, workspaceId: scope.companyId,
+    // Model-spend allowance only: a job budget bounds model calls (MAL-01) and
+    // never unlocks paid tools, which still need a run budget.
+    ...(digest.kind === "admit" && digest.jobBudget ? { jobBudget: digest.jobBudget } : {}),
   };
   // Configured workers lock and recheck before admission. The quota claim
   // and run insert roll back together. Redis is never called under this lock.
@@ -1445,34 +1459,16 @@ export async function processScheduledTick(
       select: { id: true },
     });
     if (overlap || await reconcileSchedule(tx, scope, policy)) return null;
-    // SOH-09: a digest pipeline's frequency and cost are bound to the shared
-    // limit before quota or run (the skip is logged after commit, outside the lock).
-    // Read in its own tenant-bound transaction (spend holds are tenant-only).
-    const digest = await admitDigest(scope);
-    if (digest.kind === "skip") return { skip: digest };
-    const budget = digest.kind === "admit" && digest.budgetUsd !== null ? { budgetUsd: digest.budgetUsd } : {};
     const claim = await claimQuota(scope.tenantId, "runs", tx);
-    return { claim, run: claim.claimed ? await tx.run.create({ data: { ...data, ...budget } }) : null };
+    return { claim, run: claim.claimed ? await tx.run.create({ data }) : null };
   // Read the latest policy after acquiring the lock. Distinct pipelines can
   // safely serialize on the meter UPSERT without losing a claimed tick.
   }, { isolationLevel: "ReadCommitted" }) : await (async () => {
     if (policy && await stopForScheduledFailures(scope, policy)) return null;
-    // SOH-09: same digest gate. Without the schedule lock, the slot claim and
-    // the overlap guard above keep two ticks of one pipeline apart.
-    const digest = await admitDigest(scope);
-    if (digest.kind === "skip") return { skip: digest };
-    const budget = digest.kind === "admit" && digest.budgetUsd !== null ? { budgetUsd: digest.budgetUsd } : {};
     const claim = await claimQuota(scope.tenantId, "runs");
-    return { claim, run: claim.claimed ? await prisma.run.create({ data: { ...data, ...budget } }) : null };
+    return { claim, run: claim.claimed ? await prisma.run.create({ data }) : null };
   })();
   if (!admitted) return;
-  if ("skip" in admitted && admitted.skip) {
-    const { reason, details } = admitted.skip;
-    logger.info({ pipelineId, reason, slotMs }, "Scheduled digest skipped — frequency or shared limit");
-    await logTickSkip(scope.tenantId, pipelineId, reason, { slotMs, ...details });
-    return;
-  }
-  if (!("claim" in admitted) || !admitted.claim) return;
   const { claim, run } = admitted;
   if (!run) {
     logger.warn(

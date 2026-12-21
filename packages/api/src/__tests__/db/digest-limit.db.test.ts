@@ -58,14 +58,14 @@ describe.skipIf(!hasTestDb)("SOH-09 digest admission on PostgreSQL", () => {
 
   it("one digest per pipeline per 22 h, from durable run rows", async () => {
     const s = await seed("freq");
-    expect(await decide(s)).toEqual({ kind: "admit", budgetUsd: null });
+    expect(await decide(s)).toEqual({ kind: "admit", jobBudget: null });
     await scheduledRun(s, s.pipelineId, new Date(Date.now() - 21 * 3600_000));
     expect(await decide(s)).toMatchObject({ kind: "skip", reason: "digest_frequency" });
     // A manual run does not consume the digest slot; a run 23 h ago is outside the gap.
     const t = await seed("freq-old");
     await scheduledRun(t, t.pipelineId, new Date(Date.now() - 23 * 3600_000));
     await db.run.create({ data: { id: randomUUID(), pipelineId: t.pipelineId, tenantId: t.tenantId, workspaceId: t.companyId, status: "COMPLETED", trigger: "manual" } });
-    expect(await decide(t)).toEqual({ kind: "admit", budgetUsd: null });
+    expect(await decide(t)).toEqual({ kind: "admit", jobBudget: null });
   });
 
   it("company daily cap across its digest pipelines", async () => {
@@ -87,7 +87,7 @@ describe.skipIf(!hasTestDb)("SOH-09 digest admission on PostgreSQL", () => {
     await hold(s, "settled", 1_000_000n);
     await hold(s, "open", 500_000n);
     // project 3 - 1.5 = 1.5 is the smallest room (digest ceiling 4, company 3.5, tenant 8.5)
-    expect(await decide(s)).toEqual({ kind: "admit", budgetUsd: "1.500000" });
+    expect(await decide(s)).toEqual({ kind: "admit", jobBudget: { maxUsd: 1.5 } });
   });
 
   it("fails closed on a project budget stored without its audited setter", async () => {
@@ -116,6 +116,6 @@ describe.skipIf(!hasTestDb)("SOH-09 digest admission on PostgreSQL", () => {
     await db.tenant.update({ where: { id: a.tenantId }, data: { monthlyBudgetUsd: "2.00" } });
     await hold(b, "settled", 5_000_000n);
     await scheduledRun(b, b.pipelineId, new Date(), "5.000000");
-    expect(await decide(a)).toEqual({ kind: "admit", budgetUsd: "2.000000" });
+    expect(await decide(a)).toEqual({ kind: "admit", jobBudget: { maxUsd: 2.0 } });
   });
 });

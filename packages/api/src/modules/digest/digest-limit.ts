@@ -6,9 +6,10 @@
 // digest is admitted at most once per pipeline per DIGEST_MIN_GAP_MS and at
 // most DIGEST_COMPANY_DAILY times per company per day, and only while every
 // customer monthly limit that applies (tenant, company, authorized project)
-// still has room. The admitted run carries a task budget equal to the smallest
-// remaining room (and the digest's own ceiling), so MAL-01 holds stop the
-// digest there instead of letting it spend into the shared limit. Unreadable
+// still has room. The admitted run carries a job budget (maxUsd) equal to the
+// smallest remaining room and the digest's own ceiling, so MAL-01 holds and
+// the job-budget governance stop the digest's model spend there. A job budget
+// never unlocks paid tools (those need Run.budgetUsd, left unset). Unreadable
 // or malformed limit data skips the digest (fail closed). The platform route
 // stays refused by MAL-01 whatever this returns.
 import type { Prisma } from "@prisma/client";
@@ -27,8 +28,6 @@ export const DIGEST_COMPANY_DAILY = 3;
 export const DAY_MS = 24 * 3600_000;
 /** Company pipelines read to find digest pipelines; more counts as unreadable. */
 export const DIGEST_PIPELINE_READ_CAP = 500;
-/** Run.budgetUsd is Decimal(10, 6); a larger room is narrowed to this (never widened). */
-export const RUN_BUDGET_MAX_MICROS = 9_999_999_999n;
 
 export type DigestConfig = { maxCostMicros: bigint | null };
 
@@ -42,7 +41,7 @@ export type DigestSkipReason =
 export type DigestAdmission =
   | { kind: "not-digest" }
   | { kind: "skip"; reason: DigestSkipReason; details: Record<string, unknown> }
-  | { kind: "admit"; budgetUsd: string | null };
+  | { kind: "admit"; jobBudget: { maxUsd: number } | null };
 
 function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
@@ -76,12 +75,9 @@ export function decimalMicros(value: unknown): bigint | null | false {
   return BigInt(whole) * 1_000_000n + BigInt(fraction.padEnd(6, "0"));
 }
 
-/** Micro-USD as a Decimal(10, 6) string for Run.budgetUsd. */
-export function microsToBudgetUsd(micros: bigint): string {
-  const bounded = micros > RUN_BUDGET_MAX_MICROS ? RUN_BUDGET_MAX_MICROS : micros < 0n ? 0n : micros;
-  const whole = bounded / 1_000_000n;
-  const fraction = (bounded % 1_000_000n).toString().padStart(6, "0");
-  return `${whole}.${fraction}`;
+/** Micro-USD to the job budget's dollars, rounded DOWN to the micro (never widened). */
+export function microsToUsd(micros: bigint): number {
+  return Number(micros < 0n ? 0n : micros) / 1_000_000;
 }
 
 /** Smallest of the set values; `null` when none is set. Pure. */
@@ -109,25 +105,26 @@ async function used(tx: Tx, scope: Scope, level: "tenant" | "company" | "project
   const settled = await tx.spendHold.aggregate({
     where: { ...holdWhere, state: "settled", closedAt: { gte: start } }, _sum: { actual: true },
   });
-  const runs = await tx.run.aggregate({
-    where: {
-      tenantId, createdAt: { gte: start },
-      pipeline: { company: { tenantId }, ...(level === "company" ? { companyId } : {}) },
-      ...(level === "project" ? { pipelineId } : {}),
-    },
-    _sum: { costUsd: true },
-  });
-  const legacy = decimalMicros(runs._sum.costUsd);
-  if (legacy === false) return false;
-  const holds = (open._sum.maximum ?? 0n) + (settled._sum.actual ?? 0n);
-  const recorded = legacy ?? 0n;
-  return holds > recorded ? holds : recorded;
+  // Same population as the provider authority's legacy ledger: runs created
+  // this month, filtered through the pipeline's company (Run.tenantId may be null).
+  const runFilter = {
+    createdAt: { gte: start },
+    pipeline: { company: { tenantId }, ...(level === "company" ? { companyId } : {}) },
+    ...(level === "project" ? { pipelineId } : {}),
+  };
+  const runs = decimalMicros((await tx.run.aggregate({ where: runFilter, _sum: { costUsd: true } }))._sum.costUsd);
+  const steps = decimalMicros((await tx.runStep.aggregate({ where: { run: runFilter }, _sum: { costUsd: true } }))._sum.costUsd);
+  if (runs === false || steps === false) return false;
+  // Posted spend is the largest of the settled holds and the recorded run and
+  // step costs (they overlap, never added); open holds' worst case comes on top.
+  const posted = [settled._sum.actual ?? 0n, runs ?? 0n, steps ?? 0n].reduce((a, b) => (b > a ? b : a), 0n);
+  return posted + (open._sum.maximum ?? 0n);
 }
 
 /**
  * Decide a scheduled tick of `scope.pipelineId` against the digest limits.
- * Run inside the admission transaction (under the schedule lock where the
- * schedule policy is on), before the quota claim and run insert. Never calls
+ * Called through `admitDigest` before the schedule lock, quota claim and run
+ * insert, in its own tenant-bound read transaction. Never calls
  * Redis or a provider.
  */
 export async function digestAdmission(tx: Tx, scope: Scope, now: Date = new Date()): Promise<DigestAdmission> {
@@ -144,7 +141,7 @@ export async function digestAdmission(tx: Tx, scope: Scope, now: Date = new Date
   // Frequency: one digest per pipeline per gap, counted from durable run rows.
   const since = new Date(now.getTime() - DIGEST_MIN_GAP_MS);
   const last = await tx.run.findFirst({
-    where: { tenantId, pipelineId, trigger: "scheduled", createdAt: { gte: since } },
+    where: { pipelineId, pipeline: { company: { tenantId } }, trigger: "scheduled", createdAt: { gte: since } },
     orderBy: { createdAt: "desc" }, select: { id: true, createdAt: true },
   });
   if (last) {
@@ -161,7 +158,8 @@ export async function digestAdmission(tx: Tx, scope: Scope, now: Date = new Date
   // A malformed marker still counts: it is a digest that was refused, not a free slot.
   const digestIds = pipelines.filter(p => parseDigestConfig(p.config) !== null).map(p => p.id);
   const today = await tx.run.count({
-    where: { tenantId, pipelineId: { in: digestIds }, trigger: "scheduled", createdAt: { gte: new Date(now.getTime() - DAY_MS) } },
+    where: { pipelineId: { in: digestIds }, pipeline: { company: { tenantId } }, trigger: "scheduled",
+      createdAt: { gte: new Date(now.getTime() - DAY_MS) } },
   });
   if (today >= DIGEST_COMPANY_DAILY) {
     return { kind: "skip", reason: "digest_company_cap", details: { admittedToday: today, cap: DIGEST_COMPANY_DAILY } };
@@ -197,7 +195,7 @@ export async function digestAdmission(tx: Tx, scope: Scope, now: Date = new Date
   }
   const cap = smallest([digest.maxCostMicros, room.tenant ?? null, room.company ?? null, room.project ?? null]);
   if (cap !== null && cap <= 0n) return { kind: "skip", reason: "digest_budget_exhausted", details: { level: "digest" } };
-  return { kind: "admit", budgetUsd: cap === null ? null : microsToBudgetUsd(cap) };
+  return { kind: "admit", jobBudget: cap === null ? null : { maxUsd: microsToUsd(cap) } };
 }
 
 /**

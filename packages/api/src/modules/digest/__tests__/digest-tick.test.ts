@@ -53,15 +53,17 @@ describe("scheduled tick with the SOH-09 digest gate", () => {
     expect(JSON.stringify(row?.data)).toContain("digest_budget_exhausted");
   });
 
-  it("an admitted digest run carries the bounded task budget", async () => {
-    admission.mockResolvedValue({ kind: "admit", budgetUsd: "0.200000" });
+  it("an admitted digest run carries the bounded job budget, never a run budget (paid tools stay refused)", async () => {
+    admission.mockResolvedValue({ kind: "admit", jobBudget: { maxUsd: 0.2 } });
     await processScheduledTick(job);
     expect(claimQuotaMock).toHaveBeenCalledTimes(1);
-    expect(prismaMock.run.create.mock.calls[0][0].data).toMatchObject({ pipelineId: "pipe-1", trigger: "scheduled", budgetUsd: "0.200000" });
+    const data = prismaMock.run.create.mock.calls[0][0].data;
+    expect(data).toMatchObject({ pipelineId: "pipe-1", trigger: "scheduled", jobBudget: { maxUsd: 0.2 } });
+    expect(data).not.toHaveProperty("budgetUsd");
   });
 
   it("a non-digest or unbounded digest run is created exactly as before", async () => {
-    for (const result of [{ kind: "not-digest" }, { kind: "admit", budgetUsd: null }]) {
+    for (const result of [{ kind: "not-digest" }, { kind: "admit", jobBudget: null }]) {
       vi.clearAllMocks();
       redisMock.set.mockResolvedValue("OK");
       admission.mockResolvedValue(result);
@@ -69,6 +71,7 @@ describe("scheduled tick with the SOH-09 digest gate", () => {
       claimQuotaMock.mockResolvedValue({ claimed: true, value: 1, limit: 100 });
       await processScheduledTick({ ...job as object, timestamp: Math.random() * 1e9 } as never);
       expect(prismaMock.run.create.mock.calls[0][0].data).not.toHaveProperty("budgetUsd");
+      expect(prismaMock.run.create.mock.calls[0][0].data).not.toHaveProperty("jobBudget");
     }
   });
 });
