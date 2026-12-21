@@ -83,7 +83,8 @@ describe("index.ts mount order", () => {
     // 56 → 57: BIL-05 approval frames `/approval-frames/v1` (404 while APPROVAL_FRAMES is off).
     // 57 → 58: AJS-03 b agent budget setter `/agents` (agentBudgetRouter, PATCH /:id/budget, ADMIN+).
     // 58 → 59: EKP-03 member's own provider keys `/member-provider-keys` (404 while MEMBER_PROVIDER_KEYS is off).
-    expect(mounts().length).toBe(59);
+    // 59 → 60: MOB-12 Watch decisions `/watch-decisions/v1` (404 while WATCH_DECISIONS is off).
+    expect(mounts().length).toBe(60);
   });
 
   it("mounts /bench/compare before the public /bench router (BRA-P1-05-N1)", () => {
