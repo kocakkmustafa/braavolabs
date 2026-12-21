@@ -42,6 +42,9 @@ describe("lateThreshold", () => {
     expect(lateThreshold(60, { EXTERNAL_HEALTH_LATE_AFTER_SEC: "3600" })).toEqual({ seconds: 3600, source: "env" });
     expect(lateThreshold(60, { EXTERNAL_HEALTH_LATE_AFTER_SEC: "1" }).seconds).toBe(MIN_LATE_AFTER_SEC);
     expect(lateThreshold(60, { EXTERNAL_HEALTH_LATE_AFTER_SEC: "999999999" }).seconds).toBe(MAX_LATE_AFTER_SEC);
+    expect(lateThreshold(60, { EXTERNAL_HEALTH_LATE_AFTER_SEC: "9".repeat(400) })).toEqual({
+      seconds: MAX_LATE_AFTER_SEC, source: "env",
+    });
     expect(lateThreshold(60, { EXTERNAL_HEALTH_LATE_AFTER_SEC: "99999999999999999999" })).toEqual({
       seconds: MAX_LATE_AFTER_SEC, source: "env",
     });
