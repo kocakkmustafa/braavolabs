@@ -214,6 +214,12 @@ services:
       AUTH_COOKIE_MODE: ${AUTH_COOKIE_MODE:-false}
       JOB_STATE_DUAL_WRITE: ${JOB_STATE_DUAL_WRITE:-false}
       RLS_BIND_SYSTEM_SCOPE: ${RLS_BIND_SYSTEM_SCOPE:-false}
+      # OTO-09 trigger origin gate and ENT-07 per-source intake authority (SOURCE_INTAKE_AUTH
+      # acts only with the gate on). Only the API serves /hooks; the worker does not read them.
+      # Both stay OFF until release preparation: read docs/ent-07-activation.md before
+      # setting either in the host .env.
+      TRIGGER_ORIGIN_GATE: ${TRIGGER_ORIGIN_GATE:-false}
+      SOURCE_INTAKE_AUTH: ${SOURCE_INTAKE_AUTH:-false}
       # Secret pass-through only (value lives in the host .env); empty = probe key off.
       HEALTH_PROBE_KEY: ${HEALTH_PROBE_KEY:-}
       # Outbound legal configuration (founder-approved 2026-11-23; non-secret).
