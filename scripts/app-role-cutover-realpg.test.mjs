@@ -34,6 +34,8 @@ test("workflow: dispatch only, approved_sha, modes check|apply|rollback, main on
   assert.doesNotMatch(WORKFLOW, /^\s+(push|pull_request|pull_request_target|schedule|workflow_run|release):/m);
   assert.match(WORKFLOW, /approved_sha:\n\s+description:[^\n]*\n\s+required: true\n\s+type: string/);
   assert.match(WORKFLOW, /default: check\n\s+type: choice\n\s+options:\n\s+- check\n\s+- apply\n\s+- rollback\n/);
+  assert.match(WORKFLOW, /max_dump_age_hours:\n\s+description:[^\n]*\n\s+required: true\n\s+default: '12'\n\s+type: choice\n\s+options:\n\s+- '12'\n\s+- '24'\n\s+- '48'\n/);
+  assert.match(WORKFLOW, /\[\[ "\$MAX_DUMP_AGE_HOURS" =~ \^\(12\|24\|48\)\$ \]\]/);
   assert.match(WORKFLOW, /if: github\.ref == 'refs\/heads\/main'/);
   assert.match(WORKFLOW, /environment: production/);
   assert.match(WORKFLOW, /permissions:\n  contents: read\n/);
@@ -216,8 +218,8 @@ const releaseFiles = () => `${root}/releases/${RELEASE}/input/ENV/compose.prod.y
 const startApi = (files = releaseFiles()) => spawnSync(join(binDir, "docker"), ["compose", "--env-file", envFile, ...files.split(",").flatMap((f) => ["-f", f]), "up"], { env: fakeEnv(), encoding: "utf8" });
 const composeCalls = () => (existsSync(join(root, "compose-calls")) ? readFileSync(join(root, "compose-calls"), "utf8").split("\n").filter(Boolean) : []);
 const b64 = (s) => Buffer.from(s).toString("base64");
-function run(mode, extraEnv = {}) {
-  const r = spawnSync("bash", ["-s", "--", mode], {
+function run(mode, extraEnv = {}, maxDumpAgeH) {
+  const r = spawnSync("bash", ["-s", "--", mode, ...(maxDumpAgeH === undefined ? [] : [maxDumpAgeH])], {
     input: `VERIFY_SQL_B64=${b64(VERIFY_SQL)}\nEXPECTED_B64=${b64(EXPECTED)}\n` + SCRIPT, encoding: "utf8", timeout: 120_000, env: { ...fakeEnv(), ...extraEnv },
   });
   const lines = r.stdout.split("\n").filter(Boolean);
@@ -321,9 +323,34 @@ test("real PG: busy deploy lock, stale dump, BRA-359 rolled back each stop befor
   r = run("apply");
   rmSync(join(root, "dump-mtime"));
   assert.equal(r.get("not_run_reason"), "dump-not-fresh");
+  assert.equal(r.get("max_dump_age_hours"), "12", "default limit 12 h");
   assert.equal(role(), "false/false");
   assert.equal(readFileSync(envFile, "utf8"), ENV_BASE);
   assert.equal(readdirSync(join(root, "app")).filter((f) => f.startsWith(".env.before-bra174-")).length, copiesBefore, "no new copy");
+  writeFileSync(join(root, "dump-mtime"), String(Math.floor(Date.now() / 1000) - 30 * 3600));
+  r = run("apply", {}, "24");
+  assert.equal(r.get("not_run_reason"), "dump-not-fresh", "30 h is older than an explicit 24 h limit");
+  assert.equal(r.get("max_dump_age_hours"), "24");
+  for (const bad of ["0", "49", "100", "12a", "-1", "007"]) {
+    r = run("apply", {}, bad);
+    assert.equal(r.status, 10, bad);
+    assert.equal(r.get("not_run_reason"), "bad-max-dump-age", JSON.stringify(bad));
+  }
+  assert.equal(role(), "false/false");
+  assert.equal(readFileSync(envFile, "utf8"), ENV_BASE);
+  // a 13 h old dump passes with max_dump_age_hours=24: the switch runs (and is rolled back by mode rollback)
+  writeFileSync(join(root, "dump-mtime"), String(Math.floor(Date.now() / 1000) - 13 * 3600));
+  r = run("apply", {}, "24");
+  rmSync(join(root, "dump-mtime"));
+  assert.equal(r.status, 0, r.stdout);
+  assert.equal(r.get("result"), "PASS");
+  assert.equal(r.get("newest_dump_age_hours"), "13");
+  assert.equal(apiUser(), "aicos_app");
+  r = run("rollback");
+  assert.equal(r.status, 0, r.stdout);
+  assert.equal(apiUser(), "aicos");
+  assert.equal(role(), "false/false");
+  assert.equal(readFileSync(envFile, "utf8"), ENV_BASE);
   sql(ROLLBACK.replace("SET LOCAL lock_timeout = '5s';", ""));
   r = run("apply");
   assert.equal(r.get("not_run_reason"), "bra-359-not-live");
