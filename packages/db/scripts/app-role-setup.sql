@@ -130,3 +130,17 @@ BEGIN
     GRANT EXECUTE ON FUNCTION public.consume_coding_completion(text,text,text,text,text,uuid,text) TO aicos_app;
   END IF;
 END $$;
+
+-- Schema batch 3 (ENT-03): the runtime role issues and spends skill install approvals only
+-- through the two definers. The table keeps the blanket DML grant above (app-role-verify
+-- expects it on every table); its guard trigger refuses every write whose current_user is not
+-- the table owner.
+DO $$
+BEGIN
+  IF to_regprocedure('public.issue_skill_install_approval(text,text,text,text,text,text,text,text,integer)') IS NOT NULL THEN
+    GRANT EXECUTE ON FUNCTION public.issue_skill_install_approval(text,text,text,text,text,text,text,text,integer) TO aicos_app;
+  END IF;
+  IF to_regprocedure('public.consume_skill_install_approval(text,text,text,text)') IS NOT NULL THEN
+    GRANT EXECUTE ON FUNCTION public.consume_skill_install_approval(text,text,text,text) TO aicos_app;
+  END IF;
+END $$;
