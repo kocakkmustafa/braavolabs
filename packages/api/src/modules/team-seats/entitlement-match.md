@@ -35,7 +35,10 @@ price, plan or subscription, writes no row, has no route and no flag.
 `readSeatEntitlement(tenantId, seats, now)` reads `tenants.plan` and the tenant's
 `entitlement_events` in one `tenantTx` (RLS bound) and refuses to run unless the
 caller is already in that tenant's context. Tested as the schema owner and as the
-restricted runtime role `aicos_app` (`__tests__/db/ek4-04-seat-match.db.test.ts`).
+restricted runtime role `aicos_app` (`__tests__/db/ek4-04-seat-match.db.test.ts`); under
+`aicos_app` one case proves that row-level security alone hides another tenant's ledger.
+`team-legacy` also covers a tenant whose plan is literally `TEAM` without ledger history;
+`past.legacyPlanMapped` is true whenever the historical plan name was mapped (any tier).
 
 ## Open
 

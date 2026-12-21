@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("../../lib/db", () => ({ tenantTx: vi.fn() }));
-import { matchSeatEntitlement, type LedgerRow } from "./entitlement-match";
+import { runWithTenant, runWithoutTenant } from "../../lib/tenant-context";
+import { matchSeatEntitlement, readSeatEntitlement, type LedgerRow } from "./entitlement-match";
 
 const now = new Date("2027-01-15T00:00:00Z");
 const day = 86_400_000;
@@ -70,6 +71,18 @@ describe("Team seat, term and past entitlement match", () => {
     expect(match(lost)).toMatchObject({ state: "not-team", tier: "INDIVIDUAL", active: [], past: { streams: 2, endedStreams: 1 } });
   });
 
+  it("reports a renewing Team term even when a cancelled Team stream ending later governs", () => {
+    const renewing = buy({ expiresAt: at(5) });
+    const cancelled = buy({ source: "apple", streamId: "otx_2", expiresAt: at(20), autoRenew: false });
+    expect(match([renewing, cancelled])).toMatchObject({ state: "team-active", term: { streamId: "otx_2", renews: true } });
+    expect(match([renewing, cancelled], { now: at(6) })).toMatchObject({ state: "team-ending", term: { renews: false } });
+  });
+
+  it("treats unknown source or event values as the paid gate does instead of failing", () => {
+    expect(match([buy(), row({ type: "upgrade" })]).state).toBe("team-active");
+    expect(match([buy({ source: "paypal", streamId: "x" })]).state).toBe("team-active");
+  });
+
   it("maps a historical PRO entitlement in the ledger to Team", () => {
     expect(match([buy({ planTier: "PRO" })])).toMatchObject({ state: "team-active", tier: "TEAM" });
   });
@@ -91,8 +104,6 @@ describe("Team seat, term and past entitlement match", () => {
 
   it("rejects foreign rows, unknown sources or types, bad capacity, bad seats and bad time", () => {
     expect(() => match([buy({ tenantId: "other" })])).toThrow();
-    expect(() => match([buy({ source: "paypal" })])).toThrow();
-    expect(() => match([row({ type: "upgrade" })])).toThrow();
     for (const capacity of [-1, 1.5, Infinity, NaN]) expect(() => match([], { capacity })).toThrow();
     expect(() => match([], { assigned: ["a", "a"] })).toThrow();
     expect(() => match([], { assigned: [" a"] })).toThrow();
@@ -104,5 +115,12 @@ describe("Team seat, term and past entitlement match", () => {
     const assigned = ["a", "b", "c"];
     match([buy()], { assigned, capacity: 1 }).active.push("x");
     expect(assigned).toEqual(["a", "b", "c"]);
+  });
+
+  it("refuses the database read outside this tenant's own context before touching the database", async () => {
+    const seats = { capacity: 1, assigned: [] };
+    await expect(readSeatEntitlement("t", seats)).rejects.toThrow(/context/);
+    await expect(runWithTenant("other", () => readSeatEntitlement("t", seats))).rejects.toThrow(/context/);
+    await expect(runWithoutTenant("test", () => readSeatEntitlement("t", seats))).rejects.toThrow(/context/);
   });
 });

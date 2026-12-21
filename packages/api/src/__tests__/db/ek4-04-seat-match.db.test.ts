@@ -5,7 +5,7 @@
 import { randomUUID } from "node:crypto";
 import type { PrismaClient } from "@prisma/client";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient } from "./db-harness";
+import { bindEnvToTestDb, dropTenants, hasRuntimeRoleDb, hasTestDb, makeClient } from "./db-harness";
 
 bindEnvToTestDb();
 
@@ -13,6 +13,7 @@ describe.skipIf(!hasTestDb)("EK4-04 Team seat entitlement read (Postgres)", () =
   let db: PrismaClient;
   let seats: typeof import("../../modules/team-seats/entitlement-match");
   let context: typeof import("../../lib/tenant-context");
+  let dbModule: typeof import("../../lib/db");
   const tenants: string[] = [];
   const day = 86_400_000;
 
@@ -20,6 +21,7 @@ describe.skipIf(!hasTestDb)("EK4-04 Team seat entitlement read (Postgres)", () =
     db = makeClient();
     seats = await import("../../modules/team-seats/entitlement-match");
     context = await import("../../lib/tenant-context");
+    dbModule = await import("../../lib/db");
   });
   afterAll(async () => {
     await dropTenants(db, tenants);
@@ -67,6 +69,8 @@ describe.skipIf(!hasTestDb)("EK4-04 Team seat entitlement read (Postgres)", () =
     await expect(context.runWithTenant(other, () =>
       seats.readSeatEntitlement(mine, { capacity: 1, assigned: [] }))).rejects.toThrow(/context/);
     await expect(seats.readSeatEntitlement(mine, { capacity: 1, assigned: [] })).rejects.toThrow(/context/);
+    await expect(context.runWithoutTenant("ek4-04 test", () =>
+      seats.readSeatEntitlement(mine, { capacity: 1, assigned: [] }))).rejects.toThrow(/context/);
   });
 
   it("writes nothing", async () => {
@@ -78,5 +82,18 @@ describe.skipIf(!hasTestDb)("EK4-04 Team seat entitlement read (Postgres)", () =
     expect(after.plan).toBe("PRO");
     expect(after.updatedAt).toEqual(before.updatedAt);
     expect(await db.entitlementEvent.count({ where: { tenantId: mine } })).toBe(1);
+  });
+
+  // Under the restricted role, row-level security itself hides another tenant's
+  // ledger on the same RLS-bound transaction the reader uses (no where clause here).
+  it.skipIf(!hasRuntimeRoleDb)("RLS hides another tenant's ledger from aicos_app", async () => {
+    const mine = await tenant("MANUAL_REVIEW");
+    const other = await tenant("MANUAL_REVIEW");
+    await event(mine, "purchase", 0);
+    await event(other, "purchase", 0);
+    const seen = await context.runWithTenant(other, () =>
+      dbModule.tenantTx(tx => tx.entitlementEvent.findMany({ select: { tenantId: true } })));
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.every(r => r.tenantId === other)).toBe(true);
   });
 });

@@ -68,20 +68,15 @@ export interface SeatEntitlementMatch {
   past: { streams: number; endedStreams: number; legacyPlanMapped: boolean };
 }
 
-const SOURCES: readonly EntitlementSource[] = ["stripe", "apple", "google"];
-const TYPES: readonly EntitlementEventType[] = [
-  "purchase", "renewal", "cancel", "grace", "refund", "revoke", "restore",
-];
-
 function validId(id: unknown): id is string {
   return typeof id === "string" && id.length > 0 && id.trim() === id;
 }
 
 function toEvent(tenantId: string, row: LedgerRow): EntitlementEvent {
   if (row.tenantId !== tenantId) throw new Error("Entitlement row of another tenant");
-  if (!SOURCES.includes(row.source as EntitlementSource) || !TYPES.includes(row.type as EntitlementEventType)) {
-    throw new Error("Unknown entitlement source or event type");
-  }
+  // Unknown source or type values are passed through exactly as the paid gate
+  // (entitlement-ledger.service.ts projectRows) does: foldStream ignores an
+  // unknown type, so this read never disagrees with or fails where the gate works.
   return {
     id: row.id,
     source: row.source as EntitlementSource,
@@ -131,11 +126,14 @@ export function matchSeatEntitlement(input: SeatEntitlementInput): SeatEntitleme
     legacyPlanMapped = input.persistedPlan !== null && input.persistedPlan !== tier;
   }
 
+  const renews = streams.some(s => s.autoRenew && resolveEntitlement(s, now) === "TEAM");
   let state: SeatTermState;
   if (tier !== "TEAM") state = "not-team";
   else if (!winner) state = "team-legacy";
   else if (winner.status === "in_grace_period") state = "team-grace";
-  else if (!winner.autoRenew) state = "team-ending";
+  // Any Team stream still granting and renewing means the Team term continues,
+  // even when a cancelled stream with a later end date governs the gate.
+  else if (!renews) state = "team-ending";
   else state = "team-active";
 
   const usable = state === "not-team" ? 0 : capacity;
@@ -146,7 +144,7 @@ export function matchSeatEntitlement(input: SeatEntitlementInput): SeatEntitleme
     state,
     tier,
     term: winner && tier === "TEAM"
-      ? { source: winner.source, streamId: winner.streamId, endsAt: winner.expiresAt, renews: winner.autoRenew }
+      ? { source: winner.source, streamId: winner.streamId, endsAt: winner.expiresAt, renews }
       : null,
     canAssign: (state === "team-active" || state === "team-ending") && active.length < capacity,
     active,
