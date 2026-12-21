@@ -8,7 +8,8 @@ name: Ops App Role Cutover (production host)
 # Modes: `check` writes nothing (guards, readbacks, the API log watch; usable before and after). `apply` only from the
 # `before` state and only after BRA-359 is live and BRA-289's pg_hba rule exists and a dump not older than 12 h exists
 # (ops-restore-drill.yml mode `rehearse` takes it); it holds the deploy lock, recreates ONLY the api service with the
-# running release's own compose files, and reads back that every API connection is aicos_app. Any failed readback
+# compose files it was created from (its config_files label: release compose + digest override first, then any
+# root-owned host override under /opt/braavolabs such as the signing override; only their count is printed), and reads back that every API connection is aicos_app. Any failed readback
 # (health, connections, verify, 42501 lines) is rolled back in the same run. `rollback` returns to the owner connection
 # and sets the role NOLOGIN without a password. Nothing is dropped.
 # RUN ONLY WITH Braavolabs Orchestration's approval FOR THE EXACT COMMIT, SEPARATELY for each mode: the dispatcher types
@@ -102,7 +103,7 @@ jobs:
           remote_rc=$?
           set -e
           # Filter: only `key=value` lines whose key is on the fixed list and whose value fits that key.
-          grep -E '^(result=(PASS|PRECHECK-PASS|NOT-RUN|FAIL)|run_mode=(check|apply|rollback)|(not_run_reason|fail_reason|apply_failed_step)=[a-z][a-z0-9-]{2,39}|before_state=(before|applied|other)|app_role_hba_rule=(yes|no|unknown)|(api_log_errors_30m|api_log_errors_since_switch)=([0-9]{1,6}|unreadable)|(env_runtime_url_lines|expected_lines_total|newest_dump_age_hours|(before|after|rolled)_(api_conn_owner|api_conn_app|api_conn_other)|(before|after)_(verify_lines|expected_matched))=[0-9]{1,6}|(payload_ok|docker_ok|containers_running|api_matches_release|separate_worker|tenants_rls_enabled|tenants_delete_policy|database_is_live|session_superuser|deploy_lock_held|statement_sampling_off|env_copy_saved|password_generated|role_login_set|env_written|api_healthy|auto_rolled_back|(before|after)_app_role_login|(after|rolled)_(env_restored|api_healthy|role_nologin))=(true|false))$' "$raw_out" > "$cutover_out" || true
+          grep -E '^(result=(PASS|PRECHECK-PASS|NOT-RUN|FAIL)|run_mode=(check|apply|rollback)|(not_run_reason|fail_reason|apply_failed_step)=[a-z][a-z0-9-]{2,39}|before_state=(before|applied|other)|app_role_hba_rule=(yes|no|unknown)|(api_log_errors_30m|api_log_errors_since_switch)=([0-9]{1,6}|unreadable)|(env_runtime_url_lines|api_compose_files|api_config_file_index|expected_lines_total|newest_dump_age_hours|(before|after|rolled)_(api_conn_owner|api_conn_app|api_conn_other)|(before|after)_(verify_lines|expected_matched))=[0-9]{1,6}|(payload_ok|docker_ok|containers_running|api_matches_release|separate_worker|tenants_rls_enabled|tenants_delete_policy|database_is_live|session_superuser|deploy_lock_held|statement_sampling_off|env_copy_saved|password_generated|role_login_set|env_written|api_healthy|api_env_preserved|api_config_current|auto_rolled_back|(before|after)_app_role_login|(after|rolled)_(env_restored|api_healthy|env_preserved|role_nologin))=(true|false))$' "$raw_out" > "$cutover_out" || true
           {
             echo "### App role cutover, mode $CUTOVER_MODE (remote exit $remote_rc)"
             echo '```'

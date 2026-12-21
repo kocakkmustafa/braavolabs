@@ -121,15 +121,24 @@ describe.skipIf(!hasTestDb)("n8n run authority", () => {
     const afterCompany = await read();
     expect(afterCompany).toEqual(afterMember);
 
-    // Connection disabled then re-enabled (ABA), moved company, or polled: new version every time.
+    // Connection disabled then re-enabled (ABA) or moved company: new version every time.
     await db.externalConnection.update({ where: { id: conn.id }, data: { enabled: false } });
     expect(await read()).toBeNull();
     await db.externalConnection.update({ where: { id: conn.id }, data: { enabled: true } });
     const afterEnable = await read();
     expect(afterEnable?.revision).not.toBe(afterCompany?.revision);
-    await db.externalConnection.update({ where: { id: conn.id }, data: { lastPolledAt: new Date() } });
+    // ENT-10 b: a poll's bookkeeping (and updated_at it moves) keeps the version.
+    await db.externalConnection.update({ where: { id: conn.id }, data: {
+      lastPolledAt: new Date(), status: "ERROR", cursor: "c1", lastError: "synthetic",
+    } });
     const afterPoll = await read();
-    expect(afterPoll?.revision).not.toBe(afterEnable?.revision);
+    expect(afterPoll).toEqual(afterEnable);
+    // A label or poll-interval change is configuration: new version.
+    await db.externalConnection.update({ where: { id: conn.id }, data: { label: "n8n-2" } });
+    const afterLabel = await read();
+    expect(afterLabel?.revision).not.toBe(afterPoll?.revision);
+    await db.externalConnection.update({ where: { id: conn.id }, data: { pollIntervalSec: 120 } });
+    expect((await read())?.revision).not.toBe(afterLabel?.revision);
     await db.externalConnection.update({ where: { id: conn.id }, data: { companyId: otherCompany.id } });
     expect(await read()).toBeNull();
     await db.externalConnection.update({ where: { id: conn.id }, data: { companyId: null } });
@@ -149,7 +158,10 @@ describe.skipIf(!hasTestDb)("n8n run authority", () => {
     const match = (actor: string, c = fresh) => runWithTenant(tenantId, () => matchesN8n(row, { userId: actor, tenantId }, companyId, c, review));
     expect(await match(userId)).toBe(true);
     expect(await match(peer)).toBe(false);
-    await db.externalConnection.update({ where: { id: conn.id }, data: { cursor: "next" } });
+    // A poll keeps the pending review; a credential rotation burns it.
+    await db.externalConnection.update({ where: { id: conn.id }, data: { cursor: "next", lastPolledAt: new Date(), status: "ACTIVE", lastError: null } });
+    expect(await match(userId, await db.externalConnection.findUniqueOrThrow({ where: { id: conn.id } }))).toBe(true);
+    await db.externalConnection.update({ where: { id: conn.id }, data: { encryptedCredentials: "rotated" } });
     expect(await match(userId, await db.externalConnection.findUniqueOrThrow({ where: { id: conn.id } }))).toBe(false);
 
     // TRIGGER never gets a pin; a paused or pending run has none either.

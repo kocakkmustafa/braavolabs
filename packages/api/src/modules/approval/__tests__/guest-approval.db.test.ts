@@ -88,10 +88,16 @@ it.skipIf(!hasTestDb)("issues a signed, short, single-use guest grant for low-ri
       return { approvalId: card.id, tokenHash, expiresAtMs,
         envelope: { protocol: "braavo.signed-approval", version: 1, algorithm: "ES256", payload: fields, signature } };
     }
+    // Owner client, bound to the tenant as tenantTx does (the signer definer requires it).
+    const bound = <T>(tenant: string, fn: (tx: Parameters<Parameters<typeof db.$transaction>[0]>[0]) => Promise<T>) =>
+      db.$transaction(async tx => {
+        await tx.$executeRaw`SELECT set_config('app.tenant_id', ${tenant}, true)`;
+        return fn(tx);
+      });
     const issue = (userId: string, raw: unknown, now?: Date, tenant = tenantId) =>
-      db.$transaction(tx => issueGuestApproval(tx, { tenantId: tenant, userId }, raw, now));
+      bound(tenant, tx => issueGuestApproval(tx, { tenantId: tenant, userId }, raw, now));
     const redeem = (raw: unknown, now?: Date, tenant = tenantId) =>
-      db.$transaction(tx => redeemGuestApproval(tx, tenant, raw, now));
+      bound(tenant, tx => redeemGuestApproval(tx, tenant, raw, now));
     const refused = expect.any(GuestApprovalUnavailable);
     const me = keys.get(issuer)!;
 
@@ -106,7 +112,7 @@ it.skipIf(!hasTestDb)("issues a signed, short, single-use guest grant for low-ri
     // Two redemptions that both read the live grant before either writes:
     // only the compare-and-set decides, exactly one wins.
     const gate = barrier(2);
-    const racing = (decision: string) => db.$transaction(tx => redeemGuestApproval(new Proxy(tx, { get(target, prop) {
+    const racing = (decision: string) => bound(tenantId, tx => redeemGuestApproval(new Proxy(tx, { get(target, prop) {
       if (prop !== "approval") return (target as any)[prop];
       return { findFirst: async (a: any) => { const row = await target.approval.findFirst(a); await gate(); return row; },
         updateMany: (a: any) => target.approval.updateMany(a) };
@@ -178,16 +184,31 @@ it.skipIf(!hasTestDb)("issues a signed, short, single-use guest grant for low-ri
     await db.deviceCredential.updateMany({ where: { tenantId, userId: issuer, keyId: me.keyId }, data: { revokedAt: new Date() } });
     await expect(redeem({ approvalId: revoked.id, token: tr, decision: "APPROVED" })).rejects.toEqual(refused);
 
-    // The restricted runtime role cannot read pairing keys: issuance fails closed
-    // until the definer lookup is wired (EKP-09 schema request).
+    // Unbound to the tenant, the definer returns no key: issuance fails closed.
+    const unbound = await cardFor("generate_brand_voice");
+    await expect(db.$transaction(async tx => issueGuestApproval(tx, { tenantId, userId: issuer },
+      await grant(unbound, me, token())))).rejects.toEqual(refused);
+
+    // The restricted runtime role reads the issuer key through the definer:
+    // issue and redeem work there, and a revoked key still refuses.
     if (hasRuntimeRoleDb) {
       const { tenantTx } = await import("../../../lib/db");
-      const fresh = await cardFor("generate_brand_voice");
+      const runtime = <T>(fn: (tx: any) => Promise<T>) => runWithTenant(tenantId, () => tenantTx(fn));
       const v = keys.get(viewer)!;
       await db.user.update({ where: { id: viewer }, data: { role: "ADMIN" } });
-      await expect(runWithTenant(tenantId, () => tenantTx(async tx =>
-        issueGuestApproval(tx, { tenantId, userId: viewer }, await grant(fresh, v, token()))))).rejects.toEqual(refused);
-      expect((await db.approval.findUniqueOrThrow({ where: { id: fresh.id } })).metadata).not.toHaveProperty("guestApproval");
+      const fresh = await cardFor("generate_brand_voice"), tf = token();
+      const raw = await grant(fresh, v, tf);
+      await expect(runtime(tx => issueGuestApproval(tx, { tenantId, userId: viewer }, raw)))
+        .resolves.toMatchObject({ approvalId: fresh.id });
+      await expect(runtime(tx => redeemGuestApproval(tx, tenantId, { approvalId: fresh.id, token: tf, decision: "REJECTED" })))
+        .resolves.toMatchObject({ decision: "REJECTED" });
+      expect((await db.approval.findUniqueOrThrow({ where: { id: fresh.id } })).status).toBe("PENDING");
+      const gone = await cardFor("generate_brand_voice"), tg = token();
+      await expect(runtime(async tx => issueGuestApproval(tx, { tenantId, userId: viewer }, await grant(gone, v, tg))))
+        .resolves.toMatchObject({ approvalId: gone.id });
+      await db.deviceCredential.updateMany({ where: { tenantId, userId: viewer, keyId: v.keyId }, data: { revokedAt: new Date() } });
+      await expect(runtime(tx => redeemGuestApproval(tx, tenantId, { approvalId: gone.id, token: tg, decision: "APPROVED" })))
+        .rejects.toEqual(refused);
     }
   }); } finally {
     await dropTenants(db, [tenantId, other.tenantId]);
