@@ -142,7 +142,7 @@ sudo -n test -f "$COMPOSE_FILE" </dev/null && sudo -n test -f "$OVERRIDE_FILE" <
 [[ "$(dk inspect -f '{{index .Config.Labels "com.docker.compose.service"}}' "$API_CT" || true)" == api ]] || not_run "api-not-api-service"
 config_label="$(dk inspect -f '{{index .Config.Labels "com.docker.compose.project.config_files"}}' "$API_CT" || true)"
 compose_path_re="^${APP_ROOT}/[A-Za-z0-9._/-]+\.ya?ml$"
-[[ -n "$config_label" && "$config_label" != *,,* && "$config_label" != ,* && "$config_label" != *, ]] || not_run "api-config-files-unreadable"
+[[ "$config_label" =~ ^[A-Za-z0-9._/,-]+$ && "$config_label" != *,,* && "$config_label" != ,* && "$config_label" != *, ]] || not_run "api-config-files-unreadable"
 IFS=',' read -r -a COMPOSE_FILES <<< "$config_label"
 (( ${#COMPOSE_FILES[@]} >= 2 && ${#COMPOSE_FILES[@]} <= 8 )) || not_run "api-config-files-count"
 [[ "${COMPOSE_FILES[0]}" == "$COMPOSE_FILE" && "${COMPOSE_FILES[1]}" == "$OVERRIDE_FILE" ]] || not_run "api-config-files-differ"
@@ -163,6 +163,23 @@ for i in "${!COMPOSE_FILES[@]}"; do
 done
 readonly COMPOSE_ARGS
 emit api_compose_files "${#COMPOSE_FILES[@]}"
+# Same project directory and env file as at creation (relative paths and ${VAR} interpolation resolve the same way).
+[[ "$(dk inspect -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$API_CT" || true)" == "$APP_ROOT/releases/$release/input/ENV" ]] \
+  || not_run "api-working-dir-differs"
+api_env_label="$(dk inspect -f '{{index .Config.Labels "com.docker.compose.project.environment_file"}}' "$API_CT" || true)"
+[[ -z "$api_env_label" || "$api_env_label" == "<no value>" || "$api_env_label" == "$ENV_FILE" ]] || not_run "api-env-file-differs"
+# A checksum of the api container's environment without its database URL: after a recreate it must be unchanged, so
+# no other setting (e.g. the signing key) can be lost. Values stay inside the pipe; only true/false is printed.
+api_env_digest() {
+  local env
+  env="$(dk inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$API_CT")" || return 1
+  [[ -n "$env" ]] || return 1
+  printf '%s\n' "$env" | grep -v -E '^(RUNTIME_)?DATABASE_URL=' | LC_ALL=C sort | cksum | tr -s ' ' '-'
+}
+API_ENV_DIGEST="$(api_env_digest)" || not_run "api-env-unreadable"
+[[ "$API_ENV_DIGEST" =~ ^[0-9]+-[0-9]+$ ]] || not_run "api-env-unreadable"
+readonly API_ENV_DIGEST
+env_preserved() { [[ "$(api_env_digest || true)" == "$API_ENV_DIGEST" ]]; }
 emit api_matches_release true
 # The release's compose must read RUNTIME_DATABASE_URL for the api's DATABASE_URL.
 [[ "$(sudo -n grep -c -F 'DATABASE_URL: ${RUNTIME_DATABASE_URL:-' "$COMPOSE_FILE" 2>/dev/null </dev/null || true)" =~ ^[1-9] ]] || not_run "compose-ignores-runtime-url"
@@ -299,6 +316,7 @@ do_rollback() {
   local ok=0
   if write_env remove; then emit "${1}_env_restored" true; else emit "${1}_env_restored" false; ok=1; fi
   if recreate_api && health_wait; then emit "${1}_api_healthy" true; else emit "${1}_api_healthy" false; ok=1; fi
+  if env_preserved; then emit "${1}_env_preserved" true; else emit "${1}_env_preserved" false; ok=1; fi
   if role_nologin; then emit "${1}_role_nologin" true; else emit "${1}_role_nologin" false; ok=1; fi
   if read_connections "$1"; then
     (( $(value_of api_conn_app "$CONN") == 0 && $(value_of api_conn_owner "$CONN") > 0 )) || ok=1
@@ -344,6 +362,9 @@ if write_env add; then emit env_written true; else emit env_written false; step_
 PW=""
 if [[ -z "$step_failed" ]]; then
   if recreate_api && health_wait; then emit api_healthy true; else emit api_healthy false; step_failed="api-not-healthy"; fi
+fi
+if [[ -z "$step_failed" ]]; then
+  if env_preserved; then emit api_env_preserved true; else emit api_env_preserved false; step_failed="api-env-changed"; fi
 fi
 if [[ -z "$step_failed" ]]; then
   sleep "$WATCH_S"
