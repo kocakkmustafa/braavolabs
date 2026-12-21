@@ -6,6 +6,7 @@ import { prisma, tenantTx } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import { redis } from "../../lib/redis";
 import { runWithoutTenant } from "../../lib/tenant-context";
+import { withRunOwnerActor } from "../../services/team-model-policy";
 import { env } from "../../config/env";
 import {
   runQueue,
@@ -173,7 +174,8 @@ const MAX_STEPS_PER_RUN = 50;
 function processRunTracked(policy?: ScheduledFailurePolicy) {
   return async (job: Job<RunJobData>, token?: string): Promise<void> => {
     try {
-      await processRun(job, token);
+      // MAL-11: dispatch under team model policy only as the run's own owner.
+      await withRunOwnerActor(job.data.runId, job.data.tenantId, () => processRun(job, token));
       if (policy && job.data.tenantId) {
         const tenantId = job.data.tenantId;
         // A terminal redelivery can repair a missed pause. Reconciliation

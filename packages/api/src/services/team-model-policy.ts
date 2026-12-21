@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { z } from "zod";
 import { AppError } from "../middleware/error";
 import { prisma } from "../lib/db";
-import { currentTenantId } from "../lib/tenant-context";
+import { currentTenantId, runWithTenant } from "../lib/tenant-context";
 import type { AIClientConfig } from "./ai-client";
 import { assertReasoningEffortSupported, type ReasoningEffort } from "./reasoning-effort";
 
@@ -17,7 +17,7 @@ const policies = z.array(z.object({
 
 type Actor = { tenantId: string; userId: string; role: string };
 type Team = { tenantId: string; companyId: string };
-const actors = new AsyncLocalStorage<Actor & { companyId?: string }>();
+const actors = new AsyncLocalStorage<Actor & { companyId?: string; runId?: string }>();
 
 // Only bind the authenticated request, never identity fields from a job or prompt.
 export function withTeamActor<T>({ tenantId, userId, role }: Actor, companyId: string | undefined, run: () => T): T {
@@ -30,12 +30,16 @@ export class TeamModelDenied extends AppError {
 
 // Server-owned snapshot. Once a tenant opts in, every company needs an explicit
 // rule. Never interpret missing attribution or malformed configuration as OFF.
-export function teamDispatch(tenant?: string, team?: Team, chainTenant?: string) {
+function readRules(): z.infer<typeof policies> | undefined {
   const raw = process.env.TEAM_MODEL_POLICIES;
   if (raw === undefined) return;
-  let rules: z.infer<typeof policies>;
-  try { rules = policies.parse(JSON.parse(raw)); }
+  try { return policies.parse(JSON.parse(raw)); }
   catch { throw new TeamModelDenied(); }
+}
+
+export function teamDispatch(tenant?: string, team?: Team, chainTenant?: string) {
+  const rules = readRules();
+  if (!rules) return;
 
   const actor = actors.getStore();
   const ids = [tenant, chainTenant, team?.tenantId, actor?.tenantId, currentTenantId()].filter(x => x !== undefined);
@@ -43,7 +47,7 @@ export function teamDispatch(tenant?: string, team?: Team, chainTenant?: string)
   if (!tenantId || ids.some(value => value !== tenantId)) throw new TeamModelDenied();
   if (!rules.some(rule => rule.tenantId === tenantId)) return;
   if (!actor?.companyId || !actor.userId || (team && team.companyId !== actor.companyId)) throw new TeamModelDenied();
-  const { companyId, userId, role } = actor;
+  const { companyId, userId, role, runId } = actor;
   const matches = rules.filter(rule => rule.tenantId === tenantId && rule.companyId === companyId);
   if (matches.length !== 1) throw new TeamModelDenied();
   const [rule] = matches;
@@ -57,11 +61,49 @@ export function teamDispatch(tenant?: string, team?: Team, chainTenant?: string)
     const effort = ceiling && (requested === undefined || levels.indexOf(requested) > levels.indexOf(ceiling))
       ? ceiling : requested;
     assertReasoningEffortSupported(config, effort);
-    const member = await prisma.companyMember.findFirst({
+    // Bound to the decision's tenant so the restricted runtime role (row-level
+    // security) can see the row from a system-scoped worker too.
+    const member = await runWithTenant(tenantId, () => prisma.companyMember.findFirst({
       where: { tenantId, companyId, userId, company: { tenantId }, user: { tenantId } },
       select: { user: { select: { role: true } } },
-    }).catch(() => { throw new TeamModelDenied(); });
+    })).catch(() => { throw new TeamModelDenied(); });
     if (!member || member.user.role !== role) throw new TeamModelDenied();
+    // A worker actor holds only while it still owns the run (ownership can move mid-run).
+    if (runId) {
+      const owned = await runWithTenant(tenantId, () => prisma.run.findFirst({
+        where: { id: runId, ownerUserId: userId, pipeline: { companyId, company: { tenantId } } }, select: { id: true },
+      })).catch(() => null);
+      if (!owned) throw new TeamModelDenied();
+    }
     return effort;
   };
+}
+
+// MAL-11 worker identity. A queued pipeline run has no request, so the only
+// trusted actor is the run's server-written owner (set from the authenticated
+// starter), never a job payload. Tenant and company come from the run's own
+// pipeline row and the current role is re-read under that tenant; each attempt
+// then rechecks membership and role as for a request. Without a configured
+// policy for the tenant nothing is read or bound; an ownerless (scheduled,
+// webhook, system) or unreadable run stays unbound, so a configured policy
+// refuses its dispatch.
+// The queued tenant only narrows the lookup (the runner refuses a mismatch too);
+// a job without one is never attributed.
+export async function withRunOwnerActor<T>(runId: string, queuedTenantId: string | undefined, run: () => Promise<T>): Promise<T> {
+  let rules: z.infer<typeof policies> | undefined;
+  try { rules = readRules(); } catch { return run(); }
+  if (!rules || !queuedTenantId) return run();
+  const row = await prisma.run.findFirst({
+    where: { id: runId, pipeline: { company: { tenantId: queuedTenantId } } },
+    select: { ownerUserId: true, tenantId: true, pipeline: { select: { companyId: true, company: { select: { tenantId: true } } } } },
+  }).catch(() => null);
+  const tenantId = row?.pipeline.company.tenantId;
+  const userId = row?.ownerUserId;
+  if (!row || !tenantId || !userId || (row.tenantId !== null && row.tenantId !== tenantId)) return run();
+  if (!rules.some(rule => rule.tenantId === tenantId)) return run();
+  const user = await runWithTenant(tenantId, () => prisma.user.findFirst({
+    where: { id: userId, tenantId }, select: { role: true },
+  })).catch(() => null);
+  if (!user) return run();
+  return actors.run({ tenantId, userId, role: user.role, companyId: row.pipeline.companyId, runId }, run);
 }
