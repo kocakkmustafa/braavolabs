@@ -1,0 +1,108 @@
+import { describe, expect, it, vi } from "vitest";
+
+vi.mock("../../lib/db", () => ({ tenantTx: vi.fn() }));
+import { matchSeatEntitlement, type LedgerRow } from "./entitlement-match";
+
+const now = new Date("2027-01-15T00:00:00Z");
+const day = 86_400_000;
+const at = (offsetDays: number) => new Date(now.getTime() + offsetDays * day);
+let n = 0;
+function row(over: Partial<LedgerRow> & Pick<LedgerRow, "type">): LedgerRow {
+  n += 1;
+  return {
+    id: `e${String(n).padStart(4, "0")}`, tenantId: "t", source: "stripe", streamId: "sub_1",
+    sourceTimestamp: at(-30 + n / 1000), planTier: null, expiresAt: null, autoRenew: true, ...over,
+  };
+}
+const buy = (over: Partial<LedgerRow> = {}) =>
+  row({ type: "purchase", planTier: "TEAM", expiresAt: at(15), ...over });
+const match = (rows: LedgerRow[], over: Partial<Parameters<typeof matchSeatEntitlement>[0]> = {}) =>
+  matchSeatEntitlement({
+    tenantId: "t", rows, persistedPlan: "MANUAL_REVIEW", capacity: 2, assigned: ["a", "b", "c"], now, ...over,
+  });
+
+describe("Team seat, term and past entitlement match", () => {
+  it("keeps seats up to capacity in assignment order under a renewing Team term", () => {
+    const m = match([buy()]);
+    expect(m).toMatchObject({
+      state: "team-active", tier: "TEAM", canAssign: false,
+      active: ["a", "b"], suspended: ["c"], monthlyUsdEstimate: 78,
+      term: { source: "stripe", streamId: "sub_1", endsAt: at(15), renews: true },
+    });
+    expect(match([buy()], { assigned: ["a"] }).canAssign).toBe(true);
+  });
+
+  it("keeps a cancelled term usable until it ends, then suspends every seat", () => {
+    const rows = [buy(), row({ type: "cancel" })];
+    expect(match(rows, { assigned: ["a"] })).toMatchObject({
+      state: "team-ending", canAssign: true, active: ["a"], term: { renews: false, endsAt: at(15) },
+    });
+    const after = match(rows, { now: at(16) });
+    expect(after).toMatchObject({
+      state: "not-team", tier: "MANUAL_REVIEW", term: null, canAssign: false,
+      active: [], suspended: ["a", "b", "c"], monthlyUsdEstimate: 0,
+    });
+  });
+
+  it("keeps existing seats but blocks new ones during payment grace", () => {
+    const m = match([buy(), row({ type: "grace", autoRenew: true })], { assigned: ["a"] });
+    expect(m).toMatchObject({ state: "team-grace", canAssign: false, active: ["a"], suspended: [] });
+  });
+
+  it.each(["refund", "revoke"] as const)("suspends seats after %s and restores the same seats later", type => {
+    const ended = [buy(), row({ type })];
+    expect(match(ended)).toMatchObject({ state: "not-team", active: [], past: { streams: 1, endedStreams: 1 } });
+    const restored = [...ended, row({ type: "restore", planTier: "TEAM", expiresAt: at(40) })];
+    expect(match(restored)).toMatchObject({ state: "team-active", active: ["a", "b"], term: { endsAt: at(40) } });
+  });
+
+  it("is independent of ledger arrival order", () => {
+    const rows = [buy(), row({ type: "cancel" }), row({ type: "renewal", planTier: "TEAM", expiresAt: at(45) })];
+    expect(match([...rows].reverse())).toEqual(match(rows));
+    expect(match(rows).term).toMatchObject({ endsAt: at(45), renews: true });
+  });
+
+  it("lets a concurrent Team stream govern over an Individual one and survive its loss", () => {
+    const individual = buy({ source: "apple", streamId: "otx_1", planTier: "INDIVIDUAL", expiresAt: at(60) });
+    const team = buy({ streamId: "sub_2" });
+    expect(match([individual, team])).toMatchObject({ state: "team-active", term: { streamId: "sub_2" } });
+    const lost = [individual, team, row({ type: "revoke", streamId: "sub_2" })];
+    expect(match(lost)).toMatchObject({ state: "not-team", tier: "INDIVIDUAL", active: [], past: { streams: 2, endedStreams: 1 } });
+  });
+
+  it("maps a historical PRO entitlement in the ledger to Team", () => {
+    expect(match([buy({ planTier: "PRO" })])).toMatchObject({ state: "team-active", tier: "TEAM" });
+  });
+
+  it("uses the legacy plan only without ledger history and never invents a term", () => {
+    expect(match([], { persistedPlan: "PRO" })).toMatchObject({
+      state: "team-legacy", tier: "TEAM", term: null, canAssign: false,
+      active: ["a", "b"], suspended: ["c"], past: { streams: 0, legacyPlanMapped: true },
+    });
+    expect(match([], { persistedPlan: "BUSINESS" })).toMatchObject({ state: "not-team", tier: "MANUAL_REVIEW" });
+    expect(match([], { persistedPlan: null })).toMatchObject({ state: "not-team", past: { legacyPlanMapped: false } });
+    // Ledger history wins over the persisted plan once it exists.
+    expect(match([buy({ planTier: "INDIVIDUAL" })], { persistedPlan: "TEAM" }).state).toBe("not-team");
+  });
+
+  it("honors zero capacity", () => {
+    expect(match([buy()], { capacity: 0 })).toMatchObject({ canAssign: false, active: [], suspended: ["a", "b", "c"] });
+  });
+
+  it("rejects foreign rows, unknown sources or types, bad capacity, bad seats and bad time", () => {
+    expect(() => match([buy({ tenantId: "other" })])).toThrow();
+    expect(() => match([buy({ source: "paypal" })])).toThrow();
+    expect(() => match([row({ type: "upgrade" })])).toThrow();
+    for (const capacity of [-1, 1.5, Infinity, NaN]) expect(() => match([], { capacity })).toThrow();
+    expect(() => match([], { assigned: ["a", "a"] })).toThrow();
+    expect(() => match([], { assigned: [" a"] })).toThrow();
+    expect(() => match([], { tenantId: "" })).toThrow();
+    expect(() => match([], { now: new Date(NaN) })).toThrow();
+  });
+
+  it("does not mutate the caller's seat list", () => {
+    const assigned = ["a", "b", "c"];
+    match([buy()], { assigned, capacity: 1 }).active.push("x");
+    expect(assigned).toEqual(["a", "b", "c"]);
+  });
+});
