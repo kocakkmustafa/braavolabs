@@ -115,22 +115,27 @@ skillsRegistryRouter.get("/", systemScope("route:skills-public"), async (req, re
   } catch (err) { next(err); }
 });
 
-let revocationCache: { at: number; body: unknown } | null = null;
+export interface SignedRevocations { issuedAt: string; entries: Array<{ name: string; version: string; sha256: string; reason: string; revokedAt: string }>; signedList: string; signature: string }
+let revocationCache: { at: number; body: SignedRevocations } | null = null;
+/** The current signed revocation list (cached five minutes). Also read by the ENT-03 install issuer. */
+export async function currentRevocations(): Promise<SignedRevocations> {
+  requireSigning();
+  if (!revocationCache || Date.now() - revocationCache.at > 5 * 60_000) {
+    const rows = await prisma.skillRevocation.findMany({ orderBy: { createdAt: "asc" }, take: MAX_REVOCATIONS + 1 });
+    if (rows.length > MAX_REVOCATIONS) {
+      logger.error({ limit: MAX_REVOCATIONS }, "skill revocation list exceeds the signed-list ceiling; refusing to sign a truncated list");
+      throw new AppError(503, "revocation list is temporarily unavailable");
+    }
+    const entries = rows.map(r => ({ name: r.name, version: r.version, sha256: r.sha256, reason: r.reason, revokedAt: r.createdAt.toISOString() }));
+    const issuedAt = new Date().toISOString();
+    const { text, signature } = signCanonical({ version: 1, issuedAt, count: entries.length, entries });
+    revocationCache = { at: Date.now(), body: { issuedAt, entries, signedList: text, signature } };
+  }
+  return revocationCache.body;
+}
 skillsRegistryRouter.get("/revocations", systemScope("route:skills-public"), async (_req, res, next) => {
   try {
-    requireSigning();
-    if (!revocationCache || Date.now() - revocationCache.at > 5 * 60_000) {
-      const rows = await prisma.skillRevocation.findMany({ orderBy: { createdAt: "asc" }, take: MAX_REVOCATIONS + 1 });
-      if (rows.length > MAX_REVOCATIONS) {
-        logger.error({ limit: MAX_REVOCATIONS }, "skill revocation list exceeds the signed-list ceiling; refusing to sign a truncated list");
-        throw new AppError(503, "revocation list is temporarily unavailable");
-      }
-      const entries = rows.map(r => ({ name: r.name, version: r.version, sha256: r.sha256, reason: r.reason, revokedAt: r.createdAt.toISOString() }));
-      const issuedAt = new Date().toISOString();
-      const { text, signature } = signCanonical({ version: 1, issuedAt, count: entries.length, entries });
-      revocationCache = { at: Date.now(), body: { issuedAt, entries, signedList: text, signature } };
-    }
-    res.json(revocationCache.body);
+    res.json(await currentRevocations());
   } catch (err) { next(err); }
 });
 export const _resetRevocationCache = () => { revocationCache = null; };
