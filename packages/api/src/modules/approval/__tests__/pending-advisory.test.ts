@@ -10,10 +10,12 @@ import {
   adviseOver, agentCondition, effectiveRestriction, readPendingAdvice, type PendingBinding,
 } from "../pending-advisory";
 
+// One fixed expiry, so two reads of an unchanged binding are byte-identical.
+const EXPIRES = Date.now() + 10 * 60_000;
 const binding = (over: Partial<PendingBinding> = {}, restriction: "deny" | "require-approval" = "require-approval"): PendingBinding => ({
   snapshot: {
     tenantId: "t1", agentId: "a1", runId: "r1", approvalId: "ap1", status: "PENDING",
-    nonce: "n".repeat(32), actionHash: "v1:" + "0".repeat(64), expiresAtMs: Date.now() + 60_000, policyRevision: 7,
+    nonce: "n".repeat(32), actionHash: "v1:" + "0".repeat(64), expiresAtMs: EXPIRES, policyRevision: 7,
     facts: { type: "SPEND", risk: "medium", transfer: "unknown", restriction },
   },
   companyId: "c1", runStepId: "s1", authorizationRevision: null, policy: "require-approval", agent: "limit_unset",
