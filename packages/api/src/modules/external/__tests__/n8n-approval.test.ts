@@ -116,7 +116,9 @@ it("rejects substitutions even if the caller rebuilds the visible review", async
     expect(await check({ ...row, ...change })).toBe(false);
   }
   for (const change of [{ enabled: false }, { baseUrl: "other" }, { encryptedCredentials: "rotated" },
-    { updatedAt: new Date(0) }, { companyId: null }]) expect(await check(row, { ...conn, ...change })).toBe(false);
+    { companyId: null }]) expect(await check(row, { ...conn, ...change })).toBe(false);
+  // ENT-10 b: poll bookkeeping on the row in hand is not bound (config_version is, via the authority).
+  expect(await check(row, { ...conn, updatedAt: new Date(0), lastPolledAt: new Date(), cursor: "c", lastError: "e" } as typeof conn)).toBe(true);
   expect(await check(row, conn, { ...actor, userId: "other" })).toBe(false);
   m.authority.mockResolvedValue({ userId: "owner", revision: "two" });
   expect(await check()).toBe(false);
