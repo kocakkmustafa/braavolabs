@@ -154,3 +154,101 @@ it.skipIf(!hasTestDb)("OTO-01: last real success, threshold and cost; a poll is 
     vi.unstubAllGlobals();
   }
 });
+
+// OTO-01 b (schema batch 2 #809): the poller records when it first saw a run
+// finished (server time, set once), health judges the provider finish time
+// against that, and a connection's own delay threshold is settable by PATCH
+// without moving config_version. Real Postgres; as aicos_app when configured.
+it.skipIf(!hasTestDb)("OTO-01 b: first-observed finish time and per-connection threshold", async () => {
+  vi.stubEnv("EXTERNAL_HEALTH_LATE_AFTER_SEC", "3600");
+  vi.stubEnv("EXTERNAL_AUTOMATION_HEALTH", "true");
+  const fetchSpy = vi.fn(async () => { throw new Error("No provider traffic"); });
+  vi.stubGlobal("fetch", fetchSpy);
+  const { externalRouter } = await import("../../modules/external/router");
+  const { upsertExternalRun } = await import("../../modules/external/poller");
+  const { runWithoutTenant } = await import("../../lib/tenant-context");
+  const { errorHandler } = await import("../../middleware/error");
+  // env.ts parses once per file: sign with the secret the auth middleware holds.
+  const key = (await import("../../config/env")).env.JWT_SECRET;
+  const db = makeClient();
+  const app = express();
+  app.use("/api/v1/external-connections", express.json(), externalRouter, errorHandler);
+  const server = app.listen(0, "127.0.0.1");
+  const tenants: string[] = [];
+  try {
+    await once(server, "listening");
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/v1/external-connections`;
+    const seed = await seedTenant(db, "oto01b");
+    tenants.push(seed.tenantId);
+    const owner = randomUUID();
+    await db.user.create({ data: { id: owner, tenantId: seed.tenantId, role: "OWNER", email: `${owner}@example.invalid` } });
+    const headers = {
+      Authorization: `Bearer ${jwt.sign({ userId: owner, tenantId: seed.tenantId, role: "OWNER" }, key)}`,
+      "Content-Type": "application/json",
+    };
+    const now = Date.now();
+    const at = (sec: number) => new Date(now - sec * 1000);
+    const conn = await db.externalConnection.create({ data: {
+      tenantId: seed.tenantId, platform: "N8N", label: "n8n", baseUrl: "https://n8n.example.com",
+      encryptedCredentials: "synthetic", status: "ACTIVE", lastPolledAt: at(10), pollIntervalSec: 60,
+    } });
+    const poll = (ex: { externalId: string; status: string; startedAt?: string; finishedAt?: string }, when: Date) =>
+      runWithoutTenant("test:oto01b", () => upsertExternalRun(conn.id, { workflowName: "wf", raw: {}, ...ex } as never, when));
+    const row = (externalId: string) =>
+      db.externalRun.findUniqueOrThrow({ where: { connectionId_externalId: { connectionId: conn.id, externalId } } });
+
+    // Seen finished on first sight: observed = that poll's server time.
+    await poll({ externalId: "real", status: "COMPLETED", startedAt: at(7300).toISOString(), finishedAt: at(7200).toISOString() }, at(7190));
+    expect((await row("real")).finishedObservedAt?.getTime()).toBe(at(7190).getTime());
+    // Re-read later: never moved.
+    await poll({ externalId: "real", status: "COMPLETED", startedAt: at(7300).toISOString(), finishedAt: at(7200).toISOString() }, at(5));
+    expect((await row("real")).finishedObservedAt?.getTime()).toBe(at(7190).getTime());
+    // First seen running (no finish): null; the poll that first sees it finished sets it, once.
+    await poll({ externalId: "late", status: "RUNNING", startedAt: at(4000).toISOString() }, at(3990));
+    expect((await row("late")).finishedObservedAt).toBeNull();
+    await poll({ externalId: "late", status: "COMPLETED", startedAt: at(4000).toISOString(), finishedAt: at(3900).toISOString() }, at(3800));
+    await poll({ externalId: "late", status: "COMPLETED", startedAt: at(4000).toISOString(), finishedAt: at(3900).toISOString() }, at(60));
+    expect((await row("late")).finishedObservedAt?.getTime()).toBe(at(3800).getTime());
+    // Provider clock ahead: first seen 3 h ago, yet reports a finish 50 min ago. Re-read
+    // just now (updatedAt fresh), so only the first-observed time can refuse it.
+    await poll({ externalId: "ahead", status: "COMPLETED", startedAt: at(10800).toISOString(), finishedAt: at(3000).toISOString() }, at(10700));
+    await poll({ externalId: "ahead", status: "COMPLETED", startedAt: at(10800).toISOString(), finishedAt: at(3000).toISOString() }, at(1));
+    const ahead = await row("ahead");
+    expect(ahead.updatedAt.getTime()).toBeGreaterThan(at(60).getTime());
+    expect(ahead.finishedObservedAt?.getTime()).toBe(at(10700).getTime());
+
+    const get = async () => (await realFetch(`${base}/${conn.id}/health`, { headers })).json();
+    let h = await get();
+    // "ahead" (finish 3000 s ago) is the newest finish but not evidence; "late" (3900 s) is.
+    expect(h.lastSuccess).toMatchObject({ externalId: "late", basis: "finished" });
+    expect(h.verdict).toBe("LATE");
+    expect(h.threshold).toEqual({ seconds: 3600, source: "env" });
+
+    // Own threshold via PATCH: 8 days for a weekly automation. config_version unchanged.
+    const before = await db.externalConnection.findUniqueOrThrow({ where: { id: conn.id } });
+    const patch = (body: unknown) => realFetch(`${base}/${conn.id}`, { method: "PATCH", headers, body: JSON.stringify(body) });
+    const p = await patch({ lateAfterSec: 8 * 24 * 3600 });
+    expect(p.status).toBe(200);
+    expect((await p.json()).lateAfterSec).toBe(8 * 24 * 3600);
+    const afterPatch = await db.externalConnection.findUniqueOrThrow({ where: { id: conn.id } });
+    expect(afterPatch.lateAfterSec).toBe(8 * 24 * 3600);
+    expect(afterPatch.configVersion).toBe(before.configVersion);
+    h = await get();
+    expect(h.verdict).toBe("OK");
+    expect(h.threshold).toEqual({ seconds: 8 * 24 * 3600, source: "connection" });
+    // Outside 5 min to 30 days, or not an integer: refused, value kept.
+    for (const bad of [299, 2592001, 600.5, "600"]) expect((await patch({ lateAfterSec: bad })).status).toBe(400);
+    expect((await db.externalConnection.findUniqueOrThrow({ where: { id: conn.id } })).lateAfterSec).toBe(8 * 24 * 3600);
+    // null returns to the server default.
+    expect((await patch({ lateAfterSec: null })).status).toBe(200);
+    h = await get();
+    expect(h.threshold).toEqual({ seconds: 3600, source: "env" });
+    expect(fetchSpy).not.toHaveBeenCalled();
+  } finally {
+    server.close();
+    await dropTenants(db, tenants);
+    await db.$disconnect();
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  }
+});

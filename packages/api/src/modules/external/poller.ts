@@ -143,11 +143,19 @@ async function pollConnectionImpl(conn: PollableConnection): Promise<void> {
   }
 }
 
-async function upsertExternalRun(connectionId: string, ex: NormalizedExecution): Promise<void> {
+/**
+ * Mirror one provider execution. `finishedObservedAt` (OTO-01) is OUR server time
+ * of the first poll that saw a finish time on this run: set on create when the
+ * provider already reports a finish, else once by the first later poll that does,
+ * never moved afterwards and never taken from the provider. Health uses it so a
+ * provider clock running ahead cannot make a success look younger than it is.
+ */
+export async function upsertExternalRun(connectionId: string, ex: NormalizedExecution, now = new Date()): Promise<void> {
   const startedAt = ex.startedAt ? new Date(ex.startedAt) : null;
   const finishedAt = ex.finishedAt ? new Date(ex.finishedAt) : null;
-  await prisma.externalRun.upsert({
-    where: { connectionId_externalId: { connectionId, externalId: ex.externalId } },
+  const where = { connectionId_externalId: { connectionId, externalId: ex.externalId } };
+  const row = await prisma.externalRun.upsert({
+    where,
     create: {
       connectionId,
       externalId: ex.externalId,
@@ -155,6 +163,7 @@ async function upsertExternalRun(connectionId: string, ex: NormalizedExecution):
       status: ex.status,
       startedAt,
       finishedAt,
+      finishedObservedAt: finishedAt ? now : null,
       raw: (ex.raw ?? undefined) as any,
     },
     update: {
@@ -163,7 +172,16 @@ async function upsertExternalRun(connectionId: string, ex: NormalizedExecution):
       finishedAt,
       raw: (ex.raw ?? undefined) as any,
     },
+    select: { finishedAt: true, finishedObservedAt: true },
   });
+  // Set-once: only a row that has a finish time and no observation yet. A
+  // conditional update keeps a concurrent or repeated poll from moving it.
+  if (row.finishedAt && !row.finishedObservedAt) {
+    await prisma.externalRun.updateMany({
+      where: { connectionId, externalId: ex.externalId, finishedAt: { not: null }, finishedObservedAt: null },
+      data: { finishedObservedAt: now },
+    });
+  }
 }
 
 let timer: ReturnType<typeof setInterval> | null = null;

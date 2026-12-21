@@ -34,6 +34,7 @@ const PUBLIC_SELECT = {
   baseUrl: true,
   companyId: true,
   pollIntervalSec: true,
+  lateAfterSec: true,
   enabled: true,
   status: true,
   lastPolledAt: true,
@@ -163,6 +164,9 @@ const patchSchema = z.object({
   enabled: z.boolean().optional(),
   pollIntervalSec: z.number().int().min(30).max(3600).optional(),
   label: z.string().min(1).max(120).optional(),
+  // OTO-01: own health delay threshold (5 min to 30 days); null = server default.
+  // A display threshold, not control configuration: config_version does not move.
+  lateAfterSec: z.number().int().min(300).max(2592000).nullable().optional(),
 });
 
 // PATCH /api/v1/external-connections/:id — toggle enabled / interval / label
@@ -246,7 +250,7 @@ externalRouter.get("/:id/health", async (req, res, next) => {
       where: { id: req.params.id, ...await connectionScope(req.auth!) },
       select: {
         id: true, tenantId: true, platform: true, enabled: true, status: true,
-        pollIntervalSec: true, lastPolledAt: true, lastError: true,
+        pollIntervalSec: true, lastPolledAt: true, lastError: true, lateAfterSec: true,
       },
     });
     if (!conn) throw new AppError(404, "Connection not found");
