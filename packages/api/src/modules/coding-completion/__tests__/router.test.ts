@@ -72,7 +72,10 @@ describe("coding completion router", () => {
     const attested = await post("/attestations", { ...a, signature: await sign(completionStatement.attest(actor, a)) });
     expect(attested.status).toBe(201);
     expect(attested.headers.get("cache-control")).toBe("private, no-store");
-    const found = await post("/lookup", { key });
+    const l = { key, computerId: pc, keyId: "k1", issuedAtMs: Date.now() };
+    const lookupBody = { ...l, signature: await sign(completionStatement.lookup(actor, l)) };
+    expect((await post("/lookup", { key })).status).toBe(204);
+    const found = await post("/lookup", lookupBody);
     expect(found.status).toBe(200);
     const receipt = (await found.json()) as { kind: string; key: string; receipt: string };
     expect(receipt.kind).toBe("coding.completed.v1");
@@ -82,7 +85,7 @@ describe("coding completion router", () => {
     expect(ack.status).toBe(200);
     expect(await ack.json()).toEqual({ kind: "coding.delivered.v1", key, receipt: receipt.receipt });
     expect((await post("/deliveries", body)).status).toBe(409);
-    expect((await post("/lookup", { key })).status).toBe(204);
+    expect((await post("/lookup", lookupBody)).status).toBe(204);
     expect((await post("/attestations", { bad: true })).status).toBe(409);
   });
 });

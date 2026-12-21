@@ -63,9 +63,12 @@ const proof = { issuedAtMs: ms, signature: signatureSchema };
 export const attestSchema = z.strictObject({
   key: z.string().max(1024), outcome: outcomeSchema, workHash: hex64, ...signer, ...proof,
 });
-export const lookupSchema = z.strictObject({ key: z.string().max(1024) });
+// Lookup is signed too: only the attesting computer itself may read its
+// receipt, not any client holding the account's access token.
+export const lookupSchema = z.strictObject({ key: z.string().max(1024), ...signer, ...proof });
 export const deliverSchema = z.strictObject({ key: z.string().max(1024), receipt: receiptSchema, ...signer, ...proof });
 export type AttestInput = z.infer<typeof attestSchema>;
+export type LookupInput = z.infer<typeof lookupSchema>;
 export type DeliverInput = z.infer<typeof deliverSchema>;
 
 export type Actor = { tenantId: string; userId: string };
@@ -75,6 +78,9 @@ export const completionStatement = {
   attest: (a: Actor, b: { computerId: string; keyId: string; key: string; outcome: Outcome; workHash: string; issuedAtMs: number }) =>
     JSON.stringify([completionDomain, completionVersion, "ES256", "attest", a.tenantId, a.userId,
       b.computerId, b.keyId, b.key, b.outcome, b.workHash, b.issuedAtMs]),
+  lookup: (a: Actor, b: { computerId: string; keyId: string; key: string; issuedAtMs: number }) =>
+    JSON.stringify([completionDomain, completionVersion, "ES256", "lookup", a.tenantId, a.userId,
+      b.computerId, b.keyId, b.key, b.issuedAtMs]),
   deliver: (a: Actor, b: { computerId: string; keyId: string; key: string; receipt: string; issuedAtMs: number }) =>
     JSON.stringify([completionDomain, completionVersion, "ES256", "deliver", a.tenantId, a.userId,
       b.computerId, b.keyId, b.key, b.receipt, b.issuedAtMs]),

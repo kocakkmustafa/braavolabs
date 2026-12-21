@@ -49,14 +49,22 @@ async function fixture() {
     const b = { key, receipt, computerId, keyId, issuedAtMs: o.at ?? now };
     return { ...b, signature: await k.sign(completionStatement.deliver(o.as ?? actor, b)) };
   }
+  async function lookupBody(key: string, o: { computerId?: string; as?: Actor; at?: number } = {}) {
+    const computerId = o.computerId ?? pc1;
+    const { keyId, k } = signer(computerId);
+    const b = { key, computerId, keyId, issuedAtMs: o.at ?? now };
+    return { ...b, signature: await k.sign(completionStatement.lookup(o.as ?? actor, b)) };
+  }
+  const look = async (a: Actor, key: string, o: { computerId?: string; as?: Actor; at?: number } = {}) =>
+    lookupCompletion(deps, a, await lookupBody(key, o));
   // A CompletionAuthority client exactly as the CLI drives it.
   const authority = (computerId = pc1) => ({
     current: () => ({ account: actor.userId, device: computerId, run: "run_1", attempt: "att-1" }),
-    lookup: async (key: string): Promise<unknown> => lookupCompletion(deps, actor, { key }),
+    lookup: async (key: string): Promise<unknown> => lookupCompletion(deps, actor, await lookupBody(key, { computerId })),
     consumeOnce: async (key: string, receipt: string): Promise<unknown> =>
       deliverCompletion(deps, actor, await deliverBody(key, receipt, { computerId })),
   });
-  return { mem, deps, keyFor, attestBody, deliverBody, authority, advance: (ms: number) => { now += ms; } };
+  return { mem, deps, keyFor, attestBody, deliverBody, lookupBody, look, authority, advance: (ms: number) => { now += ms; } };
 }
 
 // Verbatim logic of cli src/daemon/code-completion.ts (main b7b0b3b):
@@ -189,7 +197,7 @@ describe("lookup and consumeOnce through the CLI reader", () => {
     const body = await f.deliverBody(f.keyFor(), out!.receipt!.receipt);
     expect(await deliverCompletion(f.deps, actor, body)).not.toBeNull();
     expect(await deliverCompletion(f.deps, actor, body)).toBeNull();
-    expect(await lookupCompletion(f.deps, actor, { key: f.keyFor() })).toBeNull();
+    expect(await f.look(actor, f.keyFor())).toBeNull();
   });
 
   it("returns nothing for a failed or abandoned attempt", async () => {
@@ -206,22 +214,63 @@ describe("lookup and consumeOnce through the CLI reader", () => {
     const receipt = out!.receipt!.receipt;
     const key = f.keyFor();
     // Another enrolled device of the same account names its own key: no receipt, no delivery.
-    expect(await lookupCompletion(f.deps, actor, { key: f.keyFor(pc2) })).toBeNull();
+    expect(await f.look(actor, f.keyFor(pc2), { computerId: pc2 })).toBeNull();
+    // Same account token, key naming pc1, but signed by pc2 or unsigned: no receipt.
+    const forged = await f.lookupBody(key, { computerId: pc2 });
+    expect(await lookupCompletion(f.deps, actor, { ...forged, computerId: pc1, keyId: "k1" })).toBeNull();
+    expect(await lookupCompletion(f.deps, actor, { key })).toBeNull();
+    expect(await f.look(actor, key, { at: 1_800_000_000_000 - 31_000 })).toBeNull();
     expect(await deliverCompletion(f.deps, actor, await f.deliverBody(f.keyFor(pc2), receipt, { computerId: pc2 }))).toBeNull();
     // Another tenant or account.
-    expect(await lookupCompletion(f.deps, other, { key })).toBeNull();
-    expect(await lookupCompletion(f.deps, actor, { key: f.keyFor(pc1, "run_1", "att-1", other.userId) })).toBeNull();
+    expect(await f.look(other, key, { as: other })).toBeNull();
+    expect(await f.look(actor, f.keyFor(pc1, "run_1", "att-1", other.userId))).toBeNull();
     expect(await deliverCompletion(f.deps, other, await f.deliverBody(key, receipt, { as: other }))).toBeNull();
     // Wrong receipt, signature for another statement.
     expect(await deliverCompletion(f.deps, actor, await f.deliverBody(key, "guessed_receipt"))).toBeNull();
     const signed = await f.deliverBody(key, receipt);
     expect(await deliverCompletion(f.deps, actor, { ...signed, receipt: "other_receipt" })).toBeNull();
     // Revoked between lookup and consume: identity rechecked at consume.
-    expect(await lookupCompletion(f.deps, actor, { key })).toEqual({ kind: "coding.completed.v1", key, receipt });
+    expect(await f.look(actor, key)).toEqual({ kind: "coding.completed.v1", key, receipt });
     f.mem.revoke(actor, pc1, "k1");
     expect(await deliverCompletion(f.deps, actor, signed)).toBeNull();
-    expect(await lookupCompletion(f.deps, actor, { key })).toBeNull();
+    expect(await f.look(actor, key)).toBeNull();
     expect([...f.mem.rows.values()][0].deliveredAt).toBeNull();
+  });
+
+  it("the store itself rechecks the key: a revocation after the service check still refuses", async () => {
+    const f = await fixture();
+    const out = await attestCompletion(f.deps, actor, await f.attestBody());
+    const body = await f.deliverBody(f.keyFor(), out!.receipt!.receipt);
+    const racing = { ...f.mem.store, consume: async (a: Actor, q: Parameters<typeof f.mem.store.consume>[1]) => {
+      f.mem.revoke(actor, pc1, "k1");
+      return f.mem.store.consume(a, q);
+    } };
+    expect(await deliverCompletion({ ...f.deps, store: racing }, actor, body)).toBeNull();
+    expect([...f.mem.rows.values()][0].deliveredAt).toBeNull();
+  });
+
+  it("refuses a consume that reaches the store after expiry even though lookup succeeded", async () => {
+    const f = await fixture();
+    await attestCompletion(f.deps, actor, await f.attestBody());
+    const found = await f.look(actor, f.keyFor());
+    expect(found).not.toBeNull();
+    const body = await f.deliverBody(f.keyFor(), found!.receipt);
+    const late = { ...f.mem.store, consume: async (a: Actor, q: Parameters<typeof f.mem.store.consume>[1]) => {
+      f.advance(receiptTtlMs);
+      return f.mem.store.consume(a, q);
+    } };
+    expect(await deliverCompletion({ ...f.deps, store: late }, actor, body)).toBeNull();
+  });
+
+  it("does not hand out the receipt again once delivered or expired", async () => {
+    const f = await fixture();
+    await attestCompletion(f.deps, actor, await f.attestBody());
+    expect(await notifyCompletion(f.authority(), f.keyFor())).toBe("delivered");
+    expect(await attestCompletion(f.deps, actor, await f.attestBody())).toEqual({ outcome: "completed", receipt: null });
+    const g = await fixture();
+    await attestCompletion(g.deps, actor, await g.attestBody());
+    g.advance(receiptTtlMs);
+    expect((await attestCompletion(g.deps, actor, await g.attestBody()))?.receipt).toBeNull();
   });
 
   it("expires the receipt", async () => {
@@ -235,7 +284,7 @@ describe("lookup and consumeOnce through the CLI reader", () => {
   it("returns exactly three own data properties the CLI accepts", async () => {
     const f = await fixture();
     await attestCompletion(f.deps, actor, await f.attestBody());
-    const found = await lookupCompletion(f.deps, actor, { key: f.keyFor() });
+    const found = await f.look(actor, f.keyFor());
     expect(Reflect.ownKeys(found!)).toEqual(["kind", "key", "receipt"]);
     expect(JSON.parse(JSON.stringify(found))).toEqual(found);
   });

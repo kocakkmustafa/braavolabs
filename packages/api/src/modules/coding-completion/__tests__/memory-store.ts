@@ -18,12 +18,14 @@ export function memoryStore(clock: () => number) {
   };
   const store: CodingCompletionStore = {
     async liveKey(a, computerId, keyId) { return live(a, computerId, keyId); },
-    async attest(a, row) {
+    async attest(a, row, ttlMs) {
       if (row.tenantId !== a.tenantId || row.account !== a.userId || !live(a, row.computerId, row.keyId)) return null;
+      if (ttlMs <= 0 || ttlMs > 24 * 60 * 60 * 1000) return null;
       const id = rowOf(a.tenantId, row.account, row.run, row.attempt);
       const existing = rows.get(id);
       if (existing) return { row: { ...existing }, created: false };
-      const stored: Attestation = { ...row, deliveredAt: null, deliveredBy: null };
+      const at = clock(); // one store clock reading for both dates
+      const stored: Attestation = { ...row, attestedAt: new Date(at), expiresAt: new Date(at + ttlMs), deliveredAt: null, deliveredBy: null };
       rows.set(id, stored);
       audit.push({ action: "coding.completion.attested", tenantId: a.tenantId, run: row.run, attempt: row.attempt });
       return { row: { ...stored }, created: true };

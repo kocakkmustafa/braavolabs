@@ -14,7 +14,7 @@ The server side of the CLI seam `CompletionAuthority`
 
 | CLI call | Route | Answer the CLI accepts |
 |---|---|---|
-| `lookup(key)` | `POST /lookup {key}` | `{kind:"coding.completed.v1", key, receipt}` (200) or 204 |
+| `lookup(key)` | `POST /lookup` (signed) | `{kind:"coding.completed.v1", key, receipt}` (200) or 204 |
 | `consumeOnce(key, receipt)` | `POST /deliveries` (signed) | `{kind:"coding.delivered.v1", key, receipt}` (200) or 409 |
 | (terminal step) | `POST /attestations` (signed) | 201 `{outcome, receipt}` or 409 |
 
@@ -35,7 +35,9 @@ review statements; fresh within 30 s / 5 s). The key must name the token's
 account and the signing computer.
 
 One terminal attestation per tenant/account/run/attempt. The server makes the
-receipt (24 random bytes, base64url) and an expiry (24 h). Repeating the same
+receipt (24 random bytes, base64url); the store sets attested_at and an expiry
+(24 h) from one database clock reading. The receipt is returned by attest only
+while it is still deliverable. Repeating the same
 statement is idempotent (same receipt). Any other terminal statement for that
 attempt (another outcome, work hash, computer or key) is refused, so a failed
 or abandoned attempt never becomes a completion and a second device never
@@ -47,8 +49,9 @@ enrolled computer's signed terminal statement, recorded once by the server.
 
 ## Lookup and once-only delivery
 
-Lookup returns the receipt only to the actor's own account, for the key whose
-device is the attesting computer, while the computer key is live, the
+Lookup is signed (`[...,"lookup",tenant,user,computerId,keyId,key,issuedAtMs]`)
+and returns the receipt only to the attesting computer itself, for the
+actor's own account, while the computer key is live, the
 attempt is `completed`, undelivered and unexpired. Everything else is 204.
 
 `POST /deliveries {key, receipt, computerId, keyId, issuedAtMs, signature}`,
