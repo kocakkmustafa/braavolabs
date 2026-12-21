@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { signedApproval } from "@braavo/core";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
-import { bindEnvToTestDb, dropTenants, hasRuntimeRoleDb, hasTestDb, makeClient, seedTenant } from "../../../__tests__/db/db-harness";
+import { barrier, bindEnvToTestDb, dropTenants, hasRuntimeRoleDb, hasTestDb, makeClient, seedTenant } from "../../../__tests__/db/db-harness";
 
 bindEnvToTestDb();
 import {
@@ -70,9 +70,9 @@ it.skipIf(!hasTestDb)("issues a signed, short, single-use guest grant for low-ri
     for (const userId of [issuer, viewer, outsider]) keys.set(userId, await enroll(userId));
 
     const deadline = new Date(Date.now() + 3600_000);
-    async function cardFor(toolName: string, extra: Record<string, unknown> = {}) {
+    async function cardFor(toolName: string, extra: Record<string, unknown> = {}, runDeadline = deadline) {
       const run = await db.run.create({ data: { tenantId, pipelineId, workspaceId: companyId, ownerUserId: issuer,
-        status: "WAITING_APPROVAL", state: "NEEDS_APPROVAL", deadline } });
+        status: "WAITING_APPROVAL", state: "NEEDS_APPROVAL", deadline: runDeadline } });
       return db.approval.create({ data: { runId: run.id, tenantId, type: "SPEND", description: "Write a brand voice",
         metadata: { toolName, input: { brief: "x" }, riskLevel: "low" }, status: "PENDING", ...extra } });
     }
@@ -103,12 +103,17 @@ it.skipIf(!hasTestDb)("issues a signed, short, single-use guest grant for low-ri
     await expect(issue(issuer, await grant(card, me, token()))).rejects.toEqual(refused); // one grant per card
     await expect(redeem({ approvalId: card.id, token: token(), decision: "APPROVED" })).rejects.toEqual(refused);
     await expect(redeem({ approvalId: card.id, token: t, decision: "APPROVED" }, undefined, other.tenantId)).rejects.toEqual(refused);
-    // Two concurrent redemptions: exactly one wins.
-    const both = await Promise.allSettled([
-      redeem({ approvalId: card.id, token: t, decision: "APPROVED" }),
-      redeem({ approvalId: card.id, token: t, decision: "REJECTED" }),
-    ]);
+    // Two redemptions that both read the live grant before either writes:
+    // only the compare-and-set decides, exactly one wins.
+    const gate = barrier(2);
+    const racing = (decision: string) => db.$transaction(tx => redeemGuestApproval(new Proxy(tx, { get(target, prop) {
+      if (prop !== "approval") return (target as any)[prop];
+      return { findFirst: async (a: any) => { const row = await target.approval.findFirst(a); await gate(); return row; },
+        updateMany: (a: any) => target.approval.updateMany(a) };
+    } }), tenantId, { approvalId: card.id, token: t, decision }));
+    const both = await Promise.allSettled([racing("APPROVED"), racing("REJECTED")]);
     expect(both.filter(r => r.status === "fulfilled")).toHaveLength(1);
+    expect(both.find(r => r.status === "rejected")).toMatchObject({ reason: refused });
     await expect(redeem({ approvalId: card.id, token: t, decision: "APPROVED" })).rejects.toEqual(refused);
     const after = await db.approval.findUniqueOrThrow({ where: { id: card.id } });
     expect(after.status).toBe("PENDING");
@@ -120,7 +125,8 @@ it.skipIf(!hasTestDb)("issues a signed, short, single-use guest grant for low-ri
     const logs = await db.activityLog.findMany({ where: { tenantId, resource: "approval", resourceId: card.id } });
     expect(logs.map(l => l.action).sort()).toEqual(["approval.guest.issued", expect.stringMatching(/^approval\.guest\.(APPROVED|REJECTED)$/)].sort());
 
-    // Not low risk, money, amounts and paired deliveries never get a grant.
+    // Not low risk, money, MCP, amounts and question cards never get a grant
+    // (paired deliveries are covered in the unit test).
     for (const c of [await cardFor("crm_create_deal"), await cardFor("create_pull_request"), await cardFor("mcp_tool"),
       await cardFor("generate_brand_voice", { amountUsd: 1 }), await cardFor("generate_brand_voice", { type: "INPUT" })]) {
       await expect(issue(issuer, await grant(c, me, token()))).rejects.toEqual(refused);
@@ -131,6 +137,13 @@ it.skipIf(!hasTestDb)("issues a signed, short, single-use guest grant for low-ri
     await expect(issue(issuer, await grant(w, me, token(), Date.now() + GUEST_WINDOW_MAX_MS + 60_000))).rejects.toEqual(refused);
     const short = await cardFor("generate_brand_voice", { expiresAt: new Date(Date.now() + 60_000) });
     await expect(issue(issuer, await grant(short, me, token(), Date.now() + 120_000))).rejects.toEqual(refused);
+    const ending = await cardFor("generate_brand_voice", {}, new Date(Date.now() + 60_000));
+    await expect(issue(issuer, await grant(ending, me, token(), Date.now() + 120_000))).rejects.toEqual(refused);
+    // The decide path's implicit 24 h ceiling applies to cards without expiresAt.
+    const old = await cardFor("generate_brand_voice", { createdAt: new Date(Date.now() - 24 * 3600_000 + 60_000) });
+    await expect(issue(issuer, await grant(old, me, token(), Date.now() + 120_000))).rejects.toEqual(refused);
+    const stale = await cardFor("generate_brand_voice", { createdAt: new Date(Date.now() - 25 * 3600_000) });
+    await expect(issue(issuer, await grant(stale, me, token()))).rejects.toEqual(refused);
 
     // Signing condition: the issuer's own key, an approver of this company.
     await expect(issue(viewer, await grant(w, keys.get(viewer)!, token()))).rejects.toEqual(refused);
@@ -150,6 +163,12 @@ it.skipIf(!hasTestDb)("issues a signed, short, single-use guest grant for low-ri
     await issue(issuer, await grant(edited, me, te));
     await db.approval.update({ where: { id: edited.id }, data: { description: "Different action" } });
     await expect(redeem({ approvalId: edited.id, token: te, decision: "APPROVED" })).rejects.toEqual(refused);
+    const demoted = await cardFor("generate_brand_voice"), tm = token();
+    await issue(issuer, await grant(demoted, me, tm));
+    await db.user.update({ where: { id: issuer }, data: { role: "MEMBER" } });
+    await expect(redeem({ approvalId: demoted.id, token: tm, decision: "APPROVED" })).rejects.toEqual(refused);
+    await db.user.update({ where: { id: issuer }, data: { role: "ADMIN" } });
+    await expect(redeem({ approvalId: demoted.id, token: tm, decision: "APPROVED" })).resolves.toMatchObject({ decision: "APPROVED" });
     const decided = await cardFor("generate_brand_voice"), td = token();
     await issue(issuer, await grant(decided, me, td));
     await db.approval.update({ where: { id: decided.id }, data: { status: "APPROVED" } });
@@ -167,7 +186,7 @@ it.skipIf(!hasTestDb)("issues a signed, short, single-use guest grant for low-ri
       const v = keys.get(viewer)!;
       await db.user.update({ where: { id: viewer }, data: { role: "ADMIN" } });
       await expect(runWithTenant(tenantId, () => tenantTx(async tx =>
-        issueGuestApproval(tx, { tenantId, userId: viewer }, await grant(fresh, v, token()))))).rejects.toThrow();
+        issueGuestApproval(tx, { tenantId, userId: viewer }, await grant(fresh, v, token()))))).rejects.toEqual(refused);
       expect((await db.approval.findUniqueOrThrow({ where: { id: fresh.id } })).metadata).not.toHaveProperty("guestApproval");
     }
   }); } finally {

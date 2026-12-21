@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+vi.mock("../grant-clock", () => ({ grantClockIn: async () => new Date() }));
 vi.mock("../../agent/registry", () => ({
   getTool: () => undefined,
   isMoneyTouching: (m: { moneyTouching?: boolean; requiresApproval: boolean } | undefined) =>
@@ -28,7 +29,7 @@ const tools: Record<string, { meta?: Record<string, unknown>; unavailableReason?
 const lookup = (name: string) => tools[name] as never;
 const card = (over: Record<string, unknown> = {}, metadata: Record<string, unknown> = {}) => ({
   id: "appr_1", runId: "run_1", type: "SPEND", description: "Read the report", amountUsd: null,
-  metadata: { toolName: "read_low", input: { q: 1 }, ...metadata }, paired: false, ...over,
+  metadata: { toolName: "read_low", input: { q: 1 }, riskLevel: "low", ...metadata }, paired: false, ...over,
 });
 
 afterEach(() => { vi.unstubAllEnvs(); });
@@ -50,12 +51,20 @@ describe("EKP-09 guest eligibility", () => {
     }
     expect(guestEligible(card({ amountUsd: "0.01" }), lookup)).toBe(false);
     expect(guestEligible(card({ paired: true }), lookup)).toBe(false);
+    expect(guestEligible(card({ id: "p16_" + "a".repeat(36) }), lookup)).toBe(false);
     expect(guestEligible(card({ metadata: null }), lookup)).toBe(false);
     expect(guestEligible(card({ metadata: ["read_low"] }), lookup)).toBe(false);
     for (const extra of [{ moneyTouching: true }, { reversible: false }, { mcpAskScope: {} }, { runStepId: "s" },
       { guestApproval: { v: 2 } }]) {
       expect(guestEligible(card({}, extra), lookup)).toBe(false);
     }
+  });
+
+  it("requires the card's own low risk stamp and refuses deploy/merge names", () => {
+    expect(guestEligible(card({}, { riskLevel: "high" }), lookup)).toBe(false);
+    expect(guestEligible(card({}, { riskLevel: undefined }), lookup)).toBe(false);
+    tools.deploy_release = low;
+    expect(guestEligible(card({}, { toolName: "deploy_release" }), lookup)).toBe(false);
   });
 
   it("ignores a forged low riskLevel in card metadata", () => {

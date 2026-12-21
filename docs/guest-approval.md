@@ -10,9 +10,9 @@ module `packages/api/src/modules/approval/guest-approval.ts` limits that answer:
   registry marks `riskLevel: "low"` with no approval requirement, no money,
   no paid provider call, no cost estimate, no external control, no
   always-gated flag and no question interrupt. MCP tools, hierarchical
-  delegations, paired phone deliveries and cards with an amount above zero are
-  refused. Card metadata (for example a `riskLevel` copied into it) is never
-  trusted; the registry decides.
+  delegations, paired phone deliveries (`p16_` ids), deploy/merge tool names
+  and cards with an amount above zero are refused. The registry decides; the
+  card's own `riskLevel` stamp must also be `low` (it can only narrow).
 - **Signed issue (EKP-08 signing condition).** A grant exists only when an
   approver of the run's company (verified email, `approval:decide`, company
   member) signs it with their own enrolled phone key: the AJS-08 ES256
@@ -20,8 +20,10 @@ module `packages/api/src/modules/approval/guest-approval.ts` limits that answer:
   `guest-issue`, the hash of the exact card content plus the token hash, and the
   window end. The key, both pairing sessions and the APPROVE-claimed intent must
   be live, as in EKP-08.
-- **Short window.** At most 15 minutes, never past the card's own expiry or the
-  run's deadline. One grant per card, ever.
+- **Short window.** At most 15 minutes, never past the card's own expiry, the
+  decide path's implicit 24 hour card ceiling or the run's deadline. One grant
+  per card, ever (an unused grant that expired also closes the guest path for
+  that card). Time is the database clock.
 - **Single use.** The guest presents the token from the link. The server only
   ever stores its domain-separated SHA-256 hash. Redemption rechecks the
   window, eligibility, the card content, the issuer's role and membership and
@@ -40,4 +42,10 @@ The answer is recorded in `approvals.metadata.guestApproval` (`decision`,
   the shared-schema writer).
 - No public guest route, link format, rate limit or client screen; no decide
   path consumes the recorded guest answer; no run resumes from it.
-- Database time is passed by the caller (default: application clock).
+- Today the executor opens no approval card for a low-risk tool (autonomy
+  pauses only on medium/high risk or money), so no live card qualifies: the
+  path is closed by construction. Which medium-risk actions count as
+  "suitable" for a guest is a product decision.
+- A refusal after a database error leaves the transaction aborted; a future
+  route must not keep using it. A later decide path or cron that rewrites a
+  stale metadata copy could drop the guest record (activity_log keeps it).

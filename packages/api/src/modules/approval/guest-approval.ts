@@ -4,7 +4,9 @@ import type { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { roleCan, type AppRole } from "../../lib/rbac";
 import { getTool, isMoneyTouching, type ToolDefinition, type ToolMeta } from "../agent/registry";
+import { isDeployMergeTool } from "../../lib/outbound-gates";
 import { canonicalize } from "./exact-action";
+import { grantClockIn } from "./grant-clock";
 
 // EKP-09: a guest (someone without an account) may answer one approval card
 // only when the card is a low-risk tool action, inside a short window, once.
@@ -13,12 +15,18 @@ import { canonicalize } from "./exact-action";
 // Private evidence only: no route, no approval status change and no execution
 // authority. The guest answer is recorded on the card for a later decide path.
 // Flag GUEST_APPROVAL (OFF): every call refuses while it is off.
+// A refusal throws GuestApprovalUnavailable; after a database error the
+// surrounding transaction is aborted, so callers must not keep using it.
+// Today the executor opens no card for a low-risk tool (autonomy pauses only on
+// medium/high risk or money), so no live card qualifies yet: closed by design.
 type Tx = Prisma.TransactionClient;
 type Actor = { tenantId: string; userId: string };
 type Lookup = (name: string) => { meta?: ToolMeta; unavailableReason?: string } | undefined;
 
 export const GUEST_WINDOW_MAX_MS = 15 * 60_000;
 const DOMAIN = "guest-approval.v1\n";
+// Same implicit ceiling as the decide path and the expiry cron.
+const CARD_MAX_AGE_MS = 24 * 60 * 60_000;
 
 export function isGuestApprovalEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.GUEST_APPROVAL === "true";
@@ -48,11 +56,14 @@ const defaultLookup: Lookup = name => getTool(name) as Pick<ToolDefinition, "met
  * deliveries are never eligible. Unknown shapes fail closed.
  */
 export function guestEligible(card: Card & { paired: boolean }, lookup: Lookup = defaultLookup): boolean {
-  if (card.type !== "SPEND" || card.paired) return false;
+  if (card.type !== "SPEND" || card.paired || card.id.startsWith("p16_")) return false;
   if (card.amountUsd !== null && card.amountUsd !== undefined && Number(card.amountUsd) !== 0) return false;
   const meta = record(card.metadata);
   if (!meta || typeof meta.toolName !== "string" || meta.toolName.startsWith("mcp_")) return false;
   if ("mcpAskScope" in meta || "runStepId" in meta || meta.moneyTouching === true || meta.reversible === false) return false;
+  // The executor raises deploy/merge names to high risk at call time: the card's
+  // own stamp must agree and the name classifier applies here too.
+  if (meta.riskLevel !== "low" || isDeployMergeTool(meta.toolName)) return false;
   if (guestState(meta.guestApproval) === "invalid") return false;
   const tool = lookup(meta.toolName);
   const m = tool?.meta;
@@ -132,15 +143,17 @@ async function loadCard(tx: Tx, tenantId: string, approvalId: string, now: Date)
   const card = await tx.approval.findFirst({
     where: { id: approvalId, tenantId, status: "PENDING", OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] },
     select: { id: true, runId: true, type: true, description: true, amountUsd: true, metadata: true, expiresAt: true,
-      pairedDelivery: { select: { approvalId: true } } },
+      createdAt: true },
   });
-  if (!card) deny();
+  if (!card || card.createdAt.getTime() + CARD_MAX_AGE_MS <= now.getTime()) deny();
   const run = await tx.run.findFirst({
     where: { id: card.runId, tenantId, status: "WAITING_APPROVAL", workspaceId: { not: null } },
     select: { workspaceId: true, deadline: true },
   });
   if (!run?.workspaceId || (run.deadline && run.deadline <= now)) deny();
-  return { card: { ...card, paired: card.pairedDelivery !== null }, run: { workspaceId: run.workspaceId, deadline: run.deadline } };
+  // Paired phone deliveries use p16_ ids; the runtime role cannot read
+  // paired_approvals (aicos_pairing only), so the id is the signal.
+  return { card: { ...card, paired: card.id.startsWith("p16_") }, run: { workspaceId: run.workspaceId, deadline: run.deadline } };
 }
 
 // The issuer must still be a verified approver and a member of the run's company.
@@ -159,14 +172,16 @@ const claimed = z.object({ payload: z.object({ deviceId: z.string().min(1).max(2
 
 /**
  * Issue one guest grant for one pending low-risk card. The caller owns a
- * tenant transaction and authenticates the actor; `now` should be database time.
+ * tenant transaction and authenticates the actor. Time is the database clock
+ * unless a caller passes one (tests).
  */
-export async function issueGuestApproval(tx: Tx, actor: Actor, raw: unknown, now = new Date(),
+export async function issueGuestApproval(tx: Tx, actor: Actor, raw: unknown, at?: Date,
   lookup: Lookup = defaultLookup) {
   if (!isGuestApprovalEnabled()) deny();
   const input = issueInput.safeParse(raw);
   const hint = claimed.safeParse(record(raw)?.envelope);
   if (!input.success || !hint.success) deny();
+  const now = at ?? await grantClockIn(tx);
   const { approvalId, tokenHash, expiresAtMs, envelope } = input.data;
   const { tenantId, userId } = actor;
   const { card, run } = await loadCard(tx, tenantId, approvalId, now);
@@ -174,7 +189,7 @@ export async function issueGuestApproval(tx: Tx, actor: Actor, raw: unknown, now
   if (!meta || !guestEligible(card, lookup) || guestState(meta.guestApproval) !== "none") deny();
   // Short window, never past the card's or the run's own expiry.
   const ceiling = Math.min(now.getTime() + GUEST_WINDOW_MAX_MS, card.expiresAt?.getTime() ?? Infinity,
-    run.deadline?.getTime() ?? Infinity);
+    card.createdAt.getTime() + CARD_MAX_AGE_MS, run.deadline?.getTime() ?? Infinity);
   if (expiresAtMs <= now.getTime() || expiresAtMs > ceiling) deny();
   if (!(await approver(tx, tenantId, userId, run.workspaceId))) deny();
   const key = await liveKey(tx, actor, hint.data.payload.deviceId, hint.data.payload.keyId, now);
@@ -209,11 +224,12 @@ const redeemInput = z.strictObject({
  * is the only credential. Eligibility, the card content, the issuer's role and
  * live key are all rechecked; the answer is claimed by compare-and-set.
  */
-export async function redeemGuestApproval(tx: Tx, tenantId: string, raw: unknown, now = new Date(),
+export async function redeemGuestApproval(tx: Tx, tenantId: string, raw: unknown, at?: Date,
   lookup: Lookup = defaultLookup) {
   if (!isGuestApprovalEnabled()) deny();
   const input = redeemInput.safeParse(raw);
   if (!input.success) deny();
+  const now = at ?? await grantClockIn(tx);
   const { approvalId, token, decision } = input.data;
   const { card, run } = await loadCard(tx, tenantId, approvalId, now);
   const meta = record(card.metadata);
