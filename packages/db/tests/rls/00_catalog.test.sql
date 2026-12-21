@@ -4,7 +4,7 @@
 \set ON_ERROR_STOP on
 BEGIN;
 \ir _helpers.sql
-SELECT plan(23);
+SELECT plan(26);
 
 SELECT has_function('public', 'current_tenant_id', ARRAY[]::text[], 'current_tenant_id() exists');
 
@@ -245,5 +245,32 @@ SELECT is(
   || E'watch_decision_grants:tenant_rls:ALL:((CURRENT_USER = ''aicos_pairing''::name) AND (tenant_id = current_tenant_id()))\n'
   || E'watch_decisions:tenant_rls:ALL:(tenant_id = current_tenant_id())\n4',
   'schema batch 2: Watch keys and grants are pairing-only, every new table under RLS');
+-- Schema batch 3 2026-12-21 (ENT-03, MAL-01 r4): approval definers pinned without
+-- PUBLIC execute, guard invoker with a pinned path, the table under RLS, and the
+-- tenant-wide usage index present.
+SELECT is(
+  (SELECT string_agg(p.proname || ':' || p.prosecdef::text || ':' || coalesce(array_to_string(p.proconfig, ','), '-') || ':' ||
+            (p.proacl IS NOT NULL AND NOT EXISTS (SELECT 1 FROM aclexplode(p.proacl) a WHERE a.grantee = 0))::text, E'\n' ORDER BY p.proname)
+     FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace
+      AND p.proname IN ('issue_skill_install_approval', 'consume_skill_install_approval', 'guard_skill_install_approval')),
+  E'consume_skill_install_approval:true:search_path=pg_catalog:true\n'
+  || E'guard_skill_install_approval:false:search_path=pg_catalog:true\n'
+  || 'issue_skill_install_approval:true:search_path=pg_catalog:true',
+  'schema batch 3 functions: definers pinned without PUBLIC execute, guard invoker with a pinned path');
+SELECT is(
+  (SELECT string_agg(pg_get_triggerdef(t.oid), E'\n' ORDER BY t.tgname)
+     FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+    WHERE NOT t.tgisinternal AND c.relname = 'skill_install_approvals'),
+  'CREATE TRIGGER guard_skill_install_approval BEFORE INSERT OR DELETE OR UPDATE ON public.skill_install_approvals FOR EACH ROW EXECUTE FUNCTION guard_skill_install_approval()',
+  'schema batch 3: skill install approvals carry their guard trigger');
+SELECT is(
+  (SELECT string_agg(tablename || ':' || policyname || ':' || cmd || ':' || qual, E'\n') FROM pg_policies
+    WHERE schemaname = 'public' AND tablename = 'skill_install_approvals')
+   || E'\n' || (SELECT relrowsecurity::text FROM pg_class WHERE relname = 'skill_install_approvals' AND relnamespace = 'public'::regnamespace)
+   || E'\n' || (SELECT indexdef FROM pg_indexes WHERE indexname = 'usage_reports_tenant_id_received_at_idx')
+   || E'\n' || (SELECT (i.indisvalid AND i.indisready)::text FROM pg_index i WHERE i.indexrelid = 'public.usage_reports_tenant_id_received_at_idx'::regclass),
+  E'skill_install_approvals:tenant_rls:ALL:(tenant_id = current_tenant_id())\ntrue\n'
+  || E'CREATE INDEX usage_reports_tenant_id_received_at_idx ON public.usage_reports USING btree (tenant_id, received_at)\ntrue',
+  'schema batch 3: approvals under the tenant policy, tenant-wide usage index present');
 SELECT * FROM finish();
 ROLLBACK;
