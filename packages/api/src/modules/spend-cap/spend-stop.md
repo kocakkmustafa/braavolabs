@@ -18,6 +18,7 @@ A spend stop is a provider call refused because a customer limit is reached: `Sp
 ## Gaps (recorded, nothing invented)
 - No current route reaches the 402: the governed callers catch the refusal (a run step fails, a step rerun answers 200 with a FAILED step). The mapping is in place for a future synchronous caller; today the phone reads `spendStop` on run detail.
 - A reached run or job budget usually surfaces as `forbidden` or as a plain budget error (job-budget stop, `Job budget exceeded`), not as the `run`/`job` scope, so `spendStop` is null there.
+- A parallel member that throws outside its own catch may leave its row RUNNING (then `spendStop` is null) or write no row at all; with no row it cannot be seen, so a refusal by another member that comes first in the group can still offer a raise although the thrown member also failed (rare, low).
 - A parallel step that throws (instead of returning FAILED) is recorded as `Parallel step "<name>" threw: ...`; that form is not matched.
 - The run and step error strings are the only durable carrier of the refusal reason (no schema column); only the exact messages match, so a free-text failure never shows a raise.
 - A step rerun (`/steps/:id/rerun`) clears the old row's error before it runs; if it then creates no new row (milestone gate, approval wait, lost claim, throw before the row) the run stays FAILED with the spend error but no row agrees, so `spendStop` is null (missed offer, the safe direction).

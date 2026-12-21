@@ -133,6 +133,16 @@ describe("MAL-04 p spend stop", () => {
       }
     });
 
+    it("parallel member that threw and left its row RUNNING -> null", () => {
+      const steps = [step(1, "FAILED", B("company")), step(2, "RUNNING", null)];
+      expect(runSpendStop(run("Step failed: " + B("company"), steps), "co")).toBeNull();
+    });
+
+    it("older failed-then-completed step does not block a real refusal in a later step", () => {
+      const steps = [step(0, "FAILED", "boom"), step(0, "COMPLETED", null), step(1, "FAILED", B("company"))];
+      expect(runSpendStop(run("Step failed: " + B("company"), steps), "co")).toEqual(stop("company", "co"));
+    });
+
     it("parallel group where every failed member hit the same limit -> SPEND_STOPPED", () => {
       const steps = [step(0, "COMPLETED", null), step(1, "FAILED", B("company")), step(2, "FAILED", B("company"))];
       expect(runSpendStop(run("Step failed: " + B("company"), steps), "co")).toEqual(stop("company", "co"));

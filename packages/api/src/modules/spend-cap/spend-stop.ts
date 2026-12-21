@@ -100,7 +100,8 @@ export function runSpendStop(
   const agrees = run.error.startsWith(STEP_FAILED_PREFIX)
     // Step run: run.error names the first failed member of a parallel group, not the cause in time.
     // Offer a raise only when every failed step was refused by this same limit (a raise alone fixes the run).
-    ? failed.length > 0 && failed.every(refused)
+    // A RUNNING row in a FAILED run is a member that threw before closing its row: its failure is unknown.
+    ? failed.length > 0 && failed.every(refused) && !newest.some(step => step.status === "RUNNING")
     // Hierarchical run: the manager row (stepIndex 0) ended the run; failed workers do not count.
     : refused(newest.find(step => step.stepIndex === 0));
   if (!agrees) return null;
