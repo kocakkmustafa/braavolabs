@@ -42,6 +42,24 @@ async function bindingVerifies(actor: Actor, sessionId: string, frame: SealedKey
 const isDevice = (kid: string) => parseSealedKid(kid)?.kind === "device";
 
 /**
+ * Host liveness for every sealed frame. Content events can be many per second,
+ * so a positive answer is reused for at most HOST_LIVE_CACHE_MS per process;
+ * a revoked host is refused from then on. Negative answers are never cached.
+ */
+export const HOST_LIVE_CACHE_MS = 5_000;
+const hostLiveUntil = new Map<string, number>();
+async function hostLive(actor: Actor, hostKid: string): Promise<boolean> {
+  const slot = `${actor.tenantId}|${actor.userId}|${hostKid}`;
+  const now = Date.now();
+  if ((hostLiveUntil.get(slot) ?? 0) > now) return true;
+  hostLiveUntil.delete(slot);
+  if (await liveSealedKey(actor, hostKid) === null) return false;
+  if (hostLiveUntil.size >= 10_000) hostLiveUntil.clear();
+  hostLiveUntil.set(slot, now + HOST_LIVE_CACHE_MS);
+  return true;
+}
+
+/**
  * May this frame enter this sealed session's stream? Events come only from
  * the registered host key; commands only from a live paired phone. A key
  * frame's binding must verify against the sender's live identity key, and a
@@ -53,6 +71,9 @@ export async function admitSealedFrame(actor: Actor, record: SessionRecord, dire
   if (!hostKid) return false;
   const sender = frame.type === "sealed" ? frame.kid : frame.sender.keyId;
   if (direction === "events" ? sender !== hostKid : !isDevice(sender)) return false;
+  // A revoked host key ends the session's sealed traffic both ways: a stolen
+  // computer can neither publish nor receive (briefly cached for busy streams).
+  if (!await hostLive(actor, hostKid)) return false;
   if (frame.type === "sealed") {
     // Host content is bound to the host key by its key frame; a phone's command
     // must still come from a live phone (revocation takes effect at once).

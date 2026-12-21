@@ -58,6 +58,7 @@ import { AppError } from "../../../middleware/error";
 import { relayRouter, relayState } from "../router";
 import { SealedFrameSchema, SealedKeyFrameSchema, frameContext, wrapContext, SEALED_APPROVAL_PLACEHOLDER, type SealedKeyFrame } from "../sealed";
 import { createRedisRegistryStore } from "../registry-store";
+import { HOST_LIVE_CACHE_MS } from "../sealed-session";
 import {
   acceptAgreement, agreementKey, commandKey, gcmOpen, keyFrame, openKeyFrame, peer, receiver, sealFrame, wrapKey, type Peer,
 } from "./sealed-reference";
@@ -347,6 +348,9 @@ describe("sealed sessions (ONY-15 increment 2): host identity, binding gate, no 
     expect((await call(register, { body: { ...SEALED_REG, sealed: { computerId: HOST_CID.toUpperCase(), keyId: "hk1" } } })).status).toBe(400);
     expect((await call(register, { body: { ...SEALED_REG, sealed: { computerId: HOST_CID, keyId: "a.b" } } })).status).toBe(400);
     expect((await call(register, { body: { ...SEALED_REG, sealed: { computerId: HOST_CID, keyId: "hk1", label: "x" } } })).status).toBe(400);
+    expect((await call(register, { body: { ...SEALED_REG, label: "Private repo" } })).status).toBe(400);
+    expect((await call(register, { body: { ...SEALED_REG, cwd: "/Users/x/private" } })).status).toBe(400);
+    expect((await call(register, { body: { ...SEALED_REG, surface: "bogus" } })).status).toBe(400);
     vi.stubEnv("RELAY_SEALED_ENVELOPE", "false");
     const off = await call(register, { body: SEALED_REG });
     expect(off.status).toBe(201);
@@ -379,8 +383,14 @@ describe("sealed sessions (ONY-15 increment 2): host identity, binding gate, no 
     expect(stored(sessionId, "events")).toEqual([]);
     expect((await ev(keyFrame(host, sessionId, 1, contentKey, recipients))).status).toBe(202);
     expect((await ev(sealFrame(contentKey, sessionId, "events", 1, host.keyId, 1, { type: "audit", summary: "x" }))).status).toBe(202);
-    // Host key revoked: no new key frame, and the peer directory refuses.
+    // Host key revoked: no new key frame, the peer directory refuses, and once the
+    // short liveness cache lapses neither content events nor phone commands pass.
     live.delete(host.keyId);
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + HOST_LIVE_CACHE_MS + 1 });
+    try {
+      expect((await ev(sealFrame(contentKey, sessionId, "events", 1, host.keyId, 2, { type: "audit", summary: "x" }))).status).toBe(409);
+      expect((await cmd(sealFrame(steerKey(phone), sessionId, "commands", 1, phone.keyId, 1, { type: "steer", message: "x" }))).status).toBe(409);
+    } finally { vi.useRealTimers(); }
     expect((await ev(keyFrame(host, sessionId, 2, contentKey, recipients))).status).toBe(409);
     expect((await call(peersRoute(), { params: { id: sessionId } })).status).toBe(409);
   });
@@ -404,12 +414,15 @@ describe("sealed sessions (ONY-15 increment 2): host identity, binding gate, no 
       for (const body of [
         { type: "agent-turn", summary: PRIVATE }, { type: "output", textB64: "eA==" }, { type: "audit", summary: PRIVATE },
         { type: "approval-request", actionId: "a1", kind: "shell.exec", dialogText: PRIVATE },
+        { type: "panel-snapshot", company: { name: "Private Co" }, agents: [], routines: [], month: { inputTokens: 0, outputTokens: 0 } },
       ]) expect((await ev(body)).status, flag + " " + body.type).toBe(409);
       expect((await cmd({ type: "steer", message: PRIVATE })).status).toBe(409);
     }
     expect(stored(sessionId, "events").join("\n") + stored(sessionId, "cmds").join("\n")).not.toContain("billing");
     // Control frames stay readable so the server can act on them.
     expect((await ev({ type: "approval-request", actionId: "a1", kind: "shell.exec", dialogText: SEALED_APPROVAL_PLACEHOLDER })).status).toBe(202);
+    expect((await ev({ type: "approval-request", actionId: "review_ap_0123abcd", kind: "command-review.v1",
+      dialogText: "Review on computer only: ap_0123abcd", commandRisks: ["unknown"] })).status).toBe(202);
     expect((await ev({ type: "status", state: "running" })).status).toBe(202);
     expect((await cmd({ type: "kill" })).status).toBe(202);
     // A plaintext session is unchanged.

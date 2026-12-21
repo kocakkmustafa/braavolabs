@@ -127,17 +127,21 @@ relayRouter.post("/sessions", async (req, res, next) => {
     // so a client asking for a sealed session must see `sealed: true` back.
     let hostKid: string | undefined;
     const { sealed: sealedReg, ...body } = (req.body ?? {}) as Record<string, unknown>;
+    const reg = SessionRegistrationSchema.parse(relaySealedEnvelopeEnabled() ? body : req.body);
     if (relaySealedEnvelopeEnabled() && sealedReg !== undefined) {
       const host = SealedRegistrationSchema.parse(sealedReg);
+      // A sealed session's label and cwd would be readable; they travel sealed instead.
+      if (reg.label !== undefined || reg.cwd !== undefined) throw new AppError(400, "Sealed sessions carry no label or cwd");
       hostKid = sealedKid({ kind: "executor", credentialId: host.computerId, keyId: host.keyId });
       if (!await liveSealedKey(req.auth!, hostKid)) throw new AppError(409, "refused");
     }
-    const reg = SessionRegistrationSchema.parse(relaySealedEnvelopeEnabled() ? body : req.body);
     const tenantId = req.auth!.tenantId;
     // Cap accounting must see the tenant's sessions from every instance/generation.
     await hydrateTenant(relayState, registry, tenantId, warnRegistry);
     const before = new Set([...relayState.sessions.values()].filter(s => s.tenantId === tenantId).map(s => s.sessionId));
     const result = registerSession(relayState, tenantId, req.auth!.userId, reg, { mintId: cryptoMintId });
+    // Sealed before any await, so no request can see this session without it.
+    if (result.ok && hostKid) result.record.sealed = { hostKid };
     // registerSession may evict the tenant's oldest ended sessions to make room.
     await forgetSessions(registry, tenantId, [...before].filter(id => !relayState.sessions.has(id)), warnRegistry);
     if (!result.ok) {
@@ -145,7 +149,6 @@ relayRouter.post("/sessions", async (req, res, next) => {
       // sessions — genuinely too many ACTIVE sessions for this tenant.
       throw new AppError(429, "Too many active relay sessions for this workspace. End an existing session first.");
     }
-    if (hostKid) result.record.sealed = { hostKid };
     await persistSession(relayState, registry, result.record, warnRegistry, "create");
     res.status(201).json({
       ...(hostKid ? { sealed: true } : {}),
@@ -216,6 +219,7 @@ async function postSealed(req: any, res: any, direction: "events" | "commands"):
 // control frames stay readable: lifecycle status and the routing ids of an
 // approval with the fixed placeholder text (or the content-free command-review
 // text the protocol already fixes). Everything else must travel sealed.
+const SEALED_PLAINTEXT_COMMANDS: readonly string[] = ["approve", "reject", "kill"];
 function plaintextAllowedOnSealed(ev: { type: string; dialogText?: string; kind?: string }): boolean {
   if (ev.type === "status") return true;
   if (ev.type !== "approval-request") return false;
@@ -429,7 +433,7 @@ relayRouter.post("/sessions/:id/commands", async (req, res, next) => {
     }
 
     const record = getSession(relayState, sessionId)!;
-    if (record.sealed && parsed.type === "steer") throw new AppError(409, "Sealed session: send this content sealed");
+    if (record.sealed && !SEALED_PLAINTEXT_COMMANDS.includes(parsed.type)) throw new AppError(409, "Sealed session: send this content sealed");
     const delivered = await publishControlCommand(record, parsed);
     if (!delivered) {
       throw new AppError(503, "Command delivery could not be confirmed. Check the session before retrying.");
