@@ -9,9 +9,11 @@
 // budget's maxUsd for this run), and only while PROVIDER_SPEND_CAP is on. In
 // that mode every metered provider call takes a worst-case hold against the
 // run's job scope before anything is sent (MAL-01 spend store), so the run's
-// provider spend cannot pass the budget without an overrun halt. With the cap
-// flag off the budget is checked only after each step, so it is shown as an
-// unverified figure. Without a task budget there is no upper limit: the quote
+// provider spend stays within the budget. That holds only for providers whose
+// reported usage covers what they bill and never passes the worst-case hold: a
+// tenant that can route to any other (BOUND_UNSAFE_PROVIDERS, a proxy base URL)
+// gets an unverified figure with the reasons. With the cap flag off the budget
+// is checked only after each step, so it is unverified too. Without a task budget there is no upper limit: the quote
 // says so (null), and null is never shown or counted as zero.
 import crypto from "node:crypto";
 import { z } from "zod";
@@ -25,8 +27,9 @@ export function runCostConsentEnabled(env: NodeJS.ProcessEnv = process.env): boo
 }
 
 /**
- * verified: a task budget enforced before every metered call (cap flag on).
- * unverified: a task budget exists but is checked only between steps.
+ * verified: a task budget enforced before every metered call (cap flag on,
+ *   every provider the tenant can route to reports complete usage).
+ * unverified: a task budget exists but cannot be guaranteed; see reasons.
  * unbounded: no task budget, so no upper limit exists. Never zero.
  */
 export type RunCostBoundStatus = "verified" | "unverified" | "unbounded";
@@ -41,6 +44,8 @@ export interface RunCostQuote {
   taskBudgetUsd: string | null;
   /** The mechanism that makes the bound hold, or null. */
   enforcedBy: "provider-spend-cap" | null;
+  /** Why a set task budget is not a verified bound; empty otherwise. */
+  unverifiedReasons: string[];
   /** Binds consent to this exact quote, person and pipeline revision. */
   quoteId: string;
 }
@@ -54,10 +59,45 @@ export interface RunCostQuoteInput {
   /** The job budget the run would be created with (after playbook replay rules). */
   jobBudget: JobBudget | null;
   spendCapOn: boolean;
+  /** providerBoundRisks() over every provider the tenant's runs can use. */
+  providerRisks: readonly string[];
 }
 
+/**
+ * Providers whose billed amount can pass the worst-case hold or the usage they
+ * report (spend-policy.md, remaining gap 6), and tenant endpoints we do not
+ * meter. Any of them makes a task budget unverifiable.
+ */
+export const BOUND_UNSAFE_PROVIDERS: Readonly<Record<string, string>> = Object.freeze({
+  GOOGLE: "provider-google-thinking-tokens-uncounted",
+  DEEPSEEK: "provider-deepseek-output-may-exceed-max-tokens",
+  CUSTOM: "provider-custom-endpoint-unmetered",
+});
+const LOCAL_ENDPOINTS = new Set(["OLLAMA", "LMSTUDIO"]);
+
+/**
+ * Reasons from the tenant's provider rows (tenant links and member keys). A
+ * cloud row with its own base URL is a proxy whose billing our price table
+ * does not describe. Unknown provider names fail closed.
+ */
+export function providerBoundRisks(rows: readonly { provider: string; baseUrl?: string | null }[]): string[] {
+  const risks = new Set<string>();
+  for (const row of rows) {
+    const provider = String(row.provider);
+    if (Object.hasOwn(BOUND_UNSAFE_PROVIDERS, provider)) risks.add(BOUND_UNSAFE_PROVIDERS[provider]);
+    else if (LOCAL_ENDPOINTS.has(provider)) continue;
+    else if (!KNOWN_CLOUD.has(provider)) risks.add("provider-unknown");
+    else if (typeof row.baseUrl === "string" && row.baseUrl.trim()) risks.add("provider-proxy-base-url");
+  }
+  return [...risks].sort();
+}
+const KNOWN_CLOUD = new Set(["ANTHROPIC", "OPENAI", "MISTRAL", "GROQ", "OPENROUTER", "KIMI", "QWEN", "CEREBRAS", "ZHIPU"]);
+
 export class RunCostQuoteError extends Error {
-  constructor(message: string) { super(message); this.name = "RunCostQuoteError"; }
+  constructor(message: string) {
+    super(message);
+    this.name = "RunCostQuoteError";
+  }
 }
 
 /** Same rounding as the spend store's limit reader (Math.round to micro-USD). */
@@ -77,20 +117,37 @@ export function formatMicrosUsd(micros: bigint): string {
 }
 
 export function quoteRunCost(input: RunCostQuoteInput): RunCostQuote {
-  const { tenantId, userId, pipelineId, pipelineUpdatedAt, jobBudget, spendCapOn } = input;
+  const { tenantId, userId, pipelineId, pipelineUpdatedAt, jobBudget, spendCapOn, providerRisks } = input;
   if (!tenantId || !userId || !pipelineId || !(pipelineUpdatedAt instanceof Date) || Number.isNaN(pipelineUpdatedAt.getTime())) {
+    throw new RunCostQuoteError("Incomplete quote input");
+  }
+  if (!Array.isArray(providerRisks) || providerRisks.some((r) => typeof r !== "string")) {
     throw new RunCostQuoteError("Incomplete quote input");
   }
   const budget = budgetMicros(jobBudget?.maxUsd);
   const taskBudgetUsd = budget === null ? null : formatMicrosUsd(budget);
-  const status: RunCostBoundStatus = budget === null ? "unbounded" : spendCapOn === true ? "verified" : "unverified";
+  const unverifiedReasons = budget === null ? [] : [...(spendCapOn === true ? [] : ["spend-cap-off"]), ...[...providerRisks].sort()];
+  const status: RunCostBoundStatus = budget === null ? "unbounded" : unverifiedReasons.length ? "unverified" : "verified";
   const upperBoundUsd = status === "verified" ? taskBudgetUsd : null;
-  const enforcedBy = status === "verified" ? "provider-spend-cap" as const : null;
-  const quoteId = crypto.createHash("sha256").update(JSON.stringify([
-    RUN_COST_QUOTE_VERSION, tenantId, userId, pipelineId, pipelineUpdatedAt.toISOString(),
-    status, upperBoundUsd, taskBudgetUsd, enforcedBy,
-  ])).digest("hex");
-  return { version: RUN_COST_QUOTE_VERSION, pipelineId, status, upperBoundUsd, taskBudgetUsd, enforcedBy, quoteId };
+  const enforcedBy = status === "verified" ? ("provider-spend-cap" as const) : null;
+  const quoteId = crypto
+    .createHash("sha256")
+    .update(
+      JSON.stringify([
+        RUN_COST_QUOTE_VERSION,
+        tenantId,
+        userId,
+        pipelineId,
+        pipelineUpdatedAt.toISOString(),
+        status,
+        upperBoundUsd,
+        taskBudgetUsd,
+        enforcedBy,
+        unverifiedReasons,
+      ]),
+    )
+    .digest("hex");
+  return { version: RUN_COST_QUOTE_VERSION, pipelineId, status, upperBoundUsd, taskBudgetUsd, enforcedBy, unverifiedReasons, quoteId };
 }
 
 /**
@@ -98,10 +155,12 @@ export function quoteRunCost(input: RunCostQuoteInput): RunCostQuote {
  * showed. upperBoundUsd must be present; null means the person approved a run
  * with no upper limit, and it never matches a "0.000000" bound or vice versa.
  */
-export const RunCostConsentSchema = z.object({
-  quoteId: z.string().regex(/^[0-9a-f]{64}$/),
-  upperBoundUsd: z.union([z.string().regex(/^\d{1,12}\.\d{6}$/), z.null()]),
-}).strict();
+export const RunCostConsentSchema = z
+  .object({
+    quoteId: z.string().regex(/^[0-9a-f]{64}$/),
+    upperBoundUsd: z.union([z.string().regex(/^\d{1,12}\.\d{6}$/), z.null()]),
+  })
+  .strict();
 export type RunCostConsent = z.infer<typeof RunCostConsentSchema>;
 
 export type ConsentVerdict =

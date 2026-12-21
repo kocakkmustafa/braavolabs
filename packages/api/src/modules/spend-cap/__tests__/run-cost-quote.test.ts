@@ -1,8 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { checkRunCostConsent, formatMicrosUsd, quoteRunCost, runCostConsentEnabled, RunCostQuoteError } from "../run-cost-quote";
+import {
+  checkRunCostConsent,
+  formatMicrosUsd,
+  providerBoundRisks,
+  quoteRunCost,
+  runCostConsentEnabled,
+  RunCostQuoteError,
+} from "../run-cost-quote";
 
 const at = new Date("2026-12-21T00:00:00.000Z");
-const base = { tenantId: "t1", userId: "u1", pipelineId: "p1", pipelineUpdatedAt: at, spendCapOn: true };
+const base = { tenantId: "t1", userId: "u1", pipelineId: "p1", pipelineUpdatedAt: at, spendCapOn: true, providerRisks: [] as string[] };
 const budget = (maxUsd?: number) => ({ maxUsd, warnRatio: 0.8 });
 
 describe("quoteRunCost (MAL-02)", () => {
@@ -41,8 +48,12 @@ describe("quoteRunCost (MAL-02)", () => {
   it("binds the quote to tenant, person, pipeline, revision, flag and budget", () => {
     const q = quoteRunCost({ ...base, jobBudget: budget(1) }).quoteId;
     const variants = [
-      { tenantId: "t2" }, { userId: "u2" }, { pipelineId: "p2" },
-      { pipelineUpdatedAt: new Date(at.getTime() + 1) }, { spendCapOn: false }, { jobBudget: budget(1.000001) },
+      { tenantId: "t2" },
+      { userId: "u2" },
+      { pipelineId: "p2" },
+      { pipelineUpdatedAt: new Date(at.getTime() + 1) },
+      { spendCapOn: false },
+      { jobBudget: budget(1.000001) },
     ];
     for (const v of variants) expect(quoteRunCost({ ...base, jobBudget: budget(1), ...v }).quoteId).not.toBe(q);
     expect(quoteRunCost({ ...base, jobBudget: budget(1) }).quoteId).toBe(q);
@@ -72,15 +83,30 @@ describe("checkRunCostConsent (MAL-02)", () => {
   });
 
   it("an unknown bound never matches zero, and a missing bound field is invalid", () => {
-    expect(checkRunCostConsent(unbounded, { quoteId: unbounded.quoteId, upperBoundUsd: "0.000000" })).toEqual({ ok: false, code: "cost-consent-stale" });
+    expect(checkRunCostConsent(unbounded, { quoteId: unbounded.quoteId, upperBoundUsd: "0.000000" })).toEqual({
+      ok: false,
+      code: "cost-consent-stale",
+    });
     expect(checkRunCostConsent(unbounded, { quoteId: unbounded.quoteId })).toEqual({ ok: false, code: "cost-consent-invalid" });
-    expect(checkRunCostConsent(unbounded, { quoteId: unbounded.quoteId, upperBoundUsd: 0 })).toEqual({ ok: false, code: "cost-consent-invalid" });
+    expect(checkRunCostConsent(unbounded, { quoteId: unbounded.quoteId, upperBoundUsd: 0 })).toEqual({
+      ok: false,
+      code: "cost-consent-invalid",
+    });
   });
 
   it("a different quote or bound is stale; extra fields are invalid", () => {
-    expect(checkRunCostConsent(verified, { quoteId: unbounded.quoteId, upperBoundUsd: "3.000000" })).toEqual({ ok: false, code: "cost-consent-stale" });
-    expect(checkRunCostConsent(verified, { quoteId: verified.quoteId, upperBoundUsd: "2.000000" })).toEqual({ ok: false, code: "cost-consent-stale" });
-    expect(checkRunCostConsent(verified, { quoteId: verified.quoteId, upperBoundUsd: "3.000000", accept: true })).toEqual({ ok: false, code: "cost-consent-invalid" });
+    expect(checkRunCostConsent(verified, { quoteId: unbounded.quoteId, upperBoundUsd: "3.000000" })).toEqual({
+      ok: false,
+      code: "cost-consent-stale",
+    });
+    expect(checkRunCostConsent(verified, { quoteId: verified.quoteId, upperBoundUsd: "2.000000" })).toEqual({
+      ok: false,
+      code: "cost-consent-stale",
+    });
+    expect(checkRunCostConsent(verified, { quoteId: verified.quoteId, upperBoundUsd: "3.000000", accept: true })).toEqual({
+      ok: false,
+      code: "cost-consent-invalid",
+    });
     expect(checkRunCostConsent(verified, "yes")).toEqual({ ok: false, code: "cost-consent-invalid" });
   });
 
@@ -88,5 +114,46 @@ describe("checkRunCostConsent (MAL-02)", () => {
     expect(runCostConsentEnabled({})).toBe(false);
     expect(runCostConsentEnabled({ RUN_COST_CONSENT: "1" })).toBe(false);
     expect(runCostConsentEnabled({ RUN_COST_CONSENT: "true" })).toBe(true);
+  });
+});
+
+describe("provider risks (MAL-02, review fix)", () => {
+  it("a provider that can under-report or out-run the hold makes the budget unverified, with reasons", () => {
+    const risks = providerBoundRisks([{ provider: "ANTHROPIC" }, { provider: "GOOGLE" }, { provider: "CUSTOM", baseUrl: "https://x" }]);
+    expect(risks).toEqual(["provider-custom-endpoint-unmetered", "provider-google-thinking-tokens-uncounted"]);
+    const q = quoteRunCost({ ...base, jobBudget: budget(2), providerRisks: risks });
+    expect(q).toMatchObject({ status: "unverified", upperBoundUsd: null, taskBudgetUsd: "2.000000", enforcedBy: null });
+    expect(q.unverifiedReasons).toEqual(risks);
+  });
+
+  it("deepseek, a proxy base URL and an unknown provider are risks; local endpoints and plain cloud are not", () => {
+    expect(providerBoundRisks([{ provider: "DEEPSEEK" }])).toEqual(["provider-deepseek-output-may-exceed-max-tokens"]);
+    expect(providerBoundRisks([{ provider: "OPENAI", baseUrl: "https://proxy.example" }])).toEqual(["provider-proxy-base-url"]);
+    expect(providerBoundRisks([{ provider: "NEWCLOUD" }])).toEqual(["provider-unknown"]);
+    expect(
+      providerBoundRisks([
+        { provider: "OLLAMA", baseUrl: "http://localhost:11434/v1" },
+        { provider: "LMSTUDIO" },
+        { provider: "OPENAI", baseUrl: " " },
+        { provider: "ANTHROPIC", baseUrl: null },
+      ]),
+    ).toEqual([]);
+  });
+
+  it("cap off plus risks lists both; no budget stays unbounded whatever the risks", () => {
+    expect(
+      quoteRunCost({ ...base, spendCapOn: false, jobBudget: budget(1), providerRisks: ["provider-unknown"] }).unverifiedReasons,
+    ).toEqual(["spend-cap-off", "provider-unknown"]);
+    expect(quoteRunCost({ ...base, jobBudget: null, providerRisks: ["provider-unknown"] })).toMatchObject({
+      status: "unbounded",
+      unverifiedReasons: [],
+    });
+  });
+
+  it("a changed risk set changes the quote id; malformed risks are refused", () => {
+    const a = quoteRunCost({ ...base, jobBudget: budget(1), providerRisks: ["provider-unknown"] }).quoteId;
+    const b = quoteRunCost({ ...base, jobBudget: budget(1), providerRisks: ["provider-proxy-base-url"] }).quoteId;
+    expect(a).not.toBe(b);
+    expect(() => quoteRunCost({ ...base, jobBudget: null, providerRisks: undefined as unknown as string[] })).toThrow(RunCostQuoteError);
   });
 });

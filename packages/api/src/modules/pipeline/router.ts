@@ -31,7 +31,7 @@ import { assertNoReservedStepNames } from "./reserved-step-names";
 import { planLimitHint } from "../../lib/subscription-copy";
 import { requirePermission } from "../../middleware/require-permission";
 import { PROJECT_BUDGET_ACTION, PROJECT_BUDGET_KEY, parseBudget } from "../spend-cap/scope-limits";
-import { checkRunCostConsent, quoteRunCost, runCostConsentEnabled, RunCostQuoteError, type RunCostQuote } from "../spend-cap/run-cost-quote";
+import { checkRunCostConsent, providerBoundRisks, quoteRunCost, runCostConsentEnabled, RunCostQuoteError, type RunCostQuote } from "../spend-cap/run-cost-quote";
 
 // Expensive endpoints — per-tenant throttle to prevent Claude API cost abuse.
 const naturalLanguageBuilderLimiter = rateLimit({ windowMs: 60_000, maxRequests: 10, keyPrefix: "rl:pipeline:nl" });
@@ -506,7 +506,7 @@ const startPipeline = (reviewOnly: boolean): import("express").RequestHandler =>
     // the fresh quote back so the client can show it again.
     let costConsent: { quoteId: string; upperBoundUsd: string | null; status: RunCostQuote["status"] } | null = null;
     if (runCostConsentEnabled()) {
-      const quote = runQuote(req, pipeline, jobBudget);
+      const quote = await runQuote(req, pipeline, jobBudget);
       const verdict = checkRunCostConsent(quote, req.body?.costConsent);
       if (!verdict.ok) {
         throw new AppError(verdict.code === "cost-consent-invalid" ? 400 : 409,
@@ -600,14 +600,24 @@ const startPipeline = (reviewOnly: boolean): import("express").RequestHandler =>
     res.status(201).json({ ...run, jobId });
   } catch (err) { next(err); }
 };
-/** MAL-02: the quote for this caller, pipeline revision and job budget. */
-function runQuote(req: import("express").Request, pipeline: { id: string; updatedAt: Date },
-  jobBudget: Awaited<ReturnType<typeof playbookReplayBudget>>): RunCostQuote {
+/**
+ * MAL-02: the quote for this caller, pipeline revision and job budget. Reads
+ * every provider the tenant's runs can use (tenant links and member keys,
+ * provider and base URL only, never key material).
+ */
+async function runQuote(req: import("express").Request, pipeline: { id: string; updatedAt: Date },
+  jobBudget: Awaited<ReturnType<typeof playbookReplayBudget>>): Promise<RunCostQuote> {
+  const tenantId = req.auth!.tenantId;
+  const [links, memberKeys] = await Promise.all([
+    prisma.userAIConfig.findMany({ where: { tenantId }, select: { provider: true, baseUrl: true } }),
+    prisma.memberProviderKey.findMany({ where: { tenantId }, select: { provider: true } }),
+  ]);
   try {
     return quoteRunCost({
-      tenantId: req.auth!.tenantId, userId: req.auth!.userId, pipelineId: pipeline.id,
+      tenantId, userId: req.auth!.userId, pipelineId: pipeline.id,
       pipelineUpdatedAt: pipeline.updatedAt, jobBudget: jobBudget ?? null,
       spendCapOn: process.env.PROVIDER_SPEND_CAP === "true",
+      providerRisks: providerBoundRisks([...links, ...memberKeys]),
     });
   } catch (err) {
     if (err instanceof RunCostQuoteError) throw new AppError(400, `Invalid budget: ${err.message}`);
@@ -619,7 +629,8 @@ function runQuote(req: import("express").Request, pipeline: { id: string; update
 // only: no quota claim, no Run, no provider call. Takes the same optional
 // `budget` the run request will carry, applies the same playbook replay
 // rules, and returns the upper limit (null when none exists, never zero).
-pipelineRouter.post("/:id/cost-quote", async (req, res, next) => {
+const costQuoteLimiter = rateLimit({ windowMs: 60_000, maxRequests: 60, keyPrefix: "rl:pipeline:cost-quote" });
+pipelineRouter.post("/:id/cost-quote", costQuoteLimiter, async (req, res, next) => {
   try {
     const pipeline = await prisma.pipeline.findUnique({
       where: { id: req.params.id as string, company: memberCompany(req.auth!) },
@@ -631,7 +642,7 @@ pipelineRouter.post("/:id/cost-quote", async (req, res, next) => {
     const parsedBudget = parseJobBudget(req.body?.budget);
     if (!parsedBudget.ok) throw new AppError(400, `Invalid budget: ${parsedBudget.error}`);
     const jobBudget = await playbookReplayBudget(pipeline, parsedBudget.budget, req.auth!.tenantId);
-    res.json({ quote: runQuote(req, pipeline, jobBudget), consentRequired: runCostConsentEnabled() });
+    res.json({ quote: await runQuote(req, pipeline, jobBudget), consentRequired: runCostConsentEnabled() });
   } catch (err) { next(err); }
 });
 

@@ -10,14 +10,22 @@ const runCreate = vi.hoisted(() => vi.fn());
 const activityLogCreate = vi.hoisted(() => vi.fn());
 const claimQuotaMock = vi.hoisted(() => vi.fn());
 const enqueueRunMock = vi.hoisted(() => vi.fn());
+const linksFindMany = vi.hoisted(() => vi.fn());
+const memberKeysFindMany = vi.hoisted(() => vi.fn());
+const tenantTxMock = vi.hoisted(() => vi.fn());
+const preparePairedMock = vi.hoisted(() => vi.fn());
 
 vi.mock("../../../lib/db", () => ({
   prisma: {
     pipeline: { findUnique: (...a: unknown[]) => pipelineFindUnique(...a) },
     run: { create: (...a: unknown[]) => runCreate(...a) },
     activityLog: { create: (...a: unknown[]) => activityLogCreate(...a) },
+    userAIConfig: { findMany: (...a: unknown[]) => linksFindMany(...a) },
+    memberProviderKey: { findMany: (...a: unknown[]) => memberKeysFindMany(...a) },
   },
+  tenantTx: (...a: unknown[]) => tenantTxMock(...a),
 }));
+vi.mock("../paired-task", () => ({ preparePairedTask: (...a: unknown[]) => preparePairedMock(...a) }));
 vi.mock("../runner", () => ({
   enqueueRun: (...a: unknown[]) => enqueueRunMock(...a),
   registerSchedule: vi.fn(),
@@ -42,9 +50,7 @@ vi.mock("../../../middleware/rateLimit", () => ({
 import { pipelineRouter } from "../router";
 
 function getHandler(router: Router, method: string, path: string) {
-  const layer = (router as any).stack.find(
-    (l: any) => l.route && l.route.path === path && l.route.methods[method.toLowerCase()],
-  );
+  const layer = (router as any).stack.find((l: any) => l.route && l.route.path === path && l.route.methods[method.toLowerCase()]);
   if (!layer) throw new Error(`No route ${method} ${path}`);
   const stack = layer.route.stack;
   return stack[stack.length - 1].handle as (req: any, res: any, next: any) => Promise<void> | void;
@@ -54,8 +60,14 @@ function mockRes() {
   const res: any = {
     statusCode: 200,
     body: undefined,
-    status(code: number) { this.statusCode = code; return this; },
-    json(payload: unknown) { this.body = payload; return this; },
+    status(code: number) {
+      this.statusCode = code;
+      return this;
+    },
+    json(payload: unknown) {
+      this.body = payload;
+      return this;
+    },
   };
   return res;
 }
@@ -63,12 +75,10 @@ function mockRes() {
 async function invoke(handler: any, req: any) {
   const res = mockRes();
   let nextErr: any = undefined;
-  const next = (err?: any) => { nextErr = err; };
-  await handler(
-    { auth: { tenantId: "tenant-1", userId: "user-1", role: "admin" }, params: {}, body: {}, query: {}, ...req },
-    res,
-    next,
-  );
+  const next = (err?: any) => {
+    nextErr = err;
+  };
+  await handler({ auth: { tenantId: "tenant-1", userId: "user-1", role: "admin" }, params: {}, body: {}, query: {}, ...req }, res, next);
   return { res, nextErr };
 }
 
@@ -76,8 +86,13 @@ const run = getHandler(pipelineRouter, "post", "/:id/run");
 const quoteRoute = getHandler(pipelineRouter, "post", "/:id/cost-quote");
 const updatedAt = new Date("2026-12-21T00:00:00.000Z");
 const pipeline = {
-  id: "pipe-1", steps: [{ name: "s1", agentRole: "imported_operator", order: 0 }], updatedAt,
-  companyId: "co-1", trigger: "MANUAL", config: {}, company: { tenantId: "tenant-1", status: "ACTIVE" },
+  id: "pipe-1",
+  steps: [{ name: "s1", agentRole: "imported_operator", order: 0 }],
+  updatedAt,
+  companyId: "co-1",
+  trigger: "MANUAL",
+  config: {},
+  company: { tenantId: "tenant-1", status: "ACTIVE" },
 };
 
 function expectNoRun() {
@@ -100,6 +115,8 @@ beforeEach(() => {
   runCreate.mockResolvedValue({ id: "run-1" });
   enqueueRunMock.mockResolvedValue("job-1");
   claimQuotaMock.mockResolvedValue({ claimed: true, value: 1, limit: 100 });
+  linksFindMany.mockResolvedValue([{ provider: "ANTHROPIC", baseUrl: null }]);
+  memberKeysFindMany.mockResolvedValue([]);
 });
 
 describe("MAL-02 pre-run cost consent", () => {
@@ -129,7 +146,10 @@ describe("MAL-02 pre-run cost consent", () => {
   });
 
   describe("flag ON", () => {
-    beforeEach(() => { vi.stubEnv("RUN_COST_CONSENT", "true"); vi.stubEnv("PROVIDER_SPEND_CAP", "true"); });
+    beforeEach(() => {
+      vi.stubEnv("RUN_COST_CONSENT", "true");
+      vi.stubEnv("PROVIDER_SPEND_CAP", "true");
+    });
 
     it("missing consent → 409 with the quote, before quota or Run", async () => {
       const { nextErr } = await invoke(run, { params: { id: "pipe-1" }, body: { budget: { maxUsd: 2 } } });
@@ -141,17 +161,26 @@ describe("MAL-02 pre-run cost consent", () => {
 
     it("matching consent starts the run and records the approved bound", async () => {
       const q = (await quote({ budget: { maxUsd: 2 } })).quote;
-      const { res, nextErr } = await invoke(run, { params: { id: "pipe-1" },
-        body: { budget: { maxUsd: 2 }, costConsent: { quoteId: q.quoteId, upperBoundUsd: q.upperBoundUsd } } });
+      const { res, nextErr } = await invoke(run, {
+        params: { id: "pipe-1" },
+        body: { budget: { maxUsd: 2 }, costConsent: { quoteId: q.quoteId, upperBoundUsd: q.upperBoundUsd } },
+      });
       expect(nextErr).toBeUndefined();
       expect(res.statusCode).toBe(201);
-      expect(activityLogCreate.mock.calls[0][0].data.details.costConsent).toEqual({ quoteId: q.quoteId, upperBoundUsd: "2.000000", status: "verified" });
+      expect(activityLogCreate.mock.calls[0][0].data.details.costConsent).toEqual({
+        quoteId: q.quoteId,
+        upperBoundUsd: "2.000000",
+        status: "verified",
+      });
     });
 
     it("unbounded run needs consent to null; zero is not accepted for unknown", async () => {
       const q = (await quote()).quote;
       expect(q.upperBoundUsd).toBeNull();
-      const zero = await invoke(run, { params: { id: "pipe-1" }, body: { costConsent: { quoteId: q.quoteId, upperBoundUsd: "0.000000" } } });
+      const zero = await invoke(run, {
+        params: { id: "pipe-1" },
+        body: { costConsent: { quoteId: q.quoteId, upperBoundUsd: "0.000000" } },
+      });
       expect(zero.nextErr.code).toBe("cost-consent-stale");
       expectNoRun();
       const ok = await invoke(run, { params: { id: "pipe-1" }, body: { costConsent: { quoteId: q.quoteId, upperBoundUsd: null } } });
@@ -162,15 +191,67 @@ describe("MAL-02 pre-run cost consent", () => {
     it("consent for another budget, another person or an edited pipeline is stale", async () => {
       const q = (await quote({ budget: { maxUsd: 2 } })).quote;
       const consent = { quoteId: q.quoteId, upperBoundUsd: q.upperBoundUsd };
-      expect((await invoke(run, { params: { id: "pipe-1" }, body: { budget: { maxUsd: 5 }, costConsent: consent } })).nextErr.code).toBe("cost-consent-stale");
-      expect((await invoke(run, { params: { id: "pipe-1" }, auth: { tenantId: "tenant-1", userId: "user-2", role: "admin" },
-        body: { budget: { maxUsd: 2 }, costConsent: consent } })).nextErr.code).toBe("cost-consent-stale");
+      expect((await invoke(run, { params: { id: "pipe-1" }, body: { budget: { maxUsd: 5 }, costConsent: consent } })).nextErr.code).toBe(
+        "cost-consent-stale",
+      );
+      expect(
+        (
+          await invoke(run, {
+            params: { id: "pipe-1" },
+            auth: { tenantId: "tenant-1", userId: "user-2", role: "admin" },
+            body: { budget: { maxUsd: 2 }, costConsent: consent },
+          })
+        ).nextErr.code,
+      ).toBe("cost-consent-stale");
       pipelineFindUnique.mockResolvedValueOnce({ ...pipeline, updatedAt: new Date(updatedAt.getTime() + 1000) });
-      expect((await invoke(run, { params: { id: "pipe-1" }, body: { budget: { maxUsd: 2 }, costConsent: consent } })).nextErr.code).toBe("cost-consent-stale");
+      expect((await invoke(run, { params: { id: "pipe-1" }, body: { budget: { maxUsd: 2 }, costConsent: consent } })).nextErr.code).toBe(
+        "cost-consent-stale",
+      );
       vi.stubEnv("PROVIDER_SPEND_CAP", "false");
       const stale = await invoke(run, { params: { id: "pipe-1" }, body: { budget: { maxUsd: 2 }, costConsent: consent } });
       expect(stale.nextErr.code).toBe("cost-consent-stale");
       expect(stale.nextErr.details.quote).toMatchObject({ status: "unverified", upperBoundUsd: null });
+      expectNoRun();
+    });
+
+    it("a tenant provider that can under-report makes the quote unverified (member keys count)", async () => {
+      memberKeysFindMany.mockResolvedValue([{ provider: "GOOGLE" }]);
+      const q = (await quote({ budget: { maxUsd: 2 } })).quote as unknown as {
+        status: string;
+        upperBoundUsd: null;
+        unverifiedReasons: string[];
+      };
+      expect(q).toMatchObject({
+        status: "unverified",
+        upperBoundUsd: null,
+        unverifiedReasons: ["provider-google-thinking-tokens-uncounted"],
+      });
+      expect(linksFindMany.mock.calls[0][0]).toEqual({ where: { tenantId: "tenant-1" }, select: { provider: true, baseUrl: true } });
+      expect(memberKeysFindMany.mock.calls[0][0]).toEqual({ where: { tenantId: "tenant-1" }, select: { provider: true } });
+    });
+
+    it("consent given before a risky provider was added is stale", async () => {
+      const q = (await quote({ budget: { maxUsd: 2 } })).quote;
+      linksFindMany.mockResolvedValue([
+        { provider: "ANTHROPIC", baseUrl: null },
+        { provider: "CUSTOM", baseUrl: "https://x" },
+      ]);
+      const { nextErr } = await invoke(run, {
+        params: { id: "pipe-1" },
+        body: { budget: { maxUsd: 2 }, costConsent: { quoteId: q.quoteId, upperBoundUsd: q.upperBoundUsd } },
+      });
+      expect(nextErr.code).toBe("cost-consent-stale");
+      expectNoRun();
+    });
+
+    it("paired review and work-session starts are gated before any preparation, transaction or quota claim", async () => {
+      const paired = getHandler(pipelineRouter, "post", "/:id/paired-review");
+      const a = await invoke(paired, { params: { id: "pipe-1" }, body: { pairedStep: {} } });
+      expect(a.nextErr.code).toBe("cost-consent-required");
+      const b = await invoke(run, { params: { id: "pipe-1" }, body: { workSessionId: "ws-1" } });
+      expect(b.nextErr.code).toBe("cost-consent-required");
+      expect(preparePairedMock).not.toHaveBeenCalled();
+      expect(tenantTxMock).not.toHaveBeenCalled();
       expectNoRun();
     });
 
