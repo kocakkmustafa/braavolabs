@@ -96,6 +96,8 @@ async function eligible(db: Tx | typeof prisma, tenantId: string, alertId: strin
 }
 
 const keyOf = (tenantId: string, alertId: string, userId: string) => ({ tenantId, alertId, userId });
+/** The later of the pass clock and the wall clock. */
+const clock = (now: number) => Math.max(now, Date.now());
 
 /**
  * Claim one attempt: a compare-and-set on (attempts, outcome) of the ledger
@@ -111,7 +113,9 @@ async function claim(tenantId: string, alertId: string, userId: string, now: num
       const row = await tx.budgetAlertDelivery.findUnique({ where: { tenantId_alertId_userId: key } });
       const step = nextStep(ledgerOf(row), now);
       if (step === "done" || step === "wait") return null;
-      const lease = new Date(now + LEASE_MS);
+      // The lease runs from the claim, not from the start of the pass: a long
+      // pass must not hand out leases that have already expired.
+      const lease = new Date(clock(now) + LEASE_MS);
       if (!row) {
         const made = await tx.budgetAlertDelivery.createMany({
           data: [{ ...key, attempts: 1n, outcome: "sending", dueAt: lease }], skipDuplicates: true,
@@ -143,7 +147,7 @@ async function claim(tenantId: string, alertId: string, userId: string, now: num
 async function finish(tenantId: string, alertId: string, userId: string, attempt: number, outcome: Exclude<Outcome, "sending">, now: number) {
   await tenantTx(tx => tx.budgetAlertDelivery.updateMany({
     where: { ...keyOf(tenantId, alertId, userId), attempts: BigInt(attempt), outcome: "sending" },
-    data: { outcome, dueAt: outcome === "retry" ? new Date(now + backoffMs(attempt)) : null },
+    data: { outcome, dueAt: outcome === "retry" ? new Date(clock(now) + backoffMs(attempt)) : null },
   }));
 }
 
@@ -169,8 +173,8 @@ async function firstOfKind(tenantId: string, row: Pick<ActivityLog, "id" | "acti
 /**
  * One pass for one tenant, newest alerts first. At-least-once per recipient: a
  * crash after the push service accepted but before `accepted` is recorded can
- * repeat the push. `now` is the pass clock (tests move it forward; rows keep
- * their database time).
+ * repeat the push. `now` is the pass clock (tests move it forward); a lease or
+ * backoff is measured from the later of it and the wall clock.
  */
 export async function drainBudgetAlerts(tenantId: string, send: Sender = sendBudgetAlert, now = new Date()) {
   const since = new Date(now.getTime() - ALERT_WINDOW_MS);

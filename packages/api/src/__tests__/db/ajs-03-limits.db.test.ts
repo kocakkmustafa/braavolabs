@@ -287,6 +287,36 @@ describe.skipIf(!hasTestDb)("AJS-03 budget alert delivery (separate from the sen
     } finally { await f.dispose(); }
   }, 30000);
 
+  it("a due retry is claimed by one drain only, and a stale attempt never overwrites a newer one", async () => {
+    const f = await setup();
+    try {
+      await f.db.user.update({ where: { id: f.owner }, data: { role: "MEMBER" } });
+      expect(await f.drain(vi.fn(async () => false))).toMatchObject({ retry: 1 });
+      // Three drains at once on the due retry row: one compare-and-set wins.
+      let calls = 0;
+      const slow = vi.fn(async () => { calls++; await new Promise(r => setTimeout(r, 50)); return false; });
+      const later = new Date(Date.now() + 3_600_000);
+      await Promise.all([f.drain(slow, later), f.drain(slow, later), f.drain(slow, later)]);
+      expect(calls).toBe(1);
+      expect((await f.deliveries()).map(r => [r.outcome, r.attempts])).toEqual([["retry", 2n]]);
+      // While attempt 3 is pushing, its lease is taken over by attempt 4
+      // (another drain): attempt 3's outcome must not overwrite it.
+      const takeover = vi.fn(async () => {
+        await f.db.budgetAlertDelivery.updateMany({ where: { tenantId: f.tenantId }, data: { attempts: 4n, outcome: "sending" } });
+        return true;
+      });
+      await f.drain(takeover, new Date(Date.now() + 2 * 3_600_000));
+      expect(takeover).toHaveBeenCalledTimes(1);
+      expect((await f.deliveries()).map(r => [r.outcome, r.attempts])).toEqual([["sending", 4n]]);
+      // An expired sending lease at the attempt limit is abandoned, not sent again.
+      await f.db.budgetAlertDelivery.updateMany({ where: { tenantId: f.tenantId }, data: { attempts: 5n, dueAt: new Date(Date.now() - 1000) } });
+      const never = vi.fn(async () => true);
+      expect(await f.drain(never)).toMatchObject({ abandoned: 1 });
+      expect(never).not.toHaveBeenCalled();
+      expect((await f.deliveries()).map(r => [r.outcome, r.attempts])).toEqual([["abandoned", 5n]]);
+    } finally { await f.dispose(); }
+  }, 30000);
+
   it("two concurrent drains send each delivery once", async () => {
     const f = await setup();
     try {

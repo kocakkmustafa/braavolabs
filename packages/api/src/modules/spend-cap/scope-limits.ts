@@ -106,7 +106,10 @@ export async function authorizedAgentLimit(tx: Tx, scope: { tenantId: string; ag
  * `null` when either stored budget is not backed by its authorized setter
  * (fail closed: the caller refuses the reservation).
  */
-export async function authorizedScopeLimits(tx: Tx, scope: { tenantId: string; projectId: string; agentId: string }): Promise<ScopeLimits | null> {
+export async function authorizedScopeLimits(tx: Tx, scope: { tenantId: string; projectId: string; agentId: string }): Promise<ScopeLimits | null>;
+/** Project only (no agent in scope, e.g. the digest admission): the agent limit is not read. */
+export async function authorizedScopeLimits(tx: Tx, scope: { tenantId: string; projectId: string }): Promise<Pick<ScopeLimits, "project"> | null>;
+export async function authorizedScopeLimits(tx: Tx, scope: { tenantId: string; projectId: string; agentId?: string }): Promise<Partial<ScopeLimits> | null> {
   const { tenantId, projectId, agentId } = scope;
   const pipeline = await tx.pipeline.findFirst({
     where: { id: projectId, company: { tenantId } }, select: { config: true },
@@ -117,7 +120,9 @@ export async function authorizedScopeLimits(tx: Tx, scope: { tenantId: string; p
     ? (config as Record<string, unknown>)[PROJECT_BUDGET_KEY] : undefined;
   const value = authorizedValue(stored, await latestRecord(tx, tenantId, "pipeline", projectId, PROJECT_BUDGET_ACTION));
   if (value === false) return null;
+  const project = value === null ? null : budgetMicros(value);
+  if (agentId === undefined) return { project };
   const agent = await authorizedAgentLimit(tx, { tenantId, agentId });
   if (agent === false) return null;
-  return { project: value === null ? null : budgetMicros(value), agent };
+  return { project, agent };
 }
