@@ -54,29 +54,40 @@ The phone reads and signs it with the existing paired decision path
 (`readPairedReview`, `commitPairedDecision`). An approved decision consumes,
 dispatches and settles nothing.
 
-## Consuming (not here)
+## Consuming (MOB-02 b)
 
-`executionGrantAuthorizes(review, expected)` is the pure check a consumer runs
-before handing the effect to the computer: exact tool, tenant, approval run,
-action hash and the still-unknown effect from readback. It is never
-permission on its own.
+`executionGrantAuthorizes(review, expected)` is the pure check: exact tool,
+tenant, approval run, action hash and the still-unknown effect from readback.
+It is never permission on its own.
 
-Once-only consumption must be one database transition, like
-`consume_computer_click`: only the pairing role's definer may stamp
-`approvals.consumed_at` on a `p16_` grant, and the pairing role cannot read
-executor tables. The function is requested from the shared schema writer
-(side-notes `MOB-02-schema-request.md`): `consume_execution_grant(tenant,
-actor, approval, review, computer, connection)` locks the grant, the signed
-decision, the live delegated phone, both sessions, the assignment (live,
-acknowledged, same computer and connection), the effect (`settled_at IS NULL`,
-same hash) and the executing step, then stamps `consumed_at` once.
+`consumeExecutionGrant(transaction, { owner, approvalId, effectId,
+computerId, connectionId })` is the only consumer, behind the same flags
+(OFF). It reads the effect back as the application role, refuses another
+computer or a settled effect, then in a dedicated committing pairing
+transaction rebuilds the canonical review from the sender record
+(`paired_approvals`: approval run, relay session, local action, action hash)
+and the readback, and calls `consume_execution_grant` (migration
+`20261221000700`, EXECUTE only to `aicos_pairing`). The definer locks the
+grant, the signed decision, the live delegated phone, both sessions, the
+assignment (live, acknowledged, same computer and connection, same work
+session revision), the unsettled effect and the executing step, and stamps
+`approvals.consumed_at` once. `execution_grant_consumptions` is keyed by the
+effect, so a replay or a second grant for the same effect gets null. The
+caller receives the horizon (least of the grant, session, assignment and run
+deadlines) or null; null means the effect is not handed to the computer.
+
+Binding decision: the review binds the computer, not the connection or the
+assignment revision. The connection is the authenticated executor channel's
+and the definer checks it against the live assignment; the revision is
+checked as `work_sessions.revision = assignment.revision` under lock. A new
+connection or revision therefore refuses the consume without a new grant
+format.
 
 ## Open
 
-- `consume_execution_grant` and its grant to `aicos_pairing` (shared schema).
-- The executor route and worker (MOB-04 b #754) must call the consume and
-  withhold the effect from the computer until it returns a deadline.
+- The executor route and worker (MOB-04 b #754) must call
+  `consumeExecutionGrant` and withhold the effect from the computer until it
+  returns a horizon (and stop at that horizon).
 - The two-phone refusal is enforced in code but not exercised by a test.
-- The review omits the assignment's connection id; the consume checks it.
 - Desktop and CLI clients, phone UI copy for this tool, device and live
   evidence (H, L, U).

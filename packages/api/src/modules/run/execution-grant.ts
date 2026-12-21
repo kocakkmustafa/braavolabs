@@ -18,8 +18,9 @@ import { uuidSchema } from "./executor-contract";
 // the single verified phone of the authenticated owner session; the
 // paired_approvals row is the sender record (owner session, live relay host,
 // surface) and the paired_outbox row is the target record (that phone's
-// device and key). Consumption is once-only in the database and is not here:
-// see execution-grant.md (schema request).
+// device and key). Consumption is once-only in the database
+// (consume_execution_grant, keyed by the effect); consumeExecutionGrant below
+// is its only caller.
 export const executionTool = "run.executor.effect.v1";
 export const executionGrantEnabled = () => executorContractEnabled() &&
   process.env.PAIRED_APPROVAL_OUTBOX === "true" && process.env.PAIRED_PHONE_DECISIONS === "true" &&
@@ -193,4 +194,57 @@ export async function requestExecutionGrant(transaction: AuthorityTransaction, r
     resource: "approval", resourceId: record.approvalId,
     details: { gate: "execution-grant", effectId: effect.effectId, assignmentId: effect.assignmentId } } });
   return record;
+}
+
+export interface ExecutionConsumeRequest {
+  // Authenticated owner (recipient) of the grant, never a body.
+  owner: { tenantId: string; userId: string };
+  approvalId: string;
+  effectId: string;
+  // Computer and connection of the authenticated executor channel the effect
+  // is about to be handed to. The database checks both against the live
+  // assignment: the review binds the computer, the assignment the connection.
+  computerId: string;
+  connectionId: string;
+}
+
+// Once-only consumption of an APPROVED execution grant, right before the
+// effect is handed to the computer. Returns the horizon (least of grant,
+// sessions, assignment and run deadlines) or null; null means do not run the
+// effect. The canonical review is rebuilt from the server readback (app role)
+// and the sender record; the pairing role's definer then rechecks every row
+// under lock and stamps approvals.consumed_at once. A replay, a second grant
+// for the same effect, a settled effect or any changed field returns null.
+// Use a dedicated committing pairing executor, never a surrounding
+// transaction: only a positive commit may reach dispatch.
+export async function consumeExecutionGrant(transaction: AuthorityTransaction, request: ExecutionConsumeRequest):
+  Promise<Date | null> {
+  if (!executionGrantEnabled()) return unavailable();
+  const { tenantId, userId } = request.owner ?? {};
+  if (!tenantId || !userId || tenantId !== currentTenantId() || !/^p16_[0-9a-f-]{36}$/.test(request.approvalId) ||
+      ![request.effectId, request.computerId, request.connectionId].every(v => uuidSchema.safeParse(v).success))
+    return unavailable();
+  const readback = await readSettlement({ tenantId, userId }, request.effectId);
+  const effect = readback && effectOf(readback);
+  if (!effect || effect.effectId !== request.effectId || effect.computerId !== request.computerId) return unavailable();
+  try {
+    const deadline = await transaction(async tx => {
+      const grant = await tx.pairedApproval.findFirst({ where: { approvalId: request.approvalId, tenantId,
+        recipientUserId: userId, localTaskId: effect.assignmentId, revokedAt: null },
+        select: { runId: true, relaySessionId: true, localActionId: true, actionHash: true } });
+      if (!grant) return null;
+      const action = executionAction(tenantId, grant.runId, { op: "execute", relaySessionId: grant.relaySessionId,
+        localTaskId: effect.assignmentId, localActionId: grant.localActionId, effect });
+      const review = canonicalAction(action);
+      if (!executionGrantAuthorizes(review, { tenantId, approvalRunId: grant.runId, actionHash: grant.actionHash, readback }))
+        return null;
+      const [row] = await tx.$queryRaw<{ deadline: Date | null }[]>`
+        SELECT public.consume_execution_grant(${tenantId},${userId},${request.approvalId},
+          ${review},${request.computerId}::uuid,${request.connectionId}::uuid) AS deadline`;
+      return row?.deadline ?? null;
+    });
+    return deadline instanceof Date ? deadline : null;
+  } catch {
+    return unavailable();
+  }
 }
