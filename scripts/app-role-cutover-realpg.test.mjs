@@ -436,6 +436,9 @@ test("real PG: a host .env changed since the api was created is refused before a
     assert.equal(r.status, 10, r.stdout);
     assert.equal(r.get("not_run_reason"), "api-config-drift");
     assert.equal(role(), "false/false");
+    const back = run("rollback"); // the way back is not blocked by drift: it only reports it
+    assert.equal(back.get("api_config_current"), "false");
+    assert.equal(back.get("not_run_reason"), "state-is-before");
   } finally { writeFileSync(envFile, ENV_BASE); }
   const r = run("check");
   assert.equal(r.get("api_config_current"), "true");

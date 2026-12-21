@@ -190,8 +190,11 @@ api_hash="$(dk inspect -f '{{index .Config.Labels "com.docker.compose.config-has
 config_hash="$(sudo -n timeout -k 5 60 docker compose -p "$COMPOSE_PROJECT" --env-file "$ENV_FILE" "${COMPOSE_ARGS[@]}" config --hash api \
   2>/dev/null </dev/null 3>&- | awk '$1 == "api" { print $2 }' || true)"
 [[ "$api_hash" =~ ^[0-9a-f]{64}$ ]] || not_run "api-config-hash-unreadable"
-[[ "$config_hash" == "$api_hash" ]] || not_run "api-config-drift"
-emit api_config_current true
+# rollback only reports it: after a half-finished switch the .env and the container legitimately differ, and the way
+# back to the owner connection must stay open.
+if [[ "$config_hash" == "$api_hash" ]]; then emit api_config_current true
+elif [[ "$MODE" == rollback ]]; then emit api_config_current false
+else not_run "api-config-drift"; fi
 emit api_matches_release true
 # The release's compose must read RUNTIME_DATABASE_URL for the api's DATABASE_URL.
 [[ "$(sudo -n grep -c -F 'DATABASE_URL: ${RUNTIME_DATABASE_URL:-' "$COMPOSE_FILE" 2>/dev/null </dev/null || true)" =~ ^[1-9] ]] || not_run "compose-ignores-runtime-url"
