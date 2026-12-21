@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { authorizedValue, budgetMicros, parseBudget } from "./scope-limits";
+import { Prisma } from "@prisma/client";
+import { agentStoredBudget, authorizedValue, budgetMicros, parseBudget } from "./scope-limits";
 import { backoffMs, LEASE_MS, MAX_ATTEMPTS, nextStep } from "./alert-delivery";
 
 describe("AJS-03 authorized project limit (pure)", () => {
@@ -34,28 +35,41 @@ describe("AJS-03 authorized project limit (pure)", () => {
   });
 });
 
+describe("AJS-03 b stored agent budget (pure)", () => {
+  it("reads the NUMERIC(12,2) column through its exact text", () => {
+    expect(agentStoredBudget(null)).toBeNull();
+    expect(agentStoredBudget(undefined)).toBeNull();
+    expect(agentStoredBudget(new Prisma.Decimal("12.50"))).toBe(12.5);
+    expect(agentStoredBudget(new Prisma.Decimal("0"))).toBe(0);
+    expect(agentStoredBudget(new Prisma.Decimal("0.29"))).toBe(0.29);
+    expect(agentStoredBudget(12.5)).toBe("malformed");
+    expect(agentStoredBudget(new Prisma.Decimal("-1"))).toBe("malformed");
+    // Above the validator's ceiling: stored, but never authorized.
+    expect(authorizedValue(agentStoredBudget(new Prisma.Decimal("2000000.00")), { exists: true, value: 2_000_000 })).toBe(false);
+    expect(authorizedValue(agentStoredBudget(new Prisma.Decimal("12.50")), { exists: true, value: 12.5 })).toBe(12.5);
+  });
+});
+
 describe("AJS-03 alert delivery schedule (pure)", () => {
   const t = 1_000_000_000;
   it("sends first, then waits for a live lease and the backoff", () => {
-    expect(nextStep([], t)).toBe("send");
-    expect(nextStep([{ outcome: "sending", at: t }], t + LEASE_MS - 1)).toBe("wait");
-    const failed = [{ outcome: "sending", at: t }, { outcome: "retry", at: t + 10 }];
-    expect(nextStep(failed, t + 10 + backoffMs(1) - 1)).toBe("wait");
-    expect(nextStep(failed, t + 10 + backoffMs(1))).toBe("send");
+    expect(nextStep(null, t)).toBe("send");
+    expect(nextStep({ attempts: 1, outcome: "sending", due: t + LEASE_MS }, t + LEASE_MS - 1)).toBe("wait");
+    const failed = { attempts: 1, outcome: "retry", due: t + backoffMs(1) };
+    expect(nextStep(failed, t + backoffMs(1) - 1)).toBe("wait");
+    expect(nextStep(failed, t + backoffMs(1))).toBe("send");
   });
 
   it("treats an expired sending lease as a crashed attempt", () => {
-    expect(nextStep([{ outcome: "sending", at: t }], t + LEASE_MS + backoffMs(1))).toBe("send");
+    expect(nextStep({ attempts: 1, outcome: "sending", due: t + LEASE_MS }, t + LEASE_MS)).toBe("send");
   });
 
   it("stops after a final outcome or the attempt limit", () => {
     for (const outcome of ["accepted", "obsolete", "abandoned"]) {
-      expect(nextStep([{ outcome: "sending", at: t }, { outcome, at: t + 1 }], t + 1e9)).toBe("done");
+      expect(nextStep({ attempts: 1, outcome, due: null }, t + 1e9)).toBe("done");
     }
-    const exhausted = Array.from({ length: MAX_ATTEMPTS }, (_, i) => [
-      { outcome: "sending", at: t + i * 10 }, { outcome: "retry", at: t + i * 10 + 1 },
-    ]).flat();
-    expect(nextStep(exhausted, t + 1e9)).toBe("abandon");
+    expect(nextStep({ attempts: MAX_ATTEMPTS, outcome: "retry", due: t }, t + 1e9)).toBe("abandon");
+    expect(nextStep({ attempts: MAX_ATTEMPTS, outcome: "retry", due: t + 10 }, t)).toBe("wait");
   });
 
   it("caps the backoff at 15 minutes", () => {

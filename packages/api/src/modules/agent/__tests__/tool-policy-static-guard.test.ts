@@ -36,6 +36,7 @@ const count = (s: string, re: RegExp) => (s.match(re) ?? []).length;
 const NO_TOOLS_FIELD: Record<string, string> = {
   "modules/ab-test/router.ts": "applies a winning variant: writes systemPrompt / model only",
   "modules/automation-importer/router.ts": "creates agents from an import spec: name, role, systemPrompt only (tools default to [])",
+  "modules/spend-cap/agent-budget-router.ts": "AJS-03 b: writes monthlyBudgetUsd only",
 };
 
 describe("tool policy static guard", () => {
