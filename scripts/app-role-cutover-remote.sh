@@ -52,7 +52,10 @@ else
   APP_ROOT="/opt/braavolabs"; HEALTH_WAIT_S=180; WATCH_S=60; FILE_OWNER_UID=0
 fi
 [[ "$DEPLOY_UID" =~ ^[0-9]{1,10}$ && "$FILE_OWNER_UID" =~ ^[0-9]{1,10}$ ]] || { printf 'result=NOT-RUN\n'; exit 10; }
-readonly APP_ROOT HEALTH_WAIT_S WATCH_S FILE_OWNER_UID DEPLOY_UID
+# HOST_SECRET_ROOT: the root account's home, where the protected API-only signing override lives beside its key (outside
+# APP_ROOT and every release on purpose). Only host overrides (entries 3+) may live there, root-only (see below).
+if [[ -n "${CUTOVER_HERMETIC_ROOT:-}" ]]; then HOST_SECRET_ROOT="${APP_ROOT%/*}/root-home"; else HOST_SECRET_ROOT="/root"; fi
+readonly APP_ROOT HEALTH_WAIT_S WATCH_S FILE_OWNER_UID DEPLOY_UID HOST_SECRET_ROOT
 readonly ENV_FILE="$APP_ROOT/app/.env"
 readonly PREVIOUS_GOOD="$APP_ROOT/releases/previous-good.json"
 readonly DEPLOY_LOCK="$APP_ROOT/deploy.lock"
@@ -144,12 +147,14 @@ sudo -n test -f "$COMPOSE_FILE" </dev/null && sudo -n test -f "$OVERRIDE_FILE" <
 # the deploy user: scripts/deploy-platform.sh creates releases/<sha> as root, moves the deploy user's rsynced input/
 # (compose.prod.yaml stays the deploy user's) into it and writes the digest override as root. The release directory
 # itself must be owned by root or the deploy user and not group/other-writable. Every later host override must be owned
-# by root and must not set DATABASE_URL. A refused entry prints its 1-based
-# index (api_config_file_index) only; paths are never printed.
+# by root and must not set DATABASE_URL. A host override may also live under HOST_SECRET_ROOT (the root account's home,
+# beside the signing key): then the file and its directory must be root-owned with no group/other permission at all
+# (0600/0700 style). A refused entry prints its 1-based index (api_config_file_index) only; paths are never printed.
 [[ "$(dk inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$API_CT" || true)" == "$COMPOSE_PROJECT" ]] || not_run "api-not-in-project"
 [[ "$(dk inspect -f '{{index .Config.Labels "com.docker.compose.service"}}' "$API_CT" || true)" == api ]] || not_run "api-not-api-service"
 config_label="$(dk inspect -f '{{index .Config.Labels "com.docker.compose.project.config_files"}}' "$API_CT" || true)"
 compose_path_re="^${APP_ROOT}/[A-Za-z0-9._/-]+\.ya?ml$"
+host_secret_path_re="^${HOST_SECRET_ROOT}/[A-Za-z0-9._/-]+\.ya?ml$"
 [[ "$config_label" =~ ^[A-Za-z0-9._/,-]+$ && "$config_label" != *,,* && "$config_label" != ,* && "$config_label" != *, ]] || not_run "api-config-files-unreadable"
 IFS=',' read -r -a COMPOSE_FILES <<< "$config_label"
 (( ${#COMPOSE_FILES[@]} >= 2 && ${#COMPOSE_FILES[@]} <= 8 )) || not_run "api-config-files-count"
@@ -163,16 +168,28 @@ file_owned_safely() {
   local who=(-user "$2"); [[ -n "${3:-}" && "$3" != "$2" ]] && who=(\( -user "$2" -o -user "$3" \))
   [[ "$(sudo -n find "$1" -maxdepth 0 -type f "${who[@]}" ! -perm -020 ! -perm -002 -print 2>/dev/null </dev/null || true)" == "$1" ]]
 }
+# $1 (type $2: f or d) owned by root with no group/other permission bit at all
+root_only() {
+  [[ "$(sudo -n find "$1" -maxdepth 0 -type "$2" -user "$FILE_OWNER_UID" ! -perm -040 ! -perm -020 ! -perm -010 \
+    ! -perm -004 ! -perm -002 ! -perm -001 -print 2>/dev/null </dev/null || true)" == "$1" ]]
+}
 entry_refused() { emit api_config_file_index "$((i + 1))"; not_run "$1"; }
 COMPOSE_ARGS=()
 seen=","
 for i in "${!COMPOSE_FILES[@]}"; do
   f="${COMPOSE_FILES[$i]}"
-  [[ "$f" =~ $compose_path_re && "$f" != *//* && "$f" != */../* && "$f" != */./* ]] || entry_refused "api-config-file-path"
+  [[ "$f" != *//* && "$f" != */../* && "$f" != */./* ]] || entry_refused "api-config-file-path"
+  in_secret_root=0
+  if [[ ! "$f" =~ $compose_path_re ]]; then
+    (( i >= 2 )) && [[ "$f" =~ $host_secret_path_re ]] || entry_refused "api-config-file-path"
+    in_secret_root=1
+  fi
   [[ "$seen" != *",$f,"* ]] || entry_refused "api-config-file-duplicate"
   seen="$seen$f,"
   if (( i < 2 )); then
     file_owned_safely "$f" "$FILE_OWNER_UID" "$DEPLOY_UID" || entry_refused "api-config-file-not-owner-safe"
+  elif (( in_secret_root )); then
+    root_only "$f" f && root_only "${f%/*}" d || entry_refused "api-config-file-not-root-only"
   else
     file_owned_safely "$f" "$FILE_OWNER_UID" || entry_refused "api-config-file-not-root-owned"
   fi
