@@ -65,6 +65,17 @@ describe("skill install router", () => {
     deps = null;
     expect((await post("/decisions", w.request())).status).toBe(404);
     expect((await post("/consume", {})).status).toBe(404);
+    expect((await post("/decisions", w.request(), "nobody")).status).toBe(404);
+  });
+
+  it("refuses with the same 409 when the revocation list is unavailable", async () => {
+    process.env.SKILL_INSTALL_AUTHORITY = "true";
+    w.deps.revocations = async () => {
+      throw Object.assign(new Error("skill registry signing is not configured"), { statusCode: 503 });
+    };
+    const res = await post("/decisions", w.request());
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: "refused" });
   });
 
   it("needs a signed-in user", async () => {

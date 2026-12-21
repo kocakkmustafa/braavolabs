@@ -85,7 +85,7 @@ export function skillInstallRouter(depsOf: () => SkillInstallDeps | null = () =>
     if (!deps) return res.sendStatus(404);
     h(req, res, deps).catch(next);
   };
-  r.use((_req, res, next) => (skillInstallEnabled() ? next() : res.sendStatus(404)));
+  r.use((_req, res, next) => (skillInstallEnabled() && depsOf() ? next() : res.sendStatus(404)));
   r.use(
     authMiddleware,
     (_req, res, next) => {

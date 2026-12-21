@@ -41,7 +41,7 @@ permissions: web.read, files.write
 
 **Vocabulary.** Identifiers are checked with the EK3-06 bundle schema (`microAppBundleSchema.shape.skillRequests`). EK3-02 uses the same rule for micro-app connector tools, so the vocabulary is reused, not duplicated. The issuer refuses any of these:
 
-- a missing or empty line,
+- a missing or empty line, or more than one `permissions:` line,
 - an empty item,
 - a duplicate (case-insensitive),
 - an unsafe identifier.
@@ -135,4 +135,7 @@ These are CLI-side tasks for the next increment; this PR does not change the CLI
 - **Approval table:** the durable table waits for the schema batch writer. The route stays off and unconfigured until then.
 - **Review-level findings:** a version that a moderator approved despite `review`-level findings is not "clean", so it cannot be installed through this issuer. Allowing it would need a recorded override, which is not designed here.
 - **Tenant skill policy:** there is no per-tenant skill allow or deny list. Authority is tenant `OWNER` or `ADMIN` only.
+- **Text filter:** the EK3-06 rules also run the micro-app credential and template filters. A skill name or permission containing words such as `secret`, `password` or `token:` has no permission source and is refused (fail closed). The CLI's identifier rules differ slightly; a permission the CLI rejects makes it refuse before it spends the approval.
+- **Body size:** the API's JSON limit is 1 MB and `/consume` carries the signed revocation list, so past roughly 2,500 long revocation entries consume refuses (fail closed). The fix then is to bind the entries by digest in the store row.
+- **Audit:** `activity_log` rows for issue and consume are written by the two database definers in the schema request, in the same statement as the write. The in-memory test store writes none.
 - **Activation:** turning the flag on and real organization data are founder steps.

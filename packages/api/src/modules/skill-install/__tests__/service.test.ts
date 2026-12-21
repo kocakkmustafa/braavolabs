@@ -34,6 +34,13 @@ describe("skill permission source", () => {
   it("reads the permissions line of SKILL.md through the EK3-06 identifier rules", () => {
     expect(declaredPermissions(skillMd("web.read, files.write"), "weekly-report", "1.2.0")).toEqual(["web.read", "files.write"]);
     expect(declaredPermissions(skillMd(null), "weekly-report", "1.2.0")).toBeNull();
+    expect(
+      declaredPermissions(
+        skillMd("web.read", "").replace("permissions: web.read\n", "permissions: web.read\npermissions: files.write\n"),
+        "weekly-report",
+        "1.2.0",
+      ),
+    ).toBeNull();
     expect(declaredPermissions(skillMd(""), "weekly-report", "1.2.0")).toBeNull();
     expect(declaredPermissions(skillMd("web.read,,files.write"), "weekly-report", "1.2.0")).toBeNull();
     expect(declaredPermissions(skillMd("web.read, web.read"), "weekly-report", "1.2.0")).toBeNull();
@@ -96,6 +103,8 @@ describe("issueApproval", () => {
       ["web.read", "files.write", "shell.run"],
       ["web.read", "files.read"],
       ["WEB.READ", "files.write"],
+      ["web.read", "web.read"],
+      ["files.write", "files.write"],
     ]) {
       expect(await issueApproval(w.deps, actor, w.request({ permissions }))).toBeNull();
     }

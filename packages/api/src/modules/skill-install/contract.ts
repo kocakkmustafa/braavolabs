@@ -85,6 +85,9 @@ export const principalOf = (actor: { tenantId: string; userId: string }) => `${a
 const skillRequests = microAppBundleSchema.shape.skillRequests;
 
 export function declaredPermissions(skillMd: string, name: string, version: string): string[] | null {
+  // Exactly one permissions line: frontmatter() keeps the last, another reader may keep the first.
+  const block = /^---\r?\n([\s\S]*?)\r?\n---/.exec(skillMd)?.[1] ?? "";
+  if (block.split(/\r?\n/).filter((l) => /^permissions\s*:/.test(l)).length !== 1) return null;
   const line = frontmatter(skillMd).permissions;
   if (typeof line !== "string") return null;
   const list = line.split(",").map((p) => p.trim());
@@ -97,5 +100,5 @@ export function declaredPermissions(skillMd: string, name: string, version: stri
 export function samePermissions(a: readonly string[], b: readonly string[]): boolean {
   if (a.length !== b.length) return false;
   const want = new Set(a);
-  return want.size === a.length && b.every((p) => want.has(p));
+  return want.size === a.length && new Set(b).size === b.length && b.every((p) => want.has(p));
 }

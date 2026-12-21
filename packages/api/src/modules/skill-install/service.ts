@@ -187,11 +187,21 @@ export async function currentDecision(
   };
 }
 
+// An unavailable list (signing not configured, over the ceiling) is a plain refusal, never a detailed error.
+async function readRevocations(deps: SkillInstallDeps): Promise<SignedRevocations | null> {
+  try {
+    return await deps.revocations();
+  } catch {
+    return null;
+  }
+}
+
 /** POST issue: the current decision plus a single-use approval of exactly it, and the signed list it is bound to. */
 export async function issueApproval(deps: SkillInstallDeps, actor: Actor, body: unknown) {
   const req = issueRequest.safeParse(body);
   if (!req.success) return null;
-  const revocations = await deps.revocations();
+  const revocations = await readRevocations(deps);
+  if (!revocations) return null;
   const decision = await currentDecision(deps, actor, req.data, revocations);
   if (!decision) return null;
   const id = randomUUID();
@@ -236,7 +246,8 @@ export async function consumeApproval(deps: SkillInstallDeps, actor: Actor, body
     permissions: decision.scope.permissions,
   };
   const stillCurrent = async () => {
-    const revocations = await deps.revocations();
+    const revocations = await readRevocations(deps);
+    if (!revocations) return false;
     const now = await currentDecision(deps, actor, req, revocations);
     if (!now) return false;
     if (now.revocationsHash !== decision.revocationsHash) {
