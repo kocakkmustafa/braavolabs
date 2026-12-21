@@ -9,9 +9,12 @@ import { memberCompany, memberCompanyIds } from "../../lib/company-scope";
  *   GET  /api/v1/research          list sessions for the tenant
  *   GET  /api/v1/research/:id      session detail + sources
  *   POST /api/v1/research/:id/cancel
+ *   POST /api/v1/research/conversations            open a chat conversation (EK1-04 b, flag OFF)
+ *   POST /api/v1/research/conversations/:id/close  close it (idempotent)
+ *   GET  /api/v1/research/conversations/:id/usage  matched total once closed
  */
 
-import { Router } from "express";
+import { Router, type RequestHandler } from "express";
 import { z } from "zod";
 import { authMiddleware } from "../../middleware/auth";
 import { rateLimit } from "../../middleware/rateLimit";
@@ -21,6 +24,7 @@ import { startCompare, startResearch } from "./research.service";
 import { RESEARCH_LIMITS } from "./research-limits";
 import { runTenantCascade, runTenantSelectedCascade } from "./cascade.service";
 import { listCompareSelectionOptions } from "../../services/compare-options";
+import { bindConversation, closeConversation, conversationUsageEnabled, openConversation, readConversationUsage } from "./conversation-usage";
 
 import { withTeamActor } from "../../services/team-model-policy";
 
@@ -153,13 +157,26 @@ const cascadeSchema = z.object({
   budgetUsdCap: z.number().min(0).max(10).optional(),
 });
 
+// EK1-04 b: a server-issued id from POST /conversations. The field exists only
+// while the flags are ON, so with them OFF both cascade bodies parse exactly as before.
+const conversationField = { conversationId: z.string().uuid().optional() };
+
+/** Each provider attempt of this request is recorded under the conversation (flags ON, id given). */
+async function conversationCalls(auth: { tenantId: string; userId: string }, conversationId?: string) {
+  if (!conversationId || !conversationUsageEnabled()) return {};
+  return { calls: await bindConversation(auth, conversationId) };
+}
+
 researchRouter.post("/cascade", cascadeLimiter, async (req, res, next) => {
   try {
-    const body = cascadeSchema.parse(req.body);
+    const body: z.infer<typeof cascadeSchema> & { conversationId?: string } =
+      (conversationUsageEnabled() ? cascadeSchema.extend(conversationField) : cascadeSchema).parse(req.body);
+    const calls = await conversationCalls(req.auth!, body.conversationId);
     const result = await withTeamActor(req.auth!, body.companyId, () => runTenantCascade(req.auth!.tenantId, body.prompt, {
       confidenceThreshold: body.confidenceThreshold,
       secondOpinion: body.secondOpinion,
       budgetUsdCap: body.budgetUsdCap,
+      ...calls,
     }));
     res.status(200).json(result);
   } catch (err) { next(err); }
@@ -186,13 +203,61 @@ const selectedCascadeSchema = cascadeSchema.extend({
 
 researchRouter.post("/cascade/selected", cascadeLimiter, async (req, res, next) => {
   try {
-    const body = selectedCascadeSchema.parse(req.body);
+    const body: z.infer<typeof selectedCascadeSchema> & { conversationId?: string } =
+      (conversationUsageEnabled() ? selectedCascadeSchema.extend(conversationField) : selectedCascadeSchema).parse(req.body);
+    const calls = await conversationCalls(req.auth!, body.conversationId);
     const result = await withTeamActor(req.auth!, body.companyId, () => runTenantSelectedCascade(req.auth!.tenantId, body.prompt, body.selection, {
       confidenceThreshold: body.confidenceThreshold,
       secondOpinion: body.secondOpinion,
       budgetUsdCap: body.budgetUsdCap,
+      ...calls,
     }));
     res.status(200).json(result);
+  } catch (err) { next(err); }
+});
+
+// ── Conversations (EK1-04 b): chat cost recorded per provider call ──
+// Registered before "/:id" so "conversations" is never read as a session id.
+// Unmounted behaviour (404) while WORK_SESSIONS or RUN_RECEIPT_USAGE is OFF.
+const conversationLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  maxRequests: 60,
+  keyPrefix: "rl:research:conversation",
+  identify: req => req.auth ? `${req.auth.tenantId}:${req.auth.userId}` : undefined,
+});
+const conversationsOn: RequestHandler = (_req, _res, next) =>
+  next(conversationUsageEnabled() ? undefined : new AppError(404, "Not found"));
+
+researchRouter.post("/conversations", conversationsOn, conversationLimiter, async (req, res, next) => {
+  try {
+    z.object({}).strict().parse(req.body ?? {});
+    const { id } = await openConversation(req.auth!);
+    res.set("Cache-Control", "private, no-store");
+    res.status(201).json({ id });
+  } catch (err) { next(err); }
+});
+
+// Close and usage are cheap owner-scoped reads/writes; a generous bucket of their own.
+const conversationReadLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  maxRequests: 600,
+  keyPrefix: "rl:research:conversation-read",
+  identify: req => req.auth ? `${req.auth.tenantId}:${req.auth.userId}` : undefined,
+});
+
+researchRouter.post("/conversations/:id/close", conversationsOn, conversationReadLimiter, async (req, res, next) => {
+  try {
+    res.set("Cache-Control", "private, no-store");
+    res.json(await closeConversation(req.auth!, String(req.params.id)));
+  } catch (err) { next(err); }
+});
+
+researchRouter.get("/conversations/:id/usage", conversationsOn, conversationReadLimiter, async (req, res, next) => {
+  try {
+    const usage = await readConversationUsage(req.auth!, String(req.params.id));
+    if (!usage) throw new AppError(404, "Conversation not found");
+    res.set("Cache-Control", "private, no-store");
+    res.json(usage);
   } catch (err) { next(err); }
 });
 

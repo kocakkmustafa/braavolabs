@@ -56,6 +56,19 @@ describe("lateThreshold", () => {
       });
     }
   });
+  it("prefers the connection's own threshold, bounded like the column", () => {
+    expect(lateThreshold(60, { EXTERNAL_HEALTH_LATE_AFTER_SEC: "3600" }, 7 * 24 * 3600)).toEqual({
+      seconds: 7 * 24 * 3600, source: "connection",
+    });
+    expect(lateThreshold(60, {}, MIN_LATE_AFTER_SEC)).toEqual({ seconds: MIN_LATE_AFTER_SEC, source: "connection" });
+    expect(lateThreshold(60, {}, MAX_LATE_AFTER_SEC)).toEqual({ seconds: MAX_LATE_AFTER_SEC, source: "connection" });
+    // Out of bounds, fractional or absent: not used (env or server default instead).
+    for (const v of [null, 0, 299, MAX_LATE_AFTER_SEC + 1, 600.5, Number.NaN]) {
+      expect(lateThreshold(60, { EXTERNAL_HEALTH_LATE_AFTER_SEC: "3600" }, v)).toEqual({ seconds: 3600, source: "env" });
+    }
+    // Still never shorter than two poll intervals.
+    expect(lateThreshold(3600, {}, 600)).toEqual({ seconds: 7200, source: "connection" });
+  });
   it("is never shorter than two poll intervals", () => {
     expect(lateThreshold(3600, { EXTERNAL_HEALTH_LATE_AFTER_SEC: "600" }).seconds).toBe(7200);
   });
@@ -172,6 +185,14 @@ describe("buildHealth", () => {
     expect(h.lastSuccess).toMatchObject({ basis: "started", ageSec: 120 });
   });
 
+  it("a weekly automation with its own threshold is OK where the default says LATE", () => {
+    const success = { externalId: "w", workflowName: null, at: ago(3 * 24 * 3600), basis: "finished" as const, raw: {} };
+    const base = { lastSuccess: success, lastFailureAt: null, costRows: [], costTruncated: false, now, env: {} };
+    expect(buildHealth({ ...base, conn: conn() }).verdict).toBe("LATE");
+    const own = buildHealth({ ...base, conn: conn({ lateAfterSec: 8 * 24 * 3600 }) });
+    expect(own.verdict).toBe("OK");
+    expect(own.threshold).toEqual({ seconds: 8 * 24 * 3600, source: "connection" });
+  });
   it("reports the threshold it used", () => {
     const h = buildHealth({ ...base, env: { EXTERNAL_HEALTH_LATE_AFTER_SEC: "7200" }, conn: conn(), lastSuccess: null });
     expect(h.threshold).toEqual({ seconds: 7200, source: "env" });
@@ -187,6 +208,16 @@ describe("observed", () => {
   it("refuses a time later than we could have seen it, and no time", () => {
     expect(observed(new Date(seen.getTime() + FUTURE_SKEW_MS + 1), seen)).toBe(false);
     expect(observed(null, seen)).toBe(false);
+  });
+  it("uses the first-observed finish time when the poller recorded one, not the last re-read", () => {
+    const firstSeen = new Date(seen.getTime() - 3600_000);
+    // Re-read just now (updatedAt) but first seen finished an hour ago: a finish
+    // time 30 min after the first sighting is a provider clock running ahead.
+    const ahead = new Date(firstSeen.getTime() + 30 * 60_000);
+    expect(observed(ahead, seen)).toBe(true);
+    expect(observed(ahead, seen, firstSeen)).toBe(false);
+    expect(observed(new Date(firstSeen.getTime() + FUTURE_SKEW_MS), seen, firstSeen)).toBe(true);
+    expect(observed(new Date(firstSeen.getTime() + FUTURE_SKEW_MS + 1), seen, firstSeen)).toBe(false);
   });
 });
 

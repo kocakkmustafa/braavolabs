@@ -11,6 +11,7 @@ datasource db {
 
 model Tenant {
   budgetAlertDeliveries BudgetAlertDelivery[]
+  codingCompletions CodingCompletionAttestation[]
   usageReports UsageReport[]
   conversations Conversation[]
   conversationCalls ConversationCall[]
@@ -161,6 +162,8 @@ model MediaAsset {
 
 model User {
   budgetAlertDeliveries BudgetAlertDelivery[]
+  codingCompletions CodingCompletionAttestation[]
+  watchCredentials WatchCredential[]
   telegramLinks TelegramLink[]
   executorCredentials ExecutorCredential[]
   scopedPermissions ScopedPermission[]
@@ -1864,6 +1867,9 @@ model ExternalConnection {
   baseUrl              String                   @map("base_url") @db.Text
   encryptedCredentials String                   @map("encrypted_credentials") @db.Text
   pollIntervalSec      Int                      @default(60) @map("poll_interval_sec")
+  // OTO-01: per-connection health delay threshold in seconds (300..2592000), null = server default.
+  // Not a control configuration: never moves configVersion.
+  lateAfterSec         Int?                     @map("late_after_sec")
   enabled              Boolean                  @default(true)
   status               ExternalConnectionStatus @default(PENDING)
   lastPolledAt         DateTime?                @map("last_polled_at")
@@ -1896,6 +1902,8 @@ model ExternalRun {
   status       String
   startedAt    DateTime? @map("started_at")
   finishedAt   DateTime? @map("finished_at")
+  // OTO-01: server clock when the poller first saw finishedAt set (never the provider).
+  finishedObservedAt DateTime? @map("finished_observed_at")
   raw          Json?
   createdAt    DateTime  @default(now()) @map("created_at")
   updatedAt    DateTime  @updatedAt @map("updated_at")
@@ -1904,6 +1912,7 @@ model ExternalRun {
 
   @@unique([connectionId, externalId])
   @@index([connectionId, startedAt(sort: Desc)])
+  @@index([connectionId, status, finishedAt(sort: Desc)])
   @@map("external_runs")
 }
 
@@ -2569,6 +2578,7 @@ model PairingChallenge {
 // insert/delete policy. Revocation retains the canonical key until user erasure.
 model DeviceCredential {
   deliveries PairedApproval[]
+  watchCredentials WatchCredential[]
   delegationId String? @map("delegation_id")
   publicKey     String    @id @map("public_key")
   tenantId      String    @map("tenant_id")
@@ -2877,6 +2887,7 @@ model PairedApproval {
   owner           PairingSession @relation("DeliveryOwner", fields: [ownerSessionId], references: [id], onDelete: Cascade, onUpdate: NoAction)
   phone           PairingSession @relation("DeliveryPhone", fields: [phoneSessionId], references: [id], onDelete: Cascade, onUpdate: NoAction)
   delivery        PairedOutbox?
+  watchGrants     WatchDecisionGrant[]
 
   @@unique([relaySessionId, localActionId])
   @@index([runId])
@@ -3031,6 +3042,7 @@ model JobAlert {
 // BRA-428 G21 executor identity. Proof-of-possession enrollment by the
 // authenticated owner; revocation is permanent. See modules/run/executor-contract.md.
 model ExecutorCredential {
+  codingCompletions CodingCompletionAttestation[]
   computerId String    @id @map("computer_id") @db.Uuid
   tenantId   String    @map("tenant_id")
   userId     String    @map("user_id")
@@ -3225,4 +3237,88 @@ model ExecutionGrantConsumption {
   effect     ExecutionEffect @relation(fields: [effectId], references: [id], onDelete: Cascade, onUpdate: NoAction)
 
   @@map("execution_grant_consumptions")
+}
+
+// KOD-09: one terminal coding attestation per (tenant, account, run, attempt).
+// Written only by attest_coding_completion / consume_coding_completion (definers);
+// the runtime role reads it.
+model CodingCompletionAttestation {
+  tenantId    String             @map("tenant_id")
+  account     String
+  run         String
+  attempt     String
+  computerId  String             @map("computer_id") @db.Uuid
+  keyId       String             @map("key_id")
+  outcome     String
+  workHash    String             @map("work_hash")
+  receipt     String             @unique
+  attestedAt  DateTime           @map("attested_at") @db.Timestamptz(3)
+  expiresAt   DateTime           @map("expires_at") @db.Timestamptz(3)
+  deliveredAt DateTime?          @map("delivered_at") @db.Timestamptz(3)
+  deliveredBy String?            @map("delivered_by") @db.Uuid
+  tenant      Tenant             @relation(fields: [tenantId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  user        User               @relation(fields: [account], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  computer    ExecutorCredential @relation(fields: [computerId], references: [computerId], onDelete: Cascade, onUpdate: NoAction)
+
+  @@id([tenantId, account, run, attempt])
+  @@index([computerId])
+  @@map("coding_completion_attestations")
+}
+
+// MOB-12: a Watch key enrolled through a live phone pairing (aicos_pairing only).
+model WatchCredential {
+  publicKey      String               @id @map("public_key")
+  tenantId       String               @map("tenant_id")
+  userId         String               @map("user_id")
+  phonePublicKey String               @map("phone_public_key")
+  phoneSession   String               @map("phone_session")
+  deviceId       String               @map("device_id")
+  keyId          String               @map("key_id")
+  enrolledAt     DateTime             @default(dbgenerated("clock_timestamp()")) @map("enrolled_at") @db.Timestamptz(3)
+  validUntil     DateTime             @map("valid_until") @db.Timestamptz(3)
+  revokedAt      DateTime?            @map("revoked_at") @db.Timestamptz(3)
+  user           User                 @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  phone          DeviceCredential     @relation(fields: [phonePublicKey], references: [publicKey], onDelete: Cascade, onUpdate: NoAction)
+  grants         WatchDecisionGrant[]
+
+  @@unique([userId, tenantId, keyId])
+  @@index([phonePublicKey])
+  @@map("watch_credentials")
+}
+
+// MOB-12: single-use Watch decision grant (one live per approval and Watch key,
+// partial unique index watch_decision_grants_live_key in the migration).
+model WatchDecisionGrant {
+  grantId        String          @id @map("grant_id")
+  tenantId       String          @map("tenant_id")
+  approvalId     String          @map("approval_id")
+  watchPublicKey String          @map("watch_public_key")
+  actionHash     String          @map("action_hash")
+  nonce          String
+  issuedAt       DateTime        @default(dbgenerated("clock_timestamp()")) @map("issued_at") @db.Timestamptz(3)
+  expiresAt      DateTime        @map("expires_at") @db.Timestamptz(3)
+  revokedAt      DateTime?       @map("revoked_at") @db.Timestamptz(3)
+  consumedAt     DateTime?       @map("consumed_at") @db.Timestamptz(3)
+  approval       PairedApproval  @relation(fields: [approvalId], references: [approvalId], onDelete: Cascade, onUpdate: NoAction)
+  watch          WatchCredential @relation(fields: [watchPublicKey], references: [publicKey], onDelete: Cascade, onUpdate: NoAction)
+  decision       WatchDecision?
+
+  @@index([watchPublicKey])
+  @@map("watch_decision_grants")
+}
+
+// MOB-12: immutable Watch decision record, written by consume_watch_grant only.
+model WatchDecision {
+  receiptId  String             @id @map("receipt_id")
+  tenantId   String             @map("tenant_id")
+  grantId    String             @unique @map("grant_id")
+  approvalId String             @unique @map("approval_id")
+  actionHash String             @map("action_hash")
+  watchKeyId String             @map("watch_key_id")
+  decision   String
+  decidedAt  DateTime           @default(dbgenerated("clock_timestamp()")) @map("decided_at") @db.Timestamptz(3)
+  signature  String
+  grant      WatchDecisionGrant @relation(fields: [grantId], references: [grantId], onDelete: Cascade, onUpdate: NoAction)
+
+  @@map("watch_decisions")
 }
