@@ -6,7 +6,7 @@
 //    flags need an `environment:` entry on the right compose.prod.yaml service; a build ARG does
 //    not reach the `runner` layer.
 // The static and UI-runtime sets are derived by scanning the source, so a new flag that is not
-// wired breaks this test. The API list is explicit (the six flags of this change).
+// wired breaks this test. The API list is explicit.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { readdirSync, readFileSync, statSync } from "node:fs";
@@ -31,6 +31,8 @@ const API_FLAGS = [
   "JOB_STATE_DUAL_WRITE",
   "RLS_BIND_SYSTEM_SCOPE",
   "HEALTH_PROBE_KEY",
+  "TRIGGER_ORIGIN_GATE",
+  "SOURCE_INTAKE_AUTH",
 ];
 
 function walk(dir, out = []) {

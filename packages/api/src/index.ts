@@ -64,6 +64,7 @@ import { researchRouter } from "./modules/research/research.router";
 import { slackRouter } from "./modules/slack/router";
 import { marketplaceRouter } from "./modules/marketplace/marketplace.router";
 import { skillsRegistryRouter } from "./modules/skills-registry/skills.router";
+import { skillInstallRouter } from "./modules/skill-install/router";
 import { templatesRouter } from "./modules/templates/templates.router";
 import { benchRouter } from "./modules/bench/bench.router";
 import { benchCompareRouter } from "./modules/bench/bench-compare.router";
@@ -78,6 +79,7 @@ import { licenseRouter } from "./modules/license/license.router";
 import { starterRouter } from "./modules/starter/starter.router";
 import { integrationRouter } from "./modules/integration/router";
 import { settingsRouter } from "./modules/settings/router";
+import { memberProviderKeysRouter } from "./modules/settings/member-provider-keys-router";
 import { agentVersionRouter } from "./modules/agent/version-router";
 import { tenantRepoRouter } from "./modules/repo-allowlist/router";
 import { collaborationRouter } from "./modules/collaboration/router";
@@ -284,6 +286,8 @@ api.use("/marketplace", marketplaceRouter);
 api.use("/bench/compare", benchCompareRouter);
 // Community skill registry: signed, reviewed SKILL.md packages and a revocation list.
 api.use("/skills", skillsRegistryRouter);
+// BRA-483 ENT-03: trusted skill install issuer. 404 while SKILL_INSTALL_AUTHORITY is off or no approval store is configured.
+api.use("/skill-install/v1", skillInstallRouter());
 // Public Braavolabs Bench leaderboard.
 api.use("/bench", benchRouter);
 // BRA-OPS-02: platform-admin-only, read-only server flag state.
@@ -339,6 +343,7 @@ api.use("/license", licenseRouter);
 api.use("/starters", starterRouter);
 api.use("/integrations", integrationRouter);
 api.use("/settings", settingsRouter);
+api.use("/member-provider-keys", memberProviderKeysRouter); // EKP-03, MEMBER_PROVIDER_KEYS (OFF)
 api.use("/agents", agentVersionRouter);
 api.use("/agents", agentBudgetRouter); // AJS-03 b: PATCH /agents/:id/budget
 api.use("/tenant-repos", tenantRepoRouter);
