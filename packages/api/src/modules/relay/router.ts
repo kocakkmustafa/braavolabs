@@ -41,6 +41,7 @@ import {
   type SessionEvent,
   type ControlCommandMessage,
 } from "./protocol";
+import { isSealedBody, MAX_SEALED_COMMAND_CT_LEN, relaySealedEnvelopeEnabled, SealedInputSchema, SEALED_KEY, sealedOptIn } from "./sealed";
 import {
   createRelayState,
   registerSession,
@@ -60,6 +61,7 @@ import {
   relayEventChannel,
   publishControlCommand,
   getBufferedControlCommands,
+  publishSealedFrame,
   relayCommandChannel,
   relayHostEnd,
   hasHostEnded,
@@ -161,6 +163,35 @@ relayRouter.get("/sessions", async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
+// ONY-15 sealed frames (RELAY_SEALED_ENVELOPE, default OFF). Shape-checked
+// only, never decoded or redacted; the ciphertext is published unchanged. Same owner and
+// lifecycle gate as the plaintext route: events need session access,
+// commands need an active session and are authorized like a `steer` (a
+// sealed frame can never be a Stop or an approval the server acts on).
+// A companion announces its own agreement key with an empty key frame; only
+// the host wraps content keys. Commands are bounded like a plaintext steer.
+// A lost key frame is reported (503) so the host resends it. Flag OFF: the
+// body falls through to the plaintext schemas and fails exactly as before.
+async function postSealed(req: any, res: any, direction: "events" | "commands"): Promise<void> {
+  const frame = SealedInputSchema.parse(req.body);
+  if (direction === "commands" && (frame.type === SEALED_KEY ? frame.wraps.length > 0 : frame.ct.length > MAX_SEALED_COMMAND_CT_LEN)) {
+    throw new AppError(400, "Unsupported relay frame");
+  }
+  const sessionId = req.params.id as string;
+  const { tenantId, userId } = req.auth!;
+  await hydrateSession(relayState, registry, tenantId, sessionId, warnRegistry);
+  const allowed = direction === "events"
+    ? canAccessSession(relayState, tenantId, userId, sessionId)
+    : authorizeCommand(relayState, tenantId, userId, sessionId, { type: "steer", message: "sealed" }).ok;
+  if (!allowed) throw new AppError(404, "Session not found");
+  const record = getSession(relayState, sessionId)!;
+  if (!await publishSealedFrame(record, direction, frame) && (direction === "commands" || frame.type === SEALED_KEY)) {
+    throw new AppError(503, "Delivery could not be confirmed. Check the session before retrying.");
+  }
+  await persistSession(relayState, registry, record, warnRegistry);
+  res.status(202).json({ success: true });
+}
+
 // POST /relay/sessions/:id/events — the LOCAL session publishes a
 // SessionEvent. zod parse (malformed → 400) → owner-check (cross-tenant OR
 // cross-user-same-tenant/unknown → 404, no existence leak) → publish (bus
@@ -172,6 +203,7 @@ relayRouter.get("/sessions", async (req, res, next) => {
 relayRouter.post("/sessions/:id/events", async (req, res, next) => {
   try {
     const sessionId = req.params.id as string;
+    if (isSealedBody(req.body) && relaySealedEnvelopeEnabled()) return await postSealed(req, res, "events");
     const parsed = SessionEventInputSchema.parse(req.body);
 
     await hydrateSession(relayState, registry, req.auth!.tenantId, sessionId, warnRegistry);
@@ -242,9 +274,11 @@ relayRouter.get("/sessions/:id/events", async (req, res) => {
   }
 
   const included = parseIncludedEventTypes(req.query.include);
+  const sealed = sealedOptIn(req.query.include);
   const write = (ev: SessionEvent) => {
     if (closed || ev.seq <= maxSeqWritten) return;
-    if (!deliverableTo(ev, included)) return; // opt-in types never reach older companions
+    // Opt-in types (and ONY-15 sealed frames) never reach older companions.
+    if (!(deliverableTo(ev, included) || (sealed && isSealedBody(ev)))) return;
     maxSeqWritten = ev.seq;
     res.write(`id: ${ev.seq}\ndata: ${JSON.stringify(ev)}\n\n`);
     if (ev.type === "status" && ev.state === "ended") {
@@ -312,7 +346,8 @@ relayRouter.get("/sessions/:id/events/poll", async (req, res) => {
   // lastSeq covers filtered events too, so an older companion moves past them instead of re-polling.
   const lastSeq = buffered.length ? buffered[buffered.length - 1]!.seq : after;
   const included = parseIncludedEventTypes(req.query.include);
-  const events = buffered.filter(ev => deliverableTo(ev, included));
+  const sealed = sealedOptIn(req.query.include);
+  const events = buffered.filter(ev => deliverableTo(ev, included) || (sealed && isSealedBody(ev)));
   const record = getSession(relayState, sessionId);
   res.json({ events, lastSeq, ended: record?.status === "ended" });
 });
@@ -326,6 +361,7 @@ relayRouter.get("/sessions/:id/events/poll", async (req, res) => {
 relayRouter.post("/sessions/:id/commands", async (req, res, next) => {
   try {
     const sessionId = req.params.id as string;
+    if (isSealedBody(req.body) && relaySealedEnvelopeEnabled()) return await postSealed(req, res, "commands");
     const parsed = ControlCommandSchema.parse(req.body);
 
     await hydrateSession(relayState, registry, req.auth!.tenantId, sessionId, warnRegistry);
@@ -398,8 +434,11 @@ relayRouter.get("/sessions/:id/commands", async (req, res) => {
     try { res.write("event: done\ndata: {}\n\n"); } finally { cleanup(); }
   }
 
+  const sealed = sealedOptIn(req.query.include);
   const write = (cmd: ControlCommandMessage) => {
     if (closed) return;
+    // ONY-15: a host that did not opt in never receives sealed commands.
+    if (isSealedBody(cmd) && !sealed) return;
     if (cmd.type === "kill" && !daemonChat) record.status = "ended";
     if (cmd.seq <= maxSeqWritten) return;
     // A terminal Stop must still reach a reconnecting host. All other
