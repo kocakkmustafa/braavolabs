@@ -7,10 +7,10 @@ import { createPublicKey, generateKeyPairSync, randomBytes } from "node:crypto";
 import { describe, expect, it, vi, afterEach } from "vitest";
 import vectors from "./sealed-v1.json";
 import {
-  isSealedBody, sealedOptIn, SealedFrameSchema, SealedInputSchema, SealedKeyFrameSchema, MAX_SEALED_CT_LEN,
+  parseSealedKid, sealedKid, isSealedBody, sealedOptIn, SealedFrameSchema, SealedInputSchema, SealedKeyFrameSchema, MAX_SEALED_CT_LEN,
 } from "../sealed";
 import {
-  acceptAgreement, agreementKey, checkInner, commandKey, keyFrame, openKeyFrame, receiver, sealFrame, verifyBinding, wrapKey,
+  identityKeyFromHex, acceptAgreement, agreementKey, checkInner, commandKey, keyFrame, openKeyFrame, receiver, sealFrame, verifyBinding, wrapKey,
 } from "./sealed-reference";
 import { SessionEventInputSchema, ControlCommandSchema } from "../protocol";
 
@@ -122,5 +122,24 @@ describe("sealed-v1.json contract vectors", () => {
     expect(verifyBinding(hostDevice, s.keyId, s.agreementPub, sessionId, 2, s.binding)).toBe(false);
     expect(verifyBinding(hostDevice, s.keyId, phone.pub, sessionId, epoch, s.binding)).toBe(false);
     expect(verifyBinding(phoneDevice, s.keyId, s.agreementPub, sessionId, epoch, s.binding)).toBe(false);
+  });
+});
+
+describe("increment 2 vectors: host identity as served, sealed key ids", () => {
+  it("the served host identity is the vector host key and verifies the host binding", () => {
+    const key = identityKeyFromHex(vectors.hostIdentityHex);
+    expect(key.export({ format: "jwk" })).toEqual(vectors.hostDevicePublicJwk);
+    const s = vectors.hostKeyFrame.sender;
+    expect(verifyBinding(key, s.keyId, s.agreementPub, vectors.sessionId, vectors.epoch, s.binding)).toBe(true);
+    expect(() => identityKeyFromHex("02" + vectors.hostIdentityHex.slice(2, 66))).toThrow();
+  });
+
+  it("sealed key ids round-trip and malformed ones are refused", () => {
+    const host = parseSealedKid(vectors.sealedKidExamples.host)!;
+    expect(host).toEqual({ kind: "executor", credentialId: "0b1c2d3e-4f50-4612-8a3b-4c5d6e7f8091", keyId: "hk1" });
+    expect(sealedKid(host)).toBe(vectors.sealedKidExamples.host);
+    expect(parseSealedKid(vectors.sealedKidExamples.phone)).toEqual({ kind: "device", credentialId: "dev-1", keyId: "pk1" });
+    for (const bad of vectors.sealedKidExamples.invalid) expect(parseSealedKid(bad), bad).toBeNull();
+    expect(parseSealedKid("device.x." + "k".repeat(200))).toBeNull();
   });
 });

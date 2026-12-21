@@ -36,6 +36,12 @@ export interface SessionRecord {
   createdAt: string;
   /** Internal cursors live and are reclaimed with this bounded registry record. */
   sequence: { events: number; commands: number };
+  /**
+   * ONY-15: set once at registration, never changed. The session's content
+   * travels only sealed, and `hostKid` names the host identity key that signs
+   * its agreement bindings (router.ts, sealed-session.ts).
+   */
+  sealed?: { hostKid: string };
 }
 
 // BRA-259: existing daemons register "Braavo chat · <host>" (up to 60
