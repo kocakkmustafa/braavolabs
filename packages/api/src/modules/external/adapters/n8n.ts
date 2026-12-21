@@ -1,6 +1,7 @@
 import {
   assertPublicUrl,
   externalFetch,
+  retryStopEnabled,
   type ControlResult,
   type ExternalAdapter,
   type ExternalConnConfig,
@@ -46,8 +47,16 @@ async function n8nFetch(url: URL, apiKey: string, init?: RequestInit): Promise<R
 export const n8nAdapter: ExternalAdapter = {
   platform: "N8N",
   // n8n's public API can list + activate/deactivate workflows, but cannot start
-  // a run (that's a trigger-node/webhook concern) nor stop a live execution.
-  capabilities: { discover: true, trigger: false, pauseResume: true, stopExecution: false },
+  // a run (that's a trigger-node/webhook concern). OTO-03: retry of one failed
+  // execution and stop of one running execution are exposed only while
+  // EXTERNAL_RETRY_STOP is ON (synthetic loopback proof only; the live
+  // endpoints are part of the activation review).
+  get capabilities() {
+    // Flag OFF: exactly the earlier matrix (no retryExecution field at all).
+    return retryStopEnabled()
+      ? { discover: true, trigger: false, pauseResume: true, stopExecution: true, retryExecution: true }
+      : { discover: true, trigger: false, pauseResume: true, stopExecution: false };
+  },
   async fetchExecutions(cfg: ExternalConnConfig): Promise<FetchResult> {
     const base = await assertPublicUrl(cfg.baseUrl);
     const u = new URL("api/v1/executions", base.toString().endsWith("/") ? base : new URL(base.toString() + "/"));
@@ -93,5 +102,21 @@ export const n8nAdapter: ExternalAdapter = {
     const res = await n8nFetch(u, cfg.apiKey, { method: "POST" });
     if (!res.ok) throw new Error(`n8n ${verb} returned ${res.status}`);
     return { ok: true, detail: `Workflow ${active ? "resumed" : "paused"}`, raw: { workflowId: targetId, active } };
+  },
+
+  async retryExecution(cfg: ExternalConnConfig, targetId: string): Promise<ControlResult> {
+    if (!retryStopEnabled()) throw new Error("Retry is not enabled");
+    const u = await n8nUrl(cfg.baseUrl, `api/v1/executions/${encodeURIComponent(targetId)}/retry`);
+    const res = await n8nFetch(u, cfg.apiKey, { method: "POST" });
+    if (!res.ok) throw new Error(`n8n retry returned ${res.status}`);
+    return { ok: true, detail: "Execution retried", raw: { executionId: targetId } };
+  },
+
+  async stopExecution(cfg: ExternalConnConfig, targetId: string): Promise<ControlResult> {
+    if (!retryStopEnabled()) throw new Error("Stop is not enabled");
+    const u = await n8nUrl(cfg.baseUrl, `api/v1/executions/${encodeURIComponent(targetId)}/stop`);
+    const res = await n8nFetch(u, cfg.apiKey, { method: "POST" });
+    if (!res.ok) throw new Error(`n8n stop returned ${res.status}`);
+    return { ok: true, detail: "Execution stopped", raw: { executionId: targetId } };
   },
 };
