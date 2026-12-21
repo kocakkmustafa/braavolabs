@@ -136,7 +136,11 @@ case "$1" in
   chmod) [ "\${2#--reference=}" != "$2" ] && { chmod 600 "$4"; exit $?; }; exec "$@" ;;
   flock) [ -e "$FAKE_ROOT/lock-busy" ] && exit 1; [ "$3" = -o ] || exit 97
     [ -e "$FAKE_ROOT/change-id-on-lock" ] && { printf '%064x\\n' 7 > "$FAKE_ROOT/api.id"; rm -f "$FAKE_ROOT/change-id-on-lock"; }
-    shift 4; exec "$@" ;;
+    # like the real sudo: it stays alive on a TERM sent to it and ends only when its command (flock) ends; the holder
+    # pids are recorded so the tests can prove the whole tree is gone when the run ends (BRA-174 apply 50859595957)
+    shift 4; trap ':' TERM; "$@" & child=$!
+    printf '%s\\n%s\\n' "$$" "$child" >> "$FAKE_ROOT/holder.pids"
+    while kill -0 "$child" 2>/dev/null; do wait "$child"; done; exit 0 ;;
   timeout) shift 4; exec "$@" ;;
 esac
 exec "$@"
@@ -144,7 +148,8 @@ exec "$@"
   sh("docker", `#!/bin/bash
 config_hash() { { printf '%s\\n' "$2"; cat "$1"; } | cksum | awk '{ printf "%064x\\n", $1 }'; }  # $1 env file, $2 file list
 start_api() {  # (re)start the fake API: one TCP connection as the user in RUNTIME_DATABASE_URL (with its password), else owner
-  [ -f "$FAKE_ROOT/api.pid" ] && kill "$(cat "$FAKE_ROOT/api.pid")" 2>/dev/null; sleep 0.5
+  # -9: an api started from the script's signal handler inherits its ignored TERM (bash cannot undo an inherited ignore)
+  [ -f "$FAKE_ROOT/api.pid" ] && kill -9 "$(cat "$FAKE_ROOT/api.pid")" 2>/dev/null; sleep 0.5
   url="$(grep -E '^RUNTIME_DATABASE_URL=' "$1" | tail -n 1 | cut -d= -f2-)"
   if [ -n "$url" ]; then user=aicos_app; pass="$(printf '%s' "$url" | sed -E 's#^postgresql://aicos_app:([0-9a-f]+)@.*#\\1#')"; else user=aicos; pass=; fi
   # an IDLE pooled connection, like Prisma's: psql waits on a fifo kept open by sleep; killing psql closes the socket
@@ -206,6 +211,7 @@ after(() => {
   if (skipReason || !tmp) return;
   try { spawnSync("kill", [readFileSync(join(root, "api.pid"), "utf8").trim()]); } catch { /* none */ }
   try { for (const p of readFileSync(join(root, "sleep.pids"), "utf8").split("\n").filter(Boolean)) spawnSync("kill", [p]); } catch { /* none */ }
+  for (const p of holderPids()) spawnSync("kill", ["-9", p]);
   spawnSync(pg("pg_ctl"), ["-D", pgdata, "-m", "immediate", "-w", "stop"], { encoding: "utf8" });
   rmSync(tmp, { recursive: true, force: true });
 });
@@ -218,6 +224,9 @@ const releaseFiles = () => `${root}/releases/${RELEASE}/input/ENV/compose.prod.y
 const startApi = (files = releaseFiles()) => spawnSync(join(binDir, "docker"), ["compose", "--env-file", envFile, ...files.split(",").flatMap((f) => ["-f", f]), "up"], { env: fakeEnv(), encoding: "utf8" });
 const composeCalls = () => (existsSync(join(root, "compose-calls")) ? readFileSync(join(root, "compose-calls"), "utf8").split("\n").filter(Boolean) : []);
 const b64 = (s) => Buffer.from(s).toString("base64");
+// deploy-lock holder processes (the sudo shim and its command) started so far, and whether one is still running
+const holderPids = () => (root && existsSync(join(root, "holder.pids")) ? readFileSync(join(root, "holder.pids"), "utf8").split("\n").filter((p) => /^\d+$/.test(p)) : []);
+const alive = (pid) => { const st = spawnSync("ps", ["-o", "stat=", "-p", pid], { encoding: "utf8" }).stdout.trim(); return st !== "" && !st.startsWith("Z"); };
 function run(mode, extraEnv = {}, maxDumpAgeH) {
   const r = spawnSync("bash", ["-s", "--", mode, ...(maxDumpAgeH === undefined ? [] : [maxDumpAgeH])], {
     input: `VERIFY_SQL_B64=${b64(VERIFY_SQL)}\nEXPECTED_B64=${b64(EXPECTED)}\n` + SCRIPT, encoding: "utf8", timeout: 120_000, env: { ...fakeEnv(), ...extraEnv },
@@ -600,6 +609,7 @@ test("real PG: SIGTERM after the role change (outer timeout) still rolls back to
   sql(MIGRATION.replace("SET LOCAL lock_timeout = '5s';", ""));
   writeFileSync(join(root, "unhealthy"), ""); // keeps the run in the health wait after the switch
   const { spawn } = await import("node:child_process");
+  rmSync(join(root, "holder.pids"), { force: true });
   const child = spawn("bash", ["-s", "--", "apply"], { env: fakeEnv(), stdio: ["pipe", "pipe", "pipe"] });
   let out = ""; child.stdout.on("data", (d) => (out += d));
   child.stdin.end(`VERIFY_SQL_B64=${b64(VERIFY_SQL)}\nEXPECTED_B64=${b64(EXPECTED)}\n` + SCRIPT);
@@ -608,8 +618,11 @@ test("real PG: SIGTERM after the role change (outer timeout) still rolls back to
   assert.ok(out.includes("env_written=true"), out);
   rmSync(join(root, "unhealthy"));
   child.kill("SIGTERM");
-  const code = await new Promise((r) => child.on("close", r));
+  // bounded: the old release_lock waited forever on the holder here (sudo ignores the TERM it is sent)
+  const code = await new Promise((r) => { const t = setTimeout(() => { child.kill("SIGKILL"); r("hung"); }, 60_000); child.on("close", (c) => { clearTimeout(t); r(c); }); });
   assert.equal(code, 66, out);
+  assert.match(out, /result=FAIL\n$/, "the result is the last line, printed before the lock is freed");
+  assert.deepEqual(holderPids().filter(alive), [], "no deploy-lock holder left running");
   assert.match(out, /apply_failed_step=signal\n/);
   assert.match(out, /auto_rolled_back=true\n/);
   assert.match(out, /result=FAIL\n/);
@@ -618,4 +631,62 @@ test("real PG: SIGTERM after the role change (outer timeout) still rolls back to
   assert.equal(apiUser(), "aicos");
   assert.equal(readdirSync(join(root, "app")).filter((f) => f.includes(".bra174.")).length, 0, "no temp .env left");
   sql(ROLLBACK.replace("SET LOCAL lock_timeout = '5s';", ""));
+});
+
+test("real PG: the deploy lock is freed at once on every write-mode exit, the result printed first (sudo ignores TERM)", SKIP, () => {
+  // Regression for BRA-174 apply 50859595957 / 50819316146: release_lock killed only the sudo pid of the background
+  // `sudo flock -o ... sleep 1800` and waited for it without a bound; sudo ignores that TERM, so every write-mode exit
+  // hung until the workflow's ssh timeout, whose signal then rolled back a cutover that had already passed.
+  // SIGKILL on timeout: with the old script a TERM would only start the (again hanging) signal handler.
+  const timed = (mode, limitMs = 150_000) => {
+    rmSync(join(root, "holder.pids"), { force: true }); // only this run's holders (old pids may be reused)
+    const t0 = Date.now();
+    const r = spawnSync("bash", ["-s", "--", mode], {
+      input: `VERIFY_SQL_B64=${b64(VERIFY_SQL)}\nEXPECTED_B64=${b64(EXPECTED)}\n` + SCRIPT, encoding: "utf8", timeout: limitMs, killSignal: "SIGKILL", env: fakeEnv(),
+    });
+    const lines = r.stdout.split("\n").filter(Boolean);
+    return { ...r, lines, ms: Date.now() - t0, get: (k) => lines.find((l) => l.startsWith(k + "="))?.slice(k.length + 1) };
+  };
+  const ended = (r, result, code) => {
+    assert.notEqual(r.status, null, `${result} run hung (killed after ${r.ms} ms):\n${r.stdout}`);
+    assert.equal(r.status, code, r.stdout);
+    assert.equal(r.lines.at(-1), `result=${result}`, "the result is the last line, printed before the lock is freed");
+    assert.ok(r.ms < 90_000, `ended in ${r.ms} ms (the old release hung for the holder's 1800 s)`);
+    assert.deepEqual(holderPids().filter(alive), [], "no deploy-lock holder (sudo, flock or sleep) left running");
+  };
+  sql(MIGRATION.replace("SET LOCAL lock_timeout = '5s';", ""));
+  try {
+    // NOT-RUN after the lock was taken (stale dump)
+    writeFileSync(join(root, "dump-mtime"), String(Math.floor(Date.now() / 1000) - 13 * 3600));
+    let r;
+    try { r = timed("apply"); } finally { rmSync(join(root, "dump-mtime")); }
+    assert.equal(r.get("deploy_lock_held"), "true");
+    assert.equal(r.get("not_run_reason"), "dump-not-fresh");
+    ended(r, "NOT-RUN", 10);
+    // PASS: switched, and still switched after the run ended (no signal-driven rollback)
+    r = timed("apply");
+    ended(r, "PASS", 0);
+    assert.equal(r.get("auto_rolled_back"), undefined);
+    assert.equal(role(), "true/true");
+    assert.equal(apiUser(), "aicos_app");
+    // rollback mode PASS
+    r = timed("rollback");
+    ended(r, "PASS", 0);
+    assert.equal(role(), "false/false");
+    assert.equal(apiUser(), "aicos");
+    // FAIL with the in-run rollback
+    writeFileSync(join(root, "unhealthy"), "");
+    try { r = timed("apply"); } finally { rmSync(join(root, "unhealthy")); }
+    assert.equal(r.get("apply_failed_step"), "api-not-healthy", r.stdout);
+    assert.equal(r.get("rolled_env_restored"), "true");
+    assert.equal(r.get("rolled_role_nologin"), "true");
+    ended(r, "FAIL", 20);
+    assert.equal(role(), "false/false");
+    assert.equal(readFileSync(envFile, "utf8"), ENV_BASE);
+    assert.equal(apiUser(), "aicos");
+  } finally {
+    for (const p of holderPids()) spawnSync("kill", ["-9", p]);
+    if (role() !== "false/false") timed("rollback");
+    sql(ROLLBACK.replace("SET LOCAL lock_timeout = '5s';", ""));
+  }
 });
