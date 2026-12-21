@@ -12,7 +12,7 @@ import type { Server } from "node:http";
 const m = vi.hoisted(() => ({
   enabled: true,
   enroll: vi.fn(), revoke: vi.fn(), claim: vi.fn(), report: vi.fn(), work: vi.fn(), settle: vi.fn(),
-  read: vi.fn(), abandon: vi.fn(), offers: vi.fn(),
+  read: vi.fn(), abandon: vi.fn(), offers: vi.fn(), stallsOn: true, stalls: vi.fn(),
 }));
 vi.mock("../../../middleware/auth", () => ({
   authMiddleware: (req: any, res: any, next: any) => {
@@ -30,6 +30,7 @@ vi.mock("../executor-dispatch", () => ({
   readAssignedWork: m.work, settleEffect: m.settle, readSettlement: m.read, abandonEffect: m.abandon,
 }));
 vi.mock("../executor-worker", () => ({ computerOffers: m.offers }));
+vi.mock("../executor-stall", () => ({ stallEventsEnabled: () => m.enabled && m.stallsOn, readStalls: m.stalls }));
 
 const T = "tenant-1", U = "user-1";
 const auth = { authorization: `Bearer ${T}:${U}` };
@@ -52,7 +53,8 @@ beforeAll(async () => {
 afterAll(() => new Promise<void>(r => server.close(() => r())));
 beforeEach(() => {
   m.enabled = true;
-  for (const f of [m.enroll, m.revoke, m.claim, m.report, m.work, m.settle, m.read, m.abandon, m.offers]) f.mockReset();
+  m.stallsOn = true;
+  for (const f of [m.enroll, m.revoke, m.claim, m.report, m.work, m.settle, m.read, m.abandon, m.offers, m.stalls]) f.mockReset();
 });
 
 const call = (method: string, path: string, body?: unknown, headers: Record<string, string> = auth) =>
@@ -131,5 +133,27 @@ describe("executor router", () => {
     expect(busy.status).toBe(503);
     expect(busy.headers.get("retry-after")).toBe("1");
     expect((await call("DELETE", `/computers/${C}`)).status).toBe(409);
+  });
+
+  it("stalls (BIL-01 p): 404 while its flag is off, owner only, strict query, never cached", async () => {
+    m.stallsOn = false;
+    expect((await call("GET", "/stalls")).status).toBe(404);
+    expect(m.stalls).not.toHaveBeenCalled();
+    m.stallsOn = true;
+    expect((await call("GET", "/stalls", undefined, {})).status).toBe(401);
+    const body = { observedAt: "2026-12-21T00:00:00.000Z", pollMs: 5000, stalls: [] };
+    m.stalls.mockResolvedValue(body);
+    const all = await call("GET", "/stalls");
+    expect(all.status).toBe(200);
+    expect(all.headers.get("cache-control")).toBe("private, no-store");
+    expect(await all.json()).toEqual(body);
+    expect(m.stalls).toHaveBeenLastCalledWith({ tenantId: T, userId: U }, undefined);
+    expect((await call("GET", `/stalls?computerId=${C}`)).status).toBe(200);
+    expect(m.stalls).toHaveBeenLastCalledWith({ tenantId: T, userId: U }, C);
+    // Uppercase, repeated, unknown parameters and tenant/user overrides are refused before any read.
+    m.stalls.mockClear();
+    for (const q of [`computerId=${C.toUpperCase()}`, `computerId=${C}&computerId=${C}`, "userId=other", "computerId=x"])
+      expect((await call("GET", `/stalls?${q}`)).status).toBe(409);
+    expect(m.stalls).not.toHaveBeenCalled();
   });
 });

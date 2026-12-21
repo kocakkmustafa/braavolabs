@@ -9,6 +9,7 @@ import {
 } from "./executor-dispatch";
 import { releaseAssignedWork } from "./execution-gate";
 import { computerOffers } from "./executor-worker";
+import { readStalls, stallEventsEnabled } from "./executor-stall";
 
 // BRA-428 G21 executor transport, mounted at /api/v1/executor/v1. Every
 // request carries the owner's access token (req.auth); every executor
@@ -21,7 +22,8 @@ const actorOf = (req: Request): Actor => ({ tenantId: req.auth!.tenantId, userId
 const refused = (res: Response) => res.status(409).json({ error: "refused" });
 const noStore = (_req: Request, res: Response, next: NextFunction) => { res.set("Cache-Control", "private, no-store"); next(); };
 const offerQuery = z.strictObject({ runId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).optional() });
-const claimBody = z.object({ runId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/), stepId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/) })
+const stallQuery = z.strictObject({ computerId: uuidSchema.optional() });
+const claimBody =z.object({ runId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/), stepId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/) })
   .passthrough();
 
 type Handler = (req: Request, res: Response) => Promise<unknown>;
@@ -84,6 +86,16 @@ export function executorRouter() {
 
   r.post("/settlements", wrap(async (req, res) => {
     const out = await settleEffect(actorOf(req), req.body);
+    return out ? res.json(out) : refused(res);
+  }));
+
+  // BIL-01 p: the owner's current computer stalls (docs/computer-stall-events.md).
+  // 404 while COMPUTER_STALL_EVENTS is off; poll, raise on a new id, clear when gone.
+  r.get("/stalls", wrap(async (req, res) => {
+    if (!stallEventsEnabled()) return res.sendStatus(404);
+    const q = stallQuery.safeParse(req.query);
+    if (!q.success) return refused(res);
+    const out = await readStalls(actorOf(req), q.data.computerId);
     return out ? res.json(out) : refused(res);
   }));
 
