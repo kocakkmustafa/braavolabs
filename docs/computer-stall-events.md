@@ -62,8 +62,9 @@ stalls count against the limit. `truncated: true` means more exist: a client
 must then keep every alert it already shows (an id missing from a truncated
 answer is not a clear).
 
-`abandonable` is true only for effect stalls whose effect the owner may
-abandon right now (`takeover_unsettled`, `return_unsettled`: the assignment
+`abandonable` is true only for effect stalls whose effect may be abandoned
+right now by an eligible owner (verified email, ADMIN or OWNER; a demoted
+owner still gets `409` from abandon) (`takeover_unsettled`, `return_unsettled`: the assignment
 ended or the computer was revoked). `computer_silent` and `turn_overdue` are
 not abandonable while the computer's credential is live: the computer may
 still settle. The owner's way out there is to wait, or to revoke the computer
@@ -99,7 +100,8 @@ that is not ended, whose lease lapsed, of the step's current running attempt
 in a running run of this owner, reports `computer_silent` with
 `effectId: null` (the server waits on a computer that went quiet before
 dispatch; it gives up after `EXECUTOR_CLAIM_WAIT_MS`). If the computer was
-revoked in the same instant it reports `takeover_unsettled`. A superseded
+revoked it reports `takeover_unsettled` (defensive: revocation ends live
+assignments in the same transaction, so this is not expected). A superseded
 attempt, a failed step or a finished run is not a waiting stall.
 
 ## Client duties (desktop, phone)
@@ -136,6 +138,10 @@ attempt, a failed step or a finished run is not a waiting stall.
   change that ended the assignment (no reason column; a schema request would
   be needed). After an owner change the stall stays with the previous owner
   (the assignment's user), not the new one.
+- `turn_overdue` reads `EXECUTOR_SETTLE_WAIT_MS` in the API process; keep it
+  equal to the worker's value.
+- Newest first: when truncated, the oldest stalls are the ones left out, so a
+  client that starts polling late may not see them until others clear.
 - No lease sweeper: a `computer_silent` effect stall stays until the computer
   settles or sends `end`, the run or step changes, or the owner revokes the
   computer.
