@@ -47,10 +47,11 @@ vi.mock("../../../lib/queue", () => ({
 }));
 
 const prismaMock = vi.hoisted(() => ({
-  pipeline: { findUnique: vi.fn(), update: vi.fn() },
+  pipeline: { findUnique: vi.fn(), update: vi.fn(), findFirst: vi.fn().mockResolvedValue({ config: {} }) }, // SOH-09 digest gate: not a digest
   run: { create: vi.fn(), findUnique: vi.fn(), findFirst: vi.fn().mockResolvedValue(null) },
 }));
-vi.mock("../../../lib/db", () => ({ prisma: prismaMock }));
+// tenantTx: SOH-09 digest gate reads in a tenant-bound transaction.
+vi.mock("../../../lib/db", () => ({ prisma: prismaMock, tenantTx: (fn: (tx: unknown) => unknown) => fn(prismaMock) }));
 
 const claimQuotaMock = vi.hoisted(() => vi.fn());
 vi.mock("../../billing/metering", () => ({

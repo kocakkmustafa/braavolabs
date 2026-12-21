@@ -50,7 +50,8 @@ const pipelineRow = () => ({
 });
 
 vi.mock("../../../lib/db", () => { const prisma: any = {
-    pipeline: { findUnique: async () => pipelineRow(), update: async () => ({}) },
+    // findFirst: SOH-09 digest gate reads the config (not a digest here).
+    pipeline: { findUnique: async () => pipelineRow(), findFirst: async () => ({ config: {} }), update: async () => ({}) },
     run: {
       create: async ({ data }: any) => {
         const r = { id: `run-${++h.seq}`, costUsd: 0, state: null, retryCount: 0, jobBudget: null, input: {}, updatedAt: new Date(), ...data };
@@ -116,7 +117,10 @@ vi.mock("../../../services/provider-chain", () => ({ isHandoffTriggerEligible: (
 vi.mock("../../../services/takeover-config", () => ({ resolveTakeoverConfig: vi.fn() }));
 vi.mock("../../run/handoff.trigger", () => ({ maybeOpenAutoHandoff: vi.fn() }));
 vi.mock("../../../services/push", () => ({ notifyTenantUsers: async () => undefined }));
-vi.mock("../../../lib/tenant-context", () => ({ runWithoutTenant: (_n: string, fn: () => unknown) => fn() }));
+vi.mock("../../../lib/tenant-context", () => ({
+  runWithoutTenant: (_n: string, fn: () => unknown) => fn(),
+  runWithTenant: (_t: string, fn: () => unknown) => fn(), // SOH-09 digest gate
+}));
 vi.mock("../../../lib/telemetry", () => {
   const c = { add: vi.fn(), record: vi.fn() };
   return {
