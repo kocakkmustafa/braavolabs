@@ -112,4 +112,28 @@ d("ENT-07 intake grants on real Postgres", () => {
     const listed = await call("get", "/intake-sources", { params: {}, body: {}, query: { companyId: a.companyId }, auth: auth() });
     expect(listed.body.sources.find((s: any) => s.source === "github")).toMatchObject({ active: false });
   });
+
+  it("ENT-07 b: with both flags off a grant is written, listed and revoked (grant ahead of activation)", async () => {
+    delete process.env.TRIGGER_ORIGIN_GATE;
+    delete process.env.SOURCE_INTAKE_AUTH;
+    try {
+      const r = await call("post", "/intake-sources/:source", { params: { source: "jira" }, body: { companyId: a.companyId }, query: {}, auth: auth() });
+      expect(r.status).toBe(201);
+      const row = await owner.company.findUniqueOrThrow({ where: { id: a.companyId } });
+      expect(intake.activeSourceSecret(row.config, "jira")).toBe(r.body.secret);
+      expect((row.config as any).webhookSecret).toBe("keep-me");
+      const listed = await call("get", "/intake-sources", { params: {}, body: {}, query: { companyId: a.companyId }, auth: auth() });
+      expect(listed.body.sources.find((s: any) => s.source === "jira")).toMatchObject({ active: true });
+      expect(JSON.stringify(listed.body)).not.toContain(r.body.secret);
+      const revoked = await call("post", "/intake-sources/:source/revoke", { params: { source: "jira" }, body: { companyId: a.companyId }, query: {}, auth: auth() });
+      expect(revoked.body).toEqual({ source: "jira", revoked: true });
+      const after = await owner.company.findUniqueOrThrow({ where: { id: a.companyId } });
+      expect(JSON.stringify(after.config)).not.toContain(r.body.secret);
+      const cross = await call("post", "/intake-sources/:source", { params: { source: "jira" }, body: { companyId: b.companyId }, query: {}, auth: auth() });
+      expect(cross.status).toBe(404);
+    } finally {
+      process.env.TRIGGER_ORIGIN_GATE = "true";
+      process.env.SOURCE_INTAKE_AUTH = "true";
+    }
+  });
 });

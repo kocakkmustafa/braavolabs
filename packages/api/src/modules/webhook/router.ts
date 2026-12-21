@@ -128,34 +128,47 @@ webhookRouter.post(
       // ENT-07: with SOURCE_INTAKE_AUTH (and the OTO-09 gate) on, a delivery that names its
       // issue/chat source is verified ONLY with that source's own grant secret, never with the
       // company-wide secret. Without the header the company-wide secret is used and the delivery
-      // proves no source (verifiedSource null). Flag off: the header is ignored (legacy).
+      // proves no source (verifiedSource null).
+      // ENT-07 b (transition, flag off): a header naming a known source is tried with that
+      // source's active grant FIRST and, if it does not verify, with the company secret (dual
+      // accept). A grant-verified delivery is then held to the same rule as with the flag on
+      // (only that source's intake pipelines, decideIntake below), so senders can switch to their
+      // grant before activation and turning the flag on or off changes nothing for them. An
+      // unknown header value stays ignored while the flag is off (legacy).
       const intakeAuth = sourceIntakeAuthEnabled();
-      let verifiedSource: IntakeSourceId | null = null;
-      const rawSource = intakeAuth ? req.headers[SOURCE_HEADER] : undefined;
-      if (rawSource !== undefined) {
-        const sourceHeader = typeof rawSource === "string" ? rawSource.trim().toLowerCase() : rawSource;
-        if (!isIntakeSourceId(sourceHeader)) {
-          res.status(401).json({ error: "Unknown webhook source" });
-          return;
-        }
-        verifiedSource = sourceHeader;
+      const rawSource = req.headers[SOURCE_HEADER];
+      const sourceHeader = typeof rawSource === "string" ? rawSource.trim().toLowerCase() : rawSource;
+      const namedSource: IntakeSourceId | null = isIntakeSourceId(sourceHeader) ? sourceHeader : null;
+      if (intakeAuth && rawSource !== undefined && !namedSource) {
+        res.status(401).json({ error: "Unknown webhook source" });
+        return;
       }
+      let verifiedSource: IntakeSourceId | null = null;
 
       // Per-company secret only — the previous `process.env.WEBHOOK_SECRET`
       // fallback was a process-wide global, so any tenant that learned the
       // value could sign payloads for any other tenant's hook.
-      let company: (typeof candidates)[number] | undefined;
-      let sawConfiguredSecret = false;
-      for (const candidate of candidates) {
-        const secret = verifiedSource
-          ? activeSourceSecret(candidate.config, verifiedSource)
-          : (candidate.config as Record<string, any>)?.webhookSecret;
-        if (!secret || typeof secret !== "string") continue;
-        sawConfiguredSecret = true;
+      const signatureMatches = (secret: unknown): boolean => {
+        if (!secret || typeof secret !== "string") return false;
         const expectedBuf = Buffer.from(
           crypto.createHmac("sha256", secret).update(signedPayload).digest("hex"),
         );
-        if (sigBuf.length === expectedBuf.length && crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+        return sigBuf.length === expectedBuf.length && crypto.timingSafeEqual(sigBuf, expectedBuf);
+      };
+      let company: (typeof candidates)[number] | undefined;
+      let sawConfiguredSecret = false;
+      for (const candidate of candidates) {
+        const grantSecret = namedSource ? activeSourceSecret(candidate.config, namedSource) : undefined;
+        if (grantSecret && signatureMatches(grantSecret)) {
+          company = candidate;
+          verifiedSource = namedSource;
+          break;
+        }
+        if (intakeAuth && namedSource) continue; // flag on: the company secret is never tried for a named source
+        const secret = (candidate.config as Record<string, any>)?.webhookSecret;
+        if (!secret || typeof secret !== "string") continue;
+        sawConfiguredSecret = true;
+        if (signatureMatches(secret)) {
           company = candidate;
           break;
         }
@@ -165,7 +178,7 @@ webhookRouter.post(
         // otherwise the signature didn't match any candidate → 401.
         // ENT-07: a named source answers 401 whether or not a grant exists, so an
         // unauthenticated caller cannot probe which sources a company has granted.
-        if (!sawConfiguredSecret && !verifiedSource) {
+        if (!sawConfiguredSecret && !namedSource) {
           res.status(403).json({ error: "Webhook secret not configured for this company" });
         } else {
           res.status(401).json({ error: "Invalid webhook signature" });
@@ -235,7 +248,9 @@ webhookRouter.post(
           action: `webhook.${event}`,
           resource: "company",
           resourceId: company.id,
-          details: { event, payloadSize, payloadKeys: Object.keys(parsedBody) },
+          // ENT-07 b: a grant-verified delivery names its source, so a sender's switch to its
+          // grant can be read back before activation (also with both flags off).
+          details: { event, payloadSize, payloadKeys: Object.keys(parsedBody), ...(verifiedSource ? { intakeSource: verifiedSource } : {}) },
         },
       });
 
@@ -261,16 +276,17 @@ webhookRouter.post(
             refused.push({ pipelineId: pipeline.id, reason: decision.reason });
             continue;
           }
-          // ENT-07: an issue/chat intake pipeline runs only on its own source's grant.
-          if (intakeAuth) {
-            const intake = decideIntake(pipeline.config, verifiedSource);
-            if (!intake.allow) {
-              refused.push({ pipelineId: pipeline.id, reason: intake.reason });
-              continue;
-            }
-          }
-          permitted++;
         }
+        // ENT-07: an issue/chat intake pipeline runs only on its own source's grant (flag on), and a
+        // grant-verified delivery starts only its own source's intake pipelines (always, ENT-07 b).
+        if ((gate && intakeAuth) || verifiedSource) {
+          const intake = decideIntake(pipeline.config, verifiedSource);
+          if (!intake.allow) {
+            refused.push({ pipelineId: pipeline.id, reason: intake.reason });
+            continue;
+          }
+        }
+        if (gate) permitted++;
         // Atomic quota claim before enqueue (ISS-010). If the tenant has no
         // remaining runs, skip this pipeline rather than enqueuing a run that
         // would just fail downstream — avoids polluting the run history with
@@ -376,11 +392,13 @@ webhookRouter.post(
               triggeredRuns: runs,
               refused,
               // ENT-07: which credential verified the delivery (a source grant or the company secret).
-              ...(intakeAuth ? { intakeSource: verifiedSource ?? "company_secret" } : {}),
+              ...(intakeAuth || verifiedSource ? { intakeSource: verifiedSource ?? "company_secret" } : {}),
             },
           },
         }).catch((auditErr: unknown) => logger.warn({ err: auditErr, companySlug, event }, "Webhook origin gate audit write failed"));
         if (refused.length > 0) logger.info({ companySlug, event, refused }, "Webhook origin gate refused pipelines");
+      } else if (refused.length > 0) {
+        logger.info({ companySlug, event, refused }, "Webhook source grant refused pipelines");
       }
 
       // KOD-13 (BRA-520): a permitted merged-PR delivery becomes a merge record; a permitted
@@ -502,9 +520,10 @@ webhookTemplateRouter.post("/templates/:id/install", async (req, res, next) => {
     } else await prisma.pipeline.update(change);
 
     // Store webhook secret in company config (merge with existing)
-    if (sourceIntakeAuthEnabled()) {
-      // ENT-07: merge onto a fresh read with a compare-and-set, so an install never writes back a
-      // stale copy of intakeSources (which would resurrect a revoked grant or drop a new one).
+    // ENT-07: merge onto a fresh read with a compare-and-set, so an install never writes back a
+    // stale copy of intakeSources (which would resurrect a revoked grant or drop a new one).
+    // ENT-07 b: always, since grants can now be written while SOURCE_INTAKE_AUTH is off.
+    {
       let stored = false;
       for (let attempt = 0; attempt < 3 && !stored; attempt++) {
         const fresh = await prisma.company.findFirst({
@@ -518,17 +537,6 @@ webhookTemplateRouter.post("/templates/:id/install", async (req, res, next) => {
         stored = written.count === 1;
       }
       if (!stored) throw new AppError(409, "Company changed concurrently, retry");
-    } else {
-      const existingConfig = (company.config as Record<string, any>) ?? {};
-      await prisma.company.update({
-        where: { id: company.id },
-        data: {
-          config: {
-            ...existingConfig,
-            webhookSecret,
-          },
-        },
-      });
     }
 
     // Build the webhook URL. Use the validated env.APP_URL (env.ts refuses
@@ -538,8 +546,9 @@ webhookTemplateRouter.post("/templates/:id/install", async (req, res, next) => {
     // misconfigured deployment.
     const webhookUrl = `${env.APP_URL}/hooks/${company.slug}/${template.eventType}`;
 
+    // ENT-07 b: the hint is given with the flag off too, so a sender can switch to its grant first.
     let intakeHint: { source: IntakeSourceId; header: "X-Webhook-Source"; granted: boolean } | undefined;
-    if (sourceIntakeAuthEnabled()) {
+    {
       const [source, ...more] = intakeSourcesOf({
         webhookTemplate: { templateId: template.id, provider: template.provider, eventType: template.eventType },
       });
@@ -597,8 +606,8 @@ webhookTemplateRouter.post("/templates/:id/install", async (req, res, next) => {
 });
 
 // ─── ENT-07 · per-source intake grants ──────────────────────
-// Admin-only (integration:credentials-manage) and company-member-scoped. Inert (404) unless
-// SOURCE_INTAKE_AUTH and TRIGGER_ORIGIN_GATE are on. A grant secret is returned once, on
+// Admin-only (integration:credentials-manage) and company-member-scoped. ENT-07 b: they answer
+// whatever SOURCE_INTAKE_AUTH says, so grants exist (and senders switch) before activation. A grant secret is returned once, on
 // grant or rotation; list and audit never carry it. The write is a compare-and-set on
 // Company.updatedAt so a concurrent grant/revoke cannot be silently lost.
 
@@ -616,14 +625,6 @@ function intakeSourceParam(req: import("express").Request): IntakeSourceId {
   if (!isIntakeSourceId(source)) throw new AppError(404, "Unknown intake source");
   return source;
 }
-
-const intakeEnabledOnly: import("express").RequestHandler = (_req, res, next) => {
-  if (!sourceIntakeAuthEnabled()) {
-    res.status(404).json({ error: "Not found" });
-    return;
-  }
-  next();
-};
 
 async function writeIntakeConfig(
   company: { id: string; tenantId: string; updatedAt: Date },
@@ -654,7 +655,7 @@ async function writeIntakeConfig(
 
 // GET /api/v1/webhooks/intake-sources?companyId= — grants without secrets
 webhookTemplateRouter.get(
-  "/intake-sources", intakeEnabledOnly, requirePermission("integration:credentials-manage"),
+  "/intake-sources", requirePermission("integration:credentials-manage"),
   async (req, res, next) => {
     try {
       const company = await intakeCompany(req);
@@ -665,7 +666,7 @@ webhookTemplateRouter.get(
 
 // POST /api/v1/webhooks/intake-sources/:source { companyId } — grant or rotate; secret returned once
 webhookTemplateRouter.post(
-  "/intake-sources/:source", intakeEnabledOnly, requirePermission("integration:credentials-manage"),
+  "/intake-sources/:source", requirePermission("integration:credentials-manage"),
   async (req, res, next) => {
     try {
       const source = intakeSourceParam(req);
@@ -681,7 +682,7 @@ webhookTemplateRouter.post(
 
 // POST /api/v1/webhooks/intake-sources/:source/revoke { companyId } — effective on the next delivery
 webhookTemplateRouter.post(
-  "/intake-sources/:source/revoke", intakeEnabledOnly, requirePermission("integration:credentials-manage"),
+  "/intake-sources/:source/revoke", requirePermission("integration:credentials-manage"),
   async (req, res, next) => {
     try {
       const source = intakeSourceParam(req);

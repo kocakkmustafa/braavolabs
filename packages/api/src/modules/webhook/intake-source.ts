@@ -2,8 +2,9 @@
  * ENT-07 (BRA-519) — per-source authorization for issue and chat intake.
  *
  * Behind SOURCE_INTAKE_AUTH (default OFF) and only together with the OTO-09
- * trigger origin gate (TRIGGER_ORIGIN_GATE). With either flag off the webhook
- * router keeps its earlier behaviour byte for byte.
+ * trigger origin gate (TRIGGER_ORIGIN_GATE). With the flag off the company secret
+ * keeps its earlier reach; ENT-07 b adds a transition (see intake-source.md): grants can
+ * be managed and a grant-signed delivery is accepted, already under the ON rule.
  *
  * The gap: one company-wide `webhookSecret` signs every delivery to
  * POST /hooks/:companySlug/:event. Whoever holds it (a GitHub repo admin who

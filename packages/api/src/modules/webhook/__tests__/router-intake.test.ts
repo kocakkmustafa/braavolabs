@@ -239,10 +239,118 @@ describe("ENT-07 POST /hooks with per-source intake authorization", () => {
     expect(gateAudit().details).not.toHaveProperty("intakeSource");
   });
 
-  it("OTO-09 gate OFF: SOURCE_INTAKE_AUTH alone does nothing", async () => {
+  it("OTO-09 gate OFF: SOURCE_INTAKE_AUTH alone adds nothing beyond the flag-off transition", async () => {
     delete process.env.TRIGGER_ORIGIN_GATE;
-    const { res } = await run(hook, delivery(github.secret, "github"), 2);
-    expect(res.statusCode).toBe(401); // the grant secret is not the company secret
+    // Company secret with a header: legacy, every enabled pipeline (no gate).
+    let r = await run(hook, delivery(COMPANY_SECRET, "github"), 2);
+    expect(r.res.statusCode).toBe(200);
+    expect(runCreate.mock.calls.map((c) => c[0].data.pipelineId).sort()).toEqual(["p-chat", "p-generic", "p-issue", "p-slack"]);
+    // An unknown header is not refused while the feature is inert.
+    runCreate.mockClear();
+    r = await run(hook, delivery(COMPANY_SECRET, "email"), 2);
+    expect(r.res.statusCode).toBe(200);
+  });
+});
+
+describe("ENT-07 b transition: grant-signed deliveries while SOURCE_INTAKE_AUTH is off", () => {
+  const hook = routeStack(webhookRouter, "post", "/:companySlug/:event");
+  const started = () => runCreate.mock.calls.map((c) => c[0].data.pipelineId).sort();
+  const eventAudit = (event = "issues") => activityLogCreate.mock.calls.map((c) => c[0].data).find((d) => d.action === `webhook.${event}`);
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    delete process.env.SOURCE_INTAKE_AUTH;
+    delete process.env.TRIGGER_ORIGIN_GATE;
+    redisSet.mockResolvedValue("OK");
+    companyFindMany.mockResolvedValue([COMPANY]);
+    pipelineFindMany.mockResolvedValue([ISSUE_PIPE, CHAT_PIPE, SLACK_PIPE, GENERIC_PIPE]);
+    activityLogCreate.mockResolvedValue({});
+    let n = 0;
+    runCreate.mockImplementation(async (args: any) => ({ id: `run-${args.data.pipelineId}-${++n}` }));
+    claimQuotaMock.mockResolvedValue({ claimed: true, value: 1, limit: 100 });
+    enqueueRunMock.mockResolvedValue(undefined);
+  });
+  afterEach(() => {
+    delete process.env.TRIGGER_ORIGIN_GATE;
+    delete process.env.SOURCE_INTAKE_AUTH;
+  });
+
+  for (const gate of [false, true]) {
+    describe(`OTO-09 gate ${gate ? "ON" : "OFF"}`, () => {
+      beforeEach(() => { if (gate) process.env.TRIGGER_ORIGIN_GATE = "true"; });
+
+      it("a grant-signed delivery is accepted and starts only its own source's intake pipeline", async () => {
+        const { res } = await run(hook, delivery(github.secret, "github"), 2);
+        expect(res.statusCode).toBe(200);
+        expect(started()).toEqual(["p-issue"]);
+        expect(eventAudit().details.intakeSource).toBe("github");
+        if (gate) {
+          expect(gateAudit().details.intakeSource).toBe("github");
+          expect(gateAudit().details.refused).toEqual(expect.arrayContaining([
+            { pipelineId: "p-chat", reason: "intake_source_ambiguous" },
+            { pipelineId: "p-slack", reason: "intake_source_ambiguous" },
+            { pipelineId: "p-generic", reason: "event_not_bound" },
+          ]));
+        }
+      });
+
+      it("the same delivery gives the same result once the flag turns on (no gap)", async () => {
+        await run(hook, delivery(github.secret, "github"), 2);
+        const off = started();
+        runCreate.mockClear();
+        process.env.TRIGGER_ORIGIN_GATE = "true";
+        process.env.SOURCE_INTAKE_AUTH = "true";
+        await run(hook, delivery(github.secret, "github"), 2);
+        expect(started()).toEqual(off);
+        expect(off).toEqual(["p-issue"]);
+      });
+
+      it("a grant never starts a generic pipeline", async () => {
+        const { res } = await run(hook, delivery(github.secret, "github", "order.created"), 2);
+        expect(res.statusCode).toBe(200);
+        // Gate off: legacy runs on any event, so only the github intake pipeline remains; never p-generic.
+        expect(started()).toEqual(gate ? [] : ["p-issue"]);
+      });
+
+      it("dual accept: the company secret with the header still works as before (legacy)", async () => {
+        const { res } = await run(hook, delivery(COMPANY_SECRET, "github"), 2);
+        expect(res.statusCode).toBe(200);
+        expect(started()).toEqual(gate ? ["p-chat", "p-issue", "p-slack"] : ["p-chat", "p-generic", "p-issue", "p-slack"]);
+        expect(eventAudit().details).not.toHaveProperty("intakeSource");
+        if (gate) expect(gateAudit().details).not.toHaveProperty("intakeSource");
+      });
+
+      it("another source's grant, a revoked grant or a grant without the header is 401", async () => {
+        let r = await run(hook, delivery(slack.secret, "github"), 2);
+        expect(r.res.statusCode).toBe(401);
+        r = await run(hook, delivery(github.secret), 2);
+        expect(r.res.statusCode).toBe(401);
+        const revoked = { ...COMPANY, config: { ...COMPANY.config, intakeSources: { ...COMPANY.config.intakeSources, github: { kind: "issue", grantedBy: "a", grantedAt: NOW.toISOString(), revokedAt: NOW.toISOString() } } } };
+        companyFindMany.mockResolvedValue([revoked]);
+        r = await run(hook, delivery(github.secret, "github"), 2);
+        expect(r.res.statusCode).toBe(401);
+        expect(runCreate).not.toHaveBeenCalled();
+      });
+
+      it("a named source without any secret is 401, not the 403 that would tell grants apart", async () => {
+        companyFindMany.mockResolvedValue([{ ...COMPANY, config: {} }]);
+        const { res } = await run(hook, delivery(github.secret, "github"), 2);
+        expect(res.statusCode).toBe(401);
+      });
+    });
+  }
+
+  it("rollback: a switched sender keeps working when the flag goes back off", async () => {
+    process.env.TRIGGER_ORIGIN_GATE = "true";
+    process.env.SOURCE_INTAKE_AUTH = "true";
+    let r = await run(hook, delivery(slack.secret, "slack", "message"), 2);
+    expect(r.res.statusCode).toBe(200);
+    const on = started();
+    runCreate.mockClear();
+    delete process.env.SOURCE_INTAKE_AUTH;
+    r = await run(hook, delivery(slack.secret, "slack", "message"), 2);
+    expect(r.res.statusCode).toBe(200);
+    expect(started()).toEqual(on);
   });
 });
 
@@ -266,11 +374,28 @@ describe("ENT-07 intake grant admin routes", () => {
     delete process.env.SOURCE_INTAKE_AUTH;
   });
 
-  it("is 404 with the flag off", async () => {
+  it("ENT-07 b: grant, list and revoke answer with both flags off (grant ahead of activation)", async () => {
     delete process.env.SOURCE_INTAKE_AUTH;
-    const { res } = await run(grant, { params: { source: "github" }, body: { companyId: "company-1" }, query: {}, auth: admin });
-    expect(res.statusCode).toBe(404);
-    expect(companyUpdateMany).not.toHaveBeenCalled();
+    delete process.env.TRIGGER_ORIGIN_GATE;
+    const g = await run(grant, { params: { source: "github" }, body: { companyId: "company-1" }, query: {}, auth: admin });
+    expect(g.nextErr).toBeUndefined();
+    expect(g.res.statusCode).toBe(201);
+    expect(g.res.body.secret).toMatch(/^[a-f0-9]{64}$/);
+    expect(companyUpdateMany).toHaveBeenCalledTimes(1);
+    const written = companyUpdateMany.mock.calls[0][0].data.config;
+    companyFindFirst.mockResolvedValue({ ...ROW, config: written });
+    const l = await run(list, { params: {}, body: {}, query: { companyId: "company-1" }, auth: admin });
+    expect(l.res.body.sources.find((s: any) => s.source === "github").active).toBe(true);
+    expect(JSON.stringify(l.res.body)).not.toContain(g.res.body.secret);
+    const r = await run(revoke, { params: { source: "github" }, body: { companyId: "company-1" }, query: {}, auth: admin });
+    expect(r.res.body).toEqual({ source: "github", revoked: true });
+  });
+
+  it("members below admin are refused with the flag off too", async () => {
+    delete process.env.SOURCE_INTAKE_AUTH;
+    const { res } = await run(grant, { params: { source: "github" }, body: { companyId: "company-1" }, query: {}, auth: { ...admin, role: "MEMBER" } });
+    expect(res.statusCode).toBe(403);
+    expect(companyFindFirst).not.toHaveBeenCalled();
   });
 
   it("members below admin are refused", async () => {
@@ -327,7 +452,7 @@ describe("ENT-07 intake grant admin routes", () => {
   });
 });
 
-describe("ENT-07 template install with the flag on", () => {
+describe("ENT-07 template install", () => {
   const install = routeStack(webhookTemplateRouter, "post", "/templates/:id/install");
   const auth = { tenantId: "tenant-1", userId: "admin-1", role: "ADMIN" };
   const T0 = new Date("2026-12-21T00:00:00Z");
@@ -378,14 +503,20 @@ describe("ENT-07 template install with the flag on", () => {
     expect(res.body.intakeSource).toEqual({ source: "slack", header: "X-Webhook-Source", granted: false });
   });
 
-  it("flag off: legacy plain update, no hint", async () => {
+  it("ENT-07 b, flags off: the same compare-and-set write (a grant made meanwhile survives) and the hint", async () => {
     delete process.env.SOURCE_INTAKE_AUTH;
-    companyFindFirst.mockResolvedValue({ id: "company-1", tenantId: "tenant-1", slug: "acme", updatedAt: T0, config: {} });
-    companyUpdate.mockResolvedValue({});
+    delete process.env.TRIGGER_ORIGIN_GATE;
+    companyFindFirst
+      .mockResolvedValueOnce({ id: "company-1", tenantId: "tenant-1", slug: "acme", updatedAt: T0, config: {} }) // membership lookup
+      .mockResolvedValueOnce({ config: github.config, updatedAt: T1 }); // fresh read: a grant was written meanwhile
+    plainCompanyUpdateMany.mockResolvedValue({ count: 1 });
     const { res } = await run(install, { params: { id: "github-issue-created" }, body: { companyId: "company-1", pipelineId: "pipe-1" }, auth });
     expect(res.statusCode).toBe(201);
-    expect(companyUpdate).toHaveBeenCalledTimes(1);
-    expect(plainCompanyUpdateMany).not.toHaveBeenCalled();
-    expect(res.body).not.toHaveProperty("intakeSource");
+    expect(companyUpdate).not.toHaveBeenCalled();
+    const write = plainCompanyUpdateMany.mock.calls[0][0];
+    expect(write.where).toEqual({ id: "company-1", tenantId: "tenant-1", updatedAt: T1 });
+    expect(write.data.config.intakeSources.github.secret).toBe(github.secret);
+    expect(write.data.config.webhookSecret).toBe(res.body.webhookSecret);
+    expect(res.body.intakeSource).toEqual({ source: "github", header: "X-Webhook-Source", granted: false });
   });
 });
