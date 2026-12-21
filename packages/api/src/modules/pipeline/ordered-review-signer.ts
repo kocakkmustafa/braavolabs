@@ -32,34 +32,34 @@ export function hasOrderedReview(step: unknown): boolean {
 
 const claimed = z.object({ payload: z.object({ deviceId: z.string().min(1).max(200), keyId: z.string().min(1).max(200) }) });
 
+export type SignerKey = { publicKey: string; sessionId: string; deviceId: string; keyId: string };
+
+/**
+ * The account's one live enrolled signing key for (device, key), read through
+ * the lock_ordered_review_signer definer: the restricted runtime role cannot
+ * read pairing sessions or intents. The definer checks the live credential,
+ * both live pairing sessions and the APPROVE-claimed intent on the database
+ * clock and share-locks the credential and both sessions until commit, so a
+ * concurrent revocation serializes with the caller's decision. The caller's
+ * transaction must be bound to `account.tenantId` (app.tenant_id), or no row.
+ */
+export async function lockSignerKey(tx: Tx, account: { tenantId: string; userId: string },
+  deviceId: string, keyId: string): Promise<SignerKey | null> {
+  const rows = await tx.$queryRaw<Array<{ public_key: string; session_id: string; device_id: string; key_id: string }>>`
+    SELECT public_key, session_id, device_id, key_id
+    FROM public.lock_ordered_review_signer(${account.tenantId}, ${account.userId}, ${deviceId}, ${keyId})`;
+  if (rows.length !== 1) return null;
+  const [row] = rows;
+  return { publicKey: row.public_key, sessionId: row.session_id, deviceId: row.device_id, keyId: row.key_id };
+}
+
 /** Returns the verified signer key or null. `now` must be database time. */
 export async function verifyOrderedSigner(tx: Tx, s: OrderedSignatureScope, envelope: unknown, now: Date) {
   const hint = claimed.safeParse(envelope);
   if (!hint.success || !/^[0-9a-f-]{36}$/.test(s.challenge) || !/^[a-f0-9]{64}$/.test(s.actionHash)) return null;
-  const account = { tenantId: s.tenantId, userId: s.userId };
-  const keys = await tx.deviceCredential.findMany({
-    where: { ...account, deviceId: hint.data.payload.deviceId, keyId: hint.data.payload.keyId,
-      revokedAt: null, enrolledAt: { lte: now } },
-    select: { publicKey: true, sessionId: true, phoneSession: true, delegationId: true, challengeHash: true,
-      deviceId: true, keyId: true },
-    take: 2,
-  });
-  if (keys.length !== 1) return null;
-  const key = keys[0];
-  if (!key.delegationId || key.sessionId === key.phoneSession) return null;
-  // Both of the reviewer's own pairing sessions must still be live.
-  const sessions = await tx.pairingSession.count({ where: {
-    ...account, revokedAt: null, authenticatedAt: { lte: now }, expiresAt: { gt: now },
-    OR: [{ id: key.sessionId, side: "owner" }, { id: key.phoneSession, side: "phone" }],
-  } });
-  if (sessions !== 2) return null;
-  const intent = await tx.pairingIntent.findFirst({
-    where: { ...account, id: key.delegationId, sessionId: key.sessionId, phoneSession: key.phoneSession,
-      publicKey: key.publicKey, deviceId: key.deviceId, keyId: key.keyId, challengeHash: key.challengeHash,
-      decision: "APPROVE", claimedAt: { lte: now } },
-    select: { id: true },
-  });
-  if (!intent) return null;
+  const key = await lockSignerKey(tx, { tenantId: s.tenantId, userId: s.userId },
+    hint.data.payload.deviceId, hint.data.payload.keyId);
+  if (!key) return null;
   try {
     const publicKey = await crypto.subtle.importKey("raw", new Uint8Array(Buffer.from(key.publicKey, "hex")),
       { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);

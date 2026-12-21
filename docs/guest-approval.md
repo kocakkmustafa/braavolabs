@@ -19,7 +19,12 @@ module `packages/api/src/modules/approval/guest-approval.ts` limits that answer:
   envelope over the domain-separated fields `guest-approval:<id>`,
   `guest-issue`, the hash of the exact card content plus the token hash, and the
   window end. The key, both pairing sessions and the APPROVE-claimed intent must
-  be live, as in EKP-08.
+  be live, as in EKP-08. The key is read through the `lock_ordered_review_signer`
+  definer (database clock, credential and both sessions share-locked until
+  commit), so this works under the restricted runtime role `aicos_app`. The
+  caller's transaction must be bound to the tenant (`tenantTx` inside
+  `runWithTenant`); a system-scoped or unbound transaction gets no key and is
+  refused.
 - **Short window.** At most 15 minutes, never past the card's own expiry, the
   decide path's implicit 24 hour card ceiling or the run's deadline. One grant
   per card, ever (an unused grant that expired also closes the guest path for
@@ -36,10 +41,6 @@ The answer is recorded in `approvals.metadata.guestApproval` (`decision`,
 
 ## Not done yet
 
-- The restricted runtime role cannot read pairing tables, so issuance and
-  redemption fail closed there until the signer lookup moves to the
-  `lock_ordered_review_signer` definer (needs a raw-query allowlist line from
-  the shared-schema writer).
 - No public guest route, link format, rate limit or client screen; no decide
   path consumes the recorded guest answer; no run resumes from it.
 - Today the executor opens no approval card for a low-risk tool (autonomy

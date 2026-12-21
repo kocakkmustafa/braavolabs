@@ -10,7 +10,7 @@ export const controlReview = z.object({
 }).strict();
 type Connection = {
   id: string; tenantId: string; companyId: string | null; platform: string; enabled: boolean;
-  baseUrl: string; encryptedCredentials: string; updatedAt: Date;
+  baseUrl: string; encryptedCredentials: string;
 };
 
 export async function pinN8n(conn: Connection, scope: ControlScope) {
@@ -24,11 +24,13 @@ export async function pinN8n(conn: Connection, scope: ControlScope) {
   if (visible?.kind !== "external_control" || visible.connectionId !== connectionId || visible.targetId !== targetId) return null;
   const grant = await currentN8nAuthority(scope);
   if (!grant?.revision || !id.safeParse(grant.userId).success) return null;
-  // Until a trusted configuration-only revision exists, even a poll
-  // invalidates a pending review. Never tolerate disable/re-enable ABA.
+  // The grant binds the connection's config_version (ENT-10 b): any real
+  // configuration change, incl. disable/re-enable ABA, burns the review; a
+  // poll's bookkeeping (last_polled_at, status, cursor, last_error, updated_at)
+  // does not. The dispatch-relevant fields of the row in hand are bound too.
   const revision = createHash("sha256").update(JSON.stringify([
-    "external-n8n-v1", approvalId, tenantId, companyId, runId, runStepId, connectionId, action, targetId,
-    conn.companyId, conn.baseUrl, conn.encryptedCredentials, conn.updatedAt.toISOString(),
+    "external-n8n-v2", approvalId, tenantId, companyId, runId, runStepId, connectionId, action, targetId,
+    conn.companyId, conn.baseUrl, conn.encryptedCredentials,
     grant.userId, grant.revision,
   ])).digest("hex");
   return { userId: grant.userId, revision, runStepId };
