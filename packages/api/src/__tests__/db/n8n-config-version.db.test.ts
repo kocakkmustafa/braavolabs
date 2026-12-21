@@ -76,13 +76,15 @@ describe.skipIf(!hasTestDb)("n8n review survives polls, not configuration change
       cursor: "50",
     });
     const poll = async () => runWithoutTenant("cron:external-poller", async () => pollConnection(await row()));
+    const beforePoll = await row();
+    await new Promise(r => setTimeout(r, 5));
     await poll();
     expect(fetchExecutions).toHaveBeenCalledTimes(1);
     expect(fetchExecutions.mock.calls[0][0].apiKey).toBe("SYNTHETIC-KEY");
     const polled = await row();
     expect(polled).toMatchObject({ status: "ACTIVE", cursor: "50", lastError: null });
     expect(polled.lastPolledAt).not.toBeNull();
-    expect(polled.updatedAt.getTime()).toBeGreaterThan(created.updatedAt.getTime());
+    expect(polled.updatedAt.getTime()).toBeGreaterThan(beforePoll.updatedAt.getTime());
     expect(polled.configVersion).toBe(v0);
     expect(await pause()).toBe(true);
     expect(await retry()).toBe(true);
@@ -120,7 +122,31 @@ describe.skipIf(!hasTestDb)("n8n review survives polls, not configuration change
     expect(await aba()).toBe(false);
     // The server alone maintains the version.
     await expect(db.externalConnection.update({ where: { id: created.id }, data: { configVersion: 1n } }))
-      .rejects.toThrow();
+      .rejects.toThrow(/config_version is server-maintained/);
+
+    // Company scope and platform changes burn (and drop authority while they hold).
+    const otherCompany = await db.company.create({
+      data: { id: randomUUID(), tenantId, name: "Co-2", slug: "ent10b-" + tenantId.slice(0, 8), status: "ACTIVE" },
+    });
+    for (const [away, back] of [[{ companyId: otherCompany.id }, { companyId }], [{ companyId: null }, { companyId }], [{ platform: "MAKE" as const }, { platform: "N8N" as const }]]) {
+      const fresh = await review("PAUSE", "wf1");
+      await db.externalConnection.update({ where: { id: created.id }, data: away });
+      expect(await fresh()).toBe(false);
+      await db.externalConnection.update({ where: { id: created.id }, data: back });
+      expect(await fresh()).toBe(false);
+    }
+
+    // Delete and re-insert under the same id with identical configuration: a new version, the review burns.
+    const before = await row();
+    const reinserted = await review("PAUSE", "wf1");
+    await db.externalRun.deleteMany({ where: { connectionId: created.id } });
+    await db.externalConnection.delete({ where: { id: created.id } });
+    await db.externalConnection.create({ data: {
+      id: created.id, tenantId, companyId, platform: "N8N", label: before.label, baseUrl: before.baseUrl,
+      encryptedCredentials: before.encryptedCredentials, pollIntervalSec: before.pollIntervalSec,
+    } });
+    expect(await version()).not.toBe(before.configVersion);
+    expect(await reinserted()).toBe(false);
 
     expect(fetch).not.toHaveBeenCalled();
   }, 60_000);
