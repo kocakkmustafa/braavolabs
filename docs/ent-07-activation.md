@@ -67,15 +67,22 @@ that stop the next deploy (exit 66).
 
 - Running a command inside the API: `docker exec -i aicos-api <command>` (no TTY, so output can
   be redirected cleanly).
-- Recreating only the API with the current release's own files (R1 = the current release in
-  `/opt/braavolabs/releases/previous-good.json`):
+- Recreating only the API with the **running** release's own files. Take the two compose files
+  from the running container's label, not from `previous-good.json` (after a failed and
+  self-reverted deploy the containers carry the newer release's labels while
+  `previous-good.json` still names the older one; recreating api from the other directory splits
+  api and ui across releases and the next deploy stops with exit 66):
 
   ```bash
-  R1=/opt/braavolabs/releases/<R1-sha>
+  docker inspect -f '{{ index .Config.Labels "com.docker.compose.project.config_files" }}' aicos-api aicos-ui
+  # both lines must be identical: <R>/input/ENV/compose.prod.yaml,<R>/compose.digest-override.yaml
+  R=/opt/braavolabs/releases/<sha from that label>
   docker compose -p env --env-file /opt/braavolabs/app/.env \
-    -f $R1/input/ENV/compose.prod.yaml -f $R1/compose.digest-override.yaml \
+    -f $R/input/ENV/compose.prod.yaml -f $R/compose.digest-override.yaml \
     up -d --no-deps api
   ```
+
+  If the two lines differ, stop: the host needs reconciling first (`deploy-rollback.md` §3c).
 
 - Checking the effective values: `docker exec aicos-api printenv TRIGGER_ORIGIN_GATE SOURCE_INTAKE_AUTH`.
 - Checking the env file by key only (never print other lines):
@@ -203,8 +210,9 @@ Choose by cause:
 - intake senders cannot switch in time, or ENT-07 refusals are wrong → turn off
   `SOURCE_INTAKE_AUTH` only;
 - `replay_check_unavailable` 503s (Redis down), or OTO-09 refusals are wrong → turn off
-  `TRIGGER_ORIGIN_GATE` (this also makes ENT-07 inert); turning off `SOURCE_INTAKE_AUTH` alone
-  does not stop the 503s.
+  `TRIGGER_ORIGIN_GATE` **and** `SOURCE_INTAKE_AUTH` (the gate alone makes ENT-07 inert, but a
+  `SOURCE_INTAKE_AUTH=true` left in the env file would come back the moment the gate is turned on
+  again); turning off `SOURCE_INTAKE_AUTH` alone does not stop the 503s.
 
 1. Set the chosen flag(s) to `false` in `/opt/braavolabs/app/.env`; recreate only the API as
    above; `printenv` confirms.
@@ -224,7 +232,7 @@ Choose by cause:
    abandoned for good, removing them is a separate data change (owner SQL, founder decision),
    not part of rollback.
 5. Verify intake resumed, per affected company (queries as above, with psql variables, e.g.
-   `\set since '2026-12-21 10:00:00'` in UTC and the pipeline ids from the inventory):
+   `\set since '2026-12-21 10:00:00'` in UTC, `\set company '<company id>'`, `\set p1 '<pipeline id>'` from the inventory):
    - new `webhook.<event>` activity rows (one per verified delivery) after the rollback time:
      `SELECT action, count(*) FROM activity_log WHERE resource_id = :'company' AND actor = 'webhook' AND action <> 'webhook.origin_gate' AND created_at > :'since' GROUP BY 1;`
    - new `runs` rows for the intake pipelines:
