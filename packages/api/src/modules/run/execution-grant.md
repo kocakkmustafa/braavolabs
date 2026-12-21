@@ -67,10 +67,11 @@ computer or a settled effect, then in a dedicated committing pairing
 transaction rebuilds the canonical review from the sender record
 (`paired_approvals`: approval run, relay session, local action, action hash)
 and the readback, and calls `consume_execution_grant` (migration
-`20261221000700`, EXECUTE only to `aicos_pairing`). The definer locks the
-grant, the signed decision, the live delegated phone, both sessions, the
-assignment (live, acknowledged, same computer and connection, same work
-session revision), the unsettled effect and the executing step, and stamps
+`20261221000700`, EXECUTE only to `aicos_pairing`). The definer checks the
+signed decision (joined, not locked) and locks the grant, the live delegated
+phone, both sessions, the assignment (live, acknowledged, same computer and
+connection, same work session revision), the unsettled effect and the
+executing step, and stamps
 `approvals.consumed_at` once. `execution_grant_consumptions` is keyed by the
 effect, so a replay or a second grant for the same effect gets null. The
 caller receives the horizon (least of the grant, session, assignment and run

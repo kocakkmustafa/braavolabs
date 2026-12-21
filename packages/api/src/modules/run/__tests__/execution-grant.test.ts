@@ -118,11 +118,17 @@ describe("MOB-02 execution grant", () => {
     expect(await consume({ approvalId: randomUUID() })).toBeNull();
     expect(await consume({ connectionId: "not-a-uuid" })).toBeNull();
     expect(readSettlement).not.toHaveBeenCalled();
-    readSettlement.mockResolvedValue(readback());
-    expect(await consume({ computerId: randomUUID() })).toBeNull();
-    readSettlement.mockResolvedValue(readback({ status: "settled" }));
-    expect(await consume()).toBeNull();
-    expect(transaction).not.toHaveBeenCalled();
-    readSettlement.mockReset();
+    try {
+      readSettlement.mockResolvedValue(readback());
+      expect(await consume({ computerId: randomUUID() })).toBeNull();
+      readSettlement.mockResolvedValue(readback({ status: "settled" }));
+      expect(await consume()).toBeNull();
+      // A failing readback is "do not run", never a throw.
+      readSettlement.mockRejectedValue(new Error("db down"));
+      expect(await consume()).toBeNull();
+      expect(transaction).not.toHaveBeenCalled();
+    } finally {
+      readSettlement.mockReset();
+    }
   });
 });

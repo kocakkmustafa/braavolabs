@@ -9,7 +9,7 @@ import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant } from 
 import { enrollmentInput } from "../../device-pairing/contract";
 import { fingerprint, possessionInput } from "../../device-pairing/delegation-contract";
 import { canonicalAction } from "../../approval/exact-action";
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient, type Prisma } from "@prisma/client";
 import { signedApproval } from "@braavo/core";
 import type { AuthorityTransaction } from "../../../lib/device-credential-store";
 
@@ -219,20 +219,35 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       expect(await dispatchEffect(account, assignmentId)).toBeNull();
 
       // MOB-02 b: once-only consume through the pairing role's definer.
+      // Keep the assignment lease (15 s) live for the rest of the test, so a
+      // slow runner cannot turn the positive consume below into a timeout.
+      await db.executionAssignment.update({ where: { id: assignmentId }, data: { expiresAt: new Date(Date.now() + 120_000) } });
       // Another connection or computer, flag off, or the runtime role refuses.
       expect(await consume({ connectionId: randomUUID() })).toBeNull();
       expect(await consume({ computerId: randomUUID() })).toBeNull();
       vi.stubEnv("EXECUTION_GRANTS", "false");
       expect(await consume()).toBeNull();
       vi.stubEnv("EXECUTION_GRANTS", "true");
-      // The exact stored review, called by the runtime role (owner run: not
-      // aicos_pairing, NULL; aicos_app run: no EXECUTE, permission denied).
-      const direct = await prisma.$transaction(async (tx) => {
-        await tx.$queryRaw`SELECT set_config('app.tenant_id', ${tenantId}, true)`;
-        return tx.$queryRaw<{ deadline: Date | null }[]>`SELECT public.consume_execution_grant(${tenantId},${userId},
-          ${approvalId},${canonicalAction(review.action)},${host.computerId}::uuid,${host.connectionId}::uuid) AS deadline`;
-      }).then(([row]) => row?.deadline ?? null, () => null);
-      expect(direct).toBeNull();
+      // The exact stored review straight into the definer: another actor or
+      // computer gets NULL even as aicos_pairing.
+      const exact = canonicalAction(review.action);
+      type Run = (work: (tx: Prisma.TransactionClient) => Promise<Date | null>) => Promise<Date | null>;
+      const viaPairing: Run = (work) => pairing.$transaction(work);
+      const viaRuntime: Run = (work) => prisma.$transaction(work);
+      const definer = (run: Run, actor: string, computer: string) =>
+        run(async (tx) => {
+          await tx.$queryRaw`SELECT set_config('app.tenant_id', ${tenantId}, true)`;
+          const [row] = await tx.$queryRaw<{ deadline: Date | null }[]>`SELECT public.consume_execution_grant(${tenantId},
+            ${actor},${approvalId},${exact},${computer}::uuid,${host.connectionId}::uuid) AS deadline`;
+          return row?.deadline ?? null;
+        });
+      expect(await definer(viaPairing, randomUUID(), host.computerId)).toBeNull();
+      expect(await definer(viaPairing, userId, randomUUID())).toBeNull();
+      // The runtime role: owner run is not aicos_pairing (NULL); the aicos_app
+      // run has no EXECUTE (permission denied).
+      if (process.env.TEST_RUNTIME_DATABASE_URL)
+        await expect(definer(viaRuntime, userId, host.computerId)).rejects.toThrow(/permission denied for function consume_execution_grant/);
+      else expect(await definer(viaRuntime, userId, host.computerId)).toBeNull();
       expect(await db.approval.findUniqueOrThrow({ where: { id: approvalId } })).toMatchObject({ consumedAt: null });
       // The owner's committing pairing executor stamps once; replay refused.
       const horizon = await consume();

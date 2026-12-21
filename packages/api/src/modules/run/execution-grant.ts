@@ -224,10 +224,10 @@ export async function consumeExecutionGrant(transaction: AuthorityTransaction, r
   if (!tenantId || !userId || tenantId !== currentTenantId() || !/^p16_[0-9a-f-]{36}$/.test(request.approvalId) ||
       ![request.effectId, request.computerId, request.connectionId].every(v => uuidSchema.safeParse(v).success))
     return unavailable();
-  const readback = await readSettlement({ tenantId, userId }, request.effectId);
-  const effect = readback && effectOf(readback);
-  if (!effect || effect.effectId !== request.effectId || effect.computerId !== request.computerId) return unavailable();
   try {
+    const readback = await readSettlement({ tenantId, userId }, request.effectId);
+    const effect = readback && effectOf(readback);
+    if (!effect || effect.effectId !== request.effectId || effect.computerId !== request.computerId) return unavailable();
     const deadline = await transaction(async tx => {
       const grant = await tx.pairedApproval.findFirst({ where: { approvalId: request.approvalId, tenantId,
         recipientUserId: userId, localTaskId: effect.assignmentId, revokedAt: null },
