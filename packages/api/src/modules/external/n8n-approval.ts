@@ -6,7 +6,7 @@ import { currentN8nAuthority, type ControlScope } from "./n8n-authority";
 const id = z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/);
 export const controlReview = z.object({
   approvalId: id, runId: id, userId: id, connectionId: id, targetId: id,
-  action: z.enum(["PAUSE", "RESUME"]), revision: z.string().regex(/^[a-f0-9]{64}$/),
+  action: z.enum(["PAUSE", "RESUME", "RETRY", "STOP"]), revision: z.string().regex(/^[a-f0-9]{64}$/),
 }).strict();
 type Connection = {
   id: string; tenantId: string; companyId: string | null; platform: string; enabled: boolean;
@@ -18,7 +18,8 @@ export async function pinN8n(conn: Connection, scope: ControlScope) {
   if (conn.platform !== "N8N" || !conn.enabled || conn.id !== connectionId ||
       conn.tenantId !== tenantId || (conn.companyId !== null && conn.companyId !== companyId) ||
       ![approvalId, tenantId, companyId, runId, runStepId, connectionId, targetId].every(x => id.safeParse(x).success) ||
-      !["PAUSE", "RESUME"].includes(action)) return null;
+      // RETRY/STOP pass only when currentN8nAuthority binds the execution (OTO-03 flag ON).
+      !["PAUSE", "RESUME", "RETRY", "STOP"].includes(action)) return null;
   const visible = deriveApprovalDetails("EXTERNAL_CONTROL", { action, connectionId, targetId }).dataTransferStructured;
   if (visible?.kind !== "external_control" || visible.connectionId !== connectionId || visible.targetId !== targetId) return null;
   const grant = await currentN8nAuthority(scope);

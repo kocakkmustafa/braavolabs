@@ -54,6 +54,6 @@ export function controlInput(name: string, input: unknown) {
   const { connectionId, targetId, action } = (input ?? {}) as Record<string, unknown>;
   if (typeof connectionId !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(connectionId) ||
       typeof targetId !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(targetId) ||
-      typeof action !== "string" || !/^(TRIGGER|PAUSE|RESUME)$/i.test(action)) return {};
+      typeof action !== "string" || !/^(TRIGGER|PAUSE|RESUME|RETRY|STOP)$/i.test(action)) return {};
   return { connectionId, targetId, action };
 }
