@@ -63,6 +63,7 @@ import { researchRouter } from "./modules/research/research.router";
 import { slackRouter } from "./modules/slack/router";
 import { marketplaceRouter } from "./modules/marketplace/marketplace.router";
 import { skillsRegistryRouter } from "./modules/skills-registry/skills.router";
+import { skillInstallRouter } from "./modules/skill-install/router";
 import { templatesRouter } from "./modules/templates/templates.router";
 import { benchRouter } from "./modules/bench/bench.router";
 import { benchCompareRouter } from "./modules/bench/bench-compare.router";
@@ -282,6 +283,8 @@ api.use("/marketplace", marketplaceRouter);
 api.use("/bench/compare", benchCompareRouter);
 // Community skill registry: signed, reviewed SKILL.md packages and a revocation list.
 api.use("/skills", skillsRegistryRouter);
+// BRA-483 ENT-03: trusted skill install issuer. 404 while SKILL_INSTALL_AUTHORITY is off or no approval store is configured.
+api.use("/skill-install/v1", skillInstallRouter());
 // Public Braavolabs Bench leaderboard.
 api.use("/bench", benchRouter);
 // BRA-OPS-02: platform-admin-only, read-only server flag state.
