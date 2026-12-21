@@ -1,5 +1,9 @@
 // BRA-453. Server-only. The authenticated caller supplies the actor, never a
-// requested key owner. No routes or paid dispatch until a trusted adapter exists.
+// requested key owner. EKP-03 (Claude): the registration route derives the
+// membership from the session (registerOwnMemberProviderKey), and the run path
+// derives the whole binding from the run record (useRunOwnerProviderKey). Both
+// stay behind MEMBER_PROVIDER_KEYS (OFF); no paid dispatch is wired here.
+import type { Prisma } from "@prisma/client";
 import type { AuthPayload } from "../middleware/auth";
 import { z } from "zod";
 import { tenantTx } from "../lib/db";
@@ -38,30 +42,93 @@ async function guarded(work: () => Promise<void>) {
   }
 }
 
+type Tx = Prisma.TransactionClient;
+export type MemberProvider = Binding["provider"];
+export const MEMBER_PROVIDERS = binding.shape.provider.options;
+
+/** Inside the caller's transaction: the membership row must still be exactly this binding. */
+async function writeKey(tx: Tx, b: Binding, key: string | null) {
+  const { tenantId, userId, companyId, membershipId, provider } = b;
+  const member = await tx.companyMember.findFirst({
+    where: { tenantId, id: membershipId, companyId, userId, company: { tenantId }, user: { tenantId } },
+    select: { id: true },
+  });
+  if (!member) throw new Error();
+  const scope = { tenantId, membershipId, provider };
+  if (key === null) {
+    await tx.memberProviderKey.deleteMany({ where: scope });
+  } else {
+    const ciphertext = encryptForTenant(secret.parse(key), tenantId, aad(b));
+    await tx.memberProviderKey.upsert({
+      where: { tenantId_membershipId_provider: scope },
+      create: { ...scope, ciphertext }, update: { ciphertext }, select: { provider: true },
+    });
+  }
+}
+
 /** Replace only the authenticated member's key. Null explicitly revokes it. */
 export function setMemberProviderKey(auth: Session, input: Binding, key: string | null): Promise<void> {
   return guarded(async () => {
     const b = binding.parse(input);
-    const { tenantId, userId, companyId, membershipId, provider } = b;
     requireActor(auth, b);
-    const ciphertext = key === null ? null : encryptForTenant(secret.parse(key), tenantId, aad(b));
+    if (key !== null) secret.parse(key);
+    await tenantTx(tx => writeKey(tx, b, key));
+  });
+}
+
+const ownScope = z.object({ companyId: id, provider: binding.shape.provider }).strict();
+
+/**
+ * EKP-03 trusted registration. The caller names only the team and provider;
+ * tenant, user and the current membership come from the verified session and
+ * the database, in one transaction. A body can never name a key owner.
+ */
+export function registerOwnMemberProviderKey(
+  auth: Session, input: z.infer<typeof ownScope>, key: string | null,
+): Promise<void> {
+  return guarded(async () => {
+    const { companyId, provider } = ownScope.parse(input);
+    const { tenantId, userId } = auth;
+    if (!tenantId || tenantId !== currentTenantId()) throw new Error();
+    if (key !== null) secret.parse(key);
     await tenantTx(async tx => {
       const member = await tx.companyMember.findFirst({
-        where: { tenantId, id: membershipId, companyId, userId, company: { tenantId }, user: { tenantId } },
+        where: { tenantId, companyId, userId, company: { tenantId }, user: { tenantId } },
         select: { id: true },
       });
       if (!member) throw new Error();
-      const scope = { tenantId, membershipId, provider };
-      if (ciphertext === null) {
-        await tx.memberProviderKey.deleteMany({ where: scope });
-      } else {
-        await tx.memberProviderKey.upsert({
-          where: { tenantId_membershipId_provider: scope },
-          create: { ...scope, ciphertext }, update: { ciphertext }, select: { provider: true },
-        });
-      }
+      await writeKey(tx, binding.parse({ tenantId, userId, companyId, membershipId: member.id, provider }), key);
+      // Who changed which provider for which team; never key material.
+      await tx.activityLog.create({
+        data: {
+          tenantId, actor: userId, action: key === null ? "member.provider_key.revoke" : "member.provider_key.set",
+          resource: "company", resourceId: companyId, details: { provider },
+        },
+      });
     });
   });
+}
+
+/** Which providers the caller's own current membership holds a key for. Never key material. */
+export async function listOwnMemberProviders(auth: Session, companyId: string): Promise<MemberProvider[]> {
+  let out: MemberProvider[] = [];
+  await guarded(async () => {
+    const team = id.parse(companyId);
+    const { tenantId, userId } = auth;
+    if (!tenantId || tenantId !== currentTenantId()) throw new Error();
+    out = await tenantTx(async tx => {
+      const member = await tx.companyMember.findFirst({
+        where: { tenantId, companyId: team, userId, company: { tenantId }, user: { tenantId } },
+        select: { id: true },
+      });
+      if (!member) throw new Error();
+      const rows = await tx.memberProviderKey.findMany({
+        where: { tenantId, membershipId: member.id }, select: { provider: true }, orderBy: { provider: "asc" },
+      });
+      return rows.map(r => r.provider as MemberProvider);
+    });
+  });
+  return out;
 }
 
 /**
@@ -76,25 +143,61 @@ export function useMemberProviderKey(
 ): Promise<void> {
   return guarded(async () => {
     const b = runBinding.parse(input);
-    const { tenantId, userId, companyId, membershipId, provider, runId } = b;
     requireActor(auth, b);
+    await tenantTx(tx => selectAndHandoff(tx, b, handoff));
+  });
+}
+
+/**
+ * EKP-03 run path. The trusted record is the run itself: its tenant, team
+ * (workspace) and owner, plus that owner's current membership of the team, are
+ * read from the database, never from the caller. The same locked selection
+ * then rechecks everything, so a removed membership (its keys cascade away), a
+ * changed owner, a stopped run, an inactive team or withdrawn consent refuses.
+ */
+export function useRunOwnerProviderKey(
+  input: { tenantId: string; runId: string; provider: MemberProvider },
+  handoff: (provider: MemberProvider, key: string) => undefined,
+): Promise<void> {
+  return guarded(async () => {
+    const { tenantId, runId, provider } = z.object({ tenantId: id, runId: id, provider: binding.shape.provider }).strict().parse(input);
+    if (tenantId !== currentTenantId()) throw new Error();
     await tenantTx(async tx => {
-      const rows = await tx.$queryRaw<{ ciphertext: string }[]>`
-        SELECT k.ciphertext FROM member_provider_keys k
-        JOIN company_members m ON m.id = k.membership_id AND m.tenant_id = k.tenant_id
-        JOIN users u ON u.id = m.user_id AND u.tenant_id = m.tenant_id
-        JOIN companies c ON c.id = m.company_id AND c.tenant_id = m.tenant_id
-        JOIN pipelines p ON p.company_id = c.id
-        JOIN runs r ON r.pipeline_id = p.id AND r.tenant_id = c.tenant_id AND r.workspace_id = c.id
-        WHERE k.tenant_id = ${tenantId} AND k.membership_id = ${membershipId}
-          AND k.provider = ${provider}::"AIProvider" AND u.id = ${userId}
-          AND c.id = ${companyId} AND r.id = ${runId} AND r.owner_user_id = u.id
-          AND r.status = 'RUNNING' AND r.state = 'RUNNING' AND c.status = 'ACTIVE' AND p.enabled
-          AND u.ai_consent_at IS NOT NULL
-        FOR SHARE OF k, m, u, c, p, r`;
-      if (rows.length !== 1 || !rows[0].ciphertext.startsWith("v4:")) throw new Error();
-      const key = secret.parse(decryptForTenant(rows[0].ciphertext, tenantId, aad(b)));
-      handoff(provider, key);
+      const run = await tx.run.findFirst({
+        where: { id: runId, tenantId }, select: { ownerUserId: true, workspaceId: true },
+      });
+      if (!run?.ownerUserId || !run.workspaceId) throw new Error();
+      const member = await tx.companyMember.findFirst({
+        where: { tenantId, companyId: run.workspaceId, userId: run.ownerUserId },
+        select: { id: true },
+      });
+      if (!member) throw new Error();
+      const b = runBinding.parse({
+        tenantId, userId: run.ownerUserId, companyId: run.workspaceId, membershipId: member.id, provider, runId,
+      });
+      await selectAndHandoff(tx, b, handoff);
     });
   });
+}
+
+async function selectAndHandoff(
+  tx: Tx, b: z.infer<typeof runBinding>, handoff: (provider: MemberProvider, key: string) => undefined,
+) {
+  const { tenantId, userId, companyId, membershipId, provider, runId } = b;
+  const rows = await tx.$queryRaw<{ ciphertext: string }[]>`
+    SELECT k.ciphertext FROM member_provider_keys k
+    JOIN company_members m ON m.id = k.membership_id AND m.tenant_id = k.tenant_id
+    JOIN users u ON u.id = m.user_id AND u.tenant_id = m.tenant_id
+    JOIN companies c ON c.id = m.company_id AND c.tenant_id = m.tenant_id
+    JOIN pipelines p ON p.company_id = c.id
+    JOIN runs r ON r.pipeline_id = p.id AND r.tenant_id = c.tenant_id AND r.workspace_id = c.id
+    WHERE k.tenant_id = ${tenantId} AND k.membership_id = ${membershipId}
+      AND k.provider = ${provider}::"AIProvider" AND u.id = ${userId}
+      AND c.id = ${companyId} AND r.id = ${runId} AND r.owner_user_id = u.id
+      AND r.status = 'RUNNING' AND r.state = 'RUNNING' AND c.status = 'ACTIVE' AND p.enabled
+      AND u.ai_consent_at IS NOT NULL
+    FOR SHARE OF k, m, u, c, p, r`;
+  if (rows.length !== 1 || !rows[0].ciphertext.startsWith("v4:")) throw new Error();
+  const key = secret.parse(decryptForTenant(rows[0].ciphertext, tenantId, aad(b)));
+  handoff(provider, key);
 }
