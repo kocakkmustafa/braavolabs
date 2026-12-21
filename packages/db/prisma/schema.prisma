@@ -3312,7 +3312,7 @@ model WatchDecision {
   receiptId  String             @id @map("receipt_id")
   tenantId   String             @map("tenant_id")
   grantId    String             @unique @map("grant_id")
-  approvalId String             @map("approval_id")
+  approvalId String             @unique @map("approval_id")
   actionHash String             @map("action_hash")
   watchKeyId String             @map("watch_key_id")
   decision   String
@@ -3320,6 +3320,5 @@ model WatchDecision {
   signature  String
   grant      WatchDecisionGrant @relation(fields: [grantId], references: [grantId], onDelete: Cascade, onUpdate: NoAction)
 
-  @@index([approvalId])
   @@map("watch_decisions")
 }

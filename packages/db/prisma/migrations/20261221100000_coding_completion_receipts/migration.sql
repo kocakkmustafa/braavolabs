@@ -46,7 +46,7 @@ CREATE POLICY tenant_rls ON coding_completion_attestations USING (tenant_id = cu
 CREATE FUNCTION guard_coding_completion() RETURNS trigger LANGUAGE plpgsql
 SET search_path = pg_catalog AS $$
 BEGIN
-  IF current_user::regrole IS DISTINCT FROM (SELECT relowner::regrole FROM pg_class WHERE oid = TG_RELID) THEN
+  IF current_user::pg_catalog.regrole IS DISTINCT FROM (SELECT c.relowner::pg_catalog.regrole FROM pg_catalog.pg_class c WHERE c.oid = TG_RELID) THEN
     RAISE EXCEPTION 'coding completion is written by its definers only';
   END IF;
   IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;

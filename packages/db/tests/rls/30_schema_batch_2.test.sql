@@ -8,7 +8,7 @@
 BEGIN;
 \ir _helpers.sql
 \ir _fixtures.sql
-SELECT plan(54);
+SELECT plan(57);
 
 -- ---- KOD-09: coding_completion_attestations and its two definers ----
 INSERT INTO executor_credentials (computer_id, tenant_id, user_id, key_id, public_key) VALUES
@@ -122,6 +122,16 @@ SELECT is(pg_temp.q('rls-ta', 'legacy',
   $q$select count(*)::text from consume_coding_completion('rls-ta','rls-u-a','run1','att4',repeat('V',32),'00000000-0000-4000-8000-0000000000c1','k1')$q$),
   '0', 'consume: a revoked key is refused');
 
+-- Guard spoof: the runtime role makes its own temp pg_class claiming to own the table.
+SET LOCAL ROLE rls_probe;
+CREATE TEMP TABLE pg_class (oid oid, relowner oid);
+INSERT INTO pg_temp.pg_class VALUES ('public.coding_completion_attestations'::regclass, 'rls_probe'::regrole);
+RESET ROLE;
+SELECT is((SELECT count(*)::int FROM pg_temp.pg_class), 1, 'guard spoof: a temp pg_class names the runtime role as owner');
+SELECT is(pg_temp.q('rls-ta', 'legacy',
+  $q$with u as (update coding_completion_attestations set delivered_at = null, delivered_by = null returning 1) select count(*)::text from u$q$),
+  'ERR:P0001', 'guard spoof: the owner check reads pg_catalog.pg_class, the write is still refused');
+
 -- ---- OTO-01: external health columns and index ----
 SELECT is(pg_temp.q('rls-ta', 'legacy',
   $q$with u as (update external_connections set late_after_sec = 299 where id = 'rls-ec-a' returning 1) select count(*)::text from u$q$),
@@ -180,7 +190,7 @@ SELECT is(pg_temp.q('rls-ta', 'legacy',
 SELECT is(pg_temp.q('rls-ta', 'legacy',
   $q$with i as (insert into watch_credentials (public_key, tenant_id, user_id, phone_public_key, phone_session, device_id, key_id, valid_until)
      values ('04' || repeat('9', 128), 'rls-ta', 'rls-u-a', '04' || repeat('3', 128), 'ps-f-a', 'watch:' || repeat('c', 32), 'wkey:' || repeat('c', 32), now() + interval '1 day') returning 1) select count(*)::text from i$q$),
-  'ERR:42501', 'watch keys: the runtime role cannot enrol one');
+  'ERR:P0001', 'watch keys: the runtime role cannot enrol one (its guard cannot see the phone session)');
 
 INSERT INTO watch_decision_grants (grant_id, tenant_id, approval_id, watch_public_key, action_hash, nonce, expires_at)
 VALUES ('wg1_00000000-0000-4000-8000-000000000001', 'rls-ta', 'p16_w', '04' || repeat('7', 128), 'v1:' || repeat('e', 64),
@@ -218,6 +228,10 @@ SELECT is(pg_temp.q('rls-ta', 'legacy',
   $q$with i as (insert into watch_decisions (receipt_id, tenant_id, grant_id, approval_id, action_hash, watch_key_id, decision, signature)
      values ('wr1_00000000-0000-4000-8000-000000000002', 'rls-ta', 'wg1_00000000-0000-4000-8000-000000000001', 'p16_w', 'v1:' || repeat('e', 64), 'wkey:' || repeat('a', 32), 'APPROVED', repeat('s', 86)) returning 1) select count(*)::text from i$q$),
   'ERR:P0001', 'watch decision: written by the definer only');
+
+SELECT throws_ok($q$INSERT INTO watch_decision_grants (grant_id, tenant_id, approval_id, watch_public_key, action_hash, nonce, expires_at)
+  VALUES ('wg1_00000000-0000-4000-8000-000000000005', 'rls-ta', 'p16_w', '04' || repeat('7', 128), 'v1:' || repeat('e', 64), repeat('n', 32), now() + interval '60 seconds')$q$,
+  'P0001', NULL, 'watch grant: none once the approval has a Watch decision');
 
 SELECT * FROM finish();
 ROLLBACK;

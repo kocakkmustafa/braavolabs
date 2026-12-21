@@ -27,7 +27,7 @@ CREATE TABLE watch_credentials (
   CONSTRAINT watch_credentials_pkey PRIMARY KEY (public_key),
   CONSTRAINT watch_credentials_user_id_tenant_id_key_id_key UNIQUE (user_id, tenant_id, key_id),
   CONSTRAINT watch_credentials_not_phone_key CHECK (public_key <> phone_public_key),
-  CONSTRAINT watch_credentials_validity CHECK (valid_until > enrolled_at),
+  CONSTRAINT watch_credentials_validity CHECK (valid_until > enrolled_at AND valid_until <= enrolled_at + interval '30 days'),
   CONSTRAINT watch_credentials_user_id_fkey FOREIGN KEY (user_id)
     REFERENCES users(id) ON DELETE CASCADE ON UPDATE NO ACTION,
   CONSTRAINT watch_credentials_phone_public_key_fkey FOREIGN KEY (phone_public_key)
@@ -70,10 +70,11 @@ CREATE TABLE watch_decisions (
   signature TEXT NOT NULL CHECK (signature ~ '^[A-Za-z0-9_-]{86}$'),
   CONSTRAINT watch_decisions_pkey PRIMARY KEY (receipt_id),
   CONSTRAINT watch_decisions_grant_id_key UNIQUE (grant_id),
+  -- One recorded Watch decision per paired approval (any Watch key).
+  CONSTRAINT watch_decisions_approval_id_key UNIQUE (approval_id),
   CONSTRAINT watch_decisions_grant_id_fkey FOREIGN KEY (grant_id)
     REFERENCES watch_decision_grants(grant_id) ON DELETE CASCADE ON UPDATE NO ACTION
 );
-CREATE INDEX watch_decisions_approval_id_idx ON watch_decisions(approval_id);
 
 ALTER TABLE watch_credentials ENABLE ROW LEVEL SECURITY;
 ALTER TABLE watch_decision_grants ENABLE ROW LEVEL SECURITY;
@@ -83,7 +84,8 @@ CREATE POLICY tenant_rls ON watch_decision_grants USING (current_user = 'aicos_p
 CREATE POLICY tenant_rls ON watch_decisions USING (tenant_id = current_tenant_id());
 
 -- Enrolment: through the user's own live, enrolled phone key and its phone
--- session; enrolled now; only revocation changes a row afterwards (one way).
+-- session (both live); enrolled now, valid at most 30 days; only revocation
+-- changes a row afterwards (one way).
 -- Invoker: RLS hides another tenant's phone key (fail closed).
 CREATE FUNCTION guard_watch_credential() RETURNS trigger LANGUAGE plpgsql
 SET search_path = pg_catalog AS $$
@@ -92,7 +94,9 @@ BEGIN
     PERFORM 1 FROM public.device_credentials d
       WHERE d.public_key = NEW.phone_public_key AND d.tenant_id = NEW.tenant_id AND d.user_id = NEW.user_id
         AND d.phone_session = NEW.phone_session AND d.enrolled_at IS NOT NULL AND d.revoked_at IS NULL
-      FOR SHARE;
+        AND EXISTS (SELECT FROM public.pairing_sessions f WHERE f.id = d.phone_session AND f.tenant_id = d.tenant_id
+          AND f.user_id = d.user_id AND f.side = 'phone' AND f.revoked_at IS NULL AND f.expires_at > clock_timestamp())
+      FOR SHARE OF d;
     IF NOT FOUND OR NEW.revoked_at IS NOT NULL THEN RAISE EXCEPTION 'unverified watch enrolment'; END IF;
     NEW.enrolled_at := clock_timestamp();
     IF NEW.valid_until <= NEW.enrolled_at THEN RAISE EXCEPTION 'unverified watch enrolment'; END IF;
@@ -110,8 +114,9 @@ REVOKE ALL ON FUNCTION guard_watch_credential() FROM PUBLIC;
 CREATE TRIGGER guard_watch_credential BEFORE INSERT OR UPDATE ON watch_credentials
   FOR EACH ROW EXECUTE FUNCTION guard_watch_credential();
 
--- Issue: for a live paired approval addressed to the Watch owner through the
--- phone the Watch was enrolled with, with its exact action hash; issued now,
+-- Issue: for a live, still undecided paired approval addressed to the Watch
+-- owner through the phone key and live phone session the Watch was enrolled
+-- with, with its exact action hash; issued now,
 -- never past the paired grant's own expiry. Afterwards only a one-way
 -- revocation by the issuer, or the consume definer (table owner) stamping
 -- consumed_at once.
@@ -125,9 +130,15 @@ BEGIN
     SELECT b.expires_at INTO horizon FROM public.paired_approvals b
       JOIN public.watch_credentials w ON w.public_key = NEW.watch_public_key AND w.tenant_id = b.tenant_id
         AND w.user_id = b.recipient_user_id AND w.phone_public_key = b.public_key
+      JOIN public.device_credentials d ON d.public_key = w.phone_public_key AND d.tenant_id = b.tenant_id
+        AND d.user_id = w.user_id AND d.phone_session = w.phone_session
+      JOIN public.pairing_sessions f ON f.id = w.phone_session AND f.id = b.phone_session_id AND f.tenant_id = b.tenant_id
+        AND f.user_id = w.user_id AND f.side = 'phone'
       WHERE b.approval_id = NEW.approval_id AND b.tenant_id = NEW.tenant_id AND b.action_hash = NEW.action_hash
         AND b.revoked_at IS NULL AND w.revoked_at IS NULL AND w.valid_until > NEW.issued_at
-      FOR SHARE OF b, w;
+        AND d.enrolled_at IS NOT NULL AND d.revoked_at IS NULL AND f.revoked_at IS NULL AND f.expires_at > NEW.issued_at
+        AND NOT EXISTS (SELECT FROM public.watch_decisions x WHERE x.approval_id = b.approval_id)
+      FOR SHARE OF b, w, d, f;
     IF horizon IS NULL OR NEW.revoked_at IS NOT NULL OR NEW.consumed_at IS NOT NULL
        OR NEW.expires_at <= NEW.issued_at OR NEW.expires_at > horizon
        OR NEW.expires_at > NEW.issued_at + interval '120 seconds' THEN
@@ -141,7 +152,7 @@ BEGIN
     RAISE EXCEPTION 'immutable watch grant';
   END IF;
   IF NEW.consumed_at IS NOT NULL
-     AND current_user::regrole IS DISTINCT FROM (SELECT relowner::regrole FROM pg_class WHERE oid = TG_RELID) THEN
+     AND current_user::pg_catalog.regrole IS DISTINCT FROM (SELECT c.relowner::pg_catalog.regrole FROM pg_catalog.pg_class c WHERE c.oid = TG_RELID) THEN
     RAISE EXCEPTION 'a watch grant is consumed by its definer only';
   END IF;
   IF NEW.revoked_at IS NOT NULL THEN NEW.revoked_at := clock_timestamp(); END IF;
@@ -158,7 +169,7 @@ CREATE FUNCTION guard_watch_decision() RETURNS trigger LANGUAGE plpgsql
 SET search_path = pg_catalog AS $$
 BEGIN
   IF TG_OP = 'UPDATE'
-     OR current_user::regrole IS DISTINCT FROM (SELECT relowner::regrole FROM pg_class WHERE oid = TG_RELID) THEN
+     OR current_user::pg_catalog.regrole IS DISTINCT FROM (SELECT c.relowner::pg_catalog.regrole FROM pg_catalog.pg_class c WHERE c.oid = TG_RELID) THEN
     RAISE EXCEPTION 'immutable watch decision';
   END IF;
   IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
@@ -193,16 +204,22 @@ BEGIN
   SELECT w.key_id INTO wkey FROM public.watch_credentials w
     JOIN public.device_credentials d ON d.public_key = w.phone_public_key AND d.tenant_id = tenant
       AND d.user_id = w.user_id AND d.phone_session = w.phone_session
-    JOIN public.paired_approvals b ON b.approval_id = g.approval_id AND b.tenant_id = tenant
+    JOIN public.pairing_sessions f ON f.id = w.phone_session AND f.tenant_id = tenant AND f.user_id = w.user_id
+      AND f.side = 'phone'
+    JOIN public.paired_approvals b ON b.approval_id = g.approval_id AND b.tenant_id = tenant AND b.phone_session_id = f.id
       AND b.recipient_user_id = w.user_id AND b.public_key = w.phone_public_key AND b.action_hash = g.action_hash
     JOIN public.approvals a ON a.id = b.approval_id AND a.tenant_id = tenant AND a.action_hash = b.action_hash
     WHERE w.public_key = watch_key AND w.tenant_id = tenant AND w.revoked_at IS NULL AND w.valid_until > stamp
       AND d.enrolled_at IS NOT NULL AND d.revoked_at IS NULL
+      AND f.revoked_at IS NULL AND f.expires_at > stamp
       AND b.revoked_at IS NULL AND b.expires_at > stamp
       AND a.status = 'PENDING' AND a.decided_at IS NULL AND a.consumed_at IS NULL
       AND a.expires_at > stamp AT TIME ZONE 'UTC'
-    FOR SHARE OF w, d, b, a;
-  IF wkey IS NULL OR g.expires_at <= stamp THEN RETURN NULL; END IF;
+    FOR SHARE OF w, d, f, a FOR UPDATE OF b;
+  IF wkey IS NULL OR g.expires_at <= stamp
+     OR EXISTS (SELECT FROM public.watch_decisions x WHERE x.approval_id = g.approval_id) THEN
+    RETURN NULL;
+  END IF;
   UPDATE public.watch_decision_grants SET consumed_at = stamp WHERE grant_id = g.grant_id;
   receipt := 'wr1_' || gen_random_uuid()::text;
   INSERT INTO public.watch_decisions (receipt_id, tenant_id, grant_id, approval_id, action_hash, watch_key_id,
