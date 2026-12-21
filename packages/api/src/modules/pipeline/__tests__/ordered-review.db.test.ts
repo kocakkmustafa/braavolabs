@@ -65,10 +65,12 @@ it.skipIf(!hasTestDb)("serializes signed named decisions on a trusted cursor and
     const keys = new Map<string, Enrolled>();
     for (const userId of [owner, first, second, other]) keys.set(userId, await enroll(userId));
 
-    const act = (userId: string, raw: unknown, tenant = tenantId) =>
-      db.$transaction(tx => recordOrderedReview(tx, { tenantId: tenant, userId }, raw));
-    // The restricted runtime role cannot read pairing keys or sessions (aicos_pairing only),
-    // so a valid signed decision must fail closed there until a definer lookup exists.
+    // Owner client, bound to the tenant as tenantTx does (the signer definer requires it).
+    const act = (userId: string, raw: unknown, tenant = tenantId) => db.$transaction(async tx => {
+      await tx.$executeRaw`SELECT set_config('app.tenant_id', ${tenant}, true)`;
+      return recordOrderedReview(tx, { tenantId: tenant, userId }, raw);
+    });
+    // The restricted runtime role reads the signer only through the lock_ordered_review_signer definer.
     const { tenantTx } = await import("../../../lib/db");
     const restricted = (userId: string, raw: unknown) =>
       runWithTenant(tenantId, () => tenantTx(tx => recordOrderedReview(tx, { tenantId, userId }, raw)));
@@ -163,11 +165,19 @@ it.skipIf(!hasTestDb)("serializes signed named decisions on a trusted cursor and
     keys.set(first, await enroll(first));
     vote = await sign(unsigned, k(first));
 
+    // Unbound to the tenant, the definer returns no signer: fail closed.
+    await expect(db.$transaction(tx => recordOrderedReview(tx, { tenantId, userId: first }, vote))).rejects.toThrow();
     if (hasRuntimeRoleDb) {
-      await expect(restricted(first, vote)).rejects.toThrow();
+      // Under aicos_app a forged signature or a foreign signer still fails closed.
+      const live = vote.envelope.signature as string;
+      await expect(restricted(first, { ...vote, envelope: { ...vote.envelope,
+        signature: (live[0] === "A" ? "B" : "A") + live.slice(1) } })).rejects.toThrow();
+      await expect(restricted(first, { ...vote, envelope: (await sign(unsigned, k(second), first)).envelope })).rejects.toThrow();
       expect((await db.orderedStepReview.findFirstOrThrow({ where: { tenantId, runId: scope.runId } })).position).toBe(0);
     }
-    const race = await Promise.allSettled([act(first, vote), act(first, vote)]);
+    // The valid decision is recorded exactly once, under aicos_app when it is configured.
+    const decide = hasRuntimeRoleDb ? restricted : act;
+    const race = await Promise.allSettled([decide(first, vote), decide(first, vote)]);
     const successes = race.filter(r => r.status === "fulfilled");
     expect(successes).toHaveLength(1);
     const nextUnsigned = { ...unsigned, position: 1, challenge: successes[0].value.challenge };
