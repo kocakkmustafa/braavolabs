@@ -438,6 +438,9 @@ case "$*" in
           else value="$root/input/ENV/compose.prod.yaml,$root/compose.digest-override.yaml"; fi ;;
         *) value="$root/input/ENV/compose.prod.yaml,$root/compose.digest-override.yaml" ;;
       esac
+      # Host overrides (BRA-045 signing): appended after the release pair, as Docker records them.
+      [ "$container" = aicos-api ] && [ -n "${'${FAKE_API_EXTRA_FILES:-}'}" ] && value="$value,$FAKE_API_EXTRA_FILES"
+      [ "$container" = aicos-ui ] && [ -n "${'${FAKE_UI_EXTRA_FILES:-}'}" ] && value="$value,$FAKE_UI_EXTRA_FILES"
     fi
     identity_value "$value" FAKE_COMPOSE_CONFIG; exit 0 ;;
   *'com.docker.compose.project.working_dir'*)
@@ -546,13 +549,16 @@ case "$*" in
     [ "${'${FAIL_PRIMITIVE:-}'}" = migrate ] && exit 1
     exit 0 ;;
   *'compose'*'up -d --no-deps api ui'*)
-    override=''; compose_file=''; previous=''
+    override=''; compose_file=''; previous=''; extras=''
     for arg in "$@"; do
       if [ "$previous" = -f ]; then
-        [ -n "$compose_file" ] || compose_file="$arg"
-        override="$arg"; previous=''
+        if [ -z "$compose_file" ]; then compose_file="$arg"
+        elif [ -z "$override" ]; then override="$arg"
+        else extras="$extras,$arg"; fi
+        previous=''
       else previous="$arg"; fi
     done
+    printf '%s\n' "${'${extras#,}'}" >> "$FAKE_STATE_ROOT/applied-extra-files"
     test -n "$override" && test -f "$override"
     if grep -q -- '--header=Host:www.braavolabs.com' "$compose_file"; then probe=trusted; else probe=untrusted; fi
     printf '%s' "$probe" > "$FAKE_STATE_ROOT/applied-ui-probe"
@@ -1035,6 +1041,122 @@ for (const mutation of [
     assert.equal(readFileSync(join(h.state, "migrate-count"), "utf8"), "0");
     assert.equal(readFileSync(join(h.state, "cutover-count"), "utf8"), "0");
     assert.doesNotMatch(result.calls, /migrate deploy|up -d --no-deps api ui|curl /);
+  }));
+
+// BRA-045 / EKP-01: the live API was created with a third, root-only, API-only signing override.
+// A deploy keeps every host override from the API's config_files label, passed with -f in order.
+const SIGNING_OVERRIDE = "services:\n  api:\n    environment:\n      SKILL_REGISTRY_PRIVATE_KEY: synthetic-not-a-key\n";
+function hostOverride(h, name = "host/signing-override.yaml", body = SIGNING_OVERRIDE, mode = 0o600) {
+  const path = join(h.appRoot, name);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, body);
+  chmodSync(path, mode);
+  return path;
+}
+function composeCalls(calls) {
+  return calls.split("\n").filter((line) => line.startsWith("docker compose "));
+}
+function assertOverridesKept(result, extras) {
+  const tail = extras.map((path) => `-f ${path}`).join(" ");
+  const calls = composeCalls(result.calls).filter((line) => line.includes("compose.digest-override.yaml"));
+  assert.ok(calls.some((line) => line.includes(" up -d --no-deps api ui")), "cutover ran");
+  assert.ok(calls.some((line) => line.includes(" run --rm --no-deps api")), "migration ran");
+  assert.ok(calls.some((line) => line.includes(" config --images")), "prepull listed images");
+  assert.ok(calls.some((line) => line.includes(" exec -T postgres ")), "backup ran");
+  for (const line of calls) {
+    assert.ok(line.includes(`/compose.digest-override.yaml ${tail} `), `every compose call keeps the overrides in order: ${line}`);
+  }
+}
+
+test("deploy keeps the API's host signing override on every compose call and prints only the count", () =>
+  withHarness((h) => {
+    const signing = hostOverride(h);
+    const result = runRemote(h, { FAKE_API_EXTRA_FILES: signing });
+    assert.equal(result.status, 0, result.stderr);
+    assertOverridesKept(result, [signing]);
+    assert.equal(readFileSync(join(h.state, "applied-extra-files"), "utf8"), signing + "\n");
+    assert.match(result.stdout, /^deploy-platform: api_compose_files=3$/m);
+    assert.ok(!result.stdout.includes("host/") && !result.stderr.includes("host/"), "override path never printed");
+    assert.ok(!result.stdout.includes("synthetic-not-a-key") && !result.stderr.includes("synthetic-not-a-key"));
+  }));
+
+test("deploy without host overrides keeps the historical two-file compose calls", () =>
+  withHarness((h) => {
+    const result = runRemote(h);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /^deploy-platform: api_compose_files=2$/m);
+    assert.equal(readFileSync(join(h.state, "applied-extra-files"), "utf8"), "\n");
+    for (const line of composeCalls(result.calls).filter((l) => l.includes("compose.digest-override.yaml"))) {
+      assert.equal((line.match(/ -f /g) ?? []).length, 2, line);
+    }
+  }));
+
+test("deploy keeps several host overrides in their recorded order, and a UI already carrying them", () =>
+  withHarness((h) => {
+    const second = hostOverride(h, "host/b-later.yml", "services:\n  api:\n    environment:\n      SECOND: x\n", 0o644);
+    const first = hostOverride(h, "host/z-first.yaml");
+    const extras = `${first},${second}`;
+    const result = runRemote(h, { FAKE_API_EXTRA_FILES: extras, FAKE_UI_EXTRA_FILES: extras });
+    assert.equal(result.status, 0, result.stderr);
+    assertOverridesKept(result, [first, second]);
+    assert.match(result.stdout, /^deploy-platform: api_compose_files=4$/m);
+  }));
+
+test("a rollback after failed target health recreates with the same host overrides", () =>
+  withHarness((h) => {
+    const signing = hostOverride(h);
+    const result = runRemote(h, { FAKE_API_EXTRA_FILES: signing, FAIL_TARGET_HEALTH: "1" });
+    assert.notEqual(result.status, 0);
+    const ups = readFileSync(join(h.state, "applied-extra-files"), "utf8").trim().split("\n");
+    assert.ok(ups.length >= 2, "cutover and rollback both recreated");
+    assert.deepEqual([...new Set(ups)], [signing]);
+    assertOverridesKept(result, [signing]);
+  }));
+
+for (const [name, setup] of [
+  ["a UI with different overrides", (h) => {
+    const a = hostOverride(h, "host/a.yaml"); const b = hostOverride(h, "host/b.yaml");
+    return { FAKE_API_EXTRA_FILES: a, FAKE_UI_EXTRA_FILES: b };
+  }],
+  ["a UI with overrides the API lacks", (h) => ({ FAKE_UI_EXTRA_FILES: hostOverride(h) })],
+  ["a missing override", (h) => ({ FAKE_API_EXTRA_FILES: join(h.appRoot, "host/missing.yaml") })],
+  ["an override outside the app root", (h) => {
+    const path = join(h.root, "elsewhere.yaml"); writeFileSync(path, SIGNING_OVERRIDE); chmodSync(path, 0o600);
+    return { FAKE_API_EXTRA_FILES: path };
+  }],
+  ["an override inside a release directory", (h) => ({
+    FAKE_API_EXTRA_FILES: hostOverride(h, `releases/${PREVIOUS_RELEASE}/extra.yaml`) })],
+  ["a symlinked override", (h) => {
+    const real = hostOverride(h, "host/real.yaml");
+    const link = join(h.appRoot, "host/link.yaml"); symlinkSync(real, link);
+    return { FAKE_API_EXTRA_FILES: link };
+  }],
+  ["an override below a symlinked directory", (h) => {
+    hostOverride(h, "host/real.yaml");
+    symlinkSync(join(h.appRoot, "host"), join(h.appRoot, "linked"));
+    return { FAKE_API_EXTRA_FILES: join(h.appRoot, "linked/real.yaml") };
+  }],
+  ["a group-writable override", (h) => ({ FAKE_API_EXTRA_FILES: hostOverride(h, undefined, undefined, 0o620) })],
+  ["an other-writable override", (h) => ({ FAKE_API_EXTRA_FILES: hostOverride(h, undefined, undefined, 0o602) })],
+  ["a directory", (h) => { mkdirSync(join(h.appRoot, "host/dir.yaml"), { recursive: true });
+    return { FAKE_API_EXTRA_FILES: join(h.appRoot, "host/dir.yaml") }; }],
+  ["a duplicate override", (h) => { const p = hostOverride(h); return { FAKE_API_EXTRA_FILES: `${p},${p}` }; }],
+  ["an override that sets an image", (h) => ({ FAKE_API_EXTRA_FILES: hostOverride(h, "host/image.yaml",
+    "services:\n  api:\n    image: ghcr.io/kocakkmustafa/braavolabs/api@sha256:" + "e".repeat(64) + "\n") })],
+  ["an override that mentions DATABASE_URL", (h) => ({ FAKE_API_EXTRA_FILES: hostOverride(h, "host/db.yaml",
+    "services:\n  api:\n    environment:\n      DATABASE_URL: postgresql://synthetic\n") })],
+  ["a non-yaml override", (h) => ({ FAKE_API_EXTRA_FILES: hostOverride(h, "host/override.env") })],
+  ["a traversal path", (h) => { hostOverride(h); return { FAKE_API_EXTRA_FILES: join(h.appRoot, "host") + "/../host/signing-override.yaml" }; }],
+  ["an empty list entry", (h) => ({ FAKE_API_EXTRA_FILES: `${hostOverride(h)},` })],
+  ["seven overrides", (h) => ({ FAKE_API_EXTRA_FILES: Array.from({ length: 7 }, (_, i) => hostOverride(h, `host/o${i}.yaml`)).join(",") })],
+]) test(`host overrides deny ${name} before migration or cutover`, () =>
+  withHarness((h) => {
+    const result = runRemote(h, setup(h));
+    assert.equal(result.status, 66, result.stderr);
+    assert.equal(readFileSync(join(h.state, "migrate-count"), "utf8"), "0");
+    assert.equal(readFileSync(join(h.state, "cutover-count"), "utf8"), "0");
+    assert.doesNotMatch(result.calls, /migrate deploy|up -d --no-deps api ui|curl /);
+    assert.ok(!result.stdout.includes(h.appRoot) && !result.stderr.includes(h.appRoot), "no path printed");
   }));
 
 for (const [name, mutate] of [
@@ -3560,7 +3682,7 @@ test("GHCR publisher and Compose agree on API, UI and worker before and after cu
     assert.equal(target[service], "ghcr.io/kocakkmustafa/braavolabs-private/" + role + "@" + (role === "api" ? API : UI).split("@")[1]);
     assert.ok(deploy.includes("resolve_running_ref aicos-" + service + " ghcr.io/kocakkmustafa/braavolabs/" + role));
   }
-  assert.ok(deploy.includes('test "$config_files" = "$expected_config"'));
+  assert.ok(deploy.includes('"$expected_config") extras=\'\' ;;'));
 });
 
 const good = { release: PREVIOUS_RELEASE, ...prior };

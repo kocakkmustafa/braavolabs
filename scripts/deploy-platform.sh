@@ -155,10 +155,12 @@ prepull_missing_images() {
   if test "${worker_mode:-off}" = on; then
     # The worker image (same digest as the api) must be on the host before the cutover too.
     images="$(timeout -k 10 "$limit" docker compose -p "$COMPOSE_PROJECT" --env-file "$env_file" \
-      -f "$compose_file" -f "$override_file" --profile worker --profile backup config --images)" || return 1
+      -f "$compose_file" -f "$override_file" ${api_override_args[@]+"${api_override_args[@]}"} \
+      --profile worker --profile backup config --images)" || return 1
   else
     images="$(timeout -k 10 "$limit" docker compose -p "$COMPOSE_PROJECT" --env-file "$env_file" \
-      -f "$compose_file" -f "$override_file" --profile backup config --images)" || return 1
+      -f "$compose_file" -f "$override_file" ${api_override_args[@]+"${api_override_args[@]}"} \
+      --profile backup config --images)" || return 1
   fi
   test -n "$(printf '%s\n' "$images" | sed '/^[[:space:]]*$/d')" || return 1
   remaining=$((deadline - SECONDS)); test "$remaining" -gt 0 || return 1
@@ -249,10 +251,10 @@ write_override() {
 compose() {
   if test "${worker_mode:-off}" = on; then
     docker compose -p "$COMPOSE_PROJECT" --env-file "$env_file" \
-      -f "$compose_file" -f "$override_file" --profile worker "$@"
+      -f "$compose_file" -f "$override_file" ${api_override_args[@]+"${api_override_args[@]}"} --profile worker "$@"
   else
     docker compose -p "$COMPOSE_PROJECT" --env-file "$env_file" \
-      -f "$compose_file" -f "$override_file" "$@"
+      -f "$compose_file" -f "$override_file" ${api_override_args[@]+"${api_override_args[@]}"} "$@"
   fi
 }
 
@@ -272,8 +274,47 @@ container_label() {
   docker inspect --format "{{ index .Config.Labels \"$label\" }}" "$container"
 }
 
+# Host overrides the API was created with (BRA-045 signing, EKP-01): Docker records every compose file
+# in the container's config_files label, in order. The release's compose and digest override come
+# first; any later entry is a file the host operator added (e.g. the root-only, API-only signing
+# override). A recreate that drops one would silently remove its settings, so every compose call
+# passes the same extra files with -f, in the same order. Each extra entry must be an existing regular
+# file under $app_root, its own real path (no symlink anywhere below $app_root), owned by root, not
+# group/other-writable, not a duplicate, and must set neither an image (the digest pins stay the
+# release's) nor DATABASE_URL. At most six extras (eight files). Paths and contents are never printed:
+# only the count is. Fills api_override_files / api_override_args; returns 1 on any doubt.
+verify_api_overrides() {
+  local extras="$1" file seen=',' root_real file_real owner_uid=0 found
+  api_override_files=(); api_override_args=()
+  test -n "$extras" || return 0
+  test "${DEPLOY_HERMETIC_TEST:-0}" = 1 && owner_uid="$(id -u)"
+  [[ "$extras" =~ ^[A-Za-z0-9._/,-]+$ ]] || return 1
+  case "$extras" in ,*|*,|*,,*) return 1 ;; esac
+  root_real="$(realpath -- "$app_root")" || return 1
+  IFS=',' read -r -a api_override_files <<< "$extras"
+  test "${#api_override_files[@]}" -ge 1 && test "${#api_override_files[@]}" -le 6 || return 1
+  for file in "${api_override_files[@]}"; do
+    case "$file" in "$app_root"/*) ;; *) return 1 ;; esac
+    case "$file" in *//*|*/./*|*/../*|*/.|*/..) return 1 ;; esac
+    case "$file" in "$app_root"/releases/*) return 1 ;; esac
+    [[ "${file#"$app_root"/}" =~ ^[A-Za-z0-9._/-]+\.ya?ml$ ]] || return 1
+    test "$file" != "$compose_file" && test "$file" != "$override_file" || return 1
+    case "$seen" in *",$file,"*) return 1 ;; esac
+    seen="$seen$file,"
+    test -f "$file" && test ! -L "$file" || return 1
+    found="$(find "$file" -maxdepth 0 -type f -user "$owner_uid" ! -perm -020 ! -perm -002 -print 2>/dev/null)" || return 1
+    test "$found" = "$file" || return 1
+    file_real="$(realpath -- "$file")" || return 1
+    test "$file_real" = "$root_real${file#"$app_root"}" || return 1
+    ! grep -Eq '^[[:space:]]*image[[:space:]]*:' "$file" 2>/dev/null || return 1
+    ! grep -q 'DATABASE_URL' "$file" 2>/dev/null || return 1
+    api_override_args+=(-f "$file")
+  done
+}
+
 verify_compose_identity() {
   local container expected_service config_files working_dir relative identity_release=''
+  local api_extras='' ui_extras='' extras
   local identity_root expected_config expected_work journal releases_real identity_real
   local journal_release journal_state journal_result journal_api journal_ui
   local journal_previous_api journal_previous_ui
@@ -314,17 +355,28 @@ verify_compose_identity() {
     identity_root="$app_root/releases/$identity_release"
     expected_config="$identity_root/input/ENV/compose.prod.yaml,$identity_root/compose.digest-override.yaml"
     expected_work="$identity_root/input/ENV"
-    test "$config_files" = "$expected_config" || return 1
+    # The release pair first, then (API only, or the UI after a deploy that already carried them)
+    # the host overrides; verify_api_overrides checks those after the loop.
+    case "$config_files" in
+      "$expected_config") extras='' ;;
+      "$expected_config",*) extras="${config_files#"$expected_config",}" ;;
+      *) return 1 ;;
+    esac
+    if test "$container" = aicos-api; then api_extras="$extras"; else ui_extras="$extras"; fi
     test "$working_dir" = "$expected_work" || return 1
   done
 
   test -n "$identity_release" || return 1
+  # The UI never has overrides of its own: none, or exactly the API's (a compose up of api and ui
+  # labels both with the same file list).
+  test -z "$ui_extras" || test "$ui_extras" = "$api_extras" || return 1
   releases_real="$(realpath -- "$app_root/releases")" || return 1
   identity_real="$(realpath -- "$identity_root")" || return 1
   test "$identity_real" = "$releases_real/$identity_release" || return 1
   test "$(realpath -- "$identity_root/input/ENV/compose.prod.yaml")" = "$identity_real/input/ENV/compose.prod.yaml" || return 1
   test "$(realpath -- "$identity_root/compose.digest-override.yaml")" = "$identity_real/compose.digest-override.yaml" || return 1
   test "$(realpath -- "$identity_root/input/ENV")" = "$identity_real/input/ENV" || return 1
+  verify_api_overrides "$api_extras" || return 1
 
   journal="$identity_root/release.json"
   test -f "$journal" && test ! -L "$journal" || return 1
@@ -1208,7 +1260,7 @@ predeploy_backup() {
   # `timeout -k 10 660` so a hung docker client cannot hold the deploy lock.
   reason=''
   timeout -k 10 660 docker compose -p "$COMPOSE_PROJECT" --env-file "$env_file" \
-    -f "$compose_file" -f "$override_file" \
+    -f "$compose_file" -f "$override_file" ${api_override_args[@]+"${api_override_args[@]}"} \
     exec -T postgres timeout 600 pg_dump --no-owner --no-acl -U aicos -d aicos_prod </dev/null 2>/dev/null |
     gzip 2>/dev/null > "$part" 2>/dev/null || { rcs=("${PIPESTATUS[@]}"); reason=dump; }
   if test -n "$reason"; then
@@ -1271,6 +1323,7 @@ remote_main() {
   flock -n 9 || exit "$EXIT_LOCK"
   test -f "$env_file" || exit "$EXIT_REMOTE"
   previous_worker=''; previous_worker_container=''; health_worker=0; worker_stale=0
+  api_override_files=(); api_override_args=()
   resolve_worker_mode || exit "$EXIT_REMOTE"
   if test "$worker_mode" = on; then health_worker=1; fi
   install -d -m 0700 "$release_root" "$journal_dir"
@@ -1310,6 +1363,7 @@ remote_main() {
   previous_ui_container="$(docker inspect --format '{{.Id}}' aicos-ui)" || exit "$EXIT_REMOTE"
   is_digest_ref "$active_api" && is_digest_ref "$active_ui" || exit "$EXIT_ROLLBACK"
   verify_compose_identity || exit "$EXIT_REMOTE"
+  printf 'deploy-platform: api_compose_files=%s\n' "$((2 + ${#api_override_files[@]}))"
   if test "$worker_mode" = on; then
     # What the worker runs now (empty when there is no worker container yet): the rollback target.
     if previous_worker_container="$(docker inspect --format '{{.Id}}' aicos-worker 2>/dev/null)"; then
