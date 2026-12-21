@@ -22,7 +22,7 @@ import { tenantTx } from "../../lib/db";
 export const HEALTH_FLAG = "EXTERNAL_AUTOMATION_HEALTH";
 export const healthEnabled = (): boolean => process.env[HEALTH_FLAG] === "true";
 
-/** Server default delay threshold; per-connection storage needs a schema column. */
+/** Server default delay threshold (a connection may set its own: late_after_sec). */
 export const DEFAULT_LATE_AFTER_SEC = 24 * 3600;
 export const MIN_LATE_AFTER_SEC = 5 * 60;
 export const MAX_LATE_AFTER_SEC = 30 * 24 * 3600;
@@ -39,24 +39,34 @@ export type RunCost =
 
 export interface ThresholdInfo {
   seconds: number;
-  source: "server_default" | "env";
+  source: "server_default" | "env" | "connection";
 }
 
+/** A stored per-connection threshold is used only when it is an integer inside the bounds (the column CHECK). */
+const connectionThreshold = (v: number | null | undefined): number | null =>
+  typeof v === "number" && Number.isInteger(v) && v >= MIN_LATE_AFTER_SEC && v <= MAX_LATE_AFTER_SEC ? v : null;
+
 /**
- * Threshold from EXTERNAL_HEALTH_LATE_AFTER_SEC (else 24 h), bounded, and never
- * shorter than two poll intervals so a normal poll gap cannot read as LATE.
+ * Threshold: the connection's own late_after_sec when set, else
+ * EXTERNAL_HEALTH_LATE_AFTER_SEC, else 24 h; bounded, and never shorter than two
+ * poll intervals so a normal poll gap cannot read as LATE.
  */
-export function lateThreshold(pollIntervalSec: number, env: NodeJS.ProcessEnv = process.env): ThresholdInfo {
+export function lateThreshold(
+  pollIntervalSec: number,
+  env: NodeJS.ProcessEnv = process.env,
+  connectionLateAfterSec: number | null = null,
+): ThresholdInfo {
+  const own = connectionThreshold(connectionLateAfterSec);
   const raw = env.EXTERNAL_HEALTH_LATE_AFTER_SEC;
   // Digits only; a value too large to represent is clamped to the maximum below.
   const digits = raw != null && /^\d+$/.test(raw.trim());
   const configured = digits ? Math.min(Number(raw!.trim()), MAX_LATE_AFTER_SEC) : null;
-  const base = configured ?? DEFAULT_LATE_AFTER_SEC;
+  const base = own ?? configured ?? DEFAULT_LATE_AFTER_SEC;
   const bounded = Math.min(MAX_LATE_AFTER_SEC, Math.max(MIN_LATE_AFTER_SEC, base));
   const interval = Number.isFinite(pollIntervalSec) && pollIntervalSec > 0 ? pollIntervalSec : 0;
   return {
     seconds: Math.min(MAX_LATE_AFTER_SEC, Math.max(bounded, 2 * interval)),
-    source: configured == null ? "server_default" : "env",
+    source: own != null ? "connection" : configured == null ? "server_default" : "env",
   };
 }
 
@@ -172,6 +182,8 @@ export interface ConnectionForHealth {
   pollIntervalSec: number;
   lastPolledAt: Date | null;
   lastError: string | null;
+  /** Per-connection delay threshold in seconds; null = server default. */
+  lateAfterSec?: number | null;
 }
 
 export interface ConnectionHealth {
@@ -211,7 +223,7 @@ export function buildHealth(args: {
   env?: NodeJS.ProcessEnv;
 }): ConnectionHealth {
   const { conn, now } = args;
-  const threshold = lateThreshold(conn.pollIntervalSec, args.env);
+  const threshold = lateThreshold(conn.pollIntervalSec, args.env ?? process.env, conn.lateAfterSec ?? null);
   // Defensive: the query already excludes future times beyond the skew.
   const success =
     args.lastSuccess && args.lastSuccess.at.getTime() <= now.getTime() + FUTURE_SKEW_MS
@@ -256,17 +268,23 @@ export function buildHealth(args: {
 const CANDIDATES = 5;
 
 /**
- * A provider time is evidence only if it is not later than our own last write of
- * that mirrored row (plus skew). Limit: the poller re-upserts the provider's newest
- * runs on every poll, so updatedAt is the last re-read, not the first time we saw
- * the run finished. This rejects a future time while the row is written and after
- * the provider stops returning it, but a provider clock that runs consistently
- * ahead (e.g. local time without a zone) still shows a success up to that offset
- * too young. A server-written "finish first observed" column closes this
- * (OTO-01-schema-request.md item 3).
+ * A provider time is evidence only if we could have seen it. When the poller
+ * recorded `finishedObservedAt` (server time of the first poll that saw this
+ * run finished, set once) the time must not be later than that plus skew, so a
+ * provider clock running ahead cannot make a success look younger than it is.
+ * A provider whose clock runs more than the skew ahead (e.g. local time
+ * without a zone read as UTC) therefore shows no success instead of a too young
+ * one: the honest answer when its times cannot be trusted. A finished row
+ * without it (a legacy row the poller no longer re-reads) falls back to our last
+ * write of the row (updatedAt): weaker, because the poller re-upserts the newest
+ * runs on every poll, but it still rejects a time we cannot have seen. A legacy
+ * row the poller still re-reads is stamped at its first poll after deploy, which
+ * bounds it no better than that poll's time. A start time
+ * (basis "started", no finish reported) has no observation column: updatedAt.
  */
-export function observed(time: Date | null, rowUpdatedAt: Date): time is Date {
-  return time != null && time.getTime() <= rowUpdatedAt.getTime() + FUTURE_SKEW_MS;
+export function observed(time: Date | null, rowUpdatedAt: Date, observedAt: Date | null = null): time is Date {
+  const seen = observedAt ?? rowUpdatedAt;
+  return time != null && time.getTime() <= seen.getTime() + FUTURE_SKEW_MS;
 }
 
 /** Read the mirrored runs of one already-scoped connection and build its health. */
@@ -274,7 +292,7 @@ export async function connectionHealth(conn: ConnectionForHealth, now = new Date
   const latest = new Date(now.getTime() + FUTURE_SKEW_MS);
   const since = new Date(now.getTime() - COST_WINDOW_DAYS * 24 * 3600 * 1000);
   const scope = { connectionId: conn.id, connection: { tenantId: conn.tenantId } };
-  const evidence = { externalId: true, workflowName: true, startedAt: true, finishedAt: true, updatedAt: true, raw: true } as const;
+  const evidence = { externalId: true, workflowName: true, startedAt: true, finishedAt: true, finishedObservedAt: true, updatedAt: true, raw: true } as const;
   // One tenant transaction, queries in sequence: one pooled connection per request,
   // one snapshot (RepeatableRead) so a concurrent poll cannot hide the newest run.
   const { finished, startedOnly, failures, windowRows } = await tenantTx(async (tx) => ({
@@ -294,7 +312,7 @@ export async function connectionHealth(conn: ConnectionForHealth, now = new Date
       where: { ...scope, status: "FAILED", finishedAt: { not: null, lte: latest } },
       orderBy: [{ finishedAt: "desc" }, { id: "desc" }],
       take: CANDIDATES,
-      select: { finishedAt: true, updatedAt: true },
+      select: { finishedAt: true, finishedObservedAt: true, updatedAt: true },
     }),
     windowRows: await tx.externalRun.findMany({
       where: { ...scope, OR: [{ startedAt: { gte: since, lte: latest } }, { finishedAt: { gte: since, lte: latest } }] },
@@ -306,7 +324,7 @@ export async function connectionHealth(conn: ConnectionForHealth, now = new Date
   const pick = (rows: typeof finished, basis: SuccessBasis): RunEvidence | null => {
     for (const r of rows) {
       const at = basis === "finished" ? r.finishedAt : r.startedAt;
-      if (observed(at, r.updatedAt)) {
+      if (observed(at, r.updatedAt, basis === "finished" ? r.finishedObservedAt : null)) {
         return { externalId: r.externalId, workflowName: r.workflowName, at, basis, raw: r.raw };
       }
     }
@@ -319,7 +337,7 @@ export async function connectionHealth(conn: ConnectionForHealth, now = new Date
   return buildHealth({
     conn,
     lastSuccess,
-    lastFailureAt: failures.find((f) => observed(f.finishedAt, f.updatedAt))?.finishedAt ?? null,
+    lastFailureAt: failures.find((f) => observed(f.finishedAt, f.updatedAt, f.finishedObservedAt))?.finishedAt ?? null,
     costRows: truncated ? windowRows.slice(0, COST_WINDOW_MAX_RUNS) : windowRows,
     costTruncated: truncated,
     now,

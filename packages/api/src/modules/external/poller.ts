@@ -143,11 +143,37 @@ async function pollConnectionImpl(conn: PollableConnection): Promise<void> {
   }
 }
 
-async function upsertExternalRun(connectionId: string, ex: NormalizedExecution): Promise<void> {
-  const startedAt = ex.startedAt ? new Date(ex.startedAt) : null;
-  const finishedAt = ex.finishedAt ? new Date(ex.finishedAt) : null;
+const TERMINAL = new Set(["COMPLETED", "FAILED", "CANCELLED"]);
+
+/**
+ * Mirror one provider execution. `finishedObservedAt` (OTO-01) is OUR server time
+ * of the first poll that saw this run in a final state with its current finish
+ * time; never taken from the provider. Kept while later polls report the same
+ * final finish time; cleared when the run is not final (e.g. an n8n run waiting
+ * with a stop time) and re-stamped when the provider reports a different finish
+ * time, so a run that really finishes later is judged against when we saw that.
+ * Health uses it so a provider clock running ahead cannot make a success look
+ * younger than it is. A run mirrored before this column existed is stamped at
+ * the first poll after deploy that still returns it (not its true first sighting).
+ */
+export async function upsertExternalRun(connectionId: string, ex: NormalizedExecution, now = new Date()): Promise<void> {
+  // An unparseable provider time is no time (never a stamp of our own).
+  const time = (v?: string) => {
+    const d = v ? new Date(v) : null;
+    return d && !Number.isNaN(d.getTime()) ? d : null;
+  };
+  const startedAt = time(ex.startedAt);
+  const finishedAt = time(ex.finishedAt);
+  const where = { connectionId_externalId: { connectionId, externalId: ex.externalId } };
+  const final = finishedAt != null && TERMINAL.has(ex.status);
+  const prev = final
+    ? await prisma.externalRun.findUnique({ where, select: { finishedAt: true, finishedObservedAt: true } })
+    : null;
+  const kept = prev?.finishedObservedAt && prev.finishedAt?.getTime() === finishedAt!.getTime()
+    ? prev.finishedObservedAt : null;
+  const finishedObservedAt = final ? kept ?? now : null;
   await prisma.externalRun.upsert({
-    where: { connectionId_externalId: { connectionId, externalId: ex.externalId } },
+    where,
     create: {
       connectionId,
       externalId: ex.externalId,
@@ -155,12 +181,14 @@ async function upsertExternalRun(connectionId: string, ex: NormalizedExecution):
       status: ex.status,
       startedAt,
       finishedAt,
+      finishedObservedAt,
       raw: (ex.raw ?? undefined) as any,
     },
     update: {
       status: ex.status,
       workflowName: ex.workflowName ?? null,
       finishedAt,
+      finishedObservedAt,
       raw: (ex.raw ?? undefined) as any,
     },
   });
