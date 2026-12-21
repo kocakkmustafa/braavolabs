@@ -45,7 +45,7 @@ test("workflow: dispatch only, approved_sha, modes check|apply|rollback, main on
   const secrets = [...new Set([...WORKFLOW.matchAll(/secrets\.([A-Z_]+)/g)].map((m) => m[1]))].sort();
   assert.deepEqual(secrets, ["LIGHTSAIL_HOST", "LIGHTSAIL_KNOWN_HOSTS", "LIGHTSAIL_SSH_KEY", "LIGHTSAIL_USER"]);
   assert.equal([...WORKFLOW.matchAll(/^\s+ssh "\$\{ssh_args\[@\]\}"/gm)].length, 1);
-  assert.doesNotMatch(WORKFLOW, /CUTOVER_HERMETIC_ROOT/, "the workflow never sets the test root");
+  assert.doesNotMatch(WORKFLOW, /CUTOVER_HERMETIC_ROOT|CUTOVER_TEST_ROOT_UID/, "the workflow never sets the test root or its fake root uid");
   assert.doesNotMatch(WORKFLOW, /PASSWORD|RUNTIME_DATABASE_URL=/, "no secret value is built on the runner");
 });
 
@@ -120,6 +120,9 @@ before(async () => {
   writeFileSync(join(root, "releases/previous-good.json"), `{"release":"${RELEASE}","previousRelease":"${"b".repeat(40)}"}\n`);
   writeFileSync(join(root, `releases/${RELEASE}/input/ENV/compose.prod.yaml`), "services:\n  api:\n    environment:\n      DATABASE_URL: ${RUNTIME_DATABASE_URL:-postgresql://aicos:x@postgres:5432/aicos_prod}\n");
   writeFileSync(join(root, `releases/${RELEASE}/compose.digest-override.yaml`), "services: {}\n");
+  // explicit modes: the script refuses group/other-writable release files and directories, whatever the local umask
+  chmodSync(join(root, `releases/${RELEASE}`), 0o755);
+  for (const f of ["input/ENV/compose.prod.yaml", "compose.digest-override.yaml"]) chmodSync(join(root, `releases/${RELEASE}/${f}`), 0o644);
 
   binDir = join(tmp, "bin"); mkdirSync(binDir);
   // the api container's config_files label: $FAKE_ROOT/config-files when a test sets it, else the release's two files
@@ -406,7 +409,7 @@ test("real PG: unsafe config_files labels are refused before any write", SKIP, (
 
 // Production: "root" is uid 0 and the release files are written by the ssh deploy user. Here the test user plays the
 // deploy user and CUTOVER_TEST_ROOT_UID names a different uid as "root", so the two owners are told apart.
-test("real PG: release files owned by the deploy user (release directory owner) pass; host overrides still need root", SKIP, () => {
+test("real PG: release files owned by the deploy user pass; host overrides still need root; unsafe release files and directory refused", SKIP, () => {
   const fakeRoot = { CUTOVER_TEST_ROOT_UID: String(process.getuid() === 1 ? 2 : 1) };
   const relCompose = join(root, `releases/${RELEASE}/input/ENV/compose.prod.yaml`);
   const extra = join(root, "app/compose.signing-override.yaml");
@@ -430,17 +433,30 @@ test("real PG: release files owned by the deploy user (release directory owner) 
     assert.equal(r.get("not_run_reason"), "api-config-file-not-owner-safe");
     assert.equal(r.get("api_config_file_index"), "1");
     chmodSync(relCompose, 0o644);
-    chmodSync(join(root, `releases/${RELEASE}`), 0o757);
+    const relOverride = join(root, `releases/${RELEASE}/compose.digest-override.yaml`);
+    const realOverride = join(root, "app/digest-real.yaml");
+    writeFileSync(realOverride, readFileSync(relOverride)); rmSync(relOverride); symlinkSync(realOverride, relOverride);
     r = run("check", fakeRoot);
     assert.equal(r.status, 10, r.stdout);
-    assert.equal(r.get("not_run_reason"), "release-dir-owner");
+    assert.equal(r.get("not_run_reason"), "api-config-file-not-owner-safe", "a symlinked release file is refused");
+    assert.equal(r.get("api_config_file_index"), "2");
+    rmSync(relOverride); writeFileSync(relOverride, readFileSync(realOverride)); rmSync(realOverride);
+    for (const mode of [0o757, 0o775]) {
+      chmodSync(join(root, `releases/${RELEASE}`), mode);
+      r = run("check", fakeRoot);
+      assert.equal(r.status, 10, r.stdout);
+      assert.equal(r.get("not_run_reason"), "release-dir-owner", mode.toString(8));
+    }
     chmodSync(join(root, `releases/${RELEASE}`), 0o755);
     r = run("check", { CUTOVER_TEST_ROOT_UID: "x1" });
     assert.equal(r.status, 10, r.stdout);
     assert.equal(r.stdout, "result=NOT-RUN\n");
+    r = run("check", { CUTOVER_HERMETIC_ROOT: "/tmp/../opt/braavolabs" });
+    assert.equal(r.status, 10, r.stdout);
+    assert.equal(r.stdout, "result=NOT-RUN\n", "a test root with .. is refused");
   } finally {
     chmodSync(relCompose, 0o644); chmodSync(join(root, `releases/${RELEASE}`), 0o755);
-    for (const f of ["config-files", "app/compose.signing-override.yaml"]) rmSync(join(root, f), { force: true });
+    for (const f of ["config-files", "app/compose.signing-override.yaml", "app/digest-real.yaml"]) rmSync(join(root, f), { force: true });
   }
   assert.equal(role(), "false/false");
   assert.equal(readFileSync(envFile, "utf8"), ENV_BASE);

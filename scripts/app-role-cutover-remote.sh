@@ -46,7 +46,7 @@ readonly LIVE_DB="aicos_prod"
 # apart). DEPLOY_UID: the ssh user running this script (it deploys the releases, so it may own their files).
 DEPLOY_UID="$(id -u)"
 if [[ -n "${CUTOVER_HERMETIC_ROOT:-}" ]]; then
-  [[ "$CUTOVER_HERMETIC_ROOT" =~ ^/(tmp|private/tmp|private/var/folders|var/folders)/[A-Za-z0-9._/-]+$ ]] || { printf 'result=NOT-RUN\n'; exit 10; }
+  [[ "$CUTOVER_HERMETIC_ROOT" =~ ^/(tmp|private/tmp|private/var/folders|var/folders)/[A-Za-z0-9._/-]+$ && "$CUTOVER_HERMETIC_ROOT" != *..* ]] || { printf 'result=NOT-RUN\n'; exit 10; }
   APP_ROOT="$CUTOVER_HERMETIC_ROOT"; HEALTH_WAIT_S=10; WATCH_S=1; FILE_OWNER_UID="${CUTOVER_TEST_ROOT_UID:-$DEPLOY_UID}"
 else
   APP_ROOT="/opt/braavolabs"; HEALTH_WAIT_S=180; WATCH_S=60; FILE_OWNER_UID=0
@@ -141,8 +141,10 @@ sudo -n test -f "$COMPOSE_FILE" </dev/null && sudo -n test -f "$OVERRIDE_FILE" <
 # config_files label, in order): the release's compose and digest override first, then any later override the host added
 # (e.g. the protected API-only signing override). Every entry must be an existing regular file (not a symlink) under
 # APP_ROOT, its real path, not group/other-writable. The release's own two files (entries 1-2) may be owned by root or by
-# the owner of the release directory, which itself must be root or the deploy user (the deploy writes those files);
-# every later host override must be owned by root and must not set DATABASE_URL. A refused entry prints its 1-based
+# the deploy user: scripts/deploy-platform.sh creates releases/<sha> as root, moves the deploy user's rsynced input/
+# (compose.prod.yaml stays the deploy user's) into it and writes the digest override as root. The release directory
+# itself must be owned by root or the deploy user and not group/other-writable. Every later host override must be owned
+# by root and must not set DATABASE_URL. A refused entry prints its 1-based
 # index (api_config_file_index) only; paths are never printed.
 [[ "$(dk inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$API_CT" || true)" == "$COMPOSE_PROJECT" ]] || not_run "api-not-in-project"
 [[ "$(dk inspect -f '{{index .Config.Labels "com.docker.compose.service"}}' "$API_CT" || true)" == api ]] || not_run "api-not-api-service"
@@ -153,11 +155,9 @@ IFS=',' read -r -a COMPOSE_FILES <<< "$config_label"
 (( ${#COMPOSE_FILES[@]} >= 2 && ${#COMPOSE_FILES[@]} <= 8 )) || not_run "api-config-files-count"
 [[ "${COMPOSE_FILES[0]}" == "$COMPOSE_FILE" && "${COMPOSE_FILES[1]}" == "$OVERRIDE_FILE" ]] || not_run "api-config-files-differ"
 RELEASE_DIR="$APP_ROOT/releases/$release"
-release_dir_owned_by() { [[ "$(sudo -n find "$RELEASE_DIR" -maxdepth 0 -type d -user "$1" ! -perm -002 -print 2>/dev/null </dev/null || true)" == "$RELEASE_DIR" ]]; }
-if release_dir_owned_by "$FILE_OWNER_UID"; then RELEASE_OWNER_UID="$FILE_OWNER_UID"
-elif release_dir_owned_by "$DEPLOY_UID"; then RELEASE_OWNER_UID="$DEPLOY_UID"
-else not_run "release-dir-owner"; fi
-readonly RELEASE_DIR RELEASE_OWNER_UID
+release_dir_owned_by() { [[ "$(sudo -n find "$RELEASE_DIR" -maxdepth 0 -type d -user "$1" ! -perm -020 ! -perm -002 -print 2>/dev/null </dev/null || true)" == "$RELEASE_DIR" ]]; }
+release_dir_owned_by "$FILE_OWNER_UID" || release_dir_owned_by "$DEPLOY_UID" || not_run "release-dir-owner"
+readonly RELEASE_DIR
 # owned by $2 (or by $3 when given), a regular file (find -P never follows the named path), not group/other-writable
 file_owned_safely() {
   local who=(-user "$2"); [[ -n "${3:-}" && "$3" != "$2" ]] && who=(\( -user "$2" -o -user "$3" \))
@@ -172,7 +172,7 @@ for i in "${!COMPOSE_FILES[@]}"; do
   [[ "$seen" != *",$f,"* ]] || entry_refused "api-config-file-duplicate"
   seen="$seen$f,"
   if (( i < 2 )); then
-    file_owned_safely "$f" "$FILE_OWNER_UID" "$RELEASE_OWNER_UID" || entry_refused "api-config-file-not-owner-safe"
+    file_owned_safely "$f" "$FILE_OWNER_UID" "$DEPLOY_UID" || entry_refused "api-config-file-not-owner-safe"
   else
     file_owned_safely "$f" "$FILE_OWNER_UID" || entry_refused "api-config-file-not-root-owned"
   fi
