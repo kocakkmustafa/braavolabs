@@ -288,7 +288,7 @@ api.use("/marketplace", marketplaceRouter);
 api.use("/bench/compare", benchCompareRouter);
 // Community skill registry: signed, reviewed SKILL.md packages and a revocation list.
 api.use("/skills", skillsRegistryRouter);
-// BRA-483 ENT-03: trusted skill install issuer. 404 while SKILL_INSTALL_AUTHORITY is off or no approval store is configured.
+// BRA-483 ENT-03: trusted skill install issuer. 404 while SKILL_INSTALL_AUTHORITY is off.
 api.use("/skill-install/v1", skillInstallRouter());
 // Public Braavolabs Bench leaderboard.
 api.use("/bench", benchRouter);

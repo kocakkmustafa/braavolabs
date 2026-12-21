@@ -18,11 +18,12 @@ vi.mock("../../skills-registry/skills.router", () => ({
 }));
 vi.mock("../../../middleware/rateLimit", () => ({ rateLimit: () => (_q: unknown, _r: unknown, n: () => void) => n() }));
 
-const { skillInstallRouter } = await import("../router");
+const { prismaSkillInstallDeps, skillInstallRouter } = await import("../router");
+const { prismaSkillInstallStore } = await import("../prisma-store");
 const { world } = await import("./fixture");
 
 let w = world();
-let deps: typeof w.deps | null = w.deps;
+let deps = w.deps;
 let server: Server;
 let base = "";
 
@@ -33,6 +34,7 @@ beforeAll(() => {
     "/s",
     skillInstallRouter(() => deps),
   );
+  app.use("/boot", skillInstallRouter());
   server = app.listen(0);
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/s`;
 });
@@ -60,12 +62,20 @@ describe("skill install router", () => {
     expect((await post("/decisions", w.request())).status).toBe(404);
   });
 
-  it("is 404 while no approval store is configured", async () => {
+  it("as mounted at boot: 404 while the flag is off, wired to the database store when it is on", async () => {
+    const send = (path: string, user: string) =>
+      fetch(base.replace(/\/s$/, "/boot") + path, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-test-user": user },
+        body: "{}",
+      });
+    expect((await send("/decisions", "a")).status).toBe(404);
+    expect((await send("/consume", "a")).status).toBe(404);
     process.env.SKILL_INSTALL_AUTHORITY = "true";
-    deps = null;
-    expect((await post("/decisions", w.request())).status).toBe(404);
-    expect((await post("/consume", {})).status).toBe(404);
-    expect((await post("/decisions", w.request(), "nobody")).status).toBe(404);
+    expect((await send("/decisions", "nobody")).status).toBe(401);
+    expect((await send("/decisions", "a")).status).toBe(409);
+    expect((await send("/consume", "a")).status).toBe(409);
+    expect(prismaSkillInstallDeps().store).toBe(prismaSkillInstallStore);
   });
 
   it("refuses with the same 409 when the revocation list is unavailable", async () => {
