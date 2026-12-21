@@ -134,3 +134,19 @@ It records who asked. It never cancels, retires or resumes a run, and the
 legacy relay kill neither waits for nor depends on it. Missing: the mobile
 signer and route that submit the envelope, and host-side confirmation that the
 stop took effect (H/L).
+
+## MOB-12 Watch decisions (BRA-435)
+
+Keep OFF (`WATCH_DECISIONS`). After migration 20261221100300_watch_decisions run, as owner and
+in this order: `pairing-role-setup.sql`, `paired-delivery-grants.sql` (EXECUTE on
+`consume_watch_grant`), then `watch-decision-grants.sql` (Watch table privileges). The pairing
+executor refuses to start if `aicos_pairing` holds more than those privileges, and with the flag
+ON it also refuses to start without them. Routes live under `/api/v1/watch-decisions/v1` (phone
+side: access token plus pairing handle). A recorded Watch decision does NOT decide the approval
+yet: receipts say `committed: false` until a definer that applies it exists (follow-up schema
+request). Prerequisites as above: exact actions, paired outbox, paired phone decisions (the
+routes 404 without them). Grant issue and decide re-check the phone decision's live
+prerequisites (company member who may decide, both pairing sessions live, pending approval of a
+waiting run). Known gap before any apply: Watch enrolment is authorised by the phone's access
+token and pairing handle only; it carries no phone-key signature and no Watch proof of
+possession (no client contract yet), so a stolen token and handle could enrol a foreign key.
