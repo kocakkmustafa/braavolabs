@@ -34,6 +34,7 @@ import { executorRouter } from "./modules/run/executor.router";
 import { jobsRouter } from "./modules/jobs/router";
 import { handoffRouter } from "./modules/run/handoff.router";
 import { approvalRouter } from "./modules/approval/router";
+import { approvalFrameRouter } from "./modules/agent/approval-frame-router"; // BIL-05
 import { memoryRouter } from "./modules/memory/router";
 import { knowledgeSelectionHttpRouter, startKnowledgeSelectionSweep } from "./modules/memory/knowledge-selection-host";
 import { draftRouter } from "./modules/draft/router";
@@ -297,6 +298,7 @@ api.use("/jobs", jobsRouter);
 // takeover" surface for the CLI/panel.
 api.use("/handoffs", handoffRouter);
 api.use("/approvals", approvalRouter);
+api.use("/approval-frames/v1", approvalFrameRouter()); // BIL-05: 404 unless APPROVAL_FRAMES (OFF)
 // BRA-532 (SOH-11): trusted document selection bridge, 404 while KNOWLEDGE_SELECTION is off.
 api.use("/memory", knowledgeSelectionHttpRouter());
 api.use("/memory", memoryRouter);
