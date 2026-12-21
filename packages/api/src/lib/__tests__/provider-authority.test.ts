@@ -29,6 +29,8 @@ function fakeTx(over: { step?: unknown; credential?: unknown; runCost?: number; 
     activityLog: { findMany: vi.fn(async () => over.tools ?? []) },
     spendHold: { aggregate: vi.fn(async () => ({ _sum: { actual: over.posted ?? null } })) },
     run: { aggregate: vi.fn(async () => ({ _sum: { costUsd: over.runCost ?? null } })), findMany: vi.fn(async () => [{ id: "r1" }]) },
+    // MAL-01 b: no client usage reports in these cases (covered by usage-reports.db.test.ts).
+    usageReport: { aggregate: vi.fn(async () => ({ _sum: { costMicros: null } })), count: vi.fn(async () => 0) },
   };
   return { tx: tx as unknown as Prisma.TransactionClient, calls, raw: tx };
 }

@@ -17,6 +17,7 @@ import { routeOf, validBound, worstCaseMicros, settledMicros, type CallBound } f
 import { validateBudgetInput } from "../modules/company/budget";
 import { parseJobBudget } from "../modules/run/job-budget";
 import { SPEND_ACTION, SPEND_READ_CAP, sumRecordedSpend } from "../modules/approval/paid-spend";
+import { clientUsage, type ClientUsage } from "./usage-report-store";
 
 type Tx = Prisma.TransactionClient;
 export type Permit = Readonly<Attempt & { maximum: bigint; expiresAt: number }>;
@@ -75,9 +76,12 @@ function projectLimit(config: unknown): bigint | null {
  * paid tools) for each scope, measured with the same filters spend-store's
  * coverage check uses, so pre-governance spend counts against a budget
  * instead of being treated as free. Never negative, never an estimate.
+ * Known-cost usage reports from executors holding the customer's key
+ * (usage_reports, MAL-01 b) are added per scope: that spend never passed a
+ * spend hold, so it is not inside `covered`.
  */
 async function outsideLedger(tx: Tx, tenantId: string, ids: { companyId: string; projectId: string; agentId: string; runId: string },
-    start: Date, projectBudget: bigint | null): Promise<NonNullable<Admission["outside"]>> {
+    start: Date, projectBudget: bigint | null, client: ClientUsage): Promise<NonNullable<Admission["outside"]>> {
   const { companyId, projectId, agentId, runId } = ids;
   const tools = await tx.activityLog.findMany({
     where: { tenantId, resourceId: runId, resource: "run", action: { in: [SPEND_ACTION.reserve, SPEND_ACTION.adjust] } },
@@ -125,7 +129,7 @@ async function outsideLedger(tx: Tx, tenantId: string, ids: { companyId: string;
       where: { run: runFilter, ...(scope === "agent" ? { agentId } : {}) }, _sum: { costUsd: true },
     }))._sum.costUsd) ?? 0n;
     const legacy = max(runs, steps) - covered;
-    const spent = max(legacy, lifetime ? BigInt(recorded.micros) : 0n);
+    const spent = max(legacy, lifetime ? BigInt(recorded.micros) : 0n) + client[scope === "job" ? "run" : scope];
     result[scope] = { limit: scope === "project" ? projectBudget : null, spent, open: 0n };
   }
   const periodStartMs = start.getTime();
@@ -210,8 +214,12 @@ export function tenantKeyProviderAuthority(options: { now?: () => number } = {})
       if (!credential) return null;
       let outside: NonNullable<Admission["outside"]>;
       try {
-        outside = await outsideLedger(tx, tenantId, { companyId, projectId: step.run.pipelineId, agentId: step.agentId, runId },
-          period, projectLimit(step.run.pipeline.config));
+        const ids = { companyId, projectId: step.run.pipelineId, agentId: step.agentId, runId };
+        const client = await clientUsage(tx, tenantId, ids, period);
+        // A client-reported call of unknown cost this period: with a customer budget set the
+        // spend cannot be measured, so the budget cannot be honored (unknown is never zero).
+        if (client.unknownCostCalls > 0 && await customerBudgetSet(tx, { tenantId, runId, companyId })) return null;
+        outside = await outsideLedger(tx, tenantId, ids, period, projectLimit(step.run.pipeline.config), client);
       } catch {
         return null;
       }

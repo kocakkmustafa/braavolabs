@@ -51,6 +51,7 @@ import { appleNotifyBodyParser } from "./modules/billing/iap/limits";
 import { automationImporterRouter } from "./modules/automation-importer/router";
 import { externalRouter } from "./modules/external/router";
 import { relayRouter } from "./modules/relay/router";
+import { usageReportRouter } from "./modules/spend-cap/usage-report-router"; // MAL-01 b
 import { initExternalPoller, stopExternalPoller } from "./modules/external/poller";
 import { governanceRouter } from "./modules/governance/router";
 import { onboardingRouter } from "./modules/onboarding/router";
@@ -348,6 +349,7 @@ api.use("/external-connections", externalRouter);
 // sessions (Lane-A/B, R6 computer-use) mirror activity up and receive
 // operator commands down, tenant-scoped. See modules/relay/router.ts.
 api.use("/relay", relayRouter);
+api.use("/spend", usageReportRouter); // MAL-01 b: client usage reports, 404 unless PROVIDER_SPEND_CAP=true
 
 app.use("/api/v1", api);
 
