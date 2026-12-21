@@ -45,13 +45,19 @@ describe.skipIf(!hasTestDb)("MAL-11 run owner as the team dispatch actor", () =>
     return { ...seed, userId, membershipId: member.id, runId, team, asWorker, attempt };
   }
 
-  it("authorizes the current owner with the capped effort and rechecks membership and role per attempt", async () => {
+  it("authorizes the current owner with the capped effort and rechecks membership, role and ownership per attempt", async () => {
     const f = await fixture("mal11a");
     await f.asWorker(async () => {
       expect(await f.attempt()).toBe("medium");
       await db.user.update({ where: { id: f.userId }, data: { role: "MEMBER" } });
       await expect(f.attempt()).rejects.toThrow("Team model");
       await db.user.update({ where: { id: f.userId }, data: { role: "ADMIN" } });
+      expect(await f.attempt()).toBe("medium");
+      const second = randomUUID();
+      await db.user.create({ data: { id: second, tenantId: f.tenantId, email: second + "@example.invalid", role: "ADMIN" } });
+      await db.run.update({ where: { id: f.runId }, data: { ownerUserId: second } });
+      await expect(f.attempt()).rejects.toThrow("Team model");
+      await db.run.update({ where: { id: f.runId }, data: { ownerUserId: f.userId } });
       expect(await f.attempt()).toBe("medium");
       await db.companyMember.delete({ where: { id: f.membershipId } });
       await expect(f.attempt()).rejects.toThrow("Team model");
@@ -63,13 +69,15 @@ describe.skipIf(!hasTestDb)("MAL-11 run owner as the team dispatch actor", () =>
     const other = await fixture("mal11c");
     vi.stubEnv("TEAM_MODEL_POLICIES", JSON.stringify([f, other].map(x => ({ tenantId: x.tenantId, companyId: x.companyId,
       allowed: [{ provider: model.provider, model: model.model }] }))));
-    const denied = async () => { expect(() => policy.teamDispatch(f.tenantId, f.team)).toThrow("Team model"); };
+    let refused = 0;
+    const denied = async () => { expect(() => policy.teamDispatch(f.tenantId, f.team)).toThrow("Team model"); refused++; };
     await f.asWorker(denied, null);
     await f.asWorker(denied, other.tenantId);
     await db.run.update({ where: { id: f.runId }, data: { ownerUserId: other.userId } });
     await f.asWorker(denied);
     await db.run.update({ where: { id: f.runId }, data: { ownerUserId: null } });
     await f.asWorker(denied);
+    expect(refused).toBe(4);
   });
 
   it("changes nothing when no policy is configured", async () => {

@@ -66,21 +66,38 @@ it("refuses dispatch for an ownerless, missing, foreign-owner or mismatched-tena
   ];
   for (const [arrange] of cases) {
     arrange();
-    await withRunOwnerActor("r1", "a", async () => { expect(() => teamDispatch("a", team)).toThrow("Team model"); });
+    const body = vi.fn(async () => { expect(() => teamDispatch("a", team)).toThrow("Team model"); });
+    await withRunOwnerActor("r1", "a", body);
+    expect(body).toHaveBeenCalledOnce();
     db.run.findFirst.mockReset().mockResolvedValue(runRow());
     db.user.findFirst.mockReset().mockResolvedValue({ role: "ADMIN" });
   }
 });
 
+it("stops authorizing once ownership of the run moves to someone else", async () => {
+  await withRunOwnerActor("r1", "a", async () => {
+    expect(await attempt()).toBe("medium");
+    db.run.findFirst.mockResolvedValueOnce(null);
+    await expect(attempt()).rejects.toThrow("Team model");
+  });
+  const recheck = db.run.findFirst.mock.calls[1][0];
+  expect(recheck.where).toEqual({ id: "r1", ownerUserId: "u", pipeline: { companyId: "c", company: { tenantId: "a" } } });
+});
+
 it("never attributes a job that carries no tenant", async () => {
-  await withRunOwnerActor("r1", undefined, async () => { expect(() => teamDispatch("a", team)).toThrow("Team model"); });
+  const body = vi.fn(async () => { expect(() => teamDispatch("a", team)).toThrow("Team model"); });
+  await withRunOwnerActor("r1", undefined, body);
+  expect(body).toHaveBeenCalledOnce();
   expect(db.run.findFirst).not.toHaveBeenCalled();
 });
 
 it("binds the run's own company, never another team's", async () => {
-  await withRunOwnerActor("r1", "a", async () => {
+  const body = vi.fn(async () => {
+    expect(teamDispatch("a", team)).toBeTypeOf("function");
     expect(() => teamDispatch("a", { tenantId: "a", companyId: "other" })).toThrow("Team model");
   });
+  await withRunOwnerActor("r1", "a", body);
+  expect(body).toHaveBeenCalledOnce();
 });
 
 it("fails closed on a malformed policy while still running the job body", async () => {

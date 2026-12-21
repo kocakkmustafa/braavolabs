@@ -17,7 +17,7 @@ const policies = z.array(z.object({
 
 type Actor = { tenantId: string; userId: string; role: string };
 type Team = { tenantId: string; companyId: string };
-const actors = new AsyncLocalStorage<Actor & { companyId?: string }>();
+const actors = new AsyncLocalStorage<Actor & { companyId?: string; runId?: string }>();
 
 // Only bind the authenticated request, never identity fields from a job or prompt.
 export function withTeamActor<T>({ tenantId, userId, role }: Actor, companyId: string | undefined, run: () => T): T {
@@ -47,7 +47,7 @@ export function teamDispatch(tenant?: string, team?: Team, chainTenant?: string)
   if (!tenantId || ids.some(value => value !== tenantId)) throw new TeamModelDenied();
   if (!rules.some(rule => rule.tenantId === tenantId)) return;
   if (!actor?.companyId || !actor.userId || (team && team.companyId !== actor.companyId)) throw new TeamModelDenied();
-  const { companyId, userId, role } = actor;
+  const { companyId, userId, role, runId } = actor;
   const matches = rules.filter(rule => rule.tenantId === tenantId && rule.companyId === companyId);
   if (matches.length !== 1) throw new TeamModelDenied();
   const [rule] = matches;
@@ -68,6 +68,13 @@ export function teamDispatch(tenant?: string, team?: Team, chainTenant?: string)
       select: { user: { select: { role: true } } },
     })).catch(() => { throw new TeamModelDenied(); });
     if (!member || member.user.role !== role) throw new TeamModelDenied();
+    // A worker actor holds only while it still owns the run (ownership can move mid-run).
+    if (runId) {
+      const owned = await runWithTenant(tenantId, () => prisma.run.findFirst({
+        where: { id: runId, ownerUserId: userId, pipeline: { companyId, company: { tenantId } } }, select: { id: true },
+      })).catch(() => null);
+      if (!owned) throw new TeamModelDenied();
+    }
     return effort;
   };
 }
@@ -98,5 +105,5 @@ export async function withRunOwnerActor<T>(runId: string, queuedTenantId: string
     where: { id: userId, tenantId }, select: { role: true },
   })).catch(() => null);
   if (!user) return run();
-  return withTeamActor({ tenantId, userId, role: user.role }, row.pipeline.companyId, run);
+  return actors.run({ tenantId, userId, role: user.role, companyId: row.pipeline.companyId, runId }, run);
 }
