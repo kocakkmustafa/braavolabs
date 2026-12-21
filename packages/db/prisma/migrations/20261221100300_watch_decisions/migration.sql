@@ -4,7 +4,8 @@
 -- The pairing executor (aicos_pairing) enrols, issues and revokes; only the
 -- consume_watch_grant definer spends a grant and writes a decision. The runtime
 -- role reads decisions (receipt readback) and nothing else here.
--- Grants: packages/db/scripts/paired-delivery-grants.sql (aicos_pairing). The
+-- Grants: packages/db/scripts/paired-delivery-grants.sql (EXECUTE) and
+-- watch-decision-grants.sql (tables; run once pairing-bootstrap allows them). The
 -- runtime role keeps its blanket table grant (app-role-verify expects it): the
 -- key and grant policies admit aicos_pairing only, and decisions are written by
 -- the definer alone (guard trigger), so aicos_app can only read decisions.

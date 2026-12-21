@@ -18,8 +18,7 @@ GRANT EXECUTE ON FUNCTION public.commit_signed_paired_stop(text,text,text,text,t
 GRANT EXECUTE ON FUNCTION public.read_paired_stop_link(text,uuid,text) TO aicos_pairing;
 -- MOB-02: once-only consume of an executor-effect grant (schema batch 20261221000700).
 GRANT EXECUTE ON FUNCTION public.consume_execution_grant(text,text,text,text,uuid,uuid) TO aicos_pairing;
--- MOB-12: Watch enrolment, grant issue and revocation, once-only consume (schema batch 2, 20261221100300).
-GRANT SELECT, INSERT, UPDATE (revoked_at) ON watch_credentials, watch_decision_grants TO aicos_pairing;
-GRANT SELECT ON watch_decisions TO aicos_pairing;
+-- MOB-12: once-only consume of a Watch decision grant (schema batch 2, 20261221100300).
+-- The Watch table grants live in watch-decision-grants.sql (pairing-bootstrap's privilege allowlist).
 GRANT EXECUTE ON FUNCTION public.consume_watch_grant(text,text,text,text,text) TO aicos_pairing;
 COMMIT;
