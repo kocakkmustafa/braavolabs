@@ -11,7 +11,9 @@ import { controlInput } from "../external/webhook";
 import { drainDispatches } from "./resume-claim";
 import { spawn } from "node:child_process";
 import { logger } from "../../lib/logger";
-import { getTool } from "./registry";
+import { getTool, requiresApprovalForAutonomy, type AgentAutonomyLevel, type ToolMeta } from "./registry";
+import { effectiveAutonomy } from "../company/team-defaults";
+import { disabledFeatureForTool, isDeployMergeCall, outboundFeatureDisabledError } from "../../lib/outbound-gates";
 import { guardUngovernedTenantScope, ungovernedPaidRefusal, withActingTenant } from "./tool-executor";
 import type { AgentGovContext, AgentTurnResult, AgentLoopResult } from "./claude";
 
@@ -19,6 +21,42 @@ interface LocalCallbacks {
   onUsage?: AgentGovContext["onUsage"];
   onPaid?: (usd: number) => void;
   assertResumeClaim?: () => Promise<void>;
+  /**
+   * EKP-05: the governed run this local loop serves (claude.ts sets it from
+   * govContext). Absent for an ungoverned call.
+   */
+  approval?: { tenantId: string; companyId: string; autonomy: AgentAutonomyLevel };
+}
+
+/**
+ * EKP-05. The local CLI runs handlers directly and cannot pause for a
+ * decision, so a call that would pause under the governed executor is
+ * refused here. The level is the stricter of the agent's autonomy and the
+ * company's persisted team floor (effectiveAutonomy, also used by
+ * executeTool): a floor never relaxes a stricter agent. Any read failure
+ * refuses.
+ */
+export async function localApprovalRefusal(
+  meta: ToolMeta | undefined, name: string, scope: LocalCallbacks["approval"],
+): Promise<string | null> {
+  if (!scope) return null;
+  // Same pre-gate classification as executeTool: a disabled outbound feature
+  // refuses, and a deploy/merge tool always needs approval whatever its meta.
+  const deployMerge = isDeployMergeCall(name);
+  const disabled = disabledFeatureForTool(name, { deployMerge });
+  if (disabled) return outboundFeatureDisabledError(disabled).message;
+  if (deployMerge) return `Tool "${name}" requires approval and cannot run in local CLI mode`;
+  let autonomy = scope.autonomy;
+  try {
+    if (!requiresApprovalForAutonomy(meta, autonomy) && requiresApprovalForAutonomy(meta, "SUPERVISED")) {
+      autonomy = await effectiveAutonomy(scope.tenantId, scope.companyId, autonomy);
+    }
+  } catch {
+    return "Team approval policy unavailable";
+  }
+  return requiresApprovalForAutonomy(meta, autonomy)
+    ? `Tool "${name}" requires approval and cannot run in local CLI mode`
+    : null;
 }
 
 interface ToolSchema {
@@ -250,6 +288,11 @@ async function executeLocalTurn(
       const paidError = ungovernedPaidRefusal(registeredTool.meta, call.name);
       if (paidError) {
         return { id: `local_${Date.now()}_${index}`, name: call.name, input: call.input, output: null, durationMs: Date.now() - toolStart, error: paidError };
+      }
+
+      const approvalError = await localApprovalRefusal(registeredTool.meta, call.name, callbacks.approval);
+      if (approvalError) {
+        return { id: `local_${Date.now()}_${index}`, name: call.name, input: call.input, output: null, durationMs: Date.now() - toolStart, error: approvalError };
       }
 
       if (callbacks.assertResumeClaim) await callbacks.assertResumeClaim();
