@@ -84,7 +84,8 @@ describe("index.ts mount order", () => {
     // 57 → 58: AJS-03 b agent budget setter `/agents` (agentBudgetRouter, PATCH /:id/budget, ADMIN+).
     // 58 → 59: EKP-03 member's own provider keys `/member-provider-keys` (404 while MEMBER_PROVIDER_KEYS is off).
     // 59 → 60: BRA-483 ENT-03 skill install issuer `/skill-install/v1` (404 while SKILL_INSTALL_AUTHORITY is off).
-    expect(mounts().length).toBe(60);
+    // 60 → 61: MAL-01 b client usage reports `/spend` (usageReportRouter, 404 while PROVIDER_SPEND_CAP is off, ADMIN).
+    expect(mounts().length).toBe(61);
   });
 
   it("mounts /bench/compare before the public /bench router (BRA-P1-05-N1)", () => {
