@@ -50,7 +50,14 @@ describe.skipIf(!hasTestDb)("conversation usage", () => {
       const e = await rec.open("ANTHROPIC", MODEL);
       await rec.settle(e, { model: MODEL, inputTokens: 0, outputTokens: 0 });
       expect((await db.conversationCall.findFirst({ where: { tenantId, callId: e } }))?.state).toBe("open");
+      await rec.settle(e, { model: MODEL, inputTokens: 40, outputTokens: 0 });
+      expect((await db.conversationCall.findFirst({ where: { tenantId, callId: e } }))?.state).toBe("open");
       await rec.settle(e, { model: MODEL, inputTokens: 40, outputTokens: 4 });
+      // Gemini: thinking tokens are not reported, so the call stays open.
+      const g = await rec.open("GOOGLE", "gemini-2.5-pro");
+      await rec.settle(g, { model: "gemini-2.5-pro", inputTokens: 40, outputTokens: 4 });
+      expect((await db.conversationCall.findFirst({ where: { tenantId, callId: g } }))?.state).toBe("open");
+      await rec.failed(g, new SpendBlocked("platform-off"));
 
       // Close (idempotent); no new call afterwards, no new binding.
       expect(await closeConversation(actor, id)).toEqual({ id, closed: true });
@@ -69,11 +76,11 @@ describe.skipIf(!hasTestDb)("conversation usage", () => {
         data: { state: "settled", actualMicros: 7n, closedAt: new Date() } });
       expect(await usage()).toEqual({
         version: "conversation-usage.v1", conversationId: id, closed: true, status: "matched", final: true, openCalls: 0,
-        totalMicroUsd: (price(100, 20) + price(50, 10) + price(40, 4) + 7n).toString(), calls: 4, cancelled: 1, tokens: null,
+        totalMicroUsd: (price(100, 20) + price(50, 10) + price(40, 4) + 7n).toString(), calls: 4, cancelled: 2, tokens: null,
       });
       const rows = await db.conversationCall.findMany({ where: { tenantId, conversationId: id }, orderBy: { createdAt: "asc" } });
       expect(rows.map(r => [r.callId, r.state, r.inputTokens])).toEqual([[a, "settled", 100n], [b, "settled", 50n], [c, "cancelled", null],
-        [d, "settled", null], [e, "settled", 40n]]);
+        [d, "settled", null], [e, "settled", 40n], [g, "cancelled", null]]);
 
       // Local endpoints leave no record.
       expect(await conversationRecorder(tenantId, id).open("OLLAMA", "llama3")).toBeNull();

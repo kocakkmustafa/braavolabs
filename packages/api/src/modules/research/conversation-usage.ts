@@ -23,8 +23,10 @@ export const conversationUsageEnabled = () => process.env.RUN_RECEIPT_USAGE === 
 
 export interface ConversationActor { tenantId: string; userId: string }
 
-/** Open conversations per user: conversations are retained (no delete), so opening is bounded. */
+/** Concurrent open conversations per user. */
 export const OPEN_CONVERSATION_CAP = 50;
+/** Conversations a user may open per rolling 24 hours: rows are retained (no delete), so growth is bounded. */
+export const DAILY_CONVERSATION_CAP = 200;
 
 /** Above this many calls the usage is `unreadable` rather than a partial total. */
 export const CONVERSATION_CALL_READ_CAP = 1000;
@@ -44,10 +46,14 @@ export async function openConversation(actor: ConversationActor): Promise<{ id: 
   if (!actorOk(actor)) throw new AppError(401, "Unauthorized");
   const { tenantId, userId } = actor;
   return inTenant(tenantId, async tx => {
-    // A bound on retained rows, next to the per-user rate limit; concurrent
-    // opens may pass it by a few (no lock, no raw SQL).
+    // Bounds next to the per-user rate limit (which fails open without Redis);
+    // concurrent opens may pass them by a few (no lock, no raw SQL).
     const open = await tx.conversation.count({ where: { tenantId, ownerUserId: userId, closedAt: null } });
     if (open >= OPEN_CONVERSATION_CAP) throw new AppError(409, "Too many open conversations");
+    const recent = await tx.conversation.count({
+      where: { tenantId, ownerUserId: userId, createdAt: { gt: new Date(Date.now() - 24 * 60 * 60 * 1000) } },
+    });
+    if (recent >= DAILY_CONVERSATION_CAP) throw new AppError(429, "Too many conversations today");
     const created = await tx.conversation.create({ data: { tenantId, ownerUserId: userId }, select: { id: true } });
     await tx.activityLog.create({ data: { tenantId, actor: userId, action: "conversation.open", resource: "conversation", resourceId: created.id } });
     return created;
@@ -141,6 +147,7 @@ export async function bindConversation(actor: ConversationActor, id: string): Pr
 }
 
 export function conversationRecorder(tenantId: string, conversationId: string): CascadeCallRecorder {
+  const providers = new Map<string, string>();
   return {
     // Before the send: no row, no call. The trigger share-locks the
     // conversation, so a concurrent close either precedes this (refused) or
@@ -162,6 +169,7 @@ export function conversationRecorder(tenantId: string, conversationId: string): 
         }
         throw err;
       }
+      providers.set(callId, provider);
       return callId;
     },
     // Closes the call once. A repeated or late close of the same call matches
@@ -173,8 +181,14 @@ export function conversationRecorder(tenantId: string, conversationId: string): 
       try {
         // The prompt is never empty, so zero input tokens means the provider
         // reported no usage (the client then fills 0/0): unknown, not free.
-        if (!(Number.isSafeInteger(usage.inputTokens) && usage.inputTokens > 0)) {
+        // An answer always has output (the JSON envelope), so zero output is missing usage too.
+        if (![usage.inputTokens, usage.outputTokens].every(n => Number.isSafeInteger(n) && n > 0)) {
           logger.warn({ callId }, "conversation call usage missing; left open");
+          return;
+        }
+        // Gemini bills thinking tokens the transport does not report: an amount would be low.
+        if (providers.get(callId) === "GOOGLE") {
+          logger.warn({ callId }, "conversation call usage incomplete (provider); left open");
           return;
         }
         const { settledMicros } = await import("../spend-cap/route-policy");

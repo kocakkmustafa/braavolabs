@@ -7,14 +7,16 @@ migration `20261221000400_conversation_calls`) added `conversations` and
 `conversation_calls`; this wires chat to them. Behind the existing
 `WORK_SESSIONS` and `RUN_RECEIPT_USAGE` flags (both OFF): while either is OFF
 the conversation routes answer 404 and a `conversationId` on a cascade request
-is ignored, so nothing changes. Synthetic providers only in tests.
+is not part of the request schemas (the legacy body drops it, the strict
+selected body rejects it, both exactly as before), so nothing changes. Synthetic providers only in tests.
 
 ## Contract
 
 - `POST /research/conversations` (body `{}`) opens a conversation owned by the
   caller: `201 {id}`. The id is server-issued; the client only echoes it.
-  60 per hour per user, at most 50 open conversations per user (409 beyond;
-  approximate under concurrent opens). Open and close are written to
+  60 per hour per user, at most 50 concurrently open conversations per user
+  (409) and 200 opened per rolling 24 hours (429); both approximate under
+  concurrent opens. The rate limiter fails open without Redis; the two counts do not. Open and close are written to
   `activity_log` (`conversation.open`, `conversation.close`).
 - `POST /research/cascade` and `/cascade/selected` take an optional
   `conversationId` (only while the flags are ON; OFF, both bodies parse exactly
@@ -42,9 +44,11 @@ is ignored, so nothing changes. Synthetic providers only in tests.
 - After the answer the row is settled once, priced by `settledMicros` (the same
   base list price the governed path uses for settled receipts) from the
   provider-reported tokens of the model the attempt ran (`aiConfigOverride`
-  pins it; there is no failover on this path). Zero input tokens means the
-  provider reported no usage (the client fills 0/0): the row stays open, never
-  a free call. It is settled
+  pins it; there is no failover on this path). Zero input or output tokens
+  means the provider reported no (or partial) usage (the client fills 0): the
+  row stays open, never a free call. Gemini rows always stay open: thinking
+  tokens are billed as output but not reported by the transport, so an amount
+  would be low. It is settled
   before any later check can fail the request, since the provider has already
   charged.
 - A repeated or late settlement matches no open row and changes nothing
