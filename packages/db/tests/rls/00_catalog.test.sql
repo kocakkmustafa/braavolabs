@@ -4,7 +4,7 @@
 \set ON_ERROR_STOP on
 BEGIN;
 \ir _helpers.sql
-SELECT plan(20);
+SELECT plan(23);
 
 SELECT has_function('public', 'current_tenant_id', ARRAY[]::text[], 'current_tenant_id() exists');
 
@@ -208,5 +208,42 @@ SELECT is(
   || 'CREATE INDEX execution_assignments_live_computer ON public.execution_assignments USING btree (tenant_id, computer_id) WHERE (NOT ended)',
   'schema batch: consumption key closed, every new table under RLS, live-computer index present');
 
+
+-- Schema batch 2 2026-12-21: definers pinned without PUBLIC execute, guard
+-- triggers invoker with a pinned path; Watch keys and grants admit only the
+-- pairing executor; every new table under RLS.
+SELECT is(
+  (SELECT string_agg(p.proname || ':' || p.prosecdef::text || ':' || coalesce(array_to_string(p.proconfig, ','), '-') || ':' ||
+            (p.proacl IS NOT NULL AND NOT EXISTS (SELECT 1 FROM aclexplode(p.proacl) a WHERE a.grantee = 0))::text, E'\n' ORDER BY p.proname)
+     FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace
+      AND p.proname IN ('attest_coding_completion', 'consume_coding_completion', 'guard_coding_completion', 'consume_watch_grant',
+                        'guard_watch_credential', 'guard_watch_decision_grant', 'guard_watch_decision')),
+  E'attest_coding_completion:true:search_path=pg_catalog:true\n'
+  || E'consume_coding_completion:true:search_path=pg_catalog:true\n'
+  || E'consume_watch_grant:true:search_path=pg_catalog:true\n'
+  || E'guard_coding_completion:false:search_path=pg_catalog:true\n'
+  || E'guard_watch_credential:false:search_path=pg_catalog:true\n'
+  || E'guard_watch_decision:false:search_path=pg_catalog:true\n'
+  || 'guard_watch_decision_grant:false:search_path=pg_catalog:true',
+  'schema batch 2 functions: definers pinned without PUBLIC execute, guards invoker with a pinned path');
+SELECT is(
+  (SELECT string_agg(pg_get_triggerdef(t.oid), E'\n' ORDER BY t.tgname)
+     FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+    WHERE NOT t.tgisinternal AND c.relname IN ('coding_completion_attestations', 'watch_credentials', 'watch_decision_grants', 'watch_decisions')),
+  E'CREATE TRIGGER guard_coding_completion BEFORE INSERT OR DELETE OR UPDATE ON public.coding_completion_attestations FOR EACH ROW EXECUTE FUNCTION guard_coding_completion()\n'
+  || E'CREATE TRIGGER guard_watch_credential BEFORE INSERT OR UPDATE ON public.watch_credentials FOR EACH ROW EXECUTE FUNCTION guard_watch_credential()\n'
+  || E'CREATE TRIGGER guard_watch_decision BEFORE INSERT OR DELETE OR UPDATE ON public.watch_decisions FOR EACH ROW EXECUTE FUNCTION guard_watch_decision()\n'
+  || 'CREATE TRIGGER guard_watch_decision_grant BEFORE INSERT OR UPDATE ON public.watch_decision_grants FOR EACH ROW EXECUTE FUNCTION guard_watch_decision_grant()',
+  'schema batch 2 tables carry their guard triggers');
+SELECT is(
+  (SELECT string_agg(tablename || ':' || policyname || ':' || cmd || ':' || qual, E'\n' ORDER BY tablename) FROM pg_policies
+    WHERE schemaname = 'public' AND tablename IN ('coding_completion_attestations', 'watch_credentials', 'watch_decision_grants', 'watch_decisions'))
+   || E'\n' || (SELECT count(*)::text FROM pg_class WHERE relname IN ('coding_completion_attestations', 'watch_credentials',
+       'watch_decision_grants', 'watch_decisions') AND relnamespace = 'public'::regnamespace AND relrowsecurity),
+  E'coding_completion_attestations:tenant_rls:ALL:(tenant_id = current_tenant_id())\n'
+  || E'watch_credentials:tenant_rls:ALL:((CURRENT_USER = ''aicos_pairing''::name) AND (tenant_id = current_tenant_id()))\n'
+  || E'watch_decision_grants:tenant_rls:ALL:((CURRENT_USER = ''aicos_pairing''::name) AND (tenant_id = current_tenant_id()))\n'
+  || E'watch_decisions:tenant_rls:ALL:(tenant_id = current_tenant_id())\n4',
+  'schema batch 2: Watch keys and grants are pairing-only, every new table under RLS');
 SELECT * FROM finish();
 ROLLBACK;

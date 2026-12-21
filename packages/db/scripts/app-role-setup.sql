@@ -117,3 +117,16 @@ BEGIN
     GRANT EXECUTE ON FUNCTION public.lock_ordered_review_signer(text,text,text,text) TO aicos_app;
   END IF;
 END $$;
+
+-- Schema batch 2 (KOD-09): the runtime role writes coding completion attestations only through
+-- the two definers. The table keeps the blanket DML grant above (app-role-verify expects it on
+-- every table); its guard trigger refuses every write whose current_user is not the table owner.
+DO $$
+BEGIN
+  IF to_regprocedure('public.attest_coding_completion(text,text,text,text,uuid,text,text,text,text,integer)') IS NOT NULL THEN
+    GRANT EXECUTE ON FUNCTION public.attest_coding_completion(text,text,text,text,uuid,text,text,text,text,integer) TO aicos_app;
+  END IF;
+  IF to_regprocedure('public.consume_coding_completion(text,text,text,text,text,uuid,text)') IS NOT NULL THEN
+    GRANT EXECUTE ON FUNCTION public.consume_coding_completion(text,text,text,text,text,uuid,text) TO aicos_app;
+  END IF;
+END $$;
