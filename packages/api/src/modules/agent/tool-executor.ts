@@ -1309,6 +1309,8 @@ export async function executeTool(
             autonomy,
             // BRA-111 P2: lets the hierarchical runner find the decisions of ITS delegation on resume.
             ...(context.hierarchical && context.runStepId ? { runStepId: context.runStepId } : {}),
+            // ONY-07: the step whose persisted agent asked for this paid call (read only by approval/pending-advisory.ts).
+            ...(paidTool && !context.hierarchical && context.runStepId ? { paidAgentStep: context.runStepId } : {}),
             riskLevel: meta?.riskLevel,
             ...(money ? { reversible: false } : {}),
           } as any,
