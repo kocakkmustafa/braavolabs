@@ -63,6 +63,15 @@ export function toIso(v: unknown): string | undefined {
   return isNaN(d.getTime()) ? undefined : d.toISOString();
 }
 
+/** Provider-reported run cost: a finite non-negative number with an ISO currency code. */
+function boundedCost(e: any): { cost?: number; currency?: string } {
+  const cost = pick(e, ["cost", "costAmount", "cost_amount"]);
+  const currency = pick(e, ["currency", "costCurrency", "cost_currency"]);
+  if (typeof cost !== "number" || !Number.isFinite(cost) || cost < 0) return {};
+  if (typeof currency !== "string" || !/^[A-Za-z]{3}$/.test(currency.trim())) return {};
+  return { cost, currency: currency.trim().toUpperCase() };
+}
+
 /** Normalise an arbitrary record into our execution shape (exported for tests). */
 export function normalizeGenericRecord(e: any): NormalizedExecution | null {
   const startedAt = toIso(pick(e, ["startedAt", "started_at", "createdAt", "created_at", "timestamp", "time", "start", "date"]));
@@ -81,7 +90,12 @@ export function normalizeGenericRecord(e: any): NormalizedExecution | null {
     status: mapGenericStatus(pick(e, ["status", "state", "result", "outcome", "finished"])),
     startedAt,
     finishedAt,
-    raw: { status: pick(e, ["status", "state", "result", "outcome"]) },
+    // OTO-01: keep only the provider-reported cost and its currency, if any
+    // (read by health.ts; a missing or malformed cost stays unknown, never 0).
+    raw: {
+      status: pick(e, ["status", "state", "result", "outcome"]),
+      ...boundedCost(e),
+    },
   };
 }
 

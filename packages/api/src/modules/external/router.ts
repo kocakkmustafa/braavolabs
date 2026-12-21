@@ -21,6 +21,7 @@ import { assertPublicUrl } from "./adapters/types";
 import { pollConnection, credentialsAad, validateConnectionCredentials } from "./poller";
 import { capabilitiesFor, listExternalWorkflows, runControlAction } from "./control";
 import { getEffectivePlan } from "../billing/entitlement-ledger.service";
+import { connectionHealth, healthEnabled } from "./health";
 
 export const externalRouter = Router();
 externalRouter.use(authMiddleware);
@@ -232,6 +233,24 @@ externalRouter.get("/:id/runs", async (req, res, next) => {
       take: 50,
     });
     res.json(runs);
+  } catch (err) { next(err); }
+});
+
+// GET /api/v1/external-connections/:id/health — OTO-01: last real success,
+// delay threshold and provider-reported cost. A poll is never success evidence.
+// Read-only, flag EXTERNAL_AUTOMATION_HEALTH (OFF → 404).
+externalRouter.get("/:id/health", async (req, res, next) => {
+  try {
+    if (!healthEnabled()) throw new AppError(404, "Not found");
+    const conn = await prisma.externalConnection.findFirst({
+      where: { id: req.params.id, ...await connectionScope(req.auth!) },
+      select: {
+        id: true, tenantId: true, platform: true, enabled: true, status: true,
+        pollIntervalSec: true, lastPolledAt: true, lastError: true,
+      },
+    });
+    if (!conn) throw new AppError(404, "Connection not found");
+    res.json(await connectionHealth(conn));
   } catch (err) { next(err); }
 });
 
