@@ -129,12 +129,15 @@ before(async () => {
 case "$1" in
   chown) exit 0 ;;
   chmod) [ "\${2#--reference=}" != "$2" ] && { chmod 600 "$4"; exit $?; }; exec "$@" ;;
-  flock) [ -e "$FAKE_ROOT/lock-busy" ] && exit 1; [ "$3" = -o ] || exit 97; shift 4; exec "$@" ;;
+  flock) [ -e "$FAKE_ROOT/lock-busy" ] && exit 1; [ "$3" = -o ] || exit 97
+    [ -e "$FAKE_ROOT/change-id-on-lock" ] && { printf '%064x\\n' 7 > "$FAKE_ROOT/api.id"; rm -f "$FAKE_ROOT/change-id-on-lock"; }
+    shift 4; exec "$@" ;;
   timeout) shift 4; exec "$@" ;;
 esac
 exec "$@"
 `);
   sh("docker", `#!/bin/bash
+config_hash() { { printf '%s\\n' "$2"; cat "$1"; } | cksum | awk '{ printf "%064x\\n", $1 }'; }  # $1 env file, $2 file list
 start_api() {  # (re)start the fake API: one TCP connection as the user in RUNTIME_DATABASE_URL (with its password), else owner
   [ -f "$FAKE_ROOT/api.pid" ] && kill "$(cat "$FAKE_ROOT/api.pid")" 2>/dev/null; sleep 0.5
   url="$(grep -E '^RUNTIME_DATABASE_URL=' "$1" | tail -n 1 | cut -d= -f2-)"
@@ -145,6 +148,9 @@ start_api() {  # (re)start the fake API: one TCP connection as the user in RUNTI
   echo $! >> "$FAKE_ROOT/sleep.pids"
   PGPASSWORD="$pass" PGAPPNAME=fake-api nohup "$FAKE_PGBIN/psql" -h 127.0.0.1 -p "$FAKE_PGPORT" -U "$user" -d aicos_prod -X -q < "$fifo" >/dev/null 2>&1 &
   echo $! > "$FAKE_ROOT/api.pid"; sleep 1
+  # compose identity: a fresh container id, and its config-hash label = hash of the files and env it was created with
+  od -An -N32 -tx1 /dev/urandom | tr -d ' \\n' > "$FAKE_ROOT/api.id"; echo >> "$FAKE_ROOT/api.id"
+  config_hash "$1" "$2" > "$FAKE_ROOT/api.hash"
   # the container env: the signing setting is lost when a test asks for it (only on the switched app-role container)
   { echo NODE_ENV=production; [ -e "$FAKE_ROOT/drop-signing" ] && [ "$user" = aicos_app ] || echo SIGNING_SETTING=kept
     echo "DATABASE_URL=postgresql://$user@postgres/aicos_prod"; } > "$FAKE_ROOT/api.env"
@@ -156,6 +162,8 @@ case "$1" in
     f="$3"
     case "$f" in
       *State.Running*) echo true ;;
+      *.Id*) cat "$FAKE_ROOT/api.id" ;;
+      *config-hash*) cat "$FAKE_ROOT/api.hash" ;;
       *State.Health.Status*) if [ -e "$FAKE_ROOT/unhealthy" ]; then echo unhealthy; else echo healthy; fi ;;
       *compose.project.working_dir*) if [ -f "$FAKE_ROOT/working-dir" ]; then cat "$FAKE_ROOT/working-dir"; else echo "$FAKE_ROOT/releases/${RELEASE}/input/ENV"; fi ;;
       *compose.project.environment_file*) echo "$FAKE_ROOT/app/.env" ;;
@@ -166,9 +174,10 @@ case "$1" in
       *Networks*) echo "127.0.0.1 " ;;
     esac; exit 0 ;;
   compose)
-    envf=""; files=""; while [ $# -gt 0 ]; do [ "$1" = "--env-file" ] && envf="$2"; [ "$1" = "-f" ] && files="$files\${files:+,}$2"; shift; done
-    printf '%s\n' "$files" >> "$FAKE_ROOT/compose-calls"
-    start_api "$envf"; exit 0 ;;
+    all=" $* "; envf=""; files=""; while [ $# -gt 0 ]; do [ "$1" = "--env-file" ] && envf="$2"; [ "$1" = "-f" ] && files="$files\${files:+,}$2"; shift; done
+    case "$all" in *" config --hash api "*) echo "api $(config_hash "$envf" "$files")"; exit 0 ;; esac
+    printf '%s\\n' "$files" >> "$FAKE_ROOT/compose-calls"
+    start_api "$envf" "$files"; exit 0 ;;
   exec)
     shift; opts=""
     while [ "$1" != "aicos-postgres" ] && [ "$1" != "aicos-backup" ]; do
@@ -186,7 +195,7 @@ esac
 exit 98
 `);
   // the API starts on the owner connection, as in production today
-  spawnSync(join(binDir, "docker"), ["compose", "--env-file", envFile, "up"], { env: fakeEnv(), encoding: "utf8" });
+  startApi();
 });
 after(() => {
   if (skipReason || !tmp) return;
@@ -200,6 +209,8 @@ function fakeEnv() {
   return { PATH: `${binDir}:/usr/bin:/bin`, HOME: tmp, FAKE_PGBIN: PGBIN, FAKE_PGPORT: String(port), FAKE_SOCK: sock, FAKE_ROOT: root, CUTOVER_HERMETIC_ROOT: root };
 }
 const releaseFiles = () => `${root}/releases/${RELEASE}/input/ENV/compose.prod.yaml,${root}/releases/${RELEASE}/compose.digest-override.yaml`;
+// (re)creates the fake api through the docker shim, as compose would, from these files (its labels follow them)
+const startApi = (files = releaseFiles()) => spawnSync(join(binDir, "docker"), ["compose", "--env-file", envFile, ...files.split(",").flatMap((f) => ["-f", f]), "up"], { env: fakeEnv(), encoding: "utf8" });
 const composeCalls = () => (existsSync(join(root, "compose-calls")) ? readFileSync(join(root, "compose-calls"), "utf8").split("\n").filter(Boolean) : []);
 const b64 = (s) => Buffer.from(s).toString("base64");
 function run(mode) {
@@ -317,11 +328,12 @@ test("real PG: busy deploy lock, stale dump, BRA-359 rolled back each stop befor
 
 test("real PG: a SEPARATE_WORKER host is refused (this tool switches the api only)", SKIP, () => {
   appendFileSync(envFile, "SEPARATE_WORKER=true\n");
+  startApi();
   try {
     const r = run("check");
     assert.equal(r.status, 10);
     assert.equal(r.get("not_run_reason"), "separate-worker-unsupported");
-  } finally { writeFileSync(envFile, ENV_BASE); }
+  } finally { writeFileSync(envFile, ENV_BASE); startApi(); }
 });
 
 test("real PG: a third root-owned override (signing) is kept: api recreated with all files in order, only the count printed", SKIP, () => {
@@ -332,6 +344,7 @@ test("real PG: a third root-owned override (signing) is kept: api recreated with
   chmodSync(signing, 0o600);
   const label = `${releaseFiles()},${signing}`;
   writeFileSync(join(root, "config-files"), label);
+  startApi(label);
   try {
     let r = run("check");
     assert.equal(r.status, 0, r.stdout);
@@ -351,7 +364,7 @@ test("real PG: a third root-owned override (signing) is kept: api recreated with
     assert.equal(apiUser(), "aicos");
     assert.equal(role(), "false/false");
     assert.equal(readFileSync(envFile, "utf8"), ENV_BASE);
-  } finally { rmSync(join(root, "config-files"), { force: true }); rmSync(signing, { force: true }); }
+  } finally { rmSync(join(root, "config-files"), { force: true }); rmSync(signing, { force: true }); startApi(); }
   sql(ROLLBACK.replace("SET LOCAL lock_timeout = '5s';", ""));
 });
 
@@ -414,6 +427,32 @@ test("real PG: a recreate that loses another env setting (signing) is rolled bac
   assert.equal(readFileSync(envFile, "utf8"), ENV_BASE);
   assert.equal(apiUser(), "aicos");
   sql(ROLLBACK.replace("SET LOCAL lock_timeout = '5s';", ""));
+});
+
+test("real PG: a host .env changed since the api was created is refused before any write (config-hash)", SKIP, () => {
+  appendFileSync(envFile, "OTHER_SETTING=changed-by-hand\n");
+  try {
+    const r = run("apply");
+    assert.equal(r.status, 10, r.stdout);
+    assert.equal(r.get("not_run_reason"), "api-config-drift");
+    assert.equal(role(), "false/false");
+  } finally { writeFileSync(envFile, ENV_BASE); }
+  const r = run("check");
+  assert.equal(r.get("api_config_current"), "true");
+});
+
+test("real PG: an api container replaced before the lock is taken stops the run before any write", SKIP, () => {
+  const copiesBefore = readdirSync(join(root, "app")).filter((f) => f.startsWith(".env.before-bra174-")).length;
+  writeFileSync(join(root, "change-id-on-lock"), "");
+  try {
+    const r = run("apply");
+    assert.equal(r.status, 10, r.stdout);
+    assert.equal(r.get("deploy_lock_held"), "true");
+    assert.equal(r.get("not_run_reason"), "api-changed-before-lock");
+  } finally { rmSync(join(root, "change-id-on-lock"), { force: true }); startApi(); }
+  assert.equal(role(), "false/false");
+  assert.equal(readFileSync(envFile, "utf8"), ENV_BASE);
+  assert.equal(readdirSync(join(root, "app")).filter((f) => f.startsWith(".env.before-bra174-")).length, copiesBefore, "no new copy");
 });
 
 test("real PG: SIGTERM after the role change (outer timeout) still rolls back to the owner connection", SKIP, async () => {

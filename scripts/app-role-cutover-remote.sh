@@ -180,6 +180,18 @@ API_ENV_DIGEST="$(api_env_digest)" || not_run "api-env-unreadable"
 [[ "$API_ENV_DIGEST" =~ ^[0-9]+-[0-9]+$ ]] || not_run "api-env-unreadable"
 readonly API_ENV_DIGEST
 env_preserved() { [[ "$(api_env_digest || true)" == "$API_ENV_DIGEST" ]]; }
+# Before any write: compose, run now with the same files and env file, must resolve the api to the configuration the
+# container was created from (its config-hash label). Otherwise the host .env or a compose file changed since, and a
+# recreate would also apply that unrelated change: refuse instead of finding out after the switch. Only hashes compared.
+API_ID="$(dk inspect -f '{{.Id}}' "$API_CT" || true)"
+[[ "$API_ID" =~ ^[0-9a-f]{64}$ ]] || not_run "api-id-unreadable"
+readonly API_ID
+api_hash="$(dk inspect -f '{{index .Config.Labels "com.docker.compose.config-hash"}}' "$API_CT" || true)"
+config_hash="$(sudo -n timeout -k 5 60 docker compose -p "$COMPOSE_PROJECT" --env-file "$ENV_FILE" "${COMPOSE_ARGS[@]}" config --hash api \
+  2>/dev/null </dev/null 3>&- | awk '$1 == "api" { print $2 }' || true)"
+[[ "$api_hash" =~ ^[0-9a-f]{64}$ ]] || not_run "api-config-hash-unreadable"
+[[ "$config_hash" == "$api_hash" ]] || not_run "api-config-drift"
+emit api_config_current true
 emit api_matches_release true
 # The release's compose must read RUNTIME_DATABASE_URL for the api's DATABASE_URL.
 [[ "$(sudo -n grep -c -F 'DATABASE_URL: ${RUNTIME_DATABASE_URL:-' "$COMPOSE_FILE" 2>/dev/null </dev/null || true)" =~ ^[1-9] ]] || not_run "compose-ignores-runtime-url"
@@ -274,6 +286,8 @@ sleep 2
 # The holder runs as root: probe it through sudo (a plain kill -0 would get EPERM). Busy: make sure it is gone.
 if ! sudo -n kill -0 "$LOCK_PID" </dev/null >/dev/null 2>&1; then release_lock; not_run "deploy-lock-busy"; fi
 emit deploy_lock_held true
+# Everything above was read before the lock: a deploy finishing in between would have replaced the api container.
+[[ "$(dk inspect -f '{{.Id}}' "$API_CT" || true)" == "$API_ID" ]] || not_run "api-changed-before-lock"
 
 health_wait() {  # waits for docker health=healthy of a NEW api container; 0 ok
   local i status
