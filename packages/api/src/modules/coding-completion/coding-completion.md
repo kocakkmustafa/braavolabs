@@ -11,6 +11,10 @@ tenant policy and writes it only through the definers, guarded by
 `guard_coding_completion`). Tests may configure another store. Synthetic
 tests only.
 
+Before the flag is turned on anywhere, `packages/db/scripts/app-role-setup.sql`
+must have run after the migration (it grants EXECUTE on both definers to
+`aicos_app`); without it every call is a 500, not a refusal.
+
 ## What it serves
 
 The server side of the CLI seam `CompletionAuthority`

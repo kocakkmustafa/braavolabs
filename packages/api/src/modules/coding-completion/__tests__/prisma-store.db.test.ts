@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { PrismaClient } from "@prisma/client";
 import { bindEnvToTestDb, dropTenants, hasRuntimeRoleDb, hasTestDb, makeClient, seedTenant } from "../../../__tests__/db/db-harness";
@@ -22,6 +22,7 @@ describe.skipIf(!hasTestDb)("coding completion database store", () => {
   const pc1 = randomUUID();
   const pc2 = randomUUID();
   const keys: Record<string, { keyId: string; sign: (s: string) => Promise<string> }> = {};
+  const fresh = () => randomBytes(24).toString("base64url");
   const workHash = createHash("sha256").update("closure", "utf8").digest("hex");
 
   async function keyPair() {
@@ -109,12 +110,15 @@ describe.skipIf(!hasTestDb)("coding completion database store", () => {
     expect(await deliver(keyFor("a2", pc2), receipt, pc2)).toBeNull();
     expect(await store.consume(actor, { account: actor.userId, run: "run_1", attempt: "a2", receipt, computerId: pc2, keyId: "k2" })).toBeNull();
     expect(await store.consume(actor, { account: actor.userId, run: "run_1", attempt: "a2", receipt, computerId: pc1, keyId: "k2" })).toBeNull();
-    // Another tenant's actor cannot see or consume it.
-    expect(await store.find(foreign, actor.userId, "run_1", "a2")).toBeNull();
-    expect(await store.consume(foreign, { account: actor.userId, run: "run_1", attempt: "a2", receipt, computerId: pc1, keyId: "k1" })).toBeNull();
+    // Bound to another tenant (same user id, so the store's own account
+    // check passes and the database decides): nothing is visible or spent.
+    const elsewhere = { tenantId: foreign.tenantId, userId: actor.userId };
+    expect(await store.find(elsewhere, actor.userId, "run_1", "a2")).toBeNull();
+    expect(await store.consume(elsewhere, { account: actor.userId, run: "run_1", attempt: "a2", receipt, computerId: pc1, keyId: "k1" })).toBeNull();
+    expect(await store.liveKey(elsewhere, pc1, "k1")).toBeNull();
     expect(await store.liveKey(foreign, pc1, "k1")).toBeNull();
     expect(await store.attest(foreign, { tenantId: foreign.tenantId, account: foreign.userId, run: "run_1", attempt: "f1",
-      computerId: pc1, keyId: "k1", outcome: "completed", workHash, receipt: "f".repeat(32) }, 60_000)).toBeNull();
+      computerId: pc1, keyId: "k1", outcome: "completed", workHash, receipt: fresh() }, 60_000)).toBeNull();
 
     const failed = await attest("a3", { outcome: "failed" });
     expect(failed).toEqual({ outcome: "failed", receipt: null });
@@ -127,17 +131,18 @@ describe.skipIf(!hasTestDb)("coding completion database store", () => {
     await db.executorCredential.update({ where: { computerId: pc2 }, data: { revokedAt: new Date() } });
     expect(await store.liveKey(actor, pc2, "k2")).toBeNull();
     expect(await store.attest(actor, { tenantId: actor.tenantId, account: actor.userId, run: "run_1", attempt: "r1",
-      computerId: pc2, keyId: "k2", outcome: "completed", workHash, receipt: "r".repeat(32) }, 60_000)).toBeNull();
+      computerId: pc2, keyId: "k2", outcome: "completed", workHash, receipt: fresh() }, 60_000)).toBeNull();
     // The receipt from pc1 still delivers once.
     expect(await deliver(keyFor("a2"), receipt)).not.toBeNull();
   });
 
   it("refuses an expired receipt on the database clock", async () => {
+    const receipt = fresh();
     const out = await store.attest(actor, { tenantId: actor.tenantId, account: actor.userId, run: "run_1", attempt: "e1",
-      computerId: pc1, keyId: "k1", outcome: "completed", workHash, receipt: "e".repeat(32) }, 1);
+      computerId: pc1, keyId: "k1", outcome: "completed", workHash, receipt }, 1);
     expect(out?.created).toBe(true);
     await new Promise(r => setTimeout(r, 20));
-    expect(await store.consume(actor, { account: actor.userId, run: "run_1", attempt: "e1", receipt: "e".repeat(32), computerId: pc1, keyId: "k1" })).toBeNull();
+    expect(await store.consume(actor, { account: actor.userId, run: "run_1", attempt: "e1", receipt, computerId: pc1, keyId: "k1" })).toBeNull();
   });
 
   it("delivers exactly once under concurrent consumers", async () => {
@@ -161,20 +166,22 @@ describe.skipIf(!hasTestDb)("coding completion database store", () => {
     await expect(write(tx => tx.$executeRaw`DELETE FROM coding_completion_attestations WHERE tenant_id = ${actor.tenantId}`)).rejects.toThrow(/written by its definers only/);
     await expect(write(tx => tx.$executeRaw`INSERT INTO coding_completion_attestations (tenant_id, account, run, attempt,
       computer_id, key_id, outcome, work_hash, receipt, attested_at, expires_at) VALUES (${actor.tenantId}, ${actor.userId},
-      'run_1', 'w2', ${pc1}::uuid, 'k1', 'completed', ${workHash}, ${"w".repeat(32)}, now(), now() + interval '1 hour')`)).rejects.toThrow(/written by its definers only/);
+      'run_1', 'w2', ${pc1}::uuid, 'k1', 'completed', ${workHash}, ${fresh()}, now(), now() + interval '1 hour')`)).rejects.toThrow(/written by its definers only/);
     const row = await store.find(actor, actor.userId, "run_1", attempt);
     expect(row?.deliveredAt).toBeNull();
   });
 
-  it("removes a user's attestations with the user (cascade)", async () => {
+  it("removes a user's attestations with the user (cascade), also as the runtime role", async () => {
     const id = await user(actor.tenantId);
     const k = await keyPair();
     const computerId = randomUUID();
     await db.executorCredential.create({ data: { computerId, tenantId: actor.tenantId, userId: id, keyId: "kz", publicKey: k.publicKey } });
     const who = { tenantId: actor.tenantId, userId: id };
     expect((await store.attest(who, { tenantId: who.tenantId, account: id, run: "run_z", attempt: "z1", computerId, keyId: "kz",
-      outcome: "completed", workHash, receipt: "z".repeat(32) }, 60_000))?.created).toBe(true);
-    await db.user.delete({ where: { id } });
+      outcome: "completed", workHash, receipt: fresh() }, 60_000))?.created).toBe(true);
+    // Deleted through the application client (aicos_app in the second CI
+    // step): the cascade runs as the table owner and passes the guard.
+    await ctx.runWithTenant(actor.tenantId, () => lib.tenantTx(tx => tx.user.delete({ where: { id } })));
     expect(await db.codingCompletionAttestation.count({ where: { account: id } })).toBe(0);
   });
 });
