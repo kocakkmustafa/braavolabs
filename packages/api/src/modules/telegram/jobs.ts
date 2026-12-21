@@ -29,7 +29,9 @@ type Tx = Prisma.TransactionClient;
 export const START_WAIT_MS = 20_000;
 type Request = { message: string; workspaceId: string; planHash: string; idempotencyKey: string };
 
-// Test adapters only. take runs inside transaction: it must scope lookup by
+// Production take: telegramJobStore (job-store.ts) over telegram_updates,
+// telegram_job_consents and telegram_links; still OFF outside tests, and no
+// route, bot or phone confirmation writes those rows yet. take runs inside transaction: it must scope lookup by
 // tenant, then lock and atomically consume the verified update and its
 // independent, authenticated one-job consent before returning. Consumption
 // commits even when creation is refused or ambiguous, so both stay as evidence
