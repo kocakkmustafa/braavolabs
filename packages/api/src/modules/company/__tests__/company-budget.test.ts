@@ -252,7 +252,7 @@ describe("PATCH /:id/budget compare-and-set", () => {
     const { err } = await call(patch.h, "co-1", { monthlyBudgetUsd: 25, expectedMonthlyBudgetUsd: 10 });
     expect(status(err)).toBe(409);
     expect(err.code).toBe("BUDGET_CHANGED");
-    expect(err.details).toEqual({ monthlyBudgetUsd: 12 });
+    expect(err.details).toEqual({ monthlyBudgetUsd: 12, limitReadable: true });
     expect(co().config.monthlyBudgetUsd).toBe(12);
     expect(db.logs).toHaveLength(0);
   });
@@ -268,7 +268,7 @@ describe("PATCH /:id/budget compare-and-set", () => {
     co().config.monthlyBudgetUsd = null;
     const bad = await call(patch.h, "co-1", { monthlyBudgetUsd: 6, expectedMonthlyBudgetUsd: 0 });
     expect(status(bad.err)).toBe(409);
-    expect(bad.err.details).toEqual({ monthlyBudgetUsd: null });
+    expect(bad.err.details).toEqual({ monthlyBudgetUsd: null, limitReadable: true });
     expect(co().config.monthlyBudgetUsd).toBeNull();
     const ok = await call(patch.h, "co-1", { monthlyBudgetUsd: 6, expectedMonthlyBudgetUsd: null });
     expect(ok.err).toBeUndefined();
@@ -279,7 +279,7 @@ describe("PATCH /:id/budget compare-and-set", () => {
   it("expected number but no limit set -> 409", async () => {
     const { err } = await call(patch.h, "co-1", { monthlyBudgetUsd: 6, expectedMonthlyBudgetUsd: 0 });
     expect(status(err)).toBe(409);
-    expect(err.details).toEqual({ monthlyBudgetUsd: null });
+    expect(err.details).toEqual({ monthlyBudgetUsd: null, limitReadable: true });
     expect(co().config.monthlyBudgetUsd).toBeUndefined();
   });
   it.each([null, 5, "5"])("malformed stored limit never matches (expected %s) -> 409", async (expected) => {
@@ -287,6 +287,7 @@ describe("PATCH /:id/budget compare-and-set", () => {
     const { err } = await call(patch.h, "co-1", { monthlyBudgetUsd: 6, expectedMonthlyBudgetUsd: expected });
     expect(status(err)).toBe(typeof expected === "string" ? 400 : 409);
     expect(co().config.monthlyBudgetUsd).toBe("5");
+    if (typeof expected !== "string") expect(err.details).toEqual({ monthlyBudgetUsd: null, limitReadable: false });
     expect(db.logs).toHaveLength(0);
   });
   it.each([-1, 1.001, "x", Number.NaN, 2_000_000])("invalid expected %s -> 400, nothing written", async (expected) => {
@@ -303,7 +304,7 @@ describe("PATCH /:id/budget compare-and-set", () => {
     const { err } = await call(patch.h, "co-1", { monthlyBudgetUsd: 25, expectedMonthlyBudgetUsd: 10 });
     expect(status(err)).toBe(409);
     expect(err.code).toBe("BUDGET_CHANGED");
-    expect(err.details).toEqual({ monthlyBudgetUsd: 15 });
+    expect(err.details).toEqual({ monthlyBudgetUsd: 15, limitReadable: true });
     expect(co().config.monthlyBudgetUsd).toBe(15);
     expect(db.logs).toHaveLength(0);
   });

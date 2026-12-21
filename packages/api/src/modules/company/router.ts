@@ -561,7 +561,7 @@ companyRouter.patch("/:id/budget", requirePermission("billing:budget"), async (r
         const same = !present ? expected === null
           : current !== null && expected !== null && budgetCents(current) === budgetCents(expected);
         if (!same) {
-          throw new AppError(409, "Budget changed since it was read; review the current limit", { monthlyBudgetUsd: current }, BUDGET_CHANGED);
+          throw new AppError(409, "Budget changed since it was read; review the current limit", { monthlyBudgetUsd: current, limitReadable: !present || current !== null }, BUDGET_CHANGED);
         }
       }
       if (value === null) delete base[BUDGET_CONFIG_KEY]; else base[BUDGET_CONFIG_KEY] = value;

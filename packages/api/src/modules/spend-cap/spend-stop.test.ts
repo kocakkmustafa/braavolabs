@@ -124,13 +124,35 @@ describe("MAL-04 p spend stop", () => {
       expect(runSpendStop(run("manager boom", [manager2, worker2]), "co")).toBeNull();
     });
 
-    it("mixed parallel group: the run's own first failure decides, regardless of step position", () => {
+    it("mixed parallel group: any other failure means a raise alone does not fix the run -> null, in any position", () => {
       const refused = step(1, "FAILED", B("company"));
       const other = step(2, "FAILED", "boom");
-      expect(runSpendStop(run("Step failed: " + B("company"), [other, refused]), "co")).toEqual(stop("company", "co"));
-      expect(runSpendStop(run("Step failed: " + B("company"), [refused, other]), "co")).toEqual(stop("company", "co"));
-      expect(runSpendStop(run("Step failed: boom", [refused, other]), "co")).toBeNull();
-      expect(runSpendStop(run("Step failed: boom", [other, refused]), "co")).toBeNull();
+      for (const steps of [[other, refused], [refused, other]]) {
+        expect(runSpendStop(run("Step failed: " + B("company"), steps), "co")).toBeNull();
+        expect(runSpendStop(run("Step failed: boom", steps), "co")).toBeNull();
+      }
+    });
+
+    it("parallel group where every failed member hit the same limit -> SPEND_STOPPED", () => {
+      const steps = [step(0, "COMPLETED", null), step(1, "FAILED", B("company")), step(2, "FAILED", B("company"))];
+      expect(runSpendStop(run("Step failed: " + B("company"), steps), "co")).toEqual(stop("company", "co"));
+      // Two different limits: raising the company limit alone is not enough.
+      const mixed = [step(1, "FAILED", B("company")), step(2, "FAILED", B("project"))];
+      expect(runSpendStop(run("Step failed: " + B("company"), mixed), "co")).toBeNull();
+    });
+
+    it("hierarchical retry with a stale run error: the new manager row decides, old worker refusals do not", () => {
+      // Attempt 1: worker (stepIndex 3) and manager refused by the company limit. Attempt 2: new manager row ends on a
+      // handoff refusal that does not rewrite run.error.
+      const steps = [step(0, "FAILED", B("company")), step(3, "FAILED", B("company")), step(0, "FAILED", "Handoff refused")];
+      expect(runSpendStop(run(B("company"), steps), "co")).toBeNull();
+    });
+
+    it("hierarchical run: a bare run error needs the manager row, not a worker, to agree", () => {
+      const worker = step(2, "FAILED", B("company"));
+      const manager = step(0, "FAILED", "manager boom");
+      expect(runSpendStop(run(B("company"), [manager, worker]), "co")).toBeNull();
+      expect(runSpendStop(run(B("company"), [worker]), "co")).toBeNull();
     });
   });
 });

@@ -78,22 +78,31 @@ function newestRows(steps: readonly StepLike[]): StepLike[] {
 }
 
 /**
- * Spend stop of a run. The run's own terminal error decides (it is written once, for
- * the failure that ended the run: sequential and parallel runs prefix the step error
- * with "Step failed: ", hierarchical runs store the manager's error bare), so a failed
+ * Spend stop of a run. The run's own terminal error decides (sequential and parallel
+ * runs prefix the step error with "Step failed: ", hierarchical runs store the manager's
+ * error bare). It can be stale (a retry or a handoff refusal does not clear it), so a failed
  * worker, an older attempt or another member of a parallel group never names the
- * reason. It must also agree with the newest row of some step that FAILED with exactly
- * that refusal. Anything else (other failure, no failed step, an old refusal that a
- * retry replaced) returns null: no raise is offered.
+ * reason. It must also agree with the newest rows (one per stepIndex): in a step run
+ * every newest FAILED row is that refusal, in a hierarchical run the manager row
+ * (stepIndex 0) is. Anything else (other failure, no failed step, an old refusal
+ * that a retry replaced, a parallel group with another failure) returns null.
  */
 export function runSpendStop(
   run: { status: string; error?: string | null; steps: readonly StepLike[] },
   companyId: string,
 ): SpendStop | null {
-  if (run.status !== "FAILED") return null;
+  if (run.status !== "FAILED" || typeof run.error !== "string") return null;
   const scope = spendStopScopeOfRunError(run.error);
   if (!scope) return null;
-  const agrees = newestRows(run.steps).some(step => step.status === "FAILED" && spendStopScopeOfStepError(step.error) === scope);
+  const newest = newestRows(run.steps);
+  const refused = (step: StepLike | undefined) => step?.status === "FAILED" && spendStopScopeOfStepError(step.error) === scope;
+  const failed = newest.filter(step => step.status === "FAILED");
+  const agrees = run.error.startsWith(STEP_FAILED_PREFIX)
+    // Step run: run.error names the first failed member of a parallel group, not the cause in time.
+    // Offer a raise only when every failed step was refused by this same limit (a raise alone fixes the run).
+    ? failed.length > 0 && failed.every(refused)
+    // Hierarchical run: the manager row (stepIndex 0) ended the run; failed workers do not count.
+    : refused(newest.find(step => step.stepIndex === 0));
   if (!agrees) return null;
   return { code: SPEND_STOPPED, scope, raiseCompanyId: PHONE_RAISABLE.has(scope) ? companyId : null };
 }
