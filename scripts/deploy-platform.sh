@@ -301,9 +301,9 @@ override_shape_ok() {
     state == 0 && $0 == "services:" { state = 1; next }
     state == 1 && $0 == "  api:" { state = 2; next }
     state == 2 && $0 == "    environment:" { state = 3; next }
-    state == 3 && /^      [A-Z][A-Z0-9_]*:( |$)/ {
+    state == 3 && (/^      [A-Z][A-Z0-9_]*:$/ || /^      [A-Z][A-Z0-9_]*: /) {
       key = $0; sub(/^      /, "", key); sub(/:.*/, "", key)
-      if (key ~ /DATABASE_URL/) { bad = 1; exit }
+      if (key ~ /DATABASE_URL/ || key == "RUN_WORKER_ENABLED" || key ~ /^(NODE|LD)_/) { bad = 1; exit }
       value = $0; sub(/^      [A-Z][A-Z0-9_]*:[ ]*/, "", value)
       if (value ~ /^[|>][-+]?$/) block = 1
       else if (value ~ /^[{[&*!%@`]/) { bad = 1; exit }
@@ -311,7 +311,7 @@ override_shape_ok() {
     }
     state == 3 && /^      - [A-Z][A-Z0-9_]*=/ {
       key = $0; sub(/^      - /, "", key); sub(/=.*/, "", key)
-      if (key ~ /DATABASE_URL/) { bad = 1; exit }
+      if (key ~ /DATABASE_URL/ || key == "RUN_WORKER_ENABLED" || key ~ /^(NODE|LD)_/) { bad = 1; exit }
       vars++; next
     }
     { bad = 1; exit }

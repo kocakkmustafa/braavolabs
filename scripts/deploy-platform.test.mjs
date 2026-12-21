@@ -559,6 +559,8 @@ case "$*" in
         previous=''
       else previous="$arg"; fi
     done
+    # A single -f is the override itself (direct fixture calls).
+    [ -n "$override" ] || override="$compose_file"
     printf '%s\n' "${'${extras#,}'}" >> "$FAKE_STATE_ROOT/applied-extra-files"
     test -n "$override" && test -f "$override"
     if grep -q -- '--header=Host:www.braavolabs.com' "$compose_file"; then probe=trusted; else probe=untrusted; fi
@@ -1051,6 +1053,8 @@ const SIGNING_OVERRIDE = "services:\n  api:\n    environment:\n      SKILL_REGIS
 function hostOverride(h, name = "host/signing-override.yaml", body = SIGNING_OVERRIDE, mode = 0o600) {
   const path = join(h.appRoot, name);
   mkdirSync(dirname(path), { recursive: true });
+  // Folders from the app root down are 0755 whatever the runner's umask (the parent check reads them).
+  for (let dir = dirname(path); dir.startsWith(h.appRoot); dir = dirname(dir)) chmodSync(dir, 0o755);
   writeFileSync(path, body);
   chmodSync(path, mode);
   return path;
@@ -1165,6 +1169,10 @@ for (const [name, check, setup] of [
     "services:\n  api:\n    environment:\n") })],
   ["an override setting DATABASE_URL", "shape", (h) => ({ FAKE_API_EXTRA_FILES: hostOverride(h, "host/db.yaml",
     "services:\n  api:\n    environment:\n      DATABASE_URL: postgresql://synthetic\n") })],
+  ["an override taking the API off the queue", "shape", (h) => ({ FAKE_API_EXTRA_FILES: hostOverride(h, "host/worker.yaml",
+    "services:\n  api:\n    environment:\n      RUN_WORKER_ENABLED: \"false\"\n") })],
+  ["an override setting NODE_OPTIONS", "shape", (h) => ({ FAKE_API_EXTRA_FILES: hostOverride(h, "host/node.yaml",
+    "services:\n  api:\n    environment:\n      - NODE_OPTIONS=--require=/x\n") })],
   ["an override reading DATABASE_URL", "database-url", (h) => ({ FAKE_API_EXTRA_FILES: hostOverride(h, "host/dbref.yaml",
     "services:\n  api:\n    environment:\n      OTHER: ${DATABASE_URL}\n") })],
   ["a non-yaml override", "path", (h) => ({ FAKE_API_EXTRA_FILES: hostOverride(h, "host/override.env") })],
