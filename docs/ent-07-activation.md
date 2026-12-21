@@ -18,7 +18,9 @@ With both on, on `POST /hooks/:companySlug/:event`:
   never starts it (`source_grant_not_for_pipeline`);
 - a delivery with an `X-Webhook-Source` value that is not one of the six sources is refused
   outright (401), generic pipelines included;
-- the admin routes `GET/POST /api/v1/webhooks/intake-sources[/:source[/revoke]]` answer instead of 404.
+- (since ENT-07 b the admin routes `GET/POST /api/v1/webhooks/intake-sources[/:source[/revoke]]`
+  answer with the flag off too, and a grant-signed delivery is accepted before activation; see
+  "Transition" below).
 
 `TRIGGER_ORIGIN_GATE` has its own effect (OTO-09): a pipeline runs only for the events it declares
 (with both flags off every delivery starts every enabled WEBHOOK pipeline of the company),
@@ -31,30 +33,28 @@ deliveries that hit the short recreate gap).
 
 ## Facts that shape the order (found while preparing, 2026-12-21)
 
-1. **The flags are not wired into production.** `ENV/compose.prod.yaml` does not list
-   `TRIGGER_ORIGIN_GATE` or `SOURCE_INTAKE_AUTH` on the `api` service, and compose's `--env-file`
-   only interpolates: a line in the host `.env` alone does nothing today. Activation needs a
-   small PR that adds both to the `api` service `environment:` with default `false`
-   (`SOURCE_INTAKE_AUTH: ${SOURCE_INTAKE_AUTH:-false}`), deployed while still off. Only the API
-   serves `/hooks`; the worker does not read these flags.
-2. **Grants cannot be created while the flag is off.** The grant routes return 404 until both
-   flags are on, and with the flag off the router ignores `X-Webhook-Source` and verifies every
-   delivery with the company `webhookSecret`, so a sender that already signs with a grant secret
-   would get 401. With the code as merged (#790), every intake pipeline therefore has a gap from
-   the moment the flag turns on until its company admin has granted the source and switched the
-   sender. "Grant each source before the flag" needs a small follow-up (a grant-ahead and
-   dual-accept transition, see the last section); until then this runbook keeps the gap short.
+1. **Compose wiring (done in ENT-07 b).** `ENV/compose.prod.yaml` lists
+   `TRIGGER_ORIGIN_GATE: ${TRIGGER_ORIGIN_GATE:-false}` and `SOURCE_INTAKE_AUTH: ${SOURCE_INTAKE_AUTH:-false}`
+   on the `api` service (not the worker: only the API serves `/hooks`). Compose's `--env-file`
+   only interpolates, so before this release a host `.env` line alone did nothing; from the first
+   deploy of a release that contains the wiring, a `true` in the host `.env` takes effect.
+2. **Grants can precede the flag (ENT-07 b).** The grant routes answer with the flag off, and a
+   delivery that names a granted source and is signed with that grant is accepted while the flag
+   is off, already under the ON rule (only that source's intake pipelines, never a generic one).
+   A delivery signed with the company `webhookSecret` behaves as before. So every sender can
+   switch to its grant first; turning the flag on then stops nothing for it, and turning it off
+   again gives it no 401.
 3. **Grants are per company and need a tenant ADMIN who is a member of that company**
    (`integration:credentials-manage`, ADMIN role, plus company membership). A platform operator
    cannot grant for a customer company through the API. Affected admins must be told in advance.
 4. **The company `webhookSecret` must not change during the window.** Rollback depends on
    senders being able to go back to it. A webhook template install rotates it, so no template
    installs on affected companies during the window.
-5. **An active grant seen before the first activation is not normal.** The grant routes have
-   never answered in production, so a grant that already exists can only come from the
-   company-create gap (`intake-source.md` gap 2): a secret a member seeded themselves. Treat it as
-   a finding to investigate, not as "sender ready". The same applies on a re-activation to grants
-   that appeared while the flag was off.
+5. **Every active grant must be one an admin made on purpose.** Since ENT-07 b admins grant
+   ahead of activation, so active grants are expected; compare them with the
+   `webhook.intake_source.grant` audit rows. A grant without such a row can only come from the
+   company-create gap (`intake-source.md` gap 2): a secret a member seeded themselves. Treat it
+   as a finding to investigate, not as "sender ready".
 
 ## Running commands on the production host
 
@@ -134,13 +134,15 @@ which source each company must grant.
 
 ## Step 2 — Prepare (days before)
 
-1. Before deploying the compose wiring PR (fact 1), check the env file by key: neither flag may
-   be `true` there yet (the deploy would turn it on at once). Deploy with both `false`; confirm
-   with `printenv` (prints `false` twice).
+1. Before the first deploy of a release that contains the compose wiring (fact 1), check the env
+   file by key: neither flag may be `true` there yet (the deploy would turn it on at once). Deploy
+   with both `false`; confirm with `printenv` (prints `false` twice).
 2. Run the inventory as owner; keep it in `private/`. Resolve every `stops_ambiguous`, every
    unwanted `stops_oto09_undeclared` and every `M = 0, U > 0` pipeline with the pipeline owners
    (config only). Investigate any active grant (fact 5).
-3. Tell each company admin in the mapping: the window, which sources to grant, and how to switch
+3. Transition (ENT-07 b), days before the window: each company admin in the mapping grants
+   each mapped source now (`POST /api/v1/webhooks/intake-sources/<source>` with
+   `{ "companyId": "<id>" }` → 201 with the secret, shown once; 409 means retry) and switches
    their relay: **only the intake events** of that source go with the new grant secret and
    `X-Webhook-Source: <source>`; the same provider's other events (GitHub push, pull_request,
    deployment_status) stay on the company secret **without** the header, otherwise the generic
@@ -148,6 +150,9 @@ which source each company must grant.
    provider-native signatures are still not accepted (gap 3), so a relay is needed either way.
    Ask every sender to confirm it does not send an `X-Webhook-Source` header today (the
    inventory cannot see headers; an unknown value would be refused once on).
+   Readback while still off: a switched sender's deliveries write `webhook.<event>` activity rows
+   with `intakeSource: "<source>"` (and `webhook.origin_gate` rows with it if the gate is on).
+   The flag goes on only when every live intake pipeline (`declared > 0`) has such rows.
 4. Record, per affected company, who holds the current `webhookSecret` (not the value); it must
    stay unchanged until the window is closed (fact 4). Keep each sender's current configuration
    at hand for rollback.
@@ -161,9 +166,8 @@ which source each company must grant.
    pipelines, no newly enabled or resumed ones, no new grants.
 2. Set `TRIGGER_ORIGIN_GATE=true` (if not already) and `SOURCE_INTAKE_AUTH=true` in
    `/opt/braavolabs/app/.env`; recreate only the API as above; `printenv` shows `true` twice.
-3. Each company admin, in the mapping order: `POST /api/v1/webhooks/intake-sources/<source>`
-   with `{ "companyId": "<id>" }` → 201 with the secret (shown once); configure the relay as in
-   step 2.3. Repeat per source. A 409 means a concurrent change: retry.
+3. Nothing to do for senders that switched in step 2.3. A source that was not switched yet is
+   granted and switched now as in step 2.3 (its intake pipelines stop until then).
 4. Readback per company:
    - `GET /api/v1/webhooks/intake-sources?companyId=<id>` lists each mapped source `active: true`;
    - the next real intake delivery writes a `webhook.origin_gate` activity row with
@@ -219,18 +223,15 @@ Choose by cause:
 2. What reverts at once (ENT-07 off): `X-Webhook-Source` is ignored again; every delivery is
    verified with the company `webhookSecret`; intake pipelines start on it again; the grant routes
    answer 404; template install goes back to its earlier write path.
-3. **Senders that already switched to a grant secret now get 401** (the router verifies only the
-   company secret again). They must go back to the company `webhookSecret` (unchanged, fact 4);
-   they may keep sending the header, it is ignored while ENT-07 is off. This is why the window
-   keeps the company secret stable and the senders' previous configuration at hand.
-4. Grants stay harmless: `Company.config.intakeSources` is left as it is. With the flag off
-   nothing reads it on `/hooks` (a grant secret is looked up only for a named source, which needs
-   the flag), the company API never returns it (private by the redact allowlist), company PATCH
-   cannot write it, and the earlier template-install path keeps it unchanged. On a later
-   re-activation the same grants are active again, so switched relays can reuse them; review any
-   grant that appeared meanwhile (fact 5). They are plaintext secrets (gap 1): if activation is
-   abandoned for good, removing them is a separate data change (owner SQL, founder decision),
-   not part of rollback.
+3. **Senders that switched to a grant keep working** (ENT-07 b): with the flag off a delivery
+   that names its source and is signed with its active grant is still accepted and still starts
+   only that source's intake pipelines. The company `webhookSecret` regains its earlier reach
+   (it starts intake pipelines again). Keep it stable anyway (fact 4): a sender that never
+   switched relies on it.
+4. Grants stay in `Company.config.intakeSources` and stay in use (point 3). The company API never
+   returns them (private by the redact allowlist), company PATCH cannot write them, and template
+   install merges with a compare-and-set, so it never writes back a stale copy. Revoke a grant
+   with the revoke route (works with the flag off). They are plaintext secrets (gap 1).
 5. Verify intake resumed, per affected company (queries as above, with psql variables, e.g.
    `\set since '2026-12-21 10:00:00'` in UTC, `\set company '<company id>'`, `\set p1 '<pipeline id>'` from the inventory):
    - new `webhook.<event>` activity rows (one per verified delivery) after the rollback time:
@@ -244,12 +245,8 @@ Choose by cause:
 
 ## Follow-ups before release preparation (not done here)
 
-- **Compose wiring** of `TRIGGER_ORIGIN_GATE` and `SOURCE_INTAKE_AUTH` (fact 1), default false.
-- **Grant-ahead and dual-accept transition** (fact 2): let admins create grants while
-  `SOURCE_INTAKE_AUTH` is off, and accept a delivery that names a granted source and is signed
-  with its grant even while the flag is off (verified as today, starting what the company secret
-  would start). Then senders switch first, the flag turns on with no gap, and rollback no longer
-  causes 401s (step 3 of rollback disappears). Touches `webhook/router.ts`.
+- Done in ENT-07 b: compose wiring (fact 1) and the grant-ahead and dual-accept transition
+  (fact 2); a grant-signed delivery is held to the ON rule already while the flag is off.
 - Close the company-create gap (fact 5, `intake-source.md` gap 2) before activation, so no
   member-seeded grant can exist.
 - Remaining design gaps of the feature itself stay in `intake-source.md`.
