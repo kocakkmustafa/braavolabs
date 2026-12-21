@@ -20,13 +20,23 @@ the source.
 | grant of another source T | refused `intake_source_mismatch` | refused |
 | pipeline mapping to 2+ sources | refused `intake_source_ambiguous` | n/a |
 
-- Sources: issue `github`, `jira`, `hubspot`; chat `slack`, `twilio`, `intercom`
-  (HubSpot tickets and Intercom conversations stay refused by OTO-09 as email-capable).
-- A delivery naming a source is verified only with that source's grant secret; the
-  company secret is never tried for it. Unknown source → 401; no active grant → 403.
-- Classification (`intakeSourcesOf`): catalog template, stored template copy (provider +
-  event, or a known intake event alone), declared `webhookEvents`, or a `webhookSource`
-  label naming a source. Any signal counts.
+- Sources: issue `github`, `jira`, `hubspot`; chat `slack`, `twilio`, `intercom`. The
+  catalog templates `hubspot-ticket-created` and `intercom-conversation-started` stay refused
+  by OTO-09 (email-capable, by template id); a HubSpot ticket or Intercom pipeline built
+  without those template ids passes OTO-09 and then needs its source grant here.
+- A delivery naming a source (`X-Webhook-Source`, case- and space-insensitive) is verified only
+  with that source's grant secret; the company secret is never tried for it. Unknown source,
+  no active grant, or a wrong signature all answer 401 alike (no probing of granted sources).
+- Classification (`intakeSourcesOf`), any signal counts: an intake-only provider (Jira, Slack,
+  Twilio, Intercom: any of their events) in the catalog template or stored copy; an intake event
+  family anywhere (`issues*`/`issue_comment*` GitHub, `jira:*`, `ticket.*` HubSpot,
+  `message*`/`app_mention`/`event_callback`/`reaction_*` Slack, `sms*` Twilio, `conversation*`
+  Intercom) in the template, stored copy or `webhookEvents`; or a `webhookSource` label naming a
+  source or its provider. One intake event makes the whole pipeline intake: its other events
+  then also need the grant, and a pipeline mapping to two sources runs on none (audit only).
+- GitHub sends both kinds: issue events need the `github` grant, while push, pull_request and
+  deployment_status stay on the company secret (a grant never starts a generic pipeline, so a
+  relay that signs everything with the grant stops KOD-13 deploy-health records).
 - Audit: `webhook.origin_gate` adds `intakeSource` (the source, or `company_secret`) and the
   per-pipeline refusals. Grant and revoke write `webhook.intake_source.grant|revoke` without
   the secret.
@@ -35,7 +45,7 @@ the source.
 
 Stored in `Company.config.intakeSources[source]` (`kind`, `secret`, `grantedBy/At`,
 `revokedBy/At`). `Company.config` is private by default (company/redact.ts allowlist) and
-not user-writable (company PATCH allowlist).
+not writable through company PATCH (allowlist); company create is gap 2 below.
 
 - `GET /api/v1/webhooks/intake-sources?companyId=` — list without secrets.
 - `POST /api/v1/webhooks/intake-sources/:source` `{ companyId }` — grant or rotate; the
@@ -46,13 +56,19 @@ not user-writable (company PATCH allowlist).
 All three need `integration:credentials-manage` (ADMIN) and company membership. Writes are
 a compare-and-set on `Company.updatedAt` (409 on a concurrent change).
 
+Template install with the flag on merges `webhookSecret` onto a fresh read with the same
+compare-and-set (3 tries, then 409), so it never writes back a stale `intakeSources` (which
+could resurrect a revoked grant). It returns an `intakeSource` hint naming the grant the
+template needs (none for templates OTO-09 refuses as email-capable).
+
 ## Not covered (remaining gap)
 
 1. Secrets are plaintext in `Company.config`, like the existing `webhookSecret`; sealed
    storage and a revocation epoch need a schema change.
-2. Template install still rotates the company-wide secret with a read-modify-write that can
-   race a grant write (pre-existing pattern); with the flag on, install returns an
-   `intakeSource` hint saying which grant the source needs.
+2. `POST /companies` (company/router.ts, not this item) accepts any `config` on create, so a
+   member who creates a company can seed `intakeSources` (and `webhookSecret`) for that new
+   company without the ADMIN grant route. Scope: only companies they create. Fix belongs to the
+   company create allowlist.
 3. Provider-native signatures (GitHub `X-Hub-Signature-256`, Slack signing secret, Twilio
    `X-Twilio-Signature`, Jira) are not verified on /hooks; a provider must sign with the
    Braavo HMAC scheme (via a relay) to use a grant.
@@ -61,4 +77,7 @@ a compare-and-set on `Company.updatedAt` (409 on a concurrent change).
 5. Direct Slack Events (`/slack/events`) and the Telegram gate already bind their own source
    (Slack signing secret + installation per team; Telegram bound chat) and dispatch no task;
    when they start dispatching, they need the same per-sender rule.
-6. Classification reads tenant-written pipeline config (as OTO-09); payloads are not inspected.
+6. Classification reads tenant-written pipeline config (as OTO-09); payloads are not inspected,
+   and an issue/chat relay that declares only unrelated custom event names is not caught.
+7. With the flags on, existing intake pipelines stop until their source is granted (audited
+   refusals). Turning the flags on in production is the founder's activation step.

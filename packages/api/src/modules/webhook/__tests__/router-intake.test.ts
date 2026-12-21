@@ -14,14 +14,24 @@ vi.mock("../../../lib/logger", () => ({
 const companyFindMany = vi.hoisted(() => vi.fn());
 const companyFindFirst = vi.hoisted(() => vi.fn());
 const companyUpdateMany = vi.hoisted(() => vi.fn());
+const plainCompanyUpdateMany = vi.hoisted(() => vi.fn());
+const companyUpdate = vi.hoisted(() => vi.fn());
+const pipelineFindFirst = vi.hoisted(() => vi.fn());
+const pipelineUpdate = vi.hoisted(() => vi.fn());
 const pipelineFindMany = vi.hoisted(() => vi.fn());
 const runCreate = vi.hoisted(() => vi.fn());
 const activityLogCreate = vi.hoisted(() => vi.fn());
 const txActivityLogCreate = vi.hoisted(() => vi.fn());
 vi.mock("../../../lib/db", () => ({
   prisma: {
-    company: { findMany: (...a: unknown[]) => companyFindMany(...a), findFirst: (...a: unknown[]) => companyFindFirst(...a) },
-    pipeline: { findMany: (...a: unknown[]) => pipelineFindMany(...a) },
+    company: {
+      findMany: (...a: unknown[]) => companyFindMany(...a), findFirst: (...a: unknown[]) => companyFindFirst(...a),
+      updateMany: (...a: unknown[]) => plainCompanyUpdateMany(...a), update: (...a: unknown[]) => companyUpdate(...a),
+    },
+    pipeline: {
+      findMany: (...a: unknown[]) => pipelineFindMany(...a), findFirst: (...a: unknown[]) => pipelineFindFirst(...a),
+      update: (...a: unknown[]) => pipelineUpdate(...a),
+    },
     run: { create: (...a: unknown[]) => runCreate(...a), updateMany: vi.fn() },
     activityLog: { create: (...a: unknown[]) => activityLogCreate(...a) },
   },
@@ -182,9 +192,12 @@ describe("ENT-07 POST /hooks with per-source intake authorization", () => {
     expect(res.statusCode).toBe(401);
   });
 
-  it("an ungranted source is 403, an unknown source 401", async () => {
+  it("an ungranted source answers like a bad signature (401, no probing); an unknown source 401", async () => {
     const twilio = withGrant({}, "twilio", "a", NOW).secret;
-    expect((await run(hook, delivery(twilio, "twilio"), 2)).res.statusCode).toBe(403);
+    const ungranted = await run(hook, delivery(twilio, "twilio"), 2);
+    const badSig = await run(hook, delivery("0".repeat(64), "github"), 2);
+    expect(ungranted.res.statusCode).toBe(401);
+    expect(ungranted.res.body).toEqual(badSig.res.body);
     expect((await run(hook, delivery(github.secret, "__proto__"), 2)).res.statusCode).toBe(401);
     expect((await run(hook, delivery(github.secret, "email"), 2)).res.statusCode).toBe(401);
   });
@@ -192,7 +205,30 @@ describe("ENT-07 POST /hooks with per-source intake authorization", () => {
   it("a revoked grant stops working on the next delivery", async () => {
     const revoked = { ...COMPANY, config: { ...slack.config, intakeSources: { ...(slack.config as any).intakeSources, github: { kind: "issue", grantedBy: "a", grantedAt: NOW.toISOString(), revokedAt: NOW.toISOString() } } } };
     companyFindMany.mockResolvedValue([revoked]);
-    expect((await run(hook, delivery(github.secret, "github"), 2)).res.statusCode).toBe(403);
+    expect((await run(hook, delivery(github.secret, "github"), 2)).res.statusCode).toBe(401);
+  });
+
+  it("the source header is case- and space-insensitive", async () => {
+    pipelineFindMany.mockResolvedValue([ISSUE_PIPE]);
+    const { res } = await run(hook, delivery(github.secret, " GitHub "), 2);
+    expect(res.statusCode).toBe(200);
+    expect(res.body.triggeredRuns).toHaveLength(1);
+  });
+
+  it("several tenants sharing a slug: the grant picks the right one", async () => {
+    const other = { ...COMPANY, id: "company-2", tenantId: "tenant-2", config: withGrant({}, "github", "x", NOW).config };
+    companyFindMany.mockResolvedValue([other, COMPANY]);
+    pipelineFindMany.mockResolvedValue([ISSUE_PIPE]);
+    await run(hook, delivery(github.secret, "github"), 2);
+    expect(pipelineFindMany.mock.calls[0][0].where.companyId).toBe("company-1");
+    expect(runCreate.mock.calls[0][0].data.tenantId).toBe("tenant-1");
+  });
+
+  it("a variant intake event name is still intake (issues.opened, message.im)", async () => {
+    pipelineFindMany.mockResolvedValue([{ id: "p-var", config: { webhookEvents: ["issues.opened"] } }]);
+    await run(hook, delivery(COMPANY_SECRET, undefined, "issues.opened"), 2);
+    expect(runCreate).not.toHaveBeenCalled();
+    expect(gateAudit().details.refused).toEqual([{ pipelineId: "p-var", reason: "intake_source_unverified" }]);
   });
 
   it("flag OFF: header ignored, company secret starts every declared pipeline (legacy)", async () => {
@@ -288,5 +324,68 @@ describe("ENT-07 intake grant admin routes", () => {
 
     const again = await run(revoke, { params: { source: "slack" }, body: { companyId: "company-1" }, query: {}, auth: admin });
     expect(again.nextErr?.statusCode ?? again.nextErr?.status).toBe(404);
+  });
+});
+
+describe("ENT-07 template install with the flag on", () => {
+  const install = routeStack(webhookTemplateRouter, "post", "/templates/:id/install");
+  const auth = { tenantId: "tenant-1", userId: "admin-1", role: "ADMIN" };
+  const T0 = new Date("2026-12-21T00:00:00Z");
+  const T1 = new Date("2026-12-21T00:00:01Z");
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    process.env.TRIGGER_ORIGIN_GATE = "true";
+    process.env.SOURCE_INTAKE_AUTH = "true";
+    pipelineFindFirst.mockResolvedValue({ id: "pipe-1", companyId: "company-1", config: {} });
+    pipelineUpdate.mockResolvedValue({});
+    activityLogCreate.mockResolvedValue({});
+  });
+  afterEach(() => {
+    delete process.env.TRIGGER_ORIGIN_GATE;
+    delete process.env.SOURCE_INTAKE_AUTH;
+  });
+
+  it("merges webhookSecret onto a fresh read: a revoke done meanwhile is not undone", async () => {
+    const stale = { id: "company-1", tenantId: "tenant-1", slug: "acme", updatedAt: T0, config: github.config };
+    const revokedConfig = { ...github.config, intakeSources: { github: { kind: "issue", grantedBy: "a", grantedAt: T0.toISOString(), revokedAt: T1.toISOString() } } };
+    companyFindFirst
+      .mockResolvedValueOnce(stale) // membership lookup
+      .mockResolvedValueOnce({ config: github.config, updatedAt: T0 }) // fresh read, then lost the race
+      .mockResolvedValueOnce({ config: revokedConfig, updatedAt: T1 }); // fresh read after the revoke
+    plainCompanyUpdateMany.mockResolvedValueOnce({ count: 0 }).mockResolvedValueOnce({ count: 1 });
+    const { res, nextErr } = await run(install, { params: { id: "github-issue-created" }, body: { companyId: "company-1", pipelineId: "pipe-1" }, auth });
+    expect(nextErr).toBeUndefined();
+    expect(res.statusCode).toBe(201);
+    expect(companyUpdate).not.toHaveBeenCalled();
+    const final = plainCompanyUpdateMany.mock.calls[1][0];
+    expect(final.where).toEqual({ id: "company-1", tenantId: "tenant-1", updatedAt: T1 });
+    expect(final.data.config.intakeSources.github.secret).toBeUndefined();
+    expect(final.data.config.intakeSources.github.revokedAt).toBe(T1.toISOString());
+    expect(res.body.intakeSource).toEqual({ source: "github", header: "X-Webhook-Source", granted: true });
+  });
+
+  it("no hint for a non-intake template or an email-capable channel OTO-09 refuses anyway", async () => {
+    const row = { id: "company-1", tenantId: "tenant-1", slug: "acme", updatedAt: T0, config: {} };
+    companyFindFirst.mockResolvedValue(row);
+    plainCompanyUpdateMany.mockResolvedValue({ count: 1 });
+    for (const id of ["github-push", "intercom-conversation-started", "hubspot-ticket-created"]) {
+      const { res } = await run(install, { params: { id }, body: { companyId: "company-1", pipelineId: "pipe-1" }, auth });
+      expect(res.statusCode).toBe(201);
+      expect(res.body).not.toHaveProperty("intakeSource");
+    }
+    const { res } = await run(install, { params: { id: "slack-message-posted" }, body: { companyId: "company-1", pipelineId: "pipe-1" }, auth });
+    expect(res.body.intakeSource).toEqual({ source: "slack", header: "X-Webhook-Source", granted: false });
+  });
+
+  it("flag off: legacy plain update, no hint", async () => {
+    delete process.env.SOURCE_INTAKE_AUTH;
+    companyFindFirst.mockResolvedValue({ id: "company-1", tenantId: "tenant-1", slug: "acme", updatedAt: T0, config: {} });
+    companyUpdate.mockResolvedValue({});
+    const { res } = await run(install, { params: { id: "github-issue-created" }, body: { companyId: "company-1", pipelineId: "pipe-1" }, auth });
+    expect(res.statusCode).toBe(201);
+    expect(companyUpdate).toHaveBeenCalledTimes(1);
+    expect(plainCompanyUpdateMany).not.toHaveBeenCalled();
+    expect(res.body).not.toHaveProperty("intakeSource");
   });
 });

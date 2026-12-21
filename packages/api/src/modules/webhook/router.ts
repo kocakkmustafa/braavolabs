@@ -131,8 +131,9 @@ webhookRouter.post(
       // proves no source (verifiedSource null). Flag off: the header is ignored (legacy).
       const intakeAuth = sourceIntakeAuthEnabled();
       let verifiedSource: IntakeSourceId | null = null;
-      const sourceHeader = intakeAuth ? req.headers[SOURCE_HEADER] : undefined;
-      if (sourceHeader !== undefined) {
+      const rawSource = intakeAuth ? req.headers[SOURCE_HEADER] : undefined;
+      if (rawSource !== undefined) {
+        const sourceHeader = typeof rawSource === "string" ? rawSource.trim().toLowerCase() : rawSource;
         if (!isIntakeSourceId(sourceHeader)) {
           res.status(401).json({ error: "Unknown webhook source" });
           return;
@@ -162,12 +163,10 @@ webhookRouter.post(
       if (!company) {
         // No candidate had a usable secret → misconfiguration (403);
         // otherwise the signature didn't match any candidate → 401.
-        if (!sawConfiguredSecret) {
-          res.status(403).json({
-            error: verifiedSource
-              ? "Webhook source not authorized for this company"
-              : "Webhook secret not configured for this company",
-          });
+        // ENT-07: a named source answers 401 whether or not a grant exists, so an
+        // unauthenticated caller cannot probe which sources a company has granted.
+        if (!sawConfiguredSecret && !verifiedSource) {
+          res.status(403).json({ error: "Webhook secret not configured for this company" });
         } else {
           res.status(401).json({ error: "Invalid webhook signature" });
         }
@@ -503,16 +502,34 @@ webhookTemplateRouter.post("/templates/:id/install", async (req, res, next) => {
     } else await prisma.pipeline.update(change);
 
     // Store webhook secret in company config (merge with existing)
-    const existingConfig = (company.config as Record<string, any>) ?? {};
-    await prisma.company.update({
-      where: { id: company.id },
-      data: {
-        config: {
-          ...existingConfig,
-          webhookSecret,
+    if (sourceIntakeAuthEnabled()) {
+      // ENT-07: merge onto a fresh read with a compare-and-set, so an install never writes back a
+      // stale copy of intakeSources (which would resurrect a revoked grant or drop a new one).
+      let stored = false;
+      for (let attempt = 0; attempt < 3 && !stored; attempt++) {
+        const fresh = await prisma.company.findFirst({
+          where: { id: company.id, tenantId: company.tenantId }, select: { config: true, updatedAt: true },
+        });
+        if (!fresh) throw new AppError(404, "Company not found");
+        const written = await prisma.company.updateMany({
+          where: { id: company.id, tenantId: company.tenantId, updatedAt: fresh.updatedAt },
+          data: { config: { ...((fresh.config as Record<string, any>) ?? {}), webhookSecret } },
+        });
+        stored = written.count === 1;
+      }
+      if (!stored) throw new AppError(409, "Company changed concurrently, retry");
+    } else {
+      const existingConfig = (company.config as Record<string, any>) ?? {};
+      await prisma.company.update({
+        where: { id: company.id },
+        data: {
+          config: {
+            ...existingConfig,
+            webhookSecret,
+          },
         },
-      },
-    });
+      });
+    }
 
     // Build the webhook URL. Use the validated env.APP_URL (env.ts refuses
     // localhost / non-https values in production) rather than reading
@@ -526,7 +543,13 @@ webhookTemplateRouter.post("/templates/:id/install", async (req, res, next) => {
       const [source, ...more] = intakeSourcesOf({
         webhookTemplate: { templateId: template.id, provider: template.provider, eventType: template.eventType },
       });
-      if (source && more.length === 0) {
+      // Email-capable channels stay refused by OTO-09 whatever the grant: no hint for them.
+      const verdict = decideTrigger(
+        { webhookTemplate: { templateId: template.id, provider: template.provider, eventType: template.eventType } },
+        template.eventType,
+      );
+      const refusedAsEmail = !verdict.allow && verdict.reason === "email_origin_unverified";
+      if (source && more.length === 0 && !refusedAsEmail) {
         intakeHint = { source, header: "X-Webhook-Source", granted: activeSourceSecret(company.config, source) !== undefined };
       }
     }

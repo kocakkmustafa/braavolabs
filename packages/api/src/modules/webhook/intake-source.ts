@@ -30,10 +30,10 @@
  *  4. A source grant authorizes only that source's intake pipelines: it never
  *     starts a generic pipeline (`source_grant_not_for_pipeline`).
  *
- * Classification reads tenant-written pipeline config (like OTO-09): a pipeline
- * editor can make a pipeline stricter, and can avoid the intake rule only by
- * declaring no intake event at all, in which case intake events never reach it
- * (OTO-09 runs a pipeline only for events it declared).
+ * Classification reads tenant-written pipeline config (like OTO-09): intake-only
+ * providers (any event) and intake event families (not only exact catalog names).
+ * A relay pipeline that declares only unrelated custom event names is not caught
+ * (see intake-source.md, remaining gap).
  */
 import crypto from "crypto";
 import { getWebhookTemplateById } from "./templates";
@@ -61,32 +61,41 @@ export type IntakeSourceId = keyof typeof INTAKE_SOURCES;
 export const isIntakeSourceId = (v: unknown): v is IntakeSourceId =>
   typeof v === "string" && Object.prototype.hasOwnProperty.call(INTAKE_SOURCES, v);
 
-/** Issue and chat events per source, in canonical form (see canonicalEvent). */
-const INTAKE_EVENTS: ReadonlyMap<string, IntakeSourceId> = new Map<string, IntakeSourceId>([
-  ["issues", "github"],
-  ["issue_comment", "github"],
-  ["jira_issue_created", "jira"],
-  ["jira_issue_updated", "jira"],
-  ["ticket.creation", "hubspot"],
-  ["message", "slack"],
-  ["app_mention", "slack"],
-  ["reaction_added", "slack"],
-  ["sms.received", "twilio"],
-  ["conversation.created", "intercom"],
-  ["conversation.user.replied", "intercom"],
-]);
+/**
+ * Providers whose every webhook is an issue or chat entry: any event of theirs is intake.
+ * GitHub and HubSpot also send non-intake events (push, pull_request, deals), so for them
+ * only the event decides.
+ */
+const INTAKE_ONLY_PROVIDERS: ReadonlySet<IntakeSourceId> = new Set<IntakeSourceId>(["jira", "slack", "twilio", "intercom"]);
+
+/**
+ * The intake source of one event name (canonical form, see canonicalEvent), by family rather
+ * than exact spelling, so `issues.opened`, `jira:comment_created`, `message.channels` or
+ * `sms.delivered` are caught as well as the catalog names.
+ */
+export function sourceOfEvent(event: unknown): IntakeSourceId | undefined {
+  if (typeof event !== "string" || !event) return undefined;
+  const c = canonicalEvent(event);
+  const family = (...prefixes: string[]) => prefixes.some((p) => c === p || c.startsWith(p + ".") || c.startsWith(p + "_"));
+  if (family("issues", "issue", "issue_comment")) return "github";
+  if (c.startsWith("jira_") || c.startsWith("jira.")) return "jira";
+  if (family("ticket")) return "hubspot";
+  if (family("message", "app_mention", "event_callback") || c.startsWith("reaction_")) return "slack";
+  if (family("sms")) return "twilio";
+  if (family("conversation")) return "intercom";
+  return undefined;
+}
 
 const sourceOfProvider = (provider: unknown): IntakeSourceId | undefined => {
   if (typeof provider !== "string") return undefined;
-  const p = provider.toLowerCase();
+  const p = provider.trim().toLowerCase();
   return (Object.keys(INTAKE_SOURCES) as IntakeSourceId[]).find((s) => INTAKE_SOURCES[s].provider === p);
 };
 
-/** The intake source of one (provider, event) pair, when the event is an issue or chat entry of that provider. */
-function sourceOfPair(provider: unknown, event: unknown): IntakeSourceId | undefined {
-  if (typeof event !== "string" || !event) return undefined;
-  const byEvent = INTAKE_EVENTS.get(canonicalEvent(event));
-  return byEvent && sourceOfProvider(provider) === byEvent ? byEvent : undefined;
+/** The intake source of a (provider, event) pair: an intake-only provider, or an intake event. */
+function sourcesOfPair(provider: unknown, event: unknown): Array<IntakeSourceId | undefined> {
+  const byProvider = sourceOfProvider(provider);
+  return [byProvider && INTAKE_ONLY_PROVIDERS.has(byProvider) ? byProvider : undefined, sourceOfEvent(event)];
 }
 
 const asRecord = (v: unknown): Record<string, unknown> | undefined =>
@@ -105,15 +114,13 @@ export function intakeSourcesOf(pipelineConfig: unknown): Set<IntakeSourceId> {
   const tpl = asRecord(config.webhookTemplate);
   if (tpl) {
     const catalog = typeof tpl.templateId === "string" ? getWebhookTemplateById(tpl.templateId) : undefined;
-    if (catalog) add(sourceOfPair(catalog.provider, catalog.eventType));
-    add(sourceOfPair(tpl.provider, tpl.eventType));
-    // A stored intake event under a different (or missing) provider still maps to its source.
-    if (typeof tpl.eventType === "string") add(INTAKE_EVENTS.get(canonicalEvent(tpl.eventType)));
+    if (catalog) sourcesOfPair(catalog.provider, catalog.eventType).forEach(add);
+    // The stored copy counts on its own: an intake event under any provider still maps to its source.
+    sourcesOfPair(tpl.provider, tpl.eventType).forEach(add);
   }
-  if (Array.isArray(config.webhookEvents)) {
-    for (const e of config.webhookEvents) if (typeof e === "string") add(INTAKE_EVENTS.get(canonicalEvent(e)));
-  }
-  if (isIntakeSourceId(config.webhookSource)) add(config.webhookSource);
+  if (Array.isArray(config.webhookEvents)) for (const e of config.webhookEvents) add(sourceOfEvent(e));
+  // The label, case-insensitive, may name a source or its provider.
+  add(sourceOfProvider(config.webhookSource));
   return out;
 }
 
