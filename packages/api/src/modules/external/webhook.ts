@@ -48,8 +48,9 @@ export function allowedTarget(conn: Binding, action: string, target: string) {
   if (usesWebhook(conn.platform)) return action === "TRIGGER" && target === webhookId(conn);
   if (!/^[a-zA-Z0-9_-]{1,128}$/.test(target) || target.startsWith("wh_")) return false;
   // AJS-12: a Make connection is one scenario (its logs URL); the account key can
-  // reach others, so only that scenario is a valid target.
-  if (conn.platform === "MAKE") return target === makeScenario(conn.baseUrl);
+  // reach others, so only that scenario is a valid target. RETRY/STOP name an
+  // execution, not a scenario; Make supports neither and the capability check refuses them.
+  if (conn.platform === "MAKE" && ["TRIGGER", "PAUSE", "RESUME"].includes(action)) return target === makeScenario(conn.baseUrl);
   return true;
 }
 
