@@ -9,7 +9,7 @@
 // Skipped without PostgreSQL server binaries or as root; REQUIRE_REAL_PG=1 (CI) turns a skip into a failure.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, lstatSync,mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -440,7 +440,7 @@ test("real PG: release files owned by the deploy user pass; host overrides still
     assert.equal(r.status, 10, r.stdout);
     assert.equal(r.get("not_run_reason"), "api-config-file-not-owner-safe", "a symlinked release file is refused");
     assert.equal(r.get("api_config_file_index"), "2");
-    rmSync(relOverride); writeFileSync(relOverride, readFileSync(realOverride)); rmSync(realOverride);
+    rmSync(relOverride); writeFileSync(relOverride, "services: {}\n"); chmodSync(relOverride, 0o644); rmSync(realOverride);
     for (const mode of [0o757, 0o775]) {
       chmodSync(join(root, `releases/${RELEASE}`), mode);
       r = run("check", fakeRoot);
@@ -456,6 +456,8 @@ test("real PG: release files owned by the deploy user pass; host overrides still
     assert.equal(r.stdout, "result=NOT-RUN\n", "a test root with .. is refused");
   } finally {
     chmodSync(relCompose, 0o644); chmodSync(join(root, `releases/${RELEASE}`), 0o755);
+    const digest = join(root, `releases/${RELEASE}/compose.digest-override.yaml`);
+    if (lstatSync(digest, { throwIfNoEntry: false })?.isSymbolicLink()) { rmSync(digest); writeFileSync(digest, "services: {}\n"); chmodSync(digest, 0o644); }
     for (const f of ["config-files", "app/compose.signing-override.yaml", "app/digest-real.yaml"]) rmSync(join(root, f), { force: true });
   }
   assert.equal(role(), "false/false");
