@@ -26,6 +26,19 @@ it("refuses anything but PAUSE/RESUME and malformed ids before reading", async (
   expect(tx).not.toHaveBeenCalled();
 });
 
+it("OTO-03: RETRY/STOP read only with EXTERNAL_RETRY_STOP ON and a well-formed execution id", async () => {
+  vi.stubEnv("N8N_RUN_AUTHORITY", "true");
+  vi.stubEnv("EXTERNAL_RETRY_STOP", "1");
+  for (const action of ["RETRY", "STOP"]) expect(await currentN8nAuthority({ ...scope, action, targetId: "41" })).toBeNull();
+  vi.stubEnv("EXTERNAL_RETRY_STOP", "true");
+  expect(await currentN8nAuthority({ ...scope, action: "RETRY", targetId: "a b" })).toBeNull();
+  expect(await currentN8nAuthority({ ...scope, action: "TRIGGER", targetId: "41" })).toBeNull();
+  expect(tx).not.toHaveBeenCalled();
+  tx.mockResolvedValueOnce(null);
+  expect(await currentN8nAuthority({ ...scope, action: "STOP", targetId: "41" })).toBeNull();
+  expect(tx).toHaveBeenCalledTimes(1);
+});
+
 it("reads in one RepeatableRead snapshot and fails closed on a database error", async () => {
   vi.stubEnv("N8N_RUN_AUTHORITY", "true");
   tx.mockRejectedValueOnce(new Error("could not serialize"));
