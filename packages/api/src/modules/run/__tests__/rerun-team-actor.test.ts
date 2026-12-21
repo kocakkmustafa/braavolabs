@@ -49,9 +49,9 @@ function handler() {
   const stack = layer.route.stack;
   return stack[stack.length - 1].handle as (q: any, s: any, n: any) => Promise<void>;
 }
-async function rerun(body: unknown = {}) {
+async function rerun(body: unknown = {}, userId = "owner") {
   let err: any; const res: any = { json: vi.fn() };
-  await handler()({ params: { id: "rs-1" }, body, auth: { tenantId: "t-1", userId: "requester", role: "ADMIN" } }, res, (e?: any) => { err = e; });
+  await handler()({ params: { id: "rs-1" }, body, auth: { tenantId: "t-1", userId, role: "ADMIN" } }, res, (e?: any) => { err = e; });
   return { err, res };
 }
 
@@ -86,9 +86,9 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllEnvs());
 
 describe("MAL-11 b rerun binds the run owner", () => {
-  it("dispatches as the server-recorded owner, never the requester or a body field, rechecked per call", async () => {
+  it("dispatches as the server-recorded owner, never a body field, rechecked per call", async () => {
     vi.stubEnv("TEAM_MODEL_POLICIES", policy());
-    const { err } = await rerun({ ownerUserId: "requester", userId: "requester" });
+    const { err } = await rerun({ ownerUserId: "someone", userId: "someone" });
     expect(err).toBeUndefined();
     expect(outcomes).toEqual(["medium", "medium"]);
     // The owner lookup is narrowed to the requester's tenant; the actor is the row's owner.
@@ -97,6 +97,24 @@ describe("MAL-11 b rerun binds the run owner", () => {
     expect(members).toEqual(["owner", "owner"]);
     // Ownership is rechecked on every attempt.
     expect(m.runFindFirst.mock.calls.filter(c => c[0].where.ownerUserId === "owner")).toHaveLength(2);
+  });
+
+  it("refuses a rerun requested by anyone but the owner, even an admin, and a run outside the requester's tenant", async () => {
+    vi.stubEnv("TEAM_MODEL_POLICIES", policy());
+    await rerun({}, "other-admin");
+    expect(outcomes).toEqual(["Team model policy denied dispatch"]);
+    expect(m.memberFindFirst).not.toHaveBeenCalled();
+    outcomes.length = 0;
+    m.runFindFirst.mockResolvedValue(null); // the owner lookup is narrowed to the requester's tenant
+    await rerun();
+    expect(outcomes).toEqual(["Team model policy denied dispatch"]);
+  });
+
+  it("does not read the run when the policy has no rule for the tenant", async () => {
+    vi.stubEnv("TEAM_MODEL_POLICIES", JSON.stringify([{ tenantId: "t-other", companyId: "c-1", allowed: [{ provider: MODEL.provider, model: MODEL.model }] }]));
+    await rerun();
+    expect(outcomes).toEqual(["unchanged", "unchanged"]);
+    expect(m.runFindFirst).not.toHaveBeenCalled();
   });
 
   it("refuses the second call once the owner loses membership mid-step", async () => {

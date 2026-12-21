@@ -1433,7 +1433,8 @@ runRouter.post("/steps/:id/rerun", async (req, res, next) => {
     });
 
     // MAL-11 b: under a team model policy the rerun dispatches only as the run's
-    // server-recorded owner (never the requester or a body field), rechecked per model call.
+    // server-recorded owner, rechecked per model call; a rerun by anyone else (or of an
+    // ownerless run) stays unbound and is refused. No body field is read.
     const result = await withRunOwnerActor(step.runId, req.auth!.tenantId, () => executeStep(
       step.runId,
       stepDef,
@@ -1441,7 +1442,7 @@ runRouter.post("/steps/:id/rerun", async (req, res, next) => {
       step.input,
       undefined,
       { budget },
-    ));
+    ), req.auth!.userId);
 
     // BRA-P0-03d: kapı adımı çalıştırmadı (onay bekliyor): satır RUNNING'te takılı kalmasın.
     // teyit #391 r3 Y-r3-2: the same when another worker had already COMPLETED this step (`lateCompleted`: stepId is the finished row, not "")

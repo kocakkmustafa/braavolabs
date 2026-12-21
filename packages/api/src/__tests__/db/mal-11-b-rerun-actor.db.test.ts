@@ -58,7 +58,7 @@ describe.skipIf(!hasTestDb)("MAL-11 b rerun dispatches as the run owner", () => 
       return { id, membershipId: member.id };
     };
     const owner = await user("ADMIN");
-    // The requester is an admin too: the rerun must not dispatch as them.
+    // Another admin of the same company: a rerun they request must not dispatch as the owner.
     const requester = await user("ADMIN");
     const runId = await seedRun(db, seed, "FAILED", "FAILED");
     await db.run.update({ where: { id: runId }, data: { ownerUserId: owner.id } });
@@ -73,11 +73,11 @@ describe.skipIf(!hasTestDb)("MAL-11 b rerun dispatches as the run owner", () => 
       } catch (e) { m.outcomes.push((e as Error).message); }
     };
     // As the real auth middleware does: the request runs bound to the requester's tenant.
-    const invoke = async (body: unknown = {}) => {
+    const invoke = async (body: unknown = {}, as = owner.id) => {
       let err: unknown;
       await db.runStep.update({ where: { id: step.id }, data: { status: "FAILED" } });
       await ctx.runWithTenant(seed.tenantId, async () => {
-        await rerun({ params: { id: step.id }, body, query: {}, auth: { tenantId: seed.tenantId, userId: requester.id, role: "ADMIN" } },
+        await rerun({ params: { id: step.id }, body, query: {}, auth: { tenantId: seed.tenantId, userId: as, role: "ADMIN" } },
           { json: () => undefined, status() { return this; } }, (e?: unknown) => { err = e; });
       });
       if (err) throw err;
@@ -98,12 +98,13 @@ describe.skipIf(!hasTestDb)("MAL-11 b rerun dispatches as the run owner", () => 
     expect(m.outcomes).toEqual(["medium", denied, "medium", denied, "medium", denied]);
   });
 
-  it("refuses an ownerless run even for an admin requester", async () => {
+  it("refuses a rerun by another admin of the company and an ownerless run", async () => {
     const f = await fixture("mal11bb");
-    await db.run.update({ where: { id: f.runId }, data: { ownerUserId: null } });
     m.calls.push(f.attempt());
+    await f.invoke({}, f.requester.id);
+    await db.run.update({ where: { id: f.runId }, data: { ownerUserId: null } });
     await f.invoke();
-    expect(m.outcomes).toEqual(["Team model policy denied dispatch"]);
+    expect(m.outcomes).toEqual(["Team model policy denied dispatch", "Team model policy denied dispatch"]);
   });
 
   it("changes nothing when no policy is configured", async () => {

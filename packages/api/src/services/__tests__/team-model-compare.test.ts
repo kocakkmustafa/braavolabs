@@ -54,7 +54,8 @@ const compare = () => compareAcrossModels(T, "task", {
 
 describe("MAL-11 b multi-model compare", () => {
   it("dispatches a run's compare only as its owner: allowed model capped, other model refused, per-call recheck", async () => {
-    // As startCompare does: the session is fired and forgotten inside the bound context.
+    // Fire-and-forget inside the bound context, the shape startCompare uses (there under a
+    // request actor): the continuation keeps the actor and its per-call rechecks.
     let pending!: Promise<Awaited<ReturnType<typeof compare>>>;
     await withRunOwnerActor("run-1", T, async () => { pending = compare(); });
     const result = await pending;
@@ -63,8 +64,9 @@ describe("MAL-11 b multi-model compare", () => {
     expect(sentModels()[0]).toEqual([allowed.model, "medium"]);
     expect(sentModels().some(([model]) => model === other.model)).toBe(false);
     expect(m.member.mock.calls.every(c => c[0].where.userId === "owner")).toBe(true);
-    // The owner still owns the run at each attempt.
-    expect(m.run.mock.calls.some(c => c[0].where.ownerUserId === "owner")).toBe(true);
+    // Membership and ownership are rechecked at each attempt that reached the transport.
+    expect(m.member.mock.calls.length).toBeGreaterThanOrEqual(m.send.mock.calls.length);
+    expect(m.run.mock.calls.filter(c => c[0].where.ownerUserId === "owner")).toHaveLength(m.member.mock.calls.length);
   });
 
   it("refuses every candidate once the run's ownership moves", async () => {
@@ -73,7 +75,7 @@ describe("MAL-11 b multi-model compare", () => {
       m.run.mockImplementation(async (q: { where: { ownerUserId?: string } }) => q.where.ownerUserId === "owner" ? null : ownedRun);
       pending = compare();
     });
-    await expect(pending).rejects.toThrow();
+    await expect(pending).rejects.toThrow(/candidate provider\(s\) failed/); // refused before the transport
     expect(m.send).not.toHaveBeenCalled();
   });
 
@@ -84,9 +86,9 @@ describe("MAL-11 b multi-model compare", () => {
   });
 
   it("refuses unbound compare work and an ownerless run", async () => {
-    await expect(compare()).rejects.toThrow();
+    await expect(compare()).rejects.toThrow(/candidate provider\(s\) failed/); // refused before the transport
     m.run.mockResolvedValue({ ...ownedRun, ownerUserId: null });
-    await expect(withRunOwnerActor("run-1", T, () => compare())).rejects.toThrow();
+    await expect(withRunOwnerActor("run-1", T, () => compare())).rejects.toThrow(/candidate provider\(s\) failed/); // refused before the transport
     expect(m.send).not.toHaveBeenCalled();
     expect(m.member).not.toHaveBeenCalled();
   });
@@ -100,11 +102,14 @@ describe("MAL-11 b multi-model compare", () => {
   });
 });
 
-describe("MAL-11 b benchmark call shape (no tenant, no owner)", () => {
+// The worker-token benchmark path runs with no tenant and no owner. (An admin-session
+// benchmark runs under the admin's tenant: refused when that tenant has a rule, since no
+// company actor is bound; untouched when it has none.)
+describe("MAL-11 b tenantless benchmark call shape", () => {
   const bench = () => runAgentLoop({ systemPrompt: "bench", userMessage: "q", toolNames: [], model: allowed.model,
     aiConfigOverride: { ...allowed, apiKey: "synthetic" } });
 
-  it("is refused under any team policy and never reaches the transport", async () => {
+  it("is refused once any team policy is configured and never reaches the transport", async () => {
     await expect(bench()).rejects.toThrow("Team model");
     expect(m.send).not.toHaveBeenCalled();
   });
