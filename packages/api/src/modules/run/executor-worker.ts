@@ -4,6 +4,7 @@ import {
   dispatchEffect, executorContractEnabled, readDispatch, readSettlement, stepPrior,
 } from "./executor-dispatch";
 import { scoped } from "./execution-assignment";
+import { executionGrantsRequired, resultBound } from "./execution-gate";
 
 // BRA-428 G21 worker side. A pipeline step whose definition says
 // `config.executionHost: "computer"` never runs on the server: the worker
@@ -86,6 +87,11 @@ Promise<ComputerOutcome> {
     // that settled effect; it is never run again.
     if (prior?.succeeded) {
       const p = prior.succeeded;
+      // MOB-04 b: with grants required, a result counts only under a consumed
+      // grant bound to the same effect; otherwise it stays unknown.
+      if (executionGrantsRequired() && !await resultBound(t, p.effectId)) {
+        return { status: "unknown", effectId: p.effectId, effectHash: p.effectHash, computerId: p.computerId };
+      }
       return { status: "succeeded", adopted: true, effectId: p.effectId, effectHash: p.effectHash,
         resultHash: p.resultHash, computerId: p.computerId };
     }
@@ -107,6 +113,7 @@ Promise<ComputerOutcome> {
   for (;;) {
     const r = await attempt(() => readSettlement(t, effect.effectId));
     if (r?.status === "settled") {
+      if (executionGrantsRequired() && !await resultBound(t, r.effectId)) return { status: "unknown", ...effect };
       return { status: r.outcome, effectId: r.effectId, effectHash: r.effectHash, resultHash: r.resultHash,
         computerId: r.computerId };
     }

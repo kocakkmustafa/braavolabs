@@ -86,9 +86,13 @@ format.
 
 ## Open
 
-- The executor route and worker (MOB-04 b #754) must call
-  `consumeExecutionGrant` and withhold the effect from the computer until it
-  returns a horizon (and stop at that horizon).
-- The two-phone refusal is enforced in code but not exercised by a test.
+- Done in MOB-04 b (`execution-gate.ts`): `GET /assignments/:id/effect`
+  calls `consumeExecutionGrant` and withholds the work until it returns a
+  horizon (`grant.startBy`); settlement and the worker's outcome require a
+  consumed grant bound to the same effect. Tested on PG18 as owner and
+  `aicos_app` with two phones' grants for one effect read at once (one
+  consumption). Issue-time "one live grant per assignment" is a read, so two
+  phones asking at once can both get a grant; the effect-keyed consumption
+  keeps execution single.
 - Desktop and CLI clients, phone UI copy for this tool, device and live
   evidence (H, L, U).

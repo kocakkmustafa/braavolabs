@@ -225,6 +225,10 @@ export async function settleEffect(actor: Actor, body: unknown, now = Date.now()
   const parsed = settleSchema.safeParse(body);
   if (!parsed.success || !fresh(parsed.data.issuedAtMs, now)) return null;
   const b = parsed.data;
+  // MOB-04 b: with EXECUTION_GRANTS on, only an effect released under a
+  // consumed grant bound to exactly this effect and computer may be settled.
+  const gate = await import("./execution-gate");
+  if (gate.executionGrantsRequired() && !await gate.settlementBound(actor, b.effectId, b.computerId)) return null;
   return guarded(actor.tenantId, async tx => {
     const effect = await tx.executionEffect.findFirst({ where: {
       id: b.effectId, tenantId: actor.tenantId, settledAt: null,
