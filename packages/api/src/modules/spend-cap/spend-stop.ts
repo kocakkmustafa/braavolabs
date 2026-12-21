@@ -48,20 +48,52 @@ export function spendStopScopeOfStepError(error: unknown): Scope | null {
   return spendStopScope(error.slice(SPEND_BLOCKED_PREFIX.length));
 }
 
-type StepLike = { status: string; error: string | null; stepIndex: number };
+type StepLike = { id?: string; status: string; error: string | null; stepIndex: number; createdAt?: Date | string | null };
+
+/** Run-level terminal error of a step run ("Step failed: <step error>") or a hierarchical run (bare). */
+const STEP_FAILED_PREFIX = "Step failed: ";
+
+/** Limit scope named by the run's own terminal error, or null. */
+export function spendStopScopeOfRunError(error: unknown): Scope | null {
+  if (typeof error !== "string") return null;
+  const bare = error.startsWith(STEP_FAILED_PREFIX) ? error.slice(STEP_FAILED_PREFIX.length) : error;
+  return spendStopScopeOfStepError(bare);
+}
+
+const time = (value: Date | string | null | undefined): number => {
+  const t = value instanceof Date ? value.getTime() : typeof value === "string" ? Date.parse(value) : Number.NaN;
+  return Number.isFinite(t) ? t : Number.NEGATIVE_INFINITY;
+};
+
+/** A retry adds a new row with the same stepIndex: keep only the newest row of each step (createdAt, then id). */
+function newestRows(steps: readonly StepLike[]): StepLike[] {
+  const newest = new Map<number, StepLike>();
+  for (const step of steps) {
+    const seen = newest.get(step.stepIndex);
+    const later = !seen || time(step.createdAt) > time(seen.createdAt) ||
+      (time(step.createdAt) === time(seen.createdAt) && String(step.id ?? "") > String(seen.id ?? ""));
+    if (later) newest.set(step.stepIndex, step);
+  }
+  return [...newest.values()];
+}
 
 /**
- * Spend stop of a run: the run FAILED and its last failed step (highest
- * stepIndex) was refused by a reached limit. Anything else returns null, so a
- * run that failed for another reason never offers a raise.
+ * Spend stop of a run. The run's own terminal error decides (it is written once, for
+ * the failure that ended the run: sequential and parallel runs prefix the step error
+ * with "Step failed: ", hierarchical runs store the manager's error bare), so a failed
+ * worker, an older attempt or another member of a parallel group never names the
+ * reason. It must also agree with the newest row of some step that FAILED with exactly
+ * that refusal. Anything else (other failure, no failed step, an old refusal that a
+ * retry replaced) returns null: no raise is offered.
  */
-export function runSpendStop(run: { status: string; steps: readonly StepLike[] }, companyId: string): SpendStop | null {
+export function runSpendStop(
+  run: { status: string; error?: string | null; steps: readonly StepLike[] },
+  companyId: string,
+): SpendStop | null {
   if (run.status !== "FAILED") return null;
-  let last: StepLike | null = null;
-  for (const step of run.steps) {
-    if (step.status === "FAILED" && (last === null || step.stepIndex > last.stepIndex)) last = step;
-  }
-  const scope = last ? spendStopScopeOfStepError(last.error) : null;
+  const scope = spendStopScopeOfRunError(run.error);
   if (!scope) return null;
+  const agrees = newestRows(run.steps).some(step => step.status === "FAILED" && spendStopScopeOfStepError(step.error) === scope);
+  if (!agrees) return null;
   return { code: SPEND_STOPPED, scope, raiseCompanyId: PHONE_RAISABLE.has(scope) ? companyId : null };
 }

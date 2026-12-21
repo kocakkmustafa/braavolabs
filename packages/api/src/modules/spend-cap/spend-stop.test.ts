@@ -59,15 +59,78 @@ describe("MAL-04 p spend stop", () => {
     expect(handle(new AppError(409, "x", undefined, "BUDGET_CHANGED")).body.code).toBe("BUDGET_CHANGED");
   });
 
-  it("runSpendStop: only a FAILED run whose last failed step hit a limit", () => {
-    const step = (stepIndex: number, status: string, error: string | null) => ({ stepIndex, status, error });
-    expect(runSpendStop({ status: "FAILED", steps: [step(0, "FAILED", "Provider spend blocked: company")] }, "co"))
-      .toEqual({ code: "SPEND_STOPPED", scope: "company", raiseCompanyId: "co" });
-    expect(runSpendStop({ status: "RUNNING", steps: [step(0, "FAILED", "Provider spend blocked: company")] }, "co")).toBeNull();
-    expect(runSpendStop({ status: "FAILED", steps: [] }, "co")).toBeNull();
-    // Ordered by stepIndex, not by array position.
-    expect(runSpendStop({ status: "FAILED", steps: [step(3, "FAILED", "boom"), step(1, "FAILED", "Provider spend blocked: tenant")] }, "co")).toBeNull();
-    expect(runSpendStop({ status: "FAILED", steps: [step(3, "FAILED", "Provider spend blocked: tenant"), step(1, "FAILED", "boom")] }, "co"))
-      .toEqual({ code: "SPEND_STOPPED", scope: "tenant", raiseCompanyId: null });
+  describe("runSpendStop (run error decides, newest row per step agrees)", () => {
+    const B = (scope: string) => SPEND_BLOCKED_PREFIX + scope;
+    let seq = 0;
+    const step = (stepIndex: number, status: string, error: string | null, at = ++seq) =>
+      ({ id: `s${String(at).padStart(4, "0")}`, stepIndex, status, error, createdAt: new Date(1_000_000 + at * 1000) });
+    const run = (error: string | null, steps: ReturnType<typeof step>[], status = "FAILED") => ({ status, error, steps });
+    const stop = (scope: string, raiseCompanyId: string | null = null) => ({ code: "SPEND_STOPPED", scope, raiseCompanyId });
+
+    it("sequential run: 'Step failed: ' + refusal and the failed step agree", () => {
+      expect(runSpendStop(run("Step failed: " + B("company"), [step(0, "COMPLETED", null), step(1, "FAILED", B("company"))]), "co"))
+        .toEqual(stop("company", "co"));
+      expect(runSpendStop(run("Step failed: " + B("project"), [step(0, "FAILED", B("project"))]), "co")).toEqual(stop("project"));
+    });
+
+    it("not FAILED, no run error, or another run error -> null", () => {
+      const failedStep = [step(0, "FAILED", B("company"))];
+      expect(runSpendStop(run("Step failed: " + B("company"), failedStep, "RUNNING"), "co")).toBeNull();
+      expect(runSpendStop(run(null, failedStep), "co")).toBeNull();
+      expect(runSpendStop(run("Step failed: boom", failedStep), "co")).toBeNull();
+      expect(runSpendStop(run("Step failed: " + B("platform-off"), [step(0, "FAILED", B("platform-off"))]), "co")).toBeNull();
+    });
+
+    it("run error names a refusal but no step row agrees -> null (fail closed)", () => {
+      expect(runSpendStop(run("Step failed: " + B("company"), []), "co")).toBeNull();
+      expect(runSpendStop(run("Step failed: " + B("company"), [step(0, "FAILED", B("tenant"))]), "co")).toBeNull();
+    });
+
+    it("retried run: an old refusal does not survive a retry that completed the step", () => {
+      const steps = [step(0, "FAILED", B("company")), step(0, "COMPLETED", null), step(1, "FAILED", "boom")];
+      expect(runSpendStop(run("Step failed: boom", steps), "co")).toBeNull();
+    });
+
+    it("retried run: an old refusal does not survive a retry that failed for another reason", () => {
+      const steps = [step(0, "FAILED", B("company")), step(0, "FAILED", "boom")];
+      expect(runSpendStop(run("Step failed: boom", steps), "co")).toBeNull();
+    });
+
+    it("retried run: an old refusal does not survive a retry whose failure wrote no failed step", () => {
+      const steps = [step(0, "FAILED", B("company"))];
+      expect(runSpendStop(run("Run timed out after 600s (limit: 600s).", steps), "co")).toBeNull();
+      expect(runSpendStop(run("Run crashed and the retry allowance is exhausted (retries_exhausted).", steps), "co")).toBeNull();
+    });
+
+    it("retried run: a new refusal after an older other failure is found (newest row, any array order)", () => {
+      const older = step(0, "FAILED", "boom");
+      const newer = step(0, "FAILED", B("company"));
+      expect(runSpendStop(run("Step failed: " + B("company"), [newer, older]), "co")).toEqual(stop("company", "co"));
+      expect(runSpendStop(run("Step failed: " + B("company"), [older, newer]), "co")).toEqual(stop("company", "co"));
+    });
+
+    it("retried run: the old refusal row alone does not corroborate a new refusal of the same scope that wrote no row", () => {
+      const steps = [step(0, "FAILED", B("company")), step(0, "COMPLETED", null)];
+      expect(runSpendStop(run("Step failed: " + B("company"), steps), "co")).toBeNull();
+    });
+
+    it("hierarchical run: the manager failure (bare run error, stepIndex 0) decides, not a failed worker", () => {
+      const manager = step(0, "FAILED", B("company"));
+      const worker = step(3, "FAILED", "worker boom");
+      expect(runSpendStop(run(B("company"), [manager, worker]), "co")).toEqual(stop("company", "co"));
+      // Manager ended the run for another reason; a worker that hit a limit does not offer a raise.
+      const manager2 = step(0, "FAILED", "manager boom");
+      const worker2 = step(2, "FAILED", B("agent"));
+      expect(runSpendStop(run("manager boom", [manager2, worker2]), "co")).toBeNull();
+    });
+
+    it("mixed parallel group: the run's own first failure decides, regardless of step position", () => {
+      const refused = step(1, "FAILED", B("company"));
+      const other = step(2, "FAILED", "boom");
+      expect(runSpendStop(run("Step failed: " + B("company"), [other, refused]), "co")).toEqual(stop("company", "co"));
+      expect(runSpendStop(run("Step failed: " + B("company"), [refused, other]), "co")).toEqual(stop("company", "co"));
+      expect(runSpendStop(run("Step failed: boom", [refused, other]), "co")).toBeNull();
+      expect(runSpendStop(run("Step failed: boom", [other, refused]), "co")).toBeNull();
+    });
   });
 });

@@ -554,8 +554,9 @@ companyRouter.patch("/:id/budget", requirePermission("billing:budget"), async (r
       const base = existing.config && typeof existing.config === "object" && !Array.isArray(existing.config)
         ? { ...(existing.config as Record<string, unknown>) } : {};
       if (compare) {
-        // A stored value that does not parse is never equal to anything: fail closed, write nothing.
-        const present = Object.prototype.hasOwnProperty.call(base, BUDGET_CONFIG_KEY);
+        // A stored null (accepted by POST /companies) means no limit, like a missing key.
+        // Any other stored value that does not parse is never equal to anything: fail closed, write nothing.
+        const present = Object.prototype.hasOwnProperty.call(base, BUDGET_CONFIG_KEY) && base[BUDGET_CONFIG_KEY] !== null;
         const current = parseMonthlyBudget(base);
         const same = !present ? expected === null
           : current !== null && expected !== null && budgetCents(current) === budgetCents(expected);

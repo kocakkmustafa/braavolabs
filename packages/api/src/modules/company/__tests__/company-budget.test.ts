@@ -264,6 +264,18 @@ describe("PATCH /:id/budget compare-and-set", () => {
     expect(status(bad.err)).toBe(409);
     expect(co().config.monthlyBudgetUsd).toBe(5);
   });
+  it("stored null (POST /companies accepts it) means no limit: expected null matches, a number does not", async () => {
+    co().config.monthlyBudgetUsd = null;
+    const bad = await call(patch.h, "co-1", { monthlyBudgetUsd: 6, expectedMonthlyBudgetUsd: 0 });
+    expect(status(bad.err)).toBe(409);
+    expect(bad.err.details).toEqual({ monthlyBudgetUsd: null });
+    expect(co().config.monthlyBudgetUsd).toBeNull();
+    const ok = await call(patch.h, "co-1", { monthlyBudgetUsd: 6, expectedMonthlyBudgetUsd: null });
+    expect(ok.err).toBeUndefined();
+    expect(ok.res.body).toEqual({ success: true, monthlyBudgetUsd: 6 });
+    expect(co().config.monthlyBudgetUsd).toBe(6);
+    expect(db.logs).toHaveLength(1);
+  });
   it("expected number but no limit set -> 409", async () => {
     const { err } = await call(patch.h, "co-1", { monthlyBudgetUsd: 6, expectedMonthlyBudgetUsd: 0 });
     expect(status(err)).toBe(409);

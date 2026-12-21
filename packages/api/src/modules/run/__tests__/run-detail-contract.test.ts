@@ -257,9 +257,14 @@ it("requires run access before reading attribution and tolerates unavailable obs
 });
 
 describe("MAL-04 p companyId and spendStop", () => {
-  const failed = (error: string | null, extra: any[] = []) => ({
-    ...fullRow(), status: "FAILED",
-    steps: [{ id: "s0", stepIndex: 0, status: "COMPLETED", error: null, toolCalls: [] }, { id: "s1", stepIndex: 1, status: "FAILED", error, toolCalls: [] }, ...extra],
+  const B = (scope: string) => "Provider spend blocked: " + scope;
+  const failed = (runError: string | null, stepError: string | null, extra: any[] = []) => ({
+    ...fullRow(), status: "FAILED", error: runError,
+    steps: [
+      { id: "s0", stepIndex: 0, status: "COMPLETED", error: null, createdAt: new Date(1000), toolCalls: [] },
+      { id: "s1", stepIndex: 1, status: "FAILED", error: stepError, createdAt: new Date(2000), toolCalls: [] },
+      ...extra,
+    ],
   });
 
   it("companyId is the run's company; spendStop null on a run that did not fail", async () => {
@@ -270,25 +275,32 @@ describe("MAL-04 p companyId and spendStop", () => {
   });
 
   it("company limit reached -> SPEND_STOPPED with the company to raise", async () => {
-    runFindUnique.mockResolvedValue(failed("Provider spend blocked: company"));
+    runFindUnique.mockResolvedValue(failed("Step failed: " + B("company"), B("company")));
     const { res } = await invoke({});
     expect(res.body.spendStop).toEqual({ code: "SPEND_STOPPED", scope: "company", raiseCompanyId: "co-1" });
   });
 
   it("project limit reached -> SPEND_STOPPED, not raisable from the company setter", async () => {
-    runFindUnique.mockResolvedValue(failed("Provider spend blocked: project"));
+    runFindUnique.mockResolvedValue(failed("Step failed: " + B("project"), B("project")));
     const { res } = await invoke({});
     expect(res.body.spendStop).toEqual({ code: "SPEND_STOPPED", scope: "project", raiseCompanyId: null });
   });
 
-  it.each(["Provider spend blocked: platform-off", "Provider spend blocked: price-unknown", "Step failed: Provider spend blocked: company", "boom", null])(
-    "other failure (%s) -> spendStop null", async (error) => {
-      runFindUnique.mockResolvedValue(failed(error));
-      expect((await invoke({})).res.body.spendStop).toBeNull();
-    });
+  it.each([
+    ["Step failed: " + B("platform-off"), B("platform-off")],
+    ["Step failed: boom", B("company")],
+    [null, B("company")],
+    ["Step failed: " + B("company"), "boom"],
+  ])("other failure (run %s, step %s) -> spendStop null", async (runError, stepError) => {
+    runFindUnique.mockResolvedValue(failed(runError, stepError));
+    expect((await invoke({})).res.body.spendStop).toBeNull();
+  });
 
-  it("an earlier spend-stopped step does not mark a run whose last failure was something else", async () => {
-    runFindUnique.mockResolvedValue(failed("Provider spend blocked: company", [{ id: "s2", stepIndex: 2, status: "FAILED", error: "boom", toolCalls: [] }]));
+  it("retried run: the step's newer completed row replaces an old refusal", async () => {
+    runFindUnique.mockResolvedValue(failed("Step failed: boom", B("company"), [
+      { id: "s1b", stepIndex: 1, status: "COMPLETED", error: null, createdAt: new Date(3000), toolCalls: [] },
+      { id: "s2", stepIndex: 2, status: "FAILED", error: "boom", createdAt: new Date(4000), toolCalls: [] },
+    ]));
     expect((await invoke({})).res.body.spendStop).toBeNull();
   });
 });
