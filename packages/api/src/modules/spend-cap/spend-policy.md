@@ -177,6 +177,65 @@ is closed in code, B is a second net only.
 - **5,000-run read cap**: period runs are read in pages of 5,000 and the
   settled-hold sums run per chunk (bind-parameter limit), with no ceiling.
 
+## Pre-run quote and consent (MAL-02, `run-cost-quote.ts`)
+
+Flag `RUN_COST_CONSENT` (OFF by default). Before a manual run the client asks
+`POST /api/v1/pipelines/:id/cost-quote` with the same optional `budget` it
+will send to `/run`; the playbook replay rules apply to both. The quote states:
+
+| status | when | upperBoundUsd |
+|---|---|---|
+| verified | a task budget (job `maxUsd`) is set, `PROVIDER_SPEND_CAP=true`, and no provider risk | the budget, 6 decimals |
+| unverified | a task budget is set but cannot be guaranteed (`unverifiedReasons`) | null |
+| unbounded | no task budget | null |
+
+Null is "no upper limit known" and is never shown or counted as zero; an
+explicit zero budget is a verified `0.000000`, a different quote. The bound
+is the task budget alone: tenant, company, project and agent monthly budgets
+only tighten it, so the stated figure stays an upper limit while they move.
+Under the cap flag every metered provider call takes a worst-case hold
+against the run's job scope before sending (spend store; proven in
+`run-cost-consent.db.test.ts`: a call whose worst case does not fit is
+refused with reason `job` before the wire). That keeps spend inside the
+budget only when the provider bills no more than the hold and reports all
+it bills, so the quote is `unverified` when any provider row of the tenant
+(tenant links and member keys, provider and base URL only) is:
+`GOOGLE` (thinking tokens not counted), `DEEPSEEK` (reasoner output may pass
+max tokens; an overrun halts only after the money is spent), `CUSTOM` (not
+metered), a cloud row with its own base URL (a proxy our price table does
+not describe), or a provider name we do not know. `spend-cap-off` is the
+reason when the cap flag is off (budget checked only between steps).
+OLLAMA / LMSTUDIO on their default or a loopback / private-network base URL
+are the customer's own hardware, not provider spend; pointed at a public
+host they may be a paid service, so `provider-local-remote-base-url`.
+`PROVIDER_SPEND_CAP` is read by the API process for the quote and by the
+run worker for enforcement; both run in one process today (`index.ts`
+starts the runner), so a deployment must not set them apart.
+
+With the flag on, `POST /:id/run` and `POST /:id/paired-review` need
+`costConsent: { quoteId, upperBoundUsd }` echoing the current quote exactly.
+Missing consent: 409 `cost-consent-required`; a quote that changed (budget,
+person, pipeline edit, cap flag): 409 `cost-consent-stale`; malformed: 400
+`cost-consent-invalid`. Each refusal carries the fresh quote in
+`details.quote` and happens before the quota claim and before any Run. The
+quote id is a SHA-256 over version, tenant, user, pipeline, pipeline
+`updatedAt`, status, amounts and reasons: stateless and without expiry, so
+the same person may reuse it for the same unchanged facts (a provider change
+that adds a risk makes it stale). It is not a secret: consent is the
+person's own client echoing what it showed, and a client could always fetch
+and echo a fresh quote, so a keyed or one-time token would add no proof of
+a human decision; that proof is the client UI's job. The approved bound is
+written into the `run.start` activity record (`details.costConsent`).
+`/cost-quote` is rate limited (60 per minute).
+
+Not covered yet: person-started plan-card runs (`POST /jobs/start`, which
+always carries a default task budget) and starts without a person
+(webhook, schedule, marketplace); mobile/desktop/CLI screens that show the
+quote and send consent; storing the consented status on the Run so the
+worker refuses a "verified" run when the cap flag is off; Gemini thinking
+tokens in the receipt (would remove the GOOGLE risk). The advisory per-run
+estimate beside the bound stays the existing `GET /:id/cost-estimate`.
+
 ## Remaining gaps (recorded, not done here)
 
 1. **Hierarchical loops** (manager / worker) still run with the loop's
