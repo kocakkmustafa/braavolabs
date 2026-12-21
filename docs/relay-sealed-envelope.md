@@ -1,6 +1,6 @@
 # Sealed relay frames (ONY-15)
 
-Status: first increment, behind `RELAY_SEALED_ENVELOPE` (default OFF). Code: `packages/api/src/modules/relay/sealed.ts`.
+Status: increments 1 (frames) and 2 (sealed sessions), behind `RELAY_SEALED_ENVELOPE` (default OFF). Code: `packages/api/src/modules/relay/sealed.ts`, `sealed-session.ts`, `router.ts`.
 
 ## Goal
 Private content passes between a local session (desktop or CLI) and the owner's paired phones as ciphertext. The relay stores and forwards it but cannot decrypt it. The relay never holds a private key.
@@ -36,8 +36,18 @@ The host starts a new epoch when a phone is revoked or paired, when the host res
 ## Contract vectors
 `packages/api/src/modules/relay/__tests__/sealed-v1.json`. The client reference is `__tests__/sealed-reference.ts`, which is test-only. Every client must reproduce the agreement keys, the key-encryption key, the command key, the wrap and both frames byte for byte, and must verify both bindings.
 
+## Sealed sessions (increment 2)
+- **Host identity key:** the desktop or CLI host signs its agreement bindings with its executor key, the P-256 key already enrolled with proof of possession in `executor_credentials` and permanently revocable there (executor contract, `run/executor-contract.md`). A phone signs with its paired device key (`device_credentials`). No new table. Both are read through `liveCallerKey` (`media/caller-identity.ts`), so the same liveness rule applies: an eligible owner; a phone enrolled with both pairing sessions live; an executor unrevoked while `EXECUTOR_CONTRACT` is on. A sealed session therefore also needs the executor contract on.
+- **Key ids on a sealed session** name the signing key: `executor.<computerId>.<keyId>` for the host and `device.<deviceId>.<keyId>` for a phone. No part may contain `.`; the computer id is a lowercase UUID; the whole id is at most 200 characters.
+- **Registration:** `POST /relay/sessions` with `"sealed": {"computerId", "keyId"}` (strict). The host key must be live, else 409. The answer carries `"sealed": true`, and `GET /relay/sessions` lists it. With the flag off the field is ignored as before (the session is plaintext and the answer has no `sealed`), so **a client that asked for a sealed session must refuse to send content unless the answer says `"sealed": true`**. Sealed mode is a field of the Redis session record, set at registration and never cleared.
+- **Binding gate:** on a sealed session the relay admits a frame only if it comes from the right identity. Events: sender is the registered host kid, and a host key frame's binding verifies against the live host key and wraps only for live paired phones. Commands: sender is a live paired phone; a phone's key frame binding verifies against its live device key; a revoked phone's commands are refused at once. A sealed frame on a session without sealed mode is refused. Every refusal is one generic 409. Clients still verify every binding themselves: the gate only keeps revoked and foreign keys out of the streams.
+- **No downgrade:** on a sealed session, even after the flag is turned off, readable content is refused (409): `agent-turn`, `output`, `audit`, `panel-snapshot`, any other `approval-request` text, and `steer`. What stays readable is what the server acts on: `status`, `approval-request` routing ids with the fixed text `Sealed approval: open it on your paired device` (or the protocol's content-free `command-review.v1` text), and `approve`, `reject`, `kill`.
+- **Peer directory:** `GET /relay/sessions/:id/sealed-peers` (owner only, flag on, sealed session; `Cache-Control: private, no-store`) answers `{sessionId, host: {kid, publicKey}, phones: [{kid, publicKey}]}`, public keys as uncompressed P-256 hex, phones newest first, at most 8. 409 once the host key is revoked. The host reads it at every epoch start and wraps for exactly these phones; the phone takes the host key from it.
+- **Residual:** the phone learns the host key from the server, which could serve another key. A client must pin each kid's key on first use and refuse a change, and the owner can compare the computer's fingerprint shown on the computer with the one on the phone. Owner approval of a computer key from the phone (as for phones) is a later step.
+- **Vectors:** `hostIdentityHex` is the vector host key in the served form; `sealedKidExamples` holds valid and invalid kids. The reference has `identityKeyFromHex`.
+
 ## Not in this increment
-- A host identity-key registry and a per-session sealed mode with no plaintext downgrade. Both need schema.
-- Client wiring (CLI, desktop, mobile).
+- Client wiring (CLI, desktop, mobile), including key pinning.
 - A sealed approval dialog bound to the cleartext `actionId`.
+- Host-signed events (a paired phone can forge a host event to a sibling phone).
 - Device (H) and live (L) evidence.

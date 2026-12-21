@@ -37,14 +37,39 @@ vi.mock("../../../lib/redis", () => {
   return { redis, __sealedTest: { lists, control } };
 });
 
+// Enrolled identity keys (increment 2): sealed key id -> live P-256 public key hex.
+vi.mock("../../media/caller-identity", () => {
+  const live = new Map<string, string>();
+  return {
+    liveCallerKey: async (_actor: unknown, c: { kind: string; credentialId: string; keyId: string }) =>
+      live.get(`${c.kind}.${c.credentialId}.${c.keyId}`) ?? null,
+    __live: live,
+  };
+});
+vi.mock("../../../lib/device-credential-store", () => ({
+  pairingAuthority: () => async (work: (tx: unknown) => unknown) => work({ deviceCredential: { findMany: async () => [
+    { deviceId: "dev-2", keyId: "pk2" }, { deviceId: "dev-1", keyId: "pk1" },
+  ] } }),
+}));
+
 import * as redisModule from "../../../lib/redis";
+import * as callerModule from "../../media/caller-identity";
 import { AppError } from "../../../middleware/error";
 import { relayRouter, relayState } from "../router";
-import { SealedFrameSchema, SealedKeyFrameSchema, frameContext, wrapContext, type SealedKeyFrame } from "../sealed";
+import { SealedFrameSchema, SealedKeyFrameSchema, frameContext, wrapContext, SEALED_APPROVAL_PLACEHOLDER, type SealedKeyFrame } from "../sealed";
+import { createRedisRegistryStore } from "../registry-store";
 import {
   acceptAgreement, agreementKey, commandKey, gcmOpen, keyFrame, openKeyFrame, peer, receiver, sealFrame, wrapKey, type Peer,
 } from "./sealed-reference";
 
+const live = (callerModule as unknown as { __live: Map<string, string> }).__live;
+/** Enrol a peer's device key under its sealed key id, as the server would hold it (uncompressed P-256 hex). */
+const enrol = (p: Peer) => {
+  const jwk = p.device.publicKey.export({ format: "jwk" });
+  live.set(p.keyId, "04" + Buffer.from(jwk.x!, "base64url").toString("hex") + Buffer.from(jwk.y!, "base64url").toString("hex"));
+};
+const HOST_CID = "0b1c2d3e-4f50-4612-8a3b-4c5d6e7f8091";
+const peersRoute = () => handler(relayRouter, "get", "/sessions/:id/sealed-peers");
 const { lists: store, control } = (redisModule as unknown as {
   __sealedTest: { lists: Map<string, string[]>; control: { failPublish: boolean } };
 }).__sealedTest;
@@ -61,14 +86,15 @@ const poll = handler(relayRouter, "get", "/sessions/:id/events/poll");
 
 /** Status as the app's error middleware would send it; any other error fails the test. */
 async function call(h: any, req: { params?: any; body?: any; query?: any; user?: string }) {
-  const res: any = { statusCode: 200, status(c: number) { this.statusCode = c; return this; }, json(b: unknown) { this.body = b; return this; } };
+  const res: any = { statusCode: 200, headers: {}, status(c: number) { this.statusCode = c; return this; },
+    json(b: unknown) { this.body = b; return this; }, set(k: string, v: string) { this.headers[k] = v; return this; } };
   let err: unknown;
   await h({ params: req.params ?? {}, query: req.query ?? {}, headers: {}, body: req.body ?? {},
     auth: { tenantId: "tenant-a", userId: req.user ?? "user-1", role: "member" }, on: () => {} }, res, (e?: unknown) => { err = e; });
-  if (err instanceof AppError) return { status: err.statusCode, body: undefined };
-  if (err instanceof ZodError) return { status: 400, body: undefined };
+  if (err instanceof AppError) return { status: err.statusCode, body: undefined, headers: {} as Record<string, string> };
+  if (err instanceof ZodError) return { status: 400, body: undefined, headers: {} as Record<string, string> };
   if (err) throw err;
-  return { status: res.statusCode, body: res.body };
+  return { status: res.statusCode, body: res.body, headers: res.headers as Record<string, string> };
 }
 
 const PRIVATE = "Private plan: move the billing customers to the new vendor on Monday";
@@ -86,10 +112,14 @@ describe("relay with sealed frames (ONY-15)", () => {
     relayState.sessions.clear();
     store.clear();
     control.failPublish = false;
-    host = peer("host-key-1");
-    phone = peer("phone-key-1");
-    const reg = await call(register, { body: { surface: "cli" } });
+    live.clear();
+    host = peer(`executor.${HOST_CID}.hk1`);
+    phone = peer("device.dev-1.pk1");
+    enrol(host);
+    enrol(phone);
+    const reg = await call(register, { body: { surface: "cli", sealed: { computerId: HOST_CID, keyId: "hk1" } } });
     expect(reg.status).toBe(201);
+    expect(reg.body).toMatchObject({ sealed: true });
     sessionId = (reg.body as { sessionId: string }).sessionId;
     contentKey = randomBytes(32);
     hostKf = keyFrame(host, sessionId, 1, contentKey, [{ keyId: phone.keyId, agreementPub: phone.agreement.pub }]);
@@ -186,7 +216,8 @@ describe("relay with sealed frames (ONY-15)", () => {
   });
 
   it("commands: each phone has its own key and counter; only verified phones are heard", async () => {
-    const phone2 = peer("phone-key-2");
+    const phone2 = peer("device.dev-2.pk2");
+    enrol(phone2);
     const accepted = new Map<string, string>();
     for (const p of [phone, phone2]) {
       expect((await call(postCommand, { params: { id: sessionId }, body: keyFrame(p, sessionId, 1, null, []) })).status).toBe(202);
@@ -218,7 +249,8 @@ describe("relay with sealed frames (ONY-15)", () => {
   });
 
   it("a phone left out of a new epoch (revoked) can neither read new frames nor keep writing in the old epoch", async () => {
-    const kept = peer("phone-key-2");
+    const kept = peer("device.dev-2.pk2");
+    enrol(kept);
     const epoch2Key = randomBytes(32);
     await call(postEvent, { params: { id: sessionId }, body: keyFrame(host, sessionId, 2, epoch2Key, [{ keyId: kept.keyId, agreementPub: kept.agreement.pub }]) });
     await call(postEvent, { params: { id: sessionId }, body: sealFrame(epoch2Key, sessionId, "events", 2, host.keyId, 1, { type: "agent-turn", summary: PRIVATE }) });
@@ -283,5 +315,132 @@ describe("relay with sealed frames (ONY-15)", () => {
     const frame = { ...sealFrame(contentKey, sessionId, "events", 1, host.keyId, 1, { type: "agent-turn", summary: "x" }), summary: PRIVATE };
     expect((await call(postEvent, { params: { id: sessionId }, body: frame })).status).toBe(400);
     expect(stored(sessionId, "events")).toEqual([]);
+  });
+});
+
+describe("sealed sessions (ONY-15 increment 2): host identity, binding gate, no downgrade", () => {
+  let host: Peer, phone: Peer, sessionId: string, contentKey: Buffer;
+  const SEALED_REG = { surface: "cli", sealed: { computerId: HOST_CID, keyId: "hk1" } };
+  const ev = (body: unknown, user?: string) => call(postEvent, { params: { id: sessionId }, body, user });
+  const cmd = (body: unknown, user?: string) => call(postCommand, { params: { id: sessionId }, body, user });
+  const steerKey = (p: Peer) => commandKey(p.agreement.privateKey, host.agreement.pub, sessionId, 1, p.keyId, host.keyId);
+
+  beforeEach(async () => {
+    vi.stubEnv("RELAY_SEALED_ENVELOPE", "true");
+    relayState.sessions.clear();
+    store.clear();
+    live.clear();
+    control.failPublish = false;
+    host = peer(`executor.${HOST_CID}.hk1`);
+    phone = peer("device.dev-1.pk1");
+    enrol(host);
+    enrol(phone);
+    const reg = await call(register, { body: SEALED_REG });
+    sessionId = (reg.body as { sessionId: string }).sessionId;
+    contentKey = randomBytes(32);
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("registration: only a live enrolled host key makes a session sealed; flag off ignores the field as before", async () => {
+    expect(relayState.sessions.get(sessionId)!.sealed).toEqual({ hostKid: host.keyId });
+    expect((await call(register, { body: { ...SEALED_REG, sealed: { computerId: HOST_CID, keyId: "other" } } })).status).toBe(409);
+    expect((await call(register, { body: { ...SEALED_REG, sealed: { computerId: HOST_CID.toUpperCase(), keyId: "hk1" } } })).status).toBe(400);
+    expect((await call(register, { body: { ...SEALED_REG, sealed: { computerId: HOST_CID, keyId: "a.b" } } })).status).toBe(400);
+    expect((await call(register, { body: { ...SEALED_REG, sealed: { computerId: HOST_CID, keyId: "hk1", label: "x" } } })).status).toBe(400);
+    vi.stubEnv("RELAY_SEALED_ENVELOPE", "false");
+    const off = await call(register, { body: SEALED_REG });
+    expect(off.status).toBe(201);
+    expect(off.body).not.toHaveProperty("sealed");
+    expect(relayState.sessions.get((off.body as { sessionId: string }).sessionId)!.sealed).toBeUndefined();
+  });
+
+  it("a session registered without a host key accepts no sealed frame", async () => {
+    const plain = (await call(register, { body: { surface: "cli" } })).body as { sessionId: string };
+    const kf = keyFrame(host, plain.sessionId, 1, contentKey, [{ keyId: phone.keyId, agreementPub: phone.agreement.pub }]);
+    expect((await call(postEvent, { params: { id: plain.sessionId }, body: kf })).status).toBe(409);
+    expect(stored(plain.sessionId, "events")).toEqual([]);
+  });
+
+  it("events: only the registered host key, with a binding that verifies, wrapping only for live paired phones", async () => {
+    const recipients = [{ keyId: phone.keyId, agreementPub: phone.agreement.pub }];
+    // Same key id, someone else's device key (a relay-made or stolen-id announce).
+    expect((await ev(keyFrame(peer(host.keyId), sessionId, 1, contentKey, recipients))).status).toBe(409);
+    // A different (even enrolled) executor is not this session's host.
+    const other = peer(`executor.${HOST_CID}.hk2`);
+    enrol(other);
+    expect((await ev(keyFrame(other, sessionId, 1, contentKey, recipients))).status).toBe(409);
+    expect((await ev(sealFrame(contentKey, sessionId, "events", 1, other.keyId, 1, { type: "audit", summary: "x" }))).status).toBe(409);
+    // Wraps: an unenrolled phone, or a non-phone recipient, is refused.
+    const stranger = peer("device.dev-9.pk9");
+    expect((await ev(keyFrame(host, sessionId, 1, contentKey, [...recipients, { keyId: stranger.keyId, agreementPub: stranger.agreement.pub }]))).status).toBe(409);
+    expect((await ev(keyFrame(host, sessionId, 1, contentKey, [{ keyId: other.keyId, agreementPub: other.agreement.pub }]))).status).toBe(409);
+    // A binding made for another session does not transfer.
+    expect((await ev(keyFrame(host, "sess_other", 1, contentKey, recipients))).status).toBe(409);
+    expect(stored(sessionId, "events")).toEqual([]);
+    expect((await ev(keyFrame(host, sessionId, 1, contentKey, recipients))).status).toBe(202);
+    expect((await ev(sealFrame(contentKey, sessionId, "events", 1, host.keyId, 1, { type: "audit", summary: "x" }))).status).toBe(202);
+    // Host key revoked: no new key frame, and the peer directory refuses.
+    live.delete(host.keyId);
+    expect((await ev(keyFrame(host, sessionId, 2, contentKey, recipients))).status).toBe(409);
+    expect((await call(peersRoute(), { params: { id: sessionId } })).status).toBe(409);
+  });
+
+  it("commands: only live paired phones, with a verifying binding; a revoked phone is cut off at once", async () => {
+    expect((await cmd(keyFrame(phone, sessionId, 1, null, []))).status).toBe(202);
+    const stranger = peer("device.dev-9.pk9");
+    expect((await cmd(keyFrame(stranger, sessionId, 1, null, []))).status).toBe(409);
+    expect((await cmd(keyFrame(peer(phone.keyId), sessionId, 1, null, []))).status).toBe(409);
+    expect((await cmd(keyFrame(host, sessionId, 1, null, []))).status).toBe(409); // the host is not a phone
+    expect((await cmd(sealFrame(steerKey(phone), sessionId, "commands", 1, phone.keyId, 1, { type: "steer", message: "x" }))).status).toBe(202);
+    expect((await cmd(sealFrame(steerKey(phone), sessionId, "commands", 1, "not-a-kid", 2, { type: "steer", message: "x" }))).status).toBe(409);
+    live.delete(phone.keyId);
+    expect((await cmd(sealFrame(steerKey(phone), sessionId, "commands", 1, phone.keyId, 3, { type: "steer", message: "x" }))).status).toBe(409);
+    expect(stored(sessionId, "cmds")).toHaveLength(2);
+  });
+
+  it("no downgrade: readable content is refused on a sealed session, even with the flag turned off", async () => {
+    for (const flag of ["true", "false"]) {
+      vi.stubEnv("RELAY_SEALED_ENVELOPE", flag);
+      for (const body of [
+        { type: "agent-turn", summary: PRIVATE }, { type: "output", textB64: "eA==" }, { type: "audit", summary: PRIVATE },
+        { type: "approval-request", actionId: "a1", kind: "shell.exec", dialogText: PRIVATE },
+      ]) expect((await ev(body)).status, flag + " " + body.type).toBe(409);
+      expect((await cmd({ type: "steer", message: PRIVATE })).status).toBe(409);
+    }
+    expect(stored(sessionId, "events").join("\n") + stored(sessionId, "cmds").join("\n")).not.toContain("billing");
+    // Control frames stay readable so the server can act on them.
+    expect((await ev({ type: "approval-request", actionId: "a1", kind: "shell.exec", dialogText: SEALED_APPROVAL_PLACEHOLDER })).status).toBe(202);
+    expect((await ev({ type: "status", state: "running" })).status).toBe(202);
+    expect((await cmd({ type: "kill" })).status).toBe(202);
+    // A plaintext session is unchanged.
+    const plain = (await call(register, { body: { surface: "cli" } })).body as { sessionId: string };
+    expect((await call(postEvent, { params: { id: plain.sessionId }, body: { type: "audit", summary: "ok" } })).status).toBe(202);
+  });
+
+  it("peer directory: host key plus live paired phones only, owner-scoped, flag-gated, not cached", async () => {
+    const got = await call(peersRoute(), { params: { id: sessionId } });
+    expect(got.status).toBe(200);
+    expect(got.headers["Cache-Control"]).toBe("private, no-store");
+    // dev-2 is a candidate row but not live: it is left out.
+    expect(got.body).toEqual({ sessionId, host: { kid: host.keyId, publicKey: live.get(host.keyId) },
+      phones: [{ kid: phone.keyId, publicKey: live.get(phone.keyId) }] });
+    expect((await call(peersRoute(), { params: { id: sessionId }, user: "user-2" })).status).toBe(404);
+    const plain = (await call(register, { body: { surface: "cli" } })).body as { sessionId: string };
+    expect((await call(peersRoute(), { params: { id: plain.sessionId } })).status).toBe(404);
+    vi.stubEnv("RELAY_SEALED_ENVELOPE", "false");
+    expect((await call(peersRoute(), { params: { id: sessionId } })).status).toBe(404);
+  });
+
+  it("the registry keeps sealed mode: stored with the record, and a malformed sealed field is not trusted", async () => {
+    const saved: string[] = [];
+    const reg = createRedisRegistryStore({
+      get: async () => saved.at(-1) ?? null, del: async () => 1, srem: async () => 1, smembers: async () => [],
+      eval: async (_s: string, _n: number, ...rest: (string | number)[]) => { saved.push(String(rest[3])); return String(rest[3]); },
+    });
+    const record = relayState.sessions.get(sessionId)!;
+    expect((await reg.save(record, "create"))!.sealed).toEqual({ hostKid: host.keyId });
+    expect((await reg.load("tenant-a", sessionId))!.sealed).toEqual({ hostKid: host.keyId });
+    saved.push(JSON.stringify({ ...JSON.parse(saved[0]!), sealed: { hostKid: host.keyId, extra: 1 } }));
+    expect(await reg.load("tenant-a", sessionId)).toBeUndefined();
   });
 });

@@ -78,6 +78,18 @@ export function verifyBinding(devicePub: KeyObject, keyId: string, agreementPub:
     { key: devicePub, dsaEncoding: "ieee-p1363" }, unb64u(binding));
 }
 
+/**
+ * Identity key as the server serves it (sealed-peers: uncompressed P-256 hex,
+ * the executor_credentials / device_credentials form) to a verify key. A
+ * client should pin this per kid on first use and refuse a later change it
+ * did not see the owner approve (the server could otherwise swap it).
+ */
+export function identityKeyFromHex(hex: string): KeyObject {
+  if (!/^04[0-9a-f]{128}$/.test(hex)) throw new Error("not an uncompressed P-256 key");
+  const raw = Buffer.from(hex, "hex");
+  return createPublicKey({ key: { kty: "EC", crv: "P-256", x: b64u(raw.subarray(1, 33)), y: b64u(raw.subarray(33)) }, format: "jwk" });
+}
+
 export interface Peer { keyId: string; device: { privateKey: KeyObject; publicKey: KeyObject }; agreement: AgreementKey }
 
 export function peer(keyId: string): Peer {
