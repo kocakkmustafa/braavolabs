@@ -464,6 +464,55 @@ test("real PG: release files owned by the deploy user pass; host overrides still
   assert.equal(readFileSync(envFile, "utf8"), ENV_BASE);
 });
 
+// Production: the signing override lives beside its key in the root account's home (/root), outside /opt/braavolabs.
+// Here "<tmp>/root-home" plays /root. Only entries 3+ may live there, and only root-only (no group/other bit at all).
+test("real PG: a host override in the root account's secrets directory is accepted only root-only and only as entry 3+", SKIP, () => {
+  const dir = join(tmp, "root-home/registry");
+  const ovr = join(dir, "compose.signing-override.yaml");
+  mkdirSync(dir, { recursive: true }); chmodSync(dir, 0o700); chmodSync(join(tmp, "root-home"), 0o700);
+  writeFileSync(ovr, "services:\n  api:\n    environment:\n      RELEASE_SIGNING_ENABLED: \"true\"\n"); chmodSync(ovr, 0o600);
+  const label = `${releaseFiles()},${ovr}`;
+  writeFileSync(join(root, "config-files"), label);
+  startApi(label);
+  const refused = (name, reason, index) => {
+    const r = run("check");
+    assert.equal(r.status, 10, name + "\n" + r.stdout);
+    assert.equal(r.get("not_run_reason"), reason, name);
+    assert.equal(r.get("api_config_file_index"), index, name);
+    assert.ok(!r.stdout.includes(tmp), name + ": no path in the output");
+  };
+  try {
+    let r = run("check");
+    assert.equal(r.status, 0, r.stdout);
+    assert.equal(r.get("result"), "PRECHECK-PASS");
+    assert.equal(r.get("api_compose_files"), "3");
+    assert.ok(!r.stdout.includes(tmp), "no path in the output");
+    chmodSync(ovr, 0o640); refused("group-readable override", "api-config-file-not-root-only", "3"); chmodSync(ovr, 0o600);
+    chmodSync(dir, 0o711); refused("group/other-searchable directory", "api-config-file-not-root-only", "3"); chmodSync(dir, 0o700);
+    chmodSync(join(tmp, "root-home"), 0o755); refused("searchable secrets root above the directory", "api-config-file-not-root-only", "3"); chmodSync(join(tmp, "root-home"), 0o700);
+    // a different uid plays root: the override (owned by the test user = deploy user) is then not root's
+    r = run("check", { CUTOVER_TEST_ROOT_UID: String(process.getuid() === 1 ? 2 : 1) });
+    assert.equal(r.get("not_run_reason"), "api-config-file-not-root-only", "an override not owned by root is refused");
+    assert.equal(r.get("api_config_file_index"), "3");
+    writeFileSync(ovr, "services:\n  api:\n    environment:\n      DATABASE_URL: postgresql://aicos:x@postgres/aicos_prod\n"); chmodSync(ovr, 0o600);
+    refused("override sets DATABASE_URL", "api-override-sets-database-url", "3");
+    writeFileSync(join(root, "config-files"), `${releaseFiles()},${join(dir, "compose.other.json")}`);
+    refused("not a yaml name", "api-config-file-path", "3");
+    writeFileSync(join(root, "config-files"), `${releaseFiles()},${join(tmp, "root-home2/x.yaml")}`);
+    refused("a sibling of the secrets root", "api-config-file-path", "3");
+    writeFileSync(join(root, "config-files"), `${root}/releases/${RELEASE}/input/ENV/compose.prod.yaml,${ovr}`);
+    r = run("check");
+    assert.equal(r.get("not_run_reason"), "api-config-files-differ", "entries 1–2 never come from the secrets root");
+    writeFileSync(join(root, "config-files"), `${root}/releases/${RELEASE}/input/ENV/compose.prod.yaml,${ovr},${ovr}`);
+    r = run("check");
+    assert.equal(r.get("not_run_reason"), "api-config-files-differ", "entry 2 must be the release's digest override");
+  } finally {
+    rmSync(join(root, "config-files"), { force: true }); rmSync(join(tmp, "root-home"), { recursive: true, force: true }); startApi();
+  }
+  assert.equal(role(), "false/false");
+  assert.equal(readFileSync(envFile, "utf8"), ENV_BASE);
+});
+
 test("real PG: a different compose working_dir is refused before any write", SKIP, () => {
   writeFileSync(join(root, "working-dir"), `${root}/app/ENV`);
   try {
