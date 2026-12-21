@@ -47,7 +47,7 @@ export type MemberProvider = Binding["provider"];
 export const MEMBER_PROVIDERS = binding.shape.provider.options;
 
 /** Inside the caller's transaction: the membership row must still be exactly this binding. */
-async function writeKey(tx: Tx, b: Binding, key: string | null) {
+async function writeKey(tx: Tx, b: Binding, key: string | null): Promise<boolean> {
   const { tenantId, userId, companyId, membershipId, provider } = b;
   const member = await tx.companyMember.findFirst({
     where: { tenantId, id: membershipId, companyId, userId, company: { tenantId }, user: { tenantId } },
@@ -56,13 +56,14 @@ async function writeKey(tx: Tx, b: Binding, key: string | null) {
   if (!member) throw new Error();
   const scope = { tenantId, membershipId, provider };
   if (key === null) {
-    await tx.memberProviderKey.deleteMany({ where: scope });
+    return (await tx.memberProviderKey.deleteMany({ where: scope })).count > 0;
   } else {
     const ciphertext = encryptForTenant(secret.parse(key), tenantId, aad(b));
     await tx.memberProviderKey.upsert({
       where: { tenantId_membershipId_provider: scope },
       create: { ...scope, ciphertext }, update: { ciphertext }, select: { provider: true },
     });
+    return true;
   }
 }
 
@@ -72,9 +73,12 @@ export function setMemberProviderKey(auth: Session, input: Binding, key: string 
     const b = binding.parse(input);
     requireActor(auth, b);
     if (key !== null) secret.parse(key);
-    await tenantTx(tx => writeKey(tx, b, key));
+    await tenantTx(async tx => { await writeKey(tx, b, key); });
   });
 }
+
+/** EKP-03 entry points refuse while MEMBER_PROVIDER_KEYS is off, whoever the caller is. */
+const enabled = () => process.env.MEMBER_PROVIDER_KEYS === "true";
 
 const ownScope = z.object({ companyId: id, provider: binding.shape.provider }).strict();
 
@@ -87,6 +91,7 @@ export function registerOwnMemberProviderKey(
   auth: Session, input: z.infer<typeof ownScope>, key: string | null,
 ): Promise<void> {
   return guarded(async () => {
+    if (!enabled()) throw new Error();
     const { companyId, provider } = ownScope.parse(input);
     const { tenantId, userId } = auth;
     if (!tenantId || tenantId !== currentTenantId()) throw new Error();
@@ -97,9 +102,9 @@ export function registerOwnMemberProviderKey(
         select: { id: true },
       });
       if (!member) throw new Error();
-      await writeKey(tx, binding.parse({ tenantId, userId, companyId, membershipId: member.id, provider }), key);
-      // Who changed which provider for which team; never key material.
-      await tx.activityLog.create({
+      const changed = await writeKey(tx, binding.parse({ tenantId, userId, companyId, membershipId: member.id, provider }), key);
+      // Who changed which provider for which team; never key material. A revoke of nothing is not logged.
+      if (changed) await tx.activityLog.create({
         data: {
           tenantId, actor: userId, action: key === null ? "member.provider_key.revoke" : "member.provider_key.set",
           resource: "company", resourceId: companyId, details: { provider },
@@ -113,6 +118,7 @@ export function registerOwnMemberProviderKey(
 export async function listOwnMemberProviders(auth: Session, companyId: string): Promise<MemberProvider[]> {
   let out: MemberProvider[] = [];
   await guarded(async () => {
+    if (!enabled()) throw new Error();
     const team = id.parse(companyId);
     const { tenantId, userId } = auth;
     if (!tenantId || tenantId !== currentTenantId()) throw new Error();
@@ -160,6 +166,7 @@ export function useRunOwnerProviderKey(
   handoff: (provider: MemberProvider, key: string) => undefined,
 ): Promise<void> {
   return guarded(async () => {
+    if (!enabled()) throw new Error();
     const { tenantId, runId, provider } = z.object({ tenantId: id, runId: id, provider: binding.shape.provider }).strict().parse(input);
     if (tenantId !== currentTenantId()) throw new Error();
     await tenantTx(async tx => {
@@ -167,6 +174,14 @@ export function useRunOwnerProviderKey(
         where: { id: runId, tenantId }, select: { ownerUserId: true, workspaceId: true },
       });
       if (!run?.ownerUserId || !run.workspaceId) throw new Error();
+      // A run started by its owner carries no assignment. When ownership was
+      // handed over (PATCH /runs/:id/owner), only the owner's own latest act
+      // binds their key: someone else cannot make a member pay by assignment.
+      const assigned = await tx.activityLog.findFirst({
+        where: { tenantId, action: "run.owner.assign", resource: "run", resourceId: runId },
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { actor: true },
+      });
+      if (assigned && assigned.actor !== run.ownerUserId) throw new Error();
       const member = await tx.companyMember.findFirst({
         where: { tenantId, companyId: run.workspaceId, userId: run.ownerUserId },
         select: { id: true },
@@ -199,5 +214,7 @@ async function selectAndHandoff(
     FOR SHARE OF k, m, u, c, p, r`;
   if (rows.length !== 1 || !rows[0].ciphertext.startsWith("v4:")) throw new Error();
   const key = secret.parse(decryptForTenant(rows[0].ciphertext, tenantId, aad(b)));
-  handoff(provider, key);
+  // The locks only cover a synchronous handoff; a returned promise would outlive them.
+  const result: unknown = handoff(provider, key);
+  if (result !== undefined) throw new Error();
 }

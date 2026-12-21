@@ -20,6 +20,7 @@ it.skipIf(!hasTestDb || !redisUrl)("EKP-03: own key from the session, run-record
   vi.stubEnv("MEMBER_PROVIDER_KEYS", "false");
   const { companyRouter } = await import("../../modules/company/router");
   const { memberProviderKeysRouter } = await import("../../modules/settings/member-provider-keys-router");
+  const { runRouter } = await import("../../modules/run/router");
   const { useRunOwnerProviderKey } = await import("../../services/member-provider-key");
   const { issueTokenPair } = await import("../../modules/auth/auth.service");
   const { runWithTenant } = await import("../../lib/tenant-context");
@@ -30,6 +31,7 @@ it.skipIf(!hasTestDb || !redisUrl)("EKP-03: own key from the session, run-record
   app.use(express.json());
   app.use("/companies", companyRouter);
   app.use("/member-provider-keys", memberProviderKeysRouter);
+  app.use("/runs", runRouter);
   app.use(errorHandler);
   const server = app.listen(0, "127.0.0.1");
   const tenants: string[] = [];
@@ -120,6 +122,45 @@ it.skipIf(!hasTestDb || !redisUrl)("EKP-03: own key from the session, run-record
     await db.run.update({ where: { tenantId, id: runId }, data: { state: "RUNNING" } });
     expect(handed).toEqual(["OPENAI:" + SYNTH]);
 
+    // Every other recheck of the locked selection refuses, and recovers when restored.
+    const flips: [() => Promise<unknown>, () => Promise<unknown>][] = [
+      [() => db.run.update({ where: { tenantId, id: runId }, data: { status: "PAUSED" } }),
+        () => db.run.update({ where: { tenantId, id: runId }, data: { status: "RUNNING" } })],
+      [() => db.company.update({ where: { id: companyId }, data: { status: "PAUSED" } }),
+        () => db.company.update({ where: { id: companyId }, data: { status: "ACTIVE" } })],
+      [() => db.pipeline.update({ where: { id: seed.pipelineId }, data: { enabled: false } }),
+        () => db.pipeline.update({ where: { id: seed.pipelineId }, data: { enabled: true } })],
+      [() => db.user.update({ where: { id: alice }, data: { aiConsentAt: null } }),
+        () => db.user.update({ where: { id: alice }, data: { aiConsentAt: new Date() } })],
+    ];
+    for (const [off, on] of flips) {
+      await off();
+      await denied(use());
+      await on();
+    }
+    // Flag off at the service boundary; tenant context must equal the named tenant; async handoff refused.
+    vi.stubEnv("MEMBER_PROVIDER_KEYS", "false");
+    await denied(use());
+    vi.stubEnv("MEMBER_PROVIDER_KEYS", "true");
+    await denied(runWithTenant(foreign.tenantId, () =>
+      useRunOwnerProviderKey({ tenantId, runId, provider: "OPENAI" }, () => undefined)));
+    await denied(runWithTenant(tenantId, () => useRunOwnerProviderKey({ tenantId, runId, provider: "OPENAI" },
+      (() => Promise.resolve()) as unknown as () => undefined)));
+    await use();
+    expect(handed).toEqual(["OPENAI:" + SYNTH, "OPENAI:" + SYNTH]);
+    handed.length = 0;
+
+    // Ownership handed over by someone else never spends the new owner's key;
+    // the owner's own later assignment does.
+    await db.run.update({ where: { tenantId, id: runId }, data: { ownerUserId: bob } });
+    expect((await call(bobT, "PATCH", `/runs/${runId}/owner`, { ownerUserId: alice })).status).toBe(200);
+    await denied(use());
+    expect((await call(ownerT, "PATCH", `/runs/${runId}/owner`, { ownerUserId: alice })).status).toBe(200);
+    await denied(use());
+    expect((await call(aliceT, "PATCH", `/runs/${runId}/owner`, { ownerUserId: alice })).status).toBe(200);
+    await use();
+    expect(handed).toEqual(["OPENAI:" + SYNTH]);
+
     // Membership removal through the real route cuts access at once.
     expect((await call(ownerT, "DELETE", `/companies/${companyId}/members/${alice}`)).status).toBe(200);
     expect(await db.memberProviderKey.count({ where: { tenantId } })).toBe(0);
@@ -135,6 +176,15 @@ it.skipIf(!hasTestDb || !redisUrl)("EKP-03: own key from the session, run-record
     expect((await call(aliceT, "DELETE", keyPath + "/OPENAI")).status).toBe(204);
     await denied(use());
     expect(handed).toEqual(["OPENAI:" + SYNTH, "OPENAI:" + SYNTH + "-new"]);
+    // Bob's revoke of an empty slot wrote no audit row; Alice's set, set and revoke did.
+    const audit = await db.activityLog.findMany({
+      where: { tenantId, action: { startsWith: "member.provider_key." } }, orderBy: { createdAt: "asc" }, select: { actor: true, action: true },
+    });
+    expect(audit).toEqual([
+      { actor: alice, action: "member.provider_key.set" },
+      { actor: alice, action: "member.provider_key.set" },
+      { actor: alice, action: "member.provider_key.revoke" },
+    ]);
   } finally {
     vi.unstubAllEnvs();
     await new Promise<void>(resolve => server.close(() => resolve()));

@@ -81,7 +81,8 @@ describe("index.ts mount order", () => {
     // 54 → 55: BRA-428 G21 executor transport `/executor/v1` (404 while EXECUTOR_CONTRACT is off).
     // 55 → 56: BRA-424 KOD-09 coding completion receipt `/coding-completions/v1` (404 while CODING_COMPLETION_RECEIPTS is off).
     // 56 → 57: BIL-05 approval frames `/approval-frames/v1` (404 while APPROVAL_FRAMES is off).
-    expect(mounts().length).toBe(57);
+    // 57 → 58: EKP-03 member's own provider keys `/member-provider-keys` (404 while MEMBER_PROVIDER_KEYS is off).
+    expect(mounts().length).toBe(58);
   });
 
   it("mounts /bench/compare before the public /bench router (BRA-P1-05-N1)", () => {
