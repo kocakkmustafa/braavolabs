@@ -59,6 +59,7 @@ per minute per user, shared by all of that user's computers.
 | `POST /settlements` | signed `settle` body | `200` settlement readback |
 | `GET /effects/:effectId` | none | `200` readback, `404` |
 | `POST /effects/:effectId/abandon` | `{effectHash}` | `200 {status:"abandoned", ...}` |
+| `GET /stalls[?computerId=]` | none | `200 {observedAt, pollMs, truncated, stalls:[...]}`; the owner's stuck computer turns, 404 unless `COMPUTER_STALL_EVENTS` (BIL-01 p, `docs/computer-stall-events.md`) |
 
 Work (`GET .../effect`):
 `{status:"unknown", effectId, effectHash, assignmentId, computerId, runId, stepId, attempt, sessionId, dispatchedAt, step:{stepIndex, name, input}, proof?, grant?}`.
