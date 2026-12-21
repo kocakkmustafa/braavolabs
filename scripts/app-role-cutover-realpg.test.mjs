@@ -213,9 +213,9 @@ const releaseFiles = () => `${root}/releases/${RELEASE}/input/ENV/compose.prod.y
 const startApi = (files = releaseFiles()) => spawnSync(join(binDir, "docker"), ["compose", "--env-file", envFile, ...files.split(",").flatMap((f) => ["-f", f]), "up"], { env: fakeEnv(), encoding: "utf8" });
 const composeCalls = () => (existsSync(join(root, "compose-calls")) ? readFileSync(join(root, "compose-calls"), "utf8").split("\n").filter(Boolean) : []);
 const b64 = (s) => Buffer.from(s).toString("base64");
-function run(mode) {
+function run(mode, extraEnv = {}) {
   const r = spawnSync("bash", ["-s", "--", mode], {
-    input: `VERIFY_SQL_B64=${b64(VERIFY_SQL)}\nEXPECTED_B64=${b64(EXPECTED)}\n` + SCRIPT, encoding: "utf8", timeout: 120_000, env: fakeEnv(),
+    input: `VERIFY_SQL_B64=${b64(VERIFY_SQL)}\nEXPECTED_B64=${b64(EXPECTED)}\n` + SCRIPT, encoding: "utf8", timeout: 120_000, env: { ...fakeEnv(), ...extraEnv },
   });
   const lines = r.stdout.split("\n").filter(Boolean);
   const kept = spawnSync("grep", ["-E", FILTER], { input: r.stdout, encoding: "utf8" }).stdout;
@@ -374,25 +374,27 @@ test("real PG: unsafe config_files labels are refused before any write", SKIP, (
     ["wrong order", () => { writeFileSync(extra, "services: {}\n"); return `${root}/releases/${RELEASE}/compose.digest-override.yaml,${root}/releases/${RELEASE}/input/ENV/compose.prod.yaml`; }, "api-config-files-differ"],
     ["one file only", () => `${root}/releases/${RELEASE}/input/ENV/compose.prod.yaml`, "api-config-files-count"],
     ["empty entry", () => `${releaseFiles()},`, "api-config-files-unreadable"],
-    ["outside the root", () => `${releaseFiles()},${tmp}/outside.yaml`, "api-config-file-path"],
-    ["dot-dot", () => `${releaseFiles()},${root}/app/../app/compose.extra.yaml`, "api-config-file-path"],
-    ["missing file", () => `${releaseFiles()},${root}/app/compose.missing.yaml`, "api-config-file-not-root-owned"],
-    ["world-writable", () => { writeFileSync(extra, "services: {}\n"); chmodSync(extra, 0o666); return `${releaseFiles()},${extra}`; }, "api-config-file-not-root-owned"],
-    ["symlink", () => { rmSync(extra, { force: true }); writeFileSync(join(root, "app/real.yaml"), "services: {}\n"); chmodSync(join(root, "app/real.yaml"), 0o600); symlinkSync(join(root, "app/real.yaml"), extra); return `${releaseFiles()},${extra}`; }, "api-config-file-not-root-owned"],
+    ["outside the root", () => `${releaseFiles()},${tmp}/outside.yaml`, "api-config-file-path", "3"],
+    ["dot-dot", () => `${releaseFiles()},${root}/app/../app/compose.extra.yaml`, "api-config-file-path", "3"],
+    ["missing file", () => `${releaseFiles()},${root}/app/compose.missing.yaml`, "api-config-file-not-root-owned", "3"],
+    ["world-writable", () => { writeFileSync(extra, "services: {}\n"); chmodSync(extra, 0o666); return `${releaseFiles()},${extra}`; }, "api-config-file-not-root-owned", "3"],
+    ["symlink", () => { rmSync(extra, { force: true }); writeFileSync(join(root, "app/real.yaml"), "services: {}\n"); chmodSync(join(root, "app/real.yaml"), 0o600); symlinkSync(join(root, "app/real.yaml"), extra); return `${releaseFiles()},${extra}`; }, "api-config-file-not-root-owned", "3"],
     ["newline in the label", () => `${releaseFiles()}\n${root}/app/compose.extra.yaml`, "api-config-files-unreadable"],
-    ["group-writable", () => { rmSync(extra, { force: true }); writeFileSync(extra, "services: {}\n"); chmodSync(extra, 0o620); return `${releaseFiles()},${extra}`; }, "api-config-file-not-root-owned"],
-    ["symlinked directory", () => { rmSync(extra, { force: true }); writeFileSync(extra, "services: {}\n"); chmodSync(extra, 0o600); if (!existsSync(join(root, "app2"))) symlinkSync(join(root, "app"), join(root, "app2")); return `${releaseFiles()},${root}/app2/compose.extra.yaml`; }, "api-config-file-not-real-path"],
+    ["group-writable", () => { rmSync(extra, { force: true }); writeFileSync(extra, "services: {}\n"); chmodSync(extra, 0o620); return `${releaseFiles()},${extra}`; }, "api-config-file-not-root-owned", "3"],
+    ["symlinked directory", () => { rmSync(extra, { force: true }); writeFileSync(extra, "services: {}\n"); chmodSync(extra, 0o600); if (!existsSync(join(root, "app2"))) symlinkSync(join(root, "app"), join(root, "app2")); return `${releaseFiles()},${root}/app2/compose.extra.yaml`; }, "api-config-file-not-real-path", "3"],
     ["nine files", () => `${releaseFiles()},${Array.from({ length: 7 }, (_, i) => `${root}/app/c${i}.yaml`).join(",")}`, "api-config-files-count"],
-    ["duplicate", () => `${releaseFiles()},${root}/releases/${RELEASE}/compose.digest-override.yaml`, "api-config-file-duplicate"],
-    ["override sets DATABASE_URL", () => { rmSync(extra, { force: true }); writeFileSync(extra, "services:\n  api:\n    environment:\n      DATABASE_URL: postgresql://aicos:x@postgres/aicos_prod\n"); chmodSync(extra, 0o600); return `${releaseFiles()},${extra}`; }, "api-override-sets-database-url"],
+    ["duplicate", () => `${releaseFiles()},${root}/releases/${RELEASE}/compose.digest-override.yaml`, "api-config-file-duplicate", "3"],
+    ["override sets DATABASE_URL", () => { rmSync(extra, { force: true }); writeFileSync(extra, "services:\n  api:\n    environment:\n      DATABASE_URL: postgresql://aicos:x@postgres/aicos_prod\n"); chmodSync(extra, 0o600); return `${releaseFiles()},${extra}`; }, "api-override-sets-database-url", "3"],
   ];
   try {
-    for (const [name, label, reason] of cases) {
+    for (const [name, label, reason, index] of cases) {
       writeFileSync(join(root, "config-files"), label());
       const callsBefore = composeCalls().length;
       const r = run("apply");
       assert.equal(r.status, 10, name + "\n" + r.stdout);
       assert.equal(r.get("not_run_reason"), reason, name);
+      assert.equal(r.get("api_config_file_index"), index, name + ": only the failing index is printed");
+      assert.ok(!r.stdout.includes(root), name + ": no path in the output");
       assert.equal(composeCalls().length, callsBefore, name + ": no recreate");
       assert.equal(role(), "false/false", name);
       assert.equal(readFileSync(envFile, "utf8"), ENV_BASE, name);
@@ -400,6 +402,48 @@ test("real PG: unsafe config_files labels are refused before any write", SKIP, (
   } finally {
     for (const f of ["config-files", "app/compose.extra.yaml", "app/real.yaml", "app2"]) rmSync(join(root, f), { force: true });
   }
+});
+
+// Production: "root" is uid 0 and the release files are written by the ssh deploy user. Here the test user plays the
+// deploy user and CUTOVER_TEST_ROOT_UID names a different uid as "root", so the two owners are told apart.
+test("real PG: release files owned by the deploy user (release directory owner) pass; host overrides still need root", SKIP, () => {
+  const fakeRoot = { CUTOVER_TEST_ROOT_UID: String(process.getuid() === 1 ? 2 : 1) };
+  const relCompose = join(root, `releases/${RELEASE}/input/ENV/compose.prod.yaml`);
+  const extra = join(root, "app/compose.signing-override.yaml");
+  try {
+    let r = run("check", fakeRoot);
+    assert.equal(r.status, 0, r.stdout);
+    assert.equal(r.get("result"), "PRECHECK-PASS");
+    assert.equal(r.get("api_compose_files"), "2");
+    assert.equal(r.get("api_config_file_index"), undefined);
+    writeFileSync(extra, "services: {}\n"); chmodSync(extra, 0o600);
+    writeFileSync(join(root, "config-files"), `${releaseFiles()},${extra}`);
+    r = run("check", fakeRoot);
+    assert.equal(r.status, 10, r.stdout);
+    assert.equal(r.get("not_run_reason"), "api-config-file-not-root-owned");
+    assert.equal(r.get("api_config_file_index"), "3");
+    assert.ok(!r.stdout.includes(root), "no path in the output");
+    rmSync(join(root, "config-files"), { force: true });
+    chmodSync(relCompose, 0o664);
+    r = run("check", fakeRoot);
+    assert.equal(r.status, 10, r.stdout);
+    assert.equal(r.get("not_run_reason"), "api-config-file-not-owner-safe");
+    assert.equal(r.get("api_config_file_index"), "1");
+    chmodSync(relCompose, 0o644);
+    chmodSync(join(root, `releases/${RELEASE}`), 0o757);
+    r = run("check", fakeRoot);
+    assert.equal(r.status, 10, r.stdout);
+    assert.equal(r.get("not_run_reason"), "release-dir-owner");
+    chmodSync(join(root, `releases/${RELEASE}`), 0o755);
+    r = run("check", { CUTOVER_TEST_ROOT_UID: "x1" });
+    assert.equal(r.status, 10, r.stdout);
+    assert.equal(r.stdout, "result=NOT-RUN\n");
+  } finally {
+    chmodSync(relCompose, 0o644); chmodSync(join(root, `releases/${RELEASE}`), 0o755);
+    for (const f of ["config-files", "app/compose.signing-override.yaml"]) rmSync(join(root, f), { force: true });
+  }
+  assert.equal(role(), "false/false");
+  assert.equal(readFileSync(envFile, "utf8"), ENV_BASE);
 });
 
 test("real PG: a different compose working_dir is refused before any write", SKIP, () => {
