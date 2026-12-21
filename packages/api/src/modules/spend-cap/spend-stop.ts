@@ -32,12 +32,14 @@ export function spendStopScope(reason: unknown): Scope | null {
   return isScope(reason) ? reason : null;
 }
 
-/** Limit scope of a thrown SpendBlocked (duck-typed, so the error handler needs no DB imports). */
+/**
+ * Limit scope of a thrown SpendBlocked: an Error with a scope `reason` and exactly the
+ * SpendBlocked message. Duck-typed, so the error handler imports no DB code.
+ */
 export function spendStopScopeOfError(err: unknown): Scope | null {
-  const e = err as { name?: unknown; reason?: unknown; message?: unknown } | null;
-  if (!e || e.name !== "SpendBlocked" || typeof e.message !== "string") return null;
-  const scope = spendStopScope(e.reason);
-  return scope && e.message === SPEND_BLOCKED_PREFIX + scope ? scope : null;
+  if (!(err instanceof Error)) return null;
+  const scope = spendStopScope((err as { reason?: unknown }).reason);
+  return scope && err.message === SPEND_BLOCKED_PREFIX + scope ? scope : null;
 }
 
 /** Limit scope of a stored step error: the exact SpendBlocked message, nothing else. */

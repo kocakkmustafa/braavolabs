@@ -12,8 +12,6 @@ import { samePricedModel, validBound, type CallBound } from "../modules/spend-ca
 export const HOLD_IDENTITY_MISMATCH = "model.hold.identity-mismatch";
 
 export class SpendBlocked extends Error {
-  // MAL-04 p: the name lets the HTTP error handler map a reached limit to SPEND_STOPPED (modules/spend-cap/spend-stop.ts).
-  override name = "SpendBlocked";
   constructor(readonly reason: string) { super("Provider spend blocked: " + reason); }
 }
 

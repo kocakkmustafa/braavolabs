@@ -16,10 +16,10 @@ function handle(err: Error) {
 }
 
 describe("MAL-04 p spend stop", () => {
-  it("SpendBlocked message prefix and name stay in sync with the parser", () => {
+  it("SpendBlocked message prefix and reason stay in sync with the parser", () => {
     const err = new SpendBlocked("company");
     expect(err.message).toBe(SPEND_BLOCKED_PREFIX + "company");
-    expect(err.name).toBe("SpendBlocked");
+    expect(err.reason).toBe("company");
     expect(err).toBeInstanceOf(Error);
   });
 
@@ -38,7 +38,8 @@ describe("MAL-04 p spend stop", () => {
 
   it("a look-alike error is not a spend stop", () => {
     expect(spendStopScopeOfError(new Error("Provider spend blocked: company"))).toBeNull();
-    expect(spendStopScopeOfError(Object.assign(new Error("x"), { name: "SpendBlocked", reason: "company" }))).toBeNull();
+    expect(spendStopScopeOfError(Object.assign(new Error("x"), { reason: "company" }))).toBeNull();
+    expect(spendStopScopeOfError({ message: "Provider spend blocked: company", reason: "company" })).toBeNull();
     expect(spendStopScopeOfError(new PlatformSpendOff())).toBeNull();
     expect(spendStopScopeOfError(null)).toBeNull();
     expect(spendStopScopeOfStepError(null)).toBeNull();
