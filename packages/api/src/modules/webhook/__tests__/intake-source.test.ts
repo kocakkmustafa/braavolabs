@@ -73,12 +73,20 @@ describe("intakeSourcesOf", () => {
     // GitHub and HubSpot non-intake events stay generic.
     expect(one(["pull_request", "push", "deployment_status", "release", "deal.propertychange", "contact.creation"])).toEqual([]);
     expect(one(["messages_export", "issuer.updated"])).toEqual([]);
+    expect(one(["comment_created"])).toEqual(["jira"]);
+    expect(one(["worklog_updated"])).toEqual(["jira"]);
+    expect(one(["inbound_sms"])).toEqual(["twilio"]);
+    expect(one(["discussion_comment"])).toEqual(["github"]);
   });
 
   it("an intake-only provider makes any of its events intake; the label is case-insensitive", () => {
     expect([...intakeSourcesOf(tpl("x", "Jira", "comment_created"))]).toEqual(["jira"]);
     expect([...intakeSourcesOf(tpl("x", "Slack", "team_join"))]).toEqual(["slack"]);
-    expect([...intakeSourcesOf(tpl("intercom-user-created"))]).toEqual(["intercom"]);
+    // Intercom is decided by event: a user signup is not chat.
+    expect(intakeSourcesOf(tpl("intercom-user-created")).size).toBe(0);
+    // An intake-only provider wins over another source's event family.
+    expect([...intakeSourcesOf(tpl("x", "Twilio", "message.received"))]).toEqual(["twilio"]);
+    expect([...intakeSourcesOf(tpl("x", "Jira", "issue_property_set"))]).toEqual(["jira"]);
     expect([...intakeSourcesOf({ webhookSource: "Twilio" })]).toEqual(["twilio"]);
     expect(intakeSourcesOf(tpl("x", "GitHub", "push")).size).toBe(0);
   });

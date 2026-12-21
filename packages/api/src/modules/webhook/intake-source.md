@@ -28,11 +28,14 @@ the source.
   with that source's grant secret; the company secret is never tried for it. Unknown source,
   no active grant, or a wrong signature all answer 401 alike (no probing of granted sources).
 - Classification (`intakeSourcesOf`), any signal counts: an intake-only provider (Jira, Slack,
-  Twilio, Intercom: any of their events) in the catalog template or stored copy; an intake event
-  family anywhere (`issues*`/`issue_comment*` GitHub, `jira:*`, `ticket.*` HubSpot,
-  `message*`/`app_mention`/`event_callback`/`reaction_*` Slack, `sms*` Twilio, `conversation*`
-  Intercom) in the template, stored copy or `webhookEvents`; or a `webhookSource` label naming a
-  source or its provider. One intake event makes the whole pipeline intake: its other events
+  Twilio: any of their events; it wins over the event family of that entry) in the catalog
+  template or stored copy; otherwise an intake event family (`issues*`/`issue_comment*`/
+  `discussion*` GitHub, `jira:*`/`comment_*`/`worklog_*`/`issuelink_*` Jira, `ticket.*` HubSpot,
+  `message*`/`app_mention`/`event_callback`/`reaction_*` Slack, `sms*`/`inbound_sms`/
+  `incoming_message*` Twilio, `conversation*` Intercom) in the template, stored copy or
+  `webhookEvents`; or a `webhookSource` label naming a source or its provider. Families are
+  wide on purpose (fail closed): a Sentry `issue*` pipeline needs the `github` grant, a
+  pipeline declaring only `message.received` maps to Slack. Relays should set `webhookSource`. One intake event makes the whole pipeline intake: its other events
   then also need the grant, and a pipeline mapping to two sources runs on none (audit only).
 - GitHub sends both kinds: issue events need the `github` grant, while push, pull_request and
   deployment_status stay on the company secret (a grant never starts a generic pipeline, so a
@@ -81,3 +84,5 @@ template needs (none for templates OTO-09 refuses as email-capable).
    and an issue/chat relay that declares only unrelated custom event names is not caught.
 7. With the flags on, existing intake pipelines stop until their source is granted (audited
    refusals). Turning the flags on in production is the founder's activation step.
+8. A template install that loses its compare-and-set three times answers 409 after the pipeline
+   was already switched to the template (retry completes it); one transaction would avoid that.

@@ -62,11 +62,12 @@ export const isIntakeSourceId = (v: unknown): v is IntakeSourceId =>
   typeof v === "string" && Object.prototype.hasOwnProperty.call(INTAKE_SOURCES, v);
 
 /**
- * Providers whose every webhook is an issue or chat entry: any event of theirs is intake.
- * GitHub and HubSpot also send non-intake events (push, pull_request, deals), so for them
- * only the event decides.
+ * Providers treated as intake for any event (fail closed): Jira, Slack and Twilio exist on the
+ * platform only as issue/chat/SMS sources. Their few non-intake events (Jira sprint, Slack
+ * team_join, Twilio call status) then also need the source grant. GitHub, HubSpot and Intercom
+ * also send clearly non-intake events (push, deals, user signups), so for them the event decides.
  */
-const INTAKE_ONLY_PROVIDERS: ReadonlySet<IntakeSourceId> = new Set<IntakeSourceId>(["jira", "slack", "twilio", "intercom"]);
+const INTAKE_ONLY_PROVIDERS: ReadonlySet<IntakeSourceId> = new Set<IntakeSourceId>(["jira", "slack", "twilio"]);
 
 /**
  * The intake source of one event name (canonical form, see canonicalEvent), by family rather
@@ -77,11 +78,12 @@ export function sourceOfEvent(event: unknown): IntakeSourceId | undefined {
   if (typeof event !== "string" || !event) return undefined;
   const c = canonicalEvent(event);
   const family = (...prefixes: string[]) => prefixes.some((p) => c === p || c.startsWith(p + ".") || c.startsWith(p + "_"));
-  if (family("issues", "issue", "issue_comment")) return "github";
-  if (c.startsWith("jira_") || c.startsWith("jira.")) return "jira";
+  if (family("issues", "issue", "issue_comment", "discussion", "discussion_comment")) return "github";
+  // Jira also sends bare names: comment_created, worklog_updated, issuelink_created.
+  if (c.startsWith("jira_") || c.startsWith("jira.") || family("comment", "worklog", "issuelink")) return "jira";
   if (family("ticket")) return "hubspot";
   if (family("message", "app_mention", "event_callback") || c.startsWith("reaction_")) return "slack";
-  if (family("sms")) return "twilio";
+  if (family("sms", "incoming_message", "inbound_sms")) return "twilio";
   if (family("conversation")) return "intercom";
   return undefined;
 }
@@ -92,10 +94,14 @@ const sourceOfProvider = (provider: unknown): IntakeSourceId | undefined => {
   return (Object.keys(INTAKE_SOURCES) as IntakeSourceId[]).find((s) => INTAKE_SOURCES[s].provider === p);
 };
 
-/** The intake source of a (provider, event) pair: an intake-only provider, or an intake event. */
+/**
+ * The intake source of a (provider, event) pair. An intake-only provider wins over the event
+ * family (Twilio `message.received` is Twilio, not Slack); otherwise the event decides.
+ */
 function sourcesOfPair(provider: unknown, event: unknown): Array<IntakeSourceId | undefined> {
   const byProvider = sourceOfProvider(provider);
-  return [byProvider && INTAKE_ONLY_PROVIDERS.has(byProvider) ? byProvider : undefined, sourceOfEvent(event)];
+  if (byProvider && INTAKE_ONLY_PROVIDERS.has(byProvider)) return [byProvider];
+  return [sourceOfEvent(event)];
 }
 
 const asRecord = (v: unknown): Record<string, unknown> | undefined =>
@@ -152,8 +158,9 @@ export function decideIntake(pipelineConfig: unknown, verifiedSource: IntakeSour
 
 // ─── Source grants (stored in Company.config.intakeSources) ─────────────
 //
-// Company.config is private by default (company/redact.ts allowlist) and not
-// user-writable (company/router.ts allowlist), like the existing webhookSecret.
+// Company.config is private by default (company/redact.ts allowlist) and not writable
+// through company PATCH (allowlist), like the existing webhookSecret. Company create is a
+// known gap (intake-source.md).
 
 export const GRANTS_KEY = "intakeSources";
 
