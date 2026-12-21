@@ -22,8 +22,10 @@ Implementation: `packages/api/src/modules/run/executor-stall.ts`, route in
 
 - `Authorization: Bearer <owner access token>`. Tenant and user come only from
   the token; there is no tenant, user or run parameter.
-- `404` while the flag (or the executor contract) is off, before
-  authentication of anything else is revealed.
+- `404` while the flag is off. With the executor contract off the whole
+  executor router answers `404` before authentication; with the contract on
+  and only this flag off, the token and the shared rate limit are checked
+  first (`401` without a token), as for every other executor route.
 - `409 {"error":"refused"}` for any other query parameter, a repeated
   `computerId`, or a malformed or uppercase id.
 - `Cache-Control: private, no-store`. Shares the executor rate limit (600 per
@@ -38,6 +40,7 @@ Implementation: `packages/api/src/modules/run/executor-stall.ts`, route in
 {
   "observedAt": "2026-12-21T12:00:00.000Z",
   "pollMs": 5000,
+  "truncated": false,
   "stalls": [
     {
       "id": "3f0c…(32 hex)",
@@ -46,14 +49,26 @@ Implementation: `packages/api/src/modules/run/executor-stall.ts`, route in
       "since": "2026-12-21T11:59:30.000Z",
       "runId": "…", "stepId": "…", "attempt": "2026-12-21T11:58:00.000Z",
       "assignmentId": "…uuid", "computerId": "…uuid",
-      "effectId": "…uuid or null", "effectHash": "…64 hex or null"
+      "effectId": "…uuid or null", "effectHash": "…64 hex or null",
+      "abandonable": true
     }
   ]
 }
 ```
 
 `observedAt` is the database clock at the read. At most 32 effect stalls and
-32 waiting stalls are returned, newest first.
+32 waiting stalls are returned, newest first; only rows that already are
+stalls count against the limit. `truncated: true` means more exist: a client
+must then keep every alert it already shows (an id missing from a truncated
+answer is not a clear).
+
+`abandonable` is true only for effect stalls whose effect the owner may
+abandon right now (`takeover_unsettled`, `return_unsettled`: the assignment
+ended or the computer was revoked). `computer_silent` and `turn_overdue` are
+not abandonable while the computer's credential is live: the computer may
+still settle. The owner's way out there is to wait, or to revoke the computer
+(`DELETE /computers/:computerId`), after which the stall becomes
+`takeover_unsettled` (new id) and is abandonable.
 
 ## Kinds
 
@@ -62,30 +77,37 @@ owner is classified, first match wins:
 
 | `kind` | `desktopKind` | Server fact | `since` |
 |---|---|---|---|
-| `takeover_unsettled` | `take` | the computer's credential was revoked (the owner took the computer away) while the effect was unknown | revocation time |
-| `return_unsettled` | `return` | the assignment ended (the computer sent `end`, handing the attempt back) without a settlement | effect dispatch time |
+| `takeover_unsettled` | `take` | the computer's credential is revoked (the owner took the computer away) and the effect is unknown | revocation time (application clock) |
+| `return_unsettled` | `return` | the assignment ended without a settlement: the computer sent `end`, or the run or step changed under it (cancel, pause, failure, retry, owner change; database triggers end the assignment) | effect dispatch time |
 | `computer_silent` | `driver` | the assignment is not ended but its 15 s lease lapsed (no heartbeat) | lease end |
-| `turn_overdue` | `agent` | the computer still heartbeats, but the effect is unsettled 60 s after dispatch (a supervised turn never lives longer than 60 s from capture) | dispatch + 60 s |
+| `turn_overdue` | `agent` | the computer still heartbeats, but the effect is still unsettled when the worker's settlement wait is over (`EXECUTOR_SETTLE_WAIT_MS`, default and cap 10 min; the worker has given up by then) | dispatch + that wait |
 
-An effect dispatched less than 60 s ago on a heartbeating computer is not a
-stall. Settled (`succeeded` or `failed`) and owner-abandoned effects are never
-stalls.
+An effect on a heartbeating computer inside the settlement wait is not a
+stall: a computer step may legitimately run that long, and with
+`EXECUTION_GRANTS` the wait includes the owner's own phone approval.
+Settled (`succeeded` or `failed`) and owner-abandoned effects are never
+stalls. Revocation is checked against the credential's current state, so an
+effect first reported as `return_unsettled` becomes `takeover_unsettled`
+(new id) if the owner later revokes that computer.
 
 An unknown effect blocks its step (executor contract, "One effect per step"),
 so effect stalls stay reported whatever the step's state, until the effect is
 settled or the owner abandons it.
 
-Waiting stall (no effect yet): an acknowledged assignment (sequence > 0) that
-is not ended, whose lease lapsed, of the step's current running attempt in a
-running run of this owner, reports `computer_silent` with `effectId: null`
-(the server waits on a computer that went quiet before dispatch). A
-superseded attempt, a failed step or a finished run is not a stall.
+Waiting stall (no effect yet): a claimed assignment (acknowledged or not)
+that is not ended, whose lease lapsed, of the step's current running attempt
+in a running run of this owner, reports `computer_silent` with
+`effectId: null` (the server waits on a computer that went quiet before
+dispatch; it gives up after `EXECUTOR_CLAIM_WAIT_MS`). If the computer was
+revoked in the same instant it reports `takeover_unsettled`. A superseded
+attempt, a failed step or a finished run is not a waiting stall.
 
 ## Client duties (desktop, phone)
 
 1. Poll about every `pollMs` while a computer session is open (the 15 s lease
    is the finest server signal; faster polling learns nothing).
-2. Raise the alert when an `id` appears; clear it when that `id` is gone.
+2. Raise the alert when an `id` appears; clear it when that `id` is gone
+   from an answer with `truncated: false`.
    `id` is stable for the same owner, kind, assignment and effect, so repeated
    polls never raise twice; a change of kind (for example `computer_silent`,
    then `return_unsettled`) is a new `id`.
@@ -96,10 +118,9 @@ superseded attempt, a failed step or a finished run is not a stall.
    unsettled, a revoked computer, another computer of the owner).
 4. A stall is information, never authority: it does not retry, settle or
    abandon anything. The owner's way out of an unsettled effect is the existing
-   `POST /effects/:effectId/abandon` with the `effectHash` from the event
-   (allowed only once the computer can no longer report it live), or waiting
-   for the computer's settlement. Never execute the effect again because of a
-   stall.
+   `POST /effects/:effectId/abandon` with the `effectHash` from the event,
+   offered only when `abandonable` is true, or waiting for the computer's
+   settlement. Never execute the effect again because of a stall.
 5. A network error or `404` means "no information", never "no stall": keep the
    local alert logic running.
 
@@ -111,12 +132,20 @@ superseded attempt, a failed step or a finished run is not a stall.
 - Desktop-local handover (the pane's 10 s `take`/`return` timers) has no
   server record, so the server cannot report a local handover that never
   reached the executor contract.
-- `return_unsettled` cannot tell an explicit `end` apart from other causes of
-  an ended assignment without a settlement (today only `end` and revocation
-  end an assignment unsettled; revocation is reported as takeover).
+- `return_unsettled` cannot tell an explicit `end` apart from a run or step
+  change that ended the assignment (no reason column; a schema request would
+  be needed). After an owner change the stall stays with the previous owner
+  (the assignment's user), not the new one.
+- No lease sweeper: a `computer_silent` effect stall stays until the computer
+  settles or sends `end`, the run or step changes, or the owner revokes the
+  computer.
 - `supervise` (`superviseComputerLoop`) has no production caller yet; its
   `unconfirmed` outcome is not persisted, so a stalled supervised click that
   never reached an executor effect is not visible here.
-- Clock: `since` and the lease use the database clock; `observedAt` is from
-  the same read.
+- Clock: classification, the lease and `observedAt` use the database clock;
+  `since` of `takeover_unsettled` is the revocation time written by the API
+  (application clock).
+- Cost: `execution_effects` has no `(tenant_id, settled_at)` index, so each
+  poll filters the tenant's effects; fine at today's volume, an index is a
+  schema-batch request if polling grows.
 - No device, live or usability evidence (no desktop consumer is wired yet).

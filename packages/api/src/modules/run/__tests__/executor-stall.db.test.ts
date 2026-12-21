@@ -81,20 +81,29 @@ describe.skipIf(!hasTestDb)("executor stall events", () => {
       return { assignmentId: a.id, effectId };
     };
 
-    const overdue = await assign({ computerId: live, leaseMs: 10_000, effect: { dispatchedAgoMs: 120_000 } });
-    await assign({ computerId: live, leaseMs: 10_000, effect: { dispatchedAgoMs: 1_000 } }); // fresh: not a stall
+    // Margins of at least 60 s against the database clock (rows are seeded from Date.now()).
+    const overdue = await assign({ computerId: live, leaseMs: 120_000, effect: { dispatchedAgoMs: 720_000 } });
+    // Fresh and merely long (2 min, below the 10 min settle wait): not stalls.
+    await assign({ computerId: live, leaseMs: 120_000, effect: { dispatchedAgoMs: 1_000 } });
+    await assign({ computerId: live, leaseMs: 120_000, effect: { dispatchedAgoMs: 120_000 } });
     const returned = await assign({ computerId: live, ended: true, leaseMs: -60_000, effect: { dispatchedAgoMs: 30_000 } });
-    const silentMid = await assign({ computerId: live, leaseMs: -1_000, effect: { dispatchedAgoMs: 20_000 } });
-    const silentWait = await assign({ computerId: live, leaseMs: -5_000 });
-    // Not stalls: superseded attempt, failed step, finished run, unacknowledged claim, live lease, settled and abandoned.
-    await assign({ computerId: live, leaseMs: -5_000, stepStart: ago(10_000) });
-    await assign({ computerId: live, leaseMs: -5_000, stepStatus: "FAILED" });
-    await assign({ computerId: live, leaseMs: -5_000, runId: finished });
-    await assign({ computerId: live, leaseMs: -5_000, sequence: 0 });
-    await assign({ computerId: live, leaseMs: 10_000 });
+    // An unknown effect blocks its step, so it stays reported after its run finished.
+    const afterRun = await assign({ computerId: live, ended: true, leaseMs: -60_000, runId: finished, stepStatus: "FAILED",
+      effect: { dispatchedAgoMs: 30_000 } });
+    const silentMid = await assign({ computerId: live, leaseMs: -60_000, effect: { dispatchedAgoMs: 90_000 } });
+    const silentWait = await assign({ computerId: live, leaseMs: -60_000 });
+    // A claim never acknowledged whose lease lapsed: the worker still waits on it.
+    const unacked = await assign({ computerId: live, leaseMs: -60_000, sequence: 0 });
+    // Not stalls: superseded attempt, failed step, finished run, live lease, settled and abandoned.
+    await assign({ computerId: live, leaseMs: -60_000, stepStart: ago(10_000) });
+    await assign({ computerId: live, leaseMs: -60_000, stepStatus: "FAILED" });
+    await assign({ computerId: live, leaseMs: -60_000, runId: finished });
+    await assign({ computerId: live, leaseMs: 120_000 });
     await assign({ computerId: live, ended: true, leaseMs: -1_000, effect: { dispatchedAgoMs: 90_000, settled: "succeeded" } });
     await assign({ computerId: live, ended: true, leaseMs: -1_000, effect: { dispatchedAgoMs: 90_000, settled: "abandoned" } });
     const takeover = await assign({ computerId: revoked, ended: true, leaseMs: -3_000, effect: { dispatchedAgoMs: 5_000 } });
+    // Race window: revoked computer, assignment not yet ended, nothing dispatched.
+    const takeoverWait = await assign({ computerId: revoked, leaseMs: -60_000 });
     // Another owner in the same tenant and another tenant: never visible.
     await assign({ u: strangerId, runId: theirs, computerId: strangers, ended: true, leaseMs: -1_000, effect: { dispatchedAgoMs: 5_000 } });
     await assign({ t: other.tenantId, u: foreignId, runId: abroad, computerId: foreign, ended: true, leaseMs: -1_000,
@@ -102,9 +111,10 @@ describe.skipIf(!hasTestDb)("executor stall events", () => {
 
     const out = (await readStalls(actor))!;
     expect(out.pollMs).toBe(5000);
+    expect(out.truncated).toBe(false);
     expect(Math.abs(Date.parse(out.observedAt) - Date.now())).toBeLessThan(10_000);
     const byAssignment = new Map(out.stalls.map(s => [s.assignmentId, s]));
-    expect(out.stalls).toHaveLength(5);
+    expect(out.stalls).toHaveLength(8);
     expect(byAssignment.get(overdue.assignmentId)).toMatchObject({ kind: "turn_overdue", desktopKind: "agent",
       effectId: overdue.effectId, computerId: live, runId: mine });
     expect(byAssignment.get(returned.assignmentId)).toMatchObject({ kind: "return_unsettled", desktopKind: "return",
@@ -113,14 +123,18 @@ describe.skipIf(!hasTestDb)("executor stall events", () => {
       effectId: silentMid.effectId });
     expect(byAssignment.get(silentWait.assignmentId)).toMatchObject({ kind: "computer_silent", effectId: null, effectHash: null });
     expect(byAssignment.get(takeover.assignmentId)).toMatchObject({ kind: "takeover_unsettled", desktopKind: "take",
-      computerId: revoked });
+      computerId: revoked, abandonable: true });
+    expect(byAssignment.get(takeoverWait.assignmentId)).toMatchObject({ kind: "takeover_unsettled", effectId: null,
+      abandonable: false });
+    expect(byAssignment.get(afterRun.assignmentId)).toMatchObject({ kind: "return_unsettled", runId: finished });
+    expect(byAssignment.get(unacked.assignmentId)).toMatchObject({ kind: "computer_silent", effectId: null });
     for (const s of out.stalls) expect(s.id).toMatch(/^[0-9a-f]{32}$/);
 
     // Stable ids across polls; a filter by computer narrows to that computer.
     const again = (await readStalls(actor))!;
     expect(again.stalls.map(s => s.id).sort()).toEqual(out.stalls.map(s => s.id).sort());
     const onlyRevoked = (await readStalls(actor, revoked))!;
-    expect(onlyRevoked.stalls.map(s => s.assignmentId)).toEqual([takeover.assignmentId]);
+    expect(onlyRevoked.stalls.map(s => s.assignmentId).sort()).toEqual([takeover.assignmentId, takeoverWait.assignmentId].sort());
     expect((await readStalls(actor, strangers))!.stalls).toEqual([]);
 
     // The owner abandons the returned effect: that stall clears, the rest stay.
@@ -128,12 +142,23 @@ describe.skipIf(!hasTestDb)("executor stall events", () => {
       resultHash: randomBytes(32).toString("hex") } });
     const after = (await readStalls(actor))!;
     expect(after.stalls.map(s => s.assignmentId)).not.toContain(returned.assignmentId);
-    expect(after.stalls).toHaveLength(4);
+    expect(after.stalls).toHaveLength(7);
 
     // Other owners see only their own; a foreign tenant actor sees nothing of this tenant.
     const theirsOut = (await readStalls({ tenantId, userId: strangerId }))!;
     expect(theirsOut.stalls.map(s => s.kind)).toEqual(["return_unsettled"]);
     expect((await readStalls({ tenantId: other.tenantId, userId })).stalls).toEqual([]);
+
+    // Above the limit the answer says so, so a client never clears an alert because of the cut.
+    const many = randomUUID();
+    await db.user.create({ data: { id: many, tenantId, email: many + "@example.test", role: "OWNER", emailVerifiedAt: new Date() } });
+    const manyComputer = await credential(tenantId, many);
+    const manyRun = await run(seed, many);
+    for (let i = 0; i < 33; i++)
+      await assign({ u: many, runId: manyRun, computerId: manyComputer, ended: true, leaseMs: -1_000, effect: { dispatchedAgoMs: 5_000 + i } });
+    const cut = (await readStalls({ tenantId, userId: many }))!;
+    expect(cut.truncated).toBe(true);
+    expect(cut.stalls).toHaveLength(32);
 
     // Off: no read at all.
     vi.stubEnv("COMPUTER_STALL_EVENTS", "false");
