@@ -272,9 +272,14 @@ const CANDIDATES = 5;
  * recorded `finishedObservedAt` (server time of the first poll that saw this
  * run finished, set once) the time must not be later than that plus skew, so a
  * provider clock running ahead cannot make a success look younger than it is.
- * Rows mirrored before that column existed (null) fall back to our last write
- * of the row (updatedAt): weaker, because the poller re-upserts the newest runs
- * on every poll, but it still rejects a time we cannot have seen. A start time
+ * A provider whose clock runs more than the skew ahead (e.g. local time
+ * without a zone read as UTC) therefore shows no success instead of a too young
+ * one: the honest answer when its times cannot be trusted. A finished row
+ * without it (a legacy row the poller no longer re-reads) falls back to our last
+ * write of the row (updatedAt): weaker, because the poller re-upserts the newest
+ * runs on every poll, but it still rejects a time we cannot have seen. A legacy
+ * row the poller still re-reads is stamped at its first poll after deploy, which
+ * bounds it no better than that poll's time. A start time
  * (basis "started", no finish reported) has no observation column: updatedAt.
  */
 export function observed(time: Date | null, rowUpdatedAt: Date, observedAt: Date | null = null): time is Date {

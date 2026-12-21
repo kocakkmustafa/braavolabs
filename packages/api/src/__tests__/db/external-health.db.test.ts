@@ -209,6 +209,16 @@ it.skipIf(!hasTestDb)("OTO-01 b: first-observed finish time and per-connection t
     await poll({ externalId: "late", status: "COMPLETED", startedAt: at(4000).toISOString(), finishedAt: at(3900).toISOString() }, at(3800));
     await poll({ externalId: "late", status: "COMPLETED", startedAt: at(4000).toISOString(), finishedAt: at(3900).toISOString() }, at(60));
     expect((await row("late")).finishedObservedAt?.getTime()).toBe(at(3800).getTime());
+    // A waiting run with a stop time (not final): no observation. When it really
+    // finishes later, that poll stamps it; a re-read with the same finish keeps it.
+    await poll({ externalId: "waiting", status: "RUNNING", startedAt: at(6100).toISOString(), finishedAt: at(6000).toISOString() }, at(5990));
+    expect((await row("waiting")).finishedObservedAt).toBeNull();
+    await poll({ externalId: "waiting", status: "COMPLETED", startedAt: at(6100).toISOString(), finishedAt: at(4500).toISOString() }, at(4400));
+    await poll({ externalId: "waiting", status: "COMPLETED", startedAt: at(6100).toISOString(), finishedAt: at(4500).toISOString() }, at(30));
+    expect((await row("waiting")).finishedObservedAt?.getTime()).toBe(at(4400).getTime());
+    // An unparseable provider time is stored as no time and stamps nothing.
+    await poll({ externalId: "garbled", status: "COMPLETED", startedAt: "not a date", finishedAt: "not a date" }, at(20));
+    expect(await row("garbled")).toMatchObject({ startedAt: null, finishedAt: null, finishedObservedAt: null });
     // Provider clock ahead: first seen 3 h ago, yet reports a finish 50 min ago. Re-read
     // just now (updatedAt fresh), so only the first-observed time can refuse it.
     await poll({ externalId: "ahead", status: "COMPLETED", startedAt: at(10800).toISOString(), finishedAt: at(3000).toISOString() }, at(10700));

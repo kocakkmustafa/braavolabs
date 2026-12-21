@@ -169,7 +169,7 @@ const patchSchema = z.object({
   lateAfterSec: z.number().int().min(300).max(2592000).nullable().optional(),
 });
 
-// PATCH /api/v1/external-connections/:id — toggle enabled / interval / label
+// PATCH /api/v1/external-connections/:id — toggle enabled / interval / label / health threshold
 externalRouter.patch("/:id", requirePermission("integration:credentials-manage"), async (req, res, next) => {
   try {
     const conn = await prisma.externalConnection.findFirst({

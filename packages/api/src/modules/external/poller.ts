@@ -143,18 +143,36 @@ async function pollConnectionImpl(conn: PollableConnection): Promise<void> {
   }
 }
 
+const TERMINAL = new Set(["COMPLETED", "FAILED", "CANCELLED"]);
+
 /**
  * Mirror one provider execution. `finishedObservedAt` (OTO-01) is OUR server time
- * of the first poll that saw a finish time on this run: set on create when the
- * provider already reports a finish, else once by the first later poll that does,
- * never moved afterwards and never taken from the provider. Health uses it so a
- * provider clock running ahead cannot make a success look younger than it is.
+ * of the first poll that saw this run in a final state with its current finish
+ * time; never taken from the provider. Kept while later polls report the same
+ * final finish time; cleared when the run is not final (e.g. an n8n run waiting
+ * with a stop time) and re-stamped when the provider reports a different finish
+ * time, so a run that really finishes later is judged against when we saw that.
+ * Health uses it so a provider clock running ahead cannot make a success look
+ * younger than it is. A run mirrored before this column existed is stamped at
+ * the first poll after deploy that still returns it (not its true first sighting).
  */
 export async function upsertExternalRun(connectionId: string, ex: NormalizedExecution, now = new Date()): Promise<void> {
-  const startedAt = ex.startedAt ? new Date(ex.startedAt) : null;
-  const finishedAt = ex.finishedAt ? new Date(ex.finishedAt) : null;
+  // An unparseable provider time is no time (never a stamp of our own).
+  const time = (v?: string) => {
+    const d = v ? new Date(v) : null;
+    return d && !Number.isNaN(d.getTime()) ? d : null;
+  };
+  const startedAt = time(ex.startedAt);
+  const finishedAt = time(ex.finishedAt);
   const where = { connectionId_externalId: { connectionId, externalId: ex.externalId } };
-  const row = await prisma.externalRun.upsert({
+  const final = finishedAt != null && TERMINAL.has(ex.status);
+  const prev = final
+    ? await prisma.externalRun.findUnique({ where, select: { finishedAt: true, finishedObservedAt: true } })
+    : null;
+  const kept = prev?.finishedObservedAt && prev.finishedAt?.getTime() === finishedAt!.getTime()
+    ? prev.finishedObservedAt : null;
+  const finishedObservedAt = final ? kept ?? now : null;
+  await prisma.externalRun.upsert({
     where,
     create: {
       connectionId,
@@ -163,25 +181,17 @@ export async function upsertExternalRun(connectionId: string, ex: NormalizedExec
       status: ex.status,
       startedAt,
       finishedAt,
-      finishedObservedAt: finishedAt ? now : null,
+      finishedObservedAt,
       raw: (ex.raw ?? undefined) as any,
     },
     update: {
       status: ex.status,
       workflowName: ex.workflowName ?? null,
       finishedAt,
+      finishedObservedAt,
       raw: (ex.raw ?? undefined) as any,
     },
-    select: { finishedAt: true, finishedObservedAt: true },
   });
-  // Set-once: only a row that has a finish time and no observation yet. A
-  // conditional update keeps a concurrent or repeated poll from moving it.
-  if (row.finishedAt && !row.finishedObservedAt) {
-    await prisma.externalRun.updateMany({
-      where: { connectionId, externalId: ex.externalId, finishedAt: { not: null }, finishedObservedAt: null },
-      data: { finishedObservedAt: now },
-    });
-  }
 }
 
 let timer: ReturnType<typeof setInterval> | null = null;
