@@ -75,6 +75,22 @@ export const BOUND_UNSAFE_PROVIDERS: Readonly<Record<string, string>> = Object.f
 });
 const LOCAL_ENDPOINTS = new Set(["OLLAMA", "LMSTUDIO"]);
 
+/** Loopback, RFC 1918, link-local, ULA or `.local`; anything unparsable is not private. */
+function privateHost(raw: string): boolean {
+  let host: string;
+  try {
+    host = new URL(raw.trim()).hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  } catch {
+    return false;
+  }
+  if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host === "::1") return true;
+  if (/^(fc|fd)[0-9a-f]{2}:/.test(host) || /^fe80:/.test(host)) return true;
+  const v4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (!v4) return false;
+  const [a, b] = [Number(v4[1]), Number(v4[2])];
+  return a === 127 || a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254);
+}
+
 /**
  * Reasons from the tenant's provider rows (tenant links and member keys). A
  * cloud row with its own base URL is a proxy whose billing our price table
@@ -85,8 +101,13 @@ export function providerBoundRisks(rows: readonly { provider: string; baseUrl?: 
   for (const row of rows) {
     const provider = String(row.provider);
     if (Object.hasOwn(BOUND_UNSAFE_PROVIDERS, provider)) risks.add(BOUND_UNSAFE_PROVIDERS[provider]);
-    else if (LOCAL_ENDPOINTS.has(provider)) continue;
-    else if (!KNOWN_CLOUD.has(provider)) risks.add("provider-unknown");
+    else if (LOCAL_ENDPOINTS.has(provider)) {
+      // Local only while it points at this machine or a private network; a
+      // public host may be a paid service we neither price nor meter.
+      if (typeof row.baseUrl === "string" && row.baseUrl.trim() && !privateHost(row.baseUrl)) {
+        risks.add("provider-local-remote-base-url");
+      }
+    } else if (!KNOWN_CLOUD.has(provider)) risks.add("provider-unknown");
     else if (typeof row.baseUrl === "string" && row.baseUrl.trim()) risks.add("provider-proxy-base-url");
   }
   return [...risks].sort();

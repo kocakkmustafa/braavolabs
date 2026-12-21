@@ -205,7 +205,9 @@ max tokens; an overrun halts only after the money is spent), `CUSTOM` (not
 metered), a cloud row with its own base URL (a proxy our price table does
 not describe), or a provider name we do not know. `spend-cap-off` is the
 reason when the cap flag is off (budget checked only between steps).
-OLLAMA / LMSTUDIO are the customer's own hardware, not provider spend.
+OLLAMA / LMSTUDIO on their default or a loopback / private-network base URL
+are the customer's own hardware, not provider spend; pointed at a public
+host they may be a paid service, so `provider-local-remote-base-url`.
 `PROVIDER_SPEND_CAP` is read by the API process for the quote and by the
 run worker for enforcement; both run in one process today (`index.ts`
 starts the runner), so a deployment must not set them apart.

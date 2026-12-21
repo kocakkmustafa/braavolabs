@@ -140,6 +140,23 @@ describe("provider risks (MAL-02, review fix)", () => {
     ).toEqual([]);
   });
 
+  it("a local endpoint pointed at a public host is a risk; loopback and private networks are not", () => {
+    for (const baseUrl of ["https://ollama.example.com/v1", "http://8.8.8.8:11434", "not a url"]) {
+      expect(providerBoundRisks([{ provider: "OLLAMA", baseUrl }])).toEqual(["provider-local-remote-base-url"]);
+    }
+    for (const baseUrl of [
+      "http://127.0.0.1:1234/v1",
+      "http://[::1]:11434",
+      "http://192.168.1.5:11434",
+      "http://10.0.0.2",
+      "http://box.local:1234",
+      null,
+      "",
+    ]) {
+      expect(providerBoundRisks([{ provider: "LMSTUDIO", baseUrl }])).toEqual([]);
+    }
+  });
+
   it("cap off plus risks lists both; no budget stays unbounded whatever the risks", () => {
     expect(
       quoteRunCost({ ...base, spendCapOn: false, jobBudget: budget(1), providerRisks: ["provider-unknown"] }).unverifiedReasons,
