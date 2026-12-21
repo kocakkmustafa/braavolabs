@@ -5,8 +5,9 @@
  * Proves: the agent's request is verified against the acting company's connection and that connection's own
  * scenario; the approval carries a digest of the verified connection, never the key; a connection edited, re-keyed or
  * moved after the request is refused at decision (no call, approval stays PENDING); the approved call reaches only the
- * verified target, with the key decrypted for that call and stored nowhere (approval, activity_log, steering message,
- * tool-call rows).
+ * verified target, with the key decrypted for that call and stored in none of the rows this path writes (approval,
+ * activity_log, steering message). tool_calls rows are written by the agent loop from controlInput (ids only) and are
+ * not exercised here: executeTool is called directly.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PrismaClient } from "@prisma/client";
@@ -101,13 +102,12 @@ d("AJS-12: workflow as a tool verifies its target and keeps no credential (real 
     return err;
   }
   async function stored(runId: string) {
-    const [approvals, steering, activity, toolCalls] = await Promise.all([
+    const [approvals, steering, activity] = await Promise.all([
       db.approval.findMany({ where: { runId } }),
       db.steeringMessage.findMany({ where: { runId } }),
       db.activityLog.findMany({ where: { tenantId: seed.tenantId } }),
-      db.toolCall.findMany({ where: { runStep: { runId } } }),
     ]);
-    return { approvals, steering, activity, toolCalls };
+    return { approvals, steering, activity };
   }
 
   it("approves and invokes only the verified scenario, and stores no key anywhere", async () => {
@@ -134,12 +134,14 @@ d("AJS-12: workflow as a tool verifies its target and keeps no credential (real 
     expect(calls).toEqual([]);
   });
 
-  it.each([
-    ["re-pointed to another scenario", (id: string) => ({ baseUrl: `${base}/scenarios/43/logs` })],
+  it.each<[string, (id: string) => Record<string, unknown>]>([
+    ["re-pointed to another scenario", () => ({ baseUrl: `${base}/scenarios/43/logs` })],
     ["re-keyed", (id: string) => ({ encryptedCredentials: encrypt(`${KEY}-2`, credentialsAad(seed.tenantId, id)) })],
     ["disabled", () => ({ enabled: false })],
+    // Still in the decision's scope, so only the binding refuses it.
+    ["moved from the company to tenant scope", () => ({ companyId: null })],
   ])("refuses at decision when the connection was %s after the request", async (_label, change) => {
-    const connectionId = await makeConnection(null);
+    const connectionId = await makeConnection();
     const { runId, result } = await request(connectionId, "42");
     expect(result.status).toBe("PENDING_APPROVAL");
     await db.externalConnection.update({ where: { id: connectionId }, data: change(connectionId) });
@@ -159,7 +161,8 @@ d("AJS-12: workflow as a tool verifies its target and keeps no credential (real 
     const row = await db.approval.findUniqueOrThrow({ where: { id: legacy.result.approvalId! } });
     const { binding: _drop, ...meta } = row.metadata as Record<string, unknown>;
     await db.approval.update({ where: { id: row.id }, data: { metadata: meta as never } });
-    expect(await approve(row.id)).toMatchObject({ statusCode: 409, message: "Control target changed" });
+    expect(await approve(row.id)).toMatchObject({ statusCode: 409, message: "Control request is out of date; ask the agent again" });
+    expect((await db.approval.findUniqueOrThrow({ where: { id: row.id } })).status).toBe("PENDING");
     expect(calls).toHaveLength(1);
   });
 });

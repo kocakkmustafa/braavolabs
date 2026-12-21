@@ -377,6 +377,8 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
       });
       if (!conn) throw new AppError(409, "Connection unavailable");
       // AJS-12: the connection and target the request was verified on, unchanged.
+      // A request made before the binding existed carries none: it cannot be verified, so it is asked again.
+      if (typeof prevMeta.binding !== "string") throw new AppError(409, "Control request is out of date; ask the agent again");
       if (!boundTarget(conn, prevMeta)) throw new AppError(409, "Control target changed");
       await checkControl(conn);
     }

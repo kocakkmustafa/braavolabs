@@ -902,7 +902,9 @@ export async function executeTool(
     // tenant-or-acting-company scope the decision enforces, so an agent never
     // opens an approval for another company's automation.
     const conn = await prisma.externalConnection.findFirst({
-      where: { id: connectionId, tenantId: context.tenantId, OR: [{ companyId: null }, { companyId: context.companyId }] },
+      // Without an acting company only tenant-wide connections qualify (Prisma drops an undefined filter).
+      where: { id: connectionId, tenantId: context.tenantId,
+        OR: context.companyId ? [{ companyId: null }, { companyId: context.companyId }] : [{ companyId: null }] },
       select: { id: true, tenantId: true, platform: true, label: true, enabled: true, encryptedCredentials: true, companyId: true, updatedAt: true, baseUrl: true },
     });
     if (!conn) {
