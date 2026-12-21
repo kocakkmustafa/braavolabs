@@ -23,6 +23,7 @@ describe.skipIf(!url)("scheduled pipeline restart (Redis)", () => {
     const db = {
       pipeline: {
         findMany: async () => [pipeline], findUnique: async () => pipeline, update: async () => ({}),
+        findFirst: async () => ({ config: {} }), // SOH-09 digest gate: not a digest
       },
       run: {
         findFirst: async () => null, create: vi.fn(async () => ({ id })),
@@ -41,7 +42,7 @@ describe.skipIf(!url)("scheduled pipeline restart (Redis)", () => {
     let tick!: (job: Job) => Promise<void>;
     vi.resetModules();
     vi.doMock("../../../lib/logger", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
-    vi.doMock("../../../lib/db", () => ({ prisma: db }));
+    vi.doMock("../../../lib/db", () => ({ prisma: db, tenantTx: (fn: (tx: unknown) => unknown) => fn(db) }));
     vi.doMock("../../billing/metering", () => ({ claimQuota }));
     vi.doMock("../../../lib/redis", () => ({ redis }));
     vi.doMock("../../../config/env", () => ({ env: { SCHEDULER_TZ: "Asia/Kathmandu" } }));
