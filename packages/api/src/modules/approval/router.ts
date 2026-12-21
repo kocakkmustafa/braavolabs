@@ -12,6 +12,7 @@ import { LIST_TAKE, capRows } from "../../lib/list-cap";
 import { AppError } from "../../middleware/error";
 import { enqueueRun } from "../pipeline/runner";
 import { runControlAction } from "../external/control";
+import { boundTarget } from "../external/webhook";
 import { isExactActionApprovalEnabled } from "./exact-action";
 import { transitionRun, isJobStateDualWriteEnabled, currentJobState, type RunTransitionClient, type TransitionOutcome } from "../run/transition";
 import { decideResume, isTerminal, type JobState } from "../run/job-state";
@@ -375,6 +376,8 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
         where: { id: prevMeta.connectionId, tenantId: actor.tenantId, OR: [{ companyId: null }, { companyId }] },
       });
       if (!conn) throw new AppError(409, "Connection unavailable");
+      // AJS-12: the connection and target the request was verified on, unchanged.
+      if (!boundTarget(conn, prevMeta)) throw new AppError(409, "Control target changed");
       await checkControl(conn);
     }
     const boundedInput = approval.type === "INPUT" && typeof prevMeta.questionAgentId === "string";
@@ -565,6 +568,8 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
           where: { id: connectionId, tenantId: req.auth!.tenantId, OR: [{ companyId: null }, { companyId: approval.run.pipeline.company.id }] },
         });
         if (!conn) throw new Error("connection not found");
+        // AJS-12: re-verify right before the credential is decrypted for the call.
+        if (!boundTarget(conn, meta)) throw new Error("control target changed");
         const acknowledge = process.env.RUN_TASK_EFFECTS === "true"
           ? await (await import("../../lib/task-effects")).claimControl(req.auth!.tenantId, approval.runId, { connectionId, action, targetId })
           : undefined;
