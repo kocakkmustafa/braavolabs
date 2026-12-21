@@ -7,6 +7,7 @@ import { getTool, isMoneyTouching, type ToolDefinition, type ToolMeta } from "..
 import { isDeployMergeTool } from "../../lib/outbound-gates";
 import { canonicalize } from "./exact-action";
 import { grantClockIn } from "./grant-clock";
+import { lockSignerKey } from "../pipeline/ordered-review-signer";
 
 // EKP-09: a guest (someone without an account) may answer one approval card
 // only when the card is a low-risk tool action, inside a short window, once.
@@ -107,32 +108,12 @@ function guestState(value: unknown): "none" | "live" | "used" | "invalid" {
 }
 
 // The issuer's one live enrolled key, with both of their pairing sessions live
-// and the APPROVE-claimed intent, as in EKP-08. The restricted runtime role
-// cannot read pairing tables, so this fails closed there until the definer
-// lookup (lock_ordered_review_signer) is wired with its allowlist entry.
-async function liveKey(tx: Tx, account: Actor, deviceId: string, keyId: string, now: Date) {
+// and the APPROVE-claimed intent, as in EKP-08: the same definer lookup
+// (lock_ordered_review_signer, database clock, share-locked until commit), so
+// it also works under the restricted runtime role. Any error refuses.
+async function liveKey(tx: Tx, account: Actor, deviceId: string, keyId: string) {
   try {
-    const keys = await tx.deviceCredential.findMany({
-      where: { ...account, deviceId, keyId, revokedAt: null, enrolledAt: { lte: now } },
-      select: { publicKey: true, sessionId: true, phoneSession: true, delegationId: true, challengeHash: true,
-        deviceId: true, keyId: true },
-      take: 2,
-    });
-    if (keys.length !== 1) return null;
-    const key = keys[0];
-    if (!key.delegationId || key.sessionId === key.phoneSession) return null;
-    const sessions = await tx.pairingSession.count({ where: {
-      ...account, revokedAt: null, authenticatedAt: { lte: now }, expiresAt: { gt: now },
-      OR: [{ id: key.sessionId, side: "owner" }, { id: key.phoneSession, side: "phone" }],
-    } });
-    if (sessions !== 2) return null;
-    const intent = await tx.pairingIntent.findFirst({
-      where: { ...account, id: key.delegationId, sessionId: key.sessionId, phoneSession: key.phoneSession,
-        publicKey: key.publicKey, deviceId: key.deviceId, keyId: key.keyId, challengeHash: key.challengeHash,
-        decision: "APPROVE", claimedAt: { lte: now } },
-      select: { id: true },
-    });
-    return intent ? key : null;
+    return await lockSignerKey(tx, account, deviceId, keyId);
   } catch {
     return deny();
   }
@@ -192,7 +173,7 @@ export async function issueGuestApproval(tx: Tx, actor: Actor, raw: unknown, at?
     card.createdAt.getTime() + CARD_MAX_AGE_MS, run.deadline?.getTime() ?? Infinity);
   if (expiresAtMs <= now.getTime() || expiresAtMs > ceiling) deny();
   if (!(await approver(tx, tenantId, userId, run.workspaceId))) deny();
-  const key = await liveKey(tx, actor, hint.data.payload.deviceId, hint.data.payload.keyId, now);
+  const key = await liveKey(tx, actor, hint.data.payload.deviceId, hint.data.payload.keyId);
   if (!key) deny();
   const scopeHash = guestScopeHash(card, tokenHash);
   let verified: signedApproval.Decision | null = null;
@@ -239,7 +220,7 @@ export async function redeemGuestApproval(tx: Tx, tenantId: string, raw: unknown
   if (!timingSafeEqual(presented, Buffer.from(issued.tokenHash, "hex"))) deny();
   if (new Date(issued.expiresAt) <= now || guestScopeHash(card, issued.tokenHash) !== issued.scopeHash) deny();
   if (!(await approver(tx, tenantId, issued.issuerId, run.workspaceId))) deny();
-  const key = await liveKey(tx, { tenantId, userId: issued.issuerId }, issued.deviceId, issued.keyId, now);
+  const key = await liveKey(tx, { tenantId, userId: issued.issuerId }, issued.deviceId, issued.keyId);
   if (!key) deny();
   const used: Grant = { ...issued, consumedAt: now.toISOString(), decision };
   await swap(tx, tenantId, card, { ...meta, guestApproval: used });

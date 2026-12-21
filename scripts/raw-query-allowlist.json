@@ -12,6 +12,12 @@
     "reason": "Lock the current alert, run, company membership and opt-in in the tenant-bound push transaction before transport. Parameterized tenant, owner, run and lease."
   },
   {
+    "file": "packages/api/src/modules/telegram/job-store.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "AJS-10 take in the caller's tenant transaction. Lock the unconsumed private CREATE_JOB update and its unrevoked consent FOR UPDATE and the live link FOR SHARE through commit, then consume both once. Bound tenant, bot and update only."
+  },
+  {
     "file": "packages/api/src/modules/approval/scoped-policy.ts",
     "kind": "queryRaw",
     "count": 3,
@@ -496,5 +502,11 @@
     "kind": "queryRaw",
     "count": 3,
     "reason": "Tenant transaction locks the waiting run and company plan, locks current tenant memberships and roles, then checks its UTC deadline against the database clock. Parameterized review evidence only."
+  },
+  {
+    "file": "packages/api/src/modules/pipeline/ordered-review-signer.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "Tenant transaction only. Share-lock the signer's one live enrolled key and both pairing sessions through the lock_ordered_review_signer definer while an ordered-review decision or a guest grant is recorded. Bound values only."
   }
 ]
