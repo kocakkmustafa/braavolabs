@@ -94,9 +94,10 @@ export function monthStart(now: Date): Date {
 type Scope = { tenantId: string; companyId: string; pipelineId: string };
 
 /**
- * Money already used against one monthly scope: settled holds this month plus
- * every open hold's worst case, or the recorded run cost this month, whichever
- * is larger (legacy run cost is never treated as free).
+ * Money already used against one monthly scope: the largest of settled holds
+ * this month and the recorded run and step cost of runs created this month
+ * (they overlap, never added; legacy cost is never treated as free), plus
+ * every open hold's worst case.
  */
 async function used(tx: Tx, scope: Scope, level: "tenant" | "company" | "project", start: Date): Promise<bigint | false> {
   const { tenantId, companyId, pipelineId } = scope;
@@ -203,8 +204,8 @@ export async function digestAdmission(tx: Tx, scope: Scope, now: Date = new Date
  * bound to the pipeline's tenant. The tick worker runs system-scoped, and the
  * spend_holds policy shows rows only to a bound tenant (no system-scope
  * branch): unbound, every hold would read as zero and the limit would fail
- * open. Called after the schedule lock is held where the policy is on, so a
- * concurrent tick of the same pipeline has committed its run before this reads.
+ * open. Called before the schedule lock (no second connection under it); the
+ * frequency read is not locked, see digest-limit.md "Known limits" 3.
  */
 export function admitDigest(scope: Scope, now: Date = new Date()): Promise<DigestAdmission> {
   return runWithTenant(scope.tenantId, () => tenantTx(tx => digestAdmission(tx, scope, now)));
