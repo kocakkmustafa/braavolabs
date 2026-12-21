@@ -14,15 +14,17 @@ import { retryStopEnabled } from "./adapters/types";
 //   run:        manual, live (RUNNING or WAITING_APPROVAL), in that company,
 //               with the pinned step belonging to it and to an agent of it;
 //   connection: the same enabled N8N row in tenant or company scope;
-//   settings:   the connection's version (updatedAt, which every write moves
-//               forward, so a disable/re-enable ABA burns).
+//   settings:   the connection's configuration version (config_version, drawn
+//               from a sequence by a trigger on any change of id, tenant,
+//               company, platform, label, base URL, credentials, poll interval
+//               or enabled; so a disable/re-enable ABA burns, but a poll that
+//               only writes last_polled_at, status, cursor or last_error does
+//               not).
 // These gates are re-checked at pin, decide and claim, so a role demote and
 // restore between two checks cannot grant more than either check. The
 // revision binds the scope, the membership row (a re-added membership burns)
 // and the connection version. It does not bind user or company timestamps: an
 // unauthenticated password-reset request must not be able to burn reviews.
-// Known cost: every poll also moves the connection version and burns a pending
-// review until a poll-independent configuration version exists (schema).
 // Activation needs MCP_RUN_AUTHORITY ON when the run starts: only then is the
 // initiator recorded. PAUSE/RESUME, plus (OTO-03, EXTERNAL_RETRY_STOP ON) RETRY
 // and STOP of one mirrored execution, each authorized on its own: the action is
@@ -40,7 +42,7 @@ export interface ControlScope {
 }
 
 const id = z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/);
-const version = "n8n-authority.v1";
+const version = "n8n-authority.v2";
 const executionVersion = "n8n-execution-control.v1";
 
 export async function currentN8nAuthority(scope: ControlScope): Promise<{
@@ -84,14 +86,14 @@ export async function currentN8nAuthority(scope: ControlScope): Promise<{
         where: { id: connectionId, tenantId, platform: "N8N", enabled: true, OR: [{ companyId: null }, { companyId }] },
         select: {
           id: true, companyId: true, label: true, baseUrl: true, encryptedCredentials: true,
-          pollIntervalSec: true, updatedAt: true,
+          pollIntervalSec: true, configVersion: true,
         },
       });
       if (!step?.agentId || !user || !member || !conn) return null;
       const bound: unknown[] = [
         version, tenantId, companyId, runId, runStepId, step.agentId, userId, user.role, member.id,
         conn.id, conn.companyId, conn.label, conn.baseUrl, conn.encryptedCredentials, conn.pollIntervalSec,
-        conn.updatedAt.toISOString(),
+        conn.configVersion.toString(),
       ];
       if (execution) {
         // OTO-03: one execution of this connection, in the only state the
