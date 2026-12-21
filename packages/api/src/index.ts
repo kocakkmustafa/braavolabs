@@ -77,6 +77,7 @@ import { licenseRouter } from "./modules/license/license.router";
 import { starterRouter } from "./modules/starter/starter.router";
 import { integrationRouter } from "./modules/integration/router";
 import { settingsRouter } from "./modules/settings/router";
+import { memberProviderKeysRouter } from "./modules/settings/member-provider-keys-router";
 import { agentVersionRouter } from "./modules/agent/version-router";
 import { tenantRepoRouter } from "./modules/repo-allowlist/router";
 import { collaborationRouter } from "./modules/collaboration/router";
@@ -338,6 +339,7 @@ api.use("/license", licenseRouter);
 api.use("/starters", starterRouter);
 api.use("/integrations", integrationRouter);
 api.use("/settings", settingsRouter);
+api.use("/member-provider-keys", memberProviderKeysRouter); // EKP-03, MEMBER_PROVIDER_KEYS (OFF)
 api.use("/agents", agentVersionRouter);
 api.use("/agents", agentBudgetRouter); // AJS-03 b: PATCH /agents/:id/budget
 api.use("/tenant-repos", tenantRepoRouter);
