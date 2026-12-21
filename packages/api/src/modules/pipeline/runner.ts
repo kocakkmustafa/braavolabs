@@ -29,6 +29,7 @@ import { jobStaleAfterMs } from "../run/job-bucket-query";
 import { parseJobBudget } from "../run/job-budget";
 import { playbookRunRefusal } from "../templates/playbook";
 import { incrementMeter, checkQuota, claimQuota } from "../billing/metering";
+import { admitDigest, type DigestSkipReason } from "../digest/digest-limit";
 import {
   withSpan,
   runCounter,
@@ -1168,7 +1169,8 @@ export type TickSkipReason =
   | "dedup_unavailable"
   | "quota_exhausted"
   | "waiting_approval"
-  | "overlap";
+  | "overlap"
+  | DigestSkipReason;
 
 /**
  * Persist a deliberate tick skip to activity_log (rule #9). Best-effort: a log
@@ -1423,9 +1425,23 @@ export async function processScheduledTick(
   }
 
   const scope = { tenantId: pipeline.company.tenantId, companyId: pipeline.companyId, pipelineId };
+  // SOH-09: a digest pipeline's frequency and cost are bound to the shared
+  // limit before the schedule lock, quota or run. It reads in its own
+  // tenant-bound transaction (spend holds are tenant-only) and never holds a
+  // second connection under the lock. Two ticks of one pipeline stay apart by
+  // the slot claim and the overlap guards (the locked one below included).
+  const digest = await admitDigest(scope);
+  if (digest.kind === "skip") {
+    logger.info({ pipelineId, reason: digest.reason, slotMs }, "Scheduled digest skipped — frequency or shared limit");
+    await logTickSkip(scope.tenantId, pipelineId, digest.reason, { slotMs, ...digest.details });
+    return;
+  }
   const data = {
     pipelineId, trigger: "scheduled", status: "PENDING" as const, input: {},
     tenantId: scope.tenantId, workspaceId: scope.companyId,
+    // Model-spend allowance only: a job budget bounds model calls (MAL-01) and
+    // never unlocks paid tools, which still need a run budget.
+    ...(digest.kind === "admit" && digest.jobBudget ? { jobBudget: digest.jobBudget } : {}),
   };
   // Configured workers lock and recheck before admission. The quota claim
   // and run insert roll back together. Redis is never called under this lock.
