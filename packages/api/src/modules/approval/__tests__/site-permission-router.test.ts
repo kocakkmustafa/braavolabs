@@ -95,7 +95,7 @@ describe("site permission router", () => {
     expect((await call("/revoke", { decisionId: "d1", userId: "other" })).status).toBe(400);
     expect((await call("/check", { decisionId: "d1", authority: { ...authority, tenantId: "other" } })).status).toBe(400);
     expect((await call("/check", { decisionId: "d1", authority: { ...authority, actionHash: "v1:" + "1".repeat(64) } })).status).toBe(400);
-    // A body is required (send {} for an empty list request).
+    // Content-Type application/json is required.
     expect((await fetch(base + "/list", { method: "POST", headers: auth })).status).toBe(415);
     expect(m.list).not.toHaveBeenCalled();
     expect(m.check).not.toHaveBeenCalled();

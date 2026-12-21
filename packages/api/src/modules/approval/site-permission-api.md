@@ -10,7 +10,7 @@ Mounted at `/api/v1/site-permissions/v1` (`site-permission-router.ts`). For the 
 - Nothing here grants. A permission is minted only by `claimPermission` inside the supervised operation, from a decision whose channel was stamped by the decide route.
 
 ## POST /list
-Body: `{ "after"?: decisionId, "context"?: { companyId, agentId, runId, planVersion } }` (send `{}` for a plain list; a request without a JSON body is 415)
+Body: `{ "after"?: decisionId, "context"?: { companyId, agentId, runId, planVersion } }` (send `{}` for a plain list; a request without `Content-Type: application/json` is 415)
 
 ```json
 {
