@@ -22,7 +22,9 @@
  */
 import { randomBytes, randomUUID } from "node:crypto";
 import { z } from "zod";
+import type { Prisma } from "@prisma/client";
 import type { AuthorityTransaction } from "../../lib/device-credential-store";
+import { roleCan } from "../../lib/rbac";
 import { grantClockIn } from "../approval/grant-clock";
 import type { Scope } from "./contract";
 
@@ -30,8 +32,8 @@ export const WATCH_FLAG = "WATCH_DECISIONS";
 export const watchDecisionsEnabled = (env: NodeJS.ProcessEnv = process.env) => env[WATCH_FLAG] === "true";
 
 export const WATCH_PROTOCOL = "braavo.watch-decision";
-/** Grant lifetime asked of the issuer; the table allows at most 120 s. */
-export const WATCH_GRANT_MS = 110_000;
+/** Grant lifetime asked of the issuer; the table and the phone allow at most 120 s (20 s for phone clock skew). */
+export const WATCH_GRANT_MS = 100_000;
 /** A grant shorter than this is not worth issuing (the Watch needs a user gesture). */
 export const MIN_GRANT_MS = 10_000;
 /** Watch key validity: the table allows at most 30 days after enrolment. */
@@ -44,6 +46,8 @@ const uuid = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const approvalId = z.string().regex(new RegExp("^p16_" + uuid + "$"));
 const grantId = z.string().regex(new RegExp("^wg1_" + uuid + "$"));
 const decision = z.enum(["APPROVED", "REJECTED"]);
+/** Tenant and user ids the phone accepts in a grant (mobile scopeIdSource): never a device namespace. */
+const scopeId = /^(?!(phone|key|watch|wkey):)[A-Za-z0-9_:-]{1,200}$/;
 
 export const enrollSchema = z.strictObject({
   publicKey: x963,
@@ -123,6 +127,44 @@ export async function verifyWatchSignature(publicKeyHex: string, input: string, 
     new TextEncoder().encode(input));
 }
 
+type Tx = Prisma.TransactionClient;
+type PairedFacts = { approvalId: string; actionHash: string; runId: string; companyId: string; pipelineId: string;
+  ownerSessionId: string };
+
+/**
+ * The same live prerequisites the signed phone decision requires
+ * (paired-approval.ts active()): a verified member who may decide approvals in
+ * the company, both pairing sessions live, and a pending, unexpired approval of
+ * a run that waits for it. Returns the approval expiry or null.
+ */
+async function decidable(tx: Tx, actor: Scope, b: PairedFacts, now: Date): Promise<Date | null> {
+  const { tenantId, userId } = actor;
+  const user = await tx.user.findFirst({
+    where: { id: userId, tenantId, emailVerifiedAt: { not: null },
+      companyMemberships: { some: { tenantId, companyId: b.companyId } } },
+    select: { role: true },
+  });
+  if (!user || !roleCan(user.role, "approval:decide")) return null;
+  const sessions = await tx.pairingSession.count({ where: {
+    tenantId, userId, revokedAt: null, authenticatedAt: { lte: now }, expiresAt: { gt: now },
+    OR: [{ id: b.ownerSessionId, side: "owner" }, { id: actor.sessionId, side: "phone" }],
+  } });
+  if (sessions !== 2 || b.ownerSessionId === actor.sessionId) return null;
+  const approval = await tx.approval.findFirst({
+    where: { id: b.approvalId, tenantId, runId: b.runId, actionHash: b.actionHash, status: "PENDING",
+      consumedAt: null, decidedAt: null, decidedBy: null, expiresAt: { gt: now }, createdAt: { lte: now },
+      run: { tenantId, ownerUserId: userId, workspaceId: b.companyId, pipelineId: b.pipelineId,
+        status: "WAITING_APPROVAL", state: "NEEDS_APPROVAL", completedAt: null,
+        OR: [{ deadline: null }, { deadline: { gt: now } }],
+        pipeline: { companyId: b.companyId, company: { tenantId } } } },
+    select: { expiresAt: true },
+  });
+  return approval?.expiresAt ?? null;
+}
+
+const pairedSelect = { approvalId: true, actionHash: true, expiresAt: true, runId: true, companyId: true,
+  pipelineId: true, ownerSessionId: true } as const;
+
 /** A failed statement aborts the executor transaction: refuse outside it. */
 async function refuseOnError<T>(work: () => Promise<T | null>): Promise<T | null> {
   try {
@@ -179,7 +221,7 @@ export function revokeWatchKey(transaction: AuthorityTransaction, actor: Scope, 
  */
 export function issueWatchGrant(transaction: AuthorityTransaction, actor: Scope, body: unknown) {
   const input = grantSchema.safeParse(body).data;
-  if (!input) return Promise.resolve(null);
+  if (!input || !scopeId.test(actor.tenantId) || !scopeId.test(actor.userId)) return Promise.resolve(null);
   return refuseOnError(() => transaction(async (tx): Promise<WatchGrant | null> => {
     const now = await grantClockIn(tx);
     const watch = await tx.watchCredential.findFirst({
@@ -192,16 +234,13 @@ export function issueWatchGrant(transaction: AuthorityTransaction, actor: Scope,
       where: { approvalId: input.approvalId, tenantId: actor.tenantId, recipientUserId: actor.userId,
         phoneSessionId: actor.sessionId, publicKey: watch.phonePublicKey, revokedAt: null,
         claimedAt: { not: null, lte: now }, expiresAt: { gt: now } },
-      select: { approvalId: true, actionHash: true, expiresAt: true },
+      select: pairedSelect,
     });
     if (!paired) return null;
-    const approval = await tx.approval.findFirst({
-      where: { id: paired.approvalId, tenantId: actor.tenantId, actionHash: paired.actionHash,
-        status: "PENDING", decidedAt: null, consumedAt: null, expiresAt: { gt: now } },
-      select: { id: true },
-    });
-    if (!approval) return null;
-    const expiresAt = new Date(Math.min(now.getTime() + WATCH_GRANT_MS, paired.expiresAt.getTime()));
+    const approvalExpiry = await decidable(tx, actor, paired, now);
+    if (!approvalExpiry) return null;
+    const expiresAt = new Date(Math.min(now.getTime() + WATCH_GRANT_MS, paired.expiresAt.getTime(),
+      approvalExpiry.getTime()));
     if (expiresAt.getTime() - now.getTime() < MIN_GRANT_MS) return null;
     await tx.watchDecisionGrant.updateMany({
       where: { approvalId: paired.approvalId, watchPublicKey: watch.publicKey, tenantId: actor.tenantId,
@@ -248,6 +287,12 @@ export async function decideWithWatch(transaction: AuthorityTransaction, actor: 
       return null;
     }
     if (!await verifyWatchSignature(grant.watchPublicKey, watchInput(expected, p.decision), signature)) return null;
+    const paired = await tx.pairedApproval.findFirst({
+      where: { approvalId: grant.approvalId, tenantId: actor.tenantId, recipientUserId: actor.userId,
+        phoneSessionId: actor.sessionId, actionHash: grant.actionHash, revokedAt: null, expiresAt: { gt: now } },
+      select: pairedSelect,
+    });
+    if (!paired || !await decidable(tx, actor, paired, now)) return null;
     const [row] = await tx.$queryRaw<{ receipt: string | null }[]>`
       SELECT public.consume_watch_grant(${grant.grantId}, ${actor.tenantId}, ${grant.watchPublicKey},
         ${p.decision}, ${signature}) AS receipt`;

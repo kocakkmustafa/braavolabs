@@ -23,7 +23,8 @@ const notFound = (res: Response) => res.status(404).json({ error: "Not found" })
 
 export function watchDecisionRouter() {
   const r = Router();
-  r.use((_req, res, next) => (watchDecisionsEnabled() && isExactActionApprovalEnabled() ? next() : notFound(res)));
+  r.use((_req, res, next) => (watchDecisionsEnabled() && isExactActionApprovalEnabled() &&
+    process.env.PAIRED_PHONE_DECISIONS === "true" && process.env.PAIRED_APPROVAL_OUTBOX === "true" ? next() : notFound(res)));
   r.use(authMiddleware, (_req, res, next) => { res.set("Cache-Control", "private, no-store"); next(); },
     rateLimit({ keyPrefix: "rl:watch-decisions", windowMs: 60_000, maxRequests: 120,
       identify: req => req.auth?.userId ?? req.ip ?? "anonymous" }));

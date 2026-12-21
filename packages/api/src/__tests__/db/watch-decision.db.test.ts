@@ -24,6 +24,12 @@ it.skipIf(!hasTestDb || !pairingUrl)("MOB-12: Watch key, single-use grant, verif
     const userId = randomUUID();
     await db.user.create({ data: { id: userId, tenantId, role: "OWNER", email: `${userId}@example.invalid`, emailVerifiedAt: new Date() } });
     const runId = await seedRun(db, seed, "WAITING_APPROVAL", "NEEDS_APPROVAL");
+    await db.run.update({ where: { id: runId }, data: { ownerUserId: userId, workspaceId: seed.companyId } });
+    await db.companyMember.create({ data: { tenantId, companyId: seed.companyId, userId } });
+    // Owner pairing session off/on with triggers off (a live session is a decision prerequisite).
+    const ownerLive = (live: boolean) => db.$transaction([db.$executeRawUnsafe("SET LOCAL session_replication_role = replica"),
+      live ? db.$executeRaw`UPDATE pairing_sessions SET revoked_at = NULL WHERE id = ${ownerSession}`
+        : db.$executeRaw`UPDATE pairing_sessions SET revoked_at = now() WHERE id = ${ownerSession}`]);
     const ownerSession = "ps-o-" + randomUUID();
     const phoneSession = "ps-f-" + randomUUID();
     const otherPhone = "ps-f-" + randomUUID();
@@ -41,8 +47,8 @@ it.skipIf(!hasTestDb || !pairingUrl)("MOB-12: Watch key, single-use grant, verif
         device_id, key_id, authorized_at, valid_until, enrolled_at, delegation_id)
         VALUES (${phoneKey}, ${tenantId}, ${userId}, ${ownerSession}, ${phoneSession}, ${"2".repeat(64)}, 'phone:a', 'key:a',
         now() - interval '1 minute', now(), now() - interval '1 minute', ${"1".repeat(64)})`,
-      db.$executeRaw`INSERT INTO approvals (id, run_id, description, tenant_id, action_hash, nonce, expires_at)
-        VALUES (${approvalId}, ${runId}, 'watch me', ${tenantId}, ${actionHash}, 'nonce-w', (now() + interval '10 minutes') AT TIME ZONE 'UTC')`,
+      db.$executeRaw`INSERT INTO approvals (id, run_id, description, tenant_id, action_hash, nonce, expires_at, created_at)
+        VALUES (${approvalId}, ${runId}, 'watch me', ${tenantId}, ${actionHash}, 'nonce-w', (now() + interval '10 minutes') AT TIME ZONE 'UTC', (now() - interval '1 minute') AT TIME ZONE 'UTC')`,
       db.$executeRaw`INSERT INTO paired_approvals (approval_id, tenant_id, company_id, pipeline_id, run_id, recipient_user_id,
         owner_session_id, phone_session_id, public_key, surface, relay_session_id, local_action_id, local_task_id, action_hash,
         expires_at, claimed_at)
@@ -80,6 +86,10 @@ it.skipIf(!hasTestDb || !pairingUrl)("MOB-12: Watch key, single-use grant, verif
 
     // Grants: one live per approval and Watch; a new one revokes the old.
     expect(await issueWatchGrant(transaction, stranger, { approvalId, watchKeyId })).toBeNull();
+    // The phone decision's live prerequisites apply: no grant while the owner pairing session is revoked.
+    await ownerLive(false);
+    expect(await issueWatchGrant(transaction, actor, { approvalId, watchKeyId })).toBeNull();
+    await ownerLive(true);
     const first = await issueWatchGrant(transaction, actor, { approvalId, watchKeyId });
     const grant = await issueWatchGrant(transaction, actor, { approvalId, watchKeyId });
     expect(grant).toMatchObject({ approvalId, tenantId, userId, watchDeviceId, watchKeyId, actionHash });
@@ -103,6 +113,10 @@ it.skipIf(!hasTestDb || !pairingUrl)("MOB-12: Watch key, single-use grant, verif
     expect(await decideWithWatch(transaction, actor, { approvalId, envelope: tampered })).toBeNull();
     const good = await envelope(grant, "APPROVED");
     expect(await decideWithWatch(transaction, stranger, { approvalId, envelope: good })).toBeNull();
+    // Decide re-checks the prerequisites: not while the owner pairing session is revoked.
+    await ownerLive(false);
+    expect(await decideWithWatch(transaction, actor, { approvalId, envelope: good })).toBeNull();
+    await ownerLive(true);
 
     // Accepted once: the receipt is the recorded Watch decision, not an applied approval.
     const receipt = await decideWithWatch(transaction, actor, { approvalId, envelope: good });
@@ -122,6 +136,30 @@ it.skipIf(!hasTestDb || !pairingUrl)("MOB-12: Watch key, single-use grant, verif
     expect(await revokeWatchKey(transaction, stranger, { watchKeyId, confirmed: true })).toBeNull();
     expect(await revokeWatchKey(transaction, actor, { watchKeyId, confirmed: true })).toEqual({ revoked: true });
     expect(await revokeWatchKey(transaction, actor, { watchKeyId, confirmed: true })).toBeNull();
+
+    // A revoked Watch key gets no grant and its live grant cannot be spent (second approval).
+    const approval2 = "p16_" + randomUUID();
+    const watch2 = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+    const watch2Key = Buffer.from(await crypto.subtle.exportKey("raw", watch2.publicKey)).toString("hex");
+    const watch2Id = "wkey:" + "c".repeat(32);
+    await db.$transaction([
+      db.$executeRawUnsafe("SET LOCAL session_replication_role = replica"),
+      db.$executeRaw`INSERT INTO approvals (id, run_id, description, tenant_id, action_hash, nonce, expires_at, created_at)
+        VALUES (${approval2}, ${runId}, 'watch me too', ${tenantId}, ${actionHash}, 'nonce-w2', (now() + interval '10 minutes') AT TIME ZONE 'UTC', (now() - interval '1 minute') AT TIME ZONE 'UTC')`,
+      db.$executeRaw`INSERT INTO paired_approvals (approval_id, tenant_id, company_id, pipeline_id, run_id, recipient_user_id,
+        owner_session_id, phone_session_id, public_key, surface, relay_session_id, local_action_id, local_task_id, action_hash,
+        expires_at, claimed_at)
+        VALUES (${approval2}, ${tenantId}, ${seed.companyId}, ${seed.pipelineId}, ${runId}, ${userId}, ${ownerSession},
+        ${phoneSession}, ${phoneKey}, 'cli', 'relay-1', 'action-2', 'task-2', ${actionHash}, now() + interval '10 minutes', now())`,
+    ]);
+    expect(await enrollWatchKey(transaction, actor, { ...enrol, publicKey: watch2Key, watchDeviceId: "watch:" + "c".repeat(32), watchKeyId: watch2Id }))
+      .not.toBeNull();
+    const grant2 = await issueWatchGrant(transaction, actor, { approvalId: approval2, watchKeyId: watch2Id });
+    expect(grant2).not.toBeNull();
+    expect(await issueWatchGrant(transaction, actor, { approvalId: approval2, watchKeyId })).toBeNull(); // revoked key
+    expect(await revokeWatchKey(transaction, actor, { watchKeyId: watch2Id, confirmed: true })).toEqual({ revoked: true });
+    expect(await decideWithWatch(transaction, actor, { approvalId: approval2, envelope: await envelope(grant2, "REJECTED", watch2) }))
+      .toBeNull();
   } finally {
     await dropTenants(db, tenants);
     await db.$disconnect();

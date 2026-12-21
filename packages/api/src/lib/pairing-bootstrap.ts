@@ -44,14 +44,14 @@ export async function bootstrapPairing() {
             OR (c.relname = 'watch_decisions' AND has_any_column_privilege(c.oid,'INSERT,UPDATE'))))
         -- MOB-12: Watch keys and grants change only by a one-way revocation;
         -- consumption and decisions are written by consume_watch_grant alone.
-        AND NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid IN ('watch_credentials'::regclass,
-            'watch_decision_grants'::regclass) AND attnum > 0
+        AND NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid IN (to_regclass('public.watch_credentials'),
+            to_regclass('public.watch_decision_grants')) AND attnum > 0
           AND NOT attisdropped AND attname <> 'revoked_at'
           AND has_column_privilege(attrelid,attnum,'UPDATE'))
         AND (NOT ${process.env.WATCH_DECISIONS === "true"} OR (
           has_function_privilege(to_regprocedure('public.consume_watch_grant(text,text,text,text,text)'), 'EXECUTE')
-          AND has_table_privilege('watch_credentials','SELECT,INSERT')
-          AND has_table_privilege('watch_decision_grants','SELECT,INSERT')
+          AND has_table_privilege('watch_credentials','SELECT') AND has_table_privilege('watch_credentials','INSERT')
+          AND has_table_privilege('watch_decision_grants','SELECT') AND has_table_privilege('watch_decision_grants','INSERT')
           AND has_column_privilege('watch_credentials','revoked_at','UPDATE')
           AND has_column_privilege('watch_decision_grants','revoked_at','UPDATE')
           AND has_table_privilege('watch_decisions','SELECT')))
