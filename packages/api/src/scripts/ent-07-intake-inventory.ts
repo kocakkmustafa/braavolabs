@@ -26,6 +26,17 @@ import {
 } from "../modules/webhook/intake-inventory";
 import { GRANTS_KEY } from "../modules/webhook/intake-source";
 
+/** Errors whose message is ours (no connection detail); anything else is reduced to a code. */
+export class InventoryError extends Error {}
+
+/** A printable failure line: our own messages as is, driver errors only by code (no host or user). */
+export function safeErrorMessage(error: unknown): string {
+  if (error instanceof InventoryError) return error.message;
+  const code = error !== null && typeof error === "object" ? (error as { errorCode?: unknown; code?: unknown }).errorCode ?? (error as { code?: unknown }).code : undefined;
+  const name = error instanceof Error ? error.constructor.name : "unknown";
+  return `database or runtime error (${name}${typeof code === "string" && /^[A-Z0-9_]{1,16}$/.test(code) ? ` ${code}` : ""}); details withheld so no connection data is printed`;
+}
+
 export type Args = { execute: boolean; json: boolean; sinceDays: number };
 
 export function parseArgs(argv: string[]): Args {
@@ -37,9 +48,9 @@ export function parseArgs(argv: string[]): Args {
     else if (a === "--json") out.json = true;
     else if (a === "--since-days" && argv[i + 1] !== undefined) {
       const n = Number(argv[++i]);
-      if (!Number.isInteger(n) || n < 0 || n > 365) throw new Error("--since-days must be an integer 0..365");
+      if (!Number.isInteger(n) || n < 0 || n > 365) throw new InventoryError("--since-days must be an integer 0..365");
       out.sinceDays = n;
-    } else throw new Error(`Unknown argument: ${a}`);
+    } else throw new InventoryError(`Unknown argument: ${a}`);
   }
   return out;
 }
@@ -51,7 +62,7 @@ export function pickUrl(env: NodeJS.ProcessEnv = process.env): { name: string; u
     const url = env[name];
     if (url) return { name, url };
   }
-  throw new Error(`No database URL: set one of ${URL_VARS.join(", ")}`);
+  throw new InventoryError(`No database URL: set one of ${URL_VARS.join(", ")}`);
 }
 
 /** The same URL with every transaction of the session read only (libpq `options`). */
@@ -60,10 +71,10 @@ export function readOnlyUrl(url: string): string {
   try {
     u = new URL(url);
   } catch {
-    throw new Error("Database URL is not a valid URL");
+    throw new InventoryError("Database URL is not a valid URL");
   }
   if (u.searchParams.has("options")) {
-    throw new Error("Database URL already sets `options`; remove it so the read-only session option can be applied");
+    throw new InventoryError("Database URL already sets `options`; remove it so the read-only session option can be applied");
   }
   u.searchParams.set("options", "-c default_transaction_read_only=on");
   return u.toString();
@@ -137,7 +148,7 @@ export async function inventory(client: PrismaClient, sinceDays: number, now = n
     });
     for (const r of rows) {
       if (!r.resourceId) continue;
-      const m = events.get(r.resourceId) ?? {};
+      const m: EventCounts = events.get(r.resourceId) ?? Object.create(null);
       m[r.action.slice("webhook.".length)] = r._count._all;
       events.set(r.resourceId, m);
     }
@@ -183,7 +194,7 @@ if (require.main === module) {
   main(process.argv.slice(2))
     .then((out) => { process.stdout.write(out); process.exit(0); })
     .catch((error: unknown) => {
-      process.stderr.write(`ent-07-intake-inventory failed: ${error instanceof Error ? error.message : "unknown error"}\n`);
+      process.stderr.write(`ent-07-intake-inventory failed: ${safeErrorMessage(error)}\n`);
       process.exit(1);
     });
 }

@@ -5,7 +5,7 @@
 import { describe, it, expect } from "vitest";
 import { classifyPipeline, renderText, reportCompany, summarize } from "../intake-inventory";
 import { withGrant, withRevokedGrant } from "../intake-source";
-import { main, parseArgs, pickUrl, readOnlyUrl } from "../../../scripts/ent-07-intake-inventory";
+import { InventoryError, main, parseArgs, pickUrl, readOnlyUrl, safeErrorMessage } from "../../../scripts/ent-07-intake-inventory";
 
 const ACTIVE = { status: "ACTIVE", config: { webhookSecret: "company-secret-value" } };
 const pipe = (id: string, config: unknown, enabled = true) => ({ id, companyId: "c1", enabled, config });
@@ -46,6 +46,10 @@ describe("classifyPipeline", () => {
     expect(r).toMatchObject({ verdict: "stops_ambiguous", intakeSources: ["github", "slack"] });
   });
 
+  it("a company without a webhookSecret receives nothing today (403), so nothing stops", () => {
+    expect(classifyPipeline(pipe("p", githubIssue), { status: "ACTIVE", config: {} }).verdict).toBe("not_receiving");
+  });
+
   it("disabled pipelines and non-ACTIVE companies are not receiving", () => {
     expect(classifyPipeline(pipe("p", githubIssue, false), ACTIVE).verdict).toBe("not_receiving");
     expect(classifyPipeline(pipe("p", githubIssue), { ...ACTIVE, status: "PAUSED" }).verdict).toBe("not_receiving");
@@ -53,7 +57,9 @@ describe("classifyPipeline", () => {
 
   it("counts every delivery today and only bound events for OTO-09", () => {
     const r = classifyPipeline(pipe("p", githubIssue), ACTIVE, { issues: 3, push: 5 });
-    expect(r).toMatchObject({ deliveriesToday: 8, deliveriesDeclared: 3 });
+    expect(r).toMatchObject({ deliveriesToday: 8, deliveriesDeclared: 3, deliveriesUndeclared: 5 });
+    // A generic pipeline that only gets events it does not declare still "continues", but its traffic is flagged.
+    expect(classifyPipeline(pipe("p", githubPush), ACTIVE, { pull_request: 4 })).toMatchObject({ verdict: "continues", deliveriesUndeclared: 4 });
     expect(classifyPipeline(pipe("p", githubIssue, false), ACTIVE, { issues: 3 }).deliveriesToday).toBe(0);
   });
 });
@@ -74,6 +80,7 @@ describe("reportCompany / summarize / renderText", () => {
     const s = summarize([r]);
     expect(s).toMatchObject({ companies: 1, companiesAffected: 1 });
     expect(s.pipelines).toMatchObject({ continues: 1, stops_until_granted: 1, stops_until_sender_switches: 1 });
+    expect(s.pipelinesWithUndeclaredTraffic).toBe(2); // the slack and push pipelines got an issues delivery
     expect(s.grantsNeeded.github).toBe(1);
     const text = renderText([r], s, 30) + JSON.stringify(r);
     expect(text).not.toContain(secret);
@@ -107,6 +114,15 @@ describe("script arguments and connection", () => {
     expect(u.searchParams.get("options")).toBe("-c default_transaction_read_only=on");
     expect(u.searchParams.get("schema")).toBe("public");
     expect(() => readOnlyUrl("postgresql://h/db?options=-c%20x%3Dy")).toThrow(/already sets/);
+  });
+
+  it("driver errors print only a code, never host or user", () => {
+    const err = Object.assign(new Error("Authentication failed against database server at `db.internal`, the provided database credentials for `aicos` are not valid"), { errorCode: "P1000" });
+    const out = safeErrorMessage(err);
+    expect(out).toContain("P1000");
+    expect(out).not.toContain("db.internal");
+    expect(out).not.toContain("aicos");
+    expect(safeErrorMessage(new InventoryError("Unknown argument: --x"))).toBe("Unknown argument: --x");
   });
 
   it("dry run connects to nothing and prints no URL value", async () => {

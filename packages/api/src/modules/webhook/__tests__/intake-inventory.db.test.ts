@@ -50,6 +50,13 @@ d("ENT-07 activation inventory on real Postgres", () => {
     await log(a.tenantId, a.companyId, "webhook.push", 3);
     await log(a.tenantId, a.companyId, "webhook.origin_gate", 4); // not a delivery
     await log(b.tenantId, b.companyId, "webhook.jira_issue_created", 1);
+    // Other webhook.* audit rows as the router writes them (actor = the admin, not "webhook"): not deliveries.
+    await owner.activityLog.createMany({
+      data: [
+        { tenantId: a.tenantId, actor: "u1", action: "webhook.intake_source.grant", resource: "company", resourceId: a.companyId, details: {} },
+        { tenantId: a.tenantId, actor: "u1", action: "webhook.template.install", resource: "pipeline", resourceId: ids.aIssue, details: {} },
+      ],
+    });
     reader = readOnlyClient(readUrl());
   }, 120_000);
 
@@ -65,7 +72,7 @@ d("ENT-07 activation inventory on real Postgres", () => {
     const rb = reports.find((r) => r.companyId === b.companyId)!;
     expect(ra && rb).toBeTruthy();
     const v = (r: typeof ra, key: string) => r.pipelines.find((p) => p.pipelineId === ids[key])!;
-    expect(v(ra, "aIssue")).toMatchObject({ verdict: "stops_until_granted", intakeSources: ["github"], deliveriesToday: 5, deliveriesDeclared: 2 });
+    expect(v(ra, "aIssue")).toMatchObject({ verdict: "stops_until_granted", intakeSources: ["github"], deliveriesToday: 5, deliveriesDeclared: 2, deliveriesUndeclared: 3 });
     expect(v(ra, "aSlack").verdict).toBe("stops_until_sender_switches");
     expect(v(ra, "aPush")).toMatchObject({ verdict: "continues", deliveriesDeclared: 3 });
     expect(v(ra, "aOff").verdict).toBe("not_receiving");

@@ -24,7 +24,8 @@ import {
  *   once the sender signs with that grant and sends `X-Webhook-Source: <source>`.
  * - `stops_ambiguous`: pipeline maps to two or more sources; it runs on none until its config
  *   names one source (fix the pipeline, not the grants).
- * - `not_receiving`: pipeline disabled or company not ACTIVE; POST /hooks does not reach it today.
+ * - `not_receiving`: pipeline disabled, company not ACTIVE, or company without a webhookSecret
+ *   (POST /hooks answers 403 to it today); nothing reaches it now, so nothing stops.
  */
 export type ActivationVerdict =
   | "continues"
@@ -52,6 +53,12 @@ export type PipelineReport = {
   deliveriesToday: number;
   /** Of those, deliveries whose event OTO-09 would still bind to this pipeline. */
   deliveriesDeclared: number;
+  /**
+   * Deliveries that reach the pipeline today but carry an event it does not declare: with the
+   * OTO-09 gate on they no longer start it (also for `continues`). Often intended (an event meant
+   * for another pipeline), but check it before activation.
+   */
+  deliveriesUndeclared: number;
 };
 
 export type CompanyReport = {
@@ -72,10 +79,15 @@ export type CompanyReport = {
 const asRecord = (v: unknown): Record<string, unknown> | undefined =>
   v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
 
+const hasCompanySecret = (config: unknown): boolean => {
+  const secret = asRecord(config)?.webhookSecret;
+  return typeof secret === "string" && secret.length > 0;
+};
+
 /** OTO-09 outcome independent of the delivered event: email first, then "declares anything". */
 function oto09Of(config: unknown): "allowed" | TriggerRefusal {
-  // An event name the route can never carry (it only accepts ^[a-z0-9_.]+$) cannot be bound,
-  // so this probe separates "email" and "nothing declared" from "declares something".
+  // A probe event no real pipeline declares: its outcome separates "email" and "nothing declared"
+  // from "declares something" (allow or event_not_bound both mean the latter).
   const probe = decideTrigger(config, "\u0000ent07-inventory-probe");
   if (!probe.allow && probe.reason !== "event_not_bound") return probe.reason;
   return "allowed";
@@ -88,7 +100,7 @@ export function classifyPipeline(
 ): PipelineReport {
   const sources = [...intakeSourcesOf(pipeline.config)].sort();
   const oto09 = oto09Of(pipeline.config);
-  const receiving = pipeline.enabled && company.status === "ACTIVE";
+  const receiving = pipeline.enabled && company.status === "ACTIVE" && hasCompanySecret(company.config);
   const total = Object.values(events).reduce((a, b) => a + b, 0);
   const declared = Object.entries(events)
     .filter(([event]) => decideTrigger(pipeline.config, event).allow)
@@ -110,6 +122,7 @@ export function classifyPipeline(
     verdict,
     deliveriesToday: receiving ? total : 0,
     deliveriesDeclared: receiving && oto09 === "allowed" ? declared : 0,
+    deliveriesUndeclared: receiving ? total - (oto09 === "allowed" ? declared : 0) : 0,
   };
 }
 
@@ -121,13 +134,12 @@ export function reportCompany(company: CompanyRow, pipelines: PipelineRow[], eve
   const reports = pipelines.map((p) => classifyPipeline(p, company, events)).sort((a, b) => a.pipelineId.localeCompare(b.pipelineId));
   const pick = (v: ActivationVerdict) =>
     [...new Set(reports.filter((r) => r.verdict === v).map((r) => r.intakeSources[0]))].sort() as IntakeSourceId[];
-  const secret = asRecord(company.config)?.webhookSecret;
   return {
     companyId: company.id,
     tenantId: company.tenantId,
     slug: company.slug,
     status: company.status,
-    webhookSecretConfigured: typeof secret === "string" && secret.length > 0,
+    webhookSecretConfigured: hasCompanySecret(company.config),
     grants,
     deliveriesInWindow: Object.values(events).reduce((a, b) => a + b, 0),
     pipelines: reports,
@@ -140,6 +152,8 @@ export type InventorySummary = {
   companies: number;
   companiesAffected: number;
   pipelines: Record<ActivationVerdict, number>;
+  /** Receiving pipelines (any verdict) that got deliveries in the window whose event they do not declare. */
+  pipelinesWithUndeclaredTraffic: number;
   grantsNeeded: Record<IntakeSourceId, number>;
 };
 
@@ -150,16 +164,18 @@ export function summarize(reports: CompanyReport[]): InventorySummary {
   } satisfies Record<ActivationVerdict, number>;
   const grantsNeeded = Object.fromEntries(Object.keys(INTAKE_SOURCES).map((s) => [s, 0])) as Record<IntakeSourceId, number>;
   let affected = 0;
+  let undeclared = 0;
   for (const c of reports) {
     let hit = false;
     for (const p of c.pipelines) {
       pipelines[p.verdict]++;
       if (p.verdict !== "continues" && p.verdict !== "not_receiving") hit = true;
+      if (p.deliveriesUndeclared > 0) undeclared++;
     }
     for (const s of c.grantsNeeded) grantsNeeded[s]++;
     if (hit) affected++;
   }
-  return { companies: reports.length, companiesAffected: affected, pipelines, grantsNeeded };
+  return { companies: reports.length, companiesAffected: affected, pipelines, pipelinesWithUndeclaredTraffic: undeclared, grantsNeeded };
 }
 
 /** Plain-text rendering for the operator (no secrets, no pipeline names or payloads). */
@@ -172,6 +188,7 @@ export function renderText(reports: CompanyReport[], summary: InventorySummary, 
   lines.push(
     "pipelines: " + (Object.entries(summary.pipelines) as Array<[string, number]>).map(([k, v]) => `${k}=${v}`).join(" "),
   );
+  lines.push(`pipelines with undeclared event traffic (OTO-09 stops those deliveries): ${summary.pipelinesWithUndeclaredTraffic}`);
   lines.push(
     "grants needed (companies per source): " +
       (Object.entries(summary.grantsNeeded) as Array<[string, number]>).map(([k, v]) => `${k}=${v}`).join(" "),
@@ -187,7 +204,7 @@ export function renderText(reports: CompanyReport[], summary: InventorySummary, 
     if (c.sendersToSwitch.length) lines.push(`  SWITCH SENDER TO GRANT: ${c.sendersToSwitch.join(" ")}`);
     for (const p of c.pipelines) {
       lines.push(
-        `  pipeline ${p.pipelineId} ${p.enabled ? "enabled" : "disabled"} · sources ${p.intakeSources.join("+") || "-"} · oto09 ${p.oto09} · ${p.verdict} · deliveries ${p.deliveriesToday} (declared ${p.deliveriesDeclared})`,
+        `  pipeline ${p.pipelineId} ${p.enabled ? "enabled" : "disabled"} · sources ${p.intakeSources.join("+") || "-"} · oto09 ${p.oto09} · ${p.verdict} · deliveries ${p.deliveriesToday} (declared ${p.deliveriesDeclared}, undeclared ${p.deliveriesUndeclared})`,
       );
     }
   }
