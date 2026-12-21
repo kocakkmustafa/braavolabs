@@ -431,6 +431,7 @@ case "$*" in
     else
       case "${'${FAKE_COMPOSE_IDENTITY_MUTATION:-}'}" in
         canonical-mix) value="$FAKE_APP_ROOT/app/ENV/compose.prod.yaml,$root/compose.digest-override.yaml" ;;
+        trailing-comma) value="$root/input/ENV/compose.prod.yaml,$root/compose.digest-override.yaml," ;;
         extra-config) value="$root/input/ENV/compose.prod.yaml,$root/compose.digest-override.yaml,/tmp/extra.yaml" ;;
         traversal) value="$FAKE_APP_ROOT/releases/$rid/../$rid/input/ENV/compose.prod.yaml,$root/compose.digest-override.yaml" ;;
         mismatched-release)
@@ -584,6 +585,7 @@ case "$*" in
     printf '%s' "$next_ui" > "$FAKE_STATE_ROOT/active-ui"
     basename "$(dirname "$override")" > "$FAKE_STATE_ROOT/active-compose-release"
     exit 0 ;;
+  *'compose'*' config -q'*) [ "${'${FAKE_RENDER_FAIL:-0}'}" = 1 ] && exit 1; exit 0 ;;
   *'compose'*'rm -sf worker'*) rm -f "$FAKE_STATE_ROOT/active-worker"; exit 0 ;;
   *'compose'*' --profile worker'*' config')
     # Rendered config of the candidate. Prints only what the topology check reads, never a secret.
@@ -1113,50 +1115,88 @@ test("a rollback after failed target health recreates with the same host overrid
     assertOverridesKept(result, [signing]);
   }));
 
-for (const [name, setup] of [
-  ["a UI with different overrides", (h) => {
+for (const [name, check, setup] of [
+  ["a UI with different overrides", "ui-mismatch", (h) => {
     const a = hostOverride(h, "host/a.yaml"); const b = hostOverride(h, "host/b.yaml");
     return { FAKE_API_EXTRA_FILES: a, FAKE_UI_EXTRA_FILES: b };
   }],
-  ["a UI with overrides the API lacks", (h) => ({ FAKE_UI_EXTRA_FILES: hostOverride(h) })],
-  ["a missing override", (h) => ({ FAKE_API_EXTRA_FILES: join(h.appRoot, "host/missing.yaml") })],
-  ["an override outside the app root", (h) => {
+  ["a UI with overrides the API lacks", "ui-mismatch", (h) => ({ FAKE_UI_EXTRA_FILES: hostOverride(h) })],
+  ["a missing override", "file", (h) => ({ FAKE_API_EXTRA_FILES: join(h.appRoot, "host/missing.yaml") })],
+  ["an override outside the app root", "path", (h) => {
     const path = join(h.root, "elsewhere.yaml"); writeFileSync(path, SIGNING_OVERRIDE); chmodSync(path, 0o600);
     return { FAKE_API_EXTRA_FILES: path };
   }],
-  ["an override inside a release directory", (h) => ({
+  ["an override inside a release directory", "path", (h) => ({
     FAKE_API_EXTRA_FILES: hostOverride(h, `releases/${PREVIOUS_RELEASE}/extra.yaml`) })],
-  ["a symlinked override", (h) => {
+  ["an override inside the deploy user's incoming directory", "path", (h) => ({
+    FAKE_API_EXTRA_FILES: hostOverride(h, "incoming/extra.yaml") })],
+  ["a symlinked override", "file", (h) => {
     const real = hostOverride(h, "host/real.yaml");
     const link = join(h.appRoot, "host/link.yaml"); symlinkSync(real, link);
     return { FAKE_API_EXTRA_FILES: link };
   }],
-  ["an override below a symlinked directory", (h) => {
+  ["an override below a symlinked directory", "parent", (h) => {
     hostOverride(h, "host/real.yaml");
     symlinkSync(join(h.appRoot, "host"), join(h.appRoot, "linked"));
     return { FAKE_API_EXTRA_FILES: join(h.appRoot, "linked/real.yaml") };
   }],
-  ["a group-writable override", (h) => ({ FAKE_API_EXTRA_FILES: hostOverride(h, undefined, undefined, 0o620) })],
-  ["an other-writable override", (h) => ({ FAKE_API_EXTRA_FILES: hostOverride(h, undefined, undefined, 0o602) })],
-  ["a directory", (h) => { mkdirSync(join(h.appRoot, "host/dir.yaml"), { recursive: true });
+  ["an override in a group-writable folder", "parent", (h) => {
+    const path = hostOverride(h, "host/deep/signing.yaml"); chmodSync(join(h.appRoot, "host"), 0o775);
+    return { FAKE_API_EXTRA_FILES: path };
+  }],
+  ["a group-writable override", "owner", (h) => ({ FAKE_API_EXTRA_FILES: hostOverride(h, undefined, undefined, 0o620) })],
+  ["an other-writable override", "owner", (h) => ({ FAKE_API_EXTRA_FILES: hostOverride(h, undefined, undefined, 0o602) })],
+  ["a directory", "file", (h) => { mkdirSync(join(h.appRoot, "host/dir.yaml"), { recursive: true });
     return { FAKE_API_EXTRA_FILES: join(h.appRoot, "host/dir.yaml") }; }],
-  ["a duplicate override", (h) => { const p = hostOverride(h); return { FAKE_API_EXTRA_FILES: `${p},${p}` }; }],
-  ["an override that sets an image", (h) => ({ FAKE_API_EXTRA_FILES: hostOverride(h, "host/image.yaml",
+  ["a duplicate override", "duplicate", (h) => { const p = hostOverride(h); return { FAKE_API_EXTRA_FILES: `${p},${p}` }; }],
+  ["an override that sets an image", "shape", (h) => ({ FAKE_API_EXTRA_FILES: hostOverride(h, "host/image.yaml",
     "services:\n  api:\n    image: ghcr.io/kocakkmustafa/braavolabs/api@sha256:" + "e".repeat(64) + "\n") })],
-  ["an override that mentions DATABASE_URL", (h) => ({ FAKE_API_EXTRA_FILES: hostOverride(h, "host/db.yaml",
+  ["an override that sets an image in flow style", "shape", (h) => ({ FAKE_API_EXTRA_FILES: hostOverride(h, "host/flow.yaml",
+    "services:\n  api: {image: x}\n") })],
+  ["an override with env_file", "shape", (h) => ({ FAKE_API_EXTRA_FILES: hostOverride(h, "host/envfile.yaml",
+    "services:\n  api:\n    env_file: /etc/other.env\n    environment:\n      A: b\n") })],
+  ["an override with include", "shape", (h) => ({ FAKE_API_EXTRA_FILES: hostOverride(h, "host/include.yaml",
+    "include:\n  - /etc/other.yaml\n" + SIGNING_OVERRIDE) })],
+  ["an override touching postgres", "shape", (h) => ({ FAKE_API_EXTRA_FILES: hostOverride(h, "host/pg.yaml",
+    SIGNING_OVERRIDE + "  postgres:\n    environment:\n      A: b\n") })],
+  ["an override using a YAML alias", "shape", (h) => ({ FAKE_API_EXTRA_FILES: hostOverride(h, "host/alias.yaml",
+    "services:\n  api:\n    environment:\n      A: *other\n") })],
+  ["an override with no variable", "shape", (h) => ({ FAKE_API_EXTRA_FILES: hostOverride(h, "host/empty.yaml",
+    "services:\n  api:\n    environment:\n") })],
+  ["an override setting DATABASE_URL", "shape", (h) => ({ FAKE_API_EXTRA_FILES: hostOverride(h, "host/db.yaml",
     "services:\n  api:\n    environment:\n      DATABASE_URL: postgresql://synthetic\n") })],
-  ["a non-yaml override", (h) => ({ FAKE_API_EXTRA_FILES: hostOverride(h, "host/override.env") })],
-  ["a traversal path", (h) => { hostOverride(h); return { FAKE_API_EXTRA_FILES: join(h.appRoot, "host") + "/../host/signing-override.yaml" }; }],
-  ["an empty list entry", (h) => ({ FAKE_API_EXTRA_FILES: `${hostOverride(h)},` })],
-  ["seven overrides", (h) => ({ FAKE_API_EXTRA_FILES: Array.from({ length: 7 }, (_, i) => hostOverride(h, `host/o${i}.yaml`)).join(",") })],
+  ["an override reading DATABASE_URL", "database-url", (h) => ({ FAKE_API_EXTRA_FILES: hostOverride(h, "host/dbref.yaml",
+    "services:\n  api:\n    environment:\n      OTHER: ${DATABASE_URL}\n") })],
+  ["a non-yaml override", "path", (h) => ({ FAKE_API_EXTRA_FILES: hostOverride(h, "host/override.env") })],
+  ["a traversal path", "path", (h) => { hostOverride(h); return { FAKE_API_EXTRA_FILES: join(h.appRoot, "host") + "/../host/signing-override.yaml" }; }],
+  ["an empty list entry", "label", (h) => ({ FAKE_API_EXTRA_FILES: `${hostOverride(h)},` })],
+  ["a release pair with a trailing comma", "label", () => ({ FAKE_COMPOSE_IDENTITY_MUTATION: "trailing-comma" })],
+  ["seven overrides", "count", (h) => ({ FAKE_API_EXTRA_FILES: Array.from({ length: 7 }, (_, i) => hostOverride(h, `host/o${i}.yaml`)).join(",") })],
+  ["overrides that no longer render", "render", (h) => ({ FAKE_API_EXTRA_FILES: hostOverride(h), FAKE_RENDER_FAIL: "1" })],
 ]) test(`host overrides deny ${name} before migration or cutover`, () =>
   withHarness((h) => {
     const result = runRemote(h, setup(h));
     assert.equal(result.status, 66, result.stderr);
+    assert.match(result.stderr, new RegExp(`^deploy-platform: host override refused check=${check}$`, "m"));
+    assert.doesNotMatch(result.stdout, /api_compose_files=/);
     assert.equal(readFileSync(join(h.state, "migrate-count"), "utf8"), "0");
     assert.equal(readFileSync(join(h.state, "cutover-count"), "utf8"), "0");
     assert.doesNotMatch(result.calls, /migrate deploy|up -d --no-deps api ui|curl /);
     assert.ok(!result.stdout.includes(h.appRoot) && !result.stderr.includes(h.appRoot), "no path printed");
+  }));
+
+test("host override shape accepts list form, block scalars and comments, and is rendered before any write", () =>
+  withHarness((h) => {
+    const path = hostOverride(h, "host/shapes.yaml", [
+      "# protected signing override", "services:", "  api:", "    environment:",
+      "      SKILL_REGISTRY_PRIVATE_KEY: |", "        -----BEGIN SYNTHETIC-----", "        abc", "",
+      "        -----END SYNTHETIC-----", "      QUOTED: \"x: y\"  # comment", "",
+    ].join("\n"));
+    const list = hostOverride(h, "host/list.yml", "services:\n  api:\n    environment:\n      - LISTED=value\n");
+    const result = runRemote(h, { FAKE_API_EXTRA_FILES: `${path},${list}` });
+    assert.equal(result.status, 0, result.stderr);
+    assertOverridesKept(result, [path, list]);
+    assert.match(result.calls, new RegExp(`docker compose .*compose\\.digest-override\\.yaml -f ${path} -f ${list} config -q`));
   }));
 
 for (const [name, mutate] of [

@@ -280,34 +280,78 @@ container_label() {
 # override). A recreate that drops one would silently remove its settings, so every compose call
 # passes the same extra files with -f, in the same order. Each extra entry must be an existing regular
 # file under $app_root, its own real path (no symlink anywhere below $app_root), owned by root, not
-# group/other-writable, not a duplicate, and must set neither an image (the digest pins stay the
-# release's) nor DATABASE_URL. At most six extras (eight files). Paths and contents are never printed:
-# only the count is. Fills api_override_files / api_override_args; returns 1 on any doubt.
+# group/other-writable, in folders below $app_root that are root-owned and not group/other-writable,
+# not under releases/ or incoming/, not a duplicate, and API-environment-only in shape (see
+# override_shape_ok: no image, env_file, include, extends, other service or DATABASE_URL). At most six
+# extras (eight files). Paths and contents are never printed: only the count, or on refusal one fixed
+# check word. Fills api_override_files / api_override_args; returns 1 on any doubt.
+override_refused() { printf 'deploy-platform: host override refused check=%s\n' "$1" >&2; return 1; }
+
+# Exit 0 only when the file is exactly `services:` > `api:` > `environment:` with one or more
+# variables (map `KEY: value`, block scalar `KEY: |` with lines indented 8+, or list `- KEY=value`),
+# plus blank and comment lines. Anything else (flow style, anchors, aliases, tags, quoted keys,
+# another service or key) fails closed. Nothing of the file is printed.
+override_shape_ok() {
+  LC_ALL=C awk '
+    BEGIN { state = 0; block = 0; bad = 0; vars = 0 }
+    /\r/ { bad = 1; exit }
+    block && (/^        / || /^[ ]*$/) { next }
+    { block = 0 }
+    /^[ ]*$/ || /^[ ]*#/ { next }
+    state == 0 && $0 == "services:" { state = 1; next }
+    state == 1 && $0 == "  api:" { state = 2; next }
+    state == 2 && $0 == "    environment:" { state = 3; next }
+    state == 3 && /^      [A-Z][A-Z0-9_]*:( |$)/ {
+      key = $0; sub(/^      /, "", key); sub(/:.*/, "", key)
+      if (key ~ /DATABASE_URL/) { bad = 1; exit }
+      value = $0; sub(/^      [A-Z][A-Z0-9_]*:[ ]*/, "", value)
+      if (value ~ /^[|>][-+]?$/) block = 1
+      else if (value ~ /^[{[&*!%@`]/) { bad = 1; exit }
+      vars++; next
+    }
+    state == 3 && /^      - [A-Z][A-Z0-9_]*=/ {
+      key = $0; sub(/^      - /, "", key); sub(/=.*/, "", key)
+      if (key ~ /DATABASE_URL/) { bad = 1; exit }
+      vars++; next
+    }
+    { bad = 1; exit }
+    END { exit (bad || state != 3 || vars < 1) ? 1 : 0 }
+  ' "$1" 2>/dev/null
+}
+
 verify_api_overrides() {
-  local extras="$1" file seen=',' root_real file_real owner_uid=0 found
+  local extras="$1" file dir seen=',' root_real file_real owner_uid=0 found count
   api_override_files=(); api_override_args=()
   test -n "$extras" || return 0
-  test "${DEPLOY_HERMETIC_TEST:-0}" = 1 && owner_uid="$(id -u)"
-  [[ "$extras" =~ ^[A-Za-z0-9._/,-]+$ ]] || return 1
-  case "$extras" in ,*|*,|*,,*) return 1 ;; esac
-  root_real="$(realpath -- "$app_root")" || return 1
+  # Only a hermetic test root (never the production root) may use the test user as owner.
+  if test "${DEPLOY_HERMETIC_TEST:-0}" = 1 && test "$app_root" != /opt/braavolabs; then owner_uid="$(id -u)"; fi
+  [[ "$extras" =~ ^[A-Za-z0-9._/,-]+$ ]] || { override_refused label; return 1; }
+  case "$extras" in ,*|*,|*,,*) override_refused label; return 1 ;; esac
+  root_real="$(realpath -- "$app_root" 2>/dev/null)" || { override_refused realpath; return 1; }
   IFS=',' read -r -a api_override_files <<< "$extras"
-  test "${#api_override_files[@]}" -ge 1 && test "${#api_override_files[@]}" -le 6 || return 1
+  test "${#api_override_files[@]}" -ge 1 && test "${#api_override_files[@]}" -le 6 || { override_refused count; return 1; }
   for file in "${api_override_files[@]}"; do
-    case "$file" in "$app_root"/*) ;; *) return 1 ;; esac
-    case "$file" in *//*|*/./*|*/../*|*/.|*/..) return 1 ;; esac
-    case "$file" in "$app_root"/releases/*) return 1 ;; esac
-    [[ "${file#"$app_root"/}" =~ ^[A-Za-z0-9._/-]+\.ya?ml$ ]] || return 1
-    test "$file" != "$compose_file" && test "$file" != "$override_file" || return 1
-    case "$seen" in *",$file,"*) return 1 ;; esac
+    case "$file" in "$app_root"/*) ;; *) override_refused path; return 1 ;; esac
+    case "$file" in *//*|*/./*|*/../*|*/.|*/..) override_refused path; return 1 ;; esac
+    case "$file" in "$app_root"/releases/*|"$app_root"/incoming/*) override_refused path; return 1 ;; esac
+    [[ "${file#"$app_root"/}" =~ ^[A-Za-z0-9._/-]+\.ya?ml$ ]] || { override_refused path; return 1; }
+    case "$seen" in *",$file,"*) override_refused duplicate; return 1 ;; esac
     seen="$seen$file,"
-    test -f "$file" && test ! -L "$file" || return 1
-    found="$(find "$file" -maxdepth 0 -type f -user "$owner_uid" ! -perm -020 ! -perm -002 -print 2>/dev/null)" || return 1
-    test "$found" = "$file" || return 1
-    file_real="$(realpath -- "$file")" || return 1
-    test "$file_real" = "$root_real${file#"$app_root"}" || return 1
-    ! grep -Eq '^[[:space:]]*image[[:space:]]*:' "$file" 2>/dev/null || return 1
-    ! grep -q 'DATABASE_URL' "$file" 2>/dev/null || return 1
+    test -f "$file" && test ! -L "$file" || { override_refused file; return 1; }
+    found="$(find "$file" -maxdepth 0 -type f -user "$owner_uid" ! -perm -020 ! -perm -002 -print 2>/dev/null)" || found=''
+    test "$found" = "$file" || { override_refused owner; return 1; }
+    # Every folder between $app_root and the file: nobody but root may swap the file after this check.
+    dir="${file%/*}"
+    while test "$dir" != "$app_root"; do
+      found="$(find "$dir" -maxdepth 0 -type d -user "$owner_uid" ! -perm -020 ! -perm -002 -print 2>/dev/null)" || found=''
+      test "$found" = "$dir" && test ! -L "$dir" || { override_refused parent; return 1; }
+      dir="${dir%/*}"
+    done
+    file_real="$(realpath -- "$file" 2>/dev/null)" || { override_refused realpath; return 1; }
+    test "$file_real" = "$root_real${file#"$app_root"}" || { override_refused realpath; return 1; }
+    override_shape_ok "$file" || { override_refused shape; return 1; }
+    count="$(grep -c 'DATABASE_URL' "$file" 2>/dev/null || :)"
+    test "$count" = 0 || { override_refused database-url; return 1; }
     api_override_args+=(-f "$file")
   done
 }
@@ -359,7 +403,9 @@ verify_compose_identity() {
     # the host overrides; verify_api_overrides checks those after the loop.
     case "$config_files" in
       "$expected_config") extras='' ;;
-      "$expected_config",*) extras="${config_files#"$expected_config",}" ;;
+      "$expected_config",*)
+        extras="${config_files#"$expected_config",}"
+        test -n "$extras" || { override_refused label; return 1; } ;;
       *) return 1 ;;
     esac
     if test "$container" = aicos-api; then api_extras="$extras"; else ui_extras="$extras"; fi
@@ -369,7 +415,7 @@ verify_compose_identity() {
   test -n "$identity_release" || return 1
   # The UI never has overrides of its own: none, or exactly the API's (a compose up of api and ui
   # labels both with the same file list).
-  test -z "$ui_extras" || test "$ui_extras" = "$api_extras" || return 1
+  test -z "$ui_extras" || test "$ui_extras" = "$api_extras" || { override_refused ui-mismatch; return 1; }
   releases_real="$(realpath -- "$app_root/releases")" || return 1
   identity_real="$(realpath -- "$identity_root")" || return 1
   test "$identity_real" = "$releases_real/$identity_release" || return 1
@@ -377,6 +423,12 @@ verify_compose_identity() {
   test "$(realpath -- "$identity_root/compose.digest-override.yaml")" = "$identity_real/compose.digest-override.yaml" || return 1
   test "$(realpath -- "$identity_root/input/ENV")" = "$identity_real/input/ENV" || return 1
   verify_api_overrides "$api_extras" || return 1
+  if test -n "$api_extras"; then
+    # The live files must still render together (quietly: compose warnings and errors name files).
+    timeout -k 10 60 docker compose -p "$COMPOSE_PROJECT" --env-file "$env_file" \
+      -f "$identity_root/input/ENV/compose.prod.yaml" -f "$identity_root/compose.digest-override.yaml" \
+      "${api_override_args[@]}" config -q >/dev/null 2>&1 || { override_refused render; return 1; }
+  fi
 
   journal="$identity_root/release.json"
   test -f "$journal" && test ! -L "$journal" || return 1
