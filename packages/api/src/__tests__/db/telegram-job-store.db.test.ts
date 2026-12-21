@@ -8,7 +8,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { PrismaClient } from "@prisma/client";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient } from "./db-harness";
+import { bindEnvToTestDb, dropTenants, hasRuntimeRoleDb, hasTestDb, makeClient } from "./db-harness";
 
 bindEnvToTestDb();
 const d = hasTestDb ? describe : describe.skip;
@@ -115,7 +115,7 @@ d("Telegram job store consumes the stored update and consent once (real Postgres
       const { s: src, calls } = source(async () => 201);
       expect(await ctx.runWithTenant(s.tenantId, () => mod.createTelegramJob(src, s.updateId))).toBe(false);
       expect(calls).toHaveLength(0);
-      expect((await consumed(s)).update).toBeNull();
+      expect(await consumed(s)).toEqual({ update: null, consent: null });
     }
   });
 
@@ -141,12 +141,26 @@ d("Telegram job store consumes the stored update and consent once (real Postgres
     expect(await consumed(s)).toEqual({ update: null, consent: null });
   });
 
+  // Row-level security itself (not only the tenant filter): another tenant's
+  // transaction passes the victim's tenant id to take. Only the restricted
+  // runtime role is subject to RLS (the owner bypasses it), so aicos_app only.
+  (hasRuntimeRoleDb ? it : it.skip)("RLS hides another tenant's update even when take is asked for it", async () => {
+    const s = await seed();
+    const other = await seed();
+    const { s: src } = source(async () => 201);
+    const taken = await ctx.runWithTenant(other.tenantId, () => lib.tenantTx(tx => src.take(tx as never, s.tenantId, s.updateId)));
+    expect(taken).toBeNull();
+    expect(await consumed(s)).toEqual({ update: null, consent: null });
+  });
+
   it("a stored message that differs from the confirmed digest is consumed and refused", async () => {
     const s = await seed({ message: "Başka bir iş" });
     const { s: src, calls } = source(async () => 201);
     expect(await ctx.runWithTenant(s.tenantId, () => mod.createTelegramJob(src, s.updateId))).toBe(false);
     expect(calls).toHaveLength(0);
-    expect((await consumed(s)).update).toBeInstanceOf(Date);
+    const after = await consumed(s);
+    expect(after.update).toBeInstanceOf(Date);
+    expect(after.consent).toBeInstanceOf(Date);
   });
 
   it("a link revoke waits until jobs/start answered and the transaction committed", async () => {

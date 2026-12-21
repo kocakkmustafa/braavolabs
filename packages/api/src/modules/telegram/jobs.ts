@@ -37,7 +37,9 @@ type Request = { message: string; workspaceId: string; planHash: string; idempot
 // commits even when creation is refused or ambiguous, so both stay as evidence
 // and the update cannot be replayed. take must also hold the unique current
 // link and phone session through commit; the company OWNER membership and user
-// are held here. Never populate authority from Telegram text. start must use
+// are held here. telegramJobStore holds the link only: pairing_sessions are not
+// visible to the runtime role, so the live phone session is not held yet (gap);
+// start must re-authenticate that session itself. Never populate authority from Telegram text. start must use
 // the authenticated jobs/start path (including plan recomputation) on another
 // connection and report the HTTP status. No live transport or fallback.
 export interface TelegramJobAuthority {
