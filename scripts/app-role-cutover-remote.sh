@@ -42,14 +42,17 @@ readonly BACKUP_CT="aicos-backup"
 readonly DB_USER="aicos"
 readonly LIVE_DB="aicos_prod"
 # Tests (scripts/app-role-cutover-realpg.test.mjs) point the script at a temp directory; production never sets this.
-# FILE_OWNER_UID: the owner every compose file must have (root in production; the test user in the temp root).
+# FILE_OWNER_UID: root (the test user in the temp root, or CUTOVER_TEST_ROOT_UID to tell "root" and the deploy user
+# apart). DEPLOY_UID: the ssh user running this script (it deploys the releases, so it may own their files).
+DEPLOY_UID="$(id -u)"
 if [[ -n "${CUTOVER_HERMETIC_ROOT:-}" ]]; then
-  [[ "$CUTOVER_HERMETIC_ROOT" =~ ^/(tmp|private/tmp|private/var/folders|var/folders)/[A-Za-z0-9._/-]+$ ]] || { printf 'result=NOT-RUN\n'; exit 10; }
-  APP_ROOT="$CUTOVER_HERMETIC_ROOT"; HEALTH_WAIT_S=10; WATCH_S=1; FILE_OWNER_UID="$(id -u)"
+  [[ "$CUTOVER_HERMETIC_ROOT" =~ ^/(tmp|private/tmp|private/var/folders|var/folders)/[A-Za-z0-9._/-]+$ && "$CUTOVER_HERMETIC_ROOT" != *..* ]] || { printf 'result=NOT-RUN\n'; exit 10; }
+  APP_ROOT="$CUTOVER_HERMETIC_ROOT"; HEALTH_WAIT_S=10; WATCH_S=1; FILE_OWNER_UID="${CUTOVER_TEST_ROOT_UID:-$DEPLOY_UID}"
 else
   APP_ROOT="/opt/braavolabs"; HEALTH_WAIT_S=180; WATCH_S=60; FILE_OWNER_UID=0
 fi
-readonly APP_ROOT HEALTH_WAIT_S WATCH_S FILE_OWNER_UID
+[[ "$DEPLOY_UID" =~ ^[0-9]{1,10}$ && "$FILE_OWNER_UID" =~ ^[0-9]{1,10}$ ]] || { printf 'result=NOT-RUN\n'; exit 10; }
+readonly APP_ROOT HEALTH_WAIT_S WATCH_S FILE_OWNER_UID DEPLOY_UID
 readonly ENV_FILE="$APP_ROOT/app/.env"
 readonly PREVIOUS_GOOD="$APP_ROOT/releases/previous-good.json"
 readonly DEPLOY_LOCK="$APP_ROOT/deploy.lock"
@@ -136,8 +139,13 @@ readonly OVERRIDE_FILE="$APP_ROOT/releases/$release/compose.digest-override.yaml
 sudo -n test -f "$COMPOSE_FILE" </dev/null && sudo -n test -f "$OVERRIDE_FILE" </dev/null || not_run "release-files-missing"
 # Recreating the api must change only its env, so it is recreated from the SAME compose files it was created from (its
 # config_files label, in order): the release's compose and digest override first, then any later override the host added
-# (e.g. the protected API-only signing override). Every entry must be an existing regular file under APP_ROOT, its real
-# path, owned by root and not group/other-writable; a later override must not set DATABASE_URL. Paths are never printed.
+# (e.g. the protected API-only signing override). Every entry must be an existing regular file (not a symlink) under
+# APP_ROOT, its real path, not group/other-writable. The release's own two files (entries 1-2) may be owned by root or by
+# the deploy user: scripts/deploy-platform.sh creates releases/<sha> as root, moves the deploy user's rsynced input/
+# (compose.prod.yaml stays the deploy user's) into it and writes the digest override as root. The release directory
+# itself must be owned by root or the deploy user and not group/other-writable. Every later host override must be owned
+# by root and must not set DATABASE_URL. A refused entry prints its 1-based
+# index (api_config_file_index) only; paths are never printed.
 [[ "$(dk inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$API_CT" || true)" == "$COMPOSE_PROJECT" ]] || not_run "api-not-in-project"
 [[ "$(dk inspect -f '{{index .Config.Labels "com.docker.compose.service"}}' "$API_CT" || true)" == api ]] || not_run "api-not-api-service"
 config_label="$(dk inspect -f '{{index .Config.Labels "com.docker.compose.project.config_files"}}' "$API_CT" || true)"
@@ -146,18 +154,31 @@ compose_path_re="^${APP_ROOT}/[A-Za-z0-9._/-]+\.ya?ml$"
 IFS=',' read -r -a COMPOSE_FILES <<< "$config_label"
 (( ${#COMPOSE_FILES[@]} >= 2 && ${#COMPOSE_FILES[@]} <= 8 )) || not_run "api-config-files-count"
 [[ "${COMPOSE_FILES[0]}" == "$COMPOSE_FILE" && "${COMPOSE_FILES[1]}" == "$OVERRIDE_FILE" ]] || not_run "api-config-files-differ"
+RELEASE_DIR="$APP_ROOT/releases/$release"
+release_dir_owned_by() { [[ "$(sudo -n find "$RELEASE_DIR" -maxdepth 0 -type d -user "$1" ! -perm -020 ! -perm -002 -print 2>/dev/null </dev/null || true)" == "$RELEASE_DIR" ]]; }
+release_dir_owned_by "$FILE_OWNER_UID" || release_dir_owned_by "$DEPLOY_UID" || not_run "release-dir-owner"
+readonly RELEASE_DIR
+# owned by $2 (or by $3 when given), a regular file (find -P never follows the named path), not group/other-writable
+file_owned_safely() {
+  local who=(-user "$2"); [[ -n "${3:-}" && "$3" != "$2" ]] && who=(\( -user "$2" -o -user "$3" \))
+  [[ "$(sudo -n find "$1" -maxdepth 0 -type f "${who[@]}" ! -perm -020 ! -perm -002 -print 2>/dev/null </dev/null || true)" == "$1" ]]
+}
+entry_refused() { emit api_config_file_index "$((i + 1))"; not_run "$1"; }
 COMPOSE_ARGS=()
 seen=","
 for i in "${!COMPOSE_FILES[@]}"; do
   f="${COMPOSE_FILES[$i]}"
-  [[ "$f" =~ $compose_path_re && "$f" != *//* && "$f" != */../* && "$f" != */./* ]] || not_run "api-config-file-path"
-  [[ "$seen" != *",$f,"* ]] || not_run "api-config-file-duplicate"
+  [[ "$f" =~ $compose_path_re && "$f" != *//* && "$f" != */../* && "$f" != */./* ]] || entry_refused "api-config-file-path"
+  [[ "$seen" != *",$f,"* ]] || entry_refused "api-config-file-duplicate"
   seen="$seen$f,"
-  [[ "$(sudo -n find "$f" -maxdepth 0 -type f -user "$FILE_OWNER_UID" ! -perm -020 ! -perm -002 -print 2>/dev/null </dev/null || true)" == "$f" ]] \
-    || not_run "api-config-file-not-root-owned"
-  [[ "$(sudo -n realpath "$f" 2>/dev/null </dev/null || true)" == "$f" ]] || not_run "api-config-file-not-real-path"
+  if (( i < 2 )); then
+    file_owned_safely "$f" "$FILE_OWNER_UID" "$DEPLOY_UID" || entry_refused "api-config-file-not-owner-safe"
+  else
+    file_owned_safely "$f" "$FILE_OWNER_UID" || entry_refused "api-config-file-not-root-owned"
+  fi
+  [[ "$(sudo -n realpath "$f" 2>/dev/null </dev/null || true)" == "$f" ]] || entry_refused "api-config-file-not-real-path"
   if (( i >= 2 )); then
-    [[ "$(sudo -n grep -c -E 'DATABASE_URL' "$f" 2>/dev/null </dev/null || true)" == 0 ]] || not_run "api-override-sets-database-url"
+    [[ "$(sudo -n grep -c -E 'DATABASE_URL' "$f" 2>/dev/null </dev/null || true)" == 0 ]] || entry_refused "api-override-sets-database-url"
   fi
   COMPOSE_ARGS+=(-f "$f")
 done

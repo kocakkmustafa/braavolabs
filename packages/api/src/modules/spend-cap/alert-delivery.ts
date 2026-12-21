@@ -8,10 +8,12 @@
 //
 // Delivery (here): a separate, flag-gated drain (BUDGET_ALERT_DELIVERY, OFF by
 // default) hands each committed alert to every current company admin (tenant
-// role OWNER/ADMIN and company member) whose risk alerts are on, and records
-// one `budget.alert.delivery` row per attempt and outcome. A failed or
-// unconfirmed push never changes the alert or the spend state.
-import type { ActivityLog, Prisma } from "@prisma/client";
+// role OWNER/ADMIN and company member) whose risk alerts are on. Each
+// (alert, recipient) has ONE row in budget_alert_deliveries (schema batch
+// #777; primary key tenant, alert, user): attempts, outcome and when it is due
+// again. A failed or unconfirmed push never changes the alert or the spend
+// state.
+import type { ActivityLog, BudgetAlertDelivery, Prisma } from "@prisma/client";
 import { prisma, tenantTx } from "../../lib/db";
 import { runWithTenant, runWithoutTenant } from "../../lib/tenant-context";
 import { logger } from "../../lib/logger";
@@ -27,43 +29,40 @@ export const BUDGET_ALERT_ACTIONS = Object.freeze([
   "budget.agent.warn", "budget.agent.exhausted",
   "budget.overrun",
 ] as const);
-export const DELIVERY_ACTION = "budget.alert.delivery";
 /** Alerts older than this are not delivered any more (stale news). */
 export const ALERT_WINDOW_MS = 7 * 24 * 3600_000;
 export const MAX_ATTEMPTS = 5;
-/** A `sending` row older than this belongs to a crashed attempt. */
+/** A `sending` row past its lease belongs to a crashed attempt. */
 export const LEASE_MS = 60_000;
 const PAGE = 100;
 const MAX_PAGES = 10;
 const MAX_RECIPIENTS = 200;
 
+/** The ledger's outcomes (`no-device` is allowed by the table, unused here). */
 export type Outcome = "sending" | "accepted" | "retry" | "obsolete" | "abandoned";
 const FINAL: ReadonlySet<string> = new Set(["accepted", "obsolete", "abandoned"]);
-type Attempt = { outcome: string; at: number };
+/** One ledger row as the schedule sees it. `due` = epoch ms or null. */
+export type Ledger = { attempts: number; outcome: string; due: number | null };
 
 export function backoffMs(attempts: number): number {
   return Math.min(900, 30 * 2 ** attempts) * 1000;
 }
 
 /**
- * Pure: what to do next for one alert and one recipient, from its delivery
- * rows (any order). `send` = claim a new attempt now.
+ * Pure: what to do next for one alert and one recipient, from its ledger row
+ * (null = never attempted). `send` = claim a new attempt now. A `sending` row
+ * is due when its lease ends, a `retry` row when its backoff ends.
  */
-export function nextStep(rows: readonly Attempt[], now: number): "send" | "wait" | "done" | "abandon" {
-  if (rows.some(r => FINAL.has(r.outcome))) return "done";
-  const attempts = rows.filter(r => r.outcome === "sending").length;
-  if (attempts === 0) return "send";
-  // Same-millisecond rows: a `sending` claim always precedes its outcome.
-  const last = [...rows].sort((a, b) => a.at - b.at || (a.outcome === "sending" ? -1 : 0) - (b.outcome === "sending" ? -1 : 0))[rows.length - 1]!;
-  if (last.outcome === "sending" && now - last.at < LEASE_MS) return "wait";
-  if (attempts >= MAX_ATTEMPTS) return "abandon";
-  return now >= last.at + backoffMs(attempts) ? "send" : "wait";
+export function nextStep(row: Ledger | null, now: number): "send" | "wait" | "done" | "abandon" {
+  if (!row) return "send";
+  if (FINAL.has(row.outcome)) return "done";
+  if (row.due !== null && now < row.due) return "wait";
+  if (row.attempts >= MAX_ATTEMPTS) return "abandon";
+  return "send";
 }
 
-function deliveryOf(row: Pick<ActivityLog, "details" | "createdAt">): (Attempt & { userId: string }) | null {
-  const d = row.details as Record<string, unknown> | null;
-  if (!d || typeof d !== "object" || typeof d.userId !== "string" || typeof d.outcome !== "string") return null;
-  return { userId: d.userId, outcome: d.outcome, at: row.createdAt.getTime() };
+function ledgerOf(row: Pick<BudgetAlertDelivery, "attempts" | "outcome" | "dueAt"> | null): Ledger | null {
+  return row ? { attempts: Number(row.attempts), outcome: row.outcome, due: row.dueAt ? row.dueAt.getTime() : null } : null;
 }
 
 async function companyOf(db: Tx | typeof prisma, tenantId: string, runId: string) {
@@ -96,43 +95,60 @@ async function eligible(db: Tx | typeof prisma, tenantId: string, alertId: strin
   return !!companyId && (await recipients(db, tenantId, companyId)).includes(userId);
 }
 
-function record(db: Tx | typeof prisma, tenantId: string, alert: { id: string; runId: string }, userId: string,
-    outcome: Outcome, attempt: number) {
-  return db.activityLog.create({ data: {
-    tenantId, actor: "system", action: DELIVERY_ACTION, resource: "activity", resourceId: alert.id,
-    details: { userId, outcome, attempt, runId: alert.runId },
-  } });
+const keyOf = (tenantId: string, alertId: string, userId: string) => ({ tenantId, alertId, userId });
+/** The later of the pass clock and the wall clock. */
+const clock = (now: number) => Math.max(now, Date.now());
+
+/**
+ * Claim one attempt: a compare-and-set on (attempts, outcome) of the ledger
+ * row, or the first insert (primary key). Two drains that read the same row
+ * cannot both win: the loser's conditional update matches nothing.
+ * Returns the attempt number, "abandon" when it gave up, or null when not due
+ * or another drain won.
+ */
+async function claim(tenantId: string, alertId: string, userId: string, now: number): Promise<number | "abandon" | null> {
+  try {
+    return await tenantTx(async tx => {
+      const key = keyOf(tenantId, alertId, userId);
+      const row = await tx.budgetAlertDelivery.findUnique({ where: { tenantId_alertId_userId: key } });
+      const step = nextStep(ledgerOf(row), now);
+      if (step === "done" || step === "wait") return null;
+      // The lease runs from the claim, not from the start of the pass: a long
+      // pass must not hand out leases that have already expired.
+      const lease = new Date(clock(now) + LEASE_MS);
+      if (!row) {
+        const made = await tx.budgetAlertDelivery.createMany({
+          data: [{ ...key, attempts: 1n, outcome: "sending", dueAt: lease }], skipDuplicates: true,
+        });
+        return made.count === 1 ? 1 : null;
+      }
+      const same = { ...key, attempts: row.attempts, outcome: row.outcome };
+      if (step === "abandon") {
+        const done = await tx.budgetAlertDelivery.updateMany({ where: same, data: { outcome: "abandoned", dueAt: null } });
+        return done.count === 1 ? "abandon" as const : null;
+      }
+      const attempt = row.attempts + 1n;
+      const won = await tx.budgetAlertDelivery.updateMany({ where: same, data: { attempts: attempt, outcome: "sending", dueAt: lease } });
+      return won.count === 1 ? Number(attempt) : null;
+    });
+  } catch (err) {
+    // Logged by code only and retried next pass.
+    const code = (err as { code?: unknown } | null)?.code;
+    logger.warn({ code: typeof code === "string" ? code : undefined }, "Budget alert claim failed");
+    return null;
+  }
 }
 
 /**
- * Claim one attempt under SERIALIZABLE isolation: two drains that both read
- * "no attempt in flight" cannot both insert, one transaction aborts.
- * Returns the attempt number, or null when not due or lost the race.
+ * Record the outcome of the attempt this drain claimed. Only while the row is
+ * still that attempt in `sending`: an attempt whose lease expired and was
+ * claimed again by another drain does not overwrite the newer one.
  */
-async function claim(tenantId: string, alert: { id: string; runId: string }, userId: string, now: number): Promise<number | "abandon" | null> {
-  try {
-    return await tenantTx(async tx => {
-      const rows = (await tx.activityLog.findMany({
-        where: { tenantId, action: DELIVERY_ACTION, resource: "activity", resourceId: alert.id },
-        select: { details: true, createdAt: true },
-      })).map(deliveryOf).filter((r): r is NonNullable<typeof r> => !!r && r.userId === userId);
-      const step = nextStep(rows, now);
-      if (step === "abandon") {
-        await record(tx, tenantId, alert, userId, "abandoned", rows.filter(r => r.outcome === "sending").length);
-        return "abandon" as const;
-      }
-      if (step !== "send") return null;
-      const attempt = rows.filter(r => r.outcome === "sending").length + 1;
-      await record(tx, tenantId, alert, userId, "sending", attempt);
-      return attempt;
-    }, { isolationLevel: "Serializable" });
-  } catch (err) {
-    // P2034 = serialization conflict: another drain owns it. Anything else is
-    // logged (code only) and retried next pass.
-    const code = (err as { code?: unknown } | null)?.code;
-    if (code !== "P2034") logger.warn({ code: typeof code === "string" ? code : undefined }, "Budget alert claim failed");
-    return null;
-  }
+async function finish(tenantId: string, alertId: string, userId: string, attempt: number, outcome: Exclude<Outcome, "sending">, now: number) {
+  await tenantTx(tx => tx.budgetAlertDelivery.updateMany({
+    where: { ...keyOf(tenantId, alertId, userId), attempts: BigInt(attempt), outcome: "sending" },
+    data: { outcome, dueAt: outcome === "retry" ? new Date(clock(now) + backoffMs(attempt)) : null },
+  }));
 }
 
 let stopping = false;
@@ -157,8 +173,8 @@ async function firstOfKind(tenantId: string, row: Pick<ActivityLog, "id" | "acti
 /**
  * One pass for one tenant, newest alerts first. At-least-once per recipient: a
  * crash after the push service accepted but before `accepted` is recorded can
- * repeat the push. `now` is the pass clock (tests move it forward; rows keep
- * their database time).
+ * repeat the push. `now` is the pass clock (tests move it forward); a lease or
+ * backoff is measured from the later of it and the wall clock.
  */
 export async function drainBudgetAlerts(tenantId: string, send: Sender = sendBudgetAlert, now = new Date()) {
   const since = new Date(now.getTime() - ALERT_WINDOW_MS);
@@ -174,9 +190,9 @@ export async function drainBudgetAlerts(tenantId: string, send: Sender = sendBud
     if (!alerts.length) break;
     const last = alerts[alerts.length - 1]!;
     cursor = { createdAt: last.createdAt, id: last.id };
-    const deliveries = await prisma.activityLog.findMany({
-      where: { tenantId, action: DELIVERY_ACTION, resource: "activity", resourceId: { in: alerts.map(a => a.id) } },
-      select: { resourceId: true, details: true, createdAt: true },
+    const deliveries = await prisma.budgetAlertDelivery.findMany({
+      where: { tenantId, alertId: { in: alerts.map(a => a.id) } },
+      select: { alertId: true, userId: true, attempts: true, outcome: true, dueAt: true },
     });
     for (const row of alerts) {
       if (stopping) break;
@@ -188,22 +204,21 @@ export async function drainBudgetAlerts(tenantId: string, send: Sender = sendBud
       if (!companyId) continue;
       summary.alerts++;
       for (const userId of await recipients(prisma, tenantId, companyId)) {
-        const rows = deliveries.filter(d => d.resourceId === alert.id).map(deliveryOf)
-          .filter((r): r is NonNullable<typeof r> => !!r && r.userId === userId);
-        const step = nextStep(rows, now.getTime());
+        const ledger = deliveries.find(d => d.alertId === alert.id && d.userId === userId) ?? null;
+        const step = nextStep(ledgerOf(ledger), now.getTime());
         if (step === "done" || step === "wait") continue;
-        const attempt = await claim(tenantId, alert, userId, now.getTime());
+        const attempt = await claim(tenantId, alert.id, userId, now.getTime());
         if (attempt === "abandon") { summary.abandoned++; continue; }
         if (attempt === null) continue;
-        let outcome: Outcome = "retry";
+        let outcome: Exclude<Outcome, "sending"> = "retry";
         try {
           if (!await tenantTx(tx => eligible(tx, tenantId, alert.id, alert.runId, userId))) outcome = "obsolete";
           else if (await send(userId, alert.runId, tx => eligible(tx, tenantId, alert.id, alert.runId, userId), level)) outcome = "accepted";
         } catch {
           // Leave a retryable attempt. Never persist transport errors or tokens.
         }
-        summary[outcome as Exclude<Outcome, "sending">]++;
-        await tenantTx(tx => record(tx, tenantId, alert, userId, outcome, attempt));
+        summary[outcome]++;
+        await finish(tenantId, alert.id, userId, attempt, outcome, now.getTime());
       }
     }
     if (alerts.length < PAGE) break;
