@@ -520,5 +520,11 @@
     "kind": "queryRaw",
     "count": 1,
     "reason": "Tenant transaction only. Share-lock the signer's one live enrolled key and both pairing sessions through the lock_ordered_review_signer definer while an ordered-review decision or a guest grant is recorded. Bound values only."
+  },
+  {
+    "file": "packages/api/src/modules/device-pairing/watch-decision.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "MOB-12: spend one Watch grant through the consume_watch_grant definer in the tenant-bound pairing executor transaction after ES256 verification. Parameterized grant, tenant, Watch key, decision and signature."
   }
 ]
