@@ -41,7 +41,11 @@ import {
   type SessionEvent,
   type ControlCommandMessage,
 } from "./protocol";
-import { isSealedBody, MAX_SEALED_COMMAND_CT_LEN, relaySealedEnvelopeEnabled, SealedInputSchema, SEALED_KEY, sealedOptIn } from "./sealed";
+import {
+  isSealedBody, MAX_SEALED_COMMAND_CT_LEN, relaySealedEnvelopeEnabled, SealedInputSchema, SEALED_KEY, sealedOptIn,
+  SealedRegistrationSchema, sealedKid, SEALED_APPROVAL_PLACEHOLDER,
+} from "./sealed";
+import { admitSealedFrame, liveSealedKey, livePhonePeers } from "./sealed-session";
 import {
   createRelayState,
   registerSession,
@@ -118,7 +122,17 @@ function releaseSseSlot(tenantId: string): void {
 // POST /relay/sessions — a LOCAL session (desktop/CLI) registers itself.
 relayRouter.post("/sessions", async (req, res, next) => {
   try {
-    const reg = SessionRegistrationSchema.parse(req.body);
+    // ONY-15: with the flag on, `sealed` names the host's enrolled executor key.
+    // Flag off: the field is ignored as before (the plaintext schema drops it),
+    // so a client asking for a sealed session must see `sealed: true` back.
+    let hostKid: string | undefined;
+    const { sealed: sealedReg, ...body } = (req.body ?? {}) as Record<string, unknown>;
+    if (relaySealedEnvelopeEnabled() && sealedReg !== undefined) {
+      const host = SealedRegistrationSchema.parse(sealedReg);
+      hostKid = sealedKid({ kind: "executor", credentialId: host.computerId, keyId: host.keyId });
+      if (!await liveSealedKey(req.auth!, hostKid)) throw new AppError(409, "refused");
+    }
+    const reg = SessionRegistrationSchema.parse(relaySealedEnvelopeEnabled() ? body : req.body);
     const tenantId = req.auth!.tenantId;
     // Cap accounting must see the tenant's sessions from every instance/generation.
     await hydrateTenant(relayState, registry, tenantId, warnRegistry);
@@ -131,8 +145,10 @@ relayRouter.post("/sessions", async (req, res, next) => {
       // sessions — genuinely too many ACTIVE sessions for this tenant.
       throw new AppError(429, "Too many active relay sessions for this workspace. End an existing session first.");
     }
+    if (hostKid) result.record.sealed = { hostKid };
     await persistSession(relayState, registry, result.record, warnRegistry, "create");
     res.status(201).json({
+      ...(hostKid ? { sealed: true } : {}),
       sessionId: result.sessionId,
       surface: result.record.surface,
       label: result.record.label,
@@ -158,6 +174,7 @@ relayRouter.get("/sessions", async (req, res, next) => {
         cwd: s.cwd,
         status: s.status,
         createdAt: s.createdAt,
+        ...(s.sealed ? { sealed: true } : {}),
       })),
     });
   } catch (err) { next(err); }
@@ -185,12 +202,52 @@ async function postSealed(req: any, res: any, direction: "events" | "commands"):
     : authorizeCommand(relayState, tenantId, userId, sessionId, { type: "steer", message: "sealed" }).ok;
   if (!allowed) throw new AppError(404, "Session not found");
   const record = getSession(relayState, sessionId)!;
+  // Increment 2: sealed frames only on a sealed session, each from a live,
+  // correctly bound identity key (sealed-session.ts). One generic refusal.
+  if (!await admitSealedFrame({ tenantId, userId }, record, direction, frame)) throw new AppError(409, "refused");
   if (!await publishSealedFrame(record, direction, frame) && (direction === "commands" || frame.type === SEALED_KEY)) {
     throw new AppError(503, "Delivery could not be confirmed. Check the session before retrying.");
   }
   await persistSession(relayState, registry, record, warnRegistry);
   res.status(202).json({ success: true });
 }
+
+// ONY-15 no downgrade: on a sealed session (whatever the flag says now) only
+// control frames stay readable: lifecycle status and the routing ids of an
+// approval with the fixed placeholder text (or the content-free command-review
+// text the protocol already fixes). Everything else must travel sealed.
+function plaintextAllowedOnSealed(ev: { type: string; dialogText?: string; kind?: string }): boolean {
+  if (ev.type === "status") return true;
+  if (ev.type !== "approval-request") return false;
+  return ev.dialogText === SEALED_APPROVAL_PLACEHOLDER || ev.kind === "command-review.v1";
+}
+
+// GET /relay/sessions/:id/sealed-peers — the identity keys of a sealed
+// session: the host's executor key (the phone verifies the host's agreement
+// binding with it) and the owner's live paired phones (the host wraps the
+// epoch key for exactly these and re-reads them at every epoch start).
+// Public keys only. 404 while the flag is off and for anything not the
+// caller's own sealed session; 409 once the host key is no longer live.
+relayRouter.get("/sessions/:id/sealed-peers", async (req, res, next) => {
+  try {
+    if (!relaySealedEnvelopeEnabled()) throw new AppError(404, "Not found");
+    const sessionId = req.params.id as string;
+    const { tenantId, userId } = req.auth!;
+    await hydrateSession(relayState, registry, tenantId, sessionId, warnRegistry);
+    const record = getSession(relayState, sessionId);
+    if (!canAccessSession(relayState, tenantId, userId, sessionId) || !record?.sealed) {
+      throw new AppError(404, "Session not found");
+    }
+    const hostKey = await liveSealedKey({ tenantId, userId }, record.sealed.hostKid);
+    if (!hostKey) throw new AppError(409, "refused");
+    res.set("Cache-Control", "private, no-store");
+    res.json({
+      sessionId,
+      host: { kid: record.sealed.hostKid, publicKey: hostKey },
+      phones: await livePhonePeers({ tenantId, userId }),
+    });
+  } catch (err) { next(err); }
+});
 
 // POST /relay/sessions/:id/events — the LOCAL session publishes a
 // SessionEvent. zod parse (malformed → 400) → owner-check (cross-tenant OR
@@ -212,6 +269,7 @@ relayRouter.post("/sessions/:id/events", async (req, res, next) => {
     }
 
     const record = getSession(relayState, sessionId)!;
+    if (record.sealed && !plaintextAllowedOnSealed(parsed)) throw new AppError(409, "Sealed session: send this content sealed");
     await publishSessionEvent(record, parsed);
 
     // Keep the mirror response independent of grant existence and delivery.
@@ -371,6 +429,7 @@ relayRouter.post("/sessions/:id/commands", async (req, res, next) => {
     }
 
     const record = getSession(relayState, sessionId)!;
+    if (record.sealed && parsed.type === "steer") throw new AppError(409, "Sealed session: send this content sealed");
     const delivered = await publishControlCommand(record, parsed);
     if (!delivered) {
       throw new AppError(503, "Command delivery could not be confirmed. Check the session before retrying.");

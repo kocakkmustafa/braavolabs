@@ -122,3 +122,51 @@ export function commandKeyContext(epoch: number, senderKeyId: string, hostKeyId:
 export function frameContext(sessionId: string, direction: SealedDirection, epoch: number, senderKeyId: string, ctr: number): string {
   return `braavo.relay.sealed.v1/frame\n${sessionId}\n${direction}\n${epoch}\n${senderKeyId}\n${ctr}`;
 }
+
+// ─── Sealed sessions (increment 2) ──────────────────────────────────────
+// A sealed session names its host identity key when it registers; from then
+// on the relay checks every agreement binding against live, server-enrolled
+// identity keys and refuses readable content on that session (no downgrade).
+
+/**
+ * Identity key ids on a sealed session say which enrolled key signs:
+ * `executor.<computerId>.<keyId>` for the desktop or CLI host
+ * (executor_credentials) and `device.<deviceId>.<keyId>` for a paired phone
+ * (device_credentials). None of the parts may contain ".".
+ */
+export const SEALED_IDENTITY_KINDS = ["executor", "device"] as const;
+export type SealedIdentityKind = (typeof SEALED_IDENTITY_KINDS)[number];
+export interface SealedIdentity { kind: SealedIdentityKind; credentialId: string; keyId: string }
+
+const identityPart = /^[A-Za-z0-9_:-]{1,200}$/;
+const lowerUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+export function sealedKid(identity: SealedIdentity): string {
+  return `${identity.kind}.${identity.credentialId}.${identity.keyId}`;
+}
+
+/** Parse a sealed key id; null when it is not exactly one well-formed identity. */
+export function parseSealedKid(kid: string): SealedIdentity | null {
+  if (kid.length > MAX_KEY_ID_LEN) return null;
+  const parts = kid.split(".");
+  if (parts.length !== 3) return null;
+  const [kind, credentialId, keyId] = parts as [string, string, string];
+  if (!(SEALED_IDENTITY_KINDS as readonly string[]).includes(kind)) return null;
+  if (!identityPart.test(credentialId) || !identityPart.test(keyId)) return null;
+  if (kind === "executor" && !lowerUuid.test(credentialId)) return null;
+  return { kind: kind as SealedIdentityKind, credentialId, keyId };
+}
+
+/** Body field `sealed` of POST /relay/sessions: the host's enrolled executor key. */
+export const SealedRegistrationSchema = z.object({
+  computerId: z.string().regex(lowerUuid),
+  keyId: z.string().regex(identityPart),
+}).strict().refine(r => sealedKid({ kind: "executor", credentialId: r.computerId, keyId: r.keyId }).length <= MAX_KEY_ID_LEN,
+  "key id too long");
+
+/**
+ * The only readable approval text a sealed session may send: routing ids stay
+ * cleartext so the paired-approval flow works, the real dialog travels sealed
+ * (next increment, bound to the same actionId).
+ */
+export const SEALED_APPROVAL_PLACEHOLDER = "Sealed approval: open it on your paired device";

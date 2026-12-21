@@ -60,6 +60,7 @@ const SessionRecordSchema = z.object({
   status: z.enum(["active", "ended"]),
   createdAt: z.string(),
   sequence: z.object({ events: cursor, commands: cursor }),
+  sealed: z.object({ hostKid: z.string().min(1).max(200) }).strict().optional(),
 });
 
 function parseRecord(raw: string | null, tenantId: string, sessionId: string): SessionRecord | undefined {
@@ -177,6 +178,8 @@ function adopt(state: RelayState, stored: SessionRecord): void {
     if (Number.isSafeInteger(current) && current >= 0) cached.sequence[direction] = Math.max(current, stored.sequence[direction]);
   }
   if (stored.status === "ended") cached.status = "ended";
+  // ONY-15: sealed mode is set at registration and only ever kept (no downgrade).
+  if (stored.sealed && !cached.sealed) cached.sealed = stored.sealed;
 }
 
 /** Make sure the one record a request is about is in the cache (no-op on Redis failure). */
