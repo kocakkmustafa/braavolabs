@@ -36,6 +36,8 @@ export PGDATABASE=
 exec 3>&1
 
 readonly MODE="${1:-check}"
+# $2: the newest local dump may be at most this many hours old for apply (workflow input max_dump_age_hours, 1-48).
+readonly MAX_DUMP_AGE_H="${2:-12}"
 readonly POSTGRES_CT="aicos-postgres"
 readonly API_CT="aicos-api"
 readonly BACKUP_CT="aicos-backup"
@@ -60,7 +62,6 @@ readonly ENV_FILE="$APP_ROOT/app/.env"
 readonly PREVIOUS_GOOD="$APP_ROOT/releases/previous-good.json"
 readonly DEPLOY_LOCK="$APP_ROOT/deploy.lock"
 readonly COMPOSE_PROJECT="env"
-readonly MAX_DUMP_AGE_H=12
 
 RESULT_PRINTED=0
 LOCK_PID=""
@@ -114,6 +115,8 @@ env_value() {  # the last KEY= value, trimmed and unquoted (same rule as scripts
 
 [[ "$MODE" =~ ^(check|apply|rollback)$ ]] || not_run "bad-mode"
 emit run_mode "$MODE"
+[[ "$MAX_DUMP_AGE_H" =~ ^[1-9][0-9]?$ ]] && (( MAX_DUMP_AGE_H <= 48 )) || not_run "bad-max-dump-age"
+emit max_dump_age_hours "$MAX_DUMP_AGE_H"
 
 # ---- payload ----------------------------------------------------------------------------------------------------
 b64_re='^[A-Za-z0-9+/]+=*$'
