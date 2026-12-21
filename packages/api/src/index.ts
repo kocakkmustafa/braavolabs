@@ -35,6 +35,7 @@ import { codingCompletionRouter } from "./modules/coding-completion/router";
 import { jobsRouter } from "./modules/jobs/router";
 import { handoffRouter } from "./modules/run/handoff.router";
 import { approvalRouter } from "./modules/approval/router";
+import { sitePermissionRouter } from "./modules/approval/site-permission-router"; // ONY-06 c
 import { approvalFrameRouter } from "./modules/agent/approval-frame-router"; // BIL-05
 import { memoryRouter } from "./modules/memory/router";
 import { knowledgeSelectionHttpRouter, startKnowledgeSelectionSweep } from "./modules/memory/knowledge-selection-host";
@@ -308,6 +309,8 @@ api.use("/jobs", jobsRouter);
 // takeover" surface for the CLI/panel.
 api.use("/handoffs", handoffRouter);
 api.use("/approvals", approvalRouter);
+// BRA-474 ONY-06 c: site permission list/check/revoke with the policy epoch. 404 while EXECUTOR_CONTRACT or EXACT_ACTION_APPROVAL is off.
+api.use("/site-permissions/v1", sitePermissionRouter());
 // BRA-435 MOB-12: Watch keys, single-use grants and decisions (phone side). 404 while WATCH_DECISIONS is off.
 api.use("/watch-decisions/v1", watchDecisionRouter());
 api.use("/approval-frames/v1", approvalFrameRouter()); // BIL-05: 404 unless APPROVAL_FRAMES (OFF)
