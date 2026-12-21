@@ -1,8 +1,35 @@
 # Per-source intake authorization (ENT-07, BRA-519)
 
 Flag: `SOURCE_INTAKE_AUTH=true`, effective only together with the OTO-09 gate
-`TRIGGER_ORIGIN_GATE=true`. Both default OFF; with either off, POST /hooks behaves as
-before (the `X-Webhook-Source` header is ignored, the admin routes return 404).
+`TRIGGER_ORIGIN_GATE=true`. Both default OFF (wired as `${...:-false}` on the API service of
+`ENV/compose.prod.yaml`). Activation plan: `docs/ent-07-activation.md`.
+
+## Transition while the flag is off (ENT-07 b)
+
+So that turning the flag on stops nothing and turning it off again breaks no sender:
+
+- The grant routes below answer whatever the flags say: admins grant, rotate and revoke ahead
+  of activation.
+- **Dual accept.** A delivery whose `X-Webhook-Source` names a known source is verified first
+  with that source's active grant, then with the company `webhookSecret`. Signed with the
+  company secret it behaves exactly as before (all pipelines, OTO-09 rules if the gate is on).
+  Signed with the grant it is held to the ON rule already: it starts only that source's intake
+  pipelines (`decideIntake`), never a generic one, also with the OTO-09 gate off (then without
+  the OTO-09 event check, like every delivery with the gate off). An unknown header value is
+  still ignored while the flag is off (refused with 401 once on). A known header value is
+  answered 401 when nothing verifies, also for a company without a `webhookSecret` (formerly
+  403 with the flag off), so neither status nor timing tells whether a grant exists.
+- A grant-verified delivery writes `intakeSource: <source>` on its `webhook.<event>` activity
+  row (and on `webhook.origin_gate` when the gate is on), so a sender's switch can be read back
+  before activation.
+- Template install always uses the compare-and-set write below and returns the
+  `intakeSource` hint, since grants can now exist while the flag is off.
+
+What still differs between OFF and ON is only the company secret's reach: OFF, it still starts
+intake pipelines (legacy); ON, it no longer does. A sender that switched to its grant sees the
+same result whether `SOURCE_INTAKE_AUTH` is on or off, as long as the OTO-09 gate stays as it is;
+turning the gate on also stops its undeclared events (OTO-09), which is why the gate goes on
+first (runbook step 2.5).
 
 ## Problem
 
@@ -59,7 +86,7 @@ not writable through company PATCH (allowlist); company create is gap 2 below.
 All three need `integration:credentials-manage` (ADMIN) and company membership. Writes are
 a compare-and-set on `Company.updatedAt` (409 on a concurrent change).
 
-Template install with the flag on merges `webhookSecret` onto a fresh read with the same
+Template install (flag on or off) merges `webhookSecret` onto a fresh read with the same
 compare-and-set (3 tries, then 409), so it never writes back a stale `intakeSources` (which
 could resurrect a revoked grant). It returns an `intakeSource` hint naming the grant the
 template needs (none for templates OTO-09 refuses as email-capable).
@@ -82,7 +109,14 @@ template needs (none for templates OTO-09 refuses as email-capable).
    when they start dispatching, they need the same per-sender rule.
 6. Classification reads tenant-written pipeline config (as OTO-09); payloads are not inspected,
    and an issue/chat relay that declares only unrelated custom event names is not caught.
-7. With the flags on, existing intake pipelines stop until their source is granted (audited
-   refusals). Turning the flags on in production is the founder's activation step.
+7. With the flags on, an intake pipeline whose sender still signs with the company secret
+   stops (audited refusals); the transition above lets every sender switch first. Turning the
+   flags on in production is the founder's activation step.
+10. Compare-and-set writes on `Company.updatedAt` (grant routes, template install, company
+   PATCH) rely on millisecond timestamps: two writes in the same millisecond could both pass.
+   Not seen in practice; a version column or one transaction would close it.
+9. While the flag is off, a grant holder can start its source's intake pipelines, which the
+   company secret can start anyway; the grant is an admin-issued credential of the same
+   company, so this widens nothing. A grant never reaches a generic pipeline.
 8. A template install that loses its compare-and-set three times answers 409 after the pipeline
    was already switched to the template (retry completes it); one transaction would avoid that.

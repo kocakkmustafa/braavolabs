@@ -383,6 +383,8 @@ function computerFailure(o: ComputerOutcome): string {
     case "failed": return `Computer ${o.computerId.slice(-12)} settled this step as failed.`;
     case "unknown": return `Computer ${o.computerId.slice(-12)} did not settle this step in time; its effect is unknown ` +
       "and the step cannot be dispatched again until it settles or the owner abandons it.";
+    case "unbound": return `Computer ${o.computerId.slice(-12)} settled this step, but no consumed execution grant ` +
+      "binds that effect; the result is not accepted.";
     case "unclaimed": return "No enrolled computer claimed this step in time; nothing was dispatched.";
     case "blocked": return "An earlier computer effect of this step is still unknown; nothing was dispatched. " +
       "It must settle or the owner must abandon it first.";

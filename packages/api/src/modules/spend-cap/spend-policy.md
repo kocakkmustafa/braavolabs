@@ -247,9 +247,28 @@ estimate beside the bound stays the existing `GET /:id/cost-estimate`.
 3. **Run-less holds**: `spend_holds` requires run/step/agent ids, so research
    / compare / cascade calls outside a run cannot be held against a customer
    budget; they stop when one is set. Schema request filed.
-4. **Server store for client UsageReports**: `MetadataLedger` is the
-   executor-side reference; a per-callId table (metadata only) and the MAL-04
-   phone flow are needed. Schema request filed.
+4. **Server store for client UsageReports**: MAL-01 b (2026-12-21) wired
+   `usage_reports` (schema batch 1): `lib/usage-report-store.ts` and
+   `POST /api/v1/spend/usage-reports` (404 unless `PROVIDER_SPEND_CAP=true`).
+   Strict `client-usage-report.v1` (route, provider, model, token counts or
+   null, scope ids; any extra field such as a prompt, key or client cost is
+   refused); the server prices the call from its own price table (unpriced or
+   missing usage = cost null, never zero); accept-once by a server-side
+   fingerprint (identical = duplicate, different = conflict); every scope id
+   must belong to the tenant. Writing a report needs `billing:budget` (ADMIN,
+   the same bar as changing a budget); at most 10,000 new rows per tenant per
+   rolling 24 h (rows are retained). The tenant-key authority adds known client
+   cost to the tenant/company/project/agent/run spend of each admission, and
+   refuses while a tenant-key client call of unknown cost sits anywhere in the
+   tenant's period (or on this run) and a customer budget applies (fail
+   closed: until month end, or until the budget is removed; there is no
+   per-row override yet). A retry must resend the identical report (same
+   `reportedAt`), else it is a conflict. Still open: token counts are the customer's
+   own claim (they can only tighten the customer's own budget); no pre-call
+   server reservation for client calls (a client `BudgetQuery` endpoint and
+   the MAL-04 phone flow); the agent budget (`agents.monthly_budget_usd`) is
+   read only through AJS-03 b's code once merged; tenant-wide checks outside
+   a run (`tenantBudgetSet`) do not read client usage.
 5. **Media and voice** (`media.service.ts`) use the tenant's own keys but are
    not metered; with `PROVIDER_SPEND_CAP=true` they stay refused (409).
 6. **Flag-on regressions (fail closed)**: a governed error does not fail over

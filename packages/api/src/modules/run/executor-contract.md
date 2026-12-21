@@ -55,13 +55,20 @@ per minute per user, shared by all of that user's computers.
 | `GET /offers[?runId=]` | none | `200 {offers:[{runId, stepId, attempt, sessionId, revision}]}`: the owner's running steps configured for a computer and not yet claimed, every value from server state |
 | `POST /claims` | `{runId, stepId, computerId, keyId, connectionId, issuedAtMs, signature}` | `201 {assignmentId}`. The verified binding is the server's current offer for that step; sign exactly the offer you read |
 | `POST /reports` | signed `report` body | `200 {ok:true}`. Sequence 1 acknowledges; then heartbeat `running` with sequence+1 about every 5 s. The lease is 15 s; a lapsed lease is never renewed and the attempt cannot be claimed again |
-| `GET /assignments/:id/effect?computerId=` | none | `204` until the server dispatched; then `200` work (below) while the effect is unknown and the assignment live |
+| `GET /assignments/:id/effect?computerId=[&connectionId=]` | none | `204` until the server dispatched; then `200` work (below) while the effect is unknown and the assignment live. With `EXECUTION_GRANTS` on (MOB-04 b) `connectionId` (the one the claim signed) is required and the reply stays `204` until the owner's phone-approved execution grant for this effect is consumed once for this computer and connection; the work then carries `grant:{approvalId, startBy}` |
 | `POST /settlements` | signed `settle` body | `200` settlement readback |
 | `GET /effects/:effectId` | none | `200` readback, `404` |
 | `POST /effects/:effectId/abandon` | `{effectHash}` | `200 {status:"abandoned", ...}` |
 
 Work (`GET .../effect`):
-`{status:"unknown", effectId, effectHash, assignmentId, computerId, runId, stepId, attempt, sessionId, dispatchedAt, step:{stepIndex, name, input}, proof?}`.
+`{status:"unknown", effectId, effectHash, assignmentId, computerId, runId, stepId, attempt, sessionId, dispatchedAt, step:{stepIndex, name, input}, proof?, grant?}`.
+
+With `EXECUTION_GRANTS` on (MOB-04 b, `execution-gate.ts`): do not begin the
+effect at or after `grant.startBy`; a repeated read by the same connection after
+a lost reply gets the same work under the already consumed grant (never a
+second consumption). `POST /settlements` is refused unless such a consumed
+grant binds exactly that effect (id, hash, assignment, computer, attempt), and
+the worker treats a settled result without one as unknown, never success.
 
 Readback: `{status:"settled", outcome:"succeeded"|"failed", resultHash, settledAt, ...}`,
 `{status:"unknown", ...}` or `{status:"abandoned", settledAt, ...}`. Only
@@ -131,8 +138,9 @@ verifier of the dispatch proof above plus a field match:
   `failed` (not applied) and, for `uncertain`, does **not** settle: the
   effect stays unknown and the owner may abandon it.
 - The phone approval is not trusted by the desktop directly: the server only
-  dispatches after MOB-02 binds its executor-bound execution grant to
-  `effectId` and `effectHash` and consumes it once (MOB-02, open). The
+  releases the work after MOB-02's executor-bound execution grant, bound to
+  `effectId` and `effectHash`, is consumed once (MOB-04 b, behind
+  `EXECUTION_GRANTS`). The
   desktop's trust anchor is the pinned dispatch key alone.
 
 ## Worker integration

@@ -51,6 +51,7 @@ import { appleNotifyBodyParser } from "./modules/billing/iap/limits";
 import { automationImporterRouter } from "./modules/automation-importer/router";
 import { externalRouter } from "./modules/external/router";
 import { relayRouter } from "./modules/relay/router";
+import { usageReportRouter } from "./modules/spend-cap/usage-report-router"; // MAL-01 b
 import { initExternalPoller, stopExternalPoller } from "./modules/external/poller";
 import { governanceRouter } from "./modules/governance/router";
 import { onboardingRouter } from "./modules/onboarding/router";
@@ -63,6 +64,7 @@ import { researchRouter } from "./modules/research/research.router";
 import { slackRouter } from "./modules/slack/router";
 import { marketplaceRouter } from "./modules/marketplace/marketplace.router";
 import { skillsRegistryRouter } from "./modules/skills-registry/skills.router";
+import { skillInstallRouter } from "./modules/skill-install/router";
 import { templatesRouter } from "./modules/templates/templates.router";
 import { benchRouter } from "./modules/bench/bench.router";
 import { benchCompareRouter } from "./modules/bench/bench-compare.router";
@@ -285,6 +287,8 @@ api.use("/marketplace", marketplaceRouter);
 api.use("/bench/compare", benchCompareRouter);
 // Community skill registry: signed, reviewed SKILL.md packages and a revocation list.
 api.use("/skills", skillsRegistryRouter);
+// BRA-483 ENT-03: trusted skill install issuer. 404 while SKILL_INSTALL_AUTHORITY is off or no approval store is configured.
+api.use("/skill-install/v1", skillInstallRouter());
 // Public Braavolabs Bench leaderboard.
 api.use("/bench", benchRouter);
 // BRA-OPS-02: platform-admin-only, read-only server flag state.
@@ -355,6 +359,7 @@ api.use("/external-connections", externalRouter);
 // sessions (Lane-A/B, R6 computer-use) mirror activity up and receive
 // operator commands down, tenant-scoped. See modules/relay/router.ts.
 api.use("/relay", relayRouter);
+api.use("/spend", usageReportRouter); // MAL-01 b: client usage reports, 404 unless PROVIDER_SPEND_CAP=true
 
 app.use("/api/v1", api);
 
