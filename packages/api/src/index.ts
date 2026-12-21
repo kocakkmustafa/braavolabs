@@ -90,6 +90,7 @@ import { initConsolidationCron, stopConsolidationCron } from "./modules/memory/c
 import { initApprovalExpiryCron, stopApprovalExpiryCron } from "./modules/approval/expiry-cron";
 import { initJobAlerts, stopJobAlerts } from "./modules/inbox/job-alert";
 import { initBudgetAlertDelivery, stopBudgetAlertDelivery } from "./modules/spend-cap/alert-delivery";
+import { agentBudgetRouter } from "./modules/spend-cap/agent-budget-router"; // AJS-03 b
 import { initPendingSweeper, stopPendingSweeper } from "./modules/run/pending-sweeper";
 import { initIapReverifySweeper, stopIapReverifySweeper } from "./modules/billing/iap/reverify-sweeper";
 import { initHoldSettlement, stopHoldSettlement } from "./lib/hold-settlement";
@@ -338,6 +339,7 @@ api.use("/starters", starterRouter);
 api.use("/integrations", integrationRouter);
 api.use("/settings", settingsRouter);
 api.use("/agents", agentVersionRouter);
+api.use("/agents", agentBudgetRouter); // AJS-03 b: PATCH /agents/:id/budget
 api.use("/tenant-repos", tenantRepoRouter);
 api.use("/ab-tests", abTestRouter);
 api.use("/collaboration", collaborationRouter);
