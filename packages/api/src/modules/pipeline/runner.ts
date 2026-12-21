@@ -29,6 +29,7 @@ import { jobStaleAfterMs } from "../run/job-bucket-query";
 import { parseJobBudget } from "../run/job-budget";
 import { playbookRunRefusal } from "../templates/playbook";
 import { incrementMeter, checkQuota, claimQuota } from "../billing/metering";
+import { admitDigest, type DigestSkipReason } from "../digest/digest-limit";
 import {
   withSpan,
   runCounter,
@@ -1168,7 +1169,8 @@ export type TickSkipReason =
   | "dedup_unavailable"
   | "quota_exhausted"
   | "waiting_approval"
-  | "overlap";
+  | "overlap"
+  | DigestSkipReason;
 
 /**
  * Persist a deliberate tick skip to activity_log (rule #9). Best-effort: a log
@@ -1443,16 +1445,34 @@ export async function processScheduledTick(
       select: { id: true },
     });
     if (overlap || await reconcileSchedule(tx, scope, policy)) return null;
+    // SOH-09: a digest pipeline's frequency and cost are bound to the shared
+    // limit before quota or run (the skip is logged after commit, outside the lock).
+    // Read in its own tenant-bound transaction (spend holds are tenant-only).
+    const digest = await admitDigest(scope);
+    if (digest.kind === "skip") return { skip: digest };
+    const budget = digest.kind === "admit" && digest.budgetUsd !== null ? { budgetUsd: digest.budgetUsd } : {};
     const claim = await claimQuota(scope.tenantId, "runs", tx);
-    return { claim, run: claim.claimed ? await tx.run.create({ data }) : null };
+    return { claim, run: claim.claimed ? await tx.run.create({ data: { ...data, ...budget } }) : null };
   // Read the latest policy after acquiring the lock. Distinct pipelines can
   // safely serialize on the meter UPSERT without losing a claimed tick.
   }, { isolationLevel: "ReadCommitted" }) : await (async () => {
     if (policy && await stopForScheduledFailures(scope, policy)) return null;
+    // SOH-09: same digest gate. Without the schedule lock, the slot claim and
+    // the overlap guard above keep two ticks of one pipeline apart.
+    const digest = await admitDigest(scope);
+    if (digest.kind === "skip") return { skip: digest };
+    const budget = digest.kind === "admit" && digest.budgetUsd !== null ? { budgetUsd: digest.budgetUsd } : {};
     const claim = await claimQuota(scope.tenantId, "runs");
-    return { claim, run: claim.claimed ? await prisma.run.create({ data }) : null };
+    return { claim, run: claim.claimed ? await prisma.run.create({ data: { ...data, ...budget } }) : null };
   })();
   if (!admitted) return;
+  if ("skip" in admitted && admitted.skip) {
+    const { reason, details } = admitted.skip;
+    logger.info({ pipelineId, reason, slotMs }, "Scheduled digest skipped — frequency or shared limit");
+    await logTickSkip(scope.tenantId, pipelineId, reason, { slotMs, ...details });
+    return;
+  }
+  if (!("claim" in admitted) || !admitted.claim) return;
   const { claim, run } = admitted;
   if (!run) {
     logger.warn(
