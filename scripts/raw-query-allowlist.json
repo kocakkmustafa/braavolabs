@@ -12,6 +12,12 @@
     "reason": "Lock the current alert, run, company membership and opt-in in the tenant-bound push transaction before transport. Parameterized tenant, owner, run and lease."
   },
   {
+    "file": "packages/api/src/modules/telegram/job-store.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "AJS-10 take in the caller's tenant transaction. Lock the unconsumed private CREATE_JOB update and its unrevoked consent FOR UPDATE and the live link FOR SHARE through commit, then consume both once. Bound tenant, bot and update only."
+  },
+  {
     "file": "packages/api/src/modules/approval/scoped-policy.ts",
     "kind": "queryRaw",
     "count": 3,
