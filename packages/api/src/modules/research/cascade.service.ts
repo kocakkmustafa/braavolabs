@@ -177,6 +177,17 @@ export interface TenantCascadeOptions {
   budgetUsdCap?: number;
   /** Per-attempt output-token cap. Default 1024. */
   maxTokensPerAttempt?: number;
+  /** EK1-04 b: records each provider attempt once under a conversation (flag OFF). */
+  calls?: CascadeCallRecorder;
+}
+
+/** One row per provider attempt: opened before the send, closed once after it. */
+export interface CascadeCallRecorder {
+  /** Returns the call id, or null when the call leaves no record (local endpoint). */
+  open(provider: string, model: string): Promise<string | null>;
+  settle(callId: string, usage: { model: string; inputTokens: number; outputTokens: number }): Promise<void>;
+  /** The send failed: cancel only if it was refused before the send, else leave the call open. */
+  failed(callId: string, err: unknown): Promise<void>;
 }
 
 export interface TenantCascadeAttempt {
@@ -302,20 +313,36 @@ async function runCascadeWithLinks(
       // silently mis-dialing.
       throw new Error(`cascade: no tenant provider link for model "${model.id}"`);
     }
-    const result = await runAgentLoop({
-      systemPrompt: CASCADE_SYSTEM_PROMPT,
-      userMessage: prompt,
-      toolNames: [],
-      maxTurns: 1,
-      maxTokens,
-      // T5/D-010: force the REAL provider×model this rung claims.
-      aiConfigOverride: link.config,
-      // MAL-01: the tenant link's own source and tenant, so the cap classifies it as the customer's key.
-      overrideSource: link.source,
-      tenantId,
-      ...(selection ? {rejectToolCalls: true} : {}),
-      ...(selection?.reasoningEffort !== undefined ? {reasoningEffort: selection.reasoningEffort} : {}),
-    });
+    // EK1-04 b: written before the send so no provider attempt goes unrecorded.
+    const calls = opts.calls;
+    const callId = calls ? await calls.open(link.config.provider, link.config.model) : null;
+    let result: Awaited<ReturnType<typeof runAgentLoop>>;
+    try {
+      result = await runAgentLoop({
+        systemPrompt: CASCADE_SYSTEM_PROMPT,
+        userMessage: prompt,
+        toolNames: [],
+        maxTurns: 1,
+        maxTokens,
+        // T5/D-010: force the REAL provider×model this rung claims.
+        aiConfigOverride: link.config,
+        // MAL-01: the tenant link's own source and tenant, so the cap classifies it as the customer's key.
+        overrideSource: link.source,
+        tenantId,
+        ...(selection ? {rejectToolCalls: true} : {}),
+        ...(selection?.reasoningEffort !== undefined ? {reasoningEffort: selection.reasoningEffort} : {}),
+      });
+    } catch (err) {
+      // Refused before the send: proven no charge. Any other failure may have
+      // reached the provider, so the call stays open (total unknown, never zero).
+      if (calls && callId) await calls.failed(callId, err);
+      throw err;
+    }
+    // Settled before any check below may throw: the provider answered and charged.
+    if (calls && callId) {
+      await calls.settle(callId, { model: result.model ?? link.config.model,
+        inputTokens: result.totalInputTokens, outputTokens: result.totalOutputTokens });
+    }
     if (selection) effectiveReasoningEffort = result.effectiveReasoningEffort;
     if (selection && (result.provider !== selection.provider || result.model !== selection.model)) {
       throw new AppError(502, "Selected model response identity mismatch");
