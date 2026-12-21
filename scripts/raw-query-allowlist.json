@@ -496,5 +496,11 @@
     "kind": "queryRaw",
     "count": 3,
     "reason": "Tenant transaction locks the waiting run and company plan, locks current tenant memberships and roles, then checks its UTC deadline against the database clock. Parameterized review evidence only."
+  },
+  {
+    "file": "packages/api/src/modules/pipeline/ordered-review-signer.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "Tenant transaction only. Share-lock the signer's one live enrolled key and both pairing sessions through the lock_ordered_review_signer definer while an ordered-review decision or a guest grant is recorded. Bound values only."
   }
 ]
