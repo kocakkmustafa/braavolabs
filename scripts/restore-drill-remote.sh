@@ -18,7 +18,7 @@
 #   * the restore runs INSIDE the backup container under `timeout` (killing the docker client would
 #     leave the in-container process running), in one transaction, with the pgvector HNSW index
 #     statement filtered out (its rebuild is the memory risk; "hnsw index rebuilt: not tested");
-#   * thresholds are constants: UTC window 01:00-05:00, free disk >= 3 x live DB + dump, free memory
+#   * thresholds are constants (no time-of-day window: founder 2026-12-21, any hour): free disk >= 3 x live DB + dump, free memory
 #     >= 400 MB, no kernel OOM kill in the last 24 h, newest dump <= 36 h old, one run at a time;
 #   * psql/docker stderr is discarded; nothing but emit() writes to stdout;
 #   * SIGPIPE is ignored (a dropped SSH session must not kill the script before its cleanup runs; the
@@ -56,8 +56,6 @@ readonly DRILL_DB="aicos_restore_probe"
 readonly LIVE_DB="aicos_prod"
 readonly BACKUP_CT="aicos-backup"
 readonly POSTGRES_CT="aicos-postgres"
-readonly WINDOW_START_HOUR_UTC=1   # inclusive
-readonly WINDOW_END_HOUR_UTC=5     # exclusive
 readonly MIN_FREE_MEM_MB=400
 readonly MAX_PG_MEM_PCT=60            # live postgres container memory, % of its limit, before the restore
 readonly WD_MIN_FREE_MEM_MB=250       # watchdog trip points (during the restore)
@@ -216,9 +214,6 @@ exec 9>"$LOCK_FILE" || not_run "lock"
 flock -n 9 || not_run "lock"
 
 # ---- 1. preconditions (nothing is created until all hold) ------------------------------------
-hour="$(date -u +%H 2>/dev/null || true)"
-[[ "$hour" =~ ^[0-9]{2}$ ]] || not_run "clock"
-if (( 10#$hour < WINDOW_START_HOUR_UTC || 10#$hour >= WINDOW_END_HOUR_UTC )); then not_run "window"; fi
 
 [[ "$(dk inspect -f '{{.State.Running}}' "$BACKUP_CT" || true)" == "true" ]] || not_run "backup-container"
 

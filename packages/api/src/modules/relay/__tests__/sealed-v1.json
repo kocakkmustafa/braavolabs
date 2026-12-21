@@ -1,0 +1,85 @@
+{
+  "description": "ONY-15 sealed relay frames v1 contract vectors. Byte fills: hostAgreementSeed 0x01*32, phoneAgreementSeed 0x02*32, contentKey 0x03*32, wrapNonce 0x04*12, frameNonce 0x05*12, commandNonce 0x06*12. ES256 bindings are randomized: verify them with the device public JWKs, do not reproduce them.",
+  "suite": "X25519-HKDF-SHA256-A256GCM",
+  "sessionId": "sess_00000000-0000-4000-8000-000000000001",
+  "epoch": 1,
+  "hostKeyId": "host-key-1",
+  "phoneKeyId": "phone-key-1",
+  "hostAgreementSeedHex": "0101010101010101010101010101010101010101010101010101010101010101",
+  "phoneAgreementSeedHex": "0202020202020202020202020202020202020202020202020202020202020202",
+  "hostAgreementPub": "pOCSkrZRwni5dyxWn1-puxPZBrRqtoyd-dwrRAn4ogk",
+  "phoneAgreementPub": "zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk",
+  "contentKeyHex": "0303030303030303030303030303030303030303030303030303030303030303",
+  "kekHex": "fe6f05843c7062f1c73153e06a73366e8a3a451ad9d6b4edd2b67c3028966785",
+  "commandKdfHex": "c7cacb14fe0ac731500525a5af84ed135f42801e18bc433909922dab9a4ac0ff",
+  "hostDevicePublicJwk": {
+    "kty": "EC",
+    "x": "diglmrkrg-0LAGRR15adGltetNCTyHJm90S_9XB5s9I",
+    "y": "oiI11749fNofUAsO98QDo6ly5au74q9ruPEFGz8Mae0",
+    "crv": "P-256"
+  },
+  "phoneDevicePublicJwk": {
+    "kty": "EC",
+    "x": "ThyLxW7SYxpoRDP6njllDUWdf0uJGgwDbar6QLPMAdQ",
+    "y": "r_1jMLNyW2UKtNxfNDXfnG_uKY7IXlwq8904Oe5Cxts",
+    "crv": "P-256"
+  },
+  "inner": {
+    "type": "agent-turn",
+    "summary": "Private plan: move the billing customers to the new vendor on Monday"
+  },
+  "command": {
+    "type": "steer",
+    "message": "Private: also email the new vendor contract"
+  },
+  "hostKeyFrame": {
+    "type": "sealed-key",
+    "v": 1,
+    "suite": "X25519-HKDF-SHA256-A256GCM",
+    "epoch": 1,
+    "sender": {
+      "keyId": "host-key-1",
+      "agreementPub": "pOCSkrZRwni5dyxWn1-puxPZBrRqtoyd-dwrRAn4ogk",
+      "binding": "kKPtP0J3Ts2m-Yz91tD6hJ8wLYv7nDNmIOg1WHghr-o-CxuzO2SLPPEYzns3zgw6KT2TsK5z1lMH92arbT0v4Q"
+    },
+    "wraps": [
+      {
+        "keyId": "phone-key-1",
+        "nonce": "BAQEBAQEBAQEBAQE",
+        "ct": "uflO9BNav18AtllNQRtHTZh31MzOqmrfbGNFgN7Gp67GN7ZAdeHeJC0-syQv0P04"
+      }
+    ]
+  },
+  "phoneKeyFrame": {
+    "type": "sealed-key",
+    "v": 1,
+    "suite": "X25519-HKDF-SHA256-A256GCM",
+    "epoch": 1,
+    "sender": {
+      "keyId": "phone-key-1",
+      "agreementPub": "zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk",
+      "binding": "-Hse4AwQsiKRqBZsrSej1FDBTISarHBlGCZv8jZhDvreLzd9DmLHbzDbUVtoxNVYCOP4Cq0M7ys-Hz1HFMZ4Ww"
+    },
+    "wraps": []
+  },
+  "eventFrame": {
+    "type": "sealed",
+    "v": 1,
+    "suite": "X25519-HKDF-SHA256-A256GCM",
+    "epoch": 1,
+    "kid": "host-key-1",
+    "ctr": 1,
+    "nonce": "BQUFBQUFBQUFBQUF",
+    "ct": "bQCrHcK5NXuIb61mvZNqJkI1FhNdFIVuSnA4f3IJ7xpmw-A8ffu9JTtXKKZKh4YClM6RmzR25YuiMieWNj6iHGJ9rvMhzRm-ARjyFnYuhJbNmjw6Wxo5DX_2EsbY8eYWPlR5WdsQz8orLHCNmI2DDvh63FintQ"
+  },
+  "commandFrame": {
+    "type": "sealed",
+    "v": 1,
+    "suite": "X25519-HKDF-SHA256-A256GCM",
+    "epoch": 1,
+    "kid": "phone-key-1",
+    "ctr": 1,
+    "nonce": "BgYGBgYGBgYGBgYG",
+    "ct": "j4Grm5_pISr0O_0t53dyB_cwEtO1lyd99vcISbXVMRQdFk6sX6l8njY3h7pD_8RguNpZj9KhIvGocmW7qZdKWh1Z_0oickkD7JNvMLwn2TnFNnKBodLurQ"
+  }
+}
