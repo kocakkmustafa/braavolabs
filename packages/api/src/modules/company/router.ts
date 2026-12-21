@@ -33,7 +33,7 @@ import { buildModelsOverview } from "./models-overview";
 import { buildCompanySummary } from "./summary";
 import { buildProjectBudget } from "./budget-projects";
 import { loadCompanyActivity } from "./activity";
-import { BUDGET_CONFIG_KEY, validateBudgetInput } from "./budget";
+import { BUDGET_CONFIG_KEY, parseMonthlyBudget, validateBudgetInput } from "./budget";
 import {
   applyCompanyModeSettings,
   extractModeSettings,
@@ -519,7 +519,15 @@ companyRouter.get("/:id/budget/projects", async (req, res, next) => {
 // PATCH /api/v1/companies/:id/budget — aylık bütçe (Company.config.monthlyBudgetUsd; BRA-P0-11c).
 // Yetki: requirePermission("billing:budget") (ADMIN+; billing/router.ts tenant bütçe ucuyla aynı izin).
 // config'in diğer anahtarları korunur; eşzamanlı yazma updatedAt iyimser kilidiyle yakalanır.
-const budgetSchema = z.object({ monthlyBudgetUsd: z.unknown().refine((v) => v !== undefined, "monthlyBudgetUsd is required") });
+// MAL-04 p: optional compare-and-set. With `expectedMonthlyBudgetUsd` (number or null = no limit) the write
+// happens only while the stored limit still equals it, checked under the same updatedAt lock; otherwise
+// 409 BUDGET_CHANGED with the current limit and nothing is written. Without the field: unchanged behaviour.
+const budgetSchema = z.object({
+  monthlyBudgetUsd: z.unknown().refine((v) => v !== undefined, "monthlyBudgetUsd is required"),
+  expectedMonthlyBudgetUsd: z.unknown().optional(),
+});
+const BUDGET_CHANGED = "BUDGET_CHANGED";
+const budgetCents = (v: number): number => Math.round(v * 100);
 companyRouter.patch("/:id/budget", requirePermission("billing:budget"), async (req, res, next) => {
   try {
     const body = budgetSchema.parse(req.body ?? {});
@@ -528,6 +536,13 @@ companyRouter.patch("/:id/budget", requirePermission("billing:budget"), async (r
       const v = validateBudgetInput(body.monthlyBudgetUsd);
       if (!v.ok) throw new AppError(400, v.error);
       value = v.value;
+    }
+    const compare = Object.prototype.hasOwnProperty.call(req.body ?? {}, "expectedMonthlyBudgetUsd");
+    let expected: number | null = null;
+    if (compare && body.expectedMonthlyBudgetUsd !== null) {
+      const v = validateBudgetInput(body.expectedMonthlyBudgetUsd);
+      if (!v.ok) throw new AppError(400, v.error.replace("monthlyBudgetUsd", "expectedMonthlyBudgetUsd"));
+      expected = v.value;
     }
     const tenantId = req.auth!.tenantId;
     for (let attempt = 0; attempt < 3; attempt++) {
@@ -538,6 +553,16 @@ companyRouter.patch("/:id/budget", requirePermission("billing:budget"), async (r
       if (!existing) throw new AppError(404, "Company not found");
       const base = existing.config && typeof existing.config === "object" && !Array.isArray(existing.config)
         ? { ...(existing.config as Record<string, unknown>) } : {};
+      if (compare) {
+        // A stored value that does not parse is never equal to anything: fail closed, write nothing.
+        const present = Object.prototype.hasOwnProperty.call(base, BUDGET_CONFIG_KEY);
+        const current = parseMonthlyBudget(base);
+        const same = !present ? expected === null
+          : current !== null && expected !== null && budgetCents(current) === budgetCents(expected);
+        if (!same) {
+          throw new AppError(409, "Budget changed since it was read; review the current limit", { monthlyBudgetUsd: current }, BUDGET_CHANGED);
+        }
+      }
       if (value === null) delete base[BUDGET_CONFIG_KEY]; else base[BUDGET_CONFIG_KEY] = value;
       const result = await prisma.company.updateMany({
         where: { id: req.params.id, tenantId, updatedAt: existing.updatedAt },

@@ -1,0 +1,23 @@
+# Spend stop on the wire and limit compare-and-set (MAL-04 p, BRA-234)
+
+Server side of the phone raise/stop flow (mobile #235, `docs/limit-decision.md` in the mobile repo). No schema, no new flag. Customer limit enforcement itself stays behind `PROVIDER_SPEND_CAP` (OFF, spend-policy.md): with the flag off no customer limit refuses a call, so `SPEND_STOPPED` is not produced in production yet.
+
+## 1. Structured spend-stopped code
+A spend stop is a provider call refused because a customer limit is reached: `SpendBlocked` whose reason is one of the reservation scopes `tenant | company | project | agent | run | job` (`reservation.ts` deny reason). Every other refusal (platform key off, unknown price, unbounded, loop, stopped, unavailable, forbidden, conflict ...) is not a spend stop: raising a limit would not let that call through, so no raise is offered.
+
+- **HTTP** (any route where the refusal reaches the error handler): `402 { error: "Spend limit reached", code: "SPEND_STOPPED", details: { scope } }`. Other `SpendBlocked` reasons keep their old handling. Detection is by `name === "SpendBlocked"`, the exact message and a scope reason, so the error handler imports no DB code.
+- **Run detail** `GET /api/v1/runs/:id` (additive): `spendStop: { code: "SPEND_STOPPED", scope, raiseCompanyId } | null`. Non-null only when the run is `FAILED` and its last failed step (highest `stepIndex`) has exactly the stored error `Provider spend blocked: <scope>`. `raiseCompanyId` is the run's company when the scope is `company` (the limit the phone can raise with `PATCH /companies/:id/budget`), otherwise null (tenant, project, agent, run and job limits have other setters or none on the phone).
+- The code only opens a prompt. The raise still needs the separate explicit approval, `billing:budget` (ADMIN+) and the compare-and-set below; Stop stays `POST /runs/:id/stop`.
+
+## 2. Company id on run detail
+`GET /api/v1/runs/:id` also returns top-level `companyId` (the run's pipeline company, same tenant check as before) for a run-level raise entry. It was already reachable as `pipeline.companyId`; the top-level field is the stable contract.
+
+## 3. Compare-and-set on the old limit
+`PATCH /api/v1/companies/:id/budget` accepts optional `expectedMonthlyBudgetUsd` (number with the same validation as the limit, or `null` = no limit set). When the field is present the write happens only while the stored limit still equals it (compared in cents), under the same `updatedAt` optimistic lock as the write, re-read on every retry. Otherwise `409 { code: "BUDGET_CHANGED", details: { monthlyBudgetUsd: <current or null> } }` and nothing is written or audited. A stored value that does not parse never matches. Without the field the endpoint behaves as before (old clients unchanged).
+
+## Gaps (recorded, nothing invented)
+- The step error is the only durable carrier of the refusal reason (no schema column); a step error is matched only by the exact message, so a free-text failure never shows a raise. A failure inside a parallel group whose runner wraps the message is not detected.
+- Run-event stream (`STEP_FAILED`) carries the message only, no code; the phone reads run detail.
+- Project and agent limits have server setters (`PATCH /pipelines/:id/budget`, `PATCH /agents/:id/budget`) but no compare-and-set and no phone raise.
+- Mobile consumption (send `expectedMonthlyBudgetUsd`, open the prompt from `spendStop`) is a mobile follow-up.
+- Live: only with `PROVIDER_SPEND_CAP` on (founder decision) and a real customer limit; not verified live.

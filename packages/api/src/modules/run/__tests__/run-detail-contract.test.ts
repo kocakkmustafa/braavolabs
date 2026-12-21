@@ -90,6 +90,8 @@ const RUN_SCALAR_KEYS = [
   "ownerUserId", "deliveryApprovedById", "deliveryApprovedAt",
 ].sort();
 const RELATION_KEYS = ["approvals", "pipeline", "steps"];
+/** MAL-04 p (additive): companyId for a run-level raise entry; spendStop (null unless a reached limit failed the run). */
+const DERIVED_KEYS = ["companyId", "spendStop"];
 
 /** Prisma Company scalars: the nested `pipeline.company` shape. */
 const COMPANY_SCALAR_KEYS = Object.values(Prisma.CompanyScalarFieldEnum).sort();
@@ -105,7 +107,7 @@ function companyRow(tenantId = "tenant-1") {
 function fullRow(tenantId = "tenant-1") {
   const row: Record<string, unknown> = {};
   for (const k of Object.values(Prisma.RunScalarFieldEnum)) row[k] = null;
-  return { ...row, steps: [], approvals: [], pipeline: { id: "pipe-1", company: companyRow(tenantId) } };
+  return { ...row, steps: [], approvals: [], pipeline: { id: "pipe-1", companyId: "co-1", company: companyRow(tenantId) } };
 }
 
 beforeEach(() => vi.clearAllMocks());
@@ -119,7 +121,7 @@ describe("GET /runs/:id — response-key contract", () => {
     runFindUnique.mockResolvedValue(fullRow());
     const { res, nextErr } = await invoke({});
     expect(nextErr).toBeUndefined();
-    expect(Object.keys(res.body).sort()).toEqual([...RUN_SCALAR_KEYS, ...RELATION_KEYS].sort());
+    expect(Object.keys(res.body).sort()).toEqual([...RUN_SCALAR_KEYS, ...RELATION_KEYS, ...DERIVED_KEYS].sort());
   });
 
   it("queries with the fixed include shape and no select (no receipts/handoffs/steeringMessages relation)", async () => {
@@ -198,7 +200,7 @@ describe("MOB-04 executionHost", () => {
       const { res } = await invoke({});
       expect(res.body.executionHost).toBe("server");
       expect(res.set).toHaveBeenCalledWith("Cache-Control", "private, no-store");
-      expect(Object.keys(res.body).sort()).toEqual([...RUN_SCALAR_KEYS, ...RELATION_KEYS, "executionHost"].sort());
+      expect(Object.keys(res.body).sort()).toEqual([...RUN_SCALAR_KEYS, ...RELATION_KEYS, ...DERIVED_KEYS, "executionHost"].sort());
       for (const change of [
         { status: "WAITING_APPROVAL" }, { status: "COMPLETED" }, { id: "other" }, { steps: [] },
         { steps: [{ ...step, startedAt: null }] }, { steps: [{ ...step, startedAt: new Date(5001) }] },
@@ -252,4 +254,41 @@ it("requires run access before reading attribution and tolerates unavailable obs
     activity.mockResolvedValueOnce([{ resourceId: "run-1", details }]);
     expect((await invoke({})).res.body.costAttribution.sources).toEqual([details]);
   } finally { vi.unstubAllEnvs(); }
+});
+
+describe("MAL-04 p companyId and spendStop", () => {
+  const failed = (error: string | null, extra: any[] = []) => ({
+    ...fullRow(), status: "FAILED",
+    steps: [{ id: "s0", stepIndex: 0, status: "COMPLETED", error: null, toolCalls: [] }, { id: "s1", stepIndex: 1, status: "FAILED", error, toolCalls: [] }, ...extra],
+  });
+
+  it("companyId is the run's company; spendStop null on a run that did not fail", async () => {
+    runFindUnique.mockResolvedValue({ ...fullRow(), status: "COMPLETED" });
+    const { res } = await invoke({});
+    expect(res.body.companyId).toBe("co-1");
+    expect(res.body.spendStop).toBeNull();
+  });
+
+  it("company limit reached -> SPEND_STOPPED with the company to raise", async () => {
+    runFindUnique.mockResolvedValue(failed("Provider spend blocked: company"));
+    const { res } = await invoke({});
+    expect(res.body.spendStop).toEqual({ code: "SPEND_STOPPED", scope: "company", raiseCompanyId: "co-1" });
+  });
+
+  it("project limit reached -> SPEND_STOPPED, not raisable from the company setter", async () => {
+    runFindUnique.mockResolvedValue(failed("Provider spend blocked: project"));
+    const { res } = await invoke({});
+    expect(res.body.spendStop).toEqual({ code: "SPEND_STOPPED", scope: "project", raiseCompanyId: null });
+  });
+
+  it.each(["Provider spend blocked: platform-off", "Provider spend blocked: price-unknown", "Step failed: Provider spend blocked: company", "boom", null])(
+    "other failure (%s) -> spendStop null", async (error) => {
+      runFindUnique.mockResolvedValue(failed(error));
+      expect((await invoke({})).res.body.spendStop).toBeNull();
+    });
+
+  it("an earlier spend-stopped step does not mark a run whose last failure was something else", async () => {
+    runFindUnique.mockResolvedValue(failed("Provider spend blocked: company", [{ id: "s2", stepIndex: 2, status: "FAILED", error: "boom", toolCalls: [] }]));
+    expect((await invoke({})).res.body.spendStop).toBeNull();
+  });
 });
