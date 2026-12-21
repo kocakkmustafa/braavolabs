@@ -9,7 +9,7 @@
 // Skipped without PostgreSQL server binaries or as root; REQUIRE_REAL_PG=1 (CI) turns a skip into a failure.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -92,7 +92,7 @@ const apiUser = () => sql("SELECT coalesce(string_agg(DISTINCT usename, ','), ''
 
 before(async () => {
   if (skipReason) return;
-  tmp = mkdtempSync(join(tmpdir(), "braavo-cutover-"));
+  tmp = realpathSync(mkdtempSync(join(tmpdir(), "braavo-cutover-"))); // real path: the script refuses symlinked compose paths
   pgdata = join(tmp, "pgdata"); sock = join(tmp, "s"); mkdirSync(sock);
   port = await freePort();
   let r = spawnSync(pg("initdb"), ["-D", pgdata, "-U", "aicos", "--auth=trust", "-E", "UTF8"], { encoding: "utf8" });
@@ -122,18 +122,22 @@ before(async () => {
   writeFileSync(join(root, `releases/${RELEASE}/compose.digest-override.yaml`), "services: {}\n");
 
   binDir = join(tmp, "bin"); mkdirSync(binDir);
-  const configFiles = `${root}/releases/${RELEASE}/input/ENV/compose.prod.yaml,${root}/releases/${RELEASE}/compose.digest-override.yaml`;
+  // the api container's config_files label: $FAKE_ROOT/config-files when a test sets it, else the release's two files
+  writeFileSync(join(root, "config-files.default"), releaseFiles());
   sh("sudo", `#!/bin/bash
 [ "$1" = "-n" ] && shift
 case "$1" in
   chown) exit 0 ;;
   chmod) [ "\${2#--reference=}" != "$2" ] && { chmod 600 "$4"; exit $?; }; exec "$@" ;;
-  flock) [ -e "$FAKE_ROOT/lock-busy" ] && exit 1; [ "$3" = -o ] || exit 97; shift 4; exec "$@" ;;
+  flock) [ -e "$FAKE_ROOT/lock-busy" ] && exit 1; [ "$3" = -o ] || exit 97
+    [ -e "$FAKE_ROOT/change-id-on-lock" ] && { printf '%064x\\n' 7 > "$FAKE_ROOT/api.id"; rm -f "$FAKE_ROOT/change-id-on-lock"; }
+    shift 4; exec "$@" ;;
   timeout) shift 4; exec "$@" ;;
 esac
 exec "$@"
 `);
   sh("docker", `#!/bin/bash
+config_hash() { { printf '%s\\n' "$2"; cat "$1"; } | cksum | awk '{ printf "%064x\\n", $1 }'; }  # $1 env file, $2 file list
 start_api() {  # (re)start the fake API: one TCP connection as the user in RUNTIME_DATABASE_URL (with its password), else owner
   [ -f "$FAKE_ROOT/api.pid" ] && kill "$(cat "$FAKE_ROOT/api.pid")" 2>/dev/null; sleep 0.5
   url="$(grep -E '^RUNTIME_DATABASE_URL=' "$1" | tail -n 1 | cut -d= -f2-)"
@@ -144,6 +148,12 @@ start_api() {  # (re)start the fake API: one TCP connection as the user in RUNTI
   echo $! >> "$FAKE_ROOT/sleep.pids"
   PGPASSWORD="$pass" PGAPPNAME=fake-api nohup "$FAKE_PGBIN/psql" -h 127.0.0.1 -p "$FAKE_PGPORT" -U "$user" -d aicos_prod -X -q < "$fifo" >/dev/null 2>&1 &
   echo $! > "$FAKE_ROOT/api.pid"; sleep 1
+  # compose identity: a fresh container id, and its config-hash label = hash of the files and env it was created with
+  od -An -N32 -tx1 /dev/urandom | tr -d ' \\n' > "$FAKE_ROOT/api.id"; echo >> "$FAKE_ROOT/api.id"
+  config_hash "$1" "$2" > "$FAKE_ROOT/api.hash"
+  # the container env: the signing setting is lost when a test asks for it (only on the switched app-role container)
+  { echo NODE_ENV=production; [ -e "$FAKE_ROOT/drop-signing" ] && [ "$user" = aicos_app ] || echo SIGNING_SETTING=kept
+    echo "DATABASE_URL=postgresql://$user@postgres/aicos_prod"; } > "$FAKE_ROOT/api.env"
 }
 case "$1" in
   info) exit 0 ;;
@@ -152,15 +162,22 @@ case "$1" in
     f="$3"
     case "$f" in
       *State.Running*) echo true ;;
+      *.Id*) cat "$FAKE_ROOT/api.id" ;;
+      *config-hash*) cat "$FAKE_ROOT/api.hash" ;;
       *State.Health.Status*) if [ -e "$FAKE_ROOT/unhealthy" ]; then echo unhealthy; else echo healthy; fi ;;
-      *compose.project.config_files*) echo "${configFiles}" ;;
+      *compose.project.working_dir*) if [ -f "$FAKE_ROOT/working-dir" ]; then cat "$FAKE_ROOT/working-dir"; else echo "$FAKE_ROOT/releases/${RELEASE}/input/ENV"; fi ;;
+      *compose.project.environment_file*) echo "$FAKE_ROOT/app/.env" ;;
+      *Config.Env*) cat "$FAKE_ROOT/api.env" ;;
+      *compose.project.config_files*) if [ -f "$FAKE_ROOT/config-files" ]; then cat "$FAKE_ROOT/config-files"; else cat "$FAKE_ROOT/config-files.default"; fi ;;
       *compose.project*) echo env ;;
       *compose.service*) echo api ;;
       *Networks*) echo "127.0.0.1 " ;;
     esac; exit 0 ;;
   compose)
-    envf=""; while [ $# -gt 0 ]; do [ "$1" = "--env-file" ] && envf="$2"; shift; done
-    start_api "$envf"; exit 0 ;;
+    all=" $* "; envf=""; files=""; while [ $# -gt 0 ]; do [ "$1" = "--env-file" ] && envf="$2"; [ "$1" = "-f" ] && files="$files\${files:+,}$2"; shift; done
+    case "$all" in *" config --hash api "*) echo "api $(config_hash "$envf" "$files")"; exit 0 ;; esac
+    printf '%s\\n' "$files" >> "$FAKE_ROOT/compose-calls"
+    start_api "$envf" "$files"; exit 0 ;;
   exec)
     shift; opts=""
     while [ "$1" != "aicos-postgres" ] && [ "$1" != "aicos-backup" ]; do
@@ -178,7 +195,7 @@ esac
 exit 98
 `);
   // the API starts on the owner connection, as in production today
-  spawnSync(join(binDir, "docker"), ["compose", "--env-file", envFile, "up"], { env: fakeEnv(), encoding: "utf8" });
+  startApi();
 });
 after(() => {
   if (skipReason || !tmp) return;
@@ -191,6 +208,10 @@ after(() => {
 function fakeEnv() {
   return { PATH: `${binDir}:/usr/bin:/bin`, HOME: tmp, FAKE_PGBIN: PGBIN, FAKE_PGPORT: String(port), FAKE_SOCK: sock, FAKE_ROOT: root, CUTOVER_HERMETIC_ROOT: root };
 }
+const releaseFiles = () => `${root}/releases/${RELEASE}/input/ENV/compose.prod.yaml,${root}/releases/${RELEASE}/compose.digest-override.yaml`;
+// (re)creates the fake api through the docker shim, as compose would, from these files (its labels follow them)
+const startApi = (files = releaseFiles()) => spawnSync(join(binDir, "docker"), ["compose", "--env-file", envFile, ...files.split(",").flatMap((f) => ["-f", f]), "up"], { env: fakeEnv(), encoding: "utf8" });
+const composeCalls = () => (existsSync(join(root, "compose-calls")) ? readFileSync(join(root, "compose-calls"), "utf8").split("\n").filter(Boolean) : []);
 const b64 = (s) => Buffer.from(s).toString("base64");
 function run(mode) {
   const r = spawnSync("bash", ["-s", "--", mode], {
@@ -307,11 +328,134 @@ test("real PG: busy deploy lock, stale dump, BRA-359 rolled back each stop befor
 
 test("real PG: a SEPARATE_WORKER host is refused (this tool switches the api only)", SKIP, () => {
   appendFileSync(envFile, "SEPARATE_WORKER=true\n");
+  startApi();
   try {
     const r = run("check");
     assert.equal(r.status, 10);
     assert.equal(r.get("not_run_reason"), "separate-worker-unsupported");
+  } finally { writeFileSync(envFile, ENV_BASE); startApi(); }
+});
+
+test("real PG: a third root-owned override (signing) is kept: api recreated with all files in order, only the count printed", SKIP, () => {
+  sql(MIGRATION.replace("SET LOCAL lock_timeout = '5s';", ""));
+  assert.equal(sql("SELECT count(*) FROM pg_stat_activity WHERE client_addr IS NOT NULL AND application_name = 'fake-api'"), "1", "one fake API connection before the run");
+  const signing = join(root, "app/compose.signing-override.yaml");
+  writeFileSync(signing, "services:\n  api:\n    environment:\n      RELEASE_SIGNING_ENABLED: \"true\"\n");
+  chmodSync(signing, 0o600);
+  const label = `${releaseFiles()},${signing}`;
+  writeFileSync(join(root, "config-files"), label);
+  startApi(label);
+  try {
+    let r = run("check");
+    assert.equal(r.status, 0, r.stdout);
+    assert.equal(r.get("api_compose_files"), "3");
+    assert.ok(!r.stdout.includes(root) && !r.stdout.includes("signing"), "no path in the output");
+    const callsBefore = composeCalls().length;
+    r = run("apply");
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.equal(r.get("result"), "PASS");
+    assert.equal(r.get("api_compose_files"), "3");
+    assert.equal(r.get("api_env_preserved"), "true");
+    assert.equal(apiUser(), "aicos_app");
+    assert.deepEqual(composeCalls().slice(callsBefore), [label], "recreated with the same three files, in order");
+    r = run("rollback");
+    assert.equal(r.status, 0, r.stdout);
+    assert.deepEqual(composeCalls().slice(-1), [label], "rollback keeps the override too");
+    assert.equal(apiUser(), "aicos");
+    assert.equal(role(), "false/false");
+    assert.equal(readFileSync(envFile, "utf8"), ENV_BASE);
+  } finally { rmSync(join(root, "config-files"), { force: true }); rmSync(signing, { force: true }); startApi(); }
+  sql(ROLLBACK.replace("SET LOCAL lock_timeout = '5s';", ""));
+});
+
+test("real PG: unsafe config_files labels are refused before any write", SKIP, () => {
+  const extra = join(root, "app/compose.extra.yaml");
+  const cases = [
+    ["wrong order", () => { writeFileSync(extra, "services: {}\n"); return `${root}/releases/${RELEASE}/compose.digest-override.yaml,${root}/releases/${RELEASE}/input/ENV/compose.prod.yaml`; }, "api-config-files-differ"],
+    ["one file only", () => `${root}/releases/${RELEASE}/input/ENV/compose.prod.yaml`, "api-config-files-count"],
+    ["empty entry", () => `${releaseFiles()},`, "api-config-files-unreadable"],
+    ["outside the root", () => `${releaseFiles()},${tmp}/outside.yaml`, "api-config-file-path"],
+    ["dot-dot", () => `${releaseFiles()},${root}/app/../app/compose.extra.yaml`, "api-config-file-path"],
+    ["missing file", () => `${releaseFiles()},${root}/app/compose.missing.yaml`, "api-config-file-not-root-owned"],
+    ["world-writable", () => { writeFileSync(extra, "services: {}\n"); chmodSync(extra, 0o666); return `${releaseFiles()},${extra}`; }, "api-config-file-not-root-owned"],
+    ["symlink", () => { rmSync(extra, { force: true }); writeFileSync(join(root, "app/real.yaml"), "services: {}\n"); chmodSync(join(root, "app/real.yaml"), 0o600); symlinkSync(join(root, "app/real.yaml"), extra); return `${releaseFiles()},${extra}`; }, "api-config-file-not-root-owned"],
+    ["newline in the label", () => `${releaseFiles()}\n${root}/app/compose.extra.yaml`, "api-config-files-unreadable"],
+    ["group-writable", () => { rmSync(extra, { force: true }); writeFileSync(extra, "services: {}\n"); chmodSync(extra, 0o620); return `${releaseFiles()},${extra}`; }, "api-config-file-not-root-owned"],
+    ["symlinked directory", () => { rmSync(extra, { force: true }); writeFileSync(extra, "services: {}\n"); chmodSync(extra, 0o600); if (!existsSync(join(root, "app2"))) symlinkSync(join(root, "app"), join(root, "app2")); return `${releaseFiles()},${root}/app2/compose.extra.yaml`; }, "api-config-file-not-real-path"],
+    ["nine files", () => `${releaseFiles()},${Array.from({ length: 7 }, (_, i) => `${root}/app/c${i}.yaml`).join(",")}`, "api-config-files-count"],
+    ["duplicate", () => `${releaseFiles()},${root}/releases/${RELEASE}/compose.digest-override.yaml`, "api-config-file-duplicate"],
+    ["override sets DATABASE_URL", () => { rmSync(extra, { force: true }); writeFileSync(extra, "services:\n  api:\n    environment:\n      DATABASE_URL: postgresql://aicos:x@postgres/aicos_prod\n"); chmodSync(extra, 0o600); return `${releaseFiles()},${extra}`; }, "api-override-sets-database-url"],
+  ];
+  try {
+    for (const [name, label, reason] of cases) {
+      writeFileSync(join(root, "config-files"), label());
+      const callsBefore = composeCalls().length;
+      const r = run("apply");
+      assert.equal(r.status, 10, name + "\n" + r.stdout);
+      assert.equal(r.get("not_run_reason"), reason, name);
+      assert.equal(composeCalls().length, callsBefore, name + ": no recreate");
+      assert.equal(role(), "false/false", name);
+      assert.equal(readFileSync(envFile, "utf8"), ENV_BASE, name);
+    }
+  } finally {
+    for (const f of ["config-files", "app/compose.extra.yaml", "app/real.yaml", "app2"]) rmSync(join(root, f), { force: true });
+  }
+});
+
+test("real PG: a different compose working_dir is refused before any write", SKIP, () => {
+  writeFileSync(join(root, "working-dir"), `${root}/app/ENV`);
+  try {
+    const r = run("check");
+    assert.equal(r.status, 10, r.stdout);
+    assert.equal(r.get("not_run_reason"), "api-working-dir-differs");
+  } finally { rmSync(join(root, "working-dir")); }
+});
+
+test("real PG: a recreate that loses another env setting (signing) is rolled back in the same run", SKIP, () => {
+  sql(MIGRATION.replace("SET LOCAL lock_timeout = '5s';", ""));
+  writeFileSync(join(root, "drop-signing"), "");
+  try {
+    const r = run("apply");
+    assert.equal(r.status, 20, r.stdout);
+    assert.equal(r.get("api_healthy"), "true");
+    assert.equal(r.get("api_env_preserved"), "false");
+    assert.equal(r.get("apply_failed_step"), "api-env-changed");
+    assert.equal(r.get("rolled_env_preserved"), "true");
+    assert.equal(r.get("auto_rolled_back"), "true");
+  } finally { rmSync(join(root, "drop-signing")); }
+  assert.equal(role(), "false/false");
+  assert.equal(readFileSync(envFile, "utf8"), ENV_BASE);
+  assert.equal(apiUser(), "aicos");
+  sql(ROLLBACK.replace("SET LOCAL lock_timeout = '5s';", ""));
+});
+
+test("real PG: a host .env changed since the api was created is refused before any write (config-hash)", SKIP, () => {
+  appendFileSync(envFile, "OTHER_SETTING=changed-by-hand\n");
+  try {
+    const r = run("apply");
+    assert.equal(r.status, 10, r.stdout);
+    assert.equal(r.get("not_run_reason"), "api-config-drift");
+    assert.equal(role(), "false/false");
+    const back = run("rollback"); // the way back is not blocked by drift: it only reports it
+    assert.equal(back.get("api_config_current"), "false");
+    assert.equal(back.get("not_run_reason"), "state-is-before");
   } finally { writeFileSync(envFile, ENV_BASE); }
+  const r = run("check");
+  assert.equal(r.get("api_config_current"), "true");
+});
+
+test("real PG: an api container replaced before the lock is taken stops the run before any write", SKIP, () => {
+  const copiesBefore = readdirSync(join(root, "app")).filter((f) => f.startsWith(".env.before-bra174-")).length;
+  writeFileSync(join(root, "change-id-on-lock"), "");
+  try {
+    const r = run("apply");
+    assert.equal(r.status, 10, r.stdout);
+    assert.equal(r.get("deploy_lock_held"), "true");
+    assert.equal(r.get("not_run_reason"), "api-changed-before-lock");
+  } finally { rmSync(join(root, "change-id-on-lock"), { force: true }); startApi(); }
+  assert.equal(role(), "false/false");
+  assert.equal(readFileSync(envFile, "utf8"), ENV_BASE);
+  assert.equal(readdirSync(join(root, "app")).filter((f) => f.startsWith(".env.before-bra174-")).length, copiesBefore, "no new copy");
 });
 
 test("real PG: SIGTERM after the role change (outer timeout) still rolls back to the owner connection", SKIP, async () => {
