@@ -340,18 +340,24 @@ describe("ENT-07 b transition: grant-signed deliveries while SOURCE_INTAKE_AUTH 
     });
   }
 
-  it("rollback: a switched sender keeps working when the flag goes back off", async () => {
-    process.env.TRIGGER_ORIGIN_GATE = "true";
-    process.env.SOURCE_INTAKE_AUTH = "true";
-    let r = await run(hook, delivery(slack.secret, "slack", "message"), 2);
-    expect(r.res.statusCode).toBe(200);
-    const on = started();
-    runCreate.mockClear();
-    delete process.env.SOURCE_INTAKE_AUTH;
-    r = await run(hook, delivery(slack.secret, "slack", "message"), 2);
-    expect(r.res.statusCode).toBe(200);
-    expect(started()).toEqual(on);
-  });
+  for (const offGate of [true, false]) {
+    it(`rollback (${offGate ? "SOURCE_INTAKE_AUTH" : "both flags"} off): a switched sender keeps the same runs`, async () => {
+      const SLACK_ONLY = { id: "p-slack-only", config: { webhookSource: "slack", webhookEvents: ["message"] } };
+      pipelineFindMany.mockResolvedValue([SLACK_ONLY, ISSUE_PIPE, GENERIC_PIPE]);
+      process.env.TRIGGER_ORIGIN_GATE = "true";
+      process.env.SOURCE_INTAKE_AUTH = "true";
+      let r = await run(hook, delivery(slack.secret, "slack", "message"), 2);
+      expect(r.res.statusCode).toBe(200);
+      const on = started();
+      expect(on).toEqual(["p-slack-only"]);
+      runCreate.mockClear();
+      delete process.env.SOURCE_INTAKE_AUTH;
+      if (!offGate) delete process.env.TRIGGER_ORIGIN_GATE;
+      r = await run(hook, delivery(slack.secret, "slack", "message"), 2);
+      expect(r.res.statusCode).toBe(200);
+      expect(started()).toEqual(on);
+    });
+  }
 });
 
 describe("ENT-07 intake grant admin routes", () => {
@@ -487,7 +493,7 @@ describe("ENT-07 template install", () => {
     expect(final.where).toEqual({ id: "company-1", tenantId: "tenant-1", updatedAt: T1 });
     expect(final.data.config.intakeSources.github.secret).toBeUndefined();
     expect(final.data.config.intakeSources.github.revokedAt).toBe(T1.toISOString());
-    expect(res.body.intakeSource).toEqual({ source: "github", header: "X-Webhook-Source", granted: true });
+    expect(res.body.intakeSource).toEqual({ source: "github", header: "X-Webhook-Source", granted: false });
   });
 
   it("no hint for a non-intake template or an email-capable channel OTO-09 refuses anyway", async () => {
@@ -517,6 +523,7 @@ describe("ENT-07 template install", () => {
     expect(write.where).toEqual({ id: "company-1", tenantId: "tenant-1", updatedAt: T1 });
     expect(write.data.config.intakeSources.github.secret).toBe(github.secret);
     expect(write.data.config.webhookSecret).toBe(res.body.webhookSecret);
-    expect(res.body.intakeSource).toEqual({ source: "github", header: "X-Webhook-Source", granted: false });
+    // The hint reads the fresh row it merged onto: the grant written meanwhile counts.
+    expect(res.body.intakeSource).toEqual({ source: "github", header: "X-Webhook-Source", granted: true });
   });
 });

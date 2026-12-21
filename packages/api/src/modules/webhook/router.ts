@@ -30,6 +30,7 @@ const webhookParamsSchema = z.object({
 });
 
 export const webhookRouter = Router();
+const NO_GRANT_KEY = crypto.randomBytes(32).toString("hex");
 // BR-P0-004: signature-verified provider ingress (per-company HMAC).
 
 // POST /hooks/:companySlug/:event — handle external webhooks.
@@ -159,7 +160,10 @@ webhookRouter.post(
       let sawConfiguredSecret = false;
       for (const candidate of candidates) {
         const grantSecret = namedSource ? activeSourceSecret(candidate.config, namedSource) : undefined;
-        if (grantSecret && signatureMatches(grantSecret)) {
+        // A named source always costs one HMAC, granted or not, so timing does not tell whether a
+        // grant exists (the dummy key is random per process and never verifies anything).
+        const grantMatches = namedSource ? signatureMatches(grantSecret ?? NO_GRANT_KEY) : false;
+        if (grantSecret && grantMatches) {
           company = candidate;
           verifiedSource = namedSource;
           break;
@@ -523,6 +527,7 @@ webhookTemplateRouter.post("/templates/:id/install", async (req, res, next) => {
     // ENT-07: merge onto a fresh read with a compare-and-set, so an install never writes back a
     // stale copy of intakeSources (which would resurrect a revoked grant or drop a new one).
     // ENT-07 b: always, since grants can now be written while SOURCE_INTAKE_AUTH is off.
+    let storedConfig: unknown = company.config;
     {
       let stored = false;
       for (let attempt = 0; attempt < 3 && !stored; attempt++) {
@@ -535,6 +540,7 @@ webhookTemplateRouter.post("/templates/:id/install", async (req, res, next) => {
           data: { config: { ...((fresh.config as Record<string, any>) ?? {}), webhookSecret } },
         });
         stored = written.count === 1;
+        if (stored) storedConfig = fresh.config;
       }
       if (!stored) throw new AppError(409, "Company changed concurrently, retry");
     }
@@ -559,7 +565,7 @@ webhookTemplateRouter.post("/templates/:id/install", async (req, res, next) => {
       );
       const refusedAsEmail = !verdict.allow && verdict.reason === "email_origin_unverified";
       if (source && more.length === 0 && !refusedAsEmail) {
-        intakeHint = { source, header: "X-Webhook-Source", granted: activeSourceSecret(company.config, source) !== undefined };
+        intakeHint = { source, header: "X-Webhook-Source", granted: activeSourceSecret(storedConfig, source) !== undefined };
       }
     }
 

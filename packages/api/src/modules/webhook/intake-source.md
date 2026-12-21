@@ -14,8 +14,11 @@ So that turning the flag on stops nothing and turning it off again breaks no sen
   with that source's active grant, then with the company `webhookSecret`. Signed with the
   company secret it behaves exactly as before (all pipelines, OTO-09 rules if the gate is on).
   Signed with the grant it is held to the ON rule already: it starts only that source's intake
-  pipelines (`decideIntake`), never a generic one, also with the OTO-09 gate off. An unknown
-  header value is still ignored while the flag is off (refused with 401 once on).
+  pipelines (`decideIntake`), never a generic one, also with the OTO-09 gate off (then without
+  the OTO-09 event check, like every delivery with the gate off). An unknown header value is
+  still ignored while the flag is off (refused with 401 once on). A known header value is
+  answered 401 when nothing verifies, also for a company without a `webhookSecret` (formerly
+  403 with the flag off), so neither status nor timing tells whether a grant exists.
 - A grant-verified delivery writes `intakeSource: <source>` on its `webhook.<event>` activity
   row (and on `webhook.origin_gate` when the gate is on), so a sender's switch can be read back
   before activation.
@@ -24,7 +27,9 @@ So that turning the flag on stops nothing and turning it off again breaks no sen
 
 What still differs between OFF and ON is only the company secret's reach: OFF, it still starts
 intake pipelines (legacy); ON, it no longer does. A sender that switched to its grant sees the
-same result either way.
+same result whether `SOURCE_INTAKE_AUTH` is on or off, as long as the OTO-09 gate stays as it is;
+turning the gate on also stops its undeclared events (OTO-09), which is why the gate goes on
+first (runbook step 2.5).
 
 ## Problem
 
@@ -107,6 +112,9 @@ template needs (none for templates OTO-09 refuses as email-capable).
 7. With the flags on, an intake pipeline whose sender still signs with the company secret
    stops (audited refusals); the transition above lets every sender switch first. Turning the
    flags on in production is the founder's activation step.
+10. Compare-and-set writes on `Company.updatedAt` (grant routes, template install, company
+   PATCH) rely on millisecond timestamps: two writes in the same millisecond could both pass.
+   Not seen in practice; a version column or one transaction would close it.
 9. While the flag is off, a grant holder can start its source's intake pipelines, which the
    company secret can start anyway; the grant is an admin-issued credential of the same
    company, so this widens nothing. A grant never reaches a generic pipeline.
