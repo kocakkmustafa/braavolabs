@@ -35,11 +35,26 @@ export async function bootstrapPairing() {
             OR (has_any_column_privilege(c.oid,'SELECT,INSERT,UPDATE') AND c.relname NOT IN
               ('users','activity_log','pairing_sessions','pairing_receipts','pairing_intents',
                'device_credentials','pairing_challenges','paired_approvals','paired_outbox',
-               'approvals','runs','pipelines','companies','company_members'))
+               'approvals','runs','pipelines','companies','company_members',
+               'watch_credentials','watch_decision_grants','watch_decisions'))
             OR (c.relname IN ('runs','pipelines','companies','company_members','paired_outbox')
               AND has_any_column_privilege(c.oid,'INSERT,UPDATE'))
             OR (c.relname = 'approvals' AND has_any_column_privilege(c.oid,'UPDATE'))
-            OR (c.relname = 'paired_approvals' AND has_any_column_privilege(c.oid,'INSERT'))))
+            OR (c.relname = 'paired_approvals' AND has_any_column_privilege(c.oid,'INSERT'))
+            OR (c.relname = 'watch_decisions' AND has_any_column_privilege(c.oid,'INSERT,UPDATE'))))
+        -- MOB-12: Watch keys and grants change only by a one-way revocation;
+        -- consumption and decisions are written by consume_watch_grant alone.
+        AND NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid IN ('watch_credentials'::regclass,
+            'watch_decision_grants'::regclass) AND attnum > 0
+          AND NOT attisdropped AND attname <> 'revoked_at'
+          AND has_column_privilege(attrelid,attnum,'UPDATE'))
+        AND (NOT ${process.env.WATCH_DECISIONS === "true"} OR (
+          has_function_privilege(to_regprocedure('public.consume_watch_grant(text,text,text,text,text)'), 'EXECUTE')
+          AND has_table_privilege('watch_credentials','SELECT,INSERT')
+          AND has_table_privilege('watch_decision_grants','SELECT,INSERT')
+          AND has_column_privilege('watch_credentials','revoked_at','UPDATE')
+          AND has_column_privilege('watch_decision_grants','revoked_at','UPDATE')
+          AND has_table_privilege('watch_decisions','SELECT')))
         AND NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid = 'approvals'::regclass AND attnum > 0
           AND NOT attisdropped AND attname NOT IN ('id','tenant_id','run_id','action_hash','expires_at','nonce','description','amount_usd','created_at')
           AND has_column_privilege(attrelid,attnum,'INSERT'))

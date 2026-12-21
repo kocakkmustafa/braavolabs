@@ -100,6 +100,7 @@ import { initHoldSettlement, stopHoldSettlement } from "./lib/hold-settlement";
 import "./modules/agent/registry";
 
 import { capturePairingHandle } from "./modules/device-pairing/handle";
+import { watchDecisionRouter } from "./modules/device-pairing/watch-router";
 import { configurePairedApprovals } from "./modules/approval/paired-approval";
 import { configurePairedSender } from "./lib/paired-sender";
 import { bootstrapPairing } from "./lib/pairing-bootstrap";
@@ -303,6 +304,8 @@ api.use("/jobs", jobsRouter);
 // takeover" surface for the CLI/panel.
 api.use("/handoffs", handoffRouter);
 api.use("/approvals", approvalRouter);
+// BRA-435 MOB-12: Watch keys, single-use grants and decisions (phone side). 404 while WATCH_DECISIONS is off.
+api.use("/watch-decisions/v1", watchDecisionRouter());
 api.use("/approval-frames/v1", approvalFrameRouter()); // BIL-05: 404 unless APPROVAL_FRAMES (OFF)
 // BRA-532 (SOH-11): trusted document selection bridge, 404 while KNOWLEDGE_SELECTION is off.
 api.use("/memory", knowledgeSelectionHttpRouter());

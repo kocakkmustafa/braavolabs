@@ -1,0 +1,130 @@
+import { randomUUID } from "node:crypto";
+import { PrismaClient } from "@prisma/client";
+import { expect, it } from "vitest";
+import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant } from "./db-harness";
+
+bindEnvToTestDb();
+const pairingUrl = process.env.TEST_PAIRING_DATABASE_URL;
+
+// MOB-12: Watch enrolment, single-use grant, ES256 decision and receipt on the
+// schema batch 2 tables, run as the real restricted pairing executor
+// (aicos_pairing login, tenant bound per transaction as pairing-bootstrap does).
+// Pairing facts are seeded as the owner with triggers off; nothing else is faked.
+it.skipIf(!hasTestDb || !pairingUrl)("MOB-12: Watch key, single-use grant, verified decision, receipt", async () => {
+  const {
+    enrollWatchKey, issueWatchGrant, decideWithWatch, readWatchReceipt, revokeWatchKey, watchInput,
+  } = await import("../../modules/device-pairing/watch-decision");
+  const db = makeClient();
+  const pairing = new PrismaClient({ datasources: { db: { url: pairingUrl } } });
+  const tenants: string[] = [];
+  try {
+    const seed = await seedTenant(db, "mob12");
+    tenants.push(seed.tenantId);
+    const tenantId = seed.tenantId;
+    const userId = randomUUID();
+    await db.user.create({ data: { id: userId, tenantId, role: "OWNER", email: `${userId}@example.invalid`, emailVerifiedAt: new Date() } });
+    const runId = await seedRun(db, seed, "WAITING_APPROVAL", "NEEDS_APPROVAL");
+    const ownerSession = "ps-o-" + randomUUID();
+    const phoneSession = "ps-f-" + randomUUID();
+    const otherPhone = "ps-f-" + randomUUID();
+    const hex = (n: string) => "04" + n.repeat(128);
+    const phoneKey = hex("3");
+    const approvalId = "p16_" + randomUUID();
+    const actionHash = "v1:" + "e".repeat(64);
+    await db.$transaction([
+      db.$executeRawUnsafe("SET LOCAL session_replication_role = replica"),
+      db.$executeRaw`INSERT INTO pairing_sessions (id, tenant_id, user_id, side, authenticated_at, expires_at) VALUES
+        (${ownerSession}, ${tenantId}, ${userId}, 'owner', now() - interval '1 minute', now() + interval '1 hour'),
+        (${phoneSession}, ${tenantId}, ${userId}, 'phone', now() - interval '1 minute', now() + interval '1 hour'),
+        (${otherPhone}, ${tenantId}, ${userId}, 'phone', now() - interval '1 minute', now() + interval '1 hour')`,
+      db.$executeRaw`INSERT INTO device_credentials (public_key, tenant_id, user_id, session_id, phone_session, challenge_hash,
+        device_id, key_id, authorized_at, valid_until, enrolled_at, delegation_id)
+        VALUES (${phoneKey}, ${tenantId}, ${userId}, ${ownerSession}, ${phoneSession}, ${"2".repeat(64)}, 'phone:a', 'key:a',
+        now() - interval '1 minute', now(), now() - interval '1 minute', ${"1".repeat(64)})`,
+      db.$executeRaw`INSERT INTO approvals (id, run_id, description, tenant_id, action_hash, nonce, expires_at)
+        VALUES (${approvalId}, ${runId}, 'watch me', ${tenantId}, ${actionHash}, 'nonce-w', (now() + interval '10 minutes') AT TIME ZONE 'UTC')`,
+      db.$executeRaw`INSERT INTO paired_approvals (approval_id, tenant_id, company_id, pipeline_id, run_id, recipient_user_id,
+        owner_session_id, phone_session_id, public_key, surface, relay_session_id, local_action_id, local_task_id, action_hash,
+        expires_at, claimed_at)
+        VALUES (${approvalId}, ${tenantId}, ${seed.companyId}, ${seed.pipelineId}, ${runId}, ${userId}, ${ownerSession},
+        ${phoneSession}, ${phoneKey}, 'cli', 'relay-1', 'action-1', 'task-1', ${actionHash}, now() + interval '10 minutes', now())`,
+    ]);
+
+    // The executor transaction, tenant bound exactly as pairing-bootstrap does it.
+    const transaction = (<T,>(action: (tx: Parameters<Parameters<typeof pairing.$transaction>[0]>[0]) => Promise<T>) =>
+      pairing.$transaction(async tx => {
+        const [bound] = await tx.$queryRaw<{ ok: boolean }[]>`
+          SELECT current_user = 'aicos_pairing' AND set_config('app.tenant_id', ${tenantId}, true) = ${tenantId} AS ok`;
+        if (!bound?.ok) throw new Error("not the pairing executor");
+        return action(tx);
+      })) as never;
+    const actor = { tenantId, userId, sessionId: phoneSession };
+    const stranger = { tenantId, userId, sessionId: otherPhone };
+
+    const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+    const watchKey = Buffer.from(await crypto.subtle.exportKey("raw", pair.publicKey)).toString("hex");
+    const otherPair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+    const sign = async (key: CryptoKeyPair, input: string) => Buffer.from(await crypto.subtle.sign(
+      { name: "ECDSA", hash: "SHA-256" }, key.privateKey, new TextEncoder().encode(input))).toString("base64url");
+    const watchDeviceId = "watch:" + "a".repeat(32);
+    const watchKeyId = "wkey:" + "a".repeat(32);
+    const enrol = { publicKey: watchKey, phonePublicKey: phoneKey, watchDeviceId, watchKeyId, validForSec: 7 * 24 * 3600 };
+
+    // Enrolment: only through this phone session's own phone key; a phone key is never a Watch key.
+    expect(await enrollWatchKey(transaction, stranger, enrol)).toBeNull();
+    expect(await enrollWatchKey(transaction, actor, { ...enrol, publicKey: phoneKey })).toBeNull();
+    expect(await enrollWatchKey(transaction, actor, { ...enrol, publicKey: hex("7") })).toBeNull(); // not a curve point
+    const enrolled = await enrollWatchKey(transaction, actor, enrol);
+    expect(enrolled).toMatchObject({ watchDeviceId, watchKeyId });
+    expect(await enrollWatchKey(transaction, actor, enrol)).toBeNull(); // same key again
+
+    // Grants: one live per approval and Watch; a new one revokes the old.
+    expect(await issueWatchGrant(transaction, stranger, { approvalId, watchKeyId })).toBeNull();
+    const first = await issueWatchGrant(transaction, actor, { approvalId, watchKeyId });
+    const grant = await issueWatchGrant(transaction, actor, { approvalId, watchKeyId });
+    expect(grant).toMatchObject({ approvalId, tenantId, userId, watchDeviceId, watchKeyId, actionHash });
+    expect(Object.keys(grant!).sort()).toEqual(
+      ["actionHash", "approvalId", "expiresAtMs", "grantId", "nonce", "tenantId", "userId", "watchDeviceId", "watchKeyId"]);
+    expect(grant!.expiresAtMs - Date.now()).toBeLessThanOrEqual(120_000);
+    const old = await db.watchDecisionGrant.findUniqueOrThrow({ where: { grantId: first!.grantId } });
+    expect(old.revokedAt).not.toBeNull();
+
+    const envelope = async (g: typeof grant, choice: "APPROVED" | "REJECTED", key = pair, signed = choice) => ({
+      protocol: "braavo.watch-decision", version: 1, algorithm: "ES256",
+      payload: { ...g!, decision: choice },
+      signature: await sign(key, watchInput(g!, signed)),
+    });
+    // Refused: a revoked grant, another key's signature, a signature over the other decision, a tampered nonce, another phone session.
+    expect(await decideWithWatch(transaction, actor, { approvalId, envelope: await envelope(first, "APPROVED") })).toBeNull();
+    expect(await decideWithWatch(transaction, actor, { approvalId, envelope: await envelope(grant, "APPROVED", otherPair) })).toBeNull();
+    expect(await decideWithWatch(transaction, actor, { approvalId, envelope: await envelope(grant, "APPROVED", pair, "REJECTED") })).toBeNull();
+    const tampered = await envelope(grant, "APPROVED");
+    tampered.payload.nonce = "x".repeat(32);
+    expect(await decideWithWatch(transaction, actor, { approvalId, envelope: tampered })).toBeNull();
+    const good = await envelope(grant, "APPROVED");
+    expect(await decideWithWatch(transaction, stranger, { approvalId, envelope: good })).toBeNull();
+
+    // Accepted once: the receipt is the recorded Watch decision, not an applied approval.
+    const receipt = await decideWithWatch(transaction, actor, { approvalId, envelope: good });
+    expect(receipt).toMatchObject({ grantId: grant!.grantId, approvalId, actionHash, watchKeyId, decision: "APPROVED", committed: false });
+    expect(receipt!.receiptId).toMatch(/^wr1_[0-9a-f-]{36}$/);
+    expect(receipt!.decidedAtMs).toBeLessThan(grant!.expiresAtMs);
+    expect(await decideWithWatch(transaction, actor, { approvalId, envelope: good })).toBeNull(); // replay
+    expect(await readWatchReceipt(transaction, actor, { approvalId })).toEqual(receipt);
+    expect(await readWatchReceipt(transaction, stranger, { approvalId })).toBeNull();
+    // One Watch decision per approval: no further grant.
+    expect(await issueWatchGrant(transaction, actor, { approvalId, watchKeyId })).toBeNull();
+    // The approval itself is untouched (no definer applies a Watch decision yet).
+    const approval = await db.approval.findUniqueOrThrow({ where: { id: approvalId } });
+    expect(approval).toMatchObject({ status: "PENDING", decidedAt: null });
+
+    // Revocation is one way and only through the enrolling phone session.
+    expect(await revokeWatchKey(transaction, stranger, { watchKeyId, confirmed: true })).toBeNull();
+    expect(await revokeWatchKey(transaction, actor, { watchKeyId, confirmed: true })).toEqual({ revoked: true });
+    expect(await revokeWatchKey(transaction, actor, { watchKeyId, confirmed: true })).toBeNull();
+  } finally {
+    await dropTenants(db, tenants);
+    await db.$disconnect();
+    await pairing.$disconnect();
+  }
+});
