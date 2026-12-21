@@ -46,6 +46,11 @@ describe.skipIf(!hasTestDb)("conversation usage", () => {
       // An unknown price leaves the call open rather than guessing.
       const d = await rec.open("OPENAI", "no-such-model-x");
       await rec.settle(d, { model: "no-such-model-x", inputTokens: 1, outputTokens: 1 });
+      // Missing usage (0/0 from the client) is unknown, not free: stays open.
+      const e = await rec.open("ANTHROPIC", MODEL);
+      await rec.settle(e, { model: MODEL, inputTokens: 0, outputTokens: 0 });
+      expect((await db.conversationCall.findFirst({ where: { tenantId, callId: e } }))?.state).toBe("open");
+      await rec.settle(e, { model: MODEL, inputTokens: 40, outputTokens: 4 });
 
       // Close (idempotent); no new call afterwards, no new binding.
       expect(await closeConversation(actor, id)).toEqual({ id, closed: true });
@@ -53,6 +58,8 @@ describe.skipIf(!hasTestDb)("conversation usage", () => {
       await expect(rec.open("ANTHROPIC", MODEL)).rejects.toMatchObject({ statusCode: 409 });
       await expect(bindConversation(actor, id)).rejects.toMatchObject({ statusCode: 409 });
       expect(await usage()).toMatchObject({ status: "unknown", reason: "call-open", openCalls: 2 });
+      expect((await db.activityLog.findMany({ where: { tenantId, resource: "conversation", resourceId: id }, orderBy: { createdAt: "asc" } }))
+        .map(l => [l.actor, l.action])).toEqual([[userId, "conversation.open"], [userId, "conversation.close"]]);
 
       // The late answer of b settles after the close and is counted once.
       await rec.settle(b, { model: MODEL, inputTokens: 50, outputTokens: 10 });
@@ -62,10 +69,11 @@ describe.skipIf(!hasTestDb)("conversation usage", () => {
         data: { state: "settled", actualMicros: 7n, closedAt: new Date() } });
       expect(await usage()).toEqual({
         version: "conversation-usage.v1", conversationId: id, closed: true, status: "matched", final: true, openCalls: 0,
-        totalMicroUsd: (price(100, 20) + price(50, 10) + 7n).toString(), calls: 3, cancelled: 1, tokens: null,
+        totalMicroUsd: (price(100, 20) + price(50, 10) + price(40, 4) + 7n).toString(), calls: 4, cancelled: 1, tokens: null,
       });
       const rows = await db.conversationCall.findMany({ where: { tenantId, conversationId: id }, orderBy: { createdAt: "asc" } });
-      expect(rows.map(r => [r.callId, r.state, r.inputTokens])).toEqual([[a, "settled", 100n], [b, "settled", 50n], [c, "cancelled", null], [d, "settled", null]]);
+      expect(rows.map(r => [r.callId, r.state, r.inputTokens])).toEqual([[a, "settled", 100n], [b, "settled", 50n], [c, "cancelled", null],
+        [d, "settled", null], [e, "settled", 40n]]);
 
       // Local endpoints leave no record.
       expect(await conversationRecorder(tenantId, id).open("OLLAMA", "llama3")).toBeNull();
@@ -78,11 +86,15 @@ describe.skipIf(!hasTestDb)("conversation usage", () => {
       await expect(bindConversation(actor, "not-a-uuid")).rejects.toMatchObject({ statusCode: 404 });
       // A recorder bound to another tenant cannot write into this conversation.
       await expect(conversationRecorder(other.tenantId, id).open("ANTHROPIC", MODEL)).rejects.toThrow();
+      // Open conversations per user are bounded.
+      const { OPEN_CONVERSATION_CAP } = await import("../conversation-usage");
+      for (let i = 0; i < OPEN_CONVERSATION_CAP; i++) await openConversation(strangerActor);
+      await expect(openConversation(strangerActor)).rejects.toMatchObject({ statusCode: 409 });
       // A user of another tenant cannot own a conversation here.
       await expect(openConversation({ tenantId, userId: randomUUID() })).rejects.toThrow();
     } finally {
       await dropTenants(db, [tenantId, other.tenantId]);
       await db.$disconnect();
     }
-  }, 30_000);
+  }, 90_000);
 });

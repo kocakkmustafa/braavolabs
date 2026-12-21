@@ -155,9 +155,11 @@ const cascadeSchema = z.object({
   confidenceThreshold: z.number().min(0).max(1).optional(),
   secondOpinion: z.boolean().optional(),
   budgetUsdCap: z.number().min(0).max(10).optional(),
-  // EK1-04 b: server-issued id from POST /conversations; ignored while the flags are OFF.
-  conversationId: z.string().uuid().optional(),
 });
+
+// EK1-04 b: a server-issued id from POST /conversations. The field exists only
+// while the flags are ON, so with them OFF both cascade bodies parse exactly as before.
+const conversationField = { conversationId: z.string().uuid().optional() };
 
 /** Each provider attempt of this request is recorded under the conversation (flags ON, id given). */
 async function conversationCalls(auth: { tenantId: string; userId: string }, conversationId?: string) {
@@ -167,7 +169,8 @@ async function conversationCalls(auth: { tenantId: string; userId: string }, con
 
 researchRouter.post("/cascade", cascadeLimiter, async (req, res, next) => {
   try {
-    const body = cascadeSchema.parse(req.body);
+    const body: z.infer<typeof cascadeSchema> & { conversationId?: string } =
+      (conversationUsageEnabled() ? cascadeSchema.extend(conversationField) : cascadeSchema).parse(req.body);
     const calls = await conversationCalls(req.auth!, body.conversationId);
     const result = await withTeamActor(req.auth!, body.companyId, () => runTenantCascade(req.auth!.tenantId, body.prompt, {
       confidenceThreshold: body.confidenceThreshold,
@@ -200,7 +203,8 @@ const selectedCascadeSchema = cascadeSchema.extend({
 
 researchRouter.post("/cascade/selected", cascadeLimiter, async (req, res, next) => {
   try {
-    const body = selectedCascadeSchema.parse(req.body);
+    const body: z.infer<typeof selectedCascadeSchema> & { conversationId?: string } =
+      (conversationUsageEnabled() ? selectedCascadeSchema.extend(conversationField) : selectedCascadeSchema).parse(req.body);
     const calls = await conversationCalls(req.auth!, body.conversationId);
     const result = await withTeamActor(req.auth!, body.companyId, () => runTenantSelectedCascade(req.auth!.tenantId, body.prompt, body.selection, {
       confidenceThreshold: body.confidenceThreshold,
@@ -233,14 +237,22 @@ researchRouter.post("/conversations", conversationsOn, conversationLimiter, asyn
   } catch (err) { next(err); }
 });
 
-researchRouter.post("/conversations/:id/close", conversationsOn, async (req, res, next) => {
+// Close and usage are cheap owner-scoped reads/writes; a generous bucket of their own.
+const conversationReadLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  maxRequests: 600,
+  keyPrefix: "rl:research:conversation-read",
+  identify: req => req.auth ? `${req.auth.tenantId}:${req.auth.userId}` : undefined,
+});
+
+researchRouter.post("/conversations/:id/close", conversationsOn, conversationReadLimiter, async (req, res, next) => {
   try {
     res.set("Cache-Control", "private, no-store");
     res.json(await closeConversation(req.auth!, String(req.params.id)));
   } catch (err) { next(err); }
 });
 
-researchRouter.get("/conversations/:id/usage", conversationsOn, async (req, res, next) => {
+researchRouter.get("/conversations/:id/usage", conversationsOn, conversationReadLimiter, async (req, res, next) => {
   try {
     const usage = await readConversationUsage(req.auth!, String(req.params.id));
     if (!usage) throw new AppError(404, "Conversation not found");

@@ -13,9 +13,12 @@ is ignored, so nothing changes. Synthetic providers only in tests.
 
 - `POST /research/conversations` (body `{}`) opens a conversation owned by the
   caller: `201 {id}`. The id is server-issued; the client only echoes it.
-  60 per hour per user.
+  60 per hour per user, at most 50 open conversations per user (409 beyond;
+  approximate under concurrent opens). Open and close are written to
+  `activity_log` (`conversation.open`, `conversation.close`).
 - `POST /research/cascade` and `/cascade/selected` take an optional
-  `conversationId`. The conversation must be the caller's and open, else 404 /
+  `conversationId` (only while the flags are ON; OFF, both bodies parse exactly
+  as before). The conversation must be the caller's and open, else 404 /
   409 before any provider call. Without it, nothing is recorded (older clients).
 - `POST /research/conversations/:id/close` closes it once at database time;
   repeating it answers the same. No call can open on a closed conversation
@@ -38,7 +41,10 @@ is ignored, so nothing changes. Synthetic providers only in tests.
   included. If the row cannot be written, the request fails before the send.
 - After the answer the row is settled once, priced by `settledMicros` (the same
   base list price the governed path uses for settled receipts) from the
-  provider-reported tokens of the model that actually served. It is settled
+  provider-reported tokens of the model the attempt ran (`aiConfigOverride`
+  pins it; there is no failover on this path). Zero input tokens means the
+  provider reported no usage (the client fills 0/0): the row stays open, never
+  a free call. It is settled
   before any later check can fail the request, since the provider has already
   charged.
 - A repeated or late settlement matches no open row and changes nothing
@@ -54,15 +60,23 @@ is ignored, so nothing changes. Synthetic providers only in tests.
   are logged and never fail the response (a failure there would invite a
   client retry, a second real call).
 - Local endpoints (Ollama, LM Studio, custom) leave no record, as in the run
-  totals.
+  totals. A CUSTOM endpoint can be a paid remote API: those calls are not in the
+  total (known gap, same as runs).
 
 ## Not covered (remaining)
 
 - No #731 ledger posting: chat calls are ungoverned (no run, no hold), so the
   conversation total is the call table itself, not matched against a second
   record. Run-less holds (MAL-01 request 2) would add that; not this item.
-- A row left open (unknown price, or a failure after the send) keeps the
-  conversation `call-open` until an operator closes it; there is no sweep.
+- A row left open (unknown price, missing usage, or a failure that is not a
+  proven pre-send refusal, e.g. a team-policy denial or an unsupported effort,
+  which may also come on a transport retry after a send) keeps the conversation
+  `call-open` until an operator closes it; there is no sweep.
+- With the spend cap OFF one attempt can be several wire requests (transport
+  retries on 429/5xx); only the answered request's tokens are settled. Failed
+  requests are normally not billed; with the cap ON there is exactly one.
+- The total covers only requests that carried the `conversationId`; it is a
+  conversation record, not a cap or billing source.
 - Clients (mobile, desktop, CLI) do not open conversations or show the usage yet.
 - No provider-side readback: amounts are our list price over reported tokens
   (founder test with a real key).
