@@ -75,37 +75,56 @@ describe.skipIf(!hasTestDb)("site permission route (db)", () => {
       const { tenantId: _t, userId: _u, companyId: _c, agentId: _a, runId: _r, planVersion: _p, ...revisions } = principal;
       const authority = { ...context, ...revisions, toolName: "browser.read", origin: "https://example.org",
         mode: "auto", baseline: "inherit", restriction: "inherit", costMicros: 0, thresholdMicros: 1 };
-      const selection = { duration: "task", surface: "desktop", actionHash: "v1:" + "1".repeat(64), expiresAt: Date.now() + 60000 };
-      const stamp = buildApprovalStamp(permissionAction({ ...actor, ...authority }, selection));
-      const { id } = await db.approval.create({ data: { ...stamp, runId, type: "INPUT", status: "APPROVED",
-        description: "Synthetic permission", decidedBy: userId, decidedAt: new Date(),
-        decidedChannel: "desktop", decidedClientId: "client-1" } });
-      expect(await runWithTenant(tenantId, () => tenantTx(tx => claimPermission(tx, { ...actor, ...authority }, selection, id)))).toBe(true);
+      const claimTask = async () => {
+        const selection = { duration: "task", surface: "desktop", actionHash: "v1:" + randomUUID().replace(/-/g, "").padEnd(64, "0"),
+          expiresAt: Date.now() + 60000 };
+        const stamp = buildApprovalStamp(permissionAction({ ...actor, ...authority }, selection));
+        const { id } = await db.approval.create({ data: { ...stamp, runId, type: "INPUT", status: "APPROVED",
+          description: "Synthetic permission", decidedBy: userId, decidedAt: new Date(),
+          decidedChannel: "desktop", decidedClientId: "client-1" } });
+        expect(await runWithTenant(tenantId, () => tenantTx(tx => claimPermission(tx, { ...actor, ...authority }, selection, id)))).toBe(true);
+        return { id, selection, actionHash: stamp.actionHash };
+      };
+      const first = await claimTask();
+      const second = await claimTask();
+      const id = first.id;
 
       const after = await call("/list", {});
-      expect(after.body.entries).toEqual([{ decisionId: id, duration: "task", surface: "desktop",
-        expiresAt: selection.expiresAt, verified: true, origin: "https://example.org", toolName: "browser.read",
-        companyId, agentId, runId }]);
+      const { companyId: _c2, agentId: _a2, toolName: _t2, origin: _o2, ...stored } = authority;
+      expect(after.body.entries.find((e: { decisionId: string }) => e.decisionId === id)).toEqual({ decisionId: id,
+        duration: "task", surface: "desktop", expiresAt: first.selection.expiresAt, verified: true, origin: "https://example.org",
+        toolName: "browser.read", companyId, agentId, runId, check: { ...stored, runId, actionHash: first.actionHash } });
+      expect(after.body.entries).toHaveLength(2);
       expect((await call("/list", {}, other)).body.entries).toEqual([]);
 
-      expect((await call("/check", { decisionId: id, authority })).body).toEqual({ allowed: true, policyRevision });
+      // The listed check binding is exactly what /check needs.
+      const entry = after.body.entries.find((e: { decisionId: string }) => e.decisionId === id);
+      const { actionHash: _h, ...echo } = entry.check;
+      const checked = { companyId, agentId, toolName: "browser.read", origin: "https://example.org", ...echo };
+      expect((await call("/check", { decisionId: id, authority: checked })).body).toEqual({ allowed: true, policyRevision });
       // Identity comes from the token: the other user cannot use the grant.
-      expect((await call("/check", { decisionId: id, authority }, other)).body.allowed).toBe(false);
-      expect((await call("/check", { decisionId: id, authority: { ...authority, policyRevision: "999999" } })).body.allowed).toBe(false);
+      expect((await call("/check", { decisionId: id, authority: checked }, other)).body.allowed).toBe(false);
+      expect((await call("/check", { decisionId: id, authority: { ...checked, policyRevision: "999999" } })).body.allowed).toBe(false);
 
-      // An authority change moves the tenant epoch: the old revisions no longer check.
-      await db.agent.update({ where: { id: agentId }, data: { autonomy: "SUPERVISED" } });
-      const moved = await call("/check", { decisionId: id, authority });
-      expect(moved.body.allowed).toBe(false);
+      // Owner-only revoke, audited; its effect alone (epoch unchanged) refuses the next check.
+      expect((await call("/revoke", { decisionId: second.id }, other)).body.revoked).toBe(false);
+      expect((await call("/check", { decisionId: second.id, authority: checked })).body.allowed).toBe(true);
+      expect((await call("/revoke", { decisionId: second.id })).body).toEqual({ revoked: true, policyRevision });
+      expect((await call("/revoke", { decisionId: second.id })).body.revoked).toBe(false);
+      expect((await call("/check", { decisionId: second.id, authority: checked })).body.allowed).toBe(false);
+      expect((await call("/check", { decisionId: id, authority: checked })).body.allowed).toBe(true);
+      expect((await call("/list", {})).body.entries.map((e: { decisionId: string }) => e.decisionId)).toEqual([id]);
+      expect(await db.activityLog.count({ where: { tenantId, actor: userId, action: "site_permission.revoke", resourceId: second.id } })).toBe(1);
+
+      // An epoch-only change (another member joins; this user's role snapshot is unchanged) moves the tenant
+      // epoch. Grants are bound to the epoch they were decided under: re-listing does not revive them (fail closed).
+      await db.companyMember.create({ data: { tenantId, userId: other, companyId } });
+      const moved = await call("/list", { context });
+      expect(moved.body.principal.authorizationRevision).toBe(principal.authorizationRevision);
       expect(BigInt(moved.body.policyRevision)).toBeGreaterThan(BigInt(policyRevision));
+      expect((await call("/check", { decisionId: id, authority: checked })).body.allowed).toBe(false);
+      expect((await call("/check", { decisionId: id, authority: { ...checked, policyRevision: moved.body.policyRevision } })).body.allowed).toBe(false);
       expect(await runWithTenant(tenantId, () => tenantTx(tx => currentPolicyRevision(tx, tenantId)))).toBe(moved.body.policyRevision);
-
-      // Owner-only revoke, audited; a revoked row is gone from the list.
-      expect((await call("/revoke", { decisionId: id }, other)).body.revoked).toBe(false);
-      expect((await call("/revoke", { decisionId: id })).body).toEqual({ revoked: true, policyRevision: moved.body.policyRevision });
-      expect((await call("/revoke", { decisionId: id })).body.revoked).toBe(false);
-      expect((await call("/list", {})).body.entries).toEqual([]);
-      expect(await db.activityLog.count({ where: { tenantId, actor: userId, action: "site_permission.revoke", resourceId: id } })).toBe(1);
     } finally {
       await new Promise<void>(r => server.close(() => r()));
       await dropTenants(db, [tenantId]);

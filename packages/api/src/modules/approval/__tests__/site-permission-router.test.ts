@@ -11,7 +11,7 @@ import type { Server } from "node:http";
 
 const m = vi.hoisted(() => ({
   executor: true, exact: true,
-  list: vi.fn(), check: vi.fn(), revoke: vi.fn(), epoch: vi.fn(), observe: vi.fn(), user: vi.fn(), audit: vi.fn(),
+  list: vi.fn(), approvals: vi.fn(), check: vi.fn(), revoke: vi.fn(), epoch: vi.fn(), observe: vi.fn(), user: vi.fn(), audit: vi.fn(),
 }));
 vi.mock("../../../middleware/auth", async () => {
   const { runWithTenant } = await import("../../../lib/tenant-context");
@@ -30,14 +30,15 @@ vi.mock("../../run/executor-dispatch", () => ({ executorContractEnabled: () => m
 vi.mock("../exact-action", () => ({ isExactActionApprovalEnabled: () => m.exact }));
 vi.mock("../../../lib/db", () => ({
   tenantTx: (fn: (tx: unknown) => unknown) => Promise.resolve().then(() => fn({
-    user: { findFirst: m.user }, activityLog: { create: m.audit },
+    user: { findFirst: m.user }, approval: { findMany: m.approvals }, activityLog: { create: m.audit },
   })),
 }));
 vi.mock("../site-inventory", () => ({ listSitePermissions: m.list }));
 vi.mock("../scoped-policy", async (orig) => {
   const real = await orig<typeof import("../scoped-policy")>();
   return {
-    permissionAuthority: real.permissionAuthority,
+    permissionAuthority: real.permissionAuthority, permissionChoice: real.permissionChoice,
+    PERMISSION_RECORD: real.PERMISSION_RECORD,
     checkPermission: m.check, revokePermission: m.revoke,
     currentPolicyRevision: m.epoch, observePermissionRole: m.observe,
   };
@@ -68,7 +69,7 @@ afterAll(() => new Promise<void>(r => server.close(() => r())));
 beforeEach(() => {
   m.executor = true;
   m.exact = true;
-  for (const f of [m.list, m.check, m.revoke, m.epoch, m.observe, m.user, m.audit]) f.mockReset();
+  for (const f of [m.list, m.approvals, m.check, m.revoke, m.epoch, m.observe, m.user, m.audit]) f.mockReset();
   m.epoch.mockResolvedValue("7");
 });
 
@@ -93,6 +94,9 @@ describe("site permission router", () => {
     expect((await call("/list", { tenantId: "other" })).status).toBe(400);
     expect((await call("/revoke", { decisionId: "d1", userId: "other" })).status).toBe(400);
     expect((await call("/check", { decisionId: "d1", authority: { ...authority, tenantId: "other" } })).status).toBe(400);
+    expect((await call("/check", { decisionId: "d1", authority: { ...authority, actionHash: "v1:" + "1".repeat(64) } })).status).toBe(400);
+    // A body is required (send {} for an empty list request).
+    expect((await fetch(base + "/list", { method: "POST", headers: auth })).status).toBe(415);
     expect(m.list).not.toHaveBeenCalled();
     expect(m.check).not.toHaveBeenCalled();
   });
@@ -108,6 +112,30 @@ describe("site permission router", () => {
     expect(m.list).toHaveBeenCalledWith(expect.anything(), { tenantId: T, userId: U }, { after: "d0" });
     expect(m.epoch).toHaveBeenCalledWith(expect.anything(), T);
     expect(m.observe).not.toHaveBeenCalled();
+    expect(m.approvals).not.toHaveBeenCalled();
+  });
+
+  it("returns the stored check binding of a verified entry from its own decision record", async () => {
+    const entry = { decisionId: "d1", duration: "task", surface: "desktop", expiresAt: new Date(5000), verified: true,
+      origin: "https://example.com", toolName: "browser.read", companyId: "co-1", agentId: "ag-1", runId: "run-1" };
+    const gone = { ...entry, decisionId: "d2", duration: "always", runId: null };
+    m.list.mockResolvedValue({ entries: [entry, gone], truncated: false, next: null });
+    const actionHash = "v1:" + "a".repeat(64);
+    m.approvals.mockResolvedValue([
+      { id: "d1", actionHash, metadata: { scopedPermission: { authority: { ...authority, tenantId: T, userId: U },
+        choice: { duration: "task", surface: "desktop", actionHash: "v1:" + "1".repeat(64), expiresAt: 5000 } } } },
+    ]);
+    const { entries } = await (await call("/list", {})).json();
+    const { companyId: _c, agentId: _a, toolName: _t, origin: _o, ...stored } = authority;
+    expect(entries[0].check).toEqual({ ...stored, actionHash });
+    expect(entries[1].check).toBeNull();
+    expect(m.approvals).toHaveBeenCalledWith({ where: { tenantId: T, decidedBy: U, id: { in: ["d1", "d2"] } },
+      select: { id: true, actionHash: true, metadata: true } });
+    // A record naming another user is never echoed.
+    m.approvals.mockResolvedValue([{ id: "d1", actionHash, metadata: { scopedPermission: {
+      authority: { ...authority, tenantId: T, userId: "other" }, choice: { duration: "task", surface: "desktop",
+        actionHash: "v1:" + "1".repeat(64), expiresAt: 5000 } } } }]);
+    expect((await (await call("/list", {})).json()).entries[0].check).toBeNull();
   });
 
   it("returns the current principal (role and revisions) for a run context", async () => {
@@ -119,6 +147,8 @@ describe("site permission router", () => {
       authorizationRevision: "rev-x", policyRevision: "7" });
     expect(m.observe).toHaveBeenCalledWith(expect.anything(), { tenantId: T, userId: U, ...ctx });
     expect(m.user).toHaveBeenCalledWith({ where: { tenantId: T, id: U }, select: { role: true } });
+    // Lock order: authority rows before the epoch row (no deadlock with writers).
+    expect(m.observe.mock.invocationCallOrder[0]).toBeLessThan(m.epoch.mock.invocationCallOrder[0]!);
     m.observe.mockResolvedValue(null);
     expect((await (await call("/list", { context: ctx })).json()).principal).toBeNull();
   });

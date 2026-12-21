@@ -16,9 +16,10 @@ import { rateLimit } from "../../middleware/rateLimit";
 import { executorContractEnabled } from "../run/executor-dispatch";
 import { isExactActionApprovalEnabled } from "./exact-action";
 import {
-  checkPermission, currentPolicyRevision, observePermissionRole, permissionAuthority, revokePermission,
+  PERMISSION_RECORD, checkPermission, currentPolicyRevision, observePermissionRole, permissionAuthority,
+  permissionChoice, revokePermission,
 } from "./scoped-policy";
-import { listSitePermissions } from "./site-inventory";
+import { listSitePermissions, type SiteEntry } from "./site-inventory";
 
 type Tx = Parameters<Parameters<typeof tenantTx>[0]>[0];
 type Actor = { tenantId: string; userId: string };
@@ -47,17 +48,49 @@ const noStore = (_req: Request, res: Response, next: NextFunction) => {
 };
 
 /**
- * The caller's current principal for one run: the user's role, the role
- * snapshot revision and the tenant policy epoch, all observed under share
- * locks in this transaction. Null when the caller is not a live member of
- * that run's company and agent (nothing to bind a grant to).
+ * The caller's role and role snapshot revision for one run, observed under
+ * share locks in this transaction (before the epoch is read). Null when the
+ * caller is not a live member of that run's company and agent (nothing to
+ * bind a grant to).
  */
-async function principalFor(tx: Tx, actor: Actor, c: z.infer<typeof context>, policyRevision: string) {
+async function roleFor(tx: Tx, actor: Actor, c: z.infer<typeof context>) {
   const authorizationRevision = await observePermissionRole(tx, { ...actor, ...c });
   if (!authorizationRevision) return null;
   const user = await tx.user.findFirst({ where: { tenantId: actor.tenantId, id: actor.userId }, select: { role: true } });
   if (!user) return null;
-  return { ...actor, ...c, role: user.role, authorizationRevision, policyRevision };
+  return { role: user.role, authorizationRevision };
+}
+
+const record = z.object({ authority: permissionAuthority, choice: permissionChoice });
+
+/**
+ * The stored grant-time values `/check` must echo (they are bound by the
+ * scope hash), read from each verified entry's own decision record. Null
+ * when the decision is gone (an "always" restored from durable columns):
+ * such a grant can still be listed and revoked, but not checked.
+ */
+async function checkBindings(tx: Tx, actor: Actor, entries: SiteEntry[]) {
+  const ids = entries.filter(e => e.verified).map(e => e.decisionId);
+  const out = new Map<string, object>();
+  if (ids.length === 0) return out;
+  const rows = await tx.approval.findMany({
+    where: { tenantId: actor.tenantId, decidedBy: actor.userId, id: { in: ids } },
+    select: { id: true, actionHash: true, metadata: true },
+  });
+  for (const row of rows) {
+    const meta = row.metadata;
+    if (!row.actionHash || !meta || typeof meta !== "object" || Array.isArray(meta)) continue;
+    const parsed = record.safeParse((meta as Record<string, unknown>)[PERMISSION_RECORD]);
+    if (!parsed.success) continue;
+    const a = parsed.data.authority;
+    if (a.tenantId !== actor.tenantId || a.userId !== actor.userId) continue;
+    out.set(row.id, {
+      runId: a.runId, planVersion: a.planVersion, role: a.role, authorizationRevision: a.authorizationRevision,
+      policyRevision: a.policyRevision, baseline: a.baseline, restriction: a.restriction, mode: a.mode,
+      costMicros: a.costMicros, thresholdMicros: a.thresholdMicros, actionHash: row.actionHash,
+    });
+  }
+  return out;
 }
 
 type Handler = (tx: Tx, actor: Actor, body: unknown) => Promise<object | null>;
@@ -83,14 +116,19 @@ export function sitePermissionRouter() {
   route("/list", async (tx, actor, body) => {
     const parsed = listBody.safeParse(body ?? {});
     if (!parsed.success) return null;
+    // Lock order as the writers and checkPermission: authority rows first,
+    // then the epoch row (their AFTER triggers bump it), so no deadlock.
+    const role = parsed.data.context ? await roleFor(tx, actor, parsed.data.context) : null;
     const policyRevision = await currentPolicyRevision(tx, actor.tenantId);
     if (policyRevision === null) throw new Error("policy epoch unavailable");
     const { entries, truncated, next } = await listSitePermissions(tx, actor, { after: parsed.data.after });
-    const principal = parsed.data.context ? await principalFor(tx, actor, parsed.data.context, policyRevision) : null;
+    const bindings = await checkBindings(tx, actor, entries);
+    const principal = role && parsed.data.context ? { ...actor, ...parsed.data.context, ...role, policyRevision } : null;
     return {
       policyRevision,
       principal,
-      entries: entries.map(e => ({ ...e, expiresAt: e.expiresAt.getTime() })),
+      entries: entries.map(e => ({ ...e, expiresAt: e.expiresAt.getTime(),
+        ...(e.verified ? { check: bindings.get(e.decisionId) ?? null } : {}) })),
       truncated,
       next,
     };
