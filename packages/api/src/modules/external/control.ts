@@ -91,7 +91,9 @@ export async function runControlAction(args: {
   const { conn, actor, type, targetId } = args;
   // OTO-03: RETRY and STOP act on one execution and are never direct: only a
   // spent approval permit of exactly that action can reach the provider.
-  if ((type === "RETRY" || type === "STOP") && (!args.permit || conn.platform !== "N8N" || !retryStopEnabled())) {
+  // (A STOP on another platform keeps its earlier capability refusal below.)
+  if ((type === "RETRY" || (type === "STOP" && conn.platform === "N8N")) &&
+      (!args.permit || conn.platform !== "N8N" || !retryStopEnabled())) {
     throw new AppError(403, "Fresh approval required");
   }
   if (conn.platform === "N8N" || args.permit) {

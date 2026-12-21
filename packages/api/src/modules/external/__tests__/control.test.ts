@@ -19,7 +19,6 @@ describe("control-plane capabilities (honest matrix)", () => {
       trigger: false,
       pauseResume: true,
       stopExecution: false,
-      retryExecution: false,
     });
     expect(typeof n8nAdapter.discoverWorkflows).toBe("function");
     expect(typeof n8nAdapter.setActive).toBe("function");

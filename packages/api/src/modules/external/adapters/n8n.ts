@@ -52,8 +52,10 @@ export const n8nAdapter: ExternalAdapter = {
   // EXTERNAL_RETRY_STOP is ON (synthetic loopback proof only; the live
   // endpoints are part of the activation review).
   get capabilities() {
-    const on = retryStopEnabled();
-    return { discover: true, trigger: false, pauseResume: true, stopExecution: on, retryExecution: on };
+    // Flag OFF: exactly the earlier matrix (no retryExecution field at all).
+    return retryStopEnabled()
+      ? { discover: true, trigger: false, pauseResume: true, stopExecution: true, retryExecution: true }
+      : { discover: true, trigger: false, pauseResume: true, stopExecution: false };
   },
   async fetchExecutions(cfg: ExternalConnConfig): Promise<FetchResult> {
     const base = await assertPublicUrl(cfg.baseUrl);

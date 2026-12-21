@@ -50,6 +50,12 @@ describe.skipIf(!hasTestDb)("n8n execution retry and stop authority", () => {
     await db.externalRun.create({ data: { connectionId: conn.id, externalId: "41", status: "FAILED" } });
     await db.externalRun.create({ data: { connectionId: conn.id, externalId: "42", status: "RUNNING" } });
     await db.externalRun.create({ data: { connectionId: foreign.id, externalId: "43", status: "FAILED" } });
+    // A second n8n connection in the SAME tenant: its executions are never this connection's.
+    const sibling = await db.externalConnection.create({ data: {
+      tenantId, companyId, platform: "N8N", label: "n8n-2", baseUrl: "http://127.0.0.1:9", encryptedCredentials: "synthetic",
+    } });
+    await db.externalRun.create({ data: { connectionId: sibling.id, externalId: "44", status: "FAILED" } });
+    await db.externalRun.create({ data: { connectionId: sibling.id, externalId: "45", status: "RUNNING" } });
 
     const scope = {
       tenantId, companyId, approvalId: randomUUID(), runId, runStepId: step.id, connectionId: conn.id, action: "PAUSE", targetId: "wf1",
@@ -82,6 +88,9 @@ describe.skipIf(!hasTestDb)("n8n execution retry and stop authority", () => {
     expect(await read({ action: "RETRY", targetId: "42" })).toBeNull();
     expect(await read({ action: "STOP", targetId: "41" })).toBeNull();
     expect(await read({ action: "RETRY", targetId: "43" })).toBeNull();
+    expect(await read({ action: "RETRY", targetId: "44" })).toBeNull();
+    expect(await read({ action: "STOP", targetId: "45" })).toBeNull();
+    expect((await read({ action: "RETRY", targetId: "44", connectionId: sibling.id }))?.userId).toBe(userId);
     expect(await read({ action: "RETRY", targetId: "missing" })).toBeNull();
     expect(await read({ action: "RETRY", targetId: "bad id" })).toBeNull();
     expect(await read({ action: "TRIGGER", targetId: "41" })).toBeNull();
@@ -92,14 +101,20 @@ describe.skipIf(!hasTestDb)("n8n execution retry and stop authority", () => {
     await db.externalRun.update({ where: { connectionId_externalId: { connectionId: conn.id, externalId: "42" } }, data: { status: "RUNNING" } });
     expect(await read(stop)).toEqual(s1);
 
-    // A policy change (demote and restore) moves the epoch: RETRY/STOP burn, PAUSE does not.
-    await db.user.update({ where: { id: userId }, data: { role: "MEMBER" } });
-    expect(await read(retry)).toBeNull();
-    await db.user.update({ where: { id: userId }, data: { role: "ADMIN" } });
+    // An unrelated policy change in the tenant (a new agent, which bumps the
+    // ONY-06 epoch) moves only the epoch: the RETRY review burns, PAUSE does not.
+    await db.agent.create({ data: { companyId, name: "Bystander", role: "ops", systemPrompt: "test", tools: [] } });
     expect(await read()).toEqual(pause);
     const r2 = await read(retry);
     expect(r2?.userId).toBe(userId);
     expect(r2?.revision).not.toBe(r1?.revision);
+    // Demote and restore: no authority while demoted, and the epoch moves again.
+    await db.user.update({ where: { id: userId }, data: { role: "MEMBER" } });
+    expect(await read(retry)).toBeNull();
+    await db.user.update({ where: { id: userId }, data: { role: "ADMIN" } });
+    expect(await read()).toEqual(pause);
+    const r3 = await read(retry);
+    expect(r3?.revision).not.toBe(r2?.revision);
 
     // The review pin carries the action: a RETRY review never matches as STOP.
     const fresh = await db.externalConnection.findUniqueOrThrow({ where: { id: conn.id } });

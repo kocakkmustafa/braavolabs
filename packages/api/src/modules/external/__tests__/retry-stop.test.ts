@@ -35,6 +35,7 @@ import { executeTool } from "../../agent/tool-executor";
 import { errorHandler } from "../../../middleware/error";
 import { reviewFor } from "../n8n-approval";
 import { capabilitiesFor, runControlAction } from "../control";
+import { controlInput } from "../webhook";
 
 const actor = { tenantId: "tenant", userId: "owner" };
 const ctx = { tenantId: "tenant", companyId: "company", runId: "job", runStepId: "step" };
@@ -100,7 +101,12 @@ it("stays OFF: no RETRY/STOP request, capability or dispatch without the flag", 
   vi.stubEnv("EXTERNAL_RETRY_STOP", "false");
   for (const action of ["RETRY", "STOP"]) expect((await pend(action, "41")).status).toBe("FAILED");
   expect(m.create).not.toHaveBeenCalled();
-  expect(capabilitiesFor("N8N")).toMatchObject({ stopExecution: false, retryExecution: false, pauseResume: true });
+  expect(capabilitiesFor("N8N")).toEqual({ discover: true, trigger: false, pauseResume: true, stopExecution: false });
+  expect(controlInput("external_control", { connectionId: "conn", action: "RETRY", targetId: "41" })).toEqual({});
+  vi.stubEnv("EXTERNAL_RETRY_STOP", "true");
+  expect(controlInput("external_control", { connectionId: "conn", action: "RETRY", targetId: "41" }))
+    .toEqual({ connectionId: "conn", action: "RETRY", targetId: "41" });
+  vi.stubEnv("EXTERNAL_RETRY_STOP", "false");
   await expect(runControlAction({ permit: {}, conn, actor: "owner", type: "RETRY", targetId: "41" })).rejects.toThrow(/Fresh approval/);
   expect(calls).toEqual([]);
 });
@@ -141,7 +147,9 @@ it("STOP is destructive: needs a written reason before any transition, then stop
   expect(calls).toEqual(["/api/v1/executions/42/stop"]);
 });
 
-it("a flag turned OFF after approval burns the decision with no provider call", async () => {
+// The real issuer also refuses with the flag OFF (409 at decide, see the PG18
+// test); this proves the second line of defence at dispatch on its own.
+it("dispatch refuses RETRY with the flag OFF even if an earlier check passed", async () => {
   await pend("RETRY", "41");
   m.run.mockResolvedValue({ status: "WAITING_APPROVAL" });
   vi.stubEnv("EXTERNAL_RETRY_STOP", "false");
@@ -152,12 +160,14 @@ it("a flag turned OFF after approval burns the decision with no provider call", 
 });
 
 it("no direct route, no other platform, no unbound issuer", async () => {
-  for (const type of ["RETRY", "STOP"]) {
-    expect((await request("/external-connections/conn/control", { type, targetId: "41" })).status).toBeGreaterThanOrEqual(400);
-  }
+  // The direct route refuses every n8n control before parsing the body.
+  expect((await request("/external-connections/conn/control", { type: "RETRY", targetId: "41" })).status).toBe(403);
+  expect((await request("/external-connections/conn/control", { type: "STOP", targetId: "41" })).status).toBe(403);
+  // Other platforms: RETRY needs an n8n permit; STOP keeps its earlier capability refusal.
   for (const platform of ["MAKE", "GENERIC"]) {
-    await expect(runControlAction({ conn: { ...conn, platform }, actor: "owner", type: "STOP", targetId: "41" })).rejects.toThrow(/Fresh approval/);
+    await expect(runControlAction({ permit: {}, conn: { ...conn, platform }, actor: "owner", type: "RETRY", targetId: "41" })).rejects.toThrow(/Fresh approval/);
   }
+  await expect(runControlAction({ conn: { ...conn, platform: "MAKE" }, actor: "owner", type: "STOP", targetId: "41" })).rejects.toThrow(/does not support STOP/);
   m.connection.mockResolvedValue({ ...conn, platform: "MAKE" });
   expect((await pend("RETRY", "41")).status).toBe("FAILED");
   m.connection.mockResolvedValue(conn);

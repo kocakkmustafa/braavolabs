@@ -1648,8 +1648,16 @@ registerTool({
       // OTO-03: RETRY/STOP are offered to the model only while EXTERNAL_RETRY_STOP is ON.
       action: { type: "string", get enum() {
         return retryStopEnabled() ? ["TRIGGER", "PAUSE", "RESUME", "RETRY", "STOP"] : ["TRIGGER", "PAUSE", "RESUME"];
-      }, description: "TRIGGER a run, PAUSE the automation, or RESUME it. Where enabled (n8n only): RETRY one FAILED execution or STOP one RUNNING execution; each needs its own approval and RETRY is never a TRIGGER." },
-      targetId: { type: "string", description: "The platform's workflow/scenario id; for RETRY/STOP the execution id from the connection's runs — or, for a generic/Zapier trigger, the opaque targetId from list_webhook_targets. Never request or supply URLs." },
+      }, get description() {
+        return "TRIGGER a run, PAUSE the automation, or RESUME it." + (retryStopEnabled()
+          ? " n8n only: RETRY one FAILED execution or STOP one RUNNING execution; each needs its own approval and RETRY is never a TRIGGER."
+          : "");
+      } },
+      targetId: { type: "string", get description() {
+        return retryStopEnabled()
+          ? "The platform's workflow/scenario id; for RETRY/STOP the execution id from the connection's runs — or, for a generic/Zapier trigger, the opaque targetId from list_webhook_targets. Never request or supply URLs."
+          : "The platform's workflow/scenario id — or, for a generic/Zapier trigger, the opaque targetId from list_webhook_targets. Never request or supply URLs.";
+      } },
     },
     required: ["connectionId", "action", "targetId"],
   },
