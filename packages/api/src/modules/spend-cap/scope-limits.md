@@ -2,7 +2,8 @@
 
 Builds on #685 (scoped monthly authority, committed threshold alerts) and
 MAL-01 #741 (founder spending policy, `Pipeline.config.monthlyBudgetUsd`).
-Synthetic tests only. No live call, no spend, no schema change.
+AJS-03 b consumes schema batch #777 (`agents.monthly_budget_usd`,
+`budget_alert_deliveries`). Synthetic tests only. No live call, no spend.
 
 ## Authorized source of the project and agent limits (`scope-limits.ts`)
 
@@ -22,9 +23,20 @@ Synthetic tests only. No live call, no spend, no schema change.
   the spend store refuses the reservation (fail closed). The spend store uses
   it at admission (`snapshot`) and for late overrun thresholds; a limit the
   provider authority supplies can only narrow it.
-- **Agent budget**: no storage on main, so the agent limit is always "not set".
-  Needs a schema field (request filed with coordination). Until then the agent
-  scope has no customer limit.
+- **Agent budget** is stored in `agents.monthly_budget_usd` (NUMERIC(12,2),
+  NULL = not set, 0 = paid calls OFF for this agent).
+- **Agent setter**: `PATCH /api/v1/agents/:id/budget`
+  (`agent-budget-router.ts`), same rules as the project setter: permission
+  `billing:budget`, member of the agent's company, value validated like the
+  company budget, column and an `agent.budget.update` activity row (actor =
+  user) in one transaction, optimistic retry on `updatedAt`, 409 after three
+  lost races.
+- **Agent reader**: `authorizedAgentLimit(tx, { tenantId, agentId })` returns
+  micro-USD, `null` (not set) or `false` (agent not in this tenant, or the
+  column differs from the latest non-system record: fail closed).
+  `authorizedScopeLimits` now takes `agentId` and returns `null` when either
+  the project or the agent source is unauthorized. MAL-01 reads the agent
+  limit only through this function, never the column.
 
 ## Threshold alerts: send vs delivery (`alert-delivery.ts`)
 
@@ -40,9 +52,13 @@ Synthetic tests only. No live call, no spend, no schema change.
   company. Only the first crossing of a threshold per scope and month (or per
   overrun call) is delivered; a later re-crossing in the same month is counted
   as a duplicate and not pushed. The push says "80%" for a warning and "limit
-  reached" for exhaustion or overrun. Each attempt is a `budget.alert.delivery`
-  activity row (`sending`, then `accepted`, `retry`, `obsolete` or
-  `abandoned`), claimed under SERIALIZABLE isolation so concurrent drains do
+  reached" for exhaustion or overrun. Each (alert, recipient) has ONE row in
+  `budget_alert_deliveries` (primary key tenant, alert, user): `attempts`,
+  `outcome` (`sending`, then `accepted`, `retry`, `obsolete` or `abandoned`)
+  and `due_at` (end of the `sending` lease or of the retry backoff). The first
+  attempt is an insert that skips a duplicate key; later ones are a
+  compare-and-set on (attempts, outcome), and an outcome is written only while
+  the row is still that attempt in `sending`, so concurrent drains do
   not double-claim. Backoff 60 s doubling to 15 min, at most 5 attempts.
   `accepted` means the push service accepted the ticket, not that a handset
   showed it. The recipient is rechecked right before the request inside the
@@ -66,11 +82,12 @@ Synthetic tests only. No live call, no spend, no schema change.
 
 ## Remaining (not done here)
 
-1. Agent budget storage and its setter (shared schema).
-2. A dedicated delivery table with a unique key (optional; activity rows plus
-   SERIALIZABLE claims are used now).
-3. The phone's raise-limit or terminate approval on a stop (MAL-04).
-4. Real user readback (U): a real phone receiving a real alert.
-5. Web and phone UI for the project budget setter.
-6. Row locks (`FOR SHARE` on user, membership, preference) during the push, as
+1. The phone's raise-limit or terminate approval on a stop (MAL-04).
+2. Real user readback (U): a real phone receiving a real alert.
+3. Web and phone UI for the project and agent budget setters.
+4. Row locks (`FOR SHARE` on user, membership, preference) during the push, as
    the job alert does; needs raw SQL on the shared allowlist.
+
+Pre-existing `budget.alert.delivery` activity rows (only written while
+`BUDGET_ALERT_DELIVERY` was on; it has never been on in production) are no
+longer read: turning the flag on starts the new ledger from empty.
