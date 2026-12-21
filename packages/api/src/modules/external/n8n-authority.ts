@@ -3,6 +3,8 @@ import { z } from "zod";
 import { tenantTx } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import { runWithTenant } from "../../lib/tenant-context";
+import { currentPolicyRevision } from "../approval/scoped-policy";
+import { retryStopEnabled } from "./adapters/types";
 
 // The only issuer of n8n run authority. Preferences, request fields and model
 // arguments never reach it. One RepeatableRead snapshot checks together:
@@ -22,8 +24,10 @@ import { runWithTenant } from "../../lib/tenant-context";
 // Known cost: every poll also moves the connection version and burns a pending
 // review until a poll-independent configuration version exists (schema).
 // Activation needs MCP_RUN_AUTHORITY ON when the run starts: only then is the
-// initiator recorded. PAUSE/RESUME only. N8N_RUN_AUTHORITY stays OFF until the
-// activation review.
+// initiator recorded. PAUSE/RESUME, plus (OTO-03, EXTERNAL_RETRY_STOP ON) RETRY
+// and STOP of one mirrored execution, each authorized on its own: the action is
+// in every revision, so one decision never covers another action. Both flags
+// stay OFF until the activation review.
 export interface ControlScope {
   tenantId: string;
   companyId: string;
@@ -37,15 +41,19 @@ export interface ControlScope {
 
 const id = z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/);
 const version = "n8n-authority.v1";
+const executionVersion = "n8n-execution-control.v1";
 
 export async function currentN8nAuthority(scope: ControlScope): Promise<{
   userId: string;
   revision: string;
 } | null> {
   if (process.env.N8N_RUN_AUTHORITY !== "true") return null;
-  const { tenantId, companyId, runId, runStepId, connectionId, action } = scope;
+  const { tenantId, companyId, runId, runStepId, connectionId, action, targetId } = scope;
+  const execution = action === "RETRY" || action === "STOP";
   if (![tenantId, companyId, runId, runStepId, connectionId].every(v => id.safeParse(v).success) ||
-      !["PAUSE", "RESUME"].includes(action)) return null;
+      !(["PAUSE", "RESUME"].includes(action) || (execution && retryStopEnabled() && id.safeParse(targetId).success))) {
+    return null;
+  }
   try {
     // Bind the tenant explicitly: the worker runs outside a request scope and
     // mcp_run_actors is tenant-RLS only.
@@ -80,11 +88,25 @@ export async function currentN8nAuthority(scope: ControlScope): Promise<{
         },
       });
       if (!step?.agentId || !user || !member || !conn) return null;
-      const revision = createHash("sha256").update(JSON.stringify([
+      const bound: unknown[] = [
         version, tenantId, companyId, runId, runStepId, step.agentId, userId, user.role, member.id,
         conn.id, conn.companyId, conn.label, conn.baseUrl, conn.encryptedCredentials, conn.pollIntervalSec,
         conn.updatedAt.toISOString(),
-      ])).digest("hex");
+      ];
+      if (execution) {
+        // OTO-03: one execution of this connection, in the only state the
+        // action can mean (RETRY a FAILED run, STOP a RUNNING one), under the
+        // tenant's current policy epoch (ONY-06). Any change burns the review.
+        const run = await tx.externalRun.findFirst({
+          where: { connectionId: conn.id, externalId: targetId, connection: { tenantId } },
+          select: { id: true, status: true },
+        });
+        if (!run || run.status !== (action === "RETRY" ? "FAILED" : "RUNNING")) return null;
+        const epoch = await currentPolicyRevision(tx, tenantId);
+        if (!epoch) return null;
+        bound.push(executionVersion, action, targetId, run.id, run.status, epoch);
+      }
+      const revision = createHash("sha256").update(JSON.stringify(bound)).digest("hex");
       return { userId, revision };
     }, { isolationLevel: "RepeatableRead" }));
   } catch (err) {

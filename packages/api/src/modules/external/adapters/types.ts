@@ -43,7 +43,14 @@ export interface ExternalConnConfig {
 // a workflow but cannot stop a running execution, and Zapier exposes no
 // run-control API at all (so its only lever is a generic trigger webhook).
 
-export type ExternalActionType = "TRIGGER" | "PAUSE" | "RESUME" | "STOP";
+// OTO-03: RETRY re-runs one FAILED execution and is never a TRIGGER; STOP ends
+// one RUNNING execution. Each needs its own approval (see n8n-authority).
+export type ExternalActionType = "TRIGGER" | "PAUSE" | "RESUME" | "STOP" | "RETRY";
+
+/** OTO-03 rollout flag for RETRY and STOP: the literal "true" only, read at call time. */
+export function retryStopEnabled(): boolean {
+  return process.env.EXTERNAL_RETRY_STOP === "true";
+}
 
 export interface ExternalCapabilities {
   /** List the automations on the platform (GET workflows/scenarios). */
@@ -54,6 +61,8 @@ export interface ExternalCapabilities {
   pauseResume: boolean;
   /** Stop an in-flight execution (rare — most platforms can't). */
   stopExecution: boolean;
+  /** Re-run one failed execution (OTO-03). Never a substitute for trigger. */
+  retryExecution?: boolean;
 }
 
 export interface ExternalWorkflowSummary {
@@ -82,12 +91,14 @@ export interface ExternalAdapter {
    * Control actions. `targetId` is platform-specific:
    * - trigger / pause / resume → workflow or scenario id
    * - stopExecution → the running execution id
+   * - retryExecution → the failed execution id
    * - GENERIC trigger → a full https webhook URL to POST to
    * Each is only present when its capability flag is true.
    */
   triggerWorkflow?(cfg: ExternalConnConfig, targetId: string): Promise<ControlResult>;
   setActive?(cfg: ExternalConnConfig, targetId: string, active: boolean): Promise<ControlResult>;
   stopExecution?(cfg: ExternalConnConfig, targetId: string): Promise<ControlResult>;
+  retryExecution?(cfg: ExternalConnConfig, targetId: string): Promise<ControlResult>;
 }
 
 // ── Shared outbound-URL validation ──

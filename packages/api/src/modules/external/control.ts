@@ -17,6 +17,7 @@ import { prisma } from "../../lib/db";
 import { decrypt } from "../../lib/encryption";
 import { AppError } from "../../middleware/error";
 import { ADAPTERS, credentialsAad } from "./poller";
+import { retryStopEnabled } from "./adapters/types";
 import type {
   ControlResult,
   ExternalActionType,
@@ -88,6 +89,13 @@ export async function runControlAction(args: {
   targetId: string;
 }): Promise<ControlResult> {
   const { conn, actor, type, targetId } = args;
+  // OTO-03: RETRY and STOP act on one execution and are never direct: only a
+  // spent approval permit of exactly that action can reach the provider.
+  // (A STOP on another platform keeps its earlier capability refusal below.)
+  if ((type === "RETRY" || (type === "STOP" && conn.platform === "N8N")) &&
+      (!args.permit || conn.platform !== "N8N" || !retryStopEnabled())) {
+    throw new AppError(403, "Fresh approval required");
+  }
   if (conn.platform === "N8N" || args.permit) {
     if (!spendN8nPermit(args.permit, conn, actor, type, targetId)) {
       throw new AppError(403, "Fresh approval required");
@@ -112,6 +120,8 @@ export async function runControlAction(args: {
     exec = () => adapter.setActive!(cfg, targetId, true);
   } else if (type === "STOP" && caps.stopExecution && adapter.stopExecution) {
     exec = () => adapter.stopExecution!(cfg, targetId);
+  } else if (type === "RETRY" && caps.retryExecution && adapter.retryExecution) {
+    exec = () => adapter.retryExecution!(cfg, targetId);
   }
   if (!exec) throw new AppError(400, `${conn.platform} does not support ${type}`);
 
