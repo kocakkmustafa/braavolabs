@@ -89,10 +89,14 @@ export function teamDispatch(tenant?: string, team?: Team, chainTenant?: string)
 // refuses its dispatch.
 // The queued tenant only narrows the lookup (the runner refuses a mismatch too);
 // a job without one is never attributed.
-export async function withRunOwnerActor<T>(runId: string, queuedTenantId: string | undefined, run: () => Promise<T>): Promise<T> {
+// A request that acts on the run (MAL-11 b rerun) passes its authenticated user:
+// only the owner may spend under the owner's identity, anyone else stays unbound.
+export async function withRunOwnerActor<T>(
+  runId: string, queuedTenantId: string | undefined, run: () => Promise<T>, requesterUserId?: string,
+): Promise<T> {
   let rules: z.infer<typeof policies> | undefined;
   try { rules = readRules(); } catch { return run(); }
-  if (!rules || !queuedTenantId) return run();
+  if (!rules || !queuedTenantId || !rules.some(rule => rule.tenantId === queuedTenantId)) return run();
   const row = await prisma.run.findFirst({
     where: { id: runId, pipeline: { company: { tenantId: queuedTenantId } } },
     select: { ownerUserId: true, tenantId: true, pipeline: { select: { companyId: true, company: { select: { tenantId: true } } } } },
@@ -100,6 +104,7 @@ export async function withRunOwnerActor<T>(runId: string, queuedTenantId: string
   const tenantId = row?.pipeline.company.tenantId;
   const userId = row?.ownerUserId;
   if (!row || !tenantId || !userId || (row.tenantId !== null && row.tenantId !== tenantId)) return run();
+  if (requesterUserId !== undefined && requesterUserId !== userId) return run();
   if (!rules.some(rule => rule.tenantId === tenantId)) return run();
   const user = await runWithTenant(tenantId, () => prisma.user.findFirst({
     where: { id: userId, tenantId }, select: { role: true },
