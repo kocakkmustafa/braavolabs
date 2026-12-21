@@ -31,7 +31,10 @@ export type ComputerOutcome =
   // The run left RUNNING (pause, cancel) while the step row is still this attempt.
   | { status: "interrupted"; effectId?: string }
   // The attempt is no longer this worker's (step replaced or finished).
-  | { status: "lost"; effectId?: string };
+  | { status: "lost"; effectId?: string }
+  // MOB-04 b: settled, but no consumed execution grant binds this effect
+  // (EXECUTION_GRANTS on). The result is not believed; never success.
+  | { status: "unbound"; effectId: string; effectHash: string; computerId: string };
 
 const bounded = (name: string, fallback: number, max: number) => {
   const v = Number(process.env[name]);
@@ -85,13 +88,15 @@ Promise<ComputerOutcome> {
     const prior = own ? await attempt(() => stepPrior(t, t.runId, t.stepId)) : undefined;
     // An earlier attempt of this step already succeeded (perhaps late): adopt
     // that settled effect; it is never run again.
-    if (prior?.succeeded) {
+    // MOB-04 b: with grants required, a result counts only under a consumed
+    // grant bound to the same effect; a read error is retried until the deadline.
+    const bound = prior?.succeeded && executionGrantsRequired() ? await resultBound(t, prior.succeeded.effectId) : true;
+    if (prior?.succeeded && bound === false) {
       const p = prior.succeeded;
-      // MOB-04 b: with grants required, a result counts only under a consumed
-      // grant bound to the same effect; otherwise it stays unknown.
-      if (executionGrantsRequired() && !await resultBound(t, p.effectId)) {
-        return { status: "unknown", effectId: p.effectId, effectHash: p.effectHash, computerId: p.computerId };
-      }
+      return { status: "unbound", effectId: p.effectId, effectHash: p.effectHash, computerId: p.computerId };
+    }
+    if (prior?.succeeded && bound) {
+      const p = prior.succeeded;
       return { status: "succeeded", adopted: true, effectId: p.effectId, effectHash: p.effectHash,
         resultHash: p.resultHash, computerId: p.computerId };
     }
@@ -112,8 +117,9 @@ Promise<ComputerOutcome> {
   const settleBy = Date.now() + opts.settleMs;
   for (;;) {
     const r = await attempt(() => readSettlement(t, effect.effectId));
-    if (r?.status === "settled") {
-      if (executionGrantsRequired() && !await resultBound(t, r.effectId)) return { status: "unknown", ...effect };
+    const bound = r?.status === "settled" && executionGrantsRequired() ? await resultBound(t, r.effectId) : true;
+    if (r?.status === "settled" && bound === false) return { status: "unbound", ...effect };
+    if (r?.status === "settled" && bound) {
       return { status: r.outcome, effectId: r.effectId, effectHash: r.effectHash, resultHash: r.resultHash,
         computerId: r.computerId };
     }

@@ -255,7 +255,11 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       const loser = winners[0] === grantA.approvalId ? grantB.approvalId : grantA.approvalId;
       // The loser can never consume afterwards; a lost reply re-reads the same work.
       expect(await consumeAs(loser)).toBeNull();
-      expect((await release())?.grant?.approvalId).toBe(winners[0]);
+      const again = (await release())!;
+      expect(again.grant?.approvalId).toBe(winners[0]);
+      // The re-read never extends past one lease length after the consumption.
+      const stamped = (await db.approval.findUniqueOrThrow({ where: { id: winners[0] } })).consumedAt!;
+      expect(Date.parse(again.grant!.startBy)).toBeLessThanOrEqual(stamped.getTime() + 15_000);
       expect(await release(randomUUID())).toBeNull();
       expect(await consumptions()).toEqual(winners);
 
@@ -270,10 +274,10 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       expect(await runStepOnComputer(target, opts, async () => {})).toMatchObject({ status: "succeeded", adopted: true,
         effectId: dispatched.effectId });
       // An effect that no longer matches its grant (hash changed under it):
-      // the result is not believed and stays unknown, never success.
+      // the result is not believed ("unbound"), never success.
       await db.executionEffect.update({ where: { id: dispatched.effectId }, data: { effectHash: "f".repeat(64) } });
       expect(await gate.resultBound(account, dispatched.effectId, transaction)).toBe(false);
-      expect(await runStepOnComputer(target, opts, async () => {})).toMatchObject({ status: "unknown",
+      expect(await runStepOnComputer(target, opts, async () => {})).toMatchObject({ status: "unbound",
         effectId: dispatched.effectId });
       // And a mismatched unsettled effect is neither released nor settleable.
       await db.executionEffect.update({ where: { id: dispatched.effectId },

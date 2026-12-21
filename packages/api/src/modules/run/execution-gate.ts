@@ -65,6 +65,8 @@ async function consumedGrantFor(transaction: AuthorityTransaction, actor: Actor,
   return grants.find(g => consumed(g) && grantBindsEffect(actor.tenantId, g, effect)) ?? null;
 }
 
+// The executor assignment lease (executor-contract.md: 15 s).
+const leaseMs = 15_000;
 const minDate = (...d: Date[]) => new Date(Math.min(...d.map(x => x.getTime())));
 
 export type ReleasedWork = NonNullable<Awaited<ReturnType<typeof readAssignedWork>>> & {
@@ -91,9 +93,14 @@ export async function releaseAssignedWork(actor: Actor, assignmentId: string, co
   const serve = (approvalId: string, startBy: Date): ReleasedWork | null =>
     startBy.getTime() > now() ? { ...work, grant: { approvalId, startBy: startBy.toISOString() } } : null;
   // Re-read after a lost reply: the grant was consumed for this effect and is
-  // not revoked since. Bounded by the grant expiry and the assignment lease;
-  // the definer's session and run deadlines are not re-evaluated here.
-  const reread = (g: Grant | null) => g && !g.revokedAt ? serve(g.approvalId, minDate(g.expiresAt, lease.expiresAt)) : null;
+  // not revoked since. The definer's horizon is not stored, so the re-read
+  // never extends past what it can have been: the grant expiry, the current
+  // lease and one lease length after the consumption (the definer's horizon
+  // includes the assignment lease as it was then). Session and run deadlines
+  // are not re-evaluated here.
+  const reread = (g: Grant | null) => g && !g.revokedAt && g.approval.consumedAt
+    ? serve(g.approvalId, minDate(g.expiresAt, lease.expiresAt, new Date(g.approval.consumedAt.getTime() + leaseMs)))
+    : null;
 
   const grants = await grantsFor(transaction, actor, assignmentId);
   const done = grants.find(g => consumed(g) && grantBindsEffect(actor.tenantId, g, work));
@@ -128,15 +135,16 @@ export async function settlementBound(actor: Actor, effectId: string, computerId
 
 // Worker: a settled result counts only if a consumed grant binds the same
 // effect (id, hash, assignment, computer, attempt). Otherwise the effect and
-// the result record do not match and the outcome is not believed.
+// the result record do not match and the outcome is not believed. null: a
+// transient read error, decide on a later poll (never success meanwhile).
 export async function resultBound(actor: Actor, effectId: string,
-  transaction: AuthorityTransaction | undefined = pairingAuthority()): Promise<boolean> {
+  transaction: AuthorityTransaction | undefined = pairingAuthority()): Promise<boolean | null> {
   if (!transaction) return false;
   try {
     const r = await readSettlement(actor, effectId);
     if (!r || r.status !== "settled" || r.effectId !== effectId) return false;
     return (await consumedGrantFor(transaction, actor, r)) !== null;
   } catch {
-    return false;
+    return null;
   }
 }
