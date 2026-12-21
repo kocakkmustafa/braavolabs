@@ -4,9 +4,10 @@ import { authMiddleware } from "../../middleware/auth";
 import { rateLimit } from "../../middleware/rateLimit";
 import { uuidSchema, type Actor } from "./executor-contract";
 import {
-  abandonEffect, claimAssignment, enrollExecutor, executorContractEnabled, readAssignedWork, readSettlement,
+  abandonEffect, claimAssignment, enrollExecutor, executorContractEnabled, readSettlement,
   reportAssignment, revokeExecutor, settleEffect,
 } from "./executor-dispatch";
+import { releaseAssignedWork } from "./execution-gate";
 import { computerOffers } from "./executor-worker";
 
 // BRA-428 G21 executor transport, mounted at /api/v1/executor/v1. Every
@@ -69,11 +70,15 @@ export function executorRouter() {
     ? res.json({ ok: true }) : refused(res))));
 
   // The dispatched effect for the assigned computer, once the server has
-  // dispatched it. 204 until then.
+  // dispatched it. 204 until then. With EXECUTION_GRANTS on (MOB-04 b) also
+  // 204 until the owner's phone-approved grant for this effect is consumed
+  // once for this computer and `connectionId`; the work then carries
+  // `grant.startBy`.
   r.get("/assignments/:assignmentId/effect", wrap(async (req, res) => {
     const computerId = String(req.query.computerId ?? "");
     if (!uuidSchema.safeParse(computerId).success) return refused(res);
-    const work = await readAssignedWork(actorOf(req), String(req.params.assignmentId), computerId);
+    const work = await releaseAssignedWork(actorOf(req), String(req.params.assignmentId), computerId,
+      String(req.query.connectionId ?? ""));
     return work ? res.json(work) : res.sendStatus(204);
   }));
 
