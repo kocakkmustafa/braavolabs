@@ -72,12 +72,50 @@ emit() {
   [[ "$value" =~ $value_re ]] || value="invalid"
   printf '%s=%s\n' "$key" "$value" >&3
 }
-release_lock() { if [[ -n "$LOCK_PID" ]]; then sudo -n kill "$LOCK_PID" >/dev/null 2>&1 </dev/null || true; wait "$LOCK_PID" 2>/dev/null || true; LOCK_PID=""; fi; }
-finish() { release_lock; if [[ "$RESULT_PRINTED" == 0 ]]; then RESULT_PRINTED=1; emit result "$1"; fi; exit "$2"; }
+# The lock is held by `sudo flock ... sleep` in the background. sudo does not end on a signal itself (it relays it to
+# its command, and with use_pty through a monitor process), so killing only sudo's pid and waiting for it hung until the
+# outer timeout (BRA-174 apply 50859595957: switched, then rolled back by that signal). Kill the whole tree, wait at most
+# 10 s, then SIGKILL; never wait without a bound.
+# Alive = root can still signal it and it is not a zombie. Through sudo, so a /proc mounted with hidepid (which hides
+# root's processes from ps/pgrep run as the deploy user) reads as alive, never as gone: the KILL then still comes and
+# the final wait is skipped; the loops stay bounded either way.
+proc_alive() {
+  local st
+  sudo -n kill -0 "$1" </dev/null >/dev/null 2>&1 || return 1
+  st="$(sudo -n ps -o stat= -p "$1" 2>/dev/null </dev/null || true)"; st="${st// /}"
+  [[ "$st" != Z* ]]
+}
+release_lock() {
+  [[ -n "$LOCK_PID" ]] || return 0
+  trap '' HUP INT TERM  # only reached when the run ends: a signal here must not skip the release
+  local pid="$LOCK_PID" tree=() queue=("$LOCK_PID") p k n
+  while (( ${#queue[@]} )); do
+    p="${queue[0]}"; queue=("${queue[@]:1}"); tree+=("$p")
+    for k in $(sudo -n pgrep -P "$p" 2>/dev/null </dev/null || true); do [[ "$k" =~ ^[0-9]+$ ]] && queue+=("$k"); done
+  done
+  sudo -n kill -TERM "${tree[@]}" >/dev/null 2>&1 </dev/null || true
+  for (( n = 0; n < 20; n++ )); do proc_alive "$pid" || break; sleep 0.5; done
+  if proc_alive "$pid"; then sudo -n kill -KILL "${tree[@]}" >/dev/null 2>&1 </dev/null || true; sleep 0.5; fi
+  LOCK_PID=""
+  # wait only for a holder known to be gone (it returns at once); never wait on one that may still run
+  proc_alive "$pid" || wait "$pid" 2>/dev/null || true
+  return 0
+}
+# The result line comes first: freeing the lock afterwards is bounded (at most about 11 s) and can no longer hide a
+# reached result behind a hang. Once the result is printed the run is decided (a PASS stays switched, a FAIL has already
+# rolled back), so signals are ignored and no longer roll back. The exit code still follows the result.
+finish() {
+  trap '' HUP INT TERM
+  ROLE_CHANGED=0
+  if [[ "$RESULT_PRINTED" == 0 ]]; then RESULT_PRINTED=1; emit result "$1"; fi
+  release_lock
+  exit "$2"
+}
 not_run() { emit not_run_reason "$1"; finish NOT-RUN 10; }
 fail() { emit fail_reason "$1"; finish FAIL 20; }
 # A signal (the workflow's outer timeout, a cancelled run) after the role change still ends on the owner connection:
-# the handler ignores further signals, runs the rollback, removes a half-written .env temp file, then frees the lock.
+# the handler ignores further signals, removes a half-written .env temp file, runs the rollback, prints the result,
+# then frees the lock (bounded).
 ROLE_CHANGED=0
 ENV_TMP=""
 on_signal() {
@@ -87,8 +125,8 @@ on_signal() {
     emit apply_failed_step "signal"
     if do_rollback rolled; then emit auto_rolled_back true; else emit auto_rolled_back false; fi
   fi
-  release_lock
   if [[ "$RESULT_PRINTED" == 0 ]]; then RESULT_PRINTED=1; emit fail_reason "signal"; emit result FAIL; fi
+  release_lock
   exit 66
 }
 trap on_signal HUP INT TERM
@@ -334,7 +372,9 @@ sudo -n flock -n -o "$DEPLOY_LOCK" sleep 1800 </dev/null >/dev/null 2>&1 3>&- &
 LOCK_PID=$!
 sleep 2
 # The holder runs as root: probe it through sudo (a plain kill -0 would get EPERM). Busy: make sure it is gone.
-if ! sudo -n kill -0 "$LOCK_PID" </dev/null >/dev/null 2>&1; then release_lock; not_run "deploy-lock-busy"; fi
+# The holder already ended (flock found the lock busy, or sudo refused): only reap it, which returns at once; no kill,
+# its pid may already be free for reuse.
+if ! sudo -n kill -0 "$LOCK_PID" </dev/null >/dev/null 2>&1; then wait "$LOCK_PID" 2>/dev/null; LOCK_PID=""; not_run "deploy-lock-busy"; fi
 emit deploy_lock_held true
 # Everything above was read before the lock: a deploy finishing in between would have replaced the api container.
 [[ "$(dk inspect -f '{{.Id}}' "$API_CT" || true)" == "$API_ID" ]] || not_run "api-changed-before-lock"
