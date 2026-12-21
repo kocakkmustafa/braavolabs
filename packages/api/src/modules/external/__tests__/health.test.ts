@@ -4,11 +4,13 @@
  */
 import { describe, it, expect, vi } from "vitest";
 
-vi.mock("../../../lib/db", () => ({ prisma: {} }));
+vi.mock("../../../lib/db", () => ({ tenantTx: async () => { throw new Error("no db"); } }));
 
 import {
   buildHealth,
   lateThreshold,
+  observed,
+  FUTURE_SKEW_MS,
   runCost,
   summarizeCost,
   DEFAULT_LATE_AFTER_SEC,
@@ -40,6 +42,9 @@ describe("lateThreshold", () => {
     expect(lateThreshold(60, { EXTERNAL_HEALTH_LATE_AFTER_SEC: "3600" })).toEqual({ seconds: 3600, source: "env" });
     expect(lateThreshold(60, { EXTERNAL_HEALTH_LATE_AFTER_SEC: "1" }).seconds).toBe(MIN_LATE_AFTER_SEC);
     expect(lateThreshold(60, { EXTERNAL_HEALTH_LATE_AFTER_SEC: "999999999" }).seconds).toBe(MAX_LATE_AFTER_SEC);
+    expect(lateThreshold(60, { EXTERNAL_HEALTH_LATE_AFTER_SEC: "99999999999999999999" })).toEqual({
+      seconds: MAX_LATE_AFTER_SEC, source: "env",
+    });
   });
   it("ignores a malformed env value", () => {
     for (const v of ["", "-5", "1e9", "12abc", "3.5"]) {
@@ -70,6 +75,11 @@ describe("runCost", () => {
     expect(runCost("GENERIC", { cost: 1, currency: "dollars" })).toBeNull();
     expect(runCost("GENERIC", { cost: -1, currency: "USD" })).toBeNull();
   });
+  it("treats an absurd or overlong amount as unknown", () => {
+    expect(runCost("GENERIC", { cost: 1e308, currency: "USD" })).toBeNull();
+    expect(runCost("MAKE", { operations: "9".repeat(400) })).toBeNull();
+    expect(runCost("MAKE", { operations: 1e13 })).toBeNull();
+  });
   it("n8n reports no cost", () => {
     expect(runCost("N8N", { operations: 5, cost: 1, currency: "USD" })).toBeNull();
   });
@@ -78,12 +88,12 @@ describe("runCost", () => {
 describe("summarizeCost", () => {
   it("never counts an unknown cost as zero", () => {
     const s = summarizeCost("MAKE", [{ raw: { operations: 3 } }, { raw: {} }, { raw: { operations: 4 } }], false);
-    expect(s).toMatchObject({ runs: 3, reportedRuns: 2, unknownRuns: 1, operations: 7, complete: false });
+    expect(s).toMatchObject({ runs: 3, reportedRuns: 2, unknownRuns: 1, operations: 7, allMirroredRunsReported: false });
   });
   it("is complete only when every run reported and nothing was cut", () => {
-    expect(summarizeCost("MAKE", [{ raw: { operations: 1 } }], false).complete).toBe(true);
-    expect(summarizeCost("MAKE", [{ raw: { operations: 1 } }], true).complete).toBe(false);
-    expect(summarizeCost("MAKE", [], false)).toMatchObject({ complete: false, operations: null });
+    expect(summarizeCost("MAKE", [{ raw: { operations: 1 } }], false).allMirroredRunsReported).toBe(true);
+    expect(summarizeCost("MAKE", [{ raw: { operations: 1 } }], true).allMirroredRunsReported).toBe(false);
+    expect(summarizeCost("MAKE", [], false)).toMatchObject({ allMirroredRunsReported: false, operations: null });
   });
   it("totals money per currency", () => {
     const s = summarizeCost("GENERIC", [
@@ -114,7 +124,7 @@ describe("buildHealth", () => {
     const h = buildHealth({
       ...base,
       conn: conn({ lastPolledAt: now }),
-      lastSuccess: { externalId: "e1", workflowName: "wf", finishedAt: ago(DEFAULT_LATE_AFTER_SEC + 90), raw: { operations: 2 } },
+      lastSuccess: { externalId: "e1", workflowName: "wf", at: ago(DEFAULT_LATE_AFTER_SEC + 90), basis: "finished", raw: { operations: 2 } },
     });
     expect(h.verdict).toBe("LATE");
     expect(h.lateBySec).toBe(90);
@@ -125,7 +135,7 @@ describe("buildHealth", () => {
     const h = buildHealth({
       ...base,
       conn: conn({ status: "ERROR", lastError: "n8n API returned 500", lastPolledAt: now }),
-      lastSuccess: { externalId: "e2", workflowName: null, finishedAt: ago(600), raw: null },
+      lastSuccess: { externalId: "e2", workflowName: null, at: ago(600), basis: "finished", raw: null },
       lastFailureAt: ago(30),
     });
     expect(h.verdict).toBe("OK");
@@ -137,7 +147,7 @@ describe("buildHealth", () => {
   it("the threshold boundary is inclusive", () => {
     const h = buildHealth({
       ...base, conn: conn(),
-      lastSuccess: { externalId: "e3", workflowName: null, finishedAt: ago(DEFAULT_LATE_AFTER_SEC), raw: null },
+      lastSuccess: { externalId: "e3", workflowName: null, at: ago(DEFAULT_LATE_AFTER_SEC), basis: "finished", raw: null },
     });
     expect(h.verdict).toBe("OK");
   });
@@ -145,14 +155,35 @@ describe("buildHealth", () => {
   it("a finish time far in the future is not success evidence", () => {
     const h = buildHealth({
       ...base, conn: conn(),
-      lastSuccess: { externalId: "e4", workflowName: null, finishedAt: new Date(now.getTime() + 3600_000), raw: null },
+      lastSuccess: { externalId: "e4", workflowName: null, at: new Date(now.getTime() + 3600_000), basis: "finished", raw: null },
     });
     expect(h.verdict).toBe("NO_SUCCESS");
+  });
+
+  it("says when the time is a start-time lower bound", () => {
+    const h = buildHealth({
+      ...base, conn: conn(),
+      lastSuccess: { externalId: "m1", workflowName: null, at: ago(120), basis: "started", raw: { operations: 3 } },
+    });
+    expect(h.verdict).toBe("OK");
+    expect(h.lastSuccess).toMatchObject({ basis: "started", ageSec: 120 });
   });
 
   it("reports the threshold it used", () => {
     const h = buildHealth({ ...base, env: { EXTERNAL_HEALTH_LATE_AFTER_SEC: "7200" }, conn: conn(), lastSuccess: null });
     expect(h.threshold).toEqual({ seconds: 7200, source: "env" });
+  });
+});
+
+describe("observed", () => {
+  const seen = new Date("2026-12-21T10:00:00Z");
+  it("accepts a provider time up to our last write of the row plus skew", () => {
+    expect(observed(new Date(seen.getTime() - 1000), seen)).toBe(true);
+    expect(observed(new Date(seen.getTime() + FUTURE_SKEW_MS), seen)).toBe(true);
+  });
+  it("refuses a time later than we could have seen it, and no time", () => {
+    expect(observed(new Date(seen.getTime() + FUTURE_SKEW_MS + 1), seen)).toBe(false);
+    expect(observed(null, seen)).toBe(false);
   });
 });
 

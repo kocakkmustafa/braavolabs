@@ -51,10 +51,31 @@ it.skipIf(!hasTestDb)("OTO-01: last real success, threshold and cost; a poll is 
       { connectionId: conn.id, externalId: "fail-new", status: "FAILED", startedAt: at(120), finishedAt: at(60), raw: { operations: 2 } },
       // Mirrored (row createdAt now) but still running: not a success.
       { connectionId: conn.id, externalId: "running", status: "RUNNING", startedAt: at(30), raw: {} },
-      // COMPLETED without a provider finish time: no success time to show.
-      { connectionId: conn.id, externalId: "no-finish", status: "COMPLETED", startedAt: at(20), raw: { operations: 1 } },
+      // COMPLETED without a provider finish time: only its start is a lower bound (older here).
+      { connectionId: conn.id, externalId: "no-finish", status: "COMPLETED", startedAt: at(9000), finishedAt: null, raw: { operations: 1 } },
       // Provider clock far ahead: not evidence.
       { connectionId: conn.id, externalId: "future", status: "COMPLETED", startedAt: at(5), finishedAt: new Date(now + 3600_000), raw: {} },
+      // Finish time later than our last write of the row: we cannot have seen it, not evidence.
+      { connectionId: conn.id, externalId: "unseen", status: "COMPLETED", startedAt: at(4000), finishedAt: at(60), updatedAt: at(3000), raw: {} },
+    ] });
+    // Make reports success without a finish time: the start time is shown as a lower bound.
+    const started = await db.externalConnection.create({ data: {
+      tenantId: seed.tenantId, platform: "MAKE", label: "make2", baseUrl: "https://eu1.make.com/api/v2/scenarios/3/logs",
+      encryptedCredentials: "synthetic", status: "ACTIVE", lastPolledAt: at(1),
+    } });
+    await db.externalRun.createMany({ data: [
+      { connectionId: started.id, externalId: "s1", status: "COMPLETED", startedAt: at(100), raw: { operations: 5 } },
+      { connectionId: started.id, externalId: "s0", status: "COMPLETED", startedAt: at(500), finishedAt: at(400), raw: { operations: 5 } },
+    ] });
+    // Generic endpoint with a money cost on two of three runs.
+    const generic = await db.externalConnection.create({ data: {
+      tenantId: seed.tenantId, platform: "GENERIC", label: "g", baseUrl: "https://feed.example.com/runs",
+      encryptedCredentials: "synthetic", status: "ACTIVE", lastPolledAt: at(1),
+    } });
+    await db.externalRun.createMany({ data: [
+      { connectionId: generic.id, externalId: "g1", status: "COMPLETED", startedAt: at(300), finishedAt: at(290), raw: { status: "ok", cost: 0.5, currency: "USD" } },
+      { connectionId: generic.id, externalId: "g2", status: "FAILED", startedAt: at(200), finishedAt: at(190), raw: { status: "error", cost: 0.25, currency: "USD" } },
+      { connectionId: generic.id, externalId: "g3", status: "COMPLETED", startedAt: at(100), finishedAt: at(90), raw: { status: "ok" } },
     ] });
     // A recent success in another tenant must not leak in.
     const foreign = await db.externalConnection.create({ data: {
@@ -76,24 +97,40 @@ it.skipIf(!hasTestDb)("OTO-01: last real success, threshold and cost; a poll is 
     const get = (id: string, uid = userId, tenantId = seed.tenantId) =>
       realFetch(`${base}/${id}/health`, { headers: auth(uid, tenantId) });
 
-    // Flag OFF: the route does not exist.
-    vi.stubEnv("EXTERNAL_AUTOMATION_HEALTH", "");
+    // Flag OFF (unset, empty, anything but "true"): the route does not exist.
+    delete process.env.EXTERNAL_AUTOMATION_HEALTH;
     expect((await get(conn.id)).status).toBe(404);
+    for (const v of ["", "1", "TRUE"]) {
+      vi.stubEnv("EXTERNAL_AUTOMATION_HEALTH", v);
+      expect((await get(conn.id)).status).toBe(404);
+    }
     vi.stubEnv("EXTERNAL_AUTOMATION_HEALTH", "true");
 
     const res = await get(conn.id);
     expect(res.status).toBe(200);
     const h = await res.json();
     expect(h.verdict).toBe("LATE");
-    expect(h.lastSuccess).toMatchObject({ externalId: "ok-old", cost: { kind: "operations", amount: 4 } });
+    expect(h.lastSuccess).toMatchObject({ externalId: "ok-old", basis: "finished", cost: { kind: "operations", amount: 4 } });
     expect(Math.abs(Date.parse(h.lastSuccess.at) - at(7200).getTime())).toBeLessThan(1000);
     expect(h.threshold).toEqual({ seconds: 3600, source: "env" });
     expect(h.lateBySec).toBeGreaterThanOrEqual(3599);
     expect(h.query.status).toBe("ACTIVE");
     expect(Date.parse(h.query.lastQueriedAt)).toBeGreaterThan(Date.parse(h.lastSuccess.at));
     expect(Math.abs(Date.parse(h.lastFailureAt) - at(60).getTime())).toBeLessThan(1000);
-    // Window: all 5 runs (the future-finish run started 5 s ago); 3 report operations.
-    expect(h.cost).toMatchObject({ operations: 7, reportedRuns: 3, unknownRuns: 2, complete: false, truncated: false });
+    // Window: all 6 runs (the future-finish run started 5 s ago); 3 report operations.
+    expect(h.cost).toMatchObject({
+      scope: "MIRRORED_RUNS", operations: 7, reportedRuns: 3, unknownRuns: 3, allMirroredRunsReported: false, truncated: false,
+    });
+
+    const s = await (await get(started.id)).json();
+    expect(s.verdict).toBe("OK");
+    expect(s.lastSuccess).toMatchObject({ externalId: "s1", basis: "started" });
+    expect(Math.abs(Date.parse(s.lastSuccess.at) - at(100).getTime())).toBeLessThan(1000);
+    expect(s.cost).toMatchObject({ operations: 10, allMirroredRunsReported: true });
+
+    const g = await (await get(generic.id)).json();
+    expect(g.lastSuccess).toMatchObject({ externalId: "g3", basis: "finished", cost: null });
+    expect(g.cost).toMatchObject({ money: [{ currency: "USD", amount: 0.75 }], reportedRuns: 2, unknownRuns: 1, operations: null });
 
     const n = await (await get(neverOk.id)).json();
     expect(n.verdict).toBe("NO_SUCCESS");

@@ -17,7 +17,7 @@
  * Nothing here calls the provider, writes, or spends: it reads mirrored rows.
  * Behind flag EXTERNAL_AUTOMATION_HEALTH (literal "true"), OFF by default.
  */
-import { prisma } from "../../lib/db";
+import { tenantTx } from "../../lib/db";
 
 export const HEALTH_FLAG = "EXTERNAL_AUTOMATION_HEALTH";
 export const healthEnabled = (): boolean => process.env[HEALTH_FLAG] === "true";
@@ -48,8 +48,9 @@ export interface ThresholdInfo {
  */
 export function lateThreshold(pollIntervalSec: number, env: NodeJS.ProcessEnv = process.env): ThresholdInfo {
   const raw = env.EXTERNAL_HEALTH_LATE_AFTER_SEC;
-  const parsed = raw != null && /^\d+$/.test(raw.trim()) ? Number(raw.trim()) : NaN;
-  const configured = Number.isSafeInteger(parsed) ? parsed : null;
+  // Digits only; a value too large to represent is clamped to the maximum below.
+  const parsed = raw != null && /^\d{1,20}$/.test(raw.trim()) ? Number(raw.trim()) : NaN;
+  const configured = Number.isFinite(parsed) ? parsed : null;
   const base = configured ?? DEFAULT_LATE_AFTER_SEC;
   const bounded = Math.min(MAX_LATE_AFTER_SEC, Math.max(MIN_LATE_AFTER_SEC, base));
   const interval = Number.isFinite(pollIntervalSec) && pollIntervalSec > 0 ? pollIntervalSec : 0;
@@ -59,10 +60,14 @@ export function lateThreshold(pollIntervalSec: number, env: NodeJS.ProcessEnv = 
   };
 }
 
+/** Above this a single provider-reported run cost is treated as malformed (unknown). */
+export const MAX_RUN_COST = 1e12;
+
 const finiteNonNegative = (v: unknown): number | null => {
-  if (typeof v === "number") return Number.isFinite(v) && v >= 0 ? v : null;
-  if (typeof v === "string" && /^\d+(\.\d+)?$/.test(v.trim())) return Number(v.trim());
-  return null;
+  const n = typeof v === "number" ? v
+    : typeof v === "string" && /^\d{1,15}(\.\d{1,9})?$/.test(v.trim()) ? Number(v.trim())
+    : NaN;
+  return Number.isFinite(n) && n >= 0 && n <= MAX_RUN_COST ? n : null;
 };
 
 /**
@@ -91,16 +96,22 @@ export interface CostRow {
 }
 
 export interface CostSummary {
+  /** Totals cover only the runs mirrored by the poller (each poll reads the provider's newest 50–100). */
+  scope: "MIRRORED_RUNS";
   windowDays: number;
   runs: number;
   /** Runs whose provider reported a usable cost. */
   reportedRuns: number;
   /** Runs without a reported cost: the totals below do not include them. */
   unknownRuns: number;
-  /** True when the window held more runs than were read. */
+  /** True when the window held more mirrored runs than were read. */
   truncated: boolean;
-  /** Totals are complete only when every run in the window reported a cost. */
-  complete: boolean;
+  /**
+   * True only when every mirrored run in the window reported a cost and none were
+   * cut. Runs the poller never mirrored (polling gaps, before connecting) are not
+   * known here, so this is not a claim about the provider's full bill.
+   */
+  allMirroredRunsReported: boolean;
   operations: number | null;
   money: { currency: string; amount: number }[];
   /** Why a cost is missing, when the platform cannot report one. */
@@ -122,12 +133,13 @@ export function summarizeCost(platform: string, rows: CostRow[], truncated: bool
   }
   const unknown = rows.length - reported;
   return {
+    scope: "MIRRORED_RUNS",
     windowDays: COST_WINDOW_DAYS,
     runs: rows.length,
     reportedRuns: reported,
     unknownRuns: unknown,
     truncated,
-    complete: !truncated && unknown === 0 && rows.length > 0,
+    allMirroredRunsReported: !truncated && unknown === 0 && rows.length > 0,
     operations,
     money: [...money.entries()]
       .sort(([a], [b]) => a.localeCompare(b))
@@ -136,10 +148,18 @@ export function summarizeCost(platform: string, rows: CostRow[], truncated: bool
   };
 }
 
+/**
+ * "finished": the provider's finish time. "started": the provider reported the run
+ * as successful but no finish time (e.g. Make logs), so its start time is shown as
+ * a lower bound: the success happened at or after it. Never a poll or row time.
+ */
+export type SuccessBasis = "finished" | "started";
+
 export interface RunEvidence {
   externalId: string;
   workflowName: string | null;
-  finishedAt: Date;
+  at: Date;
+  basis: SuccessBasis;
   raw: unknown;
 }
 
@@ -160,6 +180,7 @@ export interface ConnectionHealth {
   verdict: HealthVerdict;
   lastSuccess: {
     at: string;
+    basis: SuccessBasis;
     ageSec: number;
     externalId: string;
     workflowName: string | null;
@@ -191,20 +212,21 @@ export function buildHealth(args: {
 }): ConnectionHealth {
   const { conn, now } = args;
   const threshold = lateThreshold(conn.pollIntervalSec, args.env);
-  // Defensive: the query already excludes future finish times beyond the skew.
+  // Defensive: the query already excludes future times beyond the skew.
   const success =
-    args.lastSuccess && args.lastSuccess.finishedAt.getTime() <= now.getTime() + FUTURE_SKEW_MS
+    args.lastSuccess && args.lastSuccess.at.getTime() <= now.getTime() + FUTURE_SKEW_MS
       ? args.lastSuccess
       : null;
   let verdict: HealthVerdict = "NO_SUCCESS";
   let lateBySec = 0;
   let lastSuccess: ConnectionHealth["lastSuccess"] = null;
   if (success) {
-    const ageSec = Math.max(0, Math.floor((now.getTime() - success.finishedAt.getTime()) / 1000));
+    const ageSec = Math.max(0, Math.floor((now.getTime() - success.at.getTime()) / 1000));
     verdict = ageSec <= threshold.seconds ? "OK" : "LATE";
     lateBySec = verdict === "LATE" ? ageSec - threshold.seconds : 0;
     lastSuccess = {
-      at: success.finishedAt.toISOString(),
+      at: success.at.toISOString(),
+      basis: success.basis,
       ageSec,
       externalId: success.externalId,
       workflowName: success.workflowName,
@@ -230,39 +252,68 @@ export function buildHealth(args: {
   };
 }
 
+/** Candidates read per evidence query before the observed-time check below. */
+const CANDIDATES = 5;
+
+/**
+ * A provider time is evidence only if it is not later than our own last write of
+ * that mirrored row (plus skew): a run cannot have finished after we last saw it.
+ * This also stops a far-future time from turning into a "recent success" later.
+ */
+export function observed(time: Date | null, rowUpdatedAt: Date): time is Date {
+  return time != null && time.getTime() <= rowUpdatedAt.getTime() + FUTURE_SKEW_MS;
+}
+
 /** Read the mirrored runs of one already-scoped connection and build its health. */
 export async function connectionHealth(conn: ConnectionForHealth, now = new Date()): Promise<ConnectionHealth> {
   const latest = new Date(now.getTime() + FUTURE_SKEW_MS);
   const since = new Date(now.getTime() - COST_WINDOW_DAYS * 24 * 3600 * 1000);
-  const [success, failure, windowRows] = await Promise.all([
-    prisma.externalRun.findFirst({
-      where: { connectionId: conn.id, connection: { tenantId: conn.tenantId }, status: "COMPLETED", finishedAt: { not: null, lte: latest } },
+  const scope = { connectionId: conn.id, connection: { tenantId: conn.tenantId } };
+  const evidence = { externalId: true, workflowName: true, startedAt: true, finishedAt: true, updatedAt: true, raw: true } as const;
+  // One tenant transaction, queries in sequence: one pooled connection per request.
+  const { finished, startedOnly, failures, windowRows } = await tenantTx(async (tx) => ({
+    finished: await tx.externalRun.findMany({
+      where: { ...scope, status: "COMPLETED", finishedAt: { not: null, lte: latest } },
       orderBy: [{ finishedAt: "desc" }, { id: "desc" }],
-      select: { externalId: true, workflowName: true, finishedAt: true, raw: true },
+      take: CANDIDATES,
+      select: evidence,
     }),
-    prisma.externalRun.findFirst({
-      where: { connectionId: conn.id, connection: { tenantId: conn.tenantId }, status: "FAILED", finishedAt: { not: null, lte: latest } },
-      orderBy: [{ finishedAt: "desc" }, { id: "desc" }],
-      select: { finishedAt: true },
-    }),
-    prisma.externalRun.findMany({
-      where: {
-        connectionId: conn.id,
-        connection: { tenantId: conn.tenantId },
-        OR: [{ startedAt: { gte: since, lte: latest } }, { finishedAt: { gte: since, lte: latest } }],
-      },
+    startedOnly: await tx.externalRun.findMany({
+      where: { ...scope, status: "COMPLETED", finishedAt: null, startedAt: { not: null, lte: latest } },
       orderBy: [{ startedAt: "desc" }, { id: "desc" }],
+      take: CANDIDATES,
+      select: evidence,
+    }),
+    failures: await tx.externalRun.findMany({
+      where: { ...scope, status: "FAILED", finishedAt: { not: null, lte: latest } },
+      orderBy: [{ finishedAt: "desc" }, { id: "desc" }],
+      take: CANDIDATES,
+      select: { finishedAt: true, updatedAt: true },
+    }),
+    windowRows: await tx.externalRun.findMany({
+      where: { ...scope, OR: [{ startedAt: { gte: since, lte: latest } }, { finishedAt: { gte: since, lte: latest } }] },
+      orderBy: [{ startedAt: { sort: "desc", nulls: "last" } }, { id: "desc" }],
       take: COST_WINDOW_MAX_RUNS + 1,
       select: { raw: true },
     }),
-  ]);
+  }));
+  const pick = (rows: typeof finished, basis: SuccessBasis): RunEvidence | null => {
+    for (const r of rows) {
+      const at = basis === "finished" ? r.finishedAt : r.startedAt;
+      if (observed(at, r.updatedAt)) {
+        return { externalId: r.externalId, workflowName: r.workflowName, at, basis, raw: r.raw };
+      }
+    }
+    return null;
+  };
+  const a = pick(finished, "finished");
+  const b = pick(startedOnly, "started");
+  const lastSuccess = a && b ? (b.at.getTime() > a.at.getTime() ? b : a) : a ?? b;
   const truncated = windowRows.length > COST_WINDOW_MAX_RUNS;
   return buildHealth({
     conn,
-    lastSuccess: success?.finishedAt
-      ? { externalId: success.externalId, workflowName: success.workflowName, finishedAt: success.finishedAt, raw: success.raw }
-      : null,
-    lastFailureAt: failure?.finishedAt ?? null,
+    lastSuccess,
+    lastFailureAt: failures.find((f) => observed(f.finishedAt, f.updatedAt))?.finishedAt ?? null,
     costRows: truncated ? windowRows.slice(0, COST_WINDOW_MAX_RUNS) : windowRows,
     costTruncated: truncated,
     now,
