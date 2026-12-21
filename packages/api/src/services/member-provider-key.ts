@@ -174,29 +174,37 @@ export function useRunOwnerProviderKey(
         where: { id: runId, tenantId }, select: { ownerUserId: true, workspaceId: true },
       });
       if (!run?.ownerUserId || !run.workspaceId) throw new Error();
-      // A run started by its owner carries no assignment. When ownership was
-      // handed over (PATCH /runs/:id/owner), only the owner's own latest act
-      // binds their key: someone else cannot make a member pay by assignment.
-      const assigned = await tx.activityLog.findFirst({
-        where: { tenantId, action: "run.owner.assign", resource: "run", resourceId: runId },
-        orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { actor: true },
-      });
-      if (assigned && assigned.actor !== run.ownerUserId) throw new Error();
+      const owner = run.ownerUserId;
       const member = await tx.companyMember.findFirst({
-        where: { tenantId, companyId: run.workspaceId, userId: run.ownerUserId },
+        where: { tenantId, companyId: run.workspaceId, userId: owner },
         select: { id: true },
       });
       if (!member) throw new Error();
       const b = runBinding.parse({
-        tenantId, userId: run.ownerUserId, companyId: run.workspaceId, membershipId: member.id, provider, runId,
+        tenantId, userId: owner, companyId: run.workspaceId, membershipId: member.id, provider, runId,
       });
-      await selectAndHandoff(tx, b, handoff);
+      // A run started by its owner carries no assignment. When ownership was
+      // handed over (PATCH /runs/:id/owner), only the owner's own latest act
+      // binds their key: someone else cannot make a member pay by assignment.
+      // Read only once the run row is held FOR SHARE: a reassignment updates
+      // that row and writes its log in one transaction, so every committed
+      // one is visible here and none can commit until this one ends.
+      const ownerAssignedByOwner = async () => {
+        const assigned = await tx.activityLog.findFirst({
+          where: { tenantId, action: "run.owner.assign", resource: "run", resourceId: runId },
+          orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { actor: true, details: true },
+        });
+        return !assigned || (assigned.actor === owner &&
+          (assigned.details as { ownerUserId?: unknown } | null)?.ownerUserId === owner);
+      };
+      await selectAndHandoff(tx, b, handoff, ownerAssignedByOwner);
     });
   });
 }
 
 async function selectAndHandoff(
   tx: Tx, b: z.infer<typeof runBinding>, handoff: (provider: MemberProvider, key: string) => undefined,
+  lockedCheck: () => Promise<boolean> = async () => true,
 ) {
   const { tenantId, userId, companyId, membershipId, provider, runId } = b;
   const rows = await tx.$queryRaw<{ ciphertext: string }[]>`
@@ -213,6 +221,7 @@ async function selectAndHandoff(
       AND u.ai_consent_at IS NOT NULL
     FOR SHARE OF k, m, u, c, p, r`;
   if (rows.length !== 1 || !rows[0].ciphertext.startsWith("v4:")) throw new Error();
+  if (!(await lockedCheck())) throw new Error();
   const key = secret.parse(decryptForTenant(rows[0].ciphertext, tenantId, aad(b)));
   // The locks only cover a synchronous handoff; a returned promise would outlive them.
   const result: unknown = handoff(provider, key);
