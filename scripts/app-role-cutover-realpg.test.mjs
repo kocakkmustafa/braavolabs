@@ -469,7 +469,7 @@ test("real PG: release files owned by the deploy user pass; host overrides still
 test("real PG: a host override in the root account's secrets directory is accepted only root-only and only as entry 3+", SKIP, () => {
   const dir = join(tmp, "root-home/registry");
   const ovr = join(dir, "compose.signing-override.yaml");
-  mkdirSync(dir, { recursive: true }); chmodSync(dir, 0o700);
+  mkdirSync(dir, { recursive: true }); chmodSync(dir, 0o700); chmodSync(join(tmp, "root-home"), 0o700);
   writeFileSync(ovr, "services:\n  api:\n    environment:\n      RELEASE_SIGNING_ENABLED: \"true\"\n"); chmodSync(ovr, 0o600);
   const label = `${releaseFiles()},${ovr}`;
   writeFileSync(join(root, "config-files"), label);
@@ -489,6 +489,13 @@ test("real PG: a host override in the root account's secrets directory is accept
     assert.ok(!r.stdout.includes(tmp), "no path in the output");
     chmodSync(ovr, 0o640); refused("group-readable override", "api-config-file-not-root-only", "3"); chmodSync(ovr, 0o600);
     chmodSync(dir, 0o711); refused("group/other-searchable directory", "api-config-file-not-root-only", "3"); chmodSync(dir, 0o700);
+    chmodSync(join(tmp, "root-home"), 0o755); refused("searchable secrets root above the directory", "api-config-file-not-root-only", "3"); chmodSync(join(tmp, "root-home"), 0o700);
+    // a different uid plays root: the override (owned by the test user = deploy user) is then not root's
+    r = run("check", { CUTOVER_TEST_ROOT_UID: String(process.getuid() === 1 ? 2 : 1) });
+    assert.equal(r.get("not_run_reason"), "api-config-file-not-root-only", "an override not owned by root is refused");
+    assert.equal(r.get("api_config_file_index"), "3");
+    writeFileSync(ovr, "services:\n  api:\n    environment:\n      DATABASE_URL: postgresql://aicos:x@postgres/aicos_prod\n"); chmodSync(ovr, 0o600);
+    refused("override sets DATABASE_URL", "api-override-sets-database-url", "3");
     writeFileSync(join(root, "config-files"), `${releaseFiles()},${join(dir, "compose.other.json")}`);
     refused("not a yaml name", "api-config-file-path", "3");
     writeFileSync(join(root, "config-files"), `${releaseFiles()},${join(tmp, "root-home2/x.yaml")}`);

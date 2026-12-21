@@ -189,7 +189,13 @@ for i in "${!COMPOSE_FILES[@]}"; do
   if (( i < 2 )); then
     file_owned_safely "$f" "$FILE_OWNER_UID" "$DEPLOY_UID" || entry_refused "api-config-file-not-owner-safe"
   elif (( in_secret_root )); then
-    root_only "$f" f && root_only "${f%/*}" d || entry_refused "api-config-file-not-root-only"
+    root_only "$f" f || entry_refused "api-config-file-not-root-only"
+    d="${f%/*}"  # every directory from the file's up to HOST_SECRET_ROOT itself must be root-only too
+    while :; do
+      root_only "$d" d || entry_refused "api-config-file-not-root-only"
+      [[ "$d" == "$HOST_SECRET_ROOT" ]] && break
+      d="${d%/*}"
+    done
   else
     file_owned_safely "$f" "$FILE_OWNER_UID" || entry_refused "api-config-file-not-root-owned"
   fi
