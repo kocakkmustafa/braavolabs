@@ -98,7 +98,7 @@ it("Make targets need a make.com host; other hosts name no scenario", async () =
   }
   for (const bad of ["https://evil.example/scenarios/42/logs", "https://make.com.evil.example/x", "https://notmake.com/x",
     "https://eu1.make.com@evil.example/x", "https://user:pw@eu1.make.com/x", "http://eu1.make.com/x", "http://127.0.0.1:9/x",
-    "https://make.celonis.com.evil.example/x"]) {
+    "https://make.celonis.com.evil.example/x", "https://eu1.make.com:8443/x"]) {
     expect(isMakeHost(new URL(bad))).toBe(false);
   }
   expect(allowedTarget({ ...make, baseUrl: "https://evil.example/scenarios/42/logs" }, "TRIGGER", "42")).toBe(false);
@@ -123,8 +123,10 @@ it("list_webhook_targets reads only tenant-wide connections and the acting compa
     tenantId: "tenantA", enabled: true, platform: { in: ["GENERIC", "ZAPIER"] }, OR: [{ companyId: null }, { companyId: "companyA" }],
   });
   // The model cannot widen it: a companyId it names is refused or overwritten, never used.
+  const calls = findMany.mock.calls.length;
   await executeTool("list_webhook_targets", { companyId: "companyB" }, ctx as never);
-  expect(JSON.stringify(findMany.mock.calls.at(-1)![0].where)).not.toContain("companyB");
+  // Refused or overwritten: if it reached the query at all, it is the acting company's.
+  for (const c of findMany.mock.calls.slice(calls)) expect(JSON.stringify(c[0].where)).not.toContain("companyB");
   await executeTool("list_webhook_targets", {}, { tenantId: "tenantA", runId: "run" } as never);
   expect(findMany.mock.calls.at(-1)![0].where.OR).toEqual([{ companyId: null }]);
 });

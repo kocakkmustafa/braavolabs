@@ -248,7 +248,7 @@ d("AJS-12: workflow as a tool verifies its target and keeps no credential (real 
       const raw = { connectionId, targetId: "42", action: "TRIGGER", apiKey: KEY, url: `${base}/steal`, headers: { Authorization: `Token ${KEY}` } };
       const input = controlInput("external_control", raw);
       const ctx = { tenantId: seed.tenantId, companyId: seed.companyId, runId, runStepId: p.govContext.runStepId } as never;
-      const control = await executeTool("external_control", input, ctx);
+      const control = await executeTool("external_control", raw, ctx); // the tool strips what the model smuggled itself
       const listed = await executeTool("list_webhook_targets", controlInput("list_webhook_targets", { companyId: "x" }), ctx);
       outcome.control = control;
       outcome.listed = listed.output;

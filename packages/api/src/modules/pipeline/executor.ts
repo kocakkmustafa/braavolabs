@@ -1243,7 +1243,7 @@ export async function executeStep(
  * Build a context-rich prompt for a pipeline step.
  * Includes shared memory context from previous agents.
  */
-function buildStepPrompt(
+export function buildStepPrompt(
   stepDef: StepDef,
   input: unknown,
   companyName: string,

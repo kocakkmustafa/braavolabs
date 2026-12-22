@@ -157,7 +157,7 @@ const MAKE_HOST = /^(?:[a-z0-9-]+\.)*make\.com$|^(?:[a-z0-9-]+\.)*make\.celonis\
  */
 export function isMakeHost(url: URL): boolean {
   if (isAllowedLocalHttp(url)) return true;
-  return url.protocol === "https:" && !url.username && !url.password && MAKE_HOST.test(url.hostname.toLowerCase());
+  return url.protocol === "https:" && (url.port === "" || url.port === "443") && !url.username && !url.password && MAKE_HOST.test(url.hostname.toLowerCase());
 }
 
 /** Host check first, before any DNS lookup of a name the tenant chose. */

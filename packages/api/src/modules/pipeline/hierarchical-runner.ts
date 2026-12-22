@@ -15,6 +15,7 @@
 
 import { Prisma, type Pipeline } from "@prisma/client";
 import { prisma } from "../../lib/db";
+import { fenceForeignData } from "./foreign-data";
 import { logger } from "../../lib/logger";
 import { writeLifecycle } from "../run/write-lifecycle";
 import { beatRun } from "../run/heartbeat";
@@ -765,7 +766,7 @@ export async function processHierarchicalRun(opts: {
           "─── TEAM CONTEXT ───",
           buildManagerContext(workers, pipeline.maxDelegationDepth),
         ].join("\n"),
-        userMessage: typeof input === "string" ? input : JSON.stringify(input ?? ""),
+        userMessage: managerMessage(input),
         ...(resumeMessages ? { resumeMessages } : {}),
         toolNames: [...new Set([...requireToolNames(storedToolNames(manager.tools)), "delegate"])],
         model: manager.model ?? undefined,
@@ -891,3 +892,9 @@ export async function processHierarchicalRun(opts: {
 // the registry without the runner needing to import the registry
 // directly (avoids a dependency cycle).
 export { getTool };
+
+/** AJS-12: the run input (webhook body, shared draft, Telegram text) is foreign data for the manager; an empty one stays empty. */
+export function managerMessage(input: unknown): string {
+  const empty = input == null || input === "" || (typeof input === "object" && Object.keys(input as object).length === 0);
+  return empty ? (typeof input === "string" ? input : JSON.stringify(input ?? "")) : fenceForeignData("Run input", input);
+}
