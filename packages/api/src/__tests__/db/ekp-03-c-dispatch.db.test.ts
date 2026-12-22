@@ -13,6 +13,7 @@ import { Prisma } from "@prisma/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant } from "./db-harness";
 import { runWithoutTenant, runWithTenant } from "../../lib/tenant-context";
+import { noteJobPlan, withJobPlan } from "../../lib/member-key-scope";
 import { planHash } from "../../services/run-consent";
 
 bindEnvToTestDb();
@@ -92,18 +93,20 @@ async function setup(mode: Mode = {}) {
   let index = 0;
   /** One new step of the run, dispatched like the worker does (or like a rerun by `requester`). */
   const step = async (opts: { requester?: string; override?: boolean; model?: string; maxTokens?: number;
+    /** The steps the queue job loaded; without it the step runs outside a job. */ plan?: unknown;
     /** A tool the first reply calls: the loop then takes a second turn. */ probe?: () => Promise<unknown> } = {}) => {
     const claimAt = new Date();
     const row = await db.runStep.create({ data: { runId, agentId: agent.id, name: "synthetic", stepIndex: index++,
       reasoning: "", status: "RUNNING", startedAt: claimAt } });
-    return runWithoutTenant("worker:pipeline-runs", () => withRunOwnerActor(runId, tenantId, () => runAgentLoop({
+    const inJob = <T>(work: () => T) => "plan" in opts ? withJobPlan(() => { if (opts.plan !== undefined) noteJobPlan(opts.plan); return work(); }) : work();
+    return runWithoutTenant("worker:pipeline-runs", () => inJob(() => withRunOwnerActor(runId, tenantId, () => runAgentLoop({
       systemPrompt: "test", userMessage: "hello", toolNames: [], tenantId, maxTurns: opts.probe ? 2 : 1,
       ...(opts.probe ? { extraTools: new Map([["probe", { name: "probe", description: "probe", inputSchema: { type: "object" as const }, handler: opts.probe }]]) } : {}), maxTokens: opts.maxTokens ?? 1_000, budgetUsd: 1,
       ...(opts.model ? { model: opts.model } : {}),
       ...(opts.override ? { aiConfigOverride: { provider: "DEEPSEEK" as const, model: "deepseek-chat", apiKey: keys.company },
         overrideSource: "byok-default" as const } : {}),
       govContext: { tenantId, companyId, runId, runStepId: row.id, claimStartedAt: claimAt, providerAuthority: tenantKeyProviderAuthority() },
-    }), opts.requester));
+    }), opts.requester)));
   };
   return {
     db, tenantId, companyId, runId, agentId: agent.id, pipelineId: seed.pipelineId, encrypt: (v: string) => encryptForTenant(v, tenantId), alice, bob, keys, register, step,
@@ -291,14 +294,23 @@ describe.skipIf(!hasTestDb)("EKP-03 c: dispatch on the run owner's own key", () 
       }
       expect(await run()).toMatchObject({ memberPayerUserId: null, memberPayerProvider: null });
       expect(await f.log("run.member_key.bound")).toHaveLength(0);
+      // Two first loops at once: one payer, one record.
       await set({ ownerConsentUserId: f.alice, ownerConsentPlanHash: hash });
+      await Promise.all([f.step(), f.step()]);
       // A plan changed behind the log is still not the plan Alice saw; the same plan with its keys in another order is.
       const { steps } = await f.db.pipeline.findFirstOrThrow({ where: { id: f.pipelineId, company: { tenantId: f.tenantId } } });
       await plan([{ name: "other", agentRole: "test", order: 0 }]);
       await refused(f.step());
+      // A job still running the old steps is not what somebody accepts who sees the new ones; a job that loaded those is.
+      const next = [{ name: "next", agentRole: "test", order: 0 }];
+      await plan(next);
+      await set({ ownerConsentPlanHash: planHash(next) });
+      await refused(f.step({ plan: steps }));
+      await refused(f.step({ plan: undefined })); // a job that has loaded nothing yet
+      await f.step({ plan: next });
+      await set({ ownerConsentPlanHash: hash });
       await plan(steps as Prisma.InputJsonValue);
-      // Two first loops at once: one payer, one record.
-      await Promise.all([f.step(), f.step()]);
+      await f.step();
       expect(await run()).toMatchObject({ memberPayerUserId: f.alice, memberPayerProvider: "DEEPSEEK" });
       expect(await f.log("run.member_key.bound")).toHaveLength(1);
       expect(planHash([{ a: 1, b: { c: 2, d: 3 } }])).toBe(planHash([{ b: { d: 3, c: 2 }, a: 1 }]));
@@ -307,7 +319,7 @@ describe.skipIf(!hasTestDb)("EKP-03 c: dispatch on the run owner's own key", () 
       await f.db.activityLog.deleteMany({ where: { tenantId: f.tenantId, action: "run.member_key.bound" } });
       await f.register(f.alice, null);
       await refused(f.step());
-      expect(f.sent()).toEqual([f.keys.alice, f.keys.alice]);
+      expect(f.sent()).toEqual(Array(4).fill(f.keys.alice));
     } finally { await f.dispose(); }
   }, 300_000);
 
@@ -364,10 +376,11 @@ describe.skipIf(!hasTestDb)("EKP-03 c: dispatch on the run owner's own key", () 
         method: "PATCH", body: JSON.stringify({ steps: [{ name, agentRole: "test", order: 0 }] }),
         headers: { "Content-Type": "application/json", Authorization: "Bearer " + jwt.sign({ tenantId: f.tenantId, userId, role: "MEMBER" }, env.JWT_SECRET) },
       })).status;
+      const { steps: loaded } = await f.db.pipeline.findFirstOrThrow({ where: { id: f.pipelineId, company: { tenantId: f.tenantId } } });
       expect(await edit(f.alice, "mine")).toBe(200);
-      await f.step();
+      await f.step({ plan: loaded }); // the job goes on with the steps it loaded and Alice accepted
       expect(await edit(f.bob, "theirs")).toBe(200);
-      await refused(f.step());
+      await refused(f.step({ plan: loaded }));
       expect(f.sent()).toEqual([f.keys.alice]);
       expect((await f.log("pipeline.revision")).map(r => r.actor).sort()).toEqual([f.alice, f.bob].sort());
     } finally {

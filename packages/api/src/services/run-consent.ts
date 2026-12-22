@@ -1,8 +1,8 @@
 // EKP-03 (BRA-453): who accepted paying for a run with their own key, and for
 // which plan (`runs.owner_consent_*`). Only the owner's own act on the run is
 // consent; the same act by anybody else takes it away. The plan is kept as a
-// hash of the steps, because the runner reads the live steps: a plan that is no
-// longer the one the owner saw matches nothing and spends nothing.
+// hash of the steps and compared with the steps that really run: another plan
+// matches nothing and spends nothing.
 // Written only while MEMBER_PROVIDER_KEYS is on; without it the columns stay NULL.
 import { createHash } from "node:crypto";
 import type { Prisma } from "@prisma/client";
@@ -35,14 +35,17 @@ export async function recordRunConsent(tx: Tx, run: { tenantId: string; runId: s
   });
 }
 
-/** An owner who edits the plan has seen it: their consent to the unfinished runs of the old plan moves to the new one. */
+/**
+ * An owner who edits the plan has seen it: their consent to runs that will load
+ * it moves along. A RUNNING job goes on with the old steps and the old consent.
+ */
 export async function carryPlanConsent(
   tx: Tx, plan: { tenantId: string; pipelineId: string; before: unknown; after: unknown }, actor: string,
 ): Promise<void> {
   if (!on()) return;
   await tx.run.updateMany({
     where: { tenantId: plan.tenantId, pipelineId: plan.pipelineId, ownerUserId: actor, ownerConsentUserId: actor,
-      ownerConsentPlanHash: planHash(plan.before), status: { in: ["PENDING", "RUNNING", "PAUSED", "WAITING_APPROVAL"] } },
+      ownerConsentPlanHash: planHash(plan.before), status: { in: ["PENDING", "PAUSED", "WAITING_APPROVAL"] } },
     data: { ownerConsentPlanHash: planHash(plan.after) },
   });
 }

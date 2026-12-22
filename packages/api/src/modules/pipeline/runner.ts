@@ -1,4 +1,5 @@
 import { currentSchedulePolicy, lockSchedule, recordFailurePause } from "./schedule-policy";
+import { noteJobPlan, withJobPlan } from "../../lib/member-key-scope";
 import { nonExecutableRun } from "../run/anchor-run";
 import { DelayedError, type Job } from "bullmq";
 import type { Prisma } from "@prisma/client";
@@ -181,7 +182,7 @@ function processRunTracked(policy?: ScheduledFailurePolicy) {
   return async (job: Job<RunJobData>, token?: string): Promise<void> => {
     try {
       // MAL-11: dispatch under team model policy only as the run's own owner.
-      await withRunOwnerActor(job.data.runId, job.data.tenantId, () => processRun(job, token));
+      await withRunOwnerActor(job.data.runId, job.data.tenantId, () => withJobPlan(() => processRun(job, token)));
       if (policy && job.data.tenantId) {
         const tenantId = job.data.tenantId;
         // A terminal redelivery can repair a missed pause. Reconciliation
@@ -408,6 +409,8 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
       details: { pipelineId: run.pipelineId, trigger: run.trigger },
     },
   });
+
+  noteJobPlan(run.pipeline.steps); // EKP-03: a member's key pays only for the plan its owner accepted
 
   // Hierarchical pipelines have no flat `steps` array — the manager
   // agent synthesises steps at runtime via the delegate tool. Hand

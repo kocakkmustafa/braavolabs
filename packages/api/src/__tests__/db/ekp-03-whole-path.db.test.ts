@@ -78,6 +78,7 @@ describe.skipIf(!hasTestDb || !redisUrl)("EKP-03: whole path with the switches o
     const app = express().use(express.json())
       .use("/member-provider-keys", (await import("../../modules/settings/member-provider-keys-router")).memberProviderKeysRouter)
       .use("/pipelines", (await import("../../modules/pipeline/router")).pipelineRouter)
+      .use("/dashboard", (await import("../../modules/dashboard/router")).dashboardRouter)
       .use("/approvals", (await import("../../modules/approval/router")).approvalRouter)
       .use("/runs", (await import("../../modules/run/router")).runRouter)
       .use(errorHandler);
@@ -136,7 +137,11 @@ describe.skipIf(!hasTestDb || !redisUrl)("EKP-03: whole path with the switches o
     expect(wire).toEqual([keys.alice]);
     expect(await holds(runId)).toEqual([["member", "settled"]]);
     expect(await money(runId)).toEqual([alice, await hash(), alice, "DEEPSEEK"]);
-    expect(JSON.stringify((await call(alice, "GET", `/runs/${runId}`)).body)).not.toMatch(/ownerConsent|memberPayer/);
+    for (const path of [`/runs/${runId}`, `/pipelines/${seed.pipelineId}`, "/dashboard/runs"]) {
+      const answer = JSON.stringify((await call(alice, "GET", path)).body);
+      expect(answer).toContain(runId);
+      expect(answer).not.toMatch(/ownerConsent|memberPayer|targetComputer/);
+    }
     expect(await sources(runId)).toEqual([{ model: "deepseek-chat", keySource: "member", payer: "member" }]);
     const everything = JSON.stringify([logged,
       await db.activityLog.findMany({ where: { tenantId: seed.tenantId } }),

@@ -9,7 +9,7 @@ import type { AuthPayload } from "../middleware/auth";
 import { z } from "zod";
 import { tenantTx } from "../lib/db";
 import { decryptForTenant, encryptForTenant } from "../lib/encryption";
-import { currentRunRequester } from "../lib/member-key-scope";
+import { currentJobPlan, currentRunRequester } from "../lib/member-key-scope";
 import { currentTenantId } from "../lib/tenant-context";
 
 const id = z.string().min(1).max(256).regex(/^\S+$/);
@@ -200,7 +200,10 @@ export function useRunOwnerProviderKey(
       const ownerConsents = async () => {
         const now = await tx.run.findFirst({ where: { id: runId, tenantId }, select: { ownerConsentUserId: true, ownerConsentPlanHash: true,
           memberPayerUserId: true, memberPayerProvider: true, pipeline: { select: { steps: true } } } });
-        return !!now && now.ownerConsentUserId === owner && now.ownerConsentPlanHash === planHash(now.pipeline.steps)
+        // A queue job runs the steps it loaded, also after an edit: the owner must have accepted those.
+        const job = currentJobPlan();
+        if (!now || (job && job.steps === undefined)) return false;
+        return now.ownerConsentUserId === owner && now.ownerConsentPlanHash === planHash(job ? job.steps : now.pipeline.steps)
           && (now.memberPayerUserId === null || (now.memberPayerUserId === owner && now.memberPayerProvider === provider));
       };
       // The history must say the same as the consent on the run.

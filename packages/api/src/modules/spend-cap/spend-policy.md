@@ -322,11 +322,15 @@ the first one off nothing below is read or written.
   who last accepted paying and for which steps (`services/run-consent.ts`). The
   owner's start, assignment to themselves, retry, resume, continue or restarting
   approval writes both; the same act by anybody else empties both. The hash is
-  compared with the live steps before every send. The owner's own plan edit or
-  restore moves their consent on unfinished runs to the new steps. A run without
+  compared before every send with the steps the queue job loaded (it works from
+  that copy to its end), or with the live steps outside a job. The owner's own
+  plan edit or restore moves their consent on waiting runs to the new steps; a
+  running job goes on with the old steps and the old consent. A run without
   consent whose owner holds a matching key stops with `member-key-unavailable`,
   also one that was started while `MEMBER_PROVIDER_KEYS` was off: the owner's
-  retry or resume starts it again. The columns are in no answer of the API.
+  retry or resume starts it again. A failed run can be retried only with
+  `JOB_STATE_DUAL_WRITE=true`: that switch goes on before `MEMBER_PROVIDER_KEYS`.
+  The columns are in no answer of the API.
 - **Whose act.** The log must say the same as the consent. The key is released only by `useRunOwnerProviderKey`, per
   send, after the hold, under the run, membership, consent and owner locks. A
   run assigned, retried, resumed or continued last by someone else, restarted
@@ -352,7 +356,8 @@ the first one off nothing below is read or written.
 - **Models.** `TEAM_MODEL_POLICIES` applies unchanged: it judges provider and
   model of each turn, whoever pays.
 
-Known limits: a company send already checked when another loop records the
+Known limits: an owner's retry, resume or start accepts the steps as they are at
+that moment; the request does not say which plan the screen showed. A company send already checked when another loop records the
 member as payer still completes; the next one is refused. A company without a
 provider row keeps the recorded provider for the whole run. Turning `MEMBER_PROVIDER_KEYS` off mid-run also turns the
 recorded choice off (operator act). A takeover on a run that has not used a
