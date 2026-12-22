@@ -35,3 +35,16 @@ it("an ungoverned call carries no approval scope", async () => {
   await run();
   expect(local.mock.calls[0][0]).not.toHaveProperty("approval");
 });
+
+it.each([[undefined, false], ["manager", true], ["worker", true]] as const)(
+  "hands over the run and step, and asks for tool_calls rows only in a %s loop (= %s)", async (hierarchical, recordCalls) => {
+    const { prisma } = await import("../../../lib/db");
+    Object.assign(prisma, { run: { findFirst: vi.fn(async () => ({ status: "RUNNING" })) } });
+    await run({ ...gov, hierarchical });
+    expect(local.mock.calls[0][0].audit).toEqual({ runId: "run-A", runStepId: "step-A", recordCalls });
+  });
+
+it("an ungoverned call carries no run to record against", async () => {
+  await run();
+  expect(local.mock.calls[0][0]).not.toHaveProperty("audit");
+});
