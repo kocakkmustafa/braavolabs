@@ -1,4 +1,4 @@
-import { claimN8nPermit, controlReview, matchesN8n, reviewFor } from "../external/n8n-approval";
+import { claimN8nPermit, controlReview, matchesN8n, reviewFor, spendControlApproval } from "../external/n8n-approval";
 import { memberCompany } from "../../lib/company-scope";
 import { logger as taskLogger } from "../../lib/logger";
 import { auditHandler } from "./audit-export";
@@ -15,7 +15,7 @@ import { runControlAction } from "../external/control";
 import { boundTarget } from "../external/webhook";
 import { isExactActionApprovalEnabled } from "./exact-action";
 import { transitionRun, isJobStateDualWriteEnabled, currentJobState, type RunTransitionClient, type TransitionOutcome } from "../run/transition";
-import { decideResume, isTerminal, type JobState } from "../run/job-state";
+import { decideResume, isTerminal, toLegacyStatus, type JobState } from "../run/job-state";
 import { assertTransitioned, resumeToRunning, AlreadyRunningError, revertRunAfterEnqueueFailure } from "../run/resume";
 import { reopenClaimedHandoff } from "../run/handoff.service";
 import { z } from "zod";
@@ -306,6 +306,9 @@ export async function driveApprovedRun(
   return { enqueue: true, from: r.from };
 }
 
+/** The run was working or waiting for a human, not paused, failed or finished. */
+const isActiveRun = (s: JobState) => ["RUNNING", "WAITING_APPROVAL"].includes(toLegacyStatus(s));
+
 /** Approval REJECTED (non-HANDOFF) → run CANCELLED. On: an illegal edge (finished run) leaves the run alone. */
 async function cancelRunAfterReject(tx: DecideTx, runId: string, tenantId: string): Promise<void> {
   const o = await transitionRun(tx, runId, "CANCELLED", { tenantId, extra: { completedAt: new Date() }, legacyUnchecked: true });
@@ -431,7 +434,15 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
           ...(review ? { consumedAt: null, expiresAt: { gt: decidedAt } } : {}),
           ...(external ? { type: approval.type, runId: approval.runId, metadata: { equals: prevMeta as import("@prisma/client").Prisma.InputJsonObject } } : {}),
           run: {
-            ...(review ? { status: "WAITING_APPROVAL" as const, OR: [{ state: null }, { state: "NEEDS_APPROVAL" as const }] } : {}),
+            ...(review ? { OR: [
+              { status: "WAITING_APPROVAL" as const, OR: [{ state: null }, { state: "NEEDS_APPROVAL" as const }] },
+              // ENT-10 d: with both flags off the first of two parallel approvals has already resumed the run. Only then:
+              // a lone request decided before its run is parked is still refused, it would leave the run without a job.
+              ...(isJobStateDualWriteEnabled() || isExactActionApprovalEnabled() ? [] : [{ status: "RUNNING" as const,
+                approvals: { some: { id: { not: approval.id }, status: "APPROVED" as const, type: { not: "HANDOFF" as const },
+                  // Decided while this request was open: an older approval of the run is not a parallel one.
+                  decidedAt: { gte: approval.createdAt } } } }]),
+            ] } : {}),
             pipeline: { company: { ...memberCompany(req.auth!), ...(review ? { id: companyId } : {}) } },
           },
         },
@@ -484,6 +495,9 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
         }
       } else if (decision === "APPROVED") {
         ({ enqueue, from } = await driveApprovedRun(tx, approval.id, approval.runId, tenantId));
+        // The parallel approval that resumed the run also queues its job (after its own control was sent): a second n8n
+        // control never adds another. If that queueing fails the run goes back to WAITING_APPROVAL for a manual /resume.
+        if (review && toLegacyStatus(from) === "RUNNING") enqueue = false;
       } else if (approval.type === "SANDBOX_ESCAPE") {
         // BRA-P2-02c: a denied escape rejects the APPROVAL, not the run (never
         // cancelled/failed). The agent is told via SteeringMessage(INPUT); the run is
@@ -504,6 +518,8 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
           details: {
             runId: approval.runId,
             amountUsd: approval.amountUsd,
+            // ENT-10 d: read by the control spend (n8n-approval.ts).
+            ...(enqueue && decision === "APPROVED" && !isActiveRun(from) ? { restartedInactiveRun: true } : {}),
             ...(auditReason ? { reason: auditReason } : {}),
           },
         },
@@ -569,31 +585,51 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
       const action = (typeof meta.action === "string" ? meta.action : "") as "TRIGGER" | "PAUSE" | "RESUME" | "RETRY" | "STOP";
       const targetId = typeof meta.targetId === "string" ? meta.targetId : "";
       let resultText: string;
-      // OTO-02 b: false until the binding, permit and effect claims passed: a
-      // refusal up to there certainly sent nothing. runControlAction can still
-      // refuse before its request; that stays the more cautious "failed".
+      // False until the adapter is about to be called (beforeSend): a refusal
+      // up to there certainly sent nothing.
       let attempted = false;
       try {
-        const conn = await prisma.externalConnection.findFirst({
+        const readConn = () => prisma.externalConnection.findFirst({
           where: { id: connectionId, tenantId: req.auth!.tenantId, OR: [{ companyId: null }, { companyId: approval.run.pipeline.company.id }] },
         });
+        let conn = await readConn();
         if (!conn) throw new Error("connection not found");
+        // ENT-10 d: `from` is the state the decision found the run in. With JOB_STATE_DUAL_WRITE off a decision also
+        // restarts a paused or failed run, so the send-time check alone would see it RUNNING. Such a control is not sent.
+        if (!isActiveRun(result.from)) {
+          throw new Error("The run was not active when this was approved");
+        }
         // AJS-12: re-verify right before the credential is decrypted for the call.
         if (!boundTarget(conn, meta)) throw new Error("control target changed");
         if (!review) await checkControl(conn);
         const permit = review ? await claimN8nPermit(approval, actor, companyId, conn, review) : undefined;
-        // The run-wide effect key is permanent, so it is claimed only after the
-        // authority: a refused permit must not block a later, fresh approval of
-        // the same action. Still before I/O, so one action is sent at most once.
-        const acknowledge = process.env.RUN_TASK_EFFECTS === "true"
-          ? await (await import("../../lib/task-effects")).claimControl(req.auth!.tenantId, approval.runId, { connectionId, action, targetId })
-          : undefined;
-        attempted = true;
-        const r = await runControlAction({ ...(permit ? { permit } : {}), conn, actor: req.auth!.userId, type: action, targetId });
+        if (!permit) {
+          await spendControlApproval(approval, actor, companyId);
+          // Never use the connection read before the spend (claimN8nPermit does the same): one that was disabled,
+          // re-keyed or moved meanwhile burns this decision without a request.
+          conn = await readConn();
+          if (!conn || !boundTarget(conn, meta)) throw new Error("control target changed");
+        }
+        // The run-wide effect key is permanent, so it is claimed last: a refused
+        // permit or an unreadable credential must not block a later, fresh
+        // approval of the same action. Still before I/O, so one action is sent
+        // at most once. RETRY always takes it: each retry starts a new execution.
+        let acknowledge: (() => Promise<unknown>) | undefined;
+        const beforeSend = async () => {
+          if (process.env.RUN_TASK_EFFECTS === "true" || action === "RETRY") {
+            const { claimControl } = await import("../../lib/task-effects");
+            acknowledge = await claimControl(req.auth!.tenantId, approval.runId, { connectionId, action, targetId });
+          }
+          attempted = true;
+        };
+        const r = await runControlAction({ ...(permit ? { permit } : {}), conn, actor: req.auth!.userId, type: action, targetId, beforeSend });
         await acknowledge?.().catch(() => taskLogger.warn({ runId: approval.runId }, "Control acknowledgement unavailable"));
         resultText = `External control ${action} executed: ${r.detail ?? "ok"}`;
       } catch (err) {
-        const reason = err instanceof Error ? err.message : String(err);
+        // A database error text can name hosts and code paths; the agent only needs to know that it was internal.
+        const internal = err instanceof Error && err.name.startsWith("Prisma");
+        if (internal) taskLogger.warn({ runId: approval.runId, err: err.name }, "External control stopped by a database error");
+        const reason = internal ? "Internal error" : err instanceof Error ? err.message : String(err);
         resultText = attempted
           ? `External control ${action} failed: ${reason}`
           : `External control ${action} was not run: ${reason.replace(/\.+$/, "")}. This approval sent nothing to the platform.`;
@@ -659,9 +695,15 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
         let alreadyRunning = false;
         let startedFrom: JobState = "FAILED";
         try {
-          startedFrom = (await tenantTx((tx) =>
-            resumeToRunning(tx, approval.runId, tenantId, { rejectIfAlreadyRunning: isJobStateDualWriteEnabled() }),
-          )).from;
+          startedFrom = (await tenantTx(async (tx) => {
+            const resumed = await resumeToRunning(tx, approval.runId, tenantId, { rejectIfAlreadyRunning: isJobStateDualWriteEnabled() });
+            // ENT-10 d: same mark as an approval that restarts the run (read by n8n-approval.ts).
+            if (!isActiveRun(resumed.from)) {
+              await tx.activityLog.create({ data: { tenantId, actor: req.auth!.userId, action: "approval.takeover_started",
+                resource: "approval", resourceId: approval.id, details: { runId: approval.runId, restartedInactiveRun: true } } });
+            }
+            return resumed;
+          })).from;
         } catch (e) {
           if (e instanceof AlreadyRunningError) {
             alreadyRunning = true;
