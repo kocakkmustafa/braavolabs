@@ -64,7 +64,7 @@ export async function matchesN8n(row: Row, actor: { userId: string; tenantId: st
 // The approval transition and the provider effect are separate. Burn the
 // latter before I/O, including on provider timeout. Never retry an old row.
 //
-// ENT-10 c: the run must be live in one of exactly two states, read together
+// ENT-10 c/d, every platform: the run must be live in one of exactly two states, read together
 // with the consuming write in one statement:
 //   RUNNING           this decision (or a later one) resumed the run;
 //   WAITING_APPROVAL  only while ANOTHER gate of the run is still PENDING, the
@@ -81,40 +81,56 @@ const liveRun = (approvalId: string): Prisma.RunWhereInput => ({
       approvals: { some: { id: { not: approvalId }, status: "PENDING", type: { not: "HANDOFF" } } } },
   ],
 });
-const permits = new WeakMap<object, { conn: Connection; review: z.infer<typeof controlReview> }>();
-export async function claimN8nPermit(row: Row, actor: { userId: string; tenantId: string },
-  companyId: string, conn: Connection, review: z.infer<typeof controlReview>) {
-  const { prisma, tenantTx } = await import("../../lib/db");
+/**
+ * ENT-10 d: spend an approved control exactly once, only while its run is live.
+ * The only step between a decision and the provider call for every platform;
+ * n8n adds its own pin around it. Every refusal leaves the approval unconsumed.
+ *
+ * Timeout is decided by the database clock, never this host's clock. Clock and
+ * run are re-read after the write: a decision that expired, or a run that was
+ * stopped, paused or finished during the consuming write rolls the claim back.
+ * The provider request itself still follows the commit (bounded by its timeout).
+ */
+async function spendDecision(row: { id: string; runId: string }, actor: { userId: string; tenantId: string },
+  companyId: string, only: Prisma.ApprovalWhereInput, dated: boolean) {
+  const { tenantTx } = await import("../../lib/db");
   const { memberCompany } = await import("../../lib/company-scope");
   const { grantClockIn } = await import("../approval/grant-clock");
-  if (!await matchesN8n(row, actor, companyId, conn, review)) throw new Error("Control changed");
-  // Timeout is decided by the database clock, never this host's clock.
-  // Re-read it after the write: a decision that expired during the consuming
-  // write rolls back unconsumed and is refused, with no provider call. The
-  // provider request itself still follows the commit (bounded by its timeout).
   await tenantTx(async tx => {
     const now = await grantClockIn(tx);
     const where = { id: row.id, runId: row.runId, tenantId: actor.tenantId, status: "APPROVED" as const,
       type: "EXTERNAL_CONTROL" as const, decidedBy: actor.userId };
     const claimed = await tx.approval.updateMany({
       where: {
-        ...where, user: { tenantId: actor.tenantId, role: { in: ["ADMIN", "OWNER"] } },
-        metadata: { equals: row.metadata as Prisma.InputJsonObject },
-        consumedAt: null, expiresAt: { gt: now },
+        ...where, ...only, consumedAt: null,
+        ...(dated ? { expiresAt: { gt: now } } : { OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] }),
         run: { AND: [liveRun(row.id), { pipeline: { company: { ...memberCompany(actor), id: companyId } } }] },
       },
       data: { consumedAt: now },
     });
     if (claimed.count !== 1) throw new Error("Control no longer available");
     const after = await grantClockIn(tx);
-    // The run is re-read too: a stop or a sibling's rejection that committed
-    // during the write rolls the claim back.
     const held = await tx.approval.findFirst({
       where: { ...where, consumedAt: now, run: liveRun(row.id) }, select: { expiresAt: true },
     });
     if (!held) throw new Error("Control no longer available");
-    if (!held.expiresAt || held.expiresAt <= after) throw new Error("Approval expired");
+    if (held.expiresAt ? held.expiresAt <= after : dated) throw new Error("Approval expired");
   });
+}
+
+/** Make, Zapier and generic controls: no pin and no deadline of their own, the same single live-run spend. */
+export const spendControlApproval = (row: { id: string; runId: string }, actor: { userId: string; tenantId: string }, companyId: string) =>
+  spendDecision(row, actor, companyId, {}, false);
+
+const permits = new WeakMap<object, { conn: Connection; review: z.infer<typeof controlReview> }>();
+export async function claimN8nPermit(row: Row, actor: { userId: string; tenantId: string },
+  companyId: string, conn: Connection, review: z.infer<typeof controlReview>) {
+  const { prisma } = await import("../../lib/db");
+  if (!await matchesN8n(row, actor, companyId, conn, review)) throw new Error("Control changed");
+  await spendDecision(row, actor, companyId, {
+    user: { tenantId: actor.tenantId, role: { in: ["ADMIN", "OWNER"] } },
+    metadata: { equals: row.metadata as Prisma.InputJsonObject },
+  }, true);
   // Never use the pre-claim connection snapshot after an async spend.
   // A changed row burns this decision without dispatch.
   const fresh = await prisma.externalConnection.findFirst({

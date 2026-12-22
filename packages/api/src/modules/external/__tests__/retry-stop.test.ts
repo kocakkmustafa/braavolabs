@@ -8,7 +8,7 @@ import type { AddressInfo } from "node:net";
 // against a loopback fake n8n. Synthetic only; no live provider.
 const m = vi.hoisted(() => ({
   authority: vi.fn(), connection: vi.fn(), claim: vi.fn(), lookup: vi.fn(), list: vi.fn(),
-  create: vi.fn(), audit: vi.fn(), steer: vi.fn(), run: vi.fn(), enqueue: vi.fn(),
+  create: vi.fn(), effect: vi.fn(), audit: vi.fn(), steer: vi.fn(), run: vi.fn(), enqueue: vi.fn(),
 }));
 vi.mock("../n8n-authority", () => ({ currentN8nAuthority: m.authority }));
 vi.mock("../../../lib/db", () => {
@@ -19,6 +19,7 @@ vi.mock("../../../lib/db", () => {
     externalConnection: { findFirst: m.connection },
     approval: { create: m.create, findUnique: m.lookup, findFirst: m.lookup, findMany: m.list, updateMany: m.claim },
     activityLog: { create: m.audit }, steeringMessage: { create: m.steer },
+    taskEffect: { createMany: m.effect, updateMany: async () => ({ count: 1 }) },
     run: { findMany: async () => [], findFirst: m.run, updateMany: async () => ({ count: 1 }) },
   };
   return { prisma: db, tenantTx: (fn: (tx: unknown) => unknown) => fn(db) };
@@ -82,6 +83,7 @@ beforeEach(() => {
   // The real issuer binds the action into the revision; mirror that here.
   m.authority.mockImplementation(async (s: { action: string; targetId: string }) => ({ userId: "owner", revision: `${s.action}:${s.targetId}` }));
   m.connection.mockResolvedValue(conn);
+  m.effect.mockResolvedValue({ count: 1 });
   m.run.mockResolvedValue({ status: "RUNNING" });
   m.create.mockImplementation(({ data }) => {
     row = { ...data, createdAt: new Date(), consumedAt: null, run: { id: "job",
@@ -120,6 +122,7 @@ it("RETRY runs once on the failed execution through its own approval, never as a
   expect(replies.map(r => r.status).sort()).toEqual([200, 409]);
   expect(calls).toEqual(["/api/v1/executions/41/retry"]);
   expect(m.steer.mock.calls[0][0].data.content).toMatch(/RETRY executed/);
+  expect(m.effect).toHaveBeenCalledTimes(1);
   expect((await decide()).status).toBe(409);
   expect(calls).toHaveLength(1);
 });
@@ -156,7 +159,8 @@ it("dispatch refuses RETRY with the flag OFF even if an earlier check passed", a
   expect((await decide()).status).toBe(200);
   expect(row.consumedAt).toBeInstanceOf(Date);
   expect(calls).toEqual([]);
-  expect(m.steer.mock.calls[0][0].data.content).toMatch(/RETRY failed/);
+  expect(m.steer.mock.calls[0][0].data.content).toMatch(/RETRY was not run: Fresh approval required\. This approval sent nothing/);
+  expect(m.effect).not.toHaveBeenCalled();
 });
 
 it("no direct route, no other platform, no unbound issuer", async () => {

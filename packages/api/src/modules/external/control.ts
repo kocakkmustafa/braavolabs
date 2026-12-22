@@ -15,6 +15,7 @@ import { spendN8nPermit } from "./n8n-approval";
 import { allowedTarget, usesWebhook, webhookAad, webhookCipher, webhookId } from "./webhook";
 import { prisma } from "../../lib/db";
 import { decrypt } from "../../lib/encryption";
+import { logger } from "../../lib/logger";
 import { AppError } from "../../middleware/error";
 import { ADAPTERS, credentialsAad } from "./poller";
 import { retryStopEnabled } from "./adapters/types";
@@ -87,6 +88,12 @@ export async function runControlAction(args: {
   actor: string;
   type: ExternalActionType;
   targetId: string;
+  /**
+   * Runs once, after every local check and the credential decryption, directly
+   * before the provider request. A rejection stops the request. Until it was
+   * called, a thrown error means that nothing was sent.
+   */
+  beforeSend?: () => Promise<void>;
 }): Promise<ControlResult> {
   const { conn, actor, type, targetId } = args;
   // OTO-03: RETRY and STOP act on one execution and are never direct: only a
@@ -135,15 +142,32 @@ export async function runControlAction(args: {
     cfg.apiKey = decryptKey(conn);
   }
 
+  await args.beforeSend?.();
+  let result: ControlResult;
   try {
     const response = await exec();
-    const result = webhook ? { ok: true, detail: "Webhook triggered" } : response;
-    await writeAudit(conn, actor, type, targetId, true, result.detail);
-    return result;
+    result = webhook ? { ok: true, detail: "Webhook triggered" } : response;
   } catch (err) {
     const message = webhook ? "Webhook unavailable" : (err as Error).message.slice(0, 300);
-    await writeAudit(conn, actor, type, targetId, false, message);
+    await tryAudit(conn, actor, type, targetId, false, message);
     throw new AppError(502, `${type} failed: ${message}`);
+  }
+  // The platform accepted the action. A lost audit row must not turn that into
+  // a provider failure: the caller would try the same action again.
+  if (await tryAudit(conn, actor, type, targetId, true, result.detail)) return result;
+  return { ...result, detail: `${result.detail ?? "ok"} (the activity log entry could not be saved)` };
+}
+
+/** False when the audit row could not be written; the outcome then goes to the server log. */
+async function tryAudit(...entry: Parameters<typeof writeAudit>): Promise<boolean> {
+  try {
+    await writeAudit(...entry);
+    return true;
+  } catch (err) {
+    const [conn, actor, type, targetId, ok] = entry;
+    logger.error({ tenantId: conn.tenantId, connectionId: conn.id, actor, type, targetId, ok, err: (err as Error)?.name },
+      "External control audit row could not be written");
+    return false;
   }
 }
 

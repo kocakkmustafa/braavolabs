@@ -68,7 +68,7 @@ d("n8n permits with parallel approvals (real Postgres)", () => {
     await db.companyMember.create({ data: { tenantId, companyId, userId, role: "OWNER" } });
     agentId = (await db.agent.create({ data: { companyId, name: "Agent", role: "ops", systemPrompt: "test", tools: [] } })).id;
     const app = express();
-    app.post("/api/v1/workflows/:id/:verb", (req, res) => { calls.push(`${req.params.id}/${req.params.verb}`); res.status(req.params.id === "wf-down" ? 500 : 200).json({ id: req.params.id }); });
+    app.post(["/api/v1/workflows/:id/:verb", "/api/v1/executions/:id/:verb"], (req, res) => { calls.push(`${req.params.id}/${req.params.verb}`); res.status(req.params.id === "wf-down" ? 500 : 200).json({ id: req.params.id }); });
     server = app.listen(0, "127.0.0.1");
     await new Promise<void>(resolve => server.once("listening", resolve));
     const { encrypt } = await import("../../lib/encryption");
@@ -162,6 +162,62 @@ d("n8n permits with parallel approvals (real Postgres)", () => {
     } finally {
       vi.stubEnv("JOB_STATE_DUAL_WRITE", "true");
       vi.stubEnv("EXACT_ACTION_APPROVAL", "");
+    }
+  });
+
+  it("ENT-10 d: with both flags OFF the second parallel control is sent too, and only the first queues the run", async () => {
+    vi.stubEnv("JOB_STATE_DUAL_WRITE", "false");
+    try {
+      const run = await startRun();
+      await setRun(run.runId, "RUNNING", null); // dual write was never on: no state value
+      const [a, b, c] = [await request(run, "wf-a"), await request(run, "wf-b"), await request(run, "wf-c")];
+      expect(await decideOn(a)).toBeUndefined();
+      expect((await db.run.findUniqueOrThrow({ where: { id: run.runId } })).status).toBe("RUNNING");
+      expect(m.enqueue).toHaveBeenCalledTimes(1);
+      expect(await decideOn(b)).toBeUndefined();
+      expect(calls).toEqual(["wf-a/deactivate", "wf-b/deactivate"]);
+      expect((await approval(b)).consumedAt).not.toBeNull();
+      expect(m.enqueue).toHaveBeenCalledTimes(1);
+      // A run that is paused, stopped or finished meanwhile still refuses the open control, undecided.
+      for (const status of ["PAUSED", "FAILED", "CANCELLED", "COMPLETED"] as const) {
+        await setRun(run.runId, status, status);
+        expect(await decideOn(c)).toMatchObject({ statusCode: 409 });
+        expect(await approval(c)).toMatchObject({ status: "PENDING", consumedAt: null });
+      }
+      expect(calls).toHaveLength(2);
+    } finally {
+      vi.stubEnv("JOB_STATE_DUAL_WRITE", "true");
+    }
+  });
+
+  it("ENT-10 d: with a flag ON a control on a run that is already RUNNING stays refused at the decision", async () => {
+    const run = await startRun();
+    const a = await request(run, "wf-a");
+    await setRun(run.runId, "RUNNING", "RUNNING");
+    expect(await decideOn(a)).toMatchObject({ statusCode: 409 });
+    expect((await approval(a)).status).toBe("PENDING");
+    expect(calls).toEqual([]);
+  });
+
+  it("ENT-10 d: two approved identical RETRY requests are sent once without RUN_TASK_EFFECTS; other actions keep repeating", async () => {
+    vi.stubEnv("EXTERNAL_RETRY_STOP", "true");
+    try {
+      await db.externalRun.create({ data: { connectionId: connId, externalId: "41", status: "FAILED" } });
+      const run = await startRun();
+      const ids = [await request(run, "41", "RETRY"), await request(run, "41", "RETRY")];
+      expect(await Promise.all(ids.map(id => decideOn(id)))).toEqual([undefined, undefined]);
+      expect(calls).toEqual(["41/retry"]);
+      expect((await messages(run.runId)).sort()).toEqual([
+        expect.stringMatching(/^External control RETRY executed/),
+        expect.stringMatching(/^External control RETRY was not run: Control already requested/)]);
+      expect(await db.taskEffect.findMany({ where: { runId: run.runId } })).toMatchObject([{ completed: true }]);
+      const again = await startRun();
+      const pauses = [await request(again, "wf-p"), await request(again, "wf-p")];
+      for (const id of pauses) expect(await decideOn(id)).toBeUndefined();
+      expect(calls).toEqual(["41/retry", "wf-p/deactivate", "wf-p/deactivate"]);
+      expect(await db.taskEffect.count({ where: { runId: again.runId } })).toBe(0);
+    } finally {
+      vi.stubEnv("EXTERNAL_RETRY_STOP", "");
     }
   });
 
