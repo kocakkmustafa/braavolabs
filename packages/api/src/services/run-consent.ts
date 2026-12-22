@@ -22,13 +22,16 @@ export function startConsent(ownerUserId: string | null | undefined, steps: unkn
 /**
  * `actor` assigned, retried, resumed or restarted this run. Call it in the
  * transaction of that act, after its own update holds the run row.
+ * `decision`: an ordinary approval of a waiting run. By the owner it accepts the
+ * steps the run goes on with; by anybody else it changes nothing.
  */
-export async function recordRunConsent(tx: Tx, run: { tenantId: string; runId: string }, actor: string): Promise<void> {
+export async function recordRunConsent(tx: Tx, run: { tenantId: string; runId: string }, actor: string, decision = false): Promise<void> {
   if (!on()) return;
   const where = { id: run.runId, tenantId: run.tenantId };
   const row = await tx.run.findFirst({ where, select: { ownerUserId: true, pipeline: { select: { steps: true } } } });
   if (!row) return;
   const own = row.ownerUserId === actor;
+  if (decision && !own) return;
   await tx.run.updateMany({
     where: { ...where, ownerUserId: row.ownerUserId },
     data: { ownerConsentUserId: own ? actor : null, ownerConsentPlanHash: own ? planHash(row.pipeline.steps) : null },

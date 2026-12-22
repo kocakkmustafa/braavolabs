@@ -229,6 +229,17 @@ describe.skipIf(!hasTestDb || !redisUrl)("EKP-03: whole path with the switches o
     await approve(taken, "HANDOFF", { handoffId: (await handoff(taken)).id, suggestedProvider: "DEEPSEEK", suggestedModel: "deepseek-chat" });
     vi.stubEnv("JOB_STATE_DUAL_WRITE", "false");
     try { await approve(await seeded("FAILED"), "SPEND", {}); } finally { vi.stubEnv("JOB_STATE_DUAL_WRITE", "true"); }
+    // An ordinary approval of a waiting run: the owner's accepts the steps it goes on with, another person's changes nothing.
+    // Deciding needs the admin role, so here the owner who decides is the admin.
+    for (const owner of [alice, admin]) {
+      const run = await db.run.create({ data: { pipelineId, tenantId, workspaceId: companyId, status: "WAITING_APPROVAL", state: "NEEDS_APPROVAL",
+        trigger: "manual", input: {}, ownerUserId: owner, ownerConsentUserId: owner, ownerConsentPlanHash: planHash([{ name: "old" }]) } });
+      const a = await db.approval.create({ data: { tenantId, runId: run.id, type: "SPEND", description: "synthetic", status: "PENDING" } });
+      const r = await call(admin, "POST", `/approvals/${a.id}/decide`, { decision: "APPROVED" });
+      expect(r.status, JSON.stringify(r.body)).toBeLessThan(300);
+      expect((await money(run.id)).slice(0, 2)).toEqual([owner, owner === admin ? await hash() : planHash([{ name: "old" }])]);
+      await settled(run.id);
+    }
     // Consent moves with the owner's own plan edit and restore, on unfinished runs only; the admin's edit leaves it behind.
     const [open, done] = [await seeded("PAUSED"), await seeded("FAILED")];
     const before = await hash();

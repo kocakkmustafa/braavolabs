@@ -325,7 +325,9 @@ the first one off nothing below is read or written.
   compared before every send with the steps the queue job loaded (it works from
   that copy to its end), or with the live steps outside a job. The owner's own
   plan edit or restore moves their consent on waiting runs to the new steps; a
-  running job goes on with the old steps and the old consent. A run without
+  running job goes on with the old steps and the old consent; when it then waits
+  for an approval, the owner's approval accepts the new steps, somebody else's
+  does not. A run without
   consent whose owner holds a matching key stops with `member-key-unavailable`,
   also one that was started while `MEMBER_PROVIDER_KEYS` was off: the owner's
   retry or resume starts it again. A failed run can be retried only with

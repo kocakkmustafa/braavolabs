@@ -297,6 +297,7 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
     return;
   }
 
+  noteJobPlan(run.pipeline.steps); // EKP-03: a member's key pays only for the plan its owner accepted
   const dispatchManager = async () => {
     const { processHierarchicalRun } = await import("./hierarchical-runner");
     await processHierarchicalRun({
@@ -409,8 +410,6 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
       details: { pipelineId: run.pipelineId, trigger: run.trigger },
     },
   });
-
-  noteJobPlan(run.pipeline.steps); // EKP-03: a member's key pays only for the plan its owner accepted
 
   // Hierarchical pipelines have no flat `steps` array — the manager
   // agent synthesises steps at runtime via the delegate tool. Hand

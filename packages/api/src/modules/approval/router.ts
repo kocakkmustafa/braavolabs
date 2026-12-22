@@ -501,7 +501,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
         // control never adds another. If that queueing fails the run goes back to WAITING_APPROVAL for a manual /resume.
         if (review && toLegacyStatus(from) === "RUNNING") enqueue = false;
         // A decision on a waiting run is not a restart; the log below marks the same case.
-        if (enqueue && !isActiveRun(from)) await recordRunConsent(tx, { tenantId, runId: approval.runId }, req.auth!.userId);
+        if (enqueue) await recordRunConsent(tx, { tenantId, runId: approval.runId }, req.auth!.userId, isActiveRun(from));
       } else if (approval.type === "SANDBOX_ESCAPE") {
         // BRA-P2-02c: a denied escape rejects the APPROVAL, not the run (never
         // cancelled/failed). The agent is told via SteeringMessage(INPUT); the run is
