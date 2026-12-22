@@ -5,6 +5,10 @@
  * Runs as the restricted runtime role when TEST_RUNTIME_DATABASE_URL is set.
  */
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import type { AddressInfo } from "node:net";
+import express from "express";
+import jwt from "jsonwebtoken";
 import { Prisma } from "@prisma/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant } from "./db-harness";
@@ -257,6 +261,31 @@ describe.skipIf(!hasTestDb)("EKP-03 c: dispatch on the run owner's own key", () 
       await refused(f.step());
       expect(f.sent()).toEqual(Array(7).fill(f.keys.alice));
     } finally { await f.dispose(); }
+  }, 300_000);
+
+  it("stops after another member's plan edit through the real route", async () => {
+    const f = await setup();
+    const { env } = await import("../../config/env");
+    const { pipelineRouter } = await import("../../modules/pipeline/router");
+    const { errorHandler } = await import("../../middleware/error");
+    const server = express().use(express.json(), pipelineRouter, errorHandler).listen(0, "127.0.0.1");
+    try {
+      await once(server, "listening");
+      const url = "http://127.0.0.1:" + (server.address() as AddressInfo).port + "/" + f.pipelineId;
+      const edit = async (userId: string, name: string) => (await fetch(url, {
+        method: "PATCH", body: JSON.stringify({ steps: [{ name, agentRole: "test", order: 0 }] }),
+        headers: { "Content-Type": "application/json", Authorization: "Bearer " + jwt.sign({ tenantId: f.tenantId, userId, role: "MEMBER" }, env.JWT_SECRET) },
+      })).status;
+      expect(await edit(f.alice, "mine")).toBe(200);
+      await f.step();
+      expect(await edit(f.bob, "theirs")).toBe(200);
+      await refused(f.step());
+      expect(f.sent()).toEqual([f.keys.alice]);
+      expect((await f.log("pipeline.revision")).map(r => r.actor).sort()).toEqual([f.alice, f.bob].sort());
+    } finally {
+      server.close();
+      await f.dispose();
+    }
   }, 300_000);
 
   it("fails on the member's key without trying a working company fallback link", async () => {
