@@ -1,0 +1,128 @@
+import { z } from "zod";
+import type { Prisma } from "@prisma/client";
+import type { AuthorityTransaction } from "../../lib/device-credential-store";
+import { runWithTenant } from "../../lib/tenant-context";
+import { canonicalAction, computeActionHash } from "../approval/exact-action";
+import { computerAction } from "../agent/computer-step";
+import { scoped } from "./execution-assignment";
+import type { Actor } from "./executor-contract";
+
+// BRA-455 BIL-02: the step input of one supervised native effect, version 2
+// (executor-contract.md, "Supervised effect input"). Version 2 names the
+// picture the phone showed: a click carries the SHA-256 of the redacted PNG
+// the owner approved, everything else carries null. Version 1 had no `v` and
+// no picture; it is refused, never read as version 2.
+export const effectInputVersion = 2;
+const kind = "computer.effect";
+const scrollMax = 5_000;
+// The keys the desktop can press (its `key_code` table), in one spelling:
+// modifiers in the order cmd, ctrl, alt, shift, then one key.
+const combination = /^(cmd\+)?(ctrl\+)?(alt\+)?(shift\+)?([a-z0-9=\-[\]';\\,/.`]|return|tab|space|delete|backspace|escape|forwarddelete|home|end|pageup|pagedown|left|right|down|up|f[1-8])$/;
+// Launcher, force quit, lock and log out: refused on the desktop too.
+const forbidden = new Set(["cmd+space", "ctrl+space", "cmd+alt+escape", "cmd+ctrl+q", "cmd+shift+q", "cmd+alt+shift+q"]);
+// Half of a surrogate pair is no text: the desktop cannot read such an answer.
+const whole = (text: string) => !/\p{Surrogate}/u.test(text);
+const coordinate = z.number().int().nonnegative().max(65_535);
+
+export const effectInputSchema = z.strictObject({
+  kind: z.literal(kind),
+  v: z.literal(effectInputVersion),
+  approvalId: z.string().min(1).max(200).refine(whole),
+  actionHash: z.string().regex(/^v1:[0-9a-f]{64}$/),
+  app: z.string().regex(/^[A-Za-z0-9_.-]{1,200}$/),
+  op: z.enum(["click", "type", "key", "scroll"]),
+  x: coordinate.nullable(),
+  y: coordinate.nullable(),
+  value: z.string().min(1).max(65_536).refine(whole),
+  pngSha256: z.string().regex(/^[0-9a-f]{64}$/).nullable(),
+}).refine(i => (i.op === "click") === (i.pngSha256 !== null))
+  // A click's value is the preview revision the desktop took the picture under.
+  .refine(i => i.op !== "click" || /^[1-9][0-9]{0,15}$/.test(i.value))
+  // What the desktop cannot carry out must not spend a grant: a scroll is "dx,dy" at a point.
+  .refine(i => i.op !== "scroll" || (/^(0|-?[1-9][0-9]{0,3}),(0|-?[1-9][0-9]{0,3})$/.test(i.value) &&
+    i.value.split(",").every(n => Math.abs(Number(n)) <= scrollMax)))
+  .refine(i => i.op !== "key" || (combination.test(i.value) && !forbidden.has(i.value)))
+  .refine(i => (i.op === "click" || i.op === "scroll") ? i.x !== null && i.y !== null : i.x === null && i.y === null);
+export type EffectInput = z.infer<typeof effectInputSchema>;
+
+const isEffect = (input: unknown) => typeof input === "object" && input !== null && !Array.isArray(input) &&
+  (input as { kind?: unknown }).kind === kind;
+
+// Only a click has a review the person can read: the phone shows its picture
+// and point. The execution grant alone shows ids and a hash, so a yes to it
+// says nothing about a text, keys or a scroll. Until they have a review of
+// their own they are never dispatched, released or signed.
+const reviewable = (step: EffectInput) => step.op === "click";
+
+// A supervised effect in any form but version 2, or one nobody can review.
+// Other computer steps (remote commands, plain step inputs) are not this
+// file's business.
+export const effectInputRefused = (input: unknown) => {
+  if (!isEffect(input)) return false;
+  const parsed = effectInputSchema.safeParse(input);
+  return !parsed.success || !reviewable(parsed.data);
+};
+
+// The picture hash means something only if it is the one the phone approved.
+// For a click the server therefore reads the review the phone signed
+// (paired_approvals.review_json, visible to the pairing role only) and
+// requires: this owner's live, unexpired, APPROVED, unspent
+// `computer.click.v1` approval, the action hash the step names, the same app,
+// point, preview revision and picture, and an assignment on the same computer
+// (without an assignment the phone is never served a picture).
+//
+// One approval is one click: it serves only one effect that gets a consumed
+// execution grant. `effectReviewed` asks early, before anybody is prompted.
+// consumeExecutionGrant asks again inside the consuming transaction (`hold`):
+// that first locks the approval's row, so a revoke is either seen or waits,
+// and two effects under one approval go one after the other. The later one
+// then finds the consumed grant of the earlier one and is refused, whatever
+// the order the effects were dispatched or committed in.
+export async function effectReviewedIn(tx: Prisma.TransactionClient, actor: Actor, computerId: string,
+  effectId: string, input: unknown, hold: boolean): Promise<boolean> {
+  if (!isEffect(input)) return true;
+  const parsed = effectInputSchema.safeParse(input);
+  if (!parsed.success || !reviewable(parsed.data)) return false;
+  const step = parsed.data;
+  // A statement of its own: the read below must start after the lock is held.
+  if (hold) await tx.$queryRaw`SELECT approval_id FROM paired_approvals WHERE approval_id = ${step.approvalId}
+    AND tenant_id = ${actor.tenantId} AND recipient_user_id = ${actor.userId} FOR UPDATE`;
+  const [row] = await tx.$queryRaw<{ review: string | null; actionHash: string; runId: string; expiresAt: Date; now: Date }[]>`
+    SELECT b.review_json AS review, b.action_hash AS "actionHash", b.run_id AS "runId",
+      b.expires_at AS "expiresAt", clock_timestamp() AS now
+    FROM paired_approvals b JOIN approvals a ON a.id = b.approval_id AND a.tenant_id = b.tenant_id
+    WHERE b.approval_id = ${step.approvalId} AND b.tenant_id = ${actor.tenantId}
+      AND b.recipient_user_id = ${actor.userId} AND b.surface = 'desktop' AND b.revoked_at IS NULL
+      AND a.action_hash = b.action_hash AND a.status = 'APPROVED' AND a.consumed_at IS NULL`;
+  if (!row?.review || row.actionHash !== step.actionHash || row.expiresAt <= row.now) return false;
+  const named = await scoped(actor.tenantId, app => app.$queryRaw<{ id: string; assignmentId: string }[]>`
+    SELECT e.id::text AS id, x.id::text AS "assignmentId" FROM execution_effects e
+    JOIN execution_assignments x ON x.id = e.assignment_id AND x.tenant_id = e.tenant_id
+    JOIN run_steps s ON s.id = x.step_id
+    WHERE e.tenant_id = ${actor.tenantId} AND s.input->>'kind' = ${kind} AND s.input->>'approvalId' = ${step.approvalId}`);
+  if (!named.some(e => e.id === effectId)) return false;
+  // An assignment has one effect, and its execution grant names it as local task.
+  const others = named.filter(e => e.id !== effectId).map(e => e.assignmentId);
+  if (others.length && await tx.pairedApproval.findFirst({ where: { tenantId: actor.tenantId, localTaskId: { in: others },
+    approval: { tenantId: actor.tenantId, consumedAt: { not: null } } }, select: { approvalId: true } })) return false;
+  try {
+    const body = JSON.parse(row.review) as { input?: unknown };
+    // Rebuilt as a click review: another tool, tenant, run or shape gives other bytes.
+    const action = computerAction(actor.tenantId, row.runId, body.input);
+    if (canonicalAction(action) !== row.review || computeActionHash(action) !== row.actionHash) return false;
+    const click = action.input as { bundleId: string; x: number; y: number; revision: number; pngSha256: string; expiresAtMs: number;
+      assignment?: { computerId: string } };
+    return row.now.getTime() < click.expiresAtMs && click.bundleId === step.app && click.x === step.x && click.y === step.y &&
+      String(click.revision) === step.value && click.pngSha256 === step.pngSha256 && click.assignment?.computerId === computerId;
+  } catch {
+    return false;
+  }
+}
+
+export async function effectReviewed(transaction: AuthorityTransaction, actor: Actor, computerId: string,
+  effectId: string, input: unknown): Promise<boolean> {
+  if (!isEffect(input)) return true;
+  if (effectInputRefused(input)) return false;
+  return runWithTenant(actor.tenantId, () =>
+    transaction(tx => effectReviewedIn(tx, actor, computerId, effectId, input, false)));
+}

@@ -1,6 +1,6 @@
 import { memberCompany, requireMemberCompany } from "../../lib/company-scope";
 import { goalQuery, lookupGoal, readPosture } from "./goal-verification";
-import { budgetRefusal } from "./goal-budget-check";
+import { goalBudgetRefusal } from "./goal-budget-check";
 import { changeWorkSession, checkSessionReplay, sessionRequest, sessionsEnabled } from "../../lib/work-session";
 import { Router } from "express";
 import { z } from "zod";
@@ -43,7 +43,7 @@ jobsRouter.post("/goal-verification", planLimiter, async (req, res, next) => {
     if (!posture) throw new AppError(400, "Invalid budget posture");
     await requireMemberCompany(posture.companyId, req.auth!);
     const lookup = () => lookupGoal({ tenantId, userId }, query);
-    const budget = () => tenantTx(tx => budgetRefusal(tx, { tenantId, userId }, posture));
+    const budget = () => goalBudgetRefusal({ tenantId, userId }, posture);
     const row = await lookup();
     const refused = row && await budget();
     const matched = !!row && !refused;

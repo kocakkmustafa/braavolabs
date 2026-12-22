@@ -189,7 +189,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL || !process.env.TEST_RUNTIME
         return null;
       }
       const revoke = (confirmed: boolean) => post("destination/revoke", phone.secret, { intentId, confirmed });
-      return { owner, phone, publicKey, revoke, retire: () =>
+      return { owner, phone, publicKey, device: { ...binding, challengeHash }, revoke, retire: () =>
         post("revoke", owner.secret, { ...binding, confirmed: true }) };
     })();
     if (!pair) return;
@@ -233,6 +233,38 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL || !process.env.TEST_RUNTIME
       await enqueue();
       expect(messages).toHaveLength(2);
       await db.notificationPref.update({ where: { userId }, data: { approvals: true } });
+      // ONY-06 e: a site question wakes the same phone once, and a push that fails does not lose the question.
+      for (const flag of ["RUN_EXECUTION_HOST", "COMPUTER_ASSIGNMENTS", "EXECUTOR_CONTRACT", "PAIRED_PHONE_DECISIONS"]) vi.stubEnv(flag, "true");
+      const { requestPhonePermission } = await import("../../approval/phone-permission");
+      const policy = await import("../../approval/scoped-policy");
+      const { buildApprovalStamp } = await import("../../approval/exact-action");
+      const { tenantTx } = await import("../../../lib/db");
+      const agentId = randomUUID();
+      await db.agent.create({ data: { id: agentId, companyId, name: "Reader", role: "reader", systemPrompt: "Read" } });
+      const runOf = { tenantId, pipelineId, workspaceId: companyId, ownerUserId: userId };
+      const askSite = async () => {
+        const { id: siteRun } = await db.run.create({ data: { ...runOf, status: "RUNNING", state: "RUNNING" } });
+        const { id: phoneRun } = await db.run.create({ data: { ...runOf, status: "WAITING_APPROVAL", state: "NEEDS_APPROVAL",
+          deadline: new Date(Date.now() + 120_000) } });
+        const target = { tenantId, userId, companyId, agentId, runId: siteRun, planVersion: 1 };
+        const [authorizationRevision, policyRevision] = await runWithTenant(tenantId, () => tenantTx(async tx =>
+          [await policy.observePermissionRole(tx, target), await policy.currentPolicyRevision(tx, tenantId)]));
+        const authority = { ...target, role: "ADMIN", toolName: "browser.read", origin: "https://example.org", authorizationRevision, policyRevision,
+          mode: "auto", baseline: "inherit", restriction: "inherit", costMicros: 0, thresholdMicros: 1 };
+        const choice = { duration: "task", surface: "phone", actionHash: "v1:" + "4".repeat(64), expiresAt: Date.now() + 600_000 };
+        const { id: approvalId } = await db.approval.create({ data: { ...buildApprovalStamp(policy.permissionAction(authority, choice)), runId: siteRun,
+          type: "INPUT", status: "PENDING", description: "Synthetic" } });
+        return runWithTenant(tenantId, () => requestPhonePermission(transaction, { owner: pair.owner.scope, approvalId, authority, choice,
+          phone: pair.device, attest: async () => ({ runId: phoneRun, companyId, pipelineId, surface, relaySessionId, localActionId: randomUUID() }) }));
+      };
+      const siteId = await askSite();
+      expect(siteId).toMatch(/^p16_/);
+      expect(messages.slice(2)).toEqual([{ ...messages[1], data: { v: 1, kind: "approval", id: siteId } }]);
+      timeout = true;
+      expect(await askSite()).toMatch(/^p16_/);
+      expect(aborted).toBe(true);
+      timeout = aborted = false;
+      expect(messages.splice(2)).toHaveLength(2);
       if (mode === "private revoke") {
         timeout = true;
         await enqueue();

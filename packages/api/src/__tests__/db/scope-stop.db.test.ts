@@ -155,6 +155,32 @@ d("global Stop and agent locks on a real Postgres (BRA-230 / ONY-05)", () => {
     expect(await status(running)).toBe("CANCELLED");
   });
 
+  it("ONY-06 e: both stops also end the run a site question's copy on the phone waits on, and no other", async () => {
+    const ask = async (question: object) => {
+      const run = await seedRun(db, A, "RUNNING");
+      const anchorRunId = "pex_" + randomUUID();
+      // In the other company, so that the scope stop itself never reaches it.
+      await db.run.create({ data: { id: anchorRunId, tenantId: A.tenantId, pipelineId: secondCompany.pipelineId, workspaceId: secondCompany.companyId,
+        ownerUserId: admin, status: "WAITING_APPROVAL", state: "NEEDS_APPROVAL" } });
+      const authority = { tenantId: A.tenantId, userId: admin, companyId: A.companyId, agentId: writerAgent, runId: run, planVersion: 1, role: "ADMIN",
+        toolName: "browser.read", origin: "https://example.org", authorizationRevision: "1", policyRevision: "1", mode: "auto", baseline: "inherit",
+        restriction: "inherit", costMicros: 0, thresholdMicros: 1 };
+      const choice = { duration: "task", surface: "phone", actionHash: "v1:" + "4".repeat(64), expiresAt: Date.now() + 600_000 };
+      await db.approval.create({ data: { runId: run, tenantId: A.tenantId, type: "INPUT", status: "PENDING", description: "Site permission",
+        metadata: { toolName: "browser.read", scopedPermissionQuestion: { authority: { ...authority, ...question }, choice, anchorRunId } } } });
+      return { run, anchorRunId };
+    };
+    const first = await ask({}), second = await ask({}), foreign = await ask({ tenantId: B.tenantId });
+    expect((await call(singleStop, { auth: authA(), params: { id: first.run }, body: {} }, A.tenantId)).status).toBe(200);
+    expect(await status(first.anchorRunId)).toBe("CANCELLED");
+    expect(await status(second.anchorRunId)).toBe("WAITING_APPROVAL");
+    expect((await call(engage, { auth: authA(), body: { scope: "company", id: A.companyId } }, A.tenantId)).status).toBe(200);
+    expect(await status(second.anchorRunId)).toBe("CANCELLED");
+    // A question that names another tenant ends nothing.
+    expect(await status(foreign.run)).toBe("CANCELLED");
+    expect(await status(foreign.anchorRunId)).toBe("WAITING_APPROVAL");
+  });
+
   it("tenant global Stop: every company of the tenant, never another tenant", async () => {
     const a1 = await seedRun(db, A, "PAUSED");
     const a2 = await seedRun(db, secondCompany, "RUNNING");

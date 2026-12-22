@@ -95,7 +95,7 @@ for (const { vp, size, scheme } of COMBOS) {
       await expect(page.getByTestId("agents-created")).toContainText("Satış Özetçisi");
       const confirm = calls.filter((c) => c.path.endsWith("/compose/confirm"));
       expect(confirm).toHaveLength(1);
-      expect(JSON.parse(confirm[0].body ?? "{}")).toEqual({ draft: DRAFT });
+      expect(JSON.parse(confirm[0].body ?? "{}")).toEqual({ confirmed: true, draft: DRAFT });
       await shot("03-olusturuldu");
       expect(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)).toBe(false);
     });

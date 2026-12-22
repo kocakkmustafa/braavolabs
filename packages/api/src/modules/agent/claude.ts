@@ -967,6 +967,7 @@ async function callProvider(
   reasoningEffort?: ReasoningEffort,
   assertResumeClaim?: () => Promise<void>,
   singleSend?: SingleSend,
+  tenantId?: string,
 ): Promise<ChatCompletionResult> {
   const invoke = async () => {
     if (assertResumeClaim) await assertResumeClaim();
@@ -975,6 +976,7 @@ async function callProvider(
       ...(reasoningEffort !== undefined ? {reasoningEffort} : {}),
       ...(assertResumeClaim ? { assertResumeClaim } : {}),
       ...(singleSend ? { singleSend } : {}),
+      ...(tenantId !== undefined ? { tenantId } : {}),
     });
   };
   // MAL-01: a governed send is exactly one wire request, never retried here.
@@ -1380,7 +1382,7 @@ async function runProviderAgentLoopInner(
         const sendConfig = callConfig;
         // The member's key is released for this one send, after its approval.
         const dial = async (token: SingleSend) => callProvider(memberKey ? await memberSendConfig(gov, sendConfig) : sendConfig,
-          effectiveSystemPrompt, messages, maxTokens, tools, effort, undefined, token);
+          effectiveSystemPrompt, messages, maxTokens, tools, effort, undefined, token, toolTenant);
         const tools = wantNativeTools ? toolDefs : undefined;
         const bound = measureCall({ system: effectiveSystemPrompt, messages, tools, maxOutputTokens: maxTokens });
         const priced = worstCaseMicros(callConfig.model, bound) !== null;
@@ -1450,6 +1452,7 @@ async function runProviderAgentLoopInner(
           effort,
           beforeModel,
           ungoverned ? mintSingleSend() : undefined,
+          toolTenant,
         );
       } catch (err) {
         if (err instanceof ToolsUnsupportedError && wantNativeTools) {
@@ -1465,7 +1468,7 @@ async function runProviderAgentLoopInner(
             "Native tool-use unsupported — downgrading to prompt-embedded tools",
           );
           return await callProvider(callConfig, effectiveSystemPrompt, messages, maxTokens, undefined, effort, beforeModel,
-            ungoverned ? mintSingleSend() : undefined);
+            ungoverned ? mintSingleSend() : undefined, toolTenant);
         }
         throw err;
       }

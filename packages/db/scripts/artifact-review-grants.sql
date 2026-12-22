@@ -8,7 +8,9 @@
 --   REVOKE EXECUTE ON FUNCTION public.artifact_decision_audited(text,text,text) FROM aicos_pairing;
 BEGIN;
 GRANT SELECT, INSERT, UPDATE (aborted_at, cleared_text) ON artifact_drafts TO aicos_pairing;
-GRANT SELECT, INSERT, UPDATE (reviewed_at, closed_at, decision, receipt_ref) ON artifact_reviews TO aicos_pairing;
+-- The four outcome columns are not in the INSERT list: a review starts open.
+GRANT SELECT, INSERT (id, run_id, tenant_id, user_id, refs, revision, action_hash, nonce, expires_at),
+  UPDATE (reviewed_at, closed_at, decision, receipt_ref) ON artifact_reviews TO aicos_pairing;
 GRANT SELECT, INSERT ON review_subjects TO aicos_pairing;
 GRANT EXECUTE ON FUNCTION public.lock_artifact_review(text,text,text,text,text,text,text) TO aicos_pairing;
 GRANT EXECUTE ON FUNCTION public.artifact_decision_audited(text,text,text) TO aicos_pairing;

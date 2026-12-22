@@ -11,6 +11,7 @@ import { z } from "zod";
 import { LOCAL_PROVIDERS, type AIProviderType } from "../../services/ai-client";
 import { clientUsage, REPORT_ACTION, REPORT_RESOURCE } from "../../lib/usage-report-store";
 import { validateBudgetInput } from "../company/budget";
+import { tenantTx } from "../../lib/db";
 
 type Tx = Prisma.TransactionClient;
 
@@ -140,7 +141,36 @@ export async function budgetRefusal(tx: Tx, auth: { tenantId: string; userId: st
     if (limit !== null && await platformExposure(tx, tenantId, companyId, start) + client.company >= limit) return "budget-used";
     if (tenantLimit !== null && await platformExposure(tx, tenantId, null, start) + client.tenant >= tenantLimit) return "budget-used";
     return null;
-  } catch {
+  } catch (err) {
+    // A snapshot conflict is the caller's to retry; any other failure refuses.
+    if (snapshotConflict(err)) throw err;
     return "budget-unreadable";
+  }
+}
+
+/** Postgres refused the snapshot (serialization failure or deadlock), as Prisma reports it. */
+function snapshotConflict(err: unknown): boolean {
+  const e = err as { code?: string; meta?: { code?: string } } | null;
+  return e?.code === "P2034" || (e?.code === "P2010" && (e.meta?.code === "40001" || e.meta?.code === "40P01"));
+}
+
+/**
+ * EK2-02 e: every figure the check adds up (budgets, reports, runs, steps,
+ * open and settled holds, client usage) is read in ONE repeatable-read
+ * snapshot, so a hold that settles during the check counts once, as open or
+ * as settled, never twice and never not at all. Plain reads take no row lock,
+ * so running steps are not slowed. Postgres does not raise a serialization
+ * failure for a transaction that only reads at this level; should it ever
+ * refuse the snapshot, the check runs once more and then refuses. The tenant
+ * comes from the request's tenant context, as for any tenantTx.
+ */
+export async function goalBudgetRefusal(auth: { tenantId: string; userId: string }, raw: unknown, now = new Date(),
+    run: typeof tenantTx = tenantTx): Promise<BudgetRefusal | null> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await run(tx => budgetRefusal(tx, auth, raw, now), { isolationLevel: "RepeatableRead" });
+    } catch (err) {
+      if (!snapshotConflict(err) || attempt >= 1) return "budget-unreadable";
+    }
   }
 }

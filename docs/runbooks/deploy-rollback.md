@@ -186,6 +186,11 @@ from a hand-made override carry labels the script does not recognise, so the nex
 deploy stops at exit 66 until the host is reconciled (3c). Use it only to restore
 service, then reconcile.
 
+**Pairing grants first.** An API refuses to start pairing when `aicos_pairing` holds rights it
+does not know. Before going back to a version older than schema batch 5, run the three undo
+lines in the header of `packages/db/scripts/artifact-review-grants.sql` as owner (only when that
+script was run). The lines for the Telegram gate stand in `telegram-gate-grants.sql`.
+
 ### 3c. After a manual rollback: the next deploy stops with exit 66, silently
 
 `remote_main` runs `verify_compose_identity` (script 137-230, called at 876) before it
@@ -404,6 +409,12 @@ Steps:
      under its name and `IF NOT EXISTS` then skips the build, so drop it with
      `DROP INDEX CONCURRENTLY` before the retry. List such indexes with
      `SELECT indexrelid::regclass FROM pg_index WHERE NOT indisvalid;` (expected: none).
+     `migrate deploy` runs all files on one connection, so such a build inherits
+     the last `SET lock_timeout` / `statement_timeout` of the files before it
+     (measured: 3s and 30s): on a large table it can be cancelled after 30 s, and
+     a transaction older than 3 s can cancel it too. Rehearse its time on a copy
+     of the size of the live table; build it by hand with `CONCURRENTLY` under the
+     same name beforehand if it needs longer (`IF NOT EXISTS` then skips it).
 
 ## 7. Verification commands
 

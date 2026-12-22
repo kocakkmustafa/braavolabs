@@ -6,14 +6,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Router } from "express";
 
+const money = vi.hoisted(() => ({ admit: vi.fn(), cost: vi.fn() }));
+vi.mock("../../spend-cap/step-rerun", () => ({ admitStepRerun: money.admit, addRerunCost: money.cost }));
 vi.mock("../../../lib/logger", () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 
 const m = vi.hoisted(() => ({
-  seedCost: vi.fn(), stepFindUnique: vi.fn(), cancelHandoff: vi.fn(), stepUpdate: vi.fn(), handoffFindFirst: vi.fn(), activityCreate: vi.fn(), executeStep: vi.fn(),
+  seedCost: vi.fn(), stepFindUnique: vi.fn(), cancelHandoff: vi.fn(), stepFindFirst: vi.fn(), stepUpdateMany: vi.fn(), handoffFindFirst: vi.fn(), activityCreate: vi.fn(), executeStep: vi.fn(),
 }));
 vi.mock("../../../lib/db", () => ({
   prisma: {
-    runStep: { findUnique: (...a: unknown[]) => m.stepFindUnique(...a), update: (...a: unknown[]) => m.stepUpdate(...a) },
+    runStep: { findUnique: (...a: unknown[]) => m.stepFindUnique(...a), findFirst: (...a: unknown[]) => m.stepFindFirst(...a), updateMany: (...a: unknown[]) => m.stepUpdateMany(...a) },
     handoffLedger: { findFirst: (...a: unknown[]) => m.handoffFindFirst(...a) },
     activityLog: { create: (...a: unknown[]) => m.activityCreate(...a) },
   },
@@ -61,9 +63,27 @@ async function rerun() {
 const SAFE = { name: "Gönder", agentRole: "operator", order: 0, config: { planned: true, risk: "low", needsApproval: false } };
 const RISKY = { name: "Gönder", agentRole: "operator", order: 1, config: { planned: true, risk: "high", needsApproval: true } };
 
+const STARTED = new Date("2026-11-30T10:00:00.000Z");
+const ENDED = new Date("2026-11-30T10:01:00.000Z");
+const CREATED = new Date("2026-11-30T09:59:00.000Z");
+const OWN_STEP = { id: "rs-1", run: { pipeline: { company: { tenantId: "t-1" } } } };
+
+/** The row is taken only as it was read, and goes back to exactly that state. */
+function expectTakenAndPutBack(label = "") {
+  expect(m.stepUpdateMany, label).toHaveBeenCalledTimes(2);
+  const resetAt = m.stepUpdateMany.mock.calls[0][0].data.startedAt;
+  expect(resetAt).toBeInstanceOf(Date);
+  expect(m.stepUpdateMany.mock.calls, label).toEqual([
+    [{ where: { ...OWN_STEP, status: "FAILED", startedAt: STARTED, completedAt: ENDED },
+      data: { status: "RUNNING", error: null, startedAt: resetAt, completedAt: null } }],
+    [{ where: { ...OWN_STEP, status: "RUNNING", startedAt: resetAt },
+      data: { status: "FAILED", error: "old error", startedAt: STARTED, completedAt: ENDED } }],
+  ]);
+}
+
 function seed(stepName: string, stepIndex: number, steps: unknown[], runStatus = "RUNNING", budgetUsd: number | null = null) {
   m.stepFindUnique.mockResolvedValue({
-    id: "rs-1", runId: "run-1", name: stepName, stepIndex, status: "FAILED", input: {}, completedAt: new Date(),
+    id: "rs-1", runId: "run-1", name: stepName, stepIndex, status: "FAILED", error: "old error", input: {}, createdAt: CREATED, startedAt: STARTED, completedAt: ENDED,
     run: { status: runStatus, budgetUsd, pipeline: { steps, company: { tenantId: "t-1" } } },
   });
 }
@@ -73,7 +93,8 @@ beforeEach(() => {
   scopeStop.mockResolvedValue(null);
   m.seedCost.mockResolvedValue({ totalUsd: 0, counted: new Map() });
   m.handoffFindFirst.mockResolvedValue(null);
-  m.stepUpdate.mockResolvedValue({});
+  m.stepFindFirst.mockResolvedValue(null);
+  m.stepUpdateMany.mockResolvedValue({ count: 1 });
   m.activityCreate.mockResolvedValue({});
   m.executeStep.mockResolvedValue({ stepId: "", status: "INTERRUPTED" });
 });
@@ -91,8 +112,25 @@ describe("rerun × global Stop (ONY-05 b)", () => {
     expect(err.message).toMatch(/scope_stop_engaged/);
     expect(report).toHaveBeenCalledWith({ push: false, details: { source: "step_rerun", stepId: "rs-1", userId: "u-1" } });
     expect(m.cancelHandoff).not.toHaveBeenCalled();
-    expect(m.stepUpdate).not.toHaveBeenCalled();
+    expect(m.stepUpdateMany).not.toHaveBeenCalled();
     expect(m.executeStep).not.toHaveBeenCalled();
+  });
+});
+
+describe("rerun × another rerun in between (MAL-11 w)", () => {
+  it("an attempt made after the first reads: 409, the row goes back, nothing runs, the handoff stays", async () => {
+    seed("Gönder", 0, [SAFE], "FAILED");
+    m.handoffFindFirst.mockResolvedValue({ status: "OPEN" });
+    const before = new Date("2026-12-01T00:00:00.000Z");
+    m.stepFindFirst.mockResolvedValueOnce(null).mockResolvedValueOnce({ id: "rs-1b", status: "RUNNING", createdAt: before }).mockResolvedValueOnce({ id: "rs-2" });
+    const { err } = await rerun();
+    expect(err?.statusCode).toBe(409);
+    expect(err.message).toMatch(/step_rerun_conflict/);
+    expect(m.stepFindFirst.mock.calls[2][0].where.OR).toEqual([{ status: "COMPLETED", createdAt: { gt: CREATED } }, { createdAt: { gt: before } },
+      { id: "rs-1b", status: { not: "RUNNING" } }]);
+    expect(m.cancelHandoff).not.toHaveBeenCalled();
+    expect(m.executeStep).not.toHaveBeenCalled();
+    expectTakenAndPutBack();
   });
 });
 
@@ -105,7 +143,7 @@ describe("rerun × STEP_APPROVAL_GATE", () => {
     const { err } = await rerun();
     expect(err?.statusCode).toBe(409);
     expect(m.cancelHandoff).not.toHaveBeenCalled();
-    expect(m.stepUpdate).not.toHaveBeenCalled();
+    expect(m.stepUpdateMany).not.toHaveBeenCalled();
     expect(m.executeStep).not.toHaveBeenCalled();
   });
 
@@ -126,7 +164,7 @@ describe("rerun × STEP_APPROVAL_GATE", () => {
       expect(err.message).toMatch(/step_identity_unresolved/);
     }
     expect(m.executeStep).not.toHaveBeenCalled();
-    expect(m.stepUpdate).not.toHaveBeenCalled();
+    expect(m.stepUpdateMany).not.toHaveBeenCalled();
   });
 
   it("kapı açık: eksik order alanı runner gibi dizi indeksine düşer", async () => {
@@ -142,7 +180,7 @@ describe("rerun × STEP_APPROVAL_GATE", () => {
     vi.stubEnv("STEP_APPROVAL_GATE", "true");
     seed("Gönder", 1, [SAFE, RISKY]);
     await rerun();
-    expect(m.stepUpdate).toHaveBeenLastCalledWith({ where: { id: "rs-1" }, data: expect.objectContaining({ status: "FAILED" }) });
+    expectTakenAndPutBack();
   });
 
   it("teyit #391 r3 Y-r3-2: başka işçi adımı zaten bitirdiyse (lateCompleted, stepId dolu) RunStep RUNNING'de kalmaz, önceki durumuna döner", async () => {
@@ -151,15 +189,89 @@ describe("rerun × STEP_APPROVAL_GATE", () => {
     m.executeStep.mockResolvedValue({ stepId: "rs-old", status: "COMPLETED", lateCompleted: true });
     const { err } = await rerun();
     expect(err).toBeUndefined();
-    expect(m.stepUpdate).toHaveBeenCalledTimes(2); // RUNNING'e alma + geri yazma
-    expect(m.stepUpdate).toHaveBeenLastCalledWith({ where: { id: "rs-1" }, data: expect.objectContaining({ status: "FAILED" }) });
+    expectTakenAndPutBack(); // RUNNING'e alma + geri yazma
   });
 
-  it("lateCompleted olmayan normal tamamlanma: satır geri yazılmaz (canlı davranış aynı)", async () => {
+  it("MAL-11 w: however the rerun ends, the old row gets its own state back (the new attempt has its own row), with RUN_BUDGET_SOURCE on and off", async () => {
+    const boom = new Error("no agent");
+    const ends = [
+      () => m.executeStep.mockRejectedValue(boom),
+      ...[
+        { stepId: "", status: "INTERRUPTED", costUsd: 0 },
+        { stepId: "rs-2", status: "COMPLETED", costUsd: 1, lateCompleted: true },
+        { stepId: "rs-2", status: "COMPLETED", costUsd: 0.2 },
+        { stepId: "rs-2", status: "FAILED", costUsd: 0.1 },
+        { stepId: "rs-2", status: "FAILED", costUsd: 0 },
+      ].map((result) => () => m.executeStep.mockResolvedValue(result)),
+    ];
+    for (const flag of ["true", undefined]) for (const [i, set] of ends.entries()) {
+      vi.stubEnv("RUN_BUDGET_SOURCE", flag);
+      m.stepUpdateMany.mockClear();
+      seed("Gönder", 1, [SAFE, RISKY]);
+      set();
+      expect((await rerun()).err, `${flag}/${i}`).toBe(i === 0 ? boom : undefined);
+      expectTakenAndPutBack(`${flag}/${i}`);
+    }
+  });
+
+  it("ENT-06 e: the monthly limits are asked before anything is written, and the cost is handed on after the step", async () => {
+    const result = { stepId: "rs-2", status: "COMPLETED", costUsd: 3 };
+    m.executeStep.mockResolvedValue(result);
     seed("Gönder", 1, [SAFE, RISKY]);
-    m.executeStep.mockResolvedValue({ stepId: "rs-1", status: "COMPLETED" });
+    money.admit.mockRejectedValueOnce(new Error("limit"));
+    expect((await rerun()).err.message).toBe("limit");
+    expect(m.stepUpdateMany).not.toHaveBeenCalled();
+    expect(m.executeStep).not.toHaveBeenCalled();
+    expect(money.cost).not.toHaveBeenCalled();
+    expect((await rerun()).err).toBeUndefined();
+    expect(money.admit).toHaveBeenLastCalledWith("t-1", expect.objectContaining({ id: "rs-1", runId: "run-1", stepIndex: 1 }), expect.any(Number));
+    expect(money.cost).toHaveBeenCalledWith("t-1", "run-1", result);
+  });
+
+  it("MAL-11 w: a put back that finds the row changed, or fails, never hides the step's own answer or error", async () => {
+    const boom = new Error("no agent");
+    seed("Gönder", 1, [SAFE, RISKY]);
+    m.executeStep.mockRejectedValue(boom);
+    m.stepUpdateMany.mockResolvedValueOnce({ count: 1 }).mockResolvedValueOnce({ count: 0 });
+    expect((await rerun()).err).toBe(boom);
+    m.stepUpdateMany.mockResolvedValueOnce({ count: 1 }).mockRejectedValueOnce(new Error("db down"));
+    expect((await rerun()).err).toBe(boom);
+    const answer = { stepId: "rs-2", status: "COMPLETED", costUsd: 1 };
+    m.executeStep.mockResolvedValue(answer);
+    m.stepUpdateMany.mockResolvedValueOnce({ count: 1 }).mockRejectedValueOnce(new Error("db down"));
+    const { err, res } = await rerun();
+    expect(err).toBeUndefined();
+    expect(res.json).toHaveBeenCalledTimes(1);
+  });
+
+  it("MAL-11 w: 409 without a run when the row changed since it was read (two requests at once)", async () => {
+    seed("Gönder", 1, [SAFE, RISKY]);
+    m.handoffFindFirst.mockResolvedValue({ status: "OPEN" });
+    m.stepUpdateMany.mockResolvedValue({ count: 0 });
+    const { err } = await rerun();
+    expect(err?.statusCode).toBe(409);
+    expect(err.message).toMatch(/step_rerun_conflict/);
+    expect(m.stepUpdateMany).toHaveBeenCalledTimes(1);
+    expect(m.cancelHandoff).not.toHaveBeenCalled();
+    expect(m.executeStep).not.toHaveBeenCalled();
+  });
+
+  it("MAL-11 w: 409 before any write when a later attempt of the step completed", async () => {
+    seed("Gönder", 1, [SAFE, RISKY]);
+    m.stepFindFirst.mockResolvedValue({ id: "rs-2" });
+    const { err } = await rerun();
+    expect(err?.statusCode).toBe(409);
+    expect(err.message).toMatch(/step_attempt_superseded/);
+    expect(m.stepFindFirst.mock.calls[0][0].where).toEqual({
+      runId: "run-1", stepIndex: 1, name: "Gönder", status: "COMPLETED", createdAt: { gt: CREATED }, run: OWN_STEP.run });
+    expect(m.stepUpdateMany).not.toHaveBeenCalled();
+    expect(m.executeStep).not.toHaveBeenCalled();
+  });
+
+  it("MAL-11 w: names its own row to the executor, which must not wait for it as another worker's attempt", async () => {
+    seed("Gönder", 1, [SAFE, RISKY]);
     await rerun();
-    expect(m.stepUpdate).toHaveBeenCalledTimes(1);
+    expect(m.executeStep.mock.calls[0][5]).toMatchObject({ rerunOf: "rs-1" });
   });
 
   it("kapı kapalı: eski gevşek eşleşme değişir DEĞİL ve executeStep'e config VERİLMEZ (prompt birebir eski)", async () => {
@@ -179,7 +291,7 @@ describe("rerun × STEP_APPROVAL_GATE", () => {
       expect(err.message).toMatch(/step_gate_requires_retry/);
     }
     expect(m.executeStep).not.toHaveBeenCalled();
-    expect(m.stepUpdate).not.toHaveBeenCalled();
+    expect(m.stepUpdateMany).not.toHaveBeenCalled();
   });
 
   it("kapı açık + gated OLMAYAN adım + FAILED koşu: eski rerun kuralı bozulmaz", async () => {

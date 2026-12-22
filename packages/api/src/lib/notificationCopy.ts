@@ -41,6 +41,7 @@ export function governanceReasonCopy(result: {
     case "brand_violation_stop":
       return typeof details.pattern === "string" ? { key: "riskReason.brand", parameters: { pattern: details.pattern } } : undefined;
     case "hard_stop":
+      if (typeof details.monthLimit === "string" && details.monthLimit !== "unreadable") return { key: "riskReason.month", parameters: {} };
       return { key: "riskReason.manual", parameters: {} };
     default:
       return undefined;

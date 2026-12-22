@@ -56,7 +56,9 @@ export async function bootstrapPairing() {
           AND ((attrelid = to_regclass('public.telegram_links') AND attname <> 'revoked_at')
             OR (attrelid = to_regclass('public.telegram_updates') AND attname NOT IN ('consumed_at','outcome')))
           AND has_column_privilege(attrelid,attnum,'UPDATE'))
-        -- KOD-07: a draft is only aborted, a review only previewed or closed, a subject never changes.
+        -- KOD-07: a draft is only aborted, a review starts open and is only previewed or closed, a subject never changes.
+        AND NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid = to_regclass('public.artifact_reviews')
+          AND attname IN ('reviewed_at','closed_at','decision','receipt_ref') AND has_column_privilege(attrelid,attnum,'INSERT'))
         AND NOT EXISTS (SELECT FROM pg_attribute WHERE attnum > 0 AND NOT attisdropped
           AND ((attrelid = to_regclass('public.artifact_drafts') AND attname NOT IN ('aborted_at','cleared_text'))
             OR (attrelid = to_regclass('public.artifact_reviews') AND attname NOT IN ('reviewed_at','closed_at','decision','receipt_ref'))

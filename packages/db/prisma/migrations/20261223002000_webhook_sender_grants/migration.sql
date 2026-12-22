@@ -49,6 +49,8 @@ BEGIN
         (to_jsonb(OLD) - ARRAY['revoked_at','revoked_by','sender_sealed']) THEN
     RAISE EXCEPTION 'immutable sender grant';
   END IF;
+  PERFORM 1 FROM public.users u WHERE u.id = NEW.revoked_by AND u.tenant_id = NEW.tenant_id;
+  IF NOT FOUND THEN RAISE EXCEPTION 'invalid sender grant'; END IF;
   NEW.revoked_at := clock_timestamp();
   NEW.sender_sealed := NULL;
   RETURN NEW;

@@ -202,6 +202,6 @@ describe("hasOpenApproval", () => {
     const findFirst = vi.fn().mockResolvedValueOnce({ id: "ap-1" }).mockResolvedValueOnce(null);
     expect(await hasOpenApproval({ approval: { findFirst } }, "run-1")).toBe(true);
     expect(await hasOpenApproval({ approval: { findFirst } }, "run-1")).toBe(false);
-    expect(findFirst).toHaveBeenCalledWith({ where: { runId: "run-1", status: "PENDING", type: { not: "HANDOFF" } }, select: { id: true } });
+    expect(findFirst).toHaveBeenCalledWith({ where: { runId: "run-1", status: "PENDING", type: { not: "HANDOFF" } }, select: { id: true, type: true, metadata: true } });
   });
 });

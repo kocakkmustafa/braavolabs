@@ -1,4 +1,4 @@
--- Schema batch 5 (KOD-07). Additive: one table, two definers. The two review tables were
+-- Schema batch 5 (KOD-07). Additive: one table, two guards, two definers. The two review tables were
 -- closed to every role but the owner; they open to the isolated pairing executor only.
 -- Rights come from packages/db/scripts/artifact-review-grants.sql, run AFTER an API whose
 -- pairing-bootstrap.ts allows them: an older one refuses to start with them.
@@ -74,6 +74,22 @@ $$;
 REVOKE ALL ON FUNCTION guard_artifact_draft() FROM PUBLIC;
 CREATE TRIGGER guard_artifact_draft BEFORE INSERT OR UPDATE ON artifact_drafts
   FOR EACH ROW EXECUTE FUNCTION guard_artifact_draft();
+
+-- A review starts undecided, on a run of its own tenant and person. One error for a foreign and an
+-- unknown run, so the answer does not tell whether a run id exists.
+CREATE FUNCTION guard_artifact_review_insert() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+BEGIN
+  PERFORM 1 FROM public.runs r
+    WHERE r.id = NEW.run_id AND r.tenant_id = NEW.tenant_id AND r.owner_user_id = NEW.user_id;
+  IF NOT FOUND OR NEW.closed_at IS NOT NULL OR NEW.decision IS NOT NULL OR NEW.receipt_ref IS NOT NULL THEN
+    RAISE EXCEPTION 'invalid artifact review';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+REVOKE ALL ON FUNCTION guard_artifact_review_insert() FROM PUBLIC;
+CREATE TRIGGER guard_artifact_review_insert BEFORE INSERT ON artifact_reviews
+  FOR EACH ROW EXECUTE FUNCTION guard_artifact_review_insert();
 
 -- The authority query of lib/artifact-review.ts, unchanged in its conditions.
 CREATE FUNCTION public.lock_artifact_review(target_run text, tenant text, recipient text,

@@ -96,15 +96,23 @@ export const statement = {
 // executor verifies it with a public key pinned in its release build (by
 // kid) before arming anything. `stepDigest` is sha256(canonical(step)) of
 // the exact snapshot sent with it.
+//
+// Version 2 (BIL-02) names the phone grant the work was released under and how
+// long the computer may still start it. Version 1 did neither, so a server
+// front without the signing key could have added a grant to signed work; it is
+// never signed any more and executors refuse it.
 export const dispatchDomain = "braavo.executor-dispatch";
+export const dispatchVersion = 2;
 export const dispatchProofTtlMs = 60_000;
 export type DispatchClaims = {
   kid: string; computerId: string; assignmentId: string; effectId: string; effectHash: string; runId: string;
-  stepId: string; attempt: string; sessionId: string; stepDigest: string; issuedAtMs: number; expiresAtMs: number;
+  stepId: string; attempt: string; sessionId: string; stepDigest: string;
+  grantApprovalId: string; startWithinMs: number; issuedAtMs: number; expiresAtMs: number;
 };
 export const dispatchStatement = (a: Actor, d: DispatchClaims) =>
-  JSON.stringify([dispatchDomain, executorVersion, "ES256", d.kid, a.tenantId, a.userId, d.computerId, d.assignmentId,
-    d.effectId, d.effectHash, d.runId, d.stepId, d.attempt, d.sessionId, d.stepDigest, d.issuedAtMs, d.expiresAtMs]);
+  JSON.stringify([dispatchDomain, dispatchVersion, "ES256", d.kid, a.tenantId, a.userId, d.computerId, d.assignmentId,
+    d.effectId, d.effectHash, d.runId, d.stepId, d.attempt, d.sessionId, d.stepDigest, d.grantApprovalId, d.startWithinMs,
+    d.issuedAtMs, d.expiresAtMs]);
 export const stepDigest = (step: StepSnapshot) =>
   createHash("sha256").update(canonical({ stepIndex: step.stepIndex, name: step.name, input: step.input }), "utf8").digest("hex");
 
