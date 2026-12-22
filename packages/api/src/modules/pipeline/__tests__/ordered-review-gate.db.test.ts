@@ -7,6 +7,7 @@ import type { AddressInfo } from "node:net";
 import { signedApproval } from "@braavo/core";
 import type { PrismaClient } from "@prisma/client";
 import express from "express";
+import jwt from "jsonwebtoken";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { acquireRealQueueLock, bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant, type Seed } from "../../../__tests__/db/db-harness";
 import { enrollPhoneKey, type Enrolled } from "./enroll-phone-key";
@@ -47,6 +48,7 @@ d("ordered review in a real sequential run", () => {
     where: { id: seed.pipelineId, company: { tenantId: seed.tenantId } }, data: { steps: plan(reviewers) } });
   const run = (id: string) => db.run.findFirstOrThrow({ where: { id, tenantId: seed.tenantId } });
   const review = (runId: string) => db.orderedStepReview.findFirst({ where: { tenantId: seed.tenantId, runId } });
+  const setRole = (userId: string, role: "MEMBER" | "ADMIN") => db.user.updateMany({ where: { id: userId, tenantId: seed.tenantId }, data: { role } });
   const setRun = (id: string, data: object) => db.run.updateMany({ where: { id, tenantId: seed.tenantId }, data });
 
   beforeAll(async () => { releaseLock = await acquireRealQueueLock(TEST_REDIS_URL!); }, 300_000);
@@ -65,19 +67,15 @@ d("ordered review in a real sequential run", () => {
     queue = await import("../../../lib/queue");
     ({ passOrderedReview } = await import("../ordered-review-gate"));
     ({ requireStepApproval } = await import("../step-approval"));
-    const { orderedReviewRouter } = await import("../ordered-review-router");
+    const { pipelineRouter } = await import("../router");
     const { errorHandler } = await import("../../../middleware/error");
     const app = express();
     app.use(express.json());
-    app.use((req, _res, next) => {
-      (req as unknown as { auth: object }).auth = { tenantId: seed.tenantId, userId: req.header("x-user"), role: req.header("x-role") ?? "ADMIN" };
-      runWithTenant(seed.tenantId, () => next());
-    });
-    app.use("/r", orderedReviewRouter);
+    app.use("/api/v1/pipelines", pipelineRouter);
     app.use(errorHandler);
     const server = app.listen(0, "127.0.0.1");
     await new Promise(r => server.once("listening", r));
-    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/r`;
+    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/v1/pipelines/ordered-reviews`;
     closeServer = () => server.close();
     runner.initPipelineRunner();
   }, HOOK_MS);
@@ -124,8 +122,9 @@ d("ordered review in a real sequential run", () => {
     await setRun(runId, { status: "RUNNING", state: "RUNNING" });
     await work(runId);
   }
-  async function http(user: string, path: string, body?: object, role = "ADMIN") {
-    const res = await fetch(base + path, { method: body ? "POST" : "GET", headers: { "x-user": user, "x-role": role, "content-type": "application/json" },
+  async function http(user: string, path: string, body?: object) {
+    const res = await fetch(base + path, { method: body ? "POST" : "GET", headers: { "content-type": "application/json",
+      authorization: `Bearer ${jwt.sign({ userId: user, tenantId: seed.tenantId, role: "ADMIN" }, process.env.JWT_SECRET!)}` },
       ...(body ? { body: JSON.stringify(body) } : {}) });
     return { status: res.status, body: await res.json() as any };
   }
@@ -161,10 +160,13 @@ d("ordered review in a real sequential run", () => {
     expect(push).toHaveBeenCalledTimes(1);
     expect(push).toHaveBeenCalledWith(first, "approval", expect.objectContaining({ data: { kind: "run", id: runId } }));
 
+    expect((await fetch(`${base}/${runId}`)).status).toBe(401);
     // Only the reviewer whose turn it is can read the card, and only with their own key.
     for (const user of [owner, second]) expect((await read(user, runId)).status).toBe(404);
     expect((await read(first, runId, keys.get(second)!)).status).toBe(409);
-    expect((await http(first, `/${runId}?deviceId=a&keyId=b`, undefined, "MEMBER")).status).toBe(403);
+    await setRole(first, "MEMBER");
+    expect((await read(first, runId)).status).toBe(403);
+    await setRole(first, "ADMIN");
 
     const one = await decide(first, runId);
     expect(one.res).toMatchObject({ status: 200, body: { closed: false, resumed: false } });
@@ -318,10 +320,9 @@ d("ordered review in a real sequential run", () => {
     expect(await passes({ config: { ...input.config, tone: "loud" } })).toBe(false);
     expect(await passes({ agentRole: "other" })).toBe(false);
     // A reviewer who lost the role no longer counts.
-    const role = (value: "MEMBER" | "ADMIN") => db.user.updateMany({ where: { id: first, tenantId: seed.tenantId }, data: { role: value } });
-    await role("MEMBER");
+    await setRole(first, "MEMBER");
     expect(await passes()).toBe(false);
-    await role("ADMIN");
+    await setRole(first, "ADMIN");
     expect((await Promise.all([passes(), passes()])).filter(Boolean)).toHaveLength(1);
   }, 90_000);
 

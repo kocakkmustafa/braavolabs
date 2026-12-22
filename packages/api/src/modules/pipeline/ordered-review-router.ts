@@ -2,6 +2,7 @@ import { Router } from "express";
 import { z } from "zod";
 import { tenantTx } from "../../lib/db";
 import { logger } from "../../lib/logger";
+import { authMiddleware } from "../../middleware/auth";
 import { AppError } from "../../middleware/error";
 import { rateLimit } from "../../middleware/rateLimit";
 import { requirePermission } from "../../middleware/require-permission";
@@ -90,7 +91,7 @@ export async function decideOrderedReview(actor: Actor, runId: string, raw: unkn
 export const orderedReviewRouter = Router();
 const limiter = rateLimit({ windowMs: 60_000, maxRequests: 30, keyPrefix: "rl:ordered-review" });
 
-// Mounted behind authMiddleware by the pipeline router.
+orderedReviewRouter.use(authMiddleware);
 orderedReviewRouter.use((_req, _res, next) => next(isOrderedReviewGateEnabled() ? undefined : new AppError(404, "Not found")));
 
 function refusal(err: unknown, status: number) {
