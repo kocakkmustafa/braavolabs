@@ -236,14 +236,69 @@ worker refuses a "verified" run when the cap flag is off; Gemini thinking
 tokens in the receipt (would remove the GOOGLE risk). The advisory per-run
 estimate beside the bound stays the existing `GET /:id/cost-estimate`.
 
+## Client usage reports (MAL-01 c, `usage-report-router.ts`, `lib/usage-report-store.ts`)
+
+All routes are 404 unless `PROVIDER_SPEND_CAP=true`; tenant and person come
+from the session, never from the body.
+
+`POST /api/v1/spend/usage-reports`, body `client-usage-report.v1`:
+
+| Caller | May report |
+|---|---|
+| ADMIN, OWNER (`billing:budget`) | any company, project, agent, run of the tenant |
+| MEMBER, with `scope.runId` (and its `projectId`) | a run they own (`runs.owner_user_id`), while a member of its company; `agentId` only if that agent has a step in the run |
+| MEMBER, without `scope.runId` | `route: "tenant-key"` only, `scope: { companyId }` only (no project or agent), and only for a provider they registered their own key for (`member_provider_keys`, EKP-03; registering needs `MEMBER_PROVIDER_KEYS=true`, so with that flag OFF this row answers 404 unless a key is already stored) |
+
+Answers: 201 `recorded`, 200 `duplicate` (both with `costMicros`, a string or
+null = unknown), 400 `invalid`, 404 `unknown-scope` (also for a scope the
+member may not use), 409 `conflict`, 429 `quota`. A client must use random,
+unguessable call ids (they are unique per tenant) and resend the identical
+report on retry. At most 10,000 new rows per tenant and 2,000 per member in a
+rolling 24 h; a redelivery is still answered when full, as long as the member
+may still use that scope (after leaving the company, losing the run or
+revoking the key it is 404, though the first report stays counted). A member's
+report is `invalid` above 2,000,000 tokens in either direction, and `quota`
+while 20 of their own unknown-cost reports of this month are unsettled (send
+it again after they are settled). More than 240 requests per person per minute
+answer 429 with an `error` body instead of `status`. Each new row is written
+under the tenant's spend fence, so the quota is exact and an admission never
+reads between a check and its insert. Every new row writes a `usage.report.record`
+activity row naming the reporter.
+
+`GET /api/v1/spend/usage-reports/unknown-cost?after=<callId>` (ADMIN): the
+tenant-key reports of unknown cost, newest first, 100 per page, with
+`reportedBy` and `settledCostMicros`.
+
+`POST /api/v1/spend/usage-reports/:callId/settlement` (ADMIN), body
+`{ version: "usage-report-settlement.v1", costMicros: "<digits>", reason }`:
+states the real cost of that one report. 201 `settled`, 200 `duplicate` (same
+cost again), 409 `conflict` (another cost) or `cost-known`, 404
+`unknown-report`. The report row stays unknown (it is immutable); the
+statement is a `usage.report.settle` activity row with person, reason and the
+report's fingerprint, and counts as spend in the month the report was
+received. It is final. An unreadable or mismatched statement refuses metered
+calls instead of being skipped.
+
+Known limits: a MEMBER whose key exists only on their own machine and who
+reports outside a run gets 404, so that usage stays uncounted (nothing on the
+server ties the call to them). One open unknown-cost report of any member
+stops budgeted metered calls in the whole tenant, other companies included,
+until an administrator settles it; there is no bulk settlement. A report
+refused by the 20-open cap (or a quota) leaves no trace on the server: if the
+client does not send it again, that spend stays uncounted. Token counts
+are the member's claim, so inflated reports can fill a budget (the reporter is
+named), and a report of KNOWN cost cannot be corrected: the way out is a higher
+budget (at most 1,000,000 USD), no budget, or the next month, and removing the
+member from the company stops further reports.
+
 ## Remaining gaps (recorded, not done here)
 
 1. **Hierarchical loops** (manager / worker) still run with the loop's
    built-in `budgetUsd = 1.0` default per loop; the job budget governs
    delegations. Threading `modelAllowanceMicros` there is the same change as
    the executor's.
-2. **Agent budget storage**: no column holds an agent budget, so the agent
-   scope limit is always null. Schema request filed.
+2. **Agent budget storage**: closed by AJS-03 b (`agents.monthly_budget_usd`,
+   read by the spend store through `scope-limits.ts`).
 3. **Run-less holds**: `spend_holds` requires run/step/agent ids, so research
    / compare / cascade calls outside a run cannot be held against a customer
    budget; they stop when one is set. Schema request filed.
@@ -255,20 +310,20 @@ estimate beside the bound stays the existing `GET /:id/cost-estimate`.
    refused); the server prices the call from its own price table (unpriced or
    missing usage = cost null, never zero); accept-once by a server-side
    fingerprint (identical = duplicate, different = conflict); every scope id
-   must belong to the tenant. Writing a report needs `billing:budget` (ADMIN,
-   the same bar as changing a budget); at most 10,000 new rows per tenant per
-   rolling 24 h (rows are retained). The tenant-key authority adds known client
+   must belong to the tenant. Who may report and the quota: "Client usage
+   reports" above. The tenant-key authority adds known client
    cost to the tenant/company/project/agent/run spend of each admission, and
    refuses while a tenant-key client call of unknown cost sits anywhere in the
-   tenant's period (or on this run) and a customer budget applies (fail
-   closed: until month end, or until the budget is removed; there is no
-   per-row override yet). A retry must resend the identical report (same
+   tenant's period (or on this run) and a customer budget applies, the
+   agent's included (fail closed: until an administrator settles that report,
+   the month ends, or the budget is removed). A retry must resend the identical report (same
    `reportedAt`), else it is a conflict. Still open: token counts are the customer's
    own claim (they can only tighten the customer's own budget); no pre-call
    server reservation for client calls (a client `BudgetQuery` endpoint and
-   the MAL-04 phone flow); the agent budget (`agents.monthly_budget_usd`) is
-   read only through AJS-03 b's code once merged; tenant-wide checks outside
-   a run (`tenantBudgetSet`) do not read client usage.
+   the MAL-04 phone flow). Tenant-wide checks outside a run
+   (`tenantBudgetSet`) do not read client usage on purpose: with a budget set
+   they already refuse, with none there is nothing to compare; letting such a
+   call through under a budget needs run-less holds (gap 3).
 5. **Media and voice** (`media.service.ts`) use the tenant's own keys but are
    not metered; with `PROVIDER_SPEND_CAP=true` they stay refused (409).
 6. **Flag-on regressions (fail closed)**: a governed error does not fail over
