@@ -321,8 +321,19 @@ the first one off nothing below is read or written.
   run assigned, retried, resumed or continued last by someone else, restarted
   from a stopped or paused state by someone else's approval, a step rerun
   by someone else, or steps someone else changed after the owner's last act, is
-  refused until the owner acts on the run themselves. Approving a step of a run
+  refused until the owner acts on the run themselves. The owner's own later
+  assignment, retry, resume, continue or restarting approval is that act, also
+  after someone else handed the run to them. A retry opens a new step row, so it
+  never meets the hold that the refusal cancelled. Approving a step of a run
   that is still waiting for it is a decision, not a restart, and is allowed.
+- **Disabled pipeline.** Never spends a member's key. A manual run on one is not
+  bound to a member and is served by the company's chain as if no member key
+  existed (a company without a provider row has none, so the run fails); a run
+  bound before the pipeline was disabled stops until it is enabled again.
+- **Trace.** A failed unpriced send that may have been charged writes
+  `model.cost.unknown`; when that write fails too, the server log carries it
+  with ids only. Run cost attribution v1 (`RUN_COST_ATTRIBUTION`) names such
+  turns `keySource: member`, `payer: member`.
 - **Budgets.** The hold counts in tenant, company, project, agent, run and job
   scopes like a company-key hold, and is settled or left open by the same
   rules. The authority requires the member's key row for this route and the
@@ -334,8 +345,7 @@ Known limits: a company send already checked when another loop records the
 member as payer still completes; the next one is refused. A company without a
 provider row keeps the recorded provider for the whole run. Turning `MEMBER_PROVIDER_KEYS` off mid-run also turns the
 recorded choice off (operator act). A takeover on a run that has not used a
-member key yet goes to the link the takeover names. Run cost attribution v1
-shows member turns as `unknown`. Integration tools (for example
+member key yet goes to the link the takeover names. Integration tools (for example
 `generate_image`) keep using the company's integration key: they are not model
 calls of the loop. Steering and chat messages from other members, and agent
 prompt edits, reach a member-paid run; they are logged and bounded by the

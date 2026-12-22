@@ -64,9 +64,10 @@ export async function memberKeyLink(scope: Scope, head: AIClientConfig | undefin
     if (process.env.PROVIDER_SPEND_CAP !== "true") return company();
     const run = await tx.run.findFirst({
       where: { id: runId, tenantId, workspaceId: companyId, pipeline: { companyId, company: { tenantId } } },
-      select: { ownerUserId: true },
+      select: { ownerUserId: true, pipeline: { select: { enabled: true } } },
     });
-    const userId = run?.ownerUserId;
+    // A disabled pipeline never spends a member's key (the locked selection refuses it): do not bind its run to one.
+    const userId = run?.pipeline.enabled ? run.ownerUserId : null;
     if (!userId || bound.some(b => record(b).userId !== userId)) return company();
     const keys = await tx.memberProviderKey.findMany({
       where: { tenantId, membership: { tenantId, companyId, userId, company: { tenantId }, user: { tenantId } } },

@@ -260,6 +260,58 @@ describe.skipIf(!hasTestDb)("EKP-03 c: dispatch on the run owner's own key", () 
       await act("run.owner.assign", f.bob, { ownerUserId: f.alice });
       await refused(f.step());
       expect(f.sent()).toEqual(Array(7).fill(f.keys.alice));
+      // Alice's own act afterwards is her consent to pay for the run handed to her; Bob's next one ends it.
+      await act("run.retry", f.alice);
+      await f.step();
+      await act("run.retry", f.bob);
+      await refused(f.step());
+      // Acts of two people in one millisecond have no provable order.
+      const createdAt = new Date(Date.now() + 1_000);
+      for (const actor of [f.bob, f.alice]) {
+        await f.db.activityLog.create({ data: { tenantId: f.tenantId, actor, action: "run.retry", resource: "run", resourceId: f.runId, createdAt } });
+      }
+      await refused(f.step());
+      expect(f.sent()).toEqual(Array(8).fill(f.keys.alice));
+    } finally { await f.dispose(); }
+  }, 300_000);
+
+  it("binds no run of a disabled pipeline to a member, and refuses one bound before", async () => {
+    const f = await setup();
+    try {
+      const enable = (enabled: boolean) => f.db.pipeline.update({ where: { id: f.pipelineId }, data: { enabled } });
+      await enable(false);
+      await f.step();
+      expect(f.sent()).toEqual([f.keys.company]);
+      expect(await f.log("run.member_key.bound")).toHaveLength(0);
+      await enable(true);
+      await f.step();
+      await enable(false);
+      await refused(f.step()); // Alice pays for this run: not the company
+      await enable(true);
+      await f.step();
+      expect(f.sent()).toEqual([f.keys.company, f.keys.alice, f.keys.alice]);
+    } finally { await f.dispose(); }
+  }, 300_000);
+
+  it("logs a failed send of unknown cost when its record cannot be written either", async () => {
+    const f = await setup({ model: "deepseek-unlisted" });
+    try {
+      const name = "ekp03w_" + randomUUID().replaceAll("-", "");
+      await f.db.$executeRawUnsafe(`CREATE FUNCTION ${name}() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RAISE EXCEPTION ''synthetic''; END'`);
+      await f.db.$executeRawUnsafe(`CREATE TRIGGER ${name} BEFORE INSERT ON activity_log FOR EACH ROW
+        WHEN (NEW.action = 'model.cost.unknown' AND NEW.tenant_id = '${f.tenantId}') EXECUTE FUNCTION ${name}()`);
+      try {
+        dispatch.mockReset().mockImplementation(reply(503));
+        await refused(f.step(), /Provider spend blocked: unavailable/);
+      } finally {
+        await f.db.$executeRawUnsafe(`DROP TRIGGER ${name} ON activity_log`);
+        await f.db.$executeRawUnsafe(`DROP FUNCTION ${name}()`);
+      }
+      expect(await f.log("model.cost.unknown")).toHaveLength(0);
+      const traces = logged.filter(args => JSON.stringify(args).includes("could not be recorded"));
+      expect(traces).toHaveLength(1);
+      expect(traces[0]).toMatchObject([{ tenantId: f.tenantId, runId: f.runId, provider: "DEEPSEEK" }, expect.any(String)]);
+      for (const key of Object.values(f.keys)) expect(JSON.stringify(traces)).not.toContain(key);
     } finally { await f.dispose(); }
   }, 300_000);
 
