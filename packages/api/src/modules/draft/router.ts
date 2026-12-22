@@ -54,11 +54,13 @@ async function claimEmailQuota(tenantId: string): Promise<{ ok: boolean; sent: n
   ));
   const periodEnd = new Date(periodStart.getTime() + 24 * 60 * 60 * 1000);
 
+  // period_* are timestamp WITHOUT time zone holding UTC wall-clock values: convert
+  // explicitly, the session time zone must not shift them (see claimQuota in metering.ts).
   // Atomic: insert a fresh daily row at value=1, or increment IFF still
   // under the limit. Same TOCTOU pattern as monthly run quota.
   const rows = await tenantTx((tx) => tx.$queryRaw<Array<{ value: number }>>`
     INSERT INTO usage_meters (id, tenant_id, metric, value, period_start, period_end, created_at, updated_at)
-    VALUES (gen_random_uuid()::text, ${tenantId}, 'emails_sent_today', 1, ${periodStart}, ${periodEnd}, NOW(), NOW())
+    VALUES (gen_random_uuid()::text, ${tenantId}, 'emails_sent_today', 1, ${periodStart}::timestamptz AT TIME ZONE 'UTC', ${periodEnd}::timestamptz AT TIME ZONE 'UTC', NOW(), NOW())
     ON CONFLICT (tenant_id, metric, period_start) DO UPDATE
       SET value = usage_meters.value + 1, updated_at = NOW()
       WHERE usage_meters.value < ${limit}

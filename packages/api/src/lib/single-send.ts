@@ -23,6 +23,11 @@ export function markWire(token: unknown): void {
   if (typeof token === "object" && token !== null) wired.add(token);
 }
 
+/** Only for a request the egress rules refused before anything was sent (isDeniedBeforeSend). */
+export function unmarkWire(token: unknown): void {
+  if (typeof token === "object" && token !== null) wired.delete(token);
+}
+
 /** False only when the token's request provably never reached the network layer. */
 export function reachedWire(token: unknown): boolean {
   return typeof token !== "object" || token === null || wired.has(token);

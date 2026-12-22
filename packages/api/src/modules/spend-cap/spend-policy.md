@@ -310,16 +310,19 @@ the first one off nothing below is read or written.
   default changed to another provider, spend cap off. One link, no failover, no
   handoff. Inside such a loop the transport refuses every config that was not
   released for this send, so a model call made by a tool cannot use the
-  company's key either (`web_research_deep` is refused up front). A loop that
+  company's key either (`web_research_deep` is refused before it starts;
+  the call can still have asked for approval and keeps its paid-tool reservation). A loop that
   began on the company's link checks the record before every turn and stops
   once another loop of the run was paid by the member. The key is sent to the
   provider's own address only, never over a redirect to another host, and not
   at all while `DEBUG=true` makes the Anthropic SDK print headers.
 - **Whose act.** The key is released only by `useRunOwnerProviderKey`, per
   send, after the hold, under the run, membership, consent and owner locks. A
-  run assigned, retried, resumed or continued last by someone else, a step rerun
+  run assigned, retried, resumed or continued last by someone else, restarted
+  from a stopped or paused state by someone else's approval, a step rerun
   by someone else, or steps someone else changed after the owner's last act, is
-  refused until the owner acts on the run themselves.
+  refused until the owner acts on the run themselves. Approving a step of a run
+  that is still waiting for it is a decision, not a restart, and is allowed.
 - **Budgets.** The hold counts in tenant, company, project, agent, run and job
   scopes like a company-key hold, and is settled or left open by the same
   rules. The authority requires the member's key row for this route and the
@@ -327,7 +330,9 @@ the first one off nothing below is read or written.
 - **Models.** `TEAM_MODEL_POLICIES` applies unchanged: it judges provider and
   model of each turn, whoever pays.
 
-Known limits: turning `MEMBER_PROVIDER_KEYS` off mid-run also turns the
+Known limits: a company send already checked when another loop records the
+member as payer still completes; the next one is refused. A company without a
+provider row keeps the recorded provider for the whole run. Turning `MEMBER_PROVIDER_KEYS` off mid-run also turns the
 recorded choice off (operator act). A takeover on a run that has not used a
 member key yet goes to the link the takeover names. Run cost attribution v1
 shows member turns as `unknown`. Integration tools (for example

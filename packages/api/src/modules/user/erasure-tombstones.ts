@@ -48,7 +48,7 @@ export function tombstonesFor(subjects: ErasureSubject[], now: Date): Tombstone[
 async function insertTombstones(tx: { $executeRaw: (s: TemplateStringsArray, ...v: any[]) => Promise<unknown> }, tombstones: Tombstone[]) {
   for (const t of tombstones) {
     await tx.$executeRaw`INSERT INTO erasure_tombstones (subject_kind, subject_hash, erased_at, expires_at)
-      VALUES (${t.kind}, ${t.hash}, ${t.erasedAt}, ${t.expiresAt})
+      VALUES (${t.kind}, ${t.hash}, ${t.erasedAt}::timestamptz AT TIME ZONE 'UTC', ${t.expiresAt}::timestamptz AT TIME ZONE 'UTC')
       ON CONFLICT (subject_kind, subject_hash)
       DO UPDATE SET expires_at = GREATEST(erasure_tombstones.expires_at, EXCLUDED.expires_at)`;
   }
@@ -131,7 +131,7 @@ export async function reapplyErasures(
   const run = async (tx: Prisma.TransactionClient): Promise<ReapplyResult> => {
     for (const t of ledger) {
       await tx.$executeRaw`INSERT INTO erasure_tombstones (subject_kind, subject_hash, erased_at, expires_at)
-        VALUES (${t.kind}, ${t.hash}, ${t.erasedAt}, ${t.expiresAt})
+        VALUES (${t.kind}, ${t.hash}, ${t.erasedAt}::timestamptz AT TIME ZONE 'UTC', ${t.expiresAt}::timestamptz AT TIME ZONE 'UTC')
         ON CONFLICT (subject_kind, subject_hash)
         DO UPDATE SET expires_at = GREATEST(erasure_tombstones.expires_at, EXCLUDED.expires_at)`;
     }
@@ -146,7 +146,7 @@ export async function reapplyErasures(
     const usersDeleted = await tx.$executeRaw`DELETE FROM users u USING erasure_tombstones e
       WHERE e.subject_kind = 'user' AND e.subject_hash = encode(sha256(convert_to(u.id, 'UTF8')), 'hex')`;
     assertNothingSkipped("users", usersDue[0]?.n ?? 0, usersDeleted);
-    const tombstonesPurged = await tx.$executeRaw`DELETE FROM erasure_tombstones WHERE expires_at < ${now}`;
+    const tombstonesPurged = await tx.$executeRaw`DELETE FROM erasure_tombstones WHERE expires_at < ${now}::timestamptz AT TIME ZONE 'UTC'`;
     return { ledgerMerged: ledger.length, tenantsDeleted, usersDeleted, tombstonesPurged };
   };
   return runWithoutTenant("maintenance:erasure-reapply", () =>

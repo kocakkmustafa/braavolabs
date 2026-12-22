@@ -6,7 +6,6 @@ import { logger } from "../../lib/logger";
 import { zodIssueSummary } from "../../lib/validation-log";
 import { withMemoryTool } from "../memory/access";
 import { getToolCallContext } from "../../lib/tool-call-context";
-import { currentMemberPayer } from "../../lib/member-key-scope";
 import {
   IMAGE_DEFAULT_SIZE, IMAGE_TIMEOUT_MS, SPEECH_TIMEOUT_MS, VIDEO_TIMEOUT_MS,
   callProvider, estimateImageUsd, estimateResearchUsd, estimateSpeechUsd, estimateVideoUsd,
@@ -1560,7 +1559,12 @@ registerTool({
     // PR-4b: the cap the estimate priced (clamped 0.10-10, none = default) comes from the shared normaliser
     const { query, maxCostUsd } = normalizeResearchInput(input);
     // Its model calls run on the company's link in the background: refused before any paid search starts.
-    if (currentMemberPayer()) throw new Error("web_research_deep is not available in a run paid with a member's own key");
+    // The recorded payer decides, so a call replayed after its approval (outside the loop) is refused too.
+    const { memberKeysOn, refuseIfMemberBound } = await import("../../services/member-key-route");
+    const caller = getToolCallContext();
+    if (memberKeysOn() && caller?.runId) {
+      await refuseIfMemberBound({ tenantId: caller.tenantId, companyId: caller.companyId, runId: caller.runId });
+    }
     const { startResearch, assertSearchProviderConfigured } = await import("../research/research.service");
     const { clampResearchLimits } = await import("../research/research-limits");
     const company = await prisma.company.findUnique({ where: { id: companyId } });

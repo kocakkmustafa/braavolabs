@@ -120,6 +120,11 @@ export async function claimQuota(
   const periodStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
   const periodEnd = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
 
+  // period_start / period_end are `timestamp WITHOUT time zone` holding UTC wall-clock
+  // values (Prisma writes them that way). A JS Date reaches raw SQL as timestamptz and
+  // PostgreSQL converts it with the SESSION time zone, so on a non-UTC session the value
+  // shifts by the offset and no longer matches the Prisma-written row. Convert explicitly
+  // with `::timestamptz AT TIME ZONE 'UTC'`: identical result on a UTC session.
   // Single atomic upsert: insert with value=1 if no row exists, else
   // increment IFF still below the limit. The conditional WHERE on the
   // DO UPDATE branch is the critical section that closes the TOCTOU
@@ -128,7 +133,7 @@ export async function claimQuota(
   // exactly one returns 1 row and the other returns 0.
   const claim = (tx: Prisma.TransactionClient) => tx.$queryRaw<Array<{ value: number }>>`
     INSERT INTO usage_meters (id, tenant_id, metric, value, period_start, period_end, created_at, updated_at)
-    VALUES (gen_random_uuid()::text, ${tenantId}, ${metric}, 1, ${periodStart}, ${periodEnd}, NOW(), NOW())
+    VALUES (gen_random_uuid()::text, ${tenantId}, ${metric}, 1, ${periodStart}::timestamptz AT TIME ZONE 'UTC', ${periodEnd}::timestamptz AT TIME ZONE 'UTC', NOW(), NOW())
     ON CONFLICT (tenant_id, metric, period_start) DO UPDATE
       SET value = usage_meters.value + 1, updated_at = NOW()
       WHERE ${limit} < 0 OR usage_meters.value < ${limit}
@@ -170,7 +175,7 @@ export async function releaseQuota(tenantId: string, metric: string, amount = 1)
     await tenantTx((tx) => tx.$executeRaw`
       UPDATE usage_meters
       SET value = GREATEST(0, value - ${amount}), updated_at = NOW()
-      WHERE tenant_id = ${tenantId} AND metric = ${metric} AND period_start = ${periodStart}
+      WHERE tenant_id = ${tenantId} AND metric = ${metric} AND period_start = ${periodStart}::timestamptz AT TIME ZONE 'UTC'
     `);
   } catch (err) {
     // Non-fatal — the meter will self-correct at the next period rollover.

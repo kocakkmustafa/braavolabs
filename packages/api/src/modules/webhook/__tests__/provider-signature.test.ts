@@ -333,6 +333,17 @@ describe("OTO-09 b · provider-native signatures on POST /hooks", () => {
     expect([res.statusCode, started(res), phase()]).toEqual([200, ["run-p-push"], ["done"]]);
   });
 
+  it("OTO-09 c: a failed insert (no row, or the database does not answer at all) is 503 and can be sent again", async () => {
+    const r = github("push", pushed());
+    m.runCreate.mockRejectedValueOnce(new Error("db")).mockRejectedValueOnce(new Error("db"));
+    m.runUpdateMany.mockResolvedValueOnce({ count: 0 }).mockRejectedValueOnce(new Error("db"));
+    for (let i = 0; i < 2; i++) {
+      expect((await send(r)).res.statusCode).toBe(503);
+      expect(phase()).toEqual([]);
+    }
+    expect(started((await send(r)).res)).toEqual(["run-p-push"]);
+  });
+
   it("no run is created when the lasting marker cannot be written or was lost", async () => {
     m.redisEval.mockRejectedValueOnce(new Error("down"));
     expect((await send(github("push", pushed()))).res.statusCode).toBe(503);

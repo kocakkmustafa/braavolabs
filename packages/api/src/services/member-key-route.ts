@@ -74,10 +74,11 @@ export async function memberKeyLink(scope: Scope, head: AIClientConfig | undefin
     });
     const held = MEMBER_PROVIDERS.filter(p => keys.some(k => k.provider === p));
     let provider: MemberProvider | undefined;
+    const recorded = bound.length ? record(bound[0]).provider : undefined;
     if (head) {
       if (!LOCAL_PROVIDERS.has(head.provider) && !head.baseUrl?.trim()) provider = held.find(p => p === head.provider);
     } else if (held.length && await tx.userAIConfig.count({ where: { tenantId } }) === 0) {
-      provider = (agentModel && held.find(p => isModelCompatibleWithProvider(p, agentModel))) || (held.length === 1 ? held[0] : undefined);
+      provider = recorded !== undefined ? held.find(p => p === recorded) : (agentModel && held.find(p => isModelCompatibleWithProvider(p, agentModel))) || (held.length === 1 ? held[0] : undefined);
     }
     if (!provider || bound.some(b => record(b).provider !== provider)) return company();
     // Someone else's direct request never spends the owner's key, nor quietly the company's instead.

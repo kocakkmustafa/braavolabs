@@ -24,6 +24,8 @@ it.skipIf(!hasTestDb)("serializes signed named decisions on a trusted cursor and
     const keys = new Map<string, Enrolled>();
     for (const userId of [owner, first, second, other]) keys.set(userId, await enroll(userId));
 
+    const agent = await db.agent.create({ data: { companyId, name: "Writer", role: "writer", systemPrompt: "s", tools: [] } });
+
     // Owner client, bound to the tenant as tenantTx does (the signer definer requires it).
     const act = (userId: string, raw: unknown, tenant = tenantId) => db.$transaction(async tx => {
       await tx.$executeRaw`SELECT set_config('app.tenant_id', ${tenant}, true)`;
@@ -49,7 +51,7 @@ it.skipIf(!hasTestDb)("serializes signed named decisions on a trusted cursor and
         ownerUserId: owner, status: "WAITING_APPROVAL", state: "NEEDS_APPROVAL", deadline, resumeCursor: cursor } });
       await db.activityLog.create({ data: { tenantId, actor: starter, action: "run.start",
         resource: "run", resourceId: run.id } });
-      return { runId: run.id, planVersion: 1, companyId, stepIndex: cursor, actionHash: reviewHash(steps),
+      return { runId: run.id, planVersion: 1, companyId, stepIndex: cursor, agentId: agent.id, actionHash: reviewHash(steps, agent),
         kind: "select", reviewers };
     }
     await expect(act(owner, await setup([owner]))).rejects.toThrow();
@@ -99,7 +101,7 @@ it.skipIf(!hasTestDb)("serializes signed named decisions on a trusted cursor and
     for (const actor of [other, second, owner]) await expect(act(actor, await sign(unsigned, k(actor)))).rejects.toThrow();
     await expect(act(first, vote, randomUUID())).rejects.toThrow();
     for (const delta of [{ stepIndex: 1 }, { position: 1 }, { planVersion: 2 }, { companyId: other },
-      { actionHash: "0".repeat(64) }, { challenge: randomUUID() }]) {
+      { actionHash: "0".repeat(64) }, { agentId: other }, { challenge: randomUUID() }]) {
       await expect(act(first, await sign({ ...unsigned, ...delta }, k(first)))).rejects.toThrow();
       await expect(act(first, { ...vote, ...delta })).rejects.toThrow();
     }

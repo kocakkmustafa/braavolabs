@@ -177,10 +177,24 @@ externalRouter.patch("/:id", requirePermission("integration:credentials-manage")
     });
     if (!conn) throw new AppError(404, "Connection not found");
     const patch = patchSchema.parse(req.body);
-    const updated = await prisma.externalConnection.update({
-      where: { id: conn.id },
-      data: patch,
-      select: PUBLIC_SELECT,
+    const mine = { id: conn.id, tenantId: req.auth!.tenantId };
+    const updated = await tenantTx(async (tx) => {
+      // Old value read in the same transaction as the write (audit "from").
+      const before = await tx.externalConnection.findUniqueOrThrow({ where: mine, select: { lateAfterSec: true } });
+      const row = await tx.externalConnection.update({
+        where: mine,
+        data: patch,
+        select: PUBLIC_SELECT,
+      });
+      // OTO-01 c: a changed health threshold is audited (old and new value, nothing else).
+      if (patch.lateAfterSec !== undefined && patch.lateAfterSec !== before.lateAfterSec) {
+        await tx.activityLog.create({ data: {
+          tenantId: req.auth!.tenantId, actor: req.auth!.userId, action: "external.health_threshold.update",
+          resource: "external_connection", resourceId: conn.id,
+          details: { from: before.lateAfterSec ?? null, to: patch.lateAfterSec },
+        } });
+      }
+      return row;
     });
     res.json(updated);
   } catch (err) { next(err); }

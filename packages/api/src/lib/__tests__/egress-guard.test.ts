@@ -5,6 +5,8 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EventEmitter } from "node:events";
+import { readFileSync, readdirSync } from "node:fs";
+import { join, resolve } from "node:path";
 
 const dns = vi.hoisted(() => ({ lookup: vi.fn() }));
 vi.mock("node:dns/promises", () => ({ lookup: dns.lookup }));
@@ -15,7 +17,7 @@ vi.mock("node:http", () => ({ request: http.request }));
 vi.mock("../logger", () => ({ logger: { warn: vi.fn(), info: vi.fn(), error: vi.fn() } }));
 
 import { EgressDeniedError, assertEgressAllowed, egressGuardInstalled, guardFetch, installEgressGuard } from "../egress-guard";
-import { defineServiceEgressRule, egressRulesEnforced, guardedDestinationAllowed, serviceEgressRuleFor, serviceEgressRules } from "../egress-rules";
+import { defineServiceEgressRule, egressRulesEnforced, guardedDestinationAllowed, isDeniedBeforeSend, serviceEgressRuleFor, serviceEgressRules } from "../egress-rules";
 import { safeExternalFetch, SsrfError } from "../ssrf";
 
 const saved = process.env.EGRESS_RULES_ENFORCE;
@@ -97,6 +99,8 @@ describe("service egress rules", () => {
       ["https://api.openai.com.evil.example/v1/chat", "POST"],
       ["https://api.openai.com/v1/..%2Fadmin", "POST"],
       ["https://api.openai.com/v1/%2e%2e/admin", "POST"],
+      ["https://api.stripe.com/v1/charges/../customers", "POST"],
+      ["https://api.stripe.com/v1/./customers", "POST"],
       ["https://api.openai.com/v1\\..\\admin", "POST"],
       ["https://api.tavily.com/search", "GET"],
       ["https://api.github.com/users/x", "GET"],
@@ -237,5 +241,60 @@ describe("safeExternalFetch under the rule source (discovery, OAuth refresh/revo
     // Without the local requirement the same destination is bound and refused.
     await expect(safeExternalFetch("http://localhost:11434/api/tags", {}, { allowLoopback: true }))
       .rejects.toThrow(/denied by egress rules/);
+  });
+});
+
+describe("ONY-09 d: evidence that nothing left, and the check for the integrations SDKs", () => {
+  const caught = (p: Promise<unknown>) => p.then(() => undefined, err => err as unknown);
+
+  it("marks only a refusal thrown before the first request", async () => {
+    process.env.EGRESS_RULES_ENFORCE = "true";
+    dns.lookup.mockResolvedValue([{ address: "93.184.216.34", family: 4 }]);
+    const entry = await caught(safeExternalFetch("https://llm.example/v1", { method: "POST" }));
+    expect(isDeniedBeforeSend(entry)).toBe(true);
+    expect(isDeniedBeforeSend(await caught(guardFetch(vi.fn())("https://llm.example/v1")))).toBe(true);
+    const seen = mockHttps([{ status: 307, headers: { location: "/v2/elsewhere" } }]);
+    const hop = await caught(safeExternalFetch("https://api.openai.com/v1/models", { method: "POST" }));
+    expect(seen).toHaveLength(1);
+    expect((hop as Error).message).toBe((entry as Error).message);
+    expect(isDeniedBeforeSend(hop)).toBe(false);
+    for (const other of [undefined, null, "x", new SsrfError("Destination denied by egress rules")]) {
+      expect(isDeniedBeforeSend(other)).toBe(false);
+    }
+  });
+
+  it("publishes the rule check: the Stripe calls pass, everything else is refused", () => {
+    const original = globalThis.fetch;
+    try { installEgressGuard(); } finally { globalThis.fetch = original; }
+    const check = (globalThis as unknown as Record<symbol, (url: string, method: string) => void>)[Symbol.for("braavo.egressGuard.check")]!;
+    const stripe = "https://api.stripe.com:443/v1";
+    expect(() => check("https://x.example/", "GET")).not.toThrow(); // OFF
+    process.env.EGRESS_RULES_ENFORCE = "true";
+    for (const [url, method] of [
+      [`${stripe}/customers`, "POST"], [`${stripe}/customers/cus_1`, "GET"], [`${stripe}/subscriptions`, "POST"],
+      [`${stripe}/subscriptions/sub_1`, "GET"], [`${stripe}/subscriptions/sub_1`, "POST"],
+      [`${stripe}/subscription_items/si_1/usage_records`, "POST"],
+      [`${stripe}/subscription_items/si_1/usage_record_summaries?limit=1`, "GET"],
+      [`${stripe}/billing_portal/sessions`, "POST"], [`${stripe}/checkout/sessions`, "POST"],
+    ] as const) expect(() => check(url, method), url).not.toThrow();
+    for (const [url, method] of [
+      [`${stripe}/refunds`, "POST"], [`${stripe}/payouts`, "POST"], [`${stripe}/customers/cus_1`, "DELETE"],
+      ["http://api.stripe.com:80/v1/customers", "POST"], ["https://api.stripe.com.evil.example:443/v1/customers", "POST"],
+      ["https://api.hubapi.com/crm/v3/objects/contacts", "GET"],
+    ] as const) expect(() => check(url, method), url).toThrow(EgressDeniedError);
+  });
+
+  it("every start of a child process in the API is behind the local claude refusal", () => {
+    const root = resolve(__dirname, "../..");
+    const starting = readdirSync(root, { recursive: true, encoding: "utf8" })
+      .filter(f => f.endsWith(".ts") && !f.endsWith(".test.ts") && !f.includes("__tests__"))
+      .filter(f => /from "(node:)?child_process"/.test(readFileSync(join(root, f), "utf8")));
+    expect(starting.sort()).toEqual(["modules/agent/claude-local.ts", "modules/company/builder.ts"]);
+    for (const f of starting) {
+      const source = readFileSync(join(root, f), "utf8");
+      const guard = source.indexOf("  assertLocalClaudeAllowed();");
+      expect(guard, f).toBeGreaterThan(0);
+      expect(guard, f).toBeLessThan(source.indexOf("= spawn("));
+    }
   });
 });

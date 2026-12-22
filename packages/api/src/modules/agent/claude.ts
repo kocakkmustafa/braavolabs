@@ -3,7 +3,7 @@ import { memberKeyLink, memberKeysOn, memberSendConfig, refuseIfMemberBound } fr
 import { withMemberPayer } from "../../lib/member-key-scope";
 import { observeTurn } from "../run/cost-attribution";
 import { resumedTurnBase, reservedProviderCall, SpendBlocked, type ProviderAuthority } from "../../lib/provider-reservation";
-import { customerBudgetSet, tenantBudgetSet, type DialingAuthority } from "../../lib/provider-authority";
+import { customerBudgetSet, noChargeFailure, tenantBudgetSet, type DialingAuthority } from "../../lib/provider-authority";
 import { tenantTx } from "../../lib/db";
 import { runWithTenant } from "../../lib/tenant-context";
 import { mintSingleSend, type SingleSend } from "../../lib/single-send";
@@ -1396,10 +1396,11 @@ async function runProviderAgentLoopInner(
           // One wire request, no transport retries (the cap flag refuses any other cloud send).
           // A failed member key ends the step: no provider failover and no handoff to a company key.
           if (memberKey) {
-            return await dial(mintSingleSend()).catch(async (err) => {
+            const token = mintSingleSend();
+            return await dial(token).catch(async (err) => {
               if (err instanceof SpendBlocked) throw err;
               // The request may have reached the provider: the member may have paid for it.
-              await recordUnknownCost(gov, { provider: sendConfig.provider, model: sendConfig.model, inputTokens: null, outputTokens: null }).catch(() => undefined);
+              if (!noChargeFailure(err, token)) await recordUnknownCost(gov, { provider: sendConfig.provider, model: sendConfig.model, inputTokens: null, outputTokens: null }).catch(() => undefined);
               throw new SpendBlocked("unavailable");
             });
           }

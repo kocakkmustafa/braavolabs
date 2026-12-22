@@ -4,6 +4,7 @@ import { lockSchedule, checkScheduleEdit, configureSchedule, policyEnabled, sche
 import { Router } from "express";
 import { authMiddleware } from "../../middleware/auth";
 import { prisma, tenantTx } from "../../lib/db";
+import { memberKeysOn } from "../../services/member-key-route";
 import { LIST_TAKE, capRows } from "../../lib/list-cap";
 import { AppError } from "../../middleware/error";
 import { toPublicCompany } from "../company/redact";
@@ -548,23 +549,33 @@ const startPipeline = (reviewOnly: boolean): import("express").RequestHandler =>
       ...(jobBudget ? { jobBudget: jobBudget as Prisma.InputJsonValue } : {}),
     };
 
-    const priorClaim = sessionId || paired ? undefined : await admit();
+    // ENT-06 b: with the flag on, the budget, the quota claim and the insert share one transaction, so a refused run writes
+    // nothing. A paired review calls no tool and gets no budget.
+    const source = process.env.RUN_BUDGET_SOURCE === "true" && !paired ? await import("../spend-cap/run-budget") : null;
+    const priorClaim = sessionId || paired || source ? undefined : await admit();
     const create = async (tx?: Prisma.TransactionClient) => {
-      if (tx && sessionId) {
+      // First: the spend store also locks the spend fence before the work session.
+      const budget = tx && source ? await source.admitRunBudget(tx, { tenantId: req.auth!.tenantId, companyId: pipeline.companyId,
+        pipeline, jobBudget: jobBudget ?? null }) : null;
+      // The pipeline row before the quota meter, the scheduled tick's order.
+      if (tx && (sessionId || source)) {
         await lockSchedule(tx, { tenantId: req.auth!.tenantId, pipelineId, companyId: pipeline.companyId });
-        await joinWorkSession(tx, req.auth!, pipeline.companyId, sessionId);
       }
+      if (tx && sessionId) await joinWorkSession(tx, req.auth!, pipeline.companyId, sessionId);
       const claim = priorClaim ?? await admit(tx);
       if (tx && process.env.MCP_RUN_AUTHORITY === "true") {
         const { markManualMcpStart } = await import("../marketplace/run-actor");
         await markManualMcpStart(tx, req.auth!.userId);
       }
-      const run = await (tx ?? prisma).run.create({ data }).catch((err: unknown) => {
+      const run = await (tx ?? prisma).run.create({
+        data: source && budget ? { ...data, budgetUsd: source.budgetUsdText(budget.micros) } : data,
+      }).catch((err: unknown) => {
         if (paired && (err as { code?: string })?.code === "P2002")
           throw new AppError(409, "Paired step request already used");
         throw err;
       });
       if (paired && tx) await logStart(tx, run.id, claim);
+      if (tx && source && budget) await source.recordRunBudget(tx, { tenantId: req.auth!.tenantId, runId: run.id, actor: req.auth!.userId }, budget);
       return { run, claim };
     };
     const logStart = (db: Prisma.TransactionClient | typeof prisma, runId: string,
@@ -579,7 +590,7 @@ const startPipeline = (reviewOnly: boolean): import("express").RequestHandler =>
           ...(costConsent ? { costConsent } : {}) },
       },
     });
-    const { run, claim } = paired || sessionId || process.env.MCP_RUN_AUTHORITY === "true"
+    const { run, claim } = paired || sessionId || source || process.env.MCP_RUN_AUTHORITY === "true"
       ? await tenantTx(create)
       : await create();
 
@@ -803,9 +814,27 @@ pipelineRouter.patch("/:id", async (req, res, next) => {
       JSON.stringify(patchData.steps) !== JSON.stringify(pipeline.steps ?? []);
 
     const update = { where: { id: pipeline.id }, data: { ...patchData, steps: patchData.steps as any } };
-    const updated = policyEnabled() ? await tenantTx(async tx => {
-      await checkScheduleEdit(tx, req.auth!, pipeline);
-      return tx.pipeline.update(update);
+    const revision = { data: {
+      tenantId: req.auth!.tenantId,
+      actor: req.auth!.userId,
+      action: "pipeline.revision",
+      resource: "pipeline",
+      resourceId: pipeline.id,
+      details: {
+        // The steps as they were BEFORE this edit — what "Restore" reverts to.
+        previousSteps: pipeline.steps ?? [],
+        stepCountBefore: Array.isArray(pipeline.steps) ? pipeline.steps.length : 0,
+        stepCountAfter: Array.isArray(patchData.steps) ? patchData.steps.length : 0,
+        at: new Date().toISOString(),
+      } as any,
+    } };
+    // EKP-03 c: a member's key trusts this record to know who changed the plan, so both commit together.
+    const revisionInTx = stepsChanged && memberKeysOn();
+    const updated = policyEnabled() || revisionInTx ? await tenantTx(async tx => {
+      if (policyEnabled()) await checkScheduleEdit(tx, req.auth!, pipeline);
+      const row = await tx.pipeline.update(update);
+      if (revisionInTx) await tx.activityLog.create(revision);
+      return row;
     }) : await prisma.pipeline.update(update);
 
     // E4 — reconcile the BullMQ schedule against the RESULTING state (G1/G3).
@@ -819,24 +848,7 @@ pipelineRouter.patch("/:id", async (req, res, next) => {
       await removeSchedule(updated.id);
     }
 
-    if (stepsChanged) {
-      await prisma.activityLog.create({
-        data: {
-          tenantId: req.auth!.tenantId,
-          actor: req.auth!.userId,
-          action: "pipeline.revision",
-          resource: "pipeline",
-          resourceId: pipeline.id,
-          details: {
-            // The steps as they were BEFORE this edit — what "Restore" reverts to.
-            previousSteps: pipeline.steps ?? [],
-            stepCountBefore: Array.isArray(pipeline.steps) ? pipeline.steps.length : 0,
-            stepCountAfter: Array.isArray(patchData.steps) ? patchData.steps.length : 0,
-            at: new Date().toISOString(),
-          } as any,
-        },
-      });
-    }
+    if (stepsChanged && !revisionInTx) await prisma.activityLog.create(revision);
 
     await prisma.activityLog.create({
       data: {

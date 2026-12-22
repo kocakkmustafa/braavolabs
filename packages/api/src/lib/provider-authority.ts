@@ -46,7 +46,7 @@ type Sent = { binding: string; model: string; outside: Admission["outside"];
  * with a definite 4xx (408 excluded: a timeout may have been processed). The
  * same refusal rule the paid-tool path uses.
  */
-function noChargeFailure(err: unknown, token: SingleSend): boolean {
+export function noChargeFailure(err: unknown, token: SingleSend): boolean {
   if (!reachedWire(token)) return true;
   const status = (err as { name?: unknown; status?: unknown } | null);
   return status?.name === "ProviderHttpError" && typeof status.status === "number" &&

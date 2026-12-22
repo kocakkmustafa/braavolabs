@@ -230,6 +230,14 @@ describe.skipIf(!hasTestDb)("EKP-03 c: dispatch on the run owner's own key", () 
       await refused(f.step());
       await act("run.resume", f.alice);
       await f.step();
+      // Someone else's approval: an ordinary one is a decision, one that restarts a stopped run is not Alice's act.
+      const approve = (details: object) => f.db.activityLog.create({ data: { tenantId: f.tenantId, actor: f.bob, action: "approval.approved",
+        resource: "approval", resourceId: randomUUID(), details: { runId: f.runId, ...details } } });
+      await approve({});
+      await f.step();
+      await approve({ restartedInactiveRun: true });
+      await refused(f.step());
+      await act("run.resume", f.alice);
       // POST /continue: a claimed takeover is recorded in the handoff ledger.
       const claim = (claimedBy: string) => f.db.handoffLedger.create({ data: { tenantId: f.tenantId, runId: f.runId, stepIndex: 0, fromProvider: "DEEPSEEK",
         fromModel: "deepseek-chat", reason: "MANUAL", status: "CLAIMED", claimedBy, claimedAt: new Date() } });
@@ -247,7 +255,7 @@ describe.skipIf(!hasTestDb)("EKP-03 c: dispatch on the run owner's own key", () 
       await f.step();
       await act("run.owner.assign", f.bob, { ownerUserId: f.alice });
       await refused(f.step());
-      expect(f.sent()).toEqual(Array(6).fill(f.keys.alice));
+      expect(f.sent()).toEqual(Array(7).fill(f.keys.alice));
     } finally { await f.dispose(); }
   }, 300_000);
 
@@ -261,7 +269,11 @@ describe.skipIf(!hasTestDb)("EKP-03 c: dispatch on the run owner's own key", () 
       dispatch.mockReset().mockImplementation(reply(401));
       await refused(f.step(), /Provider spend blocked: unavailable/);
       expect(f.sent()).toEqual([f.keys.alice]);
+      expect(await f.log("model.cost.unknown")).toHaveLength(0); // a definite refusal costs nothing
+      dispatch.mockReset().mockImplementation(reply(503));
+      await refused(f.step(), /Provider spend blocked: unavailable/);
       expect((await f.log("model.cost.unknown")).map(r => r.details)).toMatchObject([{ inputTokens: null, outputTokens: null }]);
+      expect(f.sent()).toEqual([f.keys.alice, f.keys.alice]);
       // Control: the same chain without the owner's key does use the fallback.
       const other = await setup({ model: "deepseek-unlisted", aliceKey: false });
       try {
@@ -290,9 +302,11 @@ describe.skipIf(!hasTestDb)("EKP-03 c: dispatch on the run owner's own key", () 
       expect(f.sent()).toEqual([f.keys.alice, f.keys.alice]);
       expect((await f.holds()).map(h => [h.state, h.keySource])).toEqual([["settled", "member"], ["settled", "member"]]);
       const { getTool } = await import("../../modules/agent/registry");
-      const { withMemberPayer } = await import("../../lib/member-key-scope");
-      await refused(withMemberPayer({ runId: f.runId, userId: f.alice }, async () =>
-        getTool("web_research_deep")!.handler({ companyId: f.companyId, query: "synthetic question" })), /not available in a run paid/);
+      const { runWithToolCallContext } = await import("../../lib/tool-call-context");
+      // As replayed after its approval: outside the loop, only the run says who pays.
+      await refused(runWithToolCallContext({ tenantId: f.tenantId, companyId: f.companyId, runId: f.runId }, async () =>
+        getTool("web_research_deep")!.handler({ companyId: f.companyId, query: "synthetic question" })));
+      expect(await f.db.webResearchSession.count({ where: { tenantId: f.tenantId } })).toBe(0);
       vi.stubEnv("DEBUG", "true");
       await refused(f.step());
       expect(f.sent()).toHaveLength(2);
@@ -378,6 +392,12 @@ describe.skipIf(!hasTestDb)("EKP-03 c: dispatch on the run owner's own key", () 
       await f.step({ model: "deepseek-chat" });
       expect(f.sent()).toEqual([f.keys.alice]);
       expect((await f.holds())[0]).toMatchObject({ keySource: "member", state: "settled" });
+      // A later step whose agent names another provider's model stays on the recorded key.
+      const { registerOwnMemberProviderKey } = await import("../../services/member-provider-key");
+      await runWithTenant(f.tenantId, () => registerOwnMemberProviderKey({ tenantId: f.tenantId, userId: f.alice },
+        { companyId: f.companyId, provider: "ANTHROPIC" }, "sk-ant-alice-" + randomUUID()));
+      await f.step({ model: "claude-haiku-4-5" });
+      expect(f.sent()).toEqual([f.keys.alice, f.keys.alice]);
     } finally { await f.dispose(); }
   }, 300_000);
 
@@ -411,15 +431,18 @@ describe.skipIf(!hasTestDb)("EKP-03 c: dispatch on the run owner's own key", () 
     } finally { await f.dispose(); }
   }, 300_000);
 
-  it("settles a member hold left open by a lost answer at its worst case", async () => {
+  it("cancels a member hold on a definite refusal and settles one left open by a lost answer at its worst case", async () => {
     const f = await setup();
     try {
+      dispatch.mockReset().mockImplementation(reply(401));
+      await refused(f.step(), /unavailable/);
+      expect((await f.holds()).map(h => h.state)).toEqual(["cancelled"]);
       dispatch.mockReset().mockImplementation(reply(503));
       await refused(f.step(), /unavailable/);
-      expect((await f.holds())[0]).toMatchObject({ state: "open", keySource: "member" });
+      expect((await f.holds())[1]).toMatchObject({ state: "open", keySource: "member" });
       const { settleTenantHolds, HOLD_SETTLEMENT_GRACE_MS } = await import("../../lib/hold-settlement");
       expect(await settleTenantHolds(f.tenantId, { now: Date.now() + HOLD_SETTLEMENT_GRACE_MS + 60_000 })).toEqual({ settled: 1, skipped: 0 });
-      const [hold] = await f.holds();
+      const [, hold] = await f.holds();
       expect(hold).toMatchObject({ state: "settled", actual: hold.maximum });
     } finally { await f.dispose(); }
   }, 300_000);

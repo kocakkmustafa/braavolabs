@@ -202,9 +202,14 @@ export function useRunOwnerProviderKey(
         });
         if (assigned && (assigned.actor !== owner ||
           (assigned.details as { ownerUserId?: unknown } | null)?.ownerUserId !== owner)) return false;
-        // Retry, resume and continue (a claimed handoff) put the run to work again: the newest one has to be the owner's.
+        // Retry, resume, continue (a claimed handoff) and an approval that restarts a stopped or paused run put it to
+        // work again: the newest one has to be the owner's. An ordinary approval of a waiting run is not a restart.
         const logged = await tx.activityLog.findFirst({
-          where: { tenantId, action: { in: ["run.retry", "run.resume"] }, resource: "run", resourceId: runId },
+          where: { tenantId, OR: [
+            { action: { in: ["run.retry", "run.resume"] }, resource: "run", resourceId: runId },
+            { action: { in: ["approval.approved", "approval.takeover_started"] }, resource: "approval", AND: [
+              { details: { path: ["runId"], equals: runId } }, { details: { path: ["restartedInactiveRun"], equals: true } }] },
+          ] },
           orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { actor: true, createdAt: true },
         });
         const claim = await tx.handoffLedger.findFirst({

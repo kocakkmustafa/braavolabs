@@ -324,13 +324,14 @@ describe("POST /hooks/:companySlug/:event", () => {
 
   it("BRA-P0-03e-b: enqueue hatası → koşu PENDING→FAILED (CAS) kapanır + TEK iade (sweeper çift iade yapamaz)", async () => {
     pipelineFindMany.mockResolvedValue([{ id: "pipe-1", companyId: "company-1", trigger: "WEBHOOK", enabled: true }]);
-    runCreate.mockResolvedValue({ id: "run-1" });
+    runCreate.mockImplementation(async (a: any) => ({ id: a.data.id }));
     enqueueRunMock.mockRejectedValue(new Error("queue unavailable"));
 
     await invoke(handler, validReq());
 
     expect(runUpdateMany).toHaveBeenCalledTimes(1);
-    expect(runUpdateMany).toHaveBeenCalledWith({ where: { id: "run-1", status: "PENDING" }, data: { status: "FAILED", error: "enqueue_failed" } });
+    const { id } = (runCreate.mock.calls[0][0] as any).data;
+    expect(runUpdateMany).toHaveBeenCalledWith({ where: { id, status: "PENDING", tenantId: "tenant-1" }, data: { status: "FAILED", error: "enqueue_failed" } });
     expect(releaseQuotaMock).toHaveBeenCalledTimes(1);
   });
 
@@ -346,11 +347,12 @@ describe("POST /hooks/:companySlug/:event", () => {
     process.env.JOB_STATE_DUAL_WRITE = "true";
     try {
       pipelineFindMany.mockResolvedValue([{ id: "pipe-1", companyId: "company-1", trigger: "WEBHOOK", enabled: true }]);
-      runCreate.mockResolvedValue({ id: "run-1" });
+      runCreate.mockImplementation(async (a: any) => ({ id: a.data.id }));
       enqueueRunMock.mockRejectedValue(new Error("queue unavailable"));
       await invoke(handler, validReq());
-      expect(runUpdateMany).toHaveBeenCalledWith({ where: { id: "run-1", status: "PENDING" }, data: { status: "FAILED", state: "FAILED", error: "enqueue_failed" } });
-      expect(receiptMock.mock.calls[0].slice(1)).toEqual(["run-1", "FAILED", "tenant-1"]);
+      const { id } = (runCreate.mock.calls[0][0] as any).data;
+      expect(runUpdateMany).toHaveBeenCalledWith({ where: { id, status: "PENDING", tenantId: "tenant-1" }, data: { status: "FAILED", state: "FAILED", error: "enqueue_failed" } });
+      expect(receiptMock.mock.calls[0].slice(1)).toEqual([id, "FAILED", "tenant-1"]);
       // BRA-219 (F4): ilk argüman tenantTx'in tx'i; çıplak prisma değil (raw run_steps okuması bağsız kalırdı).
       expect(receiptMock.mock.calls[0][0]).toBe(TX);
       expect(txTenants).toEqual(["tenant-1"]);
@@ -435,11 +437,37 @@ describe("POST /hooks/:companySlug/:event", () => {
     }
   });
 
-  it("run.create hatası: işaretlenecek koşu yok (updateMany çağrılmaz), iade yapılır", async () => {
+  it("run.create hatası, satır yok: tek iade, makbuz yok, koşu başlamış sayılmaz", async () => {
+    process.env.JOB_STATE_DUAL_WRITE = "true";
+    try {
+      pipelineFindMany.mockResolvedValue([{ id: "pipe-1", companyId: "company-1", trigger: "WEBHOOK", enabled: true }]);
+      runCreate.mockRejectedValue(new Error("db"));
+      runUpdateMany.mockResolvedValue({ count: 0 });
+      const { res } = await invoke(handler, validReq());
+      expect((res.body as any).triggeredRuns).toEqual([]);
+      expect(enqueueRunMock).not.toHaveBeenCalled();
+      expect(receiptMock).not.toHaveBeenCalled();
+      expect(releaseQuotaMock).toHaveBeenCalledTimes(1);
+    } finally {
+      delete process.env.JOB_STATE_DUAL_WRITE;
+    }
+  });
+
+  it("OTO-09 c: run.create commit oldu ama yanıtı kayboldu → aynı id'li koşu FAILED kapanır, tek iade", async () => {
     pipelineFindMany.mockResolvedValue([{ id: "pipe-1", companyId: "company-1", trigger: "WEBHOOK", enabled: true }]);
-    runCreate.mockRejectedValue(new Error("db"));
+    runCreate.mockRejectedValue(new Error("reply lost"));
     await invoke(handler, validReq());
-    expect(runUpdateMany).not.toHaveBeenCalled();
+    const { id } = (runCreate.mock.calls[0][0] as any).data;
+    expect(id).toEqual(expect.any(String));
+    expect(runUpdateMany).toHaveBeenCalledWith({ where: { id, status: "PENDING", tenantId: "tenant-1" }, data: { status: "FAILED", error: "enqueue_failed" } });
+    expect(releaseQuotaMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("OTO-09 c: run.create ve CAS ikisi de hata (DB kapalı) → önceki gibi tek iade", async () => {
+    pipelineFindMany.mockResolvedValue([{ id: "pipe-1", companyId: "company-1", trigger: "WEBHOOK", enabled: true }]);
+    runCreate.mockRejectedValue(new Error("db down"));
+    runUpdateMany.mockRejectedValue(new Error("db down"));
+    await invoke(handler, validReq());
     expect(releaseQuotaMock).toHaveBeenCalledTimes(1);
   });
 

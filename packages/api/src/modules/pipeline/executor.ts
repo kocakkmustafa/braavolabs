@@ -21,6 +21,7 @@ import { withSpan, toolCallCounter, stepDurationHistogram } from "../../lib/tele
 import { listConnectorToolsForTenant, selectAgentConnectorTools } from "../marketplace/dynamic-tools";
 import type { ToolDefinition } from "../agent/registry";
 import { requireToolNames, storedToolNames } from "./stored-tools";
+import { hasOrderedReview } from "./ordered-review-signer";
 import { requireStepApproval } from "./step-approval";
 import { requireMilestoneEvidence } from "./milestone-evidence";
 import { runStepWithModelMode } from "./model-mode-runner";
@@ -508,8 +509,12 @@ export async function executeStep(
     stepName: stepLabel,
     agentRole,
     config: stepDef.config,
+    agent,
   });
   if (!gate.proceed) {
+    if (gate.reason === "run_not_running") {
+      return { stepId: "", status: "INTERRUPTED", reasoning: gate.message, output: null, costUsd: 0, toolCallIds: [] };
+    }
     if (gate.reason === "awaiting_approval") {
       // Koşu WAITING_APPROVAL'da; runner INTERRUPTED'ı finalize etmeden çıkış olarak ele alır.
       return { stepId: "", status: "INTERRUPTED", reasoning: "Step is waiting for approval", output: null, costUsd: 0, toolCallIds: [] };
@@ -525,7 +530,8 @@ export async function executeStep(
   // creates a NEW RunStep row (below) — the same stepIndex now has the old
   // (FAILED/PENDING) row AND this new one; planResume only skips COMPLETED, so
   // this is correct.
-  const takeover = await resolveStepTakeover(runId, stepIndex);
+  // A step with named reviewers runs only as signed (EKP-08 d): never on a handoff's provider, model or transcript.
+  const takeover = hasOrderedReview(stepDef) ? null : await resolveStepTakeover(runId, stepIndex);
 
   // BRA-227 PR-1: EXACT_ACTION_APPROVAL ON -> the loop stops on an opened approval and the step is parked PENDING; a
   // re-enqueued run resumes it on its own row. OFF (live): none of this exists, the step is created and completed as before.
