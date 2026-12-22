@@ -668,6 +668,16 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("ENT-06 b run budget 
   });
 
   describe("R5 the monthly limits hold for a run that is already going", () => {
+    it("a manager id that names nobody does not stop a sequential pipeline", async () => {
+      vi.stubEnv("RUN_BUDGET_SOURCE", "true");
+      const { runGovernanceChecks } = await import("../../modules/governance/engine");
+      const run = await admit();
+      await db.pipeline.update({ where: { id: seed.pipelineId }, data: { managerAgentId: "gone" } });
+      try {
+        expect(await runWithTenant(seed.tenantId, () => runGovernanceChecks(run.id, seed.tenantId, 0))).toMatchObject({ allowed: true });
+      } finally { await db.pipeline.update({ where: { id: seed.pipelineId }, data: { managerAgentId: null } }); }
+    });
+
     beforeEach(() => { for (const flag of ["RUN_BUDGET_SOURCE", "EXACT_ACTION_APPROVAL", "MCP_SPEND_PARITY"]) vi.stubEnv(flag, "true"); });
     /** A run nobody gave a budget (webhook, schedule), with a cost. */
     const unbudgeted = (costUsd: number) => db.run.create({ data: { pipelineId: seed.pipelineId, tenantId: seed.tenantId, workspaceId: seed.companyId, status: "RUNNING", costUsd } });

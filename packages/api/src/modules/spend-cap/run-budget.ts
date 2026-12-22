@@ -458,11 +458,13 @@ export async function checkMonth(tx: Tx, a: {
     const run = await tx.run.findFirst({
       where: { id: runId, pipeline: { company: { tenantId } } },
       select: { costUsd: true, steps: { select: { agentId: true, costUsd: true } },
-        pipeline: { select: { id: true, companyId: true, steps: true, managerAgentId: true } } },
+        pipeline: { select: { id: true, companyId: true, steps: true, pipelineType: true, managerAgentId: true } } },
     });
     if (!run) return refuse(null, unread);
     const { pipeline } = run;
-    const agents = [...run.steps.map(s => s.agentId), pipeline.managerAgentId].filter((id): id is string => !!id);
+    // The manager takes part only in a hierarchical pipeline; elsewhere the column is unchecked text and may name nobody.
+    const manager = pipeline.pipelineType === "HIERARCHICAL" ? pipeline.managerAgentId : null;
+    const agents = [...run.steps.map(s => s.agentId), manager].filter((id): id is string => !!id);
     const { limits, malformed } = await readLimits(tx, tenantId, pipeline.companyId, pipeline, agents);
     if (malformed) return refuse(null, unread);
     if (limits.length === 0) return { ok: true };

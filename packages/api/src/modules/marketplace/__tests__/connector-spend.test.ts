@@ -311,19 +311,45 @@ describe("flag ON: priced connector tools take the paid path", () => {
     expect(callTool).not.toHaveBeenCalled();
   });
 
-  it("ENT-06 e: a cost that cannot be written is tried twice, then left in the activity log; the call's answer stands", async () => {
+  it("ENT-06 e: a cost write that surely did not happen is tried twice, any other once; then the activity log has it and the answer stands", async () => {
     process.env.EXACT_ACTION_APPROVAL = "true";
     db.findFirst.mockResolvedValue(install({ spendCapUsd: "10" }));
     callTool.mockResolvedValue({ content: [], meta: { costUsd: 2 } });
     const run = () => executeMcpTool("t1", "acme", "lookup_item", {}, undefined, undefined, { listedCeilingUsd: 10 });
-    db.update.mockRejectedValueOnce(new Error("down"));
+    const notWritten = Object.assign(new Error("no connection"), { code: "P2024" });
+    db.update.mockRejectedValueOnce(notWritten);
     expect(await run()).toMatchObject({ costUsd: 2 });
     expect(db.update).toHaveBeenCalledTimes(2);
     expect(db.logCreate).not.toHaveBeenCalled();
-    db.update.mockReset().mockRejectedValue(new Error("down"));
+    db.update.mockReset().mockRejectedValue(notWritten);
     expect(await run()).toMatchObject({ costUsd: 2 });
     expect(db.update).toHaveBeenCalledTimes(2);
     expect(db.logCreate).toHaveBeenCalledWith({ data: expect.objectContaining({ tenantId: "t1", action: "mcp.cost.unrecorded", resourceId: "inst-1", details: { costUsd: 2 } }) });
+    // the answer got lost: it may be written already, a second write could count it twice
+    db.update.mockReset().mockRejectedValue(Object.assign(new Error("closed"), { code: "P1017" }));
+    expect(await run()).toMatchObject({ costUsd: 2 });
+    expect(db.update).toHaveBeenCalledTimes(1);
+    expect(db.logCreate).toHaveBeenCalledTimes(2);
+  });
+
+  it("ENT-06 e: the cost is read from the protocol's _meta too, only under the flag; the reserved amount is the ceiling", async () => {
+    process.env.EXACT_ACTION_APPROVAL = "true";
+    const { runWithToolCallContext } = await import("../../../lib/tool-call-context");
+    db.findMany.mockResolvedValue([install({ spendCapUsd: "10" })]);
+    db.findFirst.mockResolvedValue(install({ spendCapUsd: "10" }));
+    callTool.mockResolvedValue({ content: [], _meta: { costUsd: 2 } });
+    expect(await executeMcpTool("t1", "acme", "lookup_item", {}, undefined, undefined, { listedCeilingUsd: 10 })).toMatchObject({ costUsd: 2 });
+    const [tool] = await listConnectorToolsForTenant("t1");
+    // approved and reserved at 4, the shared price says 10 by now: not run
+    callTool.mockClear();
+    const out = await runWithToolCallContext({ tenantId: "t1", companyId: "c1", reservedMicros: 4_000_000 }, () => tool.handler({} as never));
+    expect(out).toMatchObject({ status: "FAILED", error: expect.stringMatching(/changed its price/) });
+    expect(callTool).not.toHaveBeenCalled();
+    delete process.env.MCP_SPEND_PARITY;
+    db.update.mockClear();
+    await executeMcpTool("t1", "acme", "lookup_item", {});
+    expect(callTool).toHaveBeenCalledTimes(1);
+    expect(db.update).not.toHaveBeenCalled();
   });
 
   it("a priced install whose cap is reached is not offered", async () => {

@@ -113,8 +113,14 @@ export async function listConnectorToolsForTenant(tenantId: string): Promise<Too
         inputSchema: tool.inputSchema ?? { type: "object", properties: {} },
         meta: price ? pricedConnectorMeta(riskMeta, price) : riskMeta,
         remote: { name: tool.name, description: tool.description, connectorSlug: install.connector.slug, connectorName: install.connector.name, declaredCapability: tool.capability },
-        handler: async (args) => executeMcpTool(tenantId, install.connector.slug, tool.name, args, undefined, installationId,
-          parity ? { listedCeilingUsd: price && price.ceilingUsd } : undefined),
+        handler: async (args) => {
+          // The amount reserved for this call. `price` is shared by the tools of the install and may have moved on since.
+          const { getToolCallContext } = await import("../../lib/tool-call-context");
+          const reserved = getToolCallContext()?.reservedMicros;
+          const ceilingUsd = price && (reserved === undefined ? price.ceilingUsd : reserved / 1_000_000);
+          return executeMcpTool(tenantId, install.connector.slug, tool.name, args, undefined, installationId,
+            parity ? { listedCeilingUsd: ceilingUsd } : undefined);
+        },
       });
     }
   }
@@ -230,7 +236,9 @@ export async function executeMcpTool(
     // Best-effort cost accounting — connectors can return a `cost`
     // hint in meta. The runtime accumulates so the spend cap stays
     // accurate over time.
-    const cost = reportedConnectorCostUsd(result.meta);
+    // The protocol's own name for the field is `_meta`; it is read only under the flag, so nothing changes while it is off.
+    const meta = parity && !connectorReportedCost(result.meta) ? result._meta : result.meta;
+    const cost = reportedConnectorCostUsd(meta);
     if (cost > 0) {
       await recordConnectorCost(tenantId, install.id, cost);
       if (parity && !priced) await capUnpricedSpend(tenantId, install.id, connectorSlug, remoteToolName, cost);
@@ -240,7 +248,7 @@ export async function executeMcpTool(
     // ENT-06: the executor settles the paid record from `costUsd` (min(actual, estimate)); no report keeps the estimate counted.
     // The settlement fields are ours alone: a server-supplied top-level costUsd or status never reaches the spend record.
     const { costUsd: _remoteCost, status: _remoteStatus, ...rest } = scrubbed as typeof scrubbed & { costUsd?: unknown; status?: unknown };
-    const settled = connectorReportedCost(result.meta) ? { costUsd: Math.min(cost, ceiling) } : {};
+    const settled = connectorReportedCost(meta) ? { costUsd: Math.min(cost, ceiling) } : {};
     if (cost > ceiling) {
       // the run record keeps the estimate; the excess is recorded so it is never silent (the install's spend holds the full amount)
       const { getToolCallContext } = await import("../../lib/tool-call-context");

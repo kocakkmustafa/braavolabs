@@ -122,3 +122,7 @@ and later also missed a write that the run took counts that write twice: the mar
 7. A model call of unknown price is marked (`model.cost.unknown`) only while `PROVIDER_SPEND_CAP` is on. With it off such a call is
    stored at a fallback price without a mark, and admission takes that price as measured.
 8. The cost of a rerun is added to the run after the step ended. When that write fails it is logged; the step's row still has the cost.
+9. **Paid work outside a run does not count**: research started directly (`/research`), media (`/media/generate`) and voice calls have
+   their own cost columns, and neither this nor the spend store reads them for a limit.
+10. The last turn of a worker that lost its claim is counted through its hold. Without `PROVIDER_SPEND_CAP` there are no holds: that one
+   turn is then only in the `run_step.lost_claim` record and counts nowhere.

@@ -1476,7 +1476,8 @@ export async function executeTool(
       acknowledge = claim;
     }
     const output = await runWithToolCallContext(
-      { runId: context.runId, runStepId: context.runStepId, tenantId: context.tenantId, companyId: context.companyId },
+      { runId: context.runId, runStepId: context.runStepId, tenantId: context.tenantId, companyId: context.companyId,
+        ...(paidReservation ? { reservedMicros: paidReservation.estimateMicros } : {}) },
       async () => {
         if (!runPin) return tool.handler(scopedInput);
         const { executeMcpTool, parseConnectorToolName } = await import("../marketplace/dynamic-tools");

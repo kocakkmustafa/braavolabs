@@ -88,8 +88,10 @@ deploy the old release; run the script once more. The copy changes the install r
   counts in full in the run budget and the monthly limits, but not in the install's total.
 - A reported cost above the estimate is recorded (`mcp.cost.over_estimate`) and raises the total beyond the cap; the run budget counts
   only the estimate. Nothing can stop a provider from charging more than it was allowed.
-- A cost that could not be written twice is kept only as an `mcp.cost.unrecorded` activity row (install, amount): the cap does not
-  count it.
+- A cost whose write failed for good is kept as an `mcp.cost.unrecorded` activity row (install, amount) and the cap does not count it.
+  After a lost database answer the write may have happened all the same; it is not repeated, so that nothing counts twice.
+- The cost is what the result says under `_meta.costUsd` or `meta.costUsd` (US dollars). The protocol has no cost field of its own: a
+  connector that reports it elsewhere counts as one that reports nothing.
 - Refusals before the wire after approval (decrypt, OAuth refresh, scope, pin checks, the provider identity probe) keep the
   estimate counted and the approval spent, as for every paid tool, and are reported as "was run and failed" although nothing was sent.
 - The replay charges the estimate before the cost is known: when the rest of the cap equals the rest of the run budget, the approved

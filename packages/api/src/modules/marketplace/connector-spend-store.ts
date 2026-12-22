@@ -48,13 +48,20 @@ export async function addConnectorSpend(tenantId: string, installationId: string
   });
 }
 
+/** Errors after which nothing was written: no connection yet, no free connection, transaction expired, deadlock. */
+const NOT_WRITTEN = new Set(["P1001", "P1002", "P2024", "P2028", "P2034"]);
+
 /**
- * ENT-06 e: the cost of a call that ran. One failed write is tried again; when that fails too, the amount goes to the activity log, so
- * money is never lost without a trace. Never throws: the call already ran.
+ * ENT-06 e: the cost of a call that ran. A write that surely did not happen is tried once more (after a lost answer it may have
+ * happened, and would count twice). Otherwise the amount goes to the activity log, so money is never lost without a trace.
+ * Never throws: the call already ran.
  */
 export async function recordConnectorCost(tenantId: string, installationId: string, costUsd: number): Promise<void> {
   try {
-    await addConnectorSpend(tenantId, installationId, costUsd).catch(() => addConnectorSpend(tenantId, installationId, costUsd));
+    await addConnectorSpend(tenantId, installationId, costUsd).catch((err: unknown) => {
+      if (!NOT_WRITTEN.has(String((err as { code?: unknown } | null)?.code))) throw err;
+      return addConnectorSpend(tenantId, installationId, costUsd);
+    });
   } catch (err) {
     logger.error({ installationId, costUsd, err: err instanceof Error ? err.name : "unknown" }, "Connector cost could not be recorded");
     await runWithTenant(tenantId, async () => await prisma.activityLog.create({ data: {
