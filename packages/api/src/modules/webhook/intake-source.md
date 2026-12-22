@@ -75,7 +75,7 @@ the source.
 
 Stored in `Company.config.intakeSources[source]` (`kind`, `secret`, `grantedBy/At`,
 `revokedBy/At`). `Company.config` is private by default (company/redact.ts allowlist) and
-not writable through company PATCH (allowlist); company create is gap 2 below.
+not writable through company PATCH or company create (allowlists).
 
 - `GET /api/v1/webhooks/intake-sources?companyId=` — list without secrets.
 - `POST /api/v1/webhooks/intake-sources/:source` `{ companyId }` — grant or rotate; the
@@ -95,13 +95,14 @@ template needs (none for templates OTO-09 refuses as email-capable).
 
 1. Secrets are plaintext in `Company.config`, like the existing `webhookSecret`; sealed
    storage and a revocation epoch need a schema change.
-2. `POST /companies` (company/router.ts, not this item) accepts any `config` on create, so a
-   member who creates a company can seed `intakeSources` (and `webhookSecret`) for that new
-   company without the ADMIN grant route. Scope: only companies they create. Fix belongs to the
-   company create allowlist.
-3. Provider-native signatures (GitHub `X-Hub-Signature-256`, Slack signing secret, Twilio
-   `X-Twilio-Signature`, Jira) are not verified on /hooks; a provider must sign with the
-   Braavo HMAC scheme (via a relay) to use a grant.
+2. Closed (ENT-07 c): `POST /companies` and the company builder keep only allowlisted `config`
+   keys (`company/create-config.ts`), so nobody can seed `intakeSources`, `webhookSecret` or
+   `providerSignatures`. Companies created before that may still carry a seeded value: see the
+   runbook, fact 5.
+3. GitHub's `X-Hub-Signature-256` is accepted as proof of the `github` source when the grant
+   secret is the webhook's Secret in GitHub (ENT-07 c, only with `TRIGGER_ORIGIN_GATE` on; rules
+   in `trigger-origin.md`). Slack, Twilio, Jira, HubSpot and Intercom signatures are not verified:
+   those senders must sign with the Braavo HMAC scheme (via a relay) to use a grant.
 4. Per-sender authorization inside one source (which Slack user, which GitHub account may
    open work) is not decided here; the grant authorizes the source as a whole.
 5. Direct Slack Events (`/slack/events`) and the Telegram gate already bind their own source
@@ -112,9 +113,10 @@ template needs (none for templates OTO-09 refuses as email-capable).
 7. With the flags on, an intake pipeline whose sender still signs with the company secret
    stops (audited refusals); the transition above lets every sender switch first. Turning the
    flags on in production is the founder's activation step.
-10. Compare-and-set writes on `Company.updatedAt` (grant routes, template install, company
-   PATCH) rely on millisecond timestamps: two writes in the same millisecond could both pass.
-   Not seen in practice; a version column or one transaction would close it.
+10. Closed for grants (ENT-07 c): grant, revoke, provider credential and template install writes
+   also compare the config they read and move `updatedAt` at least 1 ms forward, so no write in
+   the same millisecond can drop or resurrect a grant. Company PATCH, budget and model-mode writes
+   still compare `updatedAt` only: two of those in one millisecond can lose one of the two.
 9. While the flag is off, a grant holder can start its source's intake pipelines, which the
    company secret can start anyway; the grant is an admin-issued credential of the same
    company, so this widens nothing. A grant never reaches a generic pipeline.

@@ -16,7 +16,7 @@ const OTHER_SHA = "b".repeat(40);
 const merged = (over: Record<string, unknown> = {}) => ({
   action: "closed",
   number: 42,
-  pull_request: { merged: true, merge_commit_sha: SHA, base: { ref: "main" }, ...over },
+  pull_request: { merged: true, merge_commit_sha: SHA, merged_at: new Date(4000).toISOString(), base: { ref: "main" }, ...over },
   repository: { full_name: "Acme/AI-Platform" },
 });
 
@@ -34,6 +34,7 @@ describe("readHealthDelivery", () => {
       mergeCommitSha: SHA,
       prNumber: 42,
       baseRef: "main",
+      mergedAtMs: 4000,
     });
   });
 
@@ -43,6 +44,8 @@ describe("readHealthDelivery", () => {
     expect(readHealthDelivery("pull_request", merged({ merge_commit_sha: "not-a-sha" }))).toBeNull();
     expect(readHealthDelivery("pull_request", { ...merged(), repository: { full_name: "no-slash" } })).toBeNull();
     expect(readHealthDelivery("pull_request", { ...merged(), number: -1 })).toBeNull();
+    expect(readHealthDelivery("pull_request", merged({ merged_at: null }))).toBeNull();
+    expect(readHealthDelivery("pull_request", merged({ merged_at: "yesterday" }))).toBeNull();
     expect(readHealthDelivery("pull_request", null)).toBeNull();
     expect(readHealthDelivery("pull_request", [merged()])).toBeNull();
   });
@@ -85,7 +88,7 @@ describe("healthOfState", () => {
 
 describe("correlate", () => {
   const deploy = readHealthDelivery("deployment_status", deployStatus()) as DeploymentObservation;
-  const merge = { id: "m1", prNumber: 42, signedAtMs: 1_000_000 };
+  const merge = { id: "m1", prNumber: 42, startedAtMs: 1_000_000 };
 
   it("refuses a non-simulated deployment even with a matching merge", () => {
     expect(correlate({ ...deploy, simulated: false }, merge, 1_000_500)).toBe("live_deployment_not_accepted");
@@ -113,7 +116,7 @@ function fakeDb(mergeRow: { id: string; details: unknown } | null = null) {
   return { db, create, findFirst };
 }
 
-const CTX = { tenantId: "tenant-1", companyId: "company-1" };
+const CTX = { tenantId: "tenant-1", companyId: "company-1", proof: "company_signature" as const, runIds: ["run-1"] };
 
 describe("recordDeployHealth", () => {
   it("writes a merge record with the signed delivery time", async () => {
@@ -126,7 +129,7 @@ describe("recordDeployHealth", () => {
         tenantId: "tenant-1",
         action: "deploy_health.merge_record",
         resourceId: "company-1",
-        details: { repository: "acme/ai-platform", mergeCommitSha: SHA, prNumber: 42, baseRef: "main", signedAtMs: 5000 },
+        details: { repository: "acme/ai-platform", mergeCommitSha: SHA, prNumber: 42, baseRef: "main", mergedAtMs: 4000, signedAtMs: 5000, proof: "company_signature", runIds: ["run-1"] },
       }),
     });
   });
@@ -159,8 +162,31 @@ describe("recordDeployHealth", () => {
         prNumber: 42,
         mergedAtMs: 5000,
         deliveredAtMs: 6000,
+        proof: "company_signature",
+        runIds: ["run-1"],
       }),
     });
+  });
+
+  it("a redelivery after the lookback writes nothing: merged_at is too old (window not restarted)", async () => {
+    const { db, create, findFirst } = fakeDb(null); // the first record is out of the lookup range
+    const at = 4000 + MERGE_LOOKBACK_MS + 1;
+    const r = await recordDeployHealth(db, { ...CTX, event: "pull_request", payload: merged(), signedAtMs: at });
+    expect(r).toEqual({ recorded: "merge_too_old", repository: "acme/ai-platform", mergeCommitSha: SHA });
+    expect(findFirst).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
+    // At the edge it is still recorded, and its window started at merged_at, not at the delivery.
+    expect((await recordDeployHealth(db, { ...CTX, event: "pull_request", payload: merged(), signedAtMs: at - 1 })).recorded).toBe("merge");
+  });
+
+  it("the window starts at merged_at when the merge was delivered late; a future merged_at does not move it forward", async () => {
+    const late = { signedAtMs: 4000 + 20 * 3_600_000, mergedAtMs: 4000, prNumber: 42 };
+    const deployAt = 4000 + POST_MERGE_WINDOW_MS + 1;
+    const a = await recordDeployHealth(fakeDb({ id: "m1", details: late }).db, { ...CTX, event: "deployment_status", payload: deployStatus(), signedAtMs: deployAt });
+    expect(a).toMatchObject({ outcome: "stale" });
+    const future = { signedAtMs: 4000, mergedAtMs: 4000 + 20 * 3_600_000, prNumber: 42 };
+    const b = await recordDeployHealth(fakeDb({ id: "m1", details: future }).db, { ...CTX, event: "deployment_status", payload: deployStatus(), signedAtMs: deployAt });
+    expect(b).toMatchObject({ outcome: "stale" });
   });
 
   it("records no_merge_record when nothing matches", async () => {

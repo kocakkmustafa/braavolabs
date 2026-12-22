@@ -50,10 +50,9 @@ by the signature; the gate makes no claim about its author either.
 Events are compared in canonical form (lowercase, anything outside `[a-z0-9_.]` becomes
 `_`), because the route only accepts `^[a-z0-9_.]+$`: the Shopify template's
 `orders/create` is reached as `/hooks/<slug>/orders_create`, Jira's
-`jira:issue_created` as `jira_issue_created`. (Pre-existing, not changed here: the
-template install response still builds `webhookUrl` from the raw eventType, e.g.
-`/hooks/<slug>/orders/create`, which the route never matches. Owners of those templates
-must use the canonical URL until the install handler is fixed.)
+`jira:issue_created` as `jira_issue_created`. The template install response returns
+`webhookUrl` in this form (OTO-09 b; installs before it showed `/hooks/<slug>/orders/create`,
+which the route never matched: those owners must correct the URL at the provider).
 
 Refused pipelines claim no quota and create no run. The external sender's response
 is unchanged (`triggeredRuns` only); pipeline ids and reasons go to the tenant's
@@ -78,7 +77,57 @@ checked against a durable policy epoch. (2) depends on the ONY-06 schema request
 (durable per-tenant policy epoch and durable `scoped_permissions` inventory columns),
 queued for the shared schema writer (after AJS-08, per coordination 2026-12-20). Until both exist, email stays refused.
 
-Provider-native signatures (Shopify `X-Shopify-Hmac-Sha256`, Stripe `Stripe-Signature`,
-SendGrid signed event webhook) are not verified here; only the platform's own
-`X-Webhook-Signature` scheme is accepted, so provider deliveries without a signing
-relay fail closed (401 without the header; with a header, 403 when the company has no secret).
+## Provider-native signatures (OTO-09 b)
+
+Code: `provider-signature.ts`. Only while the gate is on, and only when the delivery carries no
+`X-Webhook-Signature`, the provider's own signature is accepted. With the gate off nothing
+changes: such a delivery is refused with 401.
+
+| Provider | Header | Credential | What it may start |
+|---|---|---|---|
+| GitHub | `X-Hub-Signature-256` | the company `webhookSecret`, or the `github` intake grant (ENT-07), pasted into GitHub's Secret field | the same as that secret with our own scheme |
+| Stripe | `Stripe-Signature` (`v1`) | endpoint secret `whsec_...` | only pipelines that name Stripe |
+| Shopify | `X-Shopify-Hmac-Sha256` | the store's webhook secret or the app's client secret | only pipelines that name Shopify |
+| SendGrid | `X-Twilio-Email-Event-Webhook-Signature` + `-Timestamp` (ECDSA P-256) | the public key SendGrid shows | nothing: every SendGrid pipeline is email-sourced and stays refused above |
+
+"Names" means the installed template (catalog and stored copy) and `config.webhookSource`; all that
+are present must be that provider (`provider_not_for_pipeline` otherwise).
+
+Admin routes (`integration:credentials-manage` and company membership; they answer with the gate
+off too, so a credential can be stored ahead):
+
+- `GET /api/v1/webhooks/provider-signatures?companyId=`: which providers are configured.
+- `POST /api/v1/webhooks/provider-signatures/:provider` `{ companyId, credential }`: set or replace.
+- `POST /api/v1/webhooks/provider-signatures/:provider/revoke` `{ companyId }`: effective on the next delivery.
+
+The credential is sealed (AES-256-GCM, bound to tenant, company and provider) in
+`Company.config.providerSignatures` and is never returned or audited.
+
+Rules:
+- One provider header only, and no `X-Webhook-Source` next to it. A malformed header, a wrong
+  signature, an unconfigured provider and a revoked credential all answer the same 401.
+- When the credentials of two companies with the same slug both verify, neither is chosen (401):
+  a SendGrid credential is a public key that another tenant could register.
+- Event: Stripe's signed `type`, GitHub's `X-GitHub-Event`, Shopify's `X-Shopify-Topic`, or one
+  item of the SendGrid batch must be the event of the URL. Otherwise the answer is 200 with
+  `ignored: "event_mismatch"` and nothing starts (GitHub's `ping`; one URL receiving several events).
+  Use one hook URL per event.
+- Age: Stripe and SendGrid sign a time, accepted for 5 minutes. GitHub and Shopify do not, so the
+  newest time the provider wrote inside the signed body (`updated_at`, `pushed_at`...) must be at
+  most 72 hours old, else 401. An event without such a time is refused. Commit dates do not count.
+- Replay: the marker lives 72 hours and 10 minutes, longer than any accepted age. It is keyed on
+  the Stripe event id, or on the body, so a manual "Redeliver" of a processed delivery within that
+  time is answered as a duplicate. When handling fails before any run was enqueued the marker is
+  dropped and the provider's retry runs.
+
+Limits, stated plainly:
+- GitHub's event and Shopify's topic are in unsigned headers. Someone who captured a delivery
+  cannot change its body, but could send a Shopify body once to another declared Shopify event
+  (Shopify sends equal bodies for two topics, so its marker keeps the event).
+- The replay bound for GitHub and Shopify depends on Redis keeping the marker; a flushed Redis
+  reopens at most the 72-hour window.
+- Whether SendGrid signs a retry with a fresh time is not verified; if it does not, retries after
+  5 minutes are refused.
+- Slack, Twilio, Jira, HubSpot, Intercom, Typeform, Calendly and Mailchimp signatures are not
+  verified; those still need a relay that signs with our scheme.
+- Only synthetic deliveries were tested, none from a real provider.

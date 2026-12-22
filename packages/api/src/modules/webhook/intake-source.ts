@@ -160,8 +160,7 @@ export function decideIntake(pipelineConfig: unknown, verifiedSource: IntakeSour
 // ─── Source grants (stored in Company.config.intakeSources) ─────────────
 //
 // Company.config is private by default (company/redact.ts allowlist) and not writable
-// through company PATCH (allowlist), like the existing webhookSecret. Company create is a
-// known gap (intake-source.md).
+// through company PATCH or create (allowlists), like the existing webhookSecret.
 
 export const GRANTS_KEY = "intakeSources";
 

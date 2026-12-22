@@ -417,7 +417,7 @@ describe("ENT-07 intake grant admin routes", () => {
     expect(res.body.secret).toMatch(/^[a-f0-9]{64}$/);
     expect(companyFindFirst.mock.calls[0][0].where).toMatchObject({ id: "company-1", tenantId: "tenant-1", members: { some: { tenantId: "tenant-1", userId: "admin-1" } } });
     const write = companyUpdateMany.mock.calls[0][0];
-    expect(write.where).toEqual({ id: "company-1", tenantId: "tenant-1", updatedAt: NOW });
+    expect(write.where).toMatchObject({ id: "company-1", tenantId: "tenant-1", updatedAt: NOW });
     expect(write.data.config.webhookSecret).toBe(COMPANY_SECRET);
     expect(write.data.config.intakeSources.github.secret).toBe(res.body.secret);
     const audit = txActivityLogCreate.mock.calls[0][0].data;
@@ -490,7 +490,7 @@ describe("ENT-07 template install", () => {
     expect(res.statusCode).toBe(201);
     expect(companyUpdate).not.toHaveBeenCalled();
     const final = plainCompanyUpdateMany.mock.calls[1][0];
-    expect(final.where).toEqual({ id: "company-1", tenantId: "tenant-1", updatedAt: T1 });
+    expect(final.where).toMatchObject({ id: "company-1", tenantId: "tenant-1", updatedAt: T1 });
     expect(final.data.config.intakeSources.github.secret).toBeUndefined();
     expect(final.data.config.intakeSources.github.revokedAt).toBe(T1.toISOString());
     expect(res.body.intakeSource).toEqual({ source: "github", header: "X-Webhook-Source", granted: false });
@@ -520,7 +520,7 @@ describe("ENT-07 template install", () => {
     expect(res.statusCode).toBe(201);
     expect(companyUpdate).not.toHaveBeenCalled();
     const write = plainCompanyUpdateMany.mock.calls[0][0];
-    expect(write.where).toEqual({ id: "company-1", tenantId: "tenant-1", updatedAt: T1 });
+    expect(write.where).toMatchObject({ id: "company-1", tenantId: "tenant-1", updatedAt: T1 });
     expect(write.data.config.intakeSources.github.secret).toBe(github.secret);
     expect(write.data.config.webhookSecret).toBe(res.body.webhookSecret);
     // The hint reads the fresh row it merged onto: the grant written meanwhile counts.

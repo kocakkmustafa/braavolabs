@@ -52,9 +52,9 @@ deliveries that hit the short recreate gap).
    installs on affected companies during the window.
 5. **Every active grant must be one an admin made on purpose.** Since ENT-07 b admins grant
    ahead of activation, so active grants are expected; compare them with the
-   `webhook.intake_source.grant` audit rows. A grant without such a row can only come from the
-   company-create gap (`intake-source.md` gap 2): a secret a member seeded themselves. Treat it
-   as a finding to investigate, not as "sender ready".
+   `webhook.intake_source.grant` audit rows. A grant without such a row can only come from a
+   company created before ENT-07 c closed the create gap (`intake-source.md` gap 2): a secret a
+   member seeded themselves. Treat it as a finding to investigate, not as "sender ready".
 
 ## Running commands on the production host
 
