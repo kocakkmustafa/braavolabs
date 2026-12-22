@@ -4,8 +4,7 @@
 import type { Prisma } from "@prisma/client";
 import { prisma } from "../../lib/db";
 import { parseJobBudget } from "../run/job-budget";
-import { isHierarchicalPipeline } from "../run/retry";
-import { microsToUsd, parseDigestConfig } from "./digest-limit";
+import { digestCeilingUnenforced, microsToUsd, parseDigestConfig } from "./digest-limit";
 
 export type DigestRunBudget =
   | { kind: "keep" }
@@ -30,15 +29,7 @@ export function digestRunBudget(config: unknown, jobBudget: unknown): DigestRunB
 /** Why a digest run must not execute; `null` from the functions below = go on. */
 export type DigestRefusal = { reason: "digest_invalid" | "digest_ceiling_unenforced" | "digest_ceiling_not_stored"; error: string };
 
-/**
- * A manager and its workers run in loops that read the job budget only through
- * the provider spend cap. With the cap off each loop could spend its own
- * default, above the digest's ceiling, so such a run is refused.
- */
-export function digestCeilingUnenforced(config: unknown, pipelineType: string | null | undefined): boolean {
-  const digest = parseDigestConfig(config);
-  return !!digest && digest.maxCostMicros !== null && isHierarchicalPipeline({ pipelineType }) && process.env.PROVIDER_SPEND_CAP !== "true";
-}
+const INVALID: DigestRefusal = { reason: "digest_invalid", error: "Digest settings are invalid; nothing was run." };
 
 /**
  * Store the bounded budget on the run (the spend store, the governance check
@@ -49,7 +40,7 @@ export async function bindDigestCeiling(
   run: { id: string; jobBudget: Prisma.JsonValue | null; pipeline: { config: unknown } }, tenantId: string,
 ): Promise<DigestRefusal | null> {
   const verdict = digestRunBudget(run.pipeline.config, run.jobBudget);
-  if (verdict.kind === "refuse") return { reason: "digest_invalid", error: "Digest settings are invalid; nothing was run." };
+  if (verdict.kind === "refuse") return INVALID;
   if (verdict.kind === "keep") return null;
   const { count } = await prisma.run.updateMany({
     where: { id: run.id, pipeline: { company: { tenantId } } }, data: { jobBudget: verdict.jobBudget },
@@ -59,12 +50,17 @@ export async function bindDigestCeiling(
   return null;
 }
 
+/** The check of the runner and the retry gate, without a write. */
+export function digestRunRefusal(pipeline: { config: unknown; pipelineType?: string | null }, jobBudget: unknown): DigestRefusal | null {
+  if (digestCeilingUnenforced(pipeline.config, pipeline.pipelineType)) {
+    return { reason: "digest_ceiling_unenforced", error: "A digest with a cost limit cannot run with a manager agent while the provider spend cap is off; nothing was run." };
+  }
+  return digestRunBudget(pipeline.config, jobBudget).kind === "refuse" ? INVALID : null;
+}
+
 /** The runner's check: a loop-driven run is refused when nothing would hold it to the ceiling. */
 export async function admitDigestRun(
   run: Parameters<typeof bindDigestCeiling>[0] & { pipeline: { pipelineType?: string | null } }, tenantId: string,
 ): Promise<DigestRefusal | null> {
-  if (digestCeilingUnenforced(run.pipeline.config, run.pipeline.pipelineType)) {
-    return { reason: "digest_ceiling_unenforced", error: "A digest with a cost limit cannot run with a manager agent while the provider spend cap is off; nothing was run." };
-  }
-  return bindDigestCeiling(run, tenantId);
+  return digestRunRefusal(run.pipeline, run.jobBudget) ?? bindDigestCeiling(run, tenantId);
 }

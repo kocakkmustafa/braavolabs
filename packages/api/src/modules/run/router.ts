@@ -56,7 +56,7 @@ import { rowSummarySelect, withRowSummary } from "./row-summary";
 import { ownRunStep } from "./own-run-step";
 import { withRunOwnerActor } from "../../services/team-model-policy";
 import { runSpendStop } from "../spend-cap/spend-stop";
-import { bindDigestCeiling, digestRunBudget } from "../digest/digest-run-budget";
+import { bindDigestCeiling, digestRunBudget, digestRunRefusal } from "../digest/digest-run-budget";
 
 export const runRouter = Router();
 runRouter.use(authMiddleware);
@@ -618,6 +618,8 @@ runRouter.post("/:id/retry", async (req, res, next) => {
     // BRA-209: match governance for token and step limits. A sequential step with the same name still counts.
     const steps = run.steps.filter((step) => !isManagerDispatchRow(step, run.pipeline));
     // SOH-09 b: judge the budget the runner will bind, so a spent digest does not use up an attempt.
+    const refusal = digestRunRefusal(run.pipeline, run.jobBudget);
+    if (refusal) throw retryCodes(409, refusal.reason, refusal.error);
     const bound = digestRunBudget(run.pipeline.config, run.jobBudget);
     const jobBudget = bound.kind === "bound" ? bound.jobBudget : run.jobBudget;
     const budget = evaluateRetryBudget({ jobBudget, retryCount: run.retryCount, costUsd: startUsd, steps });

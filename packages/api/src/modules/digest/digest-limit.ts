@@ -16,6 +16,7 @@ import type { Prisma } from "@prisma/client";
 import { tenantTx } from "../../lib/db";
 import { runWithTenant } from "../../lib/tenant-context";
 import { validateBudgetInput } from "../company/budget";
+import { isHierarchicalPipeline } from "../run/retry";
 import { authorizedScopeLimits, budgetMicros, parseBudget } from "../spend-cap/scope-limits";
 
 type Tx = Prisma.TransactionClient;
@@ -132,6 +133,16 @@ export async function digestPipelineIds(tx: Pick<Tx, "pipeline">, { tenantId, co
 }
 
 /**
+ * A manager and its workers run in loops that read the job budget only through
+ * the provider spend cap. With the cap off each loop could spend its own
+ * default, above the digest's ceiling, so such a run is refused.
+ */
+export function digestCeilingUnenforced(config: unknown, pipelineType: string | null | undefined): boolean {
+  const digest = parseDigestConfig(config);
+  return !!digest && digest.maxCostMicros !== null && isHierarchicalPipeline({ pipelineType }) && process.env.PROVIDER_SPEND_CAP !== "true";
+}
+
+/**
  * Decide a scheduled tick of `scope.pipelineId` against the digest limits.
  * Called twice by the tick: through `admitDigest` as an unlocked first look,
  * then again under `lockCompanyDigests` and the schedule lock, in the
@@ -141,13 +152,17 @@ export async function digestPipelineIds(tx: Pick<Tx, "pipeline">, { tenantId, co
 export async function digestAdmission(tx: Tx, scope: Scope, now: Date = new Date()): Promise<DigestAdmission> {
   const { tenantId, companyId, pipelineId } = scope;
   const pipeline = await tx.pipeline.findFirst({
-    where: { id: pipelineId, companyId, company: { tenantId } }, select: { config: true },
+    where: { id: pipelineId, companyId, company: { tenantId } }, select: { config: true, pipelineType: true },
   });
   // A vanished pipeline is the caller's concern (its own rechecks skip it).
   if (!pipeline) return { kind: "not-digest" };
   const digest = parseDigestConfig(pipeline.config);
   if (digest === null) return { kind: "not-digest" };
   if (digest === false) return { kind: "skip", reason: "digest_invalid", details: {} };
+  // The runner would refuse this run: skip it before it uses quota or a sibling's place in the company cap.
+  if (digestCeilingUnenforced(pipeline.config, pipeline.pipelineType)) {
+    return { kind: "skip", reason: "digest_invalid", details: { cause: "ceiling_unenforced" } };
+  }
 
   // Frequency: one digest per pipeline per gap, counted from durable run rows.
   const since = new Date(now.getTime() - DIGEST_MIN_GAP_MS);

@@ -32,7 +32,8 @@ first locks the company's lowest digest pipeline id, then its own pipeline, so
 parallel ticks of one pipeline or of one company are counted one after the
 other. READ COMMITTED, so the second reader sees the first one's run. If the
 set of digests changed while waiting, the tick is skipped, not retried. This
-holds with the schedule policy off too. A skip creates no run,
+holds with the schedule policy off too. A digest that finds another live run, an
+edit or a pause under the lock is logged as `admission_lost`, without a notice. A skip creates no run,
 claims no quota and is logged as a tick skip (`activity_log`, action
 `pipeline.schedule.skip`, reason below; one row per pipeline and reason per hour).
 
@@ -71,11 +72,13 @@ claims no quota and is logged as a tick skip (`activity_log`, action
 `POST /run-steps/:id/rerun`, which does not pass the runner. The run's
 `jobBudget` becomes the smaller of its own and the digest ceiling; it is only
 ever lowered. A malformed digest marker, or a malformed job budget under a
-ceiling, fails the run unrun (409 on a rerun). A HIERARCHICAL digest with a ceiling is refused while `PROVIDER_SPEND_CAP` is
+ceiling, fails the run unrun (409 on a rerun). In the runner and the setter, a HIERARCHICAL digest with a ceiling is refused while `PROVIDER_SPEND_CAP` is
 off (`digest_ceiling_unenforced`): its manager and worker loops read the job
 budget only through the spend cap, and each could spend its own default. This
-covers local-only models too. The retry gate judges the same bounded budget, so
-a spent digest does not use up an attempt. Manual, webhook, retry and rerun runs therefore keep the same
+covers local-only models too. The tick skips it
+(`digest_invalid`, cause `ceiling_unenforced`). The retry gate applies the same
+refusals and the same bounded budget, so a refused or spent digest does not use
+up an attempt. Manual, webhook, retry and rerun runs therefore keep the same
 ceiling as scheduled ones. They still do not count for frequency or the company
 cap. As with any job budget, an unpriced model on the customer's own key is
 refused once a ceiling is set.
@@ -93,8 +96,8 @@ the setter and by `PATCH /pipelines/:id` when it changes trigger or schedule.
 `PATCH /pipelines/:id/digest { enabled, maxCostUsd? }`: ADMIN or higher
 (`billing:budget`), a member of the pipeline's company, a SCHEDULED pipeline
 that is not a playbook, a schedule that passes the check. An omitted
-`maxCostUsd` keeps the stored ceiling; only `null` removes it. Turning a digest
-off takes only the pipeline's own lock, so it works in a company with too many
+`maxCostUsd` keeps the stored ceiling; `null` removes it, and so does turning the
+digest off (the whole marker goes). Turning a digest off takes only the pipeline's own lock, so it works in a company with too many
 pipelines to read. Turning it on takes the same locks as an admission; writes `activity_log` `pipeline.digest.update`.
 
 ## Skip notice (`digest-skip-notice.ts`)

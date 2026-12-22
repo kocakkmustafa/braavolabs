@@ -13,6 +13,7 @@ const store = vi.hoisted(() => ({
   row: {} as Record<string, any>,
   tenant: "tenant-1",
   pipelineType: "SEQUENTIAL",
+  config: undefined as unknown,
   steps: [] as any[],
   stepRows: [] as Array<{ id: string; status: string; costUsd: number | null }>,
   beforeWrite: null as null | (() => void),
@@ -72,7 +73,7 @@ vi.mock("../../../lib/db", () => {
         findUnique: async ({ include }: { include: { steps: { select: Record<string, boolean> } } }) => ({
           ...store.row,
           steps: store.steps.map((step) => Object.fromEntries(Object.keys(include.steps.select).map((key) => [key, step[key]]))),
-          pipeline: { pipelineType: store.pipelineType, managerAgentId: "mgr", company: { tenantId: store.tenant === "none" ? "other" : "tenant-1" } },
+          pipeline: { pipelineType: store.pipelineType, config: store.config, managerAgentId: "mgr", company: { tenantId: store.tenant === "none" ? "other" : "tenant-1" } },
         }),
       },
       approval: { findFirst: (...a: unknown[]) => approvalFindFirst(...a) },
@@ -133,6 +134,7 @@ beforeEach(() => {
   vi.stubEnv("JOB_STATE_DUAL_WRITE", "true");
   store.tenant = "tenant-1";
   store.pipelineType = "SEQUENTIAL";
+  store.config = undefined;
   store.steps = [];
   store.stepRows = [];
   store.beforeWrite = null;
@@ -202,6 +204,22 @@ describe("POST /runs/:id/retry", () => {
     expect((await invoke(retry)).nextErr?.message).toBe("retry_budget_exhausted");
     expect(enqueueRunMock).not.toHaveBeenCalled();
     expect(store.writes).toHaveLength(0);
+  });
+
+  it("SOH-09 b: a digest run the runner would refuse does not use up an attempt", async () => {
+    const attempt = async (config: unknown, kind: string, costUsd: number) => {
+      store.config = config;
+      store.pipelineType = kind;
+      setRun("FAILED", "FAILED", { costUsd });
+      return (await invoke(retry)).nextErr?.message;
+    };
+    expect(await attempt({ digest: { maxCostUsd: 0.25 } }, "SEQUENTIAL", 0.4)).toBe("retry_budget_exhausted");
+    expect(await attempt({ digest: "hourly" }, "SEQUENTIAL", 0)).toBe("digest_invalid");
+    expect(await attempt({ digest: { maxCostUsd: 0.25 } }, "HIERARCHICAL", 0)).toBe("digest_ceiling_unenforced");
+    expect(store.writes).toHaveLength(0);
+    expect(enqueueRunMock).not.toHaveBeenCalled();
+    expect(await attempt({ digest: { maxCostUsd: 0.25 } }, "SEQUENTIAL", 0.1)).toBeUndefined();
+    expect(enqueueRunMock).toHaveBeenCalledOnce();
   });
 
   it("quota used up (default 3) → 409 retry_budget_exhausted, nothing written or enqueued", async () => {

@@ -103,7 +103,7 @@ describe("scheduled tick with the SOH-09 digest gate", () => {
     prismaMock.pipeline.findFirst.mockResolvedValue(null);
     await processScheduledTick(job);
     expect(prismaMock.run.create).not.toHaveBeenCalled();
-    expect(JSON.stringify(prismaMock.activityLog.create.mock.calls)).toContain("underLock");
+    expect(JSON.stringify(prismaMock.activityLog.create.mock.calls)).toContain("admission_lost");
     expect(notice).not.toHaveBeenCalled();
   });
 

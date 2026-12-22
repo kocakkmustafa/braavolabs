@@ -1194,6 +1194,7 @@ export type TickSkipReason =
   | "quota_exhausted"
   | "waiting_approval"
   | "overlap"
+  | "admission_lost"
   | DigestSkipReason;
 
 /**
@@ -1507,8 +1508,8 @@ export async function processScheduledTick(
     return { claim, run: claim.claimed ? await prisma.run.create({ data }) : null };
   })();
   if (!admitted) {
-    // The slot is used up: a digest that lost it under the lock leaves a record too.
-    if (isDigest) await logTickSkip(scope.tenantId, pipelineId, "overlap", { slotMs, underLock: true });
+    // The slot is used up: a digest that lost it under the lock (another run, an edit, a pause) leaves a record too.
+    if (isDigest) await logTickSkip(scope.tenantId, pipelineId, "admission_lost", { slotMs });
     return;
   }
   if (admitted.skip) return skipDigest(admitted.skip);

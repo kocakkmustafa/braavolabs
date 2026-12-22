@@ -4,7 +4,7 @@
 // PATCH /pipelines/:id/digest { enabled, maxCostUsd? } — ADMIN+ (billing:budget,
 // the bar of the other limits), member of the pipeline's company. Refuses a
 // schedule that fires more often than a digest may run. An omitted maxCostUsd keeps
-// the stored ceiling; only an explicit null removes it. Design: digest-limit.md.
+// the stored ceiling; an explicit null removes it, and so does turning the digest off. Design: digest-limit.md.
 import { Router } from "express";
 import type { Prisma } from "@prisma/client";
 import { z } from "zod";
@@ -16,9 +16,8 @@ import { requirePermission } from "../../middleware/require-permission";
 import { checkScheduleEdit, lockSchedule } from "../pipeline/schedule-policy";
 import { parseBudget } from "../spend-cap/scope-limits";
 import { isPlaybookConfig } from "../templates/playbook";
-import { DIGEST_KEY, microsToUsd, parseDigestConfig } from "./digest-limit";
+import { DIGEST_KEY, digestCeilingUnenforced, microsToUsd, parseDigestConfig } from "./digest-limit";
 import { lockCompanyDigests } from "./digest-lock";
-import { digestCeilingUnenforced } from "./digest-run-budget";
 import { assertDigestSchedule } from "./digest-schedule";
 
 const body = z.object({ enabled: z.boolean(), maxCostUsd: z.unknown().optional() }).strict();
