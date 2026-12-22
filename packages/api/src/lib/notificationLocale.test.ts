@@ -29,8 +29,8 @@ describe("complete notification catalogue contracts", () => {
   const keys = Object.keys(copy.en) as NotificationCopyKey[];
   const parameters = { firstName: "<untrusted>{tenantName}", tenantName: "Research & Design", toolName: "tool.raw_id", stopType: "loop_stop", count: 2, target: "user@example.invalid", pattern: "do-not-translate", costUsd: 1.2345, budgetUsd: 10, percent: 80 };
   const placeholders = (value: string) => Array.from(value.matchAll(/\{(\w+)\}/g), match => match[1]).sort();
-  it.each(NOTIFICATION_LOCALES)("keeps all 47 keys and parameter names in %s", locale => {
-    expect(keys).toHaveLength(47);
+  it.each(NOTIFICATION_LOCALES)("keeps all 48 keys and parameter names in %s", locale => {
+    expect(keys).toHaveLength(48);
     expect(Object.keys(copy[locale]).sort()).toEqual([...keys].sort());
     for (const key of keys) {
       expect(copy[locale][key].trim().length).toBeGreaterThan(0);
@@ -49,6 +49,8 @@ describe("complete notification catalogue contracts", () => {
     expect(governanceReasonCopy({ stopType: "spam_stop", details: { count: 4, target: "raw-recipient" } }, 0.8)).toEqual({ key: "riskReason.spam", parameters: { count: 4, target: "raw-recipient" } });
     expect(governanceReasonCopy({ stopType: "brand_violation_stop", details: { pattern: "raw pattern" } }, 0.8)).toEqual({ key: "riskReason.brand", parameters: { pattern: "raw pattern" } });
     expect(governanceReasonCopy({ stopType: "hard_stop" }, 0.8)).toEqual({ key: "riskReason.manual", parameters: {} });
+    expect(governanceReasonCopy({ stopType: "hard_stop", details: { monthLimit: "project" } }, 0.8)).toEqual({ key: "riskReason.month", parameters: {} });
+    expect(governanceReasonCopy({ stopType: "hard_stop", details: { monthLimit: "unreadable" } }, 0.8)).toEqual({ key: "riskReason.manual", parameters: {} });
     expect(governanceReasonCopy({ stopType: "cost_anomaly_stop", details: {} }, 0.8)).toBeUndefined();
     expect(governanceReasonCopy({ stopType: "external_unrecognized" }, 0.8)).toBeUndefined();
   });

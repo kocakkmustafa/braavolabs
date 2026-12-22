@@ -133,7 +133,7 @@ describe.each([["/steps/:id/rollback"], ["/steps/:id/rerun"]])("POST /runs%s", (
     const { err } = await call(path, "rs-a", "tenant-a");
     expect(err).toBeUndefined();
     if (path.endsWith("/rerun")) expect(m.executeStep.mock.calls[0][5].budget.spentUsd).toBe(0.25);
-    expect(m.stepUpdate).toHaveBeenCalledWith(expect.objectContaining({ where: { id: "rs-a" } }));
+    expect(m.stepUpdate).toHaveBeenCalledWith(expect.objectContaining({ where: { id: "rs-a", ...(path.endsWith("/rerun") ? ownRunStep("tenant-a") : {}) } }));
     expect(m.activityCreate).toHaveBeenCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ tenantId: "tenant-a", resourceId: "rs-a" }) }),
     );
