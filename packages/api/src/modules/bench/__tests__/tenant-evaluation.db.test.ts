@@ -41,7 +41,8 @@ const honest = (b: Sent) => isJudge(b)
   : reply(b, b.messages[0].content.includes('"analyst"') ? "GOOD answer" : "plain answer");
 
 describe.skipIf(!hasTestDb)("customer evaluations on their own key", () => {
-  const db = makeClient();
+  // Without a database the block is only collected, then skipped.
+  const db = hasTestDb ? makeClient() : (undefined as never);
   const tenants: string[] = [];
   let server: http.Server;
   let base: string;

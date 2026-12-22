@@ -263,7 +263,7 @@ async function execute(
     } catch (err) {
       d.status = "FAILED";
       d.errorCode = refusalOf(err);
-      if (d.errorCode === "RUN_ERROR") logger.warn({ err, tenantId, evaluationId: d.evaluationId }, "Evaluation candidate failed");
+      if (d.errorCode === "RUN_ERROR") logger.warn({ error: err instanceof Error ? err.name : "unknown", tenantId, evaluationId: d.evaluationId }, "Evaluation candidate failed");
     }
     d.durationMs = Date.now() - startedAt;
     before += d.costMicros;
