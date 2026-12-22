@@ -248,7 +248,9 @@ export function resetProviderCircuits(): void {
 // ─── Chain building ───────────────────────────────────────
 
 /** trial/system remain type-only compatibility values for older callers. */
-export type ProviderChainSource = "byok-default" | "byok-fallback" | "trial" | "system";
+export type ProviderChainSource = "byok-default" | "byok-fallback" | "trial" | "system"
+  /** EKP-03 c: the run owner's own key. Never built by the chain below, only by member-key-route.ts. */
+  | "member-key";
 
 export interface ProviderChainLink {
   provider: AIProviderType;
