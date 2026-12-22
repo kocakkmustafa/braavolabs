@@ -435,10 +435,11 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
   }
 
   // AJS-09 b (MILESTONE_EVIDENCE_GATE, default OFF): pin the plan this job is about to run before any step starts.
+  // An unreadable pin throws: no step of this job ran, so the queue retries it instead of failing the run for good.
   const pin = await pinMilestonePlan({ runId, tenantId, steps: run.pipeline.steps });
   if (!pin.proceed) {
     const spentUsd = Number(run.costUsd ?? 0);
-    if (!(await writeLifecycle(runId, tenantId, "FAILED", { error: pin.message, completedAt: new Date() }))) return;
+    if (!(await writeLifecycle(runId, tenantId, "FAILED", { error: pin.message, completedAt: new Date() }, { onlyIfStatus: ["RUNNING"] }))) return;
     await prisma.activityLog.create({
       data: {
         tenantId, actor: "system", action: "run.milestone_plan_refused", resource: "run", resourceId: runId,
@@ -1201,7 +1202,8 @@ export type TickSkipReason =
  * one row per (pipelineId, slot); every other reason -> coarse key
  * (pipelineId, reason) with a 1h TTL, so a persistent skip cause (paused
  * company, exhausted quota) writes at most 1 row/hour/reason instead of one per
- * tick. dedup_unavailable skips dedup (Redis is the thing that is down). A
+ * tick. dedup_unavailable skips dedup (Redis is the thing that is down), and so
+ * does scope_stop: every tick a safety stop refused is on record with its latch. A
  * failing/slow dedup key fails OPEN for the log only (the row is written anyway).
  */
 async function logTickSkip(
@@ -1218,7 +1220,7 @@ async function logTickSkip(
     if (reason === "duplicate_tick" && dedupSlotMs !== null) {
       dedupKey = `pipeline:tick-skip:${pipelineId}:${dedupSlotMs}`;
       dedupTtl = TICK_SLOT_TTL_SECONDS;
-    } else if (reason !== "dedup_unavailable" && reason !== "duplicate_tick") {
+    } else if (reason !== "dedup_unavailable" && reason !== "duplicate_tick" && reason !== "scope_stop") {
       dedupKey = `pipeline:tick-skip:${pipelineId}:${reason}`;
     }
     if (dedupKey !== null) {

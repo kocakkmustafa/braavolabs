@@ -20,7 +20,7 @@ import {
 } from "../run/job-budget";
 
 import { isManagerDispatchRow, MANAGER_DISPATCH_STEP_NAME } from "../pipeline/reserved-step-names";
-import { checkScopeLatch, scopeStopEnabled, type ScopeCheck } from "./scope-stop";
+import { checkScopeLatch, retryOnce, scopeStopEnabled, STOP_UNREADABLE, type ScopeCheck } from "./scope-stop";
 
 export { MANAGER_DISPATCH_STEP_NAME };
 
@@ -143,10 +143,10 @@ async function reportScopeStop(
 
 export interface ScopeStopRefusal {
   reason: string;
-  /** Run status at the check: a run the fan-out already cancelled needs no second refusal. */
+  /** Run status at the check: a run the fan-out already cancelled needs no second refusal. UNKNOWN = not readable. */
   runStatus: string;
-  /** Audit row, plus the push unless `push` is false. */
-  report: (opts?: { push?: boolean }) => Promise<void>;
+  /** Audit row (with `details` added), plus the push unless `push` is false. */
+  report: (opts?: { push?: boolean; details?: Record<string, unknown> }) => Promise<void>;
 }
 
 /**
@@ -155,23 +155,33 @@ export interface ScopeStopRefusal {
  */
 export async function scopeStopRefusal(runId: string, callerTenantId: string): Promise<ScopeStopRefusal | null> {
   if (!scopeStopEnabled()) return null;
-  const run = await prisma.run.findFirst({
-    where: { id: runId, pipeline: { company: { tenantId: callerTenantId } } },
-    select: {
-      status: true,
-      steps: { select: { agentId: true } },
-      pipeline: { select: { companyId: true, pipelineType: true, managerAgentId: true, steps: true } },
-    },
-  });
-  if (!run) return { reason: "Run not found", runStatus: "UNKNOWN", report: async () => {} };
-  const check = await checkScopeLatch(run, callerTenantId, run.pipeline.companyId);
-  if (check.allowed) return null;
-  const result = scopeStopResult(check);
-  return {
-    reason: check.reason ?? "Global stop is engaged",
-    runStatus: run.status,
-    report: (opts) => reportScopeStop(callerTenantId, runId, result, DEFAULT_GOVERNANCE_CONFIG, opts?.push !== false),
+  const refusal = (check: ScopeCheck, runStatus: string): ScopeStopRefusal => {
+    const result = scopeStopResult(check);
+    return {
+      reason: check.reason ?? "Global stop is engaged",
+      runStatus,
+      report: (opts) => reportScopeStop(
+        callerTenantId, runId, { ...result, details: { ...opts?.details, ...result.details } }, DEFAULT_GOVERNANCE_CONFIG, opts?.push !== false,
+      ),
+    };
   };
+  try {
+    const run = await retryOnce(() => prisma.run.findFirst({
+      where: { id: runId, pipeline: { company: { tenantId: callerTenantId } } },
+      select: {
+        status: true,
+        steps: { select: { agentId: true } },
+        pipeline: { select: { companyId: true, pipelineType: true, managerAgentId: true, steps: true } },
+      },
+    }));
+    // Not a run of this tenant: refused, and nothing is written under its id.
+    if (!run) return { reason: "Run not found", runStatus: "UNKNOWN", report: async () => {} };
+    const check = await checkScopeLatch(run, callerTenantId, run.pipeline.companyId);
+    return check.allowed ? null : refusal(check, run.status);
+  } catch (err) {
+    logger.error({ runId, err }, "scope stop run unreadable; refusing");
+    return refusal({ allowed: false, reason: STOP_UNREADABLE }, "UNKNOWN");
+  }
 }
 
 /** Log the risk event, warn, and push to the tenant's devices. */

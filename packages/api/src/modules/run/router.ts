@@ -1374,7 +1374,7 @@ runRouter.post("/steps/:id/rerun", async (req, res, next) => {
     const { scopeStopRefusal } = await import("../governance/engine");
     const stopped = await scopeStopRefusal(step.runId, req.auth!.tenantId);
     if (stopped) {
-      await stopped.report({ push: false });
+      await stopped.report({ push: false, details: { source: "step_rerun", stepId: step.id, userId: req.auth!.userId } });
       throw new AppError(409, `${stopped.reason}; step rerun refused (scope_stop_engaged)`);
     }
 

@@ -89,7 +89,7 @@ describe("rerun × global Stop (ONY-05 b)", () => {
     expect(scopeStop).toHaveBeenCalledWith("run-1", "t-1");
     expect(err?.statusCode).toBe(409);
     expect(err.message).toMatch(/scope_stop_engaged/);
-    expect(report).toHaveBeenCalledWith({ push: false });
+    expect(report).toHaveBeenCalledWith({ push: false, details: { source: "step_rerun", stepId: "rs-1", userId: "u-1" } });
     expect(m.cancelHandoff).not.toHaveBeenCalled();
     expect(m.stepUpdate).not.toHaveBeenCalled();
     expect(m.executeStep).not.toHaveBeenCalled();

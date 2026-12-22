@@ -62,7 +62,7 @@ interface DelegationContext {
    * Set when a delegation was refused by governance: the job budget (BRA-P0-08) or,
    * since BRA-111, any of the five risk stops (cost anomaly, loop, spam, brand, hard stop).
    */
-  budgetStop: { reason: string | null };
+  budgetStop: { reason: string | null; cause?: "scope_stop" | "milestone_evidence" };
   /**
    * BRA-111 ("Durdur"): set when the run was paused / cancelled / put to WAITING_APPROVAL
    * from outside while delegating. No new step starts after it; the run is left in the
@@ -81,6 +81,7 @@ interface DelegationContext {
   continuedManager: boolean;
   /** Runs before every model turn and tool call of the manager and its workers. */
   assertManager?: () => Promise<void>;
+  scopeStop?: ScopeStopGuard;
 }
 
 const DELEGATION_CTX = new AsyncLocalStorage<DelegationContext>();
@@ -99,42 +100,53 @@ class ScopeStopError extends ResumeClaimError {
  * reported once, whatever number of parallel calls meet it. A run that is no longer RUNNING (cancelled by the fan-out)
  * is left to the turn-boundary check, which parks it.
  */
-function createScopeStopGuard(runId: string, tenantId: string) {
+function createScopeStopGuard(runId: string, tenantId: string, stop: DelegationContext["budgetStop"]) {
   let refused: string | null = null;
   let reported: Promise<void> | undefined;
+  let passed = 0;
+  // The loop turns a refusal inside a delegation into an ordinary tool error. The run-level stop reason keeps a manager
+  // that answers anyway (or was on its last turn) from closing the run, or saving its answer, as a success.
+  const refuse = (reason: string, report: () => Promise<void>) => {
+    refused ??= reason;
+    reported ??= report().catch((err) => logger.error({ runId, err }, "scope stop refusal could not be recorded"));
+    if (stop.reason === null) Object.assign(stop, { reason, cause: "scope_stop" });
+  };
   return {
     refused: () => refused !== null,
+    /** Only the start check and the first model turn were let through: no tool ran in this delivery. */
+    beforeAnyTool: () => passed <= 2,
+    /** The delegation's governance check met the latch first and already reported it. */
+    adopt: (reason: string) => refuse(reason, async () => {}),
     async check(): Promise<void> {
       if (refused === null) {
-        let report: () => Promise<void> = async () => {};
-        let reason: string;
-        try {
-          const { scopeStopRefusal } = await import("../governance/engine");
-          const refusal = await scopeStopRefusal(runId, tenantId);
-          if (!refusal || refusal.runStatus !== "RUNNING") return;
-          ({ reason, report } = refusal);
-        } catch (err) {
-          logger.error({ runId, err }, "scope stop check failed; refusing the turn");
-          reason = "Stop state could not be read";
+        const { scopeStopRefusal } = await import("../governance/engine");
+        const refusal = await scopeStopRefusal(runId, tenantId);
+        if (!refusal || !["RUNNING", "UNKNOWN"].includes(refusal.runStatus)) {
+          passed++;
+          return;
         }
-        refused ??= reason;
-        reported ??= report().catch((err) => logger.error({ runId, err }, "scope stop refusal could not be recorded"));
+        refuse(refusal.reason, () => refusal.report());
       }
       await reported;
-      throw new ScopeStopError(refused);
+      throw new ScopeStopError(refused!);
     },
   };
 }
+type ScopeStopGuard = ReturnType<typeof createScopeStopGuard>;
 
 /** AJS-09 b: the milestone gate again before a delegation (plan edited, or the flag turned on, while the manager runs). */
 async function milestoneRefusalNow(runId: string, tenantId: string): Promise<string | null> {
   if (!isMilestoneEvidenceGateEnabled()) return null;
-  const run = await prisma.run.findFirst({
-    where: { id: runId, pipeline: { company: { tenantId } } },
-    select: { pipeline: { select: { steps: true } } },
-  });
-  if (!run) return "Milestone check could not read this pipeline; run refused.";
-  return hierarchicalMilestoneRefusal({ runId, tenantId, steps: run.pipeline.steps });
+  try {
+    const run = await prisma.run.findFirst({
+      where: { id: runId, pipeline: { company: { tenantId } } },
+      select: { pipeline: { select: { steps: true } } },
+    });
+    if (run) return await hierarchicalMilestoneRefusal({ runId, tenantId, steps: run.pipeline.steps });
+  } catch (err) {
+    logger.error({ runId, err }, "milestone check failed; refusing the delegation");
+  }
+  return "Milestone check could not read this run's plan; run refused.";
 }
 
 /**
@@ -330,11 +342,15 @@ function ensureDelegateToolRegistered(): void {
         // and same audit/push as the sequential runner's per-group check.
         const { runGovernanceChecks } = await import("../governance/engine");
         const verdict = await runGovernanceChecks(ctx.runId, ctx.tenantId, ctx.totalCost.value);
-        const refused = verdict.allowed
-          ? await milestoneRefusalNow(ctx.runId, ctx.tenantId)
-          : verdict.reason ?? "Governance stop";
-        if (refused === null) return null;
-        ctx.budgetStop.reason ??= refused;
+        if (!verdict.allowed) {
+          const reason = verdict.reason ?? "Governance stop";
+          if (verdict.details && "scopeStop" in verdict.details) ctx.scopeStop?.adopt(reason);
+          ctx.budgetStop.reason ??= reason;
+          return ctx.budgetStop.reason;
+        }
+        const milestone = await milestoneRefusalNow(ctx.runId, ctx.tenantId);
+        if (milestone === null) return null;
+        if (ctx.budgetStop.reason === null) Object.assign(ctx.budgetStop, { reason: milestone, cause: "milestone_evidence" });
         return ctx.budgetStop.reason;
       };
       const mine = ctx.budgetGate.tail.then(decide, decide);
@@ -448,15 +464,18 @@ function ensureDelegateToolRegistered(): void {
           ctx.totalCost.value += paidUsd;
           if (err && typeof err === "object") ctx.countedWorkerErrors.add(err);
           // A crashed worker must not leave its step RUNNING: it would hide from the loop stop's FAILED chain.
+          // A worker the global stop refused did not fail: PENDING keeps its checkpoint, and five refused workers do not
+          // read as a failure loop once the stop is released.
+          const message = (err instanceof Error ? err.message : String(err)).slice(0, 500);
           try {
             await prisma.runStep.update({
               where: workerKey,
               data: {
-                status: "FAILED",
-                error: (err instanceof Error ? err.message : String(err)).slice(0, 500),
+                ...(err instanceof ScopeStopError
+                  ? { status: "PENDING" as const, reasoning: `Stopped before its next call: ${message}`, error: null, startedAt: null, completedAt: null }
+                  : { status: "FAILED" as const, error: message, completedAt: new Date() }),
                 costUsd: priorRowCostUsd + paidUsd,
                 ...workerSpend.tokens(),
-                completedAt: new Date(),
               },
             });
           } catch (markErr) {
@@ -607,7 +626,13 @@ export async function processHierarchicalRun(opts: {
   // AJS-09 b: the same reasoning for milestones (MILESTONE_EVIDENCE_GATE, default OFF).
   const milestoneRefusal = await hierarchicalMilestoneRefusal({ runId, tenantId, steps: pipeline.steps });
   if (milestoneRefusal !== null) {
-    await refuse(milestoneRefusal);
+    if (!(await refuse(milestoneRefusal))) return;
+    await prisma.activityLog.create({
+      data: {
+        tenantId, actor: "system", action: "run.milestone_plan_refused", resource: "run", resourceId: runId,
+        details: { reason: milestoneRefusal },
+      },
+    });
     return;
   }
 
@@ -652,7 +677,8 @@ export async function processHierarchicalRun(opts: {
   const assertManager = opts.jobId ? createResumeGuard(async () =>
     !!(await prisma.runStep.findFirst({ where: managerKey, select: { id: true } })),
   ) : undefined;
-  const scopeStop = scopeStopEnabled() ? createScopeStopGuard(runId, tenantId) : undefined;
+  const budgetStop: DelegationContext["budgetStop"] = { reason: null };
+  const scopeStop = scopeStopEnabled() ? createScopeStopGuard(runId, tenantId, budgetStop) : undefined;
   const guardTurn = scopeStop ? async () => {
     await assertManager?.();
     await scopeStop.check();
@@ -678,13 +704,14 @@ export async function processHierarchicalRun(opts: {
     // Taban max(run.costUsd, tohum): sayaç yalnız artar, run.costUsd hiçbir yazımda düşmez.
     totalCost: { value: startingCost(resume) },
     countedWorkerErrors: new WeakSet(),
-    budgetStop: { reason: null },
+    budgetStop,
     runStop: { status: null },
     companyId: pipeline.companyId,
     managerStepId,
     managerStartedAt: claimedAt,
     continuedManager: !!continued,
     assertManager: guardTurn,
+    scopeStop,
     budgetGate: { tail: Promise.resolve() },
     resume,
   };
@@ -770,9 +797,10 @@ export async function processHierarchicalRun(opts: {
     }
     const outside = await stoppedFromOutside(runId, tenantId);
     // Refused by the stop while its fan-out cancelled the run: park like any cancelled run, never save a failure to replay.
-    // Before the first saved turn there is nothing to continue from: mark the row as a fresh start.
+    // Before any tool there is nothing to repeat: mark the row as a fresh start. After one, without a checkpoint, a
+    // resume is refused rather than repeating it.
     if (outside !== null && scopeStop?.refused()) {
-      await park(dispatch.kind === "start" && !managerCheckpoint);
+      await park(dispatch.kind === "start" && !managerCheckpoint && scopeStop.beforeAnyTool());
       return;
     }
     const message = err instanceof Error ? err.message : String(err);
@@ -825,7 +853,7 @@ export async function processHierarchicalRun(opts: {
         action: "run.hierarchical_failed",
         resource: "run",
         resourceId: runId,
-        details: { error: ctx.budgetStop.reason.slice(0, 500), cause: "job_budget" },
+        details: { error: ctx.budgetStop.reason.slice(0, 500), cause: ctx.budgetStop.cause ?? "job_budget" },
       },
     });
     return;

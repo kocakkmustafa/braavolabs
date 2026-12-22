@@ -12,7 +12,7 @@ vi.mock("../../../lib/logger", () => ({ logger: { debug: vi.fn(), info: vi.fn(),
 vi.mock("../../../services/push", () => ({ notifyTenantUsers: push }));
 
 type LogRow = { id: string; tenantId: string; action: string; resource: string; resourceId: string; actor: string; details: any; createdAt: Date };
-const db = vi.hoisted(() => ({ status: "RUNNING", steps: [] as unknown, log: [] as LogRow[], failLedger: false }));
+const db = vi.hoisted(() => ({ status: "RUNNING", steps: [] as unknown, log: [] as LogRow[], failLedger: 0, dispatch: { kind: "start" } as Record<string, unknown> }));
 const prismaMock = vi.hoisted(() => ({
   agent: { findUnique: vi.fn(), findMany: vi.fn() },
   run: { findFirst: vi.fn(), updateMany: vi.fn(), update: vi.fn() },
@@ -24,7 +24,7 @@ vi.mock("../../../lib/db", () => ({ prisma: prismaMock, tenantTx: (fn: (tx: unkn
 vi.mock("../hierarchical", () => ({
   buildManagerContext: () => "team",
   loadWorkers: async () => [],
-  recordManagerDispatch: async () => ({ kind: "start", id: "mgr-step", startedAt: new Date() }),
+  recordManagerDispatch: async () => ({ ...db.dispatch, id: "mgr-step", startedAt: new Date() }),
   resolveWorker: async () => ({ id: "w1", name: "Writer", systemPrompt: "w", tools: [], model: "m", companyId: "c1", autonomy: "BALANCED" }),
   trackDelegation: () => {},
   clearDelegationCounter: () => {},
@@ -48,7 +48,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   loop.mockReset().mockResolvedValue(done);
   push.mockResolvedValue(undefined);
-  Object.assign(db, { status: "RUNNING", steps: [], log: [], failLedger: false });
+  Object.assign(db, { status: "RUNNING", steps: [], log: [], failLedger: 0, dispatch: { kind: "start" } });
   process.env.GOVERNANCE_SCOPE_STOP = "true";
   prismaMock.agent.findUnique.mockResolvedValue({ id: "m1", companyId: "c1", name: "Mgr", systemPrompt: "m", tools: [], model: "m", autonomy: "BALANCED" });
   prismaMock.agent.findMany.mockResolvedValue([{ id: "m1", name: "Mgr", role: "manager" }]);
@@ -65,7 +65,7 @@ beforeEach(() => {
   prismaMock.activityLog.findFirst.mockResolvedValue(null);
   prismaMock.activityLog.create.mockImplementation(async ({ data }: any) => { db.log.push({ id: `l${db.log.length}`, createdAt: new Date(), ...data }); return data; });
   prismaMock.activityLog.findMany.mockImplementation(async ({ where }: any) => {
-    if (db.failLedger && where.OR) throw new Error("db down");
+    if (where.OR && db.failLedger-- > 0) throw new Error("db down");
     const actions = where.action.in ?? [where.action];
     return db.log.filter((r) => r.tenantId === where.tenantId && actions.includes(r.action) && (!where.resourceId || r.resourceId === where.resourceId)
       && (!where.OR || where.OR.some((k: any) => k.resource === r.resource && k.resourceId === r.resourceId)));
@@ -126,6 +126,59 @@ describe("ONY-05 b: global Stop on hierarchical turns", () => {
     expect(push).toHaveBeenCalledTimes(1);
   });
 
+  it("a manager that answers after its worker was refused is FAILED, not COMPLETED; the worker's row stays resumable", async () => {
+    loop.mockImplementation(async (c: LoopCfg) => {
+      if (!isManager(c)) { engage(); await c.govContext.assertResumeClaim!(); return done; }
+      // The real loop hands the refusal to the model as a tool error; this was the manager's last turn.
+      await getTool("delegate")!.handler({ agentId: "w1", task: "t" }).catch(() => {});
+      return done;
+    });
+    await start();
+    expect(finals()).toEqual([expect.objectContaining({ status: "FAILED", error: expect.stringContaining("Global stop is engaged") })]);
+    expect(db.log.find((r) => r.action === "run.hierarchical_failed")!.details.cause).toBe("scope_stop");
+    expect(prismaMock.runStep.update.mock.calls.map((c) => c[0].data.status)).toContain("PENDING");
+    expect(push).toHaveBeenCalledTimes(1);
+  });
+
+  it("met first by the delegation's governance check: the next turn is refused without a second report", async () => {
+    let answer: unknown;
+    loop.mockImplementation(async (c: LoopCfg) => {
+      engage();
+      answer = await getTool("delegate")!.handler({ agentId: "w1", task: "t" });
+      await c.govContext.assertResumeClaim!();
+      return done;
+    });
+    await start();
+    expect(answer).toEqual({ error: expect.stringContaining("Global stop is engaged") });
+    expect(finals()).toEqual([expect.objectContaining({ status: "FAILED" })]);
+    expect(refusals()).toHaveLength(1);
+    expect(push).toHaveBeenCalledTimes(1);
+  });
+
+  it("a refusal is final for this delivery, even if the stop is released meanwhile", async () => {
+    const results: string[] = [];
+    loop.mockImplementation(async (c: LoopCfg) => {
+      engage();
+      for (let i = 0; i < 2; i++) {
+        results.push(await c.govContext.assertResumeClaim!().then(() => "passed", () => "refused"));
+        db.log = db.log.filter((r) => r.id !== "latch-1");
+      }
+      return done;
+    });
+    await start();
+    expect(results).toEqual(["refused", "refused"]);
+    expect(finals()).toEqual([expect.objectContaining({ status: "FAILED" })]);
+  });
+
+  it("a saved final answer is closed without a check: no work is left to stop", async () => {
+    db.dispatch = { kind: "final", answer: "done", costUsd: 0, messages: [] };
+    engage();
+    await start();
+    expect(loop).not.toHaveBeenCalled();
+    expect(refusals()).toEqual([]);
+    expect(finals()).toEqual([expect.objectContaining({ status: "COMPLETED" })]);
+  });
+
   it("parallel calls meeting the latch together report it once", async () => {
     loop.mockImplementation(async (c: LoopCfg) => {
       engage();
@@ -163,11 +216,44 @@ describe("ONY-05 b: global Stop on hierarchical turns", () => {
     expect(parked).toMatchObject({ status: "PENDING", transcript: { beforeLocalStart: true } });
   });
 
-  it("an unreadable ledger refuses the run", async () => {
-    db.failLedger = true;
+  it("paused after a tool already ran: not marked as a fresh start, so that tool cannot be repeated", async () => {
+    loop.mockImplementation(async (c: LoopCfg) => {
+      await c.govContext.assertResumeClaim!(); // first model turn
+      await c.govContext.assertResumeClaim!(); // a tool that runs
+      engage();
+      await c.govContext.assertResumeClaim!().catch((e) => { db.status = "PAUSED"; throw e; });
+      return done;
+    });
+    await start();
+    expect(finals()).toEqual([]);
+    const parked = prismaMock.runStep.update.mock.calls.at(-1)![0].data;
+    expect(parked.status).toBe("PENDING");
+    expect(parked.transcript?.beforeLocalStart).toBeUndefined();
+  });
+
+  it("one failed ledger read is retried; an unreadable ledger refuses the run, audited and pushed", async () => {
+    db.failLedger = 1;
+    await start();
+    expect(finals()).toEqual([expect.objectContaining({ status: "COMPLETED" })]);
+    prismaMock.run.updateMany.mockClear();
+    loop.mockClear();
+    db.failLedger = 99;
     await start();
     expect(loop).not.toHaveBeenCalled();
     expect(finals()).toEqual([expect.objectContaining({ status: "FAILED", error: "Stop state could not be read" })]);
+    expect(refusals()).toHaveLength(1);
+    expect(push).toHaveBeenCalledTimes(1);
+  });
+
+  it("an unreadable run refuses the turn, audited", async () => {
+    loop.mockImplementation(async (c: LoopCfg) => {
+      prismaMock.run.findFirst.mockRejectedValueOnce(new Error("db down")).mockRejectedValueOnce(new Error("db down"));
+      await c.govContext.assertResumeClaim!();
+      return done;
+    });
+    await start();
+    expect(finals()).toEqual([expect.objectContaining({ status: "FAILED", error: "Stop state could not be read" })]);
+    expect(refusals()).toHaveLength(1);
   });
 
   it("flag OFF: an engaged latch is not read and the run completes", async () => {
@@ -188,6 +274,7 @@ describe("AJS-09 b: milestones in hierarchical runs", () => {
     await start(milestone);
     expect(loop).not.toHaveBeenCalled();
     expect(finals()).toEqual([expect.objectContaining({ status: "FAILED", error: expect.stringContaining("hierarchical") })]);
+    expect(db.log.filter((r) => r.action === "run.milestone_plan_refused")).toHaveLength(1);
     prismaMock.run.updateMany.mockClear();
     await start([]);
     expect(finals()).toEqual([expect.objectContaining({ status: "COMPLETED" })]);
@@ -212,6 +299,22 @@ describe("AJS-09 b: milestones in hierarchical runs", () => {
     expect(answer).toEqual({ error: expect.stringContaining("Delegation refused: Milestone evidence") });
     expect(prismaMock.runStep.create).not.toHaveBeenCalled();
     expect(finals()).toEqual([expect.objectContaining({ status: "FAILED" })]);
+  });
+
+  it("an unreadable plan before a delegation refuses it and fails the run", async () => {
+    loop.mockImplementation(async () => {
+      const read = prismaMock.run.findFirst.getMockImplementation()!;
+      prismaMock.run.findFirst.mockImplementation(async (q: any) => {
+        if (q.select && Object.keys(q.select).join() === "pipeline") throw new Error("db down");
+        return read(q);
+      });
+      await getTool("delegate")!.handler({ agentId: "w1", task: "t" });
+      return done;
+    });
+    await start([]);
+    expect(prismaMock.runStep.create).not.toHaveBeenCalled();
+    expect(finals()).toEqual([expect.objectContaining({ status: "FAILED", error: expect.stringContaining("could not read") })]);
+    expect(db.log.find((r) => r.action === "run.hierarchical_failed")!.details.cause).toBe("milestone_evidence");
   });
 
   it("flag OFF: a milestone changes nothing", async () => {

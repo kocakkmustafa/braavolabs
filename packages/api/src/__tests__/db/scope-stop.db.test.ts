@@ -233,6 +233,11 @@ d("global Stop and agent locks on a real Postgres (BRA-230 / ONY-05)", () => {
     expect(res.err?.message).toMatch(/scope_stop_engaged/);
     expect((await db.runStep.findUniqueOrThrow({ where: { id: step.id } })).status).toBe("FAILED");
     expect(notifyTenantUsers).toHaveBeenCalledTimes(1);
+    const audit = await db.activityLog.findFirstOrThrow({ where: { tenantId: A.tenantId, resourceId: failed, action: "governance.scope_stop" } });
+    expect(audit.details).toMatchObject({ source: "step_rerun", stepId: step.id, userId: authA().userId, pushed: false });
+    // The silent rerun audit does not use up that run's one push.
+    expect((await gate(failed, A.tenantId)).allowed).toBe(false);
+    expect(notifyTenantUsers).toHaveBeenCalledTimes(2);
 
     await call(release, { auth: authA(), body: { scope: "agent", id: writerAgent } }, A.tenantId);
     expect(await refusal(run)).toBeNull();
@@ -241,7 +246,9 @@ d("global Stop and agent locks on a real Postgres (BRA-230 / ONY-05)", () => {
     await call(engage, { auth: authA(), body: { scope: "agent", id: writerAgent } }, A.tenantId);
     const again = await seedRun(db, writerPipe, "RUNNING");
     expect((await gate(again, A.tenantId)).allowed).toBe(false);
-    expect(notifyTenantUsers).toHaveBeenCalledTimes(2);
+    expect(notifyTenantUsers).toHaveBeenCalledTimes(3);
+    expect((await gate(run, A.tenantId)).allowed).toBe(false);
+    expect(notifyTenantUsers).toHaveBeenCalledTimes(4);
   });
 
   it("authority: MEMBER is refused, a non-member ADMIN cannot reach a company or agent, another tenant's ids are not found, bad bodies are 400", async () => {

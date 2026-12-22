@@ -158,6 +158,8 @@ describe("processScheduledTick — global Stop or agent lock (ONY-05 b)", () => 
     expect(prismaMock.activityLog.create.mock.calls.at(-1)![0].data).toMatchObject({
       action: "pipeline.schedule.skip", details: { reason: "scope_stop", latchId: "latch-1" },
     });
+    // No hourly dedup: every refused tick is on record.
+    expect(redisMock.set.mock.calls.filter((c) => String(c[0]).startsWith("pipeline:tick-skip:"))).toEqual([]);
   });
 });
 

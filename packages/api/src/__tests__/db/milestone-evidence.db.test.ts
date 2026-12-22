@@ -18,6 +18,7 @@ d("AJS-09: milestone evidence gate on real Postgres", () => {
   let b: Seed;
   let gate: typeof import("../../modules/pipeline/milestone-evidence");
   let runWithTenant: typeof import("../../lib/tenant-context").runWithTenant;
+  let runWithoutTenant: typeof import("../../lib/tenant-context").runWithoutTenant;
   const steps = [
     { name: "design", agentRole: "pm", order: 0, config: { milestone: true } },
     { name: "build", agentRole: "dev", order: 1 },
@@ -29,7 +30,7 @@ d("AJS-09: milestone evidence gate on real Postgres", () => {
     a = await seedTenant(db, "ajs09a");
     b = await seedTenant(db, "ajs09b");
     gate = await import("../../modules/pipeline/milestone-evidence");
-    ({ runWithTenant } = await import("../../lib/tenant-context"));
+    ({ runWithTenant, runWithoutTenant } = await import("../../lib/tenant-context"));
   });
   afterAll(async () => {
     await dropTenants(db, [a.tenantId, b.tenantId]);
@@ -128,6 +129,25 @@ d("AJS-09: milestone evidence gate on real Postgres", () => {
     expect(await pinRows(runId)).toEqual([]);
     // Without milestones the same run is not concerned.
     expect(await pinAt(runId, [{ name: "a", order: 0 }])).toEqual({ proceed: true });
+  });
+
+  it("the worker's system scope pins and compares the same way, inside the run's tenant only", async () => {
+    const runId = await seedRun(db, a, "RUNNING");
+    const pin = (tenantId: string, plan: unknown[] = steps) =>
+      runWithoutTenant("test: pipeline worker", () => gate.pinMilestonePlan({ runId, tenantId, steps: plan }, gate.defaultMilestoneDeps, ON));
+    expect(await pin(a.tenantId)).toEqual({ proceed: true });
+    expect(await pin(a.tenantId)).toEqual({ proceed: true });
+    expect((await pin(a.tenantId, [...steps, { name: "x", order: 2 }])).proceed).toBe(false);
+    expect(await pinRows(runId)).toHaveLength(1);
+    expect(await runWithTenant(b.tenantId, () => gate.defaultMilestoneDeps.pinnedPlan(runId, b.tenantId, null))).toBeNull();
+  });
+
+  it("two pins that disagree are unreadable: nothing may proceed", async () => {
+    const { runId } = await setup();
+    await db.activityLog.create({
+      data: { tenantId: a.tenantId, actor: "system", action: "run.milestone_plan_pinned", resource: "run", resourceId: runId, details: { planSha256: "f".repeat(64) } },
+    });
+    expect((await pinAt(runId)).proceed).toBe(false);
   });
 
   it("a hierarchical run is refused once pinned, and allowed when neither pinned nor carrying a milestone", async () => {

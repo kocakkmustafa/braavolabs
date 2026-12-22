@@ -22,6 +22,9 @@
  * first step (pinMilestonePlan). A hierarchical manager delegates freely: no
  * delegation is bound to a plan step, so evidence cannot be enforced there and
  * hierarchicalMilestoneRefusal refuses such a run (like the step approval gate).
+ * Limits: a milestone removed BEFORE the flag was turned on leaves no trace, so let
+ * active runs finish before enabling it; a redelivered run whose steps are all
+ * done but which was never finalized is refused too when its plan changed.
  */
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -223,30 +226,33 @@ function inRunnerOrder(steps: unknown[]) {
     .sort((a, b) => a.order - b.order);
 }
 
-/** Pins this plan (or compares it with the pin). A plan without milestones is not pinned; once pinned, a removal still compares. */
+/**
+ * Compares this plan with the run's pin; with `pin`, pins it first. A plan without milestones is never pinned; once
+ * pinned, a removal still compares. Throws when the pin cannot be read.
+ */
 async function checkPlanPin(
   runId: string,
   tenantId: string,
   stored: ReturnType<typeof inRunnerOrder>,
   deps: Pick<MilestoneGateDeps, "pinnedPlan">,
+  pin: boolean,
 ): Promise<MilestoneGateResult> {
-  try {
-    const plan = milestonePlanSha256(stored.map((s) => s.def ?? null));
-    const hasMilestone = stored.some((s) => isMilestoneStep(s.def?.config));
-    const pinned = await deps.pinnedPlan(runId, tenantId, hasMilestone ? plan : null);
-    if (pinned === LATE_PIN) {
-      return deny("This run started before its milestones were recorded; later stages stay closed. Start a new run instead.");
-    }
-    if (pinned !== null && pinned !== plan) {
-      return deny("This pipeline changed while the run was in progress; later stages stay closed. Start a new run instead.");
-    }
-    return { proceed: true };
-  } catch {
-    return deny("Milestone check could not read this run's plan; nothing was run.");
+  const plan = milestonePlanSha256(stored.map((s) => s.def ?? null));
+  const hasMilestone = stored.some((s) => isMilestoneStep(s.def?.config));
+  const pinned = await deps.pinnedPlan(runId, tenantId, pin && hasMilestone ? plan : null);
+  if (pinned === LATE_PIN || (pinned === null && hasMilestone)) {
+    return deny("This run started before its milestones were recorded; later stages stay closed. Start a new run instead.");
   }
+  if (pinned !== null && pinned !== plan) {
+    return deny("This pipeline changed while the run was in progress; later stages stay closed. Start a new run instead.");
+  }
+  return { proceed: true };
 }
 
-/** Run start: pins the plan the runner is about to execute, before any step. OFF: reads and writes nothing. */
+/**
+ * Run start: pins the plan the runner is about to execute, before any step. OFF: reads and writes nothing.
+ * Throws when the pin cannot be read: no step ran yet, so the caller lets the queue retry the job.
+ */
 export async function pinMilestonePlan(
   input: { runId: string; tenantId: string; steps: unknown },
   deps: Pick<MilestoneGateDeps, "pinnedPlan"> = defaultMilestoneDeps,
@@ -254,12 +260,13 @@ export async function pinMilestonePlan(
 ): Promise<MilestoneGateResult> {
   if (!isMilestoneEvidenceGateEnabled(env)) return { proceed: true };
   if (!Array.isArray(input.steps)) return deny("Milestone check could not read this pipeline; nothing was run.");
-  return checkPlanPin(input.runId, input.tenantId, inRunnerOrder(input.steps), deps);
+  return checkPlanPin(input.runId, input.tenantId, inRunnerOrder(input.steps), deps, true);
 }
 
 /**
  * Why a hierarchical run must not (go on to) delegate, or null. Refused when its plan carries a milestone, and when the
  * run holds a pin: only a sequential plan with milestones is ever pinned, so the pipeline was switched mid-run.
+ * Throws when the pin cannot be read (run start: the queue retries; before a delegation: the caller refuses).
  */
 export async function hierarchicalMilestoneRefusal(
   input: { runId: string; tenantId: string; steps: unknown },
@@ -272,12 +279,8 @@ export async function hierarchicalMilestoneRefusal(
   if (steps.some((s) => isMilestoneStep((s as { config?: unknown } | null)?.config))) {
     return "Milestone evidence cannot be enforced in hierarchical pipelines; run refused.";
   }
-  try {
-    if ((await deps.pinnedPlan(input.runId, input.tenantId, null)) === null) return null;
-    return "This pipeline changed while the run was in progress; run refused. Start a new run instead.";
-  } catch {
-    return "Milestone check could not read this run's plan; run refused.";
-  }
+  if ((await deps.pinnedPlan(input.runId, input.tenantId, null)) === null) return null;
+  return "This pipeline changed while the run was in progress; run refused. Start a new run instead.";
 }
 
 export async function requireMilestoneEvidence(
@@ -296,8 +299,13 @@ export async function requireMilestoneEvidence(
   }
   // The runner pinned the whole plan at run start; any edit since (a milestone removed, moved or swapped for another step
   // at the same position) closes the later stages, so evidence can never attach to another step.
-  const pin = await checkPlanPin(input.runId, input.tenantId, stored, deps);
-  if (!pin.proceed) return pin;
+  // Compare only: this re-read plan may not be the one the runner is executing, so a step never creates the pin.
+  try {
+    const pin = await checkPlanPin(input.runId, input.tenantId, stored, deps, false);
+    if (!pin.proceed) return pin;
+  } catch {
+    return deny("Milestone check could not read this run's plan; nothing was run.");
+  }
   for (let i = 0; i < sorted.length; i++) {
     const s = sorted[i]!;
     if (s.order >= current.order || !isMilestoneStep(s.config)) continue;
