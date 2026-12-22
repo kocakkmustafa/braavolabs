@@ -37,11 +37,14 @@ const MAX_HOLDS_PER_TICK = 5_000;
 
 export type HoldSettlementResult = { tenants: number; settled: number; skipped: number; errors: number };
 
+/** Holds on a customer's own key: the company's, or a member's (EKP-03 c). */
+const CUSTOMER_PAYERS = ["tenant", "member"];
+
 /** True when this open hold may be closed at its worst case now. */
 export function staleTenantHold(row: Pick<SpendHold, "state" | "keySource" | "payer" | "createdAt" | "actual" | "closedAt">,
     now: number, graceMs = HOLD_SETTLEMENT_GRACE_MS): boolean {
   return row.state === "open" && row.actual === null && row.closedAt === null &&
-    row.keySource === "tenant" && row.payer === "tenant" &&
+    CUSTOMER_PAYERS.includes(row.keySource) && row.payer === row.keySource &&
     row.createdAt instanceof Date && now - row.createdAt.getTime() >= graceMs;
 }
 
@@ -56,7 +59,7 @@ export async function settleTenantHolds(tenantId: string, opts: { now?: number; 
     // Page through every stale hold (a permanently skipped one must not starve newer ones), bounded per tick.
     for (let cursor: { tenantId: string; callId: string } | undefined, seen = 0; seen < MAX_HOLDS_PER_TICK;) {
       const holds = await tenantTx(tx => tx.spendHold.findMany({
-        where: { tenantId, state: "open", keySource: "tenant", payer: "tenant", createdAt: { lte: cutoff } },
+        where: { tenantId, state: "open", OR: CUSTOMER_PAYERS.map(p => ({ keySource: p, payer: p })), createdAt: { lte: cutoff } },
         orderBy: [{ createdAt: "asc" }, { callId: "asc" }], take: HOLDS_PER_PAGE,
         ...(cursor ? { cursor: { tenantId_callId: cursor }, skip: 1 } : {}),
       }));
