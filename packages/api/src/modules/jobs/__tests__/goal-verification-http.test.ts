@@ -104,6 +104,20 @@ it("never confirms a review whose budget the server refuses, before or during th
   expect((await post(body)).json).toEqual({ result: null, refused: "budget-used" });
 }));
 
+it("does not return a record that expires or is withdrawn during the last budget check", () => setup(async ({ publishPass, post }) => {
+  const body = request(await publishPass());
+  const real = Date.now.bind(Date);
+  const clock = vi.spyOn(Date, "now");
+  try {
+    state.refusal.mockResolvedValueOnce(null).mockImplementationOnce(async () => { clock.mockImplementation(() => real() + 300_001); return null; });
+    expect((await post(body)).json).toEqual({ result: null, refused: "no-review" });
+    expect(state.refusal).toHaveBeenCalledTimes(2);
+  } finally { clock.mockRestore(); }
+  expect((await post(body)).json.result).toMatchObject({ verdict: "pass" }); // still valid at the real time
+  state.refusal.mockReset().mockResolvedValueOnce(null).mockImplementationOnce(async () => { await publish(state.directory, ["revoke", ...ids], "reviewer"); return null; });
+  expect((await post(body)).json).toEqual({ result: null, refused: "no-review" });
+}));
+
 it("refuses old clients, unreadable postures, another posture and a company the caller is not in", () => setup(async ({ publishPass, post }) => {
   const body = request(await publishPass());
   const { version: _v, budgetPosture: _p, ...v1 } = body;

@@ -42,24 +42,25 @@ jobsRouter.post("/goal-verification", planLimiter, async (req, res, next) => {
     const posture = readPosture(query.budgetPosture);
     if (!posture) throw new AppError(400, "Invalid budget posture");
     await requireMemberCompany(posture.companyId, req.auth!);
-    const review = async () => {
-      const row = await lookupGoal({ tenantId, userId }, query);
-      return { row, refused: row && await tenantTx(tx => budgetRefusal(tx, { tenantId, userId }, posture)) };
-    };
-    const first = await review();
-    const matched = !!first.row && !first.refused;
+    const lookup = () => lookupGoal({ tenantId, userId }, query);
+    const budget = () => tenantTx(tx => budgetRefusal(tx, { tenantId, userId }, posture));
+    const row = await lookup();
+    const refused = row && await budget();
+    const matched = !!row && !refused;
     await prisma.activityLog.create({
       data: {
         tenantId, actor: userId, action: "job.goal_verification_read", resource: "goal",
-        details: { goalId: query.goalId, revision: query.revision, matched, budgetCompanyId: posture.companyId, budgetRefused: first.refused },
+        details: { goalId: query.goalId, revision: query.revision, matched, budgetCompanyId: posture.companyId, budgetRefused: refused },
       },
     });
-    if (!matched) { res.json({ result: null, refused: first.refused ?? "no-review" }); return; }
+    if (!matched) { res.json({ result: null, refused: refused ?? "no-review" }); return; }
     // A withdrawal, replacement, expiry or new spend during the audit must win.
     await requireMemberCompany(posture.companyId, req.auth!);
-    const current = await review();
-    const same = !!current.row && !current.refused && JSON.stringify(current.row) === JSON.stringify(first.row);
-    res.json(same ? { result: current.row } : { result: null, refused: current.refused ?? "no-review" });
+    const refusedNow = await budget();
+    // The record is read last: it also checks the clock, so nothing expires or is withdrawn during the budget check.
+    const current = await lookup();
+    const same = !!current && !refusedNow && JSON.stringify(current) === JSON.stringify(row);
+    res.json(same ? { result: current } : { result: null, refused: refusedNow ?? "no-review" });
   } catch (err) { next(err); }
 });
 

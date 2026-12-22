@@ -21,7 +21,9 @@ had computed. Nobody compared it with anything. v2 checks it.
 - v1 requests get 400, v1 records are never read as valid. Nothing is upgraded.
 
 The review and the budget are checked twice, before and after the audit row
-(`job.goal_verification_read`), so a withdrawal or new spend in between wins.
+(`job.goal_verification_read`), so a withdrawal or new spend in between wins. The record
+is read once more after the last budget check, so one that expired or was withdrawn
+during that check is not returned.
 
 ## What the server compares (`goal-budget-check.ts`)
 
