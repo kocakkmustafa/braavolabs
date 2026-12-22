@@ -69,7 +69,9 @@ export async function lockReviewScope(tx: Tx, tenantId: string, s: ReviewScope, 
   // have completed, and this and every later step must not have run or be running.
   const history = await tx.runStep.findMany({ where: { runId, run: { tenantId } },
     select: { stepIndex: true, status: true } });
-  if (history.some(h => h.status === "RUNNING")) deny();
+  // A row left RUNNING by a crashed worker does not count once a retry completed that earlier step.
+  if (history.some(h => h.status === "RUNNING" && (h.stepIndex >= stepIndex ||
+      !history.some(o => o.stepIndex === h.stepIndex && o.status === "COMPLETED")))) deny();
   for (let i = 0; i < sorted.length; i++) {
     const done = history.some(h => h.stepIndex === i && h.status === "COMPLETED");
     if (i < stepIndex ? !done : done) deny();
@@ -136,7 +138,7 @@ export async function recordOrderedReview(tx: Tx, actor: Actor, raw: unknown, au
   await tx.activityLog.create({ data: { tenantId, actor: userId, resource: "run", resourceId: runId,
     action: "orderedReview." + (cmd.kind === "select" ? "selected" : cmd.decision),
     details: { ...audit, stepIndex, planVersion, actionHash, position } } });
-  return closed ? { closed } : { closed, position, challenge };
+  return closed ? { closed } : { closed, position, challenge, reviewer: orderedApprovers[position] };
 }
 
 const approvals = z.array(z.object({ userId: id, position: z.number().int(), decision: z.literal("APPROVED") }).passthrough());

@@ -57,8 +57,7 @@ export async function decideOrderedReview(actor: Actor, runId: string, raw: unkn
     const recorded = await recordOrderedReview(tx, actor,
       { ...scope, kind: "decide", position, challenge, envelope, decision: body.decision });
     if (!recorded.closed) {
-      const { orderedApprovers } = await lockReviewScope(tx, tenantId, scope, "waiting");
-      return { closed: false, start: false, from: "NEEDS_APPROVAL" as JobState, next: orderedApprovers[body.position + 1] };
+      return { closed: false, start: false, from: "NEEDS_APPROVAL" as JobState, next: recorded.reviewer };
     }
     if (body.decision === "REJECTED") {
       assertTransitioned(await transitionRun(tx, runId, "CANCELLED", {
@@ -83,7 +82,8 @@ export async function decideOrderedReview(actor: Actor, runId: string, raw: unkn
       await tenantTx(tx => revertRunAfterEnqueueFailure(tx, runId, tenantId, result.from)).catch(() => undefined);
     }
   }
-  return { decision: body.decision, closed: result.closed, resumed };
+  // resumeNeeded: approved, but the run could not be queued; /runs/:id/resume starts it.
+  return { decision: body.decision, closed: result.closed, resumed, resumeNeeded: result.start && !resumed };
 }
 
 export const orderedReviewRouter = Router();

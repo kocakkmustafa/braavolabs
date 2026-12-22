@@ -32,7 +32,7 @@ import {
   type ExactAction,
 } from "../approval/exact-action";
 import { grantClock } from "../approval/grant-clock";
-import { isOrderedReviewGateEnabled, passOrderedReview } from "./ordered-review-gate";
+import { isOrderedReviewGateEnabled, passOrderedReview, reviewedPlanUnchanged } from "./ordered-review-gate";
 
 /** Yalnız literal "true" kapıyı açar. */
 export function isStepApprovalGateEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -127,6 +127,9 @@ export async function requireStepApproval(input: StepGateInput): Promise<StepGat
   }
   if (input.runId.startsWith("pr16_")) {
     return { proceed: false, reason: "gate_unavailable", message: "Paired review cannot execute a step" };
+  }
+  if (isOrderedReviewGateEnabled() && !(await reviewedPlanUnchanged(input))) {
+    return { proceed: false, reason: "gate_unavailable", message: "The plan changed after an ordered review was issued; start a new run" };
   }
   if (!isStepApprovalGateEnabled() || !stepRequiresApproval(input.config)) {
     return { proceed: true, gated: false };

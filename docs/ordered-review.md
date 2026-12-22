@@ -29,5 +29,13 @@ removed when the review is spent. Activity actions: `orderedReview.selected`, `.
 - A review is good for one execution. If the step stops after the review was spent (crash, pause, handoff, a tool
   approval inside the step), re-entry is refused and a new run is needed.
 - A lapsed review is refused when the run is resumed; nothing sweeps it before that. `/stop` works at any time.
-- Changing the plan, the requester, a reviewer's membership or role while a review is open makes it unusable.
+- Once a run holds a review its plan is frozen: after an edit every further step of that run is refused. Changing the
+  requester or a reviewer's membership or role also makes an open review unusable. Start a new run.
+- Messages (steer, chat) queued before the signed step starts are set aside (`orderedReview.steeringSetAside`).
+  Steering sent while the step is already executing still reaches the agent and is not covered by the signatures.
+- The signatures bind the plan (step name, `agentRole`, config), not the agent's own prompt and tool list, the same as
+  the existing step approval. An agent edited after signing runs with its new definition. Decide this before turning
+  the flag on.
+- `/pause` then `/resume` during the signed step, with more than one worker slot, starts a second job that is refused
+  and marks the run FAILED while the first still finishes the step. The step does not run twice.
 - No phone or web screen uses the two routes yet.

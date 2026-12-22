@@ -51,6 +51,7 @@ async function settle(tx: Tx, { tenantId, runId, stepIndex, stepName, agentRole,
   if (row?.closed) {
     await consumeOrderedReview(tx, tenantId, scope, { name: stepName, agentRole, config });
     await releaseIssuedDeadline(tx, tenantId, runId, stepIndex, run.deadline);
+    await setAsideQueuedSteering(tx, tenantId, runId, stepIndex);
     return { kind: "consumed" };
   }
   const parked = await transitionRun(tx, runId, "NEEDS_APPROVAL", {
@@ -80,6 +81,14 @@ async function settle(tx: Tx, { tenantId, runId, stepIndex, stepName, agentRole,
   return { kind: "waiting", notify: orderedApprovers[0] };
 }
 
+/** Messages queued before the step starts were never shown to the reviewers, so they must not reach the signed step. */
+async function setAsideQueuedSteering(tx: Tx, tenantId: string, runId: string, stepIndex: number) {
+  const { count } = await tx.steeringMessage.updateMany({
+    where: { runId, run: { tenantId }, consumedAt: null }, data: { consumedAt: new Date() } });
+  if (count > 0) await tx.activityLog.create({ data: { tenantId, actor: "system", resource: "run", resourceId: runId,
+    action: "orderedReview.steeringSetAside", details: { stepIndex, count } } });
+}
+
 async function releaseIssuedDeadline(tx: Tx, tenantId: string, runId: string, stepIndex: number, deadline: Date | null) {
   if (!deadline) return;
   const issued = await tx.activityLog.findMany({
@@ -89,6 +98,24 @@ async function releaseIssuedDeadline(tx: Tx, tenantId: string, runId: string, st
     return d?.stepIndex === stepIndex && d.issuedDeadline === deadline.toISOString();
   });
   if (ours) await tx.run.updateMany({ where: { id: runId, tenantId, deadline }, data: { deadline: null } });
+}
+
+/**
+ * For a step that names no reviewers: once a run holds a review, its plan is
+ * frozen. Otherwise removing the reviewers, or moving the step, would run it unsigned.
+ */
+export async function reviewedPlanUnchanged({ tenantId, runId, stepIndex }: StepGateInput): Promise<boolean> {
+  try {
+    return await runWithTenant(tenantId, () => tenantTx(async tx => {
+      const reviews = await tx.orderedStepReview.findMany({ where: { tenantId, runId }, select: { stepIndex: true, actionHash: true } });
+      if (reviews.length === 0) return true;
+      const { scope } = await currentReviewScope(tx, tenantId, runId, stepIndex);
+      return reviews.every(r => r.stepIndex !== stepIndex && r.actionHash === scope.actionHash);
+    }));
+  } catch (err) {
+    if (err instanceof OrderedReviewUnavailable) return false;
+    throw err;
+  }
 }
 
 /** Called by the step gate before a step with named reviewers runs. */

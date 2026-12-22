@@ -205,6 +205,47 @@ d("ordered review in a real sequential run", () => {
     expect(ran).toEqual(["draft", "draft"]);
   }, 90_000);
 
+  it("freezes the plan once a review exists: removing the reviewers or moving the step never runs it unsigned", async () => {
+    const [draft, publish, report] = plan();
+    const bare = { ...publish, config: { tone: "plain" } };
+    const edit = (steps: object[]) => db.pipeline.updateMany({
+      where: { id: seed.pipelineId, company: { tenantId: seed.tenantId } }, data: { steps } });
+    for (const steps of [[draft, bare, report], [draft, { ...report, order: 1 }, { ...bare, order: 2 }]]) {
+      await setPlan();
+      const runId = await start();
+      await edit(steps);
+      await resume(runId);
+      expect((await run(runId)).status).toBe("FAILED");
+    }
+    // The same after the review was spent.
+    await setPlan();
+    const spent = await start();
+    await decide(first, spent);
+    await decide(second, spent);
+    await ended(spent, "COMPLETED");
+    expect(ran).toEqual(["draft", "draft", "draft", "publish", "report"]);
+    await db.runStep.deleteMany({ where: { runId: spent, stepIndex: { gte: 1 }, run: { tenantId: seed.tenantId } } });
+    await edit([draft, bare, report]);
+    await resume(spent);
+    expect((await run(spent)).status).toBe("FAILED");
+    expect(ran).toHaveLength(5);
+  }, 90_000);
+
+  it("sets queued messages aside before the signed step and ignores an earlier crashed attempt", async () => {
+    await setPlan([first]);
+    const runId = await start();
+    await db.orderedStepReview.deleteMany({ where: { tenantId: seed.tenantId, runId } });
+    const { agentId } = await db.runStep.findFirstOrThrow({ where: { runId, stepIndex: 0, run: { tenantId: seed.tenantId } } });
+    await db.runStep.create({ data: { runId, agentId, name: "draft", stepIndex: 0, status: "RUNNING", reasoning: "crashed" } });
+    await resume(runId);
+    expect((await run(runId)).status).toBe("WAITING_APPROVAL");
+    const message = await db.steeringMessage.create({ data: { runId, kind: "STEER", content: "publish something else" } });
+    expect((await decide(first, runId)).res.body).toMatchObject({ resumed: true, resumeNeeded: false });
+    await ended(runId, "COMPLETED");
+    expect((await db.steeringMessage.findFirstOrThrow({ where: { id: message.id, run: { tenantId: seed.tenantId } } })).consumedAt).not.toBeNull();
+    expect(await db.activityLog.count({ where: { tenantId: seed.tenantId, resourceId: runId, action: "orderedReview.steeringSetAside" } })).toBe(1);
+  }, 90_000);
+
   it("spends an approved review once, only for the reviewed step and current members", async () => {
     await setPlan([first]);
     const runId = await start();
