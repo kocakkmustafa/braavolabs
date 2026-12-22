@@ -34,7 +34,7 @@ BEGIN
     WHERE r.id = NEW.run_id AND r.tenant_id = NEW.tenant_id
       AND (r.status = 'PENDING' OR (r.status = 'WAITING_APPROVAL' AND left(r.id, 5) = 'pr16_')) -- paired review
       AND r.started_at IS NULL
-    FOR SHARE OF r; -- the run cannot start before this commits
+    FOR NO KEY UPDATE OF r; -- the run cannot start before this commits; a second consent waits here
   IF NOT FOUND THEN RAISE EXCEPTION 'invalid cost consent'; END IF;
   NEW.consented_at := clock_timestamp();
   RETURN NEW;
