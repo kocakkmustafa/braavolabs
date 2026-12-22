@@ -287,6 +287,9 @@ const envShape = z.object({
   // MAL-08: check who may put which model on an agent, and GET /companies/:id/models/options
   // (modules/company/model-authority.md). Default OFF; read from process.env per request.
   AGENT_MODEL_AUTHORITY: z.enum(["true", "false", ""]).optional(),
+  // AJS-03: push committed budget alerts to company admins (modules/spend-cap/scope-limits.md). Default OFF;
+  // read from process.env at start, declared here so a mistyped value stops the boot.
+  BUDGET_ALERT_DELIVERY: z.enum(["true", "false", ""]).optional(),
   // MAL-11: which company may use which models, as JSON (services/team-model-policy.md). Unset = no policy. Any other value that does not
   // parse, also an empty one, refuses every model call; the boot goes on so that the rest of the API stays up. Read from process.env per call.
   TEAM_MODEL_POLICIES: z.string().optional(),

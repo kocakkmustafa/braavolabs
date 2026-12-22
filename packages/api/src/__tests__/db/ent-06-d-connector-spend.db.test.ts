@@ -9,6 +9,7 @@
  *   C5  the way back copies the amount over once, however often it runs
  *   C6  a row that cannot be seen reads as "cap reached", never as nothing spent; the policy hides it from everyone else
  *   C7  a paid call may cost what is left of the cap, one open call per install (ENT-06 e)
+ *   C8  costs below one cent add up until the cap stops the next call; an unpriced install stays off after one
  */
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -74,10 +75,11 @@ describe.skipIf(!hasTestDb)("ENT-06 d connector spend table", () => {
   const call = () => tools.executeMcpTool(tenantId, slug, "read", {}) as Promise<{ error?: string }>;
   const listed = () => tools.listConnectorToolsForTenant(tenantId);
   const amounts = async (conn: Pick<PrismaClient, "$queryRaw"> = db) => {
-    const [row] = await conn.$queryRaw<{ old: string; now: string; version: string }[]>`
-      SELECT i.spend_usd::text AS old, s.spend_usd::text AS now, i.xmin::text AS version
+    const [row] = await conn.$queryRaw<{ old: Prisma.Decimal; now: Prisma.Decimal; version: string }[]>`
+      SELECT i.spend_usd AS old, s.spend_usd AS now, i.xmin::text AS version
       FROM tenant_connectors i JOIN tenant_connector_spend s ON s.installation_id = i.id WHERE i.id = ${installId}`;
-    return row;
+    // by value: the old column keeps two decimals, the new table six
+    return { ...row, old: Number(row.old), now: Number(row.now) };
   };
   /** For statements that touch every tenant's rows: both tables locked, everything checked inside and rolled back. */
   const rolledBack = async (fn: (tx: Prisma.TransactionClient) => Promise<void>) => {
@@ -115,9 +117,9 @@ describe.skipIf(!hasTestDb)("ENT-06 d connector spend table", () => {
     const before = await amounts();
     for (const [i, as] of [asWorker, asTenant, asWorker, asTenant].entries()) {
       expect((await as(call)).error).toBeUndefined();
-      const spent = (1.25 * (i + 1)).toFixed(2);
-      expect(await amounts()).toMatchObject({ now: spent, old: flag === "true" ? "0.00" : spent });
-      expect(await as(read)).toBe(Number(spent));
+      const spent = 1.25 * (i + 1);
+      expect(await amounts()).toMatchObject({ now: spent, old: flag === "true" ? 0 : spent });
+      expect(await as(read)).toBe(spent);
     }
     expect((await amounts()).version === before.version).toBe(flag === "true");
     for (const as of [asWorker, asTenant]) expect((await as(call)).error).toMatch(/spend cap/);
@@ -152,19 +154,19 @@ describe.skipIf(!hasTestDb)("ENT-06 d connector spend table", () => {
       return asWorker(() => store.addConnectorSpend(tenantId, installId, 0.25));
     };
     await Promise.all(Array.from({ length: 20 }, (_, i) => add(String(i % 2 === 0))));
-    expect(await amounts()).toMatchObject({ old: "2.50", now: "5.00" });
+    expect(await amounts()).toMatchObject({ old: 2.5, now: 5 });
     // turning the writer off again is safe: the readers stay on the total
     await add("false");
-    expect(await amounts()).toMatchObject({ old: "2.75", now: "5.25" });
+    expect(await amounts()).toMatchObject({ old: 2.75, now: 5.25 });
     expect(await asWorker(read)).toBe(5.25);
   });
 
   it("C5 the way back copies the amount over once, however often it runs", async () => {
     vi.stubEnv("CONNECTOR_SPEND_TABLE", "true");
-    await asWorker(() => store.addConnectorSpend(tenantId, installId, 2));
+    await asWorker(() => store.addConnectorSpend(tenantId, installId, 2.004));
     vi.stubEnv("CONNECTOR_SPEND_TABLE", "false");
     await asWorker(() => store.addConnectorSpend(tenantId, installId, 0.5));
-    expect(await amounts()).toMatchObject({ old: "0.50", now: "2.50" });
+    expect(await amounts()).toMatchObject({ old: 0.5, now: 2.504 });
     const statements = sql("scripts/connector-spend-copy-back.sql").split(";").map(s => s.trim()).filter(s => s && s !== "BEGIN" && s !== "COMMIT");
     expect(statements).toHaveLength(6);
     const check = statements.pop()!;
@@ -173,12 +175,12 @@ describe.skipIf(!hasTestDb)("ENT-06 d connector spend table", () => {
       expect(await different()).toBeGreaterThan(0n);
       for (let i = 0; i < 2; i++) {
         for (const s of statements) await tx.$executeRawUnsafe(s);
-        expect(await amounts(tx)).toMatchObject({ old: "2.50", now: "2.50" });
+        expect(await amounts(tx)).toMatchObject({ old: 2.5, now: 2.5 });
         expect(await different()).toBe(0n);
       }
       // the old release goes on from there
       await tx.tenantConnector.update({ where: { id: installId }, data: { spendUsd: { increment: 1 } } });
-      expect(await amounts(tx)).toMatchObject({ old: "3.50", now: "3.50" });
+      expect(await amounts(tx)).toMatchObject({ old: 3.5, now: 3.5 });
     });
   });
 
@@ -191,7 +193,7 @@ describe.skipIf(!hasTestDb)("ENT-06 d connector spend table", () => {
       vi.stubEnv("CONNECTOR_SPEND_TABLE", flag);
       await expect(store.addConnectorSpend(stranger, installId, 1)).rejects.toThrow();
     }
-    expect(await amounts()).toMatchObject({ old: "0.00", now: "0.00" });
+    expect(await amounts()).toMatchObject({ old: 0, now: 0 });
   });
 
   it.skipIf(!process.env.TEST_RUNTIME_DATABASE_URL)("C6 the table's policy itself hides the row, also from a query that names no tenant", async () => {
@@ -240,5 +242,40 @@ describe.skipIf(!hasTestDb)("ENT-06 d connector spend table", () => {
     expect(await tool.meta!.connector!.refresh()).toMatch(/spend cap of this connector is reached/);
     await db.tenantConnector.update({ where: { id: installId }, data: { spendCapUsd: null } });
     expect(await tool.meta!.connector!.refresh()).toMatch(/no longer has a spend cap/);
+  });
+
+  // six decimals in the table: with two, each of these costs was rounded to 0 and the cap was never reached
+  it("C8 costs below one cent add up and reach the cap", async () => {
+    vi.stubEnv("CONNECTOR_SPEND_TABLE", "true");
+    wire.mockResolvedValue({ content: [], meta: { costUsd: 0.004 } });
+    await db.tenantConnector.update({ where: { id: installId }, data: { spendCapUsd: 0.01 } });
+    for (const [as, now] of [[asWorker, 0.004], [asTenant, 0.008], [asWorker, 0.012]] as const) {
+      expect((await as(call)).error).toBeUndefined();
+      expect(await amounts()).toMatchObject({ old: 0, now });
+      expect(await as(read)).toBe(now);
+    }
+    for (const as of [asWorker, asTenant]) expect((await as(call)).error).toMatch(/spend cap/);
+    expect(wire).toHaveBeenCalledTimes(3);
+  });
+
+  // the cap column has whole cents: the cap is rounded down, never above what was spent
+  it.each([[0.004, 0], [1.006, 1]])("C8 an unpriced install that reports %d is capped at %d and neither offered nor called again", async (costUsd, cap) => {
+    vi.stubEnv("CONNECTOR_SPEND_TABLE", "true");
+    vi.stubEnv("MCP_SPEND_PARITY", "true");
+    wire.mockResolvedValue({ content: [], meta: { costUsd } });
+    await db.tenantConnector.update({ where: { id: installId }, data: { spendCapUsd: null } });
+    expect((await asWorker(call)).error).toBeUndefined();
+    expect(await amounts()).toMatchObject({ old: 0, now: costUsd });
+    const stored = (await db.tenantConnector.findUniqueOrThrow({ where: { id: installId } })).spendCapUsd;
+    expect(stored).not.toBeNull();
+    expect(Number(stored)).toBe(cap);
+    for (const as of [asWorker, asTenant]) {
+      expect(await as(listed)).toEqual([]);
+      expect((await as(call)).error).toMatch(/spend cap/);
+    }
+    // the cap holds also when the parity switch is turned off later
+    vi.stubEnv("MCP_SPEND_PARITY", "false");
+    for (const as of [asWorker, asTenant]) expect((await as(call)).error).toMatch(/has hit its per-tenant spend cap/);
+    expect(wire).toHaveBeenCalledTimes(1);
   });
 });

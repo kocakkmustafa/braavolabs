@@ -37,10 +37,10 @@ import { logger } from "../../lib/logger";
 import { runWithTenant, runWithoutTenant } from "../../lib/tenant-context";
 import { transitionRun } from "../run/transition";
 import { resumeAfterEscapeDenied } from "./escape-denied";
-import { isPermissionQuestion } from "./open-gate";
+import { endQuestions, isPermissionQuestion } from "./open-gate";
 import { grantClock } from "./grant-clock";
 import { expiryNotificationsEnabled } from "./expiry-notifications";
-import { notifyTenantUsers } from "../../services/push";
+import { notifyTenantUsers, notifyUser } from "../../services/push";
 import { closeLapsedReviews, isOrderedReviewGateEnabled } from "../pipeline/ordered-review-gate";
 import { enqueueRun } from "../pipeline/runner";
 import { revertRunAfterEnqueueFailure } from "../run/resume";
@@ -99,7 +99,7 @@ async function runApprovalExpiryImpl(): Promise<void> {
     });
     if (!stale.length) break;
     scanned += stale.length;
-    const notices: Array<{ tenantId: string; id: string }> = [];
+    const notices: Array<{ tenantId: string; id: string; to: string | null | undefined }> = [];
     for (const approval of stale) {
       // BRA-ADAY-7: the sweep above is system-scoped (it spans tenants), but every
       // per-approval write is tenant-scoped work — run it under the approval's own
@@ -116,12 +116,8 @@ async function runApprovalExpiryImpl(): Promise<void> {
         if (done) {
           rejected += 1;
           // The run its copy on the phone waits on ends with the question. Never throws.
-          if (isPermissionQuestion(approval)) {
-            const { permissionQuestion, withdrawPhoneQuestion } = await import("./site-permission-request");
-            const question = permissionQuestion(approval);
-            if (question && question !== "invalid") await runWithTenant(tenantId, () => withdrawPhoneQuestion(question));
-          }
-          if (expiryNotificationsEnabled()) notices.push({ tenantId, id: approval.id });
+          if (isPermissionQuestion(approval)) await runWithTenant(tenantId, () => endQuestions(tenantId, [approval]));
+          if (expiryNotificationsEnabled()) notices.push({ tenantId, id: approval.id, to: await askedPerson(approval) });
           // Escape denial commits before resume and has a separate audit transaction.
           // Preserve its failure signal without dropping the already committed notice.
           if (approval.type === "SANDBOX_ESCAPE") {
@@ -136,14 +132,16 @@ async function runApprovalExpiryImpl(): Promise<void> {
     }
 
     // Bound notification memory to one page. Only committed winners notify.
-    for (const { tenantId, id } of notices) {
+    for (const { tenantId, id, to } of notices) {
+      if (to === null) continue;
+      const notice: Parameters<typeof notifyUser>[2] = {
+        title: "Approval expired",
+        body: "The time to respond has passed.",
+        localized: { title: "push.expiryTitle", body: "push.expiryBody" },
+        data: { kind: "approval", id },
+      };
       try {
-        await runWithTenant(tenantId, () => notifyTenantUsers(tenantId, "approval", {
-          title: "Approval expired",
-          body: "The time to respond has passed.",
-          localized: { title: "push.expiryTitle", body: "push.expiryBody" },
-          data: { kind: "approval", id },
-        }));
+        await runWithTenant(tenantId, () => to ? notifyUser(to, "approval", notice) : notifyTenantUsers(tenantId, "approval", notice));
       } catch {
         logger.warn({ approvalId: id }, "Approval expiry notification failed");
       }
@@ -166,9 +164,21 @@ type StaleApproval = {
   runId: string;
   type: ApprovalType;
   tenantId: string | null;
-  run: { pipeline: { company: { id: string } } };
+  run: { pipeline: { company: { id: string; tenantId: string } } };
   metadata: unknown;
 };
+
+/**
+ * Who hears that it lapsed: undefined is the whole team. A site question is one
+ * person's matter, so only that person; null (nobody) when it cannot be read.
+ */
+async function askedPerson(approval: StaleApproval): Promise<string | null | undefined> {
+  if (!isPermissionQuestion(approval)) return undefined;
+  const { permissionQuestion } = await import("./site-permission-request");
+  const question = permissionQuestion(approval);
+  return question && question !== "invalid" && question.authority.tenantId === approval.run.pipeline.company.tenantId
+    ? question.authority.userId : null;
+}
 
 function logExpired(tx: Prisma.TransactionClient, approval: StaleApproval, tenantId: string, runCancelled: boolean) {
   return tx.activityLog.create({

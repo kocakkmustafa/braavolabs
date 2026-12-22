@@ -47,10 +47,20 @@ async function send(device: PushDevice, data: Challenge | { kind: "approval"; id
   }
 }
 
+/** Once per process: also gives the pairing routes their challenge sender. */
 export function configurePairedSender(transaction: AuthorityTransaction): PairedApprovalSource {
+  if (process.env.PAIRED_PRIVATE_PUSH === "true") configureDestinationChallenge(send);
+  return pairedSender(transaction);
+}
+
+/**
+ * The outbox that also wakes the phone (PAIRED_PRIVATE_PUSH). Claim inside this
+ * source's own `transaction`: the one push goes out after that commit, within the
+ * deadline above once its device is locked. It never fails the caller.
+ */
+export function pairedSender(transaction: AuthorityTransaction): PairedApprovalSource {
   const source = pairedOutbox(transaction);
   if (process.env.PAIRED_PRIVATE_PUSH !== "true") return source;
-  configureDestinationChallenge(send);
 
   // The durable claimedAt CAS + unique outbox insert IS the sole attempt.
   // Only its committing request can send. A crash after commit loses delivery

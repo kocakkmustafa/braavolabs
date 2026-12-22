@@ -7,6 +7,16 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
 
 ## [Unreleased]
 
+- **Signed provenance of a reviewed run** (MAL-12, BRA-502).
+  `GET /marketplace/templates/playbooks/:id/provenance` states from the platform's own
+  records that the run behind a playbook succeeded and was approved by someone who
+  neither started it, worked on it nor wrote its job, and signs that with the skill
+  registry's key. A run whose result no machine check confirmed (`UNVERIFIED`) can now
+  become a playbook when the stored tool facts show that it was no code job; it stays
+  `UNVERIFIED` everywhere and the signed statement says so. Behind `PLAYBOOK_CAPTURE` (OFF); 503 without a key. The run activity
+  list now shows ordered-review events by name. See
+  `packages/api/src/modules/templates/playbook-provenance.md`.
+
 - **Revision in the package policy preview (EK3-02, BRA-479).**
   `POST /export/:companyId/micro-app/policy` also returns `revision`: the
   authorization revision the verdict was read at, or `null` for a denial that
