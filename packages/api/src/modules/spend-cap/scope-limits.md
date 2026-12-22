@@ -37,6 +37,15 @@ AJS-03 b consumes schema batch #777 (`agents.monthly_budget_usd`,
   `authorizedScopeLimits` now takes `agentId` and returns `null` when either
   the project or the agent source is unauthorized. MAL-01 reads the agent
   limit only through this function, never the column.
+- **Compare-and-set (both setters, optional)**: a request may name the limit
+  the caller saw in `expectedMonthlyBudgetUsd` (number, or null = no limit). It
+  is compared on the row whose `updatedAt` guards the write; if the stored limit
+  differs, or does not parse, nothing is written and the answer is 409 with code
+  `BUDGET_CHANGED` and `{ monthlyBudgetUsd, limitReadable }`, the same body as
+  the company limit. Without the field nothing is compared, as before. The
+  other 409 (three lost races) carries no such code.
+- **Desktop**: the Approvals settings page sets and removes both limits (build
+  flag, OFF) and always names the limit it showed.
 
 ## Threshold alerts: send vs delivery (`alert-delivery.ts`)
 
@@ -62,9 +71,14 @@ AJS-03 b consumes schema batch #777 (`agents.monthly_budget_usd`,
   not double-claim. Backoff 60 s doubling to 15 min, at most 5 attempts.
   `accepted` means the push service accepted the ticket, not that a handset
   showed it. The recipient is rechecked right before the request inside the
-  push delivery transaction (no row lock on the user, membership or
-  preference: a demotion committing during the 5 s request can still receive
-  that one push). A recipient without a current device gets `retry` until
+  push delivery transaction, which then holds `FOR SHARE` locks on the user,
+  membership and preference rows: a demotion, a removal from the company or an
+  opt-out waits until the request (at most 5 s) is over. The locks are taken
+  with `SKIP LOCKED`: while one of the rows is being changed nothing is sent and
+  nothing waits; the alert is tried again later. The run is not locked, its
+  heartbeat must not wait. Left open: a person WITHOUT a preference row has
+  nothing to lock, so a first opt-out made during the request can still receive
+  that one push. A recipient without a current device gets `retry` until
   `abandoned` (5 attempts). Turning the flag on delivers the last 7 days once.
 
 ## Existing data and side effects
@@ -77,16 +91,14 @@ AJS-03 b consumes schema batch #777 (`agents.monthly_budget_usd`,
   and record apart: governed calls then refuse until the admin sets it again.
 - The setter bumps `Pipeline.updatedAt` like every pipeline write, so a run
   started before a budget change shows its step graph as "unavailable".
-- `BUDGET_ALERT_DELIVERY` is read from `process.env` like `JOB_ALERTS_ENABLED`
-  and is not in `config/env.ts` or `.env.example` yet.
+- `BUDGET_ALERT_DELIVERY` is declared in `config/env.ts` (`true`, `false` or
+  empty; anything else stops the start) and in `.env.example` (`false`).
 
 ## Remaining (not done here)
 
 1. The phone's raise-limit or terminate approval on a stop (MAL-04).
 2. Real user readback (U): a real phone receiving a real alert.
 3. Web and phone UI for the project and agent budget setters.
-4. Row locks (`FOR SHARE` on user, membership, preference) during the push, as
-   the job alert does; needs raw SQL on the shared allowlist.
 
 Pre-existing `budget.alert.delivery` activity rows (only written while
 `BUDGET_ALERT_DELIVERY` was on; it has never been on in production) are no

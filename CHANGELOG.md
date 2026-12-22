@@ -7,6 +7,13 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
 
 ## [Unreleased]
 
+- **Project and agent budget: compare-and-set, locks during the alert push**
+  (AJS-03, BRA-233). `PATCH /pipelines/:id/budget` and `PATCH /agents/:id/budget`
+  accept the optional `expectedMonthlyBudgetUsd`; a limit changed meanwhile is a
+  409 `BUDGET_CHANGED` with the current one. The budget alert push holds the
+  recipient's user, membership and preference rows while it sends.
+  `BUDGET_ALERT_DELIVERY` is declared in the environment schema and stays OFF.
+
 - **Community skill registry** (`/api/v1/skills`, branch `feat/skill-registry`).
   Publishers release SKILL.md packages from a GitHub tag (proved with a
   `.braavo-publisher` file); the registry builds a canonical, size-limited text
