@@ -6,7 +6,8 @@ import { runWithTenant } from "../../lib/tenant-context";
 import { notifyUser } from "../../services/push";
 import { DEFAULT_GRANT_TTL_MS } from "../approval/exact-action";
 import { isJobStateDualWriteEnabled, transitionRun } from "../run/transition";
-import { consumeOrderedReview, deny, OrderedReviewUnavailable, recordOrderedReview, reviewHash,
+import { consumeOrderedReview, deny, lockReviewScope, OrderedReviewUnavailable, planSteps, recordOrderedReview,
+  requireIssuedInputs, reviewHash, sameStep,
   type ReviewScope } from "./ordered-review";
 import type { StepGateInput, StepGateResult } from "./step-approval";
 
@@ -63,10 +64,12 @@ async function settle(tx: Tx, { tenantId, runId, stepIndex, stepName, agentRole,
     if (!now || now.status === "RUNNING") deny();
     return { kind: "waiting" };
   }
-  // An open review survives a pause or a plain resume; only a lapsed one is refused.
+  // An open review survives a pause or a plain resume; one that can no longer be signed is refused.
   if (row) {
-    const [live] = await tx.run.findMany({ where: { id: runId, tenantId, deadline: { gt: new Date() } }, select: { id: true } });
-    if (!live || row.actionHash !== scope.actionHash || row.planVersion !== scope.planVersion) deny();
+    const { inputs, memberships } = await lockReviewScope(tx, tenantId, scope, "waiting");
+    if (row.actionHash !== scope.actionHash || row.planVersion !== scope.planVersion ||
+        memberships.join() !== row.memberships.join()) deny();
+    await requireIssuedInputs(tx, tenantId, scope, inputs);
     return { kind: "waiting" };
   }
   const { orderedApprovers } = z.object({ orderedApprovers: z.array(z.string()).min(1) }).parse(config);
@@ -81,7 +84,7 @@ async function settle(tx: Tx, { tenantId, runId, stepIndex, stepName, agentRole,
   return { kind: "waiting", notify: orderedApprovers[0] };
 }
 
-/** Messages queued before the step starts were never shown to the reviewers, so they must not reach the signed step. */
+/** Messages and answers queued before the step starts were never shown to the reviewers, so they must not reach the signed step. */
 async function setAsideQueuedSteering(tx: Tx, tenantId: string, runId: string, stepIndex: number) {
   const { count } = await tx.steeringMessage.updateMany({
     where: { runId, run: { tenantId }, consumedAt: null }, data: { consumedAt: new Date() } });
@@ -104,16 +107,21 @@ async function releaseIssuedDeadline(tx: Tx, tenantId: string, runId: string, st
  * For a step that names no reviewers: once a run holds a review, its plan is
  * frozen. Otherwise removing the reviewers, or moving the step, would run it unsigned.
  */
-export async function reviewedPlanUnchanged({ tenantId, runId, stepIndex }: StepGateInput): Promise<boolean> {
+export async function reviewedPlanUnchanged({ tenantId, runId, stepIndex, stepName, agentRole, config }: StepGateInput): Promise<boolean> {
   try {
     return await runWithTenant(tenantId, () => tenantTx(async tx => {
       const reviews = await tx.orderedStepReview.findMany({ where: { tenantId, runId }, select: { stepIndex: true, actionHash: true } });
       if (reviews.length === 0) return true;
-      const { scope } = await currentReviewScope(tx, tenantId, runId, stepIndex);
-      return reviews.every(r => r.stepIndex !== stepIndex && r.actionHash === scope.actionHash);
+      const run = await tx.run.findFirst({ where: { id: runId, tenantId }, select: { pipeline: { select: { steps: true } } } });
+      if (!run) return false;
+      // The caller's copy counts too: the plan may have been edited, loaded and restored.
+      const stored = planSteps(run.pipeline.steps)[stepIndex];
+      const actionHash = reviewHash(run.pipeline.steps);
+      return !!stored && sameStep({ name: stepName, agentRole, config }, stored) &&
+        reviews.every(r => r.stepIndex !== stepIndex && r.actionHash === actionHash);
     }));
   } catch (err) {
-    if (err instanceof OrderedReviewUnavailable) return false;
+    if (err instanceof z.ZodError) return false;
     throw err;
   }
 }

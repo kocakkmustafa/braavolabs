@@ -9,7 +9,7 @@ import { hasOpenApproval } from "../approval/exact-action";
 import type { JobState } from "../run/job-state";
 import { assertTransitioned, resumeToRunning, revertRunAfterEnqueueFailure } from "../run/resume";
 import { transitionRun } from "../run/transition";
-import { deny, lockReviewScope, OrderedReviewUnavailable, recordOrderedReview } from "./ordered-review";
+import { deny, lockReviewScope, OrderedReviewUnavailable, recordOrderedReview, requireIssuedInputs } from "./ordered-review";
 import { currentReviewScope, isOrderedReviewGateEnabled, notifyReviewer } from "./ordered-review-gate";
 import { lockSignerKey, orderedSigningFields } from "./ordered-review-signer";
 import { enqueueRun } from "./runner";
@@ -34,6 +34,7 @@ export async function readOrderedReview({ tenantId, userId }: Actor, runId: stri
     if (!row || row.closed) deny();
     const s = await lockReviewScope(tx, tenantId, scope, "waiting");
     if (s.orderedApprovers[row.position] !== userId || row.actionHash !== scope.actionHash) deny();
+    await requireIssuedInputs(tx, tenantId, scope, s.inputs);
     const signer = await lockSignerKey(tx, { tenantId, userId }, key.deviceId, key.keyId);
     if (!signer) throw new AppError(409, "An enrolled phone key is required to sign this review");
     const fields = (d: "APPROVED" | "REJECTED") => orderedSigningFields({ tenantId, userId, runId, stepIndex: scope.stepIndex,

@@ -35,6 +35,24 @@ export function reviewHash(plan: unknown) {
 
 export type ReviewScope = z.infer<typeof scope>;
 
+/** The plan in execution order, as the runner numbers it. */
+export function planSteps(plan: unknown) {
+  return steps.parse(plan).map((step, i) => ({ ...step, order: step.order ?? i })).sort((a, b) => a.order - b.order);
+}
+
+export function sameStep(a: { name: string; agentRole: string; config?: unknown }, b: typeof a) {
+  const fields = (s: typeof a) => canonicalize({ name: s.name, agentRole: s.agentRole, config: s.config ?? null });
+  return fields(a) === fields(b);
+}
+
+/** Refuses when an earlier step was rolled back, rerun or edited after the review was issued: the signed step would get other input. */
+export async function requireIssuedInputs(tx: Tx, tenantId: string, { runId, stepIndex }: ReviewScope, inputs: string) {
+  const issued = (await tx.activityLog.findMany({
+    where: { tenantId, resource: "run", resourceId: runId, action: "orderedReview.selected" }, select: { details: true },
+  })).map(({ details }) => details as { stepIndex?: unknown; inputs?: unknown } | null).filter(d => d?.stepIndex === stepIndex);
+  if (issued.length !== 1 || issued[0]?.inputs !== inputs) deny();
+}
+
 /**
  * Locks the run and re-proves the whole review scope: current plan, original
  * requester, recorded step cursor, every named member and the deadline on the
@@ -61,14 +79,13 @@ export async function lockReviewScope(tx: Tx, tenantId: string, s: ReviewScope, 
     select: { actor: true, action: true }, take: 2,
   });
   if (origins.length !== 1 || origins[0].action !== "run.start" || origins[0].actor !== run.owner) deny();
-  const sorted = steps.parse(run.steps).map((step, i) => ({ ...step, order: step.order ?? i }))
-    .sort((a, b) => a.order - b.order);
+  const sorted = planSteps(run.steps);
   const step = sorted[stepIndex];
   if (!step || new Set(sorted.map(s => s.order)).size !== sorted.length) deny();
   // Trusted cursor: resume_cursor alone is not proof. Every earlier step must
   // have completed, and this and every later step must not have run or be running.
   const history = await tx.runStep.findMany({ where: { runId, run: { tenantId } },
-    select: { stepIndex: true, status: true } });
+    select: { id: true, stepIndex: true, status: true, output: true }, orderBy: { id: "asc" } });
   // A row left RUNNING by a crashed worker does not count once a retry completed that earlier step.
   if (history.some(h => h.status === "RUNNING" && (h.stepIndex >= stepIndex ||
       !history.some(o => o.stepIndex === h.stepIndex && o.status === "COMPLETED")))) deny();
@@ -77,6 +94,7 @@ export async function lockReviewScope(tx: Tx, tenantId: string, s: ReviewScope, 
     if (i < stepIndex ? !done : done) deny();
   }
   if (history.some(h => h.stepIndex < 0 || h.stepIndex >= sorted.length)) deny();
+  const inputs = createHash("sha256").update(JSON.stringify(history.filter(h => h.stepIndex < stepIndex))).digest("hex");
   const { orderedApprovers } = z.object({ orderedApprovers: z.array(id).min(1).max(32) }).parse(step.config);
   const users = [run.owner, ...orderedApprovers];
   if (new Set(users).size !== users.length) deny();
@@ -98,7 +116,7 @@ export async function lockReviewScope(tx: Tx, tenantId: string, s: ReviewScope, 
     SELECT clock_timestamp() AS now FROM runs WHERE id = ${runId} AND tenant_id = ${tenantId}
       AND deadline > (clock_timestamp() AT TIME ZONE 'UTC')`;
   if (!clock || !run.deadline) deny();
-  return { owner: run.owner, deadline: run.deadline, step, orderedApprovers, memberships, now: clock.now };
+  return { owner: run.owner, deadline: run.deadline, step, orderedApprovers, memberships, inputs, now: clock.now };
 }
 
 /** `audit` adds server-written facts to the activity record, never authority. */
@@ -107,7 +125,7 @@ export async function recordOrderedReview(tx: Tx, actor: Actor, raw: unknown, au
   const { tenantId, userId } = actor;
   const { companyId, runId, stepIndex, planVersion, actionHash } = cmd;
   const key = { tenantId, runId, stepIndex };
-  const { owner, deadline, orderedApprovers, memberships, now } =
+  const { owner, deadline, orderedApprovers, memberships, inputs, now } =
     await lockReviewScope(tx, tenantId, { companyId, runId, stepIndex, planVersion, actionHash }, "waiting");
   const challenge = randomUUID();
   let closed = false;
@@ -117,6 +135,7 @@ export async function recordOrderedReview(tx: Tx, actor: Actor, raw: unknown, au
     await tx.orderedStepReview.create({ data: { ...key, planVersion, companyId, actionHash,
       ownerId: owner, memberships, challenge } });
   } else {
+    await requireIssuedInputs(tx, tenantId, cmd, inputs);
     const row = await tx.orderedStepReview.findFirst({ where: { ...key, planVersion, companyId,
       actionHash, ownerId: owner, memberships: { equals: memberships }, closed: false,
       position: cmd.position, challenge: cmd.challenge } });
@@ -137,7 +156,7 @@ export async function recordOrderedReview(tx: Tx, actor: Actor, raw: unknown, au
   }
   await tx.activityLog.create({ data: { tenantId, actor: userId, resource: "run", resourceId: runId,
     action: "orderedReview." + (cmd.kind === "select" ? "selected" : cmd.decision),
-    details: { ...audit, stepIndex, planVersion, actionHash, position } } });
+    details: { ...audit, stepIndex, planVersion, actionHash, position, inputs } } });
   return closed ? { closed } : { closed, position, challenge, reviewer: orderedApprovers[position] };
 }
 
@@ -151,9 +170,10 @@ const approvals = z.array(z.object({ userId: id, position: z.number().int(), dec
 export async function consumeOrderedReview(tx: Tx, tenantId: string, s: ReviewScope,
   executing: { name: string; agentRole: string; config: unknown }): Promise<void> {
   const { companyId, runId, stepIndex, planVersion, actionHash } = s;
-  const { owner, step, orderedApprovers, memberships, now } = await lockReviewScope(tx, tenantId, s, "running");
+  const { owner, step, orderedApprovers, memberships, inputs, now } = await lockReviewScope(tx, tenantId, s, "running");
   // The caller holds its own copy of the plan: it must be the step that was reviewed.
-  if (canonicalize(executing) !== canonicalize({ name: step.name, agentRole: step.agentRole, config: step.config })) deny();
+  if (!sameStep(executing, step)) deny();
+  await requireIssuedInputs(tx, tenantId, s, inputs);
   const row = await tx.orderedStepReview.findFirst({ where: { tenantId, runId, stepIndex, planVersion, companyId,
     actionHash, ownerId: owner, memberships: { equals: memberships }, closed: true, position: orderedApprovers.length } });
   const signed = approvals.safeParse(row?.decisions);

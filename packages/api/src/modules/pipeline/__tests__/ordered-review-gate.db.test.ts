@@ -32,6 +32,7 @@ d("ordered review in a real sequential run", () => {
   let queue: typeof import("../../../lib/queue");
   let runWithTenant: typeof import("../../../lib/tenant-context").runWithTenant;
   let passOrderedReview: typeof import("../ordered-review-gate").passOrderedReview;
+  let requireStepApproval: typeof import("../step-approval").requireStepApproval;
   const owner = randomUUID(), first = randomUUID(), second = randomUUID();
   const keys = new Map<string, Enrolled>();
   let ran: string[], prompts: string[];
@@ -63,6 +64,7 @@ d("ordered review in a real sequential run", () => {
     runner = await import("../runner");
     queue = await import("../../../lib/queue");
     ({ passOrderedReview } = await import("../ordered-review-gate"));
+    ({ requireStepApproval } = await import("../step-approval"));
     const { orderedReviewRouter } = await import("../ordered-review-router");
     const { errorHandler } = await import("../../../middleware/error");
     const app = express();
@@ -91,6 +93,10 @@ d("ordered review in a real sequential run", () => {
     ran = [];
     prompts = [];
     push.mockClear();
+    // The routes allow 30 calls a minute per user; every case starts fresh.
+    const { redis } = await import("../../../lib/redis");
+    const counters = await redis.keys("rl:ordered-review*");
+    if (counters.length > 0) await redis.del(...counters);
     await setPlan();
     loop.mockReset().mockImplementation(async (p: { userMessage: string; govContext: { runStepId: string } }) => {
       const row = await db.runStep.findFirstOrThrow({ where: { id: p.govContext.runStepId, run: { tenantId: seed.tenantId } } });
@@ -133,6 +139,11 @@ d("ordered review in a real sequential run", () => {
     const envelope = { protocol: "braavo.signed-approval", version: 1, algorithm: "ES256", payload, signature };
     const body = { stepIndex: card.stepIndex, position: card.position, challenge: card.challenge, decision, envelope };
     return { body, res: await http(user, `/${runId}/decide`, body) };
+  }
+  /** Takes the issued review away again, so the next resume issues a new one. */
+  async function unissue(runId: string) {
+    await db.orderedStepReview.deleteMany({ where: { tenantId: seed.tenantId, runId } });
+    await db.activityLog.deleteMany({ where: { tenantId: seed.tenantId, resourceId: runId, action: "orderedReview.selected" } });
   }
   const ended = (runId: string, status: string) =>
     vi.waitFor(async () => expect((await run(runId)).status).toBe(status), { timeout: 30_000, interval: 100 });
@@ -224,17 +235,50 @@ d("ordered review in a real sequential run", () => {
     await decide(second, spent);
     await ended(spent, "COMPLETED");
     expect(ran).toEqual(["draft", "draft", "draft", "publish", "report"]);
-    await db.runStep.deleteMany({ where: { runId: spent, stepIndex: { gte: 1 }, run: { tenantId: seed.tenantId } } });
+    // A later step, first with only the job's own copy differing, then with the stored plan edited.
+    const later = { tenantId: seed.tenantId, runId: spent, stepIndex: 2, stepName: "report", agentRole: "writer" };
+    expect((await requireStepApproval(later)).proceed).toBe(true);
+    await setRun(spent, { ownerUserId: null });
+    expect((await requireStepApproval(later)).proceed).toBe(true); // an owner change is not a plan change
+    await setRun(spent, { ownerUserId: owner });
+    expect((await requireStepApproval({ ...later, config: { tone: "plain" } })).proceed).toBe(false);
     await edit([draft, bare, report]);
+    await db.runStep.deleteMany({ where: { runId: spent, stepIndex: 2, run: { tenantId: seed.tenantId } } });
+    await resume(spent);
+    expect((await run(spent)).status).toBe("FAILED");
+    await db.runStep.deleteMany({ where: { runId: spent, stepIndex: 1, run: { tenantId: seed.tenantId } } });
     await resume(spent);
     expect((await run(spent)).status).toBe("FAILED");
     expect(ran).toHaveLength(5);
   }, 90_000);
 
+  it("a signature does not survive a rerun or edit of the step before it", async () => {
+    const runId = await start();
+    await decide(first, runId);
+    const { body: card } = await read(second, runId);
+    const prior = await db.runStep.findFirstOrThrow({ where: { runId, stepIndex: 0, run: { tenantId: seed.tenantId } } });
+    const change = (data: object) => db.runStep.updateMany({ where: { id: prior.id, run: { tenantId: seed.tenantId } }, data });
+    await change({ output: "other text" });
+    expect((await read(second, runId)).status).toBe(404);
+    await change({ output: prior.output });
+    expect((await read(second, runId)).body).toEqual(card);
+    await decide(second, runId);
+    await ended(runId, "COMPLETED");
+
+    const again = await start();
+    await decide(first, again);
+    const old = await db.runStep.findFirstOrThrow({ where: { runId: again, stepIndex: 0, run: { tenantId: seed.tenantId } } });
+    await db.runStep.updateMany({ where: { id: old.id, run: { tenantId: seed.tenantId } }, data: { status: "RUNNING" } });
+    await resume(again); // reruns the draft, then meets the old review
+    expect(ran).toEqual(["draft", "publish", "report", "draft", "draft"]);
+    expect((await read(second, again)).status).toBe(404);
+    expect((await run(again)).status).toBe("FAILED");
+  }, 90_000);
+
   it("sets queued messages aside before the signed step and ignores an earlier crashed attempt", async () => {
     await setPlan([first]);
     const runId = await start();
-    await db.orderedStepReview.deleteMany({ where: { tenantId: seed.tenantId, runId } });
+    await unissue(runId);
     const { agentId } = await db.runStep.findFirstOrThrow({ where: { runId, stepIndex: 0, run: { tenantId: seed.tenantId } } });
     await db.runStep.create({ data: { runId, agentId, name: "draft", stepIndex: 0, status: "RUNNING", reasoning: "crashed" } });
     await resume(runId);
@@ -273,8 +317,7 @@ d("ordered review in a real sequential run", () => {
   it("keeps a run deadline that was already set", async () => {
     const runId = await start();
     const deadline = new Date(Date.now() + 3600_000);
-    await db.orderedStepReview.deleteMany({ where: { tenantId: seed.tenantId, runId } });
-    await db.activityLog.deleteMany({ where: { tenantId: seed.tenantId, resourceId: runId, action: "orderedReview.selected" } });
+    await unissue(runId);
     await setRun(runId, { deadline });
     await resume(runId);
     expect((await run(runId)).deadline).toEqual(deadline);
