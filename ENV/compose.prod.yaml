@@ -204,7 +204,7 @@ services:
       GOOGLE_PURCHASE_LINEAGE_ENABLED: ${GOOGLE_PURCHASE_LINEAGE_ENABLED:-false}
       # Server feature flags. Each is read at call time and only the literal
       # "true" turns it on; every one stays OFF until the host .env sets it.
-      # (The API runs its queue workers in-process; there is no separate worker service.)
+      # (The API runs its queue workers in-process unless the optional worker service is on.)
       EXACT_ACTION_APPROVAL: ${EXACT_ACTION_APPROVAL:-false}
       STEP_APPROVAL_GATE: ${STEP_APPROVAL_GATE:-false}
       # Provision on all API replicas before enabling issuance. Retain for logout.
@@ -225,6 +225,83 @@ services:
       # setting either in the host .env.
       TRIGGER_ORIGIN_GATE: ${TRIGGER_ORIGIN_GATE:-false}
       SOURCE_INTAKE_AUTH: ${SOURCE_INTAKE_AUTH:-false}
+      # Product switches, all OFF. Each needs its own activation step (migration, role grants,
+      # keys) before the host .env sets it. Names repeated in the worker block below must have the
+      # same value on api and worker. Not passed on purpose: the outbound gates named below,
+      # WORKTREE_PLAN_ENABLED, EXTERNAL_ALLOW_INSECURE_HTTP (local development only) and
+      # TEAM_MODEL_POLICIES (an empty value refuses every model call, so it has no safe default).
+      # Runs, budgets and schedules
+      AGENT_QUESTION_LIMIT: ${AGENT_QUESTION_LIMIT:-false}
+      AGENT_QUOTA_ENABLED: ${AGENT_QUOTA_ENABLED:-false}
+      BUDGET_ALERT_DELIVERY: ${BUDGET_ALERT_DELIVERY:-false}
+      GOVERNANCE_SCOPE_STOP: ${GOVERNANCE_SCOPE_STOP:-false}
+      JOB_ALERTS_ENABLED: ${JOB_ALERTS_ENABLED:-false}
+      MILESTONE_EVIDENCE_GATE: ${MILESTONE_EVIDENCE_GATE:-false}
+      PLAYBOOK_CAPTURE: ${PLAYBOOK_CAPTURE:-false}
+      PROVIDER_SPEND_CAP: ${PROVIDER_SPEND_CAP:-false}
+      RUN_BUDGET_SOURCE: ${RUN_BUDGET_SOURCE:-false}
+      RUN_COST_ATTRIBUTION: ${RUN_COST_ATTRIBUTION:-false}
+      RUN_COST_CONSENT: ${RUN_COST_CONSENT:-false}
+      RUN_LOOP_BUDGET: ${RUN_LOOP_BUDGET:-false}
+      RUN_RECEIPT_USAGE: ${RUN_RECEIPT_USAGE:-false}
+      RUN_TASK_EFFECTS: ${RUN_TASK_EFFECTS:-false}
+      RUN_TOOL_LOOP: ${RUN_TOOL_LOOP:-false}
+      SCHEDULE_FAILURE_POLICY: ${SCHEDULE_FAILURE_POLICY:-false}
+      TEAM_APPROVAL_DEFAULTS: ${TEAM_APPROVAL_DEFAULTS:-false}
+      WORK_SESSIONS: ${WORK_SESSIONS:-false}
+      # Connectors, external runs and deploy signals
+      DEPLOY_HEALTH_CORRELATION: ${DEPLOY_HEALTH_CORRELATION:-false}
+      EXTERNAL_AUTOMATION_HEALTH: ${EXTERNAL_AUTOMATION_HEALTH:-false}
+      EXTERNAL_RETRY_STOP: ${EXTERNAL_RETRY_STOP:-false}
+      MCP_AUTHORITY_READ: ${MCP_AUTHORITY_READ:-false}
+      MCP_RUN_AUTHORITY: ${MCP_RUN_AUTHORITY:-false}
+      MCP_SPEND_PARITY: ${MCP_SPEND_PARITY:-false}
+      MCP_TOOL_PREFERENCES: ${MCP_TOOL_PREFERENCES:-false}
+      N8N_RUN_AUTHORITY: ${N8N_RUN_AUTHORITY:-false}
+      ORDERED_RULES_READ: ${ORDERED_RULES_READ:-false}
+      SKILL_INSTALL_AUTHORITY: ${SKILL_INSTALL_AUTHORITY:-false}
+      SLACK_CUSTOMER_OAUTH: ${SLACK_CUSTOMER_OAUTH:-false}
+      TELEGRAM_CHANNEL: ${TELEGRAM_CHANNEL:-false}
+      TENANT_REPOS_ENABLED: ${TENANT_REPOS_ENABLED:-false}
+      # Memory, media, keys and notifications
+      APPROVAL_EXPIRY_NOTIFICATIONS: ${APPROVAL_EXPIRY_NOTIFICATIONS:-false}
+      DESKTOP_NOTIFICATION_ACTIVITY: ${DESKTOP_NOTIFICATION_ACTIVITY:-false}
+      KNOWLEDGE_SELECTION: ${KNOWLEDGE_SELECTION:-false}
+      MEDIA_CALLER_IDENTITY: ${MEDIA_CALLER_IDENTITY:-false}
+      MEMBER_PROVIDER_KEYS: ${MEMBER_PROVIDER_KEYS:-false}
+      MEMORY_CONSENT: ${MEMORY_CONSENT:-false}
+      MEMORY_EDIT_RECOVERY: ${MEMORY_EDIT_RECOVERY:-false}
+      MEMORY_SAVED_EDIT: ${MEMORY_SAVED_EDIT:-false}
+      MEMORY_SAVED_READ: ${MEMORY_SAVED_READ:-false}
+      NOTIFICATION_TEST_SEND: ${NOTIFICATION_TEST_SEND:-false}
+      # Own computer, phone and Watch
+      APPROVAL_FRAMES: ${APPROVAL_FRAMES:-false}
+      CODING_COMPLETION_RECEIPTS: ${CODING_COMPLETION_RECEIPTS:-false}
+      COMPUTER_ASSIGNMENTS: ${COMPUTER_ASSIGNMENTS:-false}
+      COMPUTER_STALL_EVENTS: ${COMPUTER_STALL_EVENTS:-false}
+      EXECUTION_GRANTS: ${EXECUTION_GRANTS:-false}
+      EXECUTOR_CONTRACT: ${EXECUTOR_CONTRACT:-false}
+      PAIRED_PHONE_DECISIONS: ${PAIRED_PHONE_DECISIONS:-false}
+      PAIRED_PHONE_STOP: ${PAIRED_PHONE_STOP:-false}
+      PAIRED_PIPELINE_TASKS: ${PAIRED_PIPELINE_TASKS:-false}
+      PAIRED_PRIVATE_PUSH: ${PAIRED_PRIVATE_PUSH:-false}
+      RELAY_SEALED_ENVELOPE: ${RELAY_SEALED_ENVELOPE:-false}
+      RUN_EXECUTION_HOST: ${RUN_EXECUTION_HOST:-false}
+      WATCH_DECISIONS: ${WATCH_DECISIONS:-false}
+      # Values the switches above need (host .env only; empty = not configured). Each is read only
+      # while its switch is on: RUN_LOOP_BUDGET, EXECUTOR_CONTRACT, TELEGRAM_CHANNEL and
+      # SLACK_CUSTOMER_OAUTH. The API refuses to start with either of the last two on and incomplete.
+      RUN_MAX_TURNS: ${RUN_MAX_TURNS:-}
+      RUN_MAX_AGENT_MESSAGES: ${RUN_MAX_AGENT_MESSAGES:-}
+      EXECUTOR_DISPATCH_KEY: ${EXECUTOR_DISPATCH_KEY:-}
+      EXECUTOR_DISPATCH_KID: ${EXECUTOR_DISPATCH_KID:-}
+      TELEGRAM_BOT_ID: ${TELEGRAM_BOT_ID:-}
+      TELEGRAM_WEBHOOK_SECRET: ${TELEGRAM_WEBHOOK_SECRET:-}
+      SLACK_CLIENT_ID: ${SLACK_CLIENT_ID:-}
+      SLACK_CLIENT_SECRET: ${SLACK_CLIENT_SECRET:-}
+      SLACK_SIGNING_SECRET: ${SLACK_SIGNING_SECRET:-}
+      SLACK_APP_ID: ${SLACK_APP_ID:-}
+      SLACK_INSTALL_KEY: ${SLACK_INSTALL_KEY:-}
       # Secret pass-through only (value lives in the host .env); empty = probe key off.
       HEALTH_PROBE_KEY: ${HEALTH_PROBE_KEY:-}
       # Outbound legal configuration (founder-approved 2026-11-23; non-secret).
@@ -420,6 +497,44 @@ services:
       ORDERED_REVIEW_GATE: ${ORDERED_REVIEW_GATE:-false}
       # ONY-09 outbound destination rules. Same value on api and worker.
       EGRESS_RULES_ENFORCE: ${EGRESS_RULES_ENFORCE:-false}
+      # Product switches the run worker reads, all OFF. Same value on api and worker.
+      AGENT_QUESTION_LIMIT: ${AGENT_QUESTION_LIMIT:-false}
+      AGENT_QUOTA_ENABLED: ${AGENT_QUOTA_ENABLED:-false}
+      GOVERNANCE_SCOPE_STOP: ${GOVERNANCE_SCOPE_STOP:-false}
+      MEMBER_PROVIDER_KEYS: ${MEMBER_PROVIDER_KEYS:-false}
+      MILESTONE_EVIDENCE_GATE: ${MILESTONE_EVIDENCE_GATE:-false}
+      PLAYBOOK_CAPTURE: ${PLAYBOOK_CAPTURE:-false}
+      PROVIDER_SPEND_CAP: ${PROVIDER_SPEND_CAP:-false}
+      RUN_BUDGET_SOURCE: ${RUN_BUDGET_SOURCE:-false}
+      RUN_COST_ATTRIBUTION: ${RUN_COST_ATTRIBUTION:-false}
+      RUN_LOOP_BUDGET: ${RUN_LOOP_BUDGET:-false}
+      RUN_TASK_EFFECTS: ${RUN_TASK_EFFECTS:-false}
+      RUN_TOOL_LOOP: ${RUN_TOOL_LOOP:-false}
+      SCHEDULE_FAILURE_POLICY: ${SCHEDULE_FAILURE_POLICY:-false}
+      TEAM_APPROVAL_DEFAULTS: ${TEAM_APPROVAL_DEFAULTS:-false}
+      WORK_SESSIONS: ${WORK_SESSIONS:-false}
+      EXTERNAL_RETRY_STOP: ${EXTERNAL_RETRY_STOP:-false}
+      MCP_AUTHORITY_READ: ${MCP_AUTHORITY_READ:-false}
+      MCP_RUN_AUTHORITY: ${MCP_RUN_AUTHORITY:-false}
+      MCP_SPEND_PARITY: ${MCP_SPEND_PARITY:-false}
+      MCP_TOOL_PREFERENCES: ${MCP_TOOL_PREFERENCES:-false}
+      N8N_RUN_AUTHORITY: ${N8N_RUN_AUTHORITY:-false}
+      DESKTOP_NOTIFICATION_ACTIVITY: ${DESKTOP_NOTIFICATION_ACTIVITY:-false}
+      NOTIFICATION_TEST_SEND: ${NOTIFICATION_TEST_SEND:-false}
+      COMPUTER_ASSIGNMENTS: ${COMPUTER_ASSIGNMENTS:-false}
+      EXECUTION_GRANTS: ${EXECUTION_GRANTS:-false}
+      EXECUTOR_CONTRACT: ${EXECUTOR_CONTRACT:-false}
+      PAIRED_PHONE_DECISIONS: ${PAIRED_PHONE_DECISIONS:-false}
+      PAIRED_PHONE_STOP: ${PAIRED_PHONE_STOP:-false}
+      RUN_EXECUTION_HOST: ${RUN_EXECUTION_HOST:-false}
+      WATCH_DECISIONS: ${WATCH_DECISIONS:-false}
+      PAIRED_APPROVAL_OUTBOX: ${PAIRED_APPROVAL_OUTBOX:-false}
+      PAIRING_PASSWORD_SESSIONS: ${PAIRING_PASSWORD_SESSIONS:-false}
+      # Used only while EXECUTION_GRANTS is on; the worker then refuses to start without it.
+      PAIRING_DATABASE_URL: ${PAIRING_DATABASE_URL:-}
+      # Limits for RUN_LOOP_BUDGET; must equal the api's.
+      RUN_MAX_TURNS: ${RUN_MAX_TURNS:-}
+      RUN_MAX_AGENT_MESSAGES: ${RUN_MAX_AGENT_MESSAGES:-}
       # Worker sizing. The drain wait plus the 5 s force-exit margin in
       # runStandaloneWorker must end before stop_grace_period below.
       RUN_WORKER_CONCURRENCY: ${RUN_WORKER_CONCURRENCY:-1}
@@ -514,8 +629,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      # `compose up -d postgres-backup` (the deploy script) starts this too,
-      # so the off-site copier needs no change to the deploy script.
+      # The deploy script names both services itself (start_backup_services, with --no-deps);
+      # this entry covers a hand-made `compose up -d postgres-backup`.
       postgres-backup-offsite:
         condition: service_started
     environment:
