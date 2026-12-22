@@ -395,7 +395,10 @@ Steps:
    - `prisma migrate deploy` failed: Postgres rejected the migration; nothing was
      cut over (`MIGRATE_CANDIDATE failed`). Check `_prisma_migrations` for a failed
      row before retrying; `prisma migrate resolve` is a founder decision (not
-     exercised here).
+     exercised here). A failed `CREATE INDEX CONCURRENTLY` leaves an INVALID index
+     under its name and `IF NOT EXISTS` then skips the build, so drop it with
+     `DROP INDEX CONCURRENTLY` before the retry. List such indexes with
+     `SELECT indexrelid::regclass FROM pg_index WHERE NOT indisvalid;` (expected: none).
 
 ## 7. Verification commands
 

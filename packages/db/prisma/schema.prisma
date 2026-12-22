@@ -26,6 +26,8 @@ model Tenant {
   permissionPolicyEpoch PermissionPolicyEpoch?
   permissionRevokeEpochs PermissionRevokeEpoch[]
   egressRules TenantEgressRule[]
+  webhookCredentials WebhookCredential[]
+  spendSessionHolds SpendSessionHold[]
   slackInstallation SlackInstallation?
   mcpRunActors McpRunActor[]
   mcpBindings McpBinding[]
@@ -493,6 +495,7 @@ model Company {
   voiceAgents        VoiceAgent[]
   mediaAssets        MediaAsset[]
   members            CompanyMember[]
+  webhookCredentials WebhookCredential[]
 
   @@unique([tenantId, slug])
   @@index([tenantId])
@@ -1414,6 +1417,7 @@ model TenantConnector {
   accountRevision String @default("legacy") @map("account_revision")
   mcpBindings McpBinding[]
   mcpPreferences McpPreference[]
+  spend TenantConnectorSpend?
   id           String   @id @default(cuid())
   tenantId     String   @map("tenant_id")
   connectorId  String   @map("connector_id")
@@ -1444,6 +1448,42 @@ model TenantConnector {
   @@unique([tenantId, connectorId, profile], map: "tenant_connector_profile_unique")
   @@index([tenantId])
   @@map("tenant_connectors")
+}
+
+// ENT-06: running cost of one install, apart from the row whose version the MCP
+// authority hash covers. Every install has a row; until the code moves here a
+// trigger carries changes of TenantConnector.spendUsd over.
+model TenantConnectorSpend {
+  installationId String   @id @map("installation_id")
+  tenantId       String   @map("tenant_id")
+  spendUsd       Decimal  @default(0) @map("spend_usd") @db.Decimal(10, 2)
+  updatedAt      DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)
+  installation   TenantConnector @relation(fields: [installationId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([tenantId])
+  @@map("tenant_connector_spend")
+}
+
+// ENT-07: one webhook signing credential per company, kind and slot. The guard
+// trigger raises the epoch on every set, rotation and revoke; a revoke clears sealed.
+model WebhookCredential {
+  id        String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId  String    @map("tenant_id")
+  companyId String    @map("company_id")
+  kind      String
+  slot      String
+  sealed    String?
+  epoch     BigInt    @default(1)
+  setBy     String    @map("set_by")
+  setAt     DateTime  @default(dbgenerated("clock_timestamp()")) @map("set_at") @db.Timestamptz(3)
+  revokedBy String?   @map("revoked_by")
+  revokedAt DateTime? @map("revoked_at") @db.Timestamptz(3)
+  tenant    Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  company   Company   @relation(fields: [companyId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@unique([companyId, kind, slot])
+  @@index([tenantId])
+  @@map("webhook_credentials")
 }
 
 // ─── WEB RESEARCH (Feature 7) ──────────────────────────
@@ -2692,6 +2732,30 @@ model SpendHold {
   @@index([tenantId, state, closedAt])
   @@index([tenantId, runId])
   @@map("spend_holds")
+}
+
+// MAL-01: a hold of a research, compare or cascade call outside a run.
+// companyId null = the session names no company (tenant budget only).
+model SpendSessionHold {
+  tenantId    String    @map("tenant_id")
+  callId      String    @map("call_id")
+  binding     String
+  companyId   String?   @map("company_id")
+  sessionKind String    @map("session_kind")
+  sessionId   String    @map("session_id")
+  model       String
+  keySource   String    @map("key_source")
+  payer       String
+  maximum     BigInt
+  state       String
+  actual      BigInt?
+  createdAt   DateTime  @default(dbgenerated("clock_timestamp()")) @map("created_at") @db.Timestamptz(3)
+  closedAt    DateTime? @map("closed_at") @db.Timestamptz(3)
+  tenant      Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@id([tenantId, callId])
+  @@index([tenantId, state, closedAt])
+  @@map("spend_session_holds")
 }
 
 model RunLoopReceipt {
