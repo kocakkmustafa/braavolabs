@@ -1,7 +1,8 @@
 /**
  * GOZ-10: /api/v1/bench/evaluations — a customer's own evaluations, on their
- * own key. Mounted inside benchRouter before the public `/:slug`. 404 unless
- * BENCH_TENANT_EVAL and PROVIDER_SPEND_CAP are both "true".
+ * own key. Mounted inside benchRouter before the public `/:slug`. Unless
+ * BENCH_TENANT_EVAL and PROVIDER_SPEND_CAP are both "true" a request passes on
+ * to the public routes, as if this router did not exist.
  *
  * The service is loaded on first use: the public bench routes do not need the
  * agent loop behind it.
@@ -45,8 +46,8 @@ const limiter = rateLimit({ windowMs: 60 * 60 * 1000, maxRequests: 10, keyPrefix
 
 tenantEvaluationRouter.use((_req, _res, next) => {
   const on = process.env.BENCH_TENANT_EVAL === "true" && process.env.PROVIDER_SPEND_CAP === "true";
-  // Off: exactly what the public router answers for an unknown suite.
-  next(on ? undefined : new AppError(404, "Suite not found"));
+  if (on) next();
+  else next("router");
 }, authMiddleware, requirePermission("settings:ai-config"), (_req, res, next) => {
   res.set("Cache-Control", "private, no-store");
   next();

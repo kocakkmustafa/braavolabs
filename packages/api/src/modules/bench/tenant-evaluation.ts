@@ -62,10 +62,6 @@ export const EVALUATION_STALE_MS = 15 * 60 * 1000;
 const SUITE_PREFIX = "bench:";
 const VERSION = "bench-evaluation.v1";
 
-/** Both switches, read per request. Without the spend cap one call could become several billed requests. */
-export const tenantEvaluationEnabled = (): boolean =>
-  process.env.BENCH_TENANT_EVAL === "true" && process.env.PROVIDER_SPEND_CAP === "true";
-
 class Refused extends Error {
   constructor(readonly code: EvaluationError) { super(code); }
 }
@@ -251,7 +247,7 @@ async function execute(
           const judged = await call(row, req.judge, JUDGE_SYSTEM_PROMPT, judgeUserMessage(task.rubric, answer.finalContent));
           const parsed = parseVerdict(judged.finalContent);
           verdict = readScore(parsed?.score, judged.finalContent);
-          notes = typeof parsed?.notes === "string" ? parsed.notes.slice(0, 400) : "";
+          notes = typeof parsed?.notes === "string" ? storable(parsed.notes.slice(0, 400)) : "";
         } catch (err) {
           throw err instanceof Refused || refusalOf(err) !== "RUN_ERROR" ? err : new Refused("JUDGE_ERROR");
         }
@@ -287,6 +283,9 @@ function refusalOf(err: unknown): EvaluationError {
   if (err instanceof SpendBlocked) return err.reason.startsWith("budget") ? "BUDGET_SET" : "RUN_ERROR";
   return "RUN_ERROR";
 }
+
+/** PostgreSQL JSON refuses NUL and half of a surrogate pair (an emoji cut by the length limit). */
+const storable = (text: string) => text.replace(/[\p{Cc}\p{Cs}]/gu, " ");
 
 /** The verdict's score; also from a reply cut off after the number. Null when there is none. */
 function readScore(value: unknown, raw: string): number | null {

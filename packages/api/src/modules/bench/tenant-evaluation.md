@@ -4,7 +4,7 @@ Which role, model or effort works better for this company? An administrator
 runs a fixed suite on up to three profiles, scored by one judge.
 
 Active only when `BENCH_TENANT_EVAL=true` and `PROVIDER_SPEND_CAP=true`; read
-per request. Otherwise every route answers 404 "Suite not found", as before.
+per request. Otherwise requests fall through to the public bench routes (404), as before.
 
 | Route | What |
 |---|---|
