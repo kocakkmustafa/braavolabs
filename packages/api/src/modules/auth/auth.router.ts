@@ -8,10 +8,11 @@ import type { Request, Response } from "express";
 import crypto from "crypto";
 import { z } from "zod";
 import jwt from "jsonwebtoken";
-import { register, login, getGoogleAuthUrl, googleCallback, getGitHubAuthUrl, githubCallback, requestPasswordReset, resetPassword, refreshTokens, revokeAllRefreshTokens, userIdFromRefreshToken, stashSignIn, redeemOAuthExchange, appleMobileSignIn, googleMobileSignIn, googleMobileCodeSignIn, githubMobileSignIn, verifyEmail, resendVerifyEmail, getAppleWebAuthUrl, appleWebCallback } from "./auth.service";
+import { register, login, getGoogleAuthUrl, googleCallback, getGitHubAuthUrl, githubCallback, requestPasswordReset, resetPassword, refreshTokens, revokeAllRefreshTokens, userIdFromRefreshToken, stashOAuthExchange, redeemOAuthExchange, appleMobileSignIn, googleMobileSignIn, googleMobileCodeSignIn, githubMobileSignIn, verifyEmail, resendVerifyEmail, getAppleWebAuthUrl, appleWebCallback } from "./auth.service";
 import { requirePermission } from "../../middleware/require-permission";
 import { authMiddleware } from "../../middleware/auth";
 import { systemScope } from "../../middleware/system-scope";
+import { closedAccountPass } from "../../lib/account-closure-pass";
 import { setAuthCookies, clearAuthCookies, getCookieAccessToken, getCookieRefreshToken, csrfOkForCookieAuth, authResponseBody } from "../../lib/authCookies";
 import { validate } from "../../middleware/validate";
 import { rateLimit } from "../../middleware/rateLimit";
@@ -403,7 +404,7 @@ authRouter.get("/google/callback", systemScope("route:auth"), async (req, res, n
     // would leak them to browser history, server access logs, and
     // Referer headers). The SPA calls POST /auth/oauth/exchange with
     // the code to retrieve the bundle once, in-page.
-    const exchangeCode = await stashSignIn(() => googleCallback(code, ref));
+    const exchangeCode = await stashOAuthExchange(await googleCallback(code, ref).catch(closedAccountPass));
     const redirectUrl = new URL("/auth/callback", env.APP_URL);
     redirectUrl.searchParams.set("code", exchangeCode);
     res.redirect(redirectUrl.toString());
@@ -436,7 +437,7 @@ authRouter.get("/github/callback", systemScope("route:auth"), async (req, res, n
       return;
     }
 
-    const exchangeCode = await stashSignIn(() => githubCallback(code, ref));
+    const exchangeCode = await stashOAuthExchange(await githubCallback(code, ref).catch(closedAccountPass));
     const redirectUrl = new URL("/auth/callback", env.APP_URL);
     redirectUrl.searchParams.set("code", exchangeCode);
     res.redirect(redirectUrl.toString());
@@ -632,7 +633,7 @@ authRouter.post(
 
       // Stash + redirect (same as Google/GitHub web flow) — the bearer
       // + refresh tokens never appear in the redirect URL.
-      const exchangeCode = await stashSignIn(() => appleWebCallback(body.id_token, body.user ?? null));
+      const exchangeCode = await stashOAuthExchange(await appleWebCallback(body.id_token, body.user ?? null).catch(closedAccountPass));
       const redirectUrl = new URL("/auth/callback", env.APP_URL);
       redirectUrl.searchParams.set("code", exchangeCode);
       res.redirect(redirectUrl.toString());

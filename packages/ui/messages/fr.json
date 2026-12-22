@@ -2231,6 +2231,24 @@
       "invalidCredentials": "Adresse e-mail ou mot de passe incorrect.",
       "rateLimited": "Trop de tentatives. Veuillez réessayer plus tard.",
       "unavailable": "La connexion est temporairement indisponible. Veuillez réessayer plus tard."
+    },
+    "adultsOnly": "Braavolabs est réservé aux personnes de 18 ans et plus.",
+    "closed": {
+      "title": "Compte fermé",
+      "body": "Ce compte est fermé, car Braavolabs est réservé aux personnes de 18 ans et plus. Vous pouvez toujours télécharger vos données et supprimer votre compte.",
+      "signInFirst": "Connectez-vous pour télécharger vos données ou supprimer votre compte.",
+      "download": "Télécharger mes données",
+      "downloading": "Préparation de vos données…",
+      "downloaded": "Vos données ont été téléchargées.",
+      "delete": "Supprimer mon compte",
+      "deleteConfirm": "Supprimer définitivement votre compte et vos données ? Cette action est irréversible.",
+      "deleteYes": "Oui, supprimer",
+      "cancel": "Annuler",
+      "deleting": "Suppression…",
+      "deleted": "Votre compte a été supprimé.",
+      "failed": "Cela n’a pas fonctionné. Veuillez réessayer.",
+      "expired": "Le temps prévu pour cette étape est écoulé. Reconnectez-vous pour continuer.",
+      "back": "Retour à la connexion"
     }
   },
   "footer": {

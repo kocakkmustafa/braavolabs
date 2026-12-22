@@ -32,7 +32,8 @@ import {
   buildAuthUrl,
   consumeCallback,
 } from "./sso.service";
-import { stashSignIn, issueTokenPair } from "../auth/auth.service";
+import { closedAccountPass } from "../../lib/account-closure-pass";
+import { stashOAuthExchange, issueTokenPair } from "../auth/auth.service";
 import { getEffectivePlan } from "../billing/entitlement-ledger.service";
 import { setSsoStateCookie, consumeSsoStateCookie } from "./sso-state-cookie";
 
@@ -242,15 +243,16 @@ ssoAuthRouter.get("/:tenantSlug/callback", systemScope("route:sso-login"), async
     // browser never sees the bearer token in the URL.
     const tenantRow = await prisma.tenant.findUniqueOrThrow({ where: { id: profile.tenantId } });
     const signedIn = user;
-    const code2 = await stashSignIn(async () => ({
-      ...await issueTokenPair({
-        userId: signedIn.id,
-        tenantId: signedIn.tenantId,
-        role: signedIn.role,
-      }),
+    const code2 = await stashOAuthExchange(await issueTokenPair({
+      userId: signedIn.id,
+      tenantId: signedIn.tenantId,
+      role: signedIn.role,
+    }).then((tokens) => ({
+      token: tokens.token,
+      refreshToken: tokens.refreshToken,
       user: { id: signedIn.id, email: signedIn.email, name: signedIn.name, role: signedIn.role },
       tenant: { id: tenantRow.id, name: tenantRow.name, slug: tenantRow.slug, plan: tenantRow.plan },
-    }));
+    })).catch(closedAccountPass));
     const redirectUrl = new URL("/auth/callback", env.APP_URL);
     redirectUrl.searchParams.set("code", code2);
     res.redirect(redirectUrl.toString());

@@ -480,6 +480,12 @@
     "reason": "Serialize pairing password verification and revocation with FOR UPDATE in a restricted authority transaction. Both tenant and user are bound in SQL after account resolution."
   },
   {
+    "file": "packages/api/src/modules/user/account-closure.ts",
+    "kind": "queryRaw",
+    "count": 3,
+    "reason": "Row locks (`FOR UPDATE`) on the tenant and the person inside tenantTx, as DELETE /users/me takes them: closing, reopening, deletion and hand-over run one after another. Bound tenant and user only."
+  },
+  {
     "file": "packages/api/src/modules/user/owner-transfer.ts",
     "kind": "queryRaw",
     "count": 3,

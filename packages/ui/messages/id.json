@@ -2231,6 +2231,24 @@
       "invalidCredentials": "Email atau kata sandi tidak valid.",
       "rateLimited": "Terlalu banyak percobaan. Coba lagi nanti.",
       "unavailable": "Layanan masuk untuk sementara tidak tersedia. Coba lagi nanti."
+    },
+    "adultsOnly": "Braavolabs hanya untuk orang berusia 18 tahun ke atas.",
+    "closed": {
+      "title": "Akun ditutup",
+      "body": "Akun ini ditutup karena Braavolabs hanya untuk orang berusia 18 tahun ke atas. Kamu masih dapat mengunduh datamu dan menghapus akunmu.",
+      "signInFirst": "Masuk untuk mengunduh datamu atau menghapus akunmu.",
+      "download": "Unduh data saya",
+      "downloading": "Menyiapkan datamu…",
+      "downloaded": "Datamu sudah diunduh.",
+      "delete": "Hapus akun saya",
+      "deleteConfirm": "Hapus akun dan datamu untuk selamanya? Tindakan ini tidak dapat dibatalkan.",
+      "deleteYes": "Ya, hapus",
+      "cancel": "Batal",
+      "deleting": "Menghapus…",
+      "deleted": "Akunmu sudah dihapus.",
+      "failed": "Tidak berhasil. Silakan coba lagi.",
+      "expired": "Waktu untuk langkah ini sudah habis. Masuk lagi untuk melanjutkan.",
+      "back": "Kembali ke halaman masuk"
     }
   },
   "footer": {

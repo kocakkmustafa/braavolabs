@@ -2231,6 +2231,24 @@
       "invalidCredentials": "E-posta veya şifre hatalı.",
       "rateLimited": "Çok fazla deneme yapıldı. Lütfen daha sonra tekrar dene.",
       "unavailable": "Giriş geçici olarak kullanılamıyor. Lütfen daha sonra tekrar dene."
+    },
+    "adultsOnly": "Braavolabs yalnızca 18 yaş ve üzeri kişiler içindir.",
+    "closed": {
+      "title": "Hesap kapatıldı",
+      "body": "Braavolabs yalnızca 18 yaş ve üzeri kişiler için olduğundan bu hesap kapatıldı. Verilerini indirebilir ve hesabını silebilirsin.",
+      "signInFirst": "Verilerini indirmek ya da hesabını silmek için giriş yap.",
+      "download": "Verilerimi indir",
+      "downloading": "Verilerin hazırlanıyor…",
+      "downloaded": "Verilerin indirildi.",
+      "delete": "Hesabımı sil",
+      "deleteConfirm": "Hesabın ve verilerin kalıcı olarak silinsin mi? Bu işlem geri alınamaz.",
+      "deleteYes": "Evet, sil",
+      "cancel": "Vazgeç",
+      "deleting": "Siliniyor…",
+      "deleted": "Hesabın silindi.",
+      "failed": "Bu işlem olmadı. Lütfen tekrar dene.",
+      "expired": "Bu adım için süren doldu. Devam etmek için yeniden giriş yap.",
+      "back": "Girişe dön"
     }
   },
   "footer": {

@@ -17,7 +17,7 @@ import { AppError } from "../../middleware/error";
 import { createPushSession, renewPushSession } from "../../lib/pushOwnership";
 import { isPushSessionId } from "../../lib/pushCleanup";
 import { logger } from "../../lib/logger";
-import { accountClosedError, closedAccountTokenOf, refuseSessionOfClosedAccount } from "../../lib/account-closure";
+import { accountClosedError, refuseSessionOfClosedAccount, type ClosedAccountPass } from "../../lib/account-closure-pass";
 import { bindGoogleAuthClient } from "../../lib/egress-guard";
 import { applySignupReferral } from "./referral-signup";
 import type { AuthPayload } from "../../middleware/auth";
@@ -207,7 +207,7 @@ function oauthExchangeKey(code: string): string {
   return `oauth:exchange:${code}`;
 }
 
-export async function stashOAuthExchange(bundle: OAuthTokenBundle | { closedAccountToken: string }): Promise<string> {
+export async function stashOAuthExchange(bundle: OAuthTokenBundle | ClosedAccountPass): Promise<string> {
   const code = crypto.randomBytes(32).toString("hex");
   // SETNX so a (vanishingly unlikely) code collision can't overwrite an
   // in-flight bundle and accidentally hand the wrong tenant's tokens to
@@ -223,22 +223,6 @@ export async function stashOAuthExchange(bundle: OAuthTokenBundle | { closedAcco
     throw new AppError(500, "Failed to stash OAuth exchange — please retry sign-in");
   }
   return code;
-}
-
-/**
- * Web sign-in through a provider ends in a redirect, so a closed account cannot be told there. Its refusal
- * travels behind the same single-use code; redeeming the code then answers like every other sign-in.
- */
-export async function stashSignIn(signIn: () => Promise<OAuthTokenBundle>): Promise<string> {
-  let bundle: OAuthTokenBundle | { closedAccountToken: string };
-  try {
-    bundle = await signIn();
-  } catch (err) {
-    const closedAccountToken = closedAccountTokenOf(err);
-    if (!closedAccountToken) throw err;
-    bundle = { closedAccountToken };
-  }
-  return stashOAuthExchange(bundle);
 }
 
 export async function redeemOAuthExchange(code: string): Promise<OAuthTokenBundle> {
@@ -258,7 +242,7 @@ export async function redeemOAuthExchange(code: string): Promise<OAuthTokenBundl
   if (!raw) {
     throw new AppError(401, "OAuth exchange code is invalid or already used");
   }
-  let bundle: OAuthTokenBundle | { closedAccountToken: string };
+  let bundle: OAuthTokenBundle | ClosedAccountPass;
   try {
     bundle = JSON.parse(raw) as typeof bundle;
   } catch {

@@ -2231,6 +2231,24 @@
       "invalidCredentials": "电子邮箱或密码无效。",
       "rateLimited": "尝试次数过多，请稍后重试。",
       "unavailable": "暂时无法登录，请稍后重试。"
+    },
+    "adultsOnly": "Braavolabs 仅面向年满 18 周岁的用户。",
+    "closed": {
+      "title": "账户已关闭",
+      "body": "此账户已关闭，因为 Braavolabs 仅面向年满 18 周岁的用户。你仍可以下载自己的数据并删除账户。",
+      "signInFirst": "登录后即可下载你的数据或删除账户。",
+      "download": "下载我的数据",
+      "downloading": "正在准备你的数据…",
+      "downloaded": "你的数据已下载。",
+      "delete": "删除我的账户",
+      "deleteConfirm": "要永久删除你的账户和数据吗？此操作无法撤销。",
+      "deleteYes": "是，删除",
+      "cancel": "取消",
+      "deleting": "正在删除…",
+      "deleted": "你的账户已删除。",
+      "failed": "操作未成功，请重试。",
+      "expired": "此步骤的时间已用完。请重新登录以继续。",
+      "back": "返回登录"
     }
   },
   "footer": {
