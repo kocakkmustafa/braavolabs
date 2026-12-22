@@ -306,7 +306,8 @@ function decodeAscii(value: string): string {
 }
 
 function hasChannelRoute(value: string): boolean {
-  return /\/(?:slack|telegram)(?:[/?#\s"']|$)/i.test(decodeAscii(value));
+  // telegram/v1, not telegram: errors with a stack frame in modules/telegram must still be reported.
+  return /\/(?:slack|telegram\/v1)(?:[/?#\s"']|$)/i.test(decodeAscii(value));
 }
 
 function hasOAuthQuery(query: unknown): boolean {

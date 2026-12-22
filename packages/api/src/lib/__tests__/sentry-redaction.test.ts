@@ -552,7 +552,7 @@ describe("Slack telemetry exclusion", () => {
     const event = {
       request: { url: "/api/v1/slack-stats?state=pending", query: { state: "pending" } },
       tags: { requestId: "0123456789abcdef0123456789abcdef" },
-      extra: { code: "ETIMEDOUT", state: "pending", status: 503 },
+      extra: { code: "ETIMEDOUT", state: "pending", status: 503, frame: "/app/dist/modules/telegram/router.js" },
       message: "retry scheduled",
     };
     expect(sentryOptions.beforeSend(event)).toEqual(event);

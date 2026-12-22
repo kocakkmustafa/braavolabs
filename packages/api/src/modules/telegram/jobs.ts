@@ -28,6 +28,8 @@ const record = z.strictObject({
 type Tx = Prisma.TransactionClient;
 /** From the start of the transaction to the last moment a jobs/start answer still counts. */
 export const START_WAIT_MS = 20_000;
+/** With less left nothing starts: start first reads the phone session, which can take 2 s to connect and 5 s to answer. */
+export const MIN_START_MS = 10_000;
 type Request = { message: string; workspaceId: string; planHash: string; idempotencyKey: string };
 
 /** Jobs one process may be creating at once; see createTelegramJob. */
@@ -108,9 +110,10 @@ async function attempt(
       now - e.issuedAt.getTime() >= 60_000 || now >= owner.expiresAt.getTime() ||
       now >= c.expiresAt.getTime()) return "authority_refused";
 
-  // Lock waits used the whole budget: roll back, so nothing is consumed or started.
+  // Lock waits used too much of the budget: roll back, so nothing is consumed and
+  // no job can be started after the locks held here are gone.
   const left = deadline - Date.now();
-  if (left <= 0) throw new Error("No time left to start");
+  if (left < MIN_START_MS) throw new Error("No time left to start");
 
   const key = createHash("sha256").update(JSON.stringify([e.botId, updateId])).digest("hex");
   let timer: NodeJS.Timeout | undefined;

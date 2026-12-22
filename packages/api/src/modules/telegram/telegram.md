@@ -31,7 +31,9 @@ a revoke or relink either happened before it and rolls the decision back, or wai
 
 Each lock wait of these transactions is limited to 5 seconds. A wait that ends there
 consumes nothing. The whole creation, lock waits included, has 20 seconds from the
-start of its transaction; `DB_TX_TIMEOUT_MS` must stay well above that (default 30).
+start of its transaction, and starts nothing once less than 10 are left. One process
+creates two jobs at a time; a third confirmation is answered 409 and can be repeated.
+`DB_TX_TIMEOUT_MS` must stay well above that (default 30).
 
 Requests to these paths are kept out of Sentry (`lib/sentry.ts`), as for Slack.
 

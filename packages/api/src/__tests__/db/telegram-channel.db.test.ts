@@ -358,6 +358,25 @@ d("Telegram intake and phone confirmation (real Postgres)", () => {
     expect(await outcome(s, updateId)).toBe("start_refused");
   });
 
+  it("a confirmation refused as busy starts its job on a second try", async () => {
+    const seeds = [await seed(), await seed(), await seed()];
+    const ids: string[] = [];
+    for (const s of seeds) ids.push(await waitingJob(s));
+    let release!: () => void;
+    const held = new Promise<void>(r => { release = r; });
+    start.mockImplementation(async () => { await held; return 201; });
+    const confirm = (i: number) => call(seeds[i], "/confirm", confirmation(seeds[i], ids[i]));
+    const running = [confirm(0), confirm(1)];
+    await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(2), { timeout: 4_000 });
+    const busy = await confirm(2);
+    release();
+    expect((await Promise.all(running)).map(a => a.status)).toEqual([201, 201]);
+    expect(busy.status).toBe(409);
+    expect(await outcome(seeds[2], ids[2])).toBeNull();
+    expect((await confirm(2)).status).toBe(201);
+    expect(start).toHaveBeenCalledTimes(3);
+  });
+
   it("a phone session that cannot be checked starts nothing", async () => {
     const { startWithLivePhone } = await import("../../modules/telegram/phone-session");
     const actor = { tenantId: randomUUID(), userId: randomUUID(), sessionId: randomUUID() };
