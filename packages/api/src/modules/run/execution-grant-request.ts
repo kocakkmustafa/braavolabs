@@ -46,11 +46,11 @@ const closed = { status: "CANCELLED" as const, state: "CANCELLED" as const };
 // Closes one approval anchor of this owner that is still waiting (after its
 // grant was consumed, refused, rejected or revoked). Other runs are never
 // touched: only the pex_ prefix, this owner, WAITING_APPROVAL.
-export async function closeGrantAnchor(actor: Actor, runId: string) {
+export async function closeGrantAnchor(actor: Actor, runId: string, freeRequestId = false) {
   if (!runId.startsWith(anchorPrefix)) return;
   await scoped(actor.tenantId, async tx => tx.run.updateMany({ where: { id: runId, tenantId: actor.tenantId,
     ownerUserId: actor.userId, status: "WAITING_APPROVAL", completedAt: null },
-  data: { ...closed, completedAt: await grantClockIn(tx) } }));
+  data: { ...closed, completedAt: await grantClockIn(tx), ...(freeRequestId ? { idempotencyKey: null } : {}) } }));
 }
 
 // Anchors of this owner whose deadline passed (a grant never decided, or
@@ -126,7 +126,12 @@ export async function requestEffectGrant(req: Request, assignmentId: string): Pr
         localActionId: randomUUID() }),
     }).catch(() => null);
     if (!record) {
-      await closeGrantAnchor(actor, anchor.runId).catch(() => undefined);
+      // No grant exists, so nobody was asked: the request id is free again. A
+      // host whose reply was lost repeats only this id, and must be able to
+      // reach the phone with it. A live grant is refused above either way.
+      const issued = await transaction(tx => tx.pairedApproval.count({ where: { tenantId: actor.tenantId,
+        runId: anchor.runId } })).catch(() => 1);
+      await closeGrantAnchor(actor, anchor.runId, issued === 0).catch(() => undefined);
       return null;
     }
     return { approvalId: record.approvalId, effectId: record.effect.effectId,

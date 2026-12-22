@@ -41,7 +41,7 @@ describe("dispatch proof v2 vectors", () => {
   });
 
   it("refuses every bad work, the old form included", async () => {
-    expect(vectors.refused).toHaveLength(20);
+    expect(vectors.refused).toHaveLength(27);
     for (const { name, work } of vectors.refused) expect(await executes(work), name).toBe(false);
   });
 });
@@ -83,6 +83,8 @@ describe("supervised effect input v2", () => {
     expect(effectInputRefused(step(typed))).toBe(false);
     expect(effectInputRefused(step({ ...typed, op: "key", value: "cmd+s" }))).toBe(false);
     expect(effectInputRefused(step(scrolled))).toBe(false);
+    for (const value of ["return", "cmd+ctrl+alt+shift+f8", "cmd+-", "\\", "cmd+]"]) expect(effectInputRefused(step({ ...typed, op: "key", value })), value).toBe(false);
+    expect(effectInputRefused(step({ ...scrolled, value: "5000,-5000" }))).toBe(false);
     const { v: _v, ...unversioned } = step();
     const { pngSha256: _p, ...unpictured } = step();
     for (const bad of [unversioned, unpictured, step({ v: 1 }), step({ v: "2" }), step({ v: 3 }), step({ pngSha256: null }),
@@ -90,7 +92,9 @@ describe("supervised effect input v2", () => {
       step({ x: 1.5 }), step({ value: null }), step({ value: "0" }), step({ value: "07" }), step({ op: "drag" }), step({ app: "" }),
       step({ approvalId: "" }), step({ actionHash: "a".repeat(64) }), step({ selector: "x" }), step({ ...typed, pngSha256: "c".repeat(64) }),
       step({ ...typed, value: null }), step({ ...typed, value: "" }), step({ ...typed, x: 1, y: 2 }), step({ ...scrolled, x: null }), step({ ...scrolled, y: null }),
-      ...["down", "3", "1,2,3", "1.5,0", "01,0", "-0,1", " 1,0", "10000,0", "1,0\n"].map(value => step({ ...scrolled, value }))])
+      ...["down", "3", "1,2,3", "1.5,0", "01,0", "-0,1", " 1,0", "5001,0", "0,-5001", "10000,0", "1,0\n"].map(value => step({ ...scrolled, value })),
+      ...["s+cmd", "shift+cmd+s", "Cmd+s", "cmd+", "cmd", "cmd+a+b", "ab", "cmd+space", "cmd+alt+escape", "cmd+alt+shift+q", "cmd+s\n"]
+        .map(value => step({ ...typed, op: "key", value }))])
       expect(effectInputRefused(bad), JSON.stringify(bad)).toBe(true);
   });
 });

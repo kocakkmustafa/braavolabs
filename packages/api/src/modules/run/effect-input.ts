@@ -13,6 +13,12 @@ import type { Actor } from "./executor-contract";
 // no picture; it is refused, never read as version 2.
 export const effectInputVersion = 2;
 const kind = "computer.effect";
+const scrollMax = 5_000;
+// The keys the desktop can press (its `key_code` table), in one spelling:
+// modifiers in the order cmd, ctrl, alt, shift, then one key.
+const combination = /^(cmd\+)?(ctrl\+)?(alt\+)?(shift\+)?([a-z0-9=\-[\]';\\,/.`]|return|tab|space|delete|backspace|escape|forwarddelete|home|end|pageup|pagedown|left|right|down|up|f[1-8])$/;
+// Launcher, force quit, lock and log out: refused on the desktop too.
+const forbidden = new Set(["cmd+space", "ctrl+space", "cmd+alt+escape", "cmd+ctrl+q", "cmd+shift+q", "cmd+alt+shift+q"]);
 const coordinate = z.number().int().nonnegative().max(65_535);
 
 export const effectInputSchema = z.strictObject({
@@ -30,7 +36,9 @@ export const effectInputSchema = z.strictObject({
   // A click's value is the preview revision the desktop took the picture under.
   .refine(i => i.op !== "click" || /^[1-9][0-9]{0,15}$/.test(i.value))
   // What the desktop cannot carry out must not spend a grant: a scroll is "dx,dy" at a point.
-  .refine(i => i.op !== "scroll" || /^(0|-?[1-9][0-9]{0,3}),(0|-?[1-9][0-9]{0,3})$/.test(i.value))
+  .refine(i => i.op !== "scroll" || (/^(0|-?[1-9][0-9]{0,3}),(0|-?[1-9][0-9]{0,3})$/.test(i.value) &&
+    i.value.split(",").every(n => Math.abs(Number(n)) <= scrollMax)))
+  .refine(i => i.op !== "key" || (combination.test(i.value) && !forbidden.has(i.value)))
   .refine(i => (i.op === "click" || i.op === "scroll") ? i.x !== null && i.y !== null : i.x === null && i.y === null);
 export type EffectInput = z.infer<typeof effectInputSchema>;
 

@@ -236,7 +236,10 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       await setInput({ path: "notes.md", text: "synthetic" });
 
       // The one phone of owner session A: sent, with sender and target record.
+      // BIL-02: a request that prompted nobody does not use its id up, so a host
+      // that lost the reply reaches the phone by repeating the same id.
       const requestId = randomUUID();
+      expect((await ask(ownerA.secret, { ...phoneA, challengeHash: "0".repeat(64) }, { requestId })).status).toBe(409);
       const sent = await ask(ownerA.secret, phoneA, { requestId });
       expect(sent.status).toBe(201);
       const out = (await sent.json()) as { approvalId: string; effectId: string; phone: { deviceId: string; keyId: string } };

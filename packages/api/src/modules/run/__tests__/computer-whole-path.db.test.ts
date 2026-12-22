@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,7 +9,7 @@ import { signedApproval } from "@braavo/core";
 import { PrismaClient, type Prisma } from "@prisma/client";
 import express from "express";
 import jwt from "jsonwebtoken";
-import { expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import * as protocol from "../../../../../braavo-core/src/device-pairing";
 import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant } from "../../../__tests__/db/db-harness";
 import type { AuthorityTransaction } from "../../../lib/device-credential-store";
@@ -21,20 +21,102 @@ import { fingerprint, possessionInput } from "../../device-pairing/delegation-co
 bindEnvToTestDb();
 
 // BRA-455 BIL-02: the whole path of one supervised click with every switch ON.
-// The other side is the real desktop client: DESKTOP_TEST_BINARY is the
-// compiled Rust test program of the desktop repo (`cargo test --lib --no-run`),
-// whose ignored test `with_the_real_platform` is started here and talks to the
-// real executor router over HTTP. The phone is synthetic but signs really; the
-// dispatch key exists for this test only; the screen is a synthetic picture
-// and the click a counter. Nobody but the desktop program claims, fetches,
-// settles or closes anything.
+// The other side talks to the real executor router over HTTP and is one of two:
+// always a small executor written here from executor-contract.md, and, where
+// DESKTOP_TEST_BINARY names the compiled Rust test program of the desktop repo
+// (`cargo test --lib --no-run`), the real desktop client: its ignored test
+// `with_the_real_platform` is started here. The phone is synthetic but signs
+// really; the dispatch key exists for this test only; the screen is a
+// synthetic picture and the click a counter. Nobody but the computer claims,
+// fetches, settles or closes anything.
 const desktop = process.env.DESKTOP_TEST_BINARY;
-const ready = hasTestDb && process.env.TEST_PAIRING_DATABASE_URL && process.env.TEST_REDIS_URL && desktop;
+const ready = hasTestDb && process.env.TEST_PAIRING_DATABASE_URL && process.env.TEST_REDIS_URL;
 
-it.skipIf(!ready).each([
+type Given = { url: string; token: string; ip: string; handle: string; tenantId: string; userId: string; kid: string;
+  publicKey: string; samePicture: boolean; phone: Record<string, string> };
+
+// The contract's executor duties, one after the other, with no reference to
+// server code but the statements to sign and verify.
+async function contractExecutor(folder: string) {
+  const { canonical, computerIdFor, dispatchStatement, statement, stepDigest, verifyStatement } = await import("../executor-contract");
+  const { effectInputSchema } = await import("../effect-input");
+  const tell = (name: string, what: unknown) => {
+    writeFileSync(join(folder, "part"), JSON.stringify(what));
+    renameSync(join(folder, "part"), join(folder, name)); // whole or not at all
+  };
+  const g = JSON.parse(readFileSync(join(folder, "given.json"), "utf8")) as Given;
+  const actor = { tenantId: g.tenantId, userId: g.userId };
+  const call = async (method: string, path: string, body?: unknown, handle?: string) => {
+    const response = await fetch(`${g.url}/executor/v1${path}`, { method, body: body && JSON.stringify(body), headers: {
+      Authorization: `Bearer ${g.token}`, "X-Forwarded-Proto": "https", "X-Forwarded-For": g.ip,
+      "Content-Type": "application/json", ...(handle ? { "X-Braavo-Pairing-Handle": handle } : {}) } });
+    const text = await response.text();
+    return { status: response.status, body: text.startsWith("{") ? JSON.parse(text) : null };
+  };
+  const key = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"]);
+  const publicKey = Buffer.from(await crypto.subtle.exportKey("raw", key.publicKey)).toString("hex");
+  const signed = async <T extends object>(b: T, text: (b: T & { issuedAtMs: number }) => string) => {
+    const body = { ...b, issuedAtMs: Date.now() };
+    return { ...body, signature: Buffer.from(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key.privateKey,
+      new TextEncoder().encode(text(body)))).toString("base64url") };
+  };
+  const poll = <T>(f: () => Promise<T | null | undefined | false>) => vi.waitFor(async () => {
+    const v = await f();
+    if (!v) throw new Error("not yet");
+    return v;
+  }, { timeout: 40_000, interval: 200 });
+
+  const me = { computerId: computerIdFor(actor, publicKey), keyId: "contract" };
+  expect((await call("POST", "/enroll", await signed({ ...me, publicKey }, b => statement.enroll(actor, b)))).status).toBe(201);
+  const approved = "c".repeat(64);
+  tell("computer.json", { computerId: me.computerId, pngSha256: approved });
+  const offer = await poll(async () => (await call("GET", "/offers")).body?.offers[0]);
+  expect(offer.about.effect).toEqual({ app: "com.apple.Notes", op: "click" });
+
+  const host = { ...me, connectionId: randomUUID() };
+  const { about: _about, attempt, ...rest } = offer;
+  const claim = await call("POST", "/claims", { runId: offer.runId, stepId: offer.stepId,
+    ...await signed(host, b => statement.claim({ ...actor, ...rest, attempt: new Date(attempt) }, b)) });
+  expect(claim.status).toBe(201);
+  const { assignmentId } = claim.body as { assignmentId: string };
+  let sequence = 0;
+  const beat = async () => (await call("POST", "/reports", await signed({ ...host, assignmentId, sequence: ++sequence, event: "running" },
+    b => statement.report(actor, b)))).status;
+  expect(await beat()).toBe(200);
+  const beats = setInterval(() => void beat().catch(() => undefined), 5_000);
+  try {
+    // One request id, repeated until the server has dispatched the effect.
+    const request = { surface: "desktop", requestId: randomUUID(), ...g.phone };
+    await poll(async () => (await call("POST", `/assignments/${assignmentId}/grant`, request, g.handle)).status === 201);
+    const work = await poll(async () => {
+      const { issuedAtMs, ...query } = await signed(host, b => statement.fetch(actor, { ...b, assignmentId }));
+      const r = await call("GET", `/assignments/${assignmentId}/effect?` + new URLSearchParams({ ...query, issuedAtMs: String(issuedAtMs) }));
+      return r.status === 200 && r.body;
+    });
+    // Nothing is done on the word of the server alone.
+    const { proof, grant, step } = work;
+    expect([proof.version, proof.kid, proof.stepDigest]).toEqual([2, g.kid, stepDigest(step)]);
+    expect(await verifyStatement(g.publicKey, proof.signature, dispatchStatement(actor, { ...work, ...proof,
+      grantApprovalId: grant.approvalId, startWithinMs: grant.startWithinMs })), canonical(step)).toBe(true);
+    const input = effectInputSchema.parse(step.input);
+    const clicks = input.pngSha256 === (g.samePicture ? approved : "d".repeat(64)) ? 1 : 0;
+    const settled = await call("POST", "/settlements", await signed({ ...host, effectId: work.effectId as string,
+      outcome: clicks ? "succeeded" : "failed", resultHash: "a".repeat(64) },
+    b => statement.settle(actor, { ...b, assignmentId, effectHash: work.effectHash })));
+    const forgotten = await call("DELETE", `/computers/${me.computerId}`);
+    tell("ended.json", { outcome: clicks ? "applied" : "failed", confirmed: settled.status === 200, clicks, forgotten: forgotten.status === 200 });
+  } finally {
+    clearInterval(beats);
+  }
+}
+
+const cases = [
   ["clicks once what the phone saw", true, "applied", "succeeded", 1],
-  ["does not click when the desktop has another picture", false, "failed", "failed", 0],
-] as const)("%s", async (_name, samePicture, outcome, status, clicks) => {
+  ["does not click when the computer has another picture", false, "failed", "failed", 0],
+] as const;
+describe.each([["an executor written from the contract", false], ["the real desktop client", true]] as const)("%s", (_side, real) => {
+it.skipIf(!ready || (real && !desktop)).each(cases)("%s", async (_name, samePicture, outcome, status, clicks) => {
+  vi.resetModules(); // the pairing authority is set once per server process
   vi.stubEnv("REDIS_URL", process.env.TEST_REDIS_URL!);
   for (const key of ["EXACT_ACTION_APPROVAL", "PAIRING_PASSWORD_SESSIONS", "PAIRED_APPROVAL_OUTBOX", "PAIRED_PHONE_DECISIONS",
     "WORK_SESSIONS", "RUN_EXECUTION_HOST", "COMPUTER_ASSIGNMENTS", "EXECUTOR_CONTRACT", "EXECUTION_GRANTS"]) vi.stubEnv(key, "true");
@@ -140,7 +222,9 @@ it.skipIf(!ready).each([
     writeFileSync(join(folder, "given.json"), JSON.stringify({ url, token, ip, handle: owner.handle, ...account, kid: "whole-path",
       publicKey: raw, samePicture, phone: { relaySessionId, ...device, challengeHash } }));
     let ended: { code: unknown; log: string } | undefined;
-    execFile(desktop!, ["with_the_real_platform", "--ignored", "--nocapture"],
+    if (!real) contractExecutor(folder).then(() => { ended = { code: 0, log: "1 passed" }; },
+      (error: Error) => { ended = { code: 1, log: String(error.stack) }; });
+    else execFile(desktop!, ["with_the_real_platform", "--ignored", "--nocapture"],
       { env: { PATH: process.env.PATH, HOME: folder, TMPDIR: folder, BRAAVO_WHOLE_PATH: folder }, timeout: 100_000 },
       (error, stdout, stderr) => { ended = { code: error ? error.code ?? "killed" : 0, log: stdout + stderr }; });
     const told = async <T>(name: string): Promise<T> => {
@@ -220,3 +304,4 @@ it.skipIf(!ready).each([
     vi.unstubAllEnvs();
   }
 }, 150_000);
+});

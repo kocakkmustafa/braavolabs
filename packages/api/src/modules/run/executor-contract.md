@@ -122,8 +122,10 @@ never a failure report and never permission to retry the same effect.
    `effectHash`; treat it as an opaque id to sign. With `EXECUTION_GRANTS`
    on, sign a fresh `fetch` statement for every poll; while it answers `204`
    after the dispatch, the owner's host asks once for the phone grant
-   (`POST /assignments/:id/grant`, owner pairing handle, a new random
-   `requestId` per ask) and keeps polling; then honour `grant.startBy` and
+   (`POST /assignments/:id/grant`, owner pairing handle, a random
+   `requestId`) and keeps polling. An ask whose reply was lost is repeated with
+   the **same** `requestId` only: the id is used up when a grant was sent and
+   free again when none was, so a repeat never prompts twice. Then honour `grant.startBy` and
    `grant.startWithinMs` as above.
 6. Settle with the signed `settle` statement over the server `effectHash`.
    A timeout or transport error is resolved by reading back, never by
@@ -214,7 +216,7 @@ Exactly these keys, all present:
 | `approvalId`, `actionHash` | the approval of the action; `actionHash` is `v1:` + 64 lowercase hex |
 | `op` | `click`, `type`, `key` or `scroll` |
 | `x`, `y` | whole points in the window for `click` and `scroll`; null for `type` and `key` |
-| `value` | never empty. `type`: the text. `key`: the combination. `scroll`: `dx,dy`, whole numbers of at most four digits. `click`: the decimal **preview revision** the picture was taken under |
+| `value` | never empty. `type`: the text. `key`: one combination, the modifiers it has in the order `cmd+ctrl+alt+shift+`, then one key; launcher, force quit, lock and log out are refused. `scroll`: `dx,dy`, whole numbers from -5000 to 5000. `click`: the decimal **preview revision** the picture was taken under |
 | `pngSha256` | click: SHA-256 (64 lowercase hex) of the redacted PNG the phone showed. Everything else: null |
 
 Version 1 had no `v` and no `pngSha256`. Any object with
