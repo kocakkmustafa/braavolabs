@@ -160,6 +160,10 @@ const NOT_PASSED = [
   "DEPLOY_MERGE_TOOLS_ENABLED",
   "WORKTREE_PLAN_ENABLED",
   "EXTERNAL_ALLOW_INSECURE_HTTP",
+  // No route mounts the code of these three yet; whoever mounts it moves the name into API_FLAGS.
+  "ARTIFACT_REVIEW",
+  "GUEST_APPROVAL",
+  "PENDING_ADVISORY_READ",
 ];
 
 function walk(dir, out = []) {
