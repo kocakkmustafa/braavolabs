@@ -15,7 +15,7 @@
 
 import { Prisma, type Pipeline } from "@prisma/client";
 import { prisma } from "../../lib/db";
-import { fenceForeignData } from "./foreign-data";
+import { fenceForeignData, fenceManagerTask, isEmptyInput, startedByMember, type RunOrigin } from "./foreign-data";
 import { logger } from "../../lib/logger";
 import { writeLifecycle } from "../run/write-lifecycle";
 import { beatRun } from "../run/heartbeat";
@@ -81,6 +81,8 @@ interface DelegationContext {
   /** BRA-P0-04j: önceki denemenin COMPLETED delegasyonları (retry'da atlanır); ilk koşuda boş. */
   resume: DelegationResumePlan;
   continuedManager: boolean;
+  /** AJS-12: the run input came from outside, so what the manager writes may carry it. */
+  foreignText: boolean;
   /** Runs before every model turn and tool call of the manager and its workers. */
   assertManager?: () => Promise<void>;
   scopeStop?: ScopeStopGuard;
@@ -430,7 +432,8 @@ function ensureDelegateToolRegistered(): void {
           : undefined;
         workerResult = await runAgentLoop({
           systemPrompt: worker.systemPrompt,
-          userMessage: args.task,
+          // AJS-12: only the message is fenced; the row and the reuse key keep args.task.
+          userMessage: ctx.foreignText ? fenceManagerTask(args.task) : args.task,
           ...(resumeMessages ? { resumeMessages: resumeMessages as never } : {}),
           toolNames: requireToolNames(storedToolNames(worker.tools)),
           model: worker.model ?? undefined,
@@ -595,6 +598,8 @@ export async function processHierarchicalRun(opts: {
   tenantId: string;
   pipeline: Pipeline;
   input: unknown;
+  /** AJS-12: the stored origin of the run; without it the input counts as foreign. */
+  origin?: RunOrigin;
   jobId?: string;
   attempt?: number;
   deferBusy?: () => Promise<never>;
@@ -715,6 +720,7 @@ export async function processHierarchicalRun(opts: {
     managerStepId,
     managerStartedAt: claimedAt,
     continuedManager: !!continued,
+    foreignText: !startedByMember(opts.origin) && !isEmptyInput(input),
     assertManager: guardTurn,
     scopeStop,
     budgetGate: { tail: Promise.resolve() },
@@ -766,7 +772,7 @@ export async function processHierarchicalRun(opts: {
           "─── TEAM CONTEXT ───",
           buildManagerContext(workers, pipeline.maxDelegationDepth),
         ].join("\n"),
-        userMessage: managerMessage(input),
+        userMessage: managerMessage(input, opts.origin),
         ...(resumeMessages ? { resumeMessages } : {}),
         toolNames: [...new Set([...requireToolNames(storedToolNames(manager.tools)), "delegate"])],
         model: manager.model ?? undefined,
@@ -893,8 +899,11 @@ export async function processHierarchicalRun(opts: {
 // directly (avoids a dependency cycle).
 export { getTool };
 
-/** AJS-12: the run input (webhook body, shared draft, Telegram text) is foreign data for the manager; an empty one stays empty. */
-export function managerMessage(input: unknown): string {
-  const empty = input == null || input === "" || (typeof input === "object" && Object.keys(input as object).length === 0);
-  return empty ? (typeof input === "string" ? input : JSON.stringify(input ?? "")) : fenceForeignData("Run input", input);
+/**
+ * AJS-12: the member's own order is the manager's task as it stands. Text from anywhere else (webhook, Telegram, an
+ * unknown origin) is material behind a fence, with one line of ours that says what to do with it.
+ */
+export function managerMessage(input: unknown, origin?: RunOrigin): string {
+  if (startedByMember(origin) || isEmptyInput(input)) return typeof input === "string" ? input : JSON.stringify(input ?? "");
+  return `Do your role's work on the material below.\n\n${fenceForeignData("Run input", input)}`;
 }

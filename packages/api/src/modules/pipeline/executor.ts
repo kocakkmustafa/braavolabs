@@ -1,4 +1,4 @@
-import { fenceForeignData } from "./foreign-data";
+import { fenceForeignData, isMemberInput } from "./foreign-data";
 import { tenantKeyProviderAuthority } from "../../lib/provider-authority";
 import { createResumeGuard, ResumeClaimError } from "../agent/resume-claim";
 import { Prisma } from "@prisma/client";
@@ -773,7 +773,7 @@ export async function executeStep(
     }
 
     // Build the step-specific prompt
-    const stepPrompt = buildStepPrompt(stepDef, input, run.pipeline.company.name, memoryContext);
+    const stepPrompt = buildStepPrompt(stepDef, input, run.pipeline.company.name, memoryContext, isMemberInput(run, input));
 
     // D-005 (E5/T7): resolve THIS tenant's installed connector tools and splice
     // them REQUEST-SCOPED into the agent loop. They are never written to the
@@ -1248,6 +1248,8 @@ export function buildStepPrompt(
   input: unknown,
   companyName: string,
   memoryContext: Record<string, unknown> = {},
+  /** AJS-12: the input is what the member who started the run wrote. */
+  memberInput = false,
 ): string {
   const parts = [
     `You are executing step "${stepDef.name}" for company "${companyName}".`,
@@ -1260,7 +1262,8 @@ export function buildStepPrompt(
   ];
 
   if (input && typeof input === "object" && Object.keys(input as object).length > 0) {
-    parts.push("", fenceForeignData("Input from previous step", input));
+    if (memberInput) parts.push("", "Input from previous step:", JSON.stringify(input, null, 2));
+    else parts.push("", fenceForeignData("Input from previous step", input));
   }
 
   // Inject shared memory from other agents in this run

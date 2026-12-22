@@ -258,6 +258,15 @@ export function withActingTenant(input: unknown, tenantId: string): Record<strin
   return { ...obj, tenantId };
 }
 
+/**
+ * The acting tenant and, for the webhook target list, the acting company (AJS-12: it names only what that company may
+ * use). The model's own values are never read; without a company only tenant-wide targets are listed.
+ */
+export function withActingScope(toolName: string, input: unknown, tenantId: string, companyId?: string | null): Record<string, unknown> {
+  const scoped = withActingTenant(input, tenantId);
+  return toolName === "list_webhook_targets" ? { ...scoped, companyId: companyId ?? null } : scoped;
+}
+
 function isTenantRowIdKey(key: string): boolean {
   return /[a-z]Id$/.test(key) && !SAFE_INPUT_ID_FIELDS.has(key);
 }
@@ -795,11 +804,7 @@ export async function executeTool(
     // agent prompt-injection can mutate a victim tenant's CRM/draft/seq.
     // Fails closed on unrecognised `*Id` fields (FINDINGS H2).
     await enforceTenantScopedSecondaryIds(scopedInput, context.tenantId, toolName);
-    if (!dynamicTool && tool.meta?.injectTenantId) scopedInput = withActingTenant(scopedInput, context.tenantId);
-    // AJS-12: the webhook target list names only what the acting company may use (the model's value is never read).
-    if (!dynamicTool && toolName === "list_webhook_targets") {
-      scopedInput = { ...(scopedInput as Record<string, unknown>), companyId: context.companyId ?? null };
-    }
+    if (!dynamicTool && tool.meta?.injectTenantId) scopedInput = withActingScope(toolName, scopedInput, context.tenantId, context.companyId);
   } catch (err) {
     const error = err instanceof Error ? err.message : String(err);
     logger.warn({ toolName, tenantId: context.tenantId, error: tool.meta?.externalControl ? "Invalid control input" : error }, "Tool tenant isolation blocked");

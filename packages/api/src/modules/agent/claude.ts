@@ -17,7 +17,7 @@ import { env } from "../../config/env";
 import { logger } from "../../lib/logger";
 import { getTool, type ToolDefinition } from "./registry";
 import { controlInput } from "../external/webhook";
-import { executeTool, guardUngovernedTenantScope, ungovernedPaidRefusal, withActingTenant, type ToolExecResult } from "./tool-executor";
+import { executeTool, guardUngovernedTenantScope, ungovernedPaidRefusal, withActingScope, type ToolExecResult } from "./tool-executor";
 import { runLocalAgentLoop } from "./claude-local";
 import { approvalIdFromPauseError, approvalPauseText } from "./approval-pause";
 import { assertReasoningEffortSupported, UnsupportedReasoningEffortError, type ReasoningEffort } from "../../services/reasoning-effort";
@@ -393,7 +393,7 @@ async function executeToolCalls(
   extraTools?: Map<string, ToolDefinition>,
   // SEC-BRA-06c: the model may call ONLY the tools it was offered (both paths since BRA-111);
   // on the ungoverned path secondary *Id fields are also validated against tenantId.
-  ungoverned?: { allowedNames: ReadonlySet<string>; tenantId?: string },
+  ungoverned?: { allowedNames: ReadonlySet<string>; tenantId?: string; companyId?: string },
 ): Promise<AgentTurnResult["toolCalls"]> {
   // BRA-111 P1: a hierarchical WORKER executes its calls one at a time, so a call queued behind
   // a gated one observes the shared approval stop even after a fast decision.
@@ -519,7 +519,7 @@ async function executeToolCalls(
     try {
       const output = await registeredTool.handler(
         registeredTool.meta?.injectTenantId && ungoverned?.tenantId
-          ? withActingTenant(input, ungoverned.tenantId)
+          ? withActingScope(call.name, input, ungoverned.tenantId, ungoverned.companyId)
           : input,
       );
       return {
@@ -1009,6 +1009,8 @@ export interface ProviderAgentLoopConfig {
   govContext?: AgentGovContext;
   /** Acting tenant for ungoverned tool-id scoping (SEC-BRA-06c). */
   tenantId?: string;
+  /** AJS-12: acting company of an ungoverned call; a governed one has it in govContext. */
+  companyId?: string;
   /**
    * MAL-01: credential source of an aiConfigOverride (the tenant link it came
    * from). Classifies the override's spend route exactly like a chain link;
@@ -1571,7 +1573,7 @@ async function runProviderAgentLoopInner(
       requestedCalls, turnBase + turn,
       toolGov,
       extraTools,
-      { allowedNames: new Set(effectiveToolNames), tenantId: toolTenant },
+      { allowedNames: new Set(effectiveToolNames), tenantId: toolTenant, companyId: config.companyId },
     );
 
     turns.push({
@@ -1805,6 +1807,7 @@ export async function runAgentLoop(config: {
       maxTurns: config.maxTurns,
       budgetUsd: config.budgetUsd,
       tenantId: config.tenantId,
+      companyId: config.companyId,
       // EKP-05: a governed run keeps its approval level (team floor included) on the local path.
       ...(gov ? { approval: { tenantId: gov.tenantId, companyId: gov.companyId, autonomy: gov.autonomy ?? "BALANCED" },
         audit: { runId: gov.runId, runStepId: gov.runStepId, recordCalls: !!gov.hierarchical } } : {}),
