@@ -10,6 +10,13 @@ export function isPermissionQuestion(approval: { type?: unknown; metadata?: unkn
   return approval.type === "INPUT" && !!meta && typeof meta === "object" && !Array.isArray(meta) && PERMISSION_QUESTION in meta;
 }
 
+/** Who asked a site question, as stored; undefined for every other approval and when it cannot be read. */
+export function permissionAsker(approval: { type?: unknown; metadata?: unknown }): unknown {
+  if (!isPermissionQuestion(approval)) return undefined;
+  const question = (approval.metadata as Record<string, { authority?: { userId?: unknown } | null } | null>)[PERMISSION_QUESTION];
+  return question?.authority?.userId;
+}
+
 /**
  * Ids of the run's open INPUT gates, for a query that must check them itself (every
  * other type is known by its type). A positive list on purpose: a site question that

@@ -117,9 +117,11 @@ async function spendDecision(row: { id: string; runId: string }, actor: { userId
     // read and the claim is seen by the second try; nothing was written before it.
     if ((await claim()).count !== 1 && (await claim()).count !== 1) throw new Error("Control no longer available");
     const after = await grantClockIn(tx);
-    const held = await tx.approval.findFirst({
+    const stillLive = async () => tx.approval.findFirst({
       where: { ...where, consumedAt: now, run: liveRun(await openInputs()) }, select: { expiresAt: true, createdAt: true },
     });
+    // Once more here too: a question may open between the read and this check.
+    const held = await stillLive() ?? await stillLive();
     if (!held) throw new Error("Control no longer available");
     if (held.expiresAt ? held.expiresAt <= after : dated) throw new Error("Approval expired");
     // With JOB_STATE_DUAL_WRITE off, approving anything on a paused or failed

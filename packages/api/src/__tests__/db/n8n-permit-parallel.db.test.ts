@@ -354,8 +354,9 @@ d("n8n permits with parallel approvals (real Postgres)", () => {
     m.beforeClaim = async () => {};
     await claim(late.id);
     expect((await approval(late.id)).consumedAt).not.toBeNull();
-    // An agent's question that opens between the read and the claim, and one after the consuming write.
-    for (const when of ["between", "after"] as const) {
+    // An agent's question that opens between the read and the claim, one after the consuming write, and one between the
+    // second read and the check that follows it.
+    for (const when of ["between", "after", "check"] as const) {
       const run = await waiting();
       await setRun(run.runId, "RUNNING", "RUNNING");
       const opens = async () => {
@@ -365,7 +366,7 @@ d("n8n permits with parallel approvals (real Postgres)", () => {
       if (when === "between") gates.afterRead = opens;
       else {
         m.beforeClaim = async () => {};
-        m.afterWrite = opens;
+        m.afterWrite = when === "after" ? opens : async () => { gates.afterRead = opens; };
       }
       await claim(run.id);
       expect((await approval(run.id)).consumedAt).not.toBeNull();
@@ -378,6 +379,20 @@ d("n8n permits with parallel approvals (real Postgres)", () => {
     };
     await expect(claim(site.id)).rejects.toThrow("Control no longer available");
     expect((await approval(site.id)).consumedAt).toBeNull();
+    // Nor when it opens at the check after the write: the second try finds no gate, and the write is rolled back.
+    const lateSite = await waiting();
+    await setRun(lateSite.runId, "RUNNING", "RUNNING");
+    m.beforeClaim = async () => {};
+    m.afterWrite = async () => {
+      gates.afterRead = async () => {
+        await db.approval.create({ data: { runId: lateSite.runId, tenantId: seed.tenantId, type: "INPUT", status: "PENDING", description: "Site permission",
+          metadata: { toolName: "browser.read", scopedPermissionQuestion: {} } } });
+        await setRun(lateSite.runId, "WAITING_APPROVAL", "NEEDS_APPROVAL");
+      };
+    };
+    await expect(claim(lateSite.id)).rejects.toThrow("Control no longer available");
+    expect(gates.afterRead).toBeNull();
+    expect((await approval(lateSite.id)).consumedAt).toBeNull();
   });
 
   it("claims once while waiting on another gate, even when raced", async () => {

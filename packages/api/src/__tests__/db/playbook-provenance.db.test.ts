@@ -128,6 +128,13 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("signs the provenance of an
     expect(await db.activityLog.count({ where: { tenantId, action: "playbook.provenance_signed", resourceId: good.book, actor: owner } })).toBe(1);
     expect((await provenance(good.book, reviewer)).status).toBe(200);
 
+    // BRA-474 ONY-06 e: a site permission question of the run is no gate of it, a real approval beside it is.
+    const siteAsked = await make({ creator: author, before: (runId) => db.approval.createMany({ data: (["REJECTED", "PENDING"] as const).map((status) => ({
+      runId, tenantId, type: "INPUT" as const, status, description: "Site permission", metadata: { toolName: "browser.read", scopedPermissionQuestion: {} } })) }) });
+    expect((await provenance(siteAsked.book)).status).toBe(200);
+    await db.approval.create({ data: { runId: siteAsked.run, tenantId, type: "INPUT", status: "PENDING", description: "Synthetic", metadata: { toolName: "ask_user" } } });
+    expect(await provenance(siteAsked.book)).toMatchObject({ status: 409, body: { code: "approvals_open" } });
+
     // Who may ask, and for what.
     expect((await provenance(good.book, stranger)).status).toBe(404);
     expect((await provenance(good.book, outsider)).status).toBe(404);
