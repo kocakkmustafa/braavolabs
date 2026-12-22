@@ -95,6 +95,34 @@ async function eligible(db: Tx | typeof prisma, tenantId: string, alertId: strin
   return !!companyId && (await recipients(db, tenantId, companyId)).includes(userId);
 }
 
+/**
+ * The recheck right before the request, inside the push delivery transaction.
+ * The recipient's user, membership and preference rows are held FOR SHARE until
+ * the bounded request has ended: a demotion, a removal or an opt-out is either
+ * seen here or waits for this one push. SKIP LOCKED: a row somebody is changing
+ * right now means "not now" (retry with backoff), so this never waits while it
+ * holds the push session, which rules out a deadlock with a sign-out. The run
+ * is not locked: its heartbeat must not wait for a push.
+ */
+async function lockedEligible(tx: Tx, tenantId: string, alertId: string, runId: string, userId: string) {
+  const companyId = await companyOf(tx, tenantId, runId);
+  if (!companyId) return false;
+  const held = await tx.$queryRaw<{ id: string }[]>`
+    SELECT u.id FROM users u
+    JOIN company_members m ON m.user_id = u.id AND m.tenant_id = u.tenant_id
+    WHERE u.id = ${userId} AND u.tenant_id = ${tenantId} AND m.company_id = ${companyId}
+    FOR SHARE OF u, m SKIP LOCKED`;
+  if (held.length !== 1) return false;
+  const pref = await tx.$queryRaw<{ id: string }[]>`
+    SELECT n.id FROM notification_prefs n JOIN users u ON u.id = n.user_id
+    WHERE n.user_id = ${userId} AND u.tenant_id = ${tenantId}
+    FOR SHARE OF n SKIP LOCKED`;
+  // No row at all = alerts on, nothing to hold; a row that was skipped is being changed.
+  if (!pref.length && await tx.notificationPref.findFirst({ where: { userId, user: { tenantId } }, select: { id: true } })) return false;
+  // Role, preference and alert are read again on the rows now held.
+  return !stopping && await eligible(tx, tenantId, alertId, runId, userId);
+}
+
 const keyOf = (tenantId: string, alertId: string, userId: string) => ({ tenantId, alertId, userId });
 /** The later of the pass clock and the wall clock. */
 const clock = (now: number) => Math.max(now, Date.now());
@@ -213,7 +241,7 @@ export async function drainBudgetAlerts(tenantId: string, send: Sender = sendBud
         let outcome: Exclude<Outcome, "sending"> = "retry";
         try {
           if (!await tenantTx(tx => eligible(tx, tenantId, alert.id, alert.runId, userId))) outcome = "obsolete";
-          else if (await send(userId, alert.runId, tx => eligible(tx, tenantId, alert.id, alert.runId, userId), level)) outcome = "accepted";
+          else if (await send(userId, alert.runId, tx => lockedEligible(tx, tenantId, alert.id, alert.runId, userId), level)) outcome = "accepted";
         } catch {
           // Leave a retryable attempt. Never persist transport errors or tokens.
         }

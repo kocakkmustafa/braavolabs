@@ -284,6 +284,9 @@ const envShape = z.object({
   // ENT-06 b: write runs.budget_usd at run admission from the audited project/agent monthly limits
   // (modules/spend-cap/run-budget.md). Default OFF; read from process.env per run, declared here so a mistyped value stops the boot.
   RUN_BUDGET_SOURCE: z.enum(["true", "false", ""]).optional(),
+  // AJS-03: push committed budget alerts to company admins (modules/spend-cap/scope-limits.md). Default OFF;
+  // read from process.env at start, declared here so a mistyped value stops the boot.
+  BUDGET_ALERT_DELIVERY: z.enum(["true", "false", ""]).optional(),
   // BRA-P1-03-N1: /tenant-repos allowlist routes. Default-off (404). Needs the v* migration first.
   TENANT_REPOS_ENABLED: z.string().optional().default("false").transform((v) => v === "true"),
   // BRA-P2-02e: POST /agents/:id/worktree/plan (dry-run preview, no persistence). Default-off: 404 while false.
