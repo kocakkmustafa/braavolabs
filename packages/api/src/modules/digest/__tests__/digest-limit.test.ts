@@ -67,7 +67,10 @@ function fakeTx(rows: Rows) {
     },
     run: {
       async findFirst() { calls.push("run.findFirst"); return rows.lastRun ?? null; },
-      async count() { calls.push("run.count"); return rows.companyRuns ?? 0; },
+      async groupBy() {
+        calls.push("run.groupBy");
+        return Array.from({ length: rows.companyRuns ?? 0 }, (_, i) => ({ pipelineId: `o${i}` }));
+      },
       async aggregate() { return { _sum: { costUsd: rows.runCost ?? null } }; },
     },
     runStep: { async aggregate() { return { _sum: { costUsd: rows.stepCost ?? null } }; } },
