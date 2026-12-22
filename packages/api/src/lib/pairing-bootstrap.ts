@@ -71,7 +71,8 @@ export async function bootstrapPairing() {
         AND (NOT ${process.env.PAIRED_APPROVAL_OUTBOX === "true"} OR (
           has_table_privilege('paired_outbox','SELECT')
           AND has_column_privilege('paired_approvals','claimed_at','UPDATE')
-          AND has_function_privilege('public.lock_paired_grant(text,text,text)','EXECUTE')))
+          AND has_function_privilege('public.lock_paired_grant(text,text,text)','EXECUTE')
+          AND has_function_privilege(to_regprocedure('public.end_paired_delivery(text,text,text)'),'EXECUTE')))
         AND (NOT ${process.env.PAIRED_PHONE_DECISIONS === "true"} OR (has_function_privilege(
           to_regprocedure('public.commit_signed_paired_decision(text,text,text,text,text,text,text,text,text,text,text,bigint,text)'),
           'EXECUTE')

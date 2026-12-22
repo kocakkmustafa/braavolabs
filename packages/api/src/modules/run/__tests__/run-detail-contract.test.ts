@@ -304,3 +304,16 @@ describe("MAL-04 p companyId and spendStop", () => {
     expect((await invoke({})).res.body.spendStop).toBeNull();
   });
 });
+
+// BIL-02 e: the text a supervised step types may be private. Every member of the tenant can read a run.
+it("names a supervised computer step without its text, point or approval, and leaves other inputs alone", async () => {
+  const effect = { kind: "computer.effect", v: 2, approvalId: null, actionHash: null, app: "com.apple.Notes", op: "type", x: null, y: null, value: "my private text", pngSha256: null };
+  const step = (id: string, input: unknown) => ({ id, stepIndex: 0, name: id, input, toolCalls: [] });
+  const inputs = [effect, { ...effect, v: 9, app: { value: "my private text" } }, { prompt: "write" }, "plain", null];
+  runFindUnique.mockResolvedValue({ ...fullRow(), steps: inputs.map((input, i) => step(`s${i}`, input)) });
+  const { res, nextErr } = await invoke({});
+  expect(nextErr).toBeUndefined();
+  expect(res.body.steps.map((s: { input: unknown }) => s.input)).toEqual([
+    { kind: "computer.effect", app: "com.apple.Notes", op: "type" }, { kind: "computer.effect", app: null, op: "type" }, { prompt: "write" }, "plain", null]);
+  expect(JSON.stringify(res.body)).not.toContain("my private text");
+});

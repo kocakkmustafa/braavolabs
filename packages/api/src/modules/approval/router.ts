@@ -62,6 +62,7 @@ for (const operation of ["review", "decide"] as const) {
     res.set("Cache-Control", "private, no-store");
     const result = await phoneDecision(req, operation).catch(() => null);
     if (!result) return void res.status(404).json({ error: "Not found" });
+    if ("error" in result) return void res.status(426).json(result);
     res.json(result);
   });
 }

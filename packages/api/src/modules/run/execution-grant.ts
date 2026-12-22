@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { Prisma } from "@prisma/client";
-import { issuePairedGrant, pairedOutbox, type TaskAttestation } from "../../lib/paired-outbox";
+import { issuePairedGrant, type TaskAttestation } from "../../lib/paired-outbox";
+import { pairedSender } from "../../lib/paired-sender";
 import type { AuthorityTransaction } from "../../lib/device-credential-store";
 import { currentTenantId } from "../../lib/tenant-context";
 import { prisma } from "../../lib/db";
@@ -8,7 +9,8 @@ import { logger } from "../../lib/logger";
 import { canonicalAction, computeActionHash, type ExactAction } from "../approval/exact-action";
 import { grantClockIn } from "../approval/grant-clock";
 import { scopeSchema, type Scope } from "../device-pairing/contract";
-import { effectReviewedIn } from "./effect-input";
+import { effectReviewedIn, grantShows } from "./effect-input";
+import { inputReviewSchema, type InputReview } from "./effect-review";
 import { executorContractEnabled, readAssignedWork, readSettlement } from "./executor-dispatch";
 import { uuidSchema } from "./executor-contract";
 
@@ -45,6 +47,9 @@ export const executionInput = z.strictObject({
   localTaskId: uuidSchema,
   localActionId: id,
   effect: effectSchema,
+  // BIL-02: what the person reads before the computer types, presses keys or
+  // scrolls. Its content is matched with the server's step at every use (grantShows).
+  review: inputReviewSchema.optional(),
 }).refine(i => i.localTaskId === i.effect.assignmentId);
 export type ExecutionInput = z.infer<typeof executionInput>;
 export type Effect = z.infer<typeof effectSchema>;
@@ -93,6 +98,8 @@ export interface ExecutionGrantRequest {
   effectId: string;
   // The phone the owner expects, compared with the one enrolled phone.
   phone: { deviceId: string; keyId: string; challengeHash: string };
+  // Built by the server from the step it dispatched and the desktop's target.
+  review?: InputReview;
   // Trusted task source under the pairing transaction: a server-created
   // WAITING_APPROVAL approval run (never the executing run, never pr16_),
   // the live desktop or CLI relay host and fresh local ids. Never a relay
@@ -144,10 +151,11 @@ export async function requestExecutionGrant(transaction: AuthorityTransaction, r
     select: { workspaceId: true, pipelineId: true } });
   if (!executing) return unavailable();
 
-  const source = pairedOutbox(transaction);
+  // Claimed inside the source's own transaction: the phone is woken after that commit.
+  const source = pairedSender(transaction);
   let record: ExecutionGrantRecord;
   try {
-    record = await transaction(async tx => {
+    record = await source.transaction(async tx => {
       const box: { bound?: { original: Original; phone: NonNullable<Awaited<ReturnType<typeof onePhone>>> } } = {};
       const approvalId = await issuePairedGrant(work => work(tx), async inner => {
         const task = await request.attest(inner);
@@ -165,7 +173,7 @@ export async function requestExecutionGrant(transaction: AuthorityTransaction, r
           OR: [{ expiresAt: { gt: at } }, { approval: { consumedAt: { not: null } } }] },
           select: { approvalId: true } })) return null;
         const input = { op: "execute", relaySessionId: task.relaySessionId, localTaskId: effect.assignmentId,
-          localActionId: task.localActionId, effect };
+          localActionId: task.localActionId, effect, ...(request.review ? { review: request.review } : {}) };
         const action = executionAction(tenantId, task.runId, input);
         const original: Original = {
           tenantId, recipientUserId: userId, ownerSessionId: sessionId, phoneSessionId: phone.phoneSession,
@@ -210,6 +218,25 @@ export async function requestExecutionGrant(transaction: AuthorityTransaction, r
   return record;
 }
 
+// The readable reviews inside stored grants, by approval id (none: no entry).
+// Pairing role only. Private text: never log it. A row that cannot be read
+// gives null, which no step matches.
+export async function grantReviews(tx: Tx, tenantId: string, approvalIds: string[]): Promise<Map<string, unknown>> {
+  const out = new Map<string, unknown>();
+  if (!approvalIds.length) return out;
+  const rows = await tx.$queryRaw<{ id: string; review: string | null }[]>`
+    SELECT approval_id AS id, review_json AS review FROM paired_approvals
+    WHERE tenant_id = ${tenantId} AND approval_id = ANY(${approvalIds})`;
+  for (const row of rows) {
+    let review: unknown = null;
+    try {
+      review = (JSON.parse(row.review ?? "") as { input?: { review?: unknown } }).input?.review;
+    } catch { /* null */ }
+    if (review !== undefined) out.set(row.id, review);
+  }
+  return out;
+}
+
 export interface ExecutionConsumeRequest {
   // Authenticated owner (recipient) of the grant, never a body.
   owner: { tenantId: string; userId: string };
@@ -249,8 +276,11 @@ export async function consumeExecutionGrant(transaction: AuthorityTransaction, r
         recipientUserId: userId, localTaskId: effect.assignmentId, revokedAt: null },
         select: { runId: true, relaySessionId: true, localActionId: true, actionHash: true } });
       if (!grant) return null;
+      const shown = (await grantReviews(tx, tenantId, [request.approvalId])).get(request.approvalId);
+      // BIL-02: the grant the person signed must show exactly what this step does.
+      if (!grantShows(work.step.input, shown)) return null;
       const action = executionAction(tenantId, grant.runId, { op: "execute", relaySessionId: grant.relaySessionId,
-        localTaskId: effect.assignmentId, localActionId: grant.localActionId, effect });
+        localTaskId: effect.assignmentId, localActionId: grant.localActionId, effect, ...(shown === undefined ? {} : { review: shown }) });
       const review = canonicalAction(action);
       if (!executionGrantAuthorizes(review, { tenantId, approvalRunId: grant.runId, actionHash: grant.actionHash, readback }))
         return null;
