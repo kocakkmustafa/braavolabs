@@ -55,7 +55,8 @@ counts, it never vanishes:
 - A step rerun this month (`POST /runs/steps/:id/rerun`) adds a new row, whose cost counts this month. The old row gets its own state back
   however the rerun ends, so its old cost stays in its own month; only while the rerun works do both count this month.
 - A paid tool whose actual cost is reported after the month ended keeps its estimate in the month of the reservation.
-- The old row is put back only while it is as the rerun left it: a rollback or another worker's claim in between stays. This does not
+- The old row is put back only while it is as the rerun left it: another worker's claim in between stays, and so does the status of a
+  rollback in between (the row's error and dates still come back). This does not
   depend on the flag (MAL-11). A rerun from before that change, or whose process died, stays in the rerun's month: the safe side.
 
 ## Holds beyond their step's cost

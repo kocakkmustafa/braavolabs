@@ -66,6 +66,24 @@ it("blocks direct completion without a team and disallowed direct provider befor
   await expect(withTeamActor(actor,"team", () => chatCompletion({...primary,model:"glm-4.7",apiKey:""}, "", []))).rejects.toThrow("Team model");
   expect(m.send).not.toHaveBeenCalled();
 });
+it("a worker without a request tenant: another tenant's rule changes nothing, its own still refuses an unbound run", async () => {
+  const { runWithoutTenant } = await import("../../../lib/tenant-context");
+  const work = (options = {}) => runWithoutTenant("worker:test", () => runAgentLoop({ ...input, ...options }));
+  vi.stubEnv("TEAM_MODEL_POLICIES", JSON.stringify([{ tenantId: "someone-else", companyId: "team", allowed: [] }]));
+  await expect(work()).resolves.toMatchObject({ provider: primary.provider });
+  await expect(work({ aiConfigOverride: { ...primary, apiKey: "synthetic" } })).resolves.toMatchObject({ provider: primary.provider });
+  expect(m.send).toHaveBeenCalledTimes(2);
+  configure([primary]);
+  await expect(work()).rejects.toThrow("Team model");
+  expect(m.send).toHaveBeenCalledTimes(2);
+});
+it("an effort only the rule imposes on a model that takes none is a refusal by the rule; the caller's own keeps its error", async () => {
+  configure([backup], "medium");
+  const override = { aiConfigOverride: { ...backup, provider: "OPENAI" as const, apiKey: "synthetic" } };
+  await expect(run(override)).rejects.toMatchObject({ statusCode: 403 });
+  await expect(run({ ...override, reasoningEffort: "low" })).rejects.toMatchObject({ name: "UnsupportedReasoningEffortError" });
+  expect(m.send).not.toHaveBeenCalled();
+});
 it("separates effective effort from the submitted value", async () => {
   await expect(run({aiConfigOverride:{...primary,apiKey:"synthetic"},reasoningEffort:"high"}))
     .resolves.toMatchObject({effectiveReasoningEffort:"medium"});

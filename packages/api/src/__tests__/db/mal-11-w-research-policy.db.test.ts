@@ -16,6 +16,8 @@ const wire = vi.hoisted(() => ({
   calls: [] as Array<{ model: string; effort?: string }>,
   /** Runs while the n-th model call is on the wire (1-based). */
   during: undefined as undefined | ((n: number) => Promise<unknown>),
+  /** The first model call asks for more sources instead of answering. */
+  followUp: false,
 }));
 vi.mock("../../lib/ssrf", async original => ({
   ...await original<typeof import("../../lib/ssrf")>(),
@@ -28,7 +30,7 @@ vi.mock("../../lib/ssrf", async original => ({
     wire.calls.push({ model: body.model, ...(body.reasoning_effort !== undefined ? { effort: body.reasoning_effort } : {}) });
     await wire.during?.(wire.calls.length);
     // one reply that every research prompt can read
-    const content = JSON.stringify({ done: true, findings: { summary: "found", claims: [] }, answer: "A complete synthetic answer that is long enough to trust.",
+    const content = JSON.stringify(wire.followUp && wire.calls.length === 1 ? { done: false, followUps: ["more"] } : { done: true, findings: { summary: "found", claims: [] }, answer: "A complete synthetic answer that is long enough to trust.",
       confidence: 0.9, synthesis: "same", consensus: [], disagreements: [], finalAnswer: "final" });
     return new Response(JSON.stringify({ model: body.model, choices: [{ message: { content }, finish_reason: "stop" }],
       usage: { prompt_tokens: 30, completion_tokens: 10 } }), { status: 200, headers: { "content-type": "application/json" } });
@@ -66,7 +68,7 @@ describe.skipIf(!hasTestDb)("MAL-11 w: team model policy through the research ro
     await new Promise<void>(done => { server = app.listen(0, "127.0.0.1", done); });
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/research`;
   });
-  beforeEach(() => { wire.calls = []; wire.during = undefined; });
+  beforeEach(() => { wire.calls = []; wire.during = undefined; wire.followUp = false; });
   afterEach(() => vi.unstubAllEnvs());
   afterAll(async () => {
     setSearch(null);
@@ -184,6 +186,41 @@ describe.skipIf(!hasTestDb)("MAL-11 w: team model policy through the research ro
     expect(row.findings.multiModel.perModel).toMatchObject([GOOD]);
     expect(row.findings.multiModel.failed).toMatchObject([{ ...OTHER, error: "Candidate model call failed" }]);
     expect(new Set(wire.calls.map(c => c.model))).toEqual(new Set([GOOD.model]));
+  }, 30_000);
+
+  it("debate: two models answer, debate and are judged under the rule; access lost in the debate stops the judge", async () => {
+    const s = await setup([OTHER, HIGHER]);
+    s.policy({ allowed: [OTHER, HIGHER] });
+    const row = await s.session("/compare", { companyId: s.companyId, query: QUERY, debateRounds: 1 });
+    expect(row.findings.multiModel).toMatchObject({ debateRoundsRun: 1 });
+    expect(wire.calls).toHaveLength(5);
+    wire.calls = [];
+    // the third call is the first one of the debate round
+    wire.during = async n => { if (n === 3) await s.removeMember(); };
+    const { body } = await s.post("/compare", { companyId: s.companyId, query: QUERY, debateRounds: 1 });
+    await vi.waitFor(async () => {
+      expect((await db.webResearchSession.findUniqueOrThrow({ where: { id: body.id } })).status).toMatch(/^(COMPLETED|FAILED)$/);
+    }, { timeout: 15_000, interval: 50 });
+    // the other debate call may already be on the wire
+    expect(wire.calls.length).toBeGreaterThanOrEqual(3);
+    expect(wire.calls.length).toBeLessThanOrEqual(4);
+  }, 30_000);
+
+  it("research: the last summary after a round without an answer runs capped too", async () => {
+    const s = await setup();
+    s.policy({ maxEffort: "medium" });
+    wire.followUp = true;
+    expectAnswered(await s.session("/", { companyId: s.companyId, query: QUERY, maxRounds: 1 }));
+    expect(wire.calls).toEqual(Array(2).fill({ model: GOOD.model, effort: "medium" }));
+  }, 30_000);
+
+  it("a rule's effort on a model that takes none is refused with 403", async () => {
+    const s = await setup([OTHER]);
+    s.policy({ allowed: [OTHER], maxEffort: "medium" });
+    const answer = await s.post("/cascade", { companyId: s.companyId, prompt: QUERY });
+    expect(answer.status).toBe(403);
+    expectRefused(answer);
+    expect(wire.calls).toEqual([]);
   }, 30_000);
 
   it("research: a refused default model does not fail over to an allowed one behind it", async () => {

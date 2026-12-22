@@ -115,6 +115,22 @@ describe("rerun × global Stop (ONY-05 b)", () => {
   });
 });
 
+describe("rerun × another rerun in between (MAL-11 w)", () => {
+  it("an attempt made after the first reads: 409, the row goes back, nothing runs, the handoff stays", async () => {
+    seed("Gönder", 0, [SAFE], "FAILED");
+    m.handoffFindFirst.mockResolvedValue({ status: "OPEN" });
+    const before = new Date("2026-12-01T00:00:00.000Z");
+    m.stepFindFirst.mockResolvedValueOnce(null).mockResolvedValueOnce({ createdAt: before }).mockResolvedValueOnce({ id: "rs-2" });
+    const { err } = await rerun();
+    expect(err?.statusCode).toBe(409);
+    expect(err.message).toMatch(/step_rerun_conflict/);
+    expect(m.stepFindFirst.mock.calls[2][0].where.OR).toEqual([{ status: "COMPLETED", createdAt: { gt: CREATED } }, { createdAt: { gt: before } }]);
+    expect(m.cancelHandoff).not.toHaveBeenCalled();
+    expect(m.executeStep).not.toHaveBeenCalled();
+    expectTakenAndPutBack();
+  });
+});
+
 describe("rerun × STEP_APPROVAL_GATE", () => {
   it("BRA-358: exhausted rerun leaves the handoff and the failed row untouched", async () => {
     // A customer task budget of $1 already spent (MAL-01: no budget = no platform-imposed allowance).

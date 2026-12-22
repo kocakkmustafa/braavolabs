@@ -23,6 +23,17 @@ vi.mock("../../lib/ssrf", async original => ({
       usage: { prompt_tokens: 30, completion_tokens: 10 } }), { status: 200, headers: { "content-type": "application/json" } });
   },
 }));
+/** Runs once between a request's first reads and its take of the row. */
+const stall = vi.hoisted(() => ({ once: undefined as undefined | (() => Promise<unknown>) }));
+vi.mock("../../modules/governance/engine", async original => {
+  const real = await original<typeof import("../../modules/governance/engine")>();
+  return { ...real, scopeStopRefusal: async (...args: Parameters<typeof real.scopeStopRefusal>) => {
+    const hook = stall.once;
+    stall.once = undefined;
+    await hook?.();
+    return real.scopeStopRefusal(...args);
+  } };
+});
 vi.mock("../../modules/pipeline/runner", () => ({ enqueueRun: vi.fn() }));
 vi.mock("../../services/push", () => ({ notifyTenantUsers: vi.fn().mockResolvedValue(undefined) }));
 
@@ -48,7 +59,7 @@ describe.skipIf(!hasTestDb)("MAL-11 w: the old row of a step rerun", () => {
     await new Promise<void>(done => { server = app.listen(0, "127.0.0.1", done); });
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/runs/steps`;
   });
-  beforeEach(() => { wire.efforts = []; wire.status = 200; wire.during = undefined; });
+  beforeEach(() => { wire.efforts = []; wire.status = 200; wire.during = undefined; stall.once = undefined; });
   afterEach(() => vi.unstubAllEnvs());
   afterAll(async () => {
     await new Promise<void>(done => server.close(() => done()));
@@ -141,7 +152,35 @@ describe.skipIf(!hasTestDb)("MAL-11 w: the old row of a step rerun", () => {
     const s = await setup();
     wire.during = () => s.post("rollback");
     expect((await s.post("rerun")).status).toBe(200);
-    expect((await s.rows()).map(r => r.status)).toEqual(["ROLLED_BACK", "COMPLETED"]);
+    const [first, attempt] = await s.rows();
+    expect(first).toEqual({ ...s.old, status: "ROLLED_BACK" });
+    expect(attempt.status).toBe("COMPLETED");
+  }, 30_000);
+
+  it.each([[200, "COMPLETED"], [400, "FAILED"]])("a request that stalls while another one reruns the whole step (model answers %s) runs nothing", async (status, attempt) => {
+    const s = await setup();
+    wire.status = status;
+    stall.once = async () => expect((await s.post("rerun")).status).toBe(200);
+    const late = await s.post("rerun");
+    expect(late.status).toBe(409);
+    expect(JSON.stringify(late.body)).toContain("step_rerun_conflict");
+    expect(wire.efforts).toHaveLength(1);
+    await s.expectRows(attempt);
+  }, 30_000);
+
+  it("a queued run in a worker (no request tenant): unchanged under another tenant's rule, capped under its own", async () => {
+    const s = await setup();
+    const { executeStep } = await import("../../modules/pipeline/executor");
+    const { withRunOwnerActor } = await import("../../services/team-model-policy");
+    const { runWithoutTenant } = await import("../../lib/tenant-context");
+    const work = () => runWithoutTenant("worker:test", () => withRunOwnerActor(s.runId, s.tenantId, () =>
+      executeStep(s.runId, { name: "s", agentRole: "operator", order: 0 }, 0, {}, undefined)));
+    for (const tenantId of [randomUUID(), s.tenantId]) {
+      vi.stubEnv("TEAM_MODEL_POLICIES", JSON.stringify([{ tenantId, companyId: s.companyId,
+        allowed: [{ provider: "CEREBRAS", model: "gpt-oss-120b" }], maxEffort: "medium" }]));
+      expect(await work()).toMatchObject({ status: "COMPLETED" });
+    }
+    expect(wire.efforts).toEqual([undefined, "medium"]);
   }, 30_000);
 
   it("with exact action approval on the rerun does not wait for its own row", async () => {

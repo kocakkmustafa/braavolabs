@@ -138,10 +138,11 @@ describe.each([["/steps/:id/rollback"], ["/steps/:id/rerun"]])("POST /runs%s", (
     expect(err).toBeUndefined();
     if (path.endsWith("/rerun")) expect(m.executeStep.mock.calls[0][5].budget.spentUsd).toBe(0.25);
     if (path.endsWith("/rerun")) {
-      // every write of the rerun (take and put back) and its read of later attempts carry the tenant
+      // every write of the rerun (take and put back) and its reads of later attempts carry the tenant
       expect(m.stepUpdateMany).toHaveBeenCalledTimes(2);
       for (const [q] of m.stepUpdateMany.mock.calls) expect(q.where).toMatchObject({ id: "rs-a", ...ownRunStep("tenant-a") });
-      expect(m.findFirstWheres).toEqual([expect.objectContaining(ownRunStep("tenant-a"))]);
+      expect(m.findFirstWheres).toHaveLength(3);
+      for (const where of m.findFirstWheres) expect(where).toMatchObject({ runId: "run-rs-a", ...ownRunStep("tenant-a") });
     } else expect(m.stepUpdate).toHaveBeenCalledWith(expect.objectContaining({ where: { id: "rs-a" } }));
     expect(m.activityCreate).toHaveBeenCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ tenantId: "tenant-a", resourceId: "rs-a" }) }),

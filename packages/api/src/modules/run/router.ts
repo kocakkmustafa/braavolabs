@@ -1366,14 +1366,17 @@ runRouter.post("/steps/:id/rerun", async (req, res, next) => {
 
     // MAL-11 w: this row goes back to FAILED or ROLLED_BACK after a rerun, so a second click must not run finished work again.
     // Rolling the finished attempt back opens the rerun again.
+    const attempts = { runId: step.runId, stepIndex: step.stepIndex, name: step.name, ...ownRunStep(req.auth!.tenantId) };
     const finished = await prisma.runStep.findFirst({
-      where: { runId: step.runId, stepIndex: step.stepIndex, name: step.name, status: "COMPLETED",
-        createdAt: { gt: step.createdAt }, ...ownRunStep(req.auth!.tenantId) },
+      where: { ...attempts, status: "COMPLETED", createdAt: { gt: step.createdAt } },
       select: { id: true },
     });
     if (finished) {
       throw new AppError(409, "A later attempt of this step completed; roll that attempt back before a rerun (step_attempt_superseded)");
     }
+    const newest = await prisma.runStep.findFirst({
+      where: { ...attempts, createdAt: { gt: step.createdAt } }, orderBy: { createdAt: "desc" }, select: { createdAt: true },
+    });
 
     // E3/T5 rerun × handoff guard (B6.3). A rerun resets this step — so a
     // handoff frozen against it must not stay live. A CLAIMED ledger means a
@@ -1464,7 +1467,13 @@ runRouter.post("/steps/:id/rerun", async (req, res, next) => {
         where: { ...ownStep, status: "RUNNING", startedAt: resetAt },
         data: { status: step.status, error: step.error, startedAt: step.startedAt, completedAt: step.completedAt },
       });
-      if (count === 0) logger.warn({ stepId: step.id }, "step rerun: the row was changed meanwhile and is not put back");
+      if (count > 0) return;
+      // A rollback changes only the status: that stays, the row's own error and dates come back (they date its old cost).
+      const rolledBack = await prisma.runStep.updateMany({
+        where: { ...ownStep, status: "ROLLED_BACK", startedAt: resetAt, completedAt: null },
+        data: { error: step.error, startedAt: step.startedAt, completedAt: step.completedAt },
+      });
+      if (rolledBack.count === 0) logger.warn({ stepId: step.id }, "step rerun: the row was changed meanwhile and is not put back");
     };
     // The state read above is part of the write: of two requests at once only one starts.
     const taken = await prisma.runStep.updateMany({
@@ -1475,6 +1484,16 @@ runRouter.post("/steps/:id/rerun", async (req, res, next) => {
 
     let result: Awaited<ReturnType<typeof executeStep>>;
     try {
+      // A whole rerun may have run between the reads above and the take, and put the row back as it was: the finished check
+      // and the budget are then out of date.
+      const meanwhile = await prisma.runStep.findFirst({
+        where: { ...attempts, OR: [
+          { status: "COMPLETED", createdAt: { gt: step.createdAt } },
+          { createdAt: { gt: newest?.createdAt ?? step.createdAt } },
+        ] },
+        select: { id: true },
+      });
+      if (meanwhile) throw new AppError(409, "Step was rerun meanwhile; read it again (step_rerun_conflict)");
       // Stale açık handoff yalnız rerun KABUL edildikten sonra iptal edilir (kimlik/kapı 409'ları durum yazmaz).
       if (relatedHandoff?.status === "OPEN") {
         await cancelOpenHandoffForRun(step.runId, "rerun", req.auth!.userId);
