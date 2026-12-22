@@ -2,7 +2,7 @@
  * GOZ-10: a customer measures which role, model or effort works best for them,
  * on their OWN key, under a cost cap. See tenant-evaluation.md.
  *
- * Money rules (founder spending policy 2026-12-20):
+ * Money rules:
  *  - only the tenant's own provider links (listTenantProviderLinks), never an
  *    environment, trial or platform key;
  *  - before each request the spend so far plus this request's worst case must
