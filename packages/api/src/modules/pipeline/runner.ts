@@ -1,4 +1,5 @@
 import { currentSchedulePolicy, lockSchedule, recordFailurePause } from "./schedule-policy";
+import { nonExecutableRun } from "../run/anchor-run";
 import { DelayedError, type Job } from "bullmq";
 import type { Prisma } from "@prisma/client";
 import * as cron from "node-cron";
@@ -202,7 +203,7 @@ function processRunTracked(policy?: ScheduledFailurePolicy) {
 async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
   const { runId, tenantId: enqueuedTenantId } = job.data;
   // Review-only tasks cannot be executed by resume, retry or redelivery.
-  if (runId.startsWith("pr16_")) return;
+  if (nonExecutableRun(runId)) return;
   const runStartTime = Date.now();
 
   // Load run with pipeline and company
