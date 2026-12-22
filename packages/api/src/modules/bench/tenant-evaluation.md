@@ -21,21 +21,25 @@ Access: `settings:ai-config` (ADMIN and up) and membership of the company.
 - `maxCostUsd` (0.01 to 1) covers all candidates and the judge. Before each
   request: spend so far + worst case of this request must fit, else `COST_CAP`.
 - The worst case is stored before the request leaves. A failed request, unknown
-  usage or another answering model keeps it (`costEstimated`).
+  usage or another answering model keeps it (`costEstimated`). OpenAI-compatible
+  providers' answering model is only known with `RUN_COST_ATTRIBUTION` on.
 - Refused before anything is sent: models without a listed price, providers whose
   bill can pass our bound (Google, DeepSeek, custom endpoints, proxies), and any
   tenant with a spending budget: calls without a run cannot be held against a
   budget yet (MAL-01). The other way round, a budget set later in the month does
   not include earlier evaluations.
-- Key, membership, stop and team model policy are checked again before each request.
+- Key, role, membership, active company, stop and team model policy are checked
+  again before each request.
 
 ## Results
 
 One `eval_results` row per candidate, `suite = "bench:<slug>"`, `details.version =
 "bench-evaluation.v1"`. They never enter `bench_runs`, which is public.
 
-- `COMPLETED` needs a readable verdict for every task. A missing verdict is
-  `JUDGE_ERROR`, not a score of 0.
+- `COMPLETED` needs a readable verdict for every task. A missing or off-scale
+  verdict is `JUDGE_ERROR`, an empty or cut answer `OUTPUT_LIMIT` (2048 tokens,
+  reasoning included), never a score of 0.
+- Not shown in `GET /governance/eval-results`, which every member can read.
 - The work runs in the API process. Without a sign of life for 15 minutes an
   open row reads `INTERRUPTED`; nothing resumes and nothing more is spent.
 - Ranked: only runs with the same judge and the same rubric fingerprint

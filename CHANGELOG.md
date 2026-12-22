@@ -12,7 +12,8 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   fixed suite on up to three role / model / effort profiles with one judge and a
   required cost cap, and gets a ranking per judge. Results stay in the company
   (`eval_results`). Bench history now compares only runs with the same questions
-  and scoring rules, and the accuracy record names the real reason for a skip.
+  and scoring rules, the public ranking no longer mixes them,
+  and the accuracy record names the real reason for a skip.
 - **Community skill registry** (`/api/v1/skills`, branch `feat/skill-registry`).
   Publishers release SKILL.md packages from a GitHub tag (proved with a
   `.braavo-publisher` file); the registry builds a canonical, size-limited text

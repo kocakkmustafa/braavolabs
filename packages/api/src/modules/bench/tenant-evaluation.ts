@@ -19,6 +19,7 @@ import { z } from "zod";
 import { prisma, tenantTx } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import { memberCompany, requireMemberCompany } from "../../lib/company-scope";
+import { ROLE_RANK, roleCan, type AppRole } from "../../lib/rbac";
 import { tenantBudgetSet } from "../../lib/provider-authority";
 import { SpendBlocked } from "../../lib/provider-reservation";
 import { AppError } from "../../middleware/error";
@@ -27,9 +28,10 @@ import { listTenantProviderLinks, type ProviderChainLink } from "../../services/
 import { assertReasoningEffortSupported, UnsupportedReasoningEffortError, type ReasoningEffort } from "../../services/reasoning-effort";
 import { TeamModelDenied, withTeamActor } from "../../services/team-model-policy";
 import { runAgentLoop } from "../agent/claude";
-import { checkScopeLatch } from "../governance/scope-stop";
+import { checkScopeLatch, retryOnce } from "../governance/scope-stop";
 import { measureCall, samePricedModel, settledMicros, worstCaseMicros } from "../spend-cap/route-policy";
 import { providerBoundRisks } from "../spend-cap/run-cost-quote";
+import { EVALUATION_SUITE_PREFIX as SUITE_PREFIX } from "./bench-run-status";
 import { comparableKey, historySeries, type BenchHistoryRun } from "./bench-history";
 import { candidateSystemPrompt, JUDGE_SYSTEM_PROMPT, judgeUserMessage, parseVerdict, rubricHash } from "./bench-rubric";
 import { BUILTIN_SUITES } from "./suites";
@@ -50,16 +52,19 @@ export const EVALUATION_ERROR = {
   BUDGET_SET: "BUDGET_SET",
   MODEL_NOT_ALLOWED: "MODEL_NOT_ALLOWED",
   STOPPED: "STOPPED",
+  /** The answer was empty or cut at the output limit: a score would measure the limit, not the profile. */
+  OUTPUT_LIMIT: "OUTPUT_LIMIT",
   JUDGE_ERROR: "JUDGE_ERROR",
   RUN_ERROR: "RUN_ERROR",
 } as const;
 type EvaluationError = (typeof EVALUATION_ERROR)[keyof typeof EVALUATION_ERROR];
 
 /** Output tokens of one answer or verdict (reasoning included). */
-const MAX_OUTPUT_TOKENS = 1024;
+const MAX_OUTPUT_TOKENS = 2048;
 /** No sign of life for this long: the process that ran it is gone. Longer than any single call may take. */
 export const EVALUATION_STALE_MS = 15 * 60 * 1000;
-const SUITE_PREFIX = "bench:";
+/** The price table is per model name; for these the listed price is another provider's. */
+const PRICED_ELSEWHERE = new Set(["CEREBRAS/glm-4.7"]);
 const VERSION = "bench-evaluation.v1";
 
 class Refused extends Error {
@@ -117,15 +122,26 @@ async function resolveTarget(tenantId: string, want: EvaluationCandidate): Promi
   // Providers and endpoints whose bill can pass what we can calculate, and models without a listed price.
   if (providerBoundRisks([{ provider: want.provider, baseUrl: link.config.baseUrl }]).length) throw new Refused("COST_UNBOUNDED");
   const free = LOCAL_PROVIDERS.has(want.provider);
-  if (!free && settledMicros(want.model, 1, 1) === null) throw new Refused("COST_UNBOUNDED");
+  if (!free && (settledMicros(want.model, 1, 1) === null ||
+    PRICED_ELSEWHERE.has(`${want.provider}/${want.model.toLowerCase()}`))) throw new Refused("COST_UNBOUNDED");
   return { link, free };
 }
+
+/** The company while it is active and this person may still spend there (same rule as the route's permission). */
+const SPENDING_ROLES = (Object.keys(ROLE_RANK) as AppRole[]).filter(role => roleCan(role, "settings:ai-config"));
+const spender = ({ tenantId, userId }: EvaluationActor) => ({
+  tenantId, status: "ACTIVE" as const,
+  members: { some: { tenantId, userId, user: { tenantId, role: { in: SPENDING_ROLES } } } },
+});
 
 /** Validate, store the rows and start. Returns at once; the work continues in this process. */
 export async function startEvaluation(actor: EvaluationActor, req: EvaluationRequest): Promise<{ evaluationId: string; done: Promise<void> }> {
   const { tenantId, userId } = actor;
   const suite = suiteOf(req.suite);
   await requireMemberCompany(req.companyId, actor);
+  if (!await prisma.company.findFirst({ where: { id: req.companyId, ...spender(actor) }, select: { id: true } })) {
+    throw new AppError(409, "This company is not active");
+  }
   if (!(await checkScopeLatch(COMPANY_ONLY, tenantId, req.companyId)).allowed) {
     throw new AppError(409, "A stop is active for this company");
   }
@@ -185,10 +201,10 @@ async function execute(
   /** Spend of the finished candidates; the current one is on its row. */
   let before = 0;
 
-  const save = (row: { id: string; details: Details }, extra: { passed?: boolean; score?: number } = {}, member = false) => {
+  const save = (row: { id: string; details: Details }, extra: { passed?: boolean; score?: number } = {}, spending = false) => {
     row.details.heartbeatAt = new Date().toISOString();
     return prisma.evalResult.updateMany({
-      where: { id: row.id, companyId: req.companyId, company: member ? memberCompany(actor) : { tenantId } },
+      where: { id: row.id, companyId: req.companyId, company: spending ? spender(actor) : { tenantId } },
       data: { ...extra, details: row.details as unknown as Prisma.InputJsonValue },
     });
   };
@@ -205,8 +221,9 @@ async function execute(
     const spent = d.costMicros;
     // Stored before the request leaves: if this process dies, the row already carries the possible cost.
     d.costMicros = spent + worst;
-    // No row: the company is gone or this person no longer belongs to it.
-    if ((await save(row, {}, true)).count !== 1) { d.costMicros = spent; throw new Refused("STOPPED"); }
+    // No row: the company is gone or paused, or this person may no longer spend there.
+    const allowed = await save(row, {}, true).then(r => r.count === 1, err => { d.costMicros = spent; throw err; });
+    if (!allowed) { d.costMicros = spent; throw new Refused("STOPPED"); }
     let result: Awaited<ReturnType<typeof runAgentLoop>>;
     try {
       result = await runAgentLoop({
@@ -221,15 +238,19 @@ async function execute(
       else if (!free) d.costEstimated = true; // It may have reached the provider: the worst case stays counted.
       throw err;
     }
+    // A team policy may lower the effort; the score would then be recorded under the wrong profile.
+    const lowered = want.reasoningEffort && result.effectiveReasoningEffort !== undefined && result.effectiveReasoningEffort !== want.reasoningEffort;
+    const answered = result.turns[0]?.answeredModel ?? want.model;
     if (free) return result;
-    const usage = result.totalOutputTokens > 0 ? settledMicros(want.model, result.totalInputTokens, result.totalOutputTokens) : null;
-    if (usage === null || !samePricedModel(want.model, result.model ?? "")) {
+    const usage = result.totalOutputTokens > 0 && !result.turns.some(t => t.usageIncomplete) ? settledMicros(want.model, result.totalInputTokens, result.totalOutputTokens) : null;
+    if (usage === null || !samePricedModel(want.model, answered)) {
       d.costEstimated = true; // Unknown usage or another model answered: the worst case stays counted.
     } else {
       // The higher of the list price and the loop's own metering (cache writes).
       d.costMicros = spent + Math.max(Number(usage), Math.ceil((Number(result.totalCostUsd) || 0) * 1e6));
     }
-    if (result.model && !samePricedModel(want.model, result.model)) throw new Refused("RUN_ERROR");
+    if (!samePricedModel(want.model, answered)) throw new Refused("RUN_ERROR");
+    if (lowered) throw new Refused("MODEL_NOT_ALLOWED");
     return result;
   };
 
@@ -241,12 +262,13 @@ async function execute(
     try {
       for (const task of suite.tasks) {
         const answer = await call(row, c, candidateSystemPrompt(c.role), task.prompt);
+        if (!answer.finalContent.trim() || answer.turns.at(-1)?.stopReason === "max_tokens") throw new Refused("OUTPUT_LIMIT");
         let verdict: number | null;
         let notes = "";
         try {
           const judged = await call(row, req.judge, JUDGE_SYSTEM_PROMPT, judgeUserMessage(task.rubric, answer.finalContent));
           const parsed = parseVerdict(judged.finalContent);
-          verdict = readScore(parsed?.score, judged.finalContent);
+          verdict = readScore(parsed?.score, judged.finalContent, suite.maxScorePerTask);
           notes = typeof parsed?.notes === "string" ? storable(parsed.notes.slice(0, 400)) : "";
         } catch (err) {
           throw err instanceof Refused || refusalOf(err) !== "RUN_ERROR" ? err : new Refused("JUDGE_ERROR");
@@ -254,7 +276,7 @@ async function execute(
         // No readable verdict is not a score of zero.
         if (verdict === null) throw new Refused("JUDGE_ERROR");
         d.scoresByTask.push({
-          taskId: task.id, score: Math.min(suite.maxScorePerTask, verdict), judgeNotes: notes, provider: c.provider, model: c.model,
+          taskId: task.id, score: verdict, judgeNotes: notes, provider: c.provider, model: c.model,
           ...(c.role ? { role: c.role } : {}), ...(c.reasoningEffort ? { reasoningEffort: c.reasoningEffort } : {}),
           judgeProvider: req.judge.provider, judgeModel: req.judge.model,
         });
@@ -268,7 +290,7 @@ async function execute(
     d.durationMs = Date.now() - startedAt;
     before += d.costMicros;
     const score = d.scoresByTask.reduce((sum, t) => sum + t.score, 0) / (suite.tasks.length * suite.maxScorePerTask);
-    await save(row, d.status === "COMPLETED" ? { passed: true, score } : {});
+    await retryOnce(() => save(row, d.status === "COMPLETED" ? { passed: true, score } : {}));
   }
   await prisma.activityLog.create({ data: { tenantId, actor: userId, action: "bench.evaluation.finish", resource: "bench-evaluation",
     resourceId: rows[0].details.evaluationId, details: { companyId: req.companyId, suite: suite.slug, costMicros: before,
@@ -287,10 +309,15 @@ function refusalOf(err: unknown): EvaluationError {
 /** PostgreSQL JSON refuses NUL and half of a surrogate pair (an emoji cut by the length limit). */
 const storable = (text: string) => text.replace(/[\p{Cc}\p{Cs}]/gu, " ");
 
-/** The verdict's score; also from a reply cut off after the number. Null when there is none. */
-function readScore(value: unknown, raw: string): number | null {
-  const n = typeof value === "number" ? value : Number(raw.match(/"score"\s*:\s*(\d+(?:\.\d+)?)/)?.[1] ?? NaN);
-  return Number.isFinite(n) && n >= 0 ? Math.round(n) : null;
+/**
+ * The verdict's score, also as text and from a reply cut off after the whole
+ * number. Null when there is none or it is off the scale: another scale is not guessed.
+ */
+function readScore(value: unknown, raw: string, max: number): number | null {
+  const text = typeof value === "number" ? String(value)
+    : typeof value === "string" ? value.trim() : raw.match(/"score"\s*:\s*"?(\d+(?:\.\d+)?)"?\s*[,}]/)?.[1] ?? "";
+  const n = /^\d+(\.\d+)?$/.test(text) ? Number(text) : NaN;
+  return n >= 0 && n <= max ? Math.round(n) : null;
 }
 
 type Row = { id: string; createdAt: Date; score: number | null; suite: string; details: unknown };

@@ -53,6 +53,8 @@ describe.skipIf(!hasTestDb)("customer evaluations on their own key", () => {
     const app = express();
     app.use(express.json());
     app.use("/api/v1/bench", benchRouter);
+    const { governanceRouter } = await import("../../governance/router");
+    app.use("/api/v1/governance", governanceRouter);
     app.use(errorHandler);
     server = http.createServer(app);
     await new Promise<void>(r => server.listen(0, "127.0.0.1", r));
@@ -81,6 +83,7 @@ describe.skipIf(!hasTestDb)("customer evaluations on their own key", () => {
   async function tenant(opts: { role?: "ADMIN" | "MEMBER"; member?: boolean; key?: boolean } = {}) {
     const { tenantId, companyId } = await seedTenant(db, "goz10");
     tenants.push(tenantId);
+    await db.company.update({ where: { id: companyId }, data: { status: "ACTIVE" } });
     const role = opts.role ?? "ADMIN";
     const user = await db.user.create({ data: { tenantId, email: `${randomUUID()}@example.test`, name: "Synthetic", passwordHash: "x", role } });
     if (opts.member !== false) await db.companyMember.create({ data: { tenantId, companyId, userId: user.id } });
@@ -104,7 +107,7 @@ describe.skipIf(!hasTestDb)("customer evaluations on their own key", () => {
       if (!row) throw new Error("still running");
       return await (await get(`/${id}`)).json() as any;
     }, { timeout: 30_000, interval: 50 });
-    return { tenantId, companyId, userId: user.id, post, get, start, finished, rows: () => db.evalResult.findMany({ where: { companyId } }) };
+    return { tenantId, companyId, userId: user.id, headers, post, get, start, finished, rows: () => db.evalResult.findMany({ where: { companyId } }) };
   }
 
   it("runs every profile on the customer's key, scores, stores and ranks them", async () => {
@@ -125,6 +128,10 @@ describe.skipIf(!hasTestDb)("customer evaluations on their own key", () => {
     expect(list.ranking[0].profiles.map((p: any) => [p.role, p.runs, p.lastChange])).toEqual([["analyst", 1, null], [null, 1, null]]);
     expect(list.recent.map((e: any) => e.evaluationId)).toEqual([id]);
 
+    // Costs and judge notes are not on the list every member can read.
+    const open = await fetch(`${base.replace("/bench", "/governance")}/eval-results`, { headers: t.headers });
+    expect(open.status).toBe(200);
+    expect(await open.json()).toEqual([]);
     // Nothing entered the public leaderboard; both decisions are on the activity log.
     expect(await db.benchRun.count({ where: { model: JUDGE_MODEL } })).toBe(0);
     expect(await db.activityLog.count({ where: { tenantId: t.tenantId, resource: "bench-evaluation", resourceId: id } })).toBe(2);
@@ -152,17 +159,17 @@ describe.skipIf(!hasTestDb)("customer evaluations on their own key", () => {
 
   it("stops before the request that could pass the cap", async () => {
     const t = await tenant();
-    const { measureCall, worstCaseMicros } = await import("../../spend-cap/route-policy");
-    const { candidateSystemPrompt } = await import("../bench-rubric");
-    const first = Number(worstCaseMicros(JUDGE_MODEL, measureCall({ system: candidateSystemPrompt(),
-      messages: [{ role: "user", content: SUITE.tasks[0].prompt }], maxOutputTokens: 1024 })));
-    // Every reply claims far more usage than one worst case, so the cap is near after a few calls.
-    const tokens = Math.ceil(first * 2);
-    respond = b => reply(b, isJudge(b) ? '{"score": 5, "notes": ""}' : "answer", { usage: { prompt_tokens: 100, completion_tokens: tokens } });
-    const cap = 0.01;
+    // Every reply uses its whole output allowance, so each request costs close to its worst case.
+    respond = b => reply(b, isJudge(b) ? '{"score": 5, "notes": ""}' : "answer", { usage: { prompt_tokens: 1_000, completion_tokens: 2_048 } });
+    const cap = 0.02;
     const out = await t.finished(await t.start({ maxCostUsd: cap }));
-    expect(out.candidates.at(-1)).toMatchObject({ status: "FAILED", errorCode: "COST_CAP", score: null });
-    expect(sent.length).toBeLessThan(SUITE.tasks.length * 4);
+    expect(out.candidates.map((c: any) => [c.status, c.errorCode, c.score])).toEqual([["FAILED", "COST_CAP", null], ["FAILED", "COST_CAP", null]]);
+    // What the synthetic provider would have billed: something ran, and it stayed inside the cap.
+    const billed = sent.length * (1_000 * 0.35 + 2_048 * 0.75) / 1e6;
+    expect(billed).toBeGreaterThan(0);
+    expect(billed).toBeLessThanOrEqual(cap);
+    expect(out.costUsd).toBeGreaterThanOrEqual(billed);
+    expect(out.costUsd).toBeLessThanOrEqual(cap);
   });
 
   it("keeps the worst case of a failed call and never scores a missing verdict as zero", async () => {
@@ -176,6 +183,67 @@ describe.skipIf(!hasTestDb)("customer evaluations on their own key", () => {
     respond = b => reply(b, isJudge(b) ? "I cannot grade this" : "answer");
     const noVerdict = await t.finished(await t.start(one));
     expect(noVerdict.candidates[0]).toMatchObject({ status: "FAILED", errorCode: "JUDGE_ERROR", costEstimated: false, score: null });
+  });
+
+  const only = { selections: [{ provider: "CEREBRAS", model: JUDGE_MODEL }] };
+
+  it("never scores a cut or empty answer", async () => {
+    const t = await tenant();
+    const cut = (b: Sent, content: string) => reply(b, content, { choices: [{ message: { content }, finish_reason: "length" }] });
+    for (const content of ["half an ans", ""]) {
+      sent = [];
+      respond = b => (isJudge(b) ? honest(b) : cut(b, content));
+      expect((await t.finished(await t.start(only))).candidates[0]).toMatchObject({ status: "FAILED", errorCode: "OUTPUT_LIMIT", score: null });
+      expect(sent).toHaveLength(1);
+    }
+  });
+
+  it("does not guess an off-scale or cut verdict, and reads a score given as text", async () => {
+    const t = await tenant();
+    for (const [verdict, code] of [['{"score": 85}', "JUDGE_ERROR"], ['{"score": 1', "JUDGE_ERROR"], ['{"score": -2}', "JUDGE_ERROR"], ['{"score": "8"}', null]] as const) {
+      respond = b => reply(b, isJudge(b) ? verdict : "answer");
+      const c = (await t.finished(await t.start(only))).candidates[0];
+      expect([verdict, c.errorCode, c.score]).toEqual([verdict, code, code ? null : 0.8]);
+    }
+  });
+
+  it("keeps the worst case when usage is missing or another model answers", async () => {
+    vi.stubEnv("RUN_COST_ATTRIBUTION", "true");
+    const t = await tenant();
+    respond = b => (isJudge(b) ? honest(b) : reply(b, "answer", { usage: { completion_tokens: 50 } }));
+    expect((await t.finished(await t.start(only))).candidates[0]).toMatchObject({ status: "COMPLETED", costEstimated: true });
+    respond = b => reply(b, "answer", { model: "gpt-4o" });
+    const other = await t.finished(await t.start(only));
+    expect(other.candidates[0]).toMatchObject({ status: "FAILED", errorCode: "RUN_ERROR", costEstimated: true });
+  });
+
+  it("ranks over all runs, not only the newest page", async () => {
+    const t = await tenant();
+    await t.finished(await t.start(only));
+    const [{ id: _id, createdAt: _at, runId: _run, details, ...row }] = await t.rows();
+    await db.evalResult.createMany({ data: Array.from({ length: 449 }, () => ({ ...row, details: { ...(details as object), evaluationId: randomUUID() } })) });
+    const list = await (await t.get(`?companyId=${t.companyId}&suite=${SUITE.slug}`)).json() as any;
+    expect(list.ranking[0].profiles[0].runs).toBe(450);
+  });
+
+  it("does not run for a company that is not active, and stops when it is paused or the person is demoted", async () => {
+    const t = await tenant();
+    const { tenantId, companyId, userId } = t;
+    await db.company.update({ where: { id: companyId }, data: { status: "PAUSED" } });
+    expect((await t.post()).status).toBe(409);
+    for (const change of [
+      () => db.company.update({ where: { id: companyId }, data: { status: "PAUSED" } }),
+      () => db.user.update({ where: { id: userId }, data: { role: "MEMBER" } }),
+    ]) {
+      await db.company.update({ where: { id: companyId }, data: { status: "ACTIVE" } });
+      sent = [];
+      respond = async b => { if (sent.length === 1) await change(); return honest(b); };
+      const id = await t.start(only);
+      await vi.waitFor(async () => expect(await db.activityLog.count({ where: { tenantId, action: "bench.evaluation.finish", resourceId: id } })).toBe(1), { timeout: 30_000 });
+      expect(sent).toHaveLength(1);
+      const row = (await t.rows()).find(r => (r.details as { evaluationId: string }).evaluationId === id)!;
+      expect(row.details).toMatchObject({ status: "FAILED", errorCode: "STOPPED" });
+    }
   });
 
   it("stops spending when the key or the membership goes away", async () => {
@@ -204,6 +272,8 @@ describe.skipIf(!hasTestDb)("customer evaluations on their own key", () => {
     const sel = (s: Record<string, unknown>) => ({ selections: [s] });
     await db.userAIConfig.create({ data: { tenantId: t.tenantId, provider: "GOOGLE", model: "gemini", encryptedApiKey: "synthetic" } });
     expect((await t.post(sel({ provider: "CEREBRAS", model: "no-listed-price" }))).status).toBe(409);
+    // The only listed price of this name is another provider's.
+    expect((await t.post(sel({ provider: "CEREBRAS", model: "glm-4.7" }))).status).toBe(409);
     expect((await t.post(sel({ provider: "GOOGLE", model: "gemini-2.5-flash" }))).status).toBe(409);
     expect((await t.post(sel({ provider: "CEREBRAS", model: "llama3.1-8b", reasoningEffort: "low" }))).status).toBe(409);
     await db.company.update({ where: { id: t.companyId }, data: { config: { monthlyBudgetUsd: 5 } } });

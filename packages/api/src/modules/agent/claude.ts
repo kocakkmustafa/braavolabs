@@ -249,6 +249,10 @@ export interface AgentTurnResult {
   outputTokens: number;
   costUsd: number;
   stopReason: string;
+  /** Only when the provider named another model than the requested one. */
+  answeredModel?: string;
+  /** The provider reported no usable token counts; the counts above are not real zeros. */
+  usageIncomplete?: true;
 }
 
 export interface AgentLoopResult {
@@ -1578,6 +1582,9 @@ async function runProviderAgentLoopInner(
       outputTokens: result.outputTokens,
       costUsd,
       stopReason: toLegacyStopReason(result),
+      ...((result.reportedModel ?? result.model ?? callConfig.model) !== callConfig.model
+        ? { answeredModel: result.reportedModel ?? result.model } : {}),
+      ...(result.usageIncomplete ? { usageIncomplete: true as const } : {}),
     });
     totalCost += costUsd;
 

@@ -68,13 +68,12 @@ benchRouter.get("/", systemScope("route:bench-public"), async (_req, res, next) 
       });
       // GOZ-10: the recorded judge is part of the ranking key and shown, so a
       // self-judged score is never presented as comparable to another judge's.
-      const rows = runs.map(({ scoresByTask, rubricHash: used, ...row }) => {
+      // Scores of different questions or scoring rules are not one ranking: as soon as a run of
+      // today's rubric exists, only those are ranked. Until then the older runs stay as they were.
+      const sameTest = runs.filter(r => current && r.rubricHash === current);
+      const rows = (sameTest.length ? sameTest : runs).map(({ scoresByTask, rubricHash: _used, ...row }) => {
         const judge = recordedJudge(scoresByTask);
-        return {
-          ...row, ...recordedProfile(scoresByTask, s.maxScorePerTask), judge: judge ? (JSON.parse(judge) as string[]).join("/") : null,
-          // Measured with today's questions and scoring rules? Other runs stay listed, ranked after these.
-          currentRubric: !!current && used === current,
-        };
+        return { ...row, ...recordedProfile(scoresByTask, s.maxScorePerTask), judge: judge ? (JSON.parse(judge) as string[]).join("/") : null };
       });
       const latestByKey = new Map<string, typeof rows[number]>();
       for (const row of rows) {
@@ -82,7 +81,7 @@ benchRouter.get("/", systemScope("route:bench-public"), async (_req, res, next) 
         if (!latestByKey.has(key)) latestByKey.set(key, row);
       }
       const leaderboard = Array.from(latestByKey.values()).sort(
-        (a, b) => Number(b.currentRubric) - Number(a.currentRubric) || b.scoreNormalised - a.scoreNormalised,
+        (a, b) => b.scoreNormalised - a.scoreNormalised,
       );
       out.push({ ...s, leaderboard });
     }
