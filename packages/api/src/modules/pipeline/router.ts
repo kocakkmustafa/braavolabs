@@ -4,6 +4,7 @@ import { lockSchedule, checkScheduleEdit, configureSchedule, policyEnabled, sche
 import { Router } from "express";
 import { authMiddleware } from "../../middleware/auth";
 import { prisma, tenantTx } from "../../lib/db";
+import { memberKeysOn } from "../../services/member-key-route";
 import { LIST_TAKE, capRows } from "../../lib/list-cap";
 import { AppError } from "../../middleware/error";
 import { toPublicCompany } from "../company/redact";
@@ -33,7 +34,7 @@ import { assertNoReservedStepNames } from "./reserved-step-names";
 import { orderedReviewRouter } from "./ordered-review-router";
 import { planLimitHint } from "../../lib/subscription-copy";
 import { requirePermission } from "../../middleware/require-permission";
-import { PROJECT_BUDGET_ACTION, PROJECT_BUDGET_KEY, parseBudget } from "../spend-cap/scope-limits";
+import { PROJECT_BUDGET_ACTION, PROJECT_BUDGET_KEY, assertExpectedBudget, expectedBudget, parseBudget } from "../spend-cap/scope-limits";
 import { checkRunCostConsent, providerBoundRisks, quoteRunCost, runCostConsentEnabled, RunCostQuoteError, type RunCostQuote } from "../spend-cap/run-cost-quote";
 
 // Expensive endpoints — per-tenant throttle to prevent Claude API cost abuse.
@@ -746,14 +747,18 @@ pipelineRouter.use(digestRouter);
 // membership required. The value and its audit record are written in ONE
 // transaction; the spend store enforces a stored budget only when it equals the
 // latest audit record (modules/spend-cap/scope-limits.ts). null clears it.
+// Optional `expectedMonthlyBudgetUsd` (number, or null = no limit): written only
+// while the stored limit still equals it, else 409 BUDGET_CHANGED.
 const projectBudgetSchema = z.object({
   monthlyBudgetUsd: z.unknown().refine((v) => v !== undefined, "monthlyBudgetUsd is required"),
+  expectedMonthlyBudgetUsd: z.unknown().optional(),
 }).strict();
 pipelineRouter.patch("/:id/budget", requirePermission("billing:budget"), async (req, res, next) => {
   try {
     const body = projectBudgetSchema.parse(req.body ?? {});
     const value = parseBudget(body.monthlyBudgetUsd);
     if (value === false) throw new AppError(400, "monthlyBudgetUsd must be null or a number between 0 and 1000000 with at most 2 decimals");
+    const expected = expectedBudget(req.body);
     const auth = req.auth!;
     // Same optimistic pattern as the company budget: READ COMMITTED, retry on a concurrent write.
     for (let attempt = 0; attempt < 3; attempt++) {
@@ -765,6 +770,7 @@ pipelineRouter.patch("/:id/budget", requirePermission("billing:budget"), async (
         if (!existing) throw new AppError(404, "Pipeline not found");
         const base = existing.config && typeof existing.config === "object" && !Array.isArray(existing.config)
           ? { ...(existing.config as Record<string, unknown>) } : {};
+        assertExpectedBudget(base[PROJECT_BUDGET_KEY], expected);
         if (value === null) delete base[PROJECT_BUDGET_KEY]; else base[PROJECT_BUDGET_KEY] = value;
         const result = await tx.pipeline.updateMany({
           where: { id: existing.id, updatedAt: existing.updatedAt, company: memberCompany(auth) },
@@ -813,9 +819,27 @@ pipelineRouter.patch("/:id", async (req, res, next) => {
       JSON.stringify(patchData.steps) !== JSON.stringify(pipeline.steps ?? []);
 
     const update = { where: { id: pipeline.id }, data: { ...patchData, steps: patchData.steps as any } };
-    const updated = policyEnabled() ? await tenantTx(async tx => {
-      await checkScheduleEdit(tx, req.auth!, pipeline);
-      return tx.pipeline.update(update);
+    const revision = { data: {
+      tenantId: req.auth!.tenantId,
+      actor: req.auth!.userId,
+      action: "pipeline.revision",
+      resource: "pipeline",
+      resourceId: pipeline.id,
+      details: {
+        // The steps as they were BEFORE this edit — what "Restore" reverts to.
+        previousSteps: pipeline.steps ?? [],
+        stepCountBefore: Array.isArray(pipeline.steps) ? pipeline.steps.length : 0,
+        stepCountAfter: Array.isArray(patchData.steps) ? patchData.steps.length : 0,
+        at: new Date().toISOString(),
+      } as any,
+    } };
+    // EKP-03 c: a member's key trusts this record to know who changed the plan, so both commit together.
+    const revisionInTx = stepsChanged && memberKeysOn();
+    const updated = policyEnabled() || revisionInTx ? await tenantTx(async tx => {
+      if (policyEnabled()) await checkScheduleEdit(tx, req.auth!, pipeline);
+      const row = await tx.pipeline.update(update);
+      if (revisionInTx) await tx.activityLog.create(revision);
+      return row;
     }) : await prisma.pipeline.update(update);
 
     // E4 — reconcile the BullMQ schedule against the RESULTING state (G1/G3).
@@ -829,24 +853,7 @@ pipelineRouter.patch("/:id", async (req, res, next) => {
       await removeSchedule(updated.id);
     }
 
-    if (stepsChanged) {
-      await prisma.activityLog.create({
-        data: {
-          tenantId: req.auth!.tenantId,
-          actor: req.auth!.userId,
-          action: "pipeline.revision",
-          resource: "pipeline",
-          resourceId: pipeline.id,
-          details: {
-            // The steps as they were BEFORE this edit — what "Restore" reverts to.
-            previousSteps: pipeline.steps ?? [],
-            stepCountBefore: Array.isArray(pipeline.steps) ? pipeline.steps.length : 0,
-            stepCountAfter: Array.isArray(patchData.steps) ? patchData.steps.length : 0,
-            at: new Date().toISOString(),
-          } as any,
-        },
-      });
-    }
+    if (stepsChanged && !revisionInTx) await prisma.activityLog.create(revision);
 
     await prisma.activityLog.create({
       data: {

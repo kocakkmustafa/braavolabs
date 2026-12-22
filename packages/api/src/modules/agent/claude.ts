@@ -1,11 +1,13 @@
 import { teamDispatch, TeamModelDenied } from "../../services/team-model-policy";
+import { memberKeyLink, memberKeysOn, memberSendConfig, refuseIfMemberBound } from "../../services/member-key-route";
+import { withMemberPayer } from "../../lib/member-key-scope";
 import { observeTurn } from "../run/cost-attribution";
 import { resumedTurnBase, reservedProviderCall, SpendBlocked, type ProviderAuthority } from "../../lib/provider-reservation";
-import { customerBudgetSet, tenantBudgetSet, type DialingAuthority } from "../../lib/provider-authority";
+import { customerBudgetSet, noChargeFailure, tenantBudgetSet, type DialingAuthority } from "../../lib/provider-authority";
 import { tenantTx } from "../../lib/db";
 import { runWithTenant } from "../../lib/tenant-context";
 import { mintSingleSend, type SingleSend } from "../../lib/single-send";
-import { measureCall, routeOf, worstCaseMicros } from "../spend-cap/route-policy";
+import { isMeteredRoute, measureCall, routeOf, worstCaseMicros } from "../spend-cap/route-policy";
 import { observeServerLoop } from "../run/execution-host";
 import { ResumeClaimError, drainDispatches } from "./resume-claim";
 import { Prisma } from "@prisma/client";
@@ -965,6 +967,7 @@ async function callProvider(
   reasoningEffort?: ReasoningEffort,
   assertResumeClaim?: () => Promise<void>,
   singleSend?: SingleSend,
+  tenantId?: string,
 ): Promise<ChatCompletionResult> {
   const invoke = async () => {
     if (assertResumeClaim) await assertResumeClaim();
@@ -973,6 +976,7 @@ async function callProvider(
       ...(reasoningEffort !== undefined ? {reasoningEffort} : {}),
       ...(assertResumeClaim ? { assertResumeClaim } : {}),
       ...(singleSend ? { singleSend } : {}),
+      ...(tenantId !== undefined ? { tenantId } : {}),
     });
   };
   // MAL-01: a governed send is exactly one wire request, never retried here.
@@ -1115,6 +1119,14 @@ export function withCostSoFar<E>(err: E, costUsd: number): E {
     /* frozen error object: the spend is simply not carried (callers read 0) */
   }
   return err;
+}
+
+function recordUnknownCost(gov: { tenantId: string; runId: string; runStepId?: string },
+    call: { provider: string; model: string; inputTokens: number | null; outputTokens: number | null }) {
+  return runWithTenant(gov.tenantId, () => tenantTx(tx => tx.activityLog.create({ data: {
+    tenantId: gov.tenantId, actor: "system", resource: "run", resourceId: gov.runId, action: "model.cost.unknown",
+    details: { runStepId: gov.runStepId, ...call },
+  } })));
 }
 
 async function runProviderAgentLoopInner(
@@ -1360,8 +1372,17 @@ async function runProviderAgentLoopInner(
       if (activeSource === "system" || activeSource === "trial") throw new SpendBlocked("platform-off");
       const route = govContext && capped && !offlineLocal ? routeOf(activeSource, callConfig.provider) : undefined;
       if (route === "platform" || route === "subscription") throw new SpendBlocked(route === "platform" ? "platform-off" : "unbounded");
+      // A member's own key is spent only under a hold; there is no ungoverned member route.
+      const memberKey = activeSource === "member-key";
+      if (memberKey && route !== "member-key") throw new SpendBlocked("member-key-unavailable");
+      if (govContext && !memberKey && memberKeysOn()) await refuseIfMemberBound(govContext);
       // route "local": the tenant's own endpoint, exempt from token and task limits (falls through, ungoverned).
-      if (govContext && route === "tenant-key") {
+      if (govContext && isMeteredRoute(route)) {
+        const gov = govContext;
+        const sendConfig = callConfig;
+        // The member's key is released for this one send, after its approval.
+        const dial = async (token: SingleSend) => callProvider(memberKey ? await memberSendConfig(gov, sendConfig) : sendConfig,
+          effectiveSystemPrompt, messages, maxTokens, tools, effort, undefined, token, toolTenant);
         const tools = wantNativeTools ? toolDefs : undefined;
         const bound = measureCall({ system: effectiveSystemPrompt, messages, tools, maxOutputTokens: maxTokens });
         const priced = worstCaseMicros(callConfig.model, bound) !== null;
@@ -1375,14 +1396,22 @@ async function runProviderAgentLoopInner(
           }
           unpriced = true;
           // One wire request, no transport retries (the cap flag refuses any other cloud send).
-          return await callProvider(callConfig, effectiveSystemPrompt, messages, maxTokens, tools, effort, undefined, mintSingleSend());
+          // A failed member key ends the step: no provider failover and no handoff to a company key.
+          if (memberKey) {
+            const token = mintSingleSend();
+            return await dial(token).catch(async (err) => {
+              if (err instanceof SpendBlocked) throw err;
+              // The request may have reached the provider: the member may have paid for it.
+              if (!noChargeFailure(err, token)) await recordUnknownCost(gov, { provider: sendConfig.provider, model: sendConfig.model, inputTokens: null, outputTokens: null }).catch(() => undefined);
+              throw new SpendBlocked("unavailable");
+            });
+          }
+          return await dial(mintSingleSend());
         } else {
           const pa = govContext.providerAuthority;
-          const dialConfig = callConfig;
           const authority = pa && "withDialer" in pa
             // The exact request bound into the permit's binding (the serialized payload turns undefined into null).
-            ? (pa as DialingAuthority).withDialer((_permit, _payload, token) => callProvider(dialConfig, effectiveSystemPrompt, messages,
-              maxTokens, tools, effort, undefined, token))
+            ? (pa as DialingAuthority).withDialer((_permit, _payload, token) => dial(token))
             : pa;
           try {
             await checkAttempt?.();
@@ -1420,6 +1449,7 @@ async function runProviderAgentLoopInner(
           effort,
           beforeModel,
           ungoverned ? mintSingleSend() : undefined,
+          toolTenant,
         );
       } catch (err) {
         if (err instanceof ToolsUnsupportedError && wantNativeTools) {
@@ -1435,7 +1465,7 @@ async function runProviderAgentLoopInner(
             "Native tool-use unsupported — downgrading to prompt-embedded tools",
           );
           return await callProvider(callConfig, effectiveSystemPrompt, messages, maxTokens, undefined, effort, beforeModel,
-            ungoverned ? mintSingleSend() : undefined);
+            ungoverned ? mintSingleSend() : undefined, toolTenant);
         }
         throw err;
       }
@@ -1450,7 +1480,8 @@ async function runProviderAgentLoopInner(
     while (true) {
       try {
         result = await attemptTurn();
-        recordProviderSuccess(cbTenant, callConfig.provider);
+        // A member's key says nothing about the company's own link.
+        if (activeSource !== "member-key") recordProviderSuccess(cbTenant, callConfig.provider);
         break;
       } catch (err) {
         if (err instanceof TeamModelDenied || err instanceof UnsupportedReasoningEffortError || err instanceof SpendBlocked || err instanceof ResumeClaimError || err instanceof HandoffInterrupt) throw err;
@@ -1523,12 +1554,8 @@ async function runProviderAgentLoopInner(
 
     if (govContext && unpriced) {
       // Unknown price on the customer's own key: record usage with an unknown cost (never zero).
-      const gov = govContext;
-      await runWithTenant(gov.tenantId, () => tenantTx(tx => tx.activityLog.create({ data: {
-        tenantId: gov.tenantId, actor: "system", resource: "run", resourceId: gov.runId, action: "model.cost.unknown",
-        details: { runStepId: gov.runStepId, provider: callConfig.provider, model: result.model || callConfig.model,
-          inputTokens: result.usageIncomplete ? null : result.inputTokens, outputTokens: result.usageIncomplete ? null : result.outputTokens },
-      } })));
+      await recordUnknownCost(govContext, { provider: callConfig.provider, model: result.model || callConfig.model,
+        inputTokens: result.usageIncomplete ? null : result.inputTokens, outputTokens: result.usageIncomplete ? null : result.outputTokens });
     }
     if (govContext && process.env.RUN_COST_ATTRIBUTION === "true") await observeTurn(govContext, callConfig, result, activeSource);
     if (settled?.overrun) throw new SpendBlocked("overrun");
@@ -1739,6 +1766,10 @@ export async function runAgentLoop(config: {
   if (config.reasoningEffort !== undefined && !config.aiConfigOverride) {
     throw new UnsupportedReasoningEffortError("Explicit reasoning effort requires aiConfigOverride");
   }
+  // EKP-03 c: a run its owner pays for never continues on a forced company link or the server's CLI.
+  const memberGov = memberKeysOn() ? config.govContext : undefined;
+  if (memberGov && (config.aiConfigOverride || env.LLM_PROVIDER === "local")) await refuseIfMemberBound(memberGov);
+
   // Forced provider config wins over everything, local-CLI mode included —
   // an override is an explicit "go to this wire" order (bench previously
   // ran tenant-less and always landed on system Anthropic while the
@@ -1802,6 +1833,15 @@ export async function runAgentLoop(config: {
   // failover now both live where the `await`s are explicit.
   if (config.tenantId) {
     const chain = await buildTenantProviderChain(config.tenantId);
+    if (memberGov) {
+      if (memberGov.tenantId !== config.tenantId) throw new SpendBlocked("tenant mismatch");
+      const member = await memberKeyLink(memberGov, chain[0]?.config, config.model);
+      // One link, no failover chain: the owner's key or nothing.
+      if (member) {
+        return await withMemberPayer({ runId: memberGov.runId, userId: member.userId }, () =>
+          runProviderAgentLoop(config, member.config, { chain: [], source: "member-key", tenantId: config.tenantId }));
+      }
+    }
     if (chain.length === 0) {
       // Nothing may serve: no usable BYOK links, trial ineligible/spent,
       // system not permitted. Explicit failure — never a silent fall-through

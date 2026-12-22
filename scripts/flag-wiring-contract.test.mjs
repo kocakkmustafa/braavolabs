@@ -35,6 +35,137 @@ const API_FLAGS = [
   "TRIGGER_ORIGIN_GATE",
   "SOURCE_INTAKE_AUTH",
   "EGRESS_RULES_ENFORCE",
+  "PAIRED_APPROVAL_OUTBOX",
+  "PAIRING_PASSWORD_SESSIONS",
+  "AGENT_QUESTION_LIMIT",
+  "AGENT_QUOTA_ENABLED",
+  "APPROVAL_EXPIRY_NOTIFICATIONS",
+  "APPROVAL_FRAMES",
+  "BUDGET_ALERT_DELIVERY",
+  "CODING_COMPLETION_RECEIPTS",
+  "COMPUTER_ASSIGNMENTS",
+  "COMPUTER_STALL_EVENTS",
+  "CONNECTOR_SPEND_TABLE",
+  "DEPLOY_HEALTH_CORRELATION",
+  "DESKTOP_NOTIFICATION_ACTIVITY",
+  "EXECUTION_GRANTS",
+  "EXECUTOR_CONTRACT",
+  "EXTERNAL_AUTOMATION_HEALTH",
+  "EXTERNAL_RETRY_STOP",
+  "GOVERNANCE_SCOPE_STOP",
+  "JOB_ALERTS_ENABLED",
+  "KNOWLEDGE_SELECTION",
+  "MCP_AUTHORITY_READ",
+  "MCP_RUN_AUTHORITY",
+  "MCP_SPEND_PARITY",
+  "MCP_TOOL_PREFERENCES",
+  "MEDIA_CALLER_IDENTITY",
+  "MEMBER_PROVIDER_KEYS",
+  "MEMORY_CONSENT",
+  "MEMORY_EDIT_RECOVERY",
+  "MEMORY_SAVED_EDIT",
+  "MEMORY_SAVED_READ",
+  "MILESTONE_EVIDENCE_GATE",
+  "N8N_RUN_AUTHORITY",
+  "NOTIFICATION_TEST_SEND",
+  "ORDERED_RULES_READ",
+  "PAIRED_PHONE_DECISIONS",
+  "PAIRED_PHONE_STOP",
+  "PAIRED_PIPELINE_TASKS",
+  "PAIRED_PRIVATE_PUSH",
+  "PLAYBOOK_CAPTURE",
+  "PROVIDER_SPEND_CAP",
+  "RELAY_SEALED_ENVELOPE",
+  "RUN_BUDGET_SOURCE",
+  "RUN_COST_ATTRIBUTION",
+  "RUN_COST_CONSENT",
+  "RUN_EXECUTION_HOST",
+  "RUN_LOOP_BUDGET",
+  "RUN_RECEIPT_USAGE",
+  "RUN_TASK_EFFECTS",
+  "RUN_TOOL_LOOP",
+  "SCHEDULE_FAILURE_POLICY",
+  "SKILL_INSTALL_AUTHORITY",
+  "SLACK_CUSTOMER_OAUTH",
+  "TEAM_APPROVAL_DEFAULTS",
+  "TELEGRAM_CHANNEL",
+  "TENANT_REPOS_ENABLED",
+  "WATCH_DECISIONS",
+  "WORK_SESSIONS",
+];
+// Flags the optional run worker reads as well: same name, same value as the api.
+const WORKER_FLAGS = [
+  "EXACT_ACTION_APPROVAL",
+  "STEP_APPROVAL_GATE",
+  "JOB_STATE_DUAL_WRITE",
+  "ORDERED_REVIEW_GATE",
+  "EGRESS_RULES_ENFORCE",
+  "PAIRED_APPROVAL_OUTBOX",
+  "PAIRING_PASSWORD_SESSIONS",
+  "AGENT_QUESTION_LIMIT",
+  "AGENT_QUOTA_ENABLED",
+  "COMPUTER_ASSIGNMENTS",
+  "CONNECTOR_SPEND_TABLE",
+  "DESKTOP_NOTIFICATION_ACTIVITY",
+  "EXECUTION_GRANTS",
+  "EXECUTOR_CONTRACT",
+  "EXTERNAL_RETRY_STOP",
+  "GOVERNANCE_SCOPE_STOP",
+  "MCP_AUTHORITY_READ",
+  "MCP_RUN_AUTHORITY",
+  "MCP_SPEND_PARITY",
+  "MCP_TOOL_PREFERENCES",
+  "MEMBER_PROVIDER_KEYS",
+  "MILESTONE_EVIDENCE_GATE",
+  "N8N_RUN_AUTHORITY",
+  "NOTIFICATION_TEST_SEND",
+  "PAIRED_PHONE_DECISIONS",
+  "PAIRED_PHONE_STOP",
+  "PLAYBOOK_CAPTURE",
+  "PROVIDER_SPEND_CAP",
+  "RUN_BUDGET_SOURCE",
+  "RUN_COST_ATTRIBUTION",
+  "RUN_EXECUTION_HOST",
+  "RUN_LOOP_BUDGET",
+  "RUN_TASK_EFFECTS",
+  "RUN_TOOL_LOOP",
+  "SCHEDULE_FAILURE_POLICY",
+  "TEAM_APPROVAL_DEFAULTS",
+  "WATCH_DECISIONS",
+  "WORK_SESSIONS",
+];
+// Values a flag needs, not flags: passed through empty, so an unset host .env configures nothing.
+const COMPANIONS = {
+  api: [
+    "PAIRING_DATABASE_URL",
+    "RUN_MAX_TURNS",
+    "RUN_MAX_AGENT_MESSAGES",
+    "EXECUTOR_DISPATCH_KEY",
+    "EXECUTOR_DISPATCH_KID",
+    "TELEGRAM_BOT_ID",
+    "TELEGRAM_WEBHOOK_SECRET",
+    "SLACK_CLIENT_ID",
+    "SLACK_CLIENT_SECRET",
+    "SLACK_SIGNING_SECRET",
+    "SLACK_APP_ID",
+    "SLACK_INSTALL_KEY",
+  ],
+  worker: ["PAIRING_DATABASE_URL", "RUN_MAX_TURNS", "RUN_MAX_AGENT_MESSAGES"],
+};
+// Read in code but never passed by compose. An empty TEAM_MODEL_POLICIES refuses every model call;
+// the others need their own decision before they may reach production.
+const NOT_PASSED = [
+  "TEAM_MODEL_POLICIES",
+  "OUTBOUND_EMAIL_ENABLED",
+  "OUTREACH_SEQUENCES_ENABLED",
+  "VOICE_AGENT_ENABLED",
+  "DEPLOY_MERGE_TOOLS_ENABLED",
+  "WORKTREE_PLAN_ENABLED",
+  "EXTERNAL_ALLOW_INSECURE_HTTP",
+  // No route mounts the code of these three yet; whoever mounts it moves the name into API_FLAGS.
+  "ARTIFACT_REVIEW",
+  "GUEST_APPROVAL",
+  "PENDING_ADVISORY_READ",
 ];
 
 function walk(dir, out = []) {
@@ -170,11 +301,30 @@ for (const name of API_FLAGS) {
   });
 }
 
-test("EGRESS_RULES_ENFORCE (worker): same OFF default as the api", () => {
-  const value = composeServiceEnv(compose, "worker").get("EGRESS_RULES_ENFORCE");
-  assert.ok(value, "EGRESS_RULES_ENFORCE is missing from compose.prod.yaml worker.environment");
-  assert.match(value, OFF_COMPOSE("EGRESS_RULES_ENFORCE"));
-  assert.equal(value, apiEnv.get("EGRESS_RULES_ENFORCE"));
+const workerEnv = composeServiceEnv(compose, "worker");
+for (const name of WORKER_FLAGS) {
+  test(`${name} (worker): same OFF default as the api`, () => {
+    assert.ok(API_FLAGS.includes(name), `${name} must also be in API_FLAGS`);
+    const value = workerEnv.get(name);
+    assert.ok(value, `${name} is missing from compose.prod.yaml worker.environment`);
+    assert.match(value, OFF_COMPOSE(name));
+    assert.equal(value, apiEnv.get(name));
+  });
+}
+
+for (const [service, names] of Object.entries(COMPANIONS)) {
+  const env = composeServiceEnv(compose, service);
+  for (const name of names) {
+    test(`${name} (${service}): passed through, empty by default`, () => {
+      assert.equal(env.get(name), `\${${name}:-}`);
+    });
+  }
+}
+
+test("names that must not reach the containers through compose stay out", () => {
+  for (const name of NOT_PASSED) {
+    assert.ok(!apiEnv.has(name) && !workerEnv.has(name), `${name} is passed by compose.prod.yaml`);
+  }
 });
 
 // BRA-012 checks the filtered API inventory offline. Keep these cases in the existing flag contract suite.

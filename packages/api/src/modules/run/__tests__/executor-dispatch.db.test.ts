@@ -129,6 +129,16 @@ describe.skipIf(!hasTestDb)("executor contract", () => {
 
       // Exactly one effect, hashed from the server step snapshot.
       expect(await x.dispatchEffect(stranger, assignmentId)).toBeNull();
+      // BIL-02: a supervised effect in the old form (no version, no picture) is
+      // never dispatched. The step's triggers are off so that only its input changes.
+      const setInput = (value: object) => db.$transaction(async tx => {
+        await tx.$executeRaw`SET LOCAL session_replication_role = replica`;
+        await tx.runStep.update({ where: { id: stepId }, data: { input: value } });
+      });
+      await setInput({ kind: "computer.effect", approvalId: "p16_1", actionHash: "v1:" + "a".repeat(64), app: "com.apple.Notes",
+        op: "click", x: 1, y: 2, value: "1" });
+      expect(await x.dispatchEffect(actor, assignmentId)).toBeNull();
+      await setInput(input);
       const effect = (await x.dispatchEffect(actor, assignmentId))!;
       expect(effect).toMatchObject({ assignmentId, computerId: ca.computerId, runId, stepId, sessionId,
         attempt: attempt.toISOString(), step: { stepIndex: 0, name: "write", input } });

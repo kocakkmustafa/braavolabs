@@ -10,7 +10,7 @@ export async function installIssuerRole(db: PrismaClient): Promise<void> {
   const setup = script("mcp-issuer-role.sql").replace(/^\\ir .*$/m, script("mcp-issuer-grants.sql"));
   if (!setup.includes("GRANT INSERT (tenant_id, binding_id")) throw new Error("Unexpected issuer grants");
   await db.$transaction(async tx => {
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('test:mcp-issuer-role'))`;
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('test:table-grants'))`;
     const [role] = await tx.$queryRaw`SELECT NOT rolcanlogin AND NOT rolsuper AND NOT rolbypassrls AS safe FROM pg_roles WHERE rolname = 'aicos_mcp_issuer'` as { safe: boolean }[];
     if (role && !role.safe) throw new Error("Unexpected existing issuer login");
     for (const sql of setup.replace(/--.*$/gm, "").split(";").map(s => s.trim())) {

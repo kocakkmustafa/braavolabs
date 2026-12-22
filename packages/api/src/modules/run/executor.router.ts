@@ -65,7 +65,8 @@ export function executorRouter() {
     const actor = actorOf(req);
     const offer = (await computerOffers(actor, runId)).find(o => o.stepId === stepId);
     if (!offer) return refused(res);
-    const assignmentId = await claimAssignment(actor, { ...actor, ...offer }, signed);
+    const { about: _about, ...binding } = offer;
+    const assignmentId = await claimAssignment(actor, { ...actor, ...binding }, signed);
     return assignmentId ? res.status(201).json({ assignmentId }) : refused(res);
   }));
 

@@ -73,6 +73,11 @@ export interface ToolMeta {
    * key (web_research_deep's search key). A paid tool that sets neither keeps the PR-4a label "platform"; any other value refuses.
    */
   paidBy?: "tenant" | "platform";
+  /**
+   * ENT-06 e: a priced MCP connector tool. `refresh` reads what is left of the install's spend cap and makes it the estimate; a text
+   * means the call may not run. The executor asks right before it uses the estimate.
+   */
+  connector?: { installationId: string; refresh: () => Promise<string | null> };
 }
 
 export type AgentAutonomyLevel = "SUPERVISED" | "BALANCED" | "AUTONOMOUS";
@@ -1558,6 +1563,13 @@ registerTool({
     };
     // PR-4b: the cap the estimate priced (clamped 0.10-10, none = default) comes from the shared normaliser
     const { query, maxCostUsd } = normalizeResearchInput(input);
+    // Its model calls run on the company's link in the background: refused before any paid search starts.
+    // The recorded payer decides, so a call replayed after its approval (outside the loop) is refused too.
+    const { memberKeysOn, refuseIfMemberBound } = await import("../../services/member-key-route");
+    const caller = getToolCallContext();
+    if (memberKeysOn() && caller?.runId) {
+      await refuseIfMemberBound({ tenantId: caller.tenantId, companyId: caller.companyId, runId: caller.runId });
+    }
     const { startResearch, assertSearchProviderConfigured } = await import("../research/research.service");
     const { clampResearchLimits } = await import("../research/research-limits");
     const company = await prisma.company.findUnique({ where: { id: companyId } });

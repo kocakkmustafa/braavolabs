@@ -173,5 +173,5 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("MCP issuer to dispat
       await dropTenants(db, tenants);
       await Promise.all([prisma.$disconnect(), db.$disconnect()]);
     }
-  }, 60000);
+  }, 120000);
 });

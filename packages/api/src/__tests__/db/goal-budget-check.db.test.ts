@@ -45,9 +45,10 @@ describe.skipIf(!hasTestDb)("EK2-02 d goal budget check", () => {
     const { budgetRefusal } = await import("../../modules/jobs/goal-budget-check");
     return runWithTenant(auth.tenantId, () => tenantTx(tx => budgetRefusal(tx, auth, raw)));
   }
-  async function hold(companyId: string, state: "open" | "settled", amount: bigint, closedAt: Date | null, runId: string = randomUUID()) {
+  async function hold(companyId: string, state: "open" | "settled", amount: bigint, closedAt: Date | null, runId: string = randomUUID(),
+      tenantId = seed.tenantId) {
     // A trigger opens holds only on a live claim; replica mode writes the finished rows this check reads.
-    await db.$transaction([db.$executeRawUnsafe("SET LOCAL session_replication_role = replica"), db.spendHold.create({ data: { tenantId: seed.tenantId, callId: randomUUID(), binding: randomUUID(), companyId, projectId: seed.pipelineId, agentId: "a",
+    await db.$transaction([db.$executeRawUnsafe("SET LOCAL session_replication_role = replica"), db.spendHold.create({ data: { tenantId, callId: randomUUID(), binding: randomUUID(), companyId, projectId: seed.pipelineId, agentId: "a",
       runId, stepId: "s", claimAt: NOW, model: "deepseek-chat", keySource: "tenant", payer: "tenant", maximum: amount,
       state, actual: state === "settled" ? amount : null, closedAt } })]);
   }
@@ -167,6 +168,53 @@ describe.skipIf(!hasTestDb)("EK2-02 d goal budget check", () => {
     const second = await db.company.create({ data: { id: randomUUID(), tenantId: seed.tenantId, name: "Two", slug: `two-${randomUUID()}`, status: "ACTIVE" } });
     await hold(second.id, "open", 1_000_000n, null);
     expect(await check(posture())).toBe("budget-used");
+  }, 30000);
+
+  it("counts a hold that settles during the check exactly once, in one snapshot (EK2-02 e)", async () => {
+    const { tenantTx } = await import("../../lib/db");
+    const { goalBudgetRefusal } = await import("../../modules/jobs/goal-budget-check");
+    await report();
+    // Another tenant's holds never count, open or settled.
+    const other = await seedTenant(db, "ek202e-o"); extra.push(other.tenantId);
+    await hold(other.companyId, "open", 50_000_000n, null, randomUUID(), other.tenantId);
+    await hold(other.companyId, "settled", 50_000_000n, NOW, randomUUID(), other.tenantId);
+    const runId = randomUUID();
+    const amount = 6_000_000n; // once fits the 10 USD budget beside the report, twice does not
+    await hold(seed.companyId, "open", amount, null, runId);
+    const replica = (data: Record<string, unknown>) => db.$transaction([db.$executeRawUnsafe("SET LOCAL session_replication_role = replica"),
+      db.spendHold.updateMany({ where: { tenantId: seed.tenantId, runId }, data })]);
+    const settle = () => replica({ state: "settled", actual: amount, closedAt: new Date() });
+    const reopen = () => replica({ state: "open", actual: null, closedAt: null });
+    /** The check, with the hold settled by another connection after the open holds are read and before the settled ones. */
+    const during = (isolation?: "ReadCommitted") => {
+      let settled = false;
+      const run = ((fn: (tx: object) => Promise<unknown>, options: Record<string, unknown>) => tenantTx(tx => fn(new Proxy(tx, {
+        get(target, key) {
+          const value = Reflect.get(target, key);
+          if (key !== "spendHold") return value;
+          return new Proxy(value, { get(delegate, method) {
+            const f = Reflect.get(delegate, method);
+            if (method !== "groupBy") return typeof f === "function" ? f.bind(delegate) : f;
+            return async (args: unknown) => { if (!settled) { settled = true; await settle(); } return f.call(delegate, args); };
+          } });
+        },
+      })), isolation ? { ...options, isolationLevel: isolation } : options)) as never;
+      return runWithTenant(seed.tenantId, async () => {
+        const result = await goalBudgetRefusal({ tenantId: seed.tenantId, userId }, posture(), new Date(), run);
+        expect(settled, "the hold settled during the check").toBe(true);
+        return result;
+      });
+    };
+    expect(await check(posture())).toBeNull();
+    expect(await during()).toBeNull();
+    expect(await check(posture())).toBeNull(); // settled now: counted once, as settled
+    // Control: the same move read statement by statement counts the hold twice (the behaviour before EK2-02 e).
+    await reopen();
+    expect(await during("ReadCommitted")).toBe("budget-used");
+    // The snapshot still counts every hold it sees: a second open hold uses the budget up.
+    await reopen();
+    await hold(seed.companyId, "open", amount, null);
+    expect(await during()).toBe("budget-used");
   }, 30000);
 
   it("refuses a stranger, another tenant, and a company that is not active", async () => {

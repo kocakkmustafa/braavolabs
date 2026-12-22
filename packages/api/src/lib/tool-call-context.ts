@@ -14,6 +14,8 @@ export interface ToolCallContext {
   runStepId?: string;
   tenantId: string;
   companyId: string;
+  /** What the executor reserved for this very call (paid tools only, ENT-06 e). */
+  reservedMicros?: number;
 }
 
 const storage = new AsyncLocalStorage<ToolCallContext>();

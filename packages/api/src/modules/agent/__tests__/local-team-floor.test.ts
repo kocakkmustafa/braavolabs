@@ -9,7 +9,7 @@ const m = vi.hoisted(() => ({
 }));
 vi.mock("node:child_process", () => ({ spawn: m.spawn }));
 vi.mock("../../../lib/logger", () => ({ logger: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
-vi.mock("../../../lib/db", () => ({ prisma: { activityLog: { create: m.activity }, toolCall: { create: m.toolCall } } }));
+vi.mock("../../../lib/db", () => ({ prisma: { activityLog: { create: m.activity }, toolCall: { create: m.toolCall }, contact: { findFirst: async () => null } } }));
 vi.mock("../registry", async (original) => ({
   ...(await original<typeof import("../registry")>()),
   getTool: (name: string) => name === "synthetic_tool"
@@ -177,8 +177,7 @@ describe("EKP-05 the record of a local action", () => {
 
   it("a call that ran in a manager loop is recorded once, with its outcome, and never as refused", async () => {
     const ran = { approval: scope("AUTONOMOUS"), tenantId: "tenant-a", audit: manager };
-    m.toolCall.mockRejectedValueOnce(new Error("db down"));
-    expect(await go(ran)).toMatchObject({ output: { ok: true } }); // the action ran whatever its record did
+    expect(await go(ran)).toMatchObject({ output: { ok: true } });
     expect(m.handler).toHaveBeenCalledOnce();
     expect(m.toolCall).toHaveBeenCalledExactlyOnceWith({ data: { runStepId: "step-a", toolName: "synthetic_tool",
       input: { value: 1 }, output: { ok: true }, status: "COMPLETED", durationMs: expect.any(Number) } });
@@ -188,5 +187,53 @@ describe("EKP-05 the record of a local action", () => {
     await go({ ...ran, audit: { ...manager, recordCalls: false } });
     expect(m.toolCall).toHaveBeenCalledTimes(2);
     expect(m.activity).not.toHaveBeenCalled();
+  });
+
+  it("a result the database refuses still leaves the fact that the tool ran", async () => {
+    const ran = { approval: scope("AUTONOMOUS"), tenantId: "tenant-a", audit: manager };
+    m.handler.mockResolvedValueOnce({ text: "a\u0000b" });
+    m.toolCall.mockRejectedValueOnce(new Error("invalid text"));
+    expect(await go(ran)).toMatchObject({ output: { text: "a\u0000b" } }); // the action ran whatever its record did
+    expect(m.toolCall).toHaveBeenCalledTimes(2);
+    expect(m.toolCall).toHaveBeenLastCalledWith({ data: { runStepId: "step-a", toolName: "synthetic_tool",
+      input: { value: 1 }, output: { text: "ab" }, status: "COMPLETED", durationMs: expect.any(Number) } });
+    m.toolCall.mockRejectedValue(new Error("db down"));
+    expect(await go(ran)).toMatchObject({ output: { ok: true } });
+    m.toolCall.mockReset();
+  });
+
+  const reply = (...calls: unknown[]) => { m.reply = calls.map(call => "```tool_call\n" + JSON.stringify(call) + "\n```").join("\n"); };
+
+  it("a malformed name is refused and recorded, never a crash", async () => {
+    reply({ tool: 123, input: {} });
+    expect((await go({ ...refused, audit: manager })).error).toContain("allowed tool list");
+    expect(m.toolCall).toHaveBeenCalledExactlyOnceWith({ data: expect.objectContaining({ toolName: "(not a text)", status: "FAILED" }) });
+    reply({ tool: "bad\u0000name\ud800", input: {} });
+    await go({ ...refused, audit: manager });
+    expect(m.toolCall).toHaveBeenLastCalledWith({ data: expect.objectContaining({ toolName: "badname\ufffd",
+      error: 'Tool "badname\ufffd" is not in this agent\'s allowed tool list' }) });
+  });
+
+  it("one reply cannot flood the log: twenty rows and one with the count of the rest", async () => {
+    reply(...Array.from({ length: 50 }, () => ({ tool: "other_tool", input: {} })));
+    await go({ ...refused, audit: manager });
+    expect(m.activity).toHaveBeenCalledTimes(21);
+    expect(m.toolCall).toHaveBeenCalledTimes(21);
+    expect(m.activity.mock.calls[20][0].data.details.reason).toBe("30 more refused tool calls in the same reply");
+  });
+
+  it("the record of a tenant scope refusal does not quote the id the model sent", async () => {
+    reply({ tool: "synthetic_tool", input: { contactId: "quoted-value" } });
+    const call = await go({ approval: scope("AUTONOMOUS"), tenantId: "tenant-a", audit: manager });
+    expect(call.error).toContain("quoted-value"); // the model is told which id
+    expect(m.activity).toHaveBeenCalledExactlyOnceWith({ data: expect.objectContaining({
+      details: expect.objectContaining({ reason: "Tenant scope check refused the tool input" }) }) });
+    expect(JSON.stringify([m.activity.mock.calls, m.toolCall.mock.calls])).not.toContain("quoted-value");
+  });
+
+  it("an agent without tools: the refused call is recorded before the turn fails", async () => {
+    await expect(go({ ...refused, audit: manager, toolNames: [] })).rejects.toThrow("not allowed");
+    expect(m.activity).toHaveBeenCalledOnce();
+    expect(m.toolCall).toHaveBeenCalledOnce();
   });
 });

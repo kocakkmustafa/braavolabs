@@ -29,7 +29,7 @@ const allowedCall: Call = { tool: "local_log_low", input: { note: "ran" } };
   let db: PrismaClient;
   let seed: Seed;
   const medium = vi.fn(async () => "never");
-  const low = vi.fn(async () => ({ ok: true }));
+  const low = vi.fn(async (): Promise<unknown> => ({ ok: true }));
 
   beforeAll(async () => {
     m.spawn.mockImplementation((_command: string, args: string[]) => {
@@ -95,6 +95,8 @@ const allowedCall: Call = { tool: "local_log_low", input: { note: "ran" } };
       data: { pipelineType: "HIERARCHICAL", managerAgentId, steps: [{ name: "w", agentRole: "worker", order: 0 }] } });
     m.turns.manager = [[refusedCall, allowedCall, { tool: "delegate", input: { agentId: workerId, task: "part" } }]];
     m.turns.worker = [[refusedCall, allowedCall]];
+    // PostgreSQL refuses a NUL in a text or a key: the row of a tool that ran is kept, cleaned.
+    low.mockResolvedValue({ ok: true, list: [{ "a\u0000b": "c\u0000d" }] });
     const runId = await seedRun(db, seed, "RUNNING");
     const { processHierarchicalRun } = await import("../../modules/pipeline/hierarchical-runner");
     const { runWithTenant } = await import("../../lib/tenant-context");
@@ -110,7 +112,7 @@ const allowedCall: Call = { tool: "local_log_low", input: { note: "ran" } };
     for (const step of steps) {
       const rows = await callsOf(step.id);
       expect(rows).toEqual([
-        expect.objectContaining({ toolName: "local_log_low", status: "COMPLETED", input: { note: "ran" }, output: { ok: true }, durationMs: expect.any(Number) }),
+        expect.objectContaining({ toolName: "local_log_low", status: "COMPLETED", input: { note: "ran" }, output: { ok: true, list: [{ ab: "cd" }] }, durationMs: expect.any(Number) }),
         expect.objectContaining({ toolName: "local_log_medium", status: "FAILED", input: {}, durationMs: null, error: expect.stringContaining("requires approval") }),
       ]);
     }

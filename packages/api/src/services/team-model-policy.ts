@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { z } from "zod";
 import { AppError } from "../middleware/error";
 import { prisma } from "../lib/db";
+import { withRunRequester } from "../lib/member-key-scope";
 import { currentTenantId, runWithTenant } from "../lib/tenant-context";
 import type { AIClientConfig } from "./ai-client";
 import { assertReasoningEffortSupported, type ReasoningEffort } from "./reasoning-effort";
@@ -60,7 +61,9 @@ export function teamDispatch(tenant?: string, team?: Team, chainTenant?: string)
     const ceiling = rule.maxEffort;
     const effort = ceiling && (requested === undefined || levels.indexOf(requested) > levels.indexOf(ceiling))
       ? ceiling : requested;
-    assertReasoningEffortSupported(config, effort);
+    // The caller's own unsupported effort keeps its own error; one that only the rule imposes is a refusal by the rule.
+    try { assertReasoningEffortSupported(config, effort); }
+    catch (err) { throw effort === requested ? err : new TeamModelDenied(); }
     // Bound to the decision's tenant so the restricted runtime role (row-level
     // security) can see the row from a system-scoped worker too.
     const member = await runWithTenant(tenantId, () => prisma.companyMember.findFirst({
@@ -91,7 +94,15 @@ export function teamDispatch(tenant?: string, team?: Team, chainTenant?: string)
 // a job without one is never attributed.
 // A request that acts on the run (MAL-11 b rerun) passes its authenticated user:
 // only the owner may spend under the owner's identity, anyone else stays unbound.
-export async function withRunOwnerActor<T>(
+// EKP-03 c: that user is also kept, policy or not, for the member-key route.
+export function withRunOwnerActor<T>(
+  runId: string, queuedTenantId: string | undefined, run: () => Promise<T>, requesterUserId?: string,
+): Promise<T> {
+  return requesterUserId === undefined ? bindRunOwner(runId, queuedTenantId, run)
+    : withRunRequester(requesterUserId, () => bindRunOwner(runId, queuedTenantId, run, requesterUserId));
+}
+
+async function bindRunOwner<T>(
   runId: string, queuedTenantId: string | undefined, run: () => Promise<T>, requesterUserId?: string,
 ): Promise<T> {
   let rules: z.infer<typeof policies> | undefined;

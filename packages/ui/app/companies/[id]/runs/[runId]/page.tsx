@@ -583,7 +583,7 @@ export default function RunDetailPage() {
                                         >
                                           {stateLabel(tc.status)}
                                         </span>
-                                        <span className="bv-mono" style={{ color: "var(--bv-text-faint)" }}>{tc.durationMs}{uiText("m1d007a5d0353")}</span>
+                                        <span className="bv-mono" style={{ color: "var(--bv-text-faint)" }}>{tc.durationMs != null && <>{tc.durationMs}{uiText("m1d007a5d0353")}</>}</span>
                                       </div>
                                     </div>
                                     {tc.input && (

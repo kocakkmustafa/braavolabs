@@ -3,8 +3,9 @@
 // /api/v1/site-permissions/v1. Contract: site-permission-api.md.
 // Tenant and user always come from req.auth, never from a body. The policy
 // revision returned is the server epoch (currentPolicyRevision), read in the
-// same tenant transaction as the list, check or revoke. Nothing here grants:
-// claims stay with claimPermission in the supervised operation.
+// same tenant transaction as the list, check or revoke. /request asks the user
+// and /claim takes their answer (site-permission-request.ts); neither grants
+// without a decision whose channel the server stamped.
 // 404 for everything while EXECUTOR_CONTRACT or EXACT_ACTION_APPROVAL is off
 // (the decision channel stamp and the grant window both depend on them).
 import { Router, type NextFunction, type Request, type Response } from "express";
@@ -20,15 +21,14 @@ import {
   permissionChoice, revokePermission,
 } from "./scoped-policy";
 import { listSitePermissions, type SiteEntry } from "./site-inventory";
+import { askSitePermission, claimSitePermission, permissionContext as context, permissionRequest } from "./site-permission-request";
+import { capturePairingHandle } from "../device-pairing/handle";
 
 type Tx = Parameters<Parameters<typeof tenantTx>[0]>[0];
 type Actor = { tenantId: string; userId: string };
 
 const id = z.string().regex(/^[a-zA-Z0-9_:-]{1,200}$/);
-// The run binding a desktop principal is observed under (BIL-03 listTrustedSites).
-const context = z.strictObject({
-  companyId: id, agentId: id, runId: id, planVersion: z.number().int().positive().max(2147483647),
-});
+// `context` is the run binding a desktop principal is observed under (BIL-03 listTrustedSites).
 const listBody = z.strictObject({ after: id.optional(), context: context.optional() });
 // Identity is never part of the body: the authority is completed from req.auth.
 const checkBody = z.strictObject({
@@ -94,22 +94,25 @@ async function checkBindings(tx: Tx, actor: Actor, entries: SiteEntry[]) {
 }
 
 type Handler = (tx: Tx, actor: Actor, body: unknown) => Promise<object | null>;
+type Direct = (actor: Actor, req: Request) => Promise<object | null>;
 
 export function sitePermissionRouter() {
   const r = Router();
   r.use((_req, res, next) => (sitePermissionsEnabled() ? next() : notFound(res)));
+  r.use(capturePairingHandle);
   r.use(authMiddleware, noStore, rateLimit({ keyPrefix: "rl:site-permissions", windowMs: 60_000, maxRequests: 300,
     identify: req => req.auth?.userId ?? req.ip ?? "anonymous" }));
 
-  const route = (path: string, h: Handler) => r.post(path, (req: Request, res: Response, next: NextFunction) => {
+  const direct = (path: string, h: Direct) => r.post(path, (req: Request, res: Response, next: NextFunction) => {
     if (!req.auth || currentTenantId() !== req.auth.tenantId) return notFound(res);
     if (!req.is("application/json")) return res.status(415).json({ error: "JSON required" });
     const actor: Actor = { tenantId: req.auth.tenantId, userId: req.auth.userId };
-    tenantTx(tx => h(tx, actor, req.body)).then(
+    h(actor, req).then(
       out => (out ? res.json(out) : res.status(400).json({ error: "Invalid request" })),
       next,
     );
   });
+  const route = (path: string, h: Handler) => direct(path, (actor, req) => tenantTx(tx => h(tx, actor, req.body)));
 
   // The caller's own unrevoked, unexpired standing permissions, plus the
   // epoch and (with `context`) the principal a grant must match right now.
@@ -135,7 +138,8 @@ export function sitePermissionRouter() {
   });
 
   // Per read. checkPermission re-derives the role snapshot, the epoch, the
-  // stored scope hash and the channel; any mismatch is `allowed: false`.
+  // stored scope hash, the channel and the user's revoke counter; any mismatch
+  // is `allowed: false`.
   route("/check", async (tx, actor, body) => {
     const parsed = checkBody.safeParse(body);
     if (!parsed.success) return null;
@@ -144,7 +148,8 @@ export function sitePermissionRouter() {
   });
 
   // Actor-only: needs no current role, so a demoted user can still revoke.
-  // A revoked row is refused at the next check (revoked_at is read directly).
+  // Ends every permission the caller saved so far (per-user revoke counter). The
+  // policy revision and the other users' permissions do not move.
   route("/revoke", async (tx, actor, body) => {
     const parsed = revokeBody.safeParse(body);
     if (!parsed.success) return null;
@@ -156,6 +161,19 @@ export function sitePermissionRouter() {
       } });
     }
     return { revoked, policyRevision: await currentPolicyRevision(tx, actor.tenantId) };
+  });
+
+  // Asks the user on this computer or on their paired phone. `asked: null` is one
+  // answer for every refusal (no live run, supervised agent, open question, no phone).
+  direct("/request", async (actor, req) => {
+    const parsed = permissionRequest.safeParse(req.body);
+    return parsed.success ? { asked: await askSitePermission(req, actor, parsed.data) } : null;
+  });
+
+  // The answer of the caller's own question, taken once.
+  direct("/claim", async (actor, req) => {
+    const parsed = revokeBody.safeParse(req.body);
+    return parsed.success ? { status: await claimSitePermission(actor, parsed.data.decisionId) } : null;
   });
 
   return r;

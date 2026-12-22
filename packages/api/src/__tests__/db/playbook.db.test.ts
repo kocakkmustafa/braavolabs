@@ -57,7 +57,13 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("captures a playbook only f
       },
     });
     const post = (path: string, body: unknown, actor = owner) => call("POST", path, body, actor);
-    const capture = (runId: string, actor = owner) => post("/templates/playbooks/from-run", { runId }, actor);
+    // Other test files write to the same database, so the save can lose a serializable race; the answer says to try again.
+    const capture = async (runId: string, actor = owner) => {
+      for (let left = 10; ; left--) {
+        const r = await post("/templates/playbooks/from-run", { runId }, actor);
+        if (!left || (await r.clone().json() as { error?: string }).error !== "The run changed while saving. Try again.") return r;
+      }
+    };
 
     const agent = await db.agent.create({ data: { companyId, name: "Writer", role: "writer", systemPrompt: "synthetic", tools: ["read_file"] } });
     const steps = [{ name: "Draft", order: 0, agentRole: "writer" }, { name: "Check", order: 1, agentRole: "writer" }];
@@ -106,6 +112,23 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("captures a playbook only f
     expect((await capture(await makeRun({ jobBudget: { maxUsd: "x" } }))).status).toBe(409); // malformed budget
     expect((await post("/templates/playbooks/from-run", { runId: good, extra: 1 })).status).toBe(400);
     expect(await db.pipeline.count({ where: { companyId } })).toBe(before);
+
+    // BRA-474 ONY-06 e: a site permission question of the run is no gate of it, however it ended; a real one beside it is.
+    const siteQuestion = (runId: string, status: "REJECTED" | "PENDING") => db.approval.create({ data: { runId, tenantId, type: "INPUT",
+      status, description: "Site permission", metadata: { toolName: "browser.read", scopedPermissionQuestion: {} } } });
+    for (const status of ["REJECTED", "PENDING"] as const) {
+      const blocked = await makeRun({ approval: status });
+      await siteQuestion(blocked, "REJECTED");
+      expect((await capture(blocked)).status).toBe(409);
+      const input = await makeRun();
+      await db.approval.create({ data: { runId: input, tenantId, type: "INPUT", status, description: "synthetic", metadata: { toolName: "ask_user" } } });
+      expect((await capture(input)).status).toBe(409);
+    }
+    expect(await db.pipeline.count({ where: { companyId } })).toBe(before);
+    const asked = await makeRun();
+    await siteQuestion(asked, "REJECTED");
+    await siteQuestion(asked, "PENDING");
+    expect((await capture(asked)).status).toBe(201);
 
     // Successful, authorized run: captured by the owner.
     const created = await capture(good);

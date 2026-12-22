@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { Prisma } from "@prisma/client";
-import { agentStoredBudget, authorizedValue, budgetMicros, parseBudget } from "./scope-limits";
+import { agentStoredBudget, assertExpectedBudget, authorizedValue, budgetMicros, expectedBudget, parseBudget } from "./scope-limits";
 import { backoffMs, LEASE_MS, MAX_ATTEMPTS, nextStep } from "./alert-delivery";
 
 describe("AJS-03 authorized project limit (pure)", () => {
@@ -18,6 +18,29 @@ describe("AJS-03 authorized project limit (pure)", () => {
     expect(budgetMicros(12.5)).toBe(12_500_000n);
     expect(budgetMicros(1_000_000)).toBe(1_000_000_000_000n);
     expect(budgetMicros(0.29)).toBe(290_000n);
+  });
+
+  it("reads the expected limit: absent is not null, and a bad value is a 400", () => {
+    for (const absent of [undefined, null, {}, { monthlyBudgetUsd: 5 }, "x"]) expect(expectedBudget(absent)).toBeUndefined();
+    expect(expectedBudget({ expectedMonthlyBudgetUsd: null })).toBeNull();
+    expect(expectedBudget({ expectedMonthlyBudgetUsd: 0 })).toBe(0);
+    expect(expectedBudget({ expectedMonthlyBudgetUsd: 12.5 })).toBe(12.5);
+    for (const bad of ["5", -1, 1.005, 1_000_001, {}]) {
+      expect(() => expectedBudget({ expectedMonthlyBudgetUsd: bad })).toThrow(expect.objectContaining({ statusCode: 400 }));
+    }
+  });
+
+  it("refuses a write over a limit the caller did not see", () => {
+    const refused = (monthlyBudgetUsd: number | null, limitReadable: boolean) => expect.objectContaining({
+      statusCode: 409, code: "BUDGET_CHANGED", details: { monthlyBudgetUsd, limitReadable },
+    });
+    for (const [stored, expected] of [[5, undefined], ["malformed", undefined], [5, 5], [0, 0], [undefined, null], [null, null]] as const) {
+      expect(() => assertExpectedBudget(stored, expected)).not.toThrow();
+    }
+    expect(() => assertExpectedBudget(7, 5)).toThrow(refused(7, true));
+    expect(() => assertExpectedBudget(0, null)).toThrow(refused(0, true));
+    expect(() => assertExpectedBudget(undefined, 0)).toThrow(refused(null, true));
+    expect(() => assertExpectedBudget("malformed", null)).toThrow(refused(null, false));
   });
 
   it("accepts a stored budget only when it equals the latest audited record", () => {

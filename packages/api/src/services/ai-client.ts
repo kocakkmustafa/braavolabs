@@ -1,4 +1,5 @@
 import { teamDispatch } from "./team-model-policy";
+import { assertMemberPayerConfig, currentMemberPayer } from "../lib/member-key-scope";
 import { consumeSingleSend, markWire, unmarkWire, type SingleSend } from "../lib/single-send";
 import { reportedModel } from "../lib/modelPricing";
 /**
@@ -124,6 +125,8 @@ export interface ChatCompletionOptions {
   /** Recheck a resumed step after transport backoff, before another wire request. */
   assertResumeClaim?: () => Promise<void>;
   reasoningEffort?: ReasoningEffort;
+  /** MAL-11 w: tenant the caller already acts for. A queue worker has no request tenant, so the team policy needs it. */
+  tenantId?: string;
   /** MAL-01: single-use capability (lib/single-send). One wire request, no transport retries. */
   singleSend?: SingleSend;
   /** Normalized tool definitions. When the provider/model cannot do native
@@ -673,6 +676,8 @@ class EgressBoundAnthropic extends Anthropic {
     ...[request, { url }]: Parameters<Anthropic["prepareRequest"]>
   ): Promise<void> {
     bindSdkRequest(url, request);
+    // A member's key never follows a redirect to another host.
+    if (currentMemberPayer()) (request as { redirect?: RequestInit["redirect"] }).redirect = "error";
   }
 }
 
@@ -686,7 +691,9 @@ async function callAnthropic(
   wire?: WireMark,
 ): Promise<ChatCompletionResult> {
   // On a resumed step the outer loop checks ownership between attempts.
-  const client = new EgressBoundAnthropic({ apiKey: clientApiKey(config), ...(guarded ? { maxRetries: 0 } : {}) });
+  const client = new EgressBoundAnthropic({ apiKey: clientApiKey(config), ...(guarded ? { maxRetries: 0 } : {}),
+    // A member's key goes to the provider only, not to a gateway or token the server's environment names.
+    ...(currentMemberPayer() ? { baseURL: "https://api.anthropic.com", authToken: null } : {}) });
   let response: Awaited<ReturnType<typeof client.messages.create>>;
   try {
     wire?.sent();
@@ -963,6 +970,7 @@ async function callGoogle(
         generationConfig: { maxOutputTokens: maxTokens },
         ...(tools?.length ? { tools: toGeminiTools(tools) } : {}),
       }),
+      ...(currentMemberPayer() ? { redirect: "error" as const } : {}),
     },
   ).catch((err: unknown) => {
     wire?.failed(err);
@@ -1039,6 +1047,8 @@ export async function chatCompletion(
   maxTokens = 4096,
   options: ChatCompletionOptions = {},
 ): Promise<ChatCompletionResult> {
+  // EKP-03 c: inside a loop on a member's own key no other credential is dialed (no-op elsewhere).
+  assertMemberPayerConfig(config);
   // This transport has no all-in price guarantee. Only the offline path
   // enforces a local destination on every hop, even for CUSTOM endpoints.
   // MAL-01: a governed send carries a single-use token (one request, no retries).
@@ -1057,7 +1067,7 @@ export async function chatCompletion(
   assertReasoningEffortSupported(config, options.reasoningEffort);
   // Direct completions also cross this boundary. Anonymous calls cannot
   // establish authority for a configured team, even on transport retries.
-  const authorize = teamDispatch();
+  const authorize = teamDispatch(options.tenantId);
   if (authorize) {
     const { assertResumeClaim, reasoningEffort } = options;
     options = {
