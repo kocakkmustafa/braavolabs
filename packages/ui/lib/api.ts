@@ -701,22 +701,13 @@ export const api = {
     apiFetch<any>(`/companies/${companyId}/agents/${agentId}`, { method: "PATCH", body: JSON.stringify(data), token }),
   deleteAgent: (token: string, companyId: string, agentId: string) =>
     apiFetch<{ success: boolean }>(`/companies/${companyId}/agents/${agentId}`, { method: "DELETE", token }),
-  composeAgent: (token: string, companyId: string, description: string) =>
-    apiFetch<{
-      agent: { id: string; name: string; role: string; systemPrompt: string; tools: string[] };
-      droppedTools: string[];
-      provider: string;
-      model: string;
-      tokens: { input: number; output: number };
-    }>(`/companies/${companyId}/agents/compose`, {
-      method: "POST", body: JSON.stringify({ description }), token,
-    }),
-
   // BRA-UX-05g — "Taslak → Oluştur" (BRA-UX-API-03). Taslak ucu KAYIT YAZMAZ; confirm taslağı kaydeder (LLM çağrısı yok).
+  // The one-step compose route answers 410. `confirmed: true` states that a person has seen this exact draft:
+  // call composeAgentConfirm only from the button under the shown draft, never right after composeAgentDraft.
   composeAgentDraft: (token: string, companyId: string, description: string) =>
     apiFetch<unknown>(`/companies/${companyId}/agents/compose/draft`, { method: "POST", body: JSON.stringify({ description }), token }),
   composeAgentConfirm: (token: string, companyId: string, draft: unknown) =>
-    apiFetch<unknown>(`/companies/${companyId}/agents/compose/confirm`, { method: "POST", body: JSON.stringify({ draft }), token }),
+    apiFetch<unknown>(`/companies/${companyId}/agents/compose/confirm`, { method: "POST", body: JSON.stringify({ confirmed: true, draft }), token }),
 
   // Pipeline CRUD
   getPipeline: (token: string, id: string) =>

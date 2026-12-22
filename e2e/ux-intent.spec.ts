@@ -12,7 +12,7 @@ import { UI, UI_LAB } from "./ports";
  *  1. EŞİTLİK: bayrak kapalıyken `/start` yeni ağaç değil, BU BİLETTEN ÖNCEKİ ekrandır. `e2e/golden/start-legacy.json`
  *     UX-05a öncesi derlemeden (main `04d9dc0`) alınmış normalize `<main>` HTML'idir; kapalı sunucu ile birebir eşit olmalı.
  *     Altın dosyayı yenilemek bilinçli bir işlemdir: `UX_INTENT_UPDATE_GOLDEN=1` (yalnız eski ekranı değiştiren bilet yapar).
- *  2. Bayrak açıkken: niyet çubuğu, sınıflayıcı önizlemesi, plan kartı → çalıştır, sohbet (uç YOK), ajan (hemen kaydeder).
+ *  2. Bayrak açıkken: niyet çubuğu, sınıflayıcı önizlemesi, plan kartı → çalıştır, sohbet (uç YOK), ajan (taslak → Oluştur).
  *
  * `UX_INTENT_SCREEN_DIR` verilirse ekran görüntüleri (1440×900 + 390×844 × açık/koyu) kaydedilir.
  */
@@ -42,6 +42,8 @@ const PLAN_HIGH = {
   },
 };
 
+const AGENT_DRAFT = { name: "Satış ajanı", role: "sales", systemPrompt: "Satış e-postalarını her sabah özetler.", tools: ["read"] };
+
 type Calls = { method: string; path: string; body: unknown }[];
 interface MockOpts { companies?: { id: string; name: string }[]; plan?: unknown; startStatus?: number; startBody?: unknown; composeAbort?: boolean }
 
@@ -62,10 +64,10 @@ async function mockApi(page: Page, opts: MockOpts = {}): Promise<Calls> {
     if (path === "/companies" && req.method() === "GET") return json(200, companies);
     if (path === "/jobs/plan") return json(200, opts.plan ?? PLAN_LOW);
     if (path === "/jobs/start") return json(opts.startStatus ?? 200, opts.startBody ?? { runId: "run-1", state: "RUNNING" });
-    if (/^\/companies\/[^/]+\/agents\/compose$/.test(path) && opts.composeAbort) return route.abort("connectionreset");
-    if (/^\/companies\/[^/]+\/agents\/compose$/.test(path)) {
-      return json(200, { agent: { id: "a1", name: "Satış ajanı", role: "sales", systemPrompt: "x", tools: ["read"] }, droppedTools: ["slack.post"], provider: "p", model: "m", tokens: { input: 1, output: 1 } });
-    }
+    if (/^\/companies\/[^/]+\/agents\/compose$/.test(path)) return json(410, { error: "Use compose/draft" });
+    if (/^\/companies\/[^/]+\/agents\/compose\/draft$/.test(path)) return json(200, { draft: AGENT_DRAFT, droppedTools: ["crm"], provider: "p", model: "m", tokens: { input: 1, output: 1 } });
+    if (/^\/companies\/[^/]+\/agents\/compose\/confirm$/.test(path) && opts.composeAbort) return route.abort("connectionreset");
+    if (/^\/companies\/[^/]+\/agents\/compose\/confirm$/.test(path)) return json(201, { agent: { id: "a1", ...AGENT_DRAFT }, droppedTools: ["slack.post"] });
     return json(200, req.method() === "GET" ? [] : {});
   });
   return calls;
@@ -199,7 +201,7 @@ for (const { vp, size, scheme } of COMBOS) {
       expect(calls.filter((c) => c.path === "/jobs/plan")).toHaveLength(1);
     });
 
-    test("ajan: çubuk KAYDETMEZ; onay kartı tek adımı söyler; düğmeyle tek compose çağrısı", async ({ page }) => {
+    test("ajan: çubuk KAYDETMEZ; taslak görünür; yalnız Oluştur düğmesi gösterilen taslağı onayla kaydeder", async ({ page }) => {
       if (SHOTS) mkdirSync(SHOTS, { recursive: true });
       const shot = async (name: string) => { if (SHOTS) await snap(page, join(SHOTS, `${name}-${vp}-${scheme}.png`)); };
       await prepare(page, scheme);
@@ -207,18 +209,21 @@ for (const { vp, size, scheme } of COMBOS) {
       await page.goto(`${UI_LAB}/start`);
       await page.getByLabel("Ne yapmak istiyorsun?").fill(AGENT_TEXT);
       await expect(bar(page).getByRole("radio", { name: "Ajan" })).toHaveAttribute("aria-checked", "true");
-      await page.getByLabel("Ne yapmak istiyorsun?").press("Enter"); // Enter yolu da ajanı KAYDETMEZ, yalnız onay kartını açar
+      await page.getByLabel("Ne yapmak istiyorsun?").press("Enter"); // Enter yolu da ajanı KAYDETMEZ, yalnız ilk kartı açar
       const confirm = page.getByTestId("intent-agent-confirm");
-      await expect(confirm).toContainText("ajanı hemen kaydeder");
-      expect(calls.filter((c) => c.path.includes("/agents/compose")), "çubuk tek başına ajan kaydetmemeli").toHaveLength(0);
+      await expect(confirm).toContainText("Taslak hiçbir şey kaydetmez");
+      expect(calls.filter((c) => c.path.includes("/agents/compose")), "çubuk tek başına istek göndermemeli").toHaveLength(0);
       await shot("05-ajan-onay");
-      await confirm.getByRole("button", { name: "Ajanı hemen oluştur" }).click();
+      await confirm.getByRole("button", { name: "Taslak", exact: true }).click();
+      const draft = page.getByTestId("intent-agent-draft");
+      await expect(draft).toContainText("Satış e-postalarını her sabah özetler.");
+      expect(calls.filter((c) => c.path.includes("/agents/compose"))).toEqual([{ method: "POST", path: "/companies/c1/agents/compose/draft", body: { description: AGENT_TEXT } }]);
+      await draft.getByRole("button", { name: "Oluştur", exact: true }).click();
       const done = page.getByTestId("intent-agent-done");
       await expect(done).toContainText("Satış ajanı");
       await expect(page.getByTestId("intent-agent-dropped")).toContainText("Çıkarılan araç (1): slack.post");
-      const compose = calls.filter((c) => c.path === "/companies/c1/agents/compose");
-      expect(compose).toHaveLength(1);
-      expect(compose[0].body).toEqual({ description: AGENT_TEXT });
+      const compose = calls.filter((c) => c.path.includes("/agents/compose"));
+      expect(compose.slice(1)).toEqual([{ method: "POST", path: "/companies/c1/agents/compose/confirm", body: { confirmed: true, draft: AGENT_DRAFT } }]);
       await shot("06-ajan-sonuc");
     });
   });
@@ -256,7 +261,7 @@ test.describe("bayrak AÇIK: kenar durumlar", () => {
     expect(calls.find((c) => c.path === "/jobs/plan")?.body).toEqual({ message: JOB_TEXT, workspaceId: "c2" });
   });
 
-  test("ajan: 10 karakterden kısa tarif oluşturmayı kapatır (sunucu min 10); şirketsizken kart açılmaz", async ({ page }) => {
+  test("ajan: 10 karakterden kısa tarif taslağı kapatır (sunucu min 10); şirketsizken kart açılmaz", async ({ page }) => {
     await prepare(page, "dark");
     const calls = await mockApi(page);
     await page.goto(`${UI_LAB}/start`);
@@ -265,7 +270,7 @@ test.describe("bayrak AÇIK: kenar durumlar", () => {
     await bar(page).getByRole("button", { name: "Ajan iste" }).click();
     const confirm = page.getByTestId("intent-agent-confirm");
     await expect(page.getByTestId("intent-agent-too-short")).toContainText("en az 10 karakter");
-    await expect(confirm.getByRole("button", { name: "Ajanı hemen oluştur" })).toBeDisabled();
+    await expect(confirm.getByRole("button", { name: "Taslak", exact: true })).toBeDisabled();
     expect(calls.filter((c) => c.path.includes("/agents/compose"))).toHaveLength(0);
 
     const page2 = await page.context().newPage();
@@ -285,7 +290,8 @@ test.describe("bayrak AÇIK: kenar durumlar", () => {
     await page.goto(`${UI_LAB}/start`);
     await page.getByLabel("Ne yapmak istiyorsun?").fill(AGENT_TEXT);
     await page.getByLabel("Ne yapmak istiyorsun?").press("Enter");
-    await page.getByTestId("intent-agent-confirm").getByRole("button", { name: "Ajanı hemen oluştur" }).click();
+    await page.getByTestId("intent-agent-confirm").getByRole("button", { name: "Taslak", exact: true }).click();
+    await page.getByTestId("intent-agent-draft").getByRole("button", { name: "Oluştur", exact: true }).click();
     await expect(page.getByTestId("intent-agent-maybe-saved")).toContainText("zaten kaydedilmiş olabilir");
   });
 

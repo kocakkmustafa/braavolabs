@@ -15,25 +15,26 @@ const company = (id = "company-a") => ({
     autonomy: "SUPERVISED", tools: [],
   }], pipelines: [],
 });
-const composed = { agent: { id: "new-agent", name: "PRIVATE_COMPOSE_NAME_A", role: "synthetic" },
-  droppedTools: [], provider: "OPENAI", model: "gpt-4o", tokens: { input: 0, output: 0 } };
+const draft = { name: "PRIVATE_COMPOSE_NAME_A", role: "synthetic", systemPrompt: "Synthetic private system prompt", tools: ["web_search"] };
+const drafted = { draft, droppedTools: ["invented_tool"], provider: "OPENAI", model: "gpt-4o", tokens: { input: 0, output: 0 } };
+const composed = { agent: { id: "new-agent", ...draft }, droppedTools: [] };
 type Gate = ReturnType<typeof deferred<Response>>;
 let h: ReturnType<typeof privateToastHarness>;
 const fetchSpy = vi.fn();
-let mutations: Gate[], companyReads: Gate[];
+let mutations: Gate[], companyReads: Gate[], drafts: Gate[];
 const requests = () => fetchSpy.mock.calls.map(([url, options]) => ({
   path: new URL(String(url), "https://fixture.invalid").pathname,
   method: options.method ?? "GET", token: new Headers(options.headers).get("Authorization"),
 }));
-const mutationCount = () => requests().filter(request => request.method === "PATCH" || request.path.endsWith("/agents/compose")).length;
+const mutationCount = () => requests().filter(request => request.method === "PATCH" || request.path.endsWith("/agents/compose/confirm")).length;
 const newOwner = (kind: "logout" | "tenant" | "login") => {
   if (kind === "logout") useAppStore.getState().clearAuth();
   else useAppStore.getState().setAuth("synthetic-new-login", kind === "tenant" ? "tenant-b" : "tenant-a", "synthetic-new-refresh");
 };
 const rotate = () => expect(refreshAuthSession(captureAuthSession(), "synthetic-rotated", "tenant-a", "synthetic-rotated-refresh")).toBe(true);
 async function mount() { h.render(); await settle(); h.render(); h.writes = []; }
-const action = (kind: "model" | "autonomy" | "compose") => kind === "model" ? h.modelAction()
-  : kind === "autonomy" ? h.autonomyAction() : h.openComposer();
+const action = async (kind: "model" | "autonomy" | "compose"): Promise<() => Promise<void>> => kind === "model" ? h.modelAction()
+  : kind === "autonomy" ? h.autonomyAction() : h.composeAction();
 const feedbackBusy = (kind: "model" | "autonomy" | "compose") => kind === "model"
   ? Boolean(h.maybe((node: any) => node.type === "input" && node.props.list)?.props.disabled)
   : kind === "autonomy"
@@ -49,16 +50,19 @@ beforeEach(() => {
   vi.stubGlobal("localStorage", memoryStorage()); vi.stubGlobal("sessionStorage", memoryStorage());
   useAppStore.getState().setAuth("synthetic-a", "tenant-a", "synthetic-refresh-a");
   useAppStore.setState({ _hydrated: true });
-  mutations = []; companyReads = []; fetchSpy.mockReset();
+  mutations = []; companyReads = []; drafts = []; fetchSpy.mockReset();
   fetchSpy.mockImplementation(async (url, options) => {
     const path = new URL(String(url), "https://fixture.invalid").pathname;
     if (path.endsWith("/auth/logout")) return response(undefined, 204);
     if (path.endsWith("/auth/refresh")) return response({
       token: "synthetic-rotated", refreshToken: "synthetic-rotated-refresh", tenant: { id: "tenant-a" },
     });
-    if (path.endsWith("/agents/compose") || options.method === "PATCH") {
-      return mutations.shift()?.promise ?? response(path.endsWith("/agents/compose") ? composed : {});
+    if (path.endsWith("/agents/compose/confirm") || options.method === "PATCH") {
+      return mutations.shift()?.promise ?? response(path.endsWith("/agents/compose/confirm") ? composed : {});
     }
+    // As the server does: the one-step route is retired, the draft step saves nothing.
+    if (path.endsWith("/agents/compose")) return response({ error: "Use compose/draft" }, 410);
+    if (path.endsWith("/agents/compose/draft")) return drafts.shift()?.promise ?? response(drafted);
     const match = path.match(/\/companies\/(company-[ab])$/);
     if (match) return companyReads.shift()?.promise ?? response(company(match[1]));
     throw new Error("Unexpected synthetic fetch: " + path);
@@ -104,7 +108,7 @@ describe("actual root toast owner boundary before passive effects", () => {
     h.render(false, false); expect(h.toastText()).toContain("PUBLIC_HELP_CALLBACK");
   });
   it("real signOut clears an already queued private compose-success toast before logout completes", async () => {
-    await mount(); await h.openComposer()(); h.render();
+    await mount(); await (await h.composeAction())(); h.render();
     expect(h.toastText()).toContain("PRIVATE_COMPOSE_NAME_A");
     const logout = deferred<Response>(); fetchSpy.mockImplementationOnce(() => logout.promise);
     const signout = api.signOut(); expect(useAppStore.getState().token).toBeNull();
@@ -132,7 +136,7 @@ describe("actual company action callbacks with real apiFetch ownership checks", 
     for (const retirement of ["logout", "tenant", "login", "company", "unmount"] as const) {
       it(`${kind} retires success/catch/finally on ${retirement} without stale writes or toast`, async () => {
         await mount(); const old = deferred<Response>(); mutations.push(old);
-        const run = action(kind)(); await settle(); expect(mutationCount()).toBe(1);
+        const run = (await action(kind))(); await settle(); expect(mutationCount()).toBe(1);
         if (retirement === "unmount") h.unmountPage();
         else if (retirement === "company") { h.companyId = "company-b"; h.render(false); }
         else newOwner(retirement); // Auth guard must work even before rerender.
@@ -145,10 +149,10 @@ describe("actual company action callbacks with real apiFetch ownership checks", 
     }
     it(`${kind} late API error-body ownership check cannot enqueue or release a new owner's latch`, async () => {
       await mount(); const errorBody = deferred<any>(); const old = deferred<Response>(); mutations.push(old);
-      const oldRun = action(kind)();
+      const oldRun = (await action(kind))();
       old.resolve({ ok: false, status: 400, json: () => errorBody.promise } as Response); await settle();
       newOwner("login"); h.render(); await settle(); h.render();
-      const next = deferred<Response>(); mutations.push(next); const newRun = action(kind)(); h.render();
+      const next = deferred<Response>(); mutations.push(next); const newRun = (await action(kind))(); h.render();
       expect(feedbackBusy(kind)).toBe(true); expect(mutationCount()).toBe(2);
       h.writes = []; errorBody.resolve({ message: "PRIVATE_ERROR_BODY_A" }); await oldRun; await settle();
       expect(h.writes).toEqual([]); h.render(); expect(feedbackBusy(kind)).toBe(true);
@@ -157,32 +161,32 @@ describe("actual company action callbacks with real apiFetch ownership checks", 
       expect(feedbackBusy(kind)).toBe(false);
     });
     it(`${kind} current-owner error is retained and its latch is released`, async () => {
-      await mount(); const gate = deferred<Response>(); mutations.push(gate); const run = action(kind)();
+      await mount(); const gate = deferred<Response>(); mutations.push(gate); const run = (await action(kind))();
       gate.resolve(response({ message: "CURRENT_PRIVATE_ERROR" }, 400)); await run; h.render();
       expect(h.toastText()).toContain("CURRENT_PRIVATE_ERROR"); expect(feedbackBusy(kind)).toBe(false);
       if (kind !== "autonomy") expect(h.text()).toContain("CURRENT_PRIVATE_ERROR");
       else expect(h.find((node: any) => typeof node.type === "function" && node.type.name === "AutonomySegmented").props.value).toBe("SUPERVISED");
     });
     it(`${kind} duplicate callbacks share one mutation before render`, async () => {
-      await mount(); const gate = deferred<Response>(); mutations.push(gate); const submit = action(kind);
+      await mount(); const gate = deferred<Response>(); mutations.push(gate); const submit = await action(kind);
       const first = submit(), second = submit(); expect(mutationCount()).toBe(1);
       gate.resolve(response(kind === "compose" ? composed : {})); await Promise.all([first, second]);
     });
     it(`${kind} rejects an old initiation callback before any fetch or state write`, async () => {
-      await mount(); const submit = action(kind); newOwner("login"); h.writes = [];
+      await mount(); const submit = await action(kind); newOwner("login"); h.writes = [];
       const before = fetchSpy.mock.calls.length; await submit();
       expect(fetchSpy.mock.calls.length).toBe(before); expect(h.writes).toEqual([]);
     });
     it(`${kind} same-owner refresh before an old render callback uses the current token`, async () => {
-      await mount(); const submit = action(kind); rotate(); await submit(); h.render();
-      const mutation = requests().find(request => request.method === "PATCH" || request.path.endsWith("/agents/compose"));
+      await mount(); const submit = await action(kind); rotate(); await submit(); h.render();
+      const mutation = requests().find(request => request.method === "PATCH" || request.path.endsWith("/agents/compose/confirm"));
       expect(mutation?.token).toBe("Bearer synthetic-rotated");
       expect(h.toastText()).not.toContain("Session changed while");
       expect(h.toastText()).toContain(kind === "compose" ? "PRIVATE_COMPOSE_NAME_A" : kind === "model" ? "modelUpdated" : "app.autonomy.saved");
     });
     it(`${kind} real 401 refresh retains the action and uses the new token on follow-up reads`, async () => {
       await mount(); const gate = deferred<Response>(); mutations.push(gate);
-      const revision = captureAuthSession().revision; const run = action(kind)(); gate.resolve(response({}, 401));
+      const revision = captureAuthSession().revision; const run = (await action(kind))(); gate.resolve(response({}, 401));
       await run; h.render(); expect(captureAuthSession().revision).toBe(revision);
       expect(useAppStore.getState().token).toBe("synthetic-rotated");
       expect(h.toastText()).not.toContain("Session changed while"); expect(feedbackBusy(kind)).toBe(false);
@@ -196,15 +200,60 @@ describe("actual company action callbacks with real apiFetch ownership checks", 
     await mount(); const body = deferred<any>(); companyReads.push({ promise: Promise.resolve({
       ok: true, status: 200, json: () => body.promise,
     } as Response) } as Gate);
-    const run = action(kind)(); await settle(); newOwner("tenant"); h.writes = [];
+    const run = (await action(kind))(); await settle(); newOwner("tenant"); h.writes = [];
     body.resolve(company()); await run; expect(h.writes).toEqual([]);
     h.render(false, false); expect(h.toastText()).not.toContain("PRIVATE_COMPOSE_NAME_A");
   });
   it("the real transport itself rejects retirement after a successful body read", async () => {
     const body = deferred<any>(); fetchSpy.mockResolvedValueOnce({ ok: true, status: 200, json: () => body.promise });
-    const request = api.composeAgent("synthetic-a", "company-a", "Synthetic description");
+    const request = api.composeAgentConfirm("synthetic-a", "company-a", draft);
     await settle(); newOwner("login"); body.resolve(composed);
     await expect(request).rejects.toBeInstanceOf(SessionChangedError);
+  });
+});
+
+describe("compose box: draft first, saved only by the person's Create", () => {
+  const sent = () => fetchSpy.mock.calls.filter(([url]) => String(url).includes("/agents/compose"))
+    .map(([url, options]) => ({ path: new URL(String(url), "https://fixture.invalid").pathname.split("/companies/")[1], body: JSON.parse(options.body) }));
+  const createButton = () => h.maybe((node: any) => node.type === "button" && node.props.onClick?.name === "handleCreateComposed");
+  const DESCRIPTION = "Synthetic private description";
+  it("shows the draft without saving, then sends exactly that draft with the confirmation", async () => {
+    await mount(); await h.openComposer(DESCRIPTION)(); h.render();
+    expect(sent()).toEqual([{ path: "company-a/agents/compose/draft", body: { description: DESCRIPTION } }]);
+    expect(h.find((node: any) => node.props.result?.draft).props.result).toEqual({ draft, droppedTools: ["invented_tool"], provider: "OPENAI", model: "gpt-4o" });
+    expect(h.toastText()).not.toContain("PRIVATE_COMPOSE_NAME_A");
+    await createButton().props.onClick(); h.render();
+    expect(sent().slice(1)).toEqual([{ path: "company-a/agents/compose/confirm", body: { confirmed: true, draft } }]);
+    expect(h.toastText()).toContain("PRIVATE_COMPOSE_NAME_A"); expect(createButton()).toBeUndefined();
+  });
+  it("a changed description retires the shown draft, so it cannot be saved any more", async () => {
+    await mount(); await h.composeAction();
+    h.find((node: any) => node.type === "textarea").props.onChange({ target: { value: "Another private description" } }); h.render();
+    expect(createButton()).toBeUndefined(); expect(mutationCount()).toBe(0);
+  });
+  it("a refused draft or an unreadable answer offers nothing to save", async () => {
+    await mount();
+    for (const answer of [response({ message: "CURRENT_PRIVATE_ERROR" }, 400), response({ unexpected: true })]) {
+      const gate = deferred<Response>(); drafts.push(gate); gate.resolve(answer);
+      await h.openComposer(DESCRIPTION)(); h.render();
+      expect(createButton()).toBeUndefined(); expect(feedbackBusy("compose")).toBe(false);
+    }
+    expect(h.text()).toContain("app.agents.error.badResponse"); expect(mutationCount()).toBe(0);
+  });
+  it.each(["logout", "tenant", "login"] as const)("a late draft is dropped after %s", async kind => {
+    await mount(); const gate = deferred<Response>(); drafts.push(gate);
+    const run = h.openComposer(DESCRIPTION)(); await settle(); newOwner(kind); h.writes = [];
+    gate.resolve(response(drafted)); await run; expect(h.writes).toEqual([]);
+    expect(JSON.stringify(h.retainedPage())).not.toContain("PRIVATE_COMPOSE_NAME_A");
+  });
+  it.each([["cut connection", new TypeError("Failed to fetch")], ["gateway error", response({ message: "bad gateway" }, 502)], ["unreadable success", response({})]] as const)(
+    "a lost answer to Create (%s) warns that the agent may exist, refreshes the company and keeps the draft", async (_name, answer) => {
+    await mount(); const create = await h.composeAction(); const gate = deferred<Response>(); mutations.push(gate);
+    const before = requests().filter(request => request.path.endsWith("/companies/company-a")).length;
+    const run = create(); if (answer instanceof Error) gate.reject(answer); else gate.resolve(answer); await run; h.render();
+    expect(h.text()).toContain("app.agents.maybeSaved"); expect(createButton()).toBeDefined();
+    expect(requests().filter(request => request.path.endsWith("/companies/company-a")).length).toBe(before + 1);
+    expect(feedbackBusy("compose")).toBe(false);
   });
 });
 
@@ -218,7 +267,7 @@ describe("actual queued company action updaters", () => {
     else if (kind === "compose") h.openComposer("NEW_COMPOSER_DRAFT_CURRENT");
   }
   it.each(["model", "autonomy", "compose"] as const)("%s queued initiation/optimism cannot change retained state after owner retirement", async kind => {
-    await mount(); const submit = action(kind), gate = deferred<Response>(); mutations.push(gate);
+    await mount(); const submit = await action(kind), gate = deferred<Response>(); mutations.push(gate);
     h.deferWrites = true; const run = submit(); expect(h.queuedWrites.length).toBeGreaterThan(0);
     await loadNewOwner(kind); const before = retained(); h.flushWrites();
     expect(retained()).toEqual(before); h.render(false); expect(h.text()).toContain("CURRENT_COMPANY_NEW_LOGIN");
@@ -226,7 +275,7 @@ describe("actual queued company action updaters", () => {
     expect(retained()).toEqual(before); expect(h.retainedToasts()).toEqual([]);
   });
   it.each(["model", "compose"] as const)("%s queued success/company/draft cleanup/finally cannot overwrite a new login", async kind => {
-    await mount(); const submit = action(kind);
+    await mount(); const submit = await action(kind);
     const refresh = deferred<Response>(); companyReads.push(refresh);
     h.deferWrites = true; const run = submit(); await settle();
     refresh.resolve(response({ ...company(), name: "PRIVATE_QUEUED_COMPANY_A" })); await run;
@@ -237,7 +286,7 @@ describe("actual queued company action updaters", () => {
     expect(h.retainedToasts()).toEqual([]);
   });
   it.each(["model", "autonomy", "compose"] as const)("%s queued catch/error/rollback/finally cannot overwrite a new login", async kind => {
-    await mount(); const submit = action(kind), gate = deferred<Response>(); mutations.push(gate);
+    await mount(); const submit = await action(kind), gate = deferred<Response>(); mutations.push(gate);
     h.deferWrites = true; const run = submit(); gate.resolve(response({ message: "PRIVATE_QUEUED_ERROR_A" }, 400)); await run;
     expect(h.queuedWrites.length).toBeGreaterThan(2);
     await loadNewOwner(kind); const before = retained(); h.flushWrites(); expect(retained()).toEqual(before);
@@ -245,7 +294,7 @@ describe("actual queued company action updaters", () => {
     h.render(false); expect(feedbackBusy(kind)).toBe(false);
   });
   it.each(["model", "autonomy", "compose"] as const)("%s old finally updater keeps a newer same-owner request busy", async kind => {
-    await mount(); const submit = action(kind); h.deferWrites = true; await submit();
+    await mount(); const submit = await action(kind); h.deferWrites = true; await submit();
     expect(h.queuedWrites.length).toBeGreaterThan(1);
     h.deferWrites = false; const next = deferred<Response>(); mutations.push(next); const run = submit(); h.render();
     expect(feedbackBusy(kind)).toBe(true); expect(mutationCount()).toBe(2);

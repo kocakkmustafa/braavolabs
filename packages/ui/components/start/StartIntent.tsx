@@ -1,7 +1,7 @@
 "use client";
 /**
  * BRA-UX-05a — Başlangıç: Niyet Çubuğu (ADR-0004), `NEXT_PUBLIC_UX_INTENT` arkasında (bkz. app/start/page.tsx).
- * YALNIZ var olan uçlar: `GET /companies`, `POST /jobs/plan`, `POST /jobs/start`, `POST /companies/:id/agents/compose`.
+ * YALNIZ var olan uçlar: `GET /companies`, `POST /jobs/plan`, `POST /jobs/start`, `POST /companies/:id/agents/compose/draft` ve `…/confirm`.
  * Sohbet ucu YOK (04-design.md §14-a): sohbet seçilirse dürüstçe söylenir; iş kaydı oluşmaz, örnek yanıt uydurulmaz.
  * Plan akışı mevcut `planFlow` durum makinesini (sessiz yutma yok) olduğu gibi kullanır.
  */
@@ -10,9 +10,9 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useLocale, useTranslations } from "next-intl";
 import { api } from "../../lib/api";
-import { classifyFailure } from "../../lib/localized-error";
 import { useAuthGuard } from "../../lib/useAuthGuard";
 import { makeGuard, needsWorkspaceChoice, submitPlan, submitStart, workspaceForRequest, type PlanDeps, type PlanState } from "../../lib/planFlow";
+import { confirmDraft, requestDraft, type ComposeDeps } from "../../lib/ux-agents/agents";
 import { PlanMessageBox, PlanSkeleton, type T } from "../plan/PlanParts";
 import { AgentPanel, type AgentState } from "./AgentPanel";
 import { IntentBar, type IntentFlow } from "./IntentBar";
@@ -37,6 +37,7 @@ export default function StartIntent() {
   const [agent, setAgent] = useState<AgentState>({ phase: "idle" });
   const [notice, setNotice] = useState<"workspaceRequired" | "noCompany" | null>(null);
   const seq = useRef(makeGuard());
+  const draftedFor = useRef(""); // the shown draft belongs to this company, whatever the list or the choice says later
 
   const loadCompanies = () => {
     if (!token) return;
@@ -50,7 +51,7 @@ export default function StartIntent() {
   const multi = needsWorkspaceChoice(count);
   const ws = workspaceForRequest(multi, workspaceId);
   const planning = state.phase === "planning";
-  const agentBusy = agent.phase === "working";
+  const agentBusy = agent.phase === "drafting" || agent.phase === "confirming";
   const reset = () => { seq.current.invalidate(); setState({ phase: "idle" }); setAgent({ phase: "idle" }); setActive(null); setNotice(null); };
 
   const suggest = async (m: string) => {
@@ -72,20 +73,31 @@ export default function StartIntent() {
     setState(next);
     if (next.phase === "started") router.push("/inbox");
   };
-  /** Ajanı HEMEN kaydeder (taslak ucu yok): yalnız onay kartındaki düğmeden çağrılır, çubuktan asla. */
-  const createAgent = async () => {
+  const agentDeps = (companyId: string): ComposeDeps => ({
+    draft: (d) => api.composeAgentDraft(token!, companyId, d),
+    confirm: (draft) => api.composeAgentConfirm(token!, companyId, draft),
+  });
+  const agentCompany = multi ? ws : companies?.[0]?.id;
+  /** 1. adım: taslak, kayıt yazmaz. */
+  const draftAgent = async () => {
     if (!token || (agent.phase !== "confirm" && agent.phase !== "error")) return;
-    const companyId = multi ? ws : companies?.[0]?.id;
-    if (!companyId) { setAgent({ phase: "confirm", description: agent.description, error: "workspaceRequired" }); return; }
     const description = agent.description;
+    if (!agentCompany) { setAgent({ phase: "confirm", description, error: "workspaceRequired" }); return; }
+    draftedFor.current = agentCompany;
     const my = seq.current.next();
-    setAgent({ phase: "working", description });
-    try {
-      const r = await api.composeAgent(token, companyId, description);
-      if (seq.current.isCurrent(my)) setAgent({ phase: "done", description, result: { name: r.agent.name, role: r.agent.role, tools: r.agent.tools, droppedTools: r.droppedTools } });
-    } catch (e) {
-      if (seq.current.isCurrent(my)) setAgent({ phase: "error", description, kind: classifyFailure(e) });
-    }
+    setAgent({ phase: "drafting", description });
+    const next = await requestDraft(agentDeps(agentCompany), description);
+    if (seq.current.isCurrent(my)) setAgent(next);
+  };
+  /** 2. adım: gösterilen taslağı kaydeder; yalnız taslağın altındaki düğmeden çağrılır, çubuktan asla. */
+  const createAgent = async () => {
+    if (!token || (agent.phase !== "draft" && agent.phase !== "error") || !agent.result) return;
+    const companyId = draftedFor.current;
+    if (!companies?.some((c) => c.id === companyId)) { reset(); return; }
+    const my = seq.current.next();
+    setAgent({ phase: "confirming", description: agent.description, result: agent.result });
+    const next = await confirmDraft(agentDeps(companyId), agent);
+    if (seq.current.isCurrent(my)) setAgent(next);
   };
   const submit = (flow: IntentFlow, text: string) => {
     reset();
@@ -133,7 +145,7 @@ export default function StartIntent() {
         <PlanPanel card={card.card} t={t} locale={locale} busy={card.phase === "starting"} startError={card.phase === "startError" ? card.error : null}
           onStart={() => void start()} onCancel={reset} onReplan={() => void suggest(card.message)} />
       )}
-      <AgentPanel state={agent} t={t} onCreate={() => void createAgent()} onCancel={reset} />
+      <AgentPanel state={agent} t={t} onDraft={() => void draftAgent()} onCreate={() => void createAgent()} onCancel={reset} />
     </main>
   );
 }

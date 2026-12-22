@@ -66,8 +66,11 @@ export function classifyAgentFailure(error: unknown): AgentFailure {
   return "generic";
 }
 
-/** Bağlantı kopması/zaman aşımında confirm sonucu belirsizdir: ajan kaydedilmiş olabilir. */
-export const mayBeSaved = (kind: AgentFailure) => kind === "network" || kind === "timeout";
+/**
+ * Bağlantı kopması/zaman aşımında confirm sonucu belirsizdir: ajan kaydedilmiş olabilir. Also a 5xx or an unknown transport
+ * error ("generic") and an unreadable success ("badResponse"): only a clear refusal proves that nothing was saved.
+ */
+export const mayBeSaved = (kind: AgentFailure) => kind === "network" || kind === "timeout" || kind === "generic" || kind === "badResponse";
 
 export interface ComposeDeps {
   draft: (description: string) => Promise<unknown>;

@@ -1,10 +1,10 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createTranslator } from "next-intl";
+import { createTranslator, NextIntlClientProvider } from "next-intl";
 import { describe, expect, it } from "vitest";
 import StartPage from "../../app/start/page";
-import { AgentPanel } from "../../components/start/AgentPanel";
+import { AgentPanel, type AgentState } from "../../components/start/AgentPanel";
 import { IntentBar } from "../../components/start/IntentBar";
 import { PlanPanel } from "../../components/start/PlanPanel";
 import StartIntent from "../../components/start/StartIntent";
@@ -117,47 +117,60 @@ describe("PlanPanel", () => {
   });
 });
 
-describe("AgentPanel — compose ajanı HEMEN kaydeder", () => {
+describe("AgentPanel — taslak, sonra kişinin onayı", () => {
   const noop = () => {};
-  it("onay kartı tek adımı açıkça söyler ve açık bir oluştur düğmesi sunar", () => {
-    const html = renderToStaticMarkup(<AgentPanel state={{ phase: "confirm", description: "Satış için bir ajan oluştur" }} t={tr} onCreate={noop} onCancel={noop} />);
+  const RESULT = { draft: { name: "Satış ajanı", role: "sales", systemPrompt: "Satış e-postalarını her sabah özetler.", tools: ["read"] }, droppedTools: ["crm"], provider: "anthropic", model: null };
+  const render = (state: AgentState) => renderToStaticMarkup(
+    <NextIntlClientProvider locale="tr" messages={messages("tr")} timeZone="UTC"><AgentPanel state={state} t={tr} onDraft={noop} onCreate={noop} onCancel={noop} /></NextIntlClientProvider>);
+  it("ilk kart yalnız taslak ister ve taslağın kaydetmediğini söyler", () => {
+    const html = render({ phase: "confirm", description: "Satış için bir ajan oluştur" });
     expect(html).toContain("Satış için bir ajan oluştur");
-    expect(html).toContain("ajanı hemen kaydeder");
-    expect(html).toContain("Ajanı hemen oluştur");
+    expect(html).toContain("Taslak hiçbir şey kaydetmez");
+    expect(html).toMatch(/>Taslak<\/button>/);
+    expect(html).not.toMatch(/>Oluştur<\/button>/);
     expect(html).toContain('data-testid="intent-agent-confirm"');
   });
+  it("taslak onaydan önce bütünüyle görünür: ad, rol, araçlar, yönerge, çıkarılan araç", () => {
+    const html = render({ phase: "draft", description: "d", result: RESULT });
+    for (const x of ["Satış ajanı", "sales", "read", "Satış e-postalarını her sabah özetler.", "crm", "henüz kaydedilmedi"]) expect(html).toContain(x);
+    expect(html).toMatch(/>Oluştur<\/button>/);
+    expect(render({ phase: "confirming", description: "d", result: RESULT })).toMatch(/disabled=""[^>]*>Oluşturuluyor…</);
+  });
   it("şirket seçilmemişse uyarı gösterir", () => {
-    const html = renderToStaticMarkup(<AgentPanel state={{ phase: "confirm", description: "x y z", error: "workspaceRequired" }} t={tr} onCreate={noop} onCancel={noop} />);
-    expect(html).toContain('role="alert"');
+    expect(render({ phase: "confirm", description: "x y z", error: "workspaceRequired" })).toContain('role="alert"');
   });
   it("çıkarılan araçlar görünür uyarıdır; kayıt gerçeği yazılır", () => {
-    const html = renderToStaticMarkup(<AgentPanel state={{ phase: "done", description: "d", result: { name: "Satış ajanı", role: "sales", tools: ["read"], droppedTools: ["slack.post", "crm"] } }} t={tr} onCreate={noop} onCancel={noop} />);
+    const html = render({ phase: "created", created: { id: "a1", name: "Satış ajanı", role: "sales", tools: ["read"], droppedTools: ["slack.post", "crm"] } });
     expect(html).toContain("Çıkarılan araç (2): slack.post, crm");
     expect(html).toContain("Ajan kaydedildi.");
   });
-  it("10 karakterden kısa tarifte oluştur devre dışı ve neden yazılı; 10 ve üstünde açık", () => {
-    const short = renderToStaticMarkup(<AgentPanel state={{ phase: "confirm", description: "satış" }} t={tr} onCreate={noop} onCancel={noop} />);
+  it("10 karakterden kısa ya da 4000'den uzun tarifte taslak devre dışı ve neden yazılı; arada açık", () => {
+    const short = render({ phase: "confirm", description: "satış" });
     expect(short).toContain("en az 10 karakter");
-    expect(short).toMatch(/<button type="button"[^>]* disabled=""[^>]*>Ajanı hemen oluştur</);
-    const ok = renderToStaticMarkup(<AgentPanel state={{ phase: "confirm", description: "0123456789" }} t={tr} onCreate={noop} onCancel={noop} />);
+    expect(short).toMatch(/<button type="button"[^>]* disabled=""[^>]*>Taslak</);
+    expect(render({ phase: "confirm", description: "a".repeat(4001) })).toMatch(/en fazla 4000[\s\S]* disabled=""[^>]*>Taslak</);
+    const ok = render({ phase: "confirm", description: "0123456789" });
     expect(ok).not.toContain("en az 10 karakter");
-    expect(ok).not.toMatch(/<button type="button"[^>]* disabled=""[^>]*>Ajanı hemen oluştur</);
+    expect(ok).not.toMatch(/<button type="button"[^>]* disabled=""[^>]*>Taslak</);
   });
-  it("ağ/zaman aşımı hatasında çift kayıt uyarısı; diğer hatalarda yok", () => {
-    for (const kind of ["network", "timeout"] as const) {
-      expect(renderToStaticMarkup(<AgentPanel state={{ phase: "error", description: "d", kind }} t={tr} onCreate={noop} onCancel={noop} />)).toContain("zaten kaydedilmiş olabilir");
+  it("kayıt adımında ağ/zaman aşımında çift kayıt uyarısı; taslak adımında ve diğer hatalarda yok", () => {
+    for (const kind of ["network", "timeout", "generic", "badResponse"] as const) {
+      expect(render({ phase: "error", stage: "confirm", description: "d", kind, result: RESULT })).toContain("zaten kaydedilmiş olabilir");
+      expect(render({ phase: "error", stage: "draft", description: "d", kind })).not.toContain("zaten kaydedilmiş olabilir");
     }
-    expect(renderToStaticMarkup(<AgentPanel state={{ phase: "error", description: "d", kind: "forbidden" }} t={tr} onCreate={noop} onCancel={noop} />)).not.toContain("zaten kaydedilmiş olabilir");
+    expect(render({ phase: "error", stage: "confirm", description: "d", kind: "forbidden", result: RESULT })).not.toContain("zaten kaydedilmiş olabilir");
   });
-  it("hata türüne göre yerelleştirilmiş mesaj ve yeniden dene", () => {
-    const html = renderToStaticMarkup(<AgentPanel state={{ phase: "error", description: "d", kind: "network" }} t={tr} onCreate={noop} onCancel={noop} />);
+  it("hata türüne göre yerelleştirilmiş mesaj ve yeniden dene; onaylanan taslak hatada da görünür", () => {
+    const html = render({ phase: "error", stage: "confirm", description: "d", kind: "network", result: RESULT });
     expect(html).toContain("Sunucuya ulaşılamadı");
     expect(html).toContain("Yeniden dene");
+    expect(html).toContain("Satış e-postalarını her sabah özetler.");
   });
-  it("kayıt yalnız onay kartındaki düğmeden: çubuk bileşeni compose'a erişemez", () => {
+  it("kayıt yalnız taslağın altındaki düğmeden: çubuk compose'a erişemez, taslak adımı confirm çağırmaz", () => {
     expect(readFileSync(join(UI, "components/start/IntentBar.tsx"), "utf8")).not.toMatch(/composeAgent|jobStart|jobPlan/);
     const screen = readFileSync(join(UI, "components/start/StartIntent.tsx"), "utf8");
-    expect(screen.match(/api\.composeAgent\(/g)?.length).toBe(1);
-    expect(screen).toMatch(/const createAgent = async/);
+    expect(screen.match(/await confirmDraft\(/g)?.length).toBe(1);
+    expect(screen.slice(screen.indexOf("const draftAgent"), screen.indexOf("const createAgent"))).not.toMatch(/confirmDraft|createAgent\(/);
+    expect(screen).toMatch(/onDraft=\{\(\) => void draftAgent\(\)\} onCreate=\{\(\) => void createAgent\(\)\}/);
   });
 });
