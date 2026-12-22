@@ -75,6 +75,20 @@ for (const zone of zones) {
       expect((await row(t))[0]!.value).toBe(0); // clamped at 0
     });
 
+    it("the raw INSERT … ON CONFLICT path (claim inside a transaction, as the run routes do) stores the UTC month start", async () => {
+      const t = await tenant();
+      const { tenantTx } = await import("../../lib/db");
+      const first = await runWithTenant(t, () => tenantTx((tx) => meter.claimQuota(t, "runs", tx)));
+      const second = await runWithTenant(t, () => tenantTx((tx) => meter.claimQuota(t, "runs", tx)));
+      expect([first.claimed, second.claimed]).toEqual([true, true]);
+      const rows = await row(t);
+      expect(rows).toHaveLength(1); // the second claim hit ON CONFLICT on the same key
+      expect(rows[0]!.value).toBe(2);
+      expect(rows[0]!.ps).toBe(utcMonthStart().toISOString().slice(0, 19));
+      await runWithTenant(t, () => meter.releaseQuota(t, "runs"));
+      expect((await row(t))[0]!.value).toBe(1);
+    });
+
     it("claim and release share the row an ORM write (incrementMeter) created", async () => {
       const t = await tenant();
       await runWithTenant(t, () => meter.incrementMeter(t, "runs", 3));
