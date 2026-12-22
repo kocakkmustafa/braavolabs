@@ -498,6 +498,7 @@ describe("Slack telemetry exclusion", () => {
         { request: { url: "https://example.invalid/api/v1/slack/callback?code=fake-code&state=fake-state" } },
         { data: { "http.target": "/SLACK/start?ticket=fake-ticket&other=fake-query" } },
         { transaction: "POST /api/v1/slack/events" },
+        { request: { url: "https://example.invalid/api/v1/telegram/v1/webhook", data: "{\"message\":{\"text\":\"private\"}}" } },
         { description: "GET %2Fapi%2Fv1%2Fslack%2Fcallback" },
         { request: { headers: { "X-Slack-Signature": "v0=fake-signature" } } },
         { data: { headers: [["x-slack-signature", "v0=fake-signature"]] } },
@@ -540,6 +541,7 @@ describe("Slack telemetry exclusion", () => {
       { normalizedRequest: { url: "https://example.invalid/api/v1/slack/start?ticket=fake" } },
       { attributes: { "url.path": "/api/v1/Slack/events" } },
       { name: "GET /slack/callback" },
+      { attributes: { "http.target": "/api/v1/telegram/v1/webhook" } },
     ]) {
       expect(sentryOptions.tracesSampler({ ...context, inheritOrSampleWith })).toBe(0);
     }
@@ -550,7 +552,7 @@ describe("Slack telemetry exclusion", () => {
     const event = {
       request: { url: "/api/v1/slack-stats?state=pending", query: { state: "pending" } },
       tags: { requestId: "0123456789abcdef0123456789abcdef" },
-      extra: { code: "ETIMEDOUT", state: "pending", status: 503 },
+      extra: { code: "ETIMEDOUT", state: "pending", status: 503, frame: "/app/dist/modules/telegram/router.js" },
       message: "retry scheduled",
     };
     expect(sentryOptions.beforeSend(event)).toEqual(event);

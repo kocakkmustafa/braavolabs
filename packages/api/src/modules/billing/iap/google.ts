@@ -24,6 +24,7 @@ import { JWT, OAuth2Client } from "google-auth-library";
 import { AppError } from "../../../middleware/error";
 import { env } from "../../../config/env";
 import { logger } from "../../../lib/logger";
+import { bindGoogleAuthClient } from "../../../lib/egress-guard";
 import type { VerifiedReceipt } from "./apple";
 import crypto from "node:crypto";
 import { getIapProduct } from "./catalog";
@@ -46,7 +47,7 @@ export interface PubSubOidcVerifier {
 }
 
 function getPubSubOidcVerifier(): PubSubOidcVerifier {
-  pubsubOidcClient ??= new OAuth2Client();
+  pubsubOidcClient ??= bindGoogleAuthClient(new OAuth2Client());
   return pubsubOidcClient;
 }
 
@@ -159,11 +160,11 @@ function getAuth(): JWT {
   ) {
     throw new AppError(503, "Google Play service account configuration is invalid");
   }
-  cachedAuth = new JWT({
+  cachedAuth = bindGoogleAuthClient(new JWT({
     email: credentials.client_email,
     key: credentials.private_key,
     scopes: ["https://www.googleapis.com/auth/androidpublisher"],
-  });
+  }));
   return cachedAuth;
 }
 

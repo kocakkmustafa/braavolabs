@@ -1261,7 +1261,14 @@ function buildStepPrompt(
   }
 
   if (stepDef.config) {
-    parts.push("", "Step configuration:", JSON.stringify(stepDef.config, null, 2));
+    // EKP-08: reviewer account ids are approval data, not model input.
+    // A stored config can be any JSON value (natural-language pipelines), so only a plain object is touched.
+    let shown: unknown = stepDef.config;
+    if (typeof shown === "object" && shown !== null && !Array.isArray(shown) && "orderedApprovers" in shown) {
+      const { orderedApprovers: _reviewers, ...rest } = shown;
+      shown = rest;
+    }
+    parts.push("", "Step configuration:", JSON.stringify(shown, null, 2));
   }
 
   parts.push(

@@ -20,7 +20,7 @@ import {
 } from "../run/job-budget";
 
 import { isManagerDispatchRow, MANAGER_DISPATCH_STEP_NAME } from "../pipeline/reserved-step-names";
-import { checkScopeLatch } from "./scope-stop";
+import { checkScopeLatch, retryOnce, scopeStopEnabled, STOP_UNREADABLE, type ScopeCheck } from "./scope-stop";
 
 export { MANAGER_DISPATCH_STEP_NAME };
 
@@ -75,13 +75,8 @@ export async function runGovernanceChecks(
   // GOVERNANCE_SCOPE_STOP). Audited and pushed like every governance stop; fails closed on an unreadable ledger.
   const latch = await checkScopeLatch(run, tenantId, companyId);
   if (!latch.allowed) {
-    const result: GovernanceCheckResult = {
-      allowed: false, stopType: "hard_stop", reason: latch.reason,
-      details: { scopeStop: latch.latch ? { latchId: latch.latch.id, resource: latch.latch.resource, resourceId: latch.latch.resourceId } : null },
-    };
-    // Audited as governance.scope_stop, NOT governance.hard_stop: checkHardStop must not turn a latch refusal (or an
-    // unreadable ledger) into a permanent per-run stop; once released, a retried run passes again.
-    await reportGovernanceStop(tenantId, runId, "scope_stop", result, config);
+    const result = scopeStopResult(latch);
+    await reportScopeStop(tenantId, runId, result, config);
     return result;
   }
 
@@ -107,6 +102,88 @@ export async function runGovernanceChecks(
   return { allowed: true };
 }
 
+function scopeStopResult(check: ScopeCheck): GovernanceCheckResult {
+  const l = check.latch;
+  return {
+    allowed: false, stopType: "hard_stop", reason: check.reason,
+    details: { scopeStop: l ? { latchId: l.id, resource: l.resource, resourceId: l.resourceId } : null },
+  };
+}
+
+/**
+ * Audited as governance.scope_stop, NOT governance.hard_stop: checkHardStop must not turn a latch refusal (or an
+ * unreadable ledger) into a permanent per-run stop; once released, a retried run passes again.
+ * Every refusal is audited; the push goes out once per run and latch (a retry under the same latch stays silent).
+ * A refusal without a latch (unreadable ledger) always pushes: it has no identity to compare.
+ */
+async function reportScopeStop(
+  tenantId: string,
+  runId: string,
+  result: GovernanceCheckResult,
+  config: GovernanceConfig,
+  push = true,
+): Promise<void> {
+  const latchId = (result.details?.scopeStop as { latchId: string } | null)?.latchId;
+  if (push && latchId) {
+    try {
+      const earlier = await prisma.activityLog.findMany({
+        where: { tenantId, resource: "run", resourceId: runId, action: "governance.scope_stop" },
+        select: { details: true },
+      });
+      push = !earlier.some((r) => {
+        const d = r.details as { pushed?: unknown; scopeStop?: { latchId?: unknown } | null } | null;
+        return d?.scopeStop?.latchId === latchId && d.pushed !== false;
+      });
+    } catch (err) {
+      logger.warn({ runId, err }, "scope stop push lookup failed; pushing");
+    }
+  }
+  await reportGovernanceStop(tenantId, runId, "scope_stop", push ? result : { ...result, details: { ...result.details, pushed: false } }, config, push);
+}
+
+export interface ScopeStopRefusal {
+  reason: string;
+  /** Run status at the check: a run the fan-out already cancelled needs no second refusal. UNKNOWN = not readable. */
+  runStatus: string;
+  /** Audit row (with `details` added), plus the push unless `push` is false. */
+  report: (opts?: { push?: boolean; details?: Record<string, unknown> }) => Promise<void>;
+}
+
+/**
+ * ONY-05 b: the latch check alone, for work that starts outside runGovernanceChecks (hierarchical manager and worker
+ * turns, step rerun). Null = may proceed (always while GOVERNANCE_SCOPE_STOP is off). The caller decides when to report.
+ */
+export async function scopeStopRefusal(runId: string, callerTenantId: string): Promise<ScopeStopRefusal | null> {
+  if (!scopeStopEnabled()) return null;
+  const refusal = (check: ScopeCheck, runStatus: string): ScopeStopRefusal => {
+    const result = scopeStopResult(check);
+    return {
+      reason: check.reason ?? "Global stop is engaged",
+      runStatus,
+      report: (opts) => reportScopeStop(
+        callerTenantId, runId, { ...result, details: { ...opts?.details, ...result.details } }, DEFAULT_GOVERNANCE_CONFIG, opts?.push !== false,
+      ),
+    };
+  };
+  try {
+    const run = await retryOnce(() => prisma.run.findFirst({
+      where: { id: runId, pipeline: { company: { tenantId: callerTenantId } } },
+      select: {
+        status: true,
+        steps: { select: { agentId: true } },
+        pipeline: { select: { companyId: true, pipelineType: true, managerAgentId: true, steps: true } },
+      },
+    }));
+    // Not a run of this tenant: refused, and nothing is written under its id.
+    if (!run) return { reason: "Run not found", runStatus: "UNKNOWN", report: async () => {} };
+    const check = await checkScopeLatch(run, callerTenantId, run.pipeline.companyId);
+    return check.allowed ? null : refusal(check, run.status);
+  } catch (err) {
+    logger.error({ runId, err }, "scope stop run unreadable; refusing");
+    return refusal({ allowed: false, reason: STOP_UNREADABLE }, "UNKNOWN");
+  }
+}
+
 /** Log the risk event, warn, and push to the tenant's devices. */
 async function reportGovernanceStop(
   tenantId: string,
@@ -114,6 +191,7 @@ async function reportGovernanceStop(
   stopType: RiskStopType | "job_budget" | "scope_stop",
   result: GovernanceCheckResult,
   config: GovernanceConfig,
+  push = true,
 ): Promise<void> {
   // Log the risk event
   await prisma.activityLog.create({
@@ -135,6 +213,8 @@ async function reportGovernanceStop(
     { runId, stopType, reason: result.reason },
     "Governance check failed",
   );
+
+  if (!push) return;
 
   // Push to mobile companion app — `risks` pref defaults to ON
   // because cost anomalies / runaway loops are exactly what users

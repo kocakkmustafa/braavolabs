@@ -199,6 +199,58 @@ d("global Stop and agent locks on a real Postgres (BRA-230 / ONY-05)", () => {
     expect((await call(release, { auth: authA(), body: { scope: "agent", id: salesAgent } }, A.tenantId)).body.released).toEqual([e3.body.latchId]);
   });
 
+  it("ONY-05 b: turn, rerun and tick checks follow the latch; one push per refused run and latch", async () => {
+    const { scopeStopRefusal } = await import("../../modules/governance/engine");
+    const { checkScopeLatchForPipeline } = await import("../../modules/governance/scope-stop");
+    const { notifyTenantUsers } = await import("../../services/push");
+    const { runRouter } = await import("../../modules/run/router");
+    const { runWithTenant } = await import("../../lib/tenant-context");
+    const refusal = (id: string, t = A.tenantId) => runWithTenant(t, () => scopeStopRefusal(id, t));
+    const tick = (s: Seed) => runWithTenant(s.tenantId, () => checkScopeLatchForPipeline(s.pipelineId, s.tenantId));
+    const rerun = routeStack(runRouter as Router, "post", "/steps/:id/rerun");
+    vi.mocked(notifyTenantUsers).mockClear();
+
+    expect((await tick(writerPipe)).allowed).toBe(true);
+    await call(engage, { auth: authA(), body: { scope: "agent", id: writerAgent } }, A.tenantId);
+    const run = await seedRun(db, writerPipe, "RUNNING");
+    const other = await seedRun(db, B, "RUNNING");
+    const r = await refusal(run);
+    expect(r).toMatchObject({ reason: 'Agent "Writer" is locked', runStatus: "RUNNING" });
+    await runWithTenant(A.tenantId, () => r!.report());
+    await runWithTenant(A.tenantId, () => r!.report());
+    expect((await gate(run, A.tenantId)).allowed).toBe(false);
+    expect(notifyTenantUsers).toHaveBeenCalledTimes(1);
+    expect(await db.activityLog.count({ where: { tenantId: A.tenantId, resourceId: run, action: "governance.scope_stop" } })).toBe(3);
+    expect(await refusal(other, B.tenantId)).toBeNull();
+    expect((await tick(writerPipe)).allowed).toBe(false);
+    expect((await tick(salesPipe)).allowed).toBe(true);
+    expect((await tick(B)).allowed).toBe(true);
+
+    const failed = await seedRun(db, writerPipe, "FAILED");
+    const step = await db.runStep.create({ data: { runId: failed, stepIndex: 0, name: "s1", reasoning: "r", input: {} as never, status: "FAILED" } });
+    const res = await call(rerun, { auth: authA(), params: { id: step.id } }, A.tenantId);
+    expect(res.status).toBe(409);
+    expect(res.err?.message).toMatch(/scope_stop_engaged/);
+    expect((await db.runStep.findUniqueOrThrow({ where: { id: step.id } })).status).toBe("FAILED");
+    expect(notifyTenantUsers).toHaveBeenCalledTimes(1);
+    const audit = await db.activityLog.findFirstOrThrow({ where: { tenantId: A.tenantId, resourceId: failed, action: "governance.scope_stop" } });
+    expect(audit.details).toMatchObject({ source: "step_rerun", stepId: step.id, userId: authA().userId, pushed: false });
+    // The silent rerun audit does not use up that run's one push.
+    expect((await gate(failed, A.tenantId)).allowed).toBe(false);
+    expect(notifyTenantUsers).toHaveBeenCalledTimes(2);
+
+    await call(release, { auth: authA(), body: { scope: "agent", id: writerAgent } }, A.tenantId);
+    expect(await refusal(run)).toBeNull();
+    expect((await tick(writerPipe)).allowed).toBe(true);
+    // A new latch is a new stop with its own push.
+    await call(engage, { auth: authA(), body: { scope: "agent", id: writerAgent } }, A.tenantId);
+    const again = await seedRun(db, writerPipe, "RUNNING");
+    expect((await gate(again, A.tenantId)).allowed).toBe(false);
+    expect(notifyTenantUsers).toHaveBeenCalledTimes(3);
+    expect((await gate(run, A.tenantId)).allowed).toBe(false);
+    expect(notifyTenantUsers).toHaveBeenCalledTimes(4);
+  });
+
   it("authority: MEMBER is refused, a non-member ADMIN cannot reach a company or agent, another tenant's ids are not found, bad bodies are 400", async () => {
     expect((await call(engage, { auth: authA(member, "MEMBER"), body: { scope: "tenant" } }, A.tenantId)).status).toBe(403);
     expect((await call(engage, { auth: authA(outsider), body: { scope: "company", id: A.companyId } }, A.tenantId)).status).toBe(404);

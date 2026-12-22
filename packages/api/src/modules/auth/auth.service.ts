@@ -17,6 +17,7 @@ import { AppError } from "../../middleware/error";
 import { createPushSession, renewPushSession } from "../../lib/pushOwnership";
 import { isPushSessionId } from "../../lib/pushCleanup";
 import { logger } from "../../lib/logger";
+import { bindGoogleAuthClient } from "../../lib/egress-guard";
 import { applySignupReferral } from "./referral-signup";
 import type { AuthPayload } from "../../middleware/auth";
 
@@ -24,11 +25,11 @@ function getGoogleClient(): OAuth2Client {
   if (!env.GOOGLE_CLIENT_ID) {
     throw new AppError(503, "Google OAuth not configured");
   }
-  return new OAuth2Client(
+  return bindGoogleAuthClient(new OAuth2Client(
     env.GOOGLE_CLIENT_ID,
     env.GOOGLE_CLIENT_SECRET,
     env.GOOGLE_REDIRECT_URI,
-  );
+  ));
 }
 
 function signToken(payload: AuthPayload): string {
@@ -1393,7 +1394,7 @@ export async function googleMobileSignIn(
     throw new AppError(503, "Google OAuth not configured for mobile");
   }
 
-  const client = new OAuth2Client();
+  const client = bindGoogleAuthClient(new OAuth2Client());
   let payload;
   try {
     const ticket = await client.verifyIdToken({
@@ -1432,8 +1433,8 @@ export async function googleMobileCodeSignIn(code: string): Promise<{ token: str
   // google-auth-library uses `option.redirect_uri || client.redirectUri`.
   // The supported JSON credential alias preserves the empty native redirect
   // (redirectUri: "" alone is normalized to undefined by the constructor).
-  const client = new OAuth2Client({ clientId: env.GOOGLE_CLIENT_ID,
-    clientSecret: env.GOOGLE_CLIENT_SECRET, redirect_uris: [""] });
+  const client = bindGoogleAuthClient(new OAuth2Client({ clientId: env.GOOGLE_CLIENT_ID,
+    clientSecret: env.GOOGLE_CLIENT_SECRET, redirect_uris: [""] }));
   let payload: TokenPayload | undefined;
   try {
     // Native server-auth codes have no browser redirect URI.

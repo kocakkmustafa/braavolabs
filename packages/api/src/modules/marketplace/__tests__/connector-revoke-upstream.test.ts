@@ -53,6 +53,7 @@ vi.mock("../../../lib/mcp", () => ({ callTool: vi.fn(), listTools: vi.fn() }));
 vi.mock("../../../lib/logger", () => ({ logger: logSink }));
 vi.mock("../../../lib/ssrf", () => ({ safeExternalFetch: (...a: unknown[]) => fetchMock(...a) }));
 
+import { EGRESS_RULE_DENIED } from "../../../lib/egress-rules";
 import { revokeInstall } from "../connector-lifecycle";
 
 const AAD = "t1|tenant_connector|conn-1";
@@ -108,6 +109,21 @@ describe("upstream revoke", () => {
     const dump = JSON.stringify([logSink.warn.mock.calls, logSink.error.mock.calls, activityCreate.mock.calls]);
     expect(dump).not.toContain("RT-SECRET");
     expect(dump).not.toContain("AT-SECRET");
+  });
+
+  it("BRA-504: an egress rule refusal is logged as such, without the URL or a token; local revoke completes", async () => {
+    fetchMock.mockRejectedValue(new Error(EGRESS_RULE_DENIED));
+    await revokeInstall("t1", "u1", "acme");
+    expect(row.encryptedCredentials).toBe(`enc:${AAD}:{}`);
+    expect(logSink.warn).toHaveBeenCalledTimes(1);
+    expect(logSink.warn.mock.calls[0]![0]).toEqual({ slug: "acme", reason: "egress_rule_denied" });
+    expect(JSON.stringify(logSink.warn.mock.calls)).not.toMatch(/RT-SECRET|AT-SECRET|idp\.acme/);
+    logSink.warn.mockReset();
+    Object.assign(row, { revokedAt: null, isEnabled: true });
+    setCreds({ accessToken: "AT-SECRET", revocationUrl: "https://idp.acme.example/revoke" });
+    fetchMock.mockRejectedValue(new Error("boom"));
+    await revokeInstall("t1", "u1", "acme");
+    expect(logSink.warn.mock.calls[0]![0]).toEqual({ slug: "acme" });
   });
 
   it("no revocationUrl or http URL means no call (legacy)", async () => {

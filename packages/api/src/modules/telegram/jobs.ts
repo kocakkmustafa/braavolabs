@@ -26,75 +26,112 @@ const record = z.strictObject({
 });
 
 type Tx = Prisma.TransactionClient;
+/** From the start of the transaction to the last moment a jobs/start answer still counts. */
 export const START_WAIT_MS = 20_000;
+/** With less left nothing starts: start first reads the phone session, which can take 2 s to connect and 5 s to answer. */
+export const MIN_START_MS = 10_000;
 type Request = { message: string; workspaceId: string; planHash: string; idempotencyKey: string };
 
+/** Jobs one process may be creating at once; see createTelegramJob. */
+export const MAX_STARTING = 2;
+let starting = 0;
+
+/** What became of a consumed update; stored once in telegram_updates.outcome. */
+export type TelegramOutcome = "authority_refused" | "started" | "start_replayed" | "start_refused" | "start_ambiguous";
+
 // Production take: telegramJobStore (job-store.ts) over telegram_updates,
-// telegram_job_consents and telegram_links; still OFF outside tests, and no
-// route, bot or phone confirmation writes those rows yet. take runs inside transaction: it must scope lookup by
-// tenant, then lock and atomically consume the verified update and its
-// independent, authenticated one-job consent before returning. Consumption
-// commits even when creation is refused or ambiguous, so both stay as evidence
-// and the update cannot be replayed. take must also hold the unique current
-// link and phone session through commit; the company OWNER membership and user
-// are held here. telegramJobStore holds the link only: pairing_sessions are not
-// visible to the runtime role, so the live phone session is not held yet (gap);
-// start must re-authenticate that session itself. Never populate authority from Telegram text. start must use
-// the authenticated jobs/start path (including plan recomputation) on another
-// connection and report the HTTP status. No live transport or fallback.
+// telegram_job_consents and telegram_links; still OFF outside tests. take runs
+// inside transaction: it must scope lookup by tenant, then lock and atomically
+// consume the verified update and its independent, authenticated one-job consent
+// before returning. Consumption commits even when creation is refused or
+// ambiguous, so both stay as evidence and the update cannot be replayed. take
+// must also hold the unique current link through commit; the company OWNER
+// membership and user are held here. pairing_sessions are not visible to the
+// runtime role, so start must re-authenticate the phone session itself: use
+// startWithLivePhone (phone-session.ts), which relies on the user row held here.
+// settle records the outcome in the same transaction. Never populate authority
+// from Telegram text. start must use the authenticated jobs/start path (including
+// plan recomputation) on another connection and report the HTTP status. No live
+// transport or fallback.
 export interface TelegramJobAuthority {
   transaction: AuthorityTransaction;
   take(tx: Tx, tenantId: string, updateId: string): Promise<unknown>;
   start(actor: Scope, body: Request): Promise<number>;
+  settle?(tx: Tx, tenantId: string, updateId: string, outcome: TelegramOutcome): Promise<void>;
 }
 
 export async function createTelegramJob(source: TelegramJobAuthority | undefined, updateId: string) {
   const tenantId = currentTenantId();
   if (!tenantId || process.env.NODE_ENV !== "test" || !source || !id.safeParse(updateId).success) return false;
+  // Each creation holds one connection while jobs/start needs others. Refuse
+  // before take, so a busy process never spends a consent on a starved start.
+  if (starting >= MAX_STARTING) return false;
+  starting++;
   try {
     return await source.transaction(async tx => {
-      const taken = record.safeParse(await source.take(tx, tenantId, updateId));
-      if (!taken.success) return false;
-      const { event: e, owner, consent: c } = taken.data;
-      const actor = owner.phone;
-      if (createHash("sha256").update(e.message).digest("hex") !== c.messageDigest ||
-          actor.tenantId !== tenantId || e.updateId !== updateId || e.chatId !== e.senderId ||
-          Object.keys(account).some(k => {
-            const key = k as keyof typeof account;
-            return owner[key] !== e[key] || c[key] !== e[key];
-          }) || c.phone.tenantId !== actor.tenantId || c.phone.userId !== actor.userId ||
-          c.phone.sessionId !== actor.sessionId || c.updateId !== updateId ||
-          c.companyId !== e.companyId || c.taskId !== e.taskId) return false;
-
-      // FOR SHARE on the sole OWNER membership and its user until this
-      // transaction ends, after jobs/start answered: removal, demotion or user
-      // deletion waits for creation to finish.
-      if (await currentOwner(tx, tenantId, e.companyId) !== actor.userId) return false;
-
-      // Read the clock after the lock wait, so a delayed lock cannot start an expired consent.
-      const now = (await grantClockIn(tx)).getTime();
-      if (owner.verifiedAt > e.issuedAt || e.issuedAt > c.confirmedAt || c.confirmedAt.getTime() > now ||
-          now - e.issuedAt.getTime() >= 60_000 || now >= owner.expiresAt.getTime() ||
-          now >= c.expiresAt.getTime()) return false;
-
-      const key = createHash("sha256").update(JSON.stringify([e.botId, updateId])).digest("hex");
-      let timer: NodeJS.Timeout | undefined;
-      try {
-        // Answer before the interactive transaction timeout (DB_TX_TIMEOUT_MS, 30 s by
-        // default) so the consumption still commits. A late answer is ambiguous:
-        // evidence is kept, the hold ends and the idempotency key absorbs any retry.
-        const late = new Promise<number>(resolve => { timer = setTimeout(resolve, START_WAIT_MS, 0); });
-        return await Promise.race([source.start(actor, {
-          message: e.message, workspaceId: e.companyId, planHash: c.planHash, idempotencyKey: "telegram:" + key,
-        }), late]) === 201;
-      } catch {
-        // Ambiguous outcome: keep the consumed evidence; the idempotency key absorbs any retry.
-        return false;
-      } finally {
-        clearTimeout(timer);
-      }
+      const began = Date.now();
+      const taken = await source.take(tx, tenantId, updateId);
+      if (!taken) return false;
+      const outcome = await attempt(source, tx, tenantId, updateId, taken, began + START_WAIT_MS);
+      await source.settle?.(tx, tenantId, updateId, outcome);
+      return outcome === "started";
     });
   } catch {
     return false;
+  } finally {
+    starting--;
+  }
+}
+
+async function attempt(
+  source: TelegramJobAuthority, tx: Tx, tenantId: string, updateId: string, consumed: unknown, deadline: number,
+): Promise<TelegramOutcome> {
+  const taken = record.safeParse(consumed);
+  if (!taken.success) return "authority_refused";
+  const { event: e, owner, consent: c } = taken.data;
+  const actor = owner.phone;
+  if (createHash("sha256").update(e.message).digest("hex") !== c.messageDigest ||
+      actor.tenantId !== tenantId || e.updateId !== updateId || e.chatId !== e.senderId ||
+      Object.keys(account).some(k => {
+        const key = k as keyof typeof account;
+        return owner[key] !== e[key] || c[key] !== e[key];
+      }) || c.phone.tenantId !== actor.tenantId || c.phone.userId !== actor.userId ||
+      c.phone.sessionId !== actor.sessionId || c.updateId !== updateId ||
+      c.companyId !== e.companyId || c.taskId !== e.taskId) return "authority_refused";
+
+  // FOR SHARE on the sole OWNER membership and its user until this
+  // transaction ends, after jobs/start answered: removal, demotion or user
+  // deletion waits for creation to finish.
+  if (await currentOwner(tx, tenantId, e.companyId) !== actor.userId) return "authority_refused";
+
+  // Read the clock after the lock wait, so a delayed lock cannot start an expired consent.
+  const now = (await grantClockIn(tx)).getTime();
+  if (owner.verifiedAt > e.issuedAt || e.issuedAt > c.confirmedAt || c.confirmedAt.getTime() > now ||
+      now - e.issuedAt.getTime() >= 60_000 || now >= owner.expiresAt.getTime() ||
+      now >= c.expiresAt.getTime()) return "authority_refused";
+
+  // Lock waits used too much of the budget: roll back, so nothing is consumed and
+  // no job can be started after the locks held here are gone.
+  const left = deadline - Date.now();
+  if (left < MIN_START_MS) throw new Error("No time left to start");
+
+  const key = createHash("sha256").update(JSON.stringify([e.botId, updateId])).digest("hex");
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    // Answer before the interactive transaction timeout (DB_TX_TIMEOUT_MS, 30 s by
+    // default) so the consumption still commits. A late answer is ambiguous:
+    // evidence is kept, the hold ends and the idempotency key absorbs any retry.
+    const late = new Promise<null>(resolve => { timer = setTimeout(resolve, left, null); });
+    const status = await Promise.race([source.start(actor, {
+      message: e.message, workspaceId: e.companyId, planHash: c.planHash, idempotencyKey: "telegram:" + key,
+    }), late]);
+    // 5xx may follow a created run (a failed enqueue leaves one behind).
+    if (status === null || status >= 500) return "start_ambiguous";
+    return status === 201 ? "started" : status === 200 ? "start_replayed" : "start_refused";
+  } catch {
+    // Ambiguous outcome: keep the consumed evidence; the idempotency key absorbs any retry.
+    return "start_ambiguous";
+  } finally {
+    clearTimeout(timer);
   }
 }
