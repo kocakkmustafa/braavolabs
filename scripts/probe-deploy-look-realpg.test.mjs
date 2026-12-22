@@ -185,6 +185,71 @@ after(() => {
 // On a server that is neither 16 nor 18 the version row is stop; every other expectation below is for a version that is allowed.
 const okVersion = () => (major === 16 || major === 18 ? STEP : swap("in (16, 18)", `in (${major})`));
 
+// ---- the text of the mode (no database needed) ----
+const MODE = STEP.slice(STEP.indexOf('elif [[ "$PROBE_MODE" == deploy-look ]]; then'), STEP.indexOf("# backup-health: raw output"));
+const REMOTE = MODE.slice(MODE.indexOf("look_rc=$?\n") + "look_rc=$?\n".length, MODE.indexOf("\nREMOTE_LOOK\n"));
+const noComments = (text) => text.split("\n").filter((l) => !l.trim().startsWith("#")).join("\n");
+const STATEMENTS = [...REMOTE.matchAll(/^look_db <<'SQL' && (\w+)=go-on\n([\s\S]*?)\nSQL$/gm)];
+
+test("text: every statement is one select in its own read-only transaction and can only answer go-on or stop", () => {
+  assert.deepEqual(STATEMENTS.map((m) => m[1]), ["transactions", "access", "size", "table_rows", "indexes", "pairing_role", "default_privileges", "agents_tools", "postgres_version"]);
+  assert.equal(REMOTE.split("<<'SQL'").length - 1, STATEMENTS.length);
+  for (const [, row, text] of STATEMENTS) {
+    assert.match(text, /^begin read only;\n(select case|with given as \()[^;]*then 'go-on' else 'stop' end;\ncommit;$/, row);
+    assert.doesNotMatch(text, /\b(insert|update|delete|drop|alter|create|grant|revoke|truncate|copy|set|call|lock|nextval|set_config|pg_terminate_backend|pg_cancel_backend|pg_read_file|dblink)\b/, row);
+  }
+});
+
+test("text: root runs only six fixed reading commands; no file is written; one print on the server", () => {
+  const code = noComments(REMOTE);
+  const allowed = [
+    "docker ps --format '{{.Names}}' </dev/null)", "timeout -k 5 20 docker exec -i \\", 'timeout -k 5 20 docker exec "$bk" sh -c \'n=$(ls -1 /backups/aicos_prod_*.sql.gz | sort -r | head -n 1); test -n "$n" && stat -c "%s %Y" "$n"\' </dev/null)',
+    'timeout -k 5 20 df -Pk "$place" </dev/null |', 'timeout -k 5 20 cat "$app_root/app/.env" </dev/null |', 'timeout -k 5 20 docker inspect -f \'{{range .Config.Env}}{{json .}}{{"\\n"}}{{end}}\' "$box" </dev/null |',
+  ];
+  const calls = [...code.matchAll(/sudo -n (.*)/g)].map((m) => m[1]);
+  assert.equal(calls.length, allowed.length);
+  for (const [i, call] of calls.entries()) assert.ok(allowed.some((a) => call.startsWith(a)), `call ${i}: ${call}`);
+  assert.doesNotMatch(code, /\b(rm|mv|cp|tee|dd|touch|mkdir|mktemp|chmod|chown|curl|wget|ssh|nc|eval|source|echo)\b/);
+  const shell = code.replace(/<<'SQL'[\s\S]*?\nSQL$/gm, "").replace(/ awk -v kind[\s\S]*?\}'\n/, "\n").replace("exec 2>/dev/null\n", "");
+  assert.doesNotMatch(shell, />/, "no redirection to a file");
+  assert.equal((code.match(/^printf /gm) ?? []).length, 1);
+  assert.match(code, /^set \+x; set -u; set -o pipefail\nexec 2>\/dev\/null\n/);
+});
+
+test("text: the runner prints one file of fixed words, closes stderr, ends before the job summary and uses no input but the mode", () => {
+  const runner = noComments(MODE.replace(REMOTE, ""));
+  assert.match(runner, /^elif [^\n]*\n\s+exec 2>\/dev\/null\n/);
+  assert.equal((runner.match(/\bcat\b/g) ?? []).length, 1);
+  assert.match(runner, /cat "\$probe_out"\n\s+exit "\$probe_rc"\n/);
+  assert.doesNotMatch(runner, /GITHUB_|\btee\b|\becho\b/);
+  const prints = [...runner.matchAll(/printf (.*)/g)].map((m) => m[1]);
+  assert.equal(prints.length, 3);
+  for (const p of prints) assert.match(p, /^'%s=(go-on|stop)\\n' "\$label" >> "\$probe_out"/);
+  assert.deepEqual([...new Set([...workflow.matchAll(/inputs\.(\w+)/g)].map((m) => m[1]))], ["mode"]);
+});
+
+test("text: the switch list is 67 API switches and nine screen switches, each passed on by compose with the default off", () => {
+  const names = [...REMOTE.matchAll(/^names="(?:\$names )?([A-Z0-9_ ]+)"$/gm)].flatMap((m) => m[1].split(" "));
+  assert.equal(names.length, 76);
+  assert.equal(new Set(names).size, 76);
+  assert.equal(names.filter((n) => n.startsWith("NEXT_PUBLIC_UX_")).length, 9);
+  const compose = readFileSync(join(ROOT, "ENV/compose.prod.yaml"), "utf8");
+  const off = new Set([...compose.matchAll(/^\s+([A-Z0-9_]+): \$\{\1:-(?:false|0)\}/gm)].map((m) => m[1]));
+  for (const n of names) assert.ok(off.has(n), n);
+});
+
+test("text: the tables and columns it reads are those of the schema", () => {
+  const models = readFileSync(join(ROOT, "packages/db/prisma/schema.prisma"), "utf8").split(/\n(?=model )/).map((m) => m.split("\n}")[0]);
+  const want = { companies: ["tenant_id"], users: ["tenant_id"], company_members: ["tenant_id", "company_id", "user_id"], external_runs: [], activity_log: [], tool_calls: ["run_step_id", "tool_name"], run_steps: ["agent_id"], agents: [] };
+  assert.deepEqual([...new Set([...REMOTE.matchAll(/public\.(\w+)/g)].map((m) => m[1]))].sort(), Object.keys(want).sort());
+  for (const [table, columns] of Object.entries(want)) {
+    const model = models.find((m) => m.includes(`@@map("${table}")`));
+    assert.ok(model, table);
+    for (const c of columns) assert.ok(model.includes(`@map("${c}")`), `${table}.${c}`);
+  }
+});
+
+// ---- the mode as shipped ----
 test("a healthy server: eleven rows go-on, exit 0, nothing else in the log or the summary", T, () => {
   expectLook(log(), { step: okVersion() });
   const options = readFileSync(join(fx, "pgoptions"), "utf8").trim().split("\n");

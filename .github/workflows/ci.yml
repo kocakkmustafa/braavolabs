@@ -669,7 +669,7 @@ jobs:
       - name: Restore drill real-Postgres smoke tests
         env:
           REQUIRE_REAL_PG: "1"
-        run: node --test scripts/restore-drill-realpg.test.mjs scripts/probe-census-realpg.test.mjs scripts/probe-hba-realpg.test.mjs scripts/store-environment-migration.test.mjs scripts/app-role-setup-realpg.test.mjs scripts/tenants-delete-policy-realpg.test.mjs scripts/tenants-delete-policy-ops-realpg.test.mjs scripts/app-role-cutover-realpg.test.mjs
+        run: node --test scripts/restore-drill-realpg.test.mjs scripts/probe-census-realpg.test.mjs scripts/probe-hba-realpg.test.mjs scripts/probe-deploy-look-realpg.test.mjs scripts/store-environment-migration.test.mjs scripts/app-role-setup-realpg.test.mjs scripts/tenants-delete-policy-realpg.test.mjs scripts/tenants-delete-policy-ops-realpg.test.mjs scripts/app-role-cutover-realpg.test.mjs
       - name: HNSW profiling safety and measurement checks
         run: node --test scripts/hnsw-profile.test.mjs
       - name: Offline conversion funnel checks
