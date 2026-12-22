@@ -387,6 +387,8 @@ function computerFailure(o: ComputerOutcome): string {
     case "unbound": return `Computer ${o.computerId.slice(-12)} settled this step, but no consumed execution grant ` +
       "binds that effect; the result is not accepted.";
     case "unclaimed": return "No enrolled computer claimed this step in time; nothing was dispatched.";
+    case "invalid": return "This step's computer effect is not in the current form (version 2 with the approved picture); " +
+      "nothing was dispatched.";
     case "blocked": return "An earlier computer effect of this step is still unknown; nothing was dispatched. " +
       "It must settle or the owner must abandon it first.";
     case "not_running": return "Computer steps run only inside a running run; nothing was dispatched. Retry the run instead.";

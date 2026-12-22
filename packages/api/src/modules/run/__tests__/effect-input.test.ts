@@ -1,0 +1,131 @@
+import { randomUUID } from "node:crypto";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { canonicalAction, computeActionHash } from "../../approval/exact-action";
+import vectors from "./fixtures/dispatch-proof.v2.json";
+
+// Pure unit scope. execution-gate.db.test.ts runs the same check on Postgres.
+const effects = vi.hoisted(() => vi.fn());
+vi.mock("../execution-assignment", () => ({
+  scoped: (_tenant: string, work: (tx: unknown) => unknown) => work({ $queryRaw: effects }),
+}));
+vi.mock("../../../lib/paired-outbox", () => ({ issuePairedGrant: vi.fn() }));
+const { computerAction } = await import("../../agent/computer-step");
+const { effectInputRefused, effectInputSchema, effectReviewed } = await import("../effect-input");
+const { canonical, dispatchStatement, dispatchVersion, stepDigest, verifyStatement } = await import("../executor-contract");
+
+type Work = (typeof vectors)["accepted"][number]["work"];
+
+// What executor-contract.md asks of every executor, so both sides are held to the same file.
+async function executes(raw: unknown): Promise<boolean> {
+  const w = raw as Work & { proof?: Work["proof"]; grant?: Work["grant"] };
+  const { proof: p, grant: g } = w;
+  if (!p || !g || p.version !== dispatchVersion || p.kid !== vectors.kid || g.startWithinMs <= 0) return false;
+  const text = dispatchStatement(vectors.actor, { ...w, ...p, grantApprovalId: g.approvalId, startWithinMs: g.startWithinMs });
+  const window = p.expiresAtMs - p.issuedAtMs;
+  return await verifyStatement(vectors.publicKey, p.signature, text) && p.stepDigest === stepDigest(w.step) &&
+    window > 0 && window <= 60_000 && effectInputSchema.safeParse(w.step.input).success;
+}
+
+describe("dispatch proof v2 vectors", () => {
+  it("accepts every good work and rebuilds its exact bytes", async () => {
+    expect(vectors.dispatchVersion).toBe(dispatchVersion);
+    expect(vectors.accepted).toHaveLength(4);
+    for (const { name, work, statement, canonical: text } of vectors.accepted) {
+      const { proof: p, grant: g } = work;
+      expect(canonical(work.step), name).toBe(text);
+      expect(dispatchStatement(vectors.actor, { ...work, ...p, grantApprovalId: g.approvalId, startWithinMs: g.startWithinMs }),
+        name).toBe(statement);
+      expect(JSON.parse(statement).slice(0, 3)).toEqual(["braavo.executor-dispatch", 2, "ES256"]);
+      expect(await executes(work), name).toBe(true);
+    }
+  });
+
+  it("refuses every bad work, the old form included", async () => {
+    expect(vectors.refused).toHaveLength(18);
+    for (const { name, work } of vectors.refused) expect(await executes(work), name).toBe(false);
+  });
+});
+
+const tenantId = "t1";
+const actor = { tenantId, userId: "u1" };
+const computerId = randomUUID();
+const effectId = randomUUID();
+const now = 1_766_361_600_000;
+const preview = {
+  op: "click", relaySessionId: "relay-1", localTaskId: "task-1", localActionId: "act-1", computerSessionId: "control-1",
+  bundleId: "com.apple.Notes", windowId: 2, revision: 7,
+  assignment: { computerId, connectionId: randomUUID(), sessionId: randomUUID(), runId: "run-1", stepId: "step-1", attemptMs: 1, revision: 1 },
+  pngSha256: "c".repeat(64), pointsWidth: 200, pointsHeight: 100, x: 3, y: 4, capturedAtMs: now - 1_000, expiresAtMs: now + 50_000,
+};
+const row = (over: Record<string, unknown> = {}, input: unknown = preview) => {
+  const action = computerAction(tenantId, "approval-run", input);
+  return { review: canonicalAction(action), actionHash: computeActionHash(action), runId: "approval-run",
+    expiresAt: new Date(now + 40_000), now: new Date(now), ...over };
+};
+const step = (over: Record<string, unknown> = {}) => ({ kind: "computer.effect", v: 2, approvalId: "p16_1", actionHash: row().actionHash,
+  app: "com.apple.Notes", op: "click", x: 3, y: 4, value: "7", pngSha256: "c".repeat(64), ...over });
+const asked = vi.fn();
+const transaction = ((work: (tx: unknown) => unknown) => work({ $queryRaw: asked })) as never;
+const reviewed = (input: unknown, computer = computerId) => effectReviewed(transaction, actor, computer, effectId, input);
+
+beforeEach(() => {
+  asked.mockReset().mockResolvedValue([row()]);
+  effects.mockReset().mockResolvedValue([{ id: effectId }]);
+});
+
+describe("supervised effect input v2", () => {
+  it("refuses every form but the exact one and leaves other steps alone", () => {
+    expect(effectInputRefused(step())).toBe(false);
+    for (const other of [null, undefined, "x", 3, [], {}, { path: "notes.md" }, { kind: "shell" }, { task: "t", v: 1 }])
+      expect(effectInputRefused(other)).toBe(false);
+    const typed = { op: "type", x: null, y: null, value: "hi", pngSha256: null };
+    expect(effectInputRefused(step(typed))).toBe(false);
+    const { v: _v, ...unversioned } = step();
+    const { pngSha256: _p, ...unpictured } = step();
+    for (const bad of [unversioned, unpictured, step({ v: 1 }), step({ v: "2" }), step({ v: 3 }), step({ pngSha256: null }),
+      step({ pngSha256: "C".repeat(64) }), step({ pngSha256: "c".repeat(63) }), step({ x: null }), step({ y: null }), step({ x: -1 }),
+      step({ x: 1.5 }), step({ value: null }), step({ value: "0" }), step({ value: "07" }), step({ op: "drag" }), step({ app: "" }),
+      step({ approvalId: "" }), step({ actionHash: "a".repeat(64) }), step({ selector: "x" }), step({ ...typed, pngSha256: "c".repeat(64) })])
+      expect(effectInputRefused(bad), JSON.stringify(bad)).toBe(true);
+  });
+});
+
+describe("click review", () => {
+  it("passes the exact click the phone approved, and steps that have none", async () => {
+    expect(await reviewed(step())).toBe(true);
+    asked.mockClear();
+    expect(await reviewed({ path: "notes.md" })).toBe(true);
+    expect(await reviewed(step({ op: "key", x: null, y: null, value: "cmd+s", pngSha256: null }))).toBe(true);
+    expect(asked).not.toHaveBeenCalled();
+  });
+
+  it("refuses another point, picture, preview, app, hash or computer than the approved one", async () => {
+    for (const over of [{ x: 4 }, { y: 5 }, { pngSha256: "d".repeat(64) }, { value: "8" }, { app: "com.apple.Mail" },
+      { actionHash: "v1:" + "0".repeat(64) }, { v: 1 }]) expect(await reviewed(step(over)), JSON.stringify(over)).toBe(false);
+    expect(await reviewed(step(), randomUUID())).toBe(false);
+  });
+
+  it("refuses a missing, expired, altered or foreign review and one without an assignment", async () => {
+    const other = { ...computerAction(tenantId, "approval-run", preview), toolName: "run.executor.effect.v1" };
+    const { assignment: _a, ...unassigned } = preview;
+    const loose = row({}, unassigned);
+    for (const [name, r] of Object.entries({
+      missing: undefined, "no review": row({ review: null }), "grant expired": row({ expiresAt: new Date(now) }),
+      "preview expired": row({ now: new Date(now + 50_000), expiresAt: new Date(now + 90_000) }),
+      "other run": row({ runId: "other" }), "not canonical": row({ review: row().review + " " }), "not json": row({ review: "{" }),
+      "other tool": row({ review: canonicalAction(other), actionHash: computeActionHash(other) }),
+    })) {
+      asked.mockResolvedValueOnce(r ? [r] : []);
+      expect(await reviewed(step(r ? { actionHash: r.actionHash } : {})), name).toBe(false);
+    }
+    asked.mockResolvedValueOnce([loose]);
+    expect(await reviewed(step({ actionHash: loose.actionHash }))).toBe(false);
+  });
+
+  it("lets one approval serve only the first effect dispatched under it", async () => {
+    for (const first of [[{ id: randomUUID() }], []]) {
+      effects.mockResolvedValueOnce(first);
+      expect(await reviewed(step())).toBe(false);
+    }
+  });
+});

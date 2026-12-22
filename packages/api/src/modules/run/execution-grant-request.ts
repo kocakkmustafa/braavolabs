@@ -8,7 +8,8 @@ import { takePairingHandle } from "../device-pairing/handle";
 import { scopeSchema, type Scope } from "../device-pairing/contract";
 import { grantClockIn } from "../approval/grant-clock";
 import { executionGrantEnabled, requestExecutionGrant } from "./execution-grant";
-import { readDispatch, readSettlement } from "./executor-dispatch";
+import { readAssignedWork, readDispatch, readSettlement } from "./executor-dispatch";
+import { effectReviewed } from "./effect-input";
 import { scoped } from "./execution-assignment";
 import { uuidSchema, type Actor } from "./executor-contract";
 import { executionAnchorPrefix } from "./anchor-run";
@@ -89,6 +90,10 @@ export async function requestEffectGrant(req: Request, assignmentId: string): Pr
         dispatched.status !== "unknown") return null;
     const effect = await readSettlement(actor, dispatched.effectId);
     if (!effect || effect.status !== "unknown" || effect.assignmentId !== assignmentId) return null;
+    // Never prompt for work the gate would withhold (BIL-02: a click that is
+    // not the one the phone approved).
+    const work = await readAssignedWork(actor, assignmentId, effect.computerId);
+    if (!work || !await effectReviewed(transaction, actor, effect.computerId, work.effectId, work.step.input)) return null;
     await closeExpiredAnchors(actor);
     // Cheap refusals before any run row is written: a live grant already
     // sent for this assignment (read by the pairing role, the only role that

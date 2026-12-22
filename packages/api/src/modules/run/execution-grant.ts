@@ -4,6 +4,7 @@ import { issuePairedGrant, pairedOutbox, type TaskAttestation } from "../../lib/
 import type { AuthorityTransaction } from "../../lib/device-credential-store";
 import { currentTenantId } from "../../lib/tenant-context";
 import { prisma } from "../../lib/db";
+import { logger } from "../../lib/logger";
 import { canonicalAction, computeActionHash, type ExactAction } from "../approval/exact-action";
 import { grantClockIn } from "../approval/grant-clock";
 import { scopeSchema, type Scope } from "../device-pairing/contract";
@@ -195,9 +196,16 @@ export async function requestExecutionGrant(transaction: AuthorityTransaction, r
   } catch {
     return unavailable();
   }
-  await prisma.activityLog.create({ data: { tenantId, actor: "system", action: "approval.requested",
+  // The grant is committed and on its way to the phone from here on. A failed
+  // log entry must not turn that into "refused": the caller would close the
+  // approval's run and the host would ask, and the phone prompt, a second time.
+  // It is tried twice and then reported as an error, never dropped silently.
+  const entry = { data: { tenantId, actor: "system", action: "approval.requested",
     resource: "approval", resourceId: record.approvalId,
-    details: { gate: "execution-grant", effectId: effect.effectId, assignmentId: effect.assignmentId } } });
+    details: { gate: "execution-grant", effectId: effect.effectId, assignmentId: effect.assignmentId } } };
+  await prisma.activityLog.create(entry).catch(() => prisma.activityLog.create(entry)).catch((err: unknown) =>
+    logger.error({ err, approvalId: record.approvalId, effectId: effect.effectId },
+      "[execution-grant] grant sent, but its activity log entry failed"));
   return record;
 }
 

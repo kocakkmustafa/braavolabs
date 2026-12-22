@@ -222,6 +222,19 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       await db.run.create({ data: { ...data, id: stale, status: "WAITING_APPROVAL", state: "NEEDS_APPROVAL",
         deadline: new Date(Date.now() - 1_000) } });
 
+      // BIL-02: a click the phone never approved: refused before the phone is
+      // asked and before an anchor is opened.
+      const setInput = (value: object) => db.$transaction(async (tx) => {
+        await tx.$executeRaw`SET LOCAL session_replication_role = replica`;
+        await tx.runStep.update({ where: { id: stepId }, data: { input: value } });
+      });
+      const opened = (await anchors()).length;
+      await setInput({ kind: "computer.effect", v: 2, approvalId: "p16_none", actionHash: "v1:" + "a".repeat(64),
+        app: "com.apple.Notes", op: "click", x: 1, y: 2, value: "1", pngSha256: "c".repeat(64) });
+      expect((await ask(ownerA.secret, phoneA)).status).toBe(409);
+      expect((await anchors()).length).toBe(opened);
+      await setInput({ path: "notes.md", text: "synthetic" });
+
       // The one phone of owner session A: sent, with sender and target record.
       const requestId = randomUUID();
       const sent = await ask(ownerA.secret, phoneA, { requestId });

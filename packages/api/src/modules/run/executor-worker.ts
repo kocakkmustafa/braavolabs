@@ -5,6 +5,7 @@ import {
 } from "./executor-dispatch";
 import { scoped } from "./execution-assignment";
 import { executionGrantsRequired, resultBound } from "./execution-gate";
+import { effectInputRefused } from "./effect-input";
 
 // BRA-428 G21 worker side. A pipeline step whose definition says
 // `config.executionHost: "computer"` never runs on the server: the worker
@@ -24,6 +25,8 @@ export type ComputerOutcome =
   | { status: "unknown"; effectId: string; effectHash: string; computerId: string }
   // Nothing was dispatched: no computer claimed and acknowledged in time.
   | { status: "unclaimed" | "disabled" }
+  // Nothing was dispatched: a supervised effect not in the current form (BIL-02).
+  | { status: "invalid" }
   // Nothing was dispatched: an effect of this run is still unknown.
   | { status: "blocked" }
   // The run was not RUNNING when the attempt began (for example a rerun of a finished run).
@@ -67,6 +70,14 @@ async function acknowledged(t: Target) {
   }, select: { id: true } }));
 }
 
+// dispatchEffect refuses such an input too; asked here, the step fails at once
+// with its real reason instead of waiting for a computer.
+async function inputRefused(t: Target) {
+  const row = await scoped(t.tenantId, tx => tx.runStep.findFirst({ where: { id: t.stepId, runId: t.runId,
+    run: { tenantId: t.tenantId } }, select: { input: true } }));
+  return effectInputRefused(row?.input);
+}
+
 // A transient database error while waiting is retried until the deadline;
 // it never turns an unknown effect into a plain step failure.
 async function attempt<T>(f: () => Promise<T>): Promise<T | undefined> {
@@ -85,6 +96,7 @@ Promise<ComputerOutcome> {
     if (own === "lost") return { status: "lost" };
     if (own === "interrupted") return { status: first ? "not_running" : "interrupted" };
     first = false;
+    if (own && await attempt(() => inputRefused(t))) return { status: "invalid" };
     const prior = own ? await attempt(() => stepPrior(t, t.runId, t.stepId)) : undefined;
     // An earlier attempt of this step already succeeded (perhaps late): adopt
     // that settled effect; it is never run again.

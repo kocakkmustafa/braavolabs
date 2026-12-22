@@ -1,0 +1,87 @@
+import { z } from "zod";
+import type { AuthorityTransaction } from "../../lib/device-credential-store";
+import { runWithTenant } from "../../lib/tenant-context";
+import { canonicalAction, computeActionHash } from "../approval/exact-action";
+import { computerAction } from "../agent/computer-step";
+import { scoped } from "./execution-assignment";
+import type { Actor } from "./executor-contract";
+
+// BRA-455 BIL-02: the step input of one supervised native effect, version 2
+// (executor-contract.md, "Supervised effect input"). Version 2 names the
+// picture the phone showed: a click carries the SHA-256 of the redacted PNG
+// the owner approved, everything else carries null. Version 1 had no `v` and
+// no picture; it is refused, never read as version 2.
+export const effectInputVersion = 2;
+const kind = "computer.effect";
+const coordinate = z.number().int().nonnegative().max(65_535);
+
+export const effectInputSchema = z.strictObject({
+  kind: z.literal(kind),
+  v: z.literal(effectInputVersion),
+  approvalId: z.string().min(1).max(200),
+  actionHash: z.string().regex(/^v1:[0-9a-f]{64}$/),
+  app: z.string().regex(/^[A-Za-z0-9_.-]{1,200}$/),
+  op: z.enum(["click", "type", "key", "scroll"]),
+  x: coordinate.nullable(),
+  y: coordinate.nullable(),
+  value: z.string().max(65_536).nullable(),
+  pngSha256: z.string().regex(/^[0-9a-f]{64}$/).nullable(),
+}).refine(i => (i.op === "click") === (i.pngSha256 !== null))
+  // A click's value is the preview revision the desktop took the picture under.
+  .refine(i => i.op !== "click" || (i.x !== null && i.y !== null && /^[1-9][0-9]{0,15}$/.test(i.value ?? "")));
+export type EffectInput = z.infer<typeof effectInputSchema>;
+
+const isEffect = (input: unknown) => typeof input === "object" && input !== null && !Array.isArray(input) &&
+  (input as { kind?: unknown }).kind === kind;
+
+// A supervised effect in any form but version 2. Other computer steps
+// (remote commands, plain step inputs) are not this file's business.
+export const effectInputRefused = (input: unknown) => isEffect(input) && !effectInputSchema.safeParse(input).success;
+
+// The picture hash means something only if it is the one the phone approved.
+// For a click the server therefore reads the review the phone signed
+// (paired_approvals.review_json, visible to the pairing role only) and
+// requires: this owner's live, unexpired, APPROVED, unspent
+// `computer.click.v1` approval, the action hash the step names, the same app,
+// point, preview revision and picture, and an assignment on the same computer
+// (without an assignment the phone is never served a picture). One approval is
+// one click: only the first effect dispatched under it passes, a later step or
+// retry needs a new approval. type, key and scroll have no phone review tool yet: they
+// carry no picture and rest on the execution grant alone.
+export async function effectReviewed(transaction: AuthorityTransaction, actor: Actor, computerId: string,
+  effectId: string, input: unknown): Promise<boolean> {
+  if (!isEffect(input)) return true;
+  const parsed = effectInputSchema.safeParse(input);
+  if (!parsed.success) return false;
+  const step = parsed.data;
+  if (step.op !== "click") return true;
+  const [row] = await runWithTenant(actor.tenantId, () => transaction(tx => tx.$queryRaw<{ review: string | null; actionHash: string;
+    runId: string; expiresAt: Date; now: Date }[]>`
+    SELECT b.review_json AS review, b.action_hash AS "actionHash", b.run_id AS "runId",
+      b.expires_at AS "expiresAt", clock_timestamp() AS now
+    FROM paired_approvals b JOIN approvals a ON a.id = b.approval_id AND a.tenant_id = b.tenant_id
+    WHERE b.approval_id = ${step.approvalId} AND b.tenant_id = ${actor.tenantId}
+      AND b.recipient_user_id = ${actor.userId} AND b.surface = 'desktop' AND b.revoked_at IS NULL
+      AND a.action_hash = b.action_hash AND a.status = 'APPROVED' AND a.consumed_at IS NULL`));
+  if (!row?.review || row.actionHash !== step.actionHash || row.expiresAt <= row.now) return false;
+  // Both effects are committed when this is asked, so exactly one is first.
+  const [first] = await scoped(actor.tenantId, tx => tx.$queryRaw<{ id: string }[]>`
+    SELECT e.id::text AS id FROM execution_effects e
+    JOIN execution_assignments x ON x.id = e.assignment_id AND x.tenant_id = e.tenant_id
+    JOIN run_steps s ON s.id = x.step_id
+    WHERE e.tenant_id = ${actor.tenantId} AND s.input->>'kind' = ${kind} AND s.input->>'approvalId' = ${step.approvalId}
+    ORDER BY e.dispatched_at, e.id LIMIT 1`);
+  if (first?.id !== effectId) return false;
+  try {
+    const body = JSON.parse(row.review) as { input?: unknown };
+    // Rebuilt as a click review: another tool, tenant, run or shape gives other bytes.
+    const action = computerAction(actor.tenantId, row.runId, body.input);
+    if (canonicalAction(action) !== row.review || computeActionHash(action) !== row.actionHash) return false;
+    const click = action.input as { bundleId: string; x: number; y: number; revision: number; pngSha256: string; expiresAtMs: number;
+      assignment?: { computerId: string } };
+    return row.now.getTime() < click.expiresAtMs && click.bundleId === step.app && click.x === step.x && click.y === step.y &&
+      String(click.revision) === step.value && click.pngSha256 === step.pngSha256 && click.assignment?.computerId === computerId;
+  } catch {
+    return false;
+  }
+}
