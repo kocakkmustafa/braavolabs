@@ -256,7 +256,8 @@ it.skipIf(!hasTestDb)("OTO-01 b: first-observed finish time and per-connection t
     expect(await audit()).toHaveLength(1);
     // null returns to the server default.
     expect((await patch({ lateAfterSec: null })).status).toBe(200);
-    expect((await audit()).map((a) => a.details)[1]).toEqual({ from: 8 * 24 * 3600, to: null });
+    expect((await patch({ lateAfterSec: null })).status).toBe(200); // unchanged value: no row
+    expect((await audit()).map((a) => a.details)).toEqual([{ from: null, to: 8 * 24 * 3600 }, { from: 8 * 24 * 3600, to: null }]);
     h = await get();
     expect(h.threshold).toEqual({ seconds: 3600, source: "env" });
     expect(fetchSpy).not.toHaveBeenCalled();
