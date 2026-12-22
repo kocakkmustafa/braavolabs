@@ -194,6 +194,14 @@ describe("customerBudgetSet", () => {
     pipeline: { config: {}, company: { config: {} } }, ...over });
   const scope = { tenantId: "t1", runId: "r1", companyId: "c1" };
 
+  it("looks the step up through run > pipeline > company of the tenant", async () => {
+    const findFirst = vi.fn(async (_args: unknown) => ({ agent: null }));
+    const client = { ...tx(run()), runStep: { findFirst } } as unknown as Prisma.TransactionClient;
+    expect(await customerBudgetSet(client, { ...scope, runStepId: "s1" })).toBe(false);
+    expect(findFirst.mock.calls[0][0]).toMatchObject({
+      where: { id: "s1", runId: "r1", run: { pipeline: { companyId: "c1", company: { tenantId: "t1" } } } } });
+  });
+
   it("is false only when no tenant, company, project or task budget is set", async () => {
     expect(await customerBudgetSet(tx(run()), scope)).toBe(false);
     expect(await customerBudgetSet(tx(run(), { monthlyBudgetUsd: 10 }), scope)).toBe(true);

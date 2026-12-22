@@ -158,7 +158,10 @@ export async function customerBudgetSet(tx: Tx,
   const tenant = await tx.tenant.findUnique({ where: { id: tenantId }, select: { monthlyBudgetUsd: true } });
   if (!tenant) return true;
   if (runStepId) {
-    const step = await tx.runStep.findFirst({ where: { id: runStepId, runId }, select: { agent: { select: { monthlyBudgetUsd: true } } } });
+    const step = await tx.runStep.findFirst({
+      where: { id: runStepId, runId, run: { pipeline: { companyId, company: { tenantId } } } },
+      select: { agent: { select: { monthlyBudgetUsd: true } } },
+    });
     if (!step || (step.agent && step.agent.monthlyBudgetUsd !== null)) return true;
   }
   const job = parseJobBudget(run.jobBudget);

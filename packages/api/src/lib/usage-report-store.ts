@@ -146,7 +146,8 @@ async function ownCall(tx: Tx, tenantId: string, userId: string, r: ClientUsageR
     const run = await tx.run.findFirst({ where: { id: runId, ownerUserId: userId, pipeline: { companyId, company: { tenantId } } },
       select: { id: true } });
     if (!run) return false;
-    return !agentId || !!await tx.runStep.findFirst({ where: { runId, agentId }, select: { id: true } });
+    return !agentId || !!await tx.runStep.findFirst({
+      where: { runId, agentId, run: { pipeline: { companyId, company: { tenantId } } } }, select: { id: true } });
   }
   if (projectId || agentId || r.route !== "tenant-key") return false;
   // tenant-key never carries a local provider (routeMatchesProvider), so this is a cloud provider.
@@ -154,16 +155,31 @@ async function ownCall(tx: Tx, tenantId: string, userId: string, r: ClientUsageR
     where: { tenantId, membershipId: member.id, provider: r.provider as AIProvider }, select: { provider: true } });
 }
 
-/** The member already has MEMBER_OPEN_UNKNOWN unsettled unknown-cost reports this month (their newest 1,000 are read). */
+const OPEN_READ = 1_000;
+
+/**
+ * The member already has MEMBER_OPEN_UNKNOWN unsettled unknown-cost reports
+ * this month. Reads page by page until that many are found or the month is
+ * read, so settled reports never hide older open ones. Call under the fence:
+ * no report or settlement of the tenant can appear between two pages.
+ */
 async function tooManyOpenUnknown(tx: Tx, tenantId: string, userId: string, at: Date): Promise<boolean> {
-  const rows = await tx.activityLog.findMany({
-    where: { tenantId, actor: userId, action: REPORT_ACTION.record, resource: REPORT_RESOURCE,
-      createdAt: { gte: new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), 1)) }, details: { path: ["unknownCost"], equals: true } },
-    select: { resourceId: true }, orderBy: { createdAt: "desc" }, take: 1_000,
-  });
-  if (rows.length < MEMBER_OPEN_UNKNOWN) return false;
-  const settled = await tx.activityLog.count({ where: { ...settlementsOf(tenantId), resourceId: { in: rows.map(r => r.resourceId!) } } });
-  return rows.length - settled >= MEMBER_OPEN_UNKNOWN;
+  const month = new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), 1));
+  let open = 0;
+  for (let cursor: string | undefined; ;) {
+    const rows: { id: string; resourceId: string | null }[] = await tx.activityLog.findMany({
+      where: { tenantId, actor: userId, action: REPORT_ACTION.record, resource: REPORT_RESOURCE, createdAt: { gte: month },
+        details: { path: ["unknownCost"], equals: true } },
+      select: { id: true, resourceId: true }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: OPEN_READ,
+      ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+    });
+    const settled = rows.length === 0 ? 0 : await tx.activityLog.count({
+      where: { ...settlementsOf(tenantId), resourceId: { in: rows.map(r => r.resourceId!) } } });
+    open += rows.length - settled;
+    if (open >= MEMBER_OPEN_UNKNOWN) return true;
+    if (rows.length < OPEN_READ) return false;
+    cursor = rows[rows.length - 1].id;
+  }
 }
 
 /**
