@@ -22,7 +22,7 @@ vi.mock("../../lib/mcp", async original => ({ ...await original<typeof import(".
 vi.mock("../../services/push", () => ({ notifyTenantUsers: vi.fn(async () => undefined) }));
 
 const CAP = 4;
-const FLAGS = { MCP_RUN_AUTHORITY: "true", MCP_SPEND_PARITY: "true", EXACT_ACTION_APPROVAL: "true", PROVIDER_SPEND_CAP: "false" };
+const FLAGS = { MCP_RUN_AUTHORITY: "true", MCP_SPEND_PARITY: "true", EXACT_ACTION_APPROVAL: "true", PROVIDER_SPEND_CAP: "false", CONNECTOR_SPEND_TABLE: "false" };
 
 describe.skipIf(!hasTestDb)("ENT-06 b paid tools on the pinned MCP path", () => {
   let db: PrismaClient;
@@ -88,11 +88,12 @@ describe.skipIf(!hasTestDb)("ENT-06 b paid tools on the pinned MCP path", () => 
     const startedAt = new Date();
     const step = await db.runStep.create({ data: { startedAt, runId: run.id, agentId: agent.id, status: "RUNNING", name: "Read", stepIndex: 0, reasoning: "synthetic" } });
     const scope = { tenantId, companyId, claimMs: startedAt.getTime(), runId: run.id, runStepId: step.id };
-    const bind = () => inTenant(async () => {
+    const bindRaw = async () => {
       const { listConnectorToolsForTenant } = await import("../../modules/marketplace/dynamic-tools");
       const { bindRunTools } = await import("../../modules/marketplace/tool-authority");
       return bindRunTools(scope, agent.id, await listConnectorToolsForTenant(tenantId));
-    });
+    };
+    const bind = () => inTenant(bindRaw);
     const spend = async () => {
       const { createPaidSpend, loadSpendBudget } = await import("../../modules/approval/paid-spend");
       const row = await db.run.findUniqueOrThrow({ where: { id: run.id }, select: { budgetUsd: true, jobBudget: true, costUsd: true } });
@@ -109,7 +110,7 @@ describe.skipIf(!hasTestDb)("ENT-06 b paid tools on the pinned MCP path", () => 
       await db.run.update({ where: { id: run.id }, data: { status: "RUNNING" } });
     };
     const rows = (action: string) => db.activityLog.findMany({ where: { tenantId, resourceId: run.id, action } });
-    return { ...scope, tool, toolName, install, startedAt, bind, call, approve, rows, spend, inTenant, cards: () => db.approval.findMany({ where: { runId: run.id } }) };
+    return { ...scope, tool, toolName, install, startedAt, bind, bindRaw, call, approve, rows, spend, inTenant, cards: () => db.approval.findMany({ where: { runId: run.id } }) };
   }
 
   it("M1 one scoped card, one call after approval, settled from the reported cost", async () => {
@@ -146,8 +147,25 @@ describe.skipIf(!hasTestDb)("ENT-06 b paid tools on the pinned MCP path", () => 
     expect((await t.rows("tool.spend.adjust")).map(r => r.details)).toEqual([expect.objectContaining({ actualMicros: 1_250_000 })]);
     expect(Number((await db.tenantConnector.findUniqueOrThrow({ where: { id: t.install.id } })).spendUsd)).toBe(1.25);
     expect((await db.toolCall.findMany({ where: { runStepId: t.runStepId, status: "COMPLETED" } }))).toHaveLength(1);
-    // known gap: the recorded cost moves the install row, so the binding must be issued again (ENT-06 schema request)
+    // with the table writer off the recorded cost moves the install row, so the binding must be issued again
     expect(await t.bind()).toEqual([]);
+  });
+
+  it("M1 with the cost in its own table (ENT-06 d) the binding outlives a paid call, also in a worker, until the cap is reached", async () => {
+    vi.stubEnv("CONNECTOR_SPEND_TABLE", "true");
+    const { runWithoutTenant } = await import("../../lib/tenant-context");
+    const t = await setup(100);
+    for (const [i, cost] of [1.25, 2.75].entries()) {
+      wire.mockResolvedValue({ content: [], meta: { costUsd: cost } });
+      const card = await t.call({}, { q: i });
+      await t.approve(card.approvalId!);
+      expect((await t.call({ replayApproved: true, replayApprovalId: card.approvalId }, { q: i })).status).toBe("COMPLETED");
+      // 1.25 of 4 spent: still bound; 4 of 4: not any more
+      expect(await t.bind()).toHaveLength(i === 0 ? 1 : 0);
+      expect(await runWithoutTenant("worker:test", t.bindRaw)).toHaveLength(i === 0 ? 1 : 0);
+    }
+    expect(wire).toHaveBeenCalledTimes(2);
+    expect((await db.tenantConnectorSpend.findUniqueOrThrow({ where: { installationId: t.install.id } })).spendUsd.toString()).toBe("4");
   });
 
   it("M2 refused without a card: no share, no budget, too small, not sequential, hierarchical", async () => {

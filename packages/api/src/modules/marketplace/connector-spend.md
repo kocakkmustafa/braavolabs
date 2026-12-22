@@ -44,6 +44,33 @@ connection, an HTTP or a protocol error is recorded as unknown and never repeate
 A priced tool needs the role and plan of a money-touching tool at bind time too, so a MEMBER's run cannot bind it. The separate
 issuer process (`scripts/mcp-issuer.ts`) runs the same check: give it the same `MCP_SPEND_PARITY` value as the API.
 
+## Where the running cost is kept (ENT-06 d)
+
+`connector-spend-store.ts` is the only reader and writer of an install's running cost. It is a total since the install, not a monthly
+amount. All readers (tool list, call check, authority query, pinned bind, `GET /installed`) use `tenant_connector_spend`; the migration
+gave every install a row with the amount it had, also 0. A row that cannot be seen counts as "cap reached", never as 0. The table's
+policy shows nothing without a tenant, so the store binds the tenant itself (queue workers run without one), and so does the pinned bind.
+
+`CONNECTOR_SPEND_TABLE` (default OFF) moves the writer:
+
+- off: a cost raises `tenant_connectors.spend_usd`; the trigger `mirror_connector_spend_update` carries the difference to the new table
+  in the same statement. Spend written after the migration, by old or new code, is therefore in the new table once;
+- on: a cost raises the new table only. The old column stands still.
+
+Never both for one cost: the trigger would count it twice. Processes with the flag on and off can run side by side, because every
+reader looks at the new table.
+
+Order of deploys:
+
+1. the migration `20261222110200` (before the code, as every migration), then `mcp-issuer-grants.sql` for the issuer role;
+2. this release with the flag off, on every API, worker and issuer process. No older release may still run: it would check the cap
+   against the old column;
+3. the flag on, same value for API and worker (`ENV/compose.prod.yaml` passes it).
+
+Way back: turn the flag off, nothing else is needed while this release or a later one runs. To go back to a release that reads the old
+column: flag off everywhere, stop the calls, run `packages/db/scripts/connector-spend-copy-back.sql` as the table owner, then deploy
+the old release. The copy changes the install rows, so MCP bindings must be issued again.
+
 ## Known gaps
 
 - Priced means "has a cap". A connector without a cap that charges money is governed only after its first reported cost
@@ -56,11 +83,11 @@ issuer process (`scripts/mcp-issuer.ts`) runs the same check: give it the same `
 - The estimate is the whole cap and the replay charges it before the cost is known: a cap equal to the run budget lets the approved
   call run and then stops the step with "Run budget exhausted after paid replay".
 - A lost connection reads "outcome unknown, do not repeat" but loses the reconnect advice an unpriced call gets.
-- Pinned path: a call that reports a cost updates `tenant_connectors.spend_usd`, and the source revision covers the whole row
-  version (`observeMcpTarget`, `xmin`). Every binding of that install, for every agent, account and tool, is then stale and must be
-  issued again. Cards already approved under the old revision can never run ("expired, already used or changed"), and a parallel
-  call that had already reserved is refused at its last check with its approval and estimate spent. All of it fails closed. An exact
-  fix needs a schema change (separate spend counter or an authority revision column).
+- Pinned path with `CONNECTOR_SPEND_TABLE` off: a call that reports a cost updates `tenant_connectors.spend_usd`, and the source
+  revision covers the whole row version (`observeMcpTarget`, `xmin`). Every binding of that install is then stale and must be issued
+  again; cards approved under the old revision can never run. It fails closed. With the flag on the cost is outside that row and the
+  binding lives on until it expires, the cap is reached or the install really changes.
+- Amounts are kept with two decimals (as before): a reported cost below 0.005 USD is rounded to 0 and never reaches the cap.
 - Pinned paid cards carry no pending advisory (`approval/pending-advisory.ts` leaves out cards that are both scoped and paid).
 - Plan tier, store-sandbox and provider-key run-time gates apply only to the four built-in paid tools (`paidExternalCall`).
 - The webhook route writes no `run.start` activity row like the manual route does (left for a later item).

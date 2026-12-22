@@ -91,7 +91,7 @@ and later also missed a write that the run took counts that write twice: the mar
 4. A run without `maxUsd` takes the whole room, so a second run is refused until the first one ends. Paused runs hold theirs.
 5. An admission reads at most 10,000 runs, 50,000 steps of the month, and 10,000 spend rows per 5,000 runs; above that it refuses.
    The holds are summed by the database without a cap.
-6. The flag is not passed to the containers by `ENV/compose.prod.yaml` yet.
+6. `ENV/compose.prod.yaml` passes the flag to api and worker (default false); the host `.env` turns it on.
 7. A model call of unknown price is marked (`model.cost.unknown`) only while `PROVIDER_SPEND_CAP` is on. With it off such a call is
    stored at a fallback price without a mark, and admission takes that price as measured.
 8. **The month can go over its limit through runs without a budget.** Scheduled and webhook runs, and runs no limit covers, are not held

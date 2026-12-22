@@ -205,6 +205,9 @@ services:
       # Server feature flags. Each is read at call time and only the literal
       # "true" turns it on; every one stays OFF until the host .env sets it.
       # (The API runs its queue workers in-process; there is no separate worker service.)
+      # ENT-06: same values on api and worker (spend-cap/run-budget.md, marketplace/connector-spend.md).
+      RUN_BUDGET_SOURCE: ${RUN_BUDGET_SOURCE:-false}
+      CONNECTOR_SPEND_TABLE: ${CONNECTOR_SPEND_TABLE:-false}
       EXACT_ACTION_APPROVAL: ${EXACT_ACTION_APPROVAL:-false}
       STEP_APPROVAL_GATE: ${STEP_APPROVAL_GATE:-false}
       # Provision on all API replicas before enabling issuance. Retain for logout.
@@ -413,6 +416,9 @@ services:
       GROQ_API_KEY: ${GROQ_API_KEY:-}
       GROQ_TRIAL_MODEL: ${GROQ_TRIAL_MODEL:-llama-3.3-70b-versatile}
       # Run-time feature flags read by the pipeline runner (same defaults as the api).
+      # ENT-06: same values on api and worker (spend-cap/run-budget.md, marketplace/connector-spend.md).
+      RUN_BUDGET_SOURCE: ${RUN_BUDGET_SOURCE:-false}
+      CONNECTOR_SPEND_TABLE: ${CONNECTOR_SPEND_TABLE:-false}
       EXACT_ACTION_APPROVAL: ${EXACT_ACTION_APPROVAL:-false}
       STEP_APPROVAL_GATE: ${STEP_APPROVAL_GATE:-false}
       JOB_STATE_DUAL_WRITE: ${JOB_STATE_DUAL_WRITE:-false}

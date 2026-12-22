@@ -5,6 +5,8 @@ const db = {
   findMany: vi.fn(),
   findFirst: vi.fn(),
   update: vi.fn(),
+  spend: vi.fn(),
+  spendUpdate: vi.fn(),
   updateMany: vi.fn(),
   logCreate: vi.fn(),
   transaction: vi.fn(),
@@ -17,6 +19,7 @@ vi.mock("../../../lib/db", () => ({
       update: (...a: unknown[]) => db.update(...a),
       updateMany: (...a: unknown[]) => db.updateMany(...a),
     },
+    tenantConnectorSpend: { findMany: (...a: unknown[]) => db.spend(...a), update: (...a: unknown[]) => db.spendUpdate(...a) },
     activityLog: { create: (...a: unknown[]) => db.logCreate(...a) },
   },
   tenantTx: async (fn: (tx: unknown) => Promise<unknown>) => {
@@ -52,7 +55,7 @@ import { runWithToolCallContext } from "../../../lib/tool-call-context";
 import { listConnectorToolsForTenant, executeMcpTool } from "../dynamic-tools";
 import { connectorCallCeilingUsd, pricedConnectorMeta, reportedConnectorCostUsd, ungovernedConnectorRefusal } from "../connector-spend";
 
-const ENV_KEYS = ["MCP_SPEND_PARITY", "EXACT_ACTION_APPROVAL", "PROVIDER_SPEND_CAP", "MCP_RUN_AUTHORITY"] as const;
+const ENV_KEYS = ["MCP_SPEND_PARITY", "EXACT_ACTION_APPROVAL", "PROVIDER_SPEND_CAP", "MCP_RUN_AUTHORITY", "CONNECTOR_SPEND_TABLE"] as const;
 const saved: Record<string, string | undefined> = {};
 
 function install(over: Record<string, unknown> = {}) {
@@ -72,12 +75,16 @@ function install(over: Record<string, unknown> = {}) {
   };
 }
 
+/** Every install that is asked for has a row with this amount. */
+const spent = (spendUsd: number | string) => db.spend.mockImplementation(async (q: { where: { installationId: { in: string[] } } }) =>
+  q.where.installationId.in.map(installationId => ({ installationId, spendUsd })));
+
 beforeEach(() => {
   for (const k of ENV_KEYS) { saved[k] = process.env[k]; delete process.env[k]; }
   for (const f of Object.values(db)) f.mockReset();
   decrypt.mockReset().mockReturnValue(JSON.stringify({ apiKey: "synthetic-key-not-real" }));
   callTool.mockReset();
-  db.update.mockImplementation(async ({ data }: { data: { spendUsd: { increment: number } } }) => ({ spendUsd: data.spendUsd.increment }));
+  spent(0);
   db.transaction.mockResolvedValue([]);
   db.logCreate.mockResolvedValue({});
 });
@@ -138,7 +145,14 @@ describe("flag OFF: connector tools are unchanged", () => {
     callTool.mockResolvedValue({ content: [{ type: "text", text: "ok" }], meta: { costUsd: 2 } });
     const out = await tool.handler({});
     expect(out).toEqual({ content: [{ type: "text", text: "ok" }], meta: { costUsd: 2 } });
-    expect(db.update).toHaveBeenCalledWith({ where: { id: "inst-1" }, data: { spendUsd: { increment: 2 } } });
+    expect(db.update).toHaveBeenCalledWith({ where: { id: "inst-1", tenantId: "t1" }, data: { spendUsd: { increment: 2 } } });
+    expect(db.spendUpdate).not.toHaveBeenCalled();
+    // ENT-06 d: with the table writer on the cost goes there, and only there
+    process.env.CONNECTOR_SPEND_TABLE = "true";
+    db.update.mockClear();
+    await tool.handler({});
+    expect(db.spendUpdate).toHaveBeenCalledWith({ where: { installationId: "inst-1", tenantId: "t1" }, data: { spendUsd: { increment: 2 }, updatedAt: expect.any(Date) } });
+    expect(db.update).not.toHaveBeenCalled();
   });
 
   it("an unpriced install reporting cost is not capped", async () => {
@@ -198,7 +212,8 @@ describe("flag ON: priced connector tools take the paid path", () => {
 
   it("a cap already reached is a definite failure for the paid record", async () => {
     process.env.EXACT_ACTION_APPROVAL = "true";
-    db.findFirst.mockResolvedValue(install({ spendCapUsd: "10", spendUsd: "10" }));
+    db.findFirst.mockResolvedValue(install({ spendCapUsd: "10" }));
+    spent("10");
     const out = await executeMcpTool("t1", "acme", "lookup_item", {}, undefined, undefined, { listedCeilingUsd: 10 });
     expect(out).toMatchObject({ status: "FAILED", error: expect.stringMatching(/spend cap/) });
     expect(callTool).not.toHaveBeenCalled();
@@ -238,6 +253,7 @@ describe("flag ON: priced connector tools take the paid path", () => {
   it("an unpriced install that reports a cost is recorded and capped at what it spent", async () => {
     db.findFirst.mockResolvedValue(install());
     callTool.mockResolvedValue({ content: [], meta: { costUsd: 2.5 } });
+    db.update.mockImplementation(async () => spent("2.5"));
     const out = await runWithToolCallContext({ runId: "run-1", runStepId: "step-1", tenantId: "t1", companyId: "co-1" },
       () => executeMcpTool("t1", "acme", "lookup_item", {}, undefined, undefined, { listedCeilingUsd: null }));
     expect(out).toEqual({ content: [], meta: { costUsd: 2.5 } });
@@ -281,7 +297,8 @@ describe("flag ON: priced connector tools take the paid path", () => {
 
   it("a priced install whose cap is reached is not offered", async () => {
     process.env.EXACT_ACTION_APPROVAL = "true";
-    db.findMany.mockResolvedValue([install({ spendCapUsd: "10", spendUsd: "10" })]);
+    db.findMany.mockResolvedValue([install({ spendCapUsd: "10" })]);
+    spent("10");
     expect(await listConnectorToolsForTenant("t1")).toEqual([]);
   });
 
@@ -294,13 +311,14 @@ describe("flag ON: priced connector tools take the paid path", () => {
     expect(out.status).toBeUndefined();
     callTool.mockResolvedValueOnce({ content: [], meta: { costUsd: Number.POSITIVE_INFINITY } });
     expect(await executeMcpTool("t1", "acme", "lookup_item", {}, undefined, undefined, { listedCeilingUsd: 10 })).toMatchObject({ costUsd: 10 });
-    expect(db.update).toHaveBeenLastCalledWith({ where: { id: "inst-1" }, data: { spendUsd: { increment: 100 } } });
+    expect(db.update).toHaveBeenLastCalledWith({ where: { id: "inst-1", tenantId: "t1" }, data: { spendUsd: { increment: 100 } } });
   });
 
   it("an unpriced install that already spent money (cap cleared) is neither offered nor dispatched", async () => {
-    db.findMany.mockResolvedValue([install({ spendUsd: "3" })]);
+    db.findMany.mockResolvedValue([install()]);
+    spent("3");
     expect(await listConnectorToolsForTenant("t1")).toEqual([]);
-    db.findFirst.mockResolvedValue(install({ spendUsd: "3" }));
+    db.findFirst.mockResolvedValue(install());
     expect(await executeMcpTool("t1", "acme", "lookup_item", {})).toEqual({ error: expect.stringMatching(/without a spend cap/) });
     expect(callTool).not.toHaveBeenCalled();
   });
