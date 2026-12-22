@@ -14,6 +14,14 @@ const pairingUrl = process.env.TEST_PAIRING_DATABASE_URL;
 // real login and phone sessions, PostgreSQL as aicos_pairing and Redis.
 // Only the enrolled key is seeded (its enrolment has its own test).
 // The executor refuses to start beside an owner connection, so this runs only as aicos_app.
+it.skipIf(!hasTestDb || !pairingUrl || process.env.TEST_RUNTIME_DATABASE_URL)("AJS-08 does not start with the Stop switch beside an owner connection", async () => {
+  for (const [name, value] of Object.entries({ PAIRING_PASSWORD_SESSIONS: "true", PAIRING_DATABASE_URL: pairingUrl!,
+    PAIRED_APPROVAL_OUTBOX: "true", PAIRED_PHONE_STOP: "true" })) vi.stubEnv(name, value);
+  const { bootstrapPairing } = await import("../../lib/pairing-bootstrap");
+  await expect(bootstrapPairing()).rejects.toThrow("Pairing executor unavailable");
+  vi.unstubAllEnvs();
+});
+
 describe.skipIf(!hasTestDb || !pairingUrl || !process.env.TEST_REDIS_URL || !process.env.TEST_RUNTIME_DATABASE_URL)("AJS-08 signed Stop, whole path", () => {
   const db = makeClient();
   let tenantId: string, companyId: string, pipelineId: string;
@@ -182,9 +190,11 @@ describe.skipIf(!hasTestDb || !pairingUrl || !process.env.TEST_REDIS_URL || !pro
     vi.stubEnv("PAIRED_PHONE_STOP", "false");
     expect((await post("receipt", { approvalId: d.approvalId, nonce })).status).toBe(404);
     vi.stubEnv("PAIRED_PHONE_STOP", "true");
-    await db.user.update({ where: { id: userId }, data: { role: "MEMBER" } });
-    expect((await post("receipt", { approvalId: d.approvalId, nonce })).status).not.toBe(200);
-    await db.user.update({ where: { id: userId }, data: { role: "ADMIN" } });
+    // The pairing session does not look at the company: here the database function itself refuses.
+    await db.companyMember.deleteMany({ where: { tenantId, companyId, userId } });
+    expect((await post("receipt", { approvalId: d.approvalId, nonce })).status).toBe(404);
+    await db.companyMember.create({ data: { tenantId, companyId, userId } });
+    expect((await post("receipt", { approvalId: d.approvalId, nonce })).status).toBe(200);
   }, 60_000);
 
   it("also records after the host's own end marker, but never once the 120 s are over", async () => {
@@ -209,6 +219,11 @@ describe.skipIf(!hasTestDb || !pairingUrl || !process.env.TEST_REDIS_URL || !pro
     const gone: Record<string, (d: Awaited<ReturnType<typeof delivered>>) => Promise<unknown>> = {
       "no registry record": d => m.redis.del(m.sessionKey(tenantId, d.relaySessionId)),
       "unknown marker": d => m.redis.set(m.relayHostEnd(tenantId, d.relaySessionId), "1", "EX", 60),
+      "another surface": async d => {
+        const name = m.sessionKey(tenantId, d.relaySessionId);
+        const session = JSON.parse((await m.redis.get(name))!) as object;
+        await m.redis.set(name, JSON.stringify({ ...session, surface: "cli", status: "ended" }), "EX", 60);
+      },
       "another user's session": async d => {
         const name = m.sessionKey(tenantId, d.relaySessionId);
         const session = JSON.parse((await m.redis.get(name))!) as object;

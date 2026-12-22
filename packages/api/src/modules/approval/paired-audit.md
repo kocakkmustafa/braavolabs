@@ -163,7 +163,7 @@ Any extra key is refused. Every refusal of the claim, a replay included, is one
 generic 404. Before it, the shared layers answer as elsewhere: 400 for a pairing
 handle without TLS or with a query string, 401 for the login, 429 above 60
 requests a minute per user. 503 on `/record` means the audit rolled back or its
-outcome is unknown; on `/review` nothing was written. None of these says
+outcome is unknown; on `/review` and `/receipt` nothing was written. None of these says
 anything about the run.
 `recorded` is an audit fact, not proof that the host stopped. The app must send
 the ordinary Stop at once and must never wait for this route. It should call
@@ -175,6 +175,8 @@ session with the host's own end marker, or a delivered kill) is retired through
 still accepted for 120 s, by the database clock. Every other gone host (no registry
 record, an unknown marker, another user or surface) and every other revocation is
 final at once. The 120 s after the end of the run apply as well.
+The executor refuses to start with PAIRED_APPROVAL_OUTBOX on until
+`paired-delivery-grants.sql` has been run again after migration `20261222100200`.
 
 **Lost answer.** `/receipt` gives the phone that lost the answer the same answer
 again. It never records. Redis keeps a pointer for 15 minutes under a hash of tenant,
