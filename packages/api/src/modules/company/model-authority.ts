@@ -8,8 +8,11 @@
 import { AppError } from "../../middleware/error";
 import { prisma } from "../../lib/db";
 import { roleCan, type AppRole } from "../../lib/rbac";
-import { isModelCompatibleWithProvider, LOCAL_PROVIDERS, PROVIDER_MODELS, resolveModelForProvider } from "../../services/ai-client";
-import { buildTenantProviderChain, type ProviderChainLink } from "../../services/provider-chain";
+import { requireMemberCompany } from "../../lib/company-scope";
+import {
+  isModelCompatibleWithProvider, LOCAL_PROVIDERS, PROVIDER_MODELS, resolveModelForProvider, type AIClientConfig, type AIProviderType,
+} from "../../services/ai-client";
+import { buildTenantProviderChain, listTenantProviderLinks, type ProviderChainLink } from "../../services/provider-chain";
 import { teamModelBounds } from "../../services/team-model-policy";
 import { listPrice, routeOf } from "../spend-cap/route-policy";
 import { SPEND_STOPPED, SPEND_STOPPED_STATUS } from "../spend-cap/spend-stop";
@@ -29,6 +32,10 @@ export interface ModelAuthorityView {
   provider: string | null;
   source: "byok" | "local" | null;
   budget: BudgetStatus;
+  /** What the company limit says to any metered (not local) call now. */
+  limitRefusal: "budget" | "budget-unreadable" | null;
+  /** The team policy lets the company use this provider and model; true without a policy. */
+  policyAllows(config: AIClientConfig): boolean;
   refusal(model: string): ModelRefusal | null;
   /** The model a run really uses for a stored one: an incompatible id falls back to the tenant's own. */
   runsOn(model: string): string | null;
@@ -63,26 +70,39 @@ export async function loadModelAuthority(
   const unreadable = budgetUnreadable(company.config);
   const bounds = teamModelBounds(tenantId, companyId);
 
+  const limitRefusal = unreadable ? "budget-unreadable" as const
+    : budget.state === "over" || budget.limitUsd === 0 ? "budget" as const : null;
+  const policyAllows = (config: AIClientConfig) => !bounds || bounds.allows(config);
+
   const refusal = (model: string): ModelRefusal | null => {
     if (!usable) return "no-provider";
     if (!isSafeModelName(model) || !isModelCompatibleWithProvider(usable.provider, model)) return "not-served";
-    if (bounds && !bounds.allows({ ...usable.config, model })) return "policy";
+    if (!policyAllows({ ...usable.config, model })) return "policy";
     if (local) return null;
     if (process.env.PROVIDER_SPEND_CAP === "true" && listPrice(model) === null) return "no-price";
-    if (unreadable) return "budget-unreadable";
-    return budget.state === "over" || budget.limitUsd === 0 ? "budget" : null;
+    return limitRefusal;
   };
   return {
     canChange: roleCan(input.role as AppRole, "agent:model"),
     provider: usable?.provider ?? null,
     source: usable ? (local ? "local" : "byok") : null,
     budget,
+    limitRefusal,
+    policyAllows,
     refusal,
     runsOn: model => usable ? resolveModelForProvider(usable.provider, model, usable.config.model) : null,
     known: usable
       ? [...new Set([usable.config.model, ...(local ? [] : PROVIDER_MODELS[usable.provider])])].filter(isSafeModelName)
       : [],
   };
+}
+
+/** A refusal as an answer: only a reached limit is a spend stop, which a client may meet with raise-or-end. */
+function refuse(reason: ModelRefusal, companyId: string): never {
+  if (reason === "budget") {
+    throw new AppError(SPEND_STOPPED_STATUS, "Spend limit reached", { scope: "company", raiseCompanyId: companyId }, SPEND_STOPPED);
+  }
+  throw new AppError(422, "This model cannot be used in this company", { reason }, "MODEL_NOT_AVAILABLE");
 }
 
 type ModelFields = { model?: unknown; modelModeConfig?: unknown };
@@ -113,11 +133,7 @@ export async function assertModelChange(input: {
   const authority = await loadModelAuthority(input);
   for (const model of added) {
     const reason = authority.refusal(model);
-    if (reason === null) continue;
-    if (reason === "budget") {
-      throw new AppError(SPEND_STOPPED_STATUS, "Spend limit reached", { scope: "company", raiseCompanyId: input.companyId }, SPEND_STOPPED);
-    }
-    throw new AppError(422, "This model cannot be used in this company", { reason }, "MODEL_NOT_AVAILABLE");
+    if (reason !== null) refuse(reason, input.companyId);
   }
 }
 
@@ -148,4 +164,36 @@ export async function buildModelOptions(input: { tenantId: string; companyId: st
     }),
     generatedAt: now.toISOString(),
   };
+}
+
+type AskActor = { tenantId: string; userId: string; role: string };
+
+/**
+ * Ask is a question of the tenant, not of a run. When it names a company, that company's membership and limit bind it.
+ * `provider` is the explicitly chosen one; without it the answer may come from any provider of the tenant, so it passes
+ * a reached limit only when all of them are local (a local default hides every cloud provider, provider-chain.ts).
+ */
+export async function assertAskAllowed(actor: AskActor, companyId: string | undefined, provider?: string): Promise<void> {
+  if (!modelAuthorityEnabled() || companyId === undefined) return;
+  await requireMemberCompany(companyId, actor);
+  const authority = await loadModelAuthority({ tenantId: actor.tenantId, companyId, role: actor.role });
+  const local = provider === undefined ? authority.source === "local" : LOCAL_PROVIDERS.has(provider as AIProviderType);
+  if (!local && authority.limitRefusal) refuse(authority.limitRefusal, companyId);
+}
+
+/** The Ask choices of one company: the tenant's list, each with why it cannot be used now. */
+export async function askOptionsOfCompany<T extends { provider: string; model: string }>(
+  actor: AskActor, companyId: string, selections: T[],
+): Promise<Array<T & { refusal: ModelRefusal | null }>> {
+  await requireMemberCompany(companyId, actor);
+  const [authority, links] = await Promise.all([
+    loadModelAuthority({ tenantId: actor.tenantId, companyId, role: actor.role }), listTenantProviderLinks(actor.tenantId),
+  ]);
+  return selections.map(selection => {
+    const link = links.find(l => l.provider === selection.provider);
+    const refusal = !link ? "no-provider" as const
+      : !authority.policyAllows({ ...link.config, model: selection.model }) ? "policy" as const
+      : LOCAL_PROVIDERS.has(link.provider) ? null : authority.limitRefusal;
+    return { ...selection, refusal };
+  });
 }

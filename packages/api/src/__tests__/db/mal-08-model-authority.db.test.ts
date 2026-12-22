@@ -15,6 +15,11 @@ vi.mock("../../lib/queue", () => ({
   scheduleQueue: { getJobSchedulers: vi.fn(async () => []), upsertJobScheduler: vi.fn(), removeJobScheduler: vi.fn() },
 }));
 
+// Ask answers without a provider: the question here is only whether it gets that far.
+const ask = vi.hoisted(() => ({ automatic: vi.fn(), selected: vi.fn() }));
+vi.mock("../../modules/research/cascade.service", () => ({ runTenantCascade: ask.automatic, runTenantSelectedCascade: ask.selected }));
+vi.mock("../../middleware/rateLimit", () => ({ rateLimit: () => (_q: unknown, _s: unknown, next: () => void) => next() }));
+
 const A = "claude-opus-5-5", B = "claude-sonnet-5-5", OLD = "claude-haiku-5-5";
 
 describe.skipIf(!hasTestDb)("MAL-08 model of an agent: role, provider, policy and company limit", () => {
@@ -26,12 +31,14 @@ describe.skipIf(!hasTestDb)("MAL-08 model of an agent: role, provider, policy an
     const { companyRouter } = await import("../../modules/company/router");
     const { agentVersionRouter } = await import("../../modules/agent/version-router");
     const { abTestRouter } = await import("../../modules/ab-test/router");
+    const { researchRouter } = await import("../../modules/research/research.router");
     const { errorHandler } = await import("../../middleware/error");
     const app = express();
     app.use(express.json());
     app.use("/companies", companyRouter);
     app.use("/agents", agentVersionRouter);
     app.use("/ab-tests", abTestRouter);
+    app.use("/research", researchRouter);
     app.use(errorHandler);
     server = app.listen(0, "127.0.0.1");
     await once(server, "listening");
@@ -54,6 +61,7 @@ describe.skipIf(!hasTestDb)("MAL-08 model of an agent: role, provider, policy an
     vi.stubEnv("AGENT_MODEL_AUTHORITY", "true");
     vi.stubEnv("TEAM_MODEL_POLICIES", undefined);
     vi.stubEnv("PROVIDER_SPEND_CAP", undefined);
+    for (const fn of [ask.automatic, ask.selected]) fn.mockReset().mockResolvedValue({ answer: "synthetic" });
     seed = await seedTenant(db, "mal08");
     tenants.push(seed.tenantId);
     admin = await user(seed, "ADMIN");
@@ -195,6 +203,48 @@ describe.skipIf(!hasTestDb)("MAL-08 model of an agent: role, provider, policy an
     expect([await stored(), await versions()]).toEqual([OLD, before]);
     expect((await call("POST", `/ab-tests/${test.id}/promote-winner`, admin)).status).toBe(200);
     expect(await stored()).toBe(B);
+  });
+
+  describe("Ask for one company", () => {
+    const automatic = (actor: string, companyId?: string, tenantId?: string) =>
+      call("POST", "/research/cascade", actor, { prompt: "q", companyId }, tenantId);
+    const chosen = (provider: string, model: string, companyId: string | undefined = seed.companyId) =>
+      call("POST", "/research/cascade/selected", member, { prompt: "q", companyId, selection: { provider, model } });
+    const choices = async (actor = member) => (await call("GET", `/research/cascade/options?companyId=${seed.companyId}`, actor));
+
+    it("a reached company limit refuses it before any model is asked; a local model still answers", async () => {
+      await provider("OLLAMA", "gemma3:4b", { encryptedApiKey: null, baseUrl: "http://localhost:11434/v1", isDefault: false });
+      expect((await automatic(member, seed.companyId)).status).toBe(200);
+      await limit(10);
+      await spend("10.000000");
+      ask.automatic.mockClear();
+      const stop = { status: 402, body: { code: "SPEND_STOPPED", details: { scope: "company", raiseCompanyId: seed.companyId } } };
+      expect(await automatic(member, seed.companyId)).toMatchObject(stop);
+      expect(await chosen("ANTHROPIC", B)).toMatchObject(stop);
+      expect([ask.automatic, ask.selected].map(fn => fn.mock.calls.length)).toEqual([0, 0]);
+      expect((await chosen("OLLAMA", "gemma3:4b")).status).toBe(200);
+      const { body } = await choices();
+      expect(body).toMatchObject({ selectionContract: "exact-single-v1", companyId: seed.companyId });
+      expect(Object.fromEntries(body.selections.map((s: any) => [s.provider, s.refusal]))).toEqual({ ANTHROPIC: "budget", OLLAMA: null });
+    });
+
+    it("only a member of the company may ask for it", async () => {
+      const outsider = randomUUID();
+      await db.user.create({ data: { id: outsider, tenantId: seed.tenantId, email: outsider + "@example.invalid", role: "MEMBER" } });
+      expect((await automatic(outsider, seed.companyId)).status).toBe(404);
+      expect((await choices(outsider)).status).toBe(404);
+      expect(ask.automatic).not.toHaveBeenCalled();
+    });
+
+    it("without a company, or with the switch off, it is the question it was", async () => {
+      await limit(0);
+      expect((await automatic(member)).status).toBe(200);
+      vi.stubEnv("AGENT_MODEL_AUTHORITY", undefined);
+      expect((await automatic(member, seed.companyId)).status).toBe(200);
+      const { body } = await choices();
+      expect(Object.keys(body).sort()).toEqual(["selectionContract", "selections"]);
+      expect(body.selections[0]).not.toHaveProperty("refusal");
+    });
   });
 
   it("the overview reports the access and never another tenant's company", async () => {

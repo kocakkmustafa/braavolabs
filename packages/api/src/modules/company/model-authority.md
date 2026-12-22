@@ -1,0 +1,32 @@
+# Who may put which model on an agent (MAL-08)
+
+Switch: `AGENT_MODEL_AUTHORITY` (OFF). While it is off every route answers exactly as before: any member of the tenant may write any model id, `access.mode` is `null`, and the options route is 404.
+
+## The rule
+A write that puts a NEW model on an agent passes only when all of this holds, in this order:
+
+1. **Role**: `agent:model` in `lib/rbac.ts` (ADMIN and up, the bar of the limits and the provider settings). Otherwise `403 MODEL_CHANGE_FORBIDDEN`.
+2. **Provider**: the tenant has its own provider and that provider serves the id. Agents run on the head of the tenant's chain; an id of another provider would silently be replaced at run time, so it is not accepted. Platform keys are never a route.
+3. **Team policy**: `TEAM_MODEL_POLICIES`, read the way the dispatch reads it. An unreadable policy, or a tenant with a policy but no rule for the company, allows nothing.
+4. **Price**: only while `PROVIDER_SPEND_CAP` is on, since every call of an unpriced model would be refused then.
+5. **Company limit**: a reached limit, or a limit of 0 (paid calls off), answers `402 SPEND_STOPPED` with `details.scope = "company"` and `raiseCompanyId`, the same answer as a refused call, so a client can offer raise-or-end. A stored limit that cannot be read is not "no limit". Local models have no limit.
+
+2 to 4 and the unreadable limit answer `422 MODEL_NOT_AVAILABLE` with `details.reason` (`no-provider`, `not-served`, `policy`, `no-price`, `budget-unreadable`). A refusal writes nothing: no version, no change, no audit row. An accepted change names the old and the new model in `activity_log`.
+
+A model the agent already has passes, so an edit of the prompt that sends it back keeps working for members. Taking a model away passes too.
+
+## Every way to an agent's model
+`PATCH /companies/:companyId/agents/:agentId`, the edit in words, `POST /companies/:id/agents` (models named in the model mode), `POST /agents/:id/rollback` and `POST /ab-tests/:id/promote-winner`. The models of the model mode (`cheapModel`, `compareModels`) are choices like the main one.
+
+Not included: a company created from a template keeps the models of the template. It creates new agents instead of changing one, and each call is still judged when it is made.
+
+## Reading
+- `GET /companies/:id/models`: `access.mode` is `read_write` where the write would be taken (a reached limit does not change the access), otherwise `read`.
+- `GET /companies/:id/models/options` (`model-options-v1`): the tenant's provider, the company budget, the models worth offering with `refusal` (or null), and each agent with its stored model and the one it really runs on. A local endpoint has no catalogue here: only the configured model and those the agents already use are listed.
+
+## Ask
+A question belongs to the tenant, not to a run. When the request names a `companyId`, the person must be a member of that company, and its reached limit refuses the question before any model is asked (`402` as above); an explicitly chosen local model still answers. `GET /research/cascade/options?companyId=` adds `companyId` and a `refusal` per choice. A request without a company behaves as before, so older phones keep working. The cost of a question is not part of the company's month: that sum counts runs, and a conversation call has no company column.
+
+## Limits
+- The choice is judged against the company limit only. Tenant, project, agent and run limits are enforced per call by the reservation.
+- The check is not a permission to spend. Every dispatch is still judged by the chain, the team policy and the reservation.
