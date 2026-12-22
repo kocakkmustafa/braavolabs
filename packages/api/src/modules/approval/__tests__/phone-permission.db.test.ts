@@ -44,6 +44,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
     app.use("/auth", authRouter);
     app.use("/device-pairing/v1", pairingRouter(protocol, (action) => db.$transaction(action)));
     app.use("/approvals", approvalRouter);
+    app.use("/runs", (await import("../../run/router")).runRouter);
     app.use("/site-permissions/v1", sitePermissionRouter());
     app.use(errorHandler);
     const clientIp = `2001:db8::${tenantId.slice(0, 8).replace(/(.{4})/, "$1:")}`;
@@ -357,7 +358,8 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       await db.approval.update({ where: { id: left.decisionId }, data: { expiresAt: new Date(Date.now() - 1000) } });
       await runApprovalExpiry();
       expect(await read(left.decisionId)).toMatchObject({ status: "REJECTED" });
-      expect(await anchorOf(left.phoneApprovalId)).toBe("CANCELLED");
+      // The sweep spans all tenants: one of another test file may have taken the question and close its run a moment later.
+      await expect.poll(() => anchorOf(left.phoneApprovalId), { timeout: 10_000 }).toBe("CANCELLED");
       // An open question does not hold a run whose own gate is approved; another open gate does.
       const { hasOpenApproval } = await import("../exact-action");
       const { driveApprovedRun } = await import("../router");
@@ -401,6 +403,46 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       // Refused on the web: the phone is not waited for any more.
       expect(await onComputer(newer, "REJECTED", null)).toBe(200);
       expect(await anchorOf(newer.phoneApprovalId)).toBe("CANCELLED");
+      // ONY-06 e: every question closed without an answer leaves its row (rule 9), once and without the site.
+      const closedRow = (id: string) => db.activityLog.findMany({ where: { tenantId, action: "site_permission.closed", resourceId: id },
+        select: { actor: true, resource: true, details: true } });
+      expect(await closedRow(old.decisionId)).toEqual([{ actor: userId, resource: "scoped_permission", details: { runId, closedBy: "system:replaced" } }]);
+      expect(await closedRow(newer.decisionId)).toEqual([]);
+      const closedBefore = await db.approval.findMany({ where: { tenantId, runId }, select: { id: true } });
+      expect((await sp("/request", { ...onPhone, phone: { ...phoneTarget, deviceId: randomUUID() } }, pair.ownerHandle)).body).toEqual({ asked: null });
+      const unsent = await db.approval.findFirstOrThrow({ where: { tenantId, runId, id: { notIn: closedBefore.map(r => r.id) } } });
+      expect(unsent).toMatchObject({ status: "REJECTED", metadata: { closedBy: "system:not-sent" } });
+      expect(await closedRow(unsent.id)).toEqual([{ actor: "system", resource: "scoped_permission", details: { runId, closedBy: "system:not-sent" } }]);
+      const closers = async (id: string) => (await db.activityLog.findMany({ where: { tenantId, resourceId: id,
+        action: { notIn: ["site_permission.request"] } }, select: { action: true } })).map(row => row.action);
+      expect(await closers(late2.decisionId)).toEqual(["approval.expired"]);
+      expect(await closers(newer.decisionId)).toEqual(["approval.rejected"]);
+      // It stays a site question for every reader of the run's gates, and is never offered or claimed.
+      expect((await import("../open-gate")).isPermissionQuestion(unsent)).toBe(true);
+      expect(await answered(unsent.id)).toBe("refused");
+      // The run is stopped: the phone's copy ends with the question.
+      const { id: stopRun } = await db.run.create({ data: { ...data, status: "RUNNING", state: "RUNNING" } });
+      const stopped = (await sp("/request", { ...onPhone, context: { ...context, runId: stopRun } }, pair.ownerHandle)).body.asked;
+      expect(await anchorOf(stopped.phoneApprovalId)).toBe("WAITING_APPROVAL");
+      expect((await request(`/runs/${stopRun}/stop`, "", {})).status).toBe(200);
+      expect(await read(stopped.decisionId)).toMatchObject({ status: "REJECTED" });
+      expect(await closers(stopped.decisionId)).toEqual(["approval.closed_by_stop"]);
+      expect(await anchorOf(stopped.phoneApprovalId)).toBe("CANCELLED");
+      // The computer went away: at its deadline the anchor no longer holds the pipeline; one still open does.
+      const { closeLapsedAnchors } = await import("../../run/anchor-run");
+      const gone = (await sp("/request", onPhone, pair.ownerHandle)).body.asked;
+      const goneRun = (await read(gone.phoneApprovalId)).runId;
+      const lapse = (scope = { tenantId, pipelineId }) => inApp(tx => closeLapsedAnchors(tx, scope));
+      await lapse();
+      expect(await anchorOf(gone.phoneApprovalId)).toBe("WAITING_APPROVAL");
+      const own = await db.run.create({ data: { ...data, status: "WAITING_APPROVAL", state: "NEEDS_APPROVAL", deadline: new Date(Date.now() - 1000) } });
+      await db.run.update({ where: { id: goneRun }, data: { deadline: new Date(Date.now() - 1000) } });
+      await lapse({ tenantId, pipelineId: randomUUID() });
+      await lapse({ tenantId: randomUUID(), pipelineId });
+      expect(await anchorOf(gone.phoneApprovalId)).toBe("WAITING_APPROVAL");
+      await lapse();
+      expect(await anchorOf(gone.phoneApprovalId)).toBe("CANCELLED");
+      expect((await db.run.findUniqueOrThrow({ where: { id: own.id } })).status).toBe("WAITING_APPROVAL"); // a run of the user is not touched
       // Asked several times at once: one question stays open, and at most one phone copy still waits.
       const openNow = () => db.approval.count({ where: { tenantId, runId, type: "INPUT", status: "PENDING" } });
       const waiting = () => db.run.count({ where: { tenantId, id: { startsWith: "pex_" }, status: "WAITING_APPROVAL" } });

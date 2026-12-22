@@ -37,6 +37,19 @@ vi.mock("../../modules/approval/grant-clock", async importOriginal => {
   } };
 });
 
+// Lands a change right after the open INPUT gates were read, before they are used.
+const gates = vi.hoisted(() => ({ afterRead: null as null | (() => Promise<void>) }));
+vi.mock("../../modules/approval/open-gate", async importOriginal => {
+  const real = await importOriginal<typeof import("../../modules/approval/open-gate")>();
+  return { ...real, openInputGateIds: async (...args: Parameters<typeof real.openInputGateIds>) => {
+    const ids = await real.openInputGateIds(...args);
+    const hook = gates.afterRead;
+    gates.afterRead = null;
+    await hook?.();
+    return ids;
+  } };
+});
+
 const d = hasTestDb ? describe : describe.skip;
 type Handler = (req: unknown, res: unknown, next: (e?: unknown) => void) => Promise<void> | void;
 type RunStatus = Prisma.RunUpdateInput["status"];
@@ -290,6 +303,97 @@ d("n8n permits with parallel approvals (real Postgres)", () => {
       db.approval.create({ data: { runId: run.runId, tenantId: seed.tenantId, type, status, description: "gate" } });
     return { ...run, id, claim, gate };
   }
+
+  it("ONY-06 e: an open site permission question is no other gate; a real one beside it is", async () => {
+    const run = await startRun();
+    const a = await request(run, "wf-site");
+    await db.approval.create({ data: { runId: run.runId, tenantId: seed.tenantId, type: "INPUT", status: "PENDING", description: "Site permission",
+      metadata: { toolName: "browser.read", scopedPermissionQuestion: {} } } });
+    await db.approval.update({ where: { id: a }, data: { status: "APPROVED", decidedBy: userId, decidedAt: new Date() } });
+    await setRun(run.runId, "WAITING_APPROVAL", "NEEDS_APPROVAL");
+    const claim = async () => {
+      const row = await approval(a);
+      const conn = await db.externalConnection.findUniqueOrThrow({ where: { id: connId } });
+      return runWithTenant(seed.tenantId, () => mod.claimN8nPermit(row as never, { tenantId: seed.tenantId, userId }, seed.companyId, conn as never,
+        mod.reviewFor(row, userId) as never));
+    };
+    await expect(claim()).rejects.toThrow("Control no longer available");
+    expect((await approval(a)).consumedAt).toBeNull();
+    await db.approval.create({ data: { runId: run.runId, tenantId: seed.tenantId, type: "SPEND", status: "PENDING", description: "Synthetic" } });
+    await claim();
+    expect((await approval(a)).consumedAt).not.toBeNull();
+  });
+
+  it("ONY-06 e: an open question of an agent (INPUT) and a gate that opens during the claim still count", async () => {
+    const claim = async (id: string) => {
+      const row = await approval(id);
+      const conn = await db.externalConnection.findUniqueOrThrow({ where: { id: connId } });
+      return runWithTenant(seed.tenantId, () => mod.claimN8nPermit(row as never, { tenantId: seed.tenantId, userId }, seed.companyId, conn as never,
+        mod.reviewFor(row, userId) as never));
+    };
+    const gate = (runId: string, type: "INPUT" | "SPEND") => db.approval.create({ data: { runId, tenantId: seed.tenantId, type, status: "PENDING",
+      description: "Synthetic", metadata: { toolName: "ask_user" } } });
+    const waiting = async () => {
+      const run = await startRun();
+      const id = await request(run, "wf-" + randomUUID());
+      await db.approval.update({ where: { id }, data: { status: "APPROVED", decidedBy: userId, decidedAt: new Date() } });
+      await setRun(run.runId, "WAITING_APPROVAL", "NEEDS_APPROVAL");
+      return { runId: run.runId, id };
+    };
+    const asked = await waiting();
+    await gate(asked.runId, "INPUT");
+    await claim(asked.id);
+    expect((await approval(asked.id)).consumedAt).not.toBeNull();
+    // RUNNING when the claim starts; a parallel call opens a SPEND gate after the consuming write.
+    const late = await waiting();
+    await setRun(late.runId, "RUNNING", "RUNNING");
+    m.afterWrite = async () => {
+      await gate(late.runId, "SPEND");
+      await setRun(late.runId, "WAITING_APPROVAL", "NEEDS_APPROVAL");
+    };
+    m.beforeClaim = async () => {};
+    await claim(late.id);
+    expect((await approval(late.id)).consumedAt).not.toBeNull();
+    // An agent's question that opens between the read and the claim, one after the consuming write, and one between the
+    // second read and the check that follows it.
+    for (const when of ["between", "after", "check"] as const) {
+      const run = await waiting();
+      await setRun(run.runId, "RUNNING", "RUNNING");
+      const opens = async () => {
+        await gate(run.runId, "INPUT");
+        await setRun(run.runId, "WAITING_APPROVAL", "NEEDS_APPROVAL");
+      };
+      if (when === "between") gates.afterRead = opens;
+      else {
+        m.beforeClaim = async () => {};
+        m.afterWrite = when === "after" ? opens : async () => { gates.afterRead = opens; };
+      }
+      await claim(run.id);
+      expect((await approval(run.id)).consumedAt).not.toBeNull();
+    }
+    // A site question that opens there is still no gate.
+    const site = await waiting();
+    gates.afterRead = async () => {
+      await db.approval.create({ data: { runId: site.runId, tenantId: seed.tenantId, type: "INPUT", status: "PENDING", description: "Site permission",
+        metadata: { toolName: "browser.read", scopedPermissionQuestion: {} } } });
+    };
+    await expect(claim(site.id)).rejects.toThrow("Control no longer available");
+    expect((await approval(site.id)).consumedAt).toBeNull();
+    // Nor when it opens at the check after the write: the second try finds no gate, and the write is rolled back.
+    const lateSite = await waiting();
+    await setRun(lateSite.runId, "RUNNING", "RUNNING");
+    m.beforeClaim = async () => {};
+    m.afterWrite = async () => {
+      gates.afterRead = async () => {
+        await db.approval.create({ data: { runId: lateSite.runId, tenantId: seed.tenantId, type: "INPUT", status: "PENDING", description: "Site permission",
+          metadata: { toolName: "browser.read", scopedPermissionQuestion: {} } } });
+        await setRun(lateSite.runId, "WAITING_APPROVAL", "NEEDS_APPROVAL");
+      };
+    };
+    await expect(claim(lateSite.id)).rejects.toThrow("Control no longer available");
+    expect(gates.afterRead).toBeNull();
+    expect((await approval(lateSite.id)).consumedAt).toBeNull();
+  });
 
   it("claims once while waiting on another gate, even when raced", async () => {
     const a = await approvedAlone();
