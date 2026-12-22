@@ -1,5 +1,6 @@
 import { memberCompany } from "../../lib/company-scope";
-import { assertModelChange } from "../company/model-authority";
+import { assertModelChange, modelAuthorityEnabled } from "../company/model-authority";
+import { lockAgentHistory } from "../agent/version-control";
 /**
  * A/B Test Router — Agent prompt/config variant testing
  *
@@ -9,7 +10,7 @@ import { assertModelChange } from "../company/model-authority";
 
 import { Router } from "express";
 import { authMiddleware } from "../../middleware/auth";
-import { prisma } from "../../lib/db";
+import { prisma, tenantTx } from "../../lib/db";
 import { AppError } from "../../middleware/error";
 import { z } from "zod";
 
@@ -371,66 +372,72 @@ abTestRouter.post("/:id/promote-winner", async (req, res, next) => {
     // reversible from the Agent → Versions surface. Auto-increment
     // the version number per the AgentVersion unique constraint
     // (agentId + version).
-    const agent = await prisma.agent.findUnique({ where: { id: test.agentId } });
-    if (!agent) throw new AppError(404, "Agent for test no longer exists");
+    const tenantId = req.auth!.tenantId;
+    const { updatedAgent, nextVersion } = await tenantTx(async (tx) => {
+      await lockAgentHistory(tx, test.agentId, tenantId);
+      const agent = await tx.agent.findFirst({ where: { id: test.agentId, company: { tenantId } } });
+      if (!agent) throw new AppError(404, "Agent for test no longer exists");
 
-    // MAL-08: the variant's model goes on the agent, so it is judged like any other choice, before the first write.
-    const promoted = (winner.config ?? {}) as Record<string, unknown>;
-    await assertModelChange({
-      tenantId: req.auth!.tenantId, companyId: agent.companyId, role: req.auth!.role,
-      before: agent, after: { model: promoted.model },
-    });
+      // MAL-08: the variant's model goes on the agent, so it is judged like any other choice, before the first write.
+      const promoted = (winner.config ?? {}) as Record<string, unknown>;
+      await assertModelChange({
+        tenantId: req.auth!.tenantId, companyId: agent.companyId, role: req.auth!.role,
+        before: agent, after: { model: promoted.model },
+      });
 
-    const lastVersion = await prisma.agentVersion.findFirst({
-      where: { agentId: test.agentId },
-      orderBy: { version: "desc" },
-      select: { version: true },
-    });
-    const nextVersion = (lastVersion?.version ?? 0) + 1;
+      const lastVersion = await tx.agentVersion.findFirst({
+        where: { agentId: test.agentId, agent: { company: { tenantId } } },
+        orderBy: { version: "desc" },
+        select: { version: true },
+      });
+      const nextVersion = (lastVersion?.version ?? 0) + 1;
 
-    await prisma.agentVersion.create({
-      data: {
-        agentId: test.agentId,
-        version: nextVersion,
-        label: `Pre-promotion snapshot from A/B test "${test.name}"`,
-        snapshot: {
-          systemPrompt: agent.systemPrompt,
-          model: agent.model,
-          tools: agent.tools,
-        } as any,
-        changeSummary: `Auto-snapshot before promoting variant ${winner.name}`,
-        createdBy: req.auth!.userId,
-      },
-    });
-
-    // Apply the winning config. `config` is a JSON blob that mirrors
-    // the agent's mutable fields; we only update the fields we know
-    // about so a future variant payload that adds a new key doesn't
-    // accidentally clobber the agent.
-    const cfg = winner.config as Record<string, unknown>;
-    const updates: { systemPrompt?: string; model?: string } = {};
-    if (typeof cfg.systemPrompt === "string") updates.systemPrompt = cfg.systemPrompt;
-    if (typeof cfg.model === "string") updates.model = cfg.model;
-
-    const updatedAgent = await prisma.agent.update({
-      where: { id: test.agentId },
-      data: updates,
-    });
-
-    await prisma.activityLog.create({
-      data: {
-        tenantId: req.auth!.tenantId,
-        actor: req.auth!.userId,
-        action: "ab_test.promote_winner",
-        resource: "agent",
-        resourceId: test.agentId,
-        details: {
-          testId: test.id,
-          variantId: winner.id,
-          variantName: winner.name,
-          snapshotVersion: nextVersion,
+      await tx.agentVersion.create({
+        data: {
+          agentId: test.agentId,
+          version: nextVersion,
+          label: `Pre-promotion snapshot from A/B test "${test.name}"`,
+          snapshot: {
+            systemPrompt: agent.systemPrompt,
+            model: agent.model,
+            tools: agent.tools,
+          } as any,
+          changeSummary: `Auto-snapshot before promoting variant ${winner.name}`,
+          createdBy: req.auth!.userId,
         },
-      },
+      });
+
+      // Apply the winning config. `config` is a JSON blob that mirrors
+      // the agent's mutable fields; we only update the fields we know
+      // about so a future variant payload that adds a new key doesn't
+      // accidentally clobber the agent.
+      const cfg = winner.config as Record<string, unknown>;
+      const updates: { systemPrompt?: string; model?: string } = {};
+      if (typeof cfg.systemPrompt === "string") updates.systemPrompt = cfg.systemPrompt;
+      if (typeof cfg.model === "string") updates.model = cfg.model;
+
+      const updatedAgent = await tx.agent.update({
+        where: { id: test.agentId, company: { tenantId } },
+        data: updates,
+      });
+
+      await tx.activityLog.create({
+        data: {
+          tenantId: req.auth!.tenantId,
+          actor: req.auth!.userId,
+          action: "ab_test.promote_winner",
+          resource: "agent",
+          resourceId: test.agentId,
+          details: {
+            testId: test.id,
+            variantId: winner.id,
+            variantName: winner.name,
+            snapshotVersion: nextVersion,
+            ...(modelAuthorityEnabled() && updatedAgent.model !== agent.model ? { model: { from: agent.model, to: updatedAgent.model } } : {}),
+          },
+        },
+      });
+      return { updatedAgent, nextVersion };
     });
 
     res.json({

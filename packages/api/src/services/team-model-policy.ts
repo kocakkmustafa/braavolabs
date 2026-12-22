@@ -5,7 +5,7 @@ import { prisma } from "../lib/db";
 import { withRunRequester } from "../lib/member-key-scope";
 import { currentTenantId, runWithTenant } from "../lib/tenant-context";
 import type { AIClientConfig } from "./ai-client";
-import { assertReasoningEffortSupported, type ReasoningEffort } from "./reasoning-effort";
+import { assertReasoningEffortSupported, supportedReasoningEfforts, type ReasoningEffort } from "./reasoning-effort";
 
 const levels = ["low", "medium", "high"] as const;
 const id = z.string().min(1).refine(value => value === value.trim());
@@ -51,7 +51,9 @@ export function teamModelBounds(tenantId: string, companyId: string):
   const matches = rules.filter(rule => rule.tenantId === tenantId && rule.companyId === companyId);
   if (matches.length !== 1) return { allows: () => false };
   const [rule] = matches;
-  return { allows: config => ruleAllows(rule, config), maxEffort: rule.maxEffort };
+  // Under a ceiling the dispatch always sends a level, also when none is set: a model without it would be refused there.
+  return { allows: config => ruleAllows(rule, config) && (!rule.maxEffort || supportedReasoningEfforts(config).includes(rule.maxEffort)),
+    maxEffort: rule.maxEffort };
 }
 
 /** An arbitrary proxy cannot attest the identity of a catalog model. */

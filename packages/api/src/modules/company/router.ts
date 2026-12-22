@@ -695,7 +695,11 @@ const agentUpdateSchema = z.object({
   modelModeConfig: z.unknown().optional(),
 });
 // MAL-08: exists only while AGENT_MODEL_AUTHORITY is on, so with it off the body parses exactly as before. null = the model's default.
-const agentEffortField = { reasoningEffort: z.enum(REASONING_EFFORTS).nullable().optional() };
+const agentEffortField = {
+  reasoningEffort: z.enum(REASONING_EFFORTS).nullable().optional(),
+  /** What the person saw: another stored model or level answers 409 AGENT_CHANGED. */
+  expected: z.object({ model: z.string().optional(), reasoningEffort: z.enum(REASONING_EFFORTS).nullable().optional() }).strict().optional(),
+};
 
 companyRouter.post("/:id/agents", async (req, res, next) => {
   try {
@@ -867,7 +871,8 @@ companyRouter.post("/:id/agents/compose", agentComposeLimiter, (_req, res) => {
 // PATCH /api/v1/companies/:companyId/agents/:agentId — update agent
 companyRouter.patch("/:companyId/agents/:agentId", async (req, res, next) => {
   try {
-    const { modelMode, modelModeConfig, ...updateData }: z.infer<typeof agentUpdateSchema> & { reasoningEffort?: ReasoningEffort | null } =
+    const { modelMode, modelModeConfig, expected, ...updateData }: z.infer<typeof agentUpdateSchema>
+      & { reasoningEffort?: ReasoningEffort | null; expected?: { model?: string; reasoningEffort?: ReasoningEffort | null } } =
       (modelAuthorityEnabled() ? agentUpdateSchema.extend(agentEffortField) : agentUpdateSchema).parse(req.body);
     const { agent: updated } = await updateAgentWithHistory({
       tenantId: req.auth!.tenantId,
@@ -877,6 +882,7 @@ companyRouter.patch("/:companyId/agents/:agentId", async (req, res, next) => {
       data: { ...updateData, tools: updateData.tools as any, ...agentModeFields({ modelMode, modelModeConfig }) },
       kind: "update",
       toolActor: { role: req.auth!.role },
+      expected,
     });
 
     res.json(updated);

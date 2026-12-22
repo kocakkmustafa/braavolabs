@@ -6,7 +6,7 @@
  * policy, reservation): those still decide every dispatch, whatever is stored on the agent.
  */
 import { AppError } from "../../middleware/error";
-import { prisma } from "../../lib/db";
+import { prisma, tenantTx } from "../../lib/db";
 import { roleCan, type AppRole } from "../../lib/rbac";
 import { requireMemberCompany } from "../../lib/company-scope";
 import {
@@ -15,6 +15,7 @@ import {
 import { buildTenantProviderChain, listTenantProviderLinks, type ProviderChainLink } from "../../services/provider-chain";
 import { REASONING_EFFORTS, supportedReasoningEfforts, type ReasoningEffort } from "../../services/reasoning-effort";
 import { teamModelBounds } from "../../services/team-model-policy";
+import { tenantBudgetSet } from "../../lib/provider-authority";
 import { listPrice, routeOf } from "../spend-cap/route-policy";
 import { SPEND_STOPPED, SPEND_STOPPED_STATUS } from "../spend-cap/spend-stop";
 import { BUDGET_CONFIG_KEY, computeBudgetStatus, parseMonthlyBudget, type BudgetStatus } from "./budget";
@@ -58,10 +59,13 @@ export async function loadModelAuthority(
   input: { tenantId: string; companyId: string; role: string }, now: Date = new Date(),
 ): Promise<ModelAuthorityView> {
   const { tenantId, companyId } = input;
-  const [company, chain, monthCostUsd] = await Promise.all([
+  const [company, chain, monthCostUsd, tenantBudget] = await Promise.all([
     prisma.company.findFirst({ where: { id: companyId, tenantId }, select: { config: true } }),
     buildTenantProviderChain(tenantId),
     companyMonthCostUsd(tenantId, companyId, now),
+    // As at the call: an unknown price is refused only while the customer has set a budget; unreadable counts as set.
+    process.env.PROVIDER_SPEND_CAP === "true"
+      ? tenantTx(tx => tenantBudgetSet(tx, tenantId)).catch(() => true) : null,
   ]);
   if (!company) throw new AppError(404, "Company not found");
   const head: ProviderChainLink | undefined = chain[0];
@@ -71,6 +75,7 @@ export async function loadModelAuthority(
   // A company without a paid run this month has spent nothing; a limit of 0 means paid calls are off, never unlimited.
   const budget = computeBudgetStatus(parseMonthlyBudget(company.config), Number(monthCostUsd ?? 0));
   const unreadable = budgetUnreadable(company.config);
+  const priceNeeded = tenantBudget !== null && (tenantBudget || unreadable || budget.limitUsd !== null);
   const bounds = teamModelBounds(tenantId, companyId);
 
   const limitRefusal = unreadable ? "budget-unreadable" as const
@@ -82,7 +87,7 @@ export async function loadModelAuthority(
     if (!isSafeModelName(model) || !isModelCompatibleWithProvider(usable.provider, model)) return "not-served";
     if (!policyAllows({ ...usable.config, model })) return "policy";
     if (local) return null;
-    if (process.env.PROVIDER_SPEND_CAP === "true" && listPrice(model) === null) return "no-price";
+    if (priceNeeded && listPrice(model) === null) return "no-price";
     return limitRefusal;
   };
   const runsOn = (model: string) => usable ? resolveModelForProvider(usable.provider, model, usable.config.model) : null;
@@ -116,34 +121,50 @@ function refuse(reason: ModelRefusal, companyId: string): never {
   throw new AppError(422, "This model cannot be used in this company", { reason }, "MODEL_NOT_AVAILABLE");
 }
 
-type ModelFields = { model?: unknown; modelModeConfig?: unknown; reasoningEffort?: unknown };
+type ModelFields = { model?: unknown; modelMode?: unknown; modelModeConfig?: unknown; reasoningEffort?: unknown };
 
-/** Every model id a stored or requested agent names: its own and those of its model mode. */
-function namedModels(fields: ModelFields): string[] {
-  const config = record(fields.modelModeConfig) ? fields.modelModeConfig : {};
-  return [fields.model, config.cheapModel, ...(Array.isArray(config.compareModels) ? config.compareModels : [])]
+/** The model ids a stored or requested model mode names, next to the agent's own model. */
+function modeModels(value: unknown): string[] {
+  const config = record(value) ? value : {};
+  return [config.cheapModel, ...(Array.isArray(config.compareModels) ? config.compareModels : [])]
     .filter((m): m is string => typeof m === "string");
 }
 
 /**
+ * The models a write brings into use. The main model and the mode list are compared each with itself: an id that only
+ * stood in the list was perhaps stored before the switch and never judged. Turning a mode on brings its whole list in.
+ */
+function addedModels(before: ModelFields | null, after: ModelFields): string[] {
+  const added = typeof after.model === "string" && after.model !== before?.model ? [after.model] : [];
+  const modeOn = after.modelMode !== undefined && after.modelMode !== (before?.modelMode ?? null) && after.modelMode !== "DIRECT";
+  const list = modeModels(after.modelModeConfig === undefined ? before?.modelModeConfig : after.modelModeConfig);
+  const had = new Set(modeOn ? [] : modeModels(before?.modelModeConfig));
+  return [...new Set([...added, ...list.filter(model => !had.has(model))])];
+}
+
+/** The write may bring a model or a level in, so the authority is worth loading before a transaction is opened. */
+export const touchesModel = (after: ModelFields): boolean =>
+  modelAuthorityEnabled() && [after.model, after.modelMode, after.modelModeConfig, after.reasoningEffort].some(v => v !== undefined);
+
+/**
  * Refuses a write that puts a NEW model on an agent when the role, the tenant's provider, the team policy or the
  * company limit does not allow it. A model the agent already has passes (an edit of the prompt sends it back), and so
- * does taking one away. Call it before the first write; `before` must be the locked row.
+ * does taking one away. Call it before the first write; `before` must be the locked row. `authority` loaded before the
+ * transaction keeps the check from waiting for a second connection while the row is locked.
  */
 export async function assertModelChange(input: {
   tenantId: string; companyId: string; role: string; before: ModelFields | null; after: ModelFields;
+  authority?: ModelAuthorityView;
 }): Promise<void> {
   if (!modelAuthorityEnabled()) return;
-  const had = new Set(input.before ? namedModels(input.before) : []);
-  // Within the row, a model of the mode list may become the main model and the reverse: it was already accepted there.
-  const added = [...new Set(namedModels(input.after))].filter(model => !had.has(model));
+  const added = addedModels(input.before, input.after);
   const effort = input.after.reasoningEffort;
   const newEffort = effort !== undefined && effort !== (input.before?.reasoningEffort ?? null);
   if (added.length === 0 && !newEffort) return;
   if (!roleCan(input.role as AppRole, "agent:model")) {
     throw new AppError(403, "Changing the model of an agent needs an administrator", undefined, "MODEL_CHANGE_FORBIDDEN");
   }
-  const authority = await loadModelAuthority(input);
+  const authority = input.authority ?? await loadModelAuthority(input);
   for (const model of added) {
     const reason = authority.refusal(model);
     if (reason !== null) refuse(reason, input.companyId);
@@ -192,14 +213,15 @@ type AskActor = { tenantId: string; userId: string; role: string };
 /**
  * Ask is a question of the tenant, not of a run. When it names a company, that company's membership and limit bind it.
  * `provider` is the explicitly chosen one; without it the answer may come from any provider of the tenant, so it passes
- * a reached limit only when all of them are local (a local default hides every cloud provider, provider-chain.ts).
+ * a reached limit only when all of them are local.
  */
 export async function assertAskAllowed(actor: AskActor, companyId: string | undefined, provider?: string): Promise<void> {
   if (!modelAuthorityEnabled() || companyId === undefined) return;
   await requireMemberCompany(companyId, actor);
   const authority = await loadModelAuthority({ tenantId: actor.tenantId, companyId, role: actor.role });
-  const local = provider === undefined ? authority.source === "local" : LOCAL_PROVIDERS.has(provider as AIProviderType);
-  if (!local && authority.limitRefusal) refuse(authority.limitRefusal, companyId);
+  if (!authority.limitRefusal) return;
+  const used = provider === undefined ? (await listTenantProviderLinks(actor.tenantId)).map(link => link.provider) : [provider as AIProviderType];
+  if (used.length === 0 || used.some(p => !LOCAL_PROVIDERS.has(p))) refuse(authority.limitRefusal, companyId);
 }
 
 /** The Ask choices of one company: the tenant's list, each with why it cannot be used now. */

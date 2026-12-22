@@ -8,17 +8,19 @@ A write that puts a NEW model on an agent passes only when all of this holds, in
 1. **Role**: `agent:model` in `lib/rbac.ts` (ADMIN and up, the bar of the limits and the provider settings). Otherwise `403 MODEL_CHANGE_FORBIDDEN`.
 2. **Provider**: the tenant has its own provider and that provider serves the id. Agents run on the head of the tenant's chain; an id of another provider would silently be replaced at run time, so it is not accepted. Platform keys are never a route.
 3. **Team policy**: `TEAM_MODEL_POLICIES`, read the way the dispatch reads it. An unreadable policy, or a tenant with a policy but no rule for the company, allows nothing.
-4. **Price**: only while `PROVIDER_SPEND_CAP` is on, since every call of an unpriced model would be refused then.
+4. **Price**: only while `PROVIDER_SPEND_CAP` is on and the customer has set a budget, since a call of an unpriced model would be refused then.
 5. **Company limit**: a reached limit, or a limit of 0 (paid calls off), answers `402 SPEND_STOPPED` with `details.scope = "company"` and `raiseCompanyId`, the same answer as a refused call, so a client can offer raise-or-end. A stored limit that cannot be read is not "no limit". Local models have no limit.
 
 2 to 4 and the unreadable limit answer `422 MODEL_NOT_AVAILABLE` with `details.reason` (`no-provider`, `not-served`, `policy`, `no-price`, `budget-unreadable`, `effort`). A refusal writes nothing: no version, no change, no audit row. An accepted change names the old and the new model in `activity_log`.
 
-A model the agent already has passes, so an edit of the prompt that sends it back keeps working for members. Taking a model away passes too.
+A model the agent already has passes, so an edit of the prompt that sends it back keeps working for members. Taking a model away passes too. The main model and the models of the mode are compared each with itself, and turning a mode on judges its whole list: an id stored before the switch is never taken into use unjudged.
+
+The PATCH takes `expected: { model, reasoningEffort }`, what the person saw. Another stored model or level answers `409 AGENT_CHANGED` and writes nothing.
 
 ## Effort
 `agents.reasoning_effort` (`low`, `medium`, `high`, NULL = the model's default) is set with `reasoningEffort` in the same PATCH, by the same role. A level is accepted only when the model the agent will run on has it (`services/reasoning-effort.ts`), up to the `maxEffort` of the team policy, and not while the company limit is reached; otherwise `422` with reason `effort`, or the limit's own answer. NULL is always accepted from the role.
 
-At run time it is a preference, not an order: every attempt sends it only to a model that has the level, so a changed provider or a failover runs at that model's default instead of failing. The team ceiling still lowers it per attempt. It applies to pipeline steps, managers and workers. Versions keep it, a rollback restores it under the same check (an older version without it leaves it alone), and an ordered review signs it when one is set. A template does not carry it.
+At run time it is a preference, not an order: every attempt sends it only to a model that has the level, so a changed provider or a failover runs at that model's default instead of failing. The team ceiling still lowers it per attempt, and without a level the ceiling itself is sent; so under a ceiling a model without that level is not offered (reason `policy`), because the dispatch would refuse it. It applies to pipeline steps, managers and workers. Versions keep it, a rollback restores it under the same check (an older version without it leaves it alone), and an ordered review signs it when one is set. A template does not carry it.
 
 ## Every way to an agent's model
 `PATCH /companies/:companyId/agents/:agentId`, the edit in words, `POST /companies/:id/agents` (models named in the model mode), `POST /agents/:id/rollback` and `POST /ab-tests/:id/promote-winner`. The models of the model mode (`cheapModel`, `compareModels`) are choices like the main one.

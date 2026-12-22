@@ -166,6 +166,10 @@ describe.skipIf(!hasTestDb)("MAL-08 model of an agent: role, provider, policy an
     vi.stubEnv("TEAM_MODEL_POLICIES", JSON.stringify([rule]));
     expect(await setModel(admin, B)).toMatchObject({ status: 422, body: { details: { reason: "policy" } } });
     expect((await options()).body.options).toEqual(expect.arrayContaining([{ model: A, refusal: null, reasoningEfforts: [] }, { model: B, refusal: "policy", reasoningEfforts: [] }]));
+    // Under a ceiling the dispatch sends a level; this model has none, so it would be refused there and is not offered here.
+    vi.stubEnv("TEAM_MODEL_POLICIES", JSON.stringify([{ ...rule, maxEffort: "low" }]));
+    expect(await setModel(admin, A)).toMatchObject({ status: 422, body: { details: { reason: "policy" } } });
+    vi.stubEnv("TEAM_MODEL_POLICIES", JSON.stringify([rule]));
     expect((await setModel(admin, A)).status).toBe(200);
     vi.stubEnv("TEAM_MODEL_POLICIES", "not json");
     expect(await setModel(admin, B)).toMatchObject({ status: 422, body: { details: { reason: "policy" } } });
@@ -173,11 +177,33 @@ describe.skipIf(!hasTestDb)("MAL-08 model of an agent: role, provider, policy an
     expect(await setModel(admin, B)).toMatchObject({ status: 422, body: { details: { reason: "policy" } } });
   });
 
-  it("with the spend cap on, a model without a known price cannot be chosen", async () => {
+  it("with the spend cap on and a budget set, a model without a known price cannot be chosen", async () => {
     vi.stubEnv("PROVIDER_SPEND_CAP", "true");
-    expect(await setModel(admin, "claude-unpriced-model")).toMatchObject({ status: 422, body: { details: { reason: "no-price" } } });
-    vi.stubEnv("PROVIDER_SPEND_CAP", undefined);
     expect((await setModel(admin, "claude-unpriced-model")).status).toBe(200);
+    await limit(10);
+    expect(await setModel(admin, "claude-unpriced-other")).toMatchObject({ status: 422, body: { details: { reason: "no-price" } } });
+    vi.stubEnv("PROVIDER_SPEND_CAP", undefined);
+    expect((await setModel(admin, "claude-unpriced-other")).status).toBe(200);
+  });
+
+  it("a model that only stood in the mode list before the switch is judged when it comes into use", async () => {
+    await db.agent.update({ where: { id: agentId }, data: { modelMode: "DIRECT", modelModeConfig: { compareModels: [A, B] } } });
+    expect((await setModel(member, A)).status).toBe(403);
+    expect((await call("PATCH", agentPath(), member, { modelMode: "COMPARE" })).status).toBe(403);
+    expect((await call("PATCH", agentPath(), member, { modelMode: "DIRECT", name: "same" })).status).toBe(200);
+    await limit(0);
+    expect((await setModel(admin, A)).status).toBe(402);
+    expect((await call("PATCH", agentPath(), admin, { modelMode: "COMPARE" })).status).toBe(402);
+    expect(await stored()).toBe(OLD);
+  });
+
+  it("a change approved against another model or level is refused as a conflict and writes nothing", async () => {
+    const change = (expected: unknown) => call("PATCH", agentPath(), admin, { model: A, expected });
+    expect(await change({ model: B })).toMatchObject({ status: 409, body: { code: "AGENT_CHANGED" } });
+    expect(await change({ model: OLD, reasoningEffort: "low" })).toMatchObject({ status: 409 });
+    expect([await stored(), await versions()]).toEqual([OLD, 0]);
+    expect((await change({ model: OLD, reasoningEffort: null })).status).toBe(200);
+    expect(await stored()).toBe(A);
   });
 
   it("the side doors are the same door: model mode, edit in words, new agent, rollback and test winner", async () => {
@@ -193,6 +219,8 @@ describe.skipIf(!hasTestDb)("MAL-08 model of an agent: role, provider, policy an
     expect(await stored()).toBe(A);
     expect((await call("POST", `/agents/${agentId}/rollback`, admin, { targetVersion: 1 })).status).toBe(200);
     expect(await stored()).toBe(OLD);
+    const audit = (action: string) => db.activityLog.findFirstOrThrow({ where: { tenantId: seed.tenantId, resourceId: agentId, action } });
+    expect((await audit("agent_version.rollback")).details).toMatchObject({ model: { from: A, to: OLD } });
 
     const test = await db.abTest.create({
       data: {
@@ -206,6 +234,7 @@ describe.skipIf(!hasTestDb)("MAL-08 model of an agent: role, provider, policy an
     expect([await stored(), await versions()]).toEqual([OLD, before]);
     expect((await call("POST", `/ab-tests/${test.id}/promote-winner`, admin)).status).toBe(200);
     expect(await stored()).toBe(B);
+    expect((await audit("ab_test.promote_winner")).details).toMatchObject({ model: { from: OLD, to: B } });
   });
 
   describe("Ask for one company", () => {
@@ -229,6 +258,16 @@ describe.skipIf(!hasTestDb)("MAL-08 model of an agent: role, provider, policy an
       const { body } = await choices();
       expect(body).toMatchObject({ selectionContract: "exact-single-v1", companyId: seed.companyId });
       expect(Object.fromEntries(body.selections.map((s: any) => [s.provider, s.refusal]))).toEqual({ ANTHROPIC: "budget", OLLAMA: null });
+    });
+
+    it("a cloud provider behind a local head still counts as paid", async () => {
+      // The default row is a cloud one without a key, so the chain starts at the local model; the third may still answer.
+      await db.userAIConfig.updateMany({ where: { tenantId: seed.tenantId }, data: { encryptedApiKey: null } });
+      await provider("OLLAMA", "gemma3:4b", { encryptedApiKey: null, baseUrl: "http://localhost:11434/v1", isDefault: false, fallbackOrder: 1 });
+      await provider("OPENAI", "gpt-4o", { isDefault: false, fallbackOrder: 2 });
+      await limit(0);
+      expect((await automatic(member, seed.companyId)).status).toBe(402);
+      expect(ask.automatic).not.toHaveBeenCalled();
     });
 
     it("only a member of the company may ask for it", async () => {

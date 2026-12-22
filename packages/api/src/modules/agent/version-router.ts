@@ -147,7 +147,7 @@ agentVersionRouter.post("/:id/rollback", async (req, res, next) => {
         data: {
           tenantId: req.auth!.tenantId, actor: req.auth!.userId,
           action: "agent_version.rollback", resource: "agent", resourceId: req.params.id,
-          details: { targetVersion, newVersion: rolledBack.version.version, ...(rolledBack.droppedTools.length > 0 ? { droppedTools: rolledBack.droppedTools } : {}) },
+          details: { targetVersion, newVersion: rolledBack.version.version, ...(rolledBack.modelChange ? { model: rolledBack.modelChange } : {}), ...(rolledBack.droppedTools.length > 0 ? { droppedTools: rolledBack.droppedTools } : {}) },
         },
       });
       return { ...rolledBack, targetVersion };

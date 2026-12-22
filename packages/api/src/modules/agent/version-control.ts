@@ -155,6 +155,7 @@ export async function rollbackToVersion(
     });
   const restoredTools = restored?.accepted;
   const droppedTools = restored?.dropped ?? [];
+  let previousModel: string | undefined;
 
   // MAL-08: a rollback may bring back a model the actor could not choose today; it is judged like a new choice.
   if (modelAuthorityEnabled()) {
@@ -163,6 +164,7 @@ export async function rollbackToVersion(
       select: { companyId: true, model: true, modelModeConfig: true, reasoningEffort: true },
     });
     if (!current) throw new AppError(404, "Agent not found");
+    previousModel = current.model;
     await assertModelChange({
       tenantId: toolActor.tenantId, companyId: current.companyId, role: toolActor.role,
       before: current, after: { model: snap.model, reasoningEffort: snap.reasoningEffort },
@@ -197,5 +199,6 @@ export async function rollbackToVersion(
     "Agent rolled back",
   );
 
-  return { agent: updated, version: rollbackVersion, droppedTools };
+  const modelChange = previousModel !== undefined && previousModel !== updated.model ? { from: previousModel, to: updated.model } : undefined;
+  return { agent: updated, version: rollbackVersion, droppedTools, modelChange };
 }
