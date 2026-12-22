@@ -13,6 +13,7 @@ import type { AddressInfo } from "node:net";
 import express from "express";
 import type { PrismaClient } from "@prisma/client";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { planHash } from "../../services/run-consent";
 import { acquireRealQueueLock, bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant, type Seed } from "./db-harness";
 
 bindEnvToTestDb();
@@ -77,6 +78,7 @@ describe.skipIf(!hasTestDb || !redisUrl)("EKP-03: whole path with the switches o
     const app = express().use(express.json())
       .use("/member-provider-keys", (await import("../../modules/settings/member-provider-keys-router")).memberProviderKeysRouter)
       .use("/pipelines", (await import("../../modules/pipeline/router")).pipelineRouter)
+      .use("/approvals", (await import("../../modules/approval/router")).approvalRouter)
       .use("/runs", (await import("../../modules/run/router")).runRouter)
       .use(errorHandler);
     server = app.listen(0, "127.0.0.1");
@@ -118,6 +120,12 @@ describe.skipIf(!hasTestDb || !redisUrl)("EKP-03: whole path with the switches o
   };
   const holds = async (runId: string) => (await db.spendHold.findMany({ where: { tenantId: seed.tenantId, runId }, orderBy: { createdAt: "asc" } }))
     .map(h => [h.keySource, h.state]);
+  /** Consent and payer as they stand on the run. */
+  const money = async (runId: string) => {
+    const r = await db.run.findFirstOrThrow({ where: { id: runId, tenantId: seed.tenantId } });
+    return [r.ownerConsentUserId, r.ownerConsentPlanHash, r.memberPayerUserId, r.memberPayerProvider];
+  };
+  const hash = async () => planHash((await db.pipeline.findFirstOrThrow({ where: { id: seed.pipelineId } })).steps);
   const bound = (runId: string) => db.activityLog.count({ where: { tenantId: seed.tenantId, action: "run.member_key.bound", resourceId: runId } });
   const sources = async (runId: string) => (await call(alice, "GET", `/runs/${runId}`)).body.costAttribution?.sources;
 
@@ -127,6 +135,8 @@ describe.skipIf(!hasTestDb || !redisUrl)("EKP-03: whole path with the switches o
     await ends(runId, "COMPLETED");
     expect(wire).toEqual([keys.alice]);
     expect(await holds(runId)).toEqual([["member", "settled"]]);
+    expect(await money(runId)).toEqual([alice, await hash(), alice, "DEEPSEEK"]);
+    expect(JSON.stringify((await call(alice, "GET", `/runs/${runId}`)).body)).not.toMatch(/ownerConsent|memberPayer/);
     expect(await sources(runId)).toEqual([{ model: "deepseek-chat", keySource: "member", payer: "member" }]);
     const everything = JSON.stringify([logged,
       await db.activityLog.findMany({ where: { tenantId: seed.tenantId } }),
@@ -145,13 +155,104 @@ describe.skipIf(!hasTestDb || !redisUrl)("EKP-03: whole path with the switches o
     expect((await call(admin, "POST", `/runs/${runId}/retry`)).status).toBe(200);
     await ends(runId, "FAILED");
     expect(wire).toEqual([keys.company]); // Alice's key was never released
-    expect(await holds(runId)).toEqual([["tenant", "cancelled"], ["member", "cancelled"]]);
+    expect(await money(runId)).toEqual([null, null, null, null]);
+    expect(await holds(runId)).toEqual([["tenant", "cancelled"]]); // refused before anything was held
     const retry = await call(alice, "POST", `/runs/${runId}/retry`);
     expect(retry.status, JSON.stringify(retry.body)).toBe(200);
     await ends(runId, "COMPLETED");
     expect(wire).toEqual([keys.company, keys.alice]);
-    expect(await holds(runId)).toEqual([["tenant", "cancelled"], ["member", "cancelled"], ["member", "settled"]]);
+    expect(await holds(runId)).toEqual([["tenant", "cancelled"], ["member", "settled"]]);
   }, 120_000);
+
+  it("a run its owner already pays for: somebody else's retry is held and refused, the owner's own next retry pays", async () => {
+    dispatch.mockReset().mockImplementation(reply(401));
+    const runId = await start(alice);
+    await ends(runId, "FAILED");
+    dispatch.mockReset().mockImplementation(reply());
+    expect((await call(admin, "POST", `/runs/${runId}/retry`)).status).toBe(200);
+    await ends(runId, "FAILED");
+    expect(wire).toEqual([keys.alice]); // the first, refused call only
+    expect(await money(runId)).toEqual([null, null, alice, "DEEPSEEK"]);
+    expect(await holds(runId)).toEqual([["member", "cancelled"], ["member", "cancelled"]]);
+    expect((await call(alice, "POST", `/runs/${runId}/retry`)).status).toBe(200);
+    await ends(runId, "COMPLETED");
+    expect(wire).toEqual([keys.alice, keys.alice]);
+    expect(await holds(runId)).toEqual([["member", "cancelled"], ["member", "cancelled"], ["member", "settled"]]);
+  }, 120_000);
+
+  it("the owner's own act is consent, the same act by the admin ends it", async () => {
+    dispatch.mockReset().mockImplementation(reply(401)); // every run stops at its first call
+    const { tenantId, companyId, pipelineId } = seed;
+    const consent = async () => ({ ownerConsentUserId: alice, ownerConsentPlanHash: await hash() });
+    const seeded = async (status: "PAUSED" | "FAILED") => (await db.run.create({ data: { pipelineId, tenantId, workspaceId: companyId,
+      status, state: status, trigger: "manual", input: {}, ownerUserId: alice, ...await consent() } })).id;
+    const handoff = (runId: string) => db.handoffLedger.create({ data: { tenantId, runId, stepIndex: 0, fromProvider: "DEEPSEEK",
+      fromModel: "deepseek-chat", reason: "MANUAL", status: "OPEN", checkpoint: { messages: [], stepBoundary: true } } });
+    const acts = {
+      resume: async (who: string) => { const id = await seeded("PAUSED"); return [id, await call(who, "POST", `/runs/${id}/resume`)] as const; },
+      retry: async (who: string) => { const id = await seeded("FAILED"); return [id, await call(who, "POST", `/runs/${id}/retry`)] as const; },
+      continue: async (who: string) => {
+        const id = await seeded("FAILED");
+        await handoff(id);
+        return [id, await call(who, "POST", `/runs/${id}/continue`, { provider: "DEEPSEEK", model: "deepseek-chat" })] as const;
+      },
+    };
+    const settled = async (runId: string) => {
+      for (let i = 0; i < 300; i++) {
+        if (!["PENDING", "RUNNING"].includes((await db.run.findFirstOrThrow({ where: { id: runId, tenantId } })).status)) return;
+        await new Promise(r => setTimeout(r, 100));
+      }
+      throw new Error("run did not settle");
+    };
+    for (const [name, act] of Object.entries(acts)) {
+      for (const who of [admin, alice]) {
+        const [runId, r] = await act(who);
+        expect(r.status, name + JSON.stringify(r.body)).toBeLessThan(300);
+        expect((await money(runId)).slice(0, 2), name).toEqual(who === alice ? [alice, await hash()] : [null, null]);
+        await settled(runId);
+      }
+    }
+    // An approval that restarts a stopped run is such an act too (legacy state writes); a takeover approval as well.
+    const approve = async (runId: string, type: "SPEND" | "HANDOFF", metadata: object) => {
+      const a = await db.approval.create({ data: { tenantId, runId, type, description: "synthetic", status: "PENDING", metadata } });
+      const r = await call(admin, "POST", `/approvals/${a.id}/decide`, { decision: "APPROVED" });
+      expect(r.status, type + JSON.stringify(r.body)).toBeLessThan(300);
+      expect((await money(runId)).slice(0, 2), type).toEqual([null, null]);
+      await settled(runId);
+    };
+    const taken = await seeded("FAILED");
+    await approve(taken, "HANDOFF", { handoffId: (await handoff(taken)).id, suggestedProvider: "DEEPSEEK", suggestedModel: "deepseek-chat" });
+    vi.stubEnv("JOB_STATE_DUAL_WRITE", "false");
+    try { await approve(await seeded("FAILED"), "SPEND", {}); } finally { vi.stubEnv("JOB_STATE_DUAL_WRITE", "true"); }
+    // Consent moves with the owner's own plan edit and restore, on unfinished runs only; the admin's edit leaves it behind.
+    const [open, done] = [await seeded("PAUSED"), await seeded("FAILED")];
+    const before = await hash();
+    const steps = (name: string) => ({ steps: [{ name, order: 0, agentRole: "worker" }] });
+    expect((await call(alice, "PATCH", `/pipelines/${pipelineId}`, steps("mine"))).status).toBe(200);
+    const mine = await hash();
+    expect(mine).not.toBe(before);
+    expect([(await money(open))[1], (await money(done))[1]]).toEqual([mine, before]);
+    expect((await call(alice, "POST", `/pipelines/${pipelineId}/revisions/restore`, { index: 0 })).status).toBe(200);
+    expect([(await money(open))[1], await hash()]).toEqual([before, before]);
+    expect((await call(admin, "PATCH", `/pipelines/${pipelineId}`, steps("theirs"))).status).toBe(200);
+    expect((await money(open))[1]).toBe(before);
+    expect((await call(admin, "PATCH", `/pipelines/${pipelineId}`, steps("write"))).status).toBe(200);
+    // A planned job carries its starter's consent to the steps as they are stored.
+    const { createPlannedRun } = await import("../../modules/jobs/start");
+    const { runWithTenant } = await import("../../lib/tenant-context");
+    const job = await runWithTenant(tenantId, () => createPlannedRun({ tenantId, workspaceId: companyId, ownerUserId: alice, agentRole: "worker",
+      card: { title: "Synthetic", goal: "g", steps: [{ title: "one", risk: "low", needsApproval: false }] },
+      planHash: "p", idempotencyKey: randomUUID(), budget: {} } as never));
+    const planned = await db.pipeline.findFirstOrThrow({ where: { id: job.pipelineId, company: { tenantId } } });
+    expect((await money(job.runId)).slice(0, 2)).toEqual([alice, planHash(planned.steps)]);
+    // Switch off: nothing is written.
+    vi.stubEnv("MEMBER_PROVIDER_KEYS", "false");
+    try {
+      const runId = await start(alice);
+      expect(await money(runId)).toEqual([null, null, null, null]);
+      await settled(runId);
+    } finally { vi.stubEnv("MEMBER_PROVIDER_KEYS", "true"); }
+  }, 300_000);
 
   it("a manual run on a disabled pipeline is not bound to a member who can never be charged", async () => {
     const enable = (enabled: boolean) => db.pipeline.update({ where: { id: seed.pipelineId }, data: { enabled } });

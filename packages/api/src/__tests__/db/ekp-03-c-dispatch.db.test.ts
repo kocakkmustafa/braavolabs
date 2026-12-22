@@ -13,6 +13,7 @@ import { Prisma } from "@prisma/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant } from "./db-harness";
 import { runWithoutTenant, runWithTenant } from "../../lib/tenant-context";
+import { planHash } from "../../services/run-consent";
 
 bindEnvToTestDb();
 const dispatch = vi.hoisted(() => vi.fn());
@@ -86,7 +87,8 @@ async function setup(mode: Mode = {}) {
   const agent = await db.agent.create({ data: { companyId, name: "test", role: "test", systemPrompt: "" } });
   // runs.state stays NULL, as it is while JOB_STATE_DUAL_WRITE is off (the default).
   const runId = await seedRun(db, seed, "RUNNING", mode.state ?? null);
-  await db.run.update({ where: { tenantId, id: runId }, data: { ownerUserId: alice } });
+  const { steps } = await db.pipeline.findFirstOrThrow({ where: { id: seed.pipelineId, company: { tenantId } } });
+  await db.run.update({ where: { tenantId, id: runId }, data: { ownerUserId: alice, ownerConsentUserId: alice, ownerConsentPlanHash: planHash(steps) } });
   let index = 0;
   /** One new step of the run, dispatched like the worker does (or like a rerun by `requester`). */
   const step = async (opts: { requester?: string; override?: boolean; model?: string; maxTokens?: number;
@@ -272,6 +274,40 @@ describe.skipIf(!hasTestDb)("EKP-03 c: dispatch on the run owner's own key", () 
       }
       await refused(f.step());
       expect(f.sent()).toEqual(Array(8).fill(f.keys.alice));
+    } finally { await f.dispose(); }
+  }, 300_000);
+
+  it("needs the owner's consent to the live plan, and writes one payer on the run", async () => {
+    const f = await setup();
+    try {
+      const run = () => f.db.run.findFirstOrThrow({ where: { tenantId: f.tenantId, id: f.runId } });
+      const set = (data: Prisma.RunUncheckedUpdateInput) => f.db.run.update({ where: { tenantId: f.tenantId, id: f.runId }, data });
+      const plan = (steps: Prisma.InputJsonValue) => f.db.pipeline.update({ where: { id: f.pipelineId }, data: { steps } });
+      const { ownerConsentPlanHash: hash } = await run();
+      // A run from before the columns, or one somebody else consented to: no key, no payer, and not the company's money either.
+      for (const consent of [{ ownerConsentUserId: null, ownerConsentPlanHash: null }, { ownerConsentUserId: f.bob, ownerConsentPlanHash: hash }]) {
+        await set(consent);
+        await refused(f.step());
+      }
+      expect(await run()).toMatchObject({ memberPayerUserId: null, memberPayerProvider: null });
+      expect(await f.log("run.member_key.bound")).toHaveLength(0);
+      await set({ ownerConsentUserId: f.alice, ownerConsentPlanHash: hash });
+      // A plan changed behind the log is still not the plan Alice saw; the same plan with its keys in another order is.
+      const { steps } = await f.db.pipeline.findFirstOrThrow({ where: { id: f.pipelineId, company: { tenantId: f.tenantId } } });
+      await plan([{ name: "other", agentRole: "test", order: 0 }]);
+      await refused(f.step());
+      await plan(steps as Prisma.InputJsonValue);
+      // Two first loops at once: one payer, one record.
+      await Promise.all([f.step(), f.step()]);
+      expect(await run()).toMatchObject({ memberPayerUserId: f.alice, memberPayerProvider: "DEEPSEEK" });
+      expect(await f.log("run.member_key.bound")).toHaveLength(1);
+      expect(planHash([{ a: 1, b: { c: 2, d: 3 } }])).toBe(planHash([{ b: { d: 3, c: 2 }, a: 1 }]));
+      expect(planHash([{ a: 1 }, { b: 2 }])).not.toBe(planHash([{ b: 2 }, { a: 1 }]));
+      // The payer on the run counts even without its log row.
+      await f.db.activityLog.deleteMany({ where: { tenantId: f.tenantId, action: "run.member_key.bound" } });
+      await f.register(f.alice, null);
+      await refused(f.step());
+      expect(f.sent()).toEqual([f.keys.alice, f.keys.alice]);
     } finally { await f.dispose(); }
   }, 300_000);
 

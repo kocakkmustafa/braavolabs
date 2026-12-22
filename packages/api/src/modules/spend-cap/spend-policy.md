@@ -303,8 +303,10 @@ the first one off nothing below is read or written.
   default or a company proxy (`baseUrl`) is never replaced. A tenant with no
   provider row runs on the owner's key that fits the agent's model, or their
   only key.
-- **Never another payer.** The first choice is recorded on the run
-  (`run.member_key.bound`: user, provider). From then on each loop uses that
+- **Never another payer.** The first choice is written once to the run
+  (`runs.member_payer_user_id`, `member_payer_provider`; the database refuses a
+  change and any payer who is not the consenting owner) and logged as
+  `run.member_key.bound`. From then on each loop uses that
   member's key or stops with `member-key-unavailable`: key revoked, consent
   withdrawn, owner changed, takeover on a company link, local CLI, company
   default changed to another provider, spend cap off. One link, no failover, no
@@ -316,7 +318,16 @@ the first one off nothing below is read or written.
   once another loop of the run was paid by the member. The key is sent to the
   provider's own address only, never over a redirect to another host, and not
   at all while `DEBUG=true` makes the Anthropic SDK print headers.
-- **Whose act.** The key is released only by `useRunOwnerProviderKey`, per
+- **Consent.** `runs.owner_consent_user_id` and `owner_consent_plan_hash` say
+  who last accepted paying and for which steps (`services/run-consent.ts`). The
+  owner's start, assignment to themselves, retry, resume, continue or restarting
+  approval writes both; the same act by anybody else empties both. The hash is
+  compared with the live steps before every send. The owner's own plan edit or
+  restore moves their consent on unfinished runs to the new steps. A run without
+  consent whose owner holds a matching key stops with `member-key-unavailable`,
+  also one that was started while `MEMBER_PROVIDER_KEYS` was off: the owner's
+  retry or resume starts it again. The columns are in no answer of the API.
+- **Whose act.** The log must say the same as the consent. The key is released only by `useRunOwnerProviderKey`, per
   send, after the hold, under the run, membership, consent and owner locks. A
   run assigned, retried, resumed or continued last by someone else, restarted
   from a stopped or paused state by someone else's approval, a step rerun
@@ -349,9 +360,7 @@ member key yet goes to the link the takeover names. Integration tools (for examp
 `generate_image`) keep using the company's integration key: they are not model
 calls of the loop. Steering and chat messages from other members, and agent
 prompt edits, reach a member-paid run; they are logged and bounded by the
-budgets. The hand-over, retry and binding evidence is
-`activity_log` until the consent and payer columns requested for the next
-schema batch (EKP-03 c schema request) exist.
+budgets.
 
 ## Remaining gaps (recorded, not done here)
 
