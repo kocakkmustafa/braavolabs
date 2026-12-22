@@ -86,9 +86,10 @@ describe("executor router", () => {
   it("claims only against the server's current offer for that step", async () => {
     const attempt = new Date("2026-12-20T10:00:00.000Z");
     const offer = { runId: "run-1", stepId: "step-1", attempt, sessionId: A, revision: 3 };
-    m.offers.mockResolvedValue([offer]);
+    const about = { task: "Weekly notes", step: "Write", effect: { app: "com.apple.Notes", op: "type" } };
+    m.offers.mockResolvedValue([{ ...offer, about }]);
     const offers = await call("GET", "/offers?runId=run-1");
-    expect(await offers.json()).toEqual({ offers: [{ ...offer, attempt: attempt.toISOString() }] });
+    expect(await offers.json()).toEqual({ offers: [{ ...offer, about, attempt: attempt.toISOString() }] });
     expect(m.offers).toHaveBeenCalledWith({ tenantId: T, userId: U }, "run-1");
     expect((await call("GET", "/offers?runId=run-1&x=1")).status).toBe(409);
 
