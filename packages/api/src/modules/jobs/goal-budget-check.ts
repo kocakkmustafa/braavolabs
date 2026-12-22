@@ -1,0 +1,145 @@
+// EK2-02 d: the platform's own check of the budget posture a goal review is
+// bound to. Design and limits: modules/jobs/goal-verification.md.
+//
+// The daemon states its posture; nothing here takes that statement as proof.
+// Budgets come from the server's company and tenant rows, spend from the
+// server's ledgers (runs, steps, spend holds, usage reports), and the daemon's
+// own reports must add up to exactly what the server stored for them. Anything
+// different, unreadable or still of unknown cost refuses the review.
+import type { Prisma } from "@prisma/client";
+import { z } from "zod";
+import { LOCAL_PROVIDERS, type AIProviderType } from "../../services/ai-client";
+import { clientUsage, REPORT_ACTION, REPORT_RESOURCE } from "../../lib/usage-report-store";
+import { validateBudgetInput } from "../company/budget";
+
+type Tx = Prisma.TransactionClient;
+
+const PROVIDERS = ["ANTHROPIC", "OPENAI", "GOOGLE", "MISTRAL", "GROQ", "OPENROUTER", "DEEPSEEK", "KIMI", "QWEN",
+  "CEREBRAS", "ZHIPU", "OLLAMA", "LMSTUDIO"] as const;
+const id = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
+const usd = z.number().finite().min(0);
+const line = { budgetUsd: usd.nullable(), spentUsd: usd, unpricedCalls: z.number().int().safe().min(0) };
+
+export const BudgetPostureSchema = z.object({
+  version: z.literal("budget-posture-v2"),
+  /** First instant of the UTC month the daemon measured. */
+  monthStart: z.string().datetime(),
+  /** The PLATFORM company the daemon's reports are filed under. */
+  companyId: id,
+  /** Random prefix of this daemon's call ids for that company: names its reports and no others. */
+  source: z.string().regex(/^[a-f0-9]{32}$/),
+  company: z.object(line).strict(),
+  participants: z.array(z.object({ agentId: id, provider: z.enum(PROVIDERS),
+    model: z.string().regex(/^[A-Za-z0-9._:/@+-]{1,200}$/), route: z.enum(["local", "tenant-key"]), ...line }).strict()).min(1).max(200),
+  /** Everything the daemon ever reported under `source`, with the costs the server answered. */
+  reported: z.object({ calls: z.number().int().safe().min(0), costMicros: z.string().regex(/^(0|[1-9][0-9]{0,17})$/),
+    unknownCostCalls: z.number().int().safe().min(0) }).strict(),
+}).strict();
+export type BudgetPosture = z.infer<typeof BudgetPostureSchema>;
+
+export type BudgetRefusal = "ledger-off" | "posture-invalid" | "period" | "participant" | "company" | "budget-unreadable"
+  | "budget-mismatch" | "reports-mismatch" | "unknown-cost" | "budget-used";
+
+/** Distinct runs with a settled hold this month; more is refused rather than summed in part. */
+const RUN_READ_CAP = 50_000;
+const CHUNK = 5_000;
+
+const micros = (value: unknown): bigint | null => {
+  if (value == null) return null;
+  const amount = Math.round(Number(value) * 1e6);
+  if (!Number.isSafeInteger(amount) || amount < 0) throw new Error("Invalid spend amount");
+  return BigInt(amount);
+};
+
+/** A budget that is set must hold on the posture's own numbers too. */
+const holds = (l: { budgetUsd: number | null; spentUsd: number; unpricedCalls: number }) =>
+  l.budgetUsd === null || (l.spentUsd < l.budgetUsd && l.unpricedCalls === 0);
+
+/**
+ * Spend plus open holds of the month outside client reports, for the tenant or
+ * one company. Same rule as the provider authority: run and step costs overlap
+ * settled holds of the same runs (the larger counts), a hold settled this month
+ * for an older run is added, open holds count at their worst case.
+ */
+async function platformExposure(tx: Tx, tenantId: string, companyId: string | null, start: Date): Promise<bigint> {
+  const scope = companyId === null ? {} : { companyId };
+  const run = { createdAt: { gte: start }, pipeline: { ...scope, company: { tenantId } } };
+  const runs = micros((await tx.run.aggregate({ where: run, _sum: { costUsd: true } }))._sum.costUsd) ?? 0n;
+  const steps = micros((await tx.runStep.aggregate({ where: { run }, _sum: { costUsd: true } }))._sum.costUsd) ?? 0n;
+  const open = (await tx.spendHold.aggregate({ where: { tenantId, ...scope, state: "open" }, _sum: { maximum: true } }))._sum.maximum ?? 0n;
+  const settled = await tx.spendHold.groupBy({ by: ["runId"], orderBy: { runId: "asc" }, take: RUN_READ_CAP + 1,
+    where: { tenantId, ...scope, state: "settled", closedAt: { gte: start } }, _sum: { actual: true } });
+  if (settled.length > RUN_READ_CAP) throw new Error("Too many settled runs");
+  let current = 0n;
+  let older = 0n;
+  for (let i = 0; i < settled.length; i += CHUNK) {
+    const part = settled.slice(i, i + CHUNK);
+    const found = await tx.run.findMany({ where: { ...run, id: { in: part.map(p => p.runId) } }, select: { id: true } });
+    const thisMonth = new Set(found.map(r => r.id));
+    for (const p of part) {
+      if (thisMonth.has(p.runId)) current += p._sum.actual ?? 0n;
+      else older += p._sum.actual ?? 0n;
+    }
+  }
+  const legacy = runs > steps ? runs : steps;
+  return (legacy > current ? legacy : current) + older + open;
+}
+
+/**
+ * Null when the server's own data supports the posture, else why not. Reads
+ * only; call inside tenantTx. A read that fails is a refusal, never a pass.
+ */
+export async function budgetRefusal(tx: Tx, auth: { tenantId: string; userId: string }, raw: unknown, now = new Date()): Promise<BudgetRefusal | null> {
+  // Without the spend ledger there is nothing to compare with: never confirm blind.
+  if (process.env.PROVIDER_SPEND_CAP !== "true") return "ledger-off";
+  const parsed = BudgetPostureSchema.safeParse(raw);
+  if (!parsed.success) return "posture-invalid";
+  const { companyId, source, company: claimed, participants, reported } = parsed.data;
+  const { tenantId, userId } = auth;
+  const start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+  if (Date.parse(parsed.data.monthStart) !== start.getTime()) return "period";
+  if (new Set(participants.map(p => p.agentId)).size !== participants.length) return "participant";
+  for (const p of participants) {
+    const local = LOCAL_PROVIDERS.has(p.provider as AIProviderType);
+    // Ollama "cloud" models are metered upstream and priced nowhere.
+    if ((p.route === "local") !== local || (local && /cloud/i.test(p.model)) || !holds(p)) return "participant";
+  }
+  if (!holds(claimed)) return "budget-used";
+  try {
+    const company = await tx.company.findFirst({
+      where: { id: companyId, tenantId, status: "ACTIVE", members: { some: { tenantId, userId } } },
+      select: { config: true, tenant: { select: { monthlyBudgetUsd: true } } } });
+    if (!company) return "company";
+    const config = company.config;
+    if (config !== null && (typeof config !== "object" || Array.isArray(config))) return "budget-unreadable";
+    const stored = config?.monthlyBudgetUsd;
+    const budget = stored == null ? null : validateBudgetInput(stored);
+    if (budget && !budget.ok) return "budget-unreadable";
+    const limit = budget ? micros(budget.value) : null;
+    if (limit !== micros(claimed.budgetUsd)) return "budget-mismatch";
+    const tenantLimit = micros(company.tenant.monthlyBudgetUsd);
+
+    // Every report under this source: one company, one route, this person, the same count and the same cost.
+    const groups = await tx.usageReport.groupBy({ by: ["companyId", "route"], where: { tenantId, callId: { startsWith: `${source}.` } },
+      _count: { _all: true, costMicros: true }, _sum: { costMicros: true } });
+    if (groups.length > 1 || groups.some(g => g.companyId !== companyId || g.route !== "tenant-key")) return "reports-mismatch";
+    const calls = groups[0]?._count._all ?? 0;
+    const known = groups[0]?._count.costMicros ?? 0;
+    if (calls !== reported.calls || calls - known !== reported.unknownCostCalls ||
+        (groups[0]?._sum.costMicros ?? 0n) !== BigInt(reported.costMicros)) return "reports-mismatch";
+    // The daemon metered customer-key work this month but reported nothing at all.
+    if (calls === 0 && participants.some(p => p.route === "tenant-key" && (p.spentUsd > 0 || p.unpricedCalls > 0))) return "reports-mismatch";
+    const mine = await tx.activityLog.count({ where: { tenantId, actor: userId, action: REPORT_ACTION.record, resource: REPORT_RESOURCE,
+      resourceId: { startsWith: `${REPORT_RESOURCE}:${source}.` } } });
+    if (mine !== calls) return "reports-mismatch";
+
+    // Budgets are judged on the server's total, which other people, devices and platform runs also feed.
+    const client = await clientUsage(tx, tenantId, { companyId, projectId: "", agentId: "", runId: "" }, start);
+    if (client.unknownCostCalls !== 0) return "unknown-cost";
+    if (limit !== null && await platformExposure(tx, tenantId, companyId, start) + client.company >= limit) return "budget-used";
+    if (tenantLimit !== null && await platformExposure(tx, tenantId, null, start) + client.tenant >= tenantLimit) return "budget-used";
+    return null;
+  } catch {
+    return "budget-unreadable";
+  }
+}

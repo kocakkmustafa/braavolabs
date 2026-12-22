@@ -29,9 +29,14 @@ export async function publish(directory, args, verifierId) {
       goal.ledger?.awaitingVerification !== true || !Array.isArray(tasks) ||
       tasks.some(t => t.company_id !== companyId || t.goal_id !== goalId) || !proof.length)
     throw Error("Missing evidence or mismatched snapshot");
+  // The posture is hashed again here, never copied. The API then checks its content
+  // against the server's own ledger (packages/api/src/modules/jobs/goal-verification.md).
+  const { reviewBudget, reviewBudgetHash } = goal;
+  if (typeof reviewBudget !== "string" || sha(reviewBudget) !== reviewBudgetHash ||
+      JSON.parse(reviewBudget).version !== "budget-posture-v2") throw Error("Missing or mismatched budget posture");
   const revision = sha(JSON.stringify(["goal-v1", tenantId, companyId, goalId, goal, tasks]));
   const issuedAt = Date.now();
-  const row = { tenantId, userId, companyId, goalId, revision, verifierId, evidenceSha256: sha(proof),
+  const row = { version: "goal-verification.v2", budgetSha256: reviewBudgetHash, tenantId, userId, companyId, goalId, revision, verifierId, evidenceSha256: sha(proof),
     verdict: "pass", issuedAt, expiresAt: issuedAt + 300000 };
   const temp = target + "." + randomUUID();
   await writeFile(temp, JSON.stringify(row), { flag: "wx", mode: 0o640 });
