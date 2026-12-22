@@ -61,7 +61,9 @@ export function teamDispatch(tenant?: string, team?: Team, chainTenant?: string)
     const ceiling = rule.maxEffort;
     const effort = ceiling && (requested === undefined || levels.indexOf(requested) > levels.indexOf(ceiling))
       ? ceiling : requested;
-    assertReasoningEffortSupported(config, effort);
+    // The caller's own unsupported effort keeps its own error; one that only the rule imposes is a refusal by the rule.
+    try { assertReasoningEffortSupported(config, effort); }
+    catch (err) { throw effort === requested ? err : new TeamModelDenied(); }
     // Bound to the decision's tenant so the restricted runtime role (row-level
     // security) can see the row from a system-scoped worker too.
     const member = await runWithTenant(tenantId, () => prisma.companyMember.findFirst({
