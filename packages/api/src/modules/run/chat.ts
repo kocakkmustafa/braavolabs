@@ -13,7 +13,7 @@
  * ve koşu satırının kilidi kayıt tamamlanana kadar tutulur.
  * Asistan yanıtı üretimi bu işte YOK (ENGEL/KARAR): ajan döngüsü yanıtlarını sohbete yazmaz; ayrı iş.
  */
-import { lockRunForSteering } from "./steering";
+import { lockRunForSteering, refuseDuringSignedStep } from "./steering";
 import { z } from "zod";
 import { AppError } from "../../middleware/error";
 import { afterCursorWhere, decodeCursor, encodeCursor, LIST_ORDER, parseLimit } from "./list-cursor";
@@ -110,6 +110,7 @@ export async function postChat(db: any, input: { tenantId: string; userId: strin
     if (count >= CHAT_MAX_MESSAGES_PER_RUN) throw new AppError(409, "Chat message limit reached for this job.", undefined, "chat_limit");
     const queued = run.steerable;
     if (queued) {
+      await refuseDuringSignedStep(tx, tenantId, run.id);
       const pending: Array<{ content: string }> = await tx.steeringMessage.findMany({
         where: { runId: run.id, kind: "STEER", consumedAt: null },
         select: { content: true },

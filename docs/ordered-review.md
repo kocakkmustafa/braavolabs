@@ -4,7 +4,7 @@ A pipeline step can name reviewers in its `orderedApprovers` config. They sign o
 enrolled phone key, and only then does the step run, once.
 
 Flag: `ORDERED_REVIEW_GATE`, OFF by default; only the literal `true` turns it on. While it is OFF a step with
-`orderedApprovers` is refused and the routes answer 404. Set the same value on the API and the pipeline worker.
+`orderedApprovers` is refused, in sequential and in hierarchical pipelines, and the routes answer 404. Set the same value on the API and the pipeline worker.
 It needs `JOB_STATE_DUAL_WRITE=true`; without that, ordered steps are refused.
 
 ## Flow
@@ -12,33 +12,47 @@ It needs `JOB_STATE_DUAL_WRITE=true`; without that, ordered steps are refused.
 1. The sequential run reaches the step. The step gate (`requireStepApproval`) parks the run as `WAITING_APPROVAL` /
    `NEEDS_APPROVAL`, writes `resume_cursor`, creates the `ordered_step_reviews` row and notifies the first reviewer.
 2. The reviewer whose turn it is calls `GET /api/v1/pipelines/ordered-reviews/:runId?deviceId=&keyId=`. It returns the
-   step and the exact fields to sign for each decision.
+   step, the definition of the agent that will run it and the exact fields to sign for each decision.
 3. That reviewer calls `POST /api/v1/pipelines/ordered-reviews/:runId/decide` with
    `{ stepIndex, position, challenge, decision, envelope }`. The signature is checked against their live key.
 4. A rejection cancels the run. The last approval resumes and re-enqueues it, unless another approval is still open.
-5. The re-enqueued run rechecks the plan, requester, members, roles, deadline and the step copy it is about to execute,
-   appends `consumedAt` to the review and runs the step.
+5. The re-enqueued run rechecks the plan, requester, members, roles, deadline and the copies of the step and the agent
+   it is about to execute, appends `consumedAt` to the review and runs the step.
 
 Reviews are signed against the run deadline. A run without one gets 24 hours when the review is issued; that deadline is
-removed when the review is spent. Activity actions: `orderedReview.selected`, `.APPROVED`, `.REJECTED`, `.consumed`.
+removed when the review is spent. Activity actions: `orderedReview.selected`, `.APPROVED`, `.REJECTED`, `.consumed`,
+`.expired`, `.steeringSetAside`.
+
+## What the signatures cover
+
+`actionHash` is the SHA-256 of the whole plan and of the agent that will run the step: its id, name, role, prompt, tool list,
+model, token limit, autonomy and model mode. It is computed on the server; the signed envelope only carries it, so the
+phone contract did not change. A change to any of these voids the signatures: the review can no longer be read, signed or
+spent, and the run needs a new start. An agent edited after its signed step has ended does not affect the run.
+
+Not covered: what a tool named in the list does (a connector can change its own tool), company-wide model settings used
+when the agent has none, and the text of earlier steps beyond the check that they did not change after the review was issued.
 
 ## Limits
 
-- Sequential pipelines only, with a unique `order` per step (so no parallel groups). The run needs a person who started
+- Sequential pipelines only, with a unique `order` per step (so no parallel groups). A manager cannot stop at a named
+  step, so a hierarchical pipeline with such a step is refused before anything runs, with the flag ON or OFF; with the flag
+  ON also a run that already holds a review and was switched to a manager. The run needs a person who started
   it: scheduled and webhook runs are refused.
 - A review is good for one execution. If the step stops after the review was spent (crash, pause, handoff, a tool
   approval inside the step), re-entry is refused and a new run is needed.
-- A lapsed review is refused when the run is resumed; nothing sweeps it before that. `/stop` works at any time.
+- A review that lapses while the run waits for it is closed by the hourly approval expiry cron: the run becomes CANCELLED
+  and the step never starts. A lapsed review of a paused run is refused when that run is resumed. `/stop` works at any time.
 - Once a run holds a review its plan is frozen: after an edit every further step of that run is refused. Changing the
   requester or a reviewer's membership or role also makes an open review unusable. Start a new run.
 - Rolling back, rerunning or editing an earlier step after the review was issued makes the review unusable.
 - Messages (steer, chat, answers to an agent's question) queued before the signed step starts are set aside (`orderedReview.steeringSetAside`).
-  Steering sent while the step is already executing still reaches the agent and is not covered by the signatures.
-- The signatures bind the plan (step name, `agentRole`, config), not the agent's own prompt and tool list, the same as
-  the existing step approval. An agent edited after signing runs with its new definition. Decide this before turning
-  the flag on.
-- With `STEP_APPROVAL_GATE` OFF, `/steps/:id/rerun` drops the config of an ordinary step, so in a run that holds a review
-  that rerun is refused as a changed plan. `/runs/:id/retry` works.
+  From then until the step has completed, steer, chat and answers are refused with 409 `signed_step_running` and nothing is
+  stored. They are refused, not held: the sender learns at once that nobody will read the message, and nothing waits for a
+  step that may never come. Both sides take the run row lock, so no message falls between them. Results the server itself
+  writes for the agent (an approved external control, a denied sandbox escape) still reach it.
+- With the flag ON `/steps/:id/rerun` keeps the config of every step of such a plan, so an ordinary step can be rerun in a
+  run that holds a review. Rerunning an ordered step of a paused or finished run runs nothing and says so.
 - The freeze starts when the review is issued. Before that, whoever may edit the pipeline can still remove the reviewers.
 - Turning the flag OFF also turns the plan freeze off. Stop runs that wait on a review first.
 - `/pause` then `/resume` during the signed step, with more than one worker slot, starts a second job that is refused

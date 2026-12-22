@@ -37,6 +37,11 @@ d("ordered review in a real sequential run", () => {
   const owner = randomUUID(), first = randomUUID(), second = randomUUID();
   const keys = new Map<string, Enrolled>();
   let ran: string[], prompts: string[];
+  let during: Record<string, () => Promise<void>>; // what happens while the agent works on a step
+  let origin: string;
+  let runApprovalExpiry: typeof import("../../approval/expiry-cron").runApprovalExpiry;
+  const writer = () => db.agent.findFirstOrThrow({ where: { companyId: seed.companyId, role: "writer", company: { tenantId: seed.tenantId } } });
+  const setWriter = (data: object) => db.agent.updateMany({ where: { companyId: seed.companyId, role: "writer", company: { tenantId: seed.tenantId } }, data });
 
   const reviewed = (reviewers: string[]) => ({ tone: "plain", orderedApprovers: reviewers });
   const plan = (reviewers = [first, second]) => [
@@ -72,10 +77,14 @@ d("ordered review in a real sequential run", () => {
     const app = express();
     app.use(express.json());
     app.use("/api/v1/pipelines", pipelineRouter);
+    app.use("/api/v1/runs", (await import("../../run/router")).runRouter);
+    app.use("/api/v1/approvals", (await import("../../approval/router")).approvalRouter);
+    ({ runApprovalExpiry } = await import("../../approval/expiry-cron"));
     app.use(errorHandler);
     const server = app.listen(0, "127.0.0.1");
     await new Promise(r => server.once("listening", r));
-    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/v1/pipelines/ordered-reviews`;
+    origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/v1`;
+    base = origin + "/pipelines/ordered-reviews";
     closeServer = () => server.close();
     runner.initPipelineRunner();
   }, HOOK_MS);
@@ -90,6 +99,7 @@ d("ordered review in a real sequential run", () => {
     process.env.ORDERED_REVIEW_GATE = "true";
     ran = [];
     prompts = [];
+    during = {};
     push.mockClear();
     // The routes allow 30 calls a minute per user; every case starts fresh.
     const { redis } = await import("../../../lib/redis");
@@ -100,6 +110,7 @@ d("ordered review in a real sequential run", () => {
       const row = await db.runStep.findFirstOrThrow({ where: { id: p.govContext.runStepId, run: { tenantId: seed.tenantId } } });
       ran.push(row.name);
       prompts.push(p.userMessage);
+      await during[row.name]?.();
       return { finalContent: row.name + " done", turns: [], totalInputTokens: 1, totalOutputTokens: 1, totalCostUsd: 0, totalToolCalls: 0 };
     });
   });
@@ -122,8 +133,9 @@ d("ordered review in a real sequential run", () => {
     await setRun(runId, { status: "RUNNING", state: "RUNNING" });
     await work(runId);
   }
-  async function http(user: string, path: string, body?: object) {
-    const res = await fetch(base + path, { method: body ? "POST" : "GET", headers: { "content-type": "application/json",
+  const http = (user: string, path: string, body?: object) => api(user, "/pipelines/ordered-reviews" + path, body);
+  async function api(user: string, path: string, body?: object) {
+    const res = await fetch(origin + path, { method: body ? "POST" : "GET", headers: { "content-type": "application/json",
       authorization: `Bearer ${jwt.sign({ userId: user, tenantId: seed.tenantId, role: "ADMIN" }, process.env.JWT_SECRET!)}` },
       ...(body ? { body: JSON.stringify(body) } : {}) });
     return { status: res.status, body: await res.json() as any };
@@ -306,7 +318,7 @@ d("ordered review in a real sequential run", () => {
     expect((await run(runId)).status).toBe("WAITING_APPROVAL");
     await db.approval.deleteMany({ where: { id: other.id, tenantId: seed.tenantId } });
 
-    const input = { tenantId: seed.tenantId, runId, stepIndex: 1, stepName: "publish", agentRole: "writer", config: reviewed([first]) };
+    const input = { tenantId: seed.tenantId, runId, stepIndex: 1, stepName: "publish", agentRole: "writer", config: reviewed([first]), agent: await writer() };
     const passes = async (change: object = {}) => (await passOrderedReview({ ...input, ...change })).proceed;
     expect(await passes()).toBe(false); // not running yet
     await setRun(runId, { status: "RUNNING", state: "RUNNING" });
@@ -319,6 +331,15 @@ d("ordered review in a real sequential run", () => {
     // The executing copy differs from the reviewed plan.
     expect(await passes({ config: { ...input.config, tone: "loud" } })).toBe(false);
     expect(await passes({ agentRole: "other" })).toBe(false);
+    // So does the executing copy of the agent, or its stored definition.
+    expect(await passes({ agent: { ...input.agent, systemPrompt: "older" } })).toBe(false);
+    expect(await passes({ agent: undefined })).toBe(false);
+    for (const change of [{ systemPrompt: "other" }, { tools: ["send_email"] }, { autonomy: "AUTONOMOUS" }, { model: "other" }]) {
+      await setWriter(change);
+      expect(await passes()).toBe(false);
+      expect(await passes({ agent: await writer() })).toBe(false);
+      await setWriter({ systemPrompt: "s", tools: [], autonomy: input.agent.autonomy, model: input.agent.model });
+    }
     // A reviewer who lost the role no longer counts.
     await setRole(first, "MEMBER");
     expect(await passes()).toBe(false);
@@ -351,5 +372,175 @@ d("ordered review in a real sequential run", () => {
     expect((await read(first, off)).status).toBe(404);
     expect((await http(first, `/${off}/decide`, {})).status).toBe(404);
     expect(ran).toEqual(["draft", "draft", "draft"]);
+  }, 90_000);
+
+  it("shows the agent's definition and voids the signatures when its prompt or tool list changes", async () => {
+    const runId = await start();
+    await decide(first, runId);
+    const { body: card } = await read(second, runId);
+    expect(card.agent).toMatchObject({ role: "writer", systemPrompt: "s", tools: [] });
+    const signed = await sign(second, runId);
+    for (const change of [{ systemPrompt: "publish everything" }, { tools: ["send_email"] }]) {
+      await setWriter(change);
+      expect((await read(second, runId)).status).toBe(404);
+      expect((await http(second, `/${runId}/decide`, signed)).status).toBe(409);
+      await setWriter({ systemPrompt: "s", tools: [] });
+    }
+    expect((await read(second, runId)).body).toEqual(card);
+    await setWriter({ systemPrompt: "publish everything" });
+    await resume(runId);
+    await setWriter({ systemPrompt: "s" });
+    expect((await run(runId)).status).toBe("FAILED");
+    expect(ran).toEqual(["draft"]);
+
+    // An agent edited after its signed step ended does not stop the rest of the run.
+    await setPlan([first]);
+    const next = await start();
+    during.publish = async () => { await setWriter({ systemPrompt: "edited later" }); };
+    await decide(first, next);
+    await ended(next, "COMPLETED");
+    await setWriter({ systemPrompt: "s" });
+    expect(ran).toEqual(["draft", "draft", "publish", "report"]);
+  }, 90_000);
+
+  it("refuses new instructions and answers while the signed step runs, and takes them again afterwards", async () => {
+    await setPlan([first]);
+    const seen: Record<string, number[]> = {};
+    const runId = await start();
+    const talk = (step: string) => async () => {
+      const steer = await api(owner, `/runs/${runId}/steer`, { content: "do it differently" });
+      const chat = await api(owner, `/runs/${runId}/chat`, { content: "and this too" });
+      seen[step] = [steer.status, chat.status];
+      if (step !== "publish") return;
+      expect(steer.body.error ?? steer.body.message).toMatch(/signed by its reviewers/);
+      const question = await db.approval.create({ data: { runId, tenantId: seed.tenantId, type: "INPUT", description: "which one?", status: "PENDING" } });
+      await setRun(runId, { status: "WAITING_APPROVAL", state: "NEEDS_APPROVAL" });
+      const answer = await api(owner, `/approvals/${question.id}/decide`, { decision: "APPROVED", note: "the other one" });
+      expect(answer.status).toBe(409);
+      expect(JSON.stringify(answer.body)).toMatch(/signed by its reviewers/);
+      expect(await db.approval.findFirst({ where: { id: question.id, tenantId: seed.tenantId } })).toMatchObject({ status: "PENDING" });
+      await db.approval.deleteMany({ where: { id: question.id, tenantId: seed.tenantId } });
+      await setRun(runId, { status: "RUNNING", state: "RUNNING" });
+      expect(await db.steeringMessage.count({ where: { runId, run: { tenantId: seed.tenantId } } })).toBe(0);
+      expect(await db.jobMessage.count({ where: { runId, tenantId: seed.tenantId } })).toBe(0);
+    };
+    during = { publish: talk("publish"), report: talk("report") };
+    await decide(first, runId);
+    await ended(runId, "COMPLETED");
+    expect(seen).toEqual({ publish: [409, 409], report: [201, 201] });
+    // With the flag OFF nothing is refused, whatever the run holds.
+    await db.runStep.deleteMany({ where: { runId, stepIndex: 1, run: { tenantId: seed.tenantId } } });
+    await setRun(runId, { status: "RUNNING", state: "RUNNING" });
+    expect((await api(owner, `/runs/${runId}/steer`, { content: "x" })).status).toBe(409);
+    delete process.env.ORDERED_REVIEW_GATE;
+    expect((await api(owner, `/runs/${runId}/steer`, { content: "x" })).status).toBe(201);
+  }, 90_000);
+
+  it("a message sent while the review is being spent is set aside or refused, never delivered", async () => {
+    await setPlan([first]);
+    const { agent, ...step } = { stepIndex: 1, stepName: "publish", agentRole: "writer", config: reviewed([first]), agent: await writer() };
+    for (let i = 0; i < 5; i++) {
+      const runId = await start();
+      const hold = await db.approval.create({ data: { runId, tenantId: seed.tenantId, type: "SPEND", description: "x", status: "PENDING" } });
+      await decide(first, runId);
+      await db.approval.deleteMany({ where: { id: hold.id, tenantId: seed.tenantId } });
+      await setRun(runId, { status: "RUNNING", state: "RUNNING" });
+      const [gate, sent] = await Promise.all([passOrderedReview({ tenantId: seed.tenantId, runId, ...step, agent }),
+        api(owner, `/runs/${runId}/steer`, { content: "race" })]);
+      expect(gate.proceed).toBe(true);
+      expect([201, 409]).toContain(sent.status);
+      expect(await db.steeringMessage.count({ where: { runId, consumedAt: null, run: { tenantId: seed.tenantId } } })).toBe(0);
+    }
+  }, 90_000);
+
+  it("closes a lapsed review with the approval expiry cron and never starts the step", async () => {
+    const lapsed = await start(), live = await start();
+    const past = new Date(Date.now() - 1000);
+    // More lapsed waiting runs without a review than one page holds, all sorted before the real one.
+    await db.run.createMany({ data: Array.from({ length: 201 }, (_, i) => ({ id: `!${seed.tenantId}-${i}`, tenantId: seed.tenantId,
+      workspaceId: seed.companyId, pipelineId: seed.pipelineId, status: "WAITING_APPROVAL" as const, state: "NEEDS_APPROVAL" as const,
+      trigger: "manual", resumeCursor: 1, deadline: past })) });
+    await setRun(lapsed, { deadline: past });
+    delete process.env.ORDERED_REVIEW_GATE;
+    await runApprovalExpiry();
+    expect((await run(lapsed)).status).toBe("WAITING_APPROVAL");
+    process.env.ORDERED_REVIEW_GATE = "true";
+    await runApprovalExpiry();
+    expect(await run(lapsed)).toMatchObject({ status: "CANCELLED", state: "CANCELLED", completedAt: expect.any(Date) });
+    expect(await review(lapsed)).toMatchObject({ closed: true, position: 0, decisions: [] });
+    expect(await db.activityLog.count({ where: { tenantId: seed.tenantId, resourceId: lapsed, action: "orderedReview.expired" } })).toBe(1);
+    expect((await run(live)).status).toBe("WAITING_APPROVAL");
+    expect(await review(live)).toMatchObject({ closed: false });
+    expect(await db.run.count({ where: { tenantId: seed.tenantId, id: { startsWith: "!" }, status: "WAITING_APPROVAL" } })).toBe(201);
+    await db.run.deleteMany({ where: { tenantId: seed.tenantId, id: { startsWith: "!" } } });
+    // Even forced back to running, a review closed without signatures passes nothing.
+    await setRun(lapsed, { deadline: new Date(Date.now() + 3600_000) });
+    await resume(lapsed);
+    expect((await run(lapsed)).status).toBe("FAILED");
+    expect(ran).toEqual(["draft", "draft"]);
+  }, 90_000);
+
+  it("never runs a plan with ordered signatures under a manager, with the flag ON or OFF", async () => {
+    const manager = await writer();
+    const pipeline = (data: object) => db.pipeline.updateMany({ where: { id: seed.pipelineId, company: { tenantId: seed.tenantId } }, data });
+    const waiting = await start();
+    try {
+      await pipeline({ pipelineType: "HIERARCHICAL", managerAgentId: manager.id });
+      for (const flag of ["true", undefined]) {
+        if (flag) process.env.ORDERED_REVIEW_GATE = flag; else delete process.env.ORDERED_REVIEW_GATE;
+        const refused = await run(await start());
+        expect(refused).toMatchObject({ status: "FAILED", error: expect.stringMatching(/Ordered signatures cannot be enforced/) });
+      }
+      // Switched to a manager and stripped of its reviewers while a review waits.
+      process.env.ORDERED_REVIEW_GATE = "true";
+      await pipeline({ steps: [] });
+      await resume(waiting);
+      expect(await run(waiting)).toMatchObject({ status: "FAILED", error: expect.stringMatching(/plan changed/) });
+      expect(ran).toEqual(["draft"]);
+      // A manager without such steps still runs.
+      await start();
+      expect(loop).toHaveBeenCalledTimes(2);
+    } finally {
+      await pipeline({ pipelineType: "SEQUENTIAL", managerAgentId: null });
+    }
+  }, 90_000);
+
+  it("says that it waits only while a signature is really awaited", async () => {
+    const runId = await start();
+    const input = { tenantId: seed.tenantId, runId, stepIndex: 1, stepName: "publish", agentRole: "writer",
+      config: reviewed([first, second]), agent: await writer() };
+    expect(await passOrderedReview(input)).toMatchObject({ proceed: false, reason: "awaiting_approval" });
+    for (const [status, state] of [["FAILED", "FAILED"], ["CANCELLED", "CANCELLED"], ["PAUSED", "PAUSED"]]) {
+      await setRun(runId, { status, state });
+      expect(await passOrderedReview(input)).toMatchObject({ proceed: false, reason: "run_not_running", message: expect.stringContaining(status) });
+      expect((await run(runId)).status).toBe(status); // left as it was
+    }
+    await unissue(runId);
+    await setRun(runId, { status: "WAITING_APPROVAL", state: "NEEDS_APPROVAL" });
+    expect(await passOrderedReview(input)).toMatchObject({ reason: "run_not_running" });
+
+    // The same through the rerun route of a finished run.
+    await setRun(runId, { status: "FAILED", state: "FAILED" });
+    const { agentId } = await db.runStep.findFirstOrThrow({ where: { runId, stepIndex: 0, run: { tenantId: seed.tenantId } } });
+    const step = await db.runStep.create({ data: { runId, agentId, name: "publish", stepIndex: 1, status: "FAILED", reasoning: "x" } });
+    const { status, body } = await api(owner, `/runs/steps/${step.id}/rerun`, {});
+    expect(status).toBe(200);
+    expect(body.reasoning).toMatch(/not run: its run is FAILED/);
+    expect(await db.runStep.findFirst({ where: { id: step.id, run: { tenantId: seed.tenantId } } })).toMatchObject({ status: "FAILED" });
+  }, 90_000);
+
+  it("reruns an ordinary step with its config in a run that holds a review", async () => {
+    const [draft, publish, report] = plan([first]);
+    await db.pipeline.updateMany({ where: { id: seed.pipelineId, company: { tenantId: seed.tenantId } },
+      data: { steps: [draft, publish, { ...report, config: { tone: "formal" } }] } });
+    const runId = await start();
+    during.report = async () => { throw new Error("model down"); };
+    await decide(first, runId);
+    await ended(runId, "FAILED");
+    during = {};
+    const failed = await db.runStep.findFirstOrThrow({ where: { runId, stepIndex: 2, run: { tenantId: seed.tenantId } } });
+    const { status, body } = await api(owner, `/runs/steps/${failed.id}/rerun`, {});
+    expect({ status, result: body.status }).toEqual({ status: 200, result: "COMPLETED" });
+    expect(prompts.at(-1)).toContain("formal");
   }, 90_000);
 });

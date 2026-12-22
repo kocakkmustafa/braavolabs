@@ -508,8 +508,12 @@ export async function executeStep(
     stepName: stepLabel,
     agentRole,
     config: stepDef.config,
+    agent,
   });
   if (!gate.proceed) {
+    if (gate.reason === "run_not_running") {
+      return { stepId: "", status: "INTERRUPTED", reasoning: gate.message, output: null, costUsd: 0, toolCallIds: [] };
+    }
     if (gate.reason === "awaiting_approval") {
       // Koşu WAITING_APPROVAL'da; runner INTERRUPTED'ı finalize etmeden çıkış olarak ele alır.
       return { stepId: "", status: "INTERRUPTED", reasoning: "Step is waiting for approval", output: null, costUsd: 0, toolCallIds: [] };

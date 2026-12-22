@@ -37,6 +37,7 @@ import { resumeAfterEscapeDenied } from "./escape-denied";
 import { grantClock } from "./grant-clock";
 import { expiryNotificationsEnabled } from "./expiry-notifications";
 import { notifyTenantUsers } from "../../services/push";
+import { closeLapsedReviews, isOrderedReviewGateEnabled } from "../pipeline/ordered-review-gate";
 import { enqueueRun } from "../pipeline/runner";
 import { revertRunAfterEnqueueFailure } from "../run/resume";
 
@@ -49,7 +50,13 @@ export async function runApprovalExpiry(): Promise<void> {
   // BR-P0-004: a cron sweep spans every tenant by design, so it has no single
   // tenant to bind. Marked here (on the exported entry point rather than the
   // timer) so direct callers — tests, manual invocations — are scoped too.
-  return runWithoutTenant("cron:approval-expiry", () => runApprovalExpiryImpl());
+  return runWithoutTenant("cron:approval-expiry", async () => {
+    // EKP-08 d (ORDERED_REVIEW_GATE, default OFF): signatures that were not given in time.
+    if (isOrderedReviewGateEnabled()) {
+      await grantClock().then(closeLapsedReviews).catch((err) => logger.error({ err }, "Closing lapsed ordered reviews failed"));
+    }
+    return runApprovalExpiryImpl();
+  });
 }
 
 async function runApprovalExpiryImpl(): Promise<void> {

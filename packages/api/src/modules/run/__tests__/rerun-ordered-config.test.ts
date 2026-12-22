@@ -87,8 +87,24 @@ describe("EKP-08 rerun keeps ordered review with STEP_APPROVAL_GATE OFF", () => 
     expect(m.executeStep).not.toHaveBeenCalled();
     expect(m.stepUpdate).not.toHaveBeenCalled();
   });
-  it("leaves other steps of an ordered pipeline on the legacy prompt (no config)", async () => {
+  it("carries the config of an ordinary step of an ordered pipeline with ORDERED_REVIEW_GATE ON", async () => {
     vi.stubEnv("STEP_APPROVAL_GATE", "false");
+    vi.stubEnv("ORDERED_REVIEW_GATE", "true");
+    seed("Gönder", 0, [SAFE, ORDERED]);
+    const { err } = await rerun();
+    expect(err).toBeUndefined();
+    expect(m.executeStep.mock.calls[0][1].config).toEqual(SAFE.config);
+  });
+  it("keeps pipelines without ordered review on the legacy prompt with ORDERED_REVIEW_GATE ON", async () => {
+    vi.stubEnv("STEP_APPROVAL_GATE", "false");
+    vi.stubEnv("ORDERED_REVIEW_GATE", "true");
+    seed("Gönder", 0, [SAFE, RISKY]);
+    await rerun();
+    expect(m.executeStep.mock.calls[0][1].config).toBeUndefined();
+  });
+  it("leaves other steps of an ordered pipeline on the legacy prompt (no config) with both flags OFF", async () => {
+    vi.stubEnv("STEP_APPROVAL_GATE", "false");
+    vi.stubEnv("ORDERED_REVIEW_GATE", undefined);
     seed("Gönder", 0, [SAFE, ORDERED]);
     await rerun();
     expect(m.executeStep.mock.calls[0][1].config).toBeUndefined();
