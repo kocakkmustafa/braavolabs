@@ -22,7 +22,7 @@ vi.mock("../../../middleware/rateLimit", () => ({ rateLimit: () => (_q: unknown,
 vi.mock("../../../lib/db", () => ({ prisma: { company: { findFirst: state.member }, activityLog: { create: state.audit } },
   tenantTx: (fn: (tx: unknown) => unknown) => fn("tx") }));
 // The check itself: goal-budget-check.test.ts and goal-budget-check.db.test.ts.
-vi.mock("../goal-budget-check", () => ({ budgetRefusal: state.refusal }));
+vi.mock("../goal-budget-check", () => ({ goalBudgetRefusal: state.refusal }));
 vi.mock("../../../config/env", () => ({ env: {} }));
 vi.mock("../../pipeline/runner", () => ({ enqueueRun: vi.fn() }));
 vi.mock("../../../services/ai-client", () => ({}));
@@ -86,7 +86,7 @@ it("reads an independent publication over HTTP and honors revocation during audi
   const { result } = (await post(body)).json;
   expect(result).toMatchObject({ ...bound, verdict: "pass", budgetSha256: sha(budgetPosture) });
   expect(Object.keys(result)).toHaveLength(13); // the CLI counts them
-  expect(state.refusal).toHaveBeenCalledWith("tx", { tenantId: "tenant", userId: "owner" }, JSON.parse(budgetPosture));
+  expect(state.refusal).toHaveBeenCalledWith({ tenantId: "tenant", userId: "owner" }, JSON.parse(budgetPosture));
   // Access is decided on the platform company of the posture, not on the daemon's own id.
   expect(JSON.stringify(state.member.mock.calls)).toContain("platform");
   expect(JSON.stringify(state.member.mock.calls)).not.toContain(companyId);
