@@ -32,7 +32,7 @@ import { toPublicCompany } from "./redact";
 import { companyCreateConfig } from "./create-config";
 import { REASONING_EFFORTS, type ReasoningEffort } from "../../services/reasoning-effort";
 import { buildModelsOverview } from "./models-overview";
-import { assertModelChange, buildModelOptions, loadModelAuthority, modelAuthorityEnabled } from "./model-authority";
+import { assertCompanyModeChange, assertModelChange, buildModelOptions, loadModelAuthority, modelAuthorityEnabled } from "./model-authority";
 import { buildCompanySummary } from "./summary";
 import { buildProjectBudget } from "./budget-projects";
 import { loadCompanyActivity } from "./activity";
@@ -620,6 +620,8 @@ companyRouter.patch("/:id/model-mode", async (req, res, next) => {
       });
       if (!existing) throw new AppError(404, "Company not found");
       const merged = applyCompanyModeSettings(existing.config, v.value);
+      // MAL-08: the mode itself stays with every member; a stored list it takes into use is judged.
+      await assertCompanyModeChange({ tenantId, companyId: req.params.id, role: req.auth!.role, before: existing.config, after: merged });
       const result = await prisma.company.updateMany({
         where: { id: req.params.id, tenantId, updatedAt: existing.updatedAt },
         data: { config: merged as any },
@@ -737,7 +739,7 @@ companyRouter.post("/:id/agents", async (req, res, next) => {
         action: "agent.create",
         resource: "agent",
         resourceId: agent.id,
-        details: { companyId: company.id, name: data.name, role: data.role },
+        details: { companyId: company.id, name: data.name, role: data.role, ...(modelAuthorityEnabled() ? modeFields as any : {}) },
       },
     });
 

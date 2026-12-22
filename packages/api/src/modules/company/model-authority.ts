@@ -5,6 +5,7 @@
  * The check runs when a model is CHOSEN. It never replaces the checks at the moment of a call (provider chain, team
  * policy, reservation): those still decide every dispatch, whatever is stored on the agent.
  */
+import { resolveEffectiveModelMode, type ModelMode } from "@ai-company-os/core";
 import { AppError } from "../../middleware/error";
 import { prisma, tenantTx } from "../../lib/db";
 import { roleCan, type AppRole } from "../../lib/rbac";
@@ -19,7 +20,7 @@ import { tenantBudgetSet } from "../../lib/provider-authority";
 import { listPrice, routeOf } from "../spend-cap/route-policy";
 import { SPEND_STOPPED, SPEND_STOPPED_STATUS } from "../spend-cap/spend-stop";
 import { BUDGET_CONFIG_KEY, computeBudgetStatus, parseMonthlyBudget, type BudgetStatus } from "./budget";
-import { isSafeModelName } from "./model-mode-settings";
+import { isSafeModelName, parseAutoSelectionEnabled, parseCompanyModelMode } from "./model-mode-settings";
 import { companyMonthCostUsd } from "./summary";
 
 export const modelAuthorityEnabled = (): boolean => process.env.AGENT_MODEL_AUTHORITY === "true";
@@ -134,9 +135,12 @@ function modeModels(value: unknown): string[] {
  * The models a write brings into use. The main model and the mode list are compared each with itself: an id that only
  * stood in the list was perhaps stored before the switch and never judged. Turning a mode on brings its whole list in.
  */
+const turnsModeOn = (before: ModelFields | null, after: ModelFields): boolean =>
+  after.modelMode !== undefined && after.modelMode !== (before?.modelMode ?? null) && after.modelMode !== "DIRECT";
+
 function addedModels(before: ModelFields | null, after: ModelFields): string[] {
   const added = typeof after.model === "string" && after.model !== before?.model ? [after.model] : [];
-  const modeOn = after.modelMode !== undefined && after.modelMode !== (before?.modelMode ?? null) && after.modelMode !== "DIRECT";
+  const modeOn = turnsModeOn(before, after);
   const list = modeModels(after.modelModeConfig === undefined ? before?.modelModeConfig : after.modelModeConfig);
   const had = new Set(modeOn ? [] : modeModels(before?.modelModeConfig));
   return [...new Set([...added, ...list.filter(model => !had.has(model))])];
@@ -145,6 +149,27 @@ function addedModels(before: ModelFields | null, after: ModelFields): string[] {
 /** The write may bring a model or a level in, so the authority is worth loading before a transaction is opened. */
 export const touchesModel = (after: ModelFields): boolean =>
   modelAuthorityEnabled() && [after.model, after.modelMode, after.modelModeConfig, after.reasoningEffort].some(v => v !== undefined);
+
+/** The authority for a write on an agent, loaded before its transaction. Undefined: switch off, or met again in the check. */
+export async function authorityOfAgent(actor: { tenantId: string; role: string }, agentId: string): Promise<ModelAuthorityView | undefined> {
+  if (!modelAuthorityEnabled()) return undefined;
+  const agent = await prisma.agent.findFirst({ where: { id: agentId, company: { tenantId: actor.tenantId } }, select: { companyId: true } });
+  if (!agent) return undefined;
+  return loadModelAuthority({ tenantId: actor.tenantId, companyId: agent.companyId, role: actor.role }).catch(() => undefined);
+}
+
+/**
+ * CASCADE without a named cheap model derives one from the agent's own (model-mode-runner.ts). Nobody chose it, so it
+ * asks no role; but where the policy or an unknown price would refuse it at every call, the mode is not turned on.
+ */
+async function assertDerivedModel(authority: ModelAuthorityView, before: ModelFields | null, after: ModelFields, companyId: string): Promise<void> {
+  const config = after.modelModeConfig === undefined ? before?.modelModeConfig : after.modelModeConfig;
+  if (record(config) && typeof config.cheapModel === "string") return;
+  const { deriveCheapModel } = await import("../pipeline/model-mode-runner");
+  const derived = deriveCheapModel(String(after.model ?? before?.model ?? ""));
+  const reason = derived === null ? null : authority.refusal(authority.runsOn(derived) ?? derived);
+  if (reason === "policy" || reason === "no-price") refuse(reason, companyId);
+}
 
 /**
  * Refuses a write that puts a NEW model on an agent when the role, the tenant's provider, the team policy or the
@@ -160,8 +185,9 @@ export async function assertModelChange(input: {
   const added = addedModels(input.before, input.after);
   const effort = input.after.reasoningEffort;
   const newEffort = effort !== undefined && effort !== (input.before?.reasoningEffort ?? null);
-  if (added.length === 0 && !newEffort) return;
-  if (!roleCan(input.role as AppRole, "agent:model")) {
+  const derives = input.after.modelMode === "CASCADE" && turnsModeOn(input.before, input.after);
+  if (added.length === 0 && !newEffort && !derives) return;
+  if ((added.length > 0 || newEffort) && !roleCan(input.role as AppRole, "agent:model")) {
     throw new AppError(403, "Changing the model of an agent needs an administrator", undefined, "MODEL_CHANGE_FORBIDDEN");
   }
   const authority = input.authority ?? await loadModelAuthority(input);
@@ -169,12 +195,38 @@ export async function assertModelChange(input: {
     const reason = authority.refusal(model);
     if (reason !== null) refuse(reason, input.companyId);
   }
+  if (derives) await assertDerivedModel(authority, input.before, input.after, input.companyId);
   // Back to the model's default is always possible. A level must exist for the model the agent will run on, and like a
-  // model it is not turned up while the limit is reached.
+  // model it is not set, higher or lower, while the limit is reached.
   if (newEffort && effort !== null) {
     const model = String(input.after.model ?? input.before?.model ?? "");
     if (!authority.efforts(model).some(level => level === effort)) refuse("effort", input.companyId);
     if (authority.source !== "local" && authority.limitRefusal) refuse(authority.limitRefusal, input.companyId);
+  }
+}
+
+/**
+ * The model mode of the company reaches every agent without its own. Any member may turn it (founder decision
+ * 2026-11-15); but where that takes the stored list of an agent into use, the list is judged as on the agent itself.
+ */
+export async function assertCompanyModeChange(input: {
+  tenantId: string; companyId: string; role: string; before: unknown; after: unknown;
+}): Promise<void> {
+  if (!modelAuthorityEnabled()) return;
+  const mode = (config: unknown, agentMode: ModelMode | null) => resolveEffectiveModelMode({
+    agentMode, companyMode: parseCompanyModelMode(config), autoSelectionEnabled: parseAutoSelectionEnabled(config),
+  }).mode;
+  const agents = await prisma.agent.findMany({
+    where: { companyId: input.companyId, company: { tenantId: input.tenantId } },
+    select: { model: true, modelMode: true, modelModeConfig: true },
+  });
+  const reached = agents.map(agent => ({
+    agent, from: mode(input.before, agent.modelMode as ModelMode | null), to: mode(input.after, agent.modelMode as ModelMode | null),
+  })).filter(a => a.from !== a.to && a.to !== "DIRECT");
+  if (reached.length === 0) return;
+  const authority = await loadModelAuthority(input);
+  for (const { agent, from, to } of reached) {
+    await assertModelChange({ ...input, before: { ...agent, modelMode: from }, after: { modelMode: to }, authority });
   }
 }
 

@@ -197,6 +197,35 @@ describe.skipIf(!hasTestDb)("MAL-08 model of an agent: role, provider, policy an
     expect(await stored()).toBe(OLD);
   });
 
+  it("the mode of the company does not take an unjudged list into use, but stays with every member", async () => {
+    const mode = (actor: string, body: unknown) => call("PATCH", `/companies/${seed.companyId}/model-mode`, actor, body);
+    expect((await mode(member, { modelMode: "COMPARE" })).status).toBe(200);
+    expect((await mode(member, { modelMode: null })).status).toBe(200);
+    await db.agent.update({ where: { id: agentId }, data: { modelModeConfig: { cheapModel: "gpt-4o" } } });
+    expect(await mode(member, { modelMode: "CASCADE" })).toMatchObject({ status: 403, body: { code: "MODEL_CHANGE_FORBIDDEN" } });
+    expect(await mode(admin, { modelMode: "CASCADE" })).toMatchObject({ status: 422 });
+    expect((await db.company.findUniqueOrThrow({ where: { id: seed.companyId } })).config).not.toHaveProperty("modelMode", "CASCADE");
+    // An agent with its own mode does not follow the company.
+    await db.agent.update({ where: { id: agentId }, data: { modelMode: "DIRECT" } });
+    expect((await mode(member, { modelMode: "CASCADE" })).status).toBe(200);
+    vi.stubEnv("AGENT_MODEL_AUTHORITY", undefined);
+    await db.agent.update({ where: { id: agentId }, data: { modelMode: null } });
+    expect((await mode(member, { modelMode: "COMPARE" })).status).toBe(200);
+  });
+
+  it("CASCADE without a named cheap model is refused where the policy would refuse the derived one", async () => {
+    await db.agent.update({ where: { id: agentId }, data: { model: A } });
+    const policy = (models: string[]) => vi.stubEnv("TEAM_MODEL_POLICIES", JSON.stringify([
+      { tenantId: seed.tenantId, companyId: seed.companyId, allowed: models.map(model => ({ provider: "ANTHROPIC", model })) }]));
+    policy([A]);
+    const on = () => call("PATCH", agentPath(), member, { modelMode: "CASCADE" });
+    expect(await on()).toMatchObject({ status: 422, body: { details: { reason: "policy" } } });
+    vi.stubEnv("TEAM_MODEL_POLICIES", undefined);
+    expect((await on()).status).toBe(200);
+    const log = await db.activityLog.findFirstOrThrow({ where: { resourceId: agentId, action: "agent.update" } });
+    expect(log.details).toEqual({ modelMode: { from: null, to: "CASCADE" } });
+  });
+
   it("a change approved against another model or level is refused as a conflict and writes nothing", async () => {
     const change = (expected: unknown) => call("PATCH", agentPath(), admin, { model: A, expected });
     expect(await change({ model: B })).toMatchObject({ status: 409, body: { code: "AGENT_CHANGED" } });
@@ -258,6 +287,14 @@ describe.skipIf(!hasTestDb)("MAL-08 model of an agent: role, provider, policy an
       const { body } = await choices();
       expect(body).toMatchObject({ selectionContract: "exact-single-v1", companyId: seed.companyId });
       expect(Object.fromEntries(body.selections.map((s: any) => [s.provider, s.refusal]))).toEqual({ ANTHROPIC: "budget", OLLAMA: null });
+    });
+
+    it("research and the comparison of models are refused at the limit before a session is made", async () => {
+      await limit(0);
+      for (const path of ["/research", "/research/compare"]) {
+        expect(await call("POST", path, member, { companyId: seed.companyId, query: "a question" })).toMatchObject({ status: 402, body: { code: "SPEND_STOPPED" } });
+      }
+      expect(await db.webResearchSession.count({ where: { companyId: seed.companyId } })).toBe(0);
     });
 
     it("a cloud provider behind a local head still counts as paid", async () => {
@@ -379,6 +416,16 @@ describe.skipIf(!hasTestDb)("MAL-08 model of an agent: role, provider, policy an
       });
       expect((await call("POST", `/agents/${agentId}/rollback`, admin, { targetVersion: 1 })).status).toBe(200);
       expect(await effort()).toBe("high");
+    });
+
+    it("a version whose level its model does not have comes back without the level, and says so", async () => {
+      await db.agent.update({ where: { id: agentId }, data: { model: FAST } });
+      await db.agentVersion.create({ data: { agentId, version: 1, snapshot: {
+        name: "writer", role: "writer", systemPrompt: "older", model: PLAIN, tools: [], maxTokens: 4096, reasoningEffort: "high" } } });
+      const back = await call("POST", `/agents/${agentId}/rollback`, admin, { targetVersion: 1 });
+      expect(back).toMatchObject({ status: 200, body: { droppedEffort: "high", agent: { model: PLAIN, systemPrompt: "older", reasoningEffort: null } } });
+      const log = await db.activityLog.findFirstOrThrow({ where: { resourceId: agentId, action: "agent_version.rollback" } });
+      expect(log.details).toMatchObject({ model: { from: FAST, to: PLAIN }, droppedEffort: "high" });
     });
 
     it("an ordered review signs a set level; without one its hash is the one of before", async () => {

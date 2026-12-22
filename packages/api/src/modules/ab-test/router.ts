@@ -1,5 +1,5 @@
 import { memberCompany } from "../../lib/company-scope";
-import { assertModelChange, modelAuthorityEnabled } from "../company/model-authority";
+import { assertModelChange, authorityOfAgent, modelAuthorityEnabled } from "../company/model-authority";
 import { lockAgentHistory } from "../agent/version-control";
 /**
  * A/B Test Router — Agent prompt/config variant testing
@@ -373,6 +373,7 @@ abTestRouter.post("/:id/promote-winner", async (req, res, next) => {
     // the version number per the AgentVersion unique constraint
     // (agentId + version).
     const tenantId = req.auth!.tenantId;
+    const authority = await authorityOfAgent(req.auth!, test.agentId);
     const { updatedAgent, nextVersion } = await tenantTx(async (tx) => {
       await lockAgentHistory(tx, test.agentId, tenantId);
       const agent = await tx.agent.findFirst({ where: { id: test.agentId, company: { tenantId } } });
@@ -382,7 +383,7 @@ abTestRouter.post("/:id/promote-winner", async (req, res, next) => {
       const promoted = (winner.config ?? {}) as Record<string, unknown>;
       await assertModelChange({
         tenantId: req.auth!.tenantId, companyId: agent.companyId, role: req.auth!.role,
-        before: agent, after: { model: promoted.model },
+        before: agent, after: { model: promoted.model }, authority,
       });
 
       const lastVersion = await tx.agentVersion.findFirst({

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type { Prisma } from "@prisma/client";
 import { tenantTx } from "../../lib/db";
 import { AppError } from "../../middleware/error";
@@ -102,6 +103,9 @@ export async function updateAgentWithHistory(input: {
       ...(updated.model !== agent.model ? { model: { from: agent.model, to: updated.model } } : {}),
       ...(updated.reasoningEffort !== agent.reasoningEffort
         ? { reasoningEffort: { from: agent.reasoningEffort, to: updated.reasoningEffort } } : {}),
+      ...(updated.modelMode !== agent.modelMode ? { modelMode: { from: agent.modelMode, to: updated.modelMode } } : {}),
+      ...(!isDeepStrictEqual(updated.modelModeConfig, agent.modelModeConfig)
+        ? { modelModeConfig: { from: agent.modelModeConfig, to: updated.modelModeConfig } } : {}),
     } : {};
     const modelChange = Object.keys(changed).length > 0 ? changed : undefined;
     const details = input.kind === "nl-edit"

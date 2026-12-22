@@ -59,6 +59,7 @@ researchRouter.post("/", startLimiter, async (req, res, next) => {
       where: { id: body.companyId, ...memberCompany(req.auth!) },
     });
     if (!company) throw new AppError(404, "Company not found");
+    await assertAskAllowed(req.auth!, body.companyId);
     const { sessionId } = await withTeamActor(req.auth!, body.companyId, () => startResearch({
       tenantId: req.auth!.tenantId,
       companyId: body.companyId,
@@ -122,6 +123,7 @@ researchRouter.post(["/compare", "/compare/selected"], compareLimiter, async (re
       where: { id: body.companyId, ...memberCompany(req.auth!) },
     });
     if (!company) throw new AppError(404, "Company not found");
+    await assertAskAllowed(req.auth!, body.companyId);
     const { sessionId } = await withTeamActor(req.auth!, body.companyId, () => startCompare({
       tenantId: req.auth!.tenantId,
       companyId: body.companyId,
