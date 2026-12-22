@@ -15,7 +15,7 @@ Refused unless all hold (one serializable transaction):
 | --- | --- |
 | caller is a member of the run's workspace, same tenant | 404 |
 | caller is the run owner or tenant ADMIN+ | 403 |
-| run COMPLETED, `state` COMPLETED when set, `resultStatus` not UNVERIFIED | 409 |
+| run COMPLETED, `state` COMPLETED when set, `resultStatus` not UNVERIFIED (except below) | 409 |
 | at least one step, every step COMPLETED | 409 |
 | started by a person: `trigger` `manual` and `ownerUserId` set | 409 |
 | every approval APPROVED (none PENDING, REJECTED, EXPIRED) | 409 |
@@ -23,6 +23,14 @@ Refused unless all hold (one serializable transaction):
 | stored job budget parses and the run did not overshoot it (strict; `timeoutMs` is per run leg and not re-checked), cost not above `budgetUsd` | 409 |
 | pipeline and every workspace agent unchanged since the run was created, every step's agent still present | 409 |
 | workspace not ARCHIVED; source is not itself a playbook; run not captured before | 409 |
+
+The receipt marks every run without a diff, a test and a pull request as UNVERIFIED, also a job that has none by nature.
+Refusing all of them left no run to save once `JOB_STATE_DUAL_WRITE` is on. `run/machine-check.ts` lets such a run through
+only when every tool its agents have, and every tool it called, is a built-in tool that cannot touch code, and its receipt
+holds no diff, test or pull request. Every step must also have run in the server's own agent loop, which stores the provider it
+called: a step on an enrolled computer or in the local claude program can do work that leaves no tool call. A connector's
+tool, an unknown agent, no tool call or no receipt refuses. What the job's text asks for is not looked at. The result
+stays UNVERIFIED; the person who approved the delivery is the check, and the signed statement says so.
 
 Writes the pipeline (`trigger MANUAL`, `enabled false`, no schedule, same steps and
 topology) with `config.playbook` and one `playbook.capture` activity row (source run,
@@ -67,5 +75,4 @@ the scheduler.
   `agentsDigest`; pin the ONY-06 policy epoch (#761) once merged.
 - The webhook template install does not refuse a playbook up front (file held by
   another writer); the runner gate fails those runs instead.
-- MAL-12 signed skills can read provenance from the `playbook.capture` activity row;
-  no signature here.
+- The signed statement about a playbook's run (MAL-12) is in `playbook-provenance.md`.

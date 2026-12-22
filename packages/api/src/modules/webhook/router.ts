@@ -447,6 +447,11 @@ webhookRouter.post(
             { pipelineId: pipeline.id, runId: run.id, event },
             "Webhook triggered pipeline run",
           );
+          // ENT-06 e: the same record as a run started by hand. Best effort: the run is already on its way.
+          await prisma.activityLog.create({ data: {
+            tenantId: company.tenantId, actor: "webhook", action: "run.start", resource: "run", resourceId: run.id,
+            details: { pipelineId: pipeline.id, trigger: `webhook:${event}`, quota: { value: claim.value, limit: claim.limit } },
+          } }).catch((logErr) => logger.warn({ err: logErr, runId: run.id }, "Webhook: the run.start record could not be written (non-fatal)"));
         } catch (enqErr) {
           // BRA-P0-03e-b: enqueue patladıysa satır PENDING kalmasın; yoksa pending-sweeper >24 sa sonra
           // aynı koşu için ikinci kez iade eder. PENDING→FAILED CAS (jobs/start kalıbı). İade YALNIZ CAS

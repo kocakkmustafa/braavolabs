@@ -6,7 +6,8 @@ import { memberActivity } from "../../lib/member-activity";
  * All risk checks run between pipeline steps and can halt execution.
  */
 
-import { prisma } from "../../lib/db";
+import { prisma, tenantTx } from "../../lib/db";
+import { runWithTenant } from "../../lib/tenant-context";
 import { logger } from "../../lib/logger";
 import { DEFAULT_GOVERNANCE_CONFIG } from "@ai-company-os/core";
 import type { GovernanceConfig, RiskStopType } from "@ai-company-os/core";
@@ -99,7 +100,28 @@ export async function runGovernanceChecks(
     }
   }
 
-  return { allowed: true };
+  return checkMonthLimits(run.id, tenantId, currentCost, config);
+}
+
+/**
+ * ENT-06 e: the monthly limits again before each step, so that a run without a budget stops there too. It has its own audit
+ * action: `governance.hard_stop` would stop the run for good, this one may go on once there is room.
+ */
+async function checkMonthLimits(runId: string, tenantId: string, currentCost: number, config: GovernanceConfig): Promise<GovernanceCheckResult> {
+  if (process.env.RUN_BUDGET_SOURCE !== "true") return { allowed: true };
+  const { monthCheckEnabled, checkMonth } = await import("../spend-cap/run-budget");
+  if (!monthCheckEnabled()) return { allowed: true };
+  const committedMicros = Math.round(currentCost * 1_000_000);
+  const month = await runWithTenant(tenantId, () => tenantTx(tx => checkMonth(tx, { tenantId, runId, needMicros: 0, committedMicros, reserve: false })))
+    .catch(() => ({ ok: false as const, level: null }));
+  if (month.ok) return { allowed: true };
+  const result: GovernanceCheckResult = {
+    allowed: false, stopType: "hard_stop",
+    reason: month.level ? "Monthly spend limit reached" : "Monthly spend could not be read; run stopped (fail-closed)",
+    details: { monthLimit: month.level ?? "unreadable" },
+  };
+  await reportGovernanceStop(tenantId, runId, "month_limit", result, config);
+  return result;
 }
 
 function scopeStopResult(check: ScopeCheck): GovernanceCheckResult {
@@ -188,7 +210,7 @@ export async function scopeStopRefusal(runId: string, callerTenantId: string): P
 async function reportGovernanceStop(
   tenantId: string,
   runId: string,
-  stopType: RiskStopType | "job_budget" | "scope_stop",
+  stopType: RiskStopType | "job_budget" | "scope_stop" | "month_limit",
   result: GovernanceCheckResult,
   config: GovernanceConfig,
   push = true,
@@ -351,6 +373,8 @@ export function checkJobBudget(ctx: CheckContext): GovernanceCheckResult {
  * Cost anomaly: run cost exceeds the allowed share of its budget. ENT-06 b: a budget written at admission (it has a
  * `run.budget` record) is money the run may use, so its stop is "more than 20% over budget" (CLAUDE.md rule 8). The
  * record decides, not the flag: a run admitted before the flag went off keeps its rule. Any other budget keeps the old share.
+ * ENT-06 c: one failed read is read again, so it does not stop a healthy run; two leave the old, stricter share, because a
+ * failed read never raises a limit.
  */
 async function checkCostAnomaly(ctx: CheckContext): Promise<GovernanceCheckResult> {
   const budget = Number(ctx.run.budgetUsd ?? 0);
@@ -358,17 +382,18 @@ async function checkCostAnomaly(ctx: CheckContext): Promise<GovernanceCheckResul
 
   const old = ctx.config.costAnomalyThreshold;
   if (ctx.currentCost <= budget * old) return { allowed: true };
-  const admitted = await prisma.activityLog.findFirst({
+  const admitted = await retryOnce(() => prisma.activityLog.findFirst({
     where: { tenantId: ctx.tenantId, resource: "run", resourceId: ctx.run.id, action: "run.budget" }, select: { id: true },
-  }).catch(() => null); // unreadable: the stricter old share
-  const share = admitted ? 1 + old : old;
+  })).catch(() => "unreadable" as const);
+  if (admitted === "unreadable") logger.warn({ runId: ctx.run.id }, "run.budget record unreadable: the stricter cost anomaly share applies");
+  const share = admitted && admitted !== "unreadable" ? 1 + old : old;
   const threshold = budget * share;
   if (ctx.currentCost > threshold) {
     return {
       allowed: false,
       stopType: "cost_anomaly_stop",
       reason: `Run cost $${ctx.currentCost.toFixed(4)} exceeds ${(share * 100).toFixed(0)}% of budget ($${budget.toFixed(2)})`,
-      details: { currentCost: ctx.currentCost, budget, threshold },
+      details: { currentCost: ctx.currentCost, budget, threshold, ...(admitted === "unreadable" ? { budgetRecord: admitted } : {}) },
     };
   }
   return { allowed: true };

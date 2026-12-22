@@ -44,7 +44,8 @@ vi.mock("../../../lib/db", () => ({
     },
     runStep: {
       findUnique: (...a: unknown[]) => runStepFindUnique(...a),
-      update: (...a: unknown[]) => runStepUpdate(...a),
+      findFirst: async () => null,
+      updateMany: (...a: unknown[]) => runStepUpdate(...a),
     },
     handoffLedger: {
       findFirst: (...a: unknown[]) => handoffFindFirst(...a),
@@ -368,7 +369,7 @@ describe("POST /run-steps/:id/rerun — handoff guard", () => {
   // rerun uses prisma.runStep.findUnique with a rich include — mock it here.
   beforeEach(() => {
     runStepFindUnique.mockResolvedValue(stepRow());
-    runStepUpdate.mockResolvedValue({});
+    runStepUpdate.mockResolvedValue({ count: 1 });
   });
 
   it("CLAIMED ledger on the run → 409 (no rerun while a takeover is in flight)", async () => {

@@ -5,9 +5,10 @@ import { tenantTx } from "../../lib/db";
 import { runWithTenant } from "../../lib/tenant-context";
 import {
   abandonedResultHash, abandonSchema, claimSchema, computerIdFor, effectHash, enrollSchema, fetchSchema, fresh, reportSchema,
-  settleSchema, statement, uuidSchema, verifyStatement, dispatchProofTtlMs, dispatchStatement, stepDigest,
+  settleSchema, statement, uuidSchema, verifyStatement, dispatchProofTtlMs, dispatchStatement, dispatchVersion, stepDigest,
   type Actor, type AttemptBinding, type DispatchClaims,
 } from "./executor-contract";
+import { effectInputRefused } from "./effect-input";
 import { current, enabled as assignmentsEnabled, reportIn, reserveIn, scoped } from "./execution-assignment";
 
 // BRA-428 G21 executor contract. Internal and unmounted: no route, no
@@ -205,7 +206,7 @@ export async function dispatchEffect(actor: Actor, assignmentId: string) {
       sessionId: a.session_id, revision: Number(a.revision) };
     const step = await tx.runStep.findFirst({ where: { id: a.step_id, runId: a.run_id, run: { tenantId } },
       select: { stepIndex: true, name: true, input: true } });
-    if (!step) return null;
+    if (!step || effectInputRefused(step.input)) return null;
     const prior = await priorIn(tx, actor, a.run_id, step.name);
     if (prior.unknown || prior.succeeded) return null;
     const hash = effectHash(binding, step);
@@ -295,17 +296,24 @@ function dispatchSigner() {
   return signer;
 }
 
-async function dispatchProof(actor: Actor, work: Omit<DispatchClaims, "kid" | "stepDigest" | "issuedAtMs" | "expiresAtMs">,
-  step: { stepIndex: number; name: string; input: unknown }) {
+type AssignedWork = NonNullable<Awaited<ReturnType<typeof readAssignedWork>>>;
+
+// The platform's signature over released work. The one caller is the
+// execution gate, after it consumed the phone grant named here: without a
+// consumed grant nothing is ever signed. The proof ends with the grant's start
+// window, so whoever holds the reply cannot stretch it.
+export async function signDispatch(actor: Actor, released: AssignedWork, grant: { approvalId: string; startWithinMs: number }) {
   const s = dispatchSigner();
   const key = s && await s.key;
   if (!s || !key) return undefined;
   const issuedAtMs = Date.now();
-  const claims: DispatchClaims = { ...work, kid: s.kid, stepDigest: stepDigest(step), issuedAtMs,
-    expiresAtMs: issuedAtMs + dispatchProofTtlMs };
+  const { computerId, assignmentId, effectId, effectHash: hash, runId, stepId, attempt, sessionId, step } = released;
+  const claims: DispatchClaims = { computerId, assignmentId, effectId, effectHash: hash, runId, stepId, attempt, sessionId,
+    kid: s.kid, stepDigest: stepDigest(step), grantApprovalId: grant.approvalId, startWithinMs: grant.startWithinMs, issuedAtMs,
+    expiresAtMs: issuedAtMs + Math.min(dispatchProofTtlMs, grant.startWithinMs) };
   const signature = Buffer.from(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key,
     new TextEncoder().encode(dispatchStatement(actor, claims)))).toString("base64url");
-  return { alg: "ES256" as const, kid: s.kid, stepDigest: claims.stepDigest, issuedAtMs, expiresAtMs: claims.expiresAtMs,
+  return { version: dispatchVersion, alg: "ES256" as const, kid: s.kid, stepDigest: claims.stepDigest, issuedAtMs, expiresAtMs: claims.expiresAtMs,
     signature };
 }
 
@@ -313,13 +321,13 @@ async function dispatchProof(actor: Actor, work: Omit<DispatchClaims, "kid" | "s
 // server step snapshot it is bound to, only while it is still unknown, the
 // computer still holds the assignment and the step is still that attempt
 // (a step's input only changes together with a new attempt, which ends the
-// assignment). With a dispatch key configured it carries a platform proof
-// (executor-contract.md, "Dispatch proof"); the executor sends nothing back
-// but its signed settlement.
+// assignment). It is not signed here: only the execution gate signs, under a
+// consumed grant (signDispatch). The executor sends nothing back but its
+// signed settlement.
 export async function readAssignedWork(actor: Actor, assignmentId: string, computerId: string) {
   if (!executorContractEnabled() || !uuidSchema.safeParse(assignmentId).success ||
       !uuidSchema.safeParse(computerId).success) return null;
-  const work = await guarded(actor.tenantId, async tx => {
+  return guarded(actor.tenantId, async tx => {
     const live = await tx.executionAssignment.findFirst({ where: { id: assignmentId, tenantId: actor.tenantId,
       userId: actor.userId, computerId, ended: false }, select: { id: true } });
     if (!live) return null;
@@ -330,11 +338,6 @@ export async function readAssignedWork(actor: Actor, assignmentId: string, compu
     select: { stepIndex: true, name: true, input: true } });
     return step ? { ...e, step } : null;
   });
-  if (!work) return null;
-  const { effectId, effectHash: hash, runId, stepId, attempt, sessionId } = work;
-  const proof = await dispatchProof(actor, { computerId, assignmentId, effectId, effectHash: hash, runId, stepId,
-    attempt, sessionId }, work.step);
-  return proof ? { ...work, proof } : work;
 }
 
 // MOB-04 c: proof of possession for GET /assignments/:id/effect while
