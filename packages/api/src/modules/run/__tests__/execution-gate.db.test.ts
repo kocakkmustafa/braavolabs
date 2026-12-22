@@ -314,14 +314,73 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       expect(await effectReviewed(transaction, { ...account, userId: randomUUID() }, host.computerId, dispatched.effectId, click)).toBe(false);
       expect(await effectReviewed(transaction, account, host.computerId, randomUUID(), click)).toBe(false);
 
+      // A text, keys or a scroll: the phone's yes to the grant showed no word of them. Neither read nor consumed.
+      const consumeAs = (approvalId: string) => runWithTenant(tenantId, () => consumeExecutionGrant(transaction,
+        { owner: account, approvalId, effectId: dispatched.effectId, ...host }));
+      const bare2 = { ...click, x: null, y: null, pngSha256: null };
+      for (const input of [{ ...bare2, op: "type", value: "a shell command\n" }, { ...bare2, op: "key", value: "cmd+s" },
+        { ...click, op: "scroll", value: "0,-120", pngSha256: null }]) {
+        await setInput(input);
+        expect(await release(), input.op).toBeNull();
+        expect(await consumeAs(grantA.approvalId), input.op).toBeNull();
+      }
+      await setInput(click);
+      // Revoked after the early check: the consuming transaction looks again.
+      await hide(clickId, true);
+      expect(await consumeAs(grantA.approvalId)).toBeNull();
+      await hide(clickId, false);
+      // Two effects under one click approval. This one waits for the approval's lock; meanwhile the other one, dispatched
+      // LATER by its time stamp, gets its grant consumed. Whoever holds the lock first wins, not the earlier stamp.
+      const twin = { assignment: randomUUID(), effect: randomUUID(), step: randomUUID(), approval: "p16_" + randomUUID() };
+      const free = { now: () => {} };
+      const locked = { now: () => {} };
+      const isLocked = new Promise<void>((done) => { locked.now = done; });
+      const holder = runWithTenant(tenantId, () => transaction(async (tx) => {
+        await tx.$queryRaw`SELECT approval_id FROM paired_approvals WHERE approval_id = ${clickId} FOR UPDATE`;
+        locked.now();
+        await new Promise<void>((done) => { free.now = done; });
+      }));
+      await isLocked;
+      let answered = false;
+      const waiting = consumeAs(grantA.approvalId).finally(() => { answered = true; });
+      await db.$transaction(async (tx) => {
+        await tx.$executeRaw`SET LOCAL session_replication_role = replica`;
+        await tx.$executeRaw`INSERT INTO run_steps SELECT (jsonb_populate_record(s, jsonb_build_object(
+          'id', ${twin.step}::text, 'step_index', 99, 'status', 'COMPLETED'))).* FROM run_steps s WHERE s.id = ${stepId}`;
+        await tx.$executeRaw`INSERT INTO execution_assignments SELECT (jsonb_populate_record(a, jsonb_build_object(
+          'id', ${twin.assignment}::text, 'step_id', ${twin.step}::text, 'ended', true))).* FROM execution_assignments a
+          WHERE a.id = ${assignmentId}::uuid`;
+        await tx.$executeRaw`INSERT INTO execution_effects SELECT (jsonb_populate_record(e, jsonb_build_object(
+          'id', ${twin.effect}::text, 'assignment_id', ${twin.assignment}::text,
+          'dispatched_at', e.dispatched_at + interval '1 hour'))).* FROM execution_effects e WHERE e.id = ${dispatched.effectId}::uuid`;
+        await tx.$executeRaw`INSERT INTO approvals SELECT (jsonb_populate_record(a, jsonb_build_object(
+          'id', ${twin.approval}::text, 'nonce', ${randomUUID()}::text, 'consumed_at', now()))).* FROM approvals a WHERE a.id = ${grantA.approvalId}`;
+        await tx.$executeRaw`INSERT INTO paired_approvals SELECT (jsonb_populate_record(b, jsonb_build_object(
+          'approval_id', ${twin.approval}::text, 'local_task_id', ${twin.assignment}::text, 'local_action_id', 'act-twin'))).*
+          FROM paired_approvals b WHERE b.approval_id = ${grantA.approvalId}`;
+      });
+      await new Promise((done) => setTimeout(done, 500));
+      expect(answered).toBe(false);
+      free.now();
+      await holder;
+      expect(await waiting).toBeNull();
+      expect(await effectReviewed(transaction, account, host.computerId, dispatched.effectId, click)).toBe(false);
+      expect(await consumedAt()).toEqual([]);
+      await db.$transaction(async (tx) => {
+        await tx.$executeRaw`SET LOCAL session_replication_role = replica`;
+        await tx.$executeRaw`DELETE FROM paired_approvals WHERE approval_id = ${twin.approval}`;
+        await tx.$executeRaw`DELETE FROM approvals WHERE id = ${twin.approval}`;
+        await tx.$executeRaw`DELETE FROM execution_effects WHERE id = ${twin.effect}::uuid`;
+        await tx.$executeRaw`DELETE FROM execution_assignments WHERE id = ${twin.assignment}::uuid`;
+        await tx.$executeRaw`DELETE FROM run_steps WHERE id = ${twin.step}`;
+      });
+
       // With a synthetic dispatch key the released work is signed, naming the grant.
       const dk = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
       vi.stubEnv("EXECUTOR_DISPATCH_KEY", Buffer.from(await crypto.subtle.exportKey("pkcs8", dk.privateKey)).toString("base64url"));
       vi.stubEnv("EXECUTOR_DISPATCH_KID", "test-1");
 
       // Two phones at once: both work reads and both direct consumes race.
-      const consumeAs = (approvalId: string) => runWithTenant(tenantId, () => consumeExecutionGrant(transaction,
-        { owner: account, approvalId, effectId: dispatched.effectId, ...host }));
       const [w1, w2, ca, cb] = await Promise.all([release(), release(), consumeAs(grantA.approvalId), consumeAs(grantB.approvalId)]);
       const winners = await consumedAt();
       expect(winners).toHaveLength(1);

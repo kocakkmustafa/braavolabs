@@ -10,7 +10,7 @@ vi.mock("../execution-assignment", () => ({
 }));
 vi.mock("../../../lib/paired-outbox", () => ({ issuePairedGrant: vi.fn() }));
 const { computerAction } = await import("../../agent/computer-step");
-const { effectInputRefused, effectInputSchema, effectReviewed } = await import("../effect-input");
+const { effectInputRefused, effectInputSchema, effectReviewed, effectReviewedIn } = await import("../effect-input");
 const { canonical, dispatchStatement, dispatchVersion, stepDigest, verifyStatement } = await import("../executor-contract");
 
 type Work = (typeof vectors)["accepted"][number]["work"];
@@ -65,12 +65,15 @@ const row = (over: Record<string, unknown> = {}, input: unknown = preview) => {
 const step = (over: Record<string, unknown> = {}) => ({ kind: "computer.effect", v: 2, approvalId: "p16_1", actionHash: row().actionHash,
   app: "com.apple.Notes", op: "click", x: 3, y: 4, value: "7", pngSha256: "c".repeat(64), ...over });
 const asked = vi.fn();
-const transaction = ((work: (tx: unknown) => unknown) => work({ $queryRaw: asked })) as never;
+const spent = vi.fn();
+const tx = { $queryRaw: asked, pairedApproval: { findFirst: spent } } as never;
+const transaction = ((work: (tx: never) => unknown) => work(tx)) as never;
 const reviewed = (input: unknown, computer = computerId) => effectReviewed(transaction, actor, computer, effectId, input);
 
 beforeEach(() => {
   asked.mockReset().mockResolvedValue([row()]);
-  effects.mockReset().mockResolvedValue([{ id: effectId }]);
+  effects.mockReset().mockResolvedValue([{ id: effectId, assignmentId: "a1" }]);
+  spent.mockReset().mockResolvedValue(null);
 });
 
 describe("supervised effect input v2", () => {
@@ -80,12 +83,12 @@ describe("supervised effect input v2", () => {
       expect(effectInputRefused(other)).toBe(false);
     const typed = { op: "type", x: null, y: null, value: "hi", pngSha256: null };
     const scrolled = { op: "scroll", value: "0,-120", pngSha256: null };
-    expect(effectInputRefused(step(typed))).toBe(false);
-    expect(effectInputRefused(step({ ...typed, op: "key", value: "cmd+s" }))).toBe(false);
-    expect(effectInputRefused(step(scrolled))).toBe(false);
-    for (const value of ["return", "cmd+ctrl+alt+shift+f8", "cmd+-", "\\", "cmd+]"]) expect(effectInputRefused(step({ ...typed, op: "key", value })), value).toBe(false);
-    expect(effectInputRefused(step({ ...scrolled, value: "5000,-5000" }))).toBe(false);
-    expect(effectInputRefused(step({ ...typed, value: "hi \ud83d\ude00" }))).toBe(false);
+    // Their form is part of the contract, but no phone can show them yet: a yes would cover a text nobody read.
+    for (const formed of [step(typed), step(scrolled), step({ ...scrolled, value: "5000,-5000" }), step({ ...typed, value: "hi \ud83d\ude00" }),
+      ...["cmd+s", "return", "cmd+ctrl+alt+shift+f8", "cmd+-", "\\", "cmd+]"].map(value => step({ ...typed, op: "key", value }))]) {
+      expect(effectInputSchema.safeParse(formed).success, JSON.stringify(formed)).toBe(true);
+      expect(effectInputRefused(formed), JSON.stringify(formed)).toBe(true);
+    }
     const { v: _v, ...unversioned } = step();
     const { pngSha256: _p, ...unpictured } = step();
     for (const bad of [unversioned, unpictured, step({ v: 1 }), step({ v: "2" }), step({ v: 3 }), step({ pngSha256: null }),
@@ -96,16 +99,15 @@ describe("supervised effect input v2", () => {
       ...["down", "3", "1,2,3", "1.5,0", "01,0", "-0,1", " 1,0", "5001,0", "0,-5001", "10000,0", "1,0\n"].map(value => step({ ...scrolled, value })),
       ...["s+cmd", "shift+cmd+s", "Cmd+s", "cmd+", "cmd", "cmd+a+b", "ab", "cmd+space", "cmd+alt+escape", "cmd+alt+shift+q", "cmd+s\n"]
         .map(value => step({ ...typed, op: "key", value }))])
-      expect(effectInputRefused(bad), JSON.stringify(bad)).toBe(true);
+      expect([effectInputSchema.safeParse(bad).success, effectInputRefused(bad)], JSON.stringify(bad)).toEqual([false, true]);
   });
 });
 
 describe("click review", () => {
-  it("passes the exact click the phone approved, and steps that have none", async () => {
+  it("passes the exact click the phone approved, and steps that are no supervised effect", async () => {
     expect(await reviewed(step())).toBe(true);
     asked.mockClear();
     expect(await reviewed({ path: "notes.md" })).toBe(true);
-    expect(await reviewed(step({ op: "key", x: null, y: null, value: "cmd+s", pngSha256: null }))).toBe(true);
     expect(asked).not.toHaveBeenCalled();
   });
 
@@ -132,10 +134,36 @@ describe("click review", () => {
     expect(await reviewed(step({ actionHash: loose.actionHash }))).toBe(false);
   });
 
-  it("lets one approval serve only the first effect dispatched under it", async () => {
-    for (const first of [[{ id: randomUUID() }], []]) {
-      effects.mockResolvedValueOnce(first);
+  it("never passes a text, keys or a scroll: the phone cannot show them", async () => {
+    for (const input of [step({ op: "type", x: null, y: null, value: "a shell command\n", pngSha256: null }),
+      step({ op: "key", x: null, y: null, value: "cmd+s", pngSha256: null }), step({ op: "scroll", value: "0,-120", pngSha256: null })]) {
+      expect(await reviewed(input), JSON.stringify(input)).toBe(false);
+      for (const hold of [false, true])
+        expect(await effectReviewedIn(tx, actor, computerId, effectId, input, hold), JSON.stringify(input)).toBe(false);
+    }
+    expect(asked).not.toHaveBeenCalled();
+  });
+
+  it("lets one approval serve only one effect with a consumed grant, in whatever order they were dispatched", async () => {
+    const other = { id: randomUUID(), assignmentId: "a2" };
+    for (const named of [[], [other]]) { // the effect itself does not name this approval
+      effects.mockResolvedValueOnce(named);
       expect(await reviewed(step())).toBe(false);
     }
+    effects.mockResolvedValue([other, { id: effectId, assignmentId: "a1" }]);
+    expect(await reviewed(step())).toBe(true);
+    expect(spent.mock.calls[0][0].where).toMatchObject({ tenantId, localTaskId: { in: ["a2"] },
+      approval: { tenantId, consumedAt: { not: null } } });
+    spent.mockResolvedValue({ approvalId: "p16_9" });
+    expect(await reviewed(step())).toBe(false);
+  });
+
+  it("locks the approval before it reads it, only in the consuming transaction", async () => {
+    const sql = () => asked.mock.calls.map(([text]) => (text as string[]).join("?"));
+    expect(await reviewed(step())).toBe(true);
+    expect(sql().join()).not.toContain("FOR UPDATE");
+    asked.mockClear();
+    expect(await effectReviewedIn(tx, actor, computerId, effectId, step(), true)).toBe(true);
+    expect(sql()[0]).toContain("FOR UPDATE");
   });
 });

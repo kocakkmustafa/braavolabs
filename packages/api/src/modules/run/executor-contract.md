@@ -222,7 +222,8 @@ Exactly these keys, all present:
 Version 1 had no `v` and no `pngSha256`. Any object with
 `kind: "computer.effect"` in another form is refused: the worker fails the step at once
 ("not in the current form"), `dispatchEffect` creates no effect, and executors
-refuse to run it. Steps of another `kind` are not affected.
+refuse to run it. `type`, `key` and `scroll` are refused by the platform in the
+same way until they have a review of their own (see Open). Steps of another `kind` are not affected.
 
 Who makes the picture hash, and where it is checked:
 
@@ -235,9 +236,11 @@ Who makes the picture hash, and where it is checked:
    `effect-input.ts`): the owner's unrevoked, unexpired, APPROVED, unspent
    click approval with the step's `actionHash`, the same app, point, preview revision and
    picture, and an assignment on the same computer. Checked before the phone
-   is asked for the execution grant and again before that grant is consumed; a
-   mismatch answers `409` and `204` and spends nothing. One approval serves
-   only the first effect dispatched under it: a retry needs a new approval.
+   is asked for the execution grant, and again inside the transaction that
+   consumes that grant, with the click approval's row locked: a revoke is seen
+   or waits. A mismatch answers `409` and `204` and spends nothing. One approval
+   serves only one effect with a consumed grant: a retry after that needs a new
+   approval.
 4. The **desktop** compares the signed `pngSha256` with the hash of the preview it kept
    for that revision, before the button goes down.
 
@@ -331,16 +334,18 @@ grant, MOB-05, OTO-06, EK2-04, BIL-02) bind their own grant to `effectId` and
 
 - CLI daemon client (not built here); the desktop client and verifier live in
   the desktop repo (BIL-02).
-- `type`, `key` and `scroll` have no phone review of their own yet: the
-  platform checks their form, and the phone's execution grant names the
-  effect hash, not the readable text. No production step producer writes
+- `type`, `key` and `scroll` have a form but no phone review yet: the phone's
+  execution grant shows ids and a hash, not the text. The platform therefore
+  refuses them: the step fails at once, nothing is dispatched, released or
+  signed. They open with a review a person can read (app, exact text or keys,
+  where it goes), bound to the step like the click. No production step producer writes
   `computer.effect` inputs yet.
 - Two asks for one assignment with different request ids at the same moment can
   send two grants to the phone. At most one can be consumed for the effect, so
   the cost is a second prompt, never a second run.
 - The click approval is matched, not stamped consumed: `consume_computer_click`
   requires the click to name the executing assignment, which does not exist
-  yet when the step input is written. "First effect only" closes the reuse.
+  yet when the step input is written. The lock in the consuming transaction closes the reuse.
 - The MOB-02 executor-bound grant, its consumption and its
   production caller are built (MOB-02 b, MOB-04 b, c; `EXECUTION_GRANTS` OFF).
 - `fetch` is fresh only (30 s), not once-only: a replay inside that window by

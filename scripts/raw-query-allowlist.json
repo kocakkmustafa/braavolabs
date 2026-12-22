@@ -248,8 +248,8 @@
   {
     "file": "packages/api/src/modules/run/effect-input.ts",
     "kind": "queryRaw",
-    "count": 2,
-    "reason": "BIL-02 click review check. First: the signed review text in the tenant-bound pairing executor transaction (review_json is granted to the pairing role only), with the database clock. Second: the first effect dispatched under one approval, a JSONB filter over a three-table join, inside tenantTx (scoped). Both read only, name the tenant and bind every value."
+    "count": 3,
+    "reason": "BIL-02 click review check. First: FOR UPDATE on the one click approval row, only inside the consuming pairing transaction, so a revoke or a second effect under it waits. Second: the signed review text in the tenant-bound pairing executor transaction (review_json is granted to the pairing role only), with the database clock. Third: the effects whose step names that approval, a JSONB filter over a three-table join, inside tenantTx (scoped). None writes; all name the tenant and bind every value."
   },
   {
     "file": "packages/api/src/modules/agent/version-control.ts",

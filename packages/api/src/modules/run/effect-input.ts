@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { Prisma } from "@prisma/client";
 import type { AuthorityTransaction } from "../../lib/device-credential-store";
 import { runWithTenant } from "../../lib/tenant-context";
 import { canonicalAction, computeActionHash } from "../approval/exact-action";
@@ -47,9 +48,20 @@ export type EffectInput = z.infer<typeof effectInputSchema>;
 const isEffect = (input: unknown) => typeof input === "object" && input !== null && !Array.isArray(input) &&
   (input as { kind?: unknown }).kind === kind;
 
-// A supervised effect in any form but version 2. Other computer steps
-// (remote commands, plain step inputs) are not this file's business.
-export const effectInputRefused = (input: unknown) => isEffect(input) && !effectInputSchema.safeParse(input).success;
+// Only a click has a review the person can read: the phone shows its picture
+// and point. The execution grant alone shows ids and a hash, so a yes to it
+// says nothing about a text, keys or a scroll. Until they have a review of
+// their own they are never dispatched, released or signed.
+const reviewable = (step: EffectInput) => step.op === "click";
+
+// A supervised effect in any form but version 2, or one nobody can review.
+// Other computer steps (remote commands, plain step inputs) are not this
+// file's business.
+export const effectInputRefused = (input: unknown) => {
+  if (!isEffect(input)) return false;
+  const parsed = effectInputSchema.safeParse(input);
+  return !parsed.success || !reviewable(parsed.data);
+};
 
 // The picture hash means something only if it is the one the phone approved.
 // For a click the server therefore reads the review the phone signed
@@ -57,34 +69,42 @@ export const effectInputRefused = (input: unknown) => isEffect(input) && !effect
 // requires: this owner's live, unexpired, APPROVED, unspent
 // `computer.click.v1` approval, the action hash the step names, the same app,
 // point, preview revision and picture, and an assignment on the same computer
-// (without an assignment the phone is never served a picture). One approval is
-// one click: only the first effect dispatched under it passes, a later step or
-// retry needs a new approval. type, key and scroll have no phone review tool yet: they
-// carry no picture and rest on the execution grant alone.
-export async function effectReviewed(transaction: AuthorityTransaction, actor: Actor, computerId: string,
-  effectId: string, input: unknown): Promise<boolean> {
+// (without an assignment the phone is never served a picture).
+//
+// One approval is one click: it serves only one effect that gets a consumed
+// execution grant. `effectReviewed` asks early, before anybody is prompted.
+// consumeExecutionGrant asks again inside the consuming transaction (`hold`):
+// that first locks the approval's row, so a revoke is either seen or waits,
+// and two effects under one approval go one after the other. The later one
+// then finds the consumed grant of the earlier one and is refused, whatever
+// the order the effects were dispatched or committed in.
+export async function effectReviewedIn(tx: Prisma.TransactionClient, actor: Actor, computerId: string,
+  effectId: string, input: unknown, hold: boolean): Promise<boolean> {
   if (!isEffect(input)) return true;
   const parsed = effectInputSchema.safeParse(input);
-  if (!parsed.success) return false;
+  if (!parsed.success || !reviewable(parsed.data)) return false;
   const step = parsed.data;
-  if (step.op !== "click") return true;
-  const [row] = await runWithTenant(actor.tenantId, () => transaction(tx => tx.$queryRaw<{ review: string | null; actionHash: string;
-    runId: string; expiresAt: Date; now: Date }[]>`
+  // A statement of its own: the read below must start after the lock is held.
+  if (hold) await tx.$queryRaw`SELECT approval_id FROM paired_approvals WHERE approval_id = ${step.approvalId}
+    AND tenant_id = ${actor.tenantId} AND recipient_user_id = ${actor.userId} FOR UPDATE`;
+  const [row] = await tx.$queryRaw<{ review: string | null; actionHash: string; runId: string; expiresAt: Date; now: Date }[]>`
     SELECT b.review_json AS review, b.action_hash AS "actionHash", b.run_id AS "runId",
       b.expires_at AS "expiresAt", clock_timestamp() AS now
     FROM paired_approvals b JOIN approvals a ON a.id = b.approval_id AND a.tenant_id = b.tenant_id
     WHERE b.approval_id = ${step.approvalId} AND b.tenant_id = ${actor.tenantId}
       AND b.recipient_user_id = ${actor.userId} AND b.surface = 'desktop' AND b.revoked_at IS NULL
-      AND a.action_hash = b.action_hash AND a.status = 'APPROVED' AND a.consumed_at IS NULL`));
+      AND a.action_hash = b.action_hash AND a.status = 'APPROVED' AND a.consumed_at IS NULL`;
   if (!row?.review || row.actionHash !== step.actionHash || row.expiresAt <= row.now) return false;
-  // Both effects are committed when this is asked, so exactly one is first.
-  const [first] = await scoped(actor.tenantId, tx => tx.$queryRaw<{ id: string }[]>`
-    SELECT e.id::text AS id FROM execution_effects e
+  const named = await scoped(actor.tenantId, app => app.$queryRaw<{ id: string; assignmentId: string }[]>`
+    SELECT e.id::text AS id, x.id::text AS "assignmentId" FROM execution_effects e
     JOIN execution_assignments x ON x.id = e.assignment_id AND x.tenant_id = e.tenant_id
     JOIN run_steps s ON s.id = x.step_id
-    WHERE e.tenant_id = ${actor.tenantId} AND s.input->>'kind' = ${kind} AND s.input->>'approvalId' = ${step.approvalId}
-    ORDER BY e.dispatched_at, e.id LIMIT 1`);
-  if (first?.id !== effectId) return false;
+    WHERE e.tenant_id = ${actor.tenantId} AND s.input->>'kind' = ${kind} AND s.input->>'approvalId' = ${step.approvalId}`);
+  if (!named.some(e => e.id === effectId)) return false;
+  // An assignment has one effect, and its execution grant names it as local task.
+  const others = named.filter(e => e.id !== effectId).map(e => e.assignmentId);
+  if (others.length && await tx.pairedApproval.findFirst({ where: { tenantId: actor.tenantId, localTaskId: { in: others },
+    approval: { tenantId: actor.tenantId, consumedAt: { not: null } } }, select: { approvalId: true } })) return false;
   try {
     const body = JSON.parse(row.review) as { input?: unknown };
     // Rebuilt as a click review: another tool, tenant, run or shape gives other bytes.
@@ -97,4 +117,12 @@ export async function effectReviewed(transaction: AuthorityTransaction, actor: A
   } catch {
     return false;
   }
+}
+
+export async function effectReviewed(transaction: AuthorityTransaction, actor: Actor, computerId: string,
+  effectId: string, input: unknown): Promise<boolean> {
+  if (!isEffect(input)) return true;
+  if (effectInputRefused(input)) return false;
+  return runWithTenant(actor.tenantId, () =>
+    transaction(tx => effectReviewedIn(tx, actor, computerId, effectId, input, false)));
 }

@@ -8,7 +8,8 @@ import { logger } from "../../lib/logger";
 import { canonicalAction, computeActionHash, type ExactAction } from "../approval/exact-action";
 import { grantClockIn } from "../approval/grant-clock";
 import { scopeSchema, type Scope } from "../device-pairing/contract";
-import { executorContractEnabled, readSettlement } from "./executor-dispatch";
+import { effectReviewedIn } from "./effect-input";
+import { executorContractEnabled, readAssignedWork, readSettlement } from "./executor-dispatch";
 import { uuidSchema } from "./executor-contract";
 
 // BRA-235 MOB-02 execution grant (G16 x G21). Internal, unmounted, OFF.
@@ -241,6 +242,8 @@ export async function consumeExecutionGrant(transaction: AuthorityTransaction, r
     const readback = await readSettlement({ tenantId, userId }, request.effectId);
     const effect = readback && effectOf(readback);
     if (!effect || effect.effectId !== request.effectId || effect.computerId !== request.computerId) return unavailable();
+    const work = await readAssignedWork({ tenantId, userId }, effect.assignmentId, effect.computerId);
+    if (!work || work.effectId !== effect.effectId) return unavailable();
     const deadline = await transaction(async tx => {
       const grant = await tx.pairedApproval.findFirst({ where: { approvalId: request.approvalId, tenantId,
         recipientUserId: userId, localTaskId: effect.assignmentId, revokedAt: null },
@@ -251,6 +254,8 @@ export async function consumeExecutionGrant(transaction: AuthorityTransaction, r
       const review = canonicalAction(action);
       if (!executionGrantAuthorizes(review, { tenantId, approvalRunId: grant.runId, actionHash: grant.actionHash, readback }))
         return null;
+      // BIL-02: the click's own approval, locked until this commits. Revoked since, or used by another effect: no.
+      if (!await effectReviewedIn(tx, { tenantId, userId }, effect.computerId, effect.effectId, work.step.input, true)) return null;
       const [row] = await tx.$queryRaw<{ deadline: Date | null }[]>`
         SELECT public.consume_execution_grant(${tenantId},${userId},${request.approvalId},
           ${review},${request.computerId}::uuid,${request.connectionId}::uuid) AS deadline`;
