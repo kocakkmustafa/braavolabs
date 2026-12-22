@@ -36,7 +36,9 @@ export async function bootstrapPairing() {
               ('users','activity_log','pairing_sessions','pairing_receipts','pairing_intents',
                'device_credentials','pairing_challenges','paired_approvals','paired_outbox',
                'approvals','runs','pipelines','companies','company_members',
-               'watch_credentials','watch_decision_grants','watch_decisions'))
+               'watch_credentials','watch_decision_grants','watch_decisions',
+               'telegram_links','telegram_updates'))
+            OR (c.relname IN ('telegram_links','telegram_updates') AND has_any_column_privilege(c.oid,'INSERT'))
             OR (c.relname IN ('runs','pipelines','companies','company_members','paired_outbox')
               AND has_any_column_privilege(c.oid,'INSERT,UPDATE'))
             OR (c.relname = 'approvals' AND has_any_column_privilege(c.oid,'UPDATE'))
@@ -47,6 +49,11 @@ export async function bootstrapPairing() {
         AND NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid IN (to_regclass('public.watch_credentials'),
             to_regclass('public.watch_decision_grants')) AND attnum > 0
           AND NOT attisdropped AND attname <> 'revoked_at'
+          AND has_column_privilege(attrelid,attnum,'UPDATE'))
+        -- AJS-10: the Telegram gate consumes an update and locks its link, nothing else.
+        AND NOT EXISTS (SELECT FROM pg_attribute WHERE attnum > 0 AND NOT attisdropped
+          AND ((attrelid = to_regclass('public.telegram_links') AND attname <> 'revoked_at')
+            OR (attrelid = to_regclass('public.telegram_updates') AND attname NOT IN ('consumed_at','outcome')))
           AND has_column_privilege(attrelid,attnum,'UPDATE'))
         AND (NOT ${process.env.WATCH_DECISIONS === "true"} OR (
           has_function_privilege(to_regprocedure('public.consume_watch_grant(text,text,text,text,text)'), 'EXECUTE')

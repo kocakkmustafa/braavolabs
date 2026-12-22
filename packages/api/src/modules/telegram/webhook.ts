@@ -46,9 +46,8 @@ const digest = (value: string) => createHash("sha256").update(value).digest();
 /** The one tenant that owns the live link of this bot chat, or null. */
 export type ChatRoute = (botId: string, chatId: string) => Promise<string | null>;
 
-// Same shape as the Slack team lookup. telegram_links has no system-scope read
-// policy yet, so under the restricted runtime role this finds nothing and the
-// message is dropped (telegram.md, schema request).
+// Same shape as the Slack team lookup. Under the restricted runtime role the
+// telegram_lookup policy lets this system-scope read see the links of all tenants.
 export const routeTelegramChat: ChatRoute = async (botId, chatId) => {
   const link = await runWithoutTenant("Telegram verified chat lookup", () => tenantTx(tx =>
     tx.telegramLink.findFirst({ where: { botId, chatId, revokedAt: null }, select: { tenantId: true } })));

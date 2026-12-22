@@ -21,4 +21,8 @@ GRANT EXECUTE ON FUNCTION public.consume_execution_grant(text,text,text,text,uui
 -- MOB-12: once-only consume of a Watch decision grant (schema batch 2, 20261221100300).
 -- The Watch table grants live in watch-decision-grants.sql (pairing-bootstrap's privilege allowlist).
 GRANT EXECUTE ON FUNCTION public.consume_watch_grant(text,text,text,text,text) TO aicos_pairing;
+-- AJS-08 b (20261222100200): retire a delivery whose relay host was seen to end.
+GRANT EXECUTE ON FUNCTION public.end_paired_delivery(text,text,text) TO aicos_pairing;
+-- OTO-02 (20261222100300): copy a signed phone verdict onto the agent's own n8n pause/resume request.
+GRANT EXECUTE ON FUNCTION public.apply_external_control_decision(text,text,text,text) TO aicos_pairing;
 COMMIT;
