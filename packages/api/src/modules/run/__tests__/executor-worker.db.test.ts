@@ -72,7 +72,8 @@ describe.skipIf(!hasTestDb)("executor worker integration", { timeout: 30_000 }, 
   // The computer: take the offer, sign the exact server binding, acknowledge.
   const claim = async (runId: string) => {
     const offer = (await until(async () => (await w.computerOffers(actor, runId))[0]))!;
-    const binding = { ...actor, ...offer };
+    const { about: _about, ...attempt } = offer;
+    const binding = { ...actor, ...attempt };
     const body = { ...me, issuedAtMs: Date.now() };
     const assignmentId = (await x.claimAssignment(actor, binding, { ...body, signature: await key.sign(c.statement.claim(binding, body)) }))!;
     expect(assignmentId).toBeTruthy();
@@ -131,34 +132,20 @@ describe.skipIf(!hasTestDb)("executor worker integration", { timeout: 30_000 }, 
     const input = { path: "notes.md", text: "hello" };
     const running = step(runId, input);
     const { assignmentId, offer } = await claim(runId);
+    // The owner reads names only. A step that is no supervised effect says so.
+    expect(offer.about).toEqual({ task: expect.any(String), step: STEP.name, effect: null });
+    expect(JSON.stringify(offer)).not.toContain("hello");
     // Only this owner sees the offer, and only once: it is now claimed.
     expect(await w.computerOffers({ ...actor, userId: randomUUID() }, runId)).toEqual([]);
     expect(await w.computerOffers(actor, runId)).toEqual([]);
-    // Without a dispatch key no proof is issued (executors then refuse to arm).
-    const unsigned = await until(() => x.readAssignedWork(actor, assignmentId, me.computerId));
-    expect(unsigned).not.toHaveProperty("proof");
-    // With a synthetic dispatch key the work carries a platform proof that a
-    // pinned public key verifies over the exact claims and step snapshot.
+    // BIL-02: this read never signs, also with a dispatch key configured. Only
+    // the execution gate signs, under a consumed grant (execution-gate.db.test.ts).
     const dk = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
     vi.stubEnv("EXECUTOR_DISPATCH_KEY", Buffer.from(await crypto.subtle.exportKey("pkcs8", dk.privateKey)).toString("base64url"));
     vi.stubEnv("EXECUTOR_DISPATCH_KID", "test-1");
-    const work = (await x.readAssignedWork(actor, assignmentId, me.computerId))!;
+    const work = await until(() => x.readAssignedWork(actor, assignmentId, me.computerId));
     expect(work).toMatchObject({ status: "unknown", runId, stepId: offer.stepId, step: { stepIndex: 0, name: "write", input } });
-    const proof = (work as typeof work & { proof: { kid: string; stepDigest: string; issuedAtMs: number;
-      expiresAtMs: number; signature: string } }).proof;
-    expect(proof).toMatchObject({ alg: "ES256", kid: "test-1", stepDigest: c.stepDigest(work.step) });
-    expect(proof.expiresAtMs - proof.issuedAtMs).toBe(c.dispatchProofTtlMs);
-    const claims = { kid: proof.kid, computerId: me.computerId, assignmentId, effectId: work.effectId, effectHash: work.effectHash,
-      runId, stepId: offer.stepId, attempt: work.attempt, sessionId: work.sessionId, stepDigest: proof.stepDigest,
-      issuedAtMs: proof.issuedAtMs, expiresAtMs: proof.expiresAtMs };
-    const verify = (a: typeof actor, cl: typeof claims) => crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, dk.publicKey,
-      Buffer.from(proof.signature, "base64url"), new TextEncoder().encode(c.dispatchStatement(a, cl)));
-    expect(await verify(actor, claims)).toBe(true);
-    expect(await verify({ ...actor, tenantId: randomUUID() }, claims)).toBe(false);
-    expect(await verify(actor, { ...claims, effectHash: "0".repeat(64) })).toBe(false);
-    // An invalid configured key issues no proof rather than failing the read.
-    vi.stubEnv("EXECUTOR_DISPATCH_KEY", Buffer.from("not-a-key").toString("base64url"));
-    expect(await x.readAssignedWork(actor, assignmentId, me.computerId)).not.toHaveProperty("proof");
+    expect(work).not.toHaveProperty("proof");
     vi.stubEnv("EXECUTOR_DISPATCH_KEY", "");
     const settled = await settle(work, "succeeded", "d".repeat(64));
     expect(settled).toMatchObject({ status: "settled", outcome: "succeeded" });
@@ -184,6 +171,19 @@ describe.skipIf(!hasTestDb)("executor worker integration", { timeout: 30_000 }, 
     const r = await running;
     expect(r.status).toBe("FAILED");
     expect(r.reasoning).toMatch(/settled this step as failed/);
+  });
+
+  it("a supervised effect in the old form fails at once with its reason and dispatches nothing", async () => {
+    const runId = await newRun();
+    const old = { kind: "computer.effect", approvalId: "p16_1", actionHash: "v1:" + "a".repeat(64), app: "com.apple.Notes",
+      op: "click", x: 1, y: 2, value: "1" };
+    const began = Date.now();
+    const r = await step(runId, old);
+    expect(r.status).toBe("FAILED");
+    expect(r.reasoning).toMatch(/not in the current form/);
+    expect(Date.now() - began).toBeLessThan(5000); // not the claim wait
+    expect(await db.executionEffect.count({ where: { tenantId: seed.tenantId, assignment: { runId } } })).toBe(0);
+    expect(loopMock).not.toHaveBeenCalled();
   });
 
   it("off, unclaimed: fails closed without dispatching or calling a model", async () => {

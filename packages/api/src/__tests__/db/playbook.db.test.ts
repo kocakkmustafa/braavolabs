@@ -57,7 +57,13 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("captures a playbook only f
       },
     });
     const post = (path: string, body: unknown, actor = owner) => call("POST", path, body, actor);
-    const capture = (runId: string, actor = owner) => post("/templates/playbooks/from-run", { runId }, actor);
+    // Other test files write to the same database, so the save can lose a serializable race; the answer says to try again.
+    const capture = async (runId: string, actor = owner) => {
+      for (let left = 10; ; left--) {
+        const r = await post("/templates/playbooks/from-run", { runId }, actor);
+        if (!left || (await r.clone().json() as { error?: string }).error !== "The run changed while saving. Try again.") return r;
+      }
+    };
 
     const agent = await db.agent.create({ data: { companyId, name: "Writer", role: "writer", systemPrompt: "synthetic", tools: ["read_file"] } });
     const steps = [{ name: "Draft", order: 0, agentRole: "writer" }, { name: "Check", order: 1, agentRole: "writer" }];

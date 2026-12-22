@@ -8,7 +8,7 @@
  * Capture (capturePlaybook) refuses unless ALL hold, read in one serializable
  * transaction:
  *   - the caller is a member of the run's company and is the run owner or ADMIN+;
- *   - the run is COMPLETED (state, when set, COMPLETED; resultStatus not UNVERIFIED),
+ *   - the run is COMPLETED (state, when set, COMPLETED; resultStatus not UNVERIFIED, except as in run/machine-check.ts),
  *     was started by a human (ownerUserId) and its delivery was approved by a human
  *     (BRA-P1-06-N2 deliveryApprovedAt / deliveryApprovedById);
  *   - every run step is COMPLETED (none FAILED, ROLLED_BACK, PENDING or RUNNING) and
@@ -46,6 +46,7 @@ import { prisma, tenantTx } from "../../lib/db";
 import { ROLE_RANK, type AppRole } from "../../lib/rbac";
 import { AppError } from "../../middleware/error";
 import { isPermissionQuestion } from "../approval/open-gate";
+import { runHasNothingToCheck } from "../run/machine-check";
 import { evaluateJobBudget, JobBudgetSchema, parseJobBudget, sumStepTokens, type JobBudget } from "../run/job-budget";
 
 export const PLAYBOOK_VERSION = 1 as const;
@@ -266,7 +267,8 @@ export async function capturePlaybook(
     }
 
     // Successful.
-    if (run.status !== "COMPLETED" || (run.state != null && run.state !== "COMPLETED") || run.resultStatus === "UNVERIFIED") {
+    if (run.status !== "COMPLETED" || (run.state != null && run.state !== "COMPLETED") ||
+        (run.resultStatus === "UNVERIFIED" && !(await runHasNothingToCheck(tx, run.id, actor.tenantId)))) {
       throw new AppError(409, "Only a successfully completed run can become a playbook");
     }
     if (!run.steps.length || run.steps.some((s) => s.status !== "COMPLETED")) {

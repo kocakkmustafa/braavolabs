@@ -10,6 +10,8 @@ import { enrollmentInput } from "../../device-pairing/contract";
 import { fingerprint, possessionInput } from "../../device-pairing/delegation-contract";
 import { PrismaClient } from "@prisma/client";
 import { signedApproval } from "@braavo/core";
+import { computeActionHash } from "../../approval/exact-action";
+import { computerAction } from "../../agent/computer-step";
 import type { AuthorityTransaction } from "../../../lib/device-credential-store";
 
 bindEnvToTestDb();
@@ -109,9 +111,9 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       const { changeWorkSession, joinWorkSession } = await import("../../../lib/work-session");
       const { runWithTenant } = await import("../../../lib/tenant-context");
       const { createRedisRegistryStore } = await import("../../relay/registry-store");
-      const { statement, computerIdFor } = await import("../executor-contract");
+      const { statement, computerIdFor, dispatchStatement, stepDigest } = await import("../executor-contract");
       const x = await import("../executor-dispatch");
-      const { readPairedReview, commitPairedDecision } = await import("../../../lib/paired-outbox");
+      const { issuePairedGrant, pairedOutbox, readPairedReview, commitPairedDecision } = await import("../../../lib/paired-outbox");
       const { requestExecutionGrant, consumeExecutionGrant } = await import("../execution-grant");
       const gate = await import("../execution-gate");
       const { runStepOnComputer } = await import("../executor-worker");
@@ -263,13 +265,122 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       vi.stubEnv("EXECUTION_GRANTS", "false");
       expect(await gate.releaseAssignedWork(account, assignmentId, { computerId: host.computerId }, transaction))
         .toMatchObject({ effectId: dispatched.effectId, status: "unknown" });
-      expect((await release())?.grant).toBeUndefined();
+      const ungranted = await release();
+      expect(ungranted).not.toBeNull();
+      expect(ungranted).not.toHaveProperty("grant");
       vi.stubEnv("EXECUTION_GRANTS", "true");
       expect(await consumedAt()).toEqual([]);
 
-      // Two phones at once: both work reads and both direct consumes race.
+      // BIL-02: the step is a supervised click. The phone approved one exact
+      // click; the gate releases only that point and picture, and refusing
+      // spends no grant. Its triggers are off so that only the step's input changes.
+      const setInput = (value: object) => db.$transaction(async (tx) => {
+        await tx.$executeRaw`SET LOCAL session_replication_role = replica`;
+        await tx.runStep.update({ where: { id: stepId }, data: { input: value } });
+      });
+      const clickRun = await approvalRun();
+      const at = Date.now();
+      const preview = { op: "click", relaySessionId, localTaskId: assignmentId, localActionId: "act-click", computerSessionId: "control-1",
+        bundleId: "com.apple.Notes", windowId: 2, revision: 7, assignment: { computerId: host.computerId, connectionId: host.connectionId,
+          sessionId, runId: anchor.id, stepId, attemptMs: attempt.getTime(), revision },
+        pngSha256: "c".repeat(64), pointsWidth: 200, pointsHeight: 100, x: 3, y: 4, capturedAtMs: at, expiresAtMs: at + 60_000 };
+      const clickAction = computerAction(tenantId, clickRun, preview);
+      const clickHash = computeActionHash(clickAction);
+      const clickId = await runWithTenant(tenantId, () => transaction(async (tx) => {
+        const id = await issuePairedGrant((work) => work(tx), async () => ({ action: clickAction, description: "Supervised computer click",
+          original: { tenantId, runId: clickRun, companyId, pipelineId, recipientUserId: userId, surface: "desktop", relaySessionId,
+            localTaskId: assignmentId, localActionId: "act-click", publicKey: phoneA.publicKey, ownerSessionId: phoneA.owner.sessionId,
+            phoneSessionId: phoneA.phone.sessionId, actionHash: clickHash } }));
+        const row = await pairedOutbox(transaction).lock(tx, phoneA.owner, { side: "owner", relaySessionId, localActionId: "act-click" });
+        expect(await pairedOutbox(transaction).claimAndEnqueue(tx, row!, { kind: "approval", id: id! })).toBe(true);
+        return id!;
+      }));
+      const click = { kind: "computer.effect", v: 2, approvalId: clickId, actionHash: clickHash, app: "com.apple.Notes", op: "click",
+        x: 3, y: 4, value: "7", pngSha256: "c".repeat(64) };
+      await setInput(click);
+      expect(await release()).toBeNull(); // the phone has not decided the click
+      await approve(phoneA, { approvalId: clickId, actionHash: clickHash, runId: clickRun }, "act-click");
+      for (const over of [{ pngSha256: "d".repeat(64) }, { x: 4 }, { value: "8" }, { approvalId: grantA.approvalId }, { v: 1 }]) {
+        await setInput({ ...click, ...over });
+        expect(await release()).toBeNull();
+      }
+      await setInput(click);
+      await hide(clickId, true);
+      expect(await release()).toBeNull(); // the approval was withdrawn
+      await hide(clickId, false);
+      expect(await consumedAt()).toEqual([]);
+      const { effectReviewed } = await import("../effect-input");
+      expect(await effectReviewed(transaction, account, host.computerId, dispatched.effectId, click)).toBe(true);
+      expect(await effectReviewed(transaction, { ...account, userId: randomUUID() }, host.computerId, dispatched.effectId, click)).toBe(false);
+      expect(await effectReviewed(transaction, account, host.computerId, randomUUID(), click)).toBe(false);
+
+      // A text, keys or a scroll: the phone's yes to the grant showed no word of them. Neither read nor consumed.
       const consumeAs = (approvalId: string) => runWithTenant(tenantId, () => consumeExecutionGrant(transaction,
         { owner: account, approvalId, effectId: dispatched.effectId, ...host }));
+      const bare2 = { ...click, x: null, y: null, pngSha256: null };
+      for (const input of [{ ...bare2, op: "type", value: "a shell command\n" }, { ...bare2, op: "key", value: "cmd+s" },
+        { ...click, op: "scroll", value: "0,-120", pngSha256: null }]) {
+        await setInput(input);
+        expect(await release(), input.op).toBeNull();
+        expect(await consumeAs(grantA.approvalId), input.op).toBeNull();
+      }
+      await setInput(click);
+      // Revoked after the early check: the consuming transaction looks again.
+      await hide(clickId, true);
+      expect(await consumeAs(grantA.approvalId)).toBeNull();
+      await hide(clickId, false);
+      // Two effects under one click approval. This one waits for the approval's lock; meanwhile the other one, dispatched
+      // LATER by its time stamp, gets its grant consumed. Whoever holds the lock first wins, not the earlier stamp.
+      const twin = { assignment: randomUUID(), effect: randomUUID(), step: randomUUID(), approval: "p16_" + randomUUID() };
+      const free = { now: () => {} };
+      const locked = { now: () => {} };
+      const isLocked = new Promise<void>((done) => { locked.now = done; });
+      const holder = runWithTenant(tenantId, () => transaction(async (tx) => {
+        await tx.$queryRaw`SELECT approval_id FROM paired_approvals WHERE approval_id = ${clickId} FOR UPDATE`;
+        locked.now();
+        await new Promise<void>((done) => { free.now = done; });
+      }));
+      await isLocked;
+      let answered = false;
+      const waiting = consumeAs(grantA.approvalId).finally(() => { answered = true; });
+      await db.$transaction(async (tx) => {
+        await tx.$executeRaw`SET LOCAL session_replication_role = replica`;
+        await tx.$executeRaw`INSERT INTO run_steps SELECT (jsonb_populate_record(s, jsonb_build_object(
+          'id', ${twin.step}::text, 'step_index', 99, 'status', 'COMPLETED'))).* FROM run_steps s WHERE s.id = ${stepId}`;
+        await tx.$executeRaw`INSERT INTO execution_assignments SELECT (jsonb_populate_record(a, jsonb_build_object(
+          'id', ${twin.assignment}::text, 'step_id', ${twin.step}::text, 'ended', true))).* FROM execution_assignments a
+          WHERE a.id = ${assignmentId}::uuid`;
+        await tx.$executeRaw`INSERT INTO execution_effects SELECT (jsonb_populate_record(e, jsonb_build_object(
+          'id', ${twin.effect}::text, 'assignment_id', ${twin.assignment}::text,
+          'dispatched_at', e.dispatched_at + interval '1 hour'))).* FROM execution_effects e WHERE e.id = ${dispatched.effectId}::uuid`;
+        await tx.$executeRaw`INSERT INTO approvals SELECT (jsonb_populate_record(a, jsonb_build_object(
+          'id', ${twin.approval}::text, 'nonce', ${randomUUID()}::text, 'consumed_at', now()))).* FROM approvals a WHERE a.id = ${grantA.approvalId}`;
+        await tx.$executeRaw`INSERT INTO paired_approvals SELECT (jsonb_populate_record(b, jsonb_build_object(
+          'approval_id', ${twin.approval}::text, 'local_task_id', ${twin.assignment}::text, 'local_action_id', 'act-twin'))).*
+          FROM paired_approvals b WHERE b.approval_id = ${grantA.approvalId}`;
+      });
+      await new Promise((done) => setTimeout(done, 500));
+      expect(answered).toBe(false);
+      free.now();
+      await holder;
+      expect(await waiting).toBeNull();
+      expect(await effectReviewed(transaction, account, host.computerId, dispatched.effectId, click)).toBe(false);
+      expect(await consumedAt()).toEqual([]);
+      await db.$transaction(async (tx) => {
+        await tx.$executeRaw`SET LOCAL session_replication_role = replica`;
+        await tx.$executeRaw`DELETE FROM paired_approvals WHERE approval_id = ${twin.approval}`;
+        await tx.$executeRaw`DELETE FROM approvals WHERE id = ${twin.approval}`;
+        await tx.$executeRaw`DELETE FROM execution_effects WHERE id = ${twin.effect}::uuid`;
+        await tx.$executeRaw`DELETE FROM execution_assignments WHERE id = ${twin.assignment}::uuid`;
+        await tx.$executeRaw`DELETE FROM run_steps WHERE id = ${twin.step}`;
+      });
+
+      // With a synthetic dispatch key the released work is signed, naming the grant.
+      const dk = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+      vi.stubEnv("EXECUTOR_DISPATCH_KEY", Buffer.from(await crypto.subtle.exportKey("pkcs8", dk.privateKey)).toString("base64url"));
+      vi.stubEnv("EXECUTOR_DISPATCH_KID", "test-1");
+
+      // Two phones at once: both work reads and both direct consumes race.
       const [w1, w2, ca, cb] = await Promise.all([release(), release(), consumeAs(grantA.approvalId), consumeAs(grantB.approvalId)]);
       const winners = await consumedAt();
       expect(winners).toHaveLength(1);
@@ -283,6 +394,22 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
         expect(w!.grant!.startWithinMs).toBeGreaterThan(0);
         expect(w!.grant!.startWithinMs).toBeGreaterThanOrEqual(Date.parse(w!.grant!.startBy) - now.getTime());
       }
+      for (const w of [w1!, w2!]) {
+        const p = w.proof!;
+        expect(p).toMatchObject({ version: 2, alg: "ES256", kid: "test-1", stepDigest: stepDigest(w.step) });
+        expect(p.expiresAtMs - p.issuedAtMs).toBe(Math.min(60_000, w.grant!.startWithinMs));
+        const claims = { ...w, ...p, grantApprovalId: winners[0], startWithinMs: w.grant!.startWithinMs };
+        const signed = (who: typeof account, cl: typeof claims) => crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, dk.publicKey,
+          Buffer.from(p.signature, "base64url"), new TextEncoder().encode(dispatchStatement(who, cl)));
+        expect(await signed(account, claims)).toBe(true);
+        expect(await signed({ ...account, tenantId: randomUUID() }, claims)).toBe(false);
+        for (const over of [{ grantApprovalId: "p16_other" }, { startWithinMs: claims.startWithinMs + 1 }, { effectHash: "0".repeat(64) }])
+          expect(await signed(account, { ...claims, ...over })).toBe(false);
+      }
+      // An invalid configured key issues no proof rather than failing the read.
+      vi.stubEnv("EXECUTOR_DISPATCH_KEY", Buffer.from("not-a-key").toString("base64url"));
+      expect(await release()).not.toHaveProperty("proof");
+      vi.stubEnv("EXECUTOR_DISPATCH_KEY", "");
       const direct = [[grantA.approvalId, ca], [grantB.approvalId, cb]].filter(([, h]) => h !== null);
       expect(direct.length).toBeLessThanOrEqual(1);
       if (direct.length) expect(direct[0][0]).toBe(winners[0]);
