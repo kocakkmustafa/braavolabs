@@ -266,7 +266,7 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
   const playbookRefusal = playbookRunRefusal(run);
   if (playbookRefusal) {
     const failed = await prisma.run.updateMany({
-      where: { id: runId, status: { in: ["PENDING", "RUNNING"] } },
+      where: { id: runId, status: { in: ["PENDING", "RUNNING"] }, pipeline: { company: { tenantId } } },
       data: { status: "FAILED", ...(run.state ? { state: "FAILED" as const } : {}), error: `Playbook replay refused (${playbookRefusal}).`, completedAt: new Date() },
     });
     if (failed.count) {
@@ -284,7 +284,7 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
   if (digestRefusal) {
     const { error, reason } = digestRefusal;
     const failed = await prisma.run.updateMany({
-      where: { id: runId, status: { in: ["PENDING", "RUNNING"] } },
+      where: { id: runId, status: { in: ["PENDING", "RUNNING"] }, pipeline: { company: { tenantId } } },
       data: { status: "FAILED", ...(run.state ? { state: "FAILED" as const } : {}), error, completedAt: new Date() },
     });
     if (failed.count) {

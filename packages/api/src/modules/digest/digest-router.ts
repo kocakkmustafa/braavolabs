@@ -62,7 +62,7 @@ digestRouter.patch("/:id/digest", authMiddleware, requirePermission("billing:bud
         }
         assertDigestSchedule({ config, trigger: pipeline.trigger, schedule: pipeline.schedule });
       } else delete config[DIGEST_KEY];
-      await tx.pipeline.update({ where: { id: found.id }, data: { config: config as Prisma.InputJsonValue } });
+      await tx.pipeline.update({ where, data: { config: config as Prisma.InputJsonValue } });
       const saved = { enabled: input.enabled, maxCostUsd };
       await tx.activityLog.create({ data: {
         tenantId: auth.tenantId, actor: auth.userId, action: "pipeline.digest.update",
