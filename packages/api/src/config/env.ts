@@ -287,6 +287,12 @@ const envShape = z.object({
   // AJS-03: push committed budget alerts to company admins (modules/spend-cap/scope-limits.md). Default OFF;
   // read from process.env at start, declared here so a mistyped value stops the boot.
   BUDGET_ALERT_DELIVERY: z.enum(["true", "false", ""]).optional(),
+  // MAL-11: which company may use which models, as JSON (services/team-model-policy.md). Unset = no policy. Any other value that does not
+  // parse, also an empty one, refuses every model call; the boot goes on so that the rest of the API stays up. Read from process.env per call.
+  TEAM_MODEL_POLICIES: z.string().optional(),
+  // ENT-06 d: connector costs are written to tenant_connector_spend only (modules/marketplace/connector-spend.md). Default OFF; turn
+  // it on only when every process runs a release that reads that table.
+  CONNECTOR_SPEND_TABLE: z.enum(["true", "false", ""]).optional(),
   // BRA-P1-03-N1: /tenant-repos allowlist routes. Default-off (404). Needs the v* migration first.
   TENANT_REPOS_ENABLED: z.string().optional().default("false").transform((v) => v === "true"),
   // BRA-P2-02e: POST /agents/:id/worktree/plan (dry-run preview, no persistence). Default-off: 404 while false.

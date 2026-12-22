@@ -232,9 +232,9 @@ describe("v2 portable download and destination preview", () => {
 
   it.each(["deny", "require-approval", "inherit"])("preserves the actor's %s restriction", async effective => {
     const manifest = (await post(requests)).data;
-    readAuthority.mockResolvedValue({ effective, authorizationRevision: "private" });
+    readAuthority.mockResolvedValue({ effective, authorizationRevision: "c".repeat(64) });
     const result = await post({ manifest, ...target }, "/policy");
-    expect(result.data).toEqual({ toolName: target.toolName, effective, previewOnly: true });
+    expect(result.data).toEqual({ toolName: target.toolName, effective, previewOnly: true, revision: "c".repeat(64) });
     expect(readAuthority).toHaveBeenCalledWith(expect.objectContaining({ tenantId: TENANT, userId: USER }),
       { companyId: COMPANY, ...target });
   });
@@ -242,12 +242,14 @@ describe("v2 portable download and destination preview", () => {
   it("denies undeclared tools, provider mismatches and unavailable bindings", async () => {
     const manifest = (await post(requests)).data;
     for (const toolName of ["mcp_demo_list", "mcp_other_list.items"]) {
-      expect((await post({ manifest, ...target, toolName }, "/policy")).data.effective).toBe("deny");
+      expect((await post({ manifest, ...target, toolName }, "/policy")).data)
+        .toEqual({ toolName, effective: "deny", previewOnly: true, revision: null });
     }
     expect((await post({ ...target, manifest: { ...manifest, schemaVersion: "1" } }, "/policy")).status).toBe(400);
     expect(readAuthority).not.toHaveBeenCalled();
     const { AppError } = await import("../../../middleware/error");
     readAuthority.mockRejectedValue(new AppError(404, "unavailable"));
-    expect((await post({ manifest, ...target }, "/policy")).data.effective).toBe("deny");
+    expect((await post({ manifest, ...target }, "/policy")).data)
+      .toEqual({ toolName: target.toolName, effective: "deny", previewOnly: true, revision: null });
   });
 });

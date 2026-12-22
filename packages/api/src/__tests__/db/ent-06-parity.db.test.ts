@@ -8,6 +8,8 @@
  *   P2  the MCP call runs exactly once after approval, settles from the reported cost (min(actual, estimate)), paidBy tenant
  *   P3  a run started by a webhook gets the same spend limit and the same denial as one started by hand (origin is not read)
  *   P4  with exact-action approval off a priced connector call is refused at the connector, nothing sent
+ *   P6  the plan bar of paid tools and an unfinished subscription check refuse a priced connector too (ENT-06 e)
+ *   P7  two runs, two approved cards on one install, replayed at once: one call, one spend row (ENT-06 e)
  *   P5  an unpriced connector that reports a cost is recorded and capped; its next call is refused before the wire
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from "vitest";
@@ -18,13 +20,23 @@ import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant, type S
 
 bindEnvToTestDb();
 
-const wire = vi.hoisted(() => ({ calls: [] as Array<{ url: string; tool: string }>, costUsd: 1.25 as number | undefined }));
+const wire = vi.hoisted(() => ({ calls: [] as Array<{ url: string; tool: string }>, costUsd: 1.25 as number | undefined, hold: null as Promise<void> | null }));
 vi.mock("../../lib/mcp", () => ({
   callTool: async (url: string, _auth: string, _creds: unknown, tool: string) => {
     wire.calls.push({ url, tool });
+    if (wire.hold) await wire.hold;
     return { content: [{ type: "text", text: "done" }], ...(wire.costUsd === undefined ? {} : { meta: { costUsd: wire.costUsd } }) };
   },
 }));
+const TIERS = vi.hoisted(() => ({ paid: true }));
+vi.mock("../../modules/agent/tool-policy-config", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../modules/agent/tool-policy-config")>();
+  // the real table has paid:false on every plan (a founder decision): open here, one test uses the real one
+  const tiers = new Proxy(actual.TOOL_TIERS_BY_PLAN as object, {
+    get: (t, k) => (TIERS.paid && (k === "INDIVIDUAL" || k === "TEAM") ? { ...((t as Record<string, object>)[k as string]), paid: true } : (t as Record<string, unknown>)[k as string]),
+  });
+  return { ...actual, TOOL_TIERS_BY_PLAN: tiers };
+});
 vi.mock("../../services/push", () => ({ notifyTenantUsers: vi.fn().mockResolvedValue(undefined) }));
 
 const d = hasTestDb ? describe : describe.skip;
@@ -238,6 +250,58 @@ d("ENT-06: budget and approval parity for MCP and public API work", () => {
     expect(offeredEarlier.has(mcpName())).toBe(true);
     expect(wire.calls).toHaveLength(0);
     expect(await rowsOf(r.runId, "tool.spend")).toHaveLength(0);
+  });
+
+  it("P6 the plan without paid tools refuses the priced connector tool, before a card and at the replay", async () => {
+    const tools = await toolsMap();
+    const r = await newRun();
+    const { spend } = await shareOf(r);
+    TIERS.paid = false;
+    try {
+      const out = await executeTool(mcpName(), {}, ctxOf(r, tools, spend));
+      expect(out).toMatchObject({ status: "FAILED", paidRefused: true, error: expect.stringMatching(/plan/i) });
+      expect(await db.approval.count({ where: { runId: r.runId, tenantId: seed.tenantId } })).toBe(0);
+      TIERS.paid = true;
+      const card = await executeTool(mcpName(), {}, ctxOf(r, tools, spend));
+      expect(card.status, card.error).toBe("PENDING_APPROVAL");
+      await db.approval.update({ where: { id: card.approvalId!, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedAt: new Date() } });
+      await db.run.update({ where: { id: r.runId, tenantId: seed.tenantId }, data: { status: "RUNNING" } });
+      TIERS.paid = false;
+      const replay = await executeTool(mcpName(), {}, ctxOf(r, tools, spend, { replayApproved: true, replayApprovalId: card.approvalId }));
+      expect(replay).toMatchObject({ status: "FAILED", paidRefused: true });
+      expect((await db.approval.findUniqueOrThrow({ where: { id: card.approvalId!, tenantId: seed.tenantId } })).consumedAt).toBeNull();
+    } finally { TIERS.paid = true; }
+    expect(wire.calls).toHaveLength(0);
+  });
+
+  it("P7 two runs use their approved cards on one install at the same moment: one call, one spend row", async () => {
+    const tools = await toolsMap();
+    const runs = [];
+    for (let i = 0; i < 2; i++) {
+      const r = await newRun();
+      const { spend } = await shareOf(r);
+      const card = await executeTool(mcpName(), {}, ctxOf(r, tools, spend));
+      expect(card.status, card.error).toBe("PENDING_APPROVAL");
+      await db.approval.update({ where: { id: card.approvalId!, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedAt: new Date() } });
+      await db.run.update({ where: { id: r.runId, tenantId: seed.tenantId }, data: { status: "RUNNING" } });
+      runs.push({ r, spend, approvalId: card.approvalId! });
+    }
+    let release!: () => void;
+    wire.hold = new Promise<void>(resolve => { release = resolve; });
+    try {
+      const replays = runs.map(({ r, spend, approvalId }) =>
+        executeTool(mcpName(), {}, ctxOf(r, tools, spend, { replayApproved: true, replayApprovalId: approvalId })));
+      // the loser answers while the winner is still at the connector
+      const loser = await Promise.race(replays);
+      expect(loser).toMatchObject({ status: "FAILED", error: expect.stringMatching(/still running/) });
+      release();
+      expect((await Promise.all(replays)).map(o => o.status).sort()).toEqual(["COMPLETED", "FAILED"]);
+    } finally { release(); wire.hold = null; }
+    expect(wire.calls).toHaveLength(1);
+    const rows = await Promise.all(runs.map(({ r }) => rowsOf(r.runId, "tool.spend")));
+    expect(rows.flat()).toHaveLength(1);
+    const cards = await db.approval.findMany({ where: { id: { in: runs.map(x => x.approvalId) }, tenantId: seed.tenantId } });
+    expect(cards.filter(c => c.consumedAt)).toHaveLength(1);
   });
 
   it("P5 an unpriced connector that reports a cost is recorded and capped; the next call is refused before the wire", async () => {
