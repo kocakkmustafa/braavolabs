@@ -38,8 +38,8 @@ a run without a budget has every paid call (built-in or connector) refused with 
 With both flags on, a priced tool is bound with the same paid meta. It asks with a card scoped to its agent, step, install and
 authorization revision; only the replay of that approval spends it, in the same transaction as the budget reservation. The executor
 hands the connector the amount it reserved with the one-shot dispatch permit; a call without a reservation, or at another price, is
-refused before credentials are read. Only a tool's own error result is recorded as failed; every other error after approval, a lost
-connection, an HTTP or a protocol error, is recorded as unknown and never repeated.
+refused before credentials are read. After the request was sent, only a tool's own error result is recorded as failed; a lost
+connection, an HTTP or a protocol error is recorded as unknown and never repeated.
 
 A priced tool needs the role and plan of a money-touching tool at bind time too, so a MEMBER's run cannot bind it. The separate
 issuer process (`scripts/mcp-issuer.ts`) runs the same check: give it the same `MCP_SPEND_PARITY` value as the API.

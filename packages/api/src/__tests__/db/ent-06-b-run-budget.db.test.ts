@@ -299,7 +299,12 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("ENT-06 b run budget 
     const check = (cost: number) => runWithTenant(seed.tenantId, () => runGovernanceChecks(run.id, seed.tenantId, cost));
     expect(await check(10)).toMatchObject({ allowed: true });
     expect(await check(12.5)).toMatchObject({ allowed: false, stopType: "cost_anomaly_stop", reason: expect.stringMatching(/120% of budget/) });
+    // the flag goes off while the run is live: same rule
     vi.stubEnv("RUN_BUDGET_SOURCE", "false");
+    expect(await check(10)).toMatchObject({ allowed: true });
+    expect(await check(12.5)).toMatchObject({ allowed: false });
+    // a budget without an admission record keeps the old share
+    await db.activityLog.deleteMany({ where: { tenantId: seed.tenantId, action: "run.budget" } });
     expect(await check(2.5)).toMatchObject({ allowed: false, reason: expect.stringMatching(/ 20% of budget/) });
   });
 
@@ -336,17 +341,18 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("ENT-06 b run budget 
     expect([await db.run.count({ where: { tenantId: seed.tenantId } }), await quota()]).toEqual([runs, used]);
   });
 
-  it("R3 the spend fence is locked before the work session, the spend store's order", async () => {
+  it.each(["job", "pipeline"])("R3 the spend fence is locked before the work session, the spend store's order (%s)", async (route) => {
     vi.stubEnv("RUN_BUDGET_SOURCE", "true");
     vi.stubEnv("WORK_SESSIONS", "true");
     await setAgentLimit(5);
     const session = await db.workSession.create({ data: { tenantId: seed.tenantId, companyId: seed.companyId, ownerId: userId } });
     await db.spendFence.create({ data: { tenantId: seed.tenantId } });
+    const start = () => route === "job" ? startJob({ workSessionId: session.id }) : post(`/pipelines/${seed.pipelineId}/run`, { workSessionId: session.id });
     let job!: ReturnType<typeof startJob>;
     await runWithTenant(seed.tenantId, () => tenantTx(async tx => {
       await tx.spendFence.update({ where: { tenantId: seed.tenantId }, data: { revision: { increment: 1 } } });
       const [{ pid }] = await tx.$queryRaw<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
-      job = startJob({ workSessionId: session.id });
+      job = start();
       await vi.waitFor(async () => {
         const [{ n }] = await db.$queryRaw<{ n: number }[]>`SELECT count(*)::int AS n FROM pg_stat_activity WHERE ${pid}::int = ANY(pg_blocking_pids(pid))`;
         expect(n).toBeGreaterThan(0);
@@ -355,6 +361,35 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("ENT-06 b run budget 
     }));
     expect((await job).status).toBe(201);
     expect(await db.workSessionRun.count({ where: { sessionId: session.id } })).toBe(1);
+  });
+
+  it("R3 pipelines/:id/run waits for the pipeline row before it takes the quota meter, the scheduled tick's order", async () => {
+    vi.stubEnv("RUN_BUDGET_SOURCE", "true");
+    expect((await post(`/pipelines/${seed.pipelineId}/run`, {})).status).toBe(201); // creates the meter
+    let started!: ReturnType<typeof post>;
+    await runWithTenant(seed.tenantId, () => tenantTx(async tx => {
+      await tx.$queryRaw`SELECT id FROM pipelines WHERE id = ${seed.pipelineId} FOR UPDATE`;
+      const [{ pid }] = await tx.$queryRaw<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
+      started = post(`/pipelines/${seed.pipelineId}/run`, {});
+      await vi.waitFor(async () => {
+        const [{ n }] = await db.$queryRaw<{ n: number }[]>`SELECT count(*)::int AS n FROM pg_stat_activity WHERE ${pid}::int = ANY(pg_blocking_pids(pid))`;
+        expect(n).toBeGreaterThan(0);
+      }, { timeout: 4000, interval: 50 });
+      expect(await tx.$queryRaw`SELECT id FROM usage_meters WHERE tenant_id = ${seed.tenantId} AND metric = 'runs' FOR UPDATE NOWAIT`).toHaveLength(1);
+    }));
+    expect((await started).status).toBe(201);
+  });
+
+  it("R3 an unpriced call of another agent does not block this agent's limit; one of this agent or of an unknown one does", async () => {
+    await setAgentLimit(20);
+    const other = await db.agent.create({ data: { companyId: seed.companyId, name: "second", role: "second", systemPrompt: "" } });
+    const run = await db.run.create({ data: { pipelineId: seed.pipelineId, tenantId: seed.tenantId, workspaceId: seed.companyId, status: "COMPLETED" } });
+    await db.activityLog.create({ data: { tenantId: seed.tenantId, actor: "system", action: "model.cost.unknown", resource: "run", resourceId: run.id } });
+    expect(await refusal(admit({}, 1))).toMatchObject({ status: 409, details: { cause: "model_cost_unknown" } });
+    const step = await db.runStep.create({ data: { runId: run.id, stepIndex: 0, name: "s", agentId: other.id, status: "COMPLETED", reasoning: "synthetic" } });
+    expect((await admit({}, 1)).budget).toBe(1);
+    await db.runStep.update({ where: { id: step.id }, data: { agentId } });
+    expect(await refusal(admit({}, 1))).toMatchObject({ status: 409, details: { cause: "model_cost_unknown" } });
   });
 
   it("R3 a halted tenant gets no budget", async () => {

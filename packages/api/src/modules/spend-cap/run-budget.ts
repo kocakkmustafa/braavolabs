@@ -101,6 +101,8 @@ export type RunLedger = {
   admitted: readonly string[] | null;
   /** The run was deleted and only its paid tools are left: its scopes are unknown, so it counts for all of them. */
   orphan?: true;
+  /** It made a model call of unknown price this month: its cost is a guess. */
+  unpriced?: true;
 };
 
 /**
@@ -190,7 +192,7 @@ async function readLedger(tx: Tx, tenantId: string, scope: { companyId?: string;
     for (const [runId, own] of perRun) {
       const run = ledger.get(runId)!;
       // A model call without a known price: the step holds a guess, and a guess is not a measure.
-      if (own.some(r => r.action === UNPRICED_ACTION && r.createdAt >= start)) throw unreadable("model_cost_unknown");
+      if (own.some(r => r.action === UNPRICED_ACTION && r.createdAt >= start)) run.unpriced = true;
       const spend = own.filter(r => r.action === SPEND_ACTION.reserve || r.action === SPEND_ACTION.adjust);
       const recorded = sumRecordedSpend(spend, { tenantId, runId });
       if (spend.length >= SPEND_READ_CAP || recorded.micros === Number.MAX_SAFE_INTEGER) throw unreadable("spend_malformed");
@@ -255,6 +257,10 @@ export async function admitRunBudget(tx: Tx, input: RunBudgetInput): Promise<Run
   for (const { level, id, limit } of limits) {
     const runs = level === "company" ? ledger.filter(r => r.orphan || r.companyId === id)
       : level === "project" ? ledger.filter(r => r.orphan || r.projectId === id) : ledger;
+    // For an agent only a run it certainly took no part in is left out ("" = a step whose agent is unknown).
+    if (runs.some(r => r.unpriced && (level !== "agent" || r.agents.size === 0 || r.agents.has("") || r.agents.has(id)))) {
+      throw unreadable("model_cost_unknown");
+    }
     // Calls the customer's own executors reported; one of unknown cost cannot be measured (MAL-01 b).
     const client = await clientUsage(tx, tenantId, { companyId, projectId: pipeline.id, agentId: level === "agent" ? id : "", runId: "" }, start);
     if (client.unknownCostCalls > 0) throw unreadable("client_cost_unknown");

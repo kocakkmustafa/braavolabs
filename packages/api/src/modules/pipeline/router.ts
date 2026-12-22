@@ -552,10 +552,11 @@ const startPipeline = (reviewOnly: boolean): import("express").RequestHandler =>
       // First: the spend store also locks the spend fence before the work session.
       const budget = tx && source ? await source.admitRunBudget(tx, { tenantId: req.auth!.tenantId, companyId: pipeline.companyId,
         pipeline, jobBudget: jobBudget ?? null }) : null;
-      if (tx && sessionId) {
+      // The pipeline row before the quota meter, the scheduled tick's order.
+      if (tx && (sessionId || source)) {
         await lockSchedule(tx, { tenantId: req.auth!.tenantId, pipelineId, companyId: pipeline.companyId });
-        await joinWorkSession(tx, req.auth!, pipeline.companyId, sessionId);
       }
+      if (tx && sessionId) await joinWorkSession(tx, req.auth!, pipeline.companyId, sessionId);
       const claim = priorClaim ?? await admit(tx);
       if (tx && process.env.MCP_RUN_AUTHORITY === "true") {
         const { markManualMcpStart } = await import("../marketplace/run-actor");

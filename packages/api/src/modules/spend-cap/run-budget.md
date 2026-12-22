@@ -16,12 +16,12 @@ tool call is refused with "no budget is defined for this run", on every origin.
   customer's own executors reported (`usage_reports`) is added. Paid tools of a run that was deleted this month still count, for
   every company and project of the tenant, because the record does not say which one it was.
 - **Refusals** (the transaction rolls back, nothing is written): `409 RUN_BUDGET_UNREADABLE` when a limit, a cost or the spend record
-  cannot be read or is cut off, or a counted run made a model call of unknown price this month; `402 SPEND_STOPPED` with the scope
+  cannot be read or is cut off, or a run that counts for one of the limits made a model call of unknown price this month; `402 SPEND_STOPPED` with the scope
   when no room is left or the spend store has halted the tenant. The whole run is refused, also one that would use only a free local
   model: a limit of 0 stops every new job of that agent.
 - **Same request twice**: a refused request whose idempotency key already has a run gets that run back.
-- **Cost anomaly stop**: with the flag on it fires above 120% of the run budget (CLAUDE.md rule 8). With the flag off it keeps its old
-  share, 20% of a budget that nothing writes.
+- **Cost anomaly stop**: for a run with a `run.budget` record it fires above 120% of the budget (CLAUDE.md rule 8), also after the
+  flag is turned off again. Any other budget keeps the old share, 20%.
 - **Concurrency**: admissions of a tenant are serialized on its `spend_fences` row, the lock the spend store takes, and taken before
   the work session row, in the store's order.
 - **Record**: a `run.budget` activity row (budget, agents, rooms) in the same transaction.
@@ -44,8 +44,10 @@ Hierarchical pipelines get no budget: paid tools do not run in hierarchical loop
 4. A run without `maxUsd` takes the whole room, so a second run is refused until the first one ends. Paused runs hold theirs.
 5. An admission reads at most 10,000 runs, and 10,000 spend rows per 5,000 runs; above that it refuses.
 6. The flag is not passed to the containers by `ENV/compose.prod.yaml` yet.
-7. **The month can go over its limit through runs without a budget.** Scheduled and webhook runs, and runs no limit covers, are not held
+7. A model call of unknown price is marked (`model.cost.unknown`) only while `PROVIDER_SPEND_CAP` is on. With it off such a call is
+   stored at a fallback price without a mark, and admission takes that price as measured.
+8. **The month can go over its limit through runs without a budget.** Scheduled and webhook runs, and runs no limit covers, are not held
    back by the budgets already handed out: with a limit of 50, a job admitted with 50 and a webhook run of the same agent can spend 100
    together. The spend store would have to count live run budgets, or the paid-tool gate would have to read the monthly room again.
-8. **Lowering a limit does not reach a run already admitted.** It keeps its budget until it ends; stop the run to stop its spending.
+9. **Lowering a limit does not reach a run already admitted.** It keeps its budget until it ends; stop the run to stop its spending.
    The same re-read at the paid-tool gate would close this.
