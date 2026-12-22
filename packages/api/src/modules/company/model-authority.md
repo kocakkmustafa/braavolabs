@@ -11,9 +11,14 @@ A write that puts a NEW model on an agent passes only when all of this holds, in
 4. **Price**: only while `PROVIDER_SPEND_CAP` is on, since every call of an unpriced model would be refused then.
 5. **Company limit**: a reached limit, or a limit of 0 (paid calls off), answers `402 SPEND_STOPPED` with `details.scope = "company"` and `raiseCompanyId`, the same answer as a refused call, so a client can offer raise-or-end. A stored limit that cannot be read is not "no limit". Local models have no limit.
 
-2 to 4 and the unreadable limit answer `422 MODEL_NOT_AVAILABLE` with `details.reason` (`no-provider`, `not-served`, `policy`, `no-price`, `budget-unreadable`). A refusal writes nothing: no version, no change, no audit row. An accepted change names the old and the new model in `activity_log`.
+2 to 4 and the unreadable limit answer `422 MODEL_NOT_AVAILABLE` with `details.reason` (`no-provider`, `not-served`, `policy`, `no-price`, `budget-unreadable`, `effort`). A refusal writes nothing: no version, no change, no audit row. An accepted change names the old and the new model in `activity_log`.
 
 A model the agent already has passes, so an edit of the prompt that sends it back keeps working for members. Taking a model away passes too.
+
+## Effort
+`agents.reasoning_effort` (`low`, `medium`, `high`, NULL = the model's default) is set with `reasoningEffort` in the same PATCH, by the same role. A level is accepted only when the model the agent will run on has it (`services/reasoning-effort.ts`), up to the `maxEffort` of the team policy, and not while the company limit is reached; otherwise `422` with reason `effort`, or the limit's own answer. NULL is always accepted from the role.
+
+At run time it is a preference, not an order: every attempt sends it only to a model that has the level, so a changed provider or a failover runs at that model's default instead of failing. The team ceiling still lowers it per attempt. It applies to pipeline steps, managers and workers. Versions keep it, a rollback restores it under the same check (an older version without it leaves it alone), and an ordered review signs it when one is set. A template does not carry it.
 
 ## Every way to an agent's model
 `PATCH /companies/:companyId/agents/:agentId`, the edit in words, `POST /companies/:id/agents` (models named in the model mode), `POST /agents/:id/rollback` and `POST /ab-tests/:id/promote-winner`. The models of the model mode (`cheapModel`, `compareModels`) are choices like the main one.
@@ -22,7 +27,7 @@ Not included: a company created from a template keeps the models of the template
 
 ## Reading
 - `GET /companies/:id/models`: `access.mode` is `read_write` where the write would be taken (a reached limit does not change the access), otherwise `read`.
-- `GET /companies/:id/models/options` (`model-options-v1`): the tenant's provider, the company budget, the models worth offering with `refusal` (or null), and each agent with its stored model and the one it really runs on. A local endpoint has no catalogue here: only the configured model and those the agents already use are listed.
+- `GET /companies/:id/models/options` (`model-options-v1`): the tenant's provider, the company budget, the models worth offering with `refusal` (or null) and the effort levels they take, and each agent with its stored model and the one it really runs on. A local endpoint has no catalogue here: only the configured model and those the agents already use are listed.
 
 ## Ask
 A question belongs to the tenant, not to a run. When the request names a `companyId`, the person must be a member of that company, and its reached limit refuses the question before any model is asked (`402` as above); an explicitly chosen local model still answers. `GET /research/cascade/options?companyId=` adds `companyId` and a `refusal` per choice. A request without a company behaves as before, so older phones keep working. The cost of a question is not part of the company's month: that sum counts runs, and a conversation call has no company column.

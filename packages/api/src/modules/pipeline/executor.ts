@@ -17,6 +17,7 @@ import { resolveTakeoverConfig } from "../../services/takeover-config";
 import type { AIClientConfig, ChatMessage } from "../../services/ai-client";
 import { maybeOpenAutoHandoff } from "../run/handoff.trigger";
 import { AppError } from "../../middleware/error";
+import { agentEffort } from "../../services/reasoning-effort";
 import { spendStopEventFields } from "../spend-cap/spend-stop";
 import { withSpan, toolCallCounter, stepDurationHistogram } from "../../lib/telemetry";
 import { listConnectorToolsForTenant, selectAgentConnectorTools } from "../marketplace/dynamic-tools";
@@ -890,6 +891,7 @@ export async function executeStep(
         userMessage: stepPrompt,
         toolNames: requireToolNames(toolNames),
         maxTokens: agent.maxTokens,
+        ...agentEffort(agent.reasoningEffort),
         maxTurns: 10,
         budgetUsd: remaining / 1_000_000,
         tenantId: run.pipeline.company.tenantId,

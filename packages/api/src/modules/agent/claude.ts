@@ -20,7 +20,7 @@ import { controlInput } from "../external/webhook";
 import { executeTool, guardUngovernedTenantScope, ungovernedPaidRefusal, withActingTenant, type ToolExecResult } from "./tool-executor";
 import { runLocalAgentLoop } from "./claude-local";
 import { approvalIdFromPauseError, approvalPauseText } from "./approval-pause";
-import { assertReasoningEffortSupported, UnsupportedReasoningEffortError, type ReasoningEffort } from "../../services/reasoning-effort";
+import { assertReasoningEffortSupported, supportedReasoningEfforts, UnsupportedReasoningEffortError, type ReasoningEffort } from "../../services/reasoning-effort";
 import {
   chatCompletion,
   LOCAL_PROVIDERS,
@@ -996,6 +996,8 @@ export interface ProviderAgentLoopConfig {
    * An empty effective tool set always forbids dispatch. */
   rejectToolCalls?: boolean;
   reasoningEffort?: ReasoningEffort;
+  /** The agent's own setting (MAL-08): sent only to a model that has the level, never a reason to fail. */
+  preferredEffort?: ReasoningEffort;
   systemPrompt: string;
   userMessage: string;
   toolNames: string[];
@@ -1356,13 +1358,15 @@ async function runProviderAgentLoopInner(
     let unpriced = false;
     const attemptTurn = async (): Promise<ChatCompletionResult> => {
       unpriced = false;
+      const requestedEffort = config.reasoningEffort ??
+        supportedReasoningEfforts(callConfig).find(level => level === config.preferredEffort);
       // The active link can change between turns or after a provider failure.
       // Bind the effective effort to this attempt and recheck on transport retries.
-      const effort = authorizeModel ? await authorizeModel(callConfig, config.reasoningEffort) : config.reasoningEffort;
-      if (authorizeModel) effectiveReasoningEffort = effort;
+      const effort = authorizeModel ? await authorizeModel(callConfig, requestedEffort) : requestedEffort;
+      if (authorizeModel || config.preferredEffort) effectiveReasoningEffort = effort;
       const checkAttempt = authorizeModel ? async () => {
         await beforeModel?.();
-        await authorizeModel(callConfig, config.reasoningEffort);
+        await authorizeModel(callConfig, requestedEffort);
       } : beforeModel;
       const wantNativeTools = toolUseMode === "native" && toolDefs.length > 0;
       // Founder spending policy 2026-12-20: a platform-key paid call is refused
@@ -1709,6 +1713,8 @@ export async function runAgentLoop(config: {
   /** Exact provider requests can forbid all returned tool calls. */
   rejectToolCalls?: boolean;
   reasoningEffort?: ReasoningEffort;
+  /** The agent's own setting (MAL-08): sent only to a model that has the level, never a reason to fail. */
+  preferredEffort?: ReasoningEffort;
   systemPrompt: string;
   userMessage: string;
   toolNames: string[];

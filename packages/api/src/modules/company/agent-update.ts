@@ -2,10 +2,11 @@ import type { Prisma } from "@prisma/client";
 import { tenantTx } from "../../lib/db";
 import { AppError } from "../../middleware/error";
 import { guardAgentTools } from "../agent/tool-policy";
+import type { ReasoningEffort } from "../../services/reasoning-effort";
 import { assertModelChange, modelAuthorityEnabled } from "./model-authority";
 
 type AgentChanges = Pick<Prisma.AgentUpdateInput,
-  "name" | "role" | "systemPrompt" | "model" | "maxTokens" | "tools" | "autonomy" | "modelMode" | "modelModeConfig">;
+  "name" | "role" | "systemPrompt" | "model" | "maxTokens" | "tools" | "autonomy" | "modelMode" | "modelModeConfig"> & { reasoningEffort?: ReasoningEffort | null };
 
 /** The snapshot, mutation and audit commit together on the RLS-bound connection. */
 export function updateAgentWithHistory(input: {
@@ -57,7 +58,9 @@ export function updateAgentWithHistory(input: {
     // MAL-08: a new model on the agent needs the role, the route, the policy and room in the company limit.
     await assertModelChange({
       tenantId: input.tenantId, companyId: company.id, role: input.toolActor.role,
-      before: agent, after: { model: input.data.model, modelModeConfig: input.data.modelModeConfig },
+      before: agent, after: {
+        model: input.data.model, modelModeConfig: input.data.modelModeConfig, reasoningEffort: input.data.reasoningEffort,
+      },
     });
     const latest = await tx.agentVersion.findFirst({
       where: { agentId: agent.id, agent: { company: { tenantId: input.tenantId } } }, orderBy: { version: "desc" },
@@ -73,6 +76,7 @@ export function updateAgentWithHistory(input: {
           model: agent.model, maxTokens: agent.maxTokens, tools: agent.tools,
           autonomy: agent.autonomy,
           modelMode: agent.modelMode, modelModeConfig: agent.modelModeConfig,
+          ...(modelAuthorityEnabled() ? { reasoningEffort: agent.reasoningEffort } : {}),
         },
         changeSummary: input.kind === "nl-edit"
           ? `Applied NL edit: name=${input.data.name}, role=${input.data.role}, model=${input.data.model}`
@@ -81,8 +85,12 @@ export function updateAgentWithHistory(input: {
       },
     });
     const updated = await tx.agent.update({ where: { id: agent.id, company: { tenantId: input.tenantId } }, data });
-    const modelChange = modelAuthorityEnabled() && updated.model !== agent.model
-      ? { model: { from: agent.model, to: updated.model } } : undefined;
+    const changed = modelAuthorityEnabled() ? {
+      ...(updated.model !== agent.model ? { model: { from: agent.model, to: updated.model } } : {}),
+      ...(updated.reasoningEffort !== agent.reasoningEffort
+        ? { reasoningEffort: { from: agent.reasoningEffort, to: updated.reasoningEffort } } : {}),
+    } : {};
+    const modelChange = Object.keys(changed).length > 0 ? changed : undefined;
     const details = input.kind === "nl-edit"
       ? { version, updatedFields: input.updatedFields ?? [], ...modelChange } : modelChange;
     await tx.activityLog.create({

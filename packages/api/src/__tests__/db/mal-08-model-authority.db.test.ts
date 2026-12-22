@@ -20,6 +20,9 @@ const ask = vi.hoisted(() => ({ automatic: vi.fn(), selected: vi.fn() }));
 vi.mock("../../modules/research/cascade.service", () => ({ runTenantCascade: ask.automatic, runTenantSelectedCascade: ask.selected }));
 vi.mock("../../middleware/rateLimit", () => ({ rateLimit: () => (_q: unknown, _s: unknown, next: () => void) => next() }));
 
+const wire = vi.hoisted(() => vi.fn());
+vi.mock("../../lib/ssrf", async original => ({ ...(await original<typeof import("../../lib/ssrf")>()), safeExternalFetch: wire }));
+
 const A = "claude-opus-5-5", B = "claude-sonnet-5-5", OLD = "claude-haiku-5-5";
 
 describe.skipIf(!hasTestDb)("MAL-08 model of an agent: role, provider, policy and company limit", () => {
@@ -131,10 +134,10 @@ describe.skipIf(!hasTestDb)("MAL-08 model of an agent: role, provider, policy an
       status: 402, body: { code: "SPEND_STOPPED", details: { scope: "company", raiseCompanyId: seed.companyId } },
     });
     expect([await stored(), await versions()]).toEqual([OLD, 0]);
-    expect((await options()).body.options).toContainEqual({ model: A, refusal: "budget" });
+    expect((await options()).body.options).toContainEqual({ model: A, refusal: "budget", reasoningEfforts: [] });
 
     expect((await call("PATCH", `/companies/${seed.companyId}/budget`, admin, { monthlyBudgetUsd: 25, expectedMonthlyBudgetUsd: 10 })).status).toBe(200);
-    expect((await options()).body.options).toContainEqual({ model: A, refusal: null });
+    expect((await options()).body.options).toContainEqual({ model: A, refusal: null, reasoningEfforts: [] });
     expect((await setModel(admin, A)).status).toBe(200);
     expect(await stored()).toBe(A);
   });
@@ -153,8 +156,8 @@ describe.skipIf(!hasTestDb)("MAL-08 model of an agent: role, provider, policy an
     await provider("OLLAMA", "gemma3:4b", { encryptedApiKey: null, baseUrl: "http://localhost:11434/v1" });
     await limit(0);
     const { body } = await options();
-    expect(body).toMatchObject({ provider: "OLLAMA", source: "local", options: [{ model: "gemma3:4b", refusal: null }] });
-    expect(body.agents).toEqual([{ id: agentId, name: "writer", model: OLD, runsOn: "gemma3:4b" }]);
+    expect(body).toMatchObject({ provider: "OLLAMA", source: "local", options: [{ model: "gemma3:4b", refusal: null, reasoningEfforts: [] }] });
+    expect(body.agents).toEqual([{ id: agentId, name: "writer", model: OLD, runsOn: "gemma3:4b", reasoningEffort: null }]);
     expect((await setModel(admin, "gemma3:4b")).status).toBe(200);
   });
 
@@ -162,7 +165,7 @@ describe.skipIf(!hasTestDb)("MAL-08 model of an agent: role, provider, policy an
     const rule = { tenantId: seed.tenantId, companyId: seed.companyId, allowed: [{ provider: "ANTHROPIC", model: A }] };
     vi.stubEnv("TEAM_MODEL_POLICIES", JSON.stringify([rule]));
     expect(await setModel(admin, B)).toMatchObject({ status: 422, body: { details: { reason: "policy" } } });
-    expect((await options()).body.options).toEqual(expect.arrayContaining([{ model: A, refusal: null }, { model: B, refusal: "policy" }]));
+    expect((await options()).body.options).toEqual(expect.arrayContaining([{ model: A, refusal: null, reasoningEfforts: [] }, { model: B, refusal: "policy", reasoningEfforts: [] }]));
     expect((await setModel(admin, A)).status).toBe(200);
     vi.stubEnv("TEAM_MODEL_POLICIES", "not json");
     expect(await setModel(admin, B)).toMatchObject({ status: 422, body: { details: { reason: "policy" } } });
@@ -244,6 +247,108 @@ describe.skipIf(!hasTestDb)("MAL-08 model of an agent: role, provider, policy an
       const { body } = await choices();
       expect(Object.keys(body).sort()).toEqual(["selectionContract", "selections"]);
       expect(body.selections[0]).not.toHaveProperty("refusal");
+    });
+  });
+
+  describe("effort", () => {
+    const FAST = "gpt-oss-120b", PLAIN = "glm-4.7";
+    beforeEach(async () => {
+      const { encryptForTenant } = await import("../../lib/encryption");
+      await db.userAIConfig.deleteMany({ where: { tenantId: seed.tenantId } });
+      await provider("CEREBRAS", FAST, { encryptedApiKey: encryptForTenant("synthetic-not-a-key", seed.tenantId) });
+      wire.mockReset().mockImplementation(async (_url: unknown, init: any) => new Response(JSON.stringify({
+        model: JSON.parse(init.body).model, choices: [{ message: { content: "done" }, finish_reason: "stop" }],
+        usage: { prompt_tokens: 3, completion_tokens: 1 },
+      }), { status: 200, headers: { "content-type": "application/json" } }));
+    });
+    const effort = async () => (await db.agent.findUniqueOrThrow({ where: { id: agentId } })).reasoningEffort;
+    const set = (actor: string, body: unknown) => call("PATCH", agentPath(), actor, body);
+    /** One real pipeline step of the agent; returns what went to the provider. */
+    const step = async (index = 0) => {
+      const { executeStep } = await import("../../modules/pipeline/executor");
+      const { runWithTenant } = await import("../../lib/tenant-context");
+      const { withTeamActor } = await import("../../services/team-model-policy");
+      const run = await db.run.create({ data: { pipelineId: seed.pipelineId, status: "RUNNING", tenantId: seed.tenantId, workspaceId: seed.companyId } });
+      wire.mockClear();
+      const result = await runWithTenant(seed.tenantId, () => withTeamActor({ tenantId: seed.tenantId, userId: admin, role: "ADMIN" }, seed.companyId,
+        () => executeStep(run.id, { name: "s", agentRole: "writer", order: index }, index, {})));
+      expect(result).toMatchObject({ status: "COMPLETED" });
+      expect(wire).toHaveBeenCalledTimes(1);
+      return JSON.parse(wire.mock.calls[0]![1].body);
+    };
+
+    it("set by an administrator, it reaches the provider; a model without levels runs at its default", async () => {
+      expect((await set(member, { reasoningEffort: "high" })).status).toBe(403);
+      expect((await set(admin, { model: FAST, reasoningEffort: "high" })).status).toBe(200);
+      expect((await options()).body).toMatchObject({
+        options: expect.arrayContaining([
+          { model: FAST, refusal: null, reasoningEfforts: ["low", "medium", "high"] }, { model: PLAIN, refusal: null, reasoningEfforts: [] }]),
+        agents: [{ id: agentId, model: FAST, reasoningEffort: "high" }],
+      });
+      expect(await step()).toMatchObject({ model: FAST, reasoning_effort: "high" });
+
+      expect(await set(admin, { model: PLAIN, reasoningEffort: "low" })).toMatchObject({ status: 422, body: { details: { reason: "effort" } } });
+      expect((await set(admin, { model: PLAIN })).status).toBe(200);
+      expect(await effort()).toBe("high");
+      const sent = await step();
+      expect(sent.model).toBe(PLAIN);
+      expect(sent).not.toHaveProperty("reasoning_effort");
+    });
+
+    it("no level is no setting, an unknown one is a bad request, and the switch off sends nothing", async () => {
+      expect((await set(admin, { model: FAST, reasoningEffort: "extreme" })).status).toBe(400);
+      expect((await set(admin, { model: FAST, reasoningEffort: "low" })).status).toBe(200);
+      vi.stubEnv("AGENT_MODEL_AUTHORITY", undefined);
+      expect(await step()).not.toHaveProperty("reasoning_effort");
+      expect((await set(admin, { reasoningEffort: "high" })).status).toBe(200);
+      expect(await effort()).toBe("low");
+      vi.stubEnv("AGENT_MODEL_AUTHORITY", "true");
+      expect((await set(admin, { reasoningEffort: null })).status).toBe(200);
+      expect(await effort()).toBeNull();
+      expect(await step()).not.toHaveProperty("reasoning_effort");
+    });
+
+    it("the team ceiling bounds the choice and still lowers a level stored before it", async () => {
+      expect((await set(admin, { model: FAST, reasoningEffort: "high" })).status).toBe(200);
+      vi.stubEnv("TEAM_MODEL_POLICIES", JSON.stringify([{
+        tenantId: seed.tenantId, companyId: seed.companyId, allowed: [{ provider: "CEREBRAS", model: FAST }], maxEffort: "medium" }]));
+      expect(await step()).toMatchObject({ reasoning_effort: "medium" });
+      expect((await set(admin, { reasoningEffort: "low" })).status).toBe(200);
+      expect(await set(admin, { reasoningEffort: "high" })).toMatchObject({ status: 422, body: { details: { reason: "effort" } } });
+      expect(await step()).toMatchObject({ reasoning_effort: "low" });
+    });
+
+    it("a reached limit does not let it be turned up, but always back to the default", async () => {
+      expect((await set(admin, { model: FAST, reasoningEffort: "low" })).status).toBe(200);
+      await limit(0);
+      expect(await set(admin, { reasoningEffort: "high" })).toMatchObject({ status: 402, body: { code: "SPEND_STOPPED" } });
+      expect((await set(admin, { reasoningEffort: null })).status).toBe(200);
+    });
+
+    it("versions keep it, and a rollback brings it back only for somebody who may choose it", async () => {
+      await set(admin, { model: FAST, reasoningEffort: "high" });
+      await set(admin, { reasoningEffort: "low" });
+      const log = await db.activityLog.findFirstOrThrow({ where: { resourceId: agentId, action: "agent.update" }, orderBy: { createdAt: "desc" } });
+      expect(log.details).toEqual({ reasoningEffort: { from: "high", to: "low" } });
+      expect((await call("POST", `/agents/${agentId}/rollback`, member, { targetVersion: 2 })).status).toBe(403);
+      expect((await call("POST", `/agents/${agentId}/rollback`, admin, { targetVersion: 2 })).status).toBe(200);
+      expect(await effort()).toBe("high");
+      // A version from before the field says nothing about it.
+      await db.agentVersion.update({
+        where: { agentId_version: { agentId, version: 1 } },
+        data: { snapshot: { name: "writer", role: "writer", systemPrompt: "", model: FAST, tools: [], maxTokens: 4096 } },
+      });
+      expect((await call("POST", `/agents/${agentId}/rollback`, admin, { targetVersion: 1 })).status).toBe(200);
+      expect(await effort()).toBe("high");
+    });
+
+    it("an ordered review signs a set level; without one its hash is the one of before", async () => {
+      const { reviewHash } = await import("../../modules/pipeline/ordered-review");
+      const row = await db.agent.findUniqueOrThrow({ where: { id: agentId } });
+      const { reasoningEffort: _none, ...before } = row;
+      expect(reviewHash([], row)).toBe(reviewHash([], before as never));
+      const levels = (["low", "high"] as const).map(level => reviewHash([], { ...row, reasoningEffort: level }));
+      expect(new Set([reviewHash([], row), ...levels]).size).toBe(3);
     });
   });
 

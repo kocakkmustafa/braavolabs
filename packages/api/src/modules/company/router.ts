@@ -30,6 +30,7 @@ import { companyMembersRouter } from "./members";
 import { getEffectivePlan } from "../billing/entitlement-ledger.service";
 import { toPublicCompany } from "./redact";
 import { companyCreateConfig } from "./create-config";
+import { REASONING_EFFORTS, type ReasoningEffort } from "../../services/reasoning-effort";
 import { buildModelsOverview } from "./models-overview";
 import { assertModelChange, buildModelOptions, loadModelAuthority, modelAuthorityEnabled } from "./model-authority";
 import { buildCompanySummary } from "./summary";
@@ -693,6 +694,8 @@ const agentUpdateSchema = z.object({
   modelMode: z.enum(MODEL_MODES).nullable().optional(),
   modelModeConfig: z.unknown().optional(),
 });
+// MAL-08: exists only while AGENT_MODEL_AUTHORITY is on, so with it off the body parses exactly as before. null = the model's default.
+const agentEffortField = { reasoningEffort: z.enum(REASONING_EFFORTS).nullable().optional() };
 
 companyRouter.post("/:id/agents", async (req, res, next) => {
   try {
@@ -864,7 +867,8 @@ companyRouter.post("/:id/agents/compose", agentComposeLimiter, (_req, res) => {
 // PATCH /api/v1/companies/:companyId/agents/:agentId — update agent
 companyRouter.patch("/:companyId/agents/:agentId", async (req, res, next) => {
   try {
-    const { modelMode, modelModeConfig, ...updateData } = agentUpdateSchema.parse(req.body);
+    const { modelMode, modelModeConfig, ...updateData }: z.infer<typeof agentUpdateSchema> & { reasoningEffort?: ReasoningEffort | null } =
+      (modelAuthorityEnabled() ? agentUpdateSchema.extend(agentEffortField) : agentUpdateSchema).parse(req.body);
     const { agent: updated } = await updateAgentWithHistory({
       tenantId: req.auth!.tenantId,
       companyId: req.params.companyId,

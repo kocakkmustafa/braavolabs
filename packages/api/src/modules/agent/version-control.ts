@@ -44,6 +44,7 @@ export async function createVersion(
     model: agent.model,
     maxTokens: agent.maxTokens,
     autonomy: agent.autonomy,
+    ...(modelAuthorityEnabled() ? { reasoningEffort: agent.reasoningEffort } : {}),
   };
 
   const version = await db.agentVersion.create({
@@ -113,7 +114,8 @@ export async function diffVersions(
   for (const key of allKeys) {
     const old = snap1[key];
     const cur = snap2[key];
-    if (JSON.stringify(old) !== JSON.stringify(cur)) {
+    // An older snapshot without the key and a newer one with null say the same: not set.
+    if (JSON.stringify(old) !== JSON.stringify(cur) && (key !== "reasoningEffort" || (old ?? null) !== (cur ?? null))) {
       diffs.push({ field: key, oldValue: old ?? null, newValue: cur ?? null });
     }
   }
@@ -158,12 +160,12 @@ export async function rollbackToVersion(
   if (modelAuthorityEnabled()) {
     const current = await db.agent.findFirst({
       where: { id: agentId, company: { tenantId: toolActor.tenantId } },
-      select: { companyId: true, model: true, modelModeConfig: true },
+      select: { companyId: true, model: true, modelModeConfig: true, reasoningEffort: true },
     });
     if (!current) throw new AppError(404, "Agent not found");
     await assertModelChange({
       tenantId: toolActor.tenantId, companyId: current.companyId, role: toolActor.role,
-      before: current, after: { model: snap.model },
+      before: current, after: { model: snap.model, reasoningEffort: snap.reasoningEffort },
     });
   }
 
@@ -179,6 +181,7 @@ export async function rollbackToVersion(
       maxTokens: snap.maxTokens,
       // Old snapshots predate this field; preserve autonomy when absent.
       autonomy: snap.autonomy,
+      ...(modelAuthorityEnabled() ? { reasoningEffort: snap.reasoningEffort } : {}),
     },
   });
 

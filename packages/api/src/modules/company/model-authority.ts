@@ -13,6 +13,7 @@ import {
   isModelCompatibleWithProvider, LOCAL_PROVIDERS, PROVIDER_MODELS, resolveModelForProvider, type AIClientConfig, type AIProviderType,
 } from "../../services/ai-client";
 import { buildTenantProviderChain, listTenantProviderLinks, type ProviderChainLink } from "../../services/provider-chain";
+import { REASONING_EFFORTS, supportedReasoningEfforts, type ReasoningEffort } from "../../services/reasoning-effort";
 import { teamModelBounds } from "../../services/team-model-policy";
 import { listPrice, routeOf } from "../spend-cap/route-policy";
 import { SPEND_STOPPED, SPEND_STOPPED_STATUS } from "../spend-cap/spend-stop";
@@ -23,7 +24,7 @@ import { companyMonthCostUsd } from "./summary";
 export const modelAuthorityEnabled = (): boolean => process.env.AGENT_MODEL_AUTHORITY === "true";
 
 /** Why a model cannot be put on an agent now. `budget` is the only one a higher limit lifts. */
-export type ModelRefusal = "no-provider" | "not-served" | "policy" | "no-price" | "budget-unreadable" | "budget";
+export type ModelRefusal = "no-provider" | "not-served" | "policy" | "no-price" | "budget-unreadable" | "budget" | "effort";
 
 export interface ModelAuthorityView {
   /** The acting role may change an agent's model at all. */
@@ -37,6 +38,8 @@ export interface ModelAuthorityView {
   /** The team policy lets the company use this provider and model; true without a policy. */
   policyAllows(config: AIClientConfig): boolean;
   refusal(model: string): ModelRefusal | null;
+  /** The effort levels a run of this stored model takes, up to the team ceiling. Empty: only the model's default. */
+  efforts(model: string): ReasoningEffort[];
   /** The model a run really uses for a stored one: an incompatible id falls back to the tenant's own. */
   runsOn(model: string): string | null;
   /** Models worth offering. A local endpoint has no catalogue here, so only the configured one is known. */
@@ -82,6 +85,13 @@ export async function loadModelAuthority(
     if (process.env.PROVIDER_SPEND_CAP === "true" && listPrice(model) === null) return "no-price";
     return limitRefusal;
   };
+  const runsOn = (model: string) => usable ? resolveModelForProvider(usable.provider, model, usable.config.model) : null;
+  const efforts = (model: string): ReasoningEffort[] => {
+    const actual = runsOn(model);
+    if (!usable || actual === null) return [];
+    const ceiling = bounds?.maxEffort ? REASONING_EFFORTS.indexOf(bounds.maxEffort) : REASONING_EFFORTS.length;
+    return supportedReasoningEfforts({ ...usable.config, model: actual }).filter(level => REASONING_EFFORTS.indexOf(level) <= ceiling);
+  };
   return {
     canChange: roleCan(input.role as AppRole, "agent:model"),
     provider: usable?.provider ?? null,
@@ -90,7 +100,8 @@ export async function loadModelAuthority(
     limitRefusal,
     policyAllows,
     refusal,
-    runsOn: model => usable ? resolveModelForProvider(usable.provider, model, usable.config.model) : null,
+    efforts,
+    runsOn,
     known: usable
       ? [...new Set([usable.config.model, ...(local ? [] : PROVIDER_MODELS[usable.provider])])].filter(isSafeModelName)
       : [],
@@ -105,7 +116,7 @@ function refuse(reason: ModelRefusal, companyId: string): never {
   throw new AppError(422, "This model cannot be used in this company", { reason }, "MODEL_NOT_AVAILABLE");
 }
 
-type ModelFields = { model?: unknown; modelModeConfig?: unknown };
+type ModelFields = { model?: unknown; modelModeConfig?: unknown; reasoningEffort?: unknown };
 
 /** Every model id a stored or requested agent names: its own and those of its model mode. */
 function namedModels(fields: ModelFields): string[] {
@@ -126,7 +137,9 @@ export async function assertModelChange(input: {
   const had = new Set(input.before ? namedModels(input.before) : []);
   // Within the row, a model of the mode list may become the main model and the reverse: it was already accepted there.
   const added = [...new Set(namedModels(input.after))].filter(model => !had.has(model));
-  if (added.length === 0) return;
+  const effort = input.after.reasoningEffort;
+  const newEffort = effort !== undefined && effort !== (input.before?.reasoningEffort ?? null);
+  if (added.length === 0 && !newEffort) return;
   if (!roleCan(input.role as AppRole, "agent:model")) {
     throw new AppError(403, "Changing the model of an agent needs an administrator", undefined, "MODEL_CHANGE_FORBIDDEN");
   }
@@ -134,6 +147,13 @@ export async function assertModelChange(input: {
   for (const model of added) {
     const reason = authority.refusal(model);
     if (reason !== null) refuse(reason, input.companyId);
+  }
+  // Back to the model's default is always possible. A level must exist for the model the agent will run on, and like a
+  // model it is not turned up while the limit is reached.
+  if (newEffort && effort !== null) {
+    const model = String(input.after.model ?? input.before?.model ?? "");
+    if (!authority.efforts(model).some(level => level === effort)) refuse("effort", input.companyId);
+    if (authority.source !== "local" && authority.limitRefusal) refuse(authority.limitRefusal, input.companyId);
   }
 }
 
@@ -143,7 +163,7 @@ export async function buildModelOptions(input: { tenantId: string; companyId: st
     loadModelAuthority(input, now),
     prisma.agent.findMany({
       where: { companyId: input.companyId, company: { tenantId: input.tenantId } },
-      select: { id: true, name: true, model: true },
+      select: { id: true, name: true, model: true, reasoningEffort: true },
       orderBy: [{ createdAt: "asc" }, { id: "asc" }],
     }),
   ]);
@@ -156,11 +176,12 @@ export async function buildModelOptions(input: { tenantId: string; companyId: st
     provider: authority.provider,
     source: authority.source,
     budget: { state: authority.budget.state, limitUsd: authority.budget.limitUsd, spentUsd: authority.budget.spentUsd },
-    options: models.map(model => ({ model, refusal: authority.refusal(model) })),
+    options: models.map(model => ({ model, refusal: authority.refusal(model), reasoningEfforts: authority.efforts(model) })),
     agents: agents.map(a => {
       const model = isSafeModelName(a.model) ? a.model : null;
       const runsOn = authority.runsOn(a.model);
-      return { id: a.id, name: a.name, model, runsOn: runsOn !== null && isSafeModelName(runsOn) ? runsOn : null };
+      return { id: a.id, name: a.name, model, runsOn: runsOn !== null && isSafeModelName(runsOn) ? runsOn : null,
+        reasoningEffort: REASONING_EFFORTS.find(level => level === a.reasoningEffort) ?? null };
     }),
     generatedAt: now.toISOString(),
   };
