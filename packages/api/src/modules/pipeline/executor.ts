@@ -1261,7 +1261,9 @@ function buildStepPrompt(
   }
 
   if (stepDef.config) {
-    parts.push("", "Step configuration:", JSON.stringify(stepDef.config, null, 2));
+    // EKP-08: reviewer account ids are approval data, not model input.
+    const { orderedApprovers: _reviewers, ...config } = stepDef.config;
+    parts.push("", "Step configuration:", JSON.stringify("orderedApprovers" in stepDef.config ? config : stepDef.config, null, 2));
   }
 
   parts.push(

@@ -28,6 +28,7 @@ import { getTenantAIConfig, chatCompletion, type AIProviderType, type ChatMessag
 import { resolveTenantCompletionLink, commitTrialCompletion, refundTrialCompletion } from "../../services/provider-chain";
 import { estimatePipelineCostUsd } from "../../lib/modelPricing";
 import { assertNoReservedStepNames } from "./reserved-step-names";
+import { orderedReviewRouter } from "./ordered-review-router";
 import { planLimitHint } from "../../lib/subscription-copy";
 import { requirePermission } from "../../middleware/require-permission";
 import { PROJECT_BUDGET_ACTION, PROJECT_BUDGET_KEY, parseBudget } from "../spend-cap/scope-limits";
@@ -39,6 +40,7 @@ const runTriggerLimiter = rateLimit({ windowMs: 60_000, maxRequests: 30, keyPref
 
 export const pipelineRouter = Router();
 pipelineRouter.use(authMiddleware);
+pipelineRouter.use("/ordered-reviews", orderedReviewRouter); // EKP-08 c, 404 while ORDERED_REVIEW_GATE is OFF
 
 const createSchema = z.object({
   companyId: z.string(),

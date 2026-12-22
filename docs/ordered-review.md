@@ -1,0 +1,33 @@
+# Ordered step reviews (EKP-08)
+
+A pipeline step can name reviewers in its `orderedApprovers` config. They sign one after another, each with their own
+enrolled phone key, and only then does the step run, once.
+
+Flag: `ORDERED_REVIEW_GATE`, OFF by default; only the literal `true` turns it on. While it is OFF a step with
+`orderedApprovers` is refused and the routes answer 404. Set the same value on the API and the pipeline worker.
+It needs `JOB_STATE_DUAL_WRITE=true`; without that, ordered steps are refused.
+
+## Flow
+
+1. The sequential run reaches the step. The step gate (`requireStepApproval`) parks the run as `WAITING_APPROVAL` /
+   `NEEDS_APPROVAL`, writes `resume_cursor`, creates the `ordered_step_reviews` row and notifies the first reviewer.
+2. The reviewer whose turn it is calls `GET /api/v1/pipelines/ordered-reviews/:runId?deviceId=&keyId=`. It returns the
+   step and the exact fields to sign for each decision.
+3. That reviewer calls `POST /api/v1/pipelines/ordered-reviews/:runId/decide` with
+   `{ stepIndex, position, challenge, decision, envelope }`. The signature is checked against their live key.
+4. A rejection cancels the run. The last approval resumes and re-enqueues it, unless another approval is still open.
+5. The re-enqueued run rechecks the plan, requester, members, roles, deadline and the step copy it is about to execute,
+   appends `consumedAt` to the review and runs the step.
+
+Reviews are signed against the run deadline. A run without one gets 24 hours when the review is issued; that deadline is
+removed when the review is spent. Activity actions: `orderedReview.selected`, `.APPROVED`, `.REJECTED`, `.consumed`.
+
+## Limits
+
+- Sequential pipelines only, with a unique `order` per step (so no parallel groups). The run needs a person who started
+  it: scheduled and webhook runs are refused.
+- A review is good for one execution. If the step stops after the review was spent (crash, pause, handoff, a tool
+  approval inside the step), re-entry is refused and a new run is needed.
+- A lapsed review is refused when the run is resumed; nothing sweeps it before that. `/stop` works at any time.
+- Changing the plan, the requester, a reviewer's membership or role while a review is open makes it unusable.
+- No phone or web screen uses the two routes yet.

@@ -7,8 +7,9 @@ import { verifyOrderedSigner } from "./ordered-review-signer";
 
 // Private evidence only. Caller owns a tenant transaction and must authenticate
 // the actor. Every decision must carry the named reviewer's own ES256 signature
-// (EKP-08); the step cursor is rederived from recorded execution. No HTTP or
-// phone adapter and no execution authority: ordered steps still never run.
+// (EKP-08); the step cursor is rederived from recorded execution. The runner
+// issues and consumes reviews in ordered-review-gate.ts, reviewers sign over
+// ordered-review-router.ts; both are behind ORDERED_REVIEW_GATE (OFF).
 type Tx = Prisma.TransactionClient;
 type Actor = { tenantId: string; userId: string };
 const id = z.string().min(1).max(128);
@@ -22,25 +23,34 @@ const command = z.discriminatedUnion("kind", [
     challenge: z.string().uuid(), decision: z.enum(["APPROVED", "REJECTED"]),
     envelope: z.record(z.string(), z.unknown()) }),
 ]);
-const steps = z.array(z.object({ name: id, agentRole: id, config: z.unknown(), order: z.number().int().optional() }).passthrough());
-function deny(): never { throw new Error("Ordered review unavailable"); }
+const steps = z.array(z.object({ name: id, agentRole: id, config: z.unknown().optional(), order: z.number().int().optional() }).passthrough());
+export class OrderedReviewUnavailable extends Error {
+  constructor() { super("Ordered review unavailable"); }
+}
+export function deny(): never { throw new OrderedReviewUnavailable(); }
 
 export function reviewHash(plan: unknown) {
   return createHash("sha256").update("ordered-review.v1\n").update(canonicalize(plan)).digest("hex");
 }
 
-export async function recordOrderedReview(tx: Tx, actor: Actor, raw: unknown) {
-  const cmd = command.parse(raw);
-  const { tenantId, userId } = actor;
-  const { companyId, runId, stepIndex, planVersion, actionHash } = cmd;
-  const key = { tenantId, runId, stepIndex };
+export type ReviewScope = z.infer<typeof scope>;
+
+/**
+ * Locks the run and re-proves the whole review scope: current plan, original
+ * requester, recorded step cursor, every named member and the deadline on the
+ * database clock. Reviews are written while the run waits and consumed only
+ * once it runs again. Any mismatch refuses.
+ */
+export async function lockReviewScope(tx: Tx, tenantId: string, s: ReviewScope, phase: "waiting" | "running") {
+  const { companyId, runId, stepIndex, planVersion, actionHash } = s;
+  const [status, state] = phase === "waiting" ? ["WAITING_APPROVAL", "NEEDS_APPROVAL"] : ["RUNNING", "RUNNING"];
   // Serialize selection, decisions, edits and cancellation at the run.
   const [run] = await tx.$queryRaw<Array<{ owner: string; steps: unknown; deadline: Date | null }>>`
     SELECT r.owner_user_id AS owner, p.steps, r.deadline FROM runs r
     JOIN pipelines p ON p.id = r.pipeline_id JOIN companies c ON c.id = p.company_id
     WHERE r.id = ${runId} AND r.tenant_id = ${tenantId} AND c.tenant_id = ${tenantId}
       AND c.id = ${companyId} AND r.workspace_id = c.id AND r.plan_version = ${planVersion}
-      AND r.status = 'WAITING_APPROVAL' AND r.state = 'NEEDS_APPROVAL'
+      AND r.status::text = ${status} AND r.state::text = ${state}
       AND r.resume_cursor = ${stepIndex} AND p.pipeline_type = 'SEQUENTIAL'
     FOR UPDATE OF r FOR SHARE OF p, c`;
   if (!run?.owner || runId.startsWith("pr16_") || reviewHash(run.steps) !== actionHash) deny();
@@ -85,27 +95,38 @@ export async function recordOrderedReview(tx: Tx, actor: Actor, raw: unknown) {
   const [clock] = await tx.$queryRaw<Array<{ now: Date }>>`
     SELECT clock_timestamp() AS now FROM runs WHERE id = ${runId} AND tenant_id = ${tenantId}
       AND deadline > (clock_timestamp() AT TIME ZONE 'UTC')`;
-  if (!clock) deny();
+  if (!clock || !run.deadline) deny();
+  return { owner: run.owner, deadline: run.deadline, step, orderedApprovers, memberships, now: clock.now };
+}
+
+/** `audit` adds server-written facts to the activity record, never authority. */
+export async function recordOrderedReview(tx: Tx, actor: Actor, raw: unknown, audit: Record<string, string | null> = {}) {
+  const cmd = command.parse(raw);
+  const { tenantId, userId } = actor;
+  const { companyId, runId, stepIndex, planVersion, actionHash } = cmd;
+  const key = { tenantId, runId, stepIndex };
+  const { owner, deadline, orderedApprovers, memberships, now } =
+    await lockReviewScope(tx, tenantId, { companyId, runId, stepIndex, planVersion, actionHash }, "waiting");
   const challenge = randomUUID();
   let closed = false;
   let position = 0;
   if (cmd.kind === "select") {
-    if (userId !== run.owner || canonicalize(cmd.reviewers) !== canonicalize(orderedApprovers)) deny();
+    if (userId !== owner || canonicalize(cmd.reviewers) !== canonicalize(orderedApprovers)) deny();
     await tx.orderedStepReview.create({ data: { ...key, planVersion, companyId, actionHash,
-      ownerId: run.owner, memberships, challenge } });
+      ownerId: owner, memberships, challenge } });
   } else {
     const row = await tx.orderedStepReview.findFirst({ where: { ...key, planVersion, companyId,
-      actionHash, ownerId: run.owner, memberships: { equals: memberships }, closed: false,
+      actionHash, ownerId: owner, memberships: { equals: memberships }, closed: false,
       position: cmd.position, challenge: cmd.challenge } });
     if (!row || orderedApprovers[row.position] !== userId ||
         !Array.isArray(row.decisions) || row.decisions.length !== row.position) deny();
     const signer = await verifyOrderedSigner(tx, { tenantId, userId, runId, stepIndex, position: row.position,
-      challenge: row.challenge, actionHash, expiresAt: run.deadline ?? new Date(0), decision: cmd.decision }, cmd.envelope, clock.now);
+      challenge: row.challenge, actionHash, expiresAt: deadline, decision: cmd.decision }, cmd.envelope, now);
     if (!signer) deny();
     position = row.position + 1;
     closed = cmd.decision === "REJECTED" || position === orderedApprovers.length;
     const receipt = { userId, position: row.position, decision: cmd.decision,
-      challenge: row.challenge, at: clock.now.toISOString(), deviceId: signer.deviceId, keyId: signer.keyId };
+      challenge: row.challenge, at: now.toISOString(), deviceId: signer.deviceId, keyId: signer.keyId };
     const result = await tx.orderedStepReview.updateMany({
       where: { ...key, challenge: row.challenge, position: row.position, closed: false },
       data: { decisions: [...row.decisions, receipt], position, closed, challenge },
@@ -114,6 +135,33 @@ export async function recordOrderedReview(tx: Tx, actor: Actor, raw: unknown) {
   }
   await tx.activityLog.create({ data: { tenantId, actor: userId, resource: "run", resourceId: runId,
     action: "orderedReview." + (cmd.kind === "select" ? "selected" : cmd.decision),
-    details: { stepIndex, planVersion, actionHash, position } } });
+    details: { ...audit, stepIndex, planVersion, actionHash, position } } });
   return closed ? { closed } : { closed, position, challenge };
+}
+
+const approvals = z.array(z.object({ userId: id, position: z.number().int(), decision: z.literal("APPROVED") }).passthrough());
+
+/**
+ * Spends a fully approved review, once, for the step the run is about to
+ * execute (`executing`). The consumption is appended to the decision list, so a rejected,
+ * unfinished or already spent review never matches again.
+ */
+export async function consumeOrderedReview(tx: Tx, tenantId: string, s: ReviewScope,
+  executing: { name: string; agentRole: string; config: unknown }): Promise<void> {
+  const { companyId, runId, stepIndex, planVersion, actionHash } = s;
+  const { owner, step, orderedApprovers, memberships, now } = await lockReviewScope(tx, tenantId, s, "running");
+  // The caller holds its own copy of the plan: it must be the step that was reviewed.
+  if (canonicalize(executing) !== canonicalize({ name: step.name, agentRole: step.agentRole, config: step.config })) deny();
+  const row = await tx.orderedStepReview.findFirst({ where: { tenantId, runId, stepIndex, planVersion, companyId,
+    actionHash, ownerId: owner, memberships: { equals: memberships }, closed: true, position: orderedApprovers.length } });
+  const signed = approvals.safeParse(row?.decisions);
+  if (!row || !signed.success || signed.data.length !== orderedApprovers.length ||
+      signed.data.some((d, i) => d.userId !== orderedApprovers[i] || d.position !== i)) deny();
+  const spent = await tx.orderedStepReview.updateMany({
+    where: { tenantId, runId, stepIndex, challenge: row.challenge, closed: true },
+    data: { challenge: randomUUID(), decisions: [...(row.decisions as Prisma.InputJsonArray), { consumedAt: now.toISOString() }] },
+  });
+  if (spent.count !== 1) deny();
+  await tx.activityLog.create({ data: { tenantId, actor: "system", resource: "run", resourceId: runId,
+    action: "orderedReview.consumed", details: { stepIndex, planVersion, actionHash } } });
 }
