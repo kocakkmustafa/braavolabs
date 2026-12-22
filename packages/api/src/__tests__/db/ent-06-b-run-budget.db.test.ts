@@ -499,10 +499,32 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("ENT-06 b run budget 
       expect(await room()).toBe(20);
     });
 
+    it("a run cancelled before midnight still counts the cost its last turn wrote after it", async () => {
+      await setProjectLimit(20);
+      const run = await old({ status: "CANCELLED", costUsd: 4, completedAt: instantBefore, updatedAt: month });
+      await step(run.id, 4, last, { status: "PENDING", startedAt: null, completedAt: null });
+      // hierarchical: only the run row has it
+      await old({ status: "CANCELLED", costUsd: 2, completedAt: instantBefore, updatedAt: month });
+      expect(await room()).toBe(20 - 4 - 2);
+    });
+
+    it("a malformed spend row of another project does not refuse this one", async () => {
+      await setProjectLimit(20);
+      const other = await db.pipeline.create({ data: { companyId: seed.companyId, name: "other", trigger: "MANUAL", steps: [] } });
+      const run = await old();
+      await db.run.update({ where: { id: run.id }, data: { pipelineId: other.id, updatedAt: last } });
+      await db.activityLog.create({ data: { tenantId: seed.tenantId, actor: "system", action: "tool.spend", resource: "run", resourceId: run.id, details: {} } });
+      expect(await room()).toBe(20);
+      await db.run.update({ where: { id: run.id }, data: { pipelineId: seed.pipelineId, updatedAt: last } });
+      expect(await refusal(admit())).toMatchObject({ status: 409, details: { cause: "spend_malformed" } });
+    });
+
     it("a paid tool and a rerun step of this month count although the run row was not touched", async () => {
       await setProjectLimit(20);
       const run = await old({ costUsd: 4 });
-      await step(run.id, 4, last, { startedAt: now, completedAt: now });
+      // the rerun route restarts the old row (its 1 has no other date left) and the executor adds a new one
+      await step(run.id, 1, last, { status: "RUNNING", startedAt: now });
+      await step(run.id, 3, now);
       const other = await old();
       await paid(other.id, 5, now);
       expect(await room()).toBe(20 - 4 - 5);

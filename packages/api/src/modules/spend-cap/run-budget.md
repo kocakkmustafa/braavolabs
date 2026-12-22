@@ -37,15 +37,19 @@ Hierarchical pipelines get no budget: paid tools do not run in hierarchical loop
 | settled hold | it was settled this month |
 | paid tool | it was reserved this month; an adjustment lowers only a reservation of the same month, never the month itself |
 | step cost | the step was created, started or ended this month, or has not ended |
-| run cost beyond all its step costs | the run was live, or ended, this month |
+| run cost beyond all its step costs | the run is live, or its row was last written this month |
 | budget of a live run | always, in full |
 
-A run that was only cancelled or edited this month brings nothing in from steps that ended earlier. When a date is missing the money
+A run that was only cancelled or edited this month brings nothing in from steps that have an earlier end of their own. When a date is missing the money
 counts, it never vanishes:
 
 - A step has one cost and no split. One that reaches into the month (also one that was parked last month and whose run was cancelled
   this month, because it has no end of its own) counts in full, so a part can count in both months.
-- A run cost that no step explains has no date. It counts in full in the month the run ends, and in every month while the run is live.
+- A run cost that no step explains has no date, and neither has a step without its own end. Both count in full while the run is live
+  and in the month its row was last written: a run cancelled just before midnight still writes the cost of its last turn after it. A
+  later edit of such a run brings them in once more.
+- A step rerun this month (`POST /runs/steps/:id/rerun`) restarts the old row and adds a new one: both costs count this month, also the
+  old one from last month.
 - A paid tool whose actual cost is reported after the month ended keeps its estimate in the month of the reservation.
 
 ## Where it is called

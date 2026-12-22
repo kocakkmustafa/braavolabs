@@ -174,7 +174,8 @@ async function readLedger(tx: Tx, tenantId: string, scope: { companyId?: string;
   const ends = new Map<string, Date | null>();
   for (const r of runs) {
     const live = (LIVE as readonly string[]).includes(r.status);
-    const end = live ? null : r.completedAt ?? r.updatedAt;
+    // A cancelled run gets its end at once, but the turn in flight writes its cost later: the last write is the end.
+    const end = live ? null : r.completedAt !== null && r.completedAt > r.updatedAt ? r.completedAt : r.updatedAt;
     ends.set(r.id, end);
     ledger.set(r.id, entry(r.pipeline.companyId, r.pipelineId, {
       live, budget: r.budgetUsd === null ? null : cost(r.budgetUsd),
@@ -248,7 +249,10 @@ async function readLedger(tx: Tx, tenantId: string, scope: { companyId?: string;
     })).map(r => [r.id, r]));
     for (const id of part) {
       const run = alive.get(id);
-      ledger.set(id, run ? entry(run.pipeline.companyId, run.pipelineId) : entry("", "", { orphan: true }));
+      if (!run) { ledger.set(id, entry("", "", { orphan: true })); continue; }
+      // Another company's or project's run counts for none of these limits: its records must not refuse this one either.
+      if ((scope.companyId && run.pipeline.companyId !== scope.companyId) || (scope.projectId && run.pipelineId !== scope.projectId)) continue;
+      ledger.set(id, entry(run.pipeline.companyId, run.pipelineId));
     }
   }
   const ids = [...ledger.keys()];
