@@ -108,12 +108,41 @@ describe("POST /runs/:id/resume — BRA-P0-05 bypass guard", () => {
       const { nextErr, res } = await invoke(resume, { params: { id: "run-1" } });
       expect(nextErr?.statusCode).toBe(409);
       expect(res.body).toBeUndefined();
-      expect(approvalFindFirst).toHaveBeenCalledWith({ where: { runId: "run-1", status: "PENDING", type: { not: "HANDOFF" } }, select: { id: true } });
+      expect(approvalFindFirst).toHaveBeenCalledWith({ where: { runId: "run-1", status: "PENDING", type: { not: "HANDOFF" } }, select: { id: true, type: true, metadata: true } });
       expect(runUpdateMany).not.toHaveBeenCalled();
       expect(enqueueRunMock).not.toHaveBeenCalled();
       expect(activityLogCreate).not.toHaveBeenCalled();
     },
   );
+
+  // ONY-06 d: a site permission question does not hold a run, and hides nothing that does.
+  const question = { id: "q-1", type: "INPUT", metadata: { scopedPermissionQuestion: {} } };
+  it("a site question AND a real undecided approval → 409, no side effect", async () => {
+    runFindUnique.mockResolvedValue(tenantRun("WAITING_APPROVAL"));
+    approvalFindFirst.mockResolvedValueOnce(question).mockResolvedValueOnce({ id: "ap-1", type: "SPEND", metadata: null });
+    const { nextErr, res } = await invoke(resume, { params: { id: "run-1" } });
+    expect(nextErr?.statusCode).toBe(409);
+    expect(res.body).toBeUndefined();
+    expect(approvalFindFirst).toHaveBeenLastCalledWith({ where: { runId: "run-1", status: "PENDING", type: { not: "HANDOFF" },
+      AND: [{ id: { notIn: ["q-1"] } }] }, select: { id: true, type: true, metadata: true } });
+    expect(runUpdateMany).not.toHaveBeenCalled();
+    expect(enqueueRunMock).not.toHaveBeenCalled();
+    expect(activityLogCreate).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { id: "ap-1", type: "SPEND", metadata: { scopedPermissionQuestion: {} } },
+    { id: "ap-1", type: "INPUT", metadata: { question: "scopedPermissionQuestion", input: { scopedPermissionQuestion: {} } } },
+    { id: "ap-1", type: "INPUT", metadata: ["scopedPermissionQuestion"] },
+    { id: "ap-1", type: "INPUT", metadata: "scopedPermissionQuestion" },
+  ])("an approval that only looks like a site question still holds the run: %j", async (row) => {
+    runFindUnique.mockResolvedValue(tenantRun("PAUSED"));
+    approvalFindFirst.mockResolvedValue(row);
+    const { nextErr } = await invoke(resume, { params: { id: "run-1" } });
+    expect(nextErr?.statusCode).toBe(409);
+    expect(runUpdateMany).not.toHaveBeenCalled();
+    expect(enqueueRunMock).not.toHaveBeenCalled();
+  });
 
   it("approval already decided (none PENDING) → resume still works exactly as before", async () => {
     runFindUnique.mockResolvedValue(tenantRun("WAITING_APPROVAL"));

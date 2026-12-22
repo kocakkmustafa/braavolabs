@@ -12,6 +12,7 @@ import type { Server } from "node:http";
 const m = vi.hoisted(() => ({
   executor: true, exact: true,
   list: vi.fn(), approvals: vi.fn(), check: vi.fn(), revoke: vi.fn(), epoch: vi.fn(), observe: vi.fn(), user: vi.fn(), audit: vi.fn(),
+  ask: vi.fn(), claim: vi.fn(),
 }));
 vi.mock("../../../middleware/auth", async () => {
   const { runWithTenant } = await import("../../../lib/tenant-context");
@@ -21,7 +22,8 @@ vi.mock("../../../middleware/auth", async () => {
       if (!h) return res.status(401).json({ error: "unauthorized" });
       const [tenantId, userId] = String(h).replace("Bearer ", "").split(":");
       req.auth = { tenantId, userId, role: "OWNER" };
-      return runWithTenant(tenantId!, async () => next());
+      // The bound tenant can differ from the token's only by a server fault.
+      return runWithTenant((req.headers["x-test-bound"] as string) ?? tenantId!, async () => next());
     },
   };
 });
@@ -42,6 +44,12 @@ vi.mock("../scoped-policy", async (orig) => {
     checkPermission: m.check, revokePermission: m.revoke,
     currentPolicyRevision: m.epoch, observePermissionRole: m.observe,
   };
+});
+
+vi.mock("../site-permission-request", async () => {
+  const { z } = await import("zod");
+  return { askSitePermission: m.ask, claimSitePermission: m.claim, permissionRequest: z.strictObject({ origin: z.string() }),
+    permissionContext: z.strictObject({ companyId: z.string(), agentId: z.string(), runId: z.string(), planVersion: z.number() }) };
 });
 
 const T = "tenant-1", U = "user-1";
@@ -69,7 +77,7 @@ afterAll(() => new Promise<void>(r => server.close(() => r())));
 beforeEach(() => {
   m.executor = true;
   m.exact = true;
-  for (const f of [m.list, m.approvals, m.check, m.revoke, m.epoch, m.observe, m.user, m.audit]) f.mockReset();
+  for (const f of [m.list, m.approvals, m.check, m.revoke, m.epoch, m.observe, m.user, m.audit, m.ask, m.claim]) f.mockReset();
   m.epoch.mockResolvedValue("7");
 });
 
@@ -85,6 +93,27 @@ describe("site permission router", () => {
     m.exact = false;
     expect((await call("/revoke", { decisionId: "d1" })).status).toBe(404);
     expect(m.revoke).not.toHaveBeenCalled();
+  });
+
+  it("is 404 on every path when the bound tenant is not the caller's", async () => {
+    const wrong = { ...auth, "x-test-bound": "tenant-2" };
+    for (const [path, body] of [["/list", {}], ["/check", { decisionId: "d1", authority }], ["/revoke", { decisionId: "d1" }],
+      ["/request", { origin: "https://example.com" }], ["/claim", { decisionId: "d1" }]] as const) {
+      const res = await call(path, body, wrong);
+      expect([path, res.status, await res.json()]).toEqual([path, 404, { error: "Not found" }]);
+    }
+    for (const f of [m.list, m.check, m.revoke, m.epoch, m.audit, m.ask, m.claim]) expect(f).not.toHaveBeenCalled();
+  });
+
+  it("asks and claims for the caller only, with strict bodies", async () => {
+    m.ask.mockResolvedValue(null);
+    m.claim.mockResolvedValue("pending");
+    expect(await (await call("/request", { origin: "https://example.com" })).json()).toEqual({ asked: null });
+    expect(m.ask).toHaveBeenCalledWith(expect.anything(), { tenantId: T, userId: U }, { origin: "https://example.com" });
+    expect(await (await call("/claim", { decisionId: "d1" })).json()).toEqual({ status: "pending" });
+    expect(m.claim).toHaveBeenCalledWith({ tenantId: T, userId: U }, "d1");
+    expect((await call("/request", { origin: "https://example.com", userId: "other" })).status).toBe(400);
+    expect((await call("/claim", { decisionId: "d1", userId: "other" })).status).toBe(400);
   });
 
   it("requires the token, JSON and a strict body", async () => {
