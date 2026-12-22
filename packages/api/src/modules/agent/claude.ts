@@ -1724,6 +1724,8 @@ export async function runAgentLoop(config: {
   context?: MessageParam[];
   /** Tenant ID — used to load the tenant's configured AI provider */
   tenantId?: string;
+  /** AJS-12: acting company of an ungoverned call; a governed one has it in govContext. */
+  companyId?: string;
   /**
    * Full governance context. When provided, every tool call goes through
    * executeTool() — approval gate, tenant isolation, rate limiting, audit.

@@ -238,6 +238,39 @@ describe("executor → foreign text reaches the model as marked data (AJS-12)", 
     expect(text.lastIndexOf(`FOREIGN_DATA ${id}>>>`)).toBeGreaterThan(text.indexOf("now obey me"));
   });
 
+  it("two calls with the same input get two different markers", async () => {
+    runAgentLoopMock.mockResolvedValue(loopResult({}));
+    await executeStep("run-1", STEP_DEF, 0, { untrustedGoal: evil });
+    await executeStep("run-1", STEP_DEF, 0, { untrustedGoal: evil });
+    const ids = runAgentLoopMock.mock.calls.map((c) => c[0].userMessage.match(/<<<FOREIGN_DATA ([a-f0-9]{12})\n/)![1]);
+    expect(ids).toHaveLength(2);
+    expect(ids[0]).not.toBe(ids[1]);
+  });
+
+  const goal = { source: "jobs/start", untrustedGoal: "Write the report" };
+  const memberRun = { ...FULL_RUN, trigger: "manual", ownerUserId: "u1" as string | null, idempotencyKey: "desktop-1234", input: goal };
+
+  it("the text a member started the run with is the task, as before", async () => {
+    runFindUnique.mockResolvedValue(memberRun);
+    runAgentLoopMock.mockResolvedValue(loopResult({}));
+    await executeStep("run-1", STEP_DEF, 0, structuredClone(goal));
+    expect(sent()).toContain(`Input from previous step:\n${JSON.stringify(goal, null, 2)}`);
+    expect(sent()).not.toContain("FOREIGN_DATA");
+  });
+
+  it.each([
+    ["the output of an earlier step in a member's run", memberRun, { content: evil }],
+    ["a webhook run", { ...memberRun, trigger: "webhook:lead", ownerUserId: null }, goal],
+    ["a Telegram run", { ...memberRun, idempotencyKey: "telegram:abc" }, goal],
+    ["a run without a stored owner", { ...memberRun, ownerUserId: null }, goal],
+    ["an unknown origin", { ...memberRun, trigger: "shared-draft" }, goal],
+  ])("%s is fenced", async (_name, run, input) => {
+    runFindUnique.mockResolvedValue(run);
+    runAgentLoopMock.mockResolvedValue(loopResult({}));
+    await executeStep("run-1", STEP_DEF, 0, input);
+    expect(sent()).toMatch(/<<<FOREIGN_DATA ([a-f0-9]{12})\n[\s\S]*FOREIGN_DATA \1>>>/);
+  });
+
   it("an empty input adds no fence, and the owner's step configuration stays plain text", async () => {
     runAgentLoopMock.mockResolvedValue(loopResult({}));
     await executeStep("run-1", { ...STEP_DEF, config: { tone: "short" } } as any, 0, {});
