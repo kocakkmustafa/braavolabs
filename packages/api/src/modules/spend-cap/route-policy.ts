@@ -18,7 +18,7 @@ export const PLATFORM_SPEND_POLICY = Object.freeze({
 });
 
 /** Who pays and how the call is metered. */
-export type SpendRoute = "platform" | "tenant-key" | "subscription" | "local";
+export type SpendRoute = "platform" | "tenant-key" | "member-key" | "subscription" | "local";
 
 export class PlatformSpendOff extends Error {
   readonly reason = "platform-off";
@@ -53,9 +53,15 @@ export function routeOf(source: string | undefined, provider: string): SpendRout
   if (source === "byok-default" || source === "byok-fallback") {
     return LOCAL_PROVIDERS.has(provider as AIProviderType) ? "local" : "tenant-key";
   }
+  // The run owner's own key (EKP-03 c): cloud providers only, a local endpoint has no member key.
+  if (source === "member-key") return LOCAL_PROVIDERS.has(provider as AIProviderType) ? "platform" : "member-key";
   if (source === "subscription") return "subscription";
   return "platform";
 }
+
+/** Routes on a customer's own key: metered with a worst-case hold before each send. */
+export const isMeteredRoute = (route: SpendRoute | undefined): route is "tenant-key" | "member-key" =>
+  route === "tenant-key" || route === "member-key";
 
 /** Refuse a platform-key paid call before anything is sent. */
 export function assertNotPlatformRoute(route: SpendRoute): void {

@@ -179,13 +179,24 @@ externalRouter.patch("/:id", requirePermission("integration:credentials-manage")
     const patch = patchSchema.parse(req.body);
     const mine = { id: conn.id, tenantId: req.auth!.tenantId };
     const updated = await tenantTx(async (tx) => {
-      // Old value read in the same transaction as the write (audit "from").
-      const before = await tx.externalConnection.findUniqueOrThrow({ where: mine, select: { lateAfterSec: true } });
-      const row = await tx.externalConnection.update({
-        where: mine,
-        data: patch,
-        select: PUBLIC_SELECT,
-      });
+      // Old value read in the same transaction as the write (audit "from"). When
+      // the threshold is set, the write only lands if the row still holds the
+      // value read (compare and set, tenant in every where); two edits at the
+      // same moment cannot both claim the same old value, the loser reads again.
+      let before = await tx.externalConnection.findUniqueOrThrow({ where: mine, select: { lateAfterSec: true } });
+      if (patch.lateAfterSec !== undefined) {
+        for (let attempt = 0; ; attempt++) {
+          const { count } = await tx.externalConnection.updateMany({
+            where: { ...mine, lateAfterSec: before.lateAfterSec }, data: patch,
+          });
+          if (count === 1) break;
+          if (attempt >= 4) throw new AppError(409, "Connection changed, try again");
+          before = await tx.externalConnection.findUniqueOrThrow({ where: mine, select: { lateAfterSec: true } });
+        }
+      } else {
+        await tx.externalConnection.update({ where: mine, data: patch });
+      }
+      const row = await tx.externalConnection.findUniqueOrThrow({ where: mine, select: PUBLIC_SELECT });
       // OTO-01 c: a changed health threshold is audited (old and new value, nothing else).
       if (patch.lateAfterSec !== undefined && patch.lateAfterSec !== before.lateAfterSec) {
         await tx.activityLog.create({ data: {

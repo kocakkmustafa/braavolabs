@@ -23,6 +23,7 @@ vi.mock("../logger", () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.
 import { bindGoogleAuthClient, bindSdkRequest, EgressDeniedError } from "../egress-guard";
 import { isEgressRuleDenial, serviceEgressRuleFor } from "../egress-rules";
 import { chatCompletion } from "../../services/ai-client";
+import { releaseMemberConfig, withMemberPayer } from "../member-key-scope";
 import { verifyPubSubPushToken } from "../../modules/billing/iap/google";
 
 type Reply = { status: number; headers?: Record<string, string>; body?: unknown };
@@ -78,6 +79,24 @@ const ask = () => chatCompletion(
   { provider: "ANTHROPIC", model: "claude-test", apiKey: "synthetic-key" } as never,
   "system", [{ role: "user", content: "hello" }], 16,
 );
+
+describe("EKP-03 c: a member's own Anthropic key", () => {
+  const send = () => withMemberPayer({ runId: "r", userId: "u" }, () => chatCompletion(
+    releaseMemberConfig({ provider: "ANTHROPIC" as const, model: "claude-haiku-4-5", apiKey: "synthetic" }), "s", [{ role: "user", content: "u" }], 10));
+
+  it("goes to the provider's own address, whatever gateway the environment names", async () => {
+    vi.stubEnv("ANTHROPIC_BASE_URL", "https://gateway.example.invalid");
+    replies = [{ status: 401 }];
+    await expect(send()).rejects.toThrow();
+    expect(sent).toEqual(["POST https://api.anthropic.com/v1/messages"]);
+  });
+
+  it("does not follow a redirect to another host", async () => {
+    replies = Array(4).fill({ status: 307, headers: { location: "https://elsewhere.example.invalid/v1/messages" } });
+    await expect(send()).rejects.toThrow();
+    expect(new Set(sent)).toEqual(new Set(["POST https://api.anthropic.com/v1/messages"]));
+  }, 30_000);
+});
 
 describe("Anthropic SDK", () => {
   it("OFF: sends as before, including to an overridden base URL and across a redirect", async () => {
