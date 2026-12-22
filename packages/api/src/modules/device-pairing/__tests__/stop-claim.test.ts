@@ -8,7 +8,7 @@ const NOW = 1800000001000;
 let tenant: string | undefined = "tenant1";
 vi.mock("../../../lib/tenant-context", () => ({ currentTenantId: () => tenant }));
 vi.mock("../../approval/grant-clock", () => ({ grantClockIn: async () => new Date(NOW) }));
-const { commitPairedStop } = await import("../stop-claim");
+const { commitPairedStop, readPairedStop } = await import("../stop-claim");
 
 const phone = { tenantId: "tenant1", userId: "user1", sessionId: "mobile1" };
 const stop: Stop = { tenantId: "tenant1", userId: "user1", sessionId: "desktop1", deviceId: "phone2", keyId: "key2",
@@ -107,6 +107,20 @@ it("stays OFF, tenant-bound and never claims for a forged, rebound, decision or 
     expect(await go(t, bad)).toBeNull();
     expect(t.calls.some(c => c.sql.includes("commit_signed_paired_stop"))).toBe(false);
   }
+});
+
+it("hands the phone exactly the server-derived fields it must sign, only while ON and in its tenant", async () => {
+  const { nonce: _nonce, expiresAtMs: _expiry, ...fields } = stop;
+  const read = (t: ReturnType<typeof tx>) => readPairedStop(t as never, phone, "approval1");
+  const t = tx();
+  expect(await read(t)).toEqual(fields);
+  expect(t.calls.map(c => c.values)).toEqual([["approval1", "tenant1", "user1", "mobile1"]]);
+  expect(await read(tx({ binding: null }))).toBeNull();
+  tenant = "tenant2";
+  expect(await read(tx())).toBeNull();
+  tenant = "tenant1";
+  vi.stubEnv("PAIRED_PHONE_STOP", "false");
+  expect(await read(tx())).toBeNull();
 });
 
 it("treats a replay as no receipt and rolls back a committed row whose readback disagrees", async () => {

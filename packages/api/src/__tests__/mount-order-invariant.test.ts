@@ -87,7 +87,8 @@ describe("index.ts mount order", () => {
     // 60 → 61: MAL-01 b client usage reports `/spend` (usageReportRouter, 404 while PROVIDER_SPEND_CAP is off, ADMIN).
     // 61 → 62: MOB-12 Watch decisions `/watch-decisions/v1` (404 while WATCH_DECISIONS is off).
     // 62 → 63: BRA-474 ONY-06 c site permissions `/site-permissions/v1` (404 while EXECUTOR_CONTRACT or EXACT_ACTION_APPROVAL is off).
-    expect(mounts().length).toBe(63);
+    // 63 → 64: BRA-408 AJS-08 b signed phone Stop `/paired-stops/v1` (404 while PAIRED_PHONE_STOP is off).
+    expect(mounts().length).toBe(64);
   });
 
   it("mounts /bench/compare before the public /bench router (BRA-P1-05-N1)", () => {
