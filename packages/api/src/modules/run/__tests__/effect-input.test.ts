@@ -41,7 +41,7 @@ describe("dispatch proof v2 vectors", () => {
   });
 
   it("refuses every bad work, the old form included", async () => {
-    expect(vectors.refused).toHaveLength(18);
+    expect(vectors.refused).toHaveLength(20);
     for (const { name, work } of vectors.refused) expect(await executes(work), name).toBe(false);
   });
 });
@@ -79,13 +79,18 @@ describe("supervised effect input v2", () => {
     for (const other of [null, undefined, "x", 3, [], {}, { path: "notes.md" }, { kind: "shell" }, { task: "t", v: 1 }])
       expect(effectInputRefused(other)).toBe(false);
     const typed = { op: "type", x: null, y: null, value: "hi", pngSha256: null };
+    const scrolled = { op: "scroll", value: "0,-120", pngSha256: null };
     expect(effectInputRefused(step(typed))).toBe(false);
+    expect(effectInputRefused(step({ ...typed, op: "key", value: "cmd+s" }))).toBe(false);
+    expect(effectInputRefused(step(scrolled))).toBe(false);
     const { v: _v, ...unversioned } = step();
     const { pngSha256: _p, ...unpictured } = step();
     for (const bad of [unversioned, unpictured, step({ v: 1 }), step({ v: "2" }), step({ v: 3 }), step({ pngSha256: null }),
       step({ pngSha256: "C".repeat(64) }), step({ pngSha256: "c".repeat(63) }), step({ x: null }), step({ y: null }), step({ x: -1 }),
       step({ x: 1.5 }), step({ value: null }), step({ value: "0" }), step({ value: "07" }), step({ op: "drag" }), step({ app: "" }),
-      step({ approvalId: "" }), step({ actionHash: "a".repeat(64) }), step({ selector: "x" }), step({ ...typed, pngSha256: "c".repeat(64) })])
+      step({ approvalId: "" }), step({ actionHash: "a".repeat(64) }), step({ selector: "x" }), step({ ...typed, pngSha256: "c".repeat(64) }),
+      step({ ...typed, value: null }), step({ ...typed, value: "" }), step({ ...typed, x: 1, y: 2 }), step({ ...scrolled, x: null }), step({ ...scrolled, y: null }),
+      ...["down", "3", "1,2,3", "1.5,0", "01,0", "-0,1", " 1,0", "10000,0", "1,0\n"].map(value => step({ ...scrolled, value }))])
       expect(effectInputRefused(bad), JSON.stringify(bad)).toBe(true);
   });
 });

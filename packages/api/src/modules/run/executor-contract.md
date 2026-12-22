@@ -61,7 +61,7 @@ per minute per user, shared by all of that user's computers.
 |---|---|---|
 | `POST /enroll` | `{computerId, keyId, publicKey, issuedAtMs, signature}` | `201 {computerId, keyId}` |
 | `DELETE /computers/:computerId` | none | `200 {status:"revoked"}`, `503` + `Retry-After: 1` on `conflict` (call again), else 409 |
-| `GET /offers[?runId=]` | none | `200 {offers:[{runId, stepId, attempt, sessionId, revision}]}`: the owner's running steps configured for a computer and not yet claimed, every value from server state |
+| `GET /offers[?runId=]` | none | `200 {offers:[{runId, stepId, attempt, sessionId, revision, about:{task, step, effect:{app, op}\|null}}]}`: the owner's running steps configured for a computer and not yet claimed, every value from server state. `about` is for the owner to read before starting the step: it is not signed, and never carries the text or the point. `effect` is null for a step that is no supervised effect |
 | `POST /claims` | `{runId, stepId, computerId, keyId, connectionId, issuedAtMs, signature}` | `201 {assignmentId}`. The verified binding is the server's current offer for that step; sign exactly the offer you read |
 | `POST /reports` | signed `report` body | `200 {ok:true}`. Sequence 1 acknowledges; then heartbeat `running` with sequence+1 about every 5 s. The lease is 15 s; a lapsed lease is never renewed and the attempt cannot be claimed again |
 | `GET /assignments/:id/effect?computerId=` (`EXECUTION_GRANTS` off) | none | `204` until the server dispatched; then `200` work (below) while the effect is unknown and the assignment live |
@@ -186,8 +186,11 @@ verifier of the dispatch proof above plus a field match:
 
 - The work's `step.input` for a supervised native effect is the JSON object
   of "Supervised effect input" below. The verifier requires `kind` and `v`,
-  and requires `approvalId`, `actionHash`, `app`, `op`, `x`, `y`, `value`,
-  `pngSha256` of the `EffectInput` to equal the snapshot's exactly.
+  and requires `approvalId`, `actionHash`, `app`, `op`, `x`, `y`, `value`
+  of the `EffectInput` to equal the snapshot's exactly. The webview never
+  names a picture: `pngSha256` is taken from the signed snapshot alone and
+  must equal the hash native code made of its own unspent preview, before the
+  pointer moves.
   `control_id` stays local (the live desktop control session) and is not in
   the proof.
 - The permit TTL is `min(ttl_ms, expiresAtMs - now, PERMIT_MAX_SECS)`.
@@ -210,8 +213,8 @@ Exactly these keys, all present:
 |---|---|
 | `approvalId`, `actionHash` | the approval of the action; `actionHash` is `v1:` + 64 lowercase hex |
 | `op` | `click`, `type`, `key` or `scroll` |
-| `x`, `y` | whole points in the window, required for a click, else null allowed |
-| `value` | text, keys or direction; for a click the decimal **preview revision** the picture was taken under |
+| `x`, `y` | whole points in the window for `click` and `scroll`; null for `type` and `key` |
+| `value` | never empty. `type`: the text. `key`: the combination. `scroll`: `dx,dy`, whole numbers of at most four digits. `click`: the decimal **preview revision** the picture was taken under |
 | `pngSha256` | click: SHA-256 (64 lowercase hex) of the redacted PNG the phone showed. Everything else: null |
 
 Version 1 had no `v` and no `pngSha256`. Any object with

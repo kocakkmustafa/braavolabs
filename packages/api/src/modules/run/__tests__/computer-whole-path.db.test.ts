@@ -1,0 +1,222 @@
+import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { signedApproval } from "@braavo/core";
+import { PrismaClient, type Prisma } from "@prisma/client";
+import express from "express";
+import jwt from "jsonwebtoken";
+import { expect, it, vi } from "vitest";
+import * as protocol from "../../../../../braavo-core/src/device-pairing";
+import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant } from "../../../__tests__/db/db-harness";
+import type { AuthorityTransaction } from "../../../lib/device-credential-store";
+import { computerAction } from "../../agent/computer-step";
+import { computeActionHash } from "../../approval/exact-action";
+import { enrollmentInput } from "../../device-pairing/contract";
+import { fingerprint, possessionInput } from "../../device-pairing/delegation-contract";
+
+bindEnvToTestDb();
+
+// BRA-455 BIL-02: the whole path of one supervised click with every switch ON.
+// The other side is the real desktop client: DESKTOP_TEST_BINARY is the
+// compiled Rust test program of the desktop repo (`cargo test --lib --no-run`),
+// whose ignored test `with_the_real_platform` is started here and talks to the
+// real executor router over HTTP. The phone is synthetic but signs really; the
+// dispatch key exists for this test only; the screen is a synthetic picture
+// and the click a counter. Nobody but the desktop program claims, fetches,
+// settles or closes anything.
+const desktop = process.env.DESKTOP_TEST_BINARY;
+const ready = hasTestDb && process.env.TEST_PAIRING_DATABASE_URL && process.env.TEST_REDIS_URL && desktop;
+
+it.skipIf(!ready).each([
+  ["clicks once what the phone saw", true, "applied", "succeeded", 1],
+  ["does not click when the desktop has another picture", false, "failed", "failed", 0],
+] as const)("%s", async (_name, samePicture, outcome, status, clicks) => {
+  vi.stubEnv("REDIS_URL", process.env.TEST_REDIS_URL!);
+  for (const key of ["EXACT_ACTION_APPROVAL", "PAIRING_PASSWORD_SESSIONS", "PAIRED_APPROVAL_OUTBOX", "PAIRED_PHONE_DECISIONS",
+    "WORK_SESSIONS", "RUN_EXECUTION_HOST", "COMPUTER_ASSIGNMENTS", "EXECUTOR_CONTRACT", "EXECUTION_GRANTS"]) vi.stubEnv(key, "true");
+  const dispatchKey = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+  vi.stubEnv("EXECUTOR_DISPATCH_KEY", Buffer.from(await crypto.subtle.exportKey("pkcs8", dispatchKey.privateKey)).toString("base64url"));
+  vi.stubEnv("EXECUTOR_DISPATCH_KID", "whole-path");
+  const db = makeClient();
+  const pairing = new PrismaClient({ datasourceUrl: process.env.TEST_PAIRING_DATABASE_URL });
+  const folder = mkdtempSync(join(tmpdir(), "whole-path-"));
+  const { tenantId, companyId, pipelineId } = await seedTenant(db, "bil02w");
+  const { redis } = await import("../../../lib/redis");
+  const { errorHandler } = await import("../../../middleware/error");
+  const { hashPassword } = await import("../../auth/password-hash");
+  const auth = await import("../../auth/pairing-sessions");
+  const { authRouter } = await import("../../auth/auth.router");
+  const { pairingRouter } = await import("../../device-pairing/router");
+  const { capturePairingHandle } = await import("../../device-pairing/handle");
+  const { executorRouter } = await import("../executor.router");
+  const app = express();
+  app.set("trust proxy", "loopback");
+  app.use(capturePairingHandle);
+  app.use(express.json());
+  app.use("/auth", authRouter);
+  app.use("/device-pairing/v1", pairingRouter(protocol, (action) => db.$transaction(action)));
+  app.use("/executor/v1", executorRouter());
+  app.use(errorHandler);
+  const ip = `2001:db8::${tenantId.slice(0, 8).replace(/(.{4})/, "$1:")}`;
+  const server = app.listen(0, "127.0.0.1");
+  try {
+    await once(server, "listening");
+    const url = "http://127.0.0.1:" + (server.address() as AddressInfo).port;
+    const userId = randomUUID();
+    const account = { tenantId, userId };
+    const password = randomUUID();
+    await db.user.create({ data: { tenantId, id: userId, role: "ADMIN", email: userId + "@example.invalid",
+      emailVerifiedAt: new Date(), passwordHash: await hashPassword(password, 4) } });
+    await db.companyMember.create({ data: { tenantId, companyId, userId } });
+    const token = jwt.sign({ tenantId, userId, role: "ADMIN" }, process.env.JWT_SECRET!);
+    const post = async (path: string, handle: string, body: unknown, want = 200) => {
+      const response = await fetch(url + path, { method: "POST", body: JSON.stringify(body), headers: {
+        "X-Forwarded-For": ip, "X-Forwarded-Proto": "https", "Content-Type": "application/json", Authorization: "Bearer " + token,
+        ...(handle ? { "X-Braavo-Pairing-Handle": handle } : {}) } });
+      expect(response.status, path).toBe(want);
+      return response.json() as Promise<Record<string, string>>;
+    };
+
+    // One phone, paired through the real routes (G16).
+    auth.configurePairingSessions((action) => db.$transaction(action));
+    const session = async (side: "phone" | "owner") => {
+      const { handle } = await post("/auth/pairing-session", "", { side, password }, 201);
+      const { id } = await db.pairingSession.findFirstOrThrow({ where: { ...account, side }, select: { id: true } });
+      return { handle, scope: { ...account, sessionId: id } };
+    };
+    const owner = await session("owner");
+    const phone = await session("phone");
+    const pair = (path: string, side: typeof owner, body: unknown) => post("/device-pairing/v1/" + path, side.handle, body);
+    const { qrText } = await pair("issue", owner, {});
+    const { challengeHash } = (await protocol.parsePairingQr(qrText))!;
+    const phoneKey = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+    const publicKey = Buffer.from(await crypto.subtle.exportKey("raw", phoneKey.publicKey)).toString("hex");
+    const sign = async (message: string) => Buffer.from(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" },
+      phoneKey.privateKey, new TextEncoder().encode(message))).toString("base64url");
+    const device = { deviceId: randomUUID(), keyId: randomUUID() };
+    const { intentId } = await pair("delegation/begin", phone, { ...device, publicKey, qrText });
+    await pair("delegation/prove", phone, { intentId, signature: await sign(possessionInput(intentId, challengeHash, { ...device, publicKey })) });
+    await pair("delegation/review", owner, { challengeHash });
+    await pair("delegation/decide", owner, { intentId, decision: "APPROVE", fingerprint: fingerprint(publicKey), password });
+    await pair("enroll", phone, { ...device, confirmed: true, qrText,
+      signature: await sign(enrollmentInput(owner.scope, challengeHash, device)) });
+
+    const { changeWorkSession, joinWorkSession } = await import("../../../lib/work-session");
+    const { runWithTenant } = await import("../../../lib/tenant-context");
+    const { createRedisRegistryStore } = await import("../../relay/registry-store");
+    const { issuePairedGrant, pairedOutbox, readPairedReview, commitPairedDecision } = await import("../../../lib/paired-outbox");
+    const { runStepOnComputer } = await import("../executor-worker");
+    const { configureCredentialExecutor } = await import("../../../lib/device-credential-store");
+    const transaction: AuthorityTransaction = (work) => pairing.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT set_config('app.tenant_id', ${tenantId}, true)`;
+      return work(tx);
+    });
+    configureCredentialExecutor(transaction);
+    const asTenant = <T>(work: (tx: Prisma.TransactionClient) => Promise<T>) => runWithTenant(tenantId, () => transaction(work));
+    const relaySessionId = randomUUID();
+    await createRedisRegistryStore(redis as never).save({ ...account, sessionId: relaySessionId, surface: "desktop",
+      status: "active", createdAt: new Date().toISOString(), sequence: { events: 0, commands: 0 } }, "create");
+
+    // What the phone does with a review it was sent: show it, sign yes.
+    const approve = async (approvalId: string, tool: string) => {
+      const review = (await asTenant((tx) => readPairedReview(tx, phone.scope, approvalId)))!;
+      expect(review.action.toolName).toBe(tool);
+      const row = await db.pairedApproval.findUniqueOrThrow({ where: { approvalId } });
+      const payload = { ...owner.scope, deviceId: review.deviceId, keyId: review.keyId, nonce: review.nonce, approvalId,
+        decision: "APPROVED", runId: row.runId, actionHash: row.actionHash, actionId: row.localActionId,
+        expiresAtMs: review.binding.expiresAt.getTime() };
+      const envelope = { protocol: "braavo.signed-approval", version: 1, algorithm: "ES256", payload,
+        signature: await sign(signedApproval.signingInput(payload)!) };
+      expect(await asTenant((tx) => commitPairedDecision(tx, phone.scope, approvalId, "APPROVED", envelope))).toBe(true);
+    };
+
+    // The desktop starts, enrolls itself and says which computer it is and
+    // which picture the phone is shown.
+    const raw = Buffer.from(await crypto.subtle.exportKey("raw", dispatchKey.publicKey)).toString("hex");
+    writeFileSync(join(folder, "given.json"), JSON.stringify({ url, token, ip, handle: owner.handle, ...account, kid: "whole-path",
+      publicKey: raw, samePicture, phone: { relaySessionId, ...device, challengeHash } }));
+    let ended: { code: unknown; log: string } | undefined;
+    execFile(desktop!, ["with_the_real_platform", "--ignored", "--nocapture"],
+      { env: { PATH: process.env.PATH, HOME: folder, TMPDIR: folder, BRAAVO_WHOLE_PATH: folder }, timeout: 100_000 },
+      (error, stdout, stderr) => { ended = { code: error ? error.code ?? "killed" : 0, log: stdout + stderr }; });
+    const told = async <T>(name: string): Promise<T> => {
+      const file = join(folder, name);
+      await vi.waitFor(() => { if (!existsSync(file)) throw new Error(`no ${name}: ${ended?.log ?? "still running"}`); },
+        { timeout: 60_000, interval: 100 });
+      return JSON.parse(readFileSync(file, "utf8")) as T;
+    };
+    const computer = await told<{ computerId: string; pngSha256: string }>("computer.json");
+
+    // The phone approves that exact click, and only then the step is written.
+    const clickRun = randomUUID();
+    const data = { tenantId, workspaceId: companyId, ownerUserId: userId, pipelineId };
+    await db.run.create({ data: { ...data, id: clickRun, status: "WAITING_APPROVAL", state: "NEEDS_APPROVAL",
+      deadline: new Date(Date.now() + 120_000) } });
+    const { sessionId } = await db.$transaction((tx) => changeWorkSession(tx, account, companyId));
+    const at = Date.now();
+    const action = computerAction(tenantId, clickRun, { op: "click", relaySessionId, localTaskId: "look", localActionId: "act-click",
+      computerSessionId: "control-1", bundleId: "com.apple.Notes", windowId: 3, revision: 1,
+      assignment: { computerId: computer.computerId, connectionId: randomUUID(), sessionId, runId: clickRun, stepId: "look",
+        attemptMs: at, revision: 1 },
+      pngSha256: computer.pngSha256, pointsWidth: 64, pointsHeight: 48, x: 3, y: 4, capturedAtMs: at, expiresAtMs: at + 60_000 });
+    const actionHash = computeActionHash(action);
+    const approvalId = await asTenant(async (tx) => {
+      const id = await issuePairedGrant((work) => work(tx), async () => ({ action, description: "Supervised computer click",
+        original: { tenantId, runId: clickRun, companyId, pipelineId, recipientUserId: userId, surface: "desktop", relaySessionId,
+          localTaskId: "look", localActionId: "act-click", publicKey, ownerSessionId: owner.scope.sessionId,
+          phoneSessionId: phone.scope.sessionId, actionHash } }));
+      const row = await pairedOutbox(transaction).lock(tx, owner.scope, { side: "owner", relaySessionId, localActionId: "act-click" });
+      expect(await pairedOutbox(transaction).claimAndEnqueue(tx, row!, { kind: "approval", id: id! })).toBe(true);
+      return id!;
+    });
+    await approve(approvalId, "computer.click.v1");
+
+    const input = { kind: "computer.effect", v: 2, approvalId, actionHash, app: "com.apple.Notes", op: "click",
+      x: 3, y: 4, value: "1", pngSha256: computer.pngSha256 };
+    await db.pipeline.update({ where: { id: pipelineId }, data: { steps: [{ name: "write", order: 0, config: { executionHost: "computer" } }] } });
+    const run = await db.$transaction(async (tx) => {
+      await joinWorkSession(tx, account, companyId, sessionId);
+      return tx.run.create({ data: { ...data, trigger: "manual", status: "PENDING" } });
+    });
+    await db.run.update({ where: { id: run.id }, data: { status: "RUNNING" } });
+    const attempt = new Date();
+    const { id: stepId } = await db.runStep.create({ data: { runId: run.id, stepIndex: 0, name: "write", reasoning: "test",
+      status: "RUNNING", startedAt: attempt, input } });
+
+    // From here the desktop is on its own. The run waits for it as in production ...
+    const worked = runStepOnComputer({ ...account, runId: run.id, stepId, attempt }, { claimMs: 40_000, settleMs: 60_000, pollMs: 100 });
+    // ... and the phone gets the execution grant the desktop asked for. Nothing was consumed before the yes.
+    const grant = await vi.waitFor(async () => {
+      const row = await db.pairedApproval.findFirst({ where: { tenantId, runId: { startsWith: "pex_" } }, select: { approvalId: true } });
+      if (!row) throw new Error(`no execution grant asked: ${ended?.log ?? "still running"}`);
+      return row.approvalId;
+    }, { timeout: 45_000, interval: 100 });
+    expect((await db.approval.findUniqueOrThrow({ where: { id: grant } })).consumedAt).toBeNull();
+    expect(await db.executionEffect.count({ where: { tenantId, settledAt: { not: null } } })).toBe(0);
+    await approve(grant, "run.executor.effect.v1");
+
+    expect(await told("ended.json")).toEqual({ outcome, confirmed: true, clicks, forgotten: true });
+    expect(await worked).toMatchObject({ status, computerId: computer.computerId });
+    await vi.waitFor(() => expect(ended).toBeDefined(), { timeout: 20_000 });
+    expect(ended!.code, ended!.log).toBe(0);
+    expect(ended!.log).toContain("1 passed");
+    // One effect, settled once, under the one consumed grant; the forgotten computer can claim no more.
+    expect(await db.executionEffect.findMany({ where: { tenantId }, select: { outcome: true } })).toEqual([{ outcome: status }]);
+    expect((await db.$queryRaw<{ id: string }[]>`SELECT approval_id AS id FROM execution_grant_consumptions
+      WHERE tenant_id = ${tenantId}`).map(r => r.id)).toEqual([grant]);
+    expect((await db.approval.findUniqueOrThrow({ where: { id: grant } })).consumedAt).toEqual(expect.any(Date));
+    const { computerOffers } = await import("../executor-worker");
+    expect(await computerOffers(account)).toEqual([]);
+  } finally {
+    server.close();
+    rmSync(folder, { recursive: true, force: true });
+    await db.approval.deleteMany({ where: { tenantId } });
+    await dropTenants(db, [tenantId]);
+    await Promise.all([pairing.$disconnect(), db.$disconnect()]);
+    vi.unstubAllEnvs();
+  }
+}, 150_000);

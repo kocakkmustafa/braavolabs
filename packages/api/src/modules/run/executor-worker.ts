@@ -5,7 +5,7 @@ import {
 } from "./executor-dispatch";
 import { scoped } from "./execution-assignment";
 import { executionGrantsRequired, resultBound } from "./execution-gate";
-import { effectInputRefused } from "./effect-input";
+import { effectInputRefused, effectInputSchema } from "./effect-input";
 
 // BRA-428 G21 worker side. A pipeline step whose definition says
 // `config.executionHost: "computer"` never runs on the server: the worker
@@ -146,16 +146,21 @@ Promise<ComputerOutcome> {
 
 // Work a computer can claim: the owner's running steps configured for a
 // computer, with the exact attempt binding the computer must sign. Every
-// value comes from server state. Unclaimed attempts only.
-export async function computerOffers(actor: Actor, runId?: string): Promise<Omit<AttemptBinding, "tenantId" | "userId">[]> {
+// value comes from server state. Unclaimed attempts only. `about` is what the
+// owner reads before starting the step (BIL-02): names, and for a supervised
+// effect the app and the operation, never the text or the point. It is not
+// signed and binds nothing.
+export type Offer = Omit<AttemptBinding, "tenantId" | "userId"> & {
+  about: { task: string; step: string; effect: { app: string; op: string } | null } };
+export async function computerOffers(actor: Actor, runId?: string): Promise<Offer[]> {
   if (!executorContractEnabled()) return [];
   const runs = await scoped(actor.tenantId, tx => tx.run.findMany({ where: { tenantId: actor.tenantId, ownerUserId: actor.userId, status: "RUNNING",
     completedAt: null, ...(runId ? { id: runId } : {}) },
-  select: { id: true, pipeline: { select: { steps: true } },
+  select: { id: true, pipeline: { select: { name: true, steps: true } },
     steps: { where: { status: "RUNNING", completedAt: null },
-      select: { id: true, stepIndex: true, name: true, startedAt: true } } },
+      select: { id: true, stepIndex: true, name: true, startedAt: true, input: true } } },
   orderBy: { createdAt: "desc" }, take: 20 }));
-  const out: Omit<AttemptBinding, "tenantId" | "userId">[] = [];
+  const out: Offer[] = [];
   for (const run of runs) {
     const defs = Array.isArray(run.pipeline?.steps)
       ? (run.pipeline.steps as { name?: string; order?: number; config?: Record<string, unknown> }[])
@@ -177,7 +182,10 @@ export async function computerOffers(actor: Actor, runId?: string): Promise<Omit
         return taken ? null : { runId: run.id, stepId: step.id, attempt: step.startedAt!, sessionId: session.sessionId,
           revision: session.revision };
       });
-      if (binding) out.push(binding);
+      if (!binding) continue;
+      const effect = effectInputSchema.safeParse(step.input);
+      out.push({ ...binding, about: { task: run.pipeline?.name ?? "", step: step.name,
+        effect: effect.success ? { app: effect.data.app, op: effect.data.op } : null } });
     }
   }
   return out;

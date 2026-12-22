@@ -24,11 +24,14 @@ export const effectInputSchema = z.strictObject({
   op: z.enum(["click", "type", "key", "scroll"]),
   x: coordinate.nullable(),
   y: coordinate.nullable(),
-  value: z.string().max(65_536).nullable(),
+  value: z.string().min(1).max(65_536),
   pngSha256: z.string().regex(/^[0-9a-f]{64}$/).nullable(),
 }).refine(i => (i.op === "click") === (i.pngSha256 !== null))
   // A click's value is the preview revision the desktop took the picture under.
-  .refine(i => i.op !== "click" || (i.x !== null && i.y !== null && /^[1-9][0-9]{0,15}$/.test(i.value ?? "")));
+  .refine(i => i.op !== "click" || /^[1-9][0-9]{0,15}$/.test(i.value))
+  // What the desktop cannot carry out must not spend a grant: a scroll is "dx,dy" at a point.
+  .refine(i => i.op !== "scroll" || /^(0|-?[1-9][0-9]{0,3}),(0|-?[1-9][0-9]{0,3})$/.test(i.value))
+  .refine(i => (i.op === "click" || i.op === "scroll") ? i.x !== null && i.y !== null : i.x === null && i.y === null);
 export type EffectInput = z.infer<typeof effectInputSchema>;
 
 const isEffect = (input: unknown) => typeof input === "object" && input !== null && !Array.isArray(input) &&

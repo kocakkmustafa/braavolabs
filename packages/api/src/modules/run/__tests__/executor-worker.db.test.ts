@@ -72,7 +72,8 @@ describe.skipIf(!hasTestDb)("executor worker integration", { timeout: 30_000 }, 
   // The computer: take the offer, sign the exact server binding, acknowledge.
   const claim = async (runId: string) => {
     const offer = (await until(async () => (await w.computerOffers(actor, runId))[0]))!;
-    const binding = { ...actor, ...offer };
+    const { about: _about, ...attempt } = offer;
+    const binding = { ...actor, ...attempt };
     const body = { ...me, issuedAtMs: Date.now() };
     const assignmentId = (await x.claimAssignment(actor, binding, { ...body, signature: await key.sign(c.statement.claim(binding, body)) }))!;
     expect(assignmentId).toBeTruthy();
@@ -131,6 +132,9 @@ describe.skipIf(!hasTestDb)("executor worker integration", { timeout: 30_000 }, 
     const input = { path: "notes.md", text: "hello" };
     const running = step(runId, input);
     const { assignmentId, offer } = await claim(runId);
+    // The owner reads names only. A step that is no supervised effect says so.
+    expect(offer.about).toEqual({ task: expect.any(String), step: STEP.name, effect: null });
+    expect(JSON.stringify(offer)).not.toContain("hello");
     // Only this owner sees the offer, and only once: it is now claimed.
     expect(await w.computerOffers({ ...actor, userId: randomUUID() }, runId)).toEqual([]);
     expect(await w.computerOffers(actor, runId)).toEqual([]);
