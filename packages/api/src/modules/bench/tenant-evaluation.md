@@ -27,7 +27,7 @@ Access: `settings:ai-config` (ADMIN and up) and membership of the company.
   when its name is in our price table; other names count at the requested price.
 - Refused before anything is sent: models without a listed price for
   exactly this provider (GLM on Cerebras too), Anthropic while this server sets
-  `ANTHROPIC_AUTH_TOKEN` or `ANTHROPIC_BASE_URL`, providers whose
+  `ANTHROPIC_BASE_URL`, providers whose
   bill can pass our bound (Google, DeepSeek, custom endpoints, proxies), and any
   tenant with a spending budget: calls without a run cannot be held against a
   budget yet (MAL-01). The other way round, a budget set later in the month does

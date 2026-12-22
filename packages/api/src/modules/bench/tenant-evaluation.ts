@@ -69,8 +69,8 @@ export const EVALUATION_STALE_MS = 15 * 60 * 1000;
  */
 const pricedHere = ({ provider, model }: EvaluationTarget) => settledMicros(model, 1, 1) !== null &&
   isModelCompatibleWithProvider(provider, model) && !(provider === "CEREBRAS" && /^glm/i.test(model.trim()));
-/** The Anthropic SDK would add this server's token, or send the customer's key to this server's gateway. */
-const serverRoutesAnthropic = () => !!(process.env.ANTHROPIC_AUTH_TOKEN || process.env.ANTHROPIC_BASE_URL);
+/** The Anthropic SDK would send the customer's key to this server's gateway, at an unknown price. */
+const serverRoutesAnthropic = () => !!process.env.ANTHROPIC_BASE_URL;
 const VERSION = "bench-evaluation.v1";
 
 class Refused extends Error {
@@ -322,6 +322,8 @@ const storable = (text: string) => text.replace(/[\p{Cc}\p{Cs}]/gu, " ");
  * number. Null when there is none or it is off the scale: another scale is not guessed.
  */
 function readScore(value: unknown, raw: string, max: number): number | null {
+  // Several scores outside one JSON value: which one is the verdict is unknown.
+  if ((raw.match(/"score"/g)?.length ?? 0) > 1) return null;
   const text = typeof value === "number" ? String(value)
     : typeof value === "string" ? value.trim() : raw.match(/^[^{]*\{\s*"score"\s*:\s*"?(\d+(?:\.\d+)?)"?\s*[,}]/)?.[1] ?? "";
   const n = /^\d+(\.\d+)?$/.test(text) ? Number(text) : NaN;

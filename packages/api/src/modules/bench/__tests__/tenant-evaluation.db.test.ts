@@ -199,7 +199,8 @@ describe.skipIf(!hasTestDb)("customer evaluations on their own key", () => {
 
   it("does not guess an off-scale or cut verdict, and reads a score given as text", async () => {
     const t = await tenant();
-    for (const [verdict, code] of [['{"score": 85}', "JUDGE_ERROR"], ['{"score": 1', "JUDGE_ERROR"], ['{"score": -2}', "JUDGE_ERROR"], ['{"criteria": [{"score": 3}, {"score": 4}]}', "JUDGE_ERROR"], ['{"score": "8"}', null]] as const) {
+    for (const [verdict, code] of [['{"score": 85}', "JUDGE_ERROR"], ['{"score": 1', "JUDGE_ERROR"], ['{"score": -2}', "JUDGE_ERROR"], ['{"criteria": [{"score": 3}, {"score": 4}]}', "JUDGE_ERROR"],
+      ['Facts: {"score": 3} Clarity: {"score": 4}', "JUDGE_ERROR"], ['{"score": "8"}', null]] as const) {
       respond = b => reply(b, isJudge(b) ? verdict : "answer");
       const c = (await t.finished(await t.start(only))).candidates[0];
       expect([verdict, c.errorCode, c.score]).toEqual([verdict, code, code ? null : 0.8]);
@@ -282,12 +283,9 @@ describe.skipIf(!hasTestDb)("customer evaluations on their own key", () => {
     expect(await refusal({ provider: "CEREBRAS", model: "llama-3.3-70b" })).toEqual(unbounded);
     expect(await refusal({ provider: "GOOGLE", model: "gemini-1.5-pro" })).toEqual(unbounded);
     expect(await refusal({ provider: "ANTHROPIC", model: "claude-haiku-5-5", reasoningEffort: "low" })).toEqual([409, "does not support a reasoning"]);
-    // The SDK would add this server's token or use its gateway.
-    for (const name of ["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"]) {
-      vi.stubEnv(name, "https://gateway.example.invalid");
-      expect(await refusal({ provider: "ANTHROPIC", model: "claude-haiku-5-5" })).toEqual(unbounded);
-      vi.stubEnv(name, "");
-    }
+    // The SDK would send the customer's key to this server's gateway.
+    vi.stubEnv("ANTHROPIC_BASE_URL", "https://gateway.example.invalid");
+    expect(await refusal({ provider: "ANTHROPIC", model: "claude-haiku-5-5" })).toEqual(unbounded);
     await db.company.update({ where: { id: t.companyId }, data: { config: { monthlyBudgetUsd: 5 } } });
     expect((await t.post()).status).toBe(409);
     expect(dispatch).not.toHaveBeenCalled();
