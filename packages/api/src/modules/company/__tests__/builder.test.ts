@@ -420,3 +420,27 @@ describe("OTO-10 builder schedule preview", () => {
     if (change !== "during write") expect(companyCreate).not.toHaveBeenCalled();
   });
 });
+
+describe("ONY-09 d: local claude builder under EGRESS_RULES_ENFORCE", () => {
+  const spawn = vi.fn((..._args: unknown[]) => { throw new Error("spawned"); });
+  afterEach(() => {
+    envMock.LLM_PROVIDER = "api";
+    vi.doUnmock("node:child_process");
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  });
+
+  it.each([["true", 0, "is refused while EGRESS_RULES_ENFORCE is on"], ["false", 1, "spawned"]] as const)(
+    "flag %s: the program is started %i times", async (flag, starts, reason) => {
+      spawn.mockClear();
+      tenantFindUnique.mockResolvedValue({ plan: "INDIVIDUAL", companies: [] });
+      entitlementFindMany.mockResolvedValue([]);
+      envMock.LLM_PROVIDER = "local";
+      vi.stubEnv("EGRESS_RULES_ENFORCE", flag);
+      vi.resetModules();
+      vi.doMock("node:child_process", () => ({ spawn }));
+      const local = await import("../builder");
+      await expect(local.startBuildSession("tenant-local", "local builder test")).rejects.toThrow(reason);
+      expect(spawn).toHaveBeenCalledTimes(starts);
+    });
+});
