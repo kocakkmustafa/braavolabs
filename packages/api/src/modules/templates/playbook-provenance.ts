@@ -7,7 +7,8 @@
  *
  * The statement is made only when ALL hold, read in one repeatable-read transaction:
  *   - the playbook was really captured from the run (marker, `playbook.capture` record and unchanged steps agree);
- *   - the run was started by hand and completed, with every step completed and every approval approved;
+ *   - the run was started by hand and completed, with every step completed and every approval approved (a site permission
+ *     question is no gate of the run, see approval/open-gate.ts);
  *   - the review was independent: the person who approved the delivery did not start the run, did nothing else on it,
  *     and neither created nor edited the job;
  *   - nothing changed after the approval, and the playbook was captured after it;
@@ -19,6 +20,7 @@ import { createHash, type KeyObject } from "node:crypto";
 import { memberCompany } from "../../lib/company-scope";
 import { prisma, tenantTx } from "../../lib/db";
 import { AppError } from "../../middleware/error";
+import { isPermissionQuestion, permissionAsker } from "../approval/open-gate";
 import type { EvidencePack } from "../run/evidence-pack";
 import { loadEvidencePack } from "../run/load-evidence-pack";
 import { runHasNothingToCheck } from "../run/machine-check";
@@ -71,7 +73,7 @@ export interface ProvenanceFacts {
     /** The run could not touch code, so no machine check is missing (run/machine-check.ts). */
     nothingToCheck: boolean;
     steps: ReadonlyArray<{ status: string }>;
-    approvals: ReadonlyArray<{ status: string; type: string; decidedBy: string | null }>;
+    approvals: ReadonlyArray<{ status: string; type: string; decidedBy: string | null; metadata?: unknown }>;
   };
   playbook: { id: string; marker: PlaybookMarker; digest: string };
   /** The `playbook.capture` records of this playbook. */
@@ -146,7 +148,7 @@ export function runProvenance(f: ProvenanceFacts, now: Date): RunProvenance {
       !run.steps.length || run.steps.some((s) => s.status !== "COMPLETED")) refuse("run_not_successful");
   if (run.resultStatus === "UNVERIFIED" && !run.nothingToCheck) refuse("no_machine_check");
   if (run.trigger !== "manual") refuse("run_not_manual");
-  if (run.approvals.some((a) => a.status !== "APPROVED")) refuse("approvals_open");
+  if (run.approvals.some((a) => a.status !== "APPROVED" && !isPermissionQuestion(a))) refuse("approvals_open");
 
   const { ownerUserId: owner, deliveryApprovedById: reviewer, deliveryApprovedAt: reviewedAt } = run;
   if (!owner || !reviewer || !reviewedAt) return refuse("not_reviewed");
@@ -160,7 +162,8 @@ export function runProvenance(f: ProvenanceFacts, now: Date): RunProvenance {
   if (!approval || approvals.length !== 1 || approval.actor !== reviewer) return refuse("review_unproven");
   // A spend approval is a yes or no. The other types answer the agent, change its model or let it act: that is work on the run.
   if (f.reviewerHandoff || events.some((e) => e.actor === reviewer && !REVIEWER_MAY.has(e.action)) ||
-      run.approvals.some((a) => a.decidedBy === reviewer && a.type !== "SPEND")) refuse("reviewer_took_part");
+      // Who asked for a site permission worked on the run too, also when nobody answered.
+      run.approvals.some((a) => (a.decidedBy === reviewer && a.type !== "SPEND") || permissionAsker(a) === reviewer)) refuse("reviewer_took_part");
   if (f.jobEvents.some((e) => e.actor === reviewer)) refuse("reviewer_edited_job");
   if (events.some((e) => e !== approval && e.createdAt >= approval.createdAt &&
       (CHANGES.has(e.action) || (e.actor !== "system" && !HARMLESS.has(e.action))))) refuse("changed_after_review");
@@ -212,7 +215,7 @@ async function readFacts(actor: { tenantId: string; userId: string }, playbookId
         id: true, pipelineId: true, status: true, state: true, resultStatus: true, trigger: true, completedAt: true,
         ownerUserId: true, deliveryApprovedById: true, deliveryApprovedAt: true,
         steps: { select: { id: true, status: true, agentId: true }, take: MAX_LINKED + 1 },
-        approvals: { select: { id: true, status: true, type: true, decidedBy: true }, take: MAX_LINKED + 1 },
+        approvals: { select: { id: true, status: true, type: true, decidedBy: true, metadata: true }, take: MAX_LINKED + 1 },
       },
     });
     if (!run) return refuse("playbook_not_captured");

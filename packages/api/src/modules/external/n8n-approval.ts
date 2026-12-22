@@ -1,5 +1,6 @@
 import type { Prisma } from "@prisma/client";
 import { deriveApprovalDetails } from "../approval/details";
+import { openInputGateIds } from "../approval/open-gate";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { currentN8nAuthority, type ControlScope } from "./n8n-authority";
@@ -71,14 +72,17 @@ export async function matchesN8n(row: Row, actor: { userId: string; tenantId: st
 //                     same rule by which driveApprovedRun leaves it waiting.
 // Anything else is refused: waiting with no open gate or with a `state` that
 // says otherwise, and every paused, failed or finished run. HANDOFF proposals
-// do not gate a run, so they never count. For RUNNING the status alone counts:
+// do not gate a run, so they never count, and neither does an open site
+// permission question (`inputs` comes from openInputGateIds, approval/open-gate.ts;
+// the control itself is APPROVED here, so it is never its own gate). For
+// RUNNING the status alone counts:
 // without JOB_STATE_DUAL_WRITE the resume writes only `status`, and an older
 // `state` value stays behind (see currentJobState).
-const liveRun = (approvalId: string): Prisma.RunWhereInput => ({
+const liveRun = (inputs: string[]): Prisma.RunWhereInput => ({
   OR: [
     { status: "RUNNING" },
     { status: "WAITING_APPROVAL", OR: [{ state: null }, { state: "NEEDS_APPROVAL" }],
-      approvals: { some: { id: { not: approvalId }, status: "PENDING", type: { not: "HANDOFF" } } } },
+      approvals: { some: { status: "PENDING", OR: [{ type: { notIn: ["HANDOFF", "INPUT"] } }, { type: "INPUT", id: { in: inputs } }] } } },
   ],
 });
 /**
@@ -100,19 +104,24 @@ async function spendDecision(row: { id: string; runId: string }, actor: { userId
     const now = await grantClockIn(tx);
     const where = { id: row.id, runId: row.runId, tenantId: actor.tenantId, status: "APPROVED" as const,
       type: "EXTERNAL_CONTROL" as const, decidedBy: actor.userId };
-    const claimed = await tx.approval.updateMany({
+    const openInputs = () => openInputGateIds(tx, actor.tenantId, row.runId);
+    const claim = async () => tx.approval.updateMany({
       where: {
         ...where, ...only, consumedAt: null,
         ...(dated ? { expiresAt: { gt: now } } : { OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] }),
-        run: { AND: [liveRun(row.id), { pipeline: { company: { ...memberCompany(actor), id: companyId } } }] },
+        run: { AND: [liveRun(await openInputs()), { pipeline: { company: { ...memberCompany(actor), id: companyId } } }] },
       },
       data: { consumedAt: now },
     });
-    if (claimed.count !== 1) throw new Error("Control no longer available");
+    // The gates are read again at each check. A question that opened between the
+    // read and the claim is seen by the second try; nothing was written before it.
+    if ((await claim()).count !== 1 && (await claim()).count !== 1) throw new Error("Control no longer available");
     const after = await grantClockIn(tx);
-    const held = await tx.approval.findFirst({
-      where: { ...where, consumedAt: now, run: liveRun(row.id) }, select: { expiresAt: true, createdAt: true },
+    const stillLive = async () => tx.approval.findFirst({
+      where: { ...where, consumedAt: now, run: liveRun(await openInputs()) }, select: { expiresAt: true, createdAt: true },
     });
+    // Once more here too: a question may open between the read and this check.
+    const held = await stillLive() ?? await stillLive();
     if (!held) throw new Error("Control no longer available");
     if (held.expiresAt ? held.expiresAt <= after : dated) throw new Error("Approval expired");
     // With JOB_STATE_DUAL_WRITE off, approving anything on a paused or failed

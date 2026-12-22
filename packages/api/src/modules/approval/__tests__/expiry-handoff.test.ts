@@ -199,7 +199,8 @@ describe("expiry cron — HANDOFF branch (B6.1)", () => {
 });
 
 const notify = vi.hoisted(() => vi.fn());
-vi.mock("../../../services/push", () => ({ notifyTenantUsers: notify }));
+const notifyOne = vi.hoisted(() => vi.fn());
+vi.mock("../../../services/push", () => ({ notifyTenantUsers: notify, notifyUser: notifyOne }));
 
 describe("DGR-06 expiry push", () => {
   it("is opt-in and does not notify on legacy ticks", async () => {
@@ -235,6 +236,25 @@ describe("DGR-06 expiry push", () => {
       ]);
       expect(JSON.stringify(notify.mock.calls)).not.toContain("private");
       expect(activityLogCreate).toHaveBeenCalledTimes(3);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it("ONY-06 e: a lapsed site question tells only the person it was for, and nobody when it cannot be read", async () => {
+    vi.stubEnv("APPROVAL_EXPIRY_NOTIFICATIONS", "true");
+    try {
+      notify.mockReset();
+      const authority = { tenantId: "tenant-1", userId: "user-1", companyId: "company-1", agentId: "agent-1", runId: "run-site", planVersion: 1,
+        role: "ADMIN", toolName: "browser.read", origin: "https://example.org", authorizationRevision: "1", policyRevision: "1", mode: "auto",
+        baseline: "inherit", restriction: "inherit", costMicros: 0, thresholdMicros: 1 };
+      const choice = { duration: "task", surface: "desktop", actionHash: "v1:" + "4".repeat(64), expiresAt: Date.now() };
+      const site = (id: string, question: object) => ({ ...staleApproval(id, "INPUT"), metadata: { toolName: "browser.read", scopedPermissionQuestion: question } });
+      approvalFindMany.mockResolvedValue([site("site", { authority, choice }), site("damaged", {}),
+        site("foreign", { authority: { ...authority, tenantId: "tenant-2", userId: "user-2" }, choice }), staleApproval("real", "INPUT")]);
+      await runApprovalExpiry();
+      expect(notifyOne.mock.calls.map(([user, kind, payload]) => [user, kind, payload.data])).toEqual([
+        ["user-1", "approval", { kind: "approval", id: "site" }]]);
+      expect(notify.mock.calls.map(([, , payload]) => payload.data.id)).toEqual(["real"]);
+      expect(JSON.stringify(notifyOne.mock.calls)).not.toContain("example.org");
     } finally { vi.unstubAllEnvs(); }
   });
 });

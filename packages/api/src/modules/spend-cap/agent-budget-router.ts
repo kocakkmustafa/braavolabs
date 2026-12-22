@@ -8,6 +8,9 @@
 // `agent.budget.update` activity row are written in ONE transaction; the spend
 // store enforces a stored agent budget only when it equals the latest such
 // record (scope-limits.ts), so any other writer of the column fails closed.
+// With the optional `expectedMonthlyBudgetUsd` (number, or null = no limit) the
+// write happens only while the stored limit still equals it, else 409
+// BUDGET_CHANGED with the current limit.
 import { Router } from "express";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
@@ -16,7 +19,7 @@ import { requirePermission } from "../../middleware/require-permission";
 import { tenantTx } from "../../lib/db";
 import { memberCompany } from "../../lib/company-scope";
 import { AppError } from "../../middleware/error";
-import { AGENT_BUDGET_ACTION, BUDGET_KEY, parseBudget } from "./scope-limits";
+import { AGENT_BUDGET_ACTION, BUDGET_KEY, agentStoredBudget, assertExpectedBudget, expectedBudget, parseBudget } from "./scope-limits";
 
 export const agentBudgetRouter = Router();
 agentBudgetRouter.use(authMiddleware);
@@ -24,6 +27,7 @@ agentBudgetRouter.use(authMiddleware);
 const agentBudgetSchema = z
   .object({
     monthlyBudgetUsd: z.unknown().refine((v) => v !== undefined, "monthlyBudgetUsd is required"),
+    expectedMonthlyBudgetUsd: z.unknown().optional(),
   })
   .strict();
 
@@ -32,6 +36,7 @@ agentBudgetRouter.patch("/:id/budget", requirePermission("billing:budget"), asyn
     const body = agentBudgetSchema.parse(req.body ?? {});
     const value = parseBudget(body.monthlyBudgetUsd);
     if (value === false) throw new AppError(400, "monthlyBudgetUsd must be null or a number between 0 and 1000000 with at most 2 decimals");
+    const expected = expectedBudget(req.body);
     const auth = req.auth!;
     const column = value === null ? null : new Prisma.Decimal(value.toFixed(2));
     // Same optimistic pattern as the project budget: READ COMMITTED, retry on a concurrent write.
@@ -39,9 +44,10 @@ agentBudgetRouter.patch("/:id/budget", requirePermission("billing:budget"), asyn
       const saved = await tenantTx(async (tx) => {
         const existing = await tx.agent.findFirst({
           where: { id: req.params.id, company: memberCompany(auth) },
-          select: { id: true, updatedAt: true },
+          select: { id: true, updatedAt: true, monthlyBudgetUsd: true },
         });
         if (!existing) throw new AppError(404, "Agent not found");
+        assertExpectedBudget(agentStoredBudget(existing.monthlyBudgetUsd), expected);
         const result = await tx.agent.updateMany({
           where: { id: existing.id, updatedAt: existing.updatedAt, company: memberCompany(auth) },
           data: { monthlyBudgetUsd: column },

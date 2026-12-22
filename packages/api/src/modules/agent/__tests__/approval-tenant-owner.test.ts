@@ -8,6 +8,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import ts from "typescript";
 
 const approvalCreate = vi.hoisted(() => vi.fn());
 const createHandoff = vi.hoisted(() => vi.fn());
@@ -106,6 +107,23 @@ describe("Approval.tenantId doğrudan yazılır", () => {
   });
 });
 
+const QUERY = new Set(["where", "some", "none", "every", "is", "isNot"]);
+/**
+ * True when the source gives something the type INPUT, in whatever way it is written later (create, createMany, upsert, update,
+ * through its run, or handed to another file). Only a filter does not count: a `where` or a relation filter inside one.
+ */
+function writesInput(source: string): boolean {
+  if (!/["'`]INPUT["'`]/.test(source)) return false;
+  const named = (n: ts.Node | undefined) => (n && (ts.isIdentifier(n) || ts.isStringLiteralLike(n)) ? n.text : "");
+  const says = (n: ts.Node): boolean => (ts.isStringLiteralLike(n) && n.text === "INPUT") || !!ts.forEachChild(n, says);
+  const visit = (n: ts.Node): boolean => {
+    if (ts.isPropertyAssignment(n) && QUERY.has(named(n.name))) return false;
+    if ((ts.isPropertyAssignment(n) || ts.isVariableDeclaration(n)) && named(n.name) === "type" && n.initializer && says(n.initializer)) return true;
+    return !!ts.forEachChild(n, visit);
+  };
+  return visit(ts.createSourceFile("x.ts", source, ts.ScriptTarget.Latest));
+}
+
 describe("source scan: who can write a site question (ONY-06 d, BRA-P0-05)", () => {
   const root = join(__dirname, "../../..");
   const sources = (readdirSync(root, { recursive: true }) as string[])
@@ -118,8 +136,32 @@ describe("source scan: who can write a site question (ONY-06 d, BRA-P0-05)", () 
     expect(having(/\[PERMISSION_QUESTION\]\s*:\s*\{/)).toEqual(["modules/approval/site-permission-request.ts"]);
   });
 
+  it("the scan sees a write in each of these forms, and no filter", () => {
+    const read = `tx.approval.findMany({ where: { tenantId, type: "INPUT" } });`;
+    for (const s of [
+      read, `const live = { approvals: { some: { OR: [{ type: "INPUT", id }] } } };`, `if (a.type === "INPUT") stop();`,
+      `${read} tx.approval.create({ data: { runId, type: "SPEND" } });`,
+      `tx.approval.upsert({ where: { id, type: "INPUT" }, update: {}, create: { runId, type: "SPEND" as const } });`,
+    ]) expect(writesInput(s), s).toBe(false);
+    for (const s of [
+      `prisma.approval.create({ data: { ...stamp, runId, type: "INPUT" } });`,
+      `prisma.approval.create({ select: { id: true }, data: { type: 'INPUT' as const, runId } });`,
+      `tx.approval.createMany({ data: [{ type: "SPEND" }, { type: "INPUT" }] });`,
+      `tx.approval.createManyAndReturn({ data: rows.map(r => ({ ...r, type: "INPUT" })) });`,
+      `tx.approval.upsert({ where: { id }, update: {}, create: { type: "INPUT" } });`,
+      `tx.approval.update({ where: { id }, data: { type: "INPUT" } });`,
+      `const data = { type: "INPUT" }; tx.approval.create({ data });`,
+      `const type = "INPUT"; tx.approval.create({ data: { runId, type } });`,
+      `const repo = tx.approval; repo.create({ data: { "type": "INPUT" } });`,
+      `openCard(tx, { runId, type: "INPUT" });`,
+      `tx.approval.create({ data: { type: ask ? "INPUT" : "SPEND" } });`,
+      `${read} tx.approval.create({ data: { type: "INPUT" } });`,
+      `tx.run.create({ data: { approvals: ask ? { create: { type: "INPUT" } } : undefined } });`,
+    ]) expect(writesInput(s), s).toBe(true);
+  });
+
   it("INPUT approvals are created in three known places, and every metadata edit keeps the stored keys", () => {
-    expect(having(/\btype: "INPUT"/)).toEqual([
+    expect(sources.filter(({ s }) => writesInput(s)).map(({ f }) => f).sort()).toEqual([
       "modules/agent/question-limit.ts", "modules/agent/tool-executor.ts", "modules/approval/site-permission-request.ts"]);
     // No approval write takes its metadata, or its whole data, from a request, a webhook or a tool input.
     const writes = sources.flatMap(({ f, s }) => [...s.matchAll(/\bapproval\.(?:create|update|updateMany|upsert)\(/g)]

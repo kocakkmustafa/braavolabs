@@ -603,6 +603,24 @@ describe("processScheduledTick — PENDING/RUNNING overlap (BRA-P2-06)", () => {
     expect(redisMock.set.mock.calls.some((c) => c[0] === "pipeline:tick-skip:pipe-1:overlap")).toBe(false);
   });
 
+  it("ONY-06 e: a lapsed phone-question anchor does not hold the tick; one still open and a real waiting run do", async () => {
+    const lapse = vi.fn().mockResolvedValue({ count: 1 });
+    Object.assign(prismaMock, { $queryRaw: vi.fn().mockResolvedValue([{ now: new Date() }]) });
+    Object.assign(prismaMock.run, { updateMany: lapse });
+    prismaMock.run.findFirst.mockReset().mockResolvedValueOnce({ id: "pex_1" }).mockResolvedValue(null);
+    await processScheduledTick(makeJob());
+    expect(lapse).toHaveBeenCalledTimes(1);
+    expect(lapse.mock.calls[0]![0].where).toMatchObject({ id: { startsWith: "pex_" }, tenantId: "tenant-1", pipelineId: "pipe-1",
+      status: "WAITING_APPROVAL", deadline: { lte: expect.any(Date) } });
+    expect(prismaMock.run.create).toHaveBeenCalledTimes(1);
+    for (const next of ["pex_1", "run-w"]) {
+      prismaMock.run.create.mockClear();
+      prismaMock.run.findFirst.mockReset().mockResolvedValueOnce({ id: "pex_1" }).mockResolvedValue({ id: next });
+      await processScheduledTick(makeJob());
+      expect(prismaMock.run.create).not.toHaveBeenCalled();
+    }
+  });
+
   it("at-most-once: overlap skip slotu tüketir; aynı slot çözülünce yeniden gelse de koşu açmaz", async () => {
     givenRuns(null, { id: "run-r", status: "RUNNING" });
     await processScheduledTick(makeJob());

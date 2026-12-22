@@ -1,5 +1,5 @@
 import { currentSchedulePolicy, lockSchedule, recordFailurePause } from "./schedule-policy";
-import { nonExecutableRun } from "../run/anchor-run";
+import { closeLapsedAnchors, executionAnchorPrefix, nonExecutableRun } from "../run/anchor-run";
 import { DelayedError, type Job } from "bullmq";
 import type { Prisma } from "@prisma/client";
 import * as cron from "node-cron";
@@ -1439,10 +1439,17 @@ export async function processScheduledTick(
   // retried, no run is created = fail-closed).
   // Two ordered queries so the reason is deterministic: WAITING_APPROVAL first
   // (approval-parked run is the operator-actionable cause), then PENDING/RUNNING.
-  const waitingRun = await prisma.run.findFirst({
+  const findWaiting = () => prisma.run.findFirst({
     where: { pipelineId: pipeline.id, tenantId: pipeline.company.tenantId, status: "WAITING_APPROVAL" },
     select: { id: true },
   });
+  let waitingRun = await findWaiting();
+  // An anchor of a phone question is no run of the user: past its deadline it holds nothing.
+  if (waitingRun?.id.startsWith(executionAnchorPrefix)) {
+    const { tenantId } = pipeline.company;
+    await runWithTenant(tenantId, () => tenantTx(tx => closeLapsedAnchors(tx, { tenantId, pipelineId: pipeline.id })));
+    waitingRun = await findWaiting();
+  }
   if (waitingRun) {
     logger.info(
       { pipelineId, waitingRunId: waitingRun.id, slotMs },
