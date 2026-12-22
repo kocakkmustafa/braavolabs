@@ -4,6 +4,8 @@ import { env } from "../config/env";
 import { prisma } from "../lib/db";
 import { runWithTenant } from "../lib/tenant-context";
 import { isPushSessionId } from "../lib/pushCleanup";
+import { CLOSED_TOKEN_TYPE, isAccountClosed, routeOpenToClosedAccount } from "../lib/account-closure";
+import { ACCOUNT_CLOSED, accountClosedMessageFor } from "../lib/account-closure-copy";
 import { getCookieAccessToken, csrfOkForCookieAuth } from "../lib/authCookies";
 
 export interface AuthPayload {
@@ -83,6 +85,15 @@ export const authMiddleware: RequestHandler<any, any, any, any> = async function
     return;
   }
 
+  const refuseClosed = () => {
+    res.status(403).json({ error: accountClosedMessageFor(req.headers["accept-language"]), code: ACCOUNT_CLOSED });
+  };
+  // The pass of a closed account opens the data download and the deletion, nothing else, whatever the switch says.
+  if (payload.typ === CLOSED_TOKEN_TYPE && !routeOpenToClosedAccount(res)) {
+    refuseClosed();
+    return;
+  }
+
   // CSRF: a cookie-authenticated, state-changing request must present the
   // custom header (SameSite=Strict is the first layer; this is the second).
   // Bearer callers are exempt — see csrfOkForCookieAuth for the full
@@ -105,17 +116,25 @@ export const authMiddleware: RequestHandler<any, any, any, any> = async function
     // Bootstrap the membership lookup inside the verified JWT's tenant scope;
     // querying first would bypass (or fail) the Prisma/RLS tenant binding.
     let user;
+    let closed = false;
     try {
       user = await prisma.user.findFirst({
         where: { id: payload.userId, tenantId: payload.tenantId },
         select: { id: true, tenantId: true, role: true },
       });
+      // A session from before the closing ends here (no read while ACCOUNT_CLOSURE is off).
+      if (user && !routeOpenToClosedAccount(res)) closed = await isAccountClosed(user.tenantId, user.id);
     } catch {
       res.status(503).json({ error: "Authentication service temporarily unavailable" });
       return;
     }
     if (!user) {
       res.status(401).json({ error: "Invalid or expired token" });
+      return;
+    }
+
+    if (closed) {
+      refuseClosed();
       return;
     }
 
