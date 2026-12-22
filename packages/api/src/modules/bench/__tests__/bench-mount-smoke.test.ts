@@ -99,7 +99,7 @@ describe("mount order: compare router does not shadow the public bench router", 
 });
 
 // BRA-P1-05-N2: FAILED/SKIPPED rows (score 0) must never reach public reads.
-describe("the public ranking never mixes rubrics (GOZ-10)", () => {
+describe("the public ranking prefers today's rubric (GOZ-10)", () => {
   const tasks = [{ id: "a", prompt: "p", rubric: "r" }];
   const row = (id: string, model: string, score: number, rubric: string | null) => ({ id, provider: "OPENAI", model, scoresByTask: [],
     scoreNormalised: score, costUsd: 0, durationMs: 1, ranAt: new Date("2026-12-20T10:00:00Z"), rubricHash: rubric });

@@ -189,10 +189,9 @@ describe.skipIf(!hasTestDb)("customer evaluations on their own key", () => {
 
   it("never scores a cut or empty answer", async () => {
     const t = await tenant();
-    const cut = (b: Sent, content: string) => reply(b, content, { choices: [{ message: { content }, finish_reason: "length" }] });
-    for (const content of ["half an ans", ""]) {
+    for (const [content, finish_reason] of [["half an ans", "length"], ["", "stop"]]) {
       sent = [];
-      respond = b => (isJudge(b) ? honest(b) : cut(b, content));
+      respond = b => (isJudge(b) ? honest(b) : reply(b, content, { choices: [{ message: { content }, finish_reason }] }));
       expect((await t.finished(await t.start(only))).candidates[0]).toMatchObject({ status: "FAILED", errorCode: "OUTPUT_LIMIT", score: null });
       expect(sent).toHaveLength(1);
     }
@@ -200,7 +199,7 @@ describe.skipIf(!hasTestDb)("customer evaluations on their own key", () => {
 
   it("does not guess an off-scale or cut verdict, and reads a score given as text", async () => {
     const t = await tenant();
-    for (const [verdict, code] of [['{"score": 85}', "JUDGE_ERROR"], ['{"score": 1', "JUDGE_ERROR"], ['{"score": -2}', "JUDGE_ERROR"], ['{"score": "8"}', null]] as const) {
+    for (const [verdict, code] of [['{"score": 85}', "JUDGE_ERROR"], ['{"score": 1', "JUDGE_ERROR"], ['{"score": -2}', "JUDGE_ERROR"], ['{"criteria": [{"score": 3}, {"score": 4}]}', "JUDGE_ERROR"], ['{"score": "8"}', null]] as const) {
       respond = b => reply(b, isJudge(b) ? verdict : "answer");
       const c = (await t.finished(await t.start(only))).candidates[0];
       expect([verdict, c.errorCode, c.score]).toEqual([verdict, code, code ? null : 0.8]);
@@ -271,11 +270,24 @@ describe.skipIf(!hasTestDb)("customer evaluations on their own key", () => {
     const t = await tenant();
     const sel = (s: Record<string, unknown>) => ({ selections: [s] });
     await db.userAIConfig.create({ data: { tenantId: t.tenantId, provider: "GOOGLE", model: "gemini", encryptedApiKey: "synthetic" } });
-    expect((await t.post(sel({ provider: "CEREBRAS", model: "no-listed-price" }))).status).toBe(409);
-    // The only listed price of this name is another provider's.
-    expect((await t.post(sel({ provider: "CEREBRAS", model: "glm-4.7" }))).status).toBe(409);
-    expect((await t.post(sel({ provider: "GOOGLE", model: "gemini-2.5-flash" }))).status).toBe(409);
-    expect((await t.post(sel({ provider: "CEREBRAS", model: "llama3.1-8b", reasoningEffort: "low" }))).status).toBe(409);
+    await db.userAIConfig.create({ data: { tenantId: t.tenantId, provider: "ANTHROPIC", model: "claude-haiku-5-5", encryptedApiKey: "synthetic" } });
+    const refusal = async (s: Record<string, unknown>) => {
+      const res = await t.post(sel(s));
+      return [res.status, /cannot be limited|does not support a reasoning/.exec(await res.text())?.[0]];
+    };
+    const unbounded = [409, "cannot be limited"];
+    expect(await refusal({ provider: "CEREBRAS", model: "no-listed-price" })).toEqual(unbounded);
+    // The only listed price of these names is another provider's.
+    expect(await refusal({ provider: "CEREBRAS", model: "glm-4.7" })).toEqual(unbounded);
+    expect(await refusal({ provider: "CEREBRAS", model: "llama-3.3-70b" })).toEqual(unbounded);
+    expect(await refusal({ provider: "GOOGLE", model: "gemini-1.5-pro" })).toEqual(unbounded);
+    expect(await refusal({ provider: "ANTHROPIC", model: "claude-haiku-5-5", reasoningEffort: "low" })).toEqual([409, "does not support a reasoning"]);
+    // The SDK would add this server's token or use its gateway.
+    for (const name of ["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"]) {
+      vi.stubEnv(name, "https://gateway.example.invalid");
+      expect(await refusal({ provider: "ANTHROPIC", model: "claude-haiku-5-5" })).toEqual(unbounded);
+      vi.stubEnv(name, "");
+    }
     await db.company.update({ where: { id: t.companyId }, data: { config: { monthlyBudgetUsd: 5 } } });
     expect((await t.post()).status).toBe(409);
     expect(dispatch).not.toHaveBeenCalled();
@@ -289,6 +301,12 @@ describe.skipIf(!hasTestDb)("customer evaluations on their own key", () => {
     expect(out.candidates.map((c: any) => c.errorCode)).toEqual(["MODEL_NOT_ALLOWED", "MODEL_NOT_ALLOWED"]);
     expect(out.costUsd).toBe(0);
     expect(dispatch).not.toHaveBeenCalled();
+    // An effort set by the policy is not the measured profile: no score under the wrong name.
+    vi.stubEnv("TEAM_MODEL_POLICIES", JSON.stringify([{ tenantId: t.tenantId, companyId: t.companyId, maxEffort: "low",
+      allowed: [{ provider: "CEREBRAS", model: JUDGE_MODEL }] }]));
+    const set = await t.finished(await t.start(only));
+    expect(set.candidates[0]).toMatchObject({ errorCode: "MODEL_NOT_ALLOWED", score: null });
+    expect(sent).toHaveLength(1);
   });
 
   it("keeps companies and tenants apart", async () => {

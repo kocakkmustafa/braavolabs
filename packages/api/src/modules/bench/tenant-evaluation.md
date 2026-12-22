@@ -4,7 +4,8 @@ Which role, model or effort works better for this company? An administrator
 runs a fixed suite on up to three profiles, scored by one judge.
 
 Active only when `BENCH_TENANT_EVAL=true` and `PROVIDER_SPEND_CAP=true`; read
-per request. Otherwise requests fall through to the public bench routes (404), as before.
+per request. `ENV/compose.prod.yaml` does not pass `BENCH_TENANT_EVAL` to the API
+yet: until it does, the feature stays off there. Otherwise requests fall through to the public bench routes (404), as before.
 
 | Route | What |
 |---|---|
@@ -21,9 +22,12 @@ Access: `settings:ai-config` (ADMIN and up) and membership of the company.
 - `maxCostUsd` (0.01 to 1) covers all candidates and the judge. Before each
   request: spend so far + worst case of this request must fit, else `COST_CAP`.
 - The worst case is stored before the request leaves. A failed request, unknown
-  usage or another answering model keeps it (`costEstimated`). OpenAI-compatible
-  providers' answering model is only known with `RUN_COST_ATTRIBUTION` on.
-- Refused before anything is sent: models without a listed price, providers whose
+  usage or another answering model keeps it (`costEstimated`). For OpenAI-compatible
+  providers another model is noticed only with `RUN_COST_ATTRIBUTION` on and only
+  when its name is in our price table; other names count at the requested price.
+- Refused before anything is sent: models without a listed price for
+  exactly this provider (GLM on Cerebras too), Anthropic while this server sets
+  `ANTHROPIC_AUTH_TOKEN` or `ANTHROPIC_BASE_URL`, providers whose
   bill can pass our bound (Google, DeepSeek, custom endpoints, proxies), and any
   tenant with a spending budget: calls without a run cannot be held against a
   budget yet (MAL-01). The other way round, a budget set later in the month does

@@ -23,7 +23,7 @@ import { ROLE_RANK, roleCan, type AppRole } from "../../lib/rbac";
 import { tenantBudgetSet } from "../../lib/provider-authority";
 import { SpendBlocked } from "../../lib/provider-reservation";
 import { AppError } from "../../middleware/error";
-import { LOCAL_PROVIDERS, type AIProviderType } from "../../services/ai-client";
+import { isModelCompatibleWithProvider, LOCAL_PROVIDERS, type AIProviderType } from "../../services/ai-client";
 import { listTenantProviderLinks, type ProviderChainLink } from "../../services/provider-chain";
 import { assertReasoningEffortSupported, UnsupportedReasoningEffortError, type ReasoningEffort } from "../../services/reasoning-effort";
 import { TeamModelDenied, withTeamActor } from "../../services/team-model-policy";
@@ -63,8 +63,14 @@ type EvaluationError = (typeof EVALUATION_ERROR)[keyof typeof EVALUATION_ERROR];
 const MAX_OUTPUT_TOKENS = 2048;
 /** No sign of life for this long: the process that ran it is gone. Longer than any single call may take. */
 export const EVALUATION_STALE_MS = 15 * 60 * 1000;
-/** The price table is per model name; for these the listed price is another provider's. */
-const PRICED_ELSEWHERE = new Set(["CEREBRAS/glm-4.7"]);
+/**
+ * The price table is per model name, so a listed price counts only for a provider
+ * whose own catalogue has the model. GLM on Cerebras is listed at Zhipu's price.
+ */
+const pricedHere = ({ provider, model }: EvaluationTarget) => settledMicros(model, 1, 1) !== null &&
+  isModelCompatibleWithProvider(provider, model) && !(provider === "CEREBRAS" && /^glm/i.test(model.trim()));
+/** The Anthropic SDK would add this server's token, or send the customer's key to this server's gateway. */
+const serverRoutesAnthropic = () => !!(process.env.ANTHROPIC_AUTH_TOKEN || process.env.ANTHROPIC_BASE_URL);
 const VERSION = "bench-evaluation.v1";
 
 class Refused extends Error {
@@ -122,8 +128,8 @@ async function resolveTarget(tenantId: string, want: EvaluationCandidate): Promi
   // Providers and endpoints whose bill can pass what we can calculate, and models without a listed price.
   if (providerBoundRisks([{ provider: want.provider, baseUrl: link.config.baseUrl }]).length) throw new Refused("COST_UNBOUNDED");
   const free = LOCAL_PROVIDERS.has(want.provider);
-  if (!free && (settledMicros(want.model, 1, 1) === null ||
-    PRICED_ELSEWHERE.has(`${want.provider}/${want.model.toLowerCase()}`))) throw new Refused("COST_UNBOUNDED");
+  if (!free && !pricedHere(want)) throw new Refused("COST_UNBOUNDED");
+  if (want.provider === "ANTHROPIC" && serverRoutesAnthropic()) throw new Refused("COST_UNBOUNDED");
   return { link, free };
 }
 
@@ -238,8 +244,9 @@ async function execute(
       else if (!free) d.costEstimated = true; // It may have reached the provider: the worst case stays counted.
       throw err;
     }
-    // A team policy may lower the effort; the score would then be recorded under the wrong profile.
-    const lowered = want.reasoningEffort && result.effectiveReasoningEffort !== undefined && result.effectiveReasoningEffort !== want.reasoningEffort;
+    // A team policy may lower or set the effort; the score would then be recorded under the wrong profile.
+    // The judge is not measured: every profile meets the same one.
+    const changed = want !== req.judge && result.effectiveReasoningEffort !== undefined && result.effectiveReasoningEffort !== want.reasoningEffort;
     const answered = result.turns[0]?.answeredModel ?? want.model;
     if (free) return result;
     const usage = result.totalOutputTokens > 0 && !result.turns.some(t => t.usageIncomplete) ? settledMicros(want.model, result.totalInputTokens, result.totalOutputTokens) : null;
@@ -250,7 +257,7 @@ async function execute(
       d.costMicros = spent + Math.max(Number(usage), Math.ceil((Number(result.totalCostUsd) || 0) * 1e6));
     }
     if (!samePricedModel(want.model, answered)) throw new Refused("RUN_ERROR");
-    if (lowered) throw new Refused("MODEL_NOT_ALLOWED");
+    if (changed) throw new Refused("MODEL_NOT_ALLOWED");
     return result;
   };
 
@@ -268,7 +275,8 @@ async function execute(
         try {
           const judged = await call(row, req.judge, JUDGE_SYSTEM_PROMPT, judgeUserMessage(task.rubric, answer.finalContent));
           const parsed = parseVerdict(judged.finalContent);
-          verdict = readScore(parsed?.score, judged.finalContent, suite.maxScorePerTask);
+          // The raw text only when it is not JSON: a sub-score inside a valid verdict is not the verdict.
+          verdict = readScore(parsed?.score, parsed ? "" : judged.finalContent, suite.maxScorePerTask);
           notes = typeof parsed?.notes === "string" ? storable(parsed.notes.slice(0, 400)) : "";
         } catch (err) {
           throw err instanceof Refused || refusalOf(err) !== "RUN_ERROR" ? err : new Refused("JUDGE_ERROR");
@@ -315,7 +323,7 @@ const storable = (text: string) => text.replace(/[\p{Cc}\p{Cs}]/gu, " ");
  */
 function readScore(value: unknown, raw: string, max: number): number | null {
   const text = typeof value === "number" ? String(value)
-    : typeof value === "string" ? value.trim() : raw.match(/"score"\s*:\s*"?(\d+(?:\.\d+)?)"?\s*[,}]/)?.[1] ?? "";
+    : typeof value === "string" ? value.trim() : raw.match(/^[^{]*\{\s*"score"\s*:\s*"?(\d+(?:\.\d+)?)"?\s*[,}]/)?.[1] ?? "";
   const n = /^\d+(\.\d+)?$/.test(text) ? Number(text) : NaN;
   return n >= 0 && n <= max ? Math.round(n) : null;
 }
