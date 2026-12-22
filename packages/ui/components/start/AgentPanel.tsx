@@ -3,6 +3,7 @@
  * BRA-UX-05a — ajan isteği (04-design.md §5.5, E9), iki adım: `compose/draft` kayıt yazmaz, `compose/confirm` gösterilen taslağı
  * kaydeder. Enter ya da çubuk ajanı kaydetmez: kayıt yalnız taslağın altındaki "Oluştur" düğmesiyle olur.
  */
+import Link from "next/link";
 import { descriptionProblem, mayBeSaved, type ComposerState } from "../../lib/ux-agents/agents";
 import DraftPreview from "../agents/DraftPreview";
 import type { T } from "../plan/PlanParts";
@@ -10,18 +11,21 @@ import { btn, btnPrimary, glass, glassError, muted } from "./styles";
 
 export type AgentState = ComposerState | { phase: "confirm"; description: string; error?: "workspaceRequired" };
 
-export function AgentPanel({ state, t, onDraft, onCreate, onCancel }: { state: AgentState; t: T; onDraft: () => void; onCreate: () => void; onCancel: () => void }) {
+export function AgentPanel({ state, t, agentsHref, onDraft, onCreate, onCancel }: { state: AgentState; t: T; /** where the agents of the drafted company are listed */ agentsHref: string; onDraft: () => void; onCreate: () => void; onCancel: () => void }) {
   if (state.phase === "idle") return null;
   if (state.phase === "drafting") return <div role="status" aria-busy="true" style={glass}>{t("app.agents.drafting")}</div>;
   if (state.phase === "error") {
     const confirming = state.stage === "confirm";
+    const unsure = confirming && mayBeSaved(state.kind);
     return (
       <div style={{ display: "grid", gap: 8 }}>
         <div role="alert" style={{ ...glassError, display: "grid", gap: 8 }}>
           <span>{t(`app.agents.error.${state.kind}`)}</span>
-          {confirming && mayBeSaved(state.kind) && <span style={muted} data-testid="intent-agent-maybe-saved">{t("app.intent.agent.maybeSaved")}</span>}
+          {unsure && <span style={muted} data-testid="intent-agent-maybe-saved">{t("app.intent.agent.maybeSaved")}</span>}
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-            <button type="button" style={btn} onClick={confirming ? onCreate : onDraft}>{t("app.plan.retry")}</button>
+            {unsure
+              ? <Link href={agentsHref} style={{ ...btn, textDecoration: "none" }} data-testid="intent-agent-check">{t("app.agents.listTitle")}</Link>
+              : <button type="button" style={btn} onClick={confirming ? onCreate : onDraft}>{t("app.plan.retry")}</button>}
             <button type="button" style={btn} onClick={onCancel}>{t("app.plan.cancel")}</button>
           </div>
         </div>

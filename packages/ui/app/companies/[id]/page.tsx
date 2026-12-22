@@ -31,6 +31,8 @@ type Tab = "overview" | "pipelines" | "agents" | "runs" | "contacts" | "memory" 
 type CompanyScope = {
   revision: number; tenantId: string | null; companyId: string; active: boolean;
   modelRequest?: object; autonomyRequest?: object; composerRequest?: object;
+  /** The draft whose Create had no clear answer: it may be saved already, so it is never sent a second time. */
+  unsureDraft?: DraftResult;
 };
 type ActionState = {
   scope: CompanyScope;
@@ -226,7 +228,7 @@ export default function CompanyDetailPage() {
 
   const handleCreateComposed = async () => {
     const accessToken = useAppStore.getState().token;
-    if (!accessToken || !company || !composerDraft || !ownsScope() || scope.composerRequest) return;
+    if (!accessToken || !company || !composerDraft || scope.unsureDraft === composerDraft || !ownsScope() || scope.composerRequest) return;
     const request = {};
     scope.composerRequest = request;
     const ownsRequest = () => ownsScope() && scope.composerRequest === request;
@@ -253,11 +255,12 @@ export default function CompanyDetailPage() {
       if (!ownsRequest() || e instanceof SessionChangedError) return;
       const reason = e?.message ?? t("app.companyDetail.composerFailed");
       const unsure = !saved && mayBeSaved(classifyAgentFailure(e));
+      if (unsure) scope.unsureDraft = composerDraft;
       const msg = unsure ? `${reason} ${t("app.agents.maybeSaved")}` : reason;
       setComposerError(msg);
       toast(msg, "error", 6000);
       if (unsure) {
-        // The agent may exist: refresh the list behind the box while Create is still locked.
+        // The agent may exist: refresh the list behind the box. Create stays away from this draft (handleCheckAgents instead).
         const updated = await api.getCompany(useAppStore.getState().token!, company.id).catch(() => null);
         if (ownsRequest() && updated) setCompany(updated);
       }
@@ -268,6 +271,34 @@ export default function CompanyDetailPage() {
       }
     }
   };
+
+  // After an unclear Create: load the list again and show it, so the person sees whether the agent is there.
+  const handleCheckAgents = async () => {
+    const accessToken = useAppStore.getState().token;
+    if (!accessToken || !company || !ownsScope() || scope.composerRequest) return;
+    const request = {};
+    scope.composerRequest = request;
+    const ownsRequest = () => ownsScope() && scope.composerRequest === request;
+    changeActions(previous => ({ ...previous, composerLoading: true }));
+    try {
+      const updated = await api.getCompany(accessToken, company.id);
+      if (!ownsRequest()) return;
+      setCompany(updated);
+      setComposerDraft(null);
+      setComposerError(null);
+      setTab(previous => ownsScope() ? "agents" : previous);
+      setComposerOpen(previous => ownsScope() ? false : previous);
+    } catch (e: any) {
+      if (!ownsRequest() || e instanceof SessionChangedError) return;
+      setComposerError(`${describeFailure(e)} ${t("app.agents.maybeSaved")}`);
+    } finally {
+      if (ownsRequest()) {
+        scope.composerRequest = undefined;
+        changeActions(previous => ({ ...previous, composerLoading: Boolean(scope.composerRequest) }));
+      }
+    }
+  };
+  const composerUnsure = !!composerDraft && scope.unsureDraft === composerDraft;
 
   if (!hydrated || !token) return (
     <div className="flex items-center justify-center min-h-[60vh]">
@@ -429,7 +460,7 @@ export default function CompanyDetailPage() {
               {t("app.companyDetail.agentsConfigured", { n: company.agents?.length ?? 0 })}
             </p>
             <button
-              onClick={() => { setComposerOpen(true); setComposerError(null); setComposerResult(null); }}
+              onClick={() => { setComposerOpen(true); setComposerError(null); setComposerResult(null); if (composerUnsure) setComposerDraft(null); }}
               className="bv-btn bv-btn-primary bv-btn-sm"
             >
               <span className="material-symbols-outlined" style={{ fontSize: 14 }}>auto_awesome</span>
@@ -861,7 +892,12 @@ export default function CompanyDetailPage() {
                   </>
                 )}
               </button>
-              {composerDraft && (
+              {composerUnsure && (
+                <button onClick={handleCheckAgents} disabled={composerLoading} className="bv-btn bv-btn-primary" style={{ opacity: composerLoading ? 0.5 : 1 }}>
+                  {t(composerLoading ? "app.agents.loading" : "app.agents.refreshList")}
+                </button>
+              )}
+              {composerDraft && !composerUnsure && (
                 <button onClick={handleCreateComposed} disabled={composerLoading} className="bv-btn bv-btn-primary" style={{ opacity: composerLoading ? 0.5 : 1 }}>
                   {t(composerLoading ? "app.agents.creating" : "app.agents.create")}
                 </button>

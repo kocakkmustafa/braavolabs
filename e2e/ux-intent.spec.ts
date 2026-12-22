@@ -286,13 +286,16 @@ test.describe("bayrak AÇIK: kenar durumlar", () => {
 
   test("ajan: bağlantı kopunca 'zaten kaydedilmiş olabilir' uyarısı (çift kayıt riski)", async ({ page }) => {
     await prepare(page, "dark");
-    await mockApi(page, { composeAbort: true });
+    const calls = await mockApi(page, { composeAbort: true });
     await page.goto(`${UI_LAB}/start`);
     await page.getByLabel("Ne yapmak istiyorsun?").fill(AGENT_TEXT);
     await page.getByLabel("Ne yapmak istiyorsun?").press("Enter");
     await page.getByTestId("intent-agent-confirm").getByRole("button", { name: "Taslak", exact: true }).click();
     await page.getByTestId("intent-agent-draft").getByRole("button", { name: "Oluştur", exact: true }).click();
     await expect(page.getByTestId("intent-agent-maybe-saved")).toContainText("zaten kaydedilmiş olabilir");
+    await expect(page.getByRole("button", { name: "Yeniden dene" })).toHaveCount(0);
+    await expect(page.getByTestId("intent-agent-check")).toHaveAttribute("href", "/companies/c1");
+    expect(calls.filter((c) => c.path.endsWith("/compose/confirm"))).toHaveLength(1);
   });
 
   test("klavye: radiogroup ok tuşlarıyla gezilir, roving tabindex", async ({ page }) => {

@@ -247,13 +247,33 @@ describe("compose box: draft first, saved only by the person's Create", () => {
     expect(JSON.stringify(h.retainedPage())).not.toContain("PRIVATE_COMPOSE_NAME_A");
   });
   it.each([["cut connection", new TypeError("Failed to fetch")], ["gateway error", response({ message: "bad gateway" }, 502)], ["unreadable success", response({})]] as const)(
-    "a lost answer to Create (%s) warns that the agent may exist, refreshes the company and keeps the draft", async (_name, answer) => {
+    "a lost answer to Create (%s) warns that the agent may exist, refreshes the company and never sends that draft again", async (_name, answer) => {
     await mount(); const create = await h.composeAction(); const gate = deferred<Response>(); mutations.push(gate);
     const before = requests().filter(request => request.path.endsWith("/companies/company-a")).length;
     const run = create(); if (answer instanceof Error) gate.reject(answer); else gate.resolve(answer); await run; h.render();
-    expect(h.text()).toContain("app.agents.maybeSaved"); expect(createButton()).toBeDefined();
+    expect(h.text()).toContain("app.agents.maybeSaved"); expect(createButton()).toBeUndefined();
+    await create(); expect(mutationCount()).toBe(1); // the old callback cannot send it either
     expect(requests().filter(request => request.path.endsWith("/companies/company-a")).length).toBe(before + 1);
     expect(feedbackBusy("compose")).toBe(false);
+    const failed = deferred<Response>(); companyReads.push(failed); failed.resolve(response({}, 400));
+    const check = () => h.button("app.agents.refreshList").props.onClick();
+    await check(); h.render(); expect(h.text()).toContain("app.agents.maybeSaved"); expect(createButton()).toBeUndefined();
+    const found = company(); found.agents.push({ ...found.agents[0], id: "new-agent", name: "FOUND_IN_THE_LIST" });
+    const load = deferred<Response>(); companyReads.push(load); load.resolve(response(found));
+    await check(); h.render(); expect(h.text()).toContain("found_in_the_list");
+    expect(h.maybe((node: any) => node.type === "textarea")).toBeUndefined(); expect(mutationCount()).toBe(1);
+  });
+  it("a clear refusal keeps Create for the same draft", async () => {
+    await mount(); const create = await h.composeAction(); const gate = deferred<Response>(); mutations.push(gate);
+    gate.resolve(response({ message: "slow down" }, 429)); await create(); h.render();
+    expect(h.text()).not.toContain("app.agents.maybeSaved");
+    await createButton().props.onClick(); expect(mutationCount()).toBe(2);
+  });
+  it("after an unclear Create a closed and reopened box offers a new draft, not the old Create", async () => {
+    await mount(); const create = await h.composeAction(); const gate = deferred<Response>(); mutations.push(gate);
+    gate.reject(new TypeError("Failed to fetch")); await create(); h.render();
+    h.button("app.companyDetail.close").props.onClick(); h.render(); h.openComposer(DESCRIPTION);
+    expect(createButton()).toBeUndefined(); expect(h.maybe((node: any) => node.props.result?.draft)).toBeUndefined();
   });
 });
 

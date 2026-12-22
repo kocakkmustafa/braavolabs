@@ -12,7 +12,7 @@ import { useLocale, useTranslations } from "next-intl";
 import { api } from "../../lib/api";
 import { useAuthGuard } from "../../lib/useAuthGuard";
 import { makeGuard, needsWorkspaceChoice, submitPlan, submitStart, workspaceForRequest, type PlanDeps, type PlanState } from "../../lib/planFlow";
-import { confirmDraft, requestDraft, type ComposeDeps } from "../../lib/ux-agents/agents";
+import { confirmDraft, mayBeSaved, requestDraft, type ComposeDeps } from "../../lib/ux-agents/agents";
 import { PlanMessageBox, PlanSkeleton, type T } from "../plan/PlanParts";
 import { AgentPanel, type AgentState } from "./AgentPanel";
 import { IntentBar, type IntentFlow } from "./IntentBar";
@@ -92,6 +92,7 @@ export default function StartIntent() {
   /** 2. adım: gösterilen taslağı kaydeder; yalnız taslağın altındaki düğmeden çağrılır, çubuktan asla. */
   const createAgent = async () => {
     if (!token || (agent.phase !== "draft" && agent.phase !== "error") || !agent.result) return;
+    if (agent.phase === "error" && mayBeSaved(agent.kind)) return; // unclear result: the person checks the list, nothing is sent twice
     const companyId = draftedFor.current;
     if (!companies?.some((c) => c.id === companyId)) { reset(); return; }
     const my = seq.current.next();
@@ -145,7 +146,7 @@ export default function StartIntent() {
         <PlanPanel card={card.card} t={t} locale={locale} busy={card.phase === "starting"} startError={card.phase === "startError" ? card.error : null}
           onStart={() => void start()} onCancel={reset} onReplan={() => void suggest(card.message)} />
       )}
-      <AgentPanel state={agent} t={t} onDraft={() => void draftAgent()} onCreate={() => void createAgent()} onCancel={reset} />
+      <AgentPanel state={agent} t={t} agentsHref={`/companies/${encodeURIComponent(draftedFor.current)}`} onDraft={() => void draftAgent()} onCreate={() => void createAgent()} onCancel={reset} />
     </main>
   );
 }

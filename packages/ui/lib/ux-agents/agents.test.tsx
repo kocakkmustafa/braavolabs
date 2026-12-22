@@ -75,6 +75,17 @@ describe("AgentDraft akışı: taslak kayıt yazmaz, confirm yalnız onayla", ()
   });
 });
 
+describe("unclear confirm result", () => {
+  it.each([["network", () => Promise.reject(new TypeError("Failed to fetch"))], ["timeout", () => Promise.reject(new ApiRequestError(504, "x"))], ["generic", () => Promise.reject(new ApiRequestError(502, "x"))], ["badResponse", () => Promise.resolve({})]] as const)(
+    "%s: the same draft is not sent a second time", async (kind, answer) => {
+      const d = deps({ confirm: vi.fn(answer) });
+      const lost = await confirmDraft(d, await requestDraft(d, "Her sabah satış e-postalarını özetle"));
+      expect(lost).toMatchObject({ phase: "error", stage: "confirm", kind, result: { draft: DRAFT } });
+      expect(await confirmDraft(d, lost)).toBe(lost);
+      expect(d.confirm).toHaveBeenCalledTimes(1);
+    });
+});
+
 describe("droppedTools", () => {
   it("taslak yanıtında korunur; bozuk liste yanıtı reddedilir", () => {
     expect(parseDraftResponse(DRAFT_RES)?.droppedTools).toEqual(["slack_x"]);

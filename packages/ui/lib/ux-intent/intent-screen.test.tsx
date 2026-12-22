@@ -121,7 +121,7 @@ describe("AgentPanel — taslak, sonra kişinin onayı", () => {
   const noop = () => {};
   const RESULT = { draft: { name: "Satış ajanı", role: "sales", systemPrompt: "Satış e-postalarını her sabah özetler.", tools: ["read"] }, droppedTools: ["crm"], provider: "anthropic", model: null };
   const render = (state: AgentState) => renderToStaticMarkup(
-    <NextIntlClientProvider locale="tr" messages={messages("tr")} timeZone="UTC"><AgentPanel state={state} t={tr} onDraft={noop} onCreate={noop} onCancel={noop} /></NextIntlClientProvider>);
+    <NextIntlClientProvider locale="tr" messages={messages("tr")} timeZone="UTC"><AgentPanel state={state} t={tr} agentsHref="/companies/c1" onDraft={noop} onCreate={noop} onCancel={noop} /></NextIntlClientProvider>);
   it("ilk kart yalnız taslak ister ve taslağın kaydetmediğini söyler", () => {
     const html = render({ phase: "confirm", description: "Satış için bir ajan oluştur" });
     expect(html).toContain("Satış için bir ajan oluştur");
@@ -155,14 +155,17 @@ describe("AgentPanel — taslak, sonra kişinin onayı", () => {
   });
   it("kayıt adımında ağ/zaman aşımında çift kayıt uyarısı; taslak adımında ve diğer hatalarda yok", () => {
     for (const kind of ["network", "timeout", "generic", "badResponse"] as const) {
-      expect(render({ phase: "error", stage: "confirm", description: "d", kind, result: RESULT })).toContain("zaten kaydedilmiş olabilir");
+      const unsure = render({ phase: "error", stage: "confirm", description: "d", kind, result: RESULT });
+      expect(unsure).toContain("zaten kaydedilmiş olabilir");
+      expect(unsure).not.toContain("Yeniden dene<"); // no second create: the list first
+      expect(unsure).toMatch(/<a [^>]*href="\/companies\/c1"[^>]*>Ajanlar</);
       expect(render({ phase: "error", stage: "draft", description: "d", kind })).not.toContain("zaten kaydedilmiş olabilir");
     }
     expect(render({ phase: "error", stage: "confirm", description: "d", kind: "forbidden", result: RESULT })).not.toContain("zaten kaydedilmiş olabilir");
   });
   it("hata türüne göre yerelleştirilmiş mesaj ve yeniden dene; onaylanan taslak hatada da görünür", () => {
-    const html = render({ phase: "error", stage: "confirm", description: "d", kind: "network", result: RESULT });
-    expect(html).toContain("Sunucuya ulaşılamadı");
+    const html = render({ phase: "error", stage: "confirm", description: "d", kind: "rateLimit", result: RESULT });
+    expect(html).toContain("Çok fazla istek (429)");
     expect(html).toContain("Yeniden dene");
     expect(html).toContain("Satış e-postalarını her sabah özetler.");
   });
