@@ -5,7 +5,7 @@ import { once } from "node:events";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { runWithTenant } from "../../lib/tenant-context";
 import { jobsRouter } from "../jobs/router";
-import { createTelegramJob, START_WAIT_MS, type TelegramJobAuthority } from "./jobs";
+import { createTelegramJob, MIN_START_MS, START_WAIT_MS, type TelegramJobAuthority } from "./jobs";
 
 const mocks = vi.hoisted(() => ({
   existing: vi.fn(), company: vi.fn(), create: vi.fn(), enqueue: vi.fn(), quota: vi.fn(), provider: vi.fn(),
@@ -184,6 +184,42 @@ it("commits consumption before the transaction timeout when jobs/start does not 
   expect(f.log.at(-1)).toBe("commit");
   expect(f.receipts.has("one")).toBe(true);
   expect(START_WAIT_MS).toBeLessThan(30_000);
+});
+
+/** Makes take cost `ms` on the host clock. */
+function slowTake(f: ReturnType<typeof fixture>, ms: number) {
+  const take = f.source.take.getMockImplementation()!;
+  const real = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(real);
+  f.source.take.mockImplementationOnce(async (...args: Parameters<typeof take>) => {
+    const taken = await take(...args);
+    clock.mockReturnValue(real + ms);
+    return taken;
+  });
+  return clock;
+}
+
+it("starts nothing and consumes nothing when lock waits leave too little time", async () => {
+  const f = fixture();
+  const clock = slowTake(f, START_WAIT_MS - MIN_START_MS + 1);
+  try { expect(await f.run()).toBe(false); } finally { clock.mockRestore(); }
+  expect(f.source.start).not.toHaveBeenCalled();
+  expect(f.log.at(-1)).toBe("rollback");
+});
+
+it("takes lock waits off the time jobs/start gets", async () => {
+  const f = fixture();
+  const clock = slowTake(f, 4_000);
+  f.source.start.mockImplementationOnce(() => new Promise<number>(() => {}));
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const result = f.run();
+    await vi.advanceTimersByTimeAsync(START_WAIT_MS - 4_001);
+    expect(f.log.at(-1)).toBe("lock");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.log.at(-1)).toBe("commit");
+    expect(await result).toBe(false);
+  } finally { vi.useRealTimers(); clock.mockRestore(); }
 });
 
 it("fails closed when the authority transaction or take throws", async () => {

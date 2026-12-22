@@ -300,13 +300,14 @@ function snapshotSentryValue(
 }
 
 // The SDK may retain copies in exception text, keys and nested span data.
-// Exclude the whole detached payload when a Slack request is identifiable.
+// Exclude the whole detached payload when a Slack or Telegram request is identifiable.
 function decodeAscii(value: string): string {
   return value.replace(/%([a-f0-9]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
 }
 
-function hasSlackRoute(value: string): boolean {
-  return /\/slack(?:[/?#\s"']|$)/i.test(decodeAscii(value));
+function hasChannelRoute(value: string): boolean {
+  // telegram/v1, not telegram: errors with a stack frame in modules/telegram must still be reported.
+  return /\/(?:slack|telegram\/v1)(?:[/?#\s"']|$)/i.test(decodeAscii(value));
 }
 
 function hasOAuthQuery(query: unknown): boolean {
@@ -328,7 +329,7 @@ function hasOAuthQuery(query: unknown): boolean {
 
 function containsSlackData(value: unknown, seen = new WeakSet<object>()): boolean {
   if (typeof value === "string") {
-    return hasSlackRoute(value) || /x[-_]slack[-_]signature|\bevent_callback\b/i.test(value)
+    return hasChannelRoute(value) || /x[-_]slack[-_]signature|\bevent_callback\b/i.test(value)
       || (value.includes("=") && hasOAuthQuery(value));
   }
   if (!value || typeof value !== "object" || seen.has(value)) return false;
@@ -337,7 +338,7 @@ function containsSlackData(value: unknown, seen = new WeakSet<object>()): boolea
     // The SDK replaces child and root spans before processing the transaction.
     if (key === SENTRY_REDACTION_REASON_KEY && nested === "slack") return true;
     const field = normalizedCredentialKey(key);
-    if (field.endsWith("xslacksignature") || hasSlackRoute(key)) return true;
+    if (field.endsWith("xslacksignature") || hasChannelRoute(key)) return true;
     if (field === "event" && nested && typeof nested === "object" && Object.hasOwn(nested, "text")) return true;
     if (["query", "querystring", "urlquery", "httpquery"].includes(field) && hasOAuthQuery(nested)) return true;
     if (containsSlackData(nested, seen)) return true;
@@ -399,7 +400,7 @@ function isSensitiveTrace(samplingContext: {
     attributes?.["url.full"],
   ];
   return candidates.some(
-    (candidate) => typeof candidate === "string" && (CREDENTIAL_BEARING_IAP_ROUTE.test(candidate) || hasSlackRoute(candidate)),
+    (candidate) => typeof candidate === "string" && (CREDENTIAL_BEARING_IAP_ROUTE.test(candidate) || hasChannelRoute(candidate)),
   );
 }
 
@@ -443,7 +444,7 @@ export function initSentry(): void {
     environment: process.env.NODE_ENV ?? "development",
     release: resolveSentryRelease(),
     // Sample 100% of errors. Sample traces sparingly (5%) — they're cheap
-    // per event but add up under load. Slack and credential-bearing IAP routes are
+    // per event but add up under load. Slack, Telegram and credential-bearing IAP routes are
     // never traced because sampling happens before the final scrub hooks.
     tracesSampler(samplingContext) {
       if (isSensitiveTrace(samplingContext)) return 0;
