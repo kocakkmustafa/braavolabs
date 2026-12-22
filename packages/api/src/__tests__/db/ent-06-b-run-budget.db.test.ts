@@ -594,6 +594,14 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("ENT-06 b run budget 
       expect(await room()).toBe(15);
       await settledNow(gone, randomUUID(), 1, other.id);
       expect(await room()).toBe(15);
+      // the same for a run that is there, but whose admission record cannot be read
+      const run = await old({ updatedAt: last });
+      const theirs = await step(run.id, 0, last, { agentId: other.id });
+      await settledNow(run.id, theirs.id, 1, other.id);
+      await paid(run.id, 2, now);
+      expect(await room()).toBe(15);
+      await mark("run.budget", "run", run.id, now, {});
+      expect(await room()).toBe(13);
     });
 
     it("a malformed spend record of a run without steps, or of a deleted one, refuses every agent; the project limit always", async () => {

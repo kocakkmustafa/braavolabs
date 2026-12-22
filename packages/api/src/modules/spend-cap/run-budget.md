@@ -58,7 +58,8 @@ counts, it never vanishes:
 - An aborted rerun (it throws, waits at the approval gate, fails before it paid anything, or another worker finished the step) puts the
   old row back as it was, so its old cost stays in its month. What the rerun itself paid is on its own new row and always counts. The row
   is put back only while it is as the rerun left it: a rollback or another worker's claim in between stays. All this happens only while
-  the flag is on. An aborted rerun from before the flag went on, or whose process died, stays in the rerun's month: the safe side.
+  the flag is on. An aborted rerun from before the flag went on, or whose process died, or whose run was paused before its first turn,
+  stays in the rerun's month: the safe side.
 
 ## Holds beyond their step's cost
 
@@ -100,3 +101,5 @@ and later also missed a write that the run took counts that write twice: the mar
    The same re-read at the paid-tool gate would close this.
 10. **A step rerun does not raise the run cost** (`step-cost.ts` lists it too). Its row counts, but it can hide run cost that no step
    explains: run 11 with steps of 1 (10 unexplained), rerun for 3, counts 11 instead of 14.
+11. After a rerun that failed before it paid, the old and the new row are both FAILED and both can be rerun. Two requests at once, one per
+   row, run the step twice; all of it is counted.

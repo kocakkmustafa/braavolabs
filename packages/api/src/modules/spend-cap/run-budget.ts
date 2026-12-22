@@ -320,8 +320,9 @@ async function readLedger(tx: Tx, tenantId: string, scope: { companyId?: string;
       const admitted = own.filter(r => r.action === RUN_BUDGET_ACTION).map(r => (r.details as { agentIds?: unknown } | null)?.agentIds);
       if (admitted.length === 1 && Array.isArray(admitted[0]) && admitted[0].every((v): v is string => typeof v === "string")) {
         run.admitted = admitted[0];
-      } else if (admitted.length > 0 && run.malformed) {
-        run.agents.add(""); // neither its paid tools nor the agents it was admitted for can be read
+      } else if (admitted.length > 0) {
+        run.admitted = null; // unreadable: its paid tools count for every agent
+        if (run.malformed) run.agents.add(""); // and when they cannot be read either, they refuse every agent
       }
     }
   }
