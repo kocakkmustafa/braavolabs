@@ -1,0 +1,374 @@
+// ENT-06 b (BRA-489): the source of `runs.budget_usd`. Design and gaps: run-budget.md.
+//
+// A paid tool call runs only inside its run's budget (paid-spend.ts), and an
+// unset run budget refuses every paid call. Behind RUN_BUDGET_SOURCE (default
+// OFF: nothing here is read or written) a run gets its budget at admission from
+// the monthly limits an ADMIN set for its project and its agents
+// (scope-limits.ts, audited setters only). Tenant and company limits and the
+// job budget only narrow it. No project or agent limit that covers the whole
+// run = no budget (paid calls stay refused, as today). A limit or a cost that
+// cannot be read refuses the run; it is never guessed.
+//
+// Admissions of one tenant are serialized on its spend fence row, the lock the
+// spend store takes, and a live run's whole budget counts as used. So the
+// budgets handed out together never exceed the room of a limit. Runs without a
+// budget are not held back by them (run-budget.md, known gaps).
+import type { Prisma } from "@prisma/client";
+import { AppError } from "../../middleware/error";
+import { clientUsage } from "../../lib/usage-report-store";
+import { SPEND_ACTION, SPEND_READ_CAP, sumRecordedSpend } from "../approval/paid-spend";
+import { validateBudgetInput } from "../company/budget";
+import { decimalMicros, monthStart } from "../digest/digest-limit";
+import type { JobBudget } from "../run/job-budget";
+import { UNPRICED_ACTION } from "../run/receipt-coverage";
+import { authorizedAgentLimit, authorizedScopeLimits, budgetMicros } from "./scope-limits";
+import { SPEND_STOPPED, SPEND_STOPPED_STATUS } from "./spend-stop";
+
+type Tx = Prisma.TransactionClient;
+type Level = "tenant" | "company" | "project" | "agent";
+
+export const RUN_BUDGET_ACTION = "run.budget";
+export const RUN_BUDGET_UNREADABLE = "RUN_BUDGET_UNREADABLE";
+/** Runs and ledger rows one admission reads; more counts as unreadable, never as a partial sum. */
+export const RUN_READ_CAP = 10_000;
+/** Steps with a cost in the month one admission reads; more counts as unreadable. */
+export const STEP_READ_CAP = 50_000;
+/** Bind variables per `IN (...)` list. */
+const CHUNK = 5_000;
+/** runs.budget_usd is NUMERIC(10,6). */
+export const MAX_RUN_BUDGET_MICROS = 9_999_999_999n;
+/** A run that may still spend: its whole budget counts as used. */
+const LIVE = ["PENDING", "RUNNING", "WAITING_APPROVAL", "PAUSED"] as const;
+
+export type RunBudget = Readonly<{ micros: bigint; agentIds: string[]; limits: { level: Level; id: string; room: bigint }[] }>;
+
+export type RunBudgetInput = {
+  tenantId: string;
+  companyId: string;
+  pipeline: { id: string; pipelineType: string; steps: unknown };
+  jobBudget: JobBudget | null;
+};
+
+function unreadable(cause: string): AppError {
+  return new AppError(409, "The run was not started: its budget cannot be read.", { cause }, RUN_BUDGET_UNREADABLE);
+}
+
+function exhausted(level: Level): AppError {
+  return new AppError(SPEND_STOPPED_STATUS, "Spend limit reached", { scope: level }, SPEND_STOPPED);
+}
+
+type AgentRow = { id: string; name: string; role: string };
+
+/**
+ * Every agent the executor could pick for these steps (executor.ts: exact role
+ * or name, then name without case, then loose). It takes the first match of an
+ * unordered list, so all matches of the deciding tier count. `complete`
+ * is false when a step has no matching agent. Pure.
+ */
+export function actingAgents(steps: unknown, agents: readonly AgentRow[]): { ids: string[]; complete: boolean } {
+  const ids = new Set<string>();
+  const list = Array.isArray(steps) ? steps : [];
+  let complete = list.length > 0;
+  for (const step of list) {
+    const role = step && typeof step === "object" ? (step as { agentRole?: unknown }).agentRole : undefined;
+    if (typeof role !== "string" || !role) { complete = false; continue; }
+    const lower = role.toLowerCase();
+    const tiers: ((a: AgentRow) => boolean)[] = [
+      a => a.role === role || a.name === role,
+      a => a.name.toLowerCase() === lower,
+      a => a.role.toLowerCase().startsWith(lower) || lower.includes(a.name.toLowerCase()),
+    ];
+    const matches = tiers.map(t => agents.filter(t)).find(m => m.length > 0);
+    if (!matches) { complete = false; continue; }
+    for (const a of matches) ids.add(a.id);
+  }
+  return { ids: [...ids].sort(), complete };
+}
+
+const max = (...values: bigint[]) => values.reduce((a, b) => (b > a ? b : a), 0n);
+
+/** NULL cost = nothing recorded. */
+function cost(value: unknown): bigint {
+  const micros = decimalMicros(value);
+  if (micros === false) throw unreadable("cost_malformed");
+  return micros ?? 0n;
+}
+
+/** One step's money. `cost` and `settled` are this month's and describe the same calls; `total` is the step row's whole cost. */
+export type StepMoney = { agentId: string; cost: bigint; total: bigint; settled: bigint; open: bigint };
+/** One run's money of the current UTC month. */
+export type RunLedger = {
+  companyId: string; projectId: string; live: boolean; budget: bigint | null;
+  steps: Map<string, StepMoney>;
+  /** Run cost that no step row explains; it has no date of its own (run-budget.md, "Which month"). */
+  undated: bigint;
+  paid: bigint;
+  /** Every agent of the run's steps and holds, in any month ("" = a step whose agent is unknown). */
+  agents: Set<string>;
+  /** Agents the run's budget was admitted for; null = unknown, so it counts for every agent. */
+  admitted: readonly string[] | null;
+  /** The run was deleted and only its paid tools are left: its scopes are unknown, so it counts for all of them. */
+  orphan?: true;
+  /** It made a model call of unknown price this month: its cost is a guess. */
+  unpriced?: true;
+};
+
+/** Only a run this agent certainly took no part in is left out. */
+function mayInvolve(run: RunLedger, agentId: string): boolean {
+  return run.agents.size === 0 || run.agents.has("") || run.agents.has(agentId);
+}
+
+/**
+ * Money of one run that counts against one limit this month. A step's cost and
+ * its settled holds describe the same calls (the larger one wins, per step, so
+ * two steps never hide each other); the undated rest of the run cost counts
+ * less what settled holds already show beyond their step's cost. Open holds and
+ * paid tools come on top. A step cost may already contain a paid tool: it then
+ * counts twice, the safe side paid-spend.ts takes too. A live run counts at
+ * least its whole budget: the larger of the two, never the sum. Pure.
+ */
+export function runExposure(run: RunLedger, agentId: string | null): bigint {
+  const steps = [...run.steps.values()];
+  const explained = steps.reduce((sum, s) => sum + max(s.settled - s.total), 0n);
+  const rest = max(run.undated - explained);
+  const own = steps.filter(s => agentId === null || s.agentId === agentId || s.agentId === "");
+  // Budget and paid tools are not split per agent: they count in full for each agent of the run.
+  const mine = agentId === null || run.admitted === null || run.admitted.includes(agentId) || run.agents.has(agentId);
+  const used = own.reduce((sum, s) => sum + max(s.cost, s.settled) + s.open, 0n)
+    + (agentId === null || mayInvolve(run, agentId) ? rest : 0n) + (mine ? run.paid : 0n);
+  return mine && run.live && run.budget !== null ? max(run.budget, used) : used;
+}
+
+type StepDates = { status: string; createdAt: Date; startedAt: Date | null; completedAt: Date | null };
+const ENDED_STEP: readonly string[] = ["COMPLETED", "FAILED", "ROLLED_BACK"];
+
+/**
+ * Whether a step's cost counts in the month that begins at `start`. The row has
+ * one cost and no split, so only a step that certainly ended before the month is
+ * left out; one that reaches into it counts in full. `runEnd` stands in for a
+ * step that never got its own end (null = the run is live). Pure.
+ */
+export function stepInMonth(step: StepDates, runEnd: Date | null, start: Date): boolean {
+  if (step.createdAt >= start || (step.startedAt !== null && step.startedAt >= start)) return true;
+  const end = ENDED_STEP.includes(step.status) && step.completedAt !== null ? step.completedAt : runEnd;
+  return end === null || end >= start;
+}
+
+/** Runs with money, or a live budget, in the month that begins at `start`. `scope` is the widest limited scope. */
+async function readLedger(tx: Tx, tenantId: string, scope: { companyId?: string; projectId?: string }, start: Date): Promise<RunLedger[]> {
+  const since = { gte: start };
+  const where: Prisma.RunWhereInput = {
+    pipeline: { company: { tenantId }, ...(scope.companyId ? { companyId: scope.companyId } : {}) },
+    ...(scope.projectId ? { pipelineId: scope.projectId } : {}),
+    OR: [{ createdAt: since }, { updatedAt: since }, { completedAt: since }, { status: { in: [...LIVE] } },
+      { steps: { some: { OR: [{ createdAt: since }, { startedAt: since }, { completedAt: since }] } } }],
+  };
+  const runs = await tx.run.findMany({
+    where, take: RUN_READ_CAP + 1,
+    select: { id: true, status: true, costUsd: true, budgetUsd: true, updatedAt: true, completedAt: true, pipelineId: true, pipeline: { select: { companyId: true } } },
+  });
+  if (runs.length > RUN_READ_CAP) throw unreadable("too_many_runs");
+  const ledger = new Map<string, RunLedger>();
+  const entry = (companyId: string, projectId: string, over: Partial<RunLedger> = {}): RunLedger =>
+    ({ companyId, projectId, live: false, budget: null, steps: new Map(), undated: 0n, paid: 0n, agents: new Set(), admitted: null, ...over });
+  const ends = new Map<string, Date | null>();
+  for (const r of runs) {
+    const live = (LIVE as readonly string[]).includes(r.status);
+    // A cancelled run gets its end at once, but the turn in flight writes its cost later: the last write is the end.
+    const end = live ? null : r.completedAt !== null && r.completedAt > r.updatedAt ? r.completedAt : r.updatedAt;
+    ends.set(r.id, end);
+    ledger.set(r.id, entry(r.pipeline.companyId, r.pipelineId, {
+      live, budget: r.budgetUsd === null ? null : cost(r.budgetUsd),
+      // Checked in every month; it counts only when the run did not end before this one.
+      undated: cost(r.costUsd),
+    }));
+  }
+  for (const s of await tx.runStep.groupBy({ by: ["runId", "agentId"], where: { run: where }, _sum: { costUsd: true } })) {
+    const run = ledger.get(s.runId);
+    if (!run) continue;
+    run.agents.add(s.agentId ?? "");
+    run.undated = max(run.undated - cost(s._sum.costUsd));
+  }
+  for (const r of runs) {
+    const end = ends.get(r.id)!;
+    if (end !== null && end < start) ledger.get(r.id)!.undated = 0n;
+  }
+  const stepSelect = { id: true, runId: true, agentId: true, status: true, costUsd: true, createdAt: true, startedAt: true, completedAt: true } as const;
+  const rows = await tx.runStep.findMany({
+    where: { run: where, costUsd: { gt: 0 },
+      OR: [{ createdAt: since }, { startedAt: since }, { completedAt: since }, { completedAt: null }, { status: { notIn: ["COMPLETED", "FAILED", "ROLLED_BACK"] } }] },
+    select: stepSelect, take: STEP_READ_CAP + 1,
+  });
+  if (rows.length > STEP_READ_CAP) throw unreadable("too_many_steps");
+  const addStep = (row: (typeof rows)[number]) => {
+    const run = ledger.get(row.runId);
+    if (!run || run.steps.has(row.id)) return;
+    const total = cost(row.costUsd);
+    const end = ends.has(row.runId) ? ends.get(row.runId)! : null;
+    run.steps.set(row.id, { agentId: row.agentId ?? "", cost: stepInMonth(row, end, start) ? total : 0n, total, settled: 0n, open: 0n });
+  };
+  rows.forEach(addStep);
+
+  // Same period rule as the spend store: open holds always, settled ones by their settlement month.
+  const holds = await tx.spendHold.groupBy({
+    by: ["runId", "stepId", "agentId", "companyId", "projectId", "state"], _sum: { maximum: true, actual: true },
+    where: { tenantId, ...(scope.companyId ? { companyId: scope.companyId } : {}), ...(scope.projectId ? { projectId: scope.projectId } : {}),
+      OR: [{ state: "open" }, { state: "settled", closedAt: since }] },
+  });
+  // A hold settled this month may belong to a step that ended earlier: its cost is not counted, but it is needed to compare.
+  const known = new Set(rows.map(r => r.id));
+  const late = [...new Set(holds.map(h => h.stepId))].filter(id => !known.has(id));
+  for (let i = 0; i < late.length; i += CHUNK) {
+    (await tx.runStep.findMany({
+      where: { id: { in: late.slice(i, i + CHUNK) }, run: { pipeline: { company: { tenantId } } } }, select: stepSelect,
+    })).forEach(addStep);
+  }
+  for (const h of holds) {
+    // A late bill of an older or deleted run still counts in this month.
+    const run = ledger.get(h.runId) ?? entry(h.companyId, h.projectId, { admitted: [] });
+    ledger.set(h.runId, run);
+    run.agents.add(h.agentId);
+    const step = run.steps.get(h.stepId) ?? { agentId: h.agentId, cost: 0n, total: 0n, settled: 0n, open: 0n };
+    run.steps.set(h.stepId, step);
+    if (step.agentId !== h.agentId) step.agentId = ""; // the records disagree: it counts for every agent
+    if (h.state === "open") step.open += h._sum.maximum ?? 0n;
+    else step.settled += h._sum.actual ?? 0n;
+  }
+
+  // Paid tools by the date of their reservation. The run may be untouched this month, or deleted: that deletes no money.
+  const paid = await tx.activityLog.groupBy({
+    by: ["resourceId"], where: { tenantId, resource: "run", action: SPEND_ACTION.reserve, createdAt: since },
+    orderBy: { resourceId: "asc" }, take: RUN_READ_CAP + 1,
+  });
+  if (paid.length > RUN_READ_CAP) throw unreadable("too_many_spend_rows");
+  const unseen = paid.map(r => r.resourceId).filter((id): id is string => id !== null && !ledger.has(id));
+  for (let i = 0; i < unseen.length; i += CHUNK) {
+    const part = unseen.slice(i, i + CHUNK);
+    const alive = new Map((await tx.run.findMany({
+      where: { id: { in: part }, pipeline: { company: { tenantId } } }, select: { id: true, pipelineId: true, pipeline: { select: { companyId: true } } },
+    })).map(r => [r.id, r]));
+    for (const id of part) {
+      const run = alive.get(id);
+      if (!run) { ledger.set(id, entry("", "", { orphan: true })); continue; }
+      // Another company's or project's run counts for none of these limits: its records must not refuse this one either.
+      if ((scope.companyId && run.pipeline.companyId !== scope.companyId) || (scope.projectId && run.pipelineId !== scope.projectId)) continue;
+      ledger.set(id, entry(run.pipeline.companyId, run.pipelineId));
+    }
+  }
+  const ids = [...ledger.keys()];
+  for (let i = 0; i < ids.length; i += CHUNK) {
+    const logs = await tx.activityLog.findMany({
+      where: { tenantId, resource: "run", resourceId: { in: ids.slice(i, i + CHUNK) },
+        // An adjustment only ever lowers a reservation of the same month (sumRecordedSpend ignores one without it), never below 0.
+        OR: [{ action: RUN_BUDGET_ACTION }, { action: { in: [SPEND_ACTION.reserve, SPEND_ACTION.adjust, UNPRICED_ACTION] }, createdAt: since }] },
+      select: { id: true, action: true, resourceId: true, details: true }, take: RUN_READ_CAP + 1,
+    });
+    if (logs.length > RUN_READ_CAP) throw unreadable("too_many_spend_rows");
+    const perRun = new Map<string, typeof logs>();
+    for (const row of logs) {
+      const own = perRun.get(row.resourceId!);
+      if (own) own.push(row); else perRun.set(row.resourceId!, [row]);
+    }
+    for (const [runId, own] of perRun) {
+      const run = ledger.get(runId)!;
+      // A model call without a known price: the step holds a guess, and a guess is not a measure.
+      if (own.some(r => r.action === UNPRICED_ACTION)) run.unpriced = true;
+      const spend = own.filter(r => r.action === SPEND_ACTION.reserve || r.action === SPEND_ACTION.adjust);
+      const recorded = sumRecordedSpend(spend, { tenantId, runId });
+      if (spend.length >= SPEND_READ_CAP || recorded.micros === Number.MAX_SAFE_INTEGER) throw unreadable("spend_malformed");
+      run.paid = BigInt(recorded.micros);
+      const admitted = own.filter(r => r.action === RUN_BUDGET_ACTION).map(r => (r.details as { agentIds?: unknown } | null)?.agentIds);
+      if (admitted.length === 1 && Array.isArray(admitted[0]) && admitted[0].every((v): v is string => typeof v === "string")) {
+        run.admitted = admitted[0];
+      }
+    }
+  }
+  return [...ledger.values()];
+}
+
+/**
+ * The budget of a run about to be inserted in this transaction, or `null` when
+ * no authorized limit covers it. Throws AppError 409 (unreadable) or 402
+ * SPEND_STOPPED (no room); the caller's transaction then rolls back.
+ * Call only while the flag is on, in a tenant-bound transaction.
+ */
+export async function admitRunBudget(tx: Tx, input: RunBudgetInput): Promise<RunBudget | null> {
+  const { tenantId, companyId, pipeline } = input;
+  // Paid tools never run in hierarchical loops (tool-executor.ts).
+  if (pipeline.pipelineType !== "SEQUENTIAL") return null;
+  await tx.spendFence.createMany({ data: [{ tenantId }], skipDuplicates: true });
+  const fence = await tx.spendFence.update({ where: { tenantId }, data: { targetRun: null, revision: { increment: 1 } } });
+  const start = monthStart(fence.observedAt);
+
+  const tenant = await tx.tenant.findUnique({ where: { id: tenantId }, select: { monthlyBudgetUsd: true } });
+  const company = await tx.company.findFirst({ where: { id: companyId, tenantId }, select: { config: true, agents: { select: { id: true, name: true, role: true } } } });
+  if (!tenant || !company) throw unreadable("scope_missing");
+  const authorized = await authorizedScopeLimits(tx, { tenantId, projectId: pipeline.id });
+  if (!authorized) throw unreadable("project_limit");
+  const acting = actingAgents(pipeline.steps, company.agents);
+  const agentLimits = new Map<string, bigint>();
+  for (const agentId of acting.ids) {
+    const limit = await authorizedAgentLimit(tx, { tenantId, agentId });
+    if (limit === false) throw unreadable("agent_limit");
+    if (limit !== null) agentLimits.set(agentId, limit);
+  }
+  // The source: a project limit covers the run; agent limits only when no acting agent is without one.
+  const covered = authorized.project !== null ||
+    (acting.complete && acting.ids.every(id => agentLimits.has(id)));
+  if (!covered) return null;
+  // The spend store stopped this tenant after an overrun: no paid tool budget either.
+  if (fence.halted) throw exhausted("tenant");
+
+  const tenantLimit = decimalMicros(tenant.monthlyBudgetUsd);
+  const rawCompany = (company.config as Record<string, unknown> | null)?.monthlyBudgetUsd;
+  const parsedCompany = rawCompany == null ? null : validateBudgetInput(rawCompany);
+  if (tenantLimit === false || (parsedCompany && !parsedCompany.ok)) throw unreadable("limit_malformed");
+
+  const limits: { level: Level; id: string; limit: bigint }[] = [];
+  if (tenantLimit !== null) limits.push({ level: "tenant", id: tenantId, limit: tenantLimit });
+  if (parsedCompany?.ok) limits.push({ level: "company", id: companyId, limit: budgetMicros(parsedCompany.value) });
+  if (authorized.project !== null) limits.push({ level: "project", id: pipeline.id, limit: authorized.project });
+  for (const [id, limit] of agentLimits) limits.push({ level: "agent", id, limit });
+
+  const scope = tenantLimit !== null ? {}
+    : parsedCompany || agentLimits.size > 0 ? { companyId } : { companyId, projectId: pipeline.id };
+  const ledger = await readLedger(tx, tenantId, scope, start);
+  const rooms: RunBudget["limits"] = [];
+  for (const { level, id, limit } of limits) {
+    const runs = level === "company" ? ledger.filter(r => r.orphan || r.companyId === id)
+      : level === "project" ? ledger.filter(r => r.orphan || r.projectId === id)
+      : level === "agent" ? ledger.filter(r => r.orphan || r.companyId === companyId) : ledger; // an agent works in one company
+    if (runs.some(r => r.unpriced && (level !== "agent" || mayInvolve(r, id)))) {
+      throw unreadable("model_cost_unknown");
+    }
+    // Calls the customer's own executors reported; one of unknown cost cannot be measured (MAL-01 b).
+    const client = await clientUsage(tx, tenantId, { companyId, projectId: pipeline.id, agentId: level === "agent" ? id : "", runId: "" }, start);
+    if (client.unknownCostCalls > 0) throw unreadable("client_cost_unknown");
+    const room = limit - client[level] - runs.reduce((sum, r) => sum + runExposure(r, level === "agent" ? id : null), 0n);
+    if (room <= 0n) throw exhausted(level); // limit 0 = paid calls OFF
+    rooms.push({ level, id, room });
+  }
+  let micros = rooms.reduce((low, r) => (r.room < low ? r.room : low), MAX_RUN_BUDGET_MICROS);
+  const job = input.jobBudget?.maxUsd;
+  if (job !== undefined) {
+    const cap = BigInt(Math.floor(Number((job * 1_000_000).toPrecision(15))));
+    if (cap < micros) micros = cap;
+  }
+  return { micros, agentIds: acting.ids, limits: rooms };
+}
+
+/** Exact NUMERIC(10,6) text. */
+export function budgetUsdText(micros: bigint): string {
+  return `${micros / 1_000_000n}.${String(micros % 1_000_000n).padStart(6, "0")}`;
+}
+
+/** Write the budget's record next to the run insert, in the same transaction. Later admissions read `agentIds` from it. */
+export async function recordRunBudget(tx: Tx, scope: { tenantId: string; runId: string; actor: string | null }, budget: RunBudget): Promise<void> {
+  await tx.activityLog.create({ data: {
+    tenantId: scope.tenantId, actor: scope.actor ?? "system", action: RUN_BUDGET_ACTION, resource: "run", resourceId: scope.runId,
+    details: {
+      budgetUsd: budgetUsdText(budget.micros), agentIds: budget.agentIds,
+      limits: budget.limits.map(l => ({ level: l.level, id: l.id, roomUsd: budgetUsdText(l.room) })),
+    },
+  } });
+}

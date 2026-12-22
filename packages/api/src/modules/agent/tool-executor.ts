@@ -588,10 +588,14 @@ export async function executeTool(
     const replay = context.replayApproved === true;
     const invalidReplay = (context.replayApproved !== undefined && typeof context.replayApproved !== "boolean") ||
       (replay && (typeof context.replayApprovalId !== "string" || !context.replayApprovalId.trim()));
+    // ENT-06 b: a priced connector tool asks like any other one, on the governed paid path below (exact approval, budget
+    // share, sequential step). Without that path, or with MCP_SPEND_PARITY off, an estimate still cannot ask.
+    const pricedAsk = process.env.MCP_SPEND_PARITY === "true" && process.env.PROVIDER_SPEND_CAP !== "true" &&
+      !!dynamicTool && typeof meta?.estimateCostUsd === "function" && !!context.spend;
     const cannotAsk = decision === "require-approval" && (
       !isExactActionApprovalEnabled() || !context.runId || !context.runStepId || !context.companyId ||
       context.sequential !== true || context.hierarchical || meta?.interrupt || meta?.externalControl ||
-      meta?.paidExternalCall || meta?.estimateCostUsd
+      meta?.paidExternalCall || (meta?.estimateCostUsd && !pricedAsk)
     );
     if (decision === "deny" || invalidReplay || cannotAsk) {
       return {
@@ -1106,7 +1110,7 @@ export async function executeTool(
         if (paidEstimateMicros !== null && !context.replayApproved) {
           let digest: string;
           try {
-            digest = computeActionHash({ tenantId: context.tenantId, runId: context.runId, type: "SPEND", toolName, input: scopedInput, amountUsd });
+            digest = computeActionHash({ tenantId: context.tenantId, runId: context.runId, type: askScope ?? "SPEND", toolName, input: scopedInput, amountUsd });
           } catch (err) {
             // un-hashable input: never run it unbound; no card, no run
             logger.error({ toolName, err }, "Paid call: the input cannot be hashed — blocking");
@@ -1217,6 +1221,7 @@ export async function executeTool(
             });
             if (reserved.ok) {
               grantConsumed = true;
+              mcpGrantSpent = !!runPin && context.replayApproved === true;
               paidReserved = { spendId: reserved.spendId, estimateMicros: paidEstimateMicros };
               // the approval.consumed audit row was written inside the reservation transaction, next to the grant spend
               logger.info({ toolName, approvalId: reserved.approvalId }, "Exact-action grant consumed with the spend row — tool may run");
@@ -1438,7 +1443,10 @@ export async function executeTool(
         if (!mcpGrantSpent) throw new Error("MCP grant unavailable");
         const permit = {};
         dispatch.set(permit, { pin: runPin, args: scopedInput });
-        return executeMcpTool(context.tenantId, parsed.slug, parsed.remoteName, scopedInput, permit, parsed.installationId);
+        // ENT-06 b: the connector dispatches a priced call only at the amount reserved here (null = nothing reserved).
+        const listed = process.env.MCP_SPEND_PARITY === "true"
+          ? { listedCeilingUsd: paidReservation ? paidReservation.estimateMicros / 1_000_000 : null } : undefined;
+        return executeMcpTool(context.tenantId, parsed.slug, parsed.remoteName, scopedInput, permit, parsed.installationId, listed);
       },
     );
     // BRA-227 PR-3: the outcome row goes in before anything else can throw (the tool_calls write below)
