@@ -176,7 +176,7 @@ describe("api: uçlar var olan compose/draft ve compose/confirm", () => {
     expect(api).toMatch(/agents\/compose\/draft`[^)]*body: JSON\.stringify\(\{ description \}\)/);
     expect(api).not.toMatch(/agents\/compose`/); // the one-step route answers 410
   });
-  it("the whole path: the draft step sends no confirmation, the person's step sends exactly { confirmed: true, draft }", async () => {
+  it("the whole path: the draft step sends no confirmation, the person's step sends exactly { confirmed: true, draft } and the draft's key", async () => {
     const calls: { path: string; body: unknown }[] = [];
     vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) => {
       const path = new URL(String(url), "https://fixture.invalid").pathname, body = JSON.parse(String(init.body));
@@ -185,11 +185,11 @@ describe("api: uçlar var olan compose/draft ve compose/confirm", () => {
     }));
     useAppStore.getState().setAuth("synthetic", "tenant-a", "synthetic-refresh");
     try {
-      const d = { draft: (x: string) => client.composeAgentDraft("synthetic", "c1", x), confirm: (x: unknown) => client.composeAgentConfirm("synthetic", "c1", x) };
+      const d = { draft: (x: string) => client.composeAgentDraft("synthetic", "c1", x), confirm: (x: object) => client.composeAgentConfirm("synthetic", "c1", x) };
       const drafted = await requestDraft(d, "Her sabah satış e-postalarını özetle");
       expect(calls).toEqual([{ path: expect.stringMatching(/\/companies\/c1\/agents\/compose\/draft$/), body: { description: "Her sabah satış e-postalarını özetle" } }]);
       expect(await confirmDraft(d, drafted)).toMatchObject({ phase: "created" });
-      expect(calls.slice(1)).toEqual([{ path: expect.stringMatching(/\/companies\/c1\/agents\/compose\/confirm$/), body: { confirmed: true, draft: DRAFT } }]);
+      expect(calls.slice(1)).toEqual([{ path: expect.stringMatching(/\/companies\/c1\/agents\/compose\/confirm$/), body: { confirmed: true, draft: DRAFT, idempotencyKey: expect.stringMatching(/^.{8,128}$/) } }]);
     } finally { useAppStore.getState().clearAuth(); vi.unstubAllGlobals(); }
   });
 });

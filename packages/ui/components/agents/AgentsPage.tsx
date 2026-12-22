@@ -131,7 +131,7 @@ export default function AgentsPage() {
 
           {result && (
             <article data-testid="agents-draft-preview" aria-label={at("previewTitle")} style={{ ...flat, display: "grid", gap: 8 }}>
-              <h3 style={{ margin: 0, fontSize: 16 }}>{at("previewTitle")} <span style={muted}>({at("notSaved")})</span></h3>
+              <h3 style={{ margin: 0, fontSize: 16 }}>{at("previewTitle")}{!(state.phase === "error" && mayBeSaved(state.kind)) && <> <span style={muted}>({at("notSaved")})</span></>}</h3>
               <div><strong>{at("name")}{at("labelSep")}</strong>{result.draft.name}</div>
               <div><strong>{at("role")}{at("labelSep")}</strong>{ltr(result.draft.role)}</div>
               <div><strong>{at("tools")}{at("labelSep")}</strong>{result.draft.tools.length ? result.draft.tools.map((x, i) => <span key={`${x}-${i}`}>{i > 0 && at("listSep")}{ltr(x)}</span>) : at("none")}</div>

@@ -29,7 +29,7 @@ export function AgentPanel({ state, t, agentsHref, onDraft, onCreate, onCancel }
             <button type="button" style={btn} onClick={onCancel}>{t("app.plan.cancel")}</button>
           </div>
         </div>
-        {state.result && <DraftPreview result={state.result} />}
+        {state.result && <DraftPreview result={state.result} unsure={unsure} />}
       </div>
     );
   }

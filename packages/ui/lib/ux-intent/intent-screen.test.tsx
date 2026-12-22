@@ -157,11 +157,14 @@ describe("AgentPanel — taslak, sonra kişinin onayı", () => {
     for (const kind of ["network", "timeout", "generic", "badResponse"] as const) {
       const unsure = render({ phase: "error", stage: "confirm", description: "d", kind, result: RESULT });
       expect(unsure).toContain("zaten kaydedilmiş olabilir");
+      expect(unsure).not.toContain("henüz kaydedilmedi");
       expect(unsure).not.toContain("Yeniden dene<"); // no second create: the list first
       expect(unsure).toMatch(/<a [^>]*href="\/companies\/c1"[^>]*>Ajanlar</);
       expect(render({ phase: "error", stage: "draft", description: "d", kind })).not.toContain("zaten kaydedilmiş olabilir");
     }
-    expect(render({ phase: "error", stage: "confirm", description: "d", kind: "forbidden", result: RESULT })).not.toContain("zaten kaydedilmiş olabilir");
+    const refused = render({ phase: "error", stage: "confirm", description: "d", kind: "forbidden", result: RESULT });
+    expect(refused).not.toContain("zaten kaydedilmiş olabilir");
+    expect(refused).toContain("henüz kaydedilmedi");
   });
   it("hata türüne göre yerelleştirilmiş mesaj ve yeniden dene; onaylanan taslak hatada da görünür", () => {
     const html = render({ phase: "error", stage: "confirm", description: "d", kind: "rateLimit", result: RESULT });
