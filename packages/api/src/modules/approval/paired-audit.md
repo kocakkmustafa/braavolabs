@@ -132,9 +132,9 @@ under the same authority as read_paired_link; a mismatch throws so the
 transaction rolls back.
 
 It records who asked. It never cancels, retires or resumes a run, and the
-legacy relay kill neither waits for nor depends on it. Missing: the mobile
-signer that submits the envelope, and host-side confirmation that the
-stop took effect (H/L).
+legacy relay kill neither waits for nor depends on it. Missing: host-side
+confirmation that the stop took effect (H/L). The record does not say whether
+the host had already ended when the Stop was signed.
 
 device-pairing/stop-router.ts mounts it at `/api/v1/paired-stops/v1`, phone
 side only: access token plus the phone pairing handle, JSON POST. Every route is
@@ -144,7 +144,8 @@ It does not depend on EXACT_ACTION_APPROVAL or PAIRED_PHONE_DECISIONS.
 | Route | Body | 200 |
 |---|---|---|
 | `/review` | `{approvalId}` | `{fields: {tenantId, userId, deviceId, keyId, sessionId, runId, relaySessionId}}` |
-| `/record` | `{approvalId, confirmed: true, envelope}` | `{recorded: true, receipt}` |
+| `/record` | `{approvalId, confirmed: true, envelope}` | `{recorded: true, receipt, attempt: {runId, nonce}}` |
+| `/receipt` | `{approvalId, nonce}` | the same answer as `/record`, for this phone session's own attempt |
 
 approvalId names the `p16_` delivery this phone session received. `sessionId`
 is the origin session; the phone adds a fresh 32 character base64url nonce and
@@ -166,10 +167,29 @@ outcome is unknown; on `/review` nothing was written. None of these says
 anything about the run.
 `recorded` is an audit fact, not proof that the host stopped. The app must send
 the ordinary Stop at once and must never wait for this route. It should call
-`/review` when it opens the delivery, not at the moment of Stop: an observed host
-end revokes the delivery for good, after which both routes answer 404 and that
-Stop stays unrecorded. Sending `/record` alongside the ordinary Stop narrows this
-race but does not close it. A lost 200 cannot be read back by the phone yet.
+`/review` when it opens the delivery, not at the moment of Stop.
+
+**Host end.** A delivery whose relay host was really seen to end (this user's exact
+session with the host's own end marker, or a delivered kill) is retired through
+`end_paired_delivery`: every decision is refused from then on, but a signed Stop is
+still accepted for 120 s, by the database clock. Every other gone host (no registry
+record, an unknown marker, another user or surface) and every other revocation is
+final at once. The 120 s after the end of the run apply as well.
+
+**Lost answer.** `/receipt` gives the phone that lost the answer the same answer
+again. It never records. Redis keeps a pointer for 15 minutes under a hash of tenant,
+user, phone session, approval and nonce, written before the commit; the receipt and
+the right to read it come from `read_paired_stop_link` every time. A 404 there says
+nothing about why (refused, rolled back, another session, forgotten) and never means
+"not recorded". `attempt` ties the otherwise opaque receipt to the run and nonce.
+
+**Relay session.** While PAIRED_PHONE_STOP is `true`, the paired review
+(`/approvals/:id/paired/review`) also carries `relaySessionId`, so that the phone
+compares it with `/review` before it signs. With the switch off that answer is
+unchanged; older phones refuse the extra key, so they need the update first.
+
+A delivery belongs to its approval run. Stopping the executing run of an execution
+grant has no signed record yet; the database function must take that run first.
 
 ## MOB-12 Watch decisions (BRA-435)
 
