@@ -310,12 +310,20 @@ it.skipIf(!hasTestDb)("SMALL-2: two overlapping threshold edits audit a chain, n
     expect((await patch(1800)).status).toBe(200); // a later edit audits the end of the chain
 
     const audit = await db.activityLog.findMany({ where: { resourceId: conn.id, action: "external.health_threshold.update" }, orderBy: { createdAt: "asc" } });
-    const details = audit.map((a) => a.details as { from: number | null; to: number });
-    // Every row's old value is the previous row's new value: a chain starting at the default (null).
-    expect(details).toHaveLength(3);
-    expect(details[0].from).toBeNull();
-    for (let i = 1; i < details.length; i++) expect(details[i].from).toBe(details[i - 1].to);
-    expect(new Set(details.map((d) => d.to))).toEqual(new Set([600, 1200, 1800]));
+    const rows = audit.map((a) => a.details as { from: number | null; to: number });
+    // Follow the chain from the default (null) by old value, not by timestamp (two rows may share a millisecond):
+    // every old value must be the previous row's new value, each used once.
+    expect(rows).toHaveLength(3);
+    const chain: number[] = [];
+    let at: number | null = null;
+    for (let i = 0; i < rows.length; i++) {
+      const next = rows.filter((r) => r.from === at);
+      expect(next).toHaveLength(1);
+      chain.push(next[0].to);
+      at = next[0].to;
+    }
+    expect(chain.slice(-1)).toEqual([1800]);
+    expect(new Set(chain)).toEqual(new Set([600, 1200, 1800]));
     expect((await db.externalConnection.findUniqueOrThrow({ where: { id: conn.id } })).lateAfterSec).toBe(1800);
   } finally {
     server.close();
