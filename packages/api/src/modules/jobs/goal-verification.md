@@ -50,4 +50,7 @@ worst case, and client reports.
 - A daemon that hides a call cannot be found out here. Reports carry no agent, so
   per-agent budgets and spend, and the daemon's dollar figures, stay its own word.
 - The daemon's reports are found by call id prefix, without an index for it yet.
+- A goal call the provider refused unbilled is charged as an estimate by the daemon
+  but never reported. If that is all the customer-key spend of the month, the answer
+  is `reports-mismatch` until a billed call is reported.
 - The check reads one point in time. It reserves nothing and grants nothing.
