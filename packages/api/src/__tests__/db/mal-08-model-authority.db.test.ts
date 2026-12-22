@@ -183,13 +183,13 @@ describe.skipIf(!hasTestDb)("MAL-08 model of an agent: role, provider, policy an
     expect((await call("POST", `/agents/${agentId}/rollback`, admin, { targetVersion: 1 })).status).toBe(200);
     expect(await stored()).toBe(OLD);
 
-    const test = await db.aBTest.create({
+    const test = await db.abTest.create({
       data: {
-        agentId, name: "t", status: "COMPLETED",
+        tenantId: seed.tenantId, companyId: seed.companyId, agentId, name: "t", status: "COMPLETED",
         variants: { create: [{ name: "v", config: { model: B, systemPrompt: "p" } }] },
       } as never, include: { variants: true },
     }) as any;
-    await db.aBTest.update({ where: { id: test.id }, data: { winnerVariantId: test.variants[0].id } });
+    await db.abTest.update({ where: { id: test.id }, data: { winnerVariantId: test.variants[0].id } });
     const before = await versions();
     expect((await call("POST", `/ab-tests/${test.id}/promote-winner`, member)).status).toBe(403);
     expect([await stored(), await versions()]).toEqual([OLD, before]);
@@ -219,6 +219,6 @@ describe.skipIf(!hasTestDb)("MAL-08 model of an agent: role, provider, policy an
     expect(await stored()).toBe("gpt-4o");
     expect((await call("GET", `/companies/${seed.companyId}/models`, admin)).body.models[0].access).toEqual({ scope: "agent", mode: null });
     const log = await db.activityLog.findFirstOrThrow({ where: { tenantId: seed.tenantId, resourceId: agentId, action: "agent.update" } });
-    expect(log.details).toBeNull();
+    expect(log.details).toEqual({});
   });
 });
