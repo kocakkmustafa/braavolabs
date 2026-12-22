@@ -9,6 +9,7 @@ import { randomUUID } from "node:crypto";
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TelegramAuthority } from "../../modules/telegram/gate";
+import { LOCK_TIMEOUT_MS } from "../../modules/telegram/job-store";
 import { bindEnvToTestDb, dropTenants, hasRuntimeRoleDb, hasTestDb, makeClient } from "./db-harness";
 
 type Tx = Prisma.TransactionClient;
@@ -194,6 +195,30 @@ d("telegramGate holds the durable channel link through commit (real Postgres)", 
       chatType: "private", issuedAt: new Date(), message: "x", operation: "CREATE_JOB", companyId: "c", taskId: "t" } });
     expect(await ctx.runWithTenant(s.tenantId, () => gate.telegramGate(durable(), job))).toBeNull();
   });
+
+  it("gives up after the lock limit without deciding or consuming", async () => {
+    const s = await seed();
+    signedWrite(s);
+    let release!: () => void;
+    const held = new Promise<void>(r => { release = r; });
+    let locked!: () => void;
+    const ready = new Promise<void>(r => { locked = r; });
+    const holder = db.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM telegram_links WHERE id = ${s.linkId}::uuid FOR UPDATE`;
+      locked();
+      await held;
+    }, { timeout: 20_000 });
+    await ready;
+    const began = Date.now();
+    const answer = await run(s, durable());
+    const waited = Date.now() - began;
+    release();
+    await holder;
+    expect(answer).toBeNull();
+    expect(waited).toBeGreaterThanOrEqual(LOCK_TIMEOUT_MS - 100);
+    expect(waited).toBeLessThan(LOCK_TIMEOUT_MS + 3_000);
+    expect(await state(s)).toEqual({ decided: 0, consumed: false });
+  }, 30_000);
 
   // The owner role bypasses RLS, so only the restricted role shows this.
   (hasRuntimeRoleDb ? it : it.skip)("RLS hides another tenant's link from current()", async () => {

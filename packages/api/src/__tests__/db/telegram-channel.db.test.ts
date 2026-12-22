@@ -203,6 +203,15 @@ d("Telegram intake and phone confirmation (real Postgres)", () => {
     }
   });
 
+  it("does not store a message written before the account was linked", async () => {
+    const s = await seed();
+    await db.telegramLink.update({ where: { id: s.linkId }, data: { revokedAt: new Date() } });
+    await db.telegramLink.create({ data: { tenantId: s.tenantId, botId: BOT, chatId: String(s.chatId), senderId: String(s.chatId),
+      userId: s.userId, phoneSessionId: s.sessionId, verifiedAt: new Date(), expiresAt: new Date(Date.now() + 600_000) } });
+    expect(await deliver(update(s.chatId, undefined, { date: Math.floor(Date.now() / 1000) - 5 }))).toBe(200);
+    expect(await stored(s)).toEqual([]);
+  });
+
   it("a wrong route stores nothing in the other tenant", async () => {
     const s = await seed();
     const other = await seed();
@@ -313,6 +322,16 @@ d("Telegram intake and phone confirmation (real Postgres)", () => {
     await ctx.runWithTenant(out.tenantId, () => auth.retirePairingSessions(out.userId));
     expect((await call(out, "/confirm", confirmation(out, b))).status).toBe(404);
     expect([...await consents(demoted), ...await consents(out)]).toEqual([]);
+  });
+
+  it("a phone that signed out after its request was authenticated confirms nothing", async () => {
+    const s = await seed();
+    const updateId = await waitingJob(s);
+    await ctx.runWithTenant(s.tenantId, () => auth.retirePairingSessions(s.userId));
+    const { confirmTelegramJob } = await import("../../modules/telegram/confirm");
+    const actor = { tenantId: s.tenantId, userId: s.userId, sessionId: s.sessionId };
+    expect(await ctx.runWithTenant(s.tenantId, () => confirmTelegramJob(BOT, pairing, actor, confirmation(s, updateId)))).toBeNull();
+    expect(await consents(s)).toEqual([]);
   });
 
   it("a phone that signs out after confirming starts nothing", async () => {

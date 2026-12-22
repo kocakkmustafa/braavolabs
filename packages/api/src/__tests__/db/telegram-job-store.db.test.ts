@@ -90,6 +90,10 @@ d("Telegram job store consumes the stored update and consent once (real Postgres
     expect(after.update).toBeInstanceOf(Date);
     expect(after.consent?.getTime()).toBe(after.update?.getTime());
     expect(await outcome(s)).toBe("started");
+    // The outcome is written once.
+    await expect(ctx.runWithTenant(s.tenantId, () => lib.tenantTx(tx => src.settle!(tx as never, s.tenantId, s.updateId, "start_refused"))))
+      .rejects.toThrow("Telegram outcome not recorded");
+    expect(await outcome(s)).toBe("started");
     expect(await ctx.runWithTenant(s.tenantId, () => mod.createTelegramJob(src, s.updateId))).toBe(false);
     expect(calls).toHaveLength(1);
   });
