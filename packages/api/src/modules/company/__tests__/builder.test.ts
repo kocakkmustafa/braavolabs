@@ -260,7 +260,8 @@ describe("startBuildSession — provider resolution honesty (D-013)", () => {
     session.status = "ready";
     session.companySpec = {
       name: "Test Studio", slug: "test-studio", description: "Test",
-      primitives: ["CONTENT"], agents: [], pipelines: [], config: {},
+      primitives: ["CONTENT"], agents: [], pipelines: [],
+      config: { autoSelection: true, webhookSecret: "seeded", intakeSources: { github: {} } } as any,
     };
     expect(session.status).toBe("ready");
     queryRaw.mockResolvedValue([{ plan: "MANUAL_REVIEW" }]);
@@ -283,6 +284,8 @@ describe("startBuildSession — provider resolution honesty (D-013)", () => {
     expect(created.status).toBe("created");
     expect(created.companyId).toBe("co-1");
     expect(companyCreate).toHaveBeenCalledOnce();
+    // ENT-07 c: the model's spec cannot seed server-owned config keys
+    expect(companyCreate.mock.calls[0][0].data.config).toEqual({ autoSelection: true });
     // BRA-P2-07: oluşturan aynı tx'te OWNER
     expect(memberUpsert).toHaveBeenCalledOnce();
     expect(memberUpsert.mock.calls[0][0].create).toMatchObject({ tenantId: "tenant-1", companyId: "co-1", userId: "user-1", role: "OWNER" });

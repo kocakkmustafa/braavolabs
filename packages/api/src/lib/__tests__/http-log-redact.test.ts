@@ -6,6 +6,7 @@ import http from "node:http";
 import { AddressInfo } from "node:net";
 import { logOptions } from "../logger";
 import { httpLogRedact } from "../http-log-redact";
+import { SIGNATURE_HEADERS } from "../../modules/webhook/provider-signature";
 
 describe("pino-http access log redaction (YENI-20)", () => {
   it("masks nested email and authorization and keeps res.statusCode", async () => {
@@ -46,4 +47,15 @@ it("BRA-298 masks original transaction identifiers in both loggers", () => {
     expect(lines.join("")).toContain("restore");
     expect(lines.join("")).not.toContain(field.originalTransactionId);
   }
+});
+
+it("OTO-09 b: every provider-native webhook signature header is masked in the access log", () => {
+  const lines: string[] = [];
+  const stream = new Writable({ write(c, _e, cb) { lines.push(c.toString()); cb(); } });
+  const logger = pino({ ...logOptions, redact: httpLogRedact, level: "info" }, stream);
+  const headers = Object.fromEntries(Object.values(SIGNATURE_HEADERS).map((h) => [h.toLowerCase(), "live-signature"]));
+  logger.info({ req: { headers } }, "hook");
+  expect(Object.keys(headers)).toHaveLength(4);
+  expect(lines.join("")).toContain("x-hub-signature-256");
+  expect(lines.join("")).not.toContain("live-signature");
 });

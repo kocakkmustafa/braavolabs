@@ -101,6 +101,61 @@ d("ENT-07 intake grants on real Postgres", () => {
     expect(prisma).toBeDefined();
   });
 
+  it("ENT-07 c: a writer that landed on the same millisecond is not overwritten; updatedAt always moves forward", async () => {
+    const at = new Date(Date.now() - 60_000);
+    // Values whose jsonb form could differ from the JS one: float, exponent, unicode, nested null.
+    const config = { webhookSecret: "keep-me", niche: "çok ü", n: 0.1, big: 1e21, deep: { a: [1, null, { b: false }] } };
+    await owner.company.update({ where: { id: a.companyId }, data: { config, updatedAt: at } });
+
+    const req = () => ({ params: { source: "twilio" }, body: { companyId: a.companyId }, query: {}, auth: auth() });
+    // The other writer holds the row with an uncommitted change that keeps updatedAt equal. The route
+    // reads the old row, waits on the lock, and must see the new config when it is released.
+    const waiting = async () => {
+      const [{ n }] = await owner.$queryRaw<Array<{ n: number }>>`
+        SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query ILIKE 'UPDATE%companies%'`;
+      return n > 0;
+    };
+    let route: ReturnType<typeof call> | undefined;
+    await owner.$transaction(async (tx) => {
+      await tx.company.update({ where: { id: a.companyId }, data: { config: { ...config, niche: "other" }, updatedAt: at } });
+      route = call("post", "/intake-sources/:source", req());
+      await vi.waitFor(async () => expect(await waiting()).toBe(true), { timeout: 5_000, interval: 25 });
+    }, { timeout: 10_000 });
+    expect((await route!).status).toBe(409);
+    expect(((await owner.company.findUniqueOrThrow({ where: { id: a.companyId } })).config as any).niche).toBe("other");
+
+    // Undisturbed, the same config compares equal and updatedAt moves past the row that was read.
+    expect((await call("post", "/intake-sources/:source", req())).status).toBe(201);
+    const after = await owner.company.findUniqueOrThrow({ where: { id: a.companyId } });
+    expect(after.updatedAt.getTime()).toBeGreaterThan(at.getTime());
+    expect(after.config).toMatchObject({ ...config, niche: "other" });
+    // Even when the row carries a time ahead of this server's clock.
+    const ahead = new Date(Date.now() + 60_000);
+    await owner.company.update({ where: { id: a.companyId }, data: { updatedAt: ahead } });
+    expect((await call("post", "/intake-sources/:source", req())).status).toBe(201);
+    expect((await owner.company.findUniqueOrThrow({ where: { id: a.companyId } })).updatedAt.getTime()).toBe(ahead.getTime() + 1);
+    await owner.company.update({ where: { id: a.companyId }, data: { updatedAt: new Date() } });
+  });
+
+  it("OTO-09 b: a provider credential is stored sealed, survives a grant, and is revoked", async () => {
+    const credential = "whsec_" + "s".repeat(32);
+    const set = await call("post", "/provider-signatures/:provider", { params: { provider: "stripe" }, body: { companyId: a.companyId, credential }, query: {}, auth: auth() });
+    expect(set.status).toBe(201);
+    expect((await call("post", "/intake-sources/:source", { params: { source: "github" }, body: { companyId: a.companyId }, query: {}, auth: auth() })).status).toBe(201);
+    const row = await owner.company.findUniqueOrThrow({ where: { id: a.companyId } });
+    expect(JSON.stringify(row.config)).not.toContain(credential);
+    const { decryptForTenant } = await import("../../../lib/encryption");
+    expect(decryptForTenant((row.config as any).providerSignatures.stripe.sealed, a.tenantId, `${a.tenantId}|${a.companyId}|webhook-provider-signature|stripe`)).toBe(credential);
+    const cross = await call("post", "/provider-signatures/:provider", { params: { provider: "stripe" }, body: { companyId: b.companyId, credential }, query: {}, auth: auth() });
+    expect(cross.status).toBe(404);
+    const revoked = await call("post", "/provider-signatures/:provider/revoke", { params: { provider: "stripe" }, body: { companyId: a.companyId }, query: {}, auth: auth() });
+    expect(revoked.body).toEqual({ provider: "stripe", revoked: true });
+    expect(((await owner.company.findUniqueOrThrow({ where: { id: a.companyId } })).config as any).providerSignatures.stripe.sealed).toBeUndefined();
+    const audit = await owner.activityLog.findMany({ where: { tenantId: a.tenantId, action: { startsWith: "webhook.provider_signature." } } });
+    expect(audit).toHaveLength(2);
+    expect(JSON.stringify(audit)).not.toContain(credential);
+  });
+
   it("revoke drops the secret and lists no secret", async () => {
     const before = await owner.company.findUniqueOrThrow({ where: { id: a.companyId } });
     const secret = intake.activeSourceSecret(before.config, "github")!;

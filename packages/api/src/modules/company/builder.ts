@@ -14,6 +14,7 @@ import { PRIMITIVES, PLAN_LIMITS } from "@ai-company-os/core";
 import { assertCompanyCapacity } from "./company-capacity";
 import { assertAgentBatchCapacity } from "./agent-capacity";
 import { seedCreatorAsOwner } from "./owner-seed";
+import { companyCreateConfig } from "./create-config";
 import { filterAgentTools } from "../agent/tool-policy";
 import { getEffectivePlan } from "../billing/entitlement-ledger.service";
 import { chatCompletion, type ChatMessage } from "../../services/ai-client";
@@ -563,7 +564,7 @@ async function createFromPreview(
         description: spec.description,
         primitives: spec.primitives as any,
         status: "ACTIVE",
-        config: spec.config as any,
+        config: companyCreateConfig(spec.config) as any,
       },
     });
     await seedCreatorAsOwner(tx, { tenantId: session.tenantId, companyId: created.id, userId });
