@@ -99,6 +99,8 @@ describe("service egress rules", () => {
       ["https://api.openai.com.evil.example/v1/chat", "POST"],
       ["https://api.openai.com/v1/..%2Fadmin", "POST"],
       ["https://api.openai.com/v1/%2e%2e/admin", "POST"],
+      ["https://api.stripe.com/v1/charges/../customers", "POST"],
+      ["https://api.stripe.com/v1/./customers", "POST"],
       ["https://api.openai.com/v1\\..\\admin", "POST"],
       ["https://api.tavily.com/search", "GET"],
       ["https://api.github.com/users/x", "GET"],
