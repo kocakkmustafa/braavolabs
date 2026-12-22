@@ -17,6 +17,8 @@ import { parseJobBudget } from "../run/job-budget";
 import { assertPlaybookEdit, playbookReplayBudget } from "../templates/playbook";
 import type { Prisma } from "@prisma/client";
 import { env } from "../../config/env";
+import { digestRouter } from "../digest/digest-router";
+import { assertDigestSchedule } from "../digest/digest-schedule";
 import { logger } from "../../lib/logger";
 import { getTenantAIConfig, chatCompletion, type AIProviderType, type ChatMessage } from "../../services/ai-client";
 // D-013: the NL pipeline builder is a single-completion surface — it must
@@ -723,6 +725,9 @@ pipelineRouter.get("/:id", async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
+// PATCH /api/v1/pipelines/:id/digest — SOH-09 b: mark a digest and set its ceiling (ADMIN+, own auth marker).
+pipelineRouter.use(digestRouter);
+
 // PATCH /api/v1/pipelines/:id/budget — AJS-03: the authorized source of the
 // optional project monthly budget (Pipeline.config.monthlyBudgetUsd). ADMIN+
 // (billing:budget, same bar as the company and tenant budgets), company
@@ -782,6 +787,11 @@ pipelineRouter.patch("/:id", async (req, res, next) => {
     const patchData = updatePipelineSchema.parse(req.body);
     assertNoReservedStepNames(patchData.steps); // BRA-111b
     assertPlaybookEdit(pipeline.config, patchData); // EK1-08: a playbook stays MANUAL and frozen
+
+    // SOH-09 b: a digest cannot be moved to a schedule that fires more often than a digest may run.
+    if (patchData.trigger !== undefined || patchData.schedule !== undefined) {
+      assertDigestSchedule({ config: pipeline.config, trigger: patchData.trigger ?? pipeline.trigger, schedule: patchData.schedule ?? pipeline.schedule });
+    }
 
     // D4 — revision history. When the patch changes `steps`, snapshot the
     // PREVIOUS steps into activity_log so the edit is reversible. No new table:

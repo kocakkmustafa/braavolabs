@@ -85,7 +85,8 @@ refused once a ceiling is set.
 `assertDigestSchedule` refuses (400 `digest_schedule_too_frequent`) a digest
 whose cron does not resolve to exactly one time of day, or never fires. Days,
 months and weekdays are free. Two times a day are refused even 22 h apart
-(`0 0,23 * * *`): the next day's first fire follows an hour later.
+(`0 0,23 * * *`): the next day's first fire follows an hour later. Called by
+the setter and by `PATCH /pipelines/:id` when it changes trigger or schedule.
 
 ## Setter (`digest-router.ts`)
 
@@ -114,10 +115,9 @@ A notice never blocks or fails the tick.
    still consume it; the spend store's holds remain the final gate per call.
 3. A run delayed in the queue past the next day's slot minus 22 h makes that
    slot skip (`digest_frequency`); the next day fires normally.
-4. **Not wired yet:** `pipeline/router.ts` was held by EKP-08 c. The setter is
-   not mounted, and `PATCH /pipelines/:id` does not call `assertDigestSchedule`,
-   so a marked digest can still be moved to a faster cron; its extra fires are
-   skipped by admission.
+4. `PATCH /pipelines/:id` checks the schedule against an unlocked read. A
+   digest marked in the same instant can keep a faster cron; its extra fires
+   are skipped by admission.
 5. The derived job budget of an admitted digest is not written to
    `activity_log` (it is on the run row); skips are.
 6. The phone UI for the setter is not built.

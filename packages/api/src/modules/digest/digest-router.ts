@@ -1,5 +1,5 @@
 // SOH-09 b: the authorized way to mark a pipeline as a digest and set its
-// ceiling. To be mounted inside the pipelines router; the route carries its own auth marker.
+// ceiling. Mounted inside the pipelines router; the route carries its own auth marker.
 //
 // PATCH /pipelines/:id/digest { enabled, maxCostUsd? } — ADMIN+ (billing:budget,
 // the bar of the other limits), member of the pipeline's company. Refuses a

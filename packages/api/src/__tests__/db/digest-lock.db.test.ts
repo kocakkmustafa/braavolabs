@@ -208,7 +208,7 @@ describe.skipIf(!hasTestDb)("SOH-09 b digest lock, ceiling and setter on Postgre
 
   it("only an admin member marks a digest, with a schedule it can keep, and the change is audited", async () => {
     const { env } = await import("../../config/env");
-    const { digestRouter } = await import("../../modules/digest/digest-router");
+    const { pipelineRouter } = await import("../../modules/pipeline/router");
     const { errorHandler } = await import("../../middleware/error");
     const s = await company("route", 1, { keep: 1 });
     const id = s.ids[0]!;
@@ -221,7 +221,7 @@ describe.skipIf(!hasTestDb)("SOH-09 b digest lock, ceiling and setter on Postgre
     const peer = await company("route-peer", 0);
     const admin = await user("ADMIN", s.tenantId, s.companyId);
     const app = express();
-    app.use(express.json(), digestRouter, errorHandler);
+    app.use(express.json(), pipelineRouter, errorHandler);
     const server = app.listen(0, "127.0.0.1");
     try {
       await once(server, "listening");
@@ -251,7 +251,18 @@ describe.skipIf(!hasTestDb)("SOH-09 b digest lock, ceiling and setter on Postgre
       await db.pipeline.update({ where: { id }, data: { pipelineType: "SEQUENTIAL" } });
       expect(await patch(admin, { enabled: true, maxCostUsd: null })).toBe(200);
       expect(await config()).toEqual({ keep: 1, digest: true });
+      // The ordinary edit cannot move a digest to a faster schedule; other edits and an allowed schedule pass.
+      const edit = async (body: unknown) => (await fetch(url + id, {
+        method: "PATCH", headers: { Authorization: admin, "Content-Type": "application/json" }, body: JSON.stringify(body) })).status;
+      const schedule = async () => (await db.pipeline.findUnique({ where: { id } }))?.schedule;
+      expect(await edit({ schedule: "*/5 * * * *" })).toBe(400);
+      expect(await edit({ trigger: "SCHEDULED", schedule: "0 8,20 * * *" })).toBe(400);
+      expect(await schedule()).toBe("0 8 * * *");
+      expect(await edit({ name: "renamed" })).toBe(200);
+      expect(await edit({ schedule: "30 7 * * 1-5" })).toBe(200);
+      expect(await schedule()).toBe("30 7 * * 1-5");
       expect(await patch(admin, { enabled: false })).toBe(200);
+      expect(await edit({ schedule: "*/5 * * * *" })).toBe(200); // no longer a digest
       expect(await config()).toEqual({ keep: 1 });
       expect((await db.activityLog.findMany({ where: { tenantId: s.tenantId, action: "pipeline.digest.update" }, orderBy: { createdAt: "asc" } })).map(r => r.details))
         .toEqual([{ enabled: true, maxCostUsd: 0.5 }, { enabled: true, maxCostUsd: 0.5 }, { enabled: true, maxCostUsd: null }, { enabled: false, maxCostUsd: null }]);
