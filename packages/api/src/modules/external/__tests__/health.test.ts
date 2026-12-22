@@ -67,7 +67,10 @@ describe("lateThreshold", () => {
       expect(lateThreshold(60, { EXTERNAL_HEALTH_LATE_AFTER_SEC: "3600" }, v)).toEqual({ seconds: 3600, source: "env" });
     }
     // Still never shorter than two poll intervals.
-    expect(lateThreshold(3600, {}, 600)).toEqual({ seconds: 7200, source: "connection" });
+    expect(lateThreshold(3600, {}, 600)).toEqual({ seconds: 7200, source: "poll_floor" });
+    expect(lateThreshold(3600, {}, 7200)).toEqual({ seconds: 7200, source: "connection" });
+    expect(lateThreshold(3600, { EXTERNAL_HEALTH_LATE_AFTER_SEC: "600" })).toEqual({ seconds: 7200, source: "poll_floor" });
+    expect(lateThreshold(3600, {}).source).toBe("server_default");
   });
   it("is never shorter than two poll intervals", () => {
     expect(lateThreshold(3600, { EXTERNAL_HEALTH_LATE_AFTER_SEC: "600" }).seconds).toBe(7200);
