@@ -96,7 +96,8 @@ itself: its input has one more part, `review`, built by the server
 - **The text may be private.** It is in the grant's stored review, in the answer
   to the one phone and in the `201` answer to the host that asked (its user sees
   it before the phone's yes). It is not in a push, list, log or `activity_log`.
-  `GET /runs/:id` gives only the app and the kind of action. It stays in the
+  `GET /runs/:id` gives only the app and the kind of action, and such a step
+  cannot be rerun by itself (`409`), because a rerun would hand it to a model. It stays in the
   step's input and in the grant's row as long as those rows are kept.
 - `X-Braavo-Shows` is the phone app's own word: it keeps an old app from
   approving blindly, it does not prove what a changed app draws.

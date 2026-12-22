@@ -49,7 +49,7 @@ export const effectInputSchema = z.strictObject({
   .refine(i => (i.op === "click" || i.op === "scroll") ? i.x !== null && i.y !== null : i.x === null && i.y === null);
 export type EffectInput = z.infer<typeof effectInputSchema>;
 
-const isEffect = (input: unknown) => typeof input === "object" && input !== null && !Array.isArray(input) &&
+export const isEffect = (input: unknown) => typeof input === "object" && input !== null && !Array.isArray(input) &&
   (input as { kind?: unknown }).kind === kind;
 
 // A click has its own review: the phone shows its picture and point. A text,
