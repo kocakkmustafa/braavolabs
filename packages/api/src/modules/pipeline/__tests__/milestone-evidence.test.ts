@@ -10,12 +10,15 @@ vi.mock("../../../lib/db", () => ({
 }));
 
 import {
+  LATE_PIN,
   MAX_EVIDENCE_MS,
   MILESTONE_DIR,
+  hierarchicalMilestoneRefusal,
   isMilestoneStep,
   milestoneKey,
   milestoneOutputSha256,
   milestonePlanSha256,
+  pinMilestonePlan,
   requireMilestoneEvidence,
   type MilestoneGateDeps,
   type MilestoneRow,
@@ -58,7 +61,11 @@ const good = {
 };
 const row: MilestoneRow = { status: "COMPLETED", output, completedAt, agentId: "agent1", completedOutputs: [output] };
 
-function deps(records: Record<number, unknown>, rows: Record<number, MilestoneRow | null> = { 0: row, 2: row }, pin: string | null = null) {
+const planHash = (plan: Array<{ order?: number }>) =>
+  milestonePlanSha256(plan.map((s, i) => ({ s, order: s.order ?? i })).sort((a, b) => a.order - b.order).map((x) => x.s));
+
+/** `pin`: the hash the run start stored; null = this run was never pinned. */
+function deps(records: Record<number, unknown>, rows: Record<number, MilestoneRow | null> = { 0: row, 2: row }, pin: string | null = planHash(steps)) {
   const paths: string[] = [];
   const d: MilestoneGateDeps = {
     latestRow: async (_run, index) => rows[index] ?? null,
@@ -162,8 +169,8 @@ describe("AJS-09 milestone evidence gate", () => {
 
   it("orders like the runner: a missing order falls back to the array index", async () => {
     const legacy = [{ name: "a", config: { milestone: true } }, { name: "b" }];
-    expect((await requireMilestoneEvidence(input({ steps: legacy, stepName: "b" }), deps({}).d, ON)).proceed).toBe(false);
-    expect((await requireMilestoneEvidence(input({ steps: legacy, stepName: "b" }), deps({ 0: good }).d, ON)).proceed).toBe(true);
+    expect((await requireMilestoneEvidence(input({ steps: legacy, stepName: "b" }), deps({}, undefined, planHash(legacy)).d, ON)).proceed).toBe(false);
+    expect((await requireMilestoneEvidence(input({ steps: legacy, stepName: "b" }), deps({ 0: good }, undefined, planHash(legacy)).d, ON)).proceed).toBe(true);
   });
 });
 
@@ -171,18 +178,20 @@ describe("AJS-09 run plan pin and result set", () => {
   it("an edited plan (milestone removed) keeps later stages closed for the pinned run", async () => {
     const pinned = milestonePlanSha256([...steps].sort((a, b) => a.order - b.order));
     const edited = steps.map((s) => (s.name === "plan" ? { ...s, config: { milestone: false } } : s));
-    // the first gated check pins the plan as it stood
     const { d } = deps({ 0: good }, undefined, pinned);
     expect(await requireMilestoneEvidence(input(), d, ON)).toEqual({ proceed: true });
     const r = await requireMilestoneEvidence(input({ steps: edited }), d, ON);
     expect(r).toEqual({ proceed: false, message: expect.stringContaining("changed while the run") });
   });
 
-  it("pins with the current plan on the first check and fails closed when the pin cannot be read", async () => {
+  it("a step only compares: it never creates the pin, and is refused when there is none or it cannot be read", async () => {
     const { d } = deps({ 0: good });
     const spy = vi.spyOn(d, "pinnedPlan");
     expect((await requireMilestoneEvidence(input(), d, ON)).proceed).toBe(true);
-    expect(spy).toHaveBeenCalledWith("run1", "tenant", milestonePlanSha256([...steps].sort((a, b) => a.order - b.order)));
+    expect(spy).toHaveBeenCalledWith("run1", "tenant", null);
+    expect(await requireMilestoneEvidence(input(), deps({ 0: good }, undefined, null).d, ON)).toEqual({
+      proceed: false, message: expect.stringContaining("started before its milestones"),
+    });
     d.pinnedPlan = async () => {
       throw new Error("db down");
     };
@@ -211,10 +220,46 @@ describe("AJS-09 plans without milestones", () => {
       { name: "a", agentRole: "x", order: 0 },
       { name: "b", agentRole: "y", order: 1 },
     ];
-    const { d } = deps({});
+    const { d } = deps({}, undefined, null);
     const spy = vi.spyOn(d, "pinnedPlan");
     expect(await requireMilestoneEvidence(input({ steps: plain, stepName: "b" }), d, ON)).toEqual({ proceed: true });
     expect(spy).toHaveBeenCalledWith("run1", "tenant", null);
+  });
+});
+
+describe("AJS-09 b pin at run start, late pin, hierarchical refusal", () => {
+  const run = { runId: "run1", tenantId: "tenant" };
+  const plain = [{ name: "a", order: 0 }];
+
+  it("run start pins the same hash the step gate compares; OFF touches nothing", async () => {
+    const pinnedPlan = vi.fn(async (_r: string, _t: string, c: string | null) => c);
+    expect(await pinMilestonePlan({ ...run, steps }, { pinnedPlan }, ON)).toEqual({ proceed: true });
+    expect(pinnedPlan).toHaveBeenCalledWith("run1", "tenant", milestonePlanSha256([...steps].sort((a, b) => a.order - b.order)));
+    pinnedPlan.mockClear();
+    expect(await pinMilestonePlan({ ...run, steps }, { pinnedPlan }, {} as NodeJS.ProcessEnv)).toEqual({ proceed: true });
+    expect(await hierarchicalMilestoneRefusal({ ...run, steps }, { pinnedPlan }, {} as NodeJS.ProcessEnv)).toBeNull();
+    expect(pinnedPlan).not.toHaveBeenCalled();
+  });
+
+  it("a late pin is refused at run start and at the step gate, even with matching evidence", async () => {
+    const { d } = deps({ 0: good }, undefined, LATE_PIN);
+    expect(await pinMilestonePlan({ ...run, steps }, d, ON)).toEqual({ proceed: false, message: expect.stringContaining("started before its milestones") });
+    expect(await requireMilestoneEvidence(input(), d, ON)).toEqual({ proceed: false, message: expect.stringContaining("started before its milestones") });
+  });
+
+  it("run start refuses an unreadable plan; an unreadable pin throws, so the queue retries instead of failing the run", async () => {
+    expect((await pinMilestonePlan({ ...run, steps: null }, deps({}).d, ON)).proceed).toBe(false);
+    const broken = { pinnedPlan: async () => { throw new Error("db down"); } };
+    await expect(pinMilestonePlan({ ...run, steps }, broken, ON)).rejects.toThrow("db down");
+    await expect(hierarchicalMilestoneRefusal({ ...run, steps: plain }, broken, ON)).rejects.toThrow("db down");
+  });
+
+  it("hierarchical: refused with a milestone, with a pin, or with unreadable steps; allowed otherwise", async () => {
+    const { d } = deps({}, undefined, null);
+    expect(await hierarchicalMilestoneRefusal({ ...run, steps }, d, ON)).toContain("hierarchical");
+    expect(await hierarchicalMilestoneRefusal({ ...run, steps: "x" }, d, ON)).toContain("could not read");
+    expect(await hierarchicalMilestoneRefusal({ ...run, steps: plain }, deps({}, undefined, "a".repeat(64)).d, ON)).toContain("changed while the run");
+    for (const ok of [plain, [], null]) expect(await hierarchicalMilestoneRefusal({ ...run, steps: ok }, d, ON)).toBeNull();
   });
 });
 
@@ -262,7 +307,7 @@ describe("AJS-09 verifier script", () => {
     expect(file).toBe(`${milestoneKey("tenant", "company", "run1", 0)}.json`);
     const d: MilestoneGateDeps = {
       latestRow: async () => row,
-      pinnedPlan: async (_r, _t, c) => c,
+      pinnedPlan: async () => planHash(steps),
       read: (p) => readFile(p.replace(MILESTONE_DIR, out), "utf8"),
       now: () => now + 1000,
     };

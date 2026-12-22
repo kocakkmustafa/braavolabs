@@ -18,6 +18,8 @@ import {
 import { isWorkerEnabled, resolveRunWorkerConcurrency, resolveWorkerDrainTimeoutMs } from "../../lib/worker-config";
 import { executeStep, checkGovernance, planResume, type StepDef, type StepExecutionResult } from "./executor";
 import { pausedStepsCostSeed } from "./approval-resume";
+import { pinMilestonePlan } from "./milestone-evidence";
+import { checkScopeLatchForPipeline } from "../governance/scope-stop";
 import { netOfCounted, readRunCostSeed, startOfPassUsd } from "./step-cost";
 import { publishRunEvent } from "../../lib/runEvents";
 import { isJobStateDualWriteEnabled } from "../run/transition";
@@ -429,6 +431,28 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
         details: { stepCount: allSteps.length, max: MAX_STEPS_PER_RUN },
       },
     });
+    runFailedCounter.add(1, { runId });
+    return;
+  }
+
+  // AJS-09 b (MILESTONE_EVIDENCE_GATE, default OFF): pin the plan this job is about to run before any step starts.
+  // An unreadable pin throws: no step of this job ran, so the queue retries it. The last attempt fails the run instead
+  // of leaving it RUNNING with nobody to pick it up.
+  const pin = await pinMilestonePlan({ runId, tenantId, steps: run.pipeline.steps }).catch((err) => {
+    if ((job.attemptsMade ?? 0) + 1 < (job.opts?.attempts ?? 1)) throw err;
+    logger.error({ runId, err }, "milestone plan pin unreadable on the last attempt; run refused");
+    return { proceed: false as const, message: "Milestone check could not read this run's plan; nothing was run." };
+  });
+  if (!pin.proceed) {
+    const spentUsd = Number(run.costUsd ?? 0);
+    if (!(await writeLifecycle(runId, tenantId, "FAILED", { error: pin.message, completedAt: new Date() }, { onlyIfStatus: ["RUNNING"] }))) return;
+    await prisma.activityLog.create({
+      data: {
+        tenantId, actor: "system", action: "run.milestone_plan_refused", resource: "run", resourceId: runId,
+        details: { reason: pin.message },
+      },
+    });
+    await publishRunEvent(runId, { type: "RUN_FAILED", error: pin.message, costUsd: spentUsd });
     runFailedCounter.add(1, { runId });
     return;
   }
@@ -1173,6 +1197,7 @@ export type TickSkipReason =
   | "quota_exhausted"
   | "waiting_approval"
   | "overlap"
+  | "scope_stop"
   | DigestSkipReason;
 
 /**
@@ -1183,7 +1208,8 @@ export type TickSkipReason =
  * one row per (pipelineId, slot); every other reason -> coarse key
  * (pipelineId, reason) with a 1h TTL, so a persistent skip cause (paused
  * company, exhausted quota) writes at most 1 row/hour/reason instead of one per
- * tick. dedup_unavailable skips dedup (Redis is the thing that is down). A
+ * tick. dedup_unavailable skips dedup (Redis is the thing that is down), and so
+ * does scope_stop: every tick a safety stop refused is on record with its latch. A
  * failing/slow dedup key fails OPEN for the log only (the row is written anyway).
  */
 async function logTickSkip(
@@ -1200,7 +1226,7 @@ async function logTickSkip(
     if (reason === "duplicate_tick" && dedupSlotMs !== null) {
       dedupKey = `pipeline:tick-skip:${pipelineId}:${dedupSlotMs}`;
       dedupTtl = TICK_SLOT_TTL_SECONDS;
-    } else if (reason !== "dedup_unavailable" && reason !== "duplicate_tick") {
+    } else if (reason !== "dedup_unavailable" && reason !== "duplicate_tick" && reason !== "scope_stop") {
       dedupKey = `pipeline:tick-skip:${pipelineId}:${reason}`;
     }
     if (dedupKey !== null) {
@@ -1428,6 +1454,14 @@ export async function processScheduledTick(
   }
 
   const scope = { tenantId: pipeline.company.tenantId, companyId: pipeline.companyId, pipelineId };
+  // ONY-05 b (GOVERNANCE_SCOPE_STOP, default OFF): under a global Stop or a lock on an agent this pipeline can reach,
+  // no run is created: it would only be refused, burn quota and count toward the scheduled-failure pause.
+  const stop = await checkScopeLatchForPipeline(pipelineId, scope.tenantId);
+  if (!stop.allowed) {
+    logger.info({ pipelineId, latchId: stop.latch?.id, slotMs }, "Scheduled tick skipped — global stop or agent lock");
+    await logTickSkip(scope.tenantId, pipelineId, "scope_stop", { slotMs, latchId: stop.latch?.id ?? null, stopReason: stop.reason });
+    return;
+  }
   // SOH-09: a digest pipeline's frequency and cost are bound to the shared
   // limit before the schedule lock, quota or run. It reads in its own
   // tenant-bound transaction (spend holds are tenant-only) and never holds a

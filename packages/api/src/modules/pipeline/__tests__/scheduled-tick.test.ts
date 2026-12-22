@@ -53,6 +53,11 @@ const redisMock = vi.hoisted(() => ({ set: vi.fn() }));
 vi.mock("../../../lib/redis", () => ({ redis: redisMock }));
 vi.mock("../../../config/env", () => ({ env: { SCHEDULER_TZ: "UTC" } }));
 
+const stopCheck = vi.hoisted(() => vi.fn());
+vi.mock("../../governance/scope-stop", async (original) => ({
+  ...await original<typeof import("../../governance/scope-stop")>(), checkScopeLatchForPipeline: stopCheck,
+}));
+
 import { logger } from "../../../lib/logger";
 import { createWorker } from "../../../lib/queue";
 import { initPipelineRunner, processScheduledTick, getTickDedupErrorCount } from "../runner";
@@ -83,6 +88,7 @@ beforeEach(() => {
     store.set(k, v);
     return "OK";
   });
+  stopCheck.mockResolvedValue({ allowed: true });
   runQueueMock.add.mockResolvedValue({ id: "job-1" });
   prismaMock.pipeline.update.mockResolvedValue({});
   prismaMock.activityLog.create.mockResolvedValue({});
@@ -138,6 +144,22 @@ describe("processScheduledTick — fire-time guards (G3)", () => {
     await processScheduledTick(makeJob());
     expect(prismaMock.run.create).not.toHaveBeenCalled();
     expect(slotKeyCalls()).toHaveLength(1);
+  });
+});
+
+describe("processScheduledTick — global Stop or agent lock (ONY-05 b)", () => {
+  it("creates no run, burns no quota and logs the skip with the latch", async () => {
+    prismaMock.pipeline.findUnique.mockResolvedValue(activePipeline);
+    stopCheck.mockResolvedValue({ allowed: false, reason: "Global stop is engaged (company)", latch: { id: "latch-1" } });
+    await processScheduledTick(makeJob());
+    expect(stopCheck).toHaveBeenCalledWith("pipe-1", "tenant-1");
+    expect(claimQuotaMock).not.toHaveBeenCalled();
+    expect(prismaMock.run.create).not.toHaveBeenCalled();
+    expect(prismaMock.activityLog.create.mock.calls.at(-1)![0].data).toMatchObject({
+      action: "pipeline.schedule.skip", details: { reason: "scope_stop", latchId: "latch-1" },
+    });
+    // No hourly dedup: every refused tick is on record.
+    expect(redisMock.set.mock.calls.filter((c) => String(c[0]).startsWith("pipeline:tick-skip:"))).toEqual([]);
   });
 });
 
