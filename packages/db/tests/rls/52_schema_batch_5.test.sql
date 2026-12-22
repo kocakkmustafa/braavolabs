@@ -6,7 +6,7 @@
 BEGIN;
 \ir _helpers.sql
 \ir _fixtures.sql
-SELECT plan(139);
+SELECT plan(161);
 -- One data-changing statement as the runtime role; answers the number of rows.
 CREATE FUNCTION pg_temp.n(tenant text, sql text) RETURNS text LANGUAGE sql AS $f$
   SELECT pg_temp.q(tenant, 'legacy', 'with x as (' || sql || ' returning 1) select count(*)::text from x') $f$;
@@ -264,10 +264,49 @@ SELECT is((SELECT (revoked_at IS NOT NULL)::text || (sender_sealed IS NULL)::tex
 SELECT is(pg_temp.n('rls-ta', $q$update webhook_sender_grants set revoked_at = null, revoked_by = null, sender_sealed = 'x' where sender_hash = repeat('a', 64)$q$), 'ERR:P0001', 'sender: for good');
 SELECT is(pg_temp.n('rls-ta', 'delete from webhook_sender_grants'), 'ERR:P0001', 'sender: the record stays with its pipeline');
 
+-- ---- OTO-06: a work session of one schedule ----
+UPDATE companies SET status = 'ACTIVE';
+INSERT INTO pipelines (id, company_id, name, trigger, updated_at) VALUES
+  ('rls-pl-s', 'rls-co-a', 'S', 'SCHEDULED', now()), ('rls-pl-s2', 'rls-co-a', 'S2', 'SCHEDULED', now()), ('rls-pl-sb', 'rls-co-b', 'SB', 'SCHEDULED', now());
+CREATE FUNCTION pg_temp.sess(n text, pipe text, usr text DEFAULT 'rls-u-a') RETURNS text LANGUAGE sql AS $f$
+  SELECT pg_temp.n('rls-ta', format($q$insert into work_sessions (id, tenant_id, company_id, owner_id, schedule_pipeline_id) values (%L, 'rls-ta', 'rls-co-a', %L, %L)$q$,
+    '00000000-0000-4000-8000-0000000000' || n, usr, pipe)) $f$;
+CREATE FUNCTION pg_temp.join_run(id text, sess text, pipe text, trig text, usr text DEFAULT 'rls-u-a') RETURNS text LANGUAGE plpgsql AS $f$
+DECLARE r text;
+BEGIN
+  PERFORM set_config('app.work_session', '00000000-0000-4000-8000-0000000000' || sess, true);
+  r := pg_temp.n('rls-ta', format($q$insert into runs (id, pipeline_id, tenant_id, workspace_id, owner_user_id, trigger, updated_at) values (%L, %L, 'rls-ta', 'rls-co-a', %L, %L, now())$q$, id, pipe, usr, trig));
+  PERFORM set_config('app.work_session', '', true);
+  RETURN r || ':' || (SELECT count(*) FROM work_session_runs WHERE run_id = id);
+END $f$;
+SELECT is(pg_temp.sess('d0', NULL), '1', 'schedule: an interactive session opens as before');
+SELECT is(pg_temp.sess('d1', 'rls-pl-a'), 'ERR:P0001', 'schedule: a pipeline without a schedule has no session');
+SELECT is(pg_temp.sess('d1', 'rls-pl-sb'), 'ERR:P0001', 'schedule: nor has another tenant''s');
+SELECT is(pg_temp.sess('d1', 'rls-pl-s', 'rls-u-a2'), 'ERR:P0001', 'schedule: not for somebody outside the company');
+SELECT is(pg_temp.sess('d1', 'rls-pl-s'), '1', 'schedule: opened for a member');
+SELECT is(pg_temp.sess('d2', 'rls-pl-s'), 'ERR:23505', 'schedule: one open session');
+SELECT is(pg_temp.sess('d2', 'rls-pl-s2'), '1', 'schedule: another schedule has its own');
+SELECT is(pg_temp.join_run('rls-ru-s1', 'd1', 'rls-pl-s', 'scheduled'), '1:1', 'schedule: its run joins');
+SELECT is(pg_temp.join_run('rls-ru-s2', 'd1', 'rls-pl-s', 'manual'), 'ERR:P0001:0', 'schedule: a manual run does not');
+SELECT is(pg_temp.join_run('rls-ru-s2', 'd0', 'rls-pl-s', 'scheduled'), 'ERR:P0001:0', 'schedule: and a scheduled run not an interactive session');
+SELECT is(pg_temp.join_run('rls-ru-s2', 'd2', 'rls-pl-s', 'scheduled'), 'ERR:P0001:0', 'schedule: nor the session of another schedule');
+SELECT is(pg_temp.join_run('rls-ru-s2', 'd1', 'rls-pl-s', 'scheduled', 'rls-u-a2'), 'ERR:P0001:0', 'schedule: nor for another person');
+SELECT is(pg_temp.join_run('rls-ru-m1', 'd0', 'rls-pl-a', 'manual'), '1:1', 'schedule: a manual run joins an interactive session as before');
+UPDATE pipelines SET trigger = 'MANUAL' WHERE id = 'rls-pl-s2';
+SELECT is(pg_temp.join_run('rls-ru-s2', 'd2', 'rls-pl-s2', 'scheduled'), 'ERR:P0001:0', 'schedule: nothing joins once the schedule is off');
+SELECT is(pg_temp.n('rls-ta', $q$update work_sessions set schedule_pipeline_id = null, revision = revision + 1 where schedule_pipeline_id = 'rls-pl-s'$q$), 'ERR:P0001', 'schedule: a session never changes its schedule');
+SELECT is(pg_temp.n('rls-ta', $q$update work_sessions set closed = true, revision = revision + 1 where schedule_pipeline_id = 'rls-pl-s'$q$), '1', 'schedule: closed');
+SELECT is(pg_temp.join_run('rls-ru-s2', 'd1', 'rls-pl-s', 'scheduled'), 'ERR:P0001:0', 'schedule: a closed session takes no run');
+SELECT is(pg_temp.sess('d3', 'rls-pl-s'), '1', 'schedule: a new one may follow');
+SELECT is(pg_temp.n('rls-ta', $q$delete from work_sessions where schedule_pipeline_id = 'rls-pl-s'$q$), 'ERR:P0001', 'schedule: a session is not deleted by hand');
+SELECT is(pg_temp.n('rls-ta', $q$delete from pipelines where id = 'rls-pl-s'$q$), '1', 'schedule: the pipeline can be deleted with sessions and runs');
+SELECT is((SELECT count(*)::int FROM work_sessions WHERE schedule_pipeline_id = 'rls-pl-s') + (SELECT count(*)::int FROM work_session_runs WHERE run_id = 'rls-ru-s1'), 0, 'schedule: which takes them along');
+
 -- ---- Everything leaves with its owner ----
 DELETE FROM runs WHERE id = 'rls-ru-old';
 SELECT is((SELECT count(*)::int FROM run_cost_consents), 1, 'a removed run takes its price consent with it');
 DELETE FROM users WHERE id = 'rls-u-a';
+SELECT is((SELECT bool_and(closed AND owner_id IS NULL) FROM work_sessions), true, 'a removed person''s sessions close, a schedule''s too');
 SELECT is((SELECT count(*)::int FROM caller_model_grants), 0, 'a removed person takes the grants of the own installations along');
 SELECT is((SELECT count(*)::int FROM spend_session_holds WHERE user_id = 'rls-u-a'), 1, 'but not the record of what was spent');
 DELETE FROM pipelines WHERE id = 'rls-pl-a';

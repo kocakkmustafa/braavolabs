@@ -241,6 +241,35 @@ describe.skipIf(!hasTestDb)("run payer, target and counters under concurrency", 
     expect(await free(other)).toEqual(expect.any(String));
   });
 
+  it("binds a scheduled run to its own schedule's session, so that the owner's computer can take it", async () => {
+    const { joinWorkSession } = await import("../../lib/work-session");
+    const { reserveIn } = await import("../../modules/run/execution-assignment");
+    const { tenantId, companyId, pipelineId, userId } = await seed();
+    const actor = { tenantId, userId };
+    await db.companyMember.create({ data: { tenantId, companyId, userId, role: "OWNER" } });
+    await db.pipeline.update({ where: { id: pipelineId }, data: { trigger: "SCHEDULED" } });
+    const computerId = await computer(tenantId, userId);
+    const session = await bound(tenantId, tx => tx.workSession.create({ data: { tenantId, companyId, ownerId: userId, schedulePipelineId: pipelineId } }));
+    const create = (trigger: string) => bound(tenantId, async tx => {
+      await tx.$executeRaw`SELECT set_config('app.work_session', ${session.id}, true)`;
+      return tx.run.create({ data: { tenantId, workspaceId: companyId, ownerUserId: userId, pipelineId, trigger, status: "PENDING" } });
+    });
+    const run = await create("scheduled");
+    await db.run.update({ where: { id: run.id }, data: { status: "RUNNING" } });
+    const attempt = new Date();
+    const step = await db.runStep.create({ data: { runId: run.id, stepIndex: 0, name: "fixture", reasoning: "test", status: "RUNNING", startedAt: attempt } });
+    const { revision } = await db.workSession.findFirstOrThrow({ where: { tenantId, id: session.id } });
+    expect(await bound(tenantId, tx => reserveIn(tx, { ...actor, runId: run.id, stepId: step.id, attempt, sessionId: session.id, revision: Number(revision) },
+      { ...actor, computerId, connectionId: randomUUID() }))).toEqual(expect.any(String));
+    // A person's manual start cannot slip into the schedule's session, nor open a second one.
+    await expect(create("manual")).rejects.toThrow(/Invalid work session/);
+    await expect(bound(tenantId, async tx => {
+      await joinWorkSession(tx, actor, companyId, session.id);
+      return tx.run.create({ data: { tenantId, workspaceId: companyId, ownerUserId: userId, pipelineId, trigger: "manual", status: "PENDING" } });
+    })).rejects.toThrow();
+    await expect(bound(tenantId, tx => tx.workSession.create({ data: { tenantId, companyId, ownerId: userId, schedulePipelineId: pipelineId } }))).rejects.toThrow(/Unique constraint/);
+  });
+
   it.skipIf(!pairingUrl)("gives the pairing executor nothing of the new tables or run columns", async () => {
     const pairing = new PrismaClient({ datasources: { db: { url: pairingUrl } } });
     try {

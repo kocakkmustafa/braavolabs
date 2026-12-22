@@ -399,6 +399,12 @@ Steps:
      under its name and `IF NOT EXISTS` then skips the build, so drop it with
      `DROP INDEX CONCURRENTLY` before the retry. List such indexes with
      `SELECT indexrelid::regclass FROM pg_index WHERE NOT indisvalid;` (expected: none).
+     `migrate deploy` runs all files on one connection, so such a build inherits
+     the last `SET lock_timeout` / `statement_timeout` of the files before it
+     (measured: 3s and 30s): on a large table it can be cancelled after 30 s, and
+     a transaction older than 3 s can cancel it too. Rehearse its time on a copy
+     of the size of the live table; build it by hand with `CONCURRENTLY` under the
+     same name beforehand if it needs longer (`IF NOT EXISTS` then skips it).
 
 ## 7. Verification commands
 

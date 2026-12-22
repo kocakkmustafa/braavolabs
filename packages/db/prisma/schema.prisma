@@ -598,6 +598,7 @@ model ScheduleAttempt {
 model Pipeline {
   schedulePolicy SchedulePolicy?
   webhookSenderGrants WebhookSenderGrant[]
+  scheduleSessions WorkSession[]
   id          String   @id @default(cuid())
   companyId   String   @map("company_id")
   name        String
@@ -3041,6 +3042,9 @@ model WorkSession {
   ownerId   String?  @map("owner_id")
   closed    Boolean @default(false)
   revision  BigInt  @default(1)
+  // OTO-06: the schedule this session belongs to; NULL = interactive. One open session per schedule (SQL).
+  schedulePipelineId String?   @map("schedule_pipeline_id")
+  schedulePipeline   Pipeline? @relation(fields: [schedulePipelineId], references: [id], onDelete: Cascade, onUpdate: NoAction)
   company   Company @relation(fields: [companyId], references: [id], onDelete: Cascade, onUpdate: NoAction)
   owner     User?   @relation(fields: [ownerId], references: [id], onDelete: SetNull, onUpdate: NoAction)
   members   WorkSessionRun[]
