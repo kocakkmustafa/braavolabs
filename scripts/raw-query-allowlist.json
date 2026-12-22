@@ -98,8 +98,8 @@
   {
     "file": "packages/api/src/lib/paired-outbox.ts",
     "kind": "queryRaw",
-    "count": 5,
-    "reason": "Dedicated tenant-bound pairing transaction. Parameterized task attestation before INSERT and lock of its exact recipient and live dependencies. Read immutable review under lock and CAS the verified ES256 decision only."
+    "count": 6,
+    "reason": "Dedicated tenant-bound pairing transaction. Parameterized task attestation before INSERT and lock of its exact recipient and live dependencies. Read immutable review under lock and CAS the verified ES256 decision only. The sixth retires a delivery whose relay host was seen to end through the SECURITY DEFINER end_paired_delivery with bound values."
   },
   {
     "file": "packages/api/src/lib/member-activity.ts",

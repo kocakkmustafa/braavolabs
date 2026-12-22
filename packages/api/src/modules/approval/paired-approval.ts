@@ -164,7 +164,10 @@ export async function phoneDecision(req: Request, operation: "review" | "decide"
     const fields = { ...actor, sessionId: b.ownerSessionId, deviceId, keyId, runId: b.runId, approvalId, actionId: b.localActionId,
       actionHash: b.actionHash, nonce, expiresAtMs: b.expiresAt.getTime() };
     if (!signedApproval.signingInput({ ...fields, decision: "APPROVED" })) return null;
+    // AJS-08: the relay session the phone later compares with what it signs for
+    // a Stop. Sent only with the Stop record ON; the phone refuses unknown keys.
     const result = { fields, companyId: b.companyId, pipelineId: b.pipelineId, surface: b.surface,
+        ...(process.env.PAIRED_PHONE_STOP === "true" ? { relaySessionId: b.relaySessionId } : {}),
         action: { toolName: action.toolName, amountUsd: action.amountUsd, input: action.input } };
     if (Buffer.byteLength(JSON.stringify(result)) > 16384) return null;
     if (!choice) return result;
