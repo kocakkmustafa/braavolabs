@@ -48,6 +48,12 @@ export function spendStopScopeOfStepError(error: unknown): Scope | null {
   return spendStopScope(error.slice(SPEND_BLOCKED_PREFIX.length));
 }
 
+/** Extra fields of a STEP_FAILED event: the code and the limit when the step error is a limit refusal, otherwise none. */
+export function spendStopEventFields(error: unknown): { code: typeof SPEND_STOPPED; scope: Scope } | Record<never, never> {
+  const scope = spendStopScopeOfStepError(error);
+  return scope ? { code: SPEND_STOPPED, scope } : {};
+}
+
 type StepLike = { id?: string; status: string; error: string | null; stepIndex: number; createdAt?: Date | string | null };
 
 /** Run-level terminal error of a step run ("Step failed: <step error>") or a hierarchical run (bare). */

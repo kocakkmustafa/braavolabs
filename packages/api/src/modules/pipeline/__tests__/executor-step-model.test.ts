@@ -51,6 +51,8 @@ vi.mock("../step-approval", async (importOriginal) => {
 });
 vi.mock("../../run/handoff.trigger", () => ({ maybeOpenAutoHandoff: vi.fn() }));
 
+import { publishRunEvent } from "../../../lib/runEvents";
+import { SpendBlocked } from "../../../lib/provider-reservation";
 import { executeStep } from "../executor";
 
 const AGENT = {
@@ -211,5 +213,23 @@ describe("executor → RunStep.modelMode/modeDetail (BRA-P0-06a-2)", () => {
     expect(runAgentLoopMock).toHaveBeenCalledTimes(1);
     expect(d.modelMode).toBe("DIRECT");
     expect(d.modeDetail).toMatchObject({ requested: "COMPARE", fallback: "compare_requires_toolless_agent" });
+  });
+});
+
+describe("executor → STEP_FAILED event names a customer limit (MAL-04)", () => {
+  const failed = () => vi.mocked(publishRunEvent).mock.calls.map((c) => c[1]).filter((e) => e.type === "STEP_FAILED");
+  it.each(["tenant", "company", "project", "agent", "run", "job"] as const)("a call refused by the %s limit carries the code and the scope", async (scope) => {
+    runAgentLoopMock.mockRejectedValue(new SpendBlocked(scope));
+    expect((await executeStep("run-1", STEP_DEF, 0, {})).status).toBe("FAILED");
+    expect(failed()).toEqual([{ type: "STEP_FAILED", stepId: "rs-1", error: `Provider spend blocked: ${scope}`, code: "SPEND_STOPPED", scope }]);
+  });
+  it.each([
+    ["a refusal a raise would not lift", new SpendBlocked("platform")],
+    ["another failure", new Error("model exploded")],
+    ["free text that only mentions a limit", new Error("Provider spend blocked: company limit reached")],
+  ])("%s keeps the plain event", async (_name, error) => {
+    runAgentLoopMock.mockRejectedValue(error);
+    await executeStep("run-1", STEP_DEF, 0, {});
+    expect(failed()).toEqual([{ type: "STEP_FAILED", stepId: "rs-1", error: error.message }]);
   });
 });

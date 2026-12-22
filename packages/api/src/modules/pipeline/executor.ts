@@ -17,6 +17,7 @@ import { resolveTakeoverConfig } from "../../services/takeover-config";
 import type { AIClientConfig, ChatMessage } from "../../services/ai-client";
 import { maybeOpenAutoHandoff } from "../run/handoff.trigger";
 import { AppError } from "../../middleware/error";
+import { spendStopEventFields } from "../spend-cap/spend-stop";
 import { withSpan, toolCallCounter, stepDurationHistogram } from "../../lib/telemetry";
 import { listConnectorToolsForTenant, selectAgentConnectorTools } from "../marketplace/dynamic-tools";
 import type { ToolDefinition } from "../agent/registry";
@@ -1198,7 +1199,7 @@ export async function executeStep(
         );
     }
 
-    await publishRunEvent(runId, { type: "STEP_FAILED", stepId: runStep.id, error: errorMsg });
+    await publishRunEvent(runId, { type: "STEP_FAILED", stepId: runStep.id, error: errorMsg, ...spendStopEventFields(errorMsg) });
 
     // E3/T3 automatic handoff trigger (§2.3b — B3): ONLY a marked provider
     // chain-exhaustion with a trustworthy classification (FAILOVER, or a
