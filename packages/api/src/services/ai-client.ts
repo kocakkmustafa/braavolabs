@@ -1,4 +1,5 @@
 import { teamDispatch } from "./team-model-policy";
+import { assertMemberPayerConfig } from "../lib/member-key-scope";
 import { consumeSingleSend, markWire, type SingleSend } from "../lib/single-send";
 import { reportedModel } from "../lib/modelPricing";
 /**
@@ -1031,6 +1032,8 @@ export async function chatCompletion(
   maxTokens = 4096,
   options: ChatCompletionOptions = {},
 ): Promise<ChatCompletionResult> {
+  // EKP-03 c: inside a loop on a member's own key no other credential is dialed (no-op elsewhere).
+  assertMemberPayerConfig(config);
   // This transport has no all-in price guarantee. Only the offline path
   // enforces a local destination on every hop, even for CUSTOM endpoints.
   // MAL-01: a governed send carries a single-use token (one request, no retries).

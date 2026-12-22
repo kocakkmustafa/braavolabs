@@ -2,12 +2,13 @@
 // requested key owner. EKP-03 (Claude): the registration route derives the
 // membership from the session (registerOwnMemberProviderKey), and the run path
 // derives the whole binding from the run record (useRunOwnerProviderKey). Both
-// stay behind MEMBER_PROVIDER_KEYS (OFF); no paid dispatch is wired here.
+// stay behind MEMBER_PROVIDER_KEYS (OFF). Paid dispatch: member-key-route.ts.
 import type { Prisma } from "@prisma/client";
 import type { AuthPayload } from "../middleware/auth";
 import { z } from "zod";
 import { tenantTx } from "../lib/db";
 import { decryptForTenant, encryptForTenant } from "../lib/encryption";
+import { currentRunRequester } from "../lib/member-key-scope";
 import { currentTenantId } from "../lib/tenant-context";
 
 const id = z.string().min(1).max(256).regex(/^\S+$/);
@@ -160,14 +161,17 @@ export function useMemberProviderKey(
  * read from the database, never from the caller. The same locked selection
  * then rechecks everything, so a removed membership (its keys cascade away), a
  * changed owner, a stopped run, an inactive team or withdrawn consent refuses.
+ * `ownerUserId` only narrows: the owner the caller's spend approval was made for.
  */
 export function useRunOwnerProviderKey(
-  input: { tenantId: string; runId: string; provider: MemberProvider },
+  input: { tenantId: string; runId: string; provider: MemberProvider; ownerUserId?: string },
   handoff: (provider: MemberProvider, key: string) => undefined,
 ): Promise<void> {
   return guarded(async () => {
     if (!enabled()) throw new Error();
-    const { tenantId, runId, provider } = z.object({ tenantId: id, runId: id, provider: binding.shape.provider }).strict().parse(input);
+    const { tenantId, runId, provider, ownerUserId } = z.object({
+      tenantId: id, runId: id, provider: binding.shape.provider, ownerUserId: id.optional(),
+    }).strict().parse(input);
     if (tenantId !== currentTenantId()) throw new Error();
     await tenantTx(async tx => {
       const run = await tx.run.findFirst({
@@ -175,6 +179,8 @@ export function useRunOwnerProviderKey(
       });
       if (!run?.ownerUserId || !run.workspaceId) throw new Error();
       const owner = run.ownerUserId;
+      const requester = currentRunRequester();
+      if ((ownerUserId !== undefined && ownerUserId !== owner) || (requester !== undefined && requester !== owner)) throw new Error();
       const member = await tx.companyMember.findFirst({
         where: { tenantId, companyId: run.workspaceId, userId: owner },
         select: { id: true },
@@ -189,15 +195,21 @@ export function useRunOwnerProviderKey(
       // Read only once the run row is held FOR SHARE: a reassignment updates
       // that row and writes its log in one transaction, so every committed
       // one is visible here and none can commit until this one ends.
-      const ownerAssignedByOwner = async () => {
+      const ownerActedLast = async () => {
         const assigned = await tx.activityLog.findFirst({
           where: { tenantId, action: "run.owner.assign", resource: "run", resourceId: runId },
           orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { actor: true, details: true },
         });
-        return !assigned || (assigned.actor === owner &&
-          (assigned.details as { ownerUserId?: unknown } | null)?.ownerUserId === owner);
+        if (assigned && (assigned.actor !== owner ||
+          (assigned.details as { ownerUserId?: unknown } | null)?.ownerUserId !== owner)) return false;
+        // Same for a retry (POST /runs/:id/retry): it starts paid work again, so the owner has to ask for it.
+        const retried = await tx.activityLog.findFirst({
+          where: { tenantId, action: "run.retry", resource: "run", resourceId: runId },
+          orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { actor: true },
+        });
+        return !retried || retried.actor === owner;
       };
-      await selectAndHandoff(tx, b, handoff, ownerAssignedByOwner);
+      await selectAndHandoff(tx, b, handoff, ownerActedLast);
     });
   });
 }

@@ -1,7 +1,8 @@
 // Production ProviderAuthority for the founder spending policy (2026-12-20).
 // Design and decision record: modules/spend-cap/spend-policy.md.
 //
-// Only the tenant-key route is metered through the reservation path. The
+// Only a customer's own key is metered through the reservation path: the
+// company's (tenant-key) or the run owner's (member-key, EKP-03 c). The
 // platform route is refused (constant cap 0 = OFF), local endpoints are exempt
 // and never reach here, and an unpriced model is handled by the caller before
 // reservation (allowed only when no customer budget is set, cost recorded as
@@ -13,7 +14,7 @@ import { mintSingleSend, reachedWire, type SingleSend } from "./single-send";
 import type { ProviderAuthority, Attempt } from "./provider-reservation";
 import type { Admission } from "./spend-store";
 import type { Call } from "../modules/spend-cap/reservation";
-import { routeOf, validBound, worstCaseMicros, settledMicros, type CallBound } from "../modules/spend-cap/route-policy";
+import { isMeteredRoute, routeOf, validBound, worstCaseMicros, settledMicros, type CallBound } from "../modules/spend-cap/route-policy";
 import { validateBudgetInput } from "../modules/company/budget";
 import { parseJobBudget } from "../modules/run/job-budget";
 import { SPEND_ACTION, SPEND_READ_CAP, sumRecordedSpend } from "../modules/approval/paid-spend";
@@ -212,7 +213,8 @@ export function tenantKeyProviderAuthority(options: { now?: () => number } = {})
     async approved(tx, attempt, period) {
       const { tenantId, runId, stepId, companyId, provider, model, source, callId, binding } = attempt;
       // Platform route: cap 0 = OFF. Local and subscription routes are not metered here.
-      if (routeOf(source, provider) !== "tenant-key") return null;
+      const route = routeOf(source, provider);
+      if (!isMeteredRoute(route)) return null;
       const bound = (attempt as Attempt & { bound?: CallBound }).bound;
       if (!validBound(bound)) return null;
       const maximum = worstCaseMicros(model, bound);
@@ -220,11 +222,16 @@ export function tenantKeyProviderAuthority(options: { now?: () => number } = {})
       const step = await tx.runStep.findFirst({
         where: { id: stepId, runId, status: "RUNNING",
           run: { status: "RUNNING", pipeline: { companyId, company: { tenantId, status: "ACTIVE" } } } },
-        select: { agentId: true, startedAt: true, run: { select: { pipelineId: true, pipeline: { select: { config: true } } } } },
+        select: { agentId: true, startedAt: true, run: { select: { pipelineId: true, ownerUserId: true, pipeline: { select: { config: true } } } } },
       });
       if (!step?.agentId || !step.startedAt) return null;
-      // The tenant's own credential for this provider must exist. The key itself is never read here.
-      const credential = await tx.userAIConfig.findFirst({
+      // The credential of exactly this route must exist, neither stands in for the other. The key itself is never read here.
+      const owner = step.run.ownerUserId;
+      const credential = route === "member-key" ? owner && await tx.memberProviderKey.findFirst({
+        where: { tenantId, provider: provider as AIProvider,
+          membership: { tenantId, companyId, userId: owner, company: { tenantId }, user: { tenantId } } },
+        select: { membershipId: true },
+      }) : await tx.userAIConfig.findFirst({
         where: { tenantId, provider: provider as AIProvider, encryptedApiKey: { not: null } }, select: { id: true },
       });
       if (!credential) return null;
@@ -243,7 +250,8 @@ export function tenantKeyProviderAuthority(options: { now?: () => number } = {})
       return {
         tenantId, callId, binding, approved: true as const, expiresAt: now() + PERMIT_TTL_MS,
         runId, stepId, claimAt: step.startedAt, agentId: step.agentId, companyId, projectId: step.run.pipelineId,
-        model, keySource: "tenant" as const, payer: "tenant" as const, maximum, outside,
+        model, ...(route === "member-key" ? { keySource: "member" as const, payer: "member" as const }
+          : { keySource: "tenant" as const, payer: "tenant" as const }), maximum, outside,
       };
     },
     async sendBounded() {
@@ -287,7 +295,7 @@ export function tenantKeyProviderAuthority(options: { now?: () => number } = {})
           const entry = journal.get(k);
           // Our gateway: expired permit, unapproved or changed request, or a second send of the same callId is refused before sending.
           if (permit.expiresAt <= now() || !entry || entry.binding !== permit.binding || entry.model !== permit.model ||
-              routeOf(permit.source, permit.provider) !== "tenant-key" || sent.has(k)) {
+              !isMeteredRoute(routeOf(permit.source, permit.provider)) || sent.has(k)) {
             throw new Error("Provider send refused by gateway");
           }
           sent.add(k);

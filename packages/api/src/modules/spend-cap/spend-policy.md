@@ -32,6 +32,7 @@ No live call, no spend, no provider-account change.
 |---|---|---|
 | platform | `system`, `trial`, missing or unknown source | Refused before sending, always (`SpendBlocked("platform-off")`). `PLATFORM_SPEND_POLICY` is a frozen constant `0n`; `capAllows(0n, …)` is false for every amount. No env, row or body changes it. |
 | tenant-key | `byok-default` / `byok-fallback` on a cloud provider | Metered: worst-case hold, single send, settled-only receipt. Customer budgets enforced when set. |
+| member-key | `member-key` (only from `services/member-key-route.ts`) on a cloud provider | Metered like tenant-key, hold `key_source`/`payer` = `member`. See "Member keys". |
 | local | `byok-*` on OLLAMA / LMSTUDIO / CUSTOM | Exempt: no token, task or spend limit, no hold. A CUSTOM endpoint is the tenant's own; its price is unknown to us and never invented. |
 | subscription | `subscription` (not produced by the chain yet; MAL-10) | Not metered as API spend. Refused on the governed server path until MAL-10 defines it. |
 
@@ -290,6 +291,41 @@ are the member's claim, so inflated reports can fill a budget (the reporter is
 named), and a report of KNOWN cost cannot be corrected: the way out is a higher
 budget (at most 1,000,000 USD), no budget, or the next month, and removing the
 member from the company stops further reports.
+
+## Member keys (EKP-03 c, `services/member-key-route.ts`)
+
+Active only with `MEMBER_PROVIDER_KEYS=true` and `PROVIDER_SPEND_CAP=true`; with
+the first one off nothing below is read or written.
+
+- **When.** A governed loop whose company chain starts with a cloud provider
+  the run owner holds a key for, at the provider's own address. The key replaces
+  the credential only: provider and model stay the company's choice. A local
+  default or a company proxy (`baseUrl`) is never replaced. A tenant with no
+  provider row runs on the owner's key that fits the agent's model, or their
+  only key.
+- **Never another payer.** The first choice is recorded on the run
+  (`run.member_key.bound`: user, provider). From then on each loop uses that
+  member's key or stops with `member-key-unavailable`: key revoked, consent
+  withdrawn, owner changed, takeover on a company link, local CLI, company
+  default changed to another provider, spend cap off. One link, no failover, no
+  handoff. Inside such a loop the transport refuses every config that was not
+  released for this send, so a tool cannot dial the company's key either.
+- **Whose act.** The key is released only by `useRunOwnerProviderKey`, per
+  send, after the hold, under the run, membership, consent and owner locks. A
+  run handed over or retried by someone else, or a step rerun by someone else,
+  is refused. Resuming a paused run is a continuation and is allowed.
+- **Budgets.** The hold counts in tenant, company, project, agent, run and job
+  scopes like a company-key hold, and is settled or left open by the same
+  rules. The authority requires the member's key row for this route and the
+  company's row for tenant-key; neither stands in for the other.
+- **Models.** `TEAM_MODEL_POLICIES` applies unchanged: it judges provider and
+  model of each turn, whoever pays.
+
+Known limits: turning `MEMBER_PROVIDER_KEYS` off mid-run also turns the
+recorded choice off (operator act). A takeover on a run that has not used a
+member key yet goes to the link the takeover names. Run cost attribution v1
+shows member turns as `unknown`. The hand-over, retry and binding evidence is
+`activity_log` until the columns in `EKP-03-c-schema-request.md` exist.
 
 ## Remaining gaps (recorded, not done here)
 

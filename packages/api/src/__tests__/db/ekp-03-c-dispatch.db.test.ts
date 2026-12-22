@@ -1,0 +1,291 @@
+/**
+ * EKP-03 c (BRA-453): a governed run paid with its owner's own key, through the
+ * real agent loop, transport gate, spend store and locked key selection.
+ * Synthetic keys and a mocked network only: no request leaves the process.
+ * Runs as the restricted runtime role when TEST_RUNTIME_DATABASE_URL is set.
+ */
+import { randomUUID } from "node:crypto";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant } from "./db-harness";
+import { runWithoutTenant, runWithTenant } from "../../lib/tenant-context";
+
+bindEnvToTestDb();
+const dispatch = vi.hoisted(() => vi.fn());
+const logged = vi.hoisted(() => [] as unknown[]);
+/** The credential of every request, read once at send time like the real transport does. */
+const wire = vi.hoisted(() => [] as string[]);
+vi.mock("../../lib/ssrf", async original => ({
+  ...await original<typeof import("../../lib/ssrf")>(), safeExternalFetch: dispatch,
+}));
+vi.mock("../../lib/logger", () => {
+  const write = (...args: unknown[]) => { logged.push(args); };
+  const logger = { debug: write, info: write, warn: write, error: write, fatal: write, trace: write, child: () => logger };
+  return { logger };
+});
+
+type Policy = { prepareRequest(): { headers: Record<string, string> } };
+const reply = (status = 200, usage = { prompt_tokens: 30, completion_tokens: 10 }) => async (_url: string, _init: unknown, policy: Policy) => {
+  wire.push(String(policy.prepareRequest().headers.Authorization).replace("Bearer ", ""));
+  return status === 200
+    ? new Response(JSON.stringify({ model: "deepseek-chat", choices: [{ message: { content: "done" }, finish_reason: "stop" }], usage }),
+      { status: 200, headers: { "content-type": "application/json" } })
+    : new Response("no", { status });
+};
+
+type Mode = { model?: string; company?: "DEEPSEEK" | "GROQ" | "OLLAMA" | "none"; baseUrl?: string; companyBudgetUsd?: number; aliceKey?: boolean };
+
+async function setup(mode: Mode = {}) {
+  vi.stubEnv("PROVIDER_SPEND_CAP", "true");
+  vi.stubEnv("MEMBER_PROVIDER_KEYS", "true");
+  dispatch.mockReset().mockImplementation(reply());
+  logged.length = 0;
+  wire.length = 0;
+  const db = makeClient();
+  const seed = await seedTenant(db, "ekp03c");
+  const { tenantId, companyId } = seed;
+  const { encryptForTenant } = await import("../../lib/encryption");
+  const { registerOwnMemberProviderKey } = await import("../../services/member-provider-key");
+  const { runAgentLoop } = await import("../../modules/agent/claude");
+  const { tenantKeyProviderAuthority } = await import("../../lib/provider-authority");
+  const { withRunOwnerActor } = await import("../../services/team-model-policy");
+  const keys = { company: "sk-company-" + randomUUID(), alice: "sk-alice-" + randomUUID(), bob: "sk-bob-" + randomUUID() };
+  const provider = mode.company ?? "DEEPSEEK";
+  if (provider !== "none") {
+    await db.userAIConfig.create({ data: { tenantId, provider, model: mode.model ?? "deepseek-chat", isDefault: true,
+      encryptedApiKey: encryptForTenant(keys.company, tenantId), ...(mode.baseUrl ? { baseUrl: mode.baseUrl } : {}) } });
+  }
+  if (mode.companyBudgetUsd !== undefined) {
+    await db.company.update({ where: { id: companyId }, data: { config: { monthlyBudgetUsd: mode.companyBudgetUsd } } });
+  }
+  const [alice, bob] = [randomUUID(), randomUUID()];
+  for (const id of [alice, bob]) {
+    await db.user.create({ data: { id, tenantId, email: `${id}@example.invalid`, role: "MEMBER", aiConsentAt: new Date() } });
+    await db.companyMember.create({ data: { tenantId, userId: id, companyId } });
+  }
+  const register = (userId: string, key: string | null) => runWithTenant(tenantId, () =>
+    registerOwnMemberProviderKey({ tenantId, userId }, { companyId, provider: "DEEPSEEK" }, key));
+  if (mode.aliceKey !== false) await register(alice, keys.alice);
+  await register(bob, keys.bob);
+  const agent = await db.agent.create({ data: { companyId, name: "test", role: "test", systemPrompt: "" } });
+  const runId = await seedRun(db, seed, "RUNNING", "RUNNING");
+  await db.run.update({ where: { tenantId, id: runId }, data: { ownerUserId: alice } });
+  let index = 0;
+  /** One new step of the run, dispatched like the worker does (or like a rerun by `requester`). */
+  const step = async (opts: { requester?: string; override?: boolean; model?: string; maxTokens?: number } = {}) => {
+    const claimAt = new Date();
+    const row = await db.runStep.create({ data: { runId, agentId: agent.id, name: "synthetic", stepIndex: index++,
+      reasoning: "", status: "RUNNING", startedAt: claimAt } });
+    return runWithoutTenant("worker:pipeline-runs", () => withRunOwnerActor(runId, tenantId, () => runAgentLoop({
+      systemPrompt: "test", userMessage: "hello", toolNames: [], tenantId, maxTurns: 1, maxTokens: opts.maxTokens ?? 1_000, budgetUsd: 1,
+      ...(opts.model ? { model: opts.model } : {}),
+      ...(opts.override ? { aiConfigOverride: { provider: "DEEPSEEK" as const, model: "deepseek-chat", apiKey: keys.company },
+        overrideSource: "byok-default" as const } : {}),
+      govContext: { tenantId, companyId, runId, runStepId: row.id, claimStartedAt: claimAt, providerAuthority: tenantKeyProviderAuthority() },
+    }), opts.requester));
+  };
+  return {
+    db, tenantId, companyId, runId, alice, bob, keys, register, step,
+    sent: () => [...wire],
+    holds: () => db.spendHold.findMany({ where: { tenantId }, orderBy: { createdAt: "asc" } }),
+    log: (action: string) => db.activityLog.findMany({ where: { tenantId, action } }),
+    dispose: async () => { await dropTenants(db, [tenantId]); await db.$disconnect(); },
+  };
+}
+
+const refused = (p: Promise<unknown>, reason = /member-key-unavailable/) => expect(p).rejects.toThrow(reason);
+
+describe.skipIf(!hasTestDb)("EKP-03 c: dispatch on the run owner's own key", () => {
+  afterEach(() => { vi.unstubAllEnvs(); });
+
+  it("spends only the owner's key, under a hold that counts in every budget, and leaves no key anywhere", async () => {
+    const f = await setup();
+    try {
+      const result = await f.step();
+      expect(result).toMatchObject({ finalContent: "done", servedBy: "member-key", provider: "DEEPSEEK" });
+      expect(f.sent()).toEqual([f.keys.alice]);
+      const [hold] = await f.holds();
+      expect(hold).toMatchObject({ state: "settled", keySource: "member", payer: "member", runId: f.runId, companyId: f.companyId });
+      expect((await f.log("run.member_key.bound")).map(r => [r.resourceId, r.details])).toEqual([[f.runId, { userId: f.alice, provider: "DEEPSEEK" }]]);
+      await f.step();
+      expect(await f.log("run.member_key.bound")).toHaveLength(1);
+      expect(f.sent()).toEqual([f.keys.alice, f.keys.alice]);
+      const everything = JSON.stringify([logged, result, await f.db.activityLog.findMany({ where: { tenantId: f.tenantId } }),
+        (await f.holds()).map(h => ({ ...h, maximum: 0, actual: 0 }))]);
+      for (const key of Object.values(f.keys)) expect(everything).not.toContain(key);
+    } finally { await f.dispose(); }
+  }, 300_000);
+
+  it("stops at the company budget before the key is released", async () => {
+    const f = await setup({ companyBudgetUsd: 0 });
+    try {
+      await refused(f.step(), /Provider spend blocked: company/);
+      expect(dispatch).not.toHaveBeenCalled();
+      expect(await f.holds()).toHaveLength(0);
+    } finally { await f.dispose(); }
+  }, 300_000);
+
+  it("counts settled member spend of an earlier step against the company budget", async () => {
+    const f = await setup();
+    try {
+      dispatch.mockReset().mockImplementation(reply(200, { prompt_tokens: 30, completion_tokens: 90_000 }));
+      await f.step({ maxTokens: 100_000 });
+      const [first] = await f.holds();
+      expect(first).toMatchObject({ state: "settled", keySource: "member" });
+      // Room (in whole cents) for one worst case, but not on top of what the member's key already spent.
+      const budget = Math.ceil(Number(first.maximum) / 1e4) / 100;
+      expect(Number(first.actual) + Number(first.maximum)).toBeGreaterThan(budget * 1e6);
+      await f.db.company.update({ where: { id: f.companyId }, data: { config: { monthlyBudgetUsd: budget } } });
+      await refused(f.step({ maxTokens: 100_000 }), /Provider spend blocked: company/);
+      expect(dispatch).toHaveBeenCalledTimes(1);
+    } finally { await f.dispose(); }
+  }, 300_000);
+
+  it("never moves a bound run to the company's or another member's key", async () => {
+    const f = await setup();
+    try {
+      await f.step();
+      const own = (data: { ownerUserId: string | null }) => f.db.run.update({ where: { tenantId: f.tenantId, id: f.runId }, data });
+      await f.register(f.alice, null);
+      await refused(f.step());
+      await own({ ownerUserId: f.bob }); // Bob holds a key, but this run is Alice's to pay.
+      await refused(f.step());
+      await own({ ownerUserId: null });
+      await refused(f.step());
+      await own({ ownerUserId: f.alice });
+      await f.register(f.alice, f.keys.alice);
+      await refused(f.step({ override: true })); // a takeover on the company's link
+      vi.stubEnv("PROVIDER_SPEND_CAP", "false");
+      await refused(f.step()); // no holds, no member spend, still not the company
+      vi.stubEnv("PROVIDER_SPEND_CAP", "true");
+      await f.db.userAIConfig.updateMany({ where: { tenantId: f.tenantId }, data: { baseUrl: "https://proxy.example.invalid/v1" } });
+      await refused(f.step()); // the company's proxy never receives the key
+      expect(f.sent()).toEqual([f.keys.alice]);
+      await f.db.userAIConfig.updateMany({ where: { tenantId: f.tenantId }, data: { baseUrl: null } });
+      await f.step();
+      expect(f.sent()).toEqual([f.keys.alice, f.keys.alice]);
+    } finally { await f.dispose(); }
+  }, 300_000);
+
+  it("closes the hold as no charge when the key is refused after approval", async () => {
+    const f = await setup();
+    try {
+      // Consent is checked only by the locked selection right before the send.
+      await f.db.user.update({ where: { id: f.alice }, data: { aiConsentAt: null } });
+      await refused(f.step());
+      expect(dispatch).not.toHaveBeenCalled();
+      expect((await f.holds()).map(h => h.state)).toEqual(["cancelled"]);
+    } finally { await f.dispose(); }
+  }, 300_000);
+
+  it("is not started by someone else: assignment, retry or rerun", async () => {
+    const f = await setup();
+    try {
+      const act = (action: string, actor: string, details = {}) => f.db.activityLog.create({
+        data: { tenantId: f.tenantId, actor, action, resource: "run", resourceId: f.runId, details } });
+      await refused(f.step({ requester: f.bob }));
+      expect(await f.holds()).toHaveLength(0);
+      await f.step({ requester: f.alice });
+      await act("run.retry", f.bob);
+      await refused(f.step());
+      await act("run.retry", f.alice);
+      await f.step();
+      await act("run.owner.assign", f.bob, { ownerUserId: f.alice });
+      await refused(f.step());
+      expect(f.sent()).toEqual([f.keys.alice, f.keys.alice]);
+    } finally { await f.dispose(); }
+  }, 300_000);
+
+  it("fails on the member's key without trying the company's fallback link or releasing it to a tool", async () => {
+    const f = await setup();
+    try {
+      await f.db.userAIConfig.create({ data: { tenantId: f.tenantId, provider: "GROQ", model: "llama-3.3-70b-versatile",
+        encryptedApiKey: "synthetic-not-a-key", fallbackOrder: 1 } });
+      dispatch.mockReset().mockImplementation(reply(401));
+      await refused(f.step(), /Provider spend blocked: unavailable/);
+      expect(f.sent()).toEqual([f.keys.alice]);
+      // Inside such a loop the transport refuses every other credential.
+      const { withMemberPayer } = await import("../../lib/member-key-scope");
+      const { chatCompletion } = await import("../../services/ai-client");
+      await refused(withMemberPayer({ runId: f.runId, userId: f.alice }, () =>
+        chatCompletion({ provider: "DEEPSEEK", model: "deepseek-chat", apiKey: f.keys.company }, "s", [{ role: "user", content: "u" }])), /member-key-only/);
+      expect(dispatch).toHaveBeenCalledTimes(1);
+    } finally { await f.dispose(); }
+  }, 300_000);
+
+  it("uses the company's chain, unbound, when the owner has no key for its provider or a flag is off", async () => {
+    const f = await setup({ aliceKey: false });
+    try {
+      await f.step(); // Bob's key exists and is not looked at
+      await f.register(f.alice, f.keys.alice);
+      vi.stubEnv("MEMBER_PROVIDER_KEYS", "false");
+      await f.step();
+      vi.stubEnv("MEMBER_PROVIDER_KEYS", "true");
+      vi.stubEnv("PROVIDER_SPEND_CAP", "false");
+      await f.step();
+      vi.stubEnv("PROVIDER_SPEND_CAP", "true");
+      expect(f.sent()).toEqual([f.keys.company, f.keys.company, f.keys.company]);
+      expect((await f.holds()).map(h => h.keySource)).toEqual(["tenant", "tenant"]);
+      expect(await f.log("run.member_key.bound")).toHaveLength(0);
+    } finally { await f.dispose(); }
+  }, 300_000);
+
+  it("keeps a local default and a company proxy, and serves a company without any provider row", async () => {
+    for (const mode of [{ company: "OLLAMA" as const, model: "llama3" }, { baseUrl: "https://proxy.example.invalid/v1" }]) {
+      const f = await setup(mode);
+      try {
+        await f.step().catch(() => undefined);
+        expect(f.sent()).not.toContain(f.keys.alice);
+        expect(await f.log("run.member_key.bound")).toHaveLength(0);
+      } finally { await f.dispose(); }
+    }
+    const f = await setup({ company: "none" });
+    try {
+      await f.step({ model: "deepseek-chat" });
+      expect(f.sent()).toEqual([f.keys.alice]);
+      expect((await f.holds())[0]).toMatchObject({ keySource: "member", state: "settled" });
+    } finally { await f.dispose(); }
+  }, 300_000);
+
+  it("applies the team model policy to a member's key", async () => {
+    const f = await setup();
+    try {
+      const rule = (model: string) => vi.stubEnv("TEAM_MODEL_POLICIES", JSON.stringify([
+        { tenantId: f.tenantId, companyId: f.companyId, allowed: [{ provider: "DEEPSEEK", model }] }]));
+      rule("deepseek-reasoner");
+      await expect(f.step()).rejects.toThrow(/Team model policy denied/);
+      expect(dispatch).not.toHaveBeenCalled();
+      rule("deepseek-chat");
+      await f.step();
+      expect(f.sent()).toEqual([f.keys.alice]);
+    } finally { await f.dispose(); }
+  }, 300_000);
+
+  it("records an unpriced model as unknown cost, and refuses it under a budget", async () => {
+    const f = await setup({ model: "deepseek-unlisted" });
+    try {
+      await f.step();
+      expect(f.sent()).toEqual([f.keys.alice]);
+      expect(await f.log("model.cost.unknown")).toHaveLength(1);
+      // A failure stays a spend stop: it can open no handoff to a company key.
+      dispatch.mockReset().mockImplementation(reply(401));
+      await refused(f.step(), /Provider spend blocked: unavailable/);
+      await f.db.company.update({ where: { id: f.companyId }, data: { config: { monthlyBudgetUsd: 5 } } });
+      dispatch.mockReset().mockImplementation(reply());
+      await refused(f.step(), /price-unknown/);
+      expect(dispatch).not.toHaveBeenCalled();
+    } finally { await f.dispose(); }
+  }, 300_000);
+
+  it("settles a member hold left open by a lost answer at its worst case", async () => {
+    const f = await setup();
+    try {
+      dispatch.mockReset().mockImplementation(reply(503));
+      await refused(f.step(), /unavailable/);
+      expect((await f.holds())[0]).toMatchObject({ state: "open", keySource: "member" });
+      const { settleTenantHolds, HOLD_SETTLEMENT_GRACE_MS } = await import("../../lib/hold-settlement");
+      expect(await settleTenantHolds(f.tenantId, { now: Date.now() + HOLD_SETTLEMENT_GRACE_MS + 60_000 })).toEqual({ settled: 1, skipped: 0 });
+      const [hold] = await f.holds();
+      expect(hold).toMatchObject({ state: "settled", actual: hold.maximum });
+    } finally { await f.dispose(); }
+  }, 300_000);
+});
