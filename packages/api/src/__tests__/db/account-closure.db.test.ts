@@ -70,6 +70,8 @@ describe.skipIf(!hasTestDb || !redisUrl)("account closure over HTTP", () => {
     const { redis } = await import("../../lib/redis");
     const app = express();
     app.use(express.json());
+    const { collaborationRouter } = await import("../../modules/collaboration/router");
+    app.use("/collaboration", collaborationRouter);
     app.use("/users", userRouter);
     app.use("/auth", authRouter);
     app.use("/ops/account-closures", accountClosureRouter);
@@ -208,7 +210,11 @@ describe.skipIf(!hasTestDb || !redisUrl)("account closure over HTTP", () => {
     expect(await gate(null)).toBeNull();
     const latch = (ownerUserId: string) => runWithTenant(tenantId, () =>
       checkScopeLatch({ ownerUserId, steps: [], pipeline: { steps: [] } } as never, tenantId, companyId));
-    expect(await latch(kid.id)).toMatchObject({ allowed: false, latch: { resource: "account" } });
+    expect(await latch(kid.id)).toMatchObject({ allowed: false, latch: { resource: "tenant" } });
+    // What the team can read never says that an account was closed: that has one reason only.
+    const seen = await db.activityLog.findMany({ where: { tenantId, NOT: { action: { in: ["account.closed"] } } }, select: { action: true, details: true } });
+    expect(seen.map((row) => row.action)).toEqual(expect.arrayContaining(["company.member.owner_transferred", "user.role_update"]));
+    expect(JSON.stringify([seen, await latch(kid.id).then(({ reason }) => reason)])).not.toMatch(/clos(ed|ure)/i);
     expect(await latch(colleague.id)).toMatchObject({ allowed: true });
 
     const signIn = await login(kid);
@@ -228,6 +234,47 @@ describe.skipIf(!hasTestDb || !redisUrl)("account closure over HTTP", () => {
     expect((await close(closedAdmin)).status).toBe(200);
     expect((await call("DELETE", "/users/me", token, { confirm: "DELETE" })).status).toBe(200);
     expect(await db.companyMember.findMany({ where: { companyId, role: "OWNER" }, select: { userId: true } })).toEqual([{ userId: open.id }]);
+  }, 60_000);
+
+  it("a new owner is named only when one is needed, also for a company of a plain member", async () => {
+    const { tenantId, companyId } = await workspace("needed");
+    const founder = await person(tenantId, "MEMBER");
+    const other = await person(tenantId, "MEMBER");
+    await db.companyMember.create({ data: { tenantId, companyId, userId: founder.id, role: "OWNER" } });
+    expect(await close(other, { newOwnerEmail: founder.email })).toMatchObject({ status: 409, body: { code: "HANDOVER_NOT_NEEDED" } });
+    expect((await check(founder)).body).toMatchObject({ handoverRequired: true });
+    expect(await close(founder)).toMatchObject({ status: 409, body: { code: "HANDOVER_REQUIRED" } });
+    expect(await ledger(tenantId)).toEqual([]);
+    expect((await close(founder, { newOwnerEmail: other.email })).status).toBe(200);
+    expect(await db.companyMember.findMany({ where: { companyId, role: "OWNER" }, select: { userId: true } })).toEqual([{ userId: other.id }]);
+    expect(await db.activityLog.count({ where: { tenantId, action: "user.role_update", resourceId: other.id } })).toBe(1);
+  }, 60_000);
+
+  it("undoing never leaves a workspace that nobody can run", async () => {
+    const { tenantId } = await workspace("stranded");
+    const first = await person(tenantId, "OWNER");
+    const second = await person(tenantId, "MEMBER");
+    const reopen = (p: { email: string }) => call("POST", "/ops/account-closures/reopen", adminToken, { email: p.email, reference: "SUP-2043", confirm: "REOPEN" });
+    const role = async (p: { id: string }) => (await db.user.findUniqueOrThrow({ where: { id: p.id } })).role;
+    expect((await close(first, { newOwnerEmail: second.email })).status).toBe(200);
+    expect((await reopen(first)).body).toEqual({ reopened: true });
+    expect(await role(first)).toBe("MEMBER"); // the new owner is there and can give the role back
+    expect((await close(first)).status).toBe(200);
+    expect((await close(second)).status).toBe(200);
+    expect((await reopen(first)).body).toEqual({ reopened: true });
+    expect(await role(first)).toBe("OWNER");
+  }, 60_000);
+
+  it("a live stream that is already open ends when the account is closed", async () => {
+    const { tenantId } = await workspace("stream");
+    await person(tenantId, "OWNER");
+    const p = await person(tenantId, "MEMBER");
+    const { token } = await session(p);
+    const stream = await fetch(`${base}/collaboration/rooms/settings:global/events`, { headers: { Authorization: `Bearer ${token}` } });
+    expect(stream.status).toBe(200);
+    const ended = (async () => { for await (const _ of stream.body as any); })().catch(() => {}).then(() => "ended");
+    expect((await close(p)).status).toBe(200);
+    expect(await Promise.race([ended, new Promise((done) => setTimeout(() => done("still open"), 20_000))])).toBe("ended");
   }, 60_000);
 
   it("two owners closed at the same time: the second one must hand over", async () => {

@@ -27,7 +27,7 @@ export interface OwnerTransferResult {
 export async function transferSoleOwnerships(
   tx: any,
   /** `to`: this member takes over instead of the longest-standing one. `reason`: why, for activity_log. */
-  args: { tenantId: string; userId: string; to?: string; reason?: "account_deletion" | "account_closed" },
+  args: { tenantId: string; userId: string; to?: string; reason?: "account_deletion" | "ownership_change" },
 ): Promise<OwnerTransferResult> {
   const { tenantId, userId, to, reason = "account_deletion" } = args;
   const out: OwnerTransferResult = { transferred: 0, orphaned: 0 };

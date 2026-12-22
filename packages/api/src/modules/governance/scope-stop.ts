@@ -142,7 +142,8 @@ export interface ScopeCheck {
   reason?: string;
 }
 
-export const CLOSED_ACCOUNT_STOP = "The account this work belongs to is closed";
+/** Read by the whole team, so it does not say that an account was closed: closing has one reason only. */
+export const CLOSED_ACCOUNT_STOP = "This work was stopped by support";
 export const STOP_UNREADABLE = "Stop state could not be read";
 
 /** One dropped connection must not end a run for good; a second failure in a row refuses it. */
@@ -163,7 +164,7 @@ export async function checkScopeLatch(run: RunLike, tenantId: string, companyId:
   try {
     return await retryOnce(async () => {
       const closure = await closureOfWork(tenantId, run.ownerUserId);
-      if (closure) return { allowed: false, latch: { id: closure, resource: "account", resourceId: run.ownerUserId ?? tenantId }, reason: CLOSED_ACCOUNT_STOP };
+      if (closure) return { allowed: false, latch: { id: closure, resource: "tenant", resourceId: tenantId }, reason: CLOSED_ACCOUNT_STOP };
       return scopeStopEnabled() ? readScopeLatch(run, tenantId, companyId) : { allowed: true };
     });
   } catch (err) {

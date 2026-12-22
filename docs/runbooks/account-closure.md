@@ -25,7 +25,7 @@ All calls are `POST` with the admin's own session. `reference` is the number of 
 | Close | `/api/v1/ops/account-closures` | `{ "email", "reference", "confirm": "CLOSE" }` |
 | Undo | `/api/v1/ops/account-closures/reopen` | `{ "email", "reference", "confirm": "REOPEN" }` |
 
-- `handoverRequired: true`: the person runs a workspace with other members. Hand it over first. Ask the person, or else the other members, who takes over, and add `"newOwnerEmail"` to the close call. Without it nothing is closed.
+- `handoverRequired: true`: the person runs a workspace with other members. Hand it over first. Ask the person, or else the other members, who takes over, and add `"newOwnerEmail"` to the close call. Without it nothing is closed. When it is `false`, leave the field out: it is refused.
 - `billing.stripe: true`: cancel the subscription in Stripe if the person is alone in the workspace. In a shared workspace the new owner decides.
 - `billing.store: true`: the store bills the subscription, and only the person can cancel it there. Tell them.
 - `unfinishedRuns` above 0: make the same close call again. It finishes the rest and changes nothing else.
@@ -40,7 +40,8 @@ Answer the person with this sentence. The apps show it too, in every language:
 - Work the person started stops, and saved devices, linked chats and standing permissions end. If the person is alone in the workspace, its active projects are paused and scheduled work stops too.
 - In a shared workspace the new owner takes over the projects the person owned. The work and the schedules of the others go on.
 - **Download and deletion stay open.** Signing in gives a pass of 30 minutes for these two and nothing else.
-- Nothing is deleted. Only the person deletes the account.
+- No data is deleted. Only the registration of a phone for notifications goes, as at a sign-out. Only the person deletes the account.
+- The other members are not told. What they can read says that support stopped the work and that ownership changed.
 
 ## Record
 
@@ -48,6 +49,12 @@ One line in the activity log of the workspace: account closed, time, case refere
 
 ## Undo
 
-Use it when the account was closed by mistake. Sign-in opens again. Paused projects and a role that was handed over stay as they are: the person resumes the projects, and the new owner gives the role back.
+Use it when the account was closed by mistake. Sign-in opens again. Paused projects and a role that was handed over stay as they are: the person resumes the projects, and the new owner gives the role back. If no open account could run the workspace any more, the person becomes its owner again.
 
 Do not switch `ACCOUNT_CLOSURE` off while closed accounts exist. They would be open until it is on again.
+
+## Known limits
+
+- In a shared workspace, when every open account has been deleted later and only closed ones are left, the workspace stays until the closed person deletes the account or asks support to. Check `billing.stripe` then and end the subscription.
+- After a deletion nothing is kept, so nothing stops the same person from signing up again. If support learns of it, the same steps apply.
+- A question to several models at once that is already running finishes its one round.

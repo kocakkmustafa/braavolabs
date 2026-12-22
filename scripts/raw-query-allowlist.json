@@ -482,7 +482,7 @@
   {
     "file": "packages/api/src/modules/user/account-closure.ts",
     "kind": "queryRaw",
-    "count": 3,
+    "count": 4,
     "reason": "Row locks (`FOR UPDATE`) on the tenant and the person inside tenantTx, as DELETE /users/me takes them: closing, reopening, deletion and hand-over run one after another. Bound tenant and user only."
   },
   {

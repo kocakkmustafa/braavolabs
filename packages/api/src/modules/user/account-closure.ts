@@ -43,6 +43,15 @@ function assertContext({ tenantId }: Subject) {
   if (currentTenantId() !== tenantId) throw new Error("account closure needs the tenant context of the person");
 }
 
+/** A company of the person that no other open owner or admin could take over (the rule of owner-transfer.ts). */
+async function onlyOwnerOfACompany(db: Tx | typeof prisma, { userId, tenantId }: Subject, others: { id: string; role: keyof typeof RANK }[]) {
+  if (others.some((m) => RANK[m.role] > 0)) return false;
+  const open = others.map((m) => m.id);
+  return await db.company.count({ where: {
+    tenantId, members: { some: { userId, tenantId, role: "OWNER" }, none: { userId: { in: open }, tenantId, role: "OWNER" } },
+  } }) > 0;
+}
+
 async function standing(db: Tx | typeof prisma, { userId, tenantId }: Subject) {
   const [closed, members] = await Promise.all([
     activeClosures(db as never, tenantId),
@@ -56,7 +65,8 @@ async function standing(db: Tx | typeof prisma, { userId, tenantId }: Subject) {
     person,
     others,
     alone: others.length === 0,
-    handoverRequired: others.length > 0 && RANK[person.role] > 0 && !others.some((m) => RANK[m.role] >= RANK[person.role]),
+    handoverRequired: others.length > 0 && (await onlyOwnerOfACompany(db, { userId, tenantId }, others)
+      || (RANK[person.role] > 0 && !others.some((m) => RANK[m.role] >= RANK[person.role]))),
   };
 }
 
@@ -66,7 +76,7 @@ export async function checkClosure(subject: Subject): Promise<ClosureCheck> {
   const s = await standing(prisma, subject);
   const [tenant, store] = await Promise.all([
     prisma.tenant.findUnique({ where: { id: tenantId }, select: { stripeSubscriptionId: true } }),
-    prisma.mobileSubscription.count({ where: { tenantId, status: { in: ["active", "in_grace_period"] } } }),
+    prisma.mobileSubscription.count({ where: { tenantId, status: { in: ["active", "in_grace_period", "paused"] } } }),
   ]);
   return {
     alreadyClosed: s.closureId !== null,
@@ -80,14 +90,22 @@ const handover = () => new AppError(409, "This person runs a workspace with othe
 
 async function handOver(tx: Tx, subject: Subject, s: Awaited<ReturnType<typeof standing>>, newOwnerEmail?: string) {
   const { tenantId, userId } = subject;
+  // Nobody becomes an owner by a field filled in by mistake.
+  if (newOwnerEmail && !s.handoverRequired) throw new AppError(409, "No new owner is needed: leave newOwnerEmail out", undefined, "HANDOVER_NOT_NEEDED");
   const heir = newOwnerEmail ? s.others.find((m) => m.email.toLowerCase() === newOwnerEmail) : undefined;
   if (newOwnerEmail && !heir) throw new AppError(409, "The new owner must be another member of the same workspace with an open account", undefined, "NEW_OWNER_INVALID");
   if (s.handoverRequired && !heir) throw handover();
   if (heir && heir.role !== "OWNER") {
     await tx.user.updateMany({ where: { id: heir.id, tenantId }, data: { role: "OWNER" } });
+    await tx.activityLog.create({
+      data: {
+        tenantId, actor: "system", action: "user.role_update", resource: "user", resourceId: heir.id,
+        details: { from: heir.role, to: "OWNER", reason: "ownership_change" },
+      },
+    });
   }
   // Same rule as a deletion: no company may lose its only owner. Here it blocks instead of leaving an orphan.
-  const moved = await transferSoleOwnerships(tx, { tenantId, userId, reason: "account_closed", to: heir?.id });
+  const moved = await transferSoleOwnerships(tx, { tenantId, userId, reason: "ownership_change", to: heir?.id });
   if (moved.orphaned > 0) throw handover();
   await tx.companyMember.updateMany({ where: { tenantId, userId, role: "OWNER" }, data: { role: "MEMBER" } });
   if (s.person.role !== "MEMBER") {
@@ -95,7 +113,7 @@ async function handOver(tx: Tx, subject: Subject, s: Awaited<ReturnType<typeof s
     await tx.activityLog.create({
       data: {
         tenantId, actor: "system", action: "user.role_update", resource: "user", resourceId: userId,
-        details: { from: s.person.role, to: "MEMBER", newOwnerId: heir?.id ?? null, reason: "account_closed" },
+        details: { from: s.person.role, to: "MEMBER", newOwnerId: heir?.id ?? null, reason: "ownership_change" },
       },
     });
   }
@@ -107,7 +125,7 @@ async function endAccess(tx: Tx, { tenantId, userId }: Subject) {
   const now = { revokedAt: new Date() };
   await tx.pushSession.deleteMany({ where: { tenantId, userId } });
   await tx.device.deleteMany({ where: { userId, user: { tenantId } } });
-  await tx.watchCredential.updateMany({ where: live, data: now });
+  // A watch key works only together with the live key of its phone, so it ends with this line.
   await tx.deviceCredential.updateMany({ where: live, data: now });
   await tx.executorCredential.updateMany({ where: live, data: now });
   await tx.executionAssignment.updateMany({ where: { tenantId, userId, ended: false }, data: { ended: true } });
@@ -177,14 +195,27 @@ export async function closeAccount(
   return { closed: done.isNew, stoppedRuns, unfinishedRuns };
 }
 
-/** The way back after a mistake. Sign-in opens again; paused companies and a handed-over role stay as they are. */
+/**
+ * The way back after a mistake. Sign-in opens again; paused companies and a handed-over role stay as they are.
+ * Only when no open account could run the workspace any more does the person become its owner again.
+ */
 export async function reopenAccount(subject: Subject, args: { reference: string; adminId: string }): Promise<{ reopened: boolean }> {
   assertContext(subject);
   const { tenantId, userId } = subject;
   return tenantTx(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM tenants WHERE id = ${tenantId} FOR UPDATE`;
     await tx.$queryRaw`SELECT id FROM users WHERE id = ${userId} AND tenant_id = ${tenantId} FOR UPDATE`;
-    const closureId = (await activeClosures(tx as never, tenantId, userId)).get(userId);
+    const { closureId, person, others } = await standing(tx, subject);
     if (!closureId) return { reopened: false };
+    if (person.role === "MEMBER" && !others.some((m) => RANK[m.role] > 0)) {
+      await tx.user.updateMany({ where: { id: userId, tenantId }, data: { role: "OWNER" } });
+      await tx.activityLog.create({
+        data: {
+          tenantId, actor: "system", action: "user.role_update", resource: "user", resourceId: userId,
+          details: { from: "MEMBER", to: "OWNER", reason: "ownership_change" },
+        },
+      });
+    }
     await tx.activityLog.create({
       data: {
         tenantId, actor: "system", action: REOPENED_ACTION, resource: "user", resourceId: userId,
