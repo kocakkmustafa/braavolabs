@@ -735,7 +735,7 @@ pipelineRouter.get("/:id", async (req, res, next) => {
     if (!pipeline || pipeline.company.tenantId !== req.auth!.tenantId) {
       throw new AppError(404, "Pipeline not found");
     }
-    res.json({ ...pipeline, company: toPublicCompany(pipeline.company) });
+    res.json({ ...pipeline, company: toPublicCompany(pipeline.company), runs: pipeline.runs.map(toPublicRun) });
   } catch (err) { next(err); }
 });
 

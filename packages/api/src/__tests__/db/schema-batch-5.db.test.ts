@@ -111,6 +111,16 @@ describe.skipIf(!hasTestDb || !pairingUrl)("KOD-07 artifact review as the pairin
     expect(await bound(s.tenantId, tx => live(tx, s))).toEqual([]);
   });
 
+  it("starts a review open and on the person's own run only", async () => {
+    const review = (over: object = {}) => ({ id: randomUUID(), runId: s.runId, tenantId: s.tenantId, userId: s.userId, refs: {}, revision: randomUUID(),
+      actionHash: "v1:" + hex(), nonce: hex(), expiresAt: new Date(Date.now() + 60_000), ...over });
+    const create = (over: object) => bound(s.tenantId, tx => tx.artifactReview.create({ data: review(over) }));
+    await expect(create({ reviewedAt: new Date(), closedAt: new Date(), decision: "APPROVED", receiptRef: hex() })).rejects.toThrow(/denied/);
+    await expect(create({ reviewedAt: new Date() })).rejects.toThrow(/denied/);
+    await expect(create({ runId: other.runId, userId: other.userId })).rejects.toThrow(/invalid artifact review/);
+    await expect(create({ runId: "unknown" })).rejects.toThrow(/invalid artifact review/);
+  });
+
   it("gives another tenant, the runtime role and wider statements nothing", async () => {
     const revision = randomUUID();
     await bound(s.tenantId, tx => tx.artifactDraft.create({ data: draft(s, "one", revision) }));
@@ -244,6 +254,7 @@ describe.skipIf(!hasTestDb)("run payer, target and counters under concurrency", 
   it("binds a scheduled run to its own schedule's session, so that the owner's computer can take it", async () => {
     const { joinWorkSession } = await import("../../lib/work-session");
     const { reserveIn } = await import("../../modules/run/execution-assignment");
+    for (const flag of ["WORK_SESSIONS", "RUN_EXECUTION_HOST", "RUN_RECEIPT_USAGE", "COMPUTER_ASSIGNMENTS"]) vi.stubEnv(flag, "true");
     const { tenantId, companyId, pipelineId, userId } = await seed();
     const actor = { tenantId, userId };
     await db.companyMember.create({ data: { tenantId, companyId, userId, role: "OWNER" } });
@@ -263,10 +274,7 @@ describe.skipIf(!hasTestDb)("run payer, target and counters under concurrency", 
       { ...actor, computerId, connectionId: randomUUID() }))).toEqual(expect.any(String));
     // A person's manual start cannot slip into the schedule's session, nor open a second one.
     await expect(create("manual")).rejects.toThrow(/Invalid work session/);
-    await expect(bound(tenantId, async tx => {
-      await joinWorkSession(tx, actor, companyId, session.id);
-      return tx.run.create({ data: { tenantId, workspaceId: companyId, ownerUserId: userId, pipelineId, trigger: "manual", status: "PENDING" } });
-    })).rejects.toThrow();
+    await expect(bound(tenantId, tx => joinWorkSession(tx, actor, companyId, session.id))).rejects.toMatchObject({ statusCode: 404 });
     await expect(bound(tenantId, tx => tx.workSession.create({ data: { tenantId, companyId, ownerId: userId, schedulePipelineId: pipelineId } }))).rejects.toThrow(/Unique constraint/);
   });
 

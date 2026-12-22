@@ -20,7 +20,9 @@ ALTER TABLE runs
   ADD CONSTRAINT runs_member_payer_check CHECK (
     (member_payer_user_id IS NULL) = (member_payer_provider IS NULL)) NOT VALID;
 
--- Set once, and only to the owner who consented. A run never starts with a payer.
+-- Set once, and only to the owner who consented, a person of the run's tenant. A run never
+-- starts with a payer. Owner and consent may still change afterwards, so the spend gate must
+-- compare payer, owner and consent again before every send.
 CREATE FUNCTION guard_run_member_payer() RETURNS trigger LANGUAGE plpgsql
 SET search_path = pg_catalog AS $$
 BEGIN
@@ -30,6 +32,8 @@ BEGIN
      OR NEW.owner_consent_user_id IS DISTINCT FROM NEW.member_payer_user_id THEN
     RAISE EXCEPTION 'invalid run payer';
   END IF;
+  PERFORM 1 FROM public.users u WHERE u.id = NEW.member_payer_user_id AND u.tenant_id = NEW.tenant_id;
+  IF NOT FOUND THEN RAISE EXCEPTION 'invalid run payer'; END IF;
   RETURN NEW;
 END;
 $$;

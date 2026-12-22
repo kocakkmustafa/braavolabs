@@ -377,9 +377,10 @@ SELECT is(
   (SELECT string_agg(p.proname || ':' || p.prosecdef::text || ':' || coalesce(array_to_string(p.proconfig, ','), '-') || ':' ||
             (p.proacl IS NOT NULL AND NOT EXISTS (SELECT 1 FROM aclexplode(p.proacl) a WHERE a.grantee = 0))::text, E'\n' ORDER BY p.proname COLLATE "C")
      FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace
-      AND p.proname IN ('artifact_decision_audited', 'guard_artifact_draft', 'guard_assignment_target', 'guard_caller_model_grant', 'guard_executor_app', 'guard_external_workflow', 'guard_run_cost_consent', 'guard_run_member_payer', 'guard_run_model_cost', 'guard_run_target', 'guard_schedule_session', 'guard_spend_session_hold', 'guard_webhook_sender_grant', 'lock_artifact_review', 'retain_spend_state')),
+      AND p.proname IN ('artifact_decision_audited', 'guard_artifact_draft', 'guard_artifact_review_insert', 'guard_assignment_target', 'guard_caller_model_grant', 'guard_executor_app', 'guard_external_workflow', 'guard_run_cost_consent', 'guard_run_member_payer', 'guard_run_model_cost', 'guard_run_target', 'guard_schedule_session', 'guard_spend_session_hold', 'guard_webhook_sender_grant', 'guard_work_session', 'link_work_session', 'lock_artifact_review', 'retain_spend_state')),
   E'artifact_decision_audited:true:search_path=pg_catalog:true\n'
   || E'guard_artifact_draft:false:search_path=pg_catalog:true\n'
+  || E'guard_artifact_review_insert:false:search_path=pg_catalog:true\n'
   || E'guard_assignment_target:false:search_path=pg_catalog:true\n'
   || E'guard_caller_model_grant:false:search_path=pg_catalog:true\n'
   || E'guard_executor_app:false:search_path=pg_catalog:true\n'
@@ -391,15 +392,18 @@ SELECT is(
   || E'guard_schedule_session:false:search_path=pg_catalog:true\n'
   || E'guard_spend_session_hold:false:search_path=pg_catalog:true\n'
   || E'guard_webhook_sender_grant:false:search_path=pg_catalog:true\n'
+  || E'guard_work_session:false:search_path=pg_catalog:true\n'
+  || E'link_work_session:false:search_path=pg_catalog:true\n'
   || E'lock_artifact_review:true:search_path=pg_catalog:true\n'
   || E'retain_spend_state:false:search_path=pg_catalog:true',
-  'schema batch 5 functions: two pinned definers, guards invoker, none for PUBLIC; retain_spend_state is closed too');
+  'schema batch 5 functions: two pinned definers, guards invoker, none for PUBLIC; the replaced ones are closed too');
 SELECT is(
   (SELECT string_agg(c.relname || '.' || t.tgname || '>' || t.tgfoid::regproc::text, E'\n' ORDER BY c.relname COLLATE "C", t.tgname COLLATE "C")
      FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
     WHERE NOT t.tgisinternal AND t.tgenabled = 'O' AND (c.relname IN ('artifact_drafts', 'caller_model_grants', 'hosted_usage', 'run_cost_consents', 'run_model_costs', 'webhook_sender_grants')
-      OR t.tgname IN ('guard_schedule_session', 'guard_run_member_payer_insert', 'guard_run_member_payer_update', 'guard_run_target_insert', 'guard_run_target_update', 'guard_executor_app', 'guard_assignment_target'))),
+      OR t.tgname IN ('guard_artifact_review_insert', 'guard_schedule_session', 'guard_run_member_payer_insert', 'guard_run_member_payer_update', 'guard_run_target_insert', 'guard_run_target_update', 'guard_executor_app', 'guard_assignment_target'))),
   E'artifact_drafts.guard_artifact_draft>guard_artifact_draft\n'
+  || E'artifact_reviews.guard_artifact_review_insert>guard_artifact_review_insert\n'
   || E'caller_model_grants.guard_caller_model_grant>guard_caller_model_grant\n'
   || E'caller_model_grants.retain_caller_model_grant>retain_ledger_row\n'
   || E'execution_assignments.guard_assignment_target>guard_assignment_target\n'
@@ -427,9 +431,10 @@ SELECT is(
   || 'CHECK ((session_kind = ANY (ARRAY[''research''::text, ''compare''::text, ''cascade''::text, ''code''::text])))',
   'schema batch 5: every constraint added to an old table is validated and the session kinds are four');
 SELECT is(
-  (SELECT x.indexdef || ' ' || (i.indisvalid AND i.indisready)::text FROM pg_indexes x JOIN pg_index i ON i.indexrelid = ('public.' || x.indexname)::regclass
-    WHERE x.indexname = 'work_sessions_live_schedule'),
-  'CREATE UNIQUE INDEX work_sessions_live_schedule ON public.work_sessions USING btree (schedule_pipeline_id) WHERE ((schedule_pipeline_id IS NOT NULL) AND (NOT closed)) true',
-  'schema batch 5: one open session per schedule, index valid');
+  (SELECT string_agg(x.indexdef || ' ' || (i.indisvalid AND i.indisready)::text, E'\n' ORDER BY x.indexname COLLATE "C") FROM pg_indexes x JOIN pg_index i ON i.indexrelid = ('public.' || x.indexname)::regclass
+    WHERE x.indexname IN ('work_sessions_live_schedule', 'work_sessions_schedule_pipeline_id_idx')),
+  E'CREATE UNIQUE INDEX work_sessions_live_schedule ON public.work_sessions USING btree (schedule_pipeline_id) WHERE ((schedule_pipeline_id IS NOT NULL) AND (NOT closed)) true\n'
+  || 'CREATE INDEX work_sessions_schedule_pipeline_id_idx ON public.work_sessions USING btree (schedule_pipeline_id) WHERE (schedule_pipeline_id IS NOT NULL) true',
+  'schema batch 5: one open session per schedule and an index for the cascade, both valid');
 SELECT * FROM finish();
 ROLLBACK;
