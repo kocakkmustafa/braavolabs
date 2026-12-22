@@ -35,7 +35,7 @@ const facts = (): Facts => ({
     { id: "act-3", action: "run.delivery.approve", actor: REVIEWER, createdAt: at(11) },
   ],
   jobEvents: [{ action: "pipeline.create", actor: OWNER }],
-  reviewerSetUpAgents: false,
+  reviewerSetUpAgents: false, reviewerHandoff: false,
   pack: {
     truncated: false, packHash: "e".repeat(64), receipt: { outcome: "COMPLETED", contentHash: "a".repeat(64) },
     code: {
@@ -123,10 +123,11 @@ describe("run provenance rules", () => {
     ["edited steps", "playbook_changed", (f) => { f.playbook.digest = "f".repeat(64); }],
     ["a failed run", "run_not_successful", (f) => { f.run.status = "FAILED"; }],
     ["a run in another state", "run_not_successful", (f) => { f.run.state = "RUNNING"; }],
-    ["an unverified result of a code job", "run_not_successful", (f) => { f.run.resultStatus = "UNVERIFIED"; }],
+    ["an unverified result of a code job", "no_machine_check", (f) => { f.run.resultStatus = "UNVERIFIED"; }],
     ["no step", "run_not_successful", (f) => { f.run.steps = []; }],
     ["a failed step", "run_not_successful", (f) => { f.run.steps.push({ status: "FAILED" }); }],
     ["a receipt that does not say success", "run_not_successful", (f) => { f.pack!.receipt.outcome = "FAILED"; }],
+    ["a reviewer who took the run over, without an activity row", "reviewer_took_part", (f) => { f.reviewerHandoff = true; }],
     ["a scheduled run", "run_not_manual", (f) => { f.run.trigger = "schedule"; }],
     ["a pending approval", "approvals_open", (f) => { f.run.approvals[0]!.status = "PENDING"; }],
     ["no delivery approval", "not_reviewed", (f) => { f.run.deliveryApprovedAt = null; }],

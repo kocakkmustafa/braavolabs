@@ -27,7 +27,9 @@ Refused unless all hold (one serializable transaction):
 The receipt marks every run without a diff, a test and a pull request as UNVERIFIED, also a job that has none by nature.
 Refusing all of them left no run to save once `JOB_STATE_DUAL_WRITE` is on. `run/machine-check.ts` lets such a run through
 only when every tool its agents have, and every tool it called, is a built-in tool that cannot touch code, and its receipt
-holds no diff, test or pull request. A connector's tool, an unknown agent, no tool call or no receipt refuses. The result
+holds no diff, test or pull request. Every step must also have run in the server's own agent loop, which stores the provider it
+called: a step on an enrolled computer or in the local claude program can do work that leaves no tool call. A connector's
+tool, an unknown agent, no tool call or no receipt refuses. What the job's text asks for is not looked at. The result
 stays UNVERIFIED; the person who approved the delivery is the check, and the signed statement says so.
 
 Writes the pipeline (`trigger MANUAL`, `enabled false`, no schedule, same steps and

@@ -85,7 +85,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("a run started over the API
     loop.mockImplementation(async ({ govContext }: { govContext: never }) => {
       const used = await executeTool("crm_search_contacts", { query: "synthetic" }, govContext);
       expect(used.status).toBe("COMPLETED");
-      return { finalContent: "Two contacts need a call.", turns: [], totalInputTokens: 10, totalOutputTokens: 5, totalCostUsd: 0, totalToolCalls: 1 };
+      return { finalContent: "Two contacts need a call.", turns: [], totalInputTokens: 10, totalOutputTokens: 5, totalCostUsd: 0, totalToolCalls: 1, provider: "ANTHROPIC", model: "synthetic" };
     });
 
     // 1. The owner creates the agent and the job, and starts it.
@@ -120,9 +120,16 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("a run started over the API
     // The receipt has no diff, test or pull request, so the result stays UNVERIFIED. That is enough only while every tool
     // the agent has is known not to touch code; each of these facts alone refuses.
     expect(run.body.resultStatus).toBe("UNVERIFIED");
+    // Other test files write to the same database, so the save can lose a serializable race; the answer says to try again.
+    const save = async (runId: string) => {
+      for (let left = 10; ; left--) {
+        const r = await call(owner, "POST", "/marketplace/templates/playbooks/from-run", { runId });
+        if (!left || r.body.error !== "The run changed while saving. Try again.") return r;
+      }
+    };
     const refusedWhile = async (change: () => Promise<unknown>, undo: () => Promise<unknown>) => {
       await change();
-      expect(await call(owner, "POST", "/marketplace/templates/playbooks/from-run", { runId })).toMatchObject({ status: 409, body: { error: "Only a successfully completed run can become a playbook" } });
+      expect(await save(runId)).toMatchObject({ status: 409, body: { error: "Only a successfully completed run can become a playbook" } });
       await undo();
     };
     const step = await db.runStep.findFirstOrThrow({ where: { runId } });
@@ -136,7 +143,11 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("a run started over the API
         () => db.toolCall.delete({ where: { id } }));
     }
     await refusedWhile(() => db.runStep.update({ where: { id: step.id }, data: { agentId: null } }), () => db.runStep.update({ where: { id: step.id }, data: { agentId: agent.body.id } }));
-    const saved = await call(owner, "POST", "/marketplace/templates/playbooks/from-run", { runId });
+    // The work was done where the server records no tool call: on an enrolled computer, or in the local claude program.
+    for (const output of [{ executor: { effectId: "synthetic", computer: "synthetic" } }, { content: "Done.", turns: 1 }]) {
+      await refusedWhile(() => db.runStep.update({ where: { id: step.id }, data: { output } }), () => db.runStep.update({ where: { id: step.id }, data: { output: step.output as object } }));
+    }
+    const saved = await save(runId);
     expect(saved.status, JSON.stringify(saved.body)).toBe(201);
     const book = saved.body.pipelineId as string;
 
@@ -151,6 +162,15 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("a run started over the API
       evidence: { packHash: after.body.packHash, receiptHash: after.body.receipt.contentHash },
       permissionsUsed: ["crm_search_contacts"],
     });
+
+    // The agent gets a code tool later: the statement is refused with its own code. A handoff by the reviewer counts without an activity row.
+    const provenance = () => call(owner, "GET", `/marketplace/templates/playbooks/${book}/provenance`);
+    await bind(["create_pull_request"])();
+    expect(await provenance()).toMatchObject({ status: 409, body: { code: "no_machine_check" } });
+    await bind(["crm_search_contacts"])();
+    const handoff = await db.handoffLedger.create({ data: { tenantId, runId, stepIndex: 0, fromProvider: "ANTHROPIC", fromModel: "synthetic", reason: "MANUAL", claimedBy: reviewer } });
+    expect(await provenance()).toMatchObject({ status: 409, body: { code: "reviewer_took_part" } });
+    await db.handoffLedger.delete({ where: { id: handoff.id } });
 
     // 6. What the CLI reads beside it says the same.
     const activity = await call(owner, "GET", `/runs/${runId}/activity?limit=100`);

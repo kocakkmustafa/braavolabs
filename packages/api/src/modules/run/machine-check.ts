@@ -6,7 +6,9 @@
  * For a job that cannot touch code there is nothing a machine could check; there the person who approved the delivery is
  * the check. The result itself stays UNVERIFIED everywhere, and the signed statement says so.
  *
- * Decided only from what the server stored: the tools that the run's agents have and the tools that were called. Names,
+ * Decided only from what the server stored: the tools that the run's agents have, the tools that were called, and that every
+ * step ran in the server's own agent loop. A step on an enrolled computer (pipeline/executor.ts) or in the local claude
+ * program (agent/claude-local.ts) can do work that leaves no tool call; neither stores a provider, so both refuse. Names,
  * prompts and answers do not count. Everything unknown or mixed is a code job.
  */
 import type { Prisma } from "@prisma/client";
@@ -25,6 +27,8 @@ const MAX_ROWS = 500;
 export interface MachineCheckFacts {
   /** `tools` of the agent of every step; null for a step whose agent is not known. */
   boundTools: readonly unknown[];
+  /** `output` of every step; the agent loop stores the provider it called there. */
+  outputs: readonly unknown[];
   /** Names of the tools that were called, in any state. */
   calledTools: readonly string[];
   /** `evidence` of the receipt; null without a receipt. */
@@ -32,9 +36,13 @@ export interface MachineCheckFacts {
 }
 
 /** True only when every fact is known and none of them has to do with code. */
-export function nothingToCheck({ boundTools, calledTools, evidence }: MachineCheckFacts): boolean {
+export function nothingToCheck({ boundTools, outputs, calledTools, evidence }: MachineCheckFacts): boolean {
   const harmless = (names: unknown) => Array.isArray(names) && names.every((n) => typeof n === "string" && NO_CODE_TOOLS.has(n));
-  return boundTools.length > 0 && boundTools.every(harmless) &&
+  const inAgentLoop = (output: unknown) => {
+    const provider = (output as { provider?: unknown } | null)?.provider;
+    return typeof provider === "string" && provider !== "";
+  };
+  return boundTools.length > 0 && boundTools.every(harmless) && outputs.length === boundTools.length && outputs.every(inAgentLoop) &&
     calledTools.length > 0 && harmless(calledTools) &&
     // The receipt's `step` items only name the model; any other kind is a diff, a test or a pull request.
     Array.isArray(evidence) && evidence.every((e) => (e as { kind?: unknown } | null)?.kind === "step");
@@ -44,11 +52,11 @@ export async function runHasNothingToCheck(
   tx: Pick<Prisma.TransactionClient, "runStep" | "toolCall" | "jobReceipt">, runId: string, tenantId: string,
 ): Promise<boolean> {
   const run = { id: runId, pipeline: { company: { tenantId } } };
-  const steps = await tx.runStep.findMany({ where: { run }, select: { agent: { select: { tools: true } } }, take: MAX_ROWS + 1 });
+  const steps = await tx.runStep.findMany({ where: { run }, select: { output: true, agent: { select: { tools: true } } }, take: MAX_ROWS + 1 });
   const calls = await tx.toolCall.findMany({ where: { runStep: { run } }, distinct: ["toolName"], select: { toolName: true }, take: MAX_ROWS + 1 });
   const receipt = await tx.jobReceipt.findFirst({ where: { runId, tenantId }, orderBy: { createdAt: "desc" }, select: { evidence: true } });
   if (steps.length > MAX_ROWS || calls.length > MAX_ROWS) return false;
   return nothingToCheck({
-    boundTools: steps.map((s) => s.agent?.tools ?? null), calledTools: calls.map((c) => c.toolName), evidence: receipt?.evidence ?? null,
+    boundTools: steps.map((s) => s.agent?.tools ?? null), outputs: steps.map((s) => s.output), calledTools: calls.map((c) => c.toolName), evidence: receipt?.evidence ?? null,
   });
 }

@@ -70,6 +70,13 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("signs the provenance of an
     const agent = await db.agent.create({ data: { companyId, name: "Writer", role: "writer", systemPrompt: "synthetic", tools: ["web_search"] } });
     await log(author, "agent.create", "agent", agent.id);
     const steps = [{ name: "Draft", order: 0, agentRole: "writer" }];
+    // Other test files write to the same database, so the save can lose a serializable race; the answer says to try again.
+    const save = async (runId: string) => {
+      for (let left = 10; ; left--) {
+        const r = await call("POST", "/templates/playbooks/from-run", owner, { runId });
+        if (!left || r.body.error !== "The run changed while saving. Try again.") return r;
+      }
+    };
     /** One job, one finished run of it, approved and captured over the API. */
     const make = async (o: { creator?: string; approver?: string; before?: (runId: string) => Promise<unknown> } = {}) => {
       const job = await db.pipeline.create({ data: { companyId, name: "Job", trigger: "MANUAL", steps } });
@@ -86,8 +93,8 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("signs the provenance of an
       await db.jobReceipt.create({ data: { runId: run.id, tenantId, outcome: "COMPLETED", evidence: [], approvalIds: [], contentHash: "a".repeat(64) } });
       await o.before?.(run.id);
       expect((await call("POST", `/runs/${run.id}/delivery/approve`, o.approver ?? reviewer)).status).toBe(200);
-      const saved = await call("POST", "/templates/playbooks/from-run", owner, { runId: run.id });
-      expect(saved.status).toBe(201);
+      const saved = await save(run.id);
+      expect(saved.status, JSON.stringify(saved.body)).toBe(201);
       return { job: job.id, run: run.id, step: step.id, book: saved.body.pipelineId as string };
     };
 

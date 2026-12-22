@@ -37,6 +37,7 @@ const REFUSALS = {
   playbook_not_captured: "This playbook was not captured from a run on this platform",
   playbook_changed: "The playbook's steps changed after it was captured",
   run_not_successful: "Only a successfully completed run can be confirmed",
+  no_machine_check: "No machine check confirmed the run's result, and its steps or its agents' tools can touch code",
   run_not_manual: "Only a run started by a person can be confirmed",
   approvals_open: "Every approval in the run must have been approved",
   not_reviewed: "The run's delivery was not approved",
@@ -81,6 +82,8 @@ export interface ProvenanceFacts {
   jobEvents: ReadonlyArray<{ action: string; actor: string }>;
   /** The reviewer changed an agent that worked in the run, at any time; null when no record says who made one of them. Said, not refused. */
   reviewerSetUpAgents: boolean | null;
+  /** The reviewer handed the run to another model or took it over, from the handoff rows: their activity row can be missing. */
+  reviewerHandoff: boolean;
   pack: EvidencePack | null;
   /** Names of the tools with a completed call, in the order of the run. */
   tools: readonly string[];
@@ -139,8 +142,9 @@ export function runProvenance(f: ProvenanceFacts, now: Date): RunProvenance {
   }
   if (f.playbook.digest !== marker.definitionDigest) refuse("playbook_changed");
 
-  if (run.status !== "COMPLETED" || (run.state !== null && run.state !== "COMPLETED") || (run.resultStatus === "UNVERIFIED" && !run.nothingToCheck) ||
+  if (run.status !== "COMPLETED" || (run.state !== null && run.state !== "COMPLETED") ||
       !run.steps.length || run.steps.some((s) => s.status !== "COMPLETED")) refuse("run_not_successful");
+  if (run.resultStatus === "UNVERIFIED" && !run.nothingToCheck) refuse("no_machine_check");
   if (run.trigger !== "manual") refuse("run_not_manual");
   if (run.approvals.some((a) => a.status !== "APPROVED")) refuse("approvals_open");
 
@@ -155,7 +159,7 @@ export function runProvenance(f: ProvenanceFacts, now: Date): RunProvenance {
   const approval = approvals[0];
   if (!approval || approvals.length !== 1 || approval.actor !== reviewer) return refuse("review_unproven");
   // A spend approval is a yes or no. The other types answer the agent, change its model or let it act: that is work on the run.
-  if (events.some((e) => e.actor === reviewer && !REVIEWER_MAY.has(e.action)) ||
+  if (f.reviewerHandoff || events.some((e) => e.actor === reviewer && !REVIEWER_MAY.has(e.action)) ||
       run.approvals.some((a) => a.decidedBy === reviewer && a.type !== "SPEND")) refuse("reviewer_took_part");
   if (f.jobEvents.some((e) => e.actor === reviewer)) refuse("reviewer_edited_job");
   if (events.some((e) => e !== approval && e.createdAt >= approval.createdAt &&
@@ -246,11 +250,15 @@ async function readFacts(actor: { tenantId: string; userId: string }, playbookId
       where: { ...ofAgents, action: { in: AGENT_CREATED } }, distinct: ["resourceId"], select: { resourceId: true },
     });
     const allKnown = made.length === agentIds.length && run.steps.every((s) => s.agentId);
+    const reviewer = run.deliveryApprovedById;
+    const handoff = reviewer && await tx.handoffLedger.findFirst({
+      where: { tenantId, runId: run.id, OR: [{ claimedBy: reviewer }, { createdBy: reviewer }] }, select: { id: true },
+    });
     const evidence = await loadEvidencePack(tx, run.id, tenantId);
     const nothingToCheck = run.resultStatus === "UNVERIFIED" && await runHasNothingToCheck(tx, run.id, tenantId);
     return {
       run: { ...run, nothingToCheck }, playbook: { id: playbook.id, marker, digest: definitionDigest(playbook) }, captures, events, jobEvents,
-      reviewerSetUpAgents: agentEdit ? true : allKnown ? false : null, pack: evidence?.pack ?? null, tools: calls.map((c) => c.toolName),
+      reviewerSetUpAgents: agentEdit ? true : allKnown ? false : null, reviewerHandoff: !!handoff, pack: evidence?.pack ?? null, tools: calls.map((c) => c.toolName),
     };
   }, { isolationLevel: "RepeatableRead" });
 }

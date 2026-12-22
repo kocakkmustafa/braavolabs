@@ -1,10 +1,11 @@
 /** MAL-12 — which UNVERIFIED run may still become a playbook: only one whose stored facts all say that it cannot touch code. */
 import { describe, expect, it } from "vitest";
 import { getToolNames } from "../../agent/registry";
-import { NO_CODE_TOOLS, nothingToCheck, type MachineCheckFacts } from "../machine-check";
+import { NO_CODE_TOOLS, nothingToCheck, runHasNothingToCheck, type MachineCheckFacts } from "../machine-check";
 
 const facts: MachineCheckFacts = {
-  boundTools: [["crm_search_contacts", "create_draft"], []], calledTools: ["crm_search_contacts"], evidence: [{ kind: "step", ref: "step:0" }],
+  boundTools: [["crm_search_contacts", "create_draft"], []], outputs: [{ provider: "ANTHROPIC" }, { provider: "OPENAI" }],
+  calledTools: ["crm_search_contacts"], evidence: [{ kind: "step", ref: "step:0" }],
 };
 
 describe("nothingToCheck", () => {
@@ -23,7 +24,12 @@ describe("nothingToCheck", () => {
     ["one step's agent is not known", { boundTools: [["crm_search_contacts"], null] }],
     ["an agent's tool list is damaged", { boundTools: [{ all: true }] }],
     ["an entry of the list is damaged", { boundTools: [[7]] }],
-    ["there is no step", { boundTools: [] }],
+    ["there is no step", { boundTools: [], outputs: [] }],
+    ["one step ran on an enrolled computer", { outputs: [{ provider: "ANTHROPIC" }, { executor: { effectId: "e", computer: "c" } }] }],
+    ["one step ran in the local claude program", { outputs: [{ provider: "ANTHROPIC" }, { content: "Done.", turns: 1 }] }],
+    ["a step has no output", { outputs: [{ provider: "ANTHROPIC" }, null] }],
+    ["a step's provider is damaged", { outputs: [{ provider: "ANTHROPIC" }, { provider: "" }] }],
+    ["a step's output is missing", { outputs: [{ provider: "ANTHROPIC" }] }],
     ["no tool was called", { calledTools: [] }],
     ["a diff", { evidence: [{ kind: "diff", ref: "x" }] }],
     ["a pull request", { evidence: [{ kind: "pr", ref: "x" }] }],
@@ -33,6 +39,15 @@ describe("nothingToCheck", () => {
     ["no receipt", { evidence: null }],
   ];
   it.each(cases)("refuses: %s", (_name, change) => expect(nothingToCheck({ ...facts, ...change })).toBe(false));
+
+  it.each([["steps", 501, 1, false], ["tool names", 1, 501, false], ["neither", 500, 500, true]])("refuses a run with too many %s to read", async (_name, steps, calls, expected) => {
+    const read = (rows: number, row: unknown) => ({ findMany: async ({ take }: { take: number }) => Array.from({ length: Math.min(rows, take) }, () => row) });
+    const tx = {
+      runStep: read(steps, { output: { provider: "ANTHROPIC" }, agent: { tools: [] } }), toolCall: read(calls, { toolName: "crm_search_contacts" }),
+      jobReceipt: { findFirst: async () => ({ evidence: [] }) },
+    };
+    expect(await runHasNothingToCheck(tx as never, "run-1", "tenant-1")).toBe(expected);
+  });
 
   it("names only built-in tools, and none of the code or outside-control tools", () => {
     const builtIn = new Set(getToolNames());

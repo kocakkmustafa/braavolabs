@@ -30,8 +30,9 @@ statement must require the exact contract, so one can never pass as another.
 - The playbook was captured from this run: a user can send `config` when creating a pipeline, so the marker counts only
   together with the `playbook.capture` row that capture itself wrote, and the steps still have the captured digest.
 - The run was started by a person, completed with every step, and every approval was approved. An UNVERIFIED result counts only when the run
-  could not touch code (`run/machine-check.ts`, playbook.md).
-- The approver is not the owner or starter, did nothing else on the run except spend approvals and ordered-review verdicts,
+  could not touch code (`run/machine-check.ts`, playbook.md); it is asked again for every signature, so an agent that gets a
+  code tool later ends it with `no_machine_check`.
+- The approver is not the owner or starter, did not hand the run over or take it over, did nothing else on the run except spend approvals and ordered-review verdicts,
   and no row says that they created or edited the job. Every action on the job counts except the few in `JOB_HARMLESS`
   (schedule pause, digest, budget), so an action added later refuses until somebody looks at it.
 - Nothing changed after the approval, and the playbook was captured after it.
