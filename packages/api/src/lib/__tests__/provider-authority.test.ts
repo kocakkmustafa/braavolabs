@@ -176,12 +176,31 @@ describe("tenant-key ProviderAuthority", () => {
 });
 
 describe("customerBudgetSet", () => {
+  it("counts the named step's agent budget, and a step it cannot find as set", async () => {
+    const with_ = (step: unknown) => ({ run: { findFirst: async () => ({ budgetUsd: null, jobBudget: null,
+      pipeline: { config: {}, company: { config: {} } } }) }, tenant: { findUnique: async () => ({ monthlyBudgetUsd: null }) },
+      runStep: { findFirst: async () => step } }) as unknown as Prisma.TransactionClient;
+    const at = { tenantId: "t1", runId: "r1", companyId: "c1", runStepId: "s1" };
+    expect(await customerBudgetSet(with_({ agent: { monthlyBudgetUsd: null } }), at)).toBe(false);
+    expect(await customerBudgetSet(with_({ agent: null }), at)).toBe(false);
+    expect(await customerBudgetSet(with_({ agent: { monthlyBudgetUsd: 0 } }), at)).toBe(true);
+    expect(await customerBudgetSet(with_(null), at)).toBe(true);
+  });
+
   const tx = (run: unknown, tenant: unknown = { monthlyBudgetUsd: null }) => ({
     run: { findFirst: vi.fn(async () => run) }, tenant: { findUnique: vi.fn(async () => tenant) },
   }) as unknown as Prisma.TransactionClient;
   const run = (over: Record<string, unknown> = {}) => ({ budgetUsd: null, jobBudget: null,
     pipeline: { config: {}, company: { config: {} } }, ...over });
   const scope = { tenantId: "t1", runId: "r1", companyId: "c1" };
+
+  it("looks the step up through run > pipeline > company of the tenant", async () => {
+    const findFirst = vi.fn(async (_args: unknown) => ({ agent: null }));
+    const client = { ...tx(run()), runStep: { findFirst } } as unknown as Prisma.TransactionClient;
+    expect(await customerBudgetSet(client, { ...scope, runStepId: "s1" })).toBe(false);
+    expect(findFirst.mock.calls[0][0]).toMatchObject({
+      where: { id: "s1", runId: "r1", run: { pipeline: { companyId: "c1", company: { tenantId: "t1" } } } } });
+  });
 
   it("is false only when no tenant, company, project or task budget is set", async () => {
     expect(await customerBudgetSet(tx(run()), scope)).toBe(false);

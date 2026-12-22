@@ -12,9 +12,15 @@
 // Accept-once: the binding is a server-side fingerprint of every reported
 // field. An identical redelivery is a duplicate, a different report under the
 // same callId is a conflict. The table itself refuses UPDATE and DELETE.
+//
+// MAL-01 c: every write here first takes the tenant's spend fence (the row lock
+// admissions use), so the quota check and the insert are one step and no
+// admission reads the ledger half-way. A MEMBER reports only their own calls
+// (`own` reporter). An ADMIN settles one unknown-cost report by an audited
+// `usage.report.settle` activity row; the report itself never changes.
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import type { Prisma } from "@prisma/client";
+import type { AIProvider, Prisma } from "@prisma/client";
 import { LOCAL_PROVIDERS, type AIProviderType } from "../services/ai-client";
 import { settledMicros } from "../modules/spend-cap/route-policy";
 
@@ -49,6 +55,44 @@ export type RecordResult =
 
 /** New rows per tenant in any rolling 24 hours. Rows are retained, so growth is bounded here. */
 export const DAILY_REPORT_QUOTA = 10_000;
+/** Of those, new rows one MEMBER may add, so one member cannot use up the tenant's quota. */
+export const MEMBER_DAILY_REPORT_QUOTA = 2_000;
+
+/**
+ * Unsettled unknown-cost reports one MEMBER may have open this month. While one
+ * is open, budgeted metered calls are already refused; the cap keeps the list
+ * an administrator has to settle short. A refused report is not stored: its
+ * spend is counted only if the client sends it again after the settlement.
+ */
+export const MEMBER_OPEN_UNKNOWN = 20;
+/** Tokens per direction in one MEMBER report: above any single call of a priced model, far below MAX_TOKENS. */
+export const MEMBER_MAX_TOKENS = 2_000_000;
+
+/** Who reports, from the verified session. `tenant` (ADMIN+): any scope of the tenant. `own` (MEMBER): only their own calls. */
+export type Reporter = Readonly<{ userId: string; reach: "tenant" | "own" }>;
+
+/**
+ * Activity rows of this ledger. resourceId is `usage-report:<callId>`: the
+ * client chooses the callId, and some timelines read by resourceId alone, so a
+ * bare one could name a company and show up there.
+ */
+export const REPORT_RESOURCE = "usage-report";
+export const REPORT_ACTION = { record: "usage.report.record", settle: "usage.report.settle" } as const;
+const resourceIdOf = (callId: string) => `${REPORT_RESOURCE}:${callId}`;
+const callIdOf = (resourceId: string | null) =>
+  resourceId?.startsWith(`${REPORT_RESOURCE}:`) ? resourceId.slice(REPORT_RESOURCE.length + 1) : null;
+
+/**
+ * The tenant's spend fence: the same row lock every spend admission and
+ * settlement takes (lib/spend-store.ts), held until this transaction ends.
+ * Returns the database clock at the moment the lock was held.
+ */
+async function takeFence(tx: Tx, tenantId: string): Promise<Date> {
+  await tx.spendFence.createMany({ data: [{ tenantId }], skipDuplicates: true });
+  const fence = await tx.spendFence.update({ where: { tenantId }, data: { targetRun: null, revision: { increment: 1 } },
+    select: { observedAt: true } });
+  return fence.observedAt;
+}
 
 /** Canonical fingerprint of the whole report (field order fixed here, not by the client). */
 export function reportBinding(r: ClientUsageReport): string {
@@ -87,30 +131,95 @@ async function scopeBelongs(tx: Tx, tenantId: string, s: ClientUsageReport["scop
 }
 
 /**
- * Record one report under the tenant fence (call inside tenantTx). Never
- * updates a stored row: a redelivery is compared by binding.
+ * A member's own call: they are a current member of the company, and either the
+ * run is theirs (and a named agent worked in it), or, without a run, they hold
+ * their own registered key for the provider there. A run-less report may not
+ * name a project or agent: nothing ties the call to that budget.
  */
-export async function recordUsageReport(tx: Tx, tenantId: string, raw: unknown): Promise<RecordResult> {
+async function ownCall(tx: Tx, tenantId: string, userId: string, r: ClientUsageReport): Promise<boolean> {
+  const { companyId, projectId, agentId, runId } = r.scope;
+  if (!userId) return false;
+  const member = await tx.companyMember.findFirst({
+    where: { tenantId, companyId, userId, company: { tenantId }, user: { tenantId } }, select: { id: true } });
+  if (!member) return false;
+  if (runId) {
+    const run = await tx.run.findFirst({ where: { id: runId, ownerUserId: userId, pipeline: { companyId, company: { tenantId } } },
+      select: { id: true } });
+    if (!run) return false;
+    return !agentId || !!await tx.runStep.findFirst({
+      where: { runId, agentId, run: { pipeline: { companyId, company: { tenantId } } } }, select: { id: true } });
+  }
+  if (projectId || agentId || r.route !== "tenant-key") return false;
+  // tenant-key never carries a local provider (routeMatchesProvider), so this is a cloud provider.
+  return !!await tx.memberProviderKey.findFirst({
+    where: { tenantId, membershipId: member.id, provider: r.provider as AIProvider }, select: { provider: true } });
+}
+
+const OPEN_READ = 1_000;
+
+/**
+ * The member already has MEMBER_OPEN_UNKNOWN unsettled unknown-cost reports
+ * this month. Reads page by page until that many are found or the month is
+ * read, so settled reports never hide older open ones. Call under the fence:
+ * no report or settlement of the tenant can appear between two pages.
+ */
+async function tooManyOpenUnknown(tx: Tx, tenantId: string, userId: string, at: Date): Promise<boolean> {
+  const month = new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), 1));
+  let open = 0;
+  for (let cursor: string | undefined; ;) {
+    const rows: { id: string; resourceId: string | null }[] = await tx.activityLog.findMany({
+      where: { tenantId, actor: userId, action: REPORT_ACTION.record, resource: REPORT_RESOURCE, createdAt: { gte: month },
+        details: { path: ["unknownCost"], equals: true } },
+      select: { id: true, resourceId: true }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: OPEN_READ,
+      ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+    });
+    const settled = rows.length === 0 ? 0 : await tx.activityLog.count({
+      where: { ...settlementsOf(tenantId), resourceId: { in: rows.map(r => r.resourceId!) } } });
+    open += rows.length - settled;
+    if (open >= MEMBER_OPEN_UNKNOWN) return true;
+    if (rows.length < OPEN_READ) return false;
+    cursor = rows[rows.length - 1].id;
+  }
+}
+
+/**
+ * Record one report under the tenant fence (call inside tenantTx). Never
+ * updates a stored row: a redelivery is compared by binding. A scope the
+ * reporter may not use answers like one that does not exist.
+ */
+export async function recordUsageReport(tx: Tx, tenantId: string, reporter: Reporter, raw: unknown): Promise<RecordResult> {
   const parsed = ClientUsageReportSchema.safeParse(raw);
   if (!parsed.success || !tenantId) return { status: "invalid" };
   const report = parsed.data;
   if (!routeMatchesProvider(report)) return { status: "invalid" };
   if ((report.inputTokens === null) !== (report.outputTokens === null)) return { status: "invalid" };
   if (!await scopeBelongs(tx, tenantId, report.scope)) return { status: "unknown-scope" };
+  if (reporter.reach !== "tenant" && !await ownCall(tx, tenantId, reporter.userId, report)) return { status: "unknown-scope" };
+  const member = reporter.reach !== "tenant";
+  if (member && Math.max(report.inputTokens ?? 0, report.outputTokens ?? 0) > MEMBER_MAX_TOKENS) return { status: "invalid" };
   const binding = reportBinding(report);
   const cost = reportCost(report);
-  const recent = await tx.usageReport.count({
-    where: { tenantId, receivedAt: { gte: new Date(Date.now() - 86_400_000) } },
-  });
-  if (recent >= DAILY_REPORT_QUOTA) {
-    // A redelivery of a stored report is still answered; only new rows are refused.
+  // A stored report never changes, so a redelivery is answered without the fence and whatever the quota says.
+  const stored = async (): Promise<RecordResult | null> => {
     const prior = await tx.usageReport.findUnique({
       where: { tenantId_callId: { tenantId, callId: report.callId } }, select: { binding: true, costMicros: true },
     });
-    if (!prior) return { status: "quota" };
+    if (!prior) return null;
     if (prior.binding !== binding) return { status: "conflict" };
     return { status: "duplicate", costMicros: prior.costMicros === null ? null : prior.costMicros.toString() };
-  }
+  };
+  const before = await stored();
+  if (before) return before;
+  // From here on this tenant's reports are serialized: count and insert cannot interleave.
+  const at = await takeFence(tx, tenantId);
+  const since = new Date(at.getTime() - 86_400_000);
+  const unknownCost = report.route === "tenant-key" && cost === null;
+  const full = await tx.usageReport.count({ where: { tenantId, receivedAt: { gte: since } } }) >= DAILY_REPORT_QUOTA ||
+    (member && await tx.activityLog.count({ where: { tenantId, createdAt: { gte: since }, actor: reporter.userId,
+      action: REPORT_ACTION.record, resource: REPORT_RESOURCE } }) >= MEMBER_DAILY_REPORT_QUOTA) ||
+    (member && unknownCost && await tooManyOpenUnknown(tx, tenantId, reporter.userId, at));
+  // The same report may have been stored while this one waited for the fence.
+  if (full) return await stored() ?? { status: "quota" };
   // ON CONFLICT DO NOTHING: a duplicate key never aborts the surrounding transaction.
   const inserted = await tx.usageReport.createMany({
     data: [{
@@ -123,18 +232,128 @@ export async function recordUsageReport(tx: Tx, tenantId: string, raw: unknown):
     }],
     skipDuplicates: true,
   });
-  if (inserted.count === 1) return { status: "recorded", costMicros: cost === null ? null : cost.toString() };
-  const prior = await tx.usageReport.findUnique({
-    where: { tenantId_callId: { tenantId, callId: report.callId } }, select: { binding: true, costMicros: true },
+  if (inserted.count === 1) {
+    // Who reported what (metadata only), in the same transaction as the row.
+    await tx.activityLog.create({ data: { tenantId, actor: reporter.userId, action: REPORT_ACTION.record, resource: REPORT_RESOURCE,
+      resourceId: resourceIdOf(report.callId), createdAt: at, details: { unknownCost, companyId: report.scope.companyId, runId: report.scope.runId ?? null,
+        route: report.route, provider: report.provider, model: report.model, costMicros: cost === null ? null : cost.toString() } } });
+    return { status: "recorded", costMicros: cost === null ? null : cost.toString() };
+  }
+  return await stored() ?? { status: "conflict" };
+}
+
+/** 1,000,000 USD, the top of every budget: a settlement above it is a typing error. */
+const MAX_SETTLED_MICROS = 1_000_000_000_000n;
+
+export const UsageSettlementSchema = z.object({
+  version: z.literal("usage-report-settlement.v1"),
+  /** What the call really cost, in micro-USD, read by a person from the provider's bill. Zero is a statement, not a default. */
+  costMicros: z.string().regex(/^(0|[1-9][0-9]{0,12})$/).refine(v => /^[0-9]{1,13}$/.test(v) && BigInt(v) <= MAX_SETTLED_MICROS),
+  reason: z.string().trim().min(3).max(500),
+}).strict();
+
+export type SettleResult =
+  | { status: "settled" | "duplicate"; costMicros: string }
+  | { status: "conflict" | "invalid" | "unknown-report" | "cost-known" };
+
+type Settled = { callId: string; binding: string; cost: bigint };
+
+/** One stored settlement row. Unreadable data throws: the caller refuses instead of guessing. */
+function readSettlement(row: { resourceId: string | null; details: unknown }): Settled {
+  const d = row.details as { binding?: unknown; costMicros?: unknown } | null;
+  const callId = callIdOf(row.resourceId);
+  if (!callId || !d || typeof d.binding !== "string" || typeof d.costMicros !== "string" ||
+      !/^[0-9]{1,13}$/.test(d.costMicros)) throw new Error("Invalid usage settlement");
+  return { callId, binding: d.binding, cost: BigInt(d.costMicros) };
+}
+
+const settlementsOf = (tenantId: string) => ({ tenantId, action: REPORT_ACTION.settle, resource: REPORT_RESOURCE });
+
+/**
+ * An administrator states the real cost of ONE tenant-key report whose cost is
+ * unknown. The report row stays as it is (cost null); the statement is an
+ * activity row with the person, the reason and the report's fingerprint. Once
+ * per report: the same cost again is a duplicate, another cost a conflict. From
+ * then on the report counts as that cost, in the month it was received.
+ */
+export async function settleUsageReport(tx: Tx, tenantId: string, userId: string, callId: string, raw: unknown): Promise<SettleResult> {
+  const parsed = UsageSettlementSchema.safeParse(raw);
+  if (!parsed.success || !tenantId || !userId) return { status: "invalid" };
+  const { costMicros, reason } = parsed.data;
+  const at = await takeFence(tx, tenantId);
+  const report = await tx.usageReport.findUnique({ where: { tenantId_callId: { tenantId, callId } } });
+  if (!report || report.route !== "tenant-key") return { status: "unknown-report" };
+  if (report.costMicros !== null) return { status: "cost-known" };
+  const prior = await tx.activityLog.findFirst({ where: { ...settlementsOf(tenantId), resourceId: resourceIdOf(callId) },
+    select: { resourceId: true, details: true } });
+  if (prior) {
+    return readSettlement(prior).cost === BigInt(costMicros) ? { status: "duplicate", costMicros } : { status: "conflict" };
+  }
+  await tx.activityLog.create({ data: { ...settlementsOf(tenantId), actor: userId, resourceId: resourceIdOf(callId), createdAt: at,
+    details: { binding: report.binding, costMicros, reason, companyId: report.companyId, runId: report.runId } } });
+  return { status: "settled", costMicros };
+}
+
+export type UnknownReport = Readonly<{ callId: string; companyId: string; projectId: string | null; agentId: string | null;
+  runId: string | null; provider: string; model: string; inputTokens: string | null; outputTokens: string | null;
+  receivedAt: string; reportedBy: string | null; settledCostMicros: string | null }>;
+const UNKNOWN_PAGE = 100;
+
+/** Tenant-key reports of unknown cost, newest first, with their settlement if any: what an administrator settles from. */
+export async function listUnknownReports(tx: Tx, tenantId: string, after?: string): Promise<{ reports: UnknownReport[]; next: string | null }> {
+  const rows = await tx.usageReport.findMany({
+    where: { tenantId, route: "tenant-key", costMicros: null }, orderBy: [{ receivedAt: "desc" }, { callId: "desc" }],
+    take: UNKNOWN_PAGE + 1, ...(after ? { cursor: { tenantId_callId: { tenantId, callId: after } }, skip: 1 } : {}),
   });
-  if (!prior || prior.binding !== binding) return { status: "conflict" };
-  return { status: "duplicate", costMicros: prior.costMicros === null ? null : prior.costMicros.toString() };
+  const page = rows.slice(0, UNKNOWN_PAGE);
+  const logs = await tx.activityLog.findMany({
+    where: { tenantId, resource: REPORT_RESOURCE, resourceId: { in: page.map(r => resourceIdOf(r.callId)) },
+      action: { in: [REPORT_ACTION.record, REPORT_ACTION.settle] } },
+    select: { action: true, actor: true, resourceId: true, details: true },
+  });
+  const settled = new Map(logs.filter(l => l.action === REPORT_ACTION.settle).map(l => [callIdOf(l.resourceId), readSettlement(l).cost.toString()]));
+  const actor = new Map(logs.filter(l => l.action === REPORT_ACTION.record).map(l => [callIdOf(l.resourceId), l.actor]));
+  return {
+    reports: page.map(r => ({ callId: r.callId, companyId: r.companyId, projectId: r.projectId, agentId: r.agentId, runId: r.runId,
+      provider: r.provider, model: r.model, inputTokens: r.inputTokens?.toString() ?? null, outputTokens: r.outputTokens?.toString() ?? null,
+      receivedAt: r.receivedAt.toISOString(), reportedBy: actor.get(r.callId) ?? null, settledCostMicros: settled.get(r.callId) ?? null })),
+    next: rows.length > UNKNOWN_PAGE ? page[page.length - 1].callId : null,
+  };
+}
+
+const SETTLEMENT_READ = 1_000;
+
+/** Settled unknown-cost reports that count for this call: received since `start`, or on this run. */
+async function settledReports(tx: Tx, tenantId: string, ids: { companyId: string; runId: string }, start: Date) {
+  const found: { cost: bigint; inPeriod: boolean; onRun: boolean; companyId: string; projectId: string | null; agentId: string | null }[] = [];
+  for (let cursor: string | undefined; ;) {
+    // A settlement is written after its report, with the same database clock, so one of this period's reports is itself in the period.
+    const logs = await tx.activityLog.findMany({
+      where: { ...settlementsOf(tenantId), OR: [{ createdAt: { gte: start } }, { details: { path: ["runId"], equals: ids.runId } }] },
+      select: { id: true, resourceId: true, details: true }, orderBy: { id: "asc" }, take: SETTLEMENT_READ,
+      ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+    });
+    const byCall = new Map(logs.map(l => { const v = readSettlement(l); return [v.callId, v] as const; }));
+    const rows = byCall.size === 0 ? [] : await tx.usageReport.findMany({
+      where: { tenantId, route: "tenant-key", costMicros: null, callId: { in: [...byCall.keys()] } },
+      select: { callId: true, binding: true, companyId: true, projectId: true, agentId: true, runId: true, receivedAt: true },
+    });
+    for (const r of rows) {
+      const v = byCall.get(r.callId)!;
+      if (v.binding !== r.binding) throw new Error("Invalid usage settlement");
+      const inPeriod = r.receivedAt >= start;
+      const onRun = r.companyId === ids.companyId && r.runId === ids.runId;
+      if (inPeriod || onRun) found.push({ cost: v.cost, inPeriod, onRun, companyId: r.companyId, projectId: r.projectId, agentId: r.agentId });
+    }
+    if (logs.length < SETTLEMENT_READ) return found;
+    cursor = logs[logs.length - 1].id;
+  }
 }
 
 export type ClientUsage = Readonly<{
-  /** Known settled cost of tenant-key reports received since the period start, per scope. */
+  /** Known cost (priced here, or settled by an administrator) of tenant-key reports received since the period start, per scope. */
   tenant: bigint; company: bigint; project: bigint; agent: bigint; run: bigint;
-  /** Tenant-key reports of unknown cost (never counted as zero): anywhere in the tenant this period, or on this run. */
+  /** Tenant-key reports of unknown, unsettled cost (never counted as zero): anywhere in the tenant this period, or on this run. */
   unknownCostCalls: number;
 }>;
 
@@ -150,15 +369,18 @@ export async function clientUsage(tx: Tx, tenantId: string,
   const sum = async (where: Prisma.UsageReportWhereInput) =>
     (await tx.usageReport.aggregate({ where: { ...base, ...where }, _sum: { costMicros: true } }))._sum.costMicros ?? 0n;
   // Tenant-wide: a tenant budget covers every company. Plus this run's lifetime (a task budget is lifetime).
-  const unknownCostCalls = await tx.usageReport.count({
+  const unknown = await tx.usageReport.count({
     where: { tenantId, route: "tenant-key", costMicros: null, OR: [period, { companyId: ids.companyId, runId: ids.runId }] },
   });
+  const settled = unknown === 0 ? [] : await settledReports(tx, tenantId, ids, start);
+  const add = (counts: (r: (typeof settled)[number]) => boolean) => settled.reduce((total, r) => counts(r) ? total + r.cost : total, 0n);
+  const inCompany = (r: (typeof settled)[number]) => r.inPeriod && r.companyId === ids.companyId;
   return {
-    tenant: await sum(period),
-    company: await sum({ ...period, companyId: ids.companyId }),
-    project: await sum({ ...period, companyId: ids.companyId, projectId: ids.projectId }),
-    agent: await sum({ ...period, companyId: ids.companyId, agentId: ids.agentId }),
-    run: await sum({ companyId: ids.companyId, runId: ids.runId }),
-    unknownCostCalls,
+    tenant: await sum(period) + add(r => r.inPeriod),
+    company: await sum({ ...period, companyId: ids.companyId }) + add(inCompany),
+    project: await sum({ ...period, companyId: ids.companyId, projectId: ids.projectId }) + add(r => inCompany(r) && r.projectId === ids.projectId),
+    agent: await sum({ ...period, companyId: ids.companyId, agentId: ids.agentId }) + add(r => inCompany(r) && r.agentId === ids.agentId),
+    run: await sum({ companyId: ids.companyId, runId: ids.runId }) + add(r => r.onRun),
+    unknownCostCalls: unknown - settled.length,
   };
 }
