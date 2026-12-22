@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { z } from "zod";
 import { AppError } from "../middleware/error";
 import { prisma } from "../lib/db";
+import { withRunRequester } from "../lib/member-key-scope";
 import { currentTenantId, runWithTenant } from "../lib/tenant-context";
 import type { AIClientConfig } from "./ai-client";
 import { assertReasoningEffortSupported, type ReasoningEffort } from "./reasoning-effort";
@@ -91,7 +92,15 @@ export function teamDispatch(tenant?: string, team?: Team, chainTenant?: string)
 // a job without one is never attributed.
 // A request that acts on the run (MAL-11 b rerun) passes its authenticated user:
 // only the owner may spend under the owner's identity, anyone else stays unbound.
-export async function withRunOwnerActor<T>(
+// EKP-03 c: that user is also kept, policy or not, for the member-key route.
+export function withRunOwnerActor<T>(
+  runId: string, queuedTenantId: string | undefined, run: () => Promise<T>, requesterUserId?: string,
+): Promise<T> {
+  return requesterUserId === undefined ? bindRunOwner(runId, queuedTenantId, run)
+    : withRunRequester(requesterUserId, () => bindRunOwner(runId, queuedTenantId, run, requesterUserId));
+}
+
+async function bindRunOwner<T>(
   runId: string, queuedTenantId: string | undefined, run: () => Promise<T>, requesterUserId?: string,
 ): Promise<T> {
   let rules: z.infer<typeof policies> | undefined;

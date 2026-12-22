@@ -2,12 +2,13 @@
 // requested key owner. EKP-03 (Claude): the registration route derives the
 // membership from the session (registerOwnMemberProviderKey), and the run path
 // derives the whole binding from the run record (useRunOwnerProviderKey). Both
-// stay behind MEMBER_PROVIDER_KEYS (OFF); no paid dispatch is wired here.
+// stay behind MEMBER_PROVIDER_KEYS (OFF). Paid dispatch: member-key-route.ts.
 import type { Prisma } from "@prisma/client";
 import type { AuthPayload } from "../middleware/auth";
 import { z } from "zod";
 import { tenantTx } from "../lib/db";
 import { decryptForTenant, encryptForTenant } from "../lib/encryption";
+import { currentRunRequester } from "../lib/member-key-scope";
 import { currentTenantId } from "../lib/tenant-context";
 
 const id = z.string().min(1).max(256).regex(/^\S+$/);
@@ -160,21 +161,26 @@ export function useMemberProviderKey(
  * read from the database, never from the caller. The same locked selection
  * then rechecks everything, so a removed membership (its keys cascade away), a
  * changed owner, a stopped run, an inactive team or withdrawn consent refuses.
+ * `ownerUserId` only narrows: the owner the caller's spend approval was made for.
  */
 export function useRunOwnerProviderKey(
-  input: { tenantId: string; runId: string; provider: MemberProvider },
+  input: { tenantId: string; runId: string; provider: MemberProvider; ownerUserId?: string },
   handoff: (provider: MemberProvider, key: string) => undefined,
 ): Promise<void> {
   return guarded(async () => {
     if (!enabled()) throw new Error();
-    const { tenantId, runId, provider } = z.object({ tenantId: id, runId: id, provider: binding.shape.provider }).strict().parse(input);
+    const { tenantId, runId, provider, ownerUserId } = z.object({
+      tenantId: id, runId: id, provider: binding.shape.provider, ownerUserId: id.optional(),
+    }).strict().parse(input);
     if (tenantId !== currentTenantId()) throw new Error();
     await tenantTx(async tx => {
       const run = await tx.run.findFirst({
-        where: { id: runId, tenantId }, select: { ownerUserId: true, workspaceId: true },
+        where: { id: runId, tenantId }, select: { ownerUserId: true, workspaceId: true, pipelineId: true, createdAt: true },
       });
       if (!run?.ownerUserId || !run.workspaceId) throw new Error();
       const owner = run.ownerUserId;
+      const requester = currentRunRequester();
+      if ((ownerUserId !== undefined && ownerUserId !== owner) || (requester !== undefined && requester !== owner)) throw new Error();
       const member = await tx.companyMember.findFirst({
         where: { tenantId, companyId: run.workspaceId, userId: owner },
         select: { id: true },
@@ -189,15 +195,39 @@ export function useRunOwnerProviderKey(
       // Read only once the run row is held FOR SHARE: a reassignment updates
       // that row and writes its log in one transaction, so every committed
       // one is visible here and none can commit until this one ends.
-      const ownerAssignedByOwner = async () => {
+      const ownerActedLast = async () => {
         const assigned = await tx.activityLog.findFirst({
           where: { tenantId, action: "run.owner.assign", resource: "run", resourceId: runId },
-          orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { actor: true, details: true },
+          orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { actor: true, details: true, createdAt: true },
         });
-        return !assigned || (assigned.actor === owner &&
-          (assigned.details as { ownerUserId?: unknown } | null)?.ownerUserId === owner);
+        if (assigned && (assigned.actor !== owner ||
+          (assigned.details as { ownerUserId?: unknown } | null)?.ownerUserId !== owner)) return false;
+        // Retry, resume, continue (a claimed handoff) and an approval that restarts a stopped or paused run put it to
+        // work again: the newest one has to be the owner's. An ordinary approval of a waiting run is not a restart.
+        const logged = await tx.activityLog.findFirst({
+          where: { tenantId, OR: [
+            { action: { in: ["run.retry", "run.resume"] }, resource: "run", resourceId: runId },
+            { action: { in: ["approval.approved", "approval.takeover_started"] }, resource: "approval", AND: [
+              { details: { path: ["runId"], equals: runId } }, { details: { path: ["restartedInactiveRun"], equals: true } }] },
+          ] },
+          orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { actor: true, createdAt: true },
+        });
+        const claim = await tx.handoffLedger.findFirst({
+          where: { tenantId, runId, claimedAt: { not: null } },
+          orderBy: [{ claimedAt: "desc" }, { id: "desc" }], select: { claimedBy: true, claimedAt: true },
+        });
+        const claimed = claim?.claimedAt ? { actor: claim.claimedBy, createdAt: claim.claimedAt } : null;
+        const last = logged && claimed ? (claimed.createdAt >= logged.createdAt ? claimed : logged) : logged ?? claimed;
+        if (last && last.actor !== owner) return false;
+        // The runner reads the live steps: a plan someone else changed after the owner's last act is not the owner's plan.
+        const since = [assigned?.createdAt, last?.createdAt].reduce<Date>((a, d) => (d && d > a ? d : a), run.createdAt);
+        return !(await tx.activityLog.findFirst({
+          where: { tenantId, action: { in: ["pipeline.revision", "pipeline.revision.restore"] }, resource: "pipeline",
+            resourceId: run.pipelineId, actor: { not: owner }, createdAt: { gte: since } },
+          select: { id: true },
+        }));
       };
-      await selectAndHandoff(tx, b, handoff, ownerAssignedByOwner);
+      await selectAndHandoff(tx, b, handoff, ownerActedLast);
     });
   });
 }
@@ -217,7 +247,7 @@ async function selectAndHandoff(
     WHERE k.tenant_id = ${tenantId} AND k.membership_id = ${membershipId}
       AND k.provider = ${provider}::"AIProvider" AND u.id = ${userId}
       AND c.id = ${companyId} AND r.id = ${runId} AND r.owner_user_id = u.id
-      AND r.status = 'RUNNING' AND r.state = 'RUNNING' AND c.status = 'ACTIVE' AND p.enabled
+      AND r.status = 'RUNNING' AND (r.state IS NULL OR r.state = 'RUNNING') AND c.status = 'ACTIVE' AND p.enabled
       AND u.ai_consent_at IS NOT NULL
     FOR SHARE OF k, m, u, c, p, r`;
   if (rows.length !== 1 || !rows[0].ciphertext.startsWith("v4:")) throw new Error();

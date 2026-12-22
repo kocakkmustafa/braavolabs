@@ -41,7 +41,7 @@ export async function notifyDigestSkipped(
       const body = BODY[reason];
       for (const { id } of members) {
         await notifyUser(id, "risk", {
-          title: "Scheduled digest skipped", body: body.text, data: { kind: "company", id: companyId },
+          title: "Scheduled digest skipped", body: body.text, data: { kind: "company", id: companyId, pipelineId },
           localized: { title: "push.digestSkippedTitle", body: body.key },
         });
       }
