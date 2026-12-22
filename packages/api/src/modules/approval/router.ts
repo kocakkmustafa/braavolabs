@@ -27,6 +27,8 @@ import { expiryNotificationsEnabled } from "./expiry-notifications";
 import { withApprovalDetails } from "./details";
 import { verifyDecisionClient } from "./decision-client";
 import { resumeAfterEscapeDenied } from "./escape-denied";
+import { hasGate } from "./open-gate";
+import { permissionQuestion, withdrawPhoneQuestion } from "./site-permission-request";
 import {
   type ApprovalArtifact,
   extractArtifactFromInput,
@@ -268,10 +270,7 @@ export async function driveApprovedRun(
       if (typeof (tx as { $queryRaw?: unknown }).$queryRaw === "function") {
         await tx.$queryRaw`SELECT id FROM runs WHERE id = ${runId} FOR UPDATE`;
       }
-      const pendingGate = await tx.approval.findFirst({
-        where: { runId, id: { not: approvalId }, status: "PENDING", type: { not: "HANDOFF" }, run: { pipeline: { company: { tenantId } } } },
-        select: { id: true },
-      });
+      const pendingGate = await hasGate(tx, { runId, id: { not: approvalId }, status: "PENDING", type: { not: "HANDOFF" }, run: { pipeline: { company: { tenantId } } } });
       if (pendingGate) {
         const waiting = await readRunState(tx, runId, tenantId);
         if (!waiting) throw new AppError(404, "Run not found");
@@ -294,11 +293,8 @@ export async function driveApprovedRun(
   if (typeof (tx as { $queryRaw?: unknown }).$queryRaw === "function") {
     await tx.$queryRaw`SELECT id FROM runs WHERE id = ${runId} FOR UPDATE`;
   }
-  const otherGate = await tx.approval.findFirst({
-    // tenant scope through the run (approvals.tenant_id is nullable for legacy rows)
-    where: { runId, id: { not: approvalId }, status: "PENDING", type: { not: "HANDOFF" }, run: { pipeline: { company: { tenantId } } } },
-    select: { id: true },
-  });
+  // tenant scope through the run (approvals.tenant_id is nullable for legacy rows)
+  const otherGate = await hasGate(tx, { runId, id: { not: approvalId }, status: "PENDING", type: { not: "HANDOFF" }, run: { pipeline: { company: { tenantId } } } });
   if (otherGate) return { enqueue: false, from: "NEEDS_APPROVAL" };
   const cur = await readRunState(tx, runId, tenantId);
   if (!cur) throw new AppError(404, "Run not found");
@@ -394,6 +390,14 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
     if (boundedInput && decision === "APPROVED" && !note?.trim()) {
       throw new AppError(400, "An answer is required for this question");
     }
+    // ONY-06 d: a site permission is approved only by the person it is for, on the kind of computer that asked (the phone
+    // has its own signed route). Anyone who may decide can refuse it. Nothing of it goes to the agent.
+    const siteQuestion = permissionQuestion(approval);
+    if (siteQuestion && note?.trim()) throw new AppError(400, "Use reason for a site permission");
+    if (siteQuestion && decision === "APPROVED" && (siteQuestion === "invalid" || client === undefined || client === null ||
+        siteQuestion.authority.userId !== req.auth!.userId)) {
+      throw new AppError(409, "Approve this on the device that was asked");
+    }
 
     const result = await tenantTx(async (tx) => {
       // BRA-343: paid reservation measures the use window against PostgreSQL.
@@ -428,6 +432,9 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
       const stamp = supplied ? await verifyDecisionClient(tx, req.auth!,
         { id: approval.id, actionHash: approval.actionHash ?? null }, decision, client, decidedAt.getTime()) : null;
       if (supplied && !stamp) throw new AppError(409, "Decision client not verified");
+      if (siteQuestion && siteQuestion !== "invalid" && decision === "APPROVED" && stamp?.channel !== siteQuestion.choice.surface) {
+        throw new AppError(409, "Approve this on the device that was asked");
+      }
 
       // Atomic state transition — only the row that's still PENDING wins.
       const claim = await tx.approval.updateMany({
@@ -494,6 +501,8 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
             throw new AppError(409, "Run was stopped; the takeover was not started");
           }
         }
+      } else if (siteQuestion) {
+        // Neither answer starts or cancels the run (ONY-06 d); the question never held it (open-gate.ts).
       } else if (decision === "APPROVED") {
         ({ enqueue, from } = await driveApprovedRun(tx, approval.id, approval.runId, tenantId));
         // The parallel approval that resumed the run also queues its job (after its own control was sent): a second n8n
@@ -573,6 +582,9 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
         ? "Approval was closed by the system (the run was stopped or the approval expired)"
         : "Approval was just decided by another admin");
     }
+
+    // Refused here: the copy that waits on the phone must not be answered any more.
+    if (siteQuestion && siteQuestion !== "invalid") await withdrawPhoneQuestion(siteQuestion);
 
     // EXTERNAL_CONTROL: the approved decision is a control command on a
     // connected automation (trigger / pause / resume). Run it now — OUTSIDE the

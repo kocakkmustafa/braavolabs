@@ -44,8 +44,14 @@
   {
     "file": "packages/api/src/modules/approval/scoped-policy.ts",
     "kind": "queryRaw",
-    "count": 3,
-    "reason": "Tenant transaction only. Lock current role revisions, the tenant policy epoch (definer read) and the exact unrevoked permission through use. Bound values only."
+    "count": 4,
+    "reason": "Tenant transaction only. Lock current role revisions, the tenant policy epoch and the user's revoke counter (definer reads) and the exact unrevoked permission through use. Bound values only."
+  },
+  {
+    "file": "packages/api/src/modules/approval/site-permission-request.ts",
+    "kind": "executeRaw",
+    "count": 1,
+    "reason": "Tenant transaction only. Advisory lock: the site questions of one person for one run come one after the other. Bound value only, reads and writes no row."
   },
   {
     "file": "packages/api/src/modules/approval/decision-client.ts",
