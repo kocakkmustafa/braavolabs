@@ -56,6 +56,7 @@ import { rowSummarySelect, withRowSummary } from "./row-summary";
 import { ownRunStep } from "./own-run-step";
 import { withRunOwnerActor } from "../../services/team-model-policy";
 import { runSpendStop } from "../spend-cap/spend-stop";
+import { bindDigestCeiling } from "../digest/digest-run-budget";
 
 export const runRouter = Router();
 runRouter.use(authMiddleware);
@@ -1411,6 +1412,11 @@ runRouter.post("/steps/:id/rerun", async (req, res, next) => {
       ["COMPLETED", "CANCELLED", "FAILED"].includes(step.run.status)
     ) {
       throw new AppError(409, "Step requires approval and its run is finished; use /runs/:id/retry (step_gate_requires_retry)");
+    }
+
+    // SOH-09 b: the digest ceiling the runner would apply, before the allowance below is read from the run.
+    if (!(await bindDigestCeiling(step.run, req.auth!.tenantId))) {
+      throw new AppError(409, "Digest settings are invalid; step rerun refused");
     }
 
     // A manual rerun bypasses processRun. Read the same costs before changing the failed row or handoff.

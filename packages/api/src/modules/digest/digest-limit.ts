@@ -122,11 +122,21 @@ async function used(tx: Tx, scope: Scope, level: "tenant" | "company" | "project
   return posted + (open._sum.maximum ?? 0n);
 }
 
+/** Digest pipelines of the company (a malformed marker counts: a refused digest is not a free slot). `false` = too many pipelines to read. */
+export async function digestPipelineIds(tx: Pick<Tx, "pipeline">, { tenantId, companyId }: Omit<Scope, "pipelineId">): Promise<string[] | false> {
+  const pipelines = await tx.pipeline.findMany({
+    where: { companyId, company: { tenantId } }, select: { id: true, config: true }, take: DIGEST_PIPELINE_READ_CAP + 1,
+  });
+  if (pipelines.length > DIGEST_PIPELINE_READ_CAP) return false;
+  return pipelines.filter(p => parseDigestConfig(p.config) !== null).map(p => p.id);
+}
+
 /**
  * Decide a scheduled tick of `scope.pipelineId` against the digest limits.
- * Called through `admitDigest` before the schedule lock, quota claim and run
- * insert, in its own tenant-bound read transaction. Never calls
- * Redis or a provider.
+ * Called twice by the tick: through `admitDigest` as an unlocked first look,
+ * then again under `lockCompanyDigests` and the schedule lock, in the
+ * transaction that claims quota and inserts the run. Needs a tenant-bound
+ * transaction. Never calls Redis or a provider.
  */
 export async function digestAdmission(tx: Tx, scope: Scope, now: Date = new Date()): Promise<DigestAdmission> {
   const { tenantId, companyId, pipelineId } = scope;
@@ -150,14 +160,10 @@ export async function digestAdmission(tx: Tx, scope: Scope, now: Date = new Date
   }
 
   // Company cap across every digest pipeline of the company.
-  const pipelines = await tx.pipeline.findMany({
-    where: { companyId, company: { tenantId } }, select: { id: true, config: true }, take: DIGEST_PIPELINE_READ_CAP + 1,
-  });
-  if (pipelines.length > DIGEST_PIPELINE_READ_CAP) {
+  const digestIds = await digestPipelineIds(tx, scope);
+  if (digestIds === false) {
     return { kind: "skip", reason: "digest_budget_unreadable", details: { cause: "too_many_pipelines" } };
   }
-  // A malformed marker still counts: it is a digest that was refused, not a free slot.
-  const digestIds = pipelines.filter(p => parseDigestConfig(p.config) !== null).map(p => p.id);
   const today = await tx.run.count({
     where: { pipelineId: { in: digestIds }, pipeline: { company: { tenantId } }, trigger: "scheduled",
       createdAt: { gte: new Date(now.getTime() - DAY_MS) } },
@@ -200,12 +206,12 @@ export async function digestAdmission(tx: Tx, scope: Scope, now: Date = new Date
 }
 
 /**
- * The scheduled tick's entry: `digestAdmission` in its own read transaction
- * bound to the pipeline's tenant. The tick worker runs system-scoped, and the
+ * The scheduled tick's first look: `digestAdmission` in its own read
+ * transaction bound to the pipeline's tenant, so a skip takes no lock. The tick worker runs system-scoped, and the
  * spend_holds policy shows rows only to a bound tenant (no system-scope
  * branch): unbound, every hold would read as zero and the limit would fail
- * open. Called before the schedule lock (no second connection under it); the
- * frequency read is not locked, see digest-limit.md "Known limits" 3.
+ * open. Called before the schedule lock (no second connection under it); an
+ * admission is decided again under the lock before the run is inserted.
  */
 export function admitDigest(scope: Scope, now: Date = new Date()): Promise<DigestAdmission> {
   return runWithTenant(scope.tenantId, () => tenantTx(tx => digestAdmission(tx, scope, now)));
