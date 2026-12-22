@@ -86,7 +86,7 @@ vi.mock("../../../../lib/logger", () => ({
 vi.mock("../../../../config/env", () => ({
   env: { GOOGLE_PURCHASE_LINEAGE_ENABLED: true, NODE_ENV: "test", REVENUECAT_WEBHOOK_SECRET: "", GOOGLE_PLAY_PACKAGE_NAME: "com.braavolabs.mobile", GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: Buffer.from(JSON.stringify({ client_email: "fixture@example.invalid", private_key: "fixture-key" })).toString("base64") },
 }));
-vi.mock("google-auth-library", () => ({ JWT: class { async getAccessToken() { return { token: "fixture-access" }; } }, OAuth2Client: class {} }));
+vi.mock("google-auth-library", () => ({ JWT: class { transporter = { interceptors: { request: { add: () => undefined } } }; async getAccessToken() { return { token: "fixture-access" }; } }, OAuth2Client: class {} }));
 vi.mock("../apple", () => ({
   verifyAppleReceipt: mocks.verifyAppleReceipt,
   parseAppleNotification: mocks.parseAppleNotification,

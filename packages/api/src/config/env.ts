@@ -343,6 +343,10 @@ const envShape = z.object({
   // network calls. Designed for self-hosted air-gapped deployments —
   // operator pairs this with Ollama or LM Studio as the LLM provider.
   OFFLINE_MODE: z.string().optional().default("false").transform((v) => v === "true"),
+  // BRA-504 / ONY-09: outbound requests leave only to a rule in lib/egress-rules.ts.
+  // Default OFF. lib/egress-rules.ts reads process.env per call; declared here so
+  // that a mistyped value that reaches the process ("1", "TRUE") stops the boot instead of leaving it OFF.
+  EGRESS_RULES_ENFORCE: z.enum(["true", "false", ""]).optional(),
   // ── Native tool-use kill-switch (E2/T3) ──
   // Comma-separated allowlist of providers permitted to use NATIVE
   // function-calling (OpenAI `tools`, Gemini `functionDeclarations`).

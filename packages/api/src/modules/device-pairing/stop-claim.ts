@@ -8,7 +8,7 @@ import { stopReceipt, type Stop } from "./stop-authority";
 
 type Tx = Prisma.TransactionClient;
 
-// BRA-408. OFF and unmounted. Runs only on the isolated pairing executor
+// BRA-408. OFF. stop-router.ts is the only HTTP caller. Runs only on the isolated pairing executor
 // (aicos_pairing) inside its tenant transaction. Records who asked for Stop;
 // it never cancels, retires or resumes a run and never gates the legacy kill.
 export function stopAuditEnabled() {
@@ -21,10 +21,7 @@ const envelopeHead = z.object({
 
 // The run and relay session come from a server-created paired delivery the
 // authenticated phone already received, never from the envelope or body.
-export async function commitPairedStop(tx: Tx, phone: Scope, approvalId: string, envelope: unknown) {
-  if (!stopAuditEnabled() || phone.tenantId !== currentTenantId()) return null;
-  const head = envelopeHead.safeParse(envelope);
-  if (!head.success) return null;
+async function delivered(tx: Tx, phone: Scope, approvalId: string) {
   const [b] = await tx.$queryRaw<{
     ownerSessionId: string; runId: string; relaySessionId: string; publicKey: string; deviceId: string; keyId: string;
   }[]>`
@@ -36,6 +33,24 @@ export async function commitPairedStop(tx: Tx, phone: Scope, approvalId: string,
     WHERE b.approval_id = ${approvalId} AND b.tenant_id = ${phone.tenantId}
       AND b.recipient_user_id = ${phone.userId} AND b.phone_session_id = ${phone.sessionId}
       AND b.revoked_at IS NULL AND d.revoked_at IS NULL AND d.enrolled_at IS NOT NULL`;
+  return b ?? null;
+}
+
+// What the phone signs, except its own nonce and expiry. Read only: it proves
+// a live delivery and key, not that the record will be accepted (the claim
+// rechecks role, both sessions, company and run end under lock).
+export async function readPairedStop(tx: Tx, phone: Scope, approvalId: string): Promise<Omit<Stop, "nonce" | "expiresAtMs"> | null> {
+  if (!stopAuditEnabled() || phone.tenantId !== currentTenantId()) return null;
+  const b = await delivered(tx, phone, approvalId);
+  return b && { tenantId: phone.tenantId, userId: phone.userId, deviceId: b.deviceId, keyId: b.keyId,
+    sessionId: b.ownerSessionId, runId: b.runId, relaySessionId: b.relaySessionId };
+}
+
+export async function commitPairedStop(tx: Tx, phone: Scope, approvalId: string, envelope: unknown) {
+  if (!stopAuditEnabled() || phone.tenantId !== currentTenantId()) return null;
+  const head = envelopeHead.safeParse(envelope);
+  if (!head.success) return null;
+  const b = await delivered(tx, phone, approvalId);
   if (!b) return null;
   const origin = { tenantId: phone.tenantId, userId: phone.userId, sessionId: b.ownerSessionId };
   const expected: Stop = {
