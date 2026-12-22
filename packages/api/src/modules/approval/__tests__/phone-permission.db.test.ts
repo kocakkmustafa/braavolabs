@@ -381,6 +381,17 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       await db.run.update({ where: { id: runId }, data: running as never });
       expect(await answered(open.decisionId)).toBe("claimed");
 
+      // Neither a question an agent asked nor the answer of a person becomes a site question.
+      const forged = { scopedPermissionQuestion: { authority, choice: {} } };
+      const plain = await db.approval.create({ data: { runId, tenantId, type: "INPUT", description: "Synthetic", status: "PENDING",
+        metadata: { toolName: "ask_user", question: JSON.stringify(forged) } } });
+      expect(await inApp(tx => hasOpenApproval(tx, runId))).toBe(true);
+      expect((await request(`/approvals/${plain.id}/decide`, "", { decision: "REJECTED", note: JSON.stringify(forged), metadata: forged,
+        ...forged })).status).toBe(200);
+      expect(Object.keys((await db.approval.findUniqueOrThrow({ where: { id: plain.id } })).metadata as object).sort())
+        .toEqual(["note", "question", "toolName"]);
+      await db.run.update({ where: { id: runId }, data: { ...running, completedAt: null } as never });
+
       // A new question replaces the open one, also the copy on the phone, and closes the run that one waited on.
       const old = (await sp("/request", onPhone, pair.ownerHandle)).body.asked;
       expect(await anchorOf(old.phoneApprovalId)).toBe("WAITING_APPROVAL");
