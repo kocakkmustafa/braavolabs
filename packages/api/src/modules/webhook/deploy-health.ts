@@ -25,7 +25,8 @@
  *
  * Limits, stated plainly: each record names its `proof`. `github_signature` means the body
  * verified under X-Hub-Signature-256 with the secret the company gave GitHub: GitHub, or someone
- * else holding that secret, sent exactly this. `company_signature` means a relay holding the
+ * else holding that secret (it is usually the company secret, so any relay), sent exactly this.
+ * `company_signature` means a relay holding the
  * company secret said so. Neither proves that a deployment happened. The simulation marker is a
  * label, not proof; it only decides that this item never treats an event as a live deployment.
  */
@@ -203,7 +204,8 @@ export type DeployHealthContext = {
   runIds: readonly string[];
 };
 
-export type DeliveryProof = "github_signature" | "company_signature";
+/** `source_grant`: our own scheme, signed with a source's intake grant (ENT-07) instead of the company secret. */
+export type DeliveryProof = "github_signature" | "company_signature" | "source_grant";
 
 export type DeployHealthResult =
   | { recorded: "none" }

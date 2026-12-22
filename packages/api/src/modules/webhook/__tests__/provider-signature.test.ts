@@ -14,14 +14,14 @@ vi.mock("../../../lib/logger", () => ({
 const m = vi.hoisted(() => ({
   companyFindMany: vi.fn(), companyFindFirst: vi.fn(), txCompanyUpdateMany: vi.fn(), companyUpdateMany: vi.fn(),
   pipelineFindFirst: vi.fn(), pipelineUpdate: vi.fn(), pipelineFindMany: vi.fn(), runCreate: vi.fn(),
-  activityLogCreate: vi.fn(), txActivityLogCreate: vi.fn(), redisSet: vi.fn(), redisDel: vi.fn(),
+  activityLogCreate: vi.fn(), txActivityLogCreate: vi.fn(), redisSet: vi.fn(), redisDel: vi.fn(), redisGet: vi.fn(), runUpdateMany: vi.fn(),
   enqueueRun: vi.fn(), claimQuota: vi.fn(),
 }));
 vi.mock("../../../lib/db", () => ({
   prisma: {
     company: { findMany: m.companyFindMany, findFirst: m.companyFindFirst, updateMany: m.companyUpdateMany },
     pipeline: { findMany: m.pipelineFindMany, findFirst: m.pipelineFindFirst, update: m.pipelineUpdate },
-    run: { create: m.runCreate, updateMany: vi.fn() },
+    run: { create: m.runCreate, updateMany: m.runUpdateMany },
     activityLog: { create: m.activityLogCreate },
   },
   tenantTx: async (fn: (tx: unknown) => unknown) => fn({
@@ -29,7 +29,7 @@ vi.mock("../../../lib/db", () => ({
   }),
 }));
 vi.mock("../../../lib/redis", () => ({
-  redis: { incr: vi.fn(async () => 1), expire: vi.fn(async () => 1), set: m.redisSet, del: m.redisDel },
+  redis: { incr: vi.fn(async () => 1), expire: vi.fn(async () => 1), set: m.redisSet, del: m.redisDel, get: m.redisGet },
 }));
 vi.mock("../../pipeline/runner", () => ({ enqueueRun: m.enqueueRun }));
 vi.mock("../../billing/metering", () => ({ claimQuota: m.claimQuota, releaseQuota: vi.fn() }));
@@ -145,6 +145,8 @@ describe("OTO-09 b · provider-native signatures on POST /hooks", () => {
     process.env.TRIGGER_ORIGIN_GATE = "true";
     m.redisSet.mockResolvedValue("OK");
     m.redisDel.mockResolvedValue(1);
+    m.redisGet.mockResolvedValue("done");
+    m.runUpdateMany.mockResolvedValue({ count: 1 });
     m.companyFindMany.mockResolvedValue([COMPANY]);
     m.pipelineFindMany.mockResolvedValue([PUSH, ISSUE, STRIPE, SHOPIFY, SENDGRID, RELAY]);
     m.activityLogCreate.mockResolvedValue({});
@@ -242,7 +244,7 @@ describe("OTO-09 b · provider-native signatures on POST /hooks", () => {
   });
 
   it("ping and events of another type are acknowledged and start nothing", async () => {
-    const ping = github("ping", { zen: "x", repository: { updated_at: iso() } });
+    const ping = github("ping", { zen: "x", ref: "x", repository: { updated_at: iso() } });
     const refund = stripe("charge.refunded");
     for (const r of [
       { ...ping, params: { companySlug: "acme", event: "push" } },
@@ -259,28 +261,33 @@ describe("OTO-09 b · provider-native signatures on POST /hooks", () => {
     const stale = NATIVE_WINDOW_MS + 60_000;
     const bad = [
       github("push", { ref: "x" }),
-      github("push", { repository: { pushed_at: Math.floor((Date.now() - stale) / 1000) } }),
+      github("push", { ref: "x", repository: { pushed_at: Math.floor((Date.now() - stale) / 1000) } }),
       // A commit date is chosen by whoever pushes: it neither dates nor refreshes a delivery.
-      github("push", { head_commit: { timestamp: iso() }, repository: { updated_at: iso(stale) } }),
-      github("push", { repository: { updated_at: iso(-10 * 60_000) } }),
+      github("push", { ref: "x", head_commit: { timestamp: iso() }, repository: { updated_at: iso(stale) } }),
+      github("push", { ref: "x", repository: { updated_at: iso(-10 * 60_000) } }),
       shopify("orders/create", { id: 1 }),
       shopify("orders/create", { id: 1, updated_at: iso(stale) }),
     ];
     for (const r of bad) expect((await send(r)).res.statusCode).toBe(401);
     expect(m.redisSet).not.toHaveBeenCalled();
-    expect((await send(github("push", { repository: { updated_at: iso(NATIVE_WINDOW_MS - 60_000) } }))).res.statusCode).toBe(200);
+    expect((await send(github("push", { ref: "x", repository: { updated_at: iso(NATIVE_WINDOW_MS - 60_000) } }))).res.statusCode).toBe(200);
   });
 
   it("replay: the marker outlives the window, a redelivery is a duplicate, Redis down is 503", async () => {
     const r = github("push", pushed());
     await send(r);
-    const [key, , , ttl, nx] = m.redisSet.mock.calls[0];
-    expect(nx).toBe("NX");
+    const [key, claim, , claimTtl, nx] = m.redisSet.mock.calls[0];
+    expect([claim, claimTtl, nx]).toEqual(["processing", 300, "NX"]);
+    const [doneKey, done, , ttl] = m.redisSet.mock.calls[1];
+    expect([doneKey, done]).toEqual([key, "done"]);
     expect(ttl * 1000).toBeGreaterThan(NATIVE_WINDOW_MS + 5 * 60_000);
+    expect(m.redisSet.mock.invocationCallOrder[1]).toBeLessThan(m.runCreate.mock.invocationCallOrder[0]);
     m.redisSet.mockResolvedValue(null);
     const again = await send({ ...r, headers: { ...r.headers, "x-github-delivery": "other" } });
-    expect(m.redisSet.mock.calls[1][0]).toBe(key);
+    expect(m.redisSet.mock.calls[2][0]).toBe(key);
     expect(again.res.body).toMatchObject({ duplicate: true, triggeredRuns: [] });
+    m.redisGet.mockResolvedValue("processing"); // the first copy is still being handled
+    expect((await send(r)).res.statusCode).toBe(503);
     m.redisSet.mockRejectedValue(new Error("down"));
     expect((await send(r)).res.statusCode).toBe(503);
     expect(m.runCreate).toHaveBeenCalledTimes(1);
@@ -296,6 +303,72 @@ describe("OTO-09 b · provider-native signatures on POST /hooks", () => {
     m.redisSet.mockResolvedValue(null);
     await send(github("push", pushed()));
     expect(m.redisDel).not.toHaveBeenCalled();
+  });
+
+  it("nothing started: a failed enqueue is 503, quota and refusal are 200, and all three can be sent again", async () => {
+    const key = () => m.redisSet.mock.calls[0][0];
+    m.enqueueRun.mockRejectedValue(new Error("queue"));
+    expect((await send(github("push", pushed()))).res.statusCode).toBe(503);
+    expect(m.redisDel).toHaveBeenCalledWith(key());
+
+    m.enqueueRun.mockResolvedValue(undefined);
+    m.claimQuota.mockResolvedValue({ claimed: false, value: 100, limit: 100 });
+    expect((await send(github("push", pushed()))).res.statusCode).toBe(200);
+    expect(m.redisDel).toHaveBeenCalledTimes(2);
+
+    m.pipelineFindMany.mockResolvedValue([ISSUE]);
+    const refused = await send(github("push", pushed()));
+    expect([refused.res.statusCode, started(refused.res)]).toEqual([200, []]);
+    expect(m.redisDel).toHaveBeenCalledTimes(3);
+  });
+
+  it("the marker stays when a worker took the run although enqueue failed, or when one of two runs started", async () => {
+    m.enqueueRun.mockRejectedValue(new Error("queue"));
+    m.runUpdateMany.mockResolvedValue({ count: 0 });
+    expect((await send(github("push", pushed()))).res.statusCode).toBe(200);
+    m.runUpdateMany.mockResolvedValue({ count: 1 });
+    m.pipelineFindMany.mockResolvedValue([PUSH, { ...PUSH, id: "p-push-2" }]);
+    m.enqueueRun.mockReset().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("queue"));
+    const { res } = await send(github("push", pushed()));
+    expect([res.statusCode, started(res)]).toEqual([200, ["run-p-push"]]);
+    expect(m.redisDel).not.toHaveBeenCalled();
+  });
+
+  it("no run is created when the lasting marker cannot be written", async () => {
+    m.redisSet.mockResolvedValueOnce("OK").mockRejectedValueOnce(new Error("down"));
+    expect((await send(github("push", pushed()))).res.statusCode).toBe(503);
+    expect(m.runCreate).not.toHaveBeenCalled();
+  });
+
+  it("a Redis that never answers is 503, not a hanging request", async () => {
+    vi.useFakeTimers();
+    try {
+      m.redisSet.mockReturnValue(new Promise(() => {}));
+      const pending = send(github("push", pushed()));
+      await vi.advanceTimersByTimeAsync(2_100);
+      expect((await pending).res.statusCode).toBe(503);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("a captured GitHub body cannot be sent again as another event", async () => {
+    m.pipelineFindMany.mockResolvedValue([{ id: "p", config: { webhookEvents: ["issues", "push", "pull_request"] } }]);
+    const at = { updated_at: iso() };
+    for (const [event, body] of [
+      ["issues", pushed()], ["issues", { issue: at, comment: at }], ["pull_request", { pull_request: at, review: {} }],
+      ["push", { ref: "v1", ref_type: "tag", repository: at }],
+    ] as const) expect((await send(github(event, body))).res.body.ignored).toBe("event_mismatch");
+    expect(m.runCreate).not.toHaveBeenCalled();
+    expect(started((await send(github("issues", { issue: at }))).res)).toEqual(["run-p"]);
+  });
+
+  it("Stripe: each hook URL can have its own endpoint secret", async () => {
+    const other = "whsec_" + "c".repeat(32);
+    const c = { ...COMPANY, config: withProviderCredential(COMPANY, "stripe:charge.refunded", other, "admin-1", AT) };
+    m.companyFindMany.mockResolvedValue([c]);
+    m.pipelineFindMany.mockResolvedValue([STRIPE, { id: "p-refund", config: { webhookTemplate: { templateId: "stripe-refund-issued", provider: "Stripe", eventType: "charge.refunded" } } }]);
+    expect(started((await send(stripe("charge.refunded", { secret: other }))).res)).toEqual(["run-p-refund"]);
+    expect(started((await send(stripe("invoice.paid"))).res)).toEqual(["run-p-stripe"]);
+    expect((await send(stripe("invoice.paid", { secret: other }))).res.statusCode).toBe(401);
   });
 
   it("ENT-07: the github grant starts only the issue pipeline; the company secret does not once the flag is on", async () => {
@@ -324,9 +397,9 @@ describe("OTO-09 b · provider-signature units", () => {
   it("a sealed credential copied to another company or tenant does not open", () => {
     const r = stripe("invoice.paid");
     const sig = readNativeSignature(r.headers) as NativeSignature;
-    expect(matchNative(sig, [COMPANY], r.body)?.company.id).toBe("company-1");
-    expect(matchNative(sig, [{ ...COMPANY, id: "company-9" }], r.body)).toBeNull();
-    expect(matchNative(sig, [{ ...COMPANY, tenantId: "tenant-9" }], r.body)).toBeNull();
+    expect(matchNative(sig, [COMPANY], r.body, "push")?.company.id).toBe("company-1");
+    expect(matchNative(sig, [{ ...COMPANY, id: "company-9" }], r.body, "push")).toBeNull();
+    expect(matchNative(sig, [{ ...COMPANY, tenantId: "tenant-9" }], r.body, "push")).toBeNull();
     expect(JSON.stringify(COMPANY.config)).not.toContain(STRIPE_SECRET);
   });
 
@@ -334,7 +407,7 @@ describe("OTO-09 b · provider-signature units", () => {
     const r = stripe("invoice.paid");
     const [t, v1] = r.headers["stripe-signature"].split(",");
     const rolled = readNativeSignature({ "stripe-signature": `${t},v1=${"1".repeat(64)},${v1}` }) as NativeSignature;
-    expect(matchNative(rolled, [COMPANY], r.body)).not.toBeNull();
+    expect(matchNative(rolled, [COMPANY], r.body, "push")).not.toBeNull();
     expect(readNativeSignature({ "stripe-signature": `${t},${v1.replace("v1", "v0")}` })).toBe("invalid");
     expect(readNativeSignature({ "stripe-signature": `${t},t=1700000000,${v1}` })).toBe("invalid");
   });
@@ -407,6 +480,25 @@ describe("OTO-09 b · admin routes and template install", () => {
     m.txCompanyUpdateMany.mockResolvedValue({ count: 0 });
     expect((await call(set, { params: { provider: "stripe" }, body })).nextErr?.statusCode).toBe(409);
     expect(m.txActivityLogCreate).not.toHaveBeenCalled();
+  });
+
+  it("a Stripe credential per event is stored beside the others; event is refused elsewhere", async () => {
+    m.companyFindFirst.mockResolvedValue(COMPANY);
+    const params = { provider: "stripe" };
+    const body = { companyId: "company-1", credential: STRIPE_SECRET, event: "invoice.paid" };
+    expect((await call(set, { params, body })).res.statusCode).toBe(201);
+    const config = m.txCompanyUpdateMany.mock.calls[0][0].data.config;
+    expect(Object.keys(config.providerSignatures).sort()).toEqual(["sendgrid", "shopify", "stripe", "stripe:invoice.paid"]);
+    m.companyFindFirst.mockResolvedValue({ ...COMPANY, config });
+    const listed = (await call(list, { query: { companyId: "company-1" } })).res.body.providers;
+    expect(listed.at(-1)).toMatchObject({ provider: "stripe", event: "invoice.paid", active: true });
+    await call(revoke, { params, body: { companyId: "company-1", event: "invoice.paid" } });
+    const after = m.txCompanyUpdateMany.mock.calls[1][0].data.config.providerSignatures;
+    expect([after.stripe.sealed !== undefined, after["stripe:invoice.paid"].sealed]).toEqual([true, undefined]);
+    expect((await call(set, { params: { provider: "shopify" }, body: { ...body, credential: SHOPIFY_SECRET } })).nextErr?.statusCode).toBe(400);
+    const full = Object.fromEntries(Array.from({ length: 50 }, (_, i) => [`stripe:e${i}`, {}]));
+    m.companyFindFirst.mockResolvedValue({ ...base, config: { providerSignatures: full } });
+    expect((await call(set, { params, body })).nextErr?.statusCode).toBe(409);
   });
 
   it("lists without credentials and revokes by dropping the sealed value", async () => {

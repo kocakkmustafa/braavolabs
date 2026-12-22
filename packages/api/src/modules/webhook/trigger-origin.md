@@ -86,7 +86,7 @@ changes: such a delivery is refused with 401.
 | Provider | Header | Credential | What it may start |
 |---|---|---|---|
 | GitHub | `X-Hub-Signature-256` | the company `webhookSecret`, or the `github` intake grant (ENT-07), pasted into GitHub's Secret field | the same as that secret with our own scheme |
-| Stripe | `Stripe-Signature` (`v1`) | endpoint secret `whsec_...` | only pipelines that name Stripe |
+| Stripe | `Stripe-Signature` (`v1`) | endpoint secret `whsec_...`, one per event (Stripe issues one per endpoint) | only pipelines that name Stripe |
 | Shopify | `X-Shopify-Hmac-Sha256` | the store's webhook secret or the app's client secret | only pipelines that name Shopify |
 | SendGrid | `X-Twilio-Email-Event-Webhook-Signature` + `-Timestamp` (ECDSA P-256) | the public key SendGrid shows | nothing: every SendGrid pipeline is email-sourced and stays refused above |
 
@@ -97,8 +97,10 @@ Admin routes (`integration:credentials-manage` and company membership; they answ
 off too, so a credential can be stored ahead):
 
 - `GET /api/v1/webhooks/provider-signatures?companyId=`: which providers are configured.
-- `POST /api/v1/webhooks/provider-signatures/:provider` `{ companyId, credential }`: set or replace.
-- `POST /api/v1/webhooks/provider-signatures/:provider/revoke` `{ companyId }`: effective on the next delivery.
+- `POST /api/v1/webhooks/provider-signatures/:provider` `{ companyId, credential, event? }`: set or
+  replace. `event` (Stripe only, e.g. `invoice.paid`) keeps a credential for that hook URL; it is
+  tried first, then the one stored without `event`. At most 50 entries per company.
+- `POST /api/v1/webhooks/provider-signatures/:provider/revoke` `{ companyId, event? }`: effective on the next delivery.
 
 The credential is sealed (AES-256-GCM, bound to tenant, company and provider) in
 `Company.config.providerSignatures` and is never returned or audited.
@@ -111,19 +113,29 @@ Rules:
 - Event: Stripe's signed `type`, GitHub's `X-GitHub-Event`, Shopify's `X-Shopify-Topic`, or one
   item of the SendGrid batch must be the event of the URL. Otherwise the answer is 200 with
   `ignored: "event_mismatch"` and nothing starts (GitHub's `ping`; one URL receiving several events).
-  Use one hook URL per event.
+  Use one hook URL per event. For the common GitHub events the signed body must also have the
+  event's shape, so a captured `push` cannot be sent again as `issues`.
 - Age: Stripe and SendGrid sign a time, accepted for 5 minutes. GitHub and Shopify do not, so the
   newest time the provider wrote inside the signed body (`updated_at`, `pushed_at`...) must be at
   most 72 hours old, else 401. An event without such a time is refused. Commit dates do not count.
-- Replay: the marker lives 72 hours and 10 minutes, longer than any accepted age. It is keyed on
-  the Stripe event id, or on the body, so a manual "Redeliver" of a processed delivery within that
-  time is answered as a duplicate. When handling fails before any run was enqueued the marker is
-  dropped and the provider's retry runs.
+- Replay: from just before the first run is created the marker lives 72 hours and 10 minutes,
+  longer than any accepted age. It is keyed on the Stripe event id, or on the body, so a manual
+  "Redeliver" of a delivery that started a run is answered as a duplicate within that time. While
+  the first copy is still being handled (at most 5 minutes) another copy gets 503.
+- A delivery that started nothing drops its marker and can be sent again: a failed enqueue answers
+  503 (the provider retries), an exhausted quota or a refusal by every pipeline answers 200 (send
+  it again after the fix). When at least one run started, pipelines whose enqueue failed are not
+  retried.
+- GitHub's content type must be `application/json`; a form-encoded delivery gets 400.
+- With the gate on, a Redis call that takes over 2 seconds counts as Redis being down (503).
 
 Limits, stated plainly:
 - GitHub's event and Shopify's topic are in unsigned headers. Someone who captured a delivery
   cannot change its body, but could send a Shopify body once to another declared Shopify event
-  (Shopify sends equal bodies for two topics, so its marker keeps the event).
+  (Shopify sends equal bodies for two topics, so its marker keeps the event). The same holds for
+  GitHub events outside the checked list (`GITHUB_SHAPES`).
+- If the process dies after the marker became lasting and before the run was enqueued, that
+  delivery is lost (a redelivery is a duplicate).
 - The replay bound for GitHub and Shopify depends on Redis keeping the marker; a flushed Redis
   reopens at most the 72-hour window.
 - Whether SendGrid signs a retry with a fresh time is not verified; if it does not, retries after

@@ -7,7 +7,7 @@ after the pipeline loop.
 
 ## What it does
 
-A delivery is used only when it is **permitted**: signature, 5-minute window and replay
+A delivery is used only when it is **permitted**: signature, time window (5 minutes, or 72 hours for a delivery GitHub signed itself) and replay
 checks passed, and the origin gate allowed the event for at least one enabled WEBHOOK
 pipeline of the company (quota does not matter). Then, from GitHub payload shapes:
 
@@ -37,7 +37,8 @@ GitHub wrote into the signed body (KOD-13 b, `trigger-origin.md`). `merged_at` i
 to move the start back or to refuse an old merge.
 
 `proof` says who vouches for the row: `github_signature` (the body verified under
-`X-Hub-Signature-256`) or `company_signature` (a relay holding the company secret). `runIds` are
+`X-Hub-Signature-256`) , `company_signature` (a relay holding the company secret) or `source_grant` (a relay holding
+the source's intake grant, ENT-07). `runIds` are
 the runs this same delivery started: the agent work that decides about it. Follow them to see the
 decision and its approvals.
 The external sender's response does not change. A failure while recording is logged and
@@ -50,12 +51,14 @@ does not fail the delivery (runs are already enqueued).
   `webhook.<event>` row can never produce them). A non-simulated deployment event is refused, not acted on.
 - The payload (repository, SHA, state, simulation marker) is what the signed sender says.
   With `proof: company_signature` that is anyone holding the company's webhook secret; with
-  `github_signature` it is GitHub, or someone else holding the secret given to GitHub. Neither
+  `github_signature` it is GitHub, or someone else holding the secret given to GitHub. That secret
+  is normally the company webhook secret, so any relay holding it can produce this proof, and can
+  choose the signed time up to 72 hours back (a `stale` deployment could look on time). Neither
   proves that a deployment happened. The simulation marker is a label, not proof.
 - The health is the provider's reported deployment state. The platform does not probe the
   deployed service itself.
 - The record links the runs of its own delivery (`runIds`), not their outcome: no verdict or
-  approval is copied into it. With the quota exhausted the list is empty.
+  approval is copied into it. With the quota exhausted or every enqueue failed the list is empty.
 - Merges made by automatic PR repair rounds (KOD-04) are not marked: those rounds are recorded
   only by the CLI on the user's machine, and the platform has no record of them to link to.
 

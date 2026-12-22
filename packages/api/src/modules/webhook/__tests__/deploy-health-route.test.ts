@@ -74,6 +74,7 @@ const envMock = vi.hoisted(() => ({ APP_URL: "https://app.braavolabs.com" }));
 vi.mock("../../../config/env", () => ({ env: envMock }));
 
 import { webhookRouter } from "../router";
+import { withGrant } from "../intake-source";
 
 function getHandler(router: Router, method: string, path: string) {
   const layer = (router as any).stack.find((l: any) => l.route && l.route.path === path && l.route.methods[method.toLowerCase()]);
@@ -197,6 +198,20 @@ describe("KOD-13 deploy health wiring on POST /hooks", () => {
     expect((await invoke(handler, delivery(mac))).res.statusCode).toBe(200);
     const row = activityLogCreate.mock.calls.find((c) => c[0].data.action === "deploy_health.merge_record")![0].data;
     expect(row.details).toMatchObject({ proof: "github_signature", runIds: ["run-1"], signedAtMs: Date.parse(at), mergedAtMs: Date.parse(at) });
+  });
+
+  it("KOD-13 b: a delivery signed with a source grant is not recorded as the company secret's", async () => {
+    const g = withGrant({ webhookSecret: SECRET }, "github", "admin", new Date());
+    companyFindMany.mockResolvedValue([{ ...COMPANY, config: g.config }]);
+    pipelineFindMany.mockResolvedValue([{ id: "p1", config: { webhookEvents: ["issues", "pull_request"], webhookSource: "github" } }]);
+    const body = Buffer.from(JSON.stringify(mergedPr));
+    const ts = String(Date.now());
+    await invoke(handler, {
+      params: { companySlug: "acme", event: "pull_request" }, body,
+      headers: { "x-webhook-signature": sign(ts, body, g.secret), "x-webhook-timestamp": ts, "x-webhook-source": "github" },
+    });
+    const row = activityLogCreate.mock.calls.find((c) => c[0].data.action === "deploy_health.merge_record")![0].data;
+    expect(row.details.proof).toBe("source_grant");
   });
 
   it("matches a permitted simulated deployment to the merge and writes the health record", async () => {
