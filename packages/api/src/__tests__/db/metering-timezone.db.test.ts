@@ -89,6 +89,39 @@ for (const zone of zones) {
       expect((await row(t))[0]!.value).toBe(1);
     });
 
+    it("erasure tombstones: ledger merge and expiry purge use UTC wall-clock time", async () => {
+      const { reapplyErasures } = await import("../../modules/user/erasure-tombstones");
+      const now = new Date();
+      const hour = 3_600_000;
+      const mk = () => randomUUID().replace(/-/g, "") + randomUUID().replace(/-/g, "");
+      const [gone, soon, merged] = [mk(), mk(), mk()];
+      const mergedExpiry = new Date(now.getTime() + 24 * hour);
+      const out: { left?: Array<{ subject_hash: string; expires: string }> } = {};
+      class Rollback extends Error {}
+      // Everything runs in ONE transaction on the code's own (time-zoned) connection and is rolled back: the purge deletes every
+      // expired row, and this table is shared with other DB test files running in parallel.
+      const client = {
+        $transaction: (fn: (tx: any) => Promise<unknown>) => appPrisma.$transaction(async (tx) => {
+          const seed = (hash: string, expires: Date) => tx.$executeRaw`
+            INSERT INTO erasure_tombstones (subject_kind, subject_hash, erased_at, expires_at)
+            VALUES ('user', ${hash}, ${new Date(now.getTime() - 48 * hour)}::timestamptz AT TIME ZONE 'UTC', ${expires}::timestamptz AT TIME ZONE 'UTC')`;
+          await seed(gone, new Date(now.getTime() - 1 * hour));  // expired an hour ago: must be purged
+          await seed(soon, new Date(now.getTime() + 1 * hour));  // expires in an hour: must stay
+          // Hide other test files' committed tombstones from this (rolled-back) transaction, so their tenants/users cannot make
+          // the re-application's "deleted fewer than due" guard fire.
+          await tx.$executeRaw`DELETE FROM erasure_tombstones WHERE subject_hash NOT IN (${gone}, ${soon})`;
+          const res = await fn(tx);
+          out.left = await tx.$queryRaw`
+            SELECT subject_hash, to_char(expires_at, 'YYYY-MM-DD"T"HH24:MI:SS') AS expires FROM erasure_tombstones
+            WHERE subject_hash IN (${gone}, ${soon}, ${merged})`;
+          throw Object.assign(new Rollback("rollback"), { res });
+        }),
+      } as never;
+      await expect(reapplyErasures({ now, client, ledger: [{ kind: "user", hash: merged, erasedAt: now, expiresAt: mergedExpiry }] })).rejects.toBeInstanceOf(Rollback);
+      expect(out.left!.map((r) => r.subject_hash).sort()).toEqual([soon, merged].sort());
+      expect(out.left!.find((r) => r.subject_hash === merged)!.expires).toBe(mergedExpiry.toISOString().slice(0, 19));
+    });
+
     it("claim and release share the row an ORM write (incrementMeter) created", async () => {
       const t = await tenant();
       await runWithTenant(t, () => meter.incrementMeter(t, "runs", 3));
