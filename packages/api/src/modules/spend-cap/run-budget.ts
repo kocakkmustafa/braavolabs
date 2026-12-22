@@ -288,7 +288,12 @@ async function readLedger(tx: Tx, tenantId: string, scope: { companyId?: string;
       seen.add(s.runId);
       ledger.get(s.runId)!.agents.add(s.agentId ?? "");
     }
-    for (const id of part) if (!seen.has(id)) ledger.get(id)!.agents.add("");
+    for (const id of part) {
+      if (seen.has(id)) continue;
+      const run = ledger.get(id)!;
+      run.agents.add("");
+      run.admitted = null; // its paid tools may be anyone's, too
+    }
   }
   for (let i = 0; i < ids.length; i += CHUNK) {
     const logs = await tx.activityLog.findMany({
@@ -315,6 +320,8 @@ async function readLedger(tx: Tx, tenantId: string, scope: { companyId?: string;
       const admitted = own.filter(r => r.action === RUN_BUDGET_ACTION).map(r => (r.details as { agentIds?: unknown } | null)?.agentIds);
       if (admitted.length === 1 && Array.isArray(admitted[0]) && admitted[0].every((v): v is string => typeof v === "string")) {
         run.admitted = admitted[0];
+      } else if (admitted.length > 0 && run.malformed) {
+        run.agents.add(""); // neither its paid tools nor the agents it was admitted for can be read
       }
     }
   }

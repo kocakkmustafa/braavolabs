@@ -9,11 +9,11 @@ import type { Router } from "express";
 vi.mock("../../../lib/logger", () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 
 const m = vi.hoisted(() => ({
-  seedCost: vi.fn(), stepFindUnique: vi.fn(), cancelHandoff: vi.fn(), stepUpdate: vi.fn(), handoffFindFirst: vi.fn(), activityCreate: vi.fn(), executeStep: vi.fn(),
+  seedCost: vi.fn(), stepFindUnique: vi.fn(), cancelHandoff: vi.fn(), stepUpdate: vi.fn(), stepUpdateMany: vi.fn(), handoffFindFirst: vi.fn(), activityCreate: vi.fn(), executeStep: vi.fn(),
 }));
 vi.mock("../../../lib/db", () => ({
   prisma: {
-    runStep: { findUnique: (...a: unknown[]) => m.stepFindUnique(...a), update: (...a: unknown[]) => m.stepUpdate(...a) },
+    runStep: { findUnique: (...a: unknown[]) => m.stepFindUnique(...a), update: (...a: unknown[]) => m.stepUpdate(...a), updateMany: (...a: unknown[]) => m.stepUpdateMany(...a) },
     handoffLedger: { findFirst: (...a: unknown[]) => m.handoffFindFirst(...a) },
     activityLog: { create: (...a: unknown[]) => m.activityCreate(...a) },
   },
@@ -67,7 +67,7 @@ const OWN_STEP = { id: "rs-1", run: { pipeline: { company: { tenantId: "t-1" } }
 
 function seed(stepName: string, stepIndex: number, steps: unknown[], runStatus = "RUNNING", budgetUsd: number | null = null) {
   m.stepFindUnique.mockResolvedValue({
-    id: "rs-1", runId: "run-1", name: stepName, stepIndex, status: "FAILED", input: {}, startedAt: STARTED, completedAt: ENDED,
+    id: "rs-1", runId: "run-1", name: stepName, stepIndex, status: "FAILED", error: "old error", input: {}, startedAt: STARTED, completedAt: ENDED,
     run: { status: runStatus, budgetUsd, pipeline: { steps, company: { tenantId: "t-1" } } },
   });
 }
@@ -78,6 +78,7 @@ beforeEach(() => {
   m.seedCost.mockResolvedValue({ totalUsd: 0, counted: new Map() });
   m.handoffFindFirst.mockResolvedValue(null);
   m.stepUpdate.mockResolvedValue({});
+  m.stepUpdateMany.mockResolvedValue({ count: 1 });
   m.activityCreate.mockResolvedValue({});
   m.executeStep.mockResolvedValue({ stepId: "", status: "INTERRUPTED" });
 });
@@ -146,7 +147,7 @@ describe("rerun × STEP_APPROVAL_GATE", () => {
     vi.stubEnv("STEP_APPROVAL_GATE", "true");
     seed("Gönder", 1, [SAFE, RISKY]);
     await rerun();
-    expect(m.stepUpdate).toHaveBeenLastCalledWith({ where: OWN_STEP, data: { status: "FAILED", startedAt: STARTED, completedAt: ENDED } });
+    expect(m.stepUpdate).toHaveBeenLastCalledWith({ where: OWN_STEP, data: { status: "FAILED", completedAt: ENDED } });
   });
 
   it("teyit #391 r3 Y-r3-2: başka işçi adımı zaten bitirdiyse (lateCompleted, stepId dolu) RunStep RUNNING'de kalmaz, önceki durumuna döner", async () => {
@@ -156,7 +157,7 @@ describe("rerun × STEP_APPROVAL_GATE", () => {
     const { err } = await rerun();
     expect(err).toBeUndefined();
     expect(m.stepUpdate).toHaveBeenCalledTimes(2); // RUNNING'e alma + geri yazma
-    expect(m.stepUpdate).toHaveBeenLastCalledWith({ where: OWN_STEP, data: { status: "FAILED", startedAt: STARTED, completedAt: ENDED } });
+    expect(m.stepUpdate).toHaveBeenLastCalledWith({ where: OWN_STEP, data: { status: "FAILED", completedAt: ENDED } });
   });
 
   it("lateCompleted olmayan normal tamamlanma: satır geri yazılmaz (canlı davranış aynı)", async () => {
@@ -166,19 +167,43 @@ describe("rerun × STEP_APPROVAL_GATE", () => {
     expect(m.stepUpdate).toHaveBeenCalledTimes(1);
   });
 
-  it("ENT-06 c: a rerun that throws puts the row back only while RUN_BUDGET_SOURCE is on; the caller gets the step's own error", async () => {
+  it("ENT-06 c: with RUN_BUDGET_SOURCE on an aborted rerun puts the whole row back, and only while the row is still its own", async () => {
     const boom = new Error("no agent");
-    for (const [flag, writes] of [["false", 1], ["true", 2]] as const) {
+    const throws = () => m.executeStep.mockRejectedValue(boom);
+    const gives = (result: object) => () => m.executeStep.mockResolvedValue(result);
+    const aborted = [throws, gives({ stepId: "", status: "INTERRUPTED", costUsd: 0 }), gives({ stepId: "rs-2", status: "COMPLETED", costUsd: 1, lateCompleted: true }),
+      gives({ stepId: "rs-2", status: "FAILED", costUsd: 0 })];
+    const ran = [gives({ stepId: "rs-2", status: "FAILED", costUsd: 0.1 }), gives({ stepId: "rs-2", status: "COMPLETED", costUsd: 0 })];
+    vi.stubEnv("RUN_BUDGET_SOURCE", "true");
+    for (const [cases, writes] of [[aborted, 1], [ran, 0]] as const) for (const [i, set] of cases.entries()) {
       m.stepUpdate.mockClear();
-      vi.stubEnv("RUN_BUDGET_SOURCE", flag);
+      m.stepUpdateMany.mockClear();
       seed("Gönder", 1, [SAFE, RISKY]);
-      m.executeStep.mockRejectedValue(boom);
-      expect((await rerun()).err).toBe(boom);
-      expect(m.stepUpdate).toHaveBeenCalledTimes(writes);
+      set();
+      expect((await rerun()).err, `${writes}/${i}`).toBe(set === throws ? boom : undefined);
+      expect(m.stepUpdate).toHaveBeenCalledTimes(1);
+      const resetAt = m.stepUpdate.mock.calls[0][0].data.startedAt;
+      expect(m.stepUpdateMany.mock.calls, `${writes}/${i}`).toEqual(writes === 0 ? [] : [[{
+        where: { ...OWN_STEP, status: "RUNNING", startedAt: resetAt },
+        data: { status: "FAILED", error: "old error", startedAt: STARTED, completedAt: ENDED } }]]);
     }
-    expect(m.stepUpdate).toHaveBeenLastCalledWith({ where: OWN_STEP, data: { status: "FAILED", startedAt: STARTED, completedAt: ENDED } });
-    m.stepUpdate.mockResolvedValueOnce({}).mockRejectedValueOnce(new Error("db down"));
+    // somebody else has the row now, or the write fails: the caller still gets the step's own error
+    throws();
+    m.stepUpdateMany.mockResolvedValueOnce({ count: 0 });
     expect((await rerun()).err).toBe(boom);
+    m.stepUpdateMany.mockRejectedValueOnce(new Error("db down"));
+    expect((await rerun()).err).toBe(boom);
+  });
+
+  it("ENT-06 c: with RUN_BUDGET_SOURCE off a rerun that throws or fails unpaid writes nothing back, as before", async () => {
+    for (const set of [() => m.executeStep.mockRejectedValue(new Error("no agent")), () => m.executeStep.mockResolvedValue({ stepId: "rs-2", status: "FAILED", costUsd: 0 })]) {
+      m.stepUpdate.mockClear();
+      seed("Gönder", 1, [SAFE, RISKY]);
+      set();
+      await rerun();
+      expect(m.stepUpdate).toHaveBeenCalledTimes(1);
+    }
+    expect(m.stepUpdateMany).not.toHaveBeenCalled();
   });
 
   it("kapı kapalı: eski gevşek eşleşme değişir DEĞİL ve executeStep'e config VERİLMEZ (prompt birebir eski)", async () => {

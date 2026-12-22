@@ -1448,17 +1448,28 @@ runRouter.post("/steps/:id/rerun", async (req, res, next) => {
     }
 
     const ownStep = { id: step.id, ...ownRunStep(req.auth!.tenantId) };
-    // ENT-06 c: an aborted rerun gives the row its own start back, else its old cost counts in this month (run-budget.md).
-    const undoReset = () => prisma.runStep.update({
-      where: ownStep, data: { status: step.status, startedAt: step.startedAt, completedAt: step.completedAt },
-    });
+    const budgetSource = process.env.RUN_BUDGET_SOURCE === "true";
+    const resetAt = new Date();
+    const undoReset = async () => {
+      if (!budgetSource) {
+        await prisma.runStep.update({ where: ownStep, data: { status: step.status, completedAt: step.completedAt } });
+        return;
+      }
+      // ENT-06 c: an aborted rerun gives the row its own start back, else its old cost counts in this month (run-budget.md).
+      // Only while the row is still as this rerun left it: a rollback or another worker's claim in between stays.
+      const { count } = await prisma.runStep.updateMany({
+        where: { ...ownStep, status: "RUNNING", startedAt: resetAt },
+        data: { status: step.status, error: step.error, startedAt: step.startedAt, completedAt: step.completedAt },
+      });
+      if (count === 0) logger.warn({ stepId: step.id }, "step rerun: the row was changed meanwhile and is not put back");
+    };
     // Reset step status to RUNNING
     await prisma.runStep.update({
       where: ownStep,
       data: {
         status: "RUNNING",
         error: null,
-        startedAt: new Date(),
+        startedAt: resetAt,
         completedAt: null,
       },
     });
@@ -1475,7 +1486,7 @@ runRouter.post("/steps/:id/rerun", async (req, res, next) => {
       { budget },
     ), req.auth!.userId).catch(async (err: unknown) => {
       // It threw instead of returning a step. With the flag OFF the row stays RUNNING, as before.
-      if (process.env.RUN_BUDGET_SOURCE === "true") {
+      if (budgetSource) {
         await undoReset().catch((undoErr) => logger.warn({ stepId: step.id, err: undoErr }, "step rerun: the row could not be put back"));
       }
       throw err;
@@ -1483,7 +1494,8 @@ runRouter.post("/steps/:id/rerun", async (req, res, next) => {
 
     // BRA-P0-03d: kapı adımı çalıştırmadı (onay bekliyor): satır RUNNING'te takılı kalmasın.
     // teyit #391 r3 Y-r3-2: the same when another worker had already COMPLETED this step (`lateCompleted`: stepId is the finished row, not "")
-    if (result.stepId === "" || result.lateCompleted) {
+    // ENT-06 c: with the budget source on also when it failed before it paid anything.
+    if (result.stepId === "" || result.lateCompleted || (budgetSource && result.status === "FAILED" && result.costUsd === 0)) {
       await undoReset();
     }
 

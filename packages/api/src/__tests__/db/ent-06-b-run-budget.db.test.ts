@@ -581,6 +581,19 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("ENT-06 b run budget 
       // the run's budget was admitted for this agent too
       await mark("run.budget", "run", run.id, now, { agentIds: [agentId, other.id] });
       expect(await refusal(admit())).toMatchObject({ status: 409, details: { cause: "spend_malformed" } });
+      // an admission record that cannot be read leaves the agents unknown
+      await db.activityLog.updateMany({ where: { tenantId: seed.tenantId, resourceId: run.id, action: "run.budget" }, data: { details: {} } });
+      expect(await refusal(admit())).toMatchObject({ status: 409, details: { cause: "spend_malformed" } });
+    });
+
+    it("the paid tools of a deleted run count for every agent, also when a hold names one of them", async () => {
+      const other = await db.agent.create({ data: { companyId: seed.companyId, name: "second", role: "second", systemPrompt: "" } });
+      await setAgentLimit(20);
+      const gone = randomUUID();
+      await paid(gone, 5, now);
+      expect(await room()).toBe(15);
+      await settledNow(gone, randomUUID(), 1, other.id);
+      expect(await room()).toBe(15);
     });
 
     it("a malformed spend record of a run without steps, or of a deleted one, refuses every agent; the project limit always", async () => {
