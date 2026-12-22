@@ -52,14 +52,11 @@ counts, it never vanishes:
 - A run cost that no step explains has no date, and neither has a step without its own end. Both count in full while the run is live
   and in the month its row was last written: a run cancelled just before midnight still writes the cost of its last turn after it. A
   later edit of such a run brings them in once more.
-- A step rerun this month (`POST /runs/steps/:id/rerun`) restarts the old row and adds a new one: both costs count this month, also the
-  old one from last month.
+- A step rerun this month (`POST /runs/steps/:id/rerun`) adds a new row, whose cost counts this month. The old row gets its own state back
+  however the rerun ends, so its old cost stays in its own month; only while the rerun works do both count this month.
 - A paid tool whose actual cost is reported after the month ended keeps its estimate in the month of the reservation.
-- An aborted rerun (it throws, waits at the approval gate, fails before it paid anything, or another worker finished the step) puts the
-  old row back as it was, so its old cost stays in its month. What the rerun itself paid is on its own new row and always counts. The row
-  is put back only while it is as the rerun left it: a rollback or another worker's claim in between stays. All this happens only while
-  the flag is on. An aborted rerun from before the flag went on, or whose process died, or whose run was paused before its first turn,
-  stays in the rerun's month: the safe side.
+- The old row is put back only while it is as the rerun left it: a rollback or another worker's claim in between stays. This does not
+  depend on the flag (MAL-11). A rerun from before that change, or whose process died, stays in the rerun's month: the safe side.
 
 ## Holds beyond their step's cost
 
@@ -101,5 +98,6 @@ and later also missed a write that the run took counts that write twice: the mar
    The same re-read at the paid-tool gate would close this.
 10. **A step rerun does not raise the run cost** (`step-cost.ts` lists it too). Its row counts, but it can hide run cost that no step
    explains: run 11 with steps of 1 (10 unexplained), rerun for 3, counts 11 instead of 14.
-11. After a rerun that failed before it paid, the old and the new row are both FAILED and both can be rerun. Two requests at once, one per
-   row, run the step twice; all of it is counted.
+11. After a failed rerun the old and the new row are both FAILED and both can be rerun. Two requests at once, one per row, run the step
+   twice; all of it is counted. Two requests for the same row start one attempt (409 `step_rerun_conflict`), and a row with a later
+   completed attempt is refused (409 `step_attempt_superseded`) until that attempt is rolled back.
