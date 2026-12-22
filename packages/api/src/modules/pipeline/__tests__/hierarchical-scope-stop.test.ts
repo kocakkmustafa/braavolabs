@@ -230,6 +230,9 @@ describe("ONY-05 b: global Stop on hierarchical turns", () => {
     const parked = prismaMock.runStep.update.mock.calls.at(-1)![0].data;
     expect(parked.status).toBe("PENDING");
     expect(parked.transcript?.beforeLocalStart).toBeUndefined();
+    // EKP-05: a call the local CLI refused has a row without a duration; it never started and must not count here.
+    expect(prismaMock.toolCall.findFirst).toHaveBeenLastCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ durationMs: { not: null } }) }));
   });
 
   it("paused while the manager answers after a refused worker: parked, no failure saved to replay after the release", async () => {
