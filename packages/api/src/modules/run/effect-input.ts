@@ -19,18 +19,20 @@ const scrollMax = 5_000;
 const combination = /^(cmd\+)?(ctrl\+)?(alt\+)?(shift\+)?([a-z0-9=\-[\]';\\,/.`]|return|tab|space|delete|backspace|escape|forwarddelete|home|end|pageup|pagedown|left|right|down|up|f[1-8])$/;
 // Launcher, force quit, lock and log out: refused on the desktop too.
 const forbidden = new Set(["cmd+space", "ctrl+space", "cmd+alt+escape", "cmd+ctrl+q", "cmd+shift+q", "cmd+alt+shift+q"]);
+// Half of a surrogate pair is no text: the desktop cannot read such an answer.
+const whole = (text: string) => !/\p{Surrogate}/u.test(text);
 const coordinate = z.number().int().nonnegative().max(65_535);
 
 export const effectInputSchema = z.strictObject({
   kind: z.literal(kind),
   v: z.literal(effectInputVersion),
-  approvalId: z.string().min(1).max(200),
+  approvalId: z.string().min(1).max(200).refine(whole),
   actionHash: z.string().regex(/^v1:[0-9a-f]{64}$/),
   app: z.string().regex(/^[A-Za-z0-9_.-]{1,200}$/),
   op: z.enum(["click", "type", "key", "scroll"]),
   x: coordinate.nullable(),
   y: coordinate.nullable(),
-  value: z.string().min(1).max(65_536),
+  value: z.string().min(1).max(65_536).refine(whole),
   pngSha256: z.string().regex(/^[0-9a-f]{64}$/).nullable(),
 }).refine(i => (i.op === "click") === (i.pngSha256 !== null))
   // A click's value is the preview revision the desktop took the picture under.
