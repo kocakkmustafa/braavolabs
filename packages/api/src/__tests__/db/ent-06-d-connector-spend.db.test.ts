@@ -163,10 +163,10 @@ describe.skipIf(!hasTestDb)("ENT-06 d connector spend table", () => {
 
   it("C5 the way back copies the amount over once, however often it runs", async () => {
     vi.stubEnv("CONNECTOR_SPEND_TABLE", "true");
-    await asWorker(() => store.addConnectorSpend(tenantId, installId, 2));
+    await asWorker(() => store.addConnectorSpend(tenantId, installId, 2.004));
     vi.stubEnv("CONNECTOR_SPEND_TABLE", "false");
     await asWorker(() => store.addConnectorSpend(tenantId, installId, 0.5));
-    expect(await amounts()).toMatchObject({ old: 0.5, now: 2.5 });
+    expect(await amounts()).toMatchObject({ old: 0.5, now: 2.504 });
     const statements = sql("scripts/connector-spend-copy-back.sql").split(";").map(s => s.trim()).filter(s => s && s !== "BEGIN" && s !== "COMMIT");
     expect(statements).toHaveLength(6);
     const check = statements.pop()!;
@@ -258,18 +258,24 @@ describe.skipIf(!hasTestDb)("ENT-06 d connector spend table", () => {
     expect(wire).toHaveBeenCalledTimes(3);
   });
 
-  // the cap column has whole cents: 0.004 is stored as a cap of 0, and 1.006 as 1.01, which is more than was spent
-  it.each([0.004, 1.006])("C8 an unpriced install that reports %d is neither offered nor called again", async (costUsd) => {
+  // the cap column has whole cents: the cap is rounded down, never above what was spent
+  it.each([[0.004, 0], [1.006, 1]])("C8 an unpriced install that reports %d is capped at %d and neither offered nor called again", async (costUsd, cap) => {
     vi.stubEnv("CONNECTOR_SPEND_TABLE", "true");
     vi.stubEnv("MCP_SPEND_PARITY", "true");
     wire.mockResolvedValue({ content: [], meta: { costUsd } });
     await db.tenantConnector.update({ where: { id: installId }, data: { spendCapUsd: null } });
     expect((await asWorker(call)).error).toBeUndefined();
     expect(await amounts()).toMatchObject({ old: 0, now: costUsd });
+    const stored = (await db.tenantConnector.findUniqueOrThrow({ where: { id: installId } })).spendCapUsd;
+    expect(stored).not.toBeNull();
+    expect(Number(stored)).toBe(cap);
     for (const as of [asWorker, asTenant]) {
       expect(await as(listed)).toEqual([]);
       expect((await as(call)).error).toMatch(/spend cap/);
     }
+    // the cap holds also when the parity switch is turned off later
+    vi.stubEnv("MCP_SPEND_PARITY", "false");
+    for (const as of [asWorker, asTenant]) expect((await as(call)).error).toMatch(/has hit its per-tenant spend cap/);
     expect(wire).toHaveBeenCalledTimes(1);
   });
 });
