@@ -9,7 +9,7 @@ const m = vi.hoisted(() => ({
 }));
 vi.mock("node:child_process", () => ({ spawn: m.spawn }));
 vi.mock("../../../lib/logger", () => ({ logger: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
-vi.mock("../../../lib/db", () => ({ prisma: { activityLog: { create: m.activity }, toolCall: { create: m.toolCall } } }));
+vi.mock("../../../lib/db", () => ({ prisma: { activityLog: { create: m.activity }, toolCall: { create: m.toolCall }, contact: { findFirst: async () => null } } }));
 vi.mock("../registry", async (original) => ({
   ...(await original<typeof import("../registry")>()),
   getTool: (name: string) => name === "synthetic_tool"
@@ -191,11 +191,12 @@ describe("EKP-05 the record of a local action", () => {
 
   it("a result the database refuses still leaves the fact that the tool ran", async () => {
     const ran = { approval: scope("AUTONOMOUS"), tenantId: "tenant-a", audit: manager };
+    m.handler.mockResolvedValueOnce({ text: "a\u0000b" });
     m.toolCall.mockRejectedValueOnce(new Error("invalid text"));
-    expect(await go(ran)).toMatchObject({ output: { ok: true } }); // the action ran whatever its record did
+    expect(await go(ran)).toMatchObject({ output: { text: "a\u0000b" } }); // the action ran whatever its record did
     expect(m.toolCall).toHaveBeenCalledTimes(2);
     expect(m.toolCall).toHaveBeenLastCalledWith({ data: { runStepId: "step-a", toolName: "synthetic_tool",
-      input: {}, output: {}, status: "COMPLETED", durationMs: expect.any(Number) } });
+      input: { value: 1 }, output: { text: "ab" }, status: "COMPLETED", durationMs: expect.any(Number) } });
     m.toolCall.mockRejectedValue(new Error("db down"));
     expect(await go(ran)).toMatchObject({ output: { ok: true } });
     m.toolCall.mockReset();
@@ -222,9 +223,9 @@ describe("EKP-05 the record of a local action", () => {
   });
 
   it("the record of a tenant scope refusal does not quote the id the model sent", async () => {
-    reply({ tool: "synthetic_tool", input: { unknownThingId: { secret: "quoted-value" }, companyId: "quoted-value" } });
+    reply({ tool: "synthetic_tool", input: { contactId: "quoted-value" } });
     const call = await go({ approval: scope("AUTONOMOUS"), tenantId: "tenant-a", audit: manager });
-    expect(call.error).toBeTruthy();
+    expect(call.error).toContain("quoted-value"); // the model is told which id
     expect(m.activity).toHaveBeenCalledExactlyOnceWith({ data: expect.objectContaining({
       details: expect.objectContaining({ reason: "Tenant scope check refused the tool input" }) }) });
     expect(JSON.stringify([m.activity.mock.calls, m.toolCall.mock.calls])).not.toContain("quoted-value");

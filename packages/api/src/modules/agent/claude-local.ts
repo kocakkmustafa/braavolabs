@@ -50,8 +50,16 @@ async function writeRecord(message: string, about: Record<string, unknown>, writ
 }
 
 /** Text PostgreSQL accepts: no NUL, no half of a surrogate pair (a cut or the model can leave one). */
-const storable = (value: unknown, max: number): string =>
-  typeof value === "string" ? Buffer.from(value.replaceAll("\0", "").slice(0, max)).toString() : "(not a text)";
+const storable = (value: string, max: number): string => Buffer.from(value.replaceAll("\0", "").slice(0, max)).toString();
+
+/** A JSON value with every text made storable; {} for one that is not JSON. */
+const storableJson = (value: unknown): Prisma.InputJsonValue => {
+  try {
+    return JSON.parse(JSON.stringify(value ?? {}, (_key, part) => typeof part === "string" ? storable(part, part.length) : part));
+  } catch {
+    return {};
+  }
+};
 
 /** Refusals of one reply that get rows of their own; the rest are counted in one entry, so a reply cannot flood the log. */
 const MAX_RECORDED_REFUSALS = 20;
@@ -61,7 +69,7 @@ const MAX_RECORDED_REFUSALS = 20;
  * manager or worker loop. These rows hold no arguments (the spam guard counts sends by input: a refused one was never
  * sent), so `error` must not quote one; durationMs stays null: the call never started.
  */
-async function recordRefusal(name: unknown, error: string, tenantId: string | undefined, audit: LocalCallbacks["audit"]): Promise<void> {
+async function recordRefusal(name: string, error: string, tenantId: string | undefined, audit: LocalCallbacks["audit"]): Promise<void> {
   const toolName = storable(name, 200);
   const reason = storable(error, 500);
   const { runId, runStepId } = audit ?? {};
@@ -97,7 +105,10 @@ async function recordRun(
   } }));
   // A value the database refuses (NUL in an answer) must not hide that the tool ran: parkRefused starts a run again
   // only when no started tool is on record.
-  if (!written) await writeRecord("tool ran but no record could be written", about, () => prisma.toolCall.create({ data: { ...outcome, input: {}, output: {} } }));
+  if (!written) await writeRecord("tool ran but no record could be written", about, () => prisma.toolCall.create({ data: {
+    ...outcome, input: storableJson(auditToolInput(call.name, call.input)), output: storableJson(result.output),
+    ...(result.error === undefined ? {} : { error: storable(result.error, result.error.length) }),
+  } }));
 }
 
 /**
@@ -188,7 +199,8 @@ function parseToolCalls(
     try {
       const parsed = JSON.parse(match[1].trim());
       if (parsed.tool) {
-        calls.push({ name: parsed.tool, input: controlInput(parsed.tool, parsed.input ?? {}) });
+        const name = typeof parsed.tool === "string" ? parsed.tool : "(not a text)";
+        calls.push({ name, input: controlInput(name, parsed.input ?? {}) });
       }
     } catch {
       logger.warn({}, "Failed to parse tool_call block");
@@ -299,7 +311,7 @@ async function executeLocalTurn(
   const parsedCalls = parseToolCalls(cliResult.result);
   const auditTenant = callbacks.approval?.tenantId ?? tenantId;
   let refusals = 0;
-  const record = async (name: unknown, reason: string) => {
+  const record = async (name: string, reason: string) => {
     if (++refusals <= MAX_RECORDED_REFUSALS) await recordRefusal(name, reason, auditTenant, callbacks.audit);
   };
   const recordRest = async () => {
