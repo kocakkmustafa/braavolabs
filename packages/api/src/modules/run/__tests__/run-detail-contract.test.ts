@@ -49,6 +49,7 @@ vi.mock("../../../config/env", () => ({
 }));
 
 import { runRouter } from "../router";
+import { INTERNAL_RUN_COLUMNS } from "../public-run";
 
 function getHandler(router: Router, method: string, path: string) {
   const layer = (router as any).stack.find(
@@ -89,6 +90,8 @@ const RUN_SCALAR_KEYS = [
   // BRA-P1-06-N2 (additive, nullable): owner + insan onaylı teslim
   "ownerUserId", "deliveryApprovedById", "deliveryApprovedAt",
 ].sort();
+/** Schema batch 5: stored on the run, in no answer until a feature decides to show one. */
+const HELD_BACK_KEYS = ["ownerConsentUserId", "ownerConsentPlanHash", "memberPayerUserId", "memberPayerProvider", "targetComputerId"];
 const RELATION_KEYS = ["approvals", "pipeline", "steps"];
 /** MAL-04 p (additive): companyId for a run-level raise entry; spendStop (null unless a reached limit failed the run). */
 const DERIVED_KEYS = ["companyId", "spendStop"];
@@ -114,7 +117,8 @@ beforeEach(() => vi.clearAllMocks());
 
 describe("GET /runs/:id — response-key contract", () => {
   it("Prisma Run scalar fields == the locked list (schema drift must be a conscious decision)", () => {
-    expect([...Object.values(Prisma.RunScalarFieldEnum)].sort()).toEqual(RUN_SCALAR_KEYS);
+    expect([...Object.values(Prisma.RunScalarFieldEnum)].sort()).toEqual([...RUN_SCALAR_KEYS, ...HELD_BACK_KEYS].sort());
+    expect([...INTERNAL_RUN_COLUMNS].sort()).toEqual([...HELD_BACK_KEYS].sort());
   });
 
   it("responds with exactly the scalar keys + steps/pipeline/approvals, nothing else", async () => {

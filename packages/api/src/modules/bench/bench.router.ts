@@ -107,6 +107,7 @@ benchRouter.get("/:slug", systemScope("route:bench-public"), async (req, res, ne
       where: { suiteId: suite.id, status: BENCH_RUN_STATUS.COMPLETED },
       orderBy: { ranAt: "desc" },
       take: 200,
+      omit: { rubricHash: true },
     });
     res.json({ suite, runs });
   } catch (err) { next(err); }

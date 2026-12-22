@@ -34,6 +34,11 @@ model Tenant {
   mcpPreferences McpPreference[]
   reviewSubjects ReviewSubject[]
   artifactDrafts ArtifactDraft[]
+  callerModelGrants CallerModelGrant[]
+  hostedUsage HostedUsage[]
+  webhookSenderGrants WebhookSenderGrant[]
+  runCostConsents RunCostConsent[]
+  runModelCosts RunModelCost[]
   spendFence SpendFence?
   spendHolds SpendHold[]
   jobMessages          JobMessage[]
@@ -234,6 +239,7 @@ model User {
   pairingReceipts PairingReceipt[]
   artifactReviews ArtifactReview[]
   artifactDrafts ArtifactDraft[]
+  callerModelGrants CallerModelGrant[]
   pairingIntents PairingIntent[]
   companyMemberships CompanyMember[]
 }
@@ -533,6 +539,8 @@ model Agent {
   // AJS-03 / MAL-01: monthly budget on the customer's own spend. NULL = not set; 0 = paid calls OFF.
   // CHECK (>= 0) in migration 20261221000000_agent_budget.
   monthlyBudgetUsd Decimal?  @map("monthly_budget_usd") @db.Decimal(12, 2)
+  // MAL-08: low | medium | high (CHECK); NULL = the model's own default.
+  reasoningEffort  String?   @map("reasoning_effort")
   createdAt   DateTime @default(now()) @map("created_at")
   updatedAt   DateTime @updatedAt @map("updated_at")
 
@@ -589,6 +597,7 @@ model ScheduleAttempt {
 
 model Pipeline {
   schedulePolicy SchedulePolicy?
+  webhookSenderGrants WebhookSenderGrant[]
   id          String   @id @default(cuid())
   companyId   String   @map("company_id")
   name        String
@@ -733,11 +742,22 @@ model Run {
   ownerUserId          String?   @map("owner_user_id")
   deliveryApprovedById String?   @map("delivery_approved_by_id")
   deliveryApprovedAt   DateTime? @map("delivery_approved_at")
+  // EKP-03 c: who last accepted paying with their own key, and the plan (hex SHA-256 of the
+  // steps) they saw. NULL or another person than the owner = no member key.
+  ownerConsentUserId   String?   @map("owner_consent_user_id")
+  ownerConsentPlanHash String?   @map("owner_consent_plan_hash")
+  // Whose key pays, set once by the first send (database guard). NULL = not decided or company chain.
+  memberPayerUserId    String?   @map("member_payer_user_id")
+  memberPayerProvider  AIProvider? @map("member_payer_provider")
+  // KOD-02: the only computer that may take this run, fixed at insert. NULL = any allowed place.
+  targetComputerId     String?   @map("target_computer_id") @db.Uuid
 
   chatMessages JobMessage[]
   loopReceipts RunLoopReceipt[]
   artifactReviews ArtifactReview[]
   artifactDrafts ArtifactDraft[]
+  costConsent RunCostConsent?
+  modelCosts RunModelCost[]
 
   @@unique([tenantId, idempotencyKey])
   @@index([tenantId, ownerUserId])
@@ -747,8 +767,46 @@ model Run {
   @@map("runs")
 }
 
+// MAL-02: the price a person approved before the start. Written once, never changed.
+model RunCostConsent {
+  runId         String   @id @map("run_id")
+  tenantId      String   @map("tenant_id")
+  userId        String   @map("user_id")
+  quoteId       String   @map("quote_id")
+  status        String
+  upperBoundUsd Decimal? @map("upper_bound_usd") @db.Decimal(18, 6)
+  taskBudgetUsd Decimal? @map("task_budget_usd") @db.Decimal(18, 6)
+  consentedAt   DateTime @default(dbgenerated("clock_timestamp()")) @map("consented_at") @db.Timestamptz(3)
+  run           Run      @relation(fields: [runId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  tenant        Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([tenantId])
+  @@map("run_cost_consents")
+}
+
+// GOZ-04: recorded cost per model of a step, or of the manager (stepId NULL). Never lowered.
+model RunModelCost {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId  String   @map("tenant_id")
+  runId     String   @map("run_id")
+  stepId    String?  @map("step_id")
+  model     String
+  costUsd   Decimal  @map("cost_usd") @db.Decimal(10, 6)
+  updatedAt DateTime @default(dbgenerated("clock_timestamp()")) @map("updated_at") @db.Timestamptz(3)
+  run       Run      @relation(fields: [runId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  step      RunStep? @relation(fields: [stepId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  tenant    Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  // NULLS NOT DISTINCT in the database: one row for the manager (step NULL) too.
+  @@unique([runId, stepId, model], map: "run_model_costs_unit")
+  @@index([stepId])
+  @@index([tenantId])
+  @@map("run_model_costs")
+}
+
 model RunStep {
   executionAssignments ExecutionAssignment[]
+  modelCosts RunModelCost[]
   id          String        @id @default(cuid())
   runId       String        @map("run_id")
   agentId     String?       @map("agent_id")
@@ -1238,6 +1296,8 @@ model BenchRun {
   status          String        @default("COMPLETED")
   // Short constant code for FAILED/SKIPPED (never a raw error/stack).
   errorCode       String?       @map("error_code")
+  // GOZ-10: hex SHA-256 of the scoring rules; NULL = unknown.
+  rubricHash      String?       @map("rubric_hash")
 
   suite BenchSuite @relation(fields: [suiteId], references: [id], onDelete: Cascade, onUpdate: NoAction)
 
@@ -1459,7 +1519,7 @@ model TenantConnector {
 model TenantConnectorSpend {
   installationId String   @id @map("installation_id")
   tenantId       String   @map("tenant_id")
-  spendUsd       Decimal  @default(0) @map("spend_usd") @db.Decimal(10, 2)
+  spendUsd       Decimal  @default(0) @map("spend_usd") @db.Decimal(14, 6)
   updatedAt      DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)
   installation   TenantConnector @relation(fields: [installationId], references: [id], onDelete: Cascade, onUpdate: NoAction)
 
@@ -1487,6 +1547,26 @@ model WebhookCredential {
   @@unique([companyId, kind, slot])
   @@index([tenantId])
   @@map("webhook_credentials")
+}
+
+// OTO-09 b: the tenant's consent for one e-mail sender and pipeline; not proof of the sender.
+// One live grant per sender (partial unique index webhook_sender_grants_live, not modelled).
+model WebhookSenderGrant {
+  id           String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId     String    @map("tenant_id")
+  pipelineId   String    @map("pipeline_id")
+  senderHash   String    @map("sender_hash")
+  senderSealed String?   @map("sender_sealed")
+  grantedBy    String    @map("granted_by")
+  grantedAt    DateTime  @default(dbgenerated("clock_timestamp()")) @map("granted_at") @db.Timestamptz(3)
+  revokedBy    String?   @map("revoked_by")
+  revokedAt    DateTime? @map("revoked_at") @db.Timestamptz(3)
+  tenant       Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  pipeline     Pipeline  @relation(fields: [pipelineId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([pipelineId])
+  @@index([tenantId])
+  @@map("webhook_sender_grants")
 }
 
 // ─── WEB RESEARCH (Feature 7) ──────────────────────────
@@ -2744,6 +2824,8 @@ model SpendHold {
 model SpendSessionHold {
   tenantId    String    @map("tenant_id")
   callId      String    @map("call_id")
+  // KOD-10: the person of a 'code' hold (CHECK); NULL for the older kinds.
+  userId      String?   @map("user_id")
   binding     String
   companyId   String?   @map("company_id")
   sessionKind String    @map("session_kind")
@@ -2761,6 +2843,19 @@ model SpendSessionHold {
   @@id([tenantId, callId])
   @@index([tenantId, state, closedAt])
   @@map("spend_session_holds")
+}
+
+// EK4-06: measured hosted use per UTC day. No row = not measured, never 0.
+model HostedUsage {
+  tenantId   String   @map("tenant_id")
+  metric     String
+  day        DateTime @db.Date
+  value      BigInt
+  measuredAt DateTime @default(dbgenerated("clock_timestamp()")) @map("measured_at") @db.Timestamptz(3)
+  tenant     Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@id([tenantId, metric, day])
+  @@map("hosted_usage")
 }
 
 model RunLoopReceipt {
@@ -3192,10 +3287,34 @@ model ExecutorCredential {
   publicKey  String    @unique @map("public_key")
   enrolledAt DateTime  @default(dbgenerated("clock_timestamp()")) @map("enrolled_at") @db.Timestamptz(3)
   revokedAt  DateTime? @map("revoked_at") @db.Timestamptz(3)
+  name       String?   // KOD-02: the owner's label, never proof of identity
+  app        String?   // EK1-06: 'desktop' | 'cli' as signed at enrollment; NULL = older
   user       User      @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: NoAction)
 
   @@unique([tenantId, userId, keyId])
   @@map("executor_credentials")
+}
+
+// EK1-06: models a person's own installation may use. One live grant per exact target (partial
+// unique index caller_model_grants_live, NULLS NOT DISTINCT, not modelled). Revoked one way.
+model CallerModelGrant {
+  id            String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId      String    @map("tenant_id")
+  userId        String    @map("user_id")
+  applicationId String    @map("application_id")
+  operation     String
+  provider      String
+  model         String
+  voice         String?
+  grantedBy     String    @map("granted_by")
+  grantedAt     DateTime  @default(dbgenerated("clock_timestamp()")) @map("granted_at") @db.Timestamptz(3)
+  revokedBy     String?   @map("revoked_by")
+  revokedAt     DateTime? @map("revoked_at") @db.Timestamptz(3)
+  tenant        Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  user          User      @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([userId])
+  @@map("caller_model_grants")
 }
 
 // One exact effect per assignment, settled at most once.
@@ -3443,6 +3562,8 @@ model WatchCredential {
   enrolledAt     DateTime             @default(dbgenerated("clock_timestamp()")) @map("enrolled_at") @db.Timestamptz(3)
   validUntil     DateTime             @map("valid_until") @db.Timestamptz(3)
   revokedAt      DateTime?            @map("revoked_at") @db.Timestamptz(3)
+  // MOB-12: phone key over the enrollment. Contract not defined yet: nothing writes or trusts it.
+  phoneSignature String?              @map("phone_signature")
   user           User                 @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: NoAction)
   phone          DeviceCredential     @relation(fields: [phonePublicKey], references: [publicKey], onDelete: Cascade, onUpdate: NoAction)
   grants         WatchDecisionGrant[]
