@@ -1,5 +1,11 @@
 [
   {
+    "file": "packages/api/src/modules/spend-cap/alert-delivery.ts",
+    "kind": "queryRaw",
+    "count": 2,
+    "reason": "AJS-03 push delivery transaction (tenantTx) only. Hold the recipient's user, membership and preference rows FOR SHARE SKIP LOCKED through the bounded push. Bound tenant, company and user only."
+  },
+  {
     "file": "packages/api/src/modules/telegram/gate-store.ts",
     "kind": "queryRaw",
     "count": 2,

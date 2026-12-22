@@ -19,6 +19,7 @@
 // A limit the provider authority supplies can only narrow the authorized one
 // (the spend store takes the lower), never widen or replace it.
 import type { Prisma } from "@prisma/client";
+import { AppError } from "../../middleware/error";
 import { validateBudgetInput } from "../company/budget";
 
 type Tx = Pick<Prisma.TransactionClient, "pipeline" | "agent" | "activityLog">;
@@ -54,6 +55,35 @@ export function authorizedValue(stored: unknown, recorded: { exists: boolean; va
   const audited = parseBudget(recorded.value);
   if (audited === false) return false;
   return audited === current ? current : false;
+}
+
+/** Same code and body as the company limit (MAL-04 p): a client handles all three alike. */
+export const BUDGET_CHANGED = "BUDGET_CHANGED";
+const EXPECTED_KEY = "expectedMonthlyBudgetUsd";
+
+/**
+ * Optional compare-and-set of the two setters: the limit the caller saw
+ * (`null` = no limit), or `undefined` when the request does not name one (then
+ * nothing is compared). A bad value is a 400.
+ */
+export function expectedBudget(body: unknown): number | null | undefined {
+  if (!body || typeof body !== "object" || !Object.prototype.hasOwnProperty.call(body, EXPECTED_KEY)) return undefined;
+  const value = parseBudget((body as Record<string, unknown>)[EXPECTED_KEY]);
+  if (value === false) throw new AppError(400, `${EXPECTED_KEY} must be null or a number between 0 and 1000000 with at most 2 decimals`);
+  return value;
+}
+
+/**
+ * 409 BUDGET_CHANGED with the current limit unless the stored one is the
+ * expected one. A stored value that does not parse equals nothing. Call it on
+ * the row whose `updatedAt` guards the write that follows.
+ */
+export function assertExpectedBudget(stored: unknown, expected: number | null | undefined): void {
+  if (expected === undefined) return;
+  const current = parseBudget(stored);
+  if (current === expected) return; // both rounded to cents by the validator
+  throw new AppError(409, "Budget changed since it was read; review the current limit",
+    { monthlyBudgetUsd: current === false ? null : current, limitReadable: current !== false }, BUDGET_CHANGED);
 }
 
 type Recorded = { exists: boolean; value: unknown };
