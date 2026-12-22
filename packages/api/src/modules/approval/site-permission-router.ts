@@ -135,7 +135,8 @@ export function sitePermissionRouter() {
   });
 
   // Per read. checkPermission re-derives the role snapshot, the epoch, the
-  // stored scope hash and the channel; any mismatch is `allowed: false`.
+  // stored scope hash, the channel and the user's revoke counter; any mismatch
+  // is `allowed: false`.
   route("/check", async (tx, actor, body) => {
     const parsed = checkBody.safeParse(body);
     if (!parsed.success) return null;
@@ -144,7 +145,8 @@ export function sitePermissionRouter() {
   });
 
   // Actor-only: needs no current role, so a demoted user can still revoke.
-  // A revoked row is refused at the next check (revoked_at is read directly).
+  // Ends every permission the caller saved so far (per-user revoke counter). The
+  // policy revision and the other users' permissions do not move.
   route("/revoke", async (tx, actor, body) => {
     const parsed = revokeBody.safeParse(body);
     if (!parsed.success) return null;

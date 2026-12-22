@@ -1,6 +1,6 @@
 // Internal only. Neither a request body nor an agent may supply authority.
 // The policy revision is the server's epoch (currentPolicyRevision) and the
-// decision surface is the channel stamped on the approval by the decide route. No browser issuer or dispatch bypass is enabled.
+// decision surface is the channel stamped on the approval by the server. No browser issuer or dispatch bypass is enabled.
 import { createHash } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import { z } from "zod";
@@ -120,6 +120,19 @@ export async function currentPolicyRevision(tx: Tx, tenantId?: string) {
   return row.epoch ?? null;
 }
 
+/**
+ * ONY-06. The user's own revoke counter as a decimal string, share-locked until
+ * the transaction ends, so a revoke at the same moment either orders before this
+ * use (and is seen) or after it (and ends the permission from then on). It moves
+ * only when this user revokes one of their permissions. Null (deny) without the
+ * bound tenant or for a user of another tenant.
+ */
+async function currentRevokeRevision(tx: Tx, a: { tenantId: string; userId: string }) {
+  const [row] = await tx.$queryRaw<Array<{ epoch: string | null }>>`
+    SELECT permission_revoke_epoch(${a.userId})::text AS epoch WHERE current_tenant_id() = ${a.tenantId}`;
+  return row?.epoch ?? null;
+}
+
 // Lock order matches the writers: authority rows first, then the epoch row
 // (their AFTER triggers bump it), so a check and an admin change never deadlock.
 async function current(tx: Tx, a: Authority) {
@@ -132,8 +145,9 @@ async function current(tx: Tx, a: Authority) {
 
 // Call inside the same tenant transaction as the supervised action. Propagate
 // errors to abort the transaction. No result is a reusable dispatch token.
-// The decision channel is the one the decide route stamped on the approval
-// from a verified client proof (decision-client.ts), never an argument.
+// The decision channel is the one stamped on the approval, never an argument:
+// a computer from a verified client proof in the decide route
+// (decision-client.ts), the phone from its signed decision (phone-permission.ts).
 export async function claimPermission(tx: Tx, input: unknown, selection: unknown, decisionId: string) {
   const action = permissionAction(input, selection);
   const { authority: a, choice: c } = action.input;
@@ -142,11 +156,19 @@ export async function claimPermission(tx: Tx, input: unknown, selection: unknown
   const { tenantId, runId, userId } = a;
   const approval = await tx.approval.findFirst({
     where: { id: id.parse(decisionId), tenantId, runId, decidedBy: userId },
-    select: { id: true, decidedChannel: true, decidedClientId: true },
+    select: { id: true, decidedAt: true, decidedChannel: true, decidedClientId: true },
   });
   // Independent decision-channel proof, never inferred from the challenge.
   if (!approval || !approval.decidedChannel || !approval.decidedClientId ||
       approval.decidedChannel !== c.surface || !await current(tx, a)) return false;
+  // The insert below stamps the counter at claim time, so a permission decided
+  // before the user's last revoke must not outlive it by being claimed later:
+  // compare the decision time too. Counter first: a revoke in progress is then
+  // either finished (and read here) or waits for this claim and ends it. A
+  // one-shot decision saves nothing.
+  if (c.duration !== "once" && (!approval.decidedAt || await currentRevokeRevision(tx, a) === null ||
+      await tx.scopedPermission.findFirst({ where: { tenantId, userId, revokedAt: { gte: approval.decidedAt } },
+        select: { decisionId: true } }))) return false;
   const { grantClockIn } = await import("./grant-clock");
   const now = await grantClockIn(tx);
   if (c.expiresAt <= now.getTime()) return false;
@@ -186,11 +208,11 @@ export async function checkPermission(tx: Tx, input: unknown, decisionId: string
   const [row] = await tx.$queryRaw<Array<{
     duration: string; surface: string; scopeHash: string; expiresAt: Date; policyEpoch: string | null;
     companyId: string | null; agentId: string | null; toolName: string | null; origin: string | null;
-    decidedChannel: string | null;
+    decidedChannel: string | null; revokeEpoch: string;
   }>>`
     SELECT duration, surface, scope_hash AS "scopeHash", expires_at AS "expiresAt",
       policy_epoch::text AS "policyEpoch", company_id AS "companyId", agent_id AS "agentId",
-      tool_name AS "toolName", origin, decided_channel AS "decidedChannel"
+      tool_name AS "toolName", origin, decided_channel AS "decidedChannel", revoke_epoch::text AS "revokeEpoch"
     FROM scoped_permissions WHERE tenant_id = ${a.tenantId} AND user_id = ${a.userId}
       AND decision_id = ${key} AND revoked_at IS NULL FOR SHARE`;
   const { grantClockIn } = await import("./grant-clock");
@@ -200,9 +222,15 @@ export async function checkPermission(tx: Tx, input: unknown, decisionId: string
       row.policyEpoch !== a.policyRevision || row.decidedChannel !== row.surface ||
       row.companyId !== a.companyId || row.agentId !== a.agentId || row.toolName !== a.toolName ||
       row.origin !== a.origin || row.scopeHash !== permissionScopeHash(a, row.duration)) return false;
+  // After the row lock, in the order of a revoke (its row, then the counter).
+  // One check per transaction: a second one would lock its row after the counter.
+  if (await currentRevokeRevision(tx, a) !== row.revokeEpoch) return false;
   return row.expiresAt > await grantClockIn(tx);
 }
 
+// Ends every permission this user saved so far, not only the named one: a
+// database trigger moves the user's revoke counter (founder, 2026-12-22). The
+// other users of the tenant keep theirs.
 export async function revokePermission(tx: Tx, principal: unknown, decisionId: string) {
   const { grantClockIn } = await import("./grant-clock");
   const where = { ...actor.parse(principal), decisionId: id.parse(decisionId), revokedAt: null };

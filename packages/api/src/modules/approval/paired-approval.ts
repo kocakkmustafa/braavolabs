@@ -4,6 +4,8 @@ import { takePairingHandle } from "../device-pairing/handle";
 import type { Prisma } from "@prisma/client";
 import type { Request } from "express";
 import { z } from "zod";
+import { tenantTx } from "../../lib/db";
+import { logger } from "../../lib/logger";
 import type { AuthorityTransaction } from "../../lib/device-credential-store";
 import { roleCan } from "../../lib/rbac";
 import { currentTenantId } from "../../lib/tenant-context";
@@ -150,7 +152,9 @@ export async function phoneDecision(req: Request, operation: "review" | "decide"
   const actor = verified.get(req);
   if (!actor || actor.userId !== req.auth.userId || actor.tenantId !== req.auth.tenantId) return null;
   const { readPairedReview, commitPairedDecision } = await import("../../lib/paired-outbox");
-  return adapter.transaction(async tx => {
+  const { applyPhonePermission, phonePermissionTool } = await import("./phone-permission");
+  let permission: unknown;
+  const outcome = await adapter.transaction(async tx => {
     const review = await readPairedReview(tx, actor, approvalId);
     if (!review) return null;
     const { binding: b, action, nonce, deviceId, keyId } = review;
@@ -167,8 +171,17 @@ export async function phoneDecision(req: Request, operation: "review" | "decide"
     if (!choice) return result;
     // Re-lock and verify the exact envelope against DB state in this same transaction.
     if (!await commitPairedDecision(tx, actor, approvalId, choice.decision, choice.envelope)) return null;
+    if (action.toolName === phonePermissionTool) permission = action.input;
     return { success: true, approvalId, actionHash: b.actionHash, decision: choice.decision };
   });
+  // The signed decision is committed. Only now does the runtime role copy a site
+  // permission onto its scoped approval (ONY-06 d). The signature stands even if
+  // that fails: the permission then stays unusable and the copy can be repeated.
+  if (outcome && permission !== undefined) {
+    const applied = await tenantTx(tx => applyPhonePermission(tx, approvalId, permission)).catch(() => null);
+    if (!applied) logger.warn({ approvalId }, "phone site permission not applied");
+  }
+  return outcome;
 }
 
 export function pairedAudit(req: Request) {
