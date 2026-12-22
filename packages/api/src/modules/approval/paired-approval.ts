@@ -167,7 +167,10 @@ export async function phoneDecision(req: Request, operation: "review" | "decide"
     const result = { fields, companyId: b.companyId, pipelineId: b.pipelineId, surface: b.surface,
         action: { toolName: action.toolName, amountUsd: action.amountUsd, input: action.input } };
     if (Buffer.byteLength(JSON.stringify(result)) > 16384) return null;
-    if (!choice) return result;
+    // AJS-08: the relay session the phone later compares with what it signs for
+    // a Stop. Sent only with the Stop record ON; the phone refuses unknown keys.
+    // It is outside the limit above: the switch never makes an approval unreadable.
+    if (!choice) return process.env.PAIRED_PHONE_STOP === "true" ? { ...result, relaySessionId: b.relaySessionId } : result;
     // Re-lock and verify the exact envelope against DB state in this same transaction.
     if (!await commitPairedDecision(tx, actor, approvalId, choice.decision, choice.envelope)) return null;
     if (action.toolName === phonePermissionTool) permission = action.input;
