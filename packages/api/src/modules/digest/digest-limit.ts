@@ -3,8 +3,8 @@
 //
 // A digest is a SCHEDULED pipeline whose config carries `digest` (`true`, or
 // `{ maxCostUsd }`). The marker only ever restricts: at scheduled admission a
-// digest is admitted at most once per pipeline per DIGEST_MIN_GAP_MS and at
-// most DIGEST_COMPANY_DAILY times per company per day, and only while every
+// digest is admitted at most once per pipeline per DIGEST_MIN_GAP_MS and for at
+// most DIGEST_COMPANY_DAILY pipelines per company per day, and only while every
 // customer monthly limit that applies (tenant, company, authorized project)
 // still has room. The admitted run carries a job budget (maxUsd) equal to the
 // smallest remaining room and the digest's own ceiling, so MAL-01 holds and
@@ -24,9 +24,10 @@ type Tx = Prisma.TransactionClient;
 export const DIGEST_KEY = "digest";
 /** One digest per pipeline per local day; 22 h keeps a daily cron valid across a DST shift (23 h day). */
 export const DIGEST_MIN_GAP_MS = 22 * 3600_000;
-/** Digests admitted per company per rolling 24 h, across all its digest pipelines. */
+/** Digest pipelines of one company that may run in one day. */
 export const DIGEST_COMPANY_DAILY = 3;
-export const DAY_MS = 24 * 3600_000;
+/** The longest local day (25 h, when the clock goes back), so a digest never misses one that ran earlier the same day. */
+export const DIGEST_DAY_MS = 25 * 3600_000;
 /** Company pipelines read to find digest pipelines; more counts as unreadable. */
 export const DIGEST_PIPELINE_READ_CAP = 500;
 
@@ -174,15 +175,18 @@ export async function digestAdmission(tx: Tx, scope: Scope, now: Date = new Date
     return { kind: "skip", reason: "digest_frequency", details: { lastRunId: last.id, lastAt: last.createdAt.toISOString() } };
   }
 
-  // Company cap across every digest pipeline of the company.
+  // Company cap: how many OTHER digest pipelines ran within a day. Counting pipelines, not runs, and leaving this one
+  // to the frequency check above lets three daily digests always keep their slots, however few milliseconds early a
+  // tick is or however short the day; a run count would still see yesterday's three.
   const digestIds = await digestPipelineIds(tx, scope);
   if (digestIds === false) {
     return { kind: "skip", reason: "digest_budget_unreadable", details: { cause: "too_many_pipelines" } };
   }
-  const today = await tx.run.count({
-    where: { pipelineId: { in: digestIds }, pipeline: { company: { tenantId } }, trigger: "scheduled",
-      createdAt: { gte: new Date(now.getTime() - DAY_MS) } },
-  });
+  const today = (await tx.run.groupBy({
+    by: ["pipelineId"],
+    where: { pipelineId: { in: digestIds.filter(id => id !== pipelineId) }, pipeline: { company: { tenantId } }, trigger: "scheduled",
+      createdAt: { gte: new Date(now.getTime() - DIGEST_DAY_MS) } },
+  })).length;
   if (today >= DIGEST_COMPANY_DAILY) {
     return { kind: "skip", reason: "digest_company_cap", details: { admittedToday: today, cap: DIGEST_COMPANY_DAILY } };
   }

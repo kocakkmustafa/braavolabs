@@ -42,9 +42,15 @@ claims no quota and is logged as a tick skip (`activity_log`, action
    23 h day) and stops any faster cron after its first fire of the day. Counted
    from durable `runs` rows (trigger `scheduled`, filtered through the
    pipeline's company); manual, webhook and rerun runs do not count.
-2. **Company cap.** At most 3 scheduled digest runs per company per rolling
-   24 h across all its digest pipelines (`digest_company_cap`). More than 500
-   company pipelines to scan is treated as unreadable.
+2. **Company cap.** At most 3 digest pipelines per company run in one day
+   (`digest_company_cap`): a tick is skipped when 3 OTHER digest pipelines had a
+   scheduled run in the last 25 h, the longest local day. Pipelines are counted,
+   not runs, and the ticking one is left to rule 1, so three daily digests keep
+   their slots every day, also when a tick comes a few milliseconds earlier than
+   yesterday's run or the day has 23 h (SOH-09 c; a run count over 24 h skipped
+   them on day 2). A fourth is refused as long as the other three run. A pipeline
+   whose digest is turned off no longer counts. More than 500 company pipelines
+   to scan is treated as unreadable.
 3. **Shared limit.** For each customer monthly limit that applies (tenant
    `monthlyBudgetUsd`, company `config.monthlyBudgetUsd`, project budget only
    from its authorized setter): used = max(settled holds this UTC month,
@@ -115,7 +121,9 @@ A notice never blocks or fails the tick.
    post-step governance stop on the sequential executor; hierarchical loops
    keep their own per-loop default (see spend-policy.md).
 2. The room is a snapshot at admission. Concurrent runs of the same tenant can
-   still consume it; the spend store's holds remain the final gate per call.
+   still consume it. The spend store's holds are the final gate per call only
+   while `PROVIDER_SPEND_CAP` is on; with it off nothing checks the room again
+   before a call.
 3. A run delayed in the queue past the next day's slot minus 22 h makes that
    slot skip (`digest_frequency`); the next day fires normally.
 4. `PATCH /pipelines/:id` checks the schedule against an unlocked read. A
