@@ -1,5 +1,5 @@
 /** OTO-09 b — the replay marker against a real Redis (the atomic compare runs as a script there). */
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import crypto from "crypto";
 import net from "net";
 import { Redis } from "ioredis";
@@ -74,7 +74,10 @@ const url = process.env.TEST_REDIS_URL;
         server.write(data);
       });
       server.on("data", (data) => {
-        if (cut) { cuts++; client.destroy(); server.destroy(); } else client.write(data);
+        if (!cut) { client.write(data); return; }
+        if (cuts++ > 0) return;
+        // Only once the SET was applied: otherwise the second one would simply succeed.
+        void vi.waitFor(async () => expect(await redis.exists(key)).toBe(1)).finally(() => { client.destroy(); server.destroy(); });
       });
       client.on("error", () => undefined).on("close", () => server.destroy());
       server.on("error", () => undefined).on("close", () => client.destroy());
@@ -83,6 +86,7 @@ const url = process.env.TEST_REDIS_URL;
     // The options of lib/redis.ts
     const lossy = new Redis({
       host: "127.0.0.1", port: (proxy.address() as net.AddressInfo).port, maxRetriesPerRequest: null, enableReadyCheck: false,
+      db: Number(target.pathname.slice(1) || 0),
       ...(target.username ? { username: decodeURIComponent(target.username) } : {}),
       ...(target.password ? { password: decodeURIComponent(target.password) } : {}),
     });

@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import crypto from "crypto";
 import type { PrismaClient } from "@prisma/client";
 import type { Redis } from "ioredis";
-import { dropTenants, hasTestDb, makeClient, seedTenant, type Seed } from "../../../__tests__/db/db-harness";
+import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant, type Seed } from "../../../__tests__/db/db-harness";
 
 const h = vi.hoisted(() => ({ loseReply: false, enqueueRun: vi.fn() }));
 
@@ -41,6 +41,7 @@ d("OTO-09 c · native delivery on real Postgres and Redis", () => {
   let handler: (req: unknown, res: unknown, next: (err?: unknown) => void) => Promise<void>;
 
   beforeAll(async () => {
+    bindEnvToTestDb();
     process.env.TRIGGER_ORIGIN_GATE = "true";
     owner = makeClient();
     a = await seedTenant(owner, "oto09c");
