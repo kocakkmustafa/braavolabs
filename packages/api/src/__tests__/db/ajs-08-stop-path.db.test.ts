@@ -9,11 +9,6 @@ import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenan
 bindEnvToTestDb();
 const pairingUrl = process.env.TEST_PAIRING_DATABASE_URL;
 
-// AJS-08 with its switch ON: the ordinary Stop and the kill end the host, a delivery
-// lookup sees that end, and the signed record still arrives, over the mounted routes,
-// real login and phone sessions, PostgreSQL as aicos_pairing and Redis.
-// Only the enrolled key is seeded (its enrolment has its own test).
-// The executor refuses to start beside an owner connection, so this runs only as aicos_app.
 it.skipIf(!hasTestDb || !pairingUrl || process.env.TEST_RUNTIME_DATABASE_URL)("AJS-08 does not start with the Stop switch beside an owner connection", async () => {
   for (const [name, value] of Object.entries({ PAIRING_PASSWORD_SESSIONS: "true", PAIRING_DATABASE_URL: pairingUrl!,
     PAIRED_APPROVAL_OUTBOX: "true", PAIRED_PHONE_STOP: "true" })) vi.stubEnv(name, value);
@@ -22,6 +17,11 @@ it.skipIf(!hasTestDb || !pairingUrl || process.env.TEST_RUNTIME_DATABASE_URL)("A
   vi.unstubAllEnvs();
 });
 
+// AJS-08 with its switch ON: the ordinary Stop and the kill end the host, a delivery
+// lookup sees that end, and the signed record still arrives, over the mounted routes,
+// real login and phone sessions, PostgreSQL as aicos_pairing and Redis.
+// Only the enrolled key is seeded (its enrolment has its own test).
+// The executor refuses to start beside an owner connection, so this runs only as aicos_app.
 describe.skipIf(!hasTestDb || !pairingUrl || !process.env.TEST_REDIS_URL || !process.env.TEST_RUNTIME_DATABASE_URL)("AJS-08 signed Stop, whole path", () => {
   const db = makeClient();
   let tenantId: string, companyId: string, pipelineId: string;
