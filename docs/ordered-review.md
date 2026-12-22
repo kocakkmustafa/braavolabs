@@ -57,14 +57,16 @@ Not covered:
   be reviewed: that attempt was not signed. Start a new run.
 - Rolling back, rerunning or editing an earlier step after the review was issued makes the review unusable.
 - Messages (steer, chat, answers to an agent's question) queued before the signed step starts are set aside (`orderedReview.steeringSetAside`).
-  From then until the step has completed (also when it is rolled back afterwards), steer, chat and answers are refused with 409 `signed_step_running` and nothing is
+  From then until the step has completed (rolling it back later does not bring the refusal back), steer, chat and answers are refused with 409 `signed_step_running` and nothing is
   stored. They are refused, not held: the sender learns at once that nobody will read the message, and nothing waits for a
-  step that may never come. A question the signed step itself asks cannot be answered; stop the run and start a new one. Both sides take the run row lock, so no message falls between them. Results the server itself
+  step that may never come. A question the signed step itself asks takes no answer while the step is open; if the step waits for it, stop the run and start a new one. Both sides take the run row lock, so no message falls between them. Results the server itself
   writes for the agent (an approved external control, a denied sandbox escape) still reach it.
 - With the flag ON `/steps/:id/rerun` keeps the config of every step of such a plan, so an ordinary step can be rerun in a
-  run that holds a review. Rerunning an ordered step of a paused or finished run runs nothing and says so.
+  run that holds a review. Rerunning an ordered step of a paused or finished run runs nothing; the answer names the run's status, or says the review is unavailable when the plan or the agent was edited since.
 - The freeze starts when the review is issued. Before that, whoever may edit the pipeline can still remove the reviewers.
 - Turning the flag OFF also turns the plan freeze off. Stop runs that wait on a review first.
+- An open handoff of the run (`/handoff` without `/continue`) stops the agent before its first model call, so signatures
+  spent then are wasted and a new run is needed. Nothing runs unsigned.
 - `/pause` then `/resume` during the signed step, with more than one worker slot, starts a second job that is refused
   and marks the run FAILED while the first still finishes the step. The step does not run twice.
 - No phone or web screen uses the two routes yet.

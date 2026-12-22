@@ -29,7 +29,7 @@ export async function lockRunForSteering(tx: Prisma.TransactionClient, tenantId:
 export async function refuseDuringSignedStep(tx: Prisma.TransactionClient, tenantId: string, runId: string, answer = false) {
   if (!isOrderedReviewGateEnabled() || !(await signedStepOpen(tx, tenantId, runId))) return;
   throw new AppError(409, answer
-    ? "This question comes from a step that was signed by its reviewers, so it cannot take an answer. Stop this run and start a new one."
+    ? "This question comes from a step that was signed by its reviewers, so it cannot take an answer while that step is open. Try again if the step completes; otherwise stop this run and start a new one."
     : "This run is on a step that was signed by its reviewers and takes no new instructions. Send it again when the step has ended, or stop the run.",
     undefined, "signed_step_running");
 }

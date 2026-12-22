@@ -449,7 +449,7 @@ d("ordered review in a real sequential run", () => {
       await setRun(runId, { status: "WAITING_APPROVAL", state: "NEEDS_APPROVAL" });
       const answer = await api(owner, `/approvals/${question.id}/decide`, { decision: "APPROVED", note: "the other one" });
       expect(answer.status).toBe(409);
-      expect(JSON.stringify(answer.body)).toMatch(/signed by its reviewers, so it cannot take an answer/);
+      expect(JSON.stringify(answer.body)).toMatch(/signed by its reviewers, so it cannot take an answer while that step is open/);
       expect(await db.approval.findFirst({ where: { id: question.id, tenantId: seed.tenantId } })).toMatchObject({ status: "PENDING" });
       await db.approval.deleteMany({ where: { id: question.id, tenantId: seed.tenantId } });
       await setRun(runId, { status: "RUNNING", state: "RUNNING" });
