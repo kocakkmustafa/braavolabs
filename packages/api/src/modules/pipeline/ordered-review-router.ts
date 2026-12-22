@@ -10,7 +10,7 @@ import { hasOpenApproval } from "../approval/exact-action";
 import type { JobState } from "../run/job-state";
 import { assertTransitioned, resumeToRunning, revertRunAfterEnqueueFailure } from "../run/resume";
 import { transitionRun } from "../run/transition";
-import { deny, lockReviewScope, OrderedReviewUnavailable, recordOrderedReview, requireIssuedInputs } from "./ordered-review";
+import { deny, lockReviewScope, OrderedReviewUnavailable, recordOrderedReview, requireIssuedInputs, reviewedAgent } from "./ordered-review";
 import { currentReviewScope, isOrderedReviewGateEnabled, notifyReviewer } from "./ordered-review-gate";
 import { lockSignerKey, orderedSigningFields } from "./ordered-review-signer";
 import { enqueueRun } from "./runner";
@@ -44,6 +44,8 @@ export async function readOrderedReview({ tenantId, userId }: Actor, runId: stri
       runId, stepIndex: scope.stepIndex, position: row.position, reviewerCount: s.orderedApprovers.length,
       challenge: row.challenge, expiresAt: s.deadline.toISOString(),
       step: { name: s.step.name, agentRole: s.step.agentRole, config: s.step.config },
+      // Signed together with the plan: the definition the step will run with.
+      agent: reviewedAgent(s.agent),
       sign: { APPROVED: fields("APPROVED"), REJECTED: fields("REJECTED") },
     };
   });

@@ -20,6 +20,7 @@ import { writeLifecycle } from "../run/write-lifecycle";
 import { beatRun } from "../run/heartbeat";
 import { tenantKeyProviderAuthority } from "../../lib/provider-authority";
 import { runAgentLoop, type AgentGovContext, type TranscriptCheckpoint } from "../agent/claude";
+import { hierarchicalReviewRefusal } from "./ordered-review-gate";
 import { isStepApprovalGateEnabled, pipelineHasGatedSteps } from "./step-approval";
 import { hierarchicalMilestoneRefusal, isMilestoneEvidenceGateEnabled } from "./milestone-evidence";
 import { requireToolNames, storedToolNames } from "./stored-tools";
@@ -616,6 +617,13 @@ export async function processHierarchicalRun(opts: {
   // atlanmasın diye fail-closed: koşu çalışmadan FAILED.
   if (isStepApprovalGateEnabled() && pipelineHasGatedSteps(pipeline.steps)) {
     await refuse("Step approval gate cannot be enforced in hierarchical pipelines; run refused.");
+    return;
+  }
+
+  // EKP-08 d: the same for ordered signatures, but with every flag: such a step never runs unsigned.
+  const reviewRefusal = await hierarchicalReviewRefusal(tenantId, runId, pipeline.steps);
+  if (reviewRefusal !== null) {
+    await refuse(reviewRefusal);
     return;
   }
 

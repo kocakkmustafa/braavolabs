@@ -33,6 +33,7 @@ import {
   type ExactAction,
 } from "../approval/exact-action";
 import { grantClock } from "../approval/grant-clock";
+import type { ReviewedAgent } from "./ordered-review";
 import { isOrderedReviewGateEnabled, passOrderedReview, reviewedPlanUnchanged } from "./ordered-review-gate";
 
 /** Yalnız literal "true" kapıyı açar. */
@@ -76,12 +77,16 @@ export interface StepGateInput {
   stepName: string;
   agentRole: string;
   config?: Record<string, unknown> | null;
+  /** EKP-08 d: the agent row the executor will run the step with. Ordered signatures cover its definition. */
+  agent?: ReviewedAgent;
 }
 
 export type StepGateResult =
   | { proceed: true; gated: boolean }
   /** Onay bekleniyor (satır var/yeni, koşu WAITING_APPROVAL): adım ÇALIŞMAZ. */
   | { proceed: false; reason: "awaiting_approval"; approvalId: string }
+  /** EKP-08 d: the run is paused or finished and nothing waits for a decision: the step does not run, the run keeps its state. */
+  | { proceed: false; reason: "run_not_running"; message: string }
   /** Kapı güvenle kurulamadı (koşu artık aktif değil / eylem bağlanamadı): adım ÇALIŞMAZ. */
   | { proceed: false; reason: "gate_unavailable"; message: string };
 
