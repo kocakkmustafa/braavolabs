@@ -37,6 +37,19 @@ vi.mock("../../modules/approval/grant-clock", async importOriginal => {
   } };
 });
 
+// Lands a change right after the open INPUT gates were read, before they are used.
+const gates = vi.hoisted(() => ({ afterRead: null as null | (() => Promise<void>) }));
+vi.mock("../../modules/approval/open-gate", async importOriginal => {
+  const real = await importOriginal<typeof import("../../modules/approval/open-gate")>();
+  return { ...real, openInputGateIds: async (...args: Parameters<typeof real.openInputGateIds>) => {
+    const ids = await real.openInputGateIds(...args);
+    const hook = gates.afterRead;
+    gates.afterRead = null;
+    await hook?.();
+    return ids;
+  } };
+});
+
 const d = hasTestDb ? describe : describe.skip;
 type Handler = (req: unknown, res: unknown, next: (e?: unknown) => void) => Promise<void> | void;
 type RunStatus = Prisma.RunUpdateInput["status"];
@@ -341,6 +354,30 @@ d("n8n permits with parallel approvals (real Postgres)", () => {
     m.beforeClaim = async () => {};
     await claim(late.id);
     expect((await approval(late.id)).consumedAt).not.toBeNull();
+    // An agent's question that opens between the read and the claim, and one after the consuming write.
+    for (const when of ["between", "after"] as const) {
+      const run = await waiting();
+      await setRun(run.runId, "RUNNING", "RUNNING");
+      const opens = async () => {
+        await gate(run.runId, "INPUT");
+        await setRun(run.runId, "WAITING_APPROVAL", "NEEDS_APPROVAL");
+      };
+      if (when === "between") gates.afterRead = opens;
+      else {
+        m.beforeClaim = async () => {};
+        m.afterWrite = opens;
+      }
+      await claim(run.id);
+      expect((await approval(run.id)).consumedAt).not.toBeNull();
+    }
+    // A site question that opens there is still no gate.
+    const site = await waiting();
+    gates.afterRead = async () => {
+      await db.approval.create({ data: { runId: site.runId, tenantId: seed.tenantId, type: "INPUT", status: "PENDING", description: "Site permission",
+        metadata: { toolName: "browser.read", scopedPermissionQuestion: {} } } });
+    };
+    await expect(claim(site.id)).rejects.toThrow("Control no longer available");
+    expect((await approval(site.id)).consumedAt).toBeNull();
   });
 
   it("claims once while waiting on another gate, even when raced", async () => {

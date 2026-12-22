@@ -104,19 +104,21 @@ async function spendDecision(row: { id: string; runId: string }, actor: { userId
     const now = await grantClockIn(tx);
     const where = { id: row.id, runId: row.runId, tenantId: actor.tenantId, status: "APPROVED" as const,
       type: "EXTERNAL_CONTROL" as const, decidedBy: actor.userId };
-    const inputs = await openInputGateIds(tx, actor.tenantId, row.runId);
-    const claimed = await tx.approval.updateMany({
+    const openInputs = () => openInputGateIds(tx, actor.tenantId, row.runId);
+    const claim = async () => tx.approval.updateMany({
       where: {
         ...where, ...only, consumedAt: null,
         ...(dated ? { expiresAt: { gt: now } } : { OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] }),
-        run: { AND: [liveRun(inputs), { pipeline: { company: { ...memberCompany(actor), id: companyId } } }] },
+        run: { AND: [liveRun(await openInputs()), { pipeline: { company: { ...memberCompany(actor), id: companyId } } }] },
       },
       data: { consumedAt: now },
     });
-    if (claimed.count !== 1) throw new Error("Control no longer available");
+    // The gates are read again at each check. A question that opened between the
+    // read and the claim is seen by the second try; nothing was written before it.
+    if ((await claim()).count !== 1 && (await claim()).count !== 1) throw new Error("Control no longer available");
     const after = await grantClockIn(tx);
     const held = await tx.approval.findFirst({
-      where: { ...where, consumedAt: now, run: liveRun(inputs) }, select: { expiresAt: true, createdAt: true },
+      where: { ...where, consumedAt: now, run: liveRun(await openInputs()) }, select: { expiresAt: true, createdAt: true },
     });
     if (!held) throw new Error("Control no longer available");
     if (held.expiresAt ? held.expiresAt <= after : dated) throw new Error("Approval expired");
