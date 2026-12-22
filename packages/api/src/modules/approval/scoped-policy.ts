@@ -32,13 +32,15 @@ const choice = z.strictObject({
 }).refine(c => c.surface !== "phone" || c.duration !== "always");
 type Authority = z.infer<typeof authority>;
 export const PERMISSION_RECORD = "scopedPermission";
+// The open question of site-permission-request.ts, beside its approval.
+export const PERMISSION_QUESTION = "scopedPermissionQuestion";
 export const permissionAuthority = authority;
 
 /** Never return the record (origin, revisions, role) through generic approval payloads. */
 export function withoutPermissionRecord<T extends { metadata: unknown }>(approval: T): T {
   const meta = approval.metadata;
-  if (!meta || typeof meta !== "object" || Array.isArray(meta) || !(PERMISSION_RECORD in meta)) return approval;
-  const { [PERMISSION_RECORD]: _record, ...rest } = meta as Record<string, unknown>;
+  if (!meta || typeof meta !== "object" || Array.isArray(meta) || !(PERMISSION_RECORD in meta || PERMISSION_QUESTION in meta)) return approval;
+  const { [PERMISSION_RECORD]: _record, [PERMISSION_QUESTION]: _question, ...rest } = meta as Record<string, unknown>;
   return { ...approval, metadata: rest };
 }
 export const permissionChoice = choice;

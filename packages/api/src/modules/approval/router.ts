@@ -27,6 +27,7 @@ import { expiryNotificationsEnabled } from "./expiry-notifications";
 import { withApprovalDetails } from "./details";
 import { verifyDecisionClient } from "./decision-client";
 import { resumeAfterEscapeDenied } from "./escape-denied";
+import { permissionQuestion, settleQuestionRun } from "./site-permission-request";
 import {
   type ApprovalArtifact,
   extractArtifactFromInput,
@@ -394,6 +395,14 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
     if (boundedInput && decision === "APPROVED" && !note?.trim()) {
       throw new AppError(400, "An answer is required for this question");
     }
+    // ONY-06 d: a site permission is approved only by the person it is for, on the kind of computer that asked (the phone
+    // has its own signed route). Anyone who may decide can refuse it. Nothing of it goes to the agent.
+    const siteQuestion = permissionQuestion(approval);
+    if (siteQuestion && note?.trim()) throw new AppError(400, "Use reason for a site permission");
+    if (siteQuestion && decision === "APPROVED" && (siteQuestion === "invalid" || client === undefined || client === null ||
+        siteQuestion.authority.userId !== req.auth!.userId)) {
+      throw new AppError(409, "Approve this on the device that was asked");
+    }
 
     const result = await tenantTx(async (tx) => {
       // BRA-343: paid reservation measures the use window against PostgreSQL.
@@ -428,6 +437,9 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
       const stamp = supplied ? await verifyDecisionClient(tx, req.auth!,
         { id: approval.id, actionHash: approval.actionHash ?? null }, decision, client, decidedAt.getTime()) : null;
       if (supplied && !stamp) throw new AppError(409, "Decision client not verified");
+      if (siteQuestion && siteQuestion !== "invalid" && decision === "APPROVED" && stamp?.channel !== siteQuestion.choice.surface) {
+        throw new AppError(409, "Approve this on the device that was asked");
+      }
 
       // Atomic state transition — only the row that's still PENDING wins.
       const claim = await tx.approval.updateMany({
@@ -494,6 +506,9 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
             throw new AppError(409, "Run was stopped; the takeover was not started");
           }
         }
+      } else if (siteQuestion) {
+        // Neither answer starts or cancels the run (ONY-06 d).
+        ({ enqueue, from } = await settleQuestionRun(tx, approval, approval.runId, tenantId));
       } else if (decision === "APPROVED") {
         ({ enqueue, from } = await driveApprovedRun(tx, approval.id, approval.runId, tenantId));
         // The parallel approval that resumed the run also queues its job (after its own control was sent): a second n8n
@@ -764,7 +779,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
     // current runner replays from step group 0; per-step idempotency keys
     // keep most external side effects safe. (REJECTED leaves the run as
     // CANCELLED — no enqueue needed.) HANDOFF handled its own enqueue above.
-    if ((decision === "APPROVED" || approval.type === "SANDBOX_ESCAPE") && result.enqueue) {
+    if ((decision === "APPROVED" || approval.type === "SANDBOX_ESCAPE" || siteQuestion) && result.enqueue) {
       try {
         await enqueueRun(approval.runId);
       } catch (err) {

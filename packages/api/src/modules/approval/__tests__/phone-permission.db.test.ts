@@ -36,6 +36,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
     const { pairingRouter } = await import("../../device-pairing/router");
     const { capturePairingHandle } = await import("../../device-pairing/handle");
     const { approvalRouter } = await import("../router");
+    const { sitePermissionRouter } = await import("../site-permission-router");
     const app = express();
     app.set("trust proxy", "loopback");
     app.use(capturePairingHandle);
@@ -43,6 +44,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
     app.use("/auth", authRouter);
     app.use("/device-pairing/v1", pairingRouter(protocol, (action) => db.$transaction(action)));
     app.use("/approvals", approvalRouter);
+    app.use("/site-permissions/v1", sitePermissionRouter());
     app.use(errorHandler);
     const clientIp = `2001:db8::${tenantId.slice(0, 8).replace(/(.{4})/, "$1:")}`;
     const server = app.listen(0, "127.0.0.1");
@@ -98,7 +100,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
           { intentId, decision: "APPROVE", fingerprint: fingerprint(publicKey), password })).status).toBe(200);
         expect((await post("enroll", phone.secret, { ...binding, confirmed: true, qrText,
           signature: await sign(enrollmentInput(owner.scope, challengeHash, binding)) })).status).toBe(200);
-        return { owner: owner.scope, handle: phone.secret, sign, phone: { ...binding, challengeHash } };
+        return { owner: owner.scope, ownerHandle: owner.secret, handle: phone.secret, sign, phone: { ...binding, challengeHash } };
       })();
 
       const { createRedisRegistryStore } = await import("../../relay/registry-store");
@@ -240,6 +242,122 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       expect(await decide((await ask(again))!, "APPROVED")).toBe(200);
       expect(await claim(again)).toBe(true);
       expect(await works(again)).toBe(true);
+
+      // ---- The whole path over the routes, every switch on.
+      const sp = async (path: string, body: unknown, handle = "") => {
+        const response = await request("/site-permissions/v1" + path, handle, body);
+        return { status: response.status, body: await response.json() as Record<string, any> };
+      };
+      const context = { companyId, agentId, runId, planVersion: 1 };
+      const origin = "https://example.org";
+      const phoneTarget = { relaySessionId, host: "desktop", ...pair.phone };
+      const onPhone = { context, origin, duration: "task", surface: "phone", phone: phoneTarget };
+      // Without the pairing executor of the server nothing is asked.
+      expect((await sp("/request", onPhone, pair.ownerHandle)).body).toEqual({ asked: null });
+      const { configureCredentialExecutor } = await import("../../../lib/device-credential-store");
+      configureCredentialExecutor(transaction);
+      const onDesktop = { context, origin, duration: "always", surface: "desktop" };
+      const runState = () => db.run.findUniqueOrThrow({ where: { id: runId }, select: { status: true, state: true } });
+      const running = { status: "RUNNING", state: "RUNNING" };
+      const answered = async (id: string) => (await sp("/claim", { decisionId: id })).body.status;
+
+      // Refused: no pairing handle, "always" on the phone, a phone nobody enrolled. Nothing stays open.
+      expect((await sp("/request", onPhone)).body).toEqual({ asked: null });
+      expect((await sp("/request", { ...onPhone, duration: "always" }, pair.ownerHandle)).status).toBe(400);
+      expect((await sp("/request", { ...onPhone, authority: {} }, pair.ownerHandle)).status).toBe(400);
+      expect((await sp("/request", { ...onPhone, phone: { ...phoneTarget, deviceId: randomUUID() } }, pair.ownerHandle)).body)
+        .toEqual({ asked: null });
+      expect(await db.approval.count({ where: { tenantId, runId, status: "PENDING", metadata: { path: ["scopedPermissionQuestion"], not: "x" } } })).toBe(0);
+      expect(await db.run.count({ where: { tenantId, id: { startsWith: "pex_" }, status: "WAITING_APPROVAL" } })).toBe(0);
+
+      // Ask on the computer, answer on the phone, claim once, use, revoke.
+      const { asked } = (await sp("/request", onPhone, pair.ownerHandle)).body;
+      expect(asked).toEqual({ decisionId: expect.any(String), actionHash: expect.stringMatching(/^v1:/),
+        expiresAt: expect.any(Number), phoneApprovalId: expect.stringMatching(/^p16_/) });
+      expect((await sp("/request", onDesktop)).body).toEqual({ asked: null }); // one open question
+      expect(await answered(asked.decisionId)).toBe("pending");
+      expect((await review(asked.phoneApprovalId)).action).toMatchObject({ toolName: phonePermissionTool,
+        input: { authority: { origin, companyId, agentId, runId, userId }, choice: { duration: "task", surface: "phone" } } });
+      expect(await decide(asked.phoneApprovalId, "APPROVED")).toBe(200);
+      expect((await runState())).toEqual(running);
+      expect((await db.run.findFirstOrThrow({ where: { approvals: { some: { id: asked.phoneApprovalId } } } })).status).toBe("CANCELLED");
+      expect([await answered(asked.decisionId), await answered(asked.decisionId)]).toEqual(["claimed", "used"]);
+      const listed = (await sp("/list", { context })).body;
+      const entry = listed.entries.find((e: { decisionId: string }) => e.decisionId === asked.decisionId);
+      expect(entry).toMatchObject({ surface: "phone", duration: "task", verified: true, origin });
+      const { actionHash: _hash, ...stored } = entry.check;
+      const check = { decisionId: asked.decisionId, authority: { ...context, toolName: "browser.read", origin, ...stored } };
+      expect((await sp("/check", check)).body.allowed).toBe(true);
+      expect((await sp("/revoke", { decisionId: asked.decisionId })).body.revoked).toBe(true);
+      expect((await sp("/check", check)).body.allowed).toBe(false);
+      expect((await sp("/list", {})).body.entries).toEqual([]);
+
+      // The copy was lost after the signature: the claim repeats it.
+      const lostAsk = (await sp("/request", { ...onPhone, duration: "once" }, pair.ownerHandle)).body.asked;
+      vi.stubEnv("EXECUTOR_CONTRACT", "false");
+      expect(await decide(lostAsk.phoneApprovalId, "APPROVED")).toBe(200);
+      vi.stubEnv("EXECUTOR_CONTRACT", "true");
+      expect(await read(lostAsk.decisionId)).toMatchObject({ status: "PENDING" });
+      expect([await answered(lostAsk.decisionId), await answered(lostAsk.decisionId)]).toEqual(["claimed", "used"]);
+
+      // On the computer: only with the proof of an enrolled key, and the run goes on untouched.
+      const { decisionClientStatement } = await import("../decision-client");
+      const key = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+      const computerId = randomUUID();
+      await db.executorCredential.create({ data: { computerId, tenantId, userId, keyId: "k1",
+        publicKey: Buffer.from(await crypto.subtle.exportKey("raw", key.publicKey)).toString("hex") } });
+      const onComputer = async (question: { decisionId: string; actionHash: string }, decision: "APPROVED" | "REJECTED",
+        channel: "desktop" | "cli" | null) => {
+        const proof = channel && { channel, computerId, keyId: "k1", issuedAtMs: Date.now() };
+        const client = proof && { ...proof, signature: Buffer.from(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" },
+          key.privateKey, new TextEncoder().encode(decisionClientStatement(account, { id: question.decisionId,
+            actionHash: question.actionHash }, decision, proof)))).toString("base64url") };
+        return (await request(`/approvals/${question.decisionId}/decide`, "", { decision, ...(client ? { client } : {}) })).status;
+      };
+      const local = (await sp("/request", onDesktop)).body.asked;
+      expect(local.phoneApprovalId).toBeUndefined();
+      expect(await onComputer(local, "APPROVED", null)).toBe(409);
+      expect(await onComputer(local, "APPROVED", "cli")).toBe(409);
+      expect(await onComputer(local, "APPROVED", "desktop")).toBe(200);
+      expect(await runState()).toEqual(running);
+      expect(await answered(local.decisionId)).toBe("claimed");
+      expect((await sp("/list", {})).body.entries).toEqual([expect.objectContaining({ duration: "always", surface: "desktop" })]);
+      const no = (await sp("/request", onDesktop)).body.asked;
+      expect(await onComputer(no, "REJECTED", null)).toBe(200);
+      expect(await answered(no.decisionId)).toBe("refused");
+      expect(await runState()).toEqual(running);
+
+      // Another person of the tenant cannot take the answer.
+      const { claimSitePermission, settleQuestionRun } = await import("../site-permission-request");
+      const theirs = (await sp("/request", onDesktop)).body.asked;
+      expect(await onComputer(theirs, "APPROVED", "desktop")).toBe(200);
+      expect(await runWithTenant(tenantId, () => claimSitePermission({ tenantId, userId: randomUUID() }, theirs.decisionId))).toBe("refused");
+
+      // An unanswered question lapses without touching the run, also while the run waits for something else.
+      const { runApprovalExpiry } = await import("../expiry-cron");
+      const late2 = (await sp("/request", onDesktop)).body.asked;
+      await db.run.update({ where: { id: runId }, data: { status: "WAITING_APPROVAL", state: "NEEDS_APPROVAL" } });
+      await db.approval.update({ where: { id: late2.decisionId }, data: { expiresAt: new Date(Date.now() - 1000) } });
+      await runApprovalExpiry();
+      expect(await read(late2.decisionId)).toMatchObject({ status: "REJECTED", decidedBy: null });
+      expect((await runState()).status).toBe("WAITING_APPROVAL");
+      expect(await answered(late2.decisionId)).toBe("refused");
+      // But a gate that was approved while the question was open is no longer held back by it.
+      const askedRow = { id: late2.decisionId, createdAt: (await read(late2.decisionId)).createdAt };
+      const settle = () => inApp(tx => settleQuestionRun(tx, askedRow, runId, tenantId));
+      expect(await settle()).toMatchObject({ enqueue: false });
+      await db.approval.updateMany({ where: { tenantId, runId, status: "PENDING" }, data: { status: "REJECTED" } }); // left by the first part
+      const gate = await db.approval.create({ data: { runId, tenantId, type: "SPEND", description: "Synthetic", status: "PENDING" } });
+      expect(await settle()).toMatchObject({ enqueue: false });
+      await db.approval.update({ where: { id: gate.id }, data: { status: "APPROVED", decidedAt: new Date() } });
+      expect(await settle()).toMatchObject({ enqueue: true });
+      expect((await runState()).status).toBe("RUNNING");
+      await db.run.update({ where: { id: runId }, data: running as never });
+
+      // A supervised agent is asked about each read only.
+      await db.agent.update({ where: { id: agentId }, data: { autonomy: "SUPERVISED" } });
+      expect((await sp("/request", onDesktop)).body).toEqual({ asked: null });
+      expect((await sp("/request", { ...onDesktop, duration: "once" })).body.asked).toMatchObject({ decisionId: expect.any(String) });
     } finally {
       server.close();
       await db.approval.deleteMany({ where: { tenantId } });

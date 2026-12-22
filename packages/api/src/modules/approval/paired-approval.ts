@@ -4,7 +4,6 @@ import { takePairingHandle } from "../device-pairing/handle";
 import type { Prisma } from "@prisma/client";
 import type { Request } from "express";
 import { z } from "zod";
-import { tenantTx } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import type { AuthorityTransaction } from "../../lib/device-credential-store";
 import { roleCan } from "../../lib/rbac";
@@ -152,7 +151,7 @@ export async function phoneDecision(req: Request, operation: "review" | "decide"
   const actor = verified.get(req);
   if (!actor || actor.userId !== req.auth.userId || actor.tenantId !== req.auth.tenantId) return null;
   const { readPairedReview, commitPairedDecision } = await import("../../lib/paired-outbox");
-  const { applyPhonePermission, phonePermissionTool } = await import("./phone-permission");
+  const { phonePermissionTool } = await import("./phone-permission");
   let permission: unknown;
   const outcome = await adapter.transaction(async tx => {
     const review = await readPairedReview(tx, actor, approvalId);
@@ -178,7 +177,8 @@ export async function phoneDecision(req: Request, operation: "review" | "decide"
   // permission onto its scoped approval (ONY-06 d). The signature stands even if
   // that fails: the permission then stays unusable and the copy can be repeated.
   if (outcome && permission !== undefined) {
-    const applied = await tenantTx(tx => applyPhonePermission(tx, approvalId, permission)).catch(() => null);
+    const { copyPhoneVerdict } = await import("./site-permission-request");
+    const applied = await copyPhoneVerdict({ tenantId: actor.tenantId, userId: actor.userId }, approvalId, permission).catch(() => null);
     if (!applied) logger.warn({ approvalId }, "phone site permission not applied");
   }
   return outcome;
