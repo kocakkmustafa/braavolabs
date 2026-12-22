@@ -1,6 +1,6 @@
 /**
  * BRA-UX-05g — Ajanlar ekranının saf mantığı. YALNIZ var olan uçlar: `GET /companies/:id/agents`,
- * `POST /companies/:id/agents/compose/draft` (kayıt YOK) ve `POST …/compose/confirm` (`{draft}`, LLM yok; kaydeder).
+ * `POST /companies/:id/agents/compose/draft` (kayıt YOK) ve `POST …/compose/confirm` (`{confirmed: true, draft}`, LLM yok; kaydeder).
  * Taslak istemcide tutulur; confirm yalnız `confirmDraft` ile (kullanıcı onayı) çağrılır, taslak adımı asla kaydetmez.
  */
 export const DESCRIPTION_MIN = 10;
@@ -66,8 +66,11 @@ export function classifyAgentFailure(error: unknown): AgentFailure {
   return "generic";
 }
 
-/** Bağlantı kopması/zaman aşımında confirm sonucu belirsizdir: ajan kaydedilmiş olabilir. */
-export const mayBeSaved = (kind: AgentFailure) => kind === "network" || kind === "timeout";
+/**
+ * Bağlantı kopması/zaman aşımında confirm sonucu belirsizdir: ajan kaydedilmiş olabilir. Also a 5xx or an unknown transport
+ * error ("generic") and an unreadable success ("badResponse"): only a clear refusal proves that nothing was saved.
+ */
+export const mayBeSaved = (kind: AgentFailure) => kind === "network" || kind === "timeout" || kind === "generic" || kind === "badResponse";
 
 export interface ComposeDeps {
   draft: (description: string) => Promise<unknown>;
@@ -86,9 +89,9 @@ export async function requestDraft(deps: ComposeDeps, description: string): Prom
   }
 }
 
-/** 2. adım: yalnız kullanıcı onayıyla ve yalnız taslak durumundan. Hata halinde taslak korunur (yeniden denenebilir). */
+/** 2. adım: yalnız kullanıcı onayıyla ve yalnız taslak durumundan. Açık bir ret sonrası yeniden denenebilir; sonuç belirsizse (`mayBeSaved`) aynı taslak bir daha GÖNDERİLMEZ. */
 export async function confirmDraft(deps: ComposeDeps, state: ComposerState): Promise<ComposerState> {
-  const result = state.phase === "draft" ? state.result : state.phase === "error" && state.stage === "confirm" ? state.result : undefined;
+  const result = state.phase === "draft" ? state.result : state.phase === "error" && state.stage === "confirm" && !mayBeSaved(state.kind) ? state.result : undefined;
   if (!result) return state;
   const description = "description" in state ? state.description : "";
   try {

@@ -39,11 +39,12 @@ import { assertTransitioned, resumeToRunning, AlreadyRunningError, revertRunAfte
 import { decideResume, toLegacyStatus, type JobState } from "./job-state";
 import { evaluateRetryBudget, retryLimit } from "./retry";
 import { stepAllowanceMicros } from "../pipeline/loop-budget";
+import { addRerunCost, admitStepRerun } from "../spend-cap/step-rerun";
 import { readRunCostSeed, startOfPassUsd } from "../pipeline/step-cost";
 import { toJobReceiptDto } from "./receipt";
 import { assignRunOwner, approveRunDelivery } from "./delivery";
-import { buildCodeSummary, buildReceiptSummaries, CODE_SUMMARY_TOOL_NAMES, MAX_SUMMARY_CALLS } from "./code-summary";
-import { buildEvidencePack, EVIDENCE_PACK_TOOL_NAMES, MAX_PACK_APPROVALS, MAX_PACK_CALLS, MAX_PACK_STEPS } from "./evidence-pack";
+import { buildCodeSummary, buildReceiptSummaries } from "./code-summary";
+import { loadCodeSummaryCalls, loadEvidencePack } from "./load-evidence-pack";
 import { env } from "../../config/env";
 import { toPublicCompany } from "../company/redact";
 import { INBOX_BUCKETS, jobBucket, type InboxBucket, type RunEvent } from "@ai-company-os/core";
@@ -495,6 +496,10 @@ runRouter.post("/:id/pause", async (req, res, next) => {
     await tenantTx(async (tx) => {
       const o = await transitionRun(tx, run.id, "PAUSED", { tenantId: req.auth!.tenantId, legacyUnchecked: true });
       assertTransitioned(o, { status: 409, message: "Run is finished and cannot be paused" });
+      if (!o.ok || o.noop) return;
+      await tx.activityLog.create({
+        data: { tenantId: req.auth!.tenantId, actor: req.auth!.userId, action: "run.pause", resource: "run", resourceId: run.id },
+      });
     });
 
     res.json({ success: true, status: "PAUSED" });
@@ -1365,6 +1370,20 @@ runRouter.post("/steps/:id/rerun", async (req, res, next) => {
       throw new AppError(400, "Only FAILED or ROLLED_BACK steps can be rerun");
     }
 
+    // MAL-11 w: this row goes back to FAILED or ROLLED_BACK after a rerun, so a second click must not run finished work again.
+    // Rolling the finished attempt back opens the rerun again.
+    const attempts = { runId: step.runId, stepIndex: step.stepIndex, name: step.name, ...ownRunStep(req.auth!.tenantId) };
+    const finished = await prisma.runStep.findFirst({
+      where: { ...attempts, status: "COMPLETED", createdAt: { gt: step.createdAt } },
+      select: { id: true },
+    });
+    if (finished) {
+      throw new AppError(409, "A later attempt of this step completed; roll that attempt back before a rerun (step_attempt_superseded)");
+    }
+    const newest = await prisma.runStep.findFirst({
+      where: { ...attempts, createdAt: { gt: step.createdAt } }, orderBy: { createdAt: "desc" }, select: { id: true, status: true, createdAt: true },
+    });
+
     // E3/T5 rerun × handoff guard (B6.3). A rerun resets this step — so a
     // handoff frozen against it must not stay live. A CLAIMED ledger means a
     // takeover is already resuming this run: refuse the rerun (409). An OPEN
@@ -1442,40 +1461,69 @@ runRouter.post("/steps/:id/rerun", async (req, res, next) => {
     if (!stepAllowanceMicros(step.run, budget, step.id, 0)) {
       throw new AppError(409, "Run budget exhausted; step rerun refused");
     }
+    // ENT-06 e (RUN_BUDGET_SOURCE): only the newest attempt, and only while the monthly limits have room.
+    await admitStepRerun(req.auth!.tenantId, step, budget.spentUsd);
 
-    // Stale açık handoff yalnız rerun KABUL edildikten sonra iptal edilir (kimlik/kapı 409'ları durum yazmaz).
-    if (relatedHandoff?.status === "OPEN") {
-      await cancelOpenHandoffForRun(step.runId, "rerun", req.auth!.userId);
-    }
-
-    // Reset step status to RUNNING
-    await prisma.runStep.update({
-      where: { id: step.id },
-      data: {
-        status: "RUNNING",
-        error: null,
-        startedAt: new Date(),
-        completedAt: null,
-      },
+    // MAL-11 w: the executor writes the new attempt on its own row, so this row is RUNNING only while the rerun works (it keeps
+    // a second request out) and gets its own state back however the rerun ends. A row left RUNNING would block a later rerun, a
+    // tool-loop resume and the final cost of the run. Its old cost also stays in its own month (run-budget.md).
+    const ownStep = { id: step.id, ...ownRunStep(req.auth!.tenantId) };
+    const resetAt = new Date();
+    const putBack = async () => {
+      // Only while the row is still as this rerun left it: a rollback or another worker's claim in between stays.
+      const { count } = await prisma.runStep.updateMany({
+        where: { ...ownStep, status: "RUNNING", startedAt: resetAt },
+        data: { status: step.status, error: step.error, startedAt: step.startedAt, completedAt: step.completedAt },
+      });
+      if (count > 0) return;
+      // A rollback changes only the status: that stays, the row's own error and dates come back (they date its old cost).
+      const rolledBack = await prisma.runStep.updateMany({
+        where: { ...ownStep, status: "ROLLED_BACK", startedAt: resetAt, completedAt: null },
+        data: { error: step.error, startedAt: step.startedAt, completedAt: step.completedAt },
+      });
+      if (rolledBack.count === 0) logger.warn({ stepId: step.id }, "step rerun: the row was changed meanwhile and is not put back");
+    };
+    // The state read above is part of the write: of two requests at once only one starts.
+    const taken = await prisma.runStep.updateMany({
+      where: { ...ownStep, status: step.status, startedAt: step.startedAt, completedAt: step.completedAt },
+      data: { status: "RUNNING", error: null, startedAt: resetAt, completedAt: null },
     });
+    if (taken.count !== 1) throw new AppError(409, "Step changed or is already being rerun; read it again (step_rerun_conflict)");
 
-    // MAL-11 b: under a team model policy the rerun dispatches only as the run's
-    // server-recorded owner, rechecked per model call; a rerun by anyone else (or of an
-    // ownerless run) stays unbound and is refused. No body field is read.
-    const result = await withRunOwnerActor(step.runId, req.auth!.tenantId, () => executeStep(
-      step.runId,
-      stepDef,
-      step.stepIndex,
-      step.input,
-      undefined,
-      { budget },
-    ), req.auth!.userId);
-
-    // BRA-P0-03d: kapı adımı çalıştırmadı (onay bekliyor): satır RUNNING'te takılı kalmasın.
-    // teyit #391 r3 Y-r3-2: the same when another worker had already COMPLETED this step (`lateCompleted`: stepId is the finished row, not "")
-    if (result.stepId === "" || result.lateCompleted) {
-      await prisma.runStep.update({ where: { id: step.id }, data: { status: step.status, completedAt: step.completedAt } });
+    let result: Awaited<ReturnType<typeof executeStep>>;
+    try {
+      // A whole rerun may have run between the reads above and the take, and put the row back as it was: the finished check
+      // and the budget are then out of date.
+      const meanwhile = await prisma.runStep.findFirst({
+        where: { ...attempts, OR: [
+          { status: "COMPLETED", createdAt: { gt: step.createdAt } },
+          { createdAt: { gt: newest?.createdAt ?? step.createdAt } },
+          // it was already working at the reads and has ended since
+          ...(newest ? [{ id: newest.id, status: { not: newest.status } }] : []),
+        ] },
+        select: { id: true },
+      });
+      if (meanwhile) throw new AppError(409, "Step was rerun meanwhile; read it again (step_rerun_conflict)");
+      // Stale açık handoff yalnız rerun KABUL edildikten sonra iptal edilir (kimlik/kapı 409'ları durum yazmaz).
+      if (relatedHandoff?.status === "OPEN") {
+        await cancelOpenHandoffForRun(step.runId, "rerun", req.auth!.userId);
+      }
+      // MAL-11 b: under a team model policy the rerun dispatches only as the run's
+      // server-recorded owner, rechecked per model call; a rerun by anyone else (or of an
+      // ownerless run) stays unbound and is refused. No body field is read.
+      result = await withRunOwnerActor(step.runId, req.auth!.tenantId, () => executeStep(
+        step.runId,
+        stepDef,
+        step.stepIndex,
+        step.input,
+        undefined,
+        { budget, rerunOf: step.id },
+      ), req.auth!.userId);
+    } finally {
+      // Never hides the step's own answer or error.
+      await putBack().catch((err) => logger.error({ stepId: step.id, err }, "step rerun: the row could not be put back"));
     }
+    await addRerunCost(req.auth!.tenantId, step.runId, result);
 
     await prisma.activityLog.create({
       data: {
@@ -1512,7 +1560,7 @@ runRouter.get("/:id/receipt", async (req, res, next) => {
       return;
     }
     // BRA-P1-03-N3: eklemeli, salt-okur türetilmiş bölümler (yol + sayı; veri yoksa null). Var olan alanlar değişmez.
-    const { calls, truncated } = await loadCodeSummaryCalls(run.id, tenantId);
+    const { calls, truncated } = await loadCodeSummaryCalls(prisma, run.id, tenantId);
     res.json({ ...toJobReceiptDto(receipt), ...buildReceiptSummaries(run.id, calls, truncated) });
   } catch (err) { next(err); }
 });
@@ -1529,25 +1577,10 @@ runRouter.get("/:id/code-summary", async (req, res, next) => {
       select: { id: true },
     });
     if (!run) throw new AppError(404, "Run not found");
-    const { calls, truncated } = await loadCodeSummaryCalls(run.id, tenantId);
+    const { calls, truncated } = await loadCodeSummaryCalls(prisma, run.id, tenantId);
     res.json(buildCodeSummary(run.id, calls, new Date(), truncated));
   } catch (err) { next(err); }
 });
-
-/** code-summary ve makbuz ortak okuyucusu: kiracı + koşu kapsamlı, yalnız izinli diff/test araçları. */
-async function loadCodeSummaryCalls(runId: string, tenantId: string) {
-  // En YENİ çağrılar okunur (nihai durum sondadır); sınır aşılırsa en eskiler atılır ve diff `complete:false` olur.
-  const rows = await prisma.toolCall.findMany({
-    where: {
-      runStep: { runId, run: { pipeline: { company: { tenantId } } } },
-      OR: CODE_SUMMARY_TOOL_NAMES.map((n) => ({ toolName: { equals: n, mode: "insensitive" as const } })),
-    },
-    orderBy: [{ runStep: { stepIndex: "desc" } }, { createdAt: "desc" }, { id: "desc" }], // `id`: aynı createdAt'te belirleyici sıra
-    take: MAX_SUMMARY_CALLS + 1,
-    select: { toolName: true, status: true, input: true, output: true },
-  });
-  return { calls: rows.slice(0, MAX_SUMMARY_CALLS).reverse(), truncated: rows.length > MAX_SUMMARY_CALLS };
-}
 
 // ── BRA-P1-06-N2: job owner + insan onaylı teslim (mantık delivery.ts'te) ──
 // PATCH /api/v1/runs/:id/owner — body { ownerUserId: string | null }; ADMIN+ ya da mevcut owner.
@@ -1576,60 +1609,12 @@ runRouter.post("/:id/delivery/approve", async (req, res, next) => {
 // Makbuz yoksa 404 receipt_not_found (paket makbuza bağlıdır). Yalnız yol/sayı/ref döner.
 runRouter.get("/:id/evidence", async (req, res, next) => {
   try {
-    const tenantId = req.auth!.tenantId;
-    const run = await prisma.run.findFirst({
-      where: { id: req.params.id, pipeline: { company: { tenantId } } },
-      select: {
-        id: true,
-        costUsd: true,
-        steps: {
-          orderBy: { stepIndex: "asc" },
-          take: MAX_PACK_STEPS + 1,
-          select: { stepIndex: true, name: true, status: true, costUsd: true, startedAt: true, completedAt: true },
-        },
-        approvals: {
-          orderBy: { createdAt: "asc" },
-          take: MAX_PACK_APPROVALS + 1,
-          select: { id: true, type: true, status: true, decidedBy: true, decidedAt: true, createdAt: true, amountUsd: true },
-        },
-      },
-    });
-    if (!run) throw new AppError(404, "Run not found");
-    const receipt = await prisma.jobReceipt.findFirst({
-      where: { runId: run.id, tenantId },
-      orderBy: { createdAt: "desc" },
-    });
-    if (!receipt) {
+    const found = await loadEvidencePack(prisma, req.params.id, req.auth!.tenantId);
+    if (!found) throw new AppError(404, "Run not found");
+    if (!found.pack) {
       res.status(404).json({ error: "receipt_not_found" });
       return;
     }
-    const summaryCalls = await loadCodeSummaryCalls(run.id, tenantId);
-    // Makbuzdan sonra gelen çağrılar süzülmez: paket "şimdiki durum" görünümüdür; makbuz contentHash'i kendi anındaki kanıtı bağlar.
-    const rows = await prisma.toolCall.findMany({
-      where: {
-        runStep: { runId: run.id, run: { pipeline: { company: { tenantId } } } },
-        OR: EVIDENCE_PACK_TOOL_NAMES.map((n) => ({ toolName: { equals: n, mode: "insensitive" as const } })),
-      },
-      orderBy: [{ runStep: { stepIndex: "desc" } }, { createdAt: "desc" }, { id: "desc" }],
-      take: MAX_PACK_CALLS + 1,
-      select: { id: true, toolName: true, status: true, output: true, createdAt: true },
-    });
-    res.json(
-      buildEvidencePack({
-        runId: run.id,
-        receipt: toJobReceiptDto(receipt),
-        runCostUsd: run.costUsd,
-        steps: run.steps.slice(0, MAX_PACK_STEPS),
-        approvals: run.approvals.slice(0, MAX_PACK_APPROVALS),
-        calls: rows.slice(0, MAX_PACK_CALLS).reverse(),
-        summaries: buildReceiptSummaries(run.id, summaryCalls.calls, summaryCalls.truncated),
-        truncated: {
-          calls: rows.length > MAX_PACK_CALLS,
-          steps: run.steps.length > MAX_PACK_STEPS,
-          approvals: run.approvals.length > MAX_PACK_APPROVALS,
-          summaryCalls: summaryCalls.truncated,
-        },
-      }),
-    );
+    res.json(found.pack);
   } catch (err) { next(err); }
 });

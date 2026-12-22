@@ -4,6 +4,7 @@ import type { Prisma } from "@prisma/client";
 import { connectorManifestToolSchema } from "@ai-company-os/connector-sdk";
 import { z } from "zod";
 import { tenantTx } from "../../lib/db";
+import { runWithTenant } from "../../lib/tenant-context";
 import { AppError } from "../../middleware/error";
 import type { ToolDefinition } from "../agent/registry";
 import { filterRunnableAgentTools, resolveToolPlan } from "../agent/tool-policy";
@@ -11,6 +12,7 @@ import { type McpRestrictions, MAX_TOOLS_PER_AGENT, mcpRestriction } from "../ag
 import { deriveConnectorToolMeta } from "./connector-tool-risk";
 import { checkConnectorCallAllowed } from "./connector-lifecycle";
 import { connectorCallCeilingUsd, mcpSpendParityEnabled, pricedConnectorMeta, ungovernedConnectorRefusal } from "./connector-spend";
+import { connectorSpentUsd, livePrice, readConnectorSpend } from "./connector-spend-store";
 import { parseConnectorToolName } from "./dynamic-tools";
 
 import { id, query, type issuerTarget } from "./authority-target";
@@ -48,6 +50,7 @@ export async function observeMcpTarget(tx: Tx, target: Target): Promise<string> 
     JOIN companies co ON co.id = m.company_id AND co.tenant_id = u.tenant_id
     JOIN agents a ON a.company_id = co.id
     JOIN tenant_connectors i ON i.tenant_id = u.tenant_id
+    JOIN tenant_connector_spend s ON s.installation_id = i.id AND s.tenant_id = i.tenant_id
     JOIN connectors c ON c.id = i.connector_id
     WHERE u.tenant_id = ${tenantId} AND u.id = ${accountId} AND co.id = ${companyId}
       AND co.status = 'ACTIVE' AND m.role IN ('MEMBER','OWNER') AND a.id = ${agentId}
@@ -55,7 +58,7 @@ export async function observeMcpTarget(tx: Tx, target: Target): Promise<string> 
         OR (i.profile <> 'default' AND i.id = ${parsed.installationId ?? ""}))
       AND i.id = ${installationId} AND i.is_enabled AND i.revoked_at IS NULL
       AND i.audience IS NOT NULL AND i.encrypted_credentials <> ''
-      AND (i.spend_cap_usd IS NULL OR i.spend_usd < i.spend_cap_usd)
+      AND (i.spend_cap_usd IS NULL OR s.spend_usd < i.spend_cap_usd)
       AND c.slug = ${parsed.slug} AND c.is_approved AND c.visibility = 'PUBLIC'`;
   if (!source || !source.audience || !source.endpoint.startsWith("https://") ||
       checkConnectorCallAllowed({
@@ -74,7 +77,7 @@ export async function observeMcpTarget(tx: Tx, target: Target): Promise<string> 
   // ENT-06 b: the role and plan bar of a priced tool is the one it had when it was put on the agent (money-touching).
   const priced = mcpSpendParityEnabled()
     ? connectorCallCeilingUsd(await tx.tenantConnector.findFirstOrThrow({ where: { id: installationId, tenantId }, select: { spendCapUsd: true } })) : null;
-  const meta = priced === null ? risk : pricedConnectorMeta(risk, priced);
+  const meta = priced === null ? risk : pricedConnectorMeta(risk, { ceilingUsd: priced });
   const { runnable } = await filterRunnableAgentTools({
     tenantId, role: source.role, stored: [toolName], db: tx, connectorTools: new Map([[toolName, meta]]),
   });
@@ -249,7 +252,8 @@ async function pinRunTool(scope: RunScope, toolName: string): Promise<{ ref: str
     throw unavailable();
   }
   const { runId, runStepId, tenantId, companyId } = scope;
-  return tenantTx(async tx => {
+  // The runner is a queue worker without a tenant: unbound, the policies of the bindings and of the spend show no row.
+  return runWithTenant(tenantId, () => tenantTx(async tx => {
     const step = await tx.runStep.findFirst({
       where: {
         id: runStepId, runId, status: "RUNNING", startedAt: new Date(scope.claimMs),
@@ -264,7 +268,7 @@ async function pinRunTool(scope: RunScope, toolName: string): Promise<{ ref: str
     if (!step?.agentId || step.run.mcpActor?.tenantId !== tenantId || !accountId || accountId !== step.run.ownerUserId) throw unavailable();
     const install = await tx.tenantConnector.findFirst({
       where: { tenantId, ...(parsed.installationId ? { id: parsed.installationId, profile: { not: "default" } } : { profile: "default" }), connector: { slug: parsed.slug }, isEnabled: true, revokedAt: null },
-      select: { id: true, profile: true, cachedToolsManifest: true, spendCapUsd: true, spendUsd: true, connector: { select: { name: true, authMethod: true } } },
+      select: { id: true, profile: true, cachedToolsManifest: true, spendCapUsd: true, connector: { select: { name: true, authMethod: true } } },
     });
     // OAuth refresh can rotate credentials during dispatch. No implicit rebind.
     if (!install || install.connector.authMethod === "OAUTH2") throw unavailable();
@@ -281,10 +285,11 @@ async function pinRunTool(scope: RunScope, toolName: string): Promise<{ ref: str
     const risk = deriveConnectorToolMeta(remote.name, remote.description, remote.inputSchema, remote.riskHint);
     // ENT-06 b: a priced install stays a governed paid tool on the pinned path (same rules as listConnectorToolsForTenant).
     const parity = mcpSpendParityEnabled();
-    const ceiling = parity ? connectorCallCeilingUsd(install) : null;
-    if (parity && (ceiling === null ? Number(install.spendUsd) > 0
-      : ungovernedConnectorRefusal() !== null || Number(install.spendUsd) >= Number(install.spendCapUsd))) throw unavailable();
-    const meta = ceiling === null ? risk : pricedConnectorMeta(risk, ceiling);
+    const spentUsd = parity ? connectorSpentUsd(await readConnectorSpend(tenantId, [install.id], tx), install.id) : 0;
+    const ceiling = parity ? connectorCallCeilingUsd(install, spentUsd) : null;
+    if (parity && (ceiling === null ? spentUsd > 0
+      : ungovernedConnectorRefusal() !== null || ceiling <= 0)) throw unavailable();
+    const meta = ceiling === null ? risk : pricedConnectorMeta(risk, livePrice(tenantId, install.id, ceiling));
     return {
       ref, pin: { claimMs: scope.claimMs, runId, runStepId, tenantId, ...request, authorizationRevision: snapshot.authorizationRevision, grant: Object.freeze(grant) },
       tool: {
@@ -297,7 +302,7 @@ async function pinRunTool(scope: RunScope, toolName: string): Promise<{ ref: str
         handler: async () => { throw unavailable(); },
       },
     };
-  }, { isolationLevel: "RepeatableRead" });
+  }, { isolationLevel: "RepeatableRead" }));
 }
 
 export async function recheckRunTool(pin: RunToolPin): Promise<void> {
