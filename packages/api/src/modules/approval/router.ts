@@ -569,6 +569,9 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
       const action = (typeof meta.action === "string" ? meta.action : "") as "TRIGGER" | "PAUSE" | "RESUME" | "RETRY" | "STOP";
       const targetId = typeof meta.targetId === "string" ? meta.targetId : "";
       let resultText: string;
+      // OTO-02 b: false until every check passed, so a refusal is never
+      // reported to the agent as an attempt on the platform.
+      let attempted = false;
       try {
         const conn = await prisma.externalConnection.findFirst({
           where: { id: connectionId, tenantId: req.auth!.tenantId, OR: [{ companyId: null }, { companyId: approval.run.pipeline.company.id }] },
@@ -576,16 +579,23 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
         if (!conn) throw new Error("connection not found");
         // AJS-12: re-verify right before the credential is decrypted for the call.
         if (!boundTarget(conn, meta)) throw new Error("control target changed");
+        if (!review) await checkControl(conn);
+        const permit = review ? await claimN8nPermit(approval, actor, companyId, conn, review) : undefined;
+        // The run-wide effect key is permanent, so it is claimed only after the
+        // authority: a refused permit must not block a later, fresh approval of
+        // the same action. Still before I/O, so one action is sent at most once.
         const acknowledge = process.env.RUN_TASK_EFFECTS === "true"
           ? await (await import("../../lib/task-effects")).claimControl(req.auth!.tenantId, approval.runId, { connectionId, action, targetId })
           : undefined;
-        if (!review) await checkControl(conn);
-        const permit = review ? await claimN8nPermit(approval, actor, companyId, conn, review) : undefined;
+        attempted = true;
         const r = await runControlAction({ ...(permit ? { permit } : {}), conn, actor: req.auth!.userId, type: action, targetId });
         await acknowledge?.().catch(() => taskLogger.warn({ runId: approval.runId }, "Control acknowledgement unavailable"));
         resultText = `External control ${action} executed: ${r.detail ?? "ok"}`;
       } catch (err) {
-        resultText = `External control ${action} failed: ${err instanceof Error ? err.message : String(err)}`;
+        const reason = err instanceof Error ? err.message : String(err);
+        resultText = attempted
+          ? `External control ${action} failed: ${reason}`
+          : `External control ${action} was not run: ${reason.replace(/\.+$/, "")}. This approval sent nothing to the platform.`;
       }
       await prisma.steeringMessage.create({
         data: {

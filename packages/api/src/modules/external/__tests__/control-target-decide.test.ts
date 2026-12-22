@@ -99,6 +99,6 @@ it.each([
   expect((await decide()).status).toBe(200);
   expect(row.status).toBe("APPROVED");
   expect(calls).toEqual([]);
-  expect(m.steer.mock.calls[0][0].data.content).toBe("External control TRIGGER failed: control target changed");
+  expect(m.steer.mock.calls[0][0].data.content).toBe("External control TRIGGER was not run: control target changed. This approval sent nothing to the platform.");
   expect(JSON.stringify(m.steer.mock.calls)).not.toContain("synthetic-key");
 });
