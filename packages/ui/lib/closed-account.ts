@@ -7,8 +7,8 @@ import { API_BASE, ApiRequestError } from "./api";
 import { prepareExportPart, type ExportProgress } from "./personal-export";
 
 export const ACCOUNT_CLOSED = "ACCOUNT_CLOSED";
-/** 20 parts hold far more than the server keeps for one person; a server that never ends must not loop us. */
-const MAX_PARTS = 20;
+/** A part holds 1,000 rows of each list. The limit only ends a loop with a server that never finishes. */
+const MAX_PARTS = 1000;
 
 /** The pass inside an ACCOUNT_CLOSED refusal, or null for any other error. */
 export function closedAccountPass(error: unknown): string | null {

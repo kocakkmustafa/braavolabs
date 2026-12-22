@@ -78,6 +78,12 @@ describe("requests", () => {
     expect(click).toHaveBeenCalledTimes(2);
   });
 
+  it("a long history comes completely, not only its first 20 parts", async () => {
+    for (let n = 1; n <= 45; n++) fetchMock.mockResolvedValueOnce(json(part(n, n < 45 ? `c${n}` : null)));
+    await downloadClosedAccountData(PASS);
+    expect(click).toHaveBeenCalledTimes(45);
+  });
+
   it("saves nothing that belongs to somebody else", async () => {
     fetchMock.mockResolvedValue(json({ ...part(1, null), profile: { id: "u2" } }));
     await expect(downloadClosedAccountData(PASS)).rejects.toThrow();
