@@ -283,7 +283,9 @@ Known limits: a MEMBER whose key exists only on their own machine and who
 reports outside a run gets 404, so that usage stays uncounted (nothing on the
 server ties the call to them). One open unknown-cost report of any member
 stops budgeted metered calls in the whole tenant, other companies included,
-until an administrator settles it; there is no bulk settlement. Token counts
+until an administrator settles it; there is no bulk settlement. A report
+refused by the 20-open cap (or a quota) leaves no trace on the server: if the
+client does not send it again, that spend stays uncounted. Token counts
 are the member's claim, so inflated reports can fill a budget (the reporter is
 named), and a report of KNOWN cost cannot be corrected: the way out is a higher
 budget (at most 1,000,000 USD), no budget, or the next month, and removing the

@@ -60,8 +60,9 @@ export const MEMBER_DAILY_REPORT_QUOTA = 2_000;
 
 /**
  * Unsettled unknown-cost reports one MEMBER may have open this month. While one
- * is open, budgeted metered calls are already refused, so refusing more hides
- * no spend; it keeps the list an administrator has to settle short.
+ * is open, budgeted metered calls are already refused; the cap keeps the list
+ * an administrator has to settle short. A refused report is not stored: its
+ * spend is counted only if the client sends it again after the settlement.
  */
 export const MEMBER_OPEN_UNKNOWN = 20;
 /** Tokens per direction in one MEMBER report: above any single call of a priced model, far below MAX_TOKENS. */
