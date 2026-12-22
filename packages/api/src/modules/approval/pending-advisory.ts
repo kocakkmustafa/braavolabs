@@ -132,8 +132,9 @@ export async function pendingBindingIn(tx: Tx, actor: { tenantId: string; userId
   const companyId = card.run.pipeline.companyId;
   const ask = askScope(meta.mcpAskScope);
   const paidStep = typeof meta.paidAgentStep === "string" && id.test(meta.paidAgentStep) ? meta.paidAgentStep : null;
-  // Exactly one trusted source for the acting agent.
-  if (!!ask === !!paidStep) return null;
+  // One trusted source for the acting agent. A paid card on the pinned path carries both (ENT-06 e): they must name the same step.
+  if (!ask && (!paidStep || meta.mcpAskScope !== undefined)) return null;
+  if (ask && meta.paidAgentStep !== undefined && paidStep !== ask.runStepId) return null;
   const runStepId = ask ? ask.runStepId : paidStep!;
   if (ask && ask.companyId !== companyId) return null;
   const step = await tx.runStep.findFirst({

@@ -39,6 +39,7 @@ import { assertTransitioned, resumeToRunning, AlreadyRunningError, revertRunAfte
 import { decideResume, toLegacyStatus, type JobState } from "./job-state";
 import { evaluateRetryBudget, retryLimit } from "./retry";
 import { stepAllowanceMicros } from "../pipeline/loop-budget";
+import { addRerunCost, admitStepRerun } from "../spend-cap/step-rerun";
 import { readRunCostSeed, startOfPassUsd } from "../pipeline/step-cost";
 import { toJobReceiptDto } from "./receipt";
 import { assignRunOwner, approveRunDelivery } from "./delivery";
@@ -1364,6 +1365,20 @@ runRouter.post("/steps/:id/rerun", async (req, res, next) => {
       throw new AppError(400, "Only FAILED or ROLLED_BACK steps can be rerun");
     }
 
+    // MAL-11 w: this row goes back to FAILED or ROLLED_BACK after a rerun, so a second click must not run finished work again.
+    // Rolling the finished attempt back opens the rerun again.
+    const attempts = { runId: step.runId, stepIndex: step.stepIndex, name: step.name, ...ownRunStep(req.auth!.tenantId) };
+    const finished = await prisma.runStep.findFirst({
+      where: { ...attempts, status: "COMPLETED", createdAt: { gt: step.createdAt } },
+      select: { id: true },
+    });
+    if (finished) {
+      throw new AppError(409, "A later attempt of this step completed; roll that attempt back before a rerun (step_attempt_superseded)");
+    }
+    const newest = await prisma.runStep.findFirst({
+      where: { ...attempts, createdAt: { gt: step.createdAt } }, orderBy: { createdAt: "desc" }, select: { id: true, status: true, createdAt: true },
+    });
+
     // E3/T5 rerun × handoff guard (B6.3). A rerun resets this step — so a
     // handoff frozen against it must not stay live. A CLAIMED ledger means a
     // takeover is already resuming this run: refuse the rerun (409). An OPEN
@@ -1441,40 +1456,69 @@ runRouter.post("/steps/:id/rerun", async (req, res, next) => {
     if (!stepAllowanceMicros(step.run, budget, step.id, 0)) {
       throw new AppError(409, "Run budget exhausted; step rerun refused");
     }
+    // ENT-06 e (RUN_BUDGET_SOURCE): only the newest attempt, and only while the monthly limits have room.
+    await admitStepRerun(req.auth!.tenantId, step, budget.spentUsd);
 
-    // Stale açık handoff yalnız rerun KABUL edildikten sonra iptal edilir (kimlik/kapı 409'ları durum yazmaz).
-    if (relatedHandoff?.status === "OPEN") {
-      await cancelOpenHandoffForRun(step.runId, "rerun", req.auth!.userId);
-    }
-
-    // Reset step status to RUNNING
-    await prisma.runStep.update({
-      where: { id: step.id },
-      data: {
-        status: "RUNNING",
-        error: null,
-        startedAt: new Date(),
-        completedAt: null,
-      },
+    // MAL-11 w: the executor writes the new attempt on its own row, so this row is RUNNING only while the rerun works (it keeps
+    // a second request out) and gets its own state back however the rerun ends. A row left RUNNING would block a later rerun, a
+    // tool-loop resume and the final cost of the run. Its old cost also stays in its own month (run-budget.md).
+    const ownStep = { id: step.id, ...ownRunStep(req.auth!.tenantId) };
+    const resetAt = new Date();
+    const putBack = async () => {
+      // Only while the row is still as this rerun left it: a rollback or another worker's claim in between stays.
+      const { count } = await prisma.runStep.updateMany({
+        where: { ...ownStep, status: "RUNNING", startedAt: resetAt },
+        data: { status: step.status, error: step.error, startedAt: step.startedAt, completedAt: step.completedAt },
+      });
+      if (count > 0) return;
+      // A rollback changes only the status: that stays, the row's own error and dates come back (they date its old cost).
+      const rolledBack = await prisma.runStep.updateMany({
+        where: { ...ownStep, status: "ROLLED_BACK", startedAt: resetAt, completedAt: null },
+        data: { error: step.error, startedAt: step.startedAt, completedAt: step.completedAt },
+      });
+      if (rolledBack.count === 0) logger.warn({ stepId: step.id }, "step rerun: the row was changed meanwhile and is not put back");
+    };
+    // The state read above is part of the write: of two requests at once only one starts.
+    const taken = await prisma.runStep.updateMany({
+      where: { ...ownStep, status: step.status, startedAt: step.startedAt, completedAt: step.completedAt },
+      data: { status: "RUNNING", error: null, startedAt: resetAt, completedAt: null },
     });
+    if (taken.count !== 1) throw new AppError(409, "Step changed or is already being rerun; read it again (step_rerun_conflict)");
 
-    // MAL-11 b: under a team model policy the rerun dispatches only as the run's
-    // server-recorded owner, rechecked per model call; a rerun by anyone else (or of an
-    // ownerless run) stays unbound and is refused. No body field is read.
-    const result = await withRunOwnerActor(step.runId, req.auth!.tenantId, () => executeStep(
-      step.runId,
-      stepDef,
-      step.stepIndex,
-      step.input,
-      undefined,
-      { budget },
-    ), req.auth!.userId);
-
-    // BRA-P0-03d: kapı adımı çalıştırmadı (onay bekliyor): satır RUNNING'te takılı kalmasın.
-    // teyit #391 r3 Y-r3-2: the same when another worker had already COMPLETED this step (`lateCompleted`: stepId is the finished row, not "")
-    if (result.stepId === "" || result.lateCompleted) {
-      await prisma.runStep.update({ where: { id: step.id }, data: { status: step.status, completedAt: step.completedAt } });
+    let result: Awaited<ReturnType<typeof executeStep>>;
+    try {
+      // A whole rerun may have run between the reads above and the take, and put the row back as it was: the finished check
+      // and the budget are then out of date.
+      const meanwhile = await prisma.runStep.findFirst({
+        where: { ...attempts, OR: [
+          { status: "COMPLETED", createdAt: { gt: step.createdAt } },
+          { createdAt: { gt: newest?.createdAt ?? step.createdAt } },
+          // it was already working at the reads and has ended since
+          ...(newest ? [{ id: newest.id, status: { not: newest.status } }] : []),
+        ] },
+        select: { id: true },
+      });
+      if (meanwhile) throw new AppError(409, "Step was rerun meanwhile; read it again (step_rerun_conflict)");
+      // Stale açık handoff yalnız rerun KABUL edildikten sonra iptal edilir (kimlik/kapı 409'ları durum yazmaz).
+      if (relatedHandoff?.status === "OPEN") {
+        await cancelOpenHandoffForRun(step.runId, "rerun", req.auth!.userId);
+      }
+      // MAL-11 b: under a team model policy the rerun dispatches only as the run's
+      // server-recorded owner, rechecked per model call; a rerun by anyone else (or of an
+      // ownerless run) stays unbound and is refused. No body field is read.
+      result = await withRunOwnerActor(step.runId, req.auth!.tenantId, () => executeStep(
+        step.runId,
+        stepDef,
+        step.stepIndex,
+        step.input,
+        undefined,
+        { budget, rerunOf: step.id },
+      ), req.auth!.userId);
+    } finally {
+      // Never hides the step's own answer or error.
+      await putBack().catch((err) => logger.error({ stepId: step.id, err }, "step rerun: the row could not be put back"));
     }
+    await addRerunCost(req.auth!.tenantId, step.runId, result);
 
     await prisma.activityLog.create({
       data: {

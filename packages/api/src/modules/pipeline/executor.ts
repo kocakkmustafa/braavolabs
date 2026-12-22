@@ -169,6 +169,8 @@ type PausedStepClaim =
  */
 export interface StepDelivery {
   budget?: GroupBudget;
+  /** The row a manual rerun set RUNNING while this call works (run/router.ts): it is not another worker's attempt to wait for. */
+  rerunOf?: string;
   workerId?: string;
   /** run.retryCount returned by recoverCrashedRun('resumed'); undefined = this delivery was NOT crash-recovered. */
   recoveryGeneration?: number;
@@ -197,7 +199,7 @@ async function claimPausedStepRow(runId: string, stepIndex: number, tenantId: st
   let row: { id: string; startedAt: Date | null; output: unknown; transcript: unknown; costUsd: unknown } | undefined;
   for (;;) {
     const candidates = await prisma.runStep.findMany({
-      where: { runId, stepIndex, status: { in: ["PENDING", "RUNNING"] }, ...tenantScope },
+      where: { runId, stepIndex, status: { in: ["PENDING", "RUNNING"] }, ...(delivery.rerunOf ? { id: { not: delivery.rerunOf } } : {}), ...tenantScope },
       orderBy: { createdAt: "desc" },
       select: { id: true, status: true, output: true, transcript: true, costUsd: true, startedAt: true, createdAt: true },
     });
