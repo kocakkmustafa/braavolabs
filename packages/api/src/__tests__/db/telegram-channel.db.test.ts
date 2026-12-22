@@ -227,13 +227,9 @@ d("Telegram intake and phone confirmation (real Postgres)", () => {
     expect(await stored(s)).toHaveLength(webhook.MAX_RECENT);
   });
 
-  it("the default route resolves the live link only where the database allows the system lookup", async () => {
+  it("the default route resolves the live link in system scope, also as the restricted role", async () => {
     const s = await seed();
-    // Until schema batch 4 adds a system-scope read policy the restricted role sees no link: messages are dropped, not misrouted.
-    const [{ allowed }] = await db.$queryRaw<{ allowed: boolean }[]>`SELECT EXISTS (SELECT FROM pg_policies
-      WHERE tablename = 'telegram_links' AND qual LIKE '%app.system_scope%') AS allowed`;
-    const found = !hasRuntimeRoleDb || allowed;
-    expect(await webhook.routeTelegramChat(BOT, String(s.chatId))).toBe(found ? s.tenantId : null);
+    expect(await webhook.routeTelegramChat(BOT, String(s.chatId))).toBe(s.tenantId);
     expect(await webhook.routeTelegramChat("7004", String(s.chatId))).toBeNull();
     await db.telegramLink.update({ where: { id: s.linkId }, data: { revokedAt: new Date() } });
     expect(await webhook.routeTelegramChat(BOT, String(s.chatId))).toBeNull();

@@ -24,6 +24,8 @@ model Tenant {
   jobAlerts JobAlert[]
   scopedPermissions ScopedPermission[]
   permissionPolicyEpoch PermissionPolicyEpoch?
+  permissionRevokeEpochs PermissionRevokeEpoch[]
+  egressRules TenantEgressRule[]
   slackInstallation SlackInstallation?
   mcpRunActors McpRunActor[]
   mcpBindings McpBinding[]
@@ -169,6 +171,7 @@ model User {
   telegramLinks TelegramLink[]
   executorCredentials ExecutorCredential[]
   scopedPermissions ScopedPermission[]
+  permissionRevokeEpochs PermissionRevokeEpoch[]
   workSessions WorkSession[]
   mcpRunActors McpRunActor[]
   mcpBindings McpBinding[]
@@ -2884,6 +2887,9 @@ model PairedApproval {
   expiresAt       DateTime  @map("expires_at") @db.Timestamptz(3)
   revokedAt       DateTime? @map("revoked_at") @db.Timestamptz(3)
   claimedAt       DateTime? @map("claimed_at") @db.Timestamptz(3)
+  // Equal to revokedAt when the only reason was an observed host end
+  // (end_paired_delivery). Lets a signed Stop be recorded 120 s longer.
+  hostEndedAt     DateTime? @map("host_ended_at") @db.Timestamptz(3)
   approval        Approval @relation(fields: [approvalId], references: [id], onDelete: Cascade, onUpdate: NoAction)
   credential      DeviceCredential @relation(fields: [publicKey], references: [publicKey], onDelete: Cascade, onUpdate: NoAction)
   owner           PairingSession @relation("DeliveryOwner", fields: [ownerSessionId], references: [id], onDelete: Cascade, onUpdate: NoAction)
@@ -3003,6 +3009,10 @@ model ScopedPermission {
   policyEpoch    BigInt? @map("policy_epoch")
   decidedChannel String? @map("decided_channel")
   clientId       String? @map("client_id")
+  // The user's revoke counter at grant time. Stamped by the insert trigger
+  // whatever the caller sends, and immutable. Compare it with
+  // permission_revoke_epoch(user) to end a user's permissions at their revoke.
+  revokeEpoch    BigInt  @default(1) @map("revoke_epoch")
   tenant     Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
 
@@ -3020,6 +3030,41 @@ model PermissionPolicyEpoch {
   tenant    Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
 
   @@map("permission_policy_epochs")
+}
+
+// ONY-06: one counter per user, moved only by that user's scoped permission
+// being revoked (trigger). Read-only for the runtime role.
+model PermissionRevokeEpoch {
+  tenantId  String   @map("tenant_id")
+  userId    String   @map("user_id")
+  epoch     BigInt   @default(1)
+  updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)
+  tenant    Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([tenantId, userId])
+  @@index([userId])
+  @@map("permission_revoke_epochs")
+}
+
+// ONY-09: a destination a tenant OWNER approved for guarded outbound calls.
+// Insert, then one revocation; a guard trigger refuses every other change.
+// One live row per purpose, origin and path (partial unique index in SQL).
+model TenantEgressRule {
+  id         String    @id @default(cuid())
+  tenantId   String    @map("tenant_id")
+  purpose    String
+  origin     String
+  pathPrefix String    @map("path_prefix")
+  methods    String[]
+  approvedBy String    @map("approved_by")
+  approvedAt DateTime  @default(dbgenerated("clock_timestamp()")) @map("approved_at") @db.Timestamptz(3)
+  revokedAt  DateTime? @map("revoked_at") @db.Timestamptz(3)
+  revokedBy  String?   @map("revoked_by")
+  tenant     Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([tenantId, approvedAt])
+  @@map("tenant_egress_rules")
 }
 
 // GOZ-05. A due date doubles as a crash-recovery lease until a terminal outcome.
