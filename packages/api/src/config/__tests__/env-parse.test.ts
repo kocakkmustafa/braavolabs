@@ -40,6 +40,13 @@ describe("env parse (zod 4)", () => {
     expect(env.TENANT_CONTEXT_FAIL_CLOSED).toBe(false);
   });
 
+  it("accepts only true, false or empty for EGRESS_RULES_ENFORCE, so a typo cannot leave it silently off", async () => {
+    expect((await loadEnv({ EGRESS_RULES_ENFORCE: "true" })).EGRESS_RULES_ENFORCE).toBe("true");
+    expect((await loadEnv({ EGRESS_RULES_ENFORCE: "false" })).EGRESS_RULES_ENFORCE).toBe("false");
+    expect((await loadEnv({ EGRESS_RULES_ENFORCE: "" })).EGRESS_RULES_ENFORCE).toBe("");
+    for (const bad of ["1", "TRUE", "yes"]) await expect(loadEnv({ EGRESS_RULES_ENFORCE: bad })).rejects.toThrow();
+  });
+
   it("treats empty optional URLs, emails and rates as unset", async () => {
     const env = await loadEnv({
       SENTRY_DSN: "",

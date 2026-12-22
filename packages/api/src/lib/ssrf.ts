@@ -40,7 +40,7 @@ import { lookup as dnsLookup } from "node:dns/promises";
 import { request as httpRequest, type IncomingMessage } from "node:http";
 import { request as httpsRequest, type RequestOptions } from "node:https";
 import { isIP, type LookupFunction } from "node:net";
-import { egressRulesEnforced, guardedDestinationAllowed } from "./egress-rules";
+import { EGRESS_RULE_DENIED, egressRulesEnforced, guardedDestinationAllowed } from "./egress-rules";
 
 export interface SsrfGuardOptions {
   /**
@@ -589,7 +589,7 @@ export async function safeExternalFetch(
   // whose resolution must stay local (requireLocalDestination) is not external.
   const ruleBound = egressRulesEnforced() && options.requireLocalDestination !== true;
   if (ruleBound && !guardedDestinationAllowed(input, init.method ?? "GET")) {
-    throw new SsrfError("Destination denied by egress rules");
+    throw new SsrfError(EGRESS_RULE_DENIED);
   }
   let target = await resolveSafeTarget(input, guardOptions, init.signal);
   const prepared = options.prepareRequest ? await options.prepareRequest() : {};
@@ -602,7 +602,7 @@ export async function safeExternalFetch(
   };
   // prepareRequest may contribute fields; check the method that is really sent.
   if (ruleBound && !guardedDestinationAllowed(target.url, requestInit.method ?? "GET")) {
-    throw new SsrfError("Destination denied by egress rules");
+    throw new SsrfError(EGRESS_RULE_DENIED);
   }
   const method = (init.method ?? "GET").toUpperCase();
   for (let redirects = 0; ; redirects += 1) {
@@ -630,7 +630,7 @@ export async function safeExternalFetch(
       throw new SsrfError("Invalid redirect location");
     }
     if (ruleBound && !guardedDestinationAllowed(nextUrl, requestInit.method ?? "GET")) {
-      throw new SsrfError("Destination denied by egress rules");
+      throw new SsrfError(EGRESS_RULE_DENIED);
     }
     // Resolve and validate before checking origin so even a rejected redirect
     // target is never treated as an unexamined URL in logs or follow-up code.

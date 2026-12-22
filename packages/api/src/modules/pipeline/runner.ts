@@ -6,7 +6,7 @@ import * as cron from "node-cron";
 import { prisma, tenantTx } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import { redis } from "../../lib/redis";
-import { runWithoutTenant } from "../../lib/tenant-context";
+import { runWithoutTenant, runWithTenant } from "../../lib/tenant-context";
 import { withRunOwnerActor } from "../../services/team-model-policy";
 import { env } from "../../config/env";
 import {
@@ -18,6 +18,8 @@ import {
 import { isWorkerEnabled, resolveRunWorkerConcurrency, resolveWorkerDrainTimeoutMs } from "../../lib/worker-config";
 import { executeStep, checkGovernance, planResume, type StepDef, type StepExecutionResult } from "./executor";
 import { pausedStepsCostSeed } from "./approval-resume";
+import { pinMilestonePlan } from "./milestone-evidence";
+import { checkScopeLatchForPipeline } from "../governance/scope-stop";
 import { netOfCounted, readRunCostSeed, startOfPassUsd } from "./step-cost";
 import { publishRunEvent } from "../../lib/runEvents";
 import { isJobStateDualWriteEnabled } from "../run/transition";
@@ -31,7 +33,10 @@ import { jobStaleAfterMs } from "../run/job-bucket-query";
 import { parseJobBudget } from "../run/job-budget";
 import { playbookRunRefusal } from "../templates/playbook";
 import { incrementMeter, checkQuota, claimQuota } from "../billing/metering";
-import { admitDigest, type DigestSkipReason } from "../digest/digest-limit";
+import { admitDigest, digestAdmission, type DigestAdmission, type DigestSkipReason } from "../digest/digest-limit";
+import { lockCompanyDigests } from "../digest/digest-lock";
+import { admitDigestRun } from "../digest/digest-run-budget";
+import { notifyDigestSkipped } from "../digest/digest-skip-notice";
 import {
   withSpan,
   runCounter,
@@ -261,7 +266,7 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
   const playbookRefusal = playbookRunRefusal(run);
   if (playbookRefusal) {
     const failed = await prisma.run.updateMany({
-      where: { id: runId, status: { in: ["PENDING", "RUNNING"] } },
+      where: { id: runId, status: { in: ["PENDING", "RUNNING"] }, pipeline: { company: { tenantId } } },
       data: { status: "FAILED", ...(run.state ? { state: "FAILED" as const } : {}), error: `Playbook replay refused (${playbookRefusal}).`, completedAt: new Date() },
     });
     if (failed.count) {
@@ -270,6 +275,24 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
       await publishRunEvent(runId, { type: "RUN_FAILED", error: `Playbook replay refused (${playbookRefusal}).`, costUsd: Number(run.costUsd ?? 0) });
     }
     logger.warn({ runId, reason: playbookRefusal }, "Pipeline runner: playbook replay refused");
+    return;
+  }
+
+  // SOH-09 b: every run of a digest pipeline keeps the digest's own ceiling, whatever started it. A malformed marker
+  // never runs unbounded: the run fails before any step.
+  const digestRefusal = await admitDigestRun(run, tenantId);
+  if (digestRefusal) {
+    const { error, reason } = digestRefusal;
+    const failed = await prisma.run.updateMany({
+      where: { id: runId, status: { in: ["PENDING", "RUNNING"] }, pipeline: { company: { tenantId } } },
+      data: { status: "FAILED", ...(run.state ? { state: "FAILED" as const } : {}), error, completedAt: new Date() },
+    });
+    if (failed.count) {
+      await prisma.activityLog.create({ data: { tenantId, actor: "system", action: "run.failed", resource: "run", resourceId: runId,
+        details: { reason } } });
+      await publishRunEvent(runId, { type: "RUN_FAILED", error, costUsd: Number(run.costUsd ?? 0) });
+    }
+    logger.warn({ runId, reason }, "Pipeline runner: digest run refused");
     return;
   }
 
@@ -429,6 +452,28 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
         details: { stepCount: allSteps.length, max: MAX_STEPS_PER_RUN },
       },
     });
+    runFailedCounter.add(1, { runId });
+    return;
+  }
+
+  // AJS-09 b (MILESTONE_EVIDENCE_GATE, default OFF): pin the plan this job is about to run before any step starts.
+  // An unreadable pin throws: no step of this job ran, so the queue retries it. The last attempt fails the run instead
+  // of leaving it RUNNING with nobody to pick it up.
+  const pin = await pinMilestonePlan({ runId, tenantId, steps: run.pipeline.steps }).catch((err) => {
+    if ((job.attemptsMade ?? 0) + 1 < (job.opts?.attempts ?? 1)) throw err;
+    logger.error({ runId, err }, "milestone plan pin unreadable on the last attempt; run refused");
+    return { proceed: false as const, message: "Milestone check could not read this run's plan; nothing was run." };
+  });
+  if (!pin.proceed) {
+    const spentUsd = Number(run.costUsd ?? 0);
+    if (!(await writeLifecycle(runId, tenantId, "FAILED", { error: pin.message, completedAt: new Date() }, { onlyIfStatus: ["RUNNING"] }))) return;
+    await prisma.activityLog.create({
+      data: {
+        tenantId, actor: "system", action: "run.milestone_plan_refused", resource: "run", resourceId: runId,
+        details: { reason: pin.message },
+      },
+    });
+    await publishRunEvent(runId, { type: "RUN_FAILED", error: pin.message, costUsd: spentUsd });
     runFailedCounter.add(1, { runId });
     return;
   }
@@ -1173,6 +1218,8 @@ export type TickSkipReason =
   | "quota_exhausted"
   | "waiting_approval"
   | "overlap"
+  | "admission_lost"
+  | "scope_stop"
   | DigestSkipReason;
 
 /**
@@ -1183,7 +1230,8 @@ export type TickSkipReason =
  * one row per (pipelineId, slot); every other reason -> coarse key
  * (pipelineId, reason) with a 1h TTL, so a persistent skip cause (paused
  * company, exhausted quota) writes at most 1 row/hour/reason instead of one per
- * tick. dedup_unavailable skips dedup (Redis is the thing that is down). A
+ * tick. dedup_unavailable skips dedup (Redis is the thing that is down), and so
+ * does scope_stop: every tick a safety stop refused is on record with its latch. A
  * failing/slow dedup key fails OPEN for the log only (the row is written anyway).
  */
 async function logTickSkip(
@@ -1200,7 +1248,7 @@ async function logTickSkip(
     if (reason === "duplicate_tick" && dedupSlotMs !== null) {
       dedupKey = `pipeline:tick-skip:${pipelineId}:${dedupSlotMs}`;
       dedupTtl = TICK_SLOT_TTL_SECONDS;
-    } else if (reason !== "dedup_unavailable" && reason !== "duplicate_tick") {
+    } else if (reason !== "dedup_unavailable" && reason !== "duplicate_tick" && reason !== "scope_stop") {
       dedupKey = `pipeline:tick-skip:${pipelineId}:${reason}`;
     }
     if (dedupKey !== null) {
@@ -1428,32 +1476,45 @@ export async function processScheduledTick(
   }
 
   const scope = { tenantId: pipeline.company.tenantId, companyId: pipeline.companyId, pipelineId };
-  // SOH-09: a digest pipeline's frequency and cost are bound to the shared
-  // limit before the schedule lock, quota or run. It reads in its own
-  // tenant-bound transaction (spend holds are tenant-only) and never holds a
-  // second connection under the lock. Two ticks of one pipeline stay apart by
-  // the slot claim and the overlap guards (the locked one below included).
-  const digest = await admitDigest(scope);
-  if (digest.kind === "skip") {
-    logger.info({ pipelineId, reason: digest.reason, slotMs }, "Scheduled digest skipped — frequency or shared limit");
-    await logTickSkip(scope.tenantId, pipelineId, digest.reason, { slotMs, ...digest.details });
+  // ONY-05 b (GOVERNANCE_SCOPE_STOP, default OFF): under a global Stop or a lock on an agent this pipeline can reach,
+  // no run is created: it would only be refused, burn quota and count toward the scheduled-failure pause.
+  const stop = await checkScopeLatchForPipeline(pipelineId, scope.tenantId);
+  if (!stop.allowed) {
+    logger.info({ pipelineId, latchId: stop.latch?.id, slotMs }, "Scheduled tick skipped — global stop or agent lock");
+    await logTickSkip(scope.tenantId, pipelineId, "scope_stop", { slotMs, latchId: stop.latch?.id ?? null, stopReason: stop.reason });
     return;
   }
+  // SOH-09: a digest pipeline's frequency and cost are bound to the shared
+  // limit before quota or run. First look without a lock, in its own
+  // tenant-bound transaction (spend holds are tenant-only); an admitted digest
+  // is decided again below, under the lock.
+  type DigestSkip = Extract<DigestAdmission, { kind: "skip" }>;
+  const skipDigest = async (skip: DigestSkip) => {
+    logger.info({ pipelineId, reason: skip.reason, slotMs }, "Scheduled digest skipped — frequency or shared limit");
+    await logTickSkip(scope.tenantId, pipelineId, skip.reason, { slotMs, ...skip.details });
+    // Best effort and at most one per digest gap; a slow push never holds up the next tick.
+    void notifyDigestSkipped(scope, skip.reason);
+  };
+  const digest = await admitDigest(scope);
+  if (digest.kind === "skip") return skipDigest(digest);
+  const isDigest = digest.kind === "admit";
   const data = {
     pipelineId, trigger: "scheduled", status: "PENDING" as const, input: {},
     tenantId: scope.tenantId, workspaceId: scope.companyId,
-    // Model-spend allowance only: a job budget bounds model calls (MAL-01) and
-    // never unlocks paid tools, which still need a run budget.
-    ...(digest.kind === "admit" && digest.jobBudget ? { jobBudget: digest.jobBudget } : {}),
   };
-  // Configured workers lock and recheck before admission. The quota claim
+  const underPolicy = policy === currentSchedulePolicy;
+  // Configured workers, and every digest, lock and recheck before admission. The quota claim
   // and run insert roll back together. Redis is never called under this lock.
-  const admitted = policy === currentSchedulePolicy ? await tenantTx(async tx => {
+  const admitLocked = () => tenantTx(async tx => {
+    // SOH-09 b: digests of one company queue on one lock, taken before the pipeline's own.
+    if (isDigest && !(await lockCompanyDigests(tx, scope))) {
+      return { skip: { kind: "skip", reason: "digest_budget_unreadable", details: { cause: "digest_set_changed" } } satisfies DigestSkip };
+    }
     await lockSchedule(tx, scope);
     const current = await tx.pipeline.findFirst({
       where: { id: pipelineId, companyId: scope.companyId, company: { tenantId: scope.tenantId, status: "ACTIVE" },
         enabled: true, trigger: "SCHEDULED", schedule: pipeline.schedule },
-      select: { schedulePolicy: { select: { revision: true } } },
+      select: { id: true, ...(underPolicy ? { schedulePolicy: { select: { revision: true } } } : {}) },
     });
     if (!current || current.schedulePolicy?.revision !== pipeline.schedulePolicy?.revision) return null;
     // Another slot may have admitted a run while this tick waited for the lock.
@@ -1461,17 +1522,31 @@ export async function processScheduledTick(
       where: { pipelineId, tenantId: scope.tenantId, OR: [{ status: "WAITING_APPROVAL" }, liveRunFreshness(Date.now())] },
       select: { id: true },
     });
-    if (overlap || await reconcileSchedule(tx, scope, policy)) return null;
+    if (overlap || (underPolicy && await reconcileSchedule(tx, scope, policy))) return null;
+    // Frequency, company cap and remaining room again, now that no other digest of this company can be admitted.
+    const decided = isDigest ? await digestAdmission(tx, scope) : null;
+    if (decided?.kind === "skip") return { skip: decided };
     const claim = await claimQuota(scope.tenantId, "runs", tx);
-    return { claim, run: claim.claimed ? await tx.run.create({ data }) : null };
+    // Model-spend allowance only: a job budget bounds model calls (MAL-01) and
+    // never unlocks paid tools, which still need a run budget.
+    const jobBudget = decided?.kind === "admit" && decided.jobBudget ? { jobBudget: decided.jobBudget } : {};
+    return { claim, run: claim.claimed ? await tx.run.create({ data: { ...data, ...jobBudget } }) : null };
   // Read the latest policy after acquiring the lock. Distinct pipelines can
   // safely serialize on the meter UPSERT without losing a claimed tick.
-  }, { isolationLevel: "ReadCommitted" }) : await (async () => {
-    if (policy && await stopForScheduledFailures(scope, policy)) return null;
+  }, { isolationLevel: "ReadCommitted" });
+  const admitted = underPolicy && !isDigest ? await admitLocked() : await (async () => {
+    if (policy && !underPolicy && await stopForScheduledFailures(scope, policy)) return null;
+    // Bound to the tenant: spend holds are invisible to the system scope.
+    if (isDigest) return runWithTenant(scope.tenantId, admitLocked);
     const claim = await claimQuota(scope.tenantId, "runs");
     return { claim, run: claim.claimed ? await prisma.run.create({ data }) : null };
   })();
-  if (!admitted) return;
+  if (!admitted) {
+    // The slot is used up: a digest that lost it under the lock (another run, an edit, a pause) leaves a record too.
+    if (isDigest) await logTickSkip(scope.tenantId, pipelineId, "admission_lost", { slotMs });
+    return;
+  }
+  if (admitted.skip) return skipDigest(admitted.skip);
   const { claim, run } = admitted;
   if (!run) {
     logger.warn(

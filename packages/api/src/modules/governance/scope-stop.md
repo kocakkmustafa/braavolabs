@@ -20,6 +20,14 @@ OFF unless `GOVERNANCE_SCOPE_STOP=true`. Off, engage and list answer 404 and the
 
 `runGovernanceChecks` checks the latch first, before every order group of the sequential runner and before every delegation of the hierarchical runner, so a run that starts, resumes or is approved after the fan-out is failed by the runner before its next step (result `hard_stop`, audited as `governance.scope_stop` and pushed). The refusal is not a per-run hard-stop record, so after release a retried run passes again. An unreadable ledger refuses the run (fail closed) the same way, without a lasting mark.
 
+Outside `runGovernanceChecks` the same latch is checked by:
+
+- **Hierarchical loops** (`pipeline/hierarchical-runner.ts`): before the manager starts and before every model turn and tool call of the manager and its workers. The first refusal is final for that delivery: the run is FAILED with the stop as its reason, even if the manager still answers. A refused worker's step stays PENDING, so a saved checkpoint is kept and it does not count toward the loop stop (without a checkpoint a retry uses a new row and this one stays PENDING as the record). A run the fan-out already cancelled is parked by the normal turn-boundary check instead.
+- **Step rerun** (`POST /runs/steps/:id/rerun`): 409 `scope_stop_engaged` before anything is written; audited with the step and the user, not pushed (the caller has the answer).
+- **Scheduled ticks** (`processScheduledTick`): no run is created and no quota is claimed, so a stop cannot trip the scheduled-failure pause. Logged as `pipeline.schedule.skip` with reason `scope_stop`; one row per refused tick (best effort, like every tick skip); the slot stays consumed (no catch-up after release).
+
+A failed read is retried once, then refused. Every refused run or rerun is audited; the push goes out once per run and latch, so a retry under the same latch stays silent. A refusal without a latch (unreadable ledger) always pushes.
+
 Agent reach is a superset of the executor matcher: exact role or name, case-insensitive name, loose prefix/contains, an executed step on the agent, the manager agent, and every HIERARCHICAL run of the agent's company (its manager may delegate to any agent).
 
 ## State
@@ -28,11 +36,10 @@ Append-only rows in `activity_log` (the pattern of `governance.hard_stop` and th
 
 ## Not covered (remaining gap)
 
-- HIERARCHICAL runs: the gate runs only before each delegation. The manager's own model turns and its non-delegate tools are not gated, either at start or at turn boundaries (needs a check before `runAgentLoop` in `pipeline/runner.ts` dispatchManager or `pipeline/hierarchical-runner.ts`; both files belong to other writers today).
-- `POST /runs/steps/:id/rerun` calls `executeStep` without the gate (`run/router.ts`, another writer's file today); an external executor is not gated either.
-- Scheduled ticks during a global Stop still create runs that the gate then fails; enough of them can trip the scheduled-failure pause, which release does not undo.
-- The work already in flight inside one step finishes that step (same as single-run Stop); the halt happens at the next check.
+- An external executor is not gated.
+- The work already in flight inside one step (or one model call or tool call of a hierarchical loop) finishes; the halt happens at the next check. A step rerun is checked once, before it starts: its run is usually FAILED, which the fan-out does not cancel, so a stop engaged during a rerun does not halt the remaining turns of that one step.
+- A stop engaged between the tick's check and the run insert lets that one run be created; the gate refuses it before its first step (or the fan-out cancels it).
+- The once-per-latch push rule reads `activity_log` without a lock: two deliveries, or a delegation and another tool call of the same turn, refused at the same instant could both report and push. The push follows the audit row, so if that write fails there is no push.
 - A dedicated table with row locks would replace the activity-log ledger if retention ever prunes `activity_log`; no pruning exists today.
 - Tenant scope is a deliberate tenant-ADMIN emergency control: it cancels runs in every company, including ones the admin is not a member of, and returns their run ids.
-- Each refused run sends the usual "Risk halted a run" push, and ledger rows show in the governance activity views; one push per latch is not done yet.
 - Phone, desktop and CLI surfaces do not call these routes yet.

@@ -3,8 +3,8 @@
 //
 // A digest is a SCHEDULED pipeline whose config carries `digest` (`true`, or
 // `{ maxCostUsd }`). The marker only ever restricts: at scheduled admission a
-// digest is admitted at most once per pipeline per DIGEST_MIN_GAP_MS and at
-// most DIGEST_COMPANY_DAILY times per company per day, and only while every
+// digest is admitted at most once per pipeline per DIGEST_MIN_GAP_MS and for at
+// most DIGEST_COMPANY_DAILY pipelines per company per day, and only while every
 // customer monthly limit that applies (tenant, company, authorized project)
 // still has room. The admitted run carries a job budget (maxUsd) equal to the
 // smallest remaining room and the digest's own ceiling, so MAL-01 holds and
@@ -16,6 +16,7 @@ import type { Prisma } from "@prisma/client";
 import { tenantTx } from "../../lib/db";
 import { runWithTenant } from "../../lib/tenant-context";
 import { validateBudgetInput } from "../company/budget";
+import { isHierarchicalPipeline } from "../run/retry";
 import { authorizedScopeLimits, budgetMicros, parseBudget } from "../spend-cap/scope-limits";
 
 type Tx = Prisma.TransactionClient;
@@ -23,9 +24,10 @@ type Tx = Prisma.TransactionClient;
 export const DIGEST_KEY = "digest";
 /** One digest per pipeline per local day; 22 h keeps a daily cron valid across a DST shift (23 h day). */
 export const DIGEST_MIN_GAP_MS = 22 * 3600_000;
-/** Digests admitted per company per rolling 24 h, across all its digest pipelines. */
+/** Digest pipelines of one company that may run in one day. */
 export const DIGEST_COMPANY_DAILY = 3;
-export const DAY_MS = 24 * 3600_000;
+/** The longest local day (25 h, when the clock goes back), so a digest never misses one that ran earlier the same day. */
+export const DIGEST_DAY_MS = 25 * 3600_000;
 /** Company pipelines read to find digest pipelines; more counts as unreadable. */
 export const DIGEST_PIPELINE_READ_CAP = 500;
 
@@ -122,22 +124,46 @@ async function used(tx: Tx, scope: Scope, level: "tenant" | "company" | "project
   return posted + (open._sum.maximum ?? 0n);
 }
 
+/** Digest pipelines of the company (a malformed marker counts: a refused digest is not a free slot). `false` = too many pipelines to read. */
+export async function digestPipelineIds(tx: Pick<Tx, "pipeline">, { tenantId, companyId }: Omit<Scope, "pipelineId">): Promise<string[] | false> {
+  const pipelines = await tx.pipeline.findMany({
+    where: { companyId, company: { tenantId } }, select: { id: true, config: true }, take: DIGEST_PIPELINE_READ_CAP + 1,
+  });
+  if (pipelines.length > DIGEST_PIPELINE_READ_CAP) return false;
+  return pipelines.filter(p => parseDigestConfig(p.config) !== null).map(p => p.id);
+}
+
+/**
+ * A manager and its workers run in loops that read the job budget only through
+ * the provider spend cap. With the cap off each loop could spend its own
+ * default, above the digest's ceiling, so such a run is refused.
+ */
+export function digestCeilingUnenforced(config: unknown, pipelineType: string | null | undefined): boolean {
+  const digest = parseDigestConfig(config);
+  return !!digest && digest.maxCostMicros !== null && isHierarchicalPipeline({ pipelineType }) && process.env.PROVIDER_SPEND_CAP !== "true";
+}
+
 /**
  * Decide a scheduled tick of `scope.pipelineId` against the digest limits.
- * Called through `admitDigest` before the schedule lock, quota claim and run
- * insert, in its own tenant-bound read transaction. Never calls
- * Redis or a provider.
+ * Called twice by the tick: through `admitDigest` as an unlocked first look,
+ * then again under `lockCompanyDigests` and the schedule lock, in the
+ * transaction that claims quota and inserts the run. Needs a tenant-bound
+ * transaction. Never calls Redis or a provider.
  */
 export async function digestAdmission(tx: Tx, scope: Scope, now: Date = new Date()): Promise<DigestAdmission> {
   const { tenantId, companyId, pipelineId } = scope;
   const pipeline = await tx.pipeline.findFirst({
-    where: { id: pipelineId, companyId, company: { tenantId } }, select: { config: true },
+    where: { id: pipelineId, companyId, company: { tenantId } }, select: { config: true, pipelineType: true },
   });
   // A vanished pipeline is the caller's concern (its own rechecks skip it).
   if (!pipeline) return { kind: "not-digest" };
   const digest = parseDigestConfig(pipeline.config);
   if (digest === null) return { kind: "not-digest" };
   if (digest === false) return { kind: "skip", reason: "digest_invalid", details: {} };
+  // The runner would refuse this run: skip it before it uses quota or a sibling's place in the company cap.
+  if (digestCeilingUnenforced(pipeline.config, pipeline.pipelineType)) {
+    return { kind: "skip", reason: "digest_invalid", details: { cause: "ceiling_unenforced" } };
+  }
 
   // Frequency: one digest per pipeline per gap, counted from durable run rows.
   const since = new Date(now.getTime() - DIGEST_MIN_GAP_MS);
@@ -149,19 +175,18 @@ export async function digestAdmission(tx: Tx, scope: Scope, now: Date = new Date
     return { kind: "skip", reason: "digest_frequency", details: { lastRunId: last.id, lastAt: last.createdAt.toISOString() } };
   }
 
-  // Company cap across every digest pipeline of the company.
-  const pipelines = await tx.pipeline.findMany({
-    where: { companyId, company: { tenantId } }, select: { id: true, config: true }, take: DIGEST_PIPELINE_READ_CAP + 1,
-  });
-  if (pipelines.length > DIGEST_PIPELINE_READ_CAP) {
+  // Company cap: how many OTHER digest pipelines ran within a day. Counting pipelines, not runs, and leaving this one
+  // to the frequency check above lets three daily digests always keep their slots, however few milliseconds early a
+  // tick is or however short the day; a run count would still see yesterday's three.
+  const digestIds = await digestPipelineIds(tx, scope);
+  if (digestIds === false) {
     return { kind: "skip", reason: "digest_budget_unreadable", details: { cause: "too_many_pipelines" } };
   }
-  // A malformed marker still counts: it is a digest that was refused, not a free slot.
-  const digestIds = pipelines.filter(p => parseDigestConfig(p.config) !== null).map(p => p.id);
-  const today = await tx.run.count({
-    where: { pipelineId: { in: digestIds }, pipeline: { company: { tenantId } }, trigger: "scheduled",
-      createdAt: { gte: new Date(now.getTime() - DAY_MS) } },
-  });
+  const today = (await tx.run.groupBy({
+    by: ["pipelineId"],
+    where: { pipelineId: { in: digestIds.filter(id => id !== pipelineId) }, pipeline: { company: { tenantId } }, trigger: "scheduled",
+      createdAt: { gte: new Date(now.getTime() - DIGEST_DAY_MS) } },
+  })).length;
   if (today >= DIGEST_COMPANY_DAILY) {
     return { kind: "skip", reason: "digest_company_cap", details: { admittedToday: today, cap: DIGEST_COMPANY_DAILY } };
   }
@@ -200,12 +225,12 @@ export async function digestAdmission(tx: Tx, scope: Scope, now: Date = new Date
 }
 
 /**
- * The scheduled tick's entry: `digestAdmission` in its own read transaction
- * bound to the pipeline's tenant. The tick worker runs system-scoped, and the
+ * The scheduled tick's first look: `digestAdmission` in its own read
+ * transaction bound to the pipeline's tenant, so a skip takes no lock. The tick worker runs system-scoped, and the
  * spend_holds policy shows rows only to a bound tenant (no system-scope
  * branch): unbound, every hold would read as zero and the limit would fail
- * open. Called before the schedule lock (no second connection under it); the
- * frequency read is not locked, see digest-limit.md "Known limits" 3.
+ * open. Called before the schedule lock (no second connection under it); an
+ * admission is decided again under the lock before the run is inserted.
  */
 export function admitDigest(scope: Scope, now: Date = new Date()): Promise<DigestAdmission> {
   return runWithTenant(scope.tenantId, () => tenantTx(tx => digestAdmission(tx, scope, now)));

@@ -11,6 +11,7 @@ import { encrypt, decrypt } from "../../lib/encryption";
 import { AppError } from "../../middleware/error";
 import { listTools } from "../../lib/mcp";
 import { logger } from "../../lib/logger";
+import { isEgressRuleDenial } from "../../lib/egress-rules";
 import { safeExternalFetch } from "../../lib/ssrf";
 import { isSameSiteUrl } from "./same-site";
 import { verifyManifest, isSignedManifest, carryDeclaredCapabilities } from "./manifest-signature";
@@ -198,7 +199,13 @@ async function sendUpstreamRevoke(slug: string, { url, form }: UpstreamRevoke): 
       { requireHttps: true, maxRedirects: 0, maxResponseBytes: REVOKE_MAX_BYTES },
     );
     if (!res.ok) logger.warn({ slug, status: res.status }, "upstream revoke rejected; local revoke already done");
-  } catch {
+  } catch (err) {
+    if (isEgressRuleDenial(err)) {
+      // Never sent: the provider token stays valid there. The URL stays out of
+      // the log because it comes from the credential blob.
+      logger.warn({ slug, reason: "egress_rule_denied" }, "upstream revoke refused by egress rules; provider token not revoked, local revoke already done");
+      return;
+    }
     logger.warn({ slug }, "upstream revoke failed; local revoke already done");
   }
 }

@@ -19,6 +19,13 @@ vi.mock("../../../lib/db", () => ({
           && (!w.OR || w.OR.some((k) => k.resource === r.resource && k.resourceId === r.resourceId)));
       },
     },
+    pipeline: {
+      findFirst: async (args: { where: { id: string; company: { tenantId: string } } }) => {
+        if (fail.read) throw new Error("db down");
+        return args.where.id === "p1" && args.where.company.tenantId === "t1"
+          ? { companyId: "c1", pipelineType: "SEQUENTIAL", managerAgentId: null, steps: [{ agentRole: "Writer" }] } : null;
+      },
+    },
     agent: {
       findMany: async (args: { where: { companyId: string; company: { tenantId: string } } }) =>
         store.agents.filter((a) => a.companyId === args.where.companyId && a.tenantId === args.where.company.tenantId),
@@ -26,7 +33,7 @@ vi.mock("../../../lib/db", () => ({
   },
 }));
 
-import { activeFromLedger, checkScopeLatch, runCanReachAgent } from "../scope-stop";
+import { activeFromLedger, checkScopeLatch, checkScopeLatchForPipeline, runCanReachAgent } from "../scope-stop";
 
 let n = 0;
 const row = (over: Partial<Row>): Row => ({ id: `log-${++n}`, tenantId: "t1", action: "governance.global_stop", resource: "tenant", resourceId: "t1", actor: "u1", details: {}, createdAt: new Date(), ...over });
@@ -118,5 +125,25 @@ describe("checkScopeLatch (governance gate)", () => {
   it("an unreadable ledger fails closed", async () => {
     fail.read = true;
     expect(await checkScopeLatch(run(), "t1", "c1")).toEqual({ allowed: false, reason: "Stop state could not be read" });
+  });
+});
+
+describe("checkScopeLatchForPipeline (scheduled tick, no run yet)", () => {
+  it("refuses under a company stop or a lock on an agent its steps can reach; allows otherwise", async () => {
+    store.agents = [{ id: "a1", name: "Writer", role: "x", companyId: "c1", tenantId: "t1" }, { id: "a2", name: "Seller", role: "y", companyId: "c1", tenantId: "t1" }];
+    expect((await checkScopeLatchForPipeline("p1", "t1")).allowed).toBe(true);
+    store.log = [row({ action: "governance.agent_lock", resource: "agent", resourceId: "a2" })];
+    expect((await checkScopeLatchForPipeline("p1", "t1")).allowed).toBe(true);
+    store.log = [row({ action: "governance.agent_lock", resource: "agent", resourceId: "a1" })];
+    expect((await checkScopeLatchForPipeline("p1", "t1")).allowed).toBe(false);
+    store.log = [row({ resource: "company", resourceId: "c1" })];
+    expect((await checkScopeLatchForPipeline("p1", "t1")).allowed).toBe(false);
+  });
+  it("fails closed on a read error or another tenant's pipeline; reads nothing while OFF", async () => {
+    expect((await checkScopeLatchForPipeline("p1", "t2")).allowed).toBe(false);
+    fail.read = true;
+    expect((await checkScopeLatchForPipeline("p1", "t1")).allowed).toBe(false);
+    delete process.env.GOVERNANCE_SCOPE_STOP;
+    expect(await checkScopeLatchForPipeline("p1", "t1")).toEqual({ allowed: true });
   });
 });
