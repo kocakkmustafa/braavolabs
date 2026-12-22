@@ -143,11 +143,13 @@ async function outsideLedger(tx: Tx, tenantId: string, ids: { companyId: string;
 
 /**
  * True when the customer set any budget that applies to this step: tenant,
- * company, project (pipeline), task (run budget or job budget). Unreadable or
- * malformed budget data counts as set (fail closed).
+ * company, project (pipeline), task (run budget or job budget) and, when the
+ * step is named, its agent. Unreadable or malformed budget data counts as set
+ * (fail closed).
  */
-export async function customerBudgetSet(tx: Tx, scope: { tenantId: string; runId: string; companyId: string }): Promise<boolean> {
-  const { tenantId, runId, companyId } = scope;
+export async function customerBudgetSet(tx: Tx,
+    scope: { tenantId: string; runId: string; companyId: string; runStepId?: string }): Promise<boolean> {
+  const { tenantId, runId, companyId, runStepId } = scope;
   const run = await tx.run.findFirst({
     where: { id: runId, pipeline: { companyId, company: { tenantId } } },
     select: { budgetUsd: true, jobBudget: true, pipeline: { select: { config: true, company: { select: { config: true } } } } },
@@ -155,6 +157,10 @@ export async function customerBudgetSet(tx: Tx, scope: { tenantId: string; runId
   if (!run) return true;
   const tenant = await tx.tenant.findUnique({ where: { id: tenantId }, select: { monthlyBudgetUsd: true } });
   if (!tenant) return true;
+  if (runStepId) {
+    const step = await tx.runStep.findFirst({ where: { id: runStepId, runId }, select: { agent: { select: { monthlyBudgetUsd: true } } } });
+    if (!step || (step.agent && step.agent.monthlyBudgetUsd !== null)) return true;
+  }
   const job = parseJobBudget(run.jobBudget);
   const company = (run.pipeline.company.config as Record<string, unknown> | null)?.monthlyBudgetUsd;
   const project = (run.pipeline.config as Record<string, unknown> | null)?.monthlyBudgetUsd;
@@ -168,6 +174,13 @@ export async function customerBudgetSet(tx: Tx, scope: { tenantId: string; runId
  * against (research, compare, cascade outside a pipeline step): such a call
  * cannot be counted against a budget yet, so it proceeds only when none is
  * set. Unreadable or too many rows count as set (fail closed).
+ *
+ * MAL-01 c: client-reported usage is deliberately not read here. With a budget
+ * set the answer is already "refuse", whatever was spent; with none there is
+ * nothing to compare it with. Reading it could only be used to let a run-less
+ * call through under a budget, and that needs a run-less hold first: without
+ * one, parallel calls would each see the same free room and their own cost
+ * would be recorded nowhere (MAL-01-schema-request.md, request 2).
  */
 export async function tenantBudgetSet(tx: Tx, tenantId: string): Promise<boolean> {
   const tenant = await tx.tenant.findUnique({ where: { id: tenantId }, select: { monthlyBudgetUsd: true } });
@@ -216,9 +229,9 @@ export function tenantKeyProviderAuthority(options: { now?: () => number } = {})
       try {
         const ids = { companyId, projectId: step.run.pipelineId, agentId: step.agentId, runId };
         const client = await clientUsage(tx, tenantId, ids, period);
-        // A client-reported call of unknown cost this period: with a customer budget set the
+        // A client-reported call of unknown, unsettled cost this period: with a customer budget set the
         // spend cannot be measured, so the budget cannot be honored (unknown is never zero).
-        if (client.unknownCostCalls > 0 && await customerBudgetSet(tx, { tenantId, runId, companyId })) return null;
+        if (client.unknownCostCalls > 0 && await customerBudgetSet(tx, { tenantId, runId, companyId, runStepId: stepId })) return null;
         outside = await outsideLedger(tx, tenantId, ids, period, projectLimit(step.run.pipeline.config), client);
       } catch {
         return null;

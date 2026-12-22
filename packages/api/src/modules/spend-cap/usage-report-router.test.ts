@@ -4,6 +4,8 @@ import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const record = vi.hoisted(() => vi.fn());
+const settle = vi.hoisted(() => vi.fn());
+const list = vi.hoisted(() => vi.fn());
 const role = vi.hoisted(() => ({ value: "ADMIN" }));
 vi.mock("../../middleware/auth", () => ({
   authMiddleware: (req: { auth?: unknown }, _res: unknown, next: () => void) => {
@@ -11,22 +13,23 @@ vi.mock("../../middleware/auth", () => ({
   },
 }));
 vi.mock("../../lib/db", () => ({ tenantTx: (fn: (tx: unknown) => unknown) => fn({}) }));
-vi.mock("../../lib/usage-report-store", () => ({ recordUsageReport: record }));
+vi.mock("../../lib/usage-report-store", () => ({ recordUsageReport: record, settleUsageReport: settle,
+  listUnknownReports: list }));
 
-async function post(body: unknown) {
+async function post(body: unknown, path = "/usage-reports", method = "POST") {
   const { usageReportRouter } = await import("./usage-report-router");
   const app = express().use(express.json()).use("/spend", usageReportRouter);
   const server = app.listen(0);
   try {
     const { port } = server.address() as AddressInfo;
-    const res = await fetch(`http://127.0.0.1:${port}/spend/usage-reports`, {
-      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const res = await fetch(`http://127.0.0.1:${port}/spend${path}`, {
+      method, headers: { "content-type": "application/json" }, ...(method === "GET" ? {} : { body: JSON.stringify(body) }) });
     const json = res.headers.get("content-type")?.includes("json") ? await res.json() : null;
     return { status: res.status, body: json };
   } finally { server.close(); }
 }
 
-afterEach(() => { vi.unstubAllEnvs(); record.mockReset(); role.value = "ADMIN"; });
+afterEach(() => { vi.unstubAllEnvs(); record.mockReset(); settle.mockReset(); list.mockReset(); role.value = "ADMIN"; });
 
 describe("POST /spend/usage-reports", () => {
   it("is 404 and never reaches the store while PROVIDER_SPEND_CAP is off", async () => {
@@ -35,9 +38,20 @@ describe("POST /spend/usage-reports", () => {
     expect(record).not.toHaveBeenCalled();
   });
 
-  it("refuses a MEMBER: a report moves budgets, the same bar as billing:budget", async () => {
+  it("passes a MEMBER as an own-calls reporter and an ADMIN as a tenant-wide one, never from the body", async () => {
     vi.stubEnv("PROVIDER_SPEND_CAP", "true");
+    record.mockResolvedValue({ status: "unknown-scope" });
     role.value = "MEMBER";
+    expect((await post({ reach: "tenant" })).status).toBe(404);
+    expect(record).toHaveBeenLastCalledWith({}, "t1", { userId: "u1", reach: "own" }, { reach: "tenant" });
+    role.value = "OWNER";
+    await post({});
+    expect(record).toHaveBeenLastCalledWith({}, "t1", { userId: "u1", reach: "tenant" }, {});
+  });
+
+  it("refuses an unknown role", async () => {
+    vi.stubEnv("PROVIDER_SPEND_CAP", "true");
+    role.value = "GUEST";
     expect((await post({})).status).toBe(403);
     expect(record).not.toHaveBeenCalled();
   });
@@ -55,6 +69,46 @@ describe("POST /spend/usage-reports", () => {
     const res = await post({ version: "client-usage-report.v1" });
     expect(res.status).toBe(code);
     expect(res.body).toEqual(result);
-    expect(record).toHaveBeenCalledWith({}, "t1", { version: "client-usage-report.v1" });
+    expect(record).toHaveBeenCalledWith({}, "t1", { userId: "u1", reach: "tenant" }, { version: "client-usage-report.v1" });
+  });
+});
+
+describe("unknown-cost reports: list and settlement", () => {
+  const SETTLE = "/usage-reports/cli%3Acall-1/settlement";
+  it("is 404 while the flag is off and 403 for a MEMBER", async () => {
+    vi.stubEnv("PROVIDER_SPEND_CAP", "false");
+    expect((await post({}, SETTLE)).status).toBe(404);
+    expect((await post(null, "/usage-reports/unknown-cost", "GET")).status).toBe(404);
+    vi.stubEnv("PROVIDER_SPEND_CAP", "true");
+    role.value = "MEMBER";
+    expect((await post({}, SETTLE)).status).toBe(403);
+    expect((await post(null, "/usage-reports/unknown-cost", "GET")).status).toBe(403);
+    expect(settle).not.toHaveBeenCalled();
+    expect(list).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [{ status: "settled", costMicros: "5" }, 201],
+    [{ status: "duplicate", costMicros: "5" }, 200],
+    [{ status: "conflict" }, 409],
+    [{ status: "cost-known" }, 409],
+    [{ status: "unknown-report" }, 404],
+    [{ status: "invalid" }, 400],
+  ])("maps settlement %o to %i with tenant and person from auth", async (result, code) => {
+    vi.stubEnv("PROVIDER_SPEND_CAP", "true");
+    settle.mockResolvedValue(result);
+    const res = await post({ costMicros: "5" }, SETTLE);
+    expect(res).toEqual({ status: code, body: result });
+    expect(settle).toHaveBeenCalledWith({}, "t1", "u1", "cli:call-1", { costMicros: "5" });
+  });
+
+  it("lists with a checked cursor and refuses a bad call id", async () => {
+    vi.stubEnv("PROVIDER_SPEND_CAP", "true");
+    list.mockResolvedValue({ reports: [], next: null });
+    expect(await post(null, "/usage-reports/unknown-cost?after=c1", "GET")).toEqual({ status: 200, body: { reports: [], next: null } });
+    expect(list).toHaveBeenCalledWith({}, "t1", "c1");
+    expect((await post(null, "/usage-reports/unknown-cost?after=a%20b", "GET")).status).toBe(400);
+    expect((await post({}, "/usage-reports/a%20b/settlement")).status).toBe(400);
+    expect(settle).not.toHaveBeenCalled();
   });
 });
