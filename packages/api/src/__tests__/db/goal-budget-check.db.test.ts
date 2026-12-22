@@ -211,7 +211,7 @@ describe.skipIf(!hasTestDb)("EK2-02 d goal budget check", () => {
     // Control: the same move read statement by statement counts the hold twice (the behaviour before EK2-02 e).
     await reopen();
     expect(await during("ReadCommitted")).toBe("budget-used");
-    // No hold is missed: with a second open hold the budget is used up inside the snapshot too.
+    // The snapshot still counts every hold it sees: a second open hold uses the budget up.
     await reopen();
     await hold(seed.companyId, "open", amount, null);
     expect(await during()).toBe("budget-used");
