@@ -1,6 +1,6 @@
 /**
  * BRA-UX-05g — Ajanlar ekranının saf mantığı. YALNIZ var olan uçlar: `GET /companies/:id/agents`,
- * `POST /companies/:id/agents/compose/draft` (kayıt YOK) ve `POST …/compose/confirm` (`{draft}`, LLM yok; kaydeder).
+ * `POST /companies/:id/agents/compose/draft` (kayıt YOK) ve `POST …/compose/confirm` (`{confirmed: true, draft}`, LLM yok; kaydeder).
  * Taslak istemcide tutulur; confirm yalnız `confirmDraft` ile (kullanıcı onayı) çağrılır, taslak adımı asla kaydetmez.
  */
 export const DESCRIPTION_MIN = 10;

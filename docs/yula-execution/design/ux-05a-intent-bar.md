@@ -14,11 +14,11 @@ Kapsam: `/start` ekranında bayrak arkasında Niyet Çubuğu + plan kartı + aja
 |---|---|---|
 | İş | Planla → plan kartı → Çalıştır → `/inbox` | `POST /jobs/plan`, `POST /jobs/start` (`planFlow` durum makinesi, olduğu gibi) |
 | Sohbet | **Sohbet ucu YOK** (`04-design.md` §14-a): dürüst bilgi kartı, istek yok, iş kaydı yok; "İş olarak planla" isteğe bağlı | — |
-| Ajan | Onay kartı → "Ajanı hemen oluştur" | `POST /companies/:id/agents/compose` |
+| Ajan | İlk kart → "Taslak" → taslak görünür → "Oluştur" | `POST /companies/:id/agents/compose/draft`, `…/compose/confirm` |
 | Şirketler | tek şirkette seçim yok; çoklu şirkette seçim zorunlu | `GET /companies` |
 
 ## Bilinçli sınırlar
-- **Tek adım (ajan):** `compose` ajanı HEMEN kaydeder; tasarımdaki "Taslak → Oluştur" iki adımı yeni uç ister → Backlog `BRA-UX-API-03` (compose taslak ucu, BACKLOG). Arayüz bunu kartta açıkça yazar; çubuğa Enter/"Ajan iste" ajanı **kaydetmez**, yalnız onay kartındaki düğme kaydeder (testle kilitli: `api.composeAgent(` tek çağrı yeri).
+- **İki adım (ajan):** taslak kayıt yazmaz; yalnız gösterilen taslağın altındaki "Oluştur" düğmesi `{ confirmed: true, draft }` gönderir. Tek adımlı `compose` ucu 410 döner. Çubuğa Enter/"Ajan iste" yalnız ilk kartı açar.
 - **Sınıflayıcı** yerel, kural tabanlı bir ipucudur (sunucuda niyet sınıflayıcı yok, §14-b); düşük güven = sohbet; kullanıcı değiştirebilir (radiogroup, roving tabindex, ok tuşları).
 - Adım başına model satırı yok (API ister, UX-05h/`BRA-UX-API-02`): ekranda "henüz yok" yazar, uydurulmaz.
 - Ses (mikrofon) ve mobil alt-sheet yerleşimi UX-05j. Metinler `app.intent.*` (15 dil dosyası); plan/hata metinleri mevcut `app.plan.*` / `surface.error.*` anahtarlarını yeniden kullanır.
