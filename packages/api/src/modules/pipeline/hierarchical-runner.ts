@@ -103,7 +103,6 @@ class ScopeStopError extends ResumeClaimError {
 function createScopeStopGuard(runId: string, tenantId: string, stop: DelegationContext["budgetStop"]) {
   let refused: string | null = null;
   let reported: Promise<void> | undefined;
-  let passed = 0;
   // The loop turns a refusal inside a delegation into an ordinary tool error. The run-level stop reason keeps a manager
   // that answers anyway (or was on its last turn) from closing the run, or saving its answer, as a success.
   const refuse = (reason: string, report: () => Promise<void>) => {
@@ -113,8 +112,6 @@ function createScopeStopGuard(runId: string, tenantId: string, stop: DelegationC
   };
   return {
     refused: () => refused !== null,
-    /** Only the start check and the first model turn were let through: no tool ran in this delivery. */
-    beforeAnyTool: () => passed <= 2,
     /** The delegation's governance check met the latch first and already reported it. */
     adopt: (reason: string) => refuse(reason, async () => {}),
     async check(): Promise<void> {
@@ -122,7 +119,6 @@ function createScopeStopGuard(runId: string, tenantId: string, stop: DelegationC
         const { scopeStopRefusal } = await import("../governance/engine");
         const refusal = await scopeStopRefusal(runId, tenantId);
         if (!refusal || !["RUNNING", "UNKNOWN"].includes(refusal.runStatus)) {
-          passed++;
           return;
         }
         refuse(refusal.reason, () => refusal.report());
@@ -727,6 +723,14 @@ export async function processHierarchicalRun(opts: {
     ...(beforeLocalStart ? { checkpoint: { beforeLocalStart: true } } : {}),
     ...(managerCheckpoint ? { checkpoint: managerCheckpoint as unknown as Prisma.InputJsonValue } : {}),
   });
+  // The stop refused this delivery while the run was paused or cancelled: park, never save a failure to replay. A row
+  // without a checkpoint is a fresh start only if no tool is on record; otherwise a resume is refused, not repeated.
+  const parkRefused = async () => {
+    const fresh = dispatch.kind === "start" && !managerCheckpoint && await prisma.toolCall
+      .findFirst({ where: { runStepId: managerStepId, runStep: ownRunStep(tenantId) }, select: { id: true } })
+      .then((row) => row === null, () => false);
+    await park(fresh);
+  };
   let finalOutput: string;
   try {
     if (dispatch.kind === "failed") throw new Error(dispatch.error);
@@ -796,11 +800,8 @@ export async function processHierarchicalRun(opts: {
       return;
     }
     const outside = await stoppedFromOutside(runId, tenantId);
-    // Refused by the stop while its fan-out cancelled the run: park like any cancelled run, never save a failure to replay.
-    // Before any tool there is nothing to repeat: mark the row as a fresh start. After one, without a checkpoint, a
-    // resume is refused rather than repeating it.
     if (outside !== null && scopeStop?.refused()) {
-      await park(dispatch.kind === "start" && !managerCheckpoint && scopeStop.beforeAnyTool());
+      await parkRefused();
       return;
     }
     const message = err instanceof Error ? err.message : String(err);
@@ -826,6 +827,10 @@ export async function processHierarchicalRun(opts: {
   }
 
   if (await stoppedFromOutside(runId, tenantId) !== null) {
+    if (scopeStop?.refused()) {
+      await parkRefused();
+      return;
+    }
     await settle(ctx.budgetStop.reason !== null
       ? { kind: "failure", error: ctx.budgetStop.reason }
       : { kind: "answer", text: finalOutput }, true);

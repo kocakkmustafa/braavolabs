@@ -435,8 +435,13 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
   }
 
   // AJS-09 b (MILESTONE_EVIDENCE_GATE, default OFF): pin the plan this job is about to run before any step starts.
-  // An unreadable pin throws: no step of this job ran, so the queue retries it instead of failing the run for good.
-  const pin = await pinMilestonePlan({ runId, tenantId, steps: run.pipeline.steps });
+  // An unreadable pin throws: no step of this job ran, so the queue retries it. The last attempt fails the run instead
+  // of leaving it RUNNING with nobody to pick it up.
+  const pin = await pinMilestonePlan({ runId, tenantId, steps: run.pipeline.steps }).catch((err) => {
+    if ((job.attemptsMade ?? 0) + 1 < (job.opts?.attempts ?? 1)) throw err;
+    logger.error({ runId, err }, "milestone plan pin unreadable on the last attempt; run refused");
+    return { proceed: false as const, message: "Milestone check could not read this run's plan; nothing was run." };
+  });
   if (!pin.proceed) {
     const spentUsd = Number(run.costUsd ?? 0);
     if (!(await writeLifecycle(runId, tenantId, "FAILED", { error: pin.message, completedAt: new Date() }, { onlyIfStatus: ["RUNNING"] }))) return;

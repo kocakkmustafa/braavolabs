@@ -69,7 +69,7 @@ vi.mock("../../../lib/telemetry", () => {
 
 import { initPipelineRunner } from "../runner";
 
-const run = () => h.processor!({ id: "j1", data: { runId: "run-1", tenantId: "t1" } });
+const run = (extra: object = {}) => h.processor!({ id: "j1", data: { runId: "run-1", tenantId: "t1" }, ...extra });
 const pins = () => h.log.filter((r) => r.action === PIN);
 const refused = () => h.log.filter((r) => r.action === "run.milestone_plan_refused");
 
@@ -132,11 +132,15 @@ describe("AJS-09 b: the runner pins the plan at run start", () => {
     expect(h.executeStep).not.toHaveBeenCalled();
   });
 
-  it("an unreadable pin throws to the queue: no step, not FAILED", async () => {
+  it("an unreadable pin goes back to the queue while attempts are left; the last one fails the run. No step either way", async () => {
     h.readPins.mockRejectedValue(new Error("db down"));
-    await expect(run()).rejects.toThrow("db down");
+    await expect(run({ attemptsMade: 0, opts: { attempts: 2 } })).rejects.toThrow("db down");
     expect(h.executeStep).not.toHaveBeenCalled();
     expect(h.row.status).toBe("RUNNING");
+    await run({ attemptsMade: 1, opts: { attempts: 2 } });
+    expect(h.executeStep).not.toHaveBeenCalled();
+    expect(h.row).toMatchObject({ status: "FAILED", error: expect.stringContaining("could not read") });
+    expect(refused()).toHaveLength(1);
   });
 
   it("flag OFF: nothing is read or pinned", async () => {

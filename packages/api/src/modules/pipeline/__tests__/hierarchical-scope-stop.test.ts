@@ -18,7 +18,7 @@ const prismaMock = vi.hoisted(() => ({
   run: { findFirst: vi.fn(), updateMany: vi.fn(), update: vi.fn() },
   runStep: { create: vi.fn(), update: vi.fn(), findFirst: vi.fn(), findMany: vi.fn() },
   activityLog: { create: vi.fn(), findFirst: vi.fn(), findMany: vi.fn() },
-  toolCall: { findMany: vi.fn() },
+  toolCall: { findMany: vi.fn(), findFirst: vi.fn() },
 }));
 vi.mock("../../../lib/db", () => ({ prisma: prismaMock, tenantTx: (fn: (tx: unknown) => unknown) => fn(prismaMock) }));
 vi.mock("../hierarchical", () => ({
@@ -62,6 +62,7 @@ beforeEach(() => {
   prismaMock.runStep.findFirst.mockResolvedValue({ id: "s1" });
   prismaMock.runStep.findMany.mockResolvedValue([]);
   prismaMock.toolCall.findMany.mockResolvedValue([]);
+  prismaMock.toolCall.findFirst.mockResolvedValue(null);
   prismaMock.activityLog.findFirst.mockResolvedValue(null);
   prismaMock.activityLog.create.mockImplementation(async ({ data }: any) => { db.log.push({ id: `l${db.log.length}`, createdAt: new Date(), ...data }); return data; });
   prismaMock.activityLog.findMany.mockImplementation(async ({ where }: any) => {
@@ -219,7 +220,7 @@ describe("ONY-05 b: global Stop on hierarchical turns", () => {
   it("paused after a tool already ran: not marked as a fresh start, so that tool cannot be repeated", async () => {
     loop.mockImplementation(async (c: LoopCfg) => {
       await c.govContext.assertResumeClaim!(); // first model turn
-      await c.govContext.assertResumeClaim!(); // a tool that runs
+      prismaMock.toolCall.findFirst.mockResolvedValue({ id: "tc1" }); // a tool ran and is on record
       engage();
       await c.govContext.assertResumeClaim!().catch((e) => { db.status = "PAUSED"; throw e; });
       return done;
@@ -229,6 +230,20 @@ describe("ONY-05 b: global Stop on hierarchical turns", () => {
     const parked = prismaMock.runStep.update.mock.calls.at(-1)![0].data;
     expect(parked.status).toBe("PENDING");
     expect(parked.transcript?.beforeLocalStart).toBeUndefined();
+  });
+
+  it("paused while the manager answers after a refused worker: parked, no failure saved to replay after the release", async () => {
+    loop.mockImplementation(async (c: LoopCfg) => {
+      if (!isManager(c)) { engage(); await c.govContext.assertResumeClaim!(); return done; }
+      await getTool("delegate")!.handler({ agentId: "w1", task: "t" }).catch(() => {});
+      db.status = "PAUSED";
+      return done;
+    });
+    await start();
+    expect(finals()).toEqual([]);
+    const row = prismaMock.runStep.update.mock.calls.at(-1)![0].data;
+    expect(row.status).toBe("PENDING");
+    expect(JSON.stringify(row)).not.toContain("failure");
   });
 
   it("one failed ledger read is retried; an unreadable ledger refuses the run, audited and pushed", async () => {

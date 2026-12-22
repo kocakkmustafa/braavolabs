@@ -22,7 +22,7 @@ OFF unless `GOVERNANCE_SCOPE_STOP=true`. Off, engage and list answer 404 and the
 
 Outside `runGovernanceChecks` the same latch is checked by:
 
-- **Hierarchical loops** (`pipeline/hierarchical-runner.ts`): before the manager starts and before every model turn and tool call of the manager and its workers. The first refusal is final for that delivery: the run is FAILED with the stop as its reason, even if the manager still answers. A refused worker's step stays PENDING, so it keeps its checkpoint and does not count toward the loop stop. A run the fan-out already cancelled is parked by the normal turn-boundary check instead.
+- **Hierarchical loops** (`pipeline/hierarchical-runner.ts`): before the manager starts and before every model turn and tool call of the manager and its workers. The first refusal is final for that delivery: the run is FAILED with the stop as its reason, even if the manager still answers. A refused worker's step stays PENDING, so a saved checkpoint is kept and it does not count toward the loop stop (without a checkpoint a retry uses a new row and this one stays PENDING as the record). A run the fan-out already cancelled is parked by the normal turn-boundary check instead.
 - **Step rerun** (`POST /runs/steps/:id/rerun`): 409 `scope_stop_engaged` before anything is written; audited with the step and the user, not pushed (the caller has the answer).
 - **Scheduled ticks** (`processScheduledTick`): no run is created and no quota is claimed, so a stop cannot trip the scheduled-failure pause. Logged as `pipeline.schedule.skip` with reason `scope_stop`; one row per refused tick (best effort, like every tick skip); the slot stays consumed (no catch-up after release).
 
@@ -39,7 +39,7 @@ Append-only rows in `activity_log` (the pattern of `governance.hard_stop` and th
 - An external executor is not gated.
 - The work already in flight inside one step (or one model call or tool call of a hierarchical loop) finishes; the halt happens at the next check. A step rerun is checked once, before it starts: its run is usually FAILED, which the fan-out does not cancel, so a stop engaged during a rerun does not halt the remaining turns of that one step.
 - A stop engaged between the tick's check and the run insert lets that one run be created; the gate refuses it before its first step (or the fan-out cancels it).
-- The once-per-latch push rule reads `activity_log` without a lock: two deliveries refused at the same instant could both push.
+- The once-per-latch push rule reads `activity_log` without a lock: two deliveries, or a delegation and another tool call of the same turn, refused at the same instant could both report and push. The push follows the audit row, so if that write fails there is no push.
 - A dedicated table with row locks would replace the activity-log ledger if retention ever prunes `activity_log`; no pruning exists today.
 - Tenant scope is a deliberate tenant-ADMIN emergency control: it cancels runs in every company, including ones the admin is not a member of, and returns their run ids.
 - Phone, desktop and CLI surfaces do not call these routes yet.
