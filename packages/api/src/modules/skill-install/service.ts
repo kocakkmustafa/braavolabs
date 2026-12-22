@@ -37,7 +37,7 @@ export interface RegistryVersion {
   publisher: { handle: string; status: string; verified: boolean; official: boolean };
 }
 
-/** Durable, atomic, cross-process single use. The DB store waits on ENT-03-schema-request.md. */
+/** Durable, atomic, cross-process single use. Production: prisma-store.ts. */
 export interface SkillInstallApprovalStore {
   /** Record a fresh approval. Returns the database-clock expiry, or null to refuse. */
   issue(row: {

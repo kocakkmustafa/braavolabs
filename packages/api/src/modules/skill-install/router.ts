@@ -5,12 +5,12 @@ import { rateLimit } from "../../middleware/rateLimit";
 import { publicKeyB64, registryKey, signingConfigured } from "../skills-registry/signing";
 import { currentRevocations } from "../skills-registry/skills.router";
 import { digestOf } from "./contract";
+import { prismaSkillInstallStore } from "./prisma-store";
 import {
   consumeApproval,
   issueApproval,
   skillInstallEnabled,
   type Actor,
-  type SkillInstallApprovalStore,
   type SkillInstallDeps,
 } from "./service";
 
@@ -18,19 +18,13 @@ import {
 //   POST /decisions  { operation, target, version, sha256, manifestHash, permissions }
 //        → 201 { current, approval, revocations } | 409 refused
 //   POST /consume    { id, decision, signedList } → 200 { consumed: true } | 409 refused
-// 404 while SKILL_INSTALL_AUTHORITY is off and while no approval store is
-// configured (the table is a pending shared-schema request). Tenant and user
-// come only from the access token. Every refusal is the same 409.
+// 404 while SKILL_INSTALL_AUTHORITY is off; when it is on, approvals live in
+// the database store (prisma-store.ts). Tenant and user come only from the
+// access token. Every refusal is the same 409.
 
-let configured: SkillInstallApprovalStore | null = null;
-/** Boot wiring for the durable store once its table exists; tests inject their own. */
-export function setSkillInstallStore(store: SkillInstallApprovalStore | null): void {
-  configured = store;
-}
-
-export function prismaSkillInstallDeps(store: SkillInstallApprovalStore): SkillInstallDeps {
+export function prismaSkillInstallDeps(): SkillInstallDeps {
   return {
-    store,
+    store: prismaSkillInstallStore,
     revocations: currentRevocations,
     publicKey: () => (signingConfigured() ? publicKeyB64(registryKey()) : null),
     readAuthority: (actor) =>
@@ -77,15 +71,13 @@ export function prismaSkillInstallDeps(store: SkillInstallApprovalStore): SkillI
 const actorOf = (req: Request): Actor => ({ tenantId: req.auth!.tenantId, userId: req.auth!.userId });
 const refused = (res: Response) => res.status(409).json({ error: "refused" });
 
-export function skillInstallRouter(depsOf: () => SkillInstallDeps | null = () => (configured ? prismaSkillInstallDeps(configured) : null)) {
+export function skillInstallRouter(depsOf: () => SkillInstallDeps = prismaSkillInstallDeps) {
   const r = Router();
   type Handler = (req: Request, res: Response, deps: SkillInstallDeps) => Promise<unknown>;
   const wrap = (h: Handler) => (req: Request, res: Response, next: NextFunction) => {
-    const deps = depsOf();
-    if (!deps) return res.sendStatus(404);
-    h(req, res, deps).catch(next);
+    h(req, res, depsOf()).catch(next);
   };
-  r.use((_req, res, next) => (skillInstallEnabled() && depsOf() ? next() : res.sendStatus(404)));
+  r.use((_req, res, next) => (skillInstallEnabled() ? next() : res.sendStatus(404)));
   r.use(
     authMiddleware,
     (_req, res, next) => {
