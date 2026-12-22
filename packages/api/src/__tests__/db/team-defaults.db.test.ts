@@ -75,15 +75,18 @@ it.skipIf(!hasTestDb || !redisUrl)("EKP-05: versioned company defaults guard rea
     const where = { tenantId, userId: owner, companyId };
     let pending!: Promise<unknown>;
     await db.$transaction(async tx => {
-      await tx.$queryRaw`SELECT id FROM companies WHERE tenant_id = ${tenantId} AND id = ${companyId} FOR UPDATE`;
+      const [holder] = await tx.$queryRaw<{ pid: number }[]>`
+        SELECT pg_backend_pid() AS pid FROM companies WHERE tenant_id = ${tenantId} AND id = ${companyId} FOR UPDATE`;
       pending = save(null, first.revision, 403);
       await vi.waitFor(async () => {
-        const blocked = await tx.$queryRaw<{ waiting: boolean }[]>`
-          SELECT EXISTS (SELECT FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))) AS waiting`;
+        // Poll outside tx: PostgreSQL caches pg_stat_activity until the transaction ends, so tx would never
+        // see a connection the PUT opens after the first poll; the wait then expired and the PUT returned 200.
+        const blocked = await db.$queryRaw<{ waiting: boolean }[]>`
+          SELECT EXISTS (SELECT FROM pg_stat_activity WHERE ${holder.pid}::int = ANY(pg_blocking_pids(pid))) AS waiting`;
         expect(blocked[0].waiting).toBe(true);
-      }, { timeout: 30_000 }); // CI-FLAKY: the PUT must first authenticate and reach the row lock; 3 s was too tight under CI load, and a miss let the PUT succeed (200 instead of 403)
+      }, { timeout: 30_000 }); // the PUT must first authenticate and reach the row lock
       await tx.companyMember.updateMany({ where, data: { role: "MEMBER" } });
-    }, { timeout: 60_000, maxWait: 30_000 }); // CI-FLAKY: Prisma's 5 s interactive-transaction default would close it while we wait for the PUT
+    }, { timeout: 60_000, maxWait: 30_000 }); // Prisma's 5 s interactive-transaction default would close it while we wait for the PUT
     await pending;
     expect(await read()).toEqual(first);
     await db.companyMember.updateMany({ where, data: { role: "OWNER" } });
