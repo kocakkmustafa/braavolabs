@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { Prisma } from "@braavolabs/db";
+import type { Prisma } from "@prisma/client";
 import { effectiveAutonomy } from "../company/team-defaults";
 /**
  * Tool Executor — executes tool calls with approval gates,

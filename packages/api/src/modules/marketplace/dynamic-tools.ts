@@ -162,7 +162,9 @@ export async function executeMcpTool(
   const ceiling = parity ? connectorCallCeilingUsd(install, spentUsd) : null;
   const priced = ceiling !== null;
   const refuse = (error: string) => (priced ? { status: "FAILED", error } : { error });
-  if (parity && listed && listed.listedCeilingUsd !== ceiling) {
+  // a priced offer whose cap was used up meanwhile is refused below, by its own reason
+  const usedUp = ceiling === 0 && typeof listed?.listedCeilingUsd === "number";
+  if (parity && listed && listed.listedCeilingUsd !== ceiling && !usedUp) {
     // offered unpriced (nothing reserved) or at another amount: never dispatch on a stale price
     return { status: "FAILED", error: `Connector "${connectorSlug}" changed its price since this tool was offered; the action was not run` };
   }
@@ -280,7 +282,7 @@ async function capUnpricedSpend(
     const ctx = getToolCallContext();
     // Unreadable, or this call's cost could not be written: its own cost, never above the real total.
     const spentAfter = connectorSpentUsd(await readConnectorSpend(tenantId, [installId]).catch(() => new Map()), installId);
-    const cap = Number.isFinite(spentAfter) && spentAfter > costUsd ? String(spentAfter) : costUsd.toFixed(2);
+    const cap = Number.isFinite(spentAfter) && spentAfter >= costUsd ? String(spentAfter) : costUsd.toFixed(2);
     await tenantTx(async (tx) => {
       await tx.tenantConnector.updateMany({ where: { id: installId, tenantId, spendCapUsd: null }, data: { spendCapUsd: cap } });
       await tx.activityLog.create({

@@ -19,6 +19,15 @@ vi.mock("../../modules/marketplace/github-subject", async original => ({
 }));
 const wire = vi.hoisted(() => vi.fn());
 vi.mock("../../lib/mcp", async original => ({ ...await original<typeof import("../../lib/mcp")>(), callTool: wire }));
+const TIERS = vi.hoisted(() => ({ paid: true }));
+vi.mock("../../modules/agent/tool-policy-config", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../modules/agent/tool-policy-config")>();
+  // the real table has paid:false on every plan (a founder decision): open here, one test uses the real one
+  const tiers = new Proxy(actual.TOOL_TIERS_BY_PLAN as object, {
+    get: (t, k) => (TIERS.paid && (k === "INDIVIDUAL" || k === "TEAM") ? { ...((t as Record<string, object>)[k as string]), paid: true } : (t as Record<string, unknown>)[k as string]),
+  });
+  return { ...actual, TOOL_TIERS_BY_PLAN: tiers };
+});
 vi.mock("../../services/push", () => ({ notifyTenantUsers: vi.fn(async () => undefined) }));
 
 const CAP = 4;
@@ -209,7 +218,8 @@ describe.skipIf(!hasTestDb)("ENT-06 b paid tools on the pinned MCP path", () => 
     expect(await t.bind()).toHaveLength(1);
   });
 
-  it("M3 known gap: a reported cost makes the other approved card unusable, without a call or a spend", async () => {
+  it.each(["false", "true"])("M3 table writer %s: a reported cost makes the other approved card unusable, without a call or a spend", async (flag) => {
+    vi.stubEnv("CONNECTOR_SPEND_TABLE", flag);
     const t = await setup(20);
     const cards: string[] = [];
     for (const q of ["one", "two"]) {
@@ -220,6 +230,24 @@ describe.skipIf(!hasTestDb)("ENT-06 b paid tools on the pinned MCP path", () => 
     expect(await t.call({ replayApproved: true, replayApprovalId: cards[1] }, { q: "two" })).toMatchObject({ status: "FAILED", replayRefused: true });
     expect(wire).toHaveBeenCalledTimes(1);
     expect(await t.rows("tool.spend")).toHaveLength(1);
+    // with the cost in its own table the binding lives on: a new card asks for what is left
+    if (flag === "true") {
+      const again = await t.call({}, { q: "two" });
+      expect(again.status, again.error).toBe("PENDING_APPROVAL");
+      expect(Number((await db.approval.findUniqueOrThrow({ where: { id: again.approvalId! } })).amountUsd)).toBe(CAP - 1.25);
+    }
+  });
+
+  it("M4 the reviewer's advice reads a pinned paid card with its budget (ENT-06 e)", async () => {
+    vi.stubEnv("PENDING_ADVISORY_READ", "true");
+    const t = await setup();
+    const card = (await t.call()).approvalId!;
+    const { readPendingAdvice } = await import("../../modules/approval/pending-advisory");
+    const { ownerUserId } = await db.run.findUniqueOrThrow({ where: { id: t.runId } });
+    const advice = () => t.inTenant(() => readPendingAdvice({ tenantId: t.tenantId, userId: ownerUserId! }, card));
+    expect(await advice()).toMatchObject({ authority: "none", restriction: "require-approval", budget: { state: "within", estimateMicros: String(CAP * 1_000_000) } });
+    await db.run.update({ where: { id: t.runId }, data: { budgetUsd: 3 } });
+    expect(await advice()).toMatchObject({ restriction: "deny", budget: { state: "over" } });
   });
 
   it("M3 a price changed after the approval never runs the call and spends nothing", async () => {

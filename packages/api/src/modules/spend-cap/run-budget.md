@@ -1,4 +1,4 @@
-# Run budget source (ENT-06 b and c, BRA-489)
+# Run budget source (ENT-06, BRA-489)
 
 Flag: `RUN_BUDGET_SOURCE` (default OFF). With it off nothing here is read or written: `runs.budget_usd` stays NULL and every paid
 tool call is refused with "no budget is defined for this run", on every origin.
@@ -32,6 +32,32 @@ tool call is refused with "no budget is defined for this run", on every origin.
 - **Record**: a `run.budget` activity row (budget, agents, rooms) in the same transaction.
 
 Hierarchical pipelines get no budget: paid tools do not run in hierarchical loops.
+
+## The limits again while a run goes on
+
+A budget is given once, at the start. The monthly limits are therefore read again (`checkMonth`), for every run, also one without a
+budget (webhook, schedule, or not covered by a limit):
+
+- **before a paid tool**, twice: before a card is opened, and in the reservation transaction, which takes the tenant's `spend_fences`
+  row first. Two reservations never use the same room;
+- **before each step** (`governance/engine.ts`). The run stops with "Monthly spend limit reached" and a `governance.month_limit`
+  activity row. That is not the permanent `governance.hard_stop`: once there is room the run can be started again.
+
+It reads the tenant, company and project limits and those of the agents that can still act or already took part, as they are now. So a
+lowered limit, a changed plan of steps and a finished run that goes on are all covered. Every run counts with what it has spent, not
+with its unused budget: each one asks again before it spends. A limit that is used up, or 0, refuses. Limits or money that cannot be
+read refuse. No limit means nothing to check.
+
+With `PROVIDER_SPEND_CAP` on this is skipped: the spend store then checks every model call against the same limits, and paid tools are
+refused.
+
+## Step reruns
+
+`POST /runs/steps/:id/rerun` runs a step outside the runner. Under the flag (`step-rerun.ts`):
+
+- only the newest attempt of a step can be rerun (`409 STEP_ATTEMPT_SUPERSEDED`), so two requests cannot run it twice from two rows;
+- the monthly limits must have room (`402 SPEND_STOPPED`, or `409 RUN_BUDGET_UNREADABLE`);
+- what the rerun paid is added to the run cost. A rerun that ran nothing, or whose step another worker finished, adds nothing.
 
 ## Which month
 
@@ -86,20 +112,13 @@ and later also missed a write that the run took counts that write twice: the mar
 1. Scheduled runs (`runner.ts`) and webhook runs get no budget on purpose: unattended work never unlocks paid tools.
 2. Paid tools of a run count in full for each of its agents, and may also be inside the run cost: the safe side for
    admission. The run costs (not the paid tools) of a deleted run count only as far as the spend store has them.
-3. A finished run releases its unused budget. If it is rerun or resumed later it keeps its old budget, so the month can go over by
-   what was released. Steps edited after admission can bring in an agent whose limit was not checked.
+3. **One step can go over a limit.** Between two steps nothing reads the limits for model calls: the turns of the step that is running,
+   and of other runs' steps at the same moment, can pass it by what they cost. A hard limit per model call is `PROVIDER_SPEND_CAP`.
 4. A run without `maxUsd` takes the whole room, so a second run is refused until the first one ends. Paused runs hold theirs.
-5. An admission reads at most 10,000 runs, 50,000 steps of the month, and 10,000 spend rows per 5,000 runs; above that it refuses.
+5. A read takes at most 10,000 runs, 50,000 steps of the month, and 10,000 spend rows per 5,000 runs; above that it refuses.
    The holds are summed by the database without a cap.
-6. `ENV/compose.prod.yaml` passes the flag to api and worker (default false); the host `.env` turns it on.
+6. The reservation of a paid tool holds the tenant's fence while it reads the month. Another one waits for the lock timeout of the
+   reservation and is then refused for the moment; its approval stays valid.
 7. A model call of unknown price is marked (`model.cost.unknown`) only while `PROVIDER_SPEND_CAP` is on. With it off such a call is
    stored at a fallback price without a mark, and admission takes that price as measured.
-8. **The month can go over its limit through runs without a budget.** Scheduled and webhook runs, and runs no limit covers, are not held
-   back by the budgets already handed out: with a limit of 50, a job admitted with 50 and a webhook run of the same agent can spend 100
-   together. The spend store would have to count live run budgets, or the paid-tool gate would have to read the monthly room again.
-9. **Lowering a limit does not reach a run already admitted.** It keeps its budget until it ends; stop the run to stop its spending.
-   The same re-read at the paid-tool gate would close this.
-10. **A step rerun does not raise the run cost** (`step-cost.ts` lists it too). Its row counts, but it can hide run cost that no step
-   explains: run 11 with steps of 1 (10 unexplained), rerun for 3, counts 11 instead of 14.
-11. After a rerun that failed before it paid, the old and the new row are both FAILED and both can be rerun. Two requests at once, one per
-   row, run the step twice; all of it is counted.
+8. The cost of a rerun is added to the run after the step ended. When that write fails it is logged; the step's row still has the cost.

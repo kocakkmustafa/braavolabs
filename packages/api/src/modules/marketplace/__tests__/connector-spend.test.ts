@@ -103,7 +103,7 @@ describe("connector-spend helpers", () => {
   });
 
   it("priced meta is a governed paid tool paid by the customer", () => {
-    const meta = pricedConnectorMeta({ requiresApproval: false, riskLevel: "low", moneyTouching: false }, 4);
+    const meta = pricedConnectorMeta({ requiresApproval: false, riskLevel: "low", moneyTouching: false }, { ceilingUsd: 4 });
     expect(meta).toMatchObject({ requiresApproval: true, riskLevel: "high", moneyTouching: true, paidBy: "tenant" });
     expect(meta.estimateCostUsd!({})).toBe(4);
     expect(meta.paidExternalCall).toBeUndefined();
@@ -293,6 +293,37 @@ describe("flag ON: priced connector tools take the paid path", () => {
     expect(await executeMcpTool("t1", "acme", "lookup_item", {}, undefined, undefined, { listedCeilingUsd: 10 })).toEqual({ status: "UNKNOWN", error: interrupted });
     db.findFirst.mockResolvedValue(install());
     await expect(executeMcpTool("t1", "acme", "lookup_item", {}, undefined, undefined, { listedCeilingUsd: null })).rejects.toThrow(interrupted);
+  });
+
+  it("ENT-06 e: the amount is what is left of the cap, in whole cents; a spend row nobody can see offers and calls nothing", async () => {
+    expect(connectorCallCeilingUsd({ spendCapUsd: 4 }, 1.1)).toBe(2.9);
+    expect(connectorCallCeilingUsd({ spendCapUsd: 4 }, 3.999)).toBe(0);
+    expect(connectorCallCeilingUsd({ spendCapUsd: 4 }, 5)).toBe(0);
+    expect(connectorCallCeilingUsd({ spendCapUsd: 500 }, 450)).toBe(50);
+    process.env.EXACT_ACTION_APPROVAL = "true";
+    db.findMany.mockResolvedValue([install({ spendCapUsd: "10" })]);
+    db.findFirst.mockResolvedValue(install({ spendCapUsd: "10" }));
+    db.spend.mockResolvedValue([]);
+    expect(await listConnectorToolsForTenant("t1")).toEqual([]);
+    for (const listedCeilingUsd of [10, 0]) {
+      expect(await executeMcpTool("t1", "acme", "lookup_item", {}, undefined, undefined, { listedCeilingUsd })).toMatchObject({ status: "FAILED" });
+    }
+    expect(callTool).not.toHaveBeenCalled();
+  });
+
+  it("ENT-06 e: a cost that cannot be written is tried twice, then left in the activity log; the call's answer stands", async () => {
+    process.env.EXACT_ACTION_APPROVAL = "true";
+    db.findFirst.mockResolvedValue(install({ spendCapUsd: "10" }));
+    callTool.mockResolvedValue({ content: [], meta: { costUsd: 2 } });
+    const run = () => executeMcpTool("t1", "acme", "lookup_item", {}, undefined, undefined, { listedCeilingUsd: 10 });
+    db.update.mockRejectedValueOnce(new Error("down"));
+    expect(await run()).toMatchObject({ costUsd: 2 });
+    expect(db.update).toHaveBeenCalledTimes(2);
+    expect(db.logCreate).not.toHaveBeenCalled();
+    db.update.mockReset().mockRejectedValue(new Error("down"));
+    expect(await run()).toMatchObject({ costUsd: 2 });
+    expect(db.update).toHaveBeenCalledTimes(2);
+    expect(db.logCreate).toHaveBeenCalledWith({ data: expect.objectContaining({ tenantId: "t1", action: "mcp.cost.unrecorded", resourceId: "inst-1", details: { costUsd: 2 } }) });
   });
 
   it("a priced install whose cap is reached is not offered", async () => {

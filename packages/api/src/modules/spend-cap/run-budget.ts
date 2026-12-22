@@ -351,13 +351,14 @@ export async function admitRunBudget(tx: Tx, input: RunBudgetInput): Promise<Run
   const fence = await tx.spendFence.update({ where: { tenantId }, data: { targetRun: null, revision: { increment: 1 } } });
   const start = monthStart(fence.observedAt);
 
-  const { limits, acting, project } = await readLimits(tx, tenantId, companyId, pipeline);
+  const { limits, malformed, acting, project } = await readLimits(tx, tenantId, companyId, pipeline);
   // The source: a project limit covers the run; agent limits only when no acting agent is without one.
   const limited = new Set(limits.filter(l => l.level === "agent").map(l => l.id));
   const covered = project !== null || (acting.complete && acting.ids.every(id => limited.has(id)));
   if (!covered) return null;
   // The spend store stopped this tenant after an overrun: no paid tool budget either.
   if (fence.halted) throw exhausted("tenant");
+  if (malformed) throw unreadable("limit_malformed");
   const rooms = await roomsOf(tx, { tenantId, companyId, projectId: pipeline.id }, limits, start, runExposure);
   for (const { level, room } of rooms) if (room <= 0n) throw exhausted(level); // limit 0 = paid calls OFF
   let micros = rooms.reduce((low, r) => (r.room < low ? r.room : low), MAX_RUN_BUDGET_MICROS);
@@ -388,15 +389,15 @@ async function readLimits(tx: Tx, tenantId: string, companyId: string, pipeline:
   const tenantLimit = decimalMicros(tenant.monthlyBudgetUsd);
   const rawCompany = (company.config as Record<string, unknown> | null)?.monthlyBudgetUsd;
   const parsedCompany = rawCompany == null ? null : validateBudgetInput(rawCompany);
-  if (tenantLimit === false || (parsedCompany && !parsedCompany.ok)) throw unreadable("limit_malformed");
+  const malformed = tenantLimit === false || parsedCompany?.ok === false; // the caller refuses, once it knows that a limit counts
 
   const limits: Limit[] = [];
-  if (tenantLimit !== null) limits.push({ level: "tenant", id: tenantId, limit: tenantLimit });
+  if (tenantLimit !== null && tenantLimit !== false) limits.push({ level: "tenant", id: tenantId, limit: tenantLimit });
   if (parsedCompany?.ok) limits.push({ level: "company", id: companyId, limit: budgetMicros(parsedCompany.value) });
   if (authorized.project !== null) limits.push({ level: "project", id: pipeline.id, limit: authorized.project });
   for (const [id, limit] of agentLimits) limits.push({ level: "agent", id, limit });
 
-  return { limits, acting, project: authorized.project };
+  return { limits, malformed, acting, project: authorized.project };
 }
 
 /** What is left of each limit this month; `money` says how one run counts. Anything unreadable throws. */
@@ -462,7 +463,8 @@ export async function checkMonth(tx: Tx, a: {
     if (!run) return refuse(null, unread);
     const { pipeline } = run;
     const agents = [...run.steps.map(s => s.agentId), pipeline.managerAgentId].filter((id): id is string => !!id);
-    const { limits } = await readLimits(tx, tenantId, pipeline.companyId, pipeline, agents);
+    const { limits, malformed } = await readLimits(tx, tenantId, pipeline.companyId, pipeline, agents);
+    if (malformed) return refuse(null, unread);
     if (limits.length === 0) return { ok: true };
     if (a.needMicros > 0) {
       fence ??= await tx.spendFence.findUnique({ where: { tenantId } });

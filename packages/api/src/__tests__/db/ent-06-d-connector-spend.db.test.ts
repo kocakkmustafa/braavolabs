@@ -7,11 +7,12 @@
  *   C3  writer ON: the new table only, the install row is not touched; the cap holds
  *   C4  old and new writers side by side lose nothing and count nothing twice
  *   C5  the way back copies the amount over once, however often it runs
- *   C6  a row that cannot be seen reads as "cap reached", never as nothing spent
+ *   C6  a row that cannot be seen reads as "cap reached", never as nothing spent; the policy hides it from everyone else
+ *   C7  a paid call may cost what is left of the cap, one open call per install (ENT-06 e)
  */
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import type { PrismaClient } from "@prisma/client";
+import type { Prisma, PrismaClient } from "@prisma/client";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant } from "./db-harness";
 
@@ -72,11 +73,20 @@ describe.skipIf(!hasTestDb)("ENT-06 d connector spend table", () => {
     cachedToolsManifest: [{ name: "read", description: "Read data" }] } })).id;
   const call = () => tools.executeMcpTool(tenantId, slug, "read", {}) as Promise<{ error?: string }>;
   const listed = () => tools.listConnectorToolsForTenant(tenantId);
-  const amounts = async () => {
-    const [row] = await db.$queryRaw<{ old: string; now: string; version: string }[]>`
+  const amounts = async (conn: Pick<PrismaClient, "$queryRaw"> = db) => {
+    const [row] = await conn.$queryRaw<{ old: string; now: string; version: string }[]>`
       SELECT i.spend_usd::text AS old, s.spend_usd::text AS now, i.xmin::text AS version
       FROM tenant_connectors i JOIN tenant_connector_spend s ON s.installation_id = i.id WHERE i.id = ${installId}`;
     return row;
+  };
+  /** For statements that touch every tenant's rows: both tables locked, everything checked inside and rolled back. */
+  const rolledBack = async (fn: (tx: Prisma.TransactionClient) => Promise<void>) => {
+    const undo = new Error("rolled back");
+    await db.$transaction(async tx => {
+      await tx.$executeRawUnsafe("LOCK TABLE tenant_connectors, tenant_connector_spend IN SHARE ROW EXCLUSIVE MODE");
+      await fn(tx);
+      throw undo;
+    }, { timeout: 30_000 }).catch(err => { if (err !== undo) throw err; });
   };
   const read = async () => store.connectorSpentUsd(await store.readConnectorSpend(tenantId, [installId]), installId);
 
@@ -85,7 +95,7 @@ describe.skipIf(!hasTestDb)("ENT-06 d connector spend table", () => {
     const second = await install("second");
     const copy = /INSERT INTO tenant_connector_spend \(installation_id, tenant_id, spend_usd\)\s+SELECT[^;]+/
       .exec(sql("prisma/migrations/20261222110200_tenant_connector_spend/migration.sql"))![0];
-    await db.$transaction(async tx => {
+    await rolledBack(async tx => {
       // as before the migration: installs with their amounts and no spend rows (only the schema owner can remove them)
       await tx.$executeRawUnsafe("SET LOCAL session_replication_role = replica");
       await tx.$executeRawUnsafe("DELETE FROM tenant_connector_spend");
@@ -95,9 +105,9 @@ describe.skipIf(!hasTestDb)("ENT-06 d connector spend table", () => {
         SELECT count(*)::int AS wrong FROM tenant_connectors i LEFT JOIN tenant_connector_spend s ON s.installation_id = i.id
         WHERE s.spend_usd IS DISTINCT FROM i.spend_usd OR s.tenant_id IS DISTINCT FROM i.tenant_id`;
       expect(wrong).toBe(0);
+      const spend = await store.readConnectorSpend(tenantId, [installId, second], tx);
+      expect([installId, second].map(id => store.connectorSpentUsd(spend, id))).toEqual([3.21, 0]);
     });
-    const spend = await store.readConnectorSpend(tenantId, [installId, second]);
-    expect([installId, second].map(id => store.connectorSpentUsd(spend, id))).toEqual([3.21, 0]);
   });
 
   it.each(["false", "true"])("C2/C3 table writer %s: every call counts once, in a worker too, and the cap stops the next one", async (flag) => {
@@ -156,14 +166,20 @@ describe.skipIf(!hasTestDb)("ENT-06 d connector spend table", () => {
     await asWorker(() => store.addConnectorSpend(tenantId, installId, 0.5));
     expect(await amounts()).toMatchObject({ old: "0.50", now: "2.50" });
     const statements = sql("scripts/connector-spend-copy-back.sql").split(";").map(s => s.trim()).filter(s => s && s !== "BEGIN" && s !== "COMMIT");
-    expect(statements).toHaveLength(4);
-    for (let i = 0; i < 2; i++) {
-      await db.$transaction(async tx => { for (const s of statements) await tx.$executeRawUnsafe(s); });
-      expect(await amounts()).toMatchObject({ old: "2.50", now: "2.50" });
-    }
-    // the old release goes on from there
-    await db.tenantConnector.update({ where: { id: installId }, data: { spendUsd: { increment: 1 } } });
-    expect(await amounts()).toMatchObject({ old: "3.50", now: "3.50" });
+    expect(statements).toHaveLength(6);
+    const check = statements.pop()!;
+    await rolledBack(async tx => {
+      const different = async () => (await tx.$queryRawUnsafe<{ different: bigint }[]>(check))[0].different;
+      expect(await different()).toBeGreaterThan(0n);
+      for (let i = 0; i < 2; i++) {
+        for (const s of statements) await tx.$executeRawUnsafe(s);
+        expect(await amounts(tx)).toMatchObject({ old: "2.50", now: "2.50" });
+        expect(await different()).toBe(0n);
+      }
+      // the old release goes on from there
+      await tx.tenantConnector.update({ where: { id: installId }, data: { spendUsd: { increment: 1 } } });
+      expect(await amounts(tx)).toMatchObject({ old: "3.50", now: "3.50" });
+    });
   });
 
   it("C6 a row that cannot be seen reads as cap reached; another tenant neither reads nor raises it", async () => {
@@ -176,5 +192,53 @@ describe.skipIf(!hasTestDb)("ENT-06 d connector spend table", () => {
       await expect(store.addConnectorSpend(stranger, installId, 1)).rejects.toThrow();
     }
     expect(await amounts()).toMatchObject({ old: "0.00", now: "0.00" });
+  });
+
+  it.skipIf(!process.env.TEST_RUNTIME_DATABASE_URL)("C6 the table's policy itself hides the row, also from a query that names no tenant", async () => {
+    const { prisma } = await import("../../lib/db");
+    const { runWithTenant } = await import("../../lib/tenant-context");
+    const { tenantId: stranger } = await seedTenant(db, "ent06d-rls");
+    tenants.push(stranger);
+    const byId = async () => (await prisma.tenantConnectorSpend.findMany({ where: { installationId: installId } })).length;
+    expect(await asWorker(byId)).toBe(0);
+    expect(await runWithTenant(stranger, byId)).toBe(0);
+    expect(await asTenant(byId)).toBe(1);
+    const raise = () => prisma.tenantConnectorSpend.updateMany({ where: { installationId: installId }, data: { spendUsd: 0 } });
+    expect((await runWithTenant(stranger, async () => await raise())).count).toBe(0);
+  });
+
+  // ENT-06 e: what a call may cost is what is left of the cap
+  const reserveRow = (id: string, over: object = {}) => db.activityLog.create({ data: { id, tenantId, actor: "system", action: "tool.spend",
+    resource: "run", resourceId: "r", details: { installationId: installId, estimatedMicros: 1 }, ...over } });
+  const refusal = (micros: number) => asTenant(async () => (await import("../../lib/db")).tenantTx(tx =>
+    store.installRefusal(tx, { tenantId, installationId: installId, estimateMicros: micros })));
+
+  it.each(["false", "true"])("C7 table writer %s: one open paid call per install, at exactly the amount that is left", async (flag) => {
+    vi.stubEnv("CONNECTOR_SPEND_TABLE", flag);
+    vi.stubEnv("MCP_SPEND_PARITY", "true");
+    const [tool] = await asTenant(listed);
+    expect(tool.meta!.estimateCostUsd!({})).toBe(4);
+    expect(await refusal(4_000_000)).toBeNull();
+    await asWorker(() => store.addConnectorSpend(tenantId, installId, 1.1));
+    // the card of 4 is out of date: 2.90 is left
+    expect(await refusal(4_000_000)).toMatch(/amount left for this connector changed/);
+    expect(await tool.meta!.connector!.refresh()).toBeNull();
+    expect(tool.meta!.estimateCostUsd!({})).toBe(2.9);
+    expect(await refusal(2_900_000)).toBeNull();
+    // a call is still running, then it has its result
+    const first = randomUUID();
+    await reserveRow(first);
+    expect(await refusal(2_900_000)).toMatch(/still running/);
+    await db.activityLog.create({ data: { tenantId, actor: "system", action: "tool.spend.result", resource: "run", resourceId: "r", details: { spendId: first } } });
+    expect(await refusal(2_900_000)).toBeNull();
+    // neither another install's call nor one whose result was lost long ago holds this one back
+    await reserveRow(randomUUID(), { details: { installationId: "another", estimatedMicros: 1 } });
+    await reserveRow(randomUUID(), { createdAt: new Date(Date.now() - store.CONNECTOR_CALL_OPEN_MS - 60_000) });
+    expect(await refusal(2_900_000)).toBeNull();
+    await asWorker(() => store.addConnectorSpend(tenantId, installId, 2.9));
+    expect(await refusal(0)).toMatch(/spend cap of this connector is reached/);
+    expect(await tool.meta!.connector!.refresh()).toMatch(/spend cap of this connector is reached/);
+    await db.tenantConnector.update({ where: { id: installId }, data: { spendCapUsd: null } });
+    expect(await tool.meta!.connector!.refresh()).toMatch(/no longer has a spend cap/);
   });
 });
