@@ -59,7 +59,7 @@ export function privateToastHarness() {
     }).outputText;
     const local = (name: string): any => {
       if (name === "react") return hooks;
-      if (/\/(localized-error|useDisplayFormats|useStateLabel|i18n\/locales)$/.test(name)) return load(resolve(dirname(path), name + ".ts"));
+      if (/\/(localized-error|useDisplayFormats|useStateLabel|i18n\/locales|ux-agents\/agents)$/.test(name)) return load(resolve(dirname(path), name + ".ts"));
       if (name === "react/jsx-runtime") return { jsx: element, jsxs: element, Fragment: "Fragment" };
       if (name === "next-intl") return { useLocale: () => "en", useTranslations: () => Object.assign(
         (key: string, values?: any) => values ? key + " " + JSON.stringify(values) : key,
@@ -116,6 +116,11 @@ export function privateToastHarness() {
     h.button("app.companyDetail.composeWithAi").props.onClick(); h.render();
     h.find((node: any) => node.type === "textarea").props.onChange({ target: { value: input } }); h.render();
     return h.find((node: any) => node.type === "button" && node.props.onClick?.name === "handleCompose").props.onClick;
+  };
+  /** The whole first step (draft shown), then the person's Create button. */
+  h.composeAction = async (input?: string) => {
+    await h.openComposer(input)(); h.render();
+    return h.find((node: any) => node.type === "button" && node.props.onClick?.name === "handleCreateComposed").props.onClick;
   };
   h.modelAction = (model = "synthetic-new-model") => {
     expandAgent();

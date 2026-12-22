@@ -22,6 +22,8 @@ import { useToast } from "../../../components/Toast";
 import { useTranslations } from "next-intl";
 import ComparePanel from "../../../components/ComparePanel";
 import CompanySummaryCard from "../../../components/companies/CompanySummaryCard";
+import DraftPreview from "../../../components/agents/DraftPreview";
+import { classifyAgentFailure, mayBeSaved, parseConfirmResponse, parseDraftResponse, type DraftResult } from "../../../lib/ux-agents/agents";
 import PilotEntryCard from "../../../components/companies/PilotEntryCard";
 import { captureAuthSession, isAuthSessionCurrent, useAppStore } from "../../../lib/store";
 
@@ -29,17 +31,20 @@ type Tab = "overview" | "pipelines" | "agents" | "runs" | "contacts" | "memory" 
 type CompanyScope = {
   revision: number; tenantId: string | null; companyId: string; active: boolean;
   modelRequest?: object; autonomyRequest?: object; composerRequest?: object;
+  /** The draft whose Create had no clear answer: it may be saved already, so it is never sent a second time. */
+  unsureDraft?: DraftResult;
 };
 type ActionState = {
   scope: CompanyScope;
   modelSaving: boolean; modelError: string | null;
   composerLoading: boolean; composerError: string | null;
-  composerResult: { name: string; droppedTools: string[]; provider: string; model: string } | null;
+  composerDraft: DraftResult | null;
+  composerResult: { name: string; droppedTools: string[]; provider: string | null; model: string | null } | null;
   savingAutonomyId: string | null;
 };
 const blankActions = (scope: CompanyScope): ActionState => ({
   scope, modelSaving: false, modelError: null, composerLoading: false,
-  composerError: null, composerResult: null, savingAutonomyId: null,
+  composerError: null, composerDraft: null, composerResult: null, savingAutonomyId: null,
 });
 
 export default function CompanyDetailPage() {
@@ -95,13 +100,14 @@ export default function CompanyDetailPage() {
   // choices and runs state are separate from this callback/toast boundary.
   const [storedActions, setStoredActions] = useState(() => blankActions(scope));
   const actions = storedActions.scope === scope ? storedActions : blankActions(scope);
-  const { composerLoading, composerError, composerResult, modelSaving, modelError, savingAutonomyId } = actions;
+  const { composerLoading, composerError, composerDraft, composerResult, modelSaving, modelError, savingAutonomyId } = actions;
   function changeActions(update: (previous: ActionState) => ActionState) {
     if (!ownsScope()) return;
     setStoredActions(previous => ownsScope() ? update(previous.scope === scope ? previous : blankActions(scope)) : previous);
   }
   const setComposerError = (composerError: string | null) => changeActions(previous => ({ ...previous, composerError }));
   const setComposerResult = (composerResult: ActionState["composerResult"]) => changeActions(previous => ({ ...previous, composerResult }));
+  const setComposerDraft = (composerDraft: DraftResult | null) => changeActions(previous => ({ ...previous, composerDraft }));
   const setModelError = (modelError: string | null) => changeActions(previous => ({ ...previous, modelError }));
   // D6 — per-agent autonomy is saved immediately on selection (no separate
   // edit/save dance). `savingAutonomyId` tracks the in-flight write.
@@ -194,27 +200,19 @@ export default function CompanyDetailPage() {
     }
   };
 
+  // Step 1 only drafts: nothing is saved until the person presses Create under the shown draft (handleCreateComposed).
   const handleCompose = async () => {
     const accessToken = useAppStore.getState().token;
     if (!accessToken || !company || !ownsScope() || scope.composerRequest) return;
     const request = {};
     scope.composerRequest = request;
     const ownsRequest = () => ownsScope() && scope.composerRequest === request;
-    changeActions(previous => ({ ...previous, composerLoading: true, composerError: null, composerResult: null }));
+    changeActions(previous => ({ ...previous, composerLoading: true, composerError: null, composerDraft: null, composerResult: null }));
     try {
-      const res = await api.composeAgent(accessToken, company.id, composerInput);
+      const drafted = parseDraftResponse(await api.composeAgentDraft(accessToken, company.id, composerInput));
       if (!ownsRequest()) return;
-      setComposerResult({
-        name: res.agent.name,
-        droppedTools: res.droppedTools,
-        provider: res.provider,
-        model: res.model,
-      });
-      const updated = await api.getCompany(useAppStore.getState().token!, company.id);
-      if (!ownsRequest()) return;
-      setCompany(updated);
-      setComposerInput(previous => ownsScope() ? "" : previous);
-      toast(t("app.companyDetail.agentAdded", { name: res.agent.name }), "success");
+      if (!drafted) throw new Error(t("app.agents.error.badResponse"));
+      setComposerDraft(drafted);
     } catch (e: any) {
       if (!ownsRequest() || e instanceof SessionChangedError) return;
       const msg = e?.message ?? t("app.companyDetail.composerFailed");
@@ -227,6 +225,80 @@ export default function CompanyDetailPage() {
       }
     }
   };
+
+  const handleCreateComposed = async () => {
+    const accessToken = useAppStore.getState().token;
+    if (!accessToken || !company || !composerDraft || scope.unsureDraft === composerDraft || !ownsScope() || scope.composerRequest) return;
+    const request = {};
+    scope.composerRequest = request;
+    const ownsRequest = () => ownsScope() && scope.composerRequest === request;
+    let saved = false;
+    changeActions(previous => ({ ...previous, composerLoading: true, composerError: null, composerResult: null }));
+    try {
+      const res = parseConfirmResponse(await api.composeAgentConfirm(accessToken, company.id, composerDraft.draft));
+      if (!ownsRequest()) return;
+      if (!res) throw new Error(t("app.agents.error.badResponse"));
+      saved = true;
+      setComposerDraft(null);
+      setComposerResult({
+        name: res.name,
+        droppedTools: res.droppedTools,
+        provider: composerDraft.provider,
+        model: composerDraft.model,
+      });
+      const updated = await api.getCompany(useAppStore.getState().token!, company.id);
+      if (!ownsRequest()) return;
+      setCompany(updated);
+      setComposerInput(previous => ownsScope() ? "" : previous);
+      toast(t("app.companyDetail.agentAdded", { name: res.name }), "success");
+    } catch (e: any) {
+      if (!ownsRequest() || e instanceof SessionChangedError) return;
+      const reason = e?.message ?? t("app.companyDetail.composerFailed");
+      const unsure = !saved && mayBeSaved(classifyAgentFailure(e));
+      if (unsure) scope.unsureDraft = composerDraft;
+      const msg = unsure ? `${reason} ${t("app.agents.maybeSaved")}` : reason;
+      setComposerError(msg);
+      toast(msg, "error", 6000);
+      if (unsure) {
+        // The agent may exist: refresh the list behind the box. Create stays away from this draft (handleCheckAgents instead).
+        const updated = await api.getCompany(useAppStore.getState().token!, company.id).catch(() => null);
+        if (ownsRequest() && updated) setCompany(updated);
+      }
+    } finally {
+      if (ownsRequest()) {
+        scope.composerRequest = undefined;
+        changeActions(previous => ({ ...previous, composerLoading: Boolean(scope.composerRequest) }));
+      }
+    }
+  };
+
+  // After an unclear Create: load the list again and show it, so the person sees whether the agent is there.
+  const handleCheckAgents = async () => {
+    const accessToken = useAppStore.getState().token;
+    if (!accessToken || !company || !ownsScope() || scope.composerRequest) return;
+    const request = {};
+    scope.composerRequest = request;
+    const ownsRequest = () => ownsScope() && scope.composerRequest === request;
+    changeActions(previous => ({ ...previous, composerLoading: true }));
+    try {
+      const updated = await api.getCompany(accessToken, company.id);
+      if (!ownsRequest()) return;
+      setCompany(updated);
+      setComposerDraft(null);
+      setComposerError(null);
+      setTab(previous => ownsScope() ? "agents" : previous);
+      setComposerOpen(previous => ownsScope() ? false : previous);
+    } catch (e: any) {
+      if (!ownsRequest() || e instanceof SessionChangedError) return;
+      setComposerError(`${describeFailure(e)} ${t("app.agents.maybeSaved")}`);
+    } finally {
+      if (ownsRequest()) {
+        scope.composerRequest = undefined;
+        changeActions(previous => ({ ...previous, composerLoading: Boolean(scope.composerRequest) }));
+      }
+    }
+  };
+  const composerUnsure = !!composerDraft && scope.unsureDraft === composerDraft;
 
   if (!hydrated || !token) return (
     <div className="flex items-center justify-center min-h-[60vh]">
@@ -388,7 +460,7 @@ export default function CompanyDetailPage() {
               {t("app.companyDetail.agentsConfigured", { n: company.agents?.length ?? 0 })}
             </p>
             <button
-              onClick={() => { setComposerOpen(true); setComposerError(null); setComposerResult(null); }}
+              onClick={() => { setComposerOpen(true); setComposerError(null); setComposerResult(null); if (composerUnsure) setComposerDraft(null); }}
               className="bv-btn bv-btn-primary bv-btn-sm"
             >
               <span className="material-symbols-outlined" style={{ fontSize: 14 }}>auto_awesome</span>
@@ -752,7 +824,7 @@ export default function CompanyDetailPage() {
 
             <textarea
               value={composerInput}
-              onChange={(e) => setComposerInput(e.target.value)}
+              onChange={(e) => { setComposerInput(e.target.value); if (composerDraft) setComposerDraft(null); }}
               placeholder={t("app.companyDetail.composerPlaceholder")}
               rows={6}
               disabled={composerLoading}
@@ -773,11 +845,18 @@ export default function CompanyDetailPage() {
               </div>
             )}
 
+            <p className="bv-caption" style={{ marginTop: 8, marginBottom: 0 }}>{t("app.agents.draftNote")}</p>
+            {composerDraft && (
+              <div style={{ marginTop: 12 }}>
+                <DraftPreview result={composerDraft} />
+              </div>
+            )}
+
             {composerResult && (
               <div className="bv-glass" style={{ borderColor: "rgba(59,130,246,0.25)", color: "#3B82F6", padding: 12, borderRadius: 10, fontSize: 12, marginTop: 12 }}>
                 {t.rich("app.companyDetail.agentAddedResult", { name: composerResult.name, b: (c) => <strong>{c}</strong> })}{" "}
                 <span className="bv-caption" style={{ display: "inline" }}>
-                  ({composerResult.provider} · {composerResult.model})
+                  ({composerResult.provider ?? t("app.agents.unknown")} · {composerResult.model ?? t("app.agents.unknown")})
                 </span>
                 {composerResult.droppedTools.length > 0 && (
                   <p style={{ marginTop: 6, marginBottom: 0, color: "var(--bv-status-running)", fontSize: 11 }}>
@@ -798,21 +877,31 @@ export default function CompanyDetailPage() {
               <button
                 onClick={handleCompose}
                 disabled={composerLoading || composerInput.trim().length < 10}
-                className="bv-btn bv-btn-primary"
+                className={composerDraft ? "bv-btn bv-btn-ghost" : "bv-btn bv-btn-primary"}
                 style={{ opacity: composerLoading || composerInput.trim().length < 10 ? 0.5 : 1 }}
               >
-                {composerLoading ? (
+                {composerLoading && !composerDraft ? (
                   <>
                     <span style={{ width: 12, height: 12, border: "2px solid rgba(255,255,255,0.3)", borderTopColor: "#fff", borderRadius: "50%", display: "inline-block" }} className="animate-spin" />
-                    {t("app.companyDetail.composing")}
+                    {t("app.agents.drafting")}
                   </>
                 ) : (
                   <>
                     <span className="material-symbols-outlined" style={{ fontSize: 14 }}>auto_awesome</span>
-                    {t("app.companyDetail.compose")}
+                    {t("app.agents.draftButton")}
                   </>
                 )}
               </button>
+              {composerUnsure && (
+                <button onClick={handleCheckAgents} disabled={composerLoading} className="bv-btn bv-btn-primary" style={{ opacity: composerLoading ? 0.5 : 1 }}>
+                  {t(composerLoading ? "app.agents.loading" : "app.agents.refreshList")}
+                </button>
+              )}
+              {composerDraft && !composerUnsure && (
+                <button onClick={handleCreateComposed} disabled={composerLoading} className="bv-btn bv-btn-primary" style={{ opacity: composerLoading ? 0.5 : 1 }}>
+                  {t(composerLoading ? "app.agents.creating" : "app.agents.create")}
+                </button>
+              )}
             </div>
           </div>
         </div>

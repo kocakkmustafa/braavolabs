@@ -125,6 +125,8 @@ export interface ChatCompletionOptions {
   /** Recheck a resumed step after transport backoff, before another wire request. */
   assertResumeClaim?: () => Promise<void>;
   reasoningEffort?: ReasoningEffort;
+  /** MAL-11 w: tenant the caller already acts for. A queue worker has no request tenant, so the team policy needs it. */
+  tenantId?: string;
   /** MAL-01: single-use capability (lib/single-send). One wire request, no transport retries. */
   singleSend?: SingleSend;
   /** Normalized tool definitions. When the provider/model cannot do native
@@ -1065,7 +1067,7 @@ export async function chatCompletion(
   assertReasoningEffortSupported(config, options.reasoningEffort);
   // Direct completions also cross this boundary. Anonymous calls cannot
   // establish authority for a configured team, even on transport retries.
-  const authorize = teamDispatch();
+  const authorize = teamDispatch(options.tenantId);
   if (authorize) {
     const { assertResumeClaim, reasoningEffort } = options;
     options = {

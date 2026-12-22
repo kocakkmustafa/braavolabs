@@ -7,6 +7,12 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
 
 ## [Unreleased]
 
+- **Revision in the package policy preview (EK3-02, BRA-479).**
+  `POST /export/:companyId/micro-app/policy` also returns `revision`: the
+  authorization revision the verdict was read at, or `null` for a denial that
+  has no readable authority behind it. The CLI and the desktop app pin it.
+  Still a preview: it grants nothing, and `MCP_AUTHORITY_READ` is off by default. Earlier client
+  previews (off by default) refuse the new field and show no restriction.
 - **Community skill registry** (`/api/v1/skills`, branch `feat/skill-registry`).
   Publishers release SKILL.md packages from a GitHub tag (proved with a
   `.braavo-publisher` file); the registry builds a canonical, size-limited text
