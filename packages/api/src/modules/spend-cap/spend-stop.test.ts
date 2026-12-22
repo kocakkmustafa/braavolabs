@@ -1,0 +1,168 @@
+import { describe, it, expect, vi } from "vitest";
+import type express from "express";
+
+vi.mock("../../lib/logger", () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
+
+import { SpendBlocked } from "../../lib/provider-reservation";
+import { PlatformSpendOff } from "./route-policy";
+import { errorHandler, AppError } from "../../middleware/error";
+import { scopes } from "./reservation";
+import { SPEND_BLOCKED_PREFIX, runSpendStop, spendStopScope, spendStopScopeOfError, spendStopScopeOfStepError } from "./spend-stop";
+
+function handle(err: Error) {
+  const res: any = { statusCode: 200, body: undefined, status(c: number) { this.statusCode = c; return this; }, json(p: unknown) { this.body = p; return this; } };
+  errorHandler(err, { path: "/x", method: "POST" } as express.Request, res, () => undefined);
+  return res;
+}
+
+describe("MAL-04 p spend stop", () => {
+  it("SpendBlocked message prefix and reason stay in sync with the parser", () => {
+    const err = new SpendBlocked("company");
+    expect(err.message).toBe(SPEND_BLOCKED_PREFIX + "company");
+    expect(err.reason).toBe("company");
+    expect(err).toBeInstanceOf(Error);
+  });
+
+  it.each(scopes)("limit scope %s is a spend stop", (scope) => {
+    expect(spendStopScope(scope)).toBe(scope);
+    expect(spendStopScopeOfError(new SpendBlocked(scope))).toBe(scope);
+    expect(spendStopScopeOfStepError(new SpendBlocked(scope).message)).toBe(scope);
+  });
+
+  it.each(["platform-off", "price-unknown", "unbounded", "stopped", "loop turn", "unavailable", "forbidden", "conflict", "duplicate", "incomplete", "Company", " company", "company "])(
+    "reason %j is not a spend stop", (reason) => {
+      expect(spendStopScope(reason)).toBeNull();
+      expect(spendStopScopeOfError(new SpendBlocked(reason))).toBeNull();
+      expect(spendStopScopeOfStepError(SPEND_BLOCKED_PREFIX + reason)).toBeNull();
+    });
+
+  it("a look-alike error is not a spend stop", () => {
+    expect(spendStopScopeOfError(new Error("Provider spend blocked: company"))).toBeNull();
+    expect(spendStopScopeOfError(Object.assign(new Error("x"), { reason: "company" }))).toBeNull();
+    expect(spendStopScopeOfError({ message: "Provider spend blocked: company", reason: "company" })).toBeNull();
+    expect(spendStopScopeOfError(new PlatformSpendOff())).toBeNull();
+    expect(spendStopScopeOfError(null)).toBeNull();
+    expect(spendStopScopeOfStepError(null)).toBeNull();
+    expect(spendStopScopeOfStepError("Step failed: Provider spend blocked: company")).toBeNull();
+  });
+
+  it("error handler: reached limit -> 402 SPEND_STOPPED with the scope", () => {
+    const res = handle(new SpendBlocked("agent"));
+    expect(res.statusCode).toBe(402);
+    expect(res.body).toEqual({ error: "Spend limit reached", code: "SPEND_STOPPED", details: { scope: "agent" } });
+  });
+
+  it("error handler: other spend refusals keep their old handling (500, no code)", () => {
+    const res = handle(new SpendBlocked("platform-off"));
+    expect(res.statusCode).toBe(500);
+    expect(res.body.code).toBeUndefined();
+    expect(handle(new AppError(409, "x", undefined, "BUDGET_CHANGED")).body.code).toBe("BUDGET_CHANGED");
+  });
+
+  describe("runSpendStop (run error decides, newest row per step agrees)", () => {
+    const B = (scope: string) => SPEND_BLOCKED_PREFIX + scope;
+    let seq = 0;
+    const step = (stepIndex: number, status: string, error: string | null, at = ++seq) =>
+      ({ id: `s${String(at).padStart(4, "0")}`, stepIndex, status, error, createdAt: new Date(1_000_000 + at * 1000) });
+    const run = (error: string | null, steps: ReturnType<typeof step>[], status = "FAILED") => ({ status, error, steps });
+    const stop = (scope: string, raiseCompanyId: string | null = null) => ({ code: "SPEND_STOPPED", scope, raiseCompanyId });
+
+    it("sequential run: 'Step failed: ' + refusal and the failed step agree", () => {
+      expect(runSpendStop(run("Step failed: " + B("company"), [step(0, "COMPLETED", null), step(1, "FAILED", B("company"))]), "co"))
+        .toEqual(stop("company", "co"));
+      expect(runSpendStop(run("Step failed: " + B("project"), [step(0, "FAILED", B("project"))]), "co")).toEqual(stop("project"));
+    });
+
+    it("not FAILED, no run error, or another run error -> null", () => {
+      const failedStep = [step(0, "FAILED", B("company"))];
+      expect(runSpendStop(run("Step failed: " + B("company"), failedStep, "RUNNING"), "co")).toBeNull();
+      expect(runSpendStop(run(null, failedStep), "co")).toBeNull();
+      expect(runSpendStop(run("Step failed: boom", failedStep), "co")).toBeNull();
+      expect(runSpendStop(run("Step failed: " + B("platform-off"), [step(0, "FAILED", B("platform-off"))]), "co")).toBeNull();
+    });
+
+    it("run error names a refusal but no step row agrees -> null (fail closed)", () => {
+      expect(runSpendStop(run("Step failed: " + B("company"), []), "co")).toBeNull();
+      expect(runSpendStop(run("Step failed: " + B("company"), [step(0, "FAILED", B("tenant"))]), "co")).toBeNull();
+    });
+
+    it("retried run: an old refusal does not survive a retry that completed the step", () => {
+      const steps = [step(0, "FAILED", B("company")), step(0, "COMPLETED", null), step(1, "FAILED", "boom")];
+      expect(runSpendStop(run("Step failed: boom", steps), "co")).toBeNull();
+    });
+
+    it("retried run: an old refusal does not survive a retry that failed for another reason", () => {
+      const steps = [step(0, "FAILED", B("company")), step(0, "FAILED", "boom")];
+      expect(runSpendStop(run("Step failed: boom", steps), "co")).toBeNull();
+    });
+
+    it("retried run: an old refusal does not survive a retry whose failure wrote no failed step", () => {
+      const steps = [step(0, "FAILED", B("company"))];
+      expect(runSpendStop(run("Run timed out after 600s (limit: 600s).", steps), "co")).toBeNull();
+      expect(runSpendStop(run("Run crashed and the retry allowance is exhausted (retries_exhausted).", steps), "co")).toBeNull();
+    });
+
+    it("retried run: a new refusal after an older other failure is found (newest row, any array order)", () => {
+      const older = step(0, "FAILED", "boom");
+      const newer = step(0, "FAILED", B("company"));
+      expect(runSpendStop(run("Step failed: " + B("company"), [newer, older]), "co")).toEqual(stop("company", "co"));
+      expect(runSpendStop(run("Step failed: " + B("company"), [older, newer]), "co")).toEqual(stop("company", "co"));
+    });
+
+    it("retried run: the old refusal row alone does not corroborate a new refusal of the same scope that wrote no row", () => {
+      const steps = [step(0, "FAILED", B("company")), step(0, "COMPLETED", null)];
+      expect(runSpendStop(run("Step failed: " + B("company"), steps), "co")).toBeNull();
+    });
+
+    it("hierarchical run: the manager failure (bare run error, stepIndex 0) decides, not a failed worker", () => {
+      const manager = step(0, "FAILED", B("company"));
+      const worker = step(3, "FAILED", "worker boom");
+      expect(runSpendStop(run(B("company"), [manager, worker]), "co")).toEqual(stop("company", "co"));
+      // Manager ended the run for another reason; a worker that hit a limit does not offer a raise.
+      const manager2 = step(0, "FAILED", "manager boom");
+      const worker2 = step(2, "FAILED", B("agent"));
+      expect(runSpendStop(run("manager boom", [manager2, worker2]), "co")).toBeNull();
+    });
+
+    it("mixed parallel group: any other failure means a raise alone does not fix the run -> null, in any position", () => {
+      const refused = step(1, "FAILED", B("company"));
+      const other = step(2, "FAILED", "boom");
+      for (const steps of [[other, refused], [refused, other]]) {
+        expect(runSpendStop(run("Step failed: " + B("company"), steps), "co")).toBeNull();
+        expect(runSpendStop(run("Step failed: boom", steps), "co")).toBeNull();
+      }
+    });
+
+    it("parallel member that threw and left its row RUNNING -> null", () => {
+      const steps = [step(1, "FAILED", B("company")), step(2, "RUNNING", null)];
+      expect(runSpendStop(run("Step failed: " + B("company"), steps), "co")).toBeNull();
+    });
+
+    it("older failed-then-completed step does not block a real refusal in a later step", () => {
+      const steps = [step(0, "FAILED", "boom"), step(0, "COMPLETED", null), step(1, "FAILED", B("company"))];
+      expect(runSpendStop(run("Step failed: " + B("company"), steps), "co")).toEqual(stop("company", "co"));
+    });
+
+    it("parallel group where every failed member hit the same limit -> SPEND_STOPPED", () => {
+      const steps = [step(0, "COMPLETED", null), step(1, "FAILED", B("company")), step(2, "FAILED", B("company"))];
+      expect(runSpendStop(run("Step failed: " + B("company"), steps), "co")).toEqual(stop("company", "co"));
+      // Two different limits: raising the company limit alone is not enough.
+      const mixed = [step(1, "FAILED", B("company")), step(2, "FAILED", B("project"))];
+      expect(runSpendStop(run("Step failed: " + B("company"), mixed), "co")).toBeNull();
+    });
+
+    it("hierarchical retry with a stale run error: the new manager row decides, old worker refusals do not", () => {
+      // Attempt 1: worker (stepIndex 3) and manager refused by the company limit. Attempt 2: new manager row ends on a
+      // handoff refusal that does not rewrite run.error.
+      const steps = [step(0, "FAILED", B("company")), step(3, "FAILED", B("company")), step(0, "FAILED", "Handoff refused")];
+      expect(runSpendStop(run(B("company"), steps), "co")).toBeNull();
+    });
+
+    it("hierarchical run: a bare run error needs the manager row, not a worker, to agree", () => {
+      const worker = step(2, "FAILED", B("company"));
+      const manager = step(0, "FAILED", "manager boom");
+      expect(runSpendStop(run(B("company"), [manager, worker]), "co")).toBeNull();
+      expect(runSpendStop(run(B("company"), [worker]), "co")).toBeNull();
+    });
+  });
+});

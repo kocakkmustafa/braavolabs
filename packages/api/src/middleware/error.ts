@@ -1,6 +1,7 @@
 import type { Request, Response, NextFunction } from "express";
 import { ZodError } from "zod";
 import { logger } from "../lib/logger";
+import { SPEND_STOPPED, SPEND_STOPPED_STATUS, spendStopScopeOfError } from "../modules/spend-cap/spend-stop";
 
 export class AppError extends Error {
   constructor(
@@ -58,6 +59,14 @@ export function errorHandler(
       details: err.details,
       ...(err.code ? { code: err.code } : {}),
     });
+    return;
+  }
+
+  // MAL-04 p: a call refused because a customer limit is reached carries a stable code and the scope,
+  // so a client can offer the raise-or-stop choice. Other spend refusals keep their old handling.
+  const spendScope = spendStopScopeOfError(err);
+  if (spendScope) {
+    res.status(SPEND_STOPPED_STATUS).json({ error: "Spend limit reached", code: SPEND_STOPPED, details: { scope: spendScope } });
     return;
   }
 

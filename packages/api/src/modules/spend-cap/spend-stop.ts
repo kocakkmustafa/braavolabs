@@ -1,0 +1,109 @@
+// MAL-04 p (BRA-234): structured "spend stopped" code on the wire, so a client
+// (the phone) can offer the raise-or-stop choice from a refused call instead of
+// parsing free text. Pure helpers, no I/O. Design: spend-stop.md.
+//
+// Only a refusal because a customer limit is reached is a spend stop. Every
+// other refusal (platform key off, unknown price, unbounded, loop, stopped,
+// unavailable ...) is not: raising a limit would not let that call through.
+import { scopes, type Scope } from "./reservation";
+
+export const SPEND_STOPPED = "SPEND_STOPPED" as const;
+/** Message prefix of lib/provider-reservation SpendBlocked (kept in sync by a test). */
+export const SPEND_BLOCKED_PREFIX = "Provider spend blocked: ";
+/** HTTP status of a spend stop that reaches the error handler. */
+export const SPEND_STOPPED_STATUS = 402;
+
+/** Scopes the phone can raise itself (PATCH /companies/:id/budget). */
+const PHONE_RAISABLE: ReadonlySet<Scope> = new Set<Scope>(["company"]);
+
+export type SpendStop = Readonly<{
+  code: typeof SPEND_STOPPED;
+  /** The limit that refused the call. */
+  scope: Scope;
+  /** Company whose limit the phone may offer to raise; null when the scope is not company. */
+  raiseCompanyId: string | null;
+}>;
+
+const isScope = (value: unknown): value is Scope =>
+  typeof value === "string" && (scopes as readonly string[]).includes(value);
+
+/** Limit scope of a SpendBlocked reason, or null when the refusal is not a limit stop. */
+export function spendStopScope(reason: unknown): Scope | null {
+  return isScope(reason) ? reason : null;
+}
+
+/**
+ * Limit scope of a thrown SpendBlocked: an Error with a scope `reason` and exactly the
+ * SpendBlocked message. Duck-typed, so the error handler imports no DB code.
+ */
+export function spendStopScopeOfError(err: unknown): Scope | null {
+  if (!(err instanceof Error)) return null;
+  const scope = spendStopScope((err as { reason?: unknown }).reason);
+  return scope && err.message === SPEND_BLOCKED_PREFIX + scope ? scope : null;
+}
+
+/** Limit scope of a stored step error: the exact SpendBlocked message, nothing else. */
+export function spendStopScopeOfStepError(error: unknown): Scope | null {
+  if (typeof error !== "string" || !error.startsWith(SPEND_BLOCKED_PREFIX)) return null;
+  return spendStopScope(error.slice(SPEND_BLOCKED_PREFIX.length));
+}
+
+type StepLike = { id?: string; status: string; error: string | null; stepIndex: number; createdAt?: Date | string | null };
+
+/** Run-level terminal error of a step run ("Step failed: <step error>") or a hierarchical run (bare). */
+const STEP_FAILED_PREFIX = "Step failed: ";
+
+/** Limit scope named by the run's own terminal error, or null. */
+export function spendStopScopeOfRunError(error: unknown): Scope | null {
+  if (typeof error !== "string") return null;
+  const bare = error.startsWith(STEP_FAILED_PREFIX) ? error.slice(STEP_FAILED_PREFIX.length) : error;
+  return spendStopScopeOfStepError(bare);
+}
+
+const time = (value: Date | string | null | undefined): number => {
+  const t = value instanceof Date ? value.getTime() : typeof value === "string" ? Date.parse(value) : Number.NaN;
+  return Number.isFinite(t) ? t : Number.NEGATIVE_INFINITY;
+};
+
+/** A retry adds a new row with the same stepIndex: keep only the newest row of each step (createdAt, then id). */
+function newestRows(steps: readonly StepLike[]): StepLike[] {
+  const newest = new Map<number, StepLike>();
+  for (const step of steps) {
+    const seen = newest.get(step.stepIndex);
+    const later = !seen || time(step.createdAt) > time(seen.createdAt) ||
+      (time(step.createdAt) === time(seen.createdAt) && String(step.id ?? "") > String(seen.id ?? ""));
+    if (later) newest.set(step.stepIndex, step);
+  }
+  return [...newest.values()];
+}
+
+/**
+ * Spend stop of a run. The run's own terminal error decides (sequential and parallel
+ * runs prefix the step error with "Step failed: ", hierarchical runs store the manager's
+ * error bare). It can be stale (a retry or a handoff refusal does not clear it), so a failed
+ * worker, an older attempt or another member of a parallel group never names the
+ * reason. It must also agree with the newest rows (one per stepIndex): in a step run
+ * every newest FAILED row is that refusal, in a hierarchical run the manager row
+ * (stepIndex 0) is. Anything else (other failure, no failed step, an old refusal
+ * that a retry replaced, a parallel group with another failure) returns null.
+ */
+export function runSpendStop(
+  run: { status: string; error?: string | null; steps: readonly StepLike[] },
+  companyId: string,
+): SpendStop | null {
+  if (run.status !== "FAILED" || typeof run.error !== "string") return null;
+  const scope = spendStopScopeOfRunError(run.error);
+  if (!scope) return null;
+  const newest = newestRows(run.steps);
+  const refused = (step: StepLike | undefined) => step?.status === "FAILED" && spendStopScopeOfStepError(step.error) === scope;
+  const failed = newest.filter(step => step.status === "FAILED");
+  const agrees = run.error.startsWith(STEP_FAILED_PREFIX)
+    // Step run: run.error names the first failed member of a parallel group, not the cause in time.
+    // Offer a raise only when every failed step was refused by this same limit (a raise alone fixes the run).
+    // A RUNNING row in a FAILED run is a member that threw before closing its row: its failure is unknown.
+    ? failed.length > 0 && failed.every(refused) && !newest.some(step => step.status === "RUNNING")
+    // Hierarchical run: the manager row (stepIndex 0) ended the run; failed workers do not count.
+    : refused(newest.find(step => step.stepIndex === 0));
+  if (!agrees) return null;
+  return { code: SPEND_STOPPED, scope, raiseCompanyId: PHONE_RAISABLE.has(scope) ? companyId : null };
+}

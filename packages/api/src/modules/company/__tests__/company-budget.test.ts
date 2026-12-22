@@ -6,7 +6,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 type Co = { id: string; tenantId: string; config: any; updatedAt: Date };
 const db = vi.hoisted(() => ({
-  companies: [] as any[], logs: [] as any[], where: [] as any[], raceOnce: false, alwaysConflict: false,
+  companies: [] as any[], logs: [] as any[], where: [] as any[], raceOnce: false, alwaysConflict: false, raceConfig: undefined as any,
   runs: [] as { cost: string | null }[],
 }));
 
@@ -23,7 +23,7 @@ vi.mock("../../../lib/db", () => ({
         const c = db.companies.find((x: Co) => x.id === a.where.id && x.tenantId === a.where.tenantId);
         if (!c) return { count: 0 };
         if (db.alwaysConflict) return { count: 0 };
-        if (db.raceOnce) { db.raceOnce = false; c.updatedAt = new Date(c.updatedAt.getTime() + 1); }
+        if (db.raceOnce) { db.raceOnce = false; c.updatedAt = new Date(c.updatedAt.getTime() + 1); if (db.raceConfig !== undefined) c.config = db.raceConfig; }
         if (a.where.updatedAt && a.where.updatedAt.getTime() !== c.updatedAt.getTime()) return { count: 0 };
         c.config = a.data.config;
         c.updatedAt = new Date(c.updatedAt.getTime() + 1);
@@ -83,7 +83,7 @@ async function call(h: any, id: string, body: unknown, tenantId = "t-1", role = 
 const status = (e: any) => e?.statusCode ?? e?.status;
 
 beforeEach(() => {
-  db.logs = []; db.where = []; db.raceOnce = false; db.alwaysConflict = false; db.runs = [];
+  db.logs = []; db.where = []; db.raceOnce = false; db.alwaysConflict = false; db.runs = []; db.raceConfig = undefined;
   db.companies = [
     { id: "co-1", tenantId: "t-1", config: { niche: "x", webhookSecret: "keep-me", kpi: { a: 1 } }, updatedAt: new Date(1000) },
     { id: "co-B", tenantId: "t-B", config: { monthlyBudgetUsd: 5 }, updatedAt: new Date(1000) },
@@ -227,5 +227,99 @@ describe("summary.budget", () => {
     const json = JSON.stringify(res.body);
     expect(json).not.toContain("sk-secret");
     expect(json).not.toMatch(/"cost"|"runs"|"config"/);
+  });
+});
+
+// MAL-04 p: compare-and-set on the old limit (expectedMonthlyBudgetUsd).
+describe("PATCH /:id/budget compare-and-set", () => {
+  const co = () => db.companies[0];
+  it("expected equals stored limit -> written, audited, ack echoes the new limit", async () => {
+    co().config.monthlyBudgetUsd = 10;
+    const { res, err } = await call(patch.h, "co-1", { monthlyBudgetUsd: 25, expectedMonthlyBudgetUsd: 10 });
+    expect(err).toBeUndefined();
+    expect(res.body).toEqual({ success: true, monthlyBudgetUsd: 25 });
+    expect(co().config.monthlyBudgetUsd).toBe(25);
+    expect(db.logs).toHaveLength(1);
+  });
+  it("expected equal by cents (10 vs 10.00 float residue) -> written", async () => {
+    co().config.monthlyBudgetUsd = 0.3;
+    const { err } = await call(patch.h, "co-1", { monthlyBudgetUsd: 1, expectedMonthlyBudgetUsd: 0.1 + 0.2 });
+    expect(err).toBeUndefined();
+    expect(co().config.monthlyBudgetUsd).toBe(1);
+  });
+  it("expected differs -> 409 BUDGET_CHANGED with the current limit, nothing written", async () => {
+    co().config.monthlyBudgetUsd = 12;
+    const { err } = await call(patch.h, "co-1", { monthlyBudgetUsd: 25, expectedMonthlyBudgetUsd: 10 });
+    expect(status(err)).toBe(409);
+    expect(err.code).toBe("BUDGET_CHANGED");
+    expect(err.details).toEqual({ monthlyBudgetUsd: 12, limitReadable: true });
+    expect(co().config.monthlyBudgetUsd).toBe(12);
+    expect(db.logs).toHaveLength(0);
+  });
+  it("expected null matches only an unset limit", async () => {
+    const ok = await call(patch.h, "co-1", { monthlyBudgetUsd: 5, expectedMonthlyBudgetUsd: null });
+    expect(ok.err).toBeUndefined();
+    expect(co().config.monthlyBudgetUsd).toBe(5);
+    const bad = await call(patch.h, "co-1", { monthlyBudgetUsd: 6, expectedMonthlyBudgetUsd: null });
+    expect(status(bad.err)).toBe(409);
+    expect(co().config.monthlyBudgetUsd).toBe(5);
+  });
+  it("stored null (POST /companies accepts it) means no limit: expected null matches, a number does not", async () => {
+    co().config.monthlyBudgetUsd = null;
+    const bad = await call(patch.h, "co-1", { monthlyBudgetUsd: 6, expectedMonthlyBudgetUsd: 0 });
+    expect(status(bad.err)).toBe(409);
+    expect(bad.err.details).toEqual({ monthlyBudgetUsd: null, limitReadable: true });
+    expect(co().config.monthlyBudgetUsd).toBeNull();
+    const ok = await call(patch.h, "co-1", { monthlyBudgetUsd: 6, expectedMonthlyBudgetUsd: null });
+    expect(ok.err).toBeUndefined();
+    expect(ok.res.body).toEqual({ success: true, monthlyBudgetUsd: 6 });
+    expect(co().config.monthlyBudgetUsd).toBe(6);
+    expect(db.logs).toHaveLength(1);
+  });
+  it("expected number but no limit set -> 409", async () => {
+    const { err } = await call(patch.h, "co-1", { monthlyBudgetUsd: 6, expectedMonthlyBudgetUsd: 0 });
+    expect(status(err)).toBe(409);
+    expect(err.details).toEqual({ monthlyBudgetUsd: null, limitReadable: true });
+    expect(co().config.monthlyBudgetUsd).toBeUndefined();
+  });
+  it.each([null, 5, "5"])("malformed stored limit never matches (expected %s) -> 409", async (expected) => {
+    co().config.monthlyBudgetUsd = "5";
+    const { err } = await call(patch.h, "co-1", { monthlyBudgetUsd: 6, expectedMonthlyBudgetUsd: expected });
+    expect(status(err)).toBe(typeof expected === "string" ? 400 : 409);
+    expect(co().config.monthlyBudgetUsd).toBe("5");
+    if (typeof expected !== "string") expect(err.details).toEqual({ monthlyBudgetUsd: null, limitReadable: false });
+    expect(db.logs).toHaveLength(0);
+  });
+  it.each([-1, 1.001, "x", Number.NaN, 2_000_000])("invalid expected %s -> 400, nothing written", async (expected) => {
+    co().config.monthlyBudgetUsd = 10;
+    const { err } = await call(patch.h, "co-1", { monthlyBudgetUsd: 20, expectedMonthlyBudgetUsd: expected });
+    expect(status(err)).toBe(400);
+    expect(String(err.message)).toContain("expectedMonthlyBudgetUsd");
+    expect(co().config.monthlyBudgetUsd).toBe(10);
+  });
+  it("limit changed by a concurrent writer between read and write -> retry re-reads, 409, the other write stands", async () => {
+    co().config.monthlyBudgetUsd = 10;
+    db.raceOnce = true;
+    db.raceConfig = { ...co().config, monthlyBudgetUsd: 15 };
+    const { err } = await call(patch.h, "co-1", { monthlyBudgetUsd: 25, expectedMonthlyBudgetUsd: 10 });
+    expect(status(err)).toBe(409);
+    expect(err.code).toBe("BUDGET_CHANGED");
+    expect(err.details).toEqual({ monthlyBudgetUsd: 15, limitReadable: true });
+    expect(co().config.monthlyBudgetUsd).toBe(15);
+    expect(db.logs).toHaveLength(0);
+  });
+  it("concurrent write of another config key keeps the limit -> retry succeeds", async () => {
+    co().config.monthlyBudgetUsd = 10;
+    db.raceOnce = true;
+    db.raceConfig = { ...co().config, niche: "y" };
+    const { err } = await call(patch.h, "co-1", { monthlyBudgetUsd: 25, expectedMonthlyBudgetUsd: 10 });
+    expect(err).toBeUndefined();
+    expect(co().config).toEqual(expect.objectContaining({ niche: "y", monthlyBudgetUsd: 25 }));
+  });
+  it("MEMBER with a matching expected is still 403", async () => {
+    co().config.monthlyBudgetUsd = 10;
+    const { res } = await call(patch.h, "co-1", { monthlyBudgetUsd: 25, expectedMonthlyBudgetUsd: 10 }, "t-1", "MEMBER");
+    expect(res.statusCode).toBe(403);
+    expect(co().config.monthlyBudgetUsd).toBe(10);
   });
 });
