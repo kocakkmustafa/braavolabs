@@ -115,6 +115,12 @@ async function runApprovalExpiryImpl(): Promise<void> {
         const done = await runWithTenant(tenantId, () => expireOne(approval, tenantId, due, now));
         if (done) {
           rejected += 1;
+          // The run its copy on the phone waits on ends with the question. Never throws.
+          if (isPermissionQuestion(approval)) {
+            const { permissionQuestion, withdrawPhoneQuestion } = await import("./site-permission-request");
+            const question = permissionQuestion(approval);
+            if (question && question !== "invalid") await runWithTenant(tenantId, () => withdrawPhoneQuestion(question));
+          }
           if (expiryNotificationsEnabled()) notices.push({ tenantId, id: approval.id });
           // Escape denial commits before resume and has a separate audit transaction.
           // Preserve its failure signal without dropping the already committed notice.

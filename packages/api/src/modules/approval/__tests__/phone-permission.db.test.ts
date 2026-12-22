@@ -344,6 +344,20 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       expect(await read(late2.decisionId)).toMatchObject({ status: "REJECTED", decidedBy: null });
       expect((await runState()).status).toBe("WAITING_APPROVAL");
       expect(await answered(late2.decisionId)).toBe("refused");
+      // Signed, but never copied and nobody claims: the run the phone's copy waits on is closed with the question.
+      await db.run.update({ where: { id: runId }, data: running as never });
+      const anchorOf = async (id: string) => (await db.run.findFirstOrThrow({ where: { approvals: { some: { id } } } })).status;
+      const left = (await sp("/request", onPhone, pair.ownerHandle)).body.asked;
+      vi.stubEnv("EXECUTOR_CONTRACT", "false");
+      expect(await decide(left.phoneApprovalId, "APPROVED")).toBe(200);
+      vi.stubEnv("EXECUTOR_CONTRACT", "true");
+      // As after a server that stopped between the signature and the copy.
+      await db.run.updateMany({ where: { tenantId, approvals: { some: { id: left.phoneApprovalId } } },
+        data: { status: "WAITING_APPROVAL", state: "NEEDS_APPROVAL", completedAt: null } });
+      await db.approval.update({ where: { id: left.decisionId }, data: { expiresAt: new Date(Date.now() - 1000) } });
+      await runApprovalExpiry();
+      expect(await read(left.decisionId)).toMatchObject({ status: "REJECTED" });
+      expect(await anchorOf(left.phoneApprovalId)).toBe("CANCELLED");
       // An open question does not hold a run whose own gate is approved; another open gate does.
       const { hasOpenApproval } = await import("../exact-action");
       const { driveApprovedRun } = await import("../router");
@@ -368,7 +382,6 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       expect(await answered(open.decisionId)).toBe("claimed");
 
       // A new question replaces the open one, also the copy on the phone, and closes the run that one waited on.
-      const anchorOf = async (id: string) => (await db.run.findFirstOrThrow({ where: { approvals: { some: { id } } } })).status;
       const old = (await sp("/request", onPhone, pair.ownerHandle)).body.asked;
       expect(await anchorOf(old.phoneApprovalId)).toBe("WAITING_APPROVAL");
       const newer = (await sp("/request", onPhone, pair.ownerHandle)).body.asked;
@@ -377,6 +390,25 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       // Refused on the web: the phone is not waited for any more.
       expect(await onComputer(newer, "REJECTED", null)).toBe(200);
       expect(await anchorOf(newer.phoneApprovalId)).toBe("CANCELLED");
+      // Asked several times at once: one question stays open, and at most one phone copy still waits.
+      const openNow = () => db.approval.count({ where: { tenantId, runId, type: "INPUT", status: "PENDING" } });
+      const waiting = () => db.run.count({ where: { tenantId, id: { startsWith: "pex_" }, status: "WAITING_APPROVAL" } });
+      const waitingBefore = await waiting();
+      await Promise.all([1, 2, 3].map(() => sp("/request", onDesktop)));
+      expect(await openNow()).toBe(1);
+      const together = await Promise.all([1, 2, 3].map(() => sp("/request", onPhone, pair.ownerHandle)));
+      expect(together.map(r => r.status)).toEqual([200, 200, 200]);
+      expect(await openNow()).toBeLessThanOrEqual(1);
+      expect(await waiting() - waitingBefore).toBe(await openNow());
+      // A stop at the same moment as a new question: neither fails.
+      const stop = () => inApp(async tx => {
+        await tx.approval.updateMany({ where: { tenantId, runId, status: "PENDING" }, data: { status: "REJECTED" } });
+        await tx.run.updateMany({ where: { id: runId, tenantId }, data: { status: "RUNNING" } });
+      });
+      for (let i = 0; i < 5; i++) {
+        const [, again2] = await Promise.all([stop(), sp("/request", onDesktop)]);
+        expect(again2.status).toBe(200);
+      }
       // A site the phone would not show is not asked there.
       expect((await sp("/request", { ...onPhone, origin: "https://my_app.example.com" }, pair.ownerHandle)).body).toEqual({ asked: null });
 
@@ -396,5 +428,5 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       vi.unstubAllEnvs();
     }
   },
-  120000,
+  240000,
 );

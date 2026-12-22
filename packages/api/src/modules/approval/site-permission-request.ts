@@ -90,6 +90,12 @@ export async function askSitePermission(req: Request, actor: Actor, input: z.inf
   const { tenantId, userId } = actor;
   const { runId, companyId, agentId } = context;
   const asked = await tenantTx(async tx => {
+    // Two questions of one person for one run come one after the other, so the later one sees the earlier.
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('site-question'), hashtext(${`${tenantId}:${userId}:${runId}`}))`;
+    const open = { tenantId, runId, type: "INPUT" as const, status: "PENDING" as const,
+      metadata: { path: [PERMISSION_QUESTION, "authority", "userId"], equals: userId } };
+    // The open question before the run, as in stop and claim. Changes nothing yet.
+    await tx.approval.updateMany({ where: open, data: { tenantId } });
     // Lock order of every check: authority rows, then the tenant epoch.
     const authorizationRevision = await observePermissionRole(tx, { ...actor, ...context });
     if (!authorizationRevision) return null;
@@ -106,8 +112,7 @@ export async function askSitePermission(req: Request, actor: Actor, input: z.inf
     const now = await grantClockIn(tx);
     // One open question per person and run: a new one replaces it, so a client that
     // was restarted and lost its question can ask again.
-    const replaced = await tx.approval.findMany({ where: { tenantId, runId, type: "INPUT", status: "PENDING",
-      metadata: { path: [PERMISSION_QUESTION, "authority", "userId"], equals: userId } }, select: { id: true, type: true, metadata: true } });
+    const replaced = await tx.approval.findMany({ where: open, select: { id: true, type: true, metadata: true } });
     if (replaced.length) await tx.approval.updateMany({ where: { tenantId, runId, id: { in: replaced.map(q => q.id) }, status: "PENDING" },
       data: { status: "REJECTED", decidedAt: now } });
     const ttl = phone ? PHONE_QUESTION_TTL_MS : QUESTION_TTL_MS;
@@ -143,7 +148,9 @@ export async function askSitePermission(req: Request, actor: Actor, input: z.inf
         relaySessionId: phone.relaySessionId, localActionId: randomUUID() }) });
     if (phoneApprovalId) {
       // Kept so that a copy that was lost after the signature can be repeated at claim.
-      const kept = await tenantTx(tx => tx.approval.updateMany({ where: { id: row.id, tenantId, runId }, data: { metadata: {
+      // Replaced or stopped while it was being sent: withdrawn below. The phone may have allowed it already.
+      const kept = await tenantTx(tx => tx.approval.updateMany({ where: { id: row.id, tenantId, runId,
+        status: { in: ["PENDING", "APPROVED"] } }, data: { metadata: {
         toolName: "browser.read", [PERMISSION_QUESTION]: { authority, choice, phoneApprovalId } } } }));
       if (kept.count === 1) return { ...out, phoneApprovalId };
     }
@@ -162,7 +169,8 @@ export async function askSitePermission(req: Request, actor: Actor, input: z.inf
 
 async function closeAnchor(actor: Actor, runId: string) {
   const { closeGrantAnchor } = await import("../run/execution-grant-request");
-  await closeGrantAnchor(actor, runId).catch(() => logger.warn({ runId }, "phone permission anchor not closed"));
+  // Once more: the signature and a waiting claim can close it at the same moment.
+  await closeGrantAnchor(actor, runId).catch(() => closeGrantAnchor(actor, runId)).catch(() => logger.warn({ runId }, "phone permission anchor not closed"));
 }
 
 /**
