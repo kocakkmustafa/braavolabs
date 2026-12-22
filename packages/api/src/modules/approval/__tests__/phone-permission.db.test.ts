@@ -358,7 +358,8 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       await db.approval.update({ where: { id: left.decisionId }, data: { expiresAt: new Date(Date.now() - 1000) } });
       await runApprovalExpiry();
       expect(await read(left.decisionId)).toMatchObject({ status: "REJECTED" });
-      expect(await anchorOf(left.phoneApprovalId)).toBe("CANCELLED");
+      // The sweep spans all tenants: one of another test file may have taken the question and close its run a moment later.
+      await expect.poll(() => anchorOf(left.phoneApprovalId), { timeout: 10_000 }).toBe("CANCELLED");
       // An open question does not hold a run whose own gate is approved; another open gate does.
       const { hasOpenApproval } = await import("../exact-action");
       const { driveApprovedRun } = await import("../router");
