@@ -66,6 +66,8 @@ describe("run provenance rules", () => {
     const s = runProvenance(f, at(13));
     expect(s.job.createdBy).toBeNull();
     expect(s.review.reviewerSetUpAgents).toBe(true);
+    f.reviewerSetUpAgents = null;
+    expect(runProvenance(f, at(13)).review.reviewerSetUpAgents).toBeNull();
   });
 
   it("accepts a start from a plan card and the platform's own bookkeeping after the approval", () => {
@@ -74,6 +76,22 @@ describe("run provenance rules", () => {
     event("run.model.observed", "system", 12)(f);
     event("run.explain", REVIEWER, 12)(f);
     expect(runProvenance(f, at(13)).review.startedBy).toBe(OWNER);
+  });
+
+  it("lets both talk about a finished run, but not to its agent", () => {
+    const f = facts();
+    f.events.push({ id: "act-8", action: "run.chat.send", actor: REVIEWER, createdAt: at(10), queued: false });
+    f.events.push({ id: "act-9", action: "run.chat.send", actor: OWNER, createdAt: at(12), queued: false });
+    event("run.chat.edit", OWNER, 12)(f);
+    expect(runProvenance(f, at(13))).toEqual(JSON.parse(vector.statement));
+    f.events[3]!.queued = true;
+    expect(() => runProvenance(f, at(13))).toThrow(expect.objectContaining({ code: "reviewer_took_part" }));
+  });
+
+  it("names the person who imported the job as its creator", () => {
+    const f = facts();
+    f.jobEvents = [{ action: "automation.imported", actor: OTHER }];
+    expect(runProvenance(f, at(13)).job.createdBy).toBe(OTHER);
   });
 
   it("lets the reviewer give an ordered-review verdict", () => {
@@ -117,6 +135,8 @@ describe("run provenance rules", () => {
     ["a reviewer who did something this code does not know", "reviewer_took_part", event("run.new-thing", REVIEWER, 9)],
     ["a reviewer who answered the agent", "reviewer_took_part", (f) => { f.run.approvals[0]!.type = "INPUT"; }],
     ["a reviewer who created the job", "reviewer_edited_job", (f) => { f.jobEvents[0]!.actor = REVIEWER; }],
+    ["a reviewer who imported the job", "reviewer_edited_job", (f) => { f.jobEvents = [{ action: "automation.imported", actor: REVIEWER }]; }],
+    ["a reviewer who paused the run", "reviewer_took_part", event("run.pause", REVIEWER, 9)],
     ["a reviewer who edited the job", "reviewer_edited_job", (f) => { f.jobEvents.push({ action: "pipeline.update", actor: REVIEWER }); }],
     ["a rerun after the approval, by the platform too", "changed_after_review", event("run_step.rerun", "system", 12)],
     ["an unknown event by a person after the approval", "changed_after_review", event("run.new-thing", OWNER, 12)],

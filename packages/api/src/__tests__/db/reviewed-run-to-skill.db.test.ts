@@ -3,7 +3,7 @@
  * PLAYBOOK_CAPTURE), on real PostgreSQL and Redis: a job is created and started over the API, the REAL runner carries it
  * out and writes the receipt, a second person approves the delivery, the owner saves the playbook, and the platform signs.
  *
- * Only the ends are synthetic: the queue hands its job to the runner in this process, the agent loop is scripted (no
+ * Synthetic: users and workspace are seeded, push, handoff and rate limits are stubbed, the queue hands its job to the runner in this process, the agent loop is scripted (no
  * model is called) but its tool call goes through the real tool executor, and the signing key is made here.
  * It also reads every address that `braavo skills from-run` reads; the CLI's own test holds the other half.
  */
@@ -45,6 +45,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("a run started over the API
 
   const { runRouter } = await import("../../modules/run/router");
   const { pipelineRouter } = await import("../../modules/pipeline/router");
+  const { companyRouter } = await import("../../modules/company/router");
   const { templatesRouter } = await import("../../modules/templates/templates.router");
   const { errorHandler } = await import("../../middleware/error");
   const { executeTool } = await import("../../modules/agent/tool-executor");
@@ -58,6 +59,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("a run started over the API
   app.use(express.json());
   app.use("/api/v1/runs", runRouter);
   app.use("/api/v1/pipelines", pipelineRouter);
+  app.use("/api/v1/companies", companyRouter);
   app.use("/api/v1/marketplace/templates", templatesRouter);
   app.use(errorHandler);
   const server = app.listen(0, "127.0.0.1");
@@ -72,7 +74,6 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("a run started over the API
       await db.user.create({ data: { id, tenantId, email: `${id}@example.invalid`, role: "ADMIN" } });
       await db.companyMember.create({ data: { userId: id, tenantId, companyId } });
     }
-    const agent = await db.agent.create({ data: { companyId, name: "Clerk", role: "clerk", systemPrompt: "synthetic", tools: ["crm_search_contacts"], autonomy: "AUTONOMOUS" } });
     const token = (userId: string) => jwt.sign({ userId, tenantId, role: "ADMIN" }, jwtKey);
     const call = async (actor: string, method: string, path: string, body?: unknown) => {
       const r = await http(url + path, {
@@ -87,7 +88,10 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("a run started over the API
       return { finalContent: "Two contacts need a call.", turns: [], totalInputTokens: 10, totalOutputTokens: 5, totalCostUsd: 0, totalToolCalls: 1 };
     });
 
-    // 1. The owner creates the job and starts it.
+    // 1. The owner creates the agent and the job, and starts it.
+    const agent = await call(owner, "POST", `/companies/${companyId}/agents`, { name: "Clerk", role: "clerk", systemPrompt: "synthetic", tools: ["crm_search_contacts"] });
+    expect(agent.status, JSON.stringify(agent.body)).toBe(201);
+    await db.agent.update({ where: { id: agent.body.id }, data: { autonomy: "AUTONOMOUS" } });
     const job = await call(owner, "POST", "/pipelines", {
       companyId, name: "Weekly contacts", trigger: "MANUAL",
       steps: [{ name: "Find contacts", agentRole: "clerk", order: 0, config: { prompt: "List the contacts that need a call." } }],
@@ -99,7 +103,8 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("a run started over the API
     const runId = queued!.runId;
 
     // 2. Too early for everything that follows.
-    expect((await call(owner, "POST", "/marketplace/templates/playbooks/from-run", { runId })).status).toBeGreaterThanOrEqual(400);
+    const early = (await call(owner, "POST", "/marketplace/templates/playbooks/from-run", { runId })).status;
+    expect([400, 409]).toContain(early);
 
     // 3. The runner carries it out and writes the receipt.
     await runWithoutTenant("test", () => h.processor!({ id: "synthetic", data: queued, attemptsMade: 0, attemptsStarted: 1 }));
@@ -139,12 +144,11 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("a run started over the API
     expect((await call(owner, "GET", `/pipelines/${book}`)).body.config.playbook.sourceRunId).toBe(runId);
 
     // 7. The same run after somebody touched it again: no signature any more.
-    await db.activityLog.create({ data: { tenantId, actor: owner, action: "run.chat.send", resource: "run", resourceId: runId } });
+    await db.activityLog.create({ data: { tenantId, actor: owner, action: "run.retry", resource: "run", resourceId: runId } });
     expect(await call(owner, "GET", `/marketplace/templates/playbooks/${book}/provenance`)).toMatchObject({ status: 409, body: { code: "changed_after_review" } });
     // Every signature is on record with the hash of its text.
     const records = await db.activityLog.findMany({ where: { tenantId, action: "playbook.provenance_signed" }, select: { details: true } });
     expect(records).toEqual([{ details: { runId, statementSha256: createHash("sha256").update(signed.body.statement).digest("hex") } }]);
-    void agent;
   } finally {
     server.close();
     await dropTenants(db, tenants);

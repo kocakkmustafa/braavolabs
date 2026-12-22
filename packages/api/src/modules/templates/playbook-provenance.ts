@@ -55,7 +55,11 @@ const REFUSALS = {
 export type ProvenanceRefusal = keyof typeof REFUSALS;
 const refuse = (code: ProvenanceRefusal): never => { throw new AppError(409, REFUSALS[code], undefined, code); };
 
-export interface ProvenanceEvent { id: string; action: string; actor: string; createdAt: Date }
+export interface ProvenanceEvent {
+  id: string; action: string; actor: string; createdAt: Date;
+  /** Only for `run.chat.send`: false when the message was written to a run that no longer listens. */
+  queued?: boolean;
+}
 
 /** Everything the rules look at, already read. */
 export interface ProvenanceFacts {
@@ -70,10 +74,10 @@ export interface ProvenanceFacts {
   captures: ReadonlyArray<{ actor: string; details: unknown }>;
   /** Activity of the run, its steps and its approvals; raw action names. */
   events: readonly ProvenanceEvent[];
-  /** Activity of the job (the pipeline that ran) that creates or edits it, oldest first. */
+  /** Activity of the job (the pipeline that ran) that may create or edit it, oldest first: all but JOB_HARMLESS. */
   jobEvents: ReadonlyArray<{ action: string; actor: string }>;
-  /** The reviewer changed an agent that worked in the run, at any time. Said in the statement, not refused. */
-  reviewerSetUpAgents: boolean;
+  /** The reviewer changed an agent that worked in the run, at any time; null when no record says who made one of them. Said, not refused. */
+  reviewerSetUpAgents: boolean | null;
   pack: EvidencePack | null;
   /** Names of the tools with a completed call, in the order of the run. */
   tools: readonly string[];
@@ -83,7 +87,7 @@ export interface RunProvenance {
   contract: typeof RUN_PROVENANCE_CONTRACT;
   issuedAt: string;
   run: { id: string; completedAt: string | null; commits: string[] };
-  review: { reviewer: string; reviewedAt: string; startedBy: string; activityId: string; reviewerSetUpAgents: boolean };
+  review: { reviewer: string; reviewedAt: string; startedBy: string; activityId: string; reviewerSetUpAgents: boolean | null };
   /** `createdBy` is null when no record says who created the job (for example a template install). */
   job: { id: string; createdBy: string | null };
   playbook: { id: string; capturedBy: string; capturedAt: string; definitionDigest: string; agentsDigest: string };
@@ -103,11 +107,20 @@ const REVIEWER_MAY = new Set([
 ]);
 /** Events that change the run even when the platform itself writes them. */
 const CHANGES = new Set([
-  ...STARTS, "run.execute", "run.steer", "run.chat.send", "run.chat.edit", "run.resume", "run.retry", "run.stop", "run.owner.assign",
+  ...STARTS, "run.execute", "run.pause", "run.steer", "run.chat.send", "run.resume", "run.retry", "run.stop", "run.owner.assign",
   "run.handoff_claimed", "run.pending_requeued", "run_step.rerun", "run_step.rollback", "run_step.complete",
 ]);
-const JOB_CREATED = ["pipeline.create", "pipeline.created_from_nl"];
-const JOB_EDITED = ["pipeline.update", "pipeline.revision", "pipeline.revision.restore"];
+/** Words beside the run: an edit changes the transcript only (run/chat.ts), and no agent gets a message that was not queued. */
+const onlyTalk = (e: ProvenanceEvent) => e.action === "run.chat.edit" || (e.action === "run.chat.send" && e.queued === false);
+const JOB_CREATED = ["pipeline.create", "pipeline.created_from_nl", "automation.imported", "webhook.template.install", "playbook.capture"];
+/** Rows of a job that change neither its steps nor its input. Every other action counts as an edit, also one added later. */
+const JOB_HARMLESS = [
+  "pipeline.schedule.pause", "pipeline.schedule.resume", "pipeline.schedule.skip", "pipeline.schedule.policy",
+  "pipeline.digest.update", "pipeline.budget.update", "license.download", "playbook.provenance_signed",
+];
+const AGENT_CREATED = ["agent.create", "agent.compose"];
+/** The same for an agent: reading its versions, its budget and the emergency stop are not setting it up. */
+const AGENT_HARMLESS = ["agent_version.list", "agent_version.diff", "agent.budget.update", "governance.agent_lock", "governance.agent_unlock"];
 
 /** The rules. Pure: the same facts and time give the same statement. Throws 409 with a code from REFUSALS. */
 export function runProvenance(f: ProvenanceFacts, now: Date): RunProvenance {
@@ -131,16 +144,17 @@ export function runProvenance(f: ProvenanceFacts, now: Date): RunProvenance {
   if (!owner || !reviewer || !reviewedAt) return refuse("not_reviewed");
   if (reviewer === owner) refuse("self_review");
   // The owner can be reassigned, so the owner field alone does not say who started the run.
-  const starts = f.events.filter((e) => STARTS.has(e.action));
-  if (starts.length !== 1 || starts[0]!.actor !== owner || f.events.some((e) => e.action === "run.owner.assign")) refuse("start_unproven");
-  const approvals = f.events.filter((e) => e.action === "run.delivery.approve");
+  const events = f.events.filter((e) => !onlyTalk(e));
+  const starts = events.filter((e) => STARTS.has(e.action));
+  if (starts.length !== 1 || starts[0]!.actor !== owner || events.some((e) => e.action === "run.owner.assign")) refuse("start_unproven");
+  const approvals = events.filter((e) => e.action === "run.delivery.approve");
   const approval = approvals[0];
   if (!approval || approvals.length !== 1 || approval.actor !== reviewer) return refuse("review_unproven");
   // A spend approval is a yes or no. The other types answer the agent, change its model or let it act: that is work on the run.
-  if (f.events.some((e) => e.actor === reviewer && !REVIEWER_MAY.has(e.action)) ||
+  if (events.some((e) => e.actor === reviewer && !REVIEWER_MAY.has(e.action)) ||
       run.approvals.some((a) => a.decidedBy === reviewer && a.type !== "SPEND")) refuse("reviewer_took_part");
   if (f.jobEvents.some((e) => e.actor === reviewer)) refuse("reviewer_edited_job");
-  if (f.events.some((e) => e !== approval && e.createdAt >= approval.createdAt &&
+  if (events.some((e) => e !== approval && e.createdAt >= approval.createdAt &&
       (CHANGES.has(e.action) || (e.actor !== "system" && !HARMLESS.has(e.action))))) refuse("changed_after_review");
   if (Date.parse(marker.capturedAt) < reviewedAt.getTime()) refuse("captured_before_review");
 
@@ -199,16 +213,18 @@ async function readFacts(actor: { tenantId: string; userId: string }, playbookId
       where: { tenantId, action: "playbook.capture", resource: "pipeline", resourceId: playbook.id },
       select: { actor: true, details: true }, take: 2,
     });
-    const events = await tx.activityLog.findMany({
+    const rows = await tx.activityLog.findMany({
       where: { tenantId, OR: [
         { resource: "run", resourceId: run.id },
         { resource: "run_step", resourceId: { in: run.steps.map((s) => s.id) } },
         { resource: "approval", resourceId: { in: run.approvals.map((a) => a.id) } },
       ] },
-      select: { id: true, action: true, actor: true, createdAt: true }, take: MAX_EVENTS + 1,
+      select: { id: true, action: true, actor: true, createdAt: true, details: true }, take: MAX_EVENTS + 1,
     });
+    const events = rows.map(({ details, ...e }): ProvenanceEvent =>
+      (e.action === "run.chat.send" ? { ...e, queued: (details as { queued?: unknown } | null)?.queued !== false } : e));
     const jobEvents = await tx.activityLog.findMany({
-      where: { tenantId, resource: "pipeline", resourceId: run.pipelineId, action: { in: [...JOB_CREATED, ...JOB_EDITED] } },
+      where: { tenantId, resource: "pipeline", resourceId: run.pipelineId, action: { notIn: JOB_HARMLESS } },
       orderBy: [{ createdAt: "asc" }, { id: "asc" }], select: { action: true, actor: true }, take: MAX_EVENTS + 1,
     });
     const calls = await tx.toolCall.findMany({
@@ -217,17 +233,19 @@ async function readFacts(actor: { tenantId: string; userId: string }, playbookId
     });
     if (events.length > MAX_EVENTS || jobEvents.length > MAX_EVENTS || calls.length > MAX_TOOLS) refuse("too_large");
     const agentIds = [...new Set([...run.steps.map((s) => s.agentId), playbook.managerAgentId].filter((x): x is string => !!x))];
-    const agentEdit = run.deliveryApprovedById && agentIds.length ? await tx.activityLog.findFirst({
-      where: {
-        tenantId, actor: run.deliveryApprovedById, resource: "agent", resourceId: { in: agentIds },
-        action: { in: ["agent.create", "agent.compose", "agent.update", "agent.nl-edit.apply", "agent_version.rollback"] },
-      },
-      select: { id: true },
-    }) : null;
+    const ofAgents = { tenantId, resource: "agent", resourceId: { in: agentIds } };
+    const agentEdit = run.deliveryApprovedById && await tx.activityLog.findFirst({
+      where: { ...ofAgents, actor: run.deliveryApprovedById, action: { notIn: AGENT_HARMLESS } }, select: { id: true },
+    });
+    // Imports, templates and the company builder make agents without a row that names the person.
+    const made = await tx.activityLog.findMany({
+      where: { ...ofAgents, action: { in: AGENT_CREATED } }, distinct: ["resourceId"], select: { resourceId: true },
+    });
+    const allKnown = made.length === agentIds.length && run.steps.every((s) => s.agentId);
     const evidence = await loadEvidencePack(tx, run.id, tenantId);
     return {
       run, playbook: { id: playbook.id, marker, digest: definitionDigest(playbook) }, captures, events, jobEvents,
-      reviewerSetUpAgents: !!agentEdit, pack: evidence?.pack ?? null, tools: calls.map((c) => c.toolName),
+      reviewerSetUpAgents: agentEdit ? true : allKnown ? false : null, pack: evidence?.pack ?? null, tools: calls.map((c) => c.toolName),
     };
   }, { isolationLevel: "RepeatableRead" });
 }

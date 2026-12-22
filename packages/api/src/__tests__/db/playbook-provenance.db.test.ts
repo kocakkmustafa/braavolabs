@@ -68,6 +68,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("signs the provenance of an
       db.activityLog.create({ data: { tenantId, actor, action, resource, resourceId } });
 
     const agent = await db.agent.create({ data: { companyId, name: "Writer", role: "writer", systemPrompt: "synthetic", tools: ["web_search"] } });
+    await log(author, "agent.create", "agent", agent.id);
     const steps = [{ name: "Draft", order: 0, agentRole: "writer" }];
     /** One job, one finished run of it, approved and captured over the API. */
     const make = async (o: { creator?: string; approver?: string; before?: (runId: string) => Promise<unknown> } = {}) => {
@@ -134,6 +135,22 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("signs the provenance of an
     const refused = async (book: string, code: string) => expect(await provenance(book)).toMatchObject({ status: 409, body: { code } });
     await refused((await make({ before: (run) => log(reviewer, "run.steer", "run", run) })).book, "reviewer_took_part");
     await refused((await make({ creator: reviewer })).book, "reviewer_edited_job");
+    // Any action on the job counts unless it is known to be harmless.
+    const touched = await make({ creator: author });
+    await log(reviewer, "pipeline.schedule.pause", "pipeline", touched.job);
+    expect((await provenance(touched.book)).status).toBe(200);
+    await log(reviewer, "webhook.template.install", "pipeline", touched.job);
+    await refused(touched.book, "reviewer_edited_job");
+    // The real routes: a question about the finished run is no work on it, and a pause is on record.
+    const talk = async (run: string, actor: string) => expect((await call("POST", `/runs/${run}/chat`, actor, { content: "Where is the source?" })).status).toBeLessThan(300);
+    const asked = await make({ creator: author, before: (run) => talk(run, reviewer) });
+    await talk(asked.run, owner);
+    expect((await provenance(asked.book)).status).toBe(200);
+    const seen = (await call("GET", `/runs/${asked.run}/activity`, owner)).body.items as Array<{ action: string; queued?: boolean }>;
+    expect(seen.filter((e) => e.action === "run.chat.send").map((e) => e.queued)).toEqual([false, false]);
+    const live = await db.run.create({ data: { pipelineId: good.job, tenantId, workspaceId: companyId, status: "RUNNING", trigger: "manual", ownerUserId: owner } });
+    expect((await call("POST", `/runs/${live.id}/pause`, reviewer)).status).toBe(200);
+    expect(await db.activityLog.count({ where: { tenantId, action: "run.pause", resourceId: live.id, actor: reviewer } })).toBe(1);
     await refused((await make({ before: (run) => log(owner, "run.owner.assign", "run", run) })).book, "start_unproven");
     const rerun = await make();
     await log(owner, "run_step.rerun", "run_step", rerun.step);
@@ -151,7 +168,12 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("signs the provenance of an
 
     // A reviewer who set up the agent: said, not refused.
     const unknownCreator = await make();
-    await log(reviewer, "agent.update", "agent", agent.id);
+    const setUp = async () => JSON.parse((await provenance(unknownCreator.book)).body.statement).review.reviewerSetUpAgents;
+    await log(reviewer, "agent_version.list", "agent", agent.id);
+    expect(await setUp()).toBe(false);
+    await db.activityLog.deleteMany({ where: { tenantId, action: "agent.create" } });
+    expect(await setUp()).toBeNull(); // nobody is on record as the one who made the agent
+    await log(reviewer, "ab_test.promote_winner", "agent", agent.id);
     const told = await provenance(unknownCreator.book);
     expect(told.status).toBe(200);
     expect(JSON.parse(told.body.statement)).toMatchObject({ job: { createdBy: null }, review: { reviewerSetUpAgents: true } });

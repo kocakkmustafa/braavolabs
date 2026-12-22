@@ -34,10 +34,12 @@ export const ACTION_LABELS: Readonly<Record<string, string>> = {
   "run.delivery.approve": "Delivery approved",
   "run.explain": "Failure explained",
   "run.stop": "Run stopped",
+  "run.pause": "Run paused",
   "run.resume": "Run resumed",
   "run.retry": "Run retried",
   "run.steer": "Steering message sent",
   "run.chat.send": "Chat message sent",
+  "run.chat.edit": "Chat message edited",
   "run.handoff_requested": "Handoff requested",
   "run.handoff_created": "Handoff created",
   "run.handoff_claimed": "Handoff claimed",
@@ -105,7 +107,8 @@ export function safeActor(actor: unknown): string | undefined {
   return actor;
 }
 
-export interface ActivityItem { id: string; action: string; at: string; actor?: string; summary: string }
+/** queued: only on `run.chat.send`; false when no agent gets the message because the run no longer listens. */
+export interface ActivityItem { id: string; action: string; at: string; actor?: string; summary: string; queued?: boolean }
 /** truncated: koşunun adım/onay sayısı ACTIVITY_MAX_LINKED_IDS'i aştı; bazı olaylar listelenmedi. */
 export interface ActivityPage { items: ActivityItem[]; nextCursor: string | null; truncated: boolean }
 
@@ -119,6 +122,7 @@ export function toActivityItem(r: ActivityRow): ActivityItem {
     at: r.createdAt.toISOString(),
     ...(actor ? { actor } : {}),
     summary: summarize(r.action, r.details),
+    ...(r.action === "run.chat.send" ? { queued: (r.details as { queued?: unknown } | null)?.queued !== false } : {}),
   };
 }
 

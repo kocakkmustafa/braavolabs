@@ -494,6 +494,10 @@ runRouter.post("/:id/pause", async (req, res, next) => {
     await tenantTx(async (tx) => {
       const o = await transitionRun(tx, run.id, "PAUSED", { tenantId: req.auth!.tenantId, legacyUnchecked: true });
       assertTransitioned(o, { status: 409, message: "Run is finished and cannot be paused" });
+      if (!o.ok || o.noop) return;
+      await tx.activityLog.create({
+        data: { tenantId: req.auth!.tenantId, actor: req.auth!.userId, action: "run.pause", resource: "run", resourceId: run.id },
+      });
     });
 
     res.json({ success: true, status: "PAUSED" });

@@ -31,21 +31,25 @@ statement must require the exact contract, so one can never pass as another.
   together with the `playbook.capture` row that capture itself wrote, and the steps still have the captured digest.
 - The run was started by a person, completed with every step, is not UNVERIFIED, and every approval was approved.
 - The approver is not the owner or starter, did nothing else on the run except spend approvals and ordered-review verdicts,
-  and never created or edited the job (all recorded edits count).
+  and no row says that they created or edited the job. Every action on the job counts except the few in `JOB_HARMLESS`
+  (schedule pause, digest, budget), so an action added later refuses until somebody looks at it.
 - Nothing changed after the approval, and the playbook was captured after it.
+- Chat that reaches no agent (a message to a finished run, an edit of a message) counts neither as work nor as a change.
 - The receipt says COMPLETED (needs `JOB_STATE_DUAL_WRITE`), the evidence pack is whole, tests passed when there were any,
   and at least one tool was used.
 
 ## Said, not refused
 
-- `job.createdBy` is null when no row names the creator (a template install, an old job).
+- `job.createdBy` is null when no row names the creator (a template install, a plan card, an old job).
 - `review.reviewerSetUpAgents`: the reviewer created or edited an agent that worked in the run, at any time. In a small team
-  the reviewer is often the person who set up the agents; the reader decides.
+  the reviewer is often the person who set up the agents; the reader decides. Null when no row names who made one of the
+  agents (an import, a template, the company builder).
 
 ## Not covered
 
 - One person with two accounts.
-- What an activity row does not record. The statement is as good as `activity_log`.
+- What an activity row does not record. The statement is as good as `activity_log`. Known gap: `PATCH /pipelines/:id` saves,
+  then updates the schedule in Redis, then writes its row; when Redis fails in between, that edit has no row.
 - Revoking a statement. A signature stays valid when the run is changed later; asking again then gives 409.
 - Installing anything: a signed statement is not a registry approval.
 
