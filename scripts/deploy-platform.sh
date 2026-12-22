@@ -91,6 +91,84 @@ readonly REVIEWED_TENANTS_POLICY_PREVIOUS_RELEASE='2f79a920eff70eef74f43bf5cf359
 readonly REVIEWED_TENANTS_POLICY_PATH='packages/db/prisma/migrations/20261212100000_tenants_delete_policy/migration.sql'
 readonly REVIEWED_TENANTS_POLICY_SHA256='8ead94593df5ce8990a599b808de4b1c806a752eda735ae6955771d96213e114'
 readonly REVIEWED_TENANTS_POLICY_MIGRATION_TREE_SHA256='6a936503517506f4b0cc14330874cb33aaf163a3d81138a9645e3eb6a30c3d94'
+# Package after the live v0.2.11 (2f79a92): the 70 migrations between it and the reviewed
+# candidate, one line per migration with its content hash, in path order. The generic rule
+# refuses most of them (RLS, triggers, functions, constraints) and stays strict; the tenants
+# policy entry above admits its file only alone. The package is admitted only as exactly these
+# files (all Adds) against that release and the exact reviewed 137-file migration tree.
+# Rehearsed on a database with the v0.2.11 schema. Any change needs a new review.
+readonly REVIEWED_V0212_PREVIOUS_RELEASE='2f79a920eff70eef74f43bf5cf3592e4e4234ad8'
+readonly REVIEWED_V0212_MANIFEST='8ead94593df5ce8990a599b808de4b1c806a752eda735ae6955771d96213e114  packages/db/prisma/migrations/20261212100000_tenants_delete_policy/migration.sql
+9d6f75a97f407f9219cd0fc718af158b6b4f5686230170a4c104b0d6dcdc72bf  packages/db/prisma/migrations/20261217120000_device_credentials/migration.sql
+ae83b2e662c0923af0f884096055b67af33180c17bcf0b1f57d69fe58cbe88af  packages/db/prisma/migrations/20261217150000_pairing_authority/migration.sql
+026598057baaf7cc09a5b789f9c1411a00ab2435d9dac0f94154e4d0be20f379  packages/db/prisma/migrations/20261217165000_spend_holds/migration.sql
+e346b8fa0ea47ca44a242ac596c5d11ffb0b044232697d04bf848fc559784190  packages/db/prisma/migrations/20261218000000_run_loop_receipts/migration.sql
+f29520330af78cbf678fb54bcef93f6583ffc03d8df8d9ae980736e2be78d297  packages/db/prisma/migrations/20261218010000_approval_deadline/migration.sql
+33d78e95bc32c1fce902189f38218f4a3274de9bc7b5714be2a0bff815464a9b  packages/db/prisma/migrations/20261218020000_artifact_reviews/migration.sql
+30f66d6f316ec9dcc0b1307e7abfe627ae4c939e486ad55c65e7cc49a0e597f6  packages/db/prisma/migrations/20261218034000_memory_edit/migration.sql
+3dc0798c2375ce91c669c43bc7f85609ad6f2c040b98e73b3c95f39cce6e3840  packages/db/prisma/migrations/20261218034200_validate_edit/migration.sql
+4347d4e6f9b87c80836c5dc1c90b8bce83d7b9366fb5f8e374f654aca47e5b02  packages/db/prisma/migrations/20261218053000_mcp_bindings/migration.sql
+c3a26864dcfbe4ae46043f2b09f2dd9e58aa22834f962dd088bff578c7c97db9  packages/db/prisma/migrations/20261218062000_mcp_run_actor/migration.sql
+56c81ebd396fbce85f1ac4f5b7025020ec7c3bb2f86dfbb843e23091f1b70ff5  packages/db/prisma/migrations/20261218071000_template_receipt_counts/migration.sql
+352b83f5f0598df5ab8847032076edd58ed4cd43a53725836964d0436896ec45  packages/db/prisma/migrations/20261218091000_schedule_policy/migration.sql
+27063e4339eb6a96f24d657ed2689988cb15085f5e59ebbca4bbff5587d30506  packages/db/prisma/migrations/20261218120000_work_sessions/migration.sql
+896befea257b95f1f37864f83b3035c2705410b728ea75c2b5916c264fed7061  packages/db/prisma/migrations/20261218130000_pairing_executor/migration.sql
+336c20206b964d371d5dd1b0286e34dd7b9e4d7a2c9b23c8fa4124ca8ee3d685  packages/db/prisma/migrations/20261218142000_paired_delivery/migration.sql
+bacf70b89ba73c641ad67beacd98d7b4115ee51260fd064b8145753fcaf4f298  packages/db/prisma/migrations/20261218160000_paired_review/migration.sql
+b216ce4087b88b6df8ce94bd4cc2771f2781ce56988f185c1b98356227001d33  packages/db/prisma/migrations/20261218163000_pref_desktop/migration.sql
+6296dacb3432ca30ccf70b04a79d793991c3fe27015986120003b0b196eecfb8  packages/db/prisma/migrations/20261218195000_run_tool_completions/migration.sql
+1905952a5733a094324e4cdfebada8005e1032a76eadf5bb9421eea875c47406  packages/db/prisma/migrations/20261218221500_chat_revision/migration.sql
+42b3c13f926433c38b5d7000ba8097b94ee17b689fa3612d603f1e69d8400ec0  packages/db/prisma/migrations/20261219071000_connector_profiles/migration.sql
+c69a09fcd24b154926d83461b1b70cb05fbf467cb0cea01c08f0f179985c2138  packages/db/prisma/migrations/20261219071100_connector_profiles_index/migration.sql
+ffda582a6d187b4ccd76b4bff1215b18e7a8ea2578c6460c8187255b4222b987  packages/db/prisma/migrations/20261219071200_connector_profiles_switch/migration.sql
+8adf7ef6a0498f10bce9ecf645a0da783e8c4cb31faf3ee6d9258cfc42ae00bc  packages/db/prisma/migrations/20261219115000_paired_decision_audit/migration.sql
+6452ff43161184572081de4e321358d9db8e6bd91f4450ccf19ce966c5af10ff  packages/db/prisma/migrations/20261219123500_paired_audit_receipts/migration.sql
+97d72d55268d83342541808d4017c0bd5e8b74b2fa98795df90b1b74d12907a5  packages/db/prisma/migrations/20261219153000_task_effects/migration.sql
+a9975917c3cd62b2159fa95a16edcc01361e5d81d48db8de8ffc7c9637d7b84a  packages/db/prisma/migrations/20261219160000_slack_installations/migration.sql
+6b0c63b4fc010cfecaabaca1a16c506c145ada53383ef283786b4856e896bc4c  packages/db/prisma/migrations/20261219171000_execution_assignments/migration.sql
+899f363c3e3bf73e8af5946a9cc2c7a9e58f89e01475db15e18f22517f97f038  packages/db/prisma/migrations/20261219173000_mcp_issuer/migration.sql
+869091fd0f6cace637f551c7840f3729cbdfd20cccaa7a96b0e72ad35caa6d9e  packages/db/prisma/migrations/20261219180600_paired_daily_chain/migration.sql
+6c65b43fd0e343baf36654deebf6814464dd6d18bb091ad1460d4b5d8684f44e  packages/db/prisma/migrations/20261219180800_computer_spend/migration.sql
+dfedf011ed6bcdf24f64273d0481146ade5e63a0c08c14ecd5f463f1ee1ba382  packages/db/prisma/migrations/20261219191300_scoped_permissions/migration.sql
+dec1bd8175d9c984746e66c62ed28b417c42244c12b7f40f5cc8b43ed6aa9177  packages/db/prisma/migrations/20261219191459_member_provider_index/migration.sql
+fa55fb4d62830fa3068a8c3ef1d4784be2dd34a5e56eb94adcb64d0dbc3ab485  packages/db/prisma/migrations/20261219191500_member_provider_keys/migration.sql
+bc4e9bdb64ced8109c945a044b64b2e210c1d7215c247e65e479f86182064a2c  packages/db/prisma/migrations/20261219192000_ordered_step_reviews/migration.sql
+018016adc3403b18e386e1a58ef2f8bbbde707881d6ea1930c759c91b9de5bca  packages/db/prisma/migrations/20261219204000_job_alerts/migration.sql
+8d07b789513c6930ed96347026571add8c9ba9966bba1074c42c78121522afab  packages/db/prisma/migrations/20261219231000_mcp_preferences/migration.sql
+01b2e8d00cd6e0d3ff08c52f9d654b70b26e10ceec5245d383796d0da9a5405a  packages/db/prisma/migrations/20261219231300_team_defaults/migration.sql
+ed1dfc9a5b1f3de3fa8ecbe045b7cfbf52db982d940d5ea0575a9dcaba826b07  packages/db/prisma/migrations/20261220120000_mcp_binding_provenance/migration.sql
+dadf468a417eef479fde7d63c0db2b0d048b74dd6777313093b63e39da2a953a  packages/db/prisma/migrations/20261220120100_validate_mcp_provenance/migration.sql
+e26119e76d1aacaa2c99766d74b09131b114f1250f0a50020d9e13eb38afb5c3  packages/db/prisma/migrations/20261220133000_executor_contract/migration.sql
+0d3989347d0c5bc5acb8563e6cf66f940f77fb66ac4416c4afb467a21bbafb01  packages/db/prisma/migrations/20261220155500_paired_stop_audit/migration.sql
+8593810681e50382f55f7289d1b1a59aba1e0e92164776d730ce44ab7851b5e4  packages/db/prisma/migrations/20261220174000_ony06_durable_permissions/migration.sql
+4b9920b6f5f61e2bc60184b44c7060cf9b9ff88a68bc939020339ac9858ed392  packages/db/prisma/migrations/20261221000000_agent_budget/migration.sql
+d3c87cbe2eb3d889bd199a7a65f2a003fc0c87bb8774cedb519c0a590c313a47  packages/db/prisma/migrations/20261221000100_budget_alert_deliveries/migration.sql
+e3939ff5156ef2061061c888ff7e0d26614724ce31770d6e067e73f584035569  packages/db/prisma/migrations/20261221000200_external_config_version/migration.sql
+a9ff9c979edf7c26b06818f70254bb79bdc0a5161330ae84e4aab37f5cd40342  packages/db/prisma/migrations/20261221000300_usage_reports/migration.sql
+c5cfb85a237db09ad8bd861bbfd2210c68f6aa003ec15f06001c7493698486f5  packages/db/prisma/migrations/20261221000400_conversation_calls/migration.sql
+dc2b8a8215da8234a92d0010837ece683b7938392d5fdf4310a7ecef8c8bcaa7  packages/db/prisma/migrations/20261221000500_telegram_job_authority/migration.sql
+e9394a232feb9db1d70eadff7e9b6ed1c6906a645422c65fc60f8f3fd621b40d  packages/db/prisma/migrations/20261221000600_ordered_review_signer/migration.sql
+ae5c91f434a35ae247569906ec04d81f14cc3ce12617d2ce691b0433fd08a6e1  packages/db/prisma/migrations/20261221000700_execution_grant_consume/migration.sql
+b70342d6da649bc9e31acdc5fd40f92aacc4ce1d75535984e7247874c308d997  packages/db/prisma/migrations/20261221000800_execution_assignments_live_computer/migration.sql
+09e05cb526b00ae6241e5e0696e349e1544704c28b5e8813a3d84ef7238ea161  packages/db/prisma/migrations/20261221100000_coding_completion_receipts/migration.sql
+9e94c521802cb224468b67fb0171bcffc05ae18471a815f5b8b5ac9f3f7ad8c4  packages/db/prisma/migrations/20261221100100_external_health_columns/migration.sql
+05394b7b144531f48651cc804592f5c89bb74cc6becbe4a9d4d030521c1f7959  packages/db/prisma/migrations/20261221100200_external_runs_status_finished/migration.sql
+06346db48c237af31a092ed4c0264b23f848422253b591ba6ac56f89d2f7aa2f  packages/db/prisma/migrations/20261221100300_watch_decisions/migration.sql
+0672c2eb4433e2da0e8dbd28ef489fafe345b15f071b0744c3ec1ae641eb1b84  packages/db/prisma/migrations/20261221200000_skill_install_approvals/migration.sql
+48164acdc37aa0ffaf8c458cccd5f1b000b5576e95d92336e055b4049b05d6bf  packages/db/prisma/migrations/20261221200100_usage_reports_tenant_received_at_idx/migration.sql
+90c8de17fede69c5d302cfa2d43e52f92af612fc31e7fe1302df8d534779a64b  packages/db/prisma/migrations/20261222100000_paired_decision_channel/migration.sql
+fd28f815cbe2fb1645b075c06802fa4f8d7979ef4f25c4afc80e8ff3630607f3  packages/db/prisma/migrations/20261222100100_permission_revoke_epochs/migration.sql
+54fe6740be42a5f797e6d114930727b414b7351c753894fa9ad071a430ba4710  packages/db/prisma/migrations/20261222100200_paired_host_end/migration.sql
+41bc82c161b473afddd6070cf28099f83d5ee586cce282aef494ed5db4774128  packages/db/prisma/migrations/20261222100300_external_control_decision/migration.sql
+bdfe335560854cd69721cdda9169e1d764d18dfc49b99022f14e1a9d24c0af5e  packages/db/prisma/migrations/20261222100400_telegram_system_lookup/migration.sql
+f9c36f04e883f48343242eb6782de2aa8453e91069efac3a9e4a7519a81485f7  packages/db/prisma/migrations/20261222100500_tenant_egress_rules/migration.sql
+5ed754d4d9a0bdd116d5c8a78e374fd11723c6b7c968b32872191a21f8cc2472  packages/db/prisma/migrations/20261222110000_webhook_credentials/migration.sql
+a2abe19b087a6791c29e1d55323af7ca3ddb408184e3639189663b8ed3a1f8fd  packages/db/prisma/migrations/20261222110100_spend_session_holds/migration.sql
+46a60776a646c151a8bca8e378cebec85a945287038eb0fd7545c0ec68937861  packages/db/prisma/migrations/20261222110200_tenant_connector_spend/migration.sql
+0ec97fa8df0c2e24b156e1c53b2da7b5912b0d73f2987bb585f15afb2ee0e3b4  packages/db/prisma/migrations/20261222110300_usage_reports_call_prefix_idx/migration.sql
+06ed3a4d5da82048d678a3c8571d11cd9f2f8b17a85c247131433e0eb9d6687c  packages/db/prisma/migrations/20261222110400_activity_log_usage_report_prefix_idx/migration.sql
+83a2068b828a35be04fae136c0f42d393672674cd82f3c91b0fb62d54e94d616  packages/db/prisma/migrations/20261222110500_activity_log_deploy_health_idx/migration.sql'
+readonly REVIEWED_V0212_MIGRATION_TREE_SHA256='4915573d105f8270e6c4c99280fbd239333374d1dbb12dc8821be625b8ced113'
 
 die() { local code="$1"; shift; printf 'deploy-platform: %s\n' "$*" >&2; exit "$code"; }
 require_value() { test -n "${!1:-}" || die "$EXIT_INPUT" "missing required input: $1"; }
@@ -551,6 +629,13 @@ verify_health() {
   return 1
 }
 
+# --no-deps, so both services are named: without it compose follows depends_on to postgres and
+# recreates the live database container as soon as its compose block changed. Its new labels
+# would then fail verify_compose_identity (exit 66) on every later deploy.
+start_backup_services() {
+  compose --profile backup up -d --no-deps postgres-backup-offsite postgres-backup
+}
+
 rollback_application() {
   rollback_result=pending
   journal_transition ROLLBACK_APPLICATION pending || return 1
@@ -573,7 +658,7 @@ rollback_application() {
     if test "${worker_stale:-0}" = 1; then compose --profile worker rm -sf worker || return 1; fi
     compose up -d --no-deps api ui || return 1
   fi
-  compose --profile backup up -d postgres-backup || return 1
+  start_backup_services || return 1
   verify_health || return 1
   test "$(resolve_running_ref aicos-api ghcr.io/kocakkmustafa/braavolabs/api)" = "$previous_api" || return 1
   test "$(resolve_running_ref aicos-ui ghcr.io/kocakkmustafa/braavolabs/ui)" = "$previous_ui" || return 1
@@ -911,6 +996,41 @@ delta_discovery_matches_manifest() {
   return "$status"
 }
 
+reviewed_v0212_delta() {
+  local staged="$1" delta_manifest="$2" path tree_hash
+  local discovery="$staged/migration-delta.name-status" meta="$staged/migration-delta.meta"
+  local reviewed_previous="${delta_previous_release:-${PREVIOUS_RELEASE_COMMIT:-}}"
+  local reviewed_candidate="${release_commit:-${RELEASE_COMMIT:-}}"
+  local reviewed_api="${api_ref:-${API_IMAGE_REF:-}}" reviewed_ui="${ui_ref:-${UI_IMAGE_REF:-}}"
+  test "$reviewed_previous" = "$REVIEWED_V0212_PREVIOUS_RELEASE" || return 1
+  [[ "$reviewed_candidate" =~ ^[0-9a-f]{40}$ ]] || return 1
+  [[ "$reviewed_api" =~ ^ghcr[.]io/kocakkmustafa/braavolabs/api@sha256:[0-9a-f]{64}$ ]] || return 1
+  [[ "$reviewed_ui" =~ ^ghcr[.]io/kocakkmustafa/braavolabs/ui@sha256:[0-9a-f]{64}$ ]] || return 1
+  for path in "$delta_manifest" "$discovery" "$meta"; do
+    test -f "$path" && test ! -L "$path" || return 1
+  done
+  for path in packages packages/db packages/db/prisma packages/db/prisma/migrations; do
+    test -d "$staged/$path" && test ! -L "$staged/$path" || return 1
+  done
+  test -z "$(find "$staged/packages/db/prisma/migrations" -type l -print -quit)" || return 1
+  # Exactly the reviewed files, as Adds, in path order, byte for byte.
+  cmp -s "$delta_manifest" <(printf '%s\n' "$REVIEWED_V0212_MANIFEST") || return 1
+  cmp -s "$discovery" <(printf '%s\n' "$REVIEWED_V0212_MANIFEST" | awk '{print "A\t" $2}') || return 1
+  while IFS= read -r path; do
+    test -f "$staged/$path" && test ! -L "$staged/$path" || return 1
+  done < <(printf '%s\n' "$REVIEWED_V0212_MANIFEST" | awk '{print $2}')
+  cmp -s <(cd "$staged" && printf '%s\n' "$REVIEWED_V0212_MANIFEST" | awk '{print $2}' | xargs sha256sum) \
+    <(printf '%s\n' "$REVIEWED_V0212_MANIFEST") || return 1
+  cmp -s "$meta" <(printf 'previousRelease=%s\ncandidateRelease=%s\napi=%s\nui=%s\ndiscoverySha256=%s\ndeltaSha256=%s\n' \
+    "$reviewed_previous" "$reviewed_candidate" "$reviewed_api" "$reviewed_ui" \
+    "$(sha256sum "$discovery" | awk '{print $1}')" \
+    "$(sha256sum "$delta_manifest" | awk '{print $1}')") || return 1
+  tree_hash="$(cd "$staged" &&
+    find packages/db/prisma/migrations -type f -name migration.sql -print0 |
+      LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | awk '{print $1}')" || return 1
+  test "$tree_hash" = "$REVIEWED_V0212_MIGRATION_TREE_SHA256"
+}
+
 migration_is_eligible() {
   local staged="$1" delta_manifest="$2" relative file normalized statement upper leading timed
   local timeout_set="^SET[[:space:]]+LOCAL[[:space:]]+(LOCK_TIMEOUT|STATEMENT_TIMEOUT)([[:space:]]*=[[:space:]]*|[[:space:]]+TO[[:space:]]+)'[1-9][0-9]*(MS|S|MIN)'\$"
@@ -938,6 +1058,13 @@ migration_is_eligible() {
        -e "$REVIEWED_V023_SANDBOX_ESCAPE_PATH" -e "$REVIEWED_V023_TENANT_REPOS_PATH" \
        -e "$REVIEWED_V023_SKILL_REGISTRY_PATH" "$staged/migration-delta.name-status"; then
     reviewed_v023_delta "$staged" "$delta_manifest"
+    return "$?"
+  fi
+  # The package after v0.2.11 is admitted only as exactly itself; if any of its paths other than
+  # the tenants policy (which has its own entry) shows up, nothing else may apply.
+  if grep -Fq -f <(printf '%s\n' "$REVIEWED_V0212_MANIFEST" | awk -v own="$REVIEWED_TENANTS_POLICY_PATH" '$2 != own {print $2}') \
+       "$delta_manifest" "$staged/migration-delta.name-status"; then
+    reviewed_v0212_delta "$staged" "$delta_manifest"
     return "$?"
   fi
   # The tenants delete-policy migration is admitted only as exactly itself; if its path
@@ -1547,7 +1674,7 @@ remote_main() {
   cutover_result=complete
   after_cutover_transition CUTOVER complete || exit "$?"
   backup_result=pending
-  compose --profile backup up -d postgres-backup || { fail_after_cutover "$EXIT_CUTOVER"; exit "$?"; }
+  start_backup_services || { fail_after_cutover "$EXIT_CUTOVER"; exit "$?"; }
   backup_result=running
   after_cutover_transition VERIFY_TARGET pending || exit "$?"
   verify_health || { health_result=failed; fail_after_cutover "$EXIT_HEALTH_ROLLED_BACK"; exit "$?"; }
