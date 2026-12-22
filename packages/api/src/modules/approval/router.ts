@@ -539,7 +539,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
         const stepAnswer = boundedInput && typeof prevMeta.runStepId === "string";
         if (approval.type === "INPUT" && decision === "APPROVED" && !stepAnswer) {
           // The run row is locked by the transition above. A refusal rolls the whole decision back.
-          await refuseDuringSignedStep(tx, tenantId, approval.runId);
+          await refuseDuringSignedStep(tx, tenantId, approval.runId, true);
           await tx.steeringMessage.create({
             data: {
               runId: approval.runId,

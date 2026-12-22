@@ -26,8 +26,10 @@ export async function lockRunForSteering(tx: Prisma.TransactionClient, tenantId:
  * see. Refused rather than held: the sender learns at once that nobody will read it, and no message waits for a step that
  * may never come. Call it after the run row is locked: spending a review takes the same lock, so there is no gap.
  */
-export async function refuseDuringSignedStep(tx: Prisma.TransactionClient, tenantId: string, runId: string) {
+export async function refuseDuringSignedStep(tx: Prisma.TransactionClient, tenantId: string, runId: string, answer = false) {
   if (!isOrderedReviewGateEnabled() || !(await signedStepOpen(tx, tenantId, runId))) return;
-  throw new AppError(409, "This run is on a step that was signed by its reviewers and takes no new instructions. Send it again when the step has ended, or stop the run.",
+  throw new AppError(409, answer
+    ? "This question comes from a step that was signed by its reviewers, so it cannot take an answer. Stop this run and start a new one."
+    : "This run is on a step that was signed by its reviewers and takes no new instructions. Send it again when the step has ended, or stop the run.",
     undefined, "signed_step_running");
 }

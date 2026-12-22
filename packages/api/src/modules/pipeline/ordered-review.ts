@@ -87,17 +87,22 @@ export async function loadReviewedAgent(tx: Tx, tenantId: string, companyId: str
   return agent ?? deny();
 }
 
+/** A spent review carries `consumedAt` after its signatures. */
+export function isSpent(decisions: unknown): boolean {
+  return Array.isArray(decisions) && decisions.some(d => !!d && typeof d === "object" && "consumedAt" in d);
+}
+
 /**
- * True while a step whose signatures were spent has not completed: the agent may be
+ * True while a step whose signatures were spent has not ended: the agent may be
  * working on exactly what the reviewers saw. The caller holds the run row lock, which
  * spending a review also takes, so a message is either set aside at the start or refused here.
  */
 export async function signedStepOpen(tx: Tx, tenantId: string, runId: string): Promise<boolean> {
   const reviews = await tx.orderedStepReview.findMany({ where: { tenantId, runId, closed: true }, select: { stepIndex: true, decisions: true } });
-  const spent = reviews.filter(r => Array.isArray(r.decisions) &&
-    r.decisions.some(d => !!d && typeof d === "object" && "consumedAt" in d)).map(r => r.stepIndex);
+  const spent = reviews.filter(r => isSpent(r.decisions)).map(r => r.stepIndex);
   if (spent.length === 0) return false;
-  const done = await tx.runStep.findMany({ where: { runId, run: { tenantId }, stepIndex: { in: spent }, status: "COMPLETED" }, select: { stepIndex: true } });
+  // A running step can be marked rolled back while its agent still works: only one that has an end time has ended.
+  const done = await tx.runStep.findMany({ where: { runId, run: { tenantId }, stepIndex: { in: spent }, OR: [{ status: "COMPLETED" }, { status: "ROLLED_BACK", completedAt: { not: null } }] }, select: { stepIndex: true } });
   return spent.some(i => !done.some(s => s.stepIndex === i));
 }
 
@@ -133,17 +138,17 @@ export async function lockReviewScope(tx: Tx, tenantId: string, s: ReviewScope, 
   const step = sorted[stepIndex];
   if (!step || new Set(sorted.map(s => s.order)).size !== sorted.length) deny();
   // Trusted cursor: resume_cursor alone is not proof. Every earlier step must
-  // have completed, and this and every later step must not have run or be running.
+  // have completed, and this and every later step must have no row at all: an older attempt
+  // (parked on a tool approval, for example) would be resumed with a prompt nobody signed.
   const history = await tx.runStep.findMany({ where: { runId, run: { tenantId } },
     select: { id: true, stepIndex: true, status: true, output: true }, orderBy: { id: "asc" } });
   // A row left RUNNING by a crashed worker does not count once a retry completed that earlier step.
-  if (history.some(h => h.status === "RUNNING" && (h.stepIndex >= stepIndex ||
-      !history.some(o => o.stepIndex === h.stepIndex && o.status === "COMPLETED")))) deny();
-  for (let i = 0; i < sorted.length; i++) {
-    const done = history.some(h => h.stepIndex === i && h.status === "COMPLETED");
-    if (i < stepIndex ? !done : done) deny();
+  if (history.some(h => h.stepIndex < 0 || h.stepIndex >= stepIndex)) deny();
+  for (let i = 0; i < stepIndex; i++) {
+    if (!history.some(h => h.stepIndex === i && h.status === "COMPLETED")) deny();
   }
-  if (history.some(h => h.stepIndex < 0 || h.stepIndex >= sorted.length)) deny();
+  // A claimed handoff would run the step on another provider and model than the signed one.
+  if (await tx.handoffLedger.count({ where: { tenantId, runId, stepIndex, status: "CLAIMED" } }) > 0) deny();
   const inputs = createHash("sha256").update(JSON.stringify(history.filter(h => h.stepIndex < stepIndex))).digest("hex");
   const { orderedApprovers } = z.object({ orderedApprovers: z.array(id).min(1).max(32) }).parse(step.config);
   const users = [run.owner, ...orderedApprovers];

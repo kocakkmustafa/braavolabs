@@ -4,9 +4,9 @@ import { prisma, tenantTx } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import { runWithTenant } from "../../lib/tenant-context";
 import { notifyUser } from "../../services/push";
-import { DEFAULT_GRANT_TTL_MS } from "../approval/exact-action";
+import { DEFAULT_GRANT_TTL_MS, hasOpenApproval } from "../approval/exact-action";
 import { isJobStateDualWriteEnabled, transitionRun } from "../run/transition";
-import { consumeOrderedReview, deny, isOrderedReviewGateEnabled, issuedReviews, loadReviewedAgent, lockReviewScope,
+import { consumeOrderedReview, deny, isOrderedReviewGateEnabled, isSpent, issuedReviews, loadReviewedAgent, lockReviewScope,
   OrderedReviewUnavailable, planHash, planSteps, recordOrderedReview, requireIssuedInputs, reviewHash, sameStep,
   type ReviewScope } from "./ordered-review";
 import { hasOrderedReview } from "./ordered-review-signer";
@@ -56,6 +56,8 @@ async function settle(tx: Tx, { tenantId, runId, stepIndex, stepName, agentRole,
   if (!agent || typeof agent.id !== "string") deny();
   const { run, owner, scope, row } = await currentReviewScope(tx, tenantId, runId, stepIndex, agent.id);
   if (row?.closed) {
+    // Spent, rejected or lapsed, or signed while another approval holds the run: only a running run can spend it.
+    if (run.status !== "RUNNING") return { kind: "stopped", status: run.status };
     await consumeOrderedReview(tx, tenantId, scope, { name: stepName, agentRole, config, agent });
     await releaseIssuedDeadline(tx, tenantId, runId, stepIndex, run.deadline);
     await setAsideQueuedSteering(tx, tenantId, runId, stepIndex);
@@ -155,8 +157,9 @@ export async function hierarchicalReviewRefusal(tenantId: string, runId: string,
 const LAPSED_PAGE = 200;
 
 /**
- * Hourly, from the approval expiry cron: a run that still waits for a signature after its deadline is
- * cancelled and its review closed, like an expired approval. The step never starts. Returns how many.
+ * Hourly, from the approval expiry cron: a run that still waits at a review after its deadline is cancelled
+ * and the review closed, like an expired approval. That includes a fully signed review whose run was never
+ * started; one held by another approval is left to that approval. The step never starts. Returns how many.
  */
 export async function closeLapsedReviews(now: Date): Promise<number> {
   if (!isOrderedReviewGateEnabled() || !isJobStateDualWriteEnabled()) return 0;
@@ -183,13 +186,14 @@ export async function closeLapsedReviews(now: Date): Promise<number> {
 }
 
 async function closeLapsed(tx: Tx, tenantId: string, runId: string, stepIndex: number, now: Date): Promise<boolean> {
-  const open = { tenantId, runId, stepIndex, closed: false };
-  if (await tx.orderedStepReview.count({ where: open }) === 0) return false;
+  const key = { tenantId, runId, stepIndex };
+  const row = await tx.orderedStepReview.findFirst({ where: key, select: { closed: true, challenge: true, decisions: true } });
+  if (!row || isSpent(row.decisions) || (row.closed && await hasOpenApproval(tx, runId))) return false;
   // The run row first, as in a decision. A signature can no longer land: it needs a live deadline.
   const cancelled = await transitionRun(tx, runId, "CANCELLED", { tenantId, onlyIfStatus: ["WAITING_APPROVAL"], extra: { completedAt: new Date() } });
   if (!cancelled.ok) return false;
   const still = await tx.run.count({ where: { id: runId, tenantId, resumeCursor: stepIndex, deadline: { lte: now } } });
-  const ended = await tx.orderedStepReview.updateMany({ where: open, data: { closed: true } });
+  const ended = await tx.orderedStepReview.updateMany({ where: { ...key, challenge: row.challenge }, data: { closed: true } });
   if (still !== 1 || ended.count !== 1) deny(); // decided or moved meanwhile: roll the cancel back
   await tx.activityLog.create({ data: { tenantId, actor: "system", resource: "run", resourceId: runId,
     action: "orderedReview.expired", details: { stepIndex } } });

@@ -30,8 +30,16 @@ model, token limit, autonomy and model mode. It is computed on the server; the s
 phone contract did not change. A change to any of these voids the signatures: the review can no longer be read, signed or
 spent, and the run needs a new start. An agent edited after its signed step has ended does not affect the run.
 
-Not covered: what a tool named in the list does (a connector can change its own tool), company-wide model settings used
-when the agent has none, and the text of earlier steps beyond the check that they did not change after the review was issued.
+A step with named reviewers never runs on a handoff's provider, model or transcript: a handoff claimed for it makes the
+review unusable, and one claimed later is ignored by the step.
+
+Not covered:
+
+- the input the run was started with, and the output of earlier steps: the reviewer does not see them. No route edits the
+  input, and a change of an earlier step after the review was issued is refused;
+- what a tool named in the list does (a connector can change its own tool);
+- company-wide model settings: they apply when the agent has no model or one that does not fit the provider in use, and
+  provider failover can switch the model during the step.
 
 ## Limits
 
@@ -41,15 +49,17 @@ when the agent has none, and the text of earlier steps beyond the check that the
   it: scheduled and webhook runs are refused.
 - A review is good for one execution. If the step stops after the review was spent (crash, pause, handoff, a tool
   approval inside the step), re-entry is refused and a new run is needed.
-- A review that lapses while the run waits for it is closed by the hourly approval expiry cron: the run becomes CANCELLED
-  and the step never starts. A lapsed review of a paused run is refused when that run is resumed. `/stop` works at any time.
+- A review that lapses while the run waits at it, signed or not, is closed by the hourly approval expiry cron: the run becomes
+  CANCELLED and the step never starts. If another approval also holds a signed run, that approval's own expiry ends it. A lapsed review of a paused run is refused when that run is resumed. `/stop` works at any time.
 - Once a run holds a review its plan is frozen: after an edit every further step of that run is refused. Changing the
   requester or a reviewer's membership or role also makes an open review unusable. Start a new run.
+- A step that has any earlier attempt in the run (for example one parked on a tool approval before reviewers were added) cannot
+  be reviewed: that attempt was not signed. Start a new run.
 - Rolling back, rerunning or editing an earlier step after the review was issued makes the review unusable.
 - Messages (steer, chat, answers to an agent's question) queued before the signed step starts are set aside (`orderedReview.steeringSetAside`).
-  From then until the step has completed, steer, chat and answers are refused with 409 `signed_step_running` and nothing is
+  From then until the step has completed (also when it is rolled back afterwards), steer, chat and answers are refused with 409 `signed_step_running` and nothing is
   stored. They are refused, not held: the sender learns at once that nobody will read the message, and nothing waits for a
-  step that may never come. Both sides take the run row lock, so no message falls between them. Results the server itself
+  step that may never come. A question the signed step itself asks cannot be answered; stop the run and start a new one. Both sides take the run row lock, so no message falls between them. Results the server itself
   writes for the agent (an approved external control, a denied sandbox escape) still reach it.
 - With the flag ON `/steps/:id/rerun` keeps the config of every step of such a plan, so an ordinary step can be rerun in a
   run that holds a review. Rerunning an ordered step of a paused or finished run runs nothing and says so.

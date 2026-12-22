@@ -403,6 +403,38 @@ d("ordered review in a real sequential run", () => {
     expect(ran).toEqual(["draft", "draft", "publish", "report"]);
   }, 90_000);
 
+  it("never runs a signed step on a handoff's model or from an older attempt", async () => {
+    await db.pipeline.updateMany({ where: { id: seed.pipelineId, company: { tenantId: seed.tenantId } },
+      data: { steps: [{ name: "publish", agentRole: "writer", order: 0, config: reviewed([first]) }] } });
+    const handoff = (runId: string) => db.handoffLedger.create({ data: { tenantId: seed.tenantId, runId, stepIndex: 0, fromProvider: "ANTHROPIC",
+      fromModel: "m", toProvider: "OLLAMA", toModel: "other", reason: "MANUAL", status: "CLAIMED", claimedAt: new Date(), checkpoint: { messages: [] } } });
+    // Claimed while the signatures are collected: the review is unusable.
+    const claimed = await start();
+    const signed = await sign(first, claimed);
+    await handoff(claimed);
+    expect((await read(first, claimed)).status).toBe(404);
+    expect((await http(first, `/${claimed}/decide`, signed)).status).toBe(409);
+    expect(ran).toEqual([]);
+
+    // Claimed after the review was spent: the step does not even look for a handoff. The spy passes through; restoring it would break the client proxy.
+    const { prisma } = await import("../../../lib/db");
+    const lookups = vi.spyOn(prisma.handoffLedger, "findFirst");
+    const late = await start();
+    await decide(first, late);
+    await ended(late, "COMPLETED");
+    expect(ran).toEqual(["publish"]);
+    expect(lookups.mock.calls.filter(([q]) => (q?.where as { status?: string } | undefined)?.status === "CLAIMED")).toEqual([]);
+
+    // An attempt parked before the step was signed would be resumed with its old prompt.
+    const older = await start();
+    const body = await sign(first, older);
+    await db.runStep.create({ data: { runId: older, agentId: (await writer()).id, name: "publish", stepIndex: 0, status: "PENDING", reasoning: "x" } });
+    expect((await http(first, `/${older}/decide`, body)).status).toBe(409);
+    await resume(older);
+    expect((await run(older)).status).toBe("FAILED");
+    expect(ran).toEqual(["publish"]);
+  }, 90_000);
+
   it("refuses new instructions and answers while the signed step runs, and takes them again afterwards", async () => {
     await setPlan([first]);
     const seen: Record<string, number[]> = {};
@@ -417,7 +449,7 @@ d("ordered review in a real sequential run", () => {
       await setRun(runId, { status: "WAITING_APPROVAL", state: "NEEDS_APPROVAL" });
       const answer = await api(owner, `/approvals/${question.id}/decide`, { decision: "APPROVED", note: "the other one" });
       expect(answer.status).toBe(409);
-      expect(JSON.stringify(answer.body)).toMatch(/signed by its reviewers/);
+      expect(JSON.stringify(answer.body)).toMatch(/signed by its reviewers, so it cannot take an answer/);
       expect(await db.approval.findFirst({ where: { id: question.id, tenantId: seed.tenantId } })).toMatchObject({ status: "PENDING" });
       await db.approval.deleteMany({ where: { id: question.id, tenantId: seed.tenantId } });
       await setRun(runId, { status: "RUNNING", state: "RUNNING" });
@@ -428,6 +460,13 @@ d("ordered review in a real sequential run", () => {
     await decide(first, runId);
     await ended(runId, "COMPLETED");
     expect(seen).toEqual({ publish: [409, 409], report: [201, 201] });
+    // A completed signed step that is rolled back later holds nothing up.
+    await db.runStep.updateMany({ where: { runId, stepIndex: 1, run: { tenantId: seed.tenantId } }, data: { status: "ROLLED_BACK" } });
+    await setRun(runId, { status: "RUNNING", state: "RUNNING" });
+    expect((await api(owner, `/runs/${runId}/steer`, { content: "x" })).status).toBe(201);
+    // Rolled back while its agent still works (no end time): still refused.
+    await db.runStep.updateMany({ where: { runId, stepIndex: 1, run: { tenantId: seed.tenantId } }, data: { completedAt: null } });
+    expect((await api(owner, `/runs/${runId}/steer`, { content: "x" })).status).toBe(409);
     // With the flag OFF nothing is refused, whatever the run holds.
     await db.runStep.deleteMany({ where: { runId, stepIndex: 1, run: { tenantId: seed.tenantId } } });
     await setRun(runId, { status: "RUNNING", state: "RUNNING" });
@@ -461,6 +500,16 @@ d("ordered review in a real sequential run", () => {
       workspaceId: seed.companyId, pipelineId: seed.pipelineId, status: "WAITING_APPROVAL" as const, state: "NEEDS_APPROVAL" as const,
       trigger: "manual", resumeCursor: 1, deadline: past })) });
     await setRun(lapsed, { deadline: past });
+    // Fully signed, but the run was never started; the same while another approval still holds the run.
+    await setPlan([first]);
+    const signed = await start(), held = await start();
+    const holds = await Promise.all([signed, held].map(runId => db.approval.create({ data: {
+      runId, tenantId: seed.tenantId, type: "SPEND", description: "x", status: "PENDING" } })));
+    await decide(first, signed);
+    await decide(first, held);
+    await db.approval.deleteMany({ where: { id: holds[0].id, tenantId: seed.tenantId } });
+    for (const runId of [signed, held]) await setRun(runId, { deadline: past });
+    await setPlan();
     delete process.env.ORDERED_REVIEW_GATE;
     await runApprovalExpiry();
     expect((await run(lapsed)).status).toBe("WAITING_APPROVAL");
@@ -469,6 +518,8 @@ d("ordered review in a real sequential run", () => {
     expect(await run(lapsed)).toMatchObject({ status: "CANCELLED", state: "CANCELLED", completedAt: expect.any(Date) });
     expect(await review(lapsed)).toMatchObject({ closed: true, position: 0, decisions: [] });
     expect(await db.activityLog.count({ where: { tenantId: seed.tenantId, resourceId: lapsed, action: "orderedReview.expired" } })).toBe(1);
+    expect((await run(signed)).status).toBe("CANCELLED");
+    expect((await run(held)).status).toBe("WAITING_APPROVAL");
     expect((await run(live)).status).toBe("WAITING_APPROVAL");
     expect(await review(live)).toMatchObject({ closed: false });
     expect(await db.run.count({ where: { tenantId: seed.tenantId, id: { startsWith: "!" }, status: "WAITING_APPROVAL" } })).toBe(201);
@@ -477,7 +528,7 @@ d("ordered review in a real sequential run", () => {
     await setRun(lapsed, { deadline: new Date(Date.now() + 3600_000) });
     await resume(lapsed);
     expect((await run(lapsed)).status).toBe("FAILED");
-    expect(ran).toEqual(["draft", "draft"]);
+    expect(ran).toEqual(["draft", "draft", "draft", "draft"]);
   }, 90_000);
 
   it("never runs a plan with ordered signatures under a manager, with the flag ON or OFF", async () => {
@@ -518,6 +569,18 @@ d("ordered review in a real sequential run", () => {
     await unissue(runId);
     await setRun(runId, { status: "WAITING_APPROVAL", state: "NEEDS_APPROVAL" });
     expect(await passOrderedReview(input)).toMatchObject({ reason: "run_not_running" });
+
+    // Nor is a review that was spent.
+    await setPlan([first]);
+    const spent = await start();
+    during.publish = async () => { throw new Error("model down"); };
+    await decide(first, spent);
+    await ended(spent, "FAILED");
+    const failed = await db.runStep.findFirstOrThrow({ where: { runId: spent, stepIndex: 1, run: { tenantId: seed.tenantId } } });
+    const again = await api(owner, `/runs/steps/${failed.id}/rerun`, {});
+    expect(again.body.reasoning).toMatch(/not run: its run is FAILED/);
+    expect(ran.filter(name => name === "publish")).toHaveLength(1);
+    await setPlan();
 
     // The same through the rerun route of a finished run.
     await setRun(runId, { status: "FAILED", state: "FAILED" });
