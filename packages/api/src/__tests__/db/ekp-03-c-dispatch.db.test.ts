@@ -5,6 +5,7 @@
  * Runs as the restricted runtime role when TEST_RUNTIME_DATABASE_URL is set.
  */
 import { randomUUID } from "node:crypto";
+import { Prisma } from "@prisma/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant } from "./db-harness";
 import { runWithoutTenant, runWithTenant } from "../../lib/tenant-context";
@@ -32,7 +33,19 @@ const reply = (status = 200, usage = { prompt_tokens: 30, completion_tokens: 10 
     : new Response("no", { status });
 };
 
-type Mode = { model?: string; company?: "DEEPSEEK" | "GROQ" | "OLLAMA" | "none"; baseUrl?: string; companyBudgetUsd?: number; aliceKey?: boolean };
+/** First reply asks for the probe tool, the second one finishes. */
+const probing = () => {
+  let turn = 0;
+  return async (url: string, init: unknown, policy: Policy) => {
+    if (turn++) return reply()(url, init, policy);
+    await reply()(url, init, policy);
+    return new Response(JSON.stringify({ model: "deepseek-chat", usage: { prompt_tokens: 30, completion_tokens: 10 }, choices: [{
+      message: { content: "", tool_calls: [{ id: "c1", type: "function", function: { name: "probe", arguments: "{}" } }] }, finish_reason: "tool_calls" }] }),
+    { status: 200, headers: { "content-type": "application/json" } });
+  };
+};
+
+type Mode = { model?: string; company?: "DEEPSEEK" | "GROQ" | "OLLAMA" | "none"; baseUrl?: string; companyBudgetUsd?: number; aliceKey?: boolean; state?: "RUNNING" };
 
 async function setup(mode: Mode = {}) {
   vi.stubEnv("PROVIDER_SPEND_CAP", "true");
@@ -67,16 +80,19 @@ async function setup(mode: Mode = {}) {
   if (mode.aliceKey !== false) await register(alice, keys.alice);
   await register(bob, keys.bob);
   const agent = await db.agent.create({ data: { companyId, name: "test", role: "test", systemPrompt: "" } });
-  const runId = await seedRun(db, seed, "RUNNING", "RUNNING");
+  // runs.state stays NULL, as it is while JOB_STATE_DUAL_WRITE is off (the default).
+  const runId = await seedRun(db, seed, "RUNNING", mode.state ?? null);
   await db.run.update({ where: { tenantId, id: runId }, data: { ownerUserId: alice } });
   let index = 0;
   /** One new step of the run, dispatched like the worker does (or like a rerun by `requester`). */
-  const step = async (opts: { requester?: string; override?: boolean; model?: string; maxTokens?: number } = {}) => {
+  const step = async (opts: { requester?: string; override?: boolean; model?: string; maxTokens?: number;
+    /** A tool the first reply calls: the loop then takes a second turn. */ probe?: () => Promise<unknown> } = {}) => {
     const claimAt = new Date();
     const row = await db.runStep.create({ data: { runId, agentId: agent.id, name: "synthetic", stepIndex: index++,
       reasoning: "", status: "RUNNING", startedAt: claimAt } });
     return runWithoutTenant("worker:pipeline-runs", () => withRunOwnerActor(runId, tenantId, () => runAgentLoop({
-      systemPrompt: "test", userMessage: "hello", toolNames: [], tenantId, maxTurns: 1, maxTokens: opts.maxTokens ?? 1_000, budgetUsd: 1,
+      systemPrompt: "test", userMessage: "hello", toolNames: [], tenantId, maxTurns: opts.probe ? 2 : 1,
+      ...(opts.probe ? { extraTools: new Map([["probe", { name: "probe", description: "probe", inputSchema: { type: "object" as const }, handler: opts.probe }]]) } : {}), maxTokens: opts.maxTokens ?? 1_000, budgetUsd: 1,
       ...(opts.model ? { model: opts.model } : {}),
       ...(opts.override ? { aiConfigOverride: { provider: "DEEPSEEK" as const, model: "deepseek-chat", apiKey: keys.company },
         overrideSource: "byok-default" as const } : {}),
@@ -84,7 +100,7 @@ async function setup(mode: Mode = {}) {
     }), opts.requester));
   };
   return {
-    db, tenantId, companyId, runId, alice, bob, keys, register, step,
+    db, tenantId, companyId, runId, agentId: agent.id, pipelineId: seed.pipelineId, encrypt: (v: string) => encryptForTenant(v, tenantId), alice, bob, keys, register, step,
     sent: () => [...wire],
     holds: () => db.spendHold.findMany({ where: { tenantId }, orderBy: { createdAt: "asc" } }),
     log: (action: string) => db.activityLog.findMany({ where: { tenantId, action } }),
@@ -124,7 +140,7 @@ describe.skipIf(!hasTestDb)("EKP-03 c: dispatch on the run owner's own key", () 
     } finally { await f.dispose(); }
   }, 300_000);
 
-  it("counts settled member spend of an earlier step against the company budget", async () => {
+  it("counts settled member spend of an earlier step in all six budget scopes", async () => {
     const f = await setup();
     try {
       dispatch.mockReset().mockImplementation(reply(200, { prompt_tokens: 30, completion_tokens: 90_000 }));
@@ -134,8 +150,29 @@ describe.skipIf(!hasTestDb)("EKP-03 c: dispatch on the run owner's own key", () 
       // Room (in whole cents) for one worst case, but not on top of what the member's key already spent.
       const budget = Math.ceil(Number(first.maximum) / 1e4) / 100;
       expect(Number(first.actual) + Number(first.maximum)).toBeGreaterThan(budget * 1e6);
-      await f.db.company.update({ where: { id: f.companyId }, data: { config: { monthlyBudgetUsd: budget } } });
-      await refused(f.step({ maxTokens: 100_000 }), /Provider spend blocked: company/);
+      const { tenantId } = f;
+      // Project and agent budgets count only with the record of their setter.
+      const audited = (resource: "pipeline" | "agent", resourceId: string, value: number | null) => f.db.activityLog.create({
+        data: { tenantId, actor: f.alice, action: `${resource}.budget.update`, resource, resourceId, details: { monthlyBudgetUsd: value } } });
+      const limits: Record<string, (value: number | null) => Promise<unknown>> = {
+        tenant: value => f.db.tenant.update({ where: { id: tenantId }, data: { monthlyBudgetUsd: value } }),
+        company: value => f.db.company.update({ where: { id: f.companyId, tenantId }, data: { config: value === null ? {} : { monthlyBudgetUsd: value } } }),
+        project: async value => {
+          await f.db.pipeline.update({ where: { id: f.pipelineId }, data: { config: value === null ? {} : { monthlyBudgetUsd: value } } });
+          await audited("pipeline", f.pipelineId, value);
+        },
+        agent: async value => {
+          await f.db.agent.update({ where: { id: f.agentId }, data: { monthlyBudgetUsd: value } });
+          await audited("agent", f.agentId, value);
+        },
+        run: value => f.db.run.update({ where: { id: f.runId, tenantId }, data: { budgetUsd: value } }),
+        job: value => f.db.run.update({ where: { id: f.runId, tenantId }, data: { jobBudget: value === null ? Prisma.DbNull : { maxUsd: value } } }),
+      };
+      for (const [scope, set] of Object.entries(limits)) {
+        await set(budget);
+        await refused(f.step({ maxTokens: 100_000 }), new RegExp(`Provider spend blocked: ${scope}$`));
+        await set(null);
+      }
       expect(dispatch).toHaveBeenCalledTimes(1);
     } finally { await f.dispose(); }
   }, 300_000);
@@ -189,26 +226,116 @@ describe.skipIf(!hasTestDb)("EKP-03 c: dispatch on the run owner's own key", () 
       await refused(f.step());
       await act("run.retry", f.alice);
       await f.step();
+      await act("run.resume", f.bob);
+      await refused(f.step());
+      await act("run.resume", f.alice);
+      await f.step();
+      // POST /continue: a claimed takeover is recorded in the handoff ledger.
+      const claim = (claimedBy: string) => f.db.handoffLedger.create({ data: { tenantId: f.tenantId, runId: f.runId, stepIndex: 0, fromProvider: "DEEPSEEK",
+        fromModel: "deepseek-chat", reason: "MANUAL", status: "CLAIMED", claimedBy, claimedAt: new Date() } });
+      await claim(f.bob);
+      await refused(f.step());
+      await claim(f.alice);
+      await f.step();
+      // Steps changed by someone else are not what Alice agreed to pay for; her own edit, or her next act, is.
+      const edit = (actor: string) => f.db.activityLog.create({ data: { tenantId: f.tenantId, actor, action: "pipeline.revision", resource: "pipeline", resourceId: f.pipelineId } });
+      await edit(f.alice);
+      await f.step();
+      await edit(f.bob);
+      await refused(f.step());
+      await act("run.resume", f.alice);
+      await f.step();
       await act("run.owner.assign", f.bob, { ownerUserId: f.alice });
       await refused(f.step());
-      expect(f.sent()).toEqual([f.keys.alice, f.keys.alice]);
+      expect(f.sent()).toEqual(Array(6).fill(f.keys.alice));
     } finally { await f.dispose(); }
   }, 300_000);
 
-  it("fails on the member's key without trying the company's fallback link or releasing it to a tool", async () => {
-    const f = await setup();
+  it("fails on the member's key without trying a working company fallback link", async () => {
+    // An unpriced model: on this path a company loop would fail over to the next link.
+    const f = await setup({ model: "deepseek-unlisted" });
     try {
-      await f.db.userAIConfig.create({ data: { tenantId: f.tenantId, provider: "GROQ", model: "llama-3.3-70b-versatile",
-        encryptedApiKey: "synthetic-not-a-key", fallbackOrder: 1 } });
+      const fallback = "gsk-company-" + randomUUID();
+      await f.db.userAIConfig.create({ data: { tenantId: f.tenantId, provider: "GROQ", model: "groq-unlisted",
+        encryptedApiKey: f.encrypt(fallback), fallbackOrder: 1 } });
       dispatch.mockReset().mockImplementation(reply(401));
       await refused(f.step(), /Provider spend blocked: unavailable/);
       expect(f.sent()).toEqual([f.keys.alice]);
-      // Inside such a loop the transport refuses every other credential.
-      const { withMemberPayer } = await import("../../lib/member-key-scope");
+      expect((await f.log("model.cost.unknown")).map(r => r.details)).toMatchObject([{ inputTokens: null, outputTokens: null }]);
+      // Control: the same chain without the owner's key does use the fallback.
+      const other = await setup({ model: "deepseek-unlisted", aliceKey: false });
+      try {
+        await other.db.userAIConfig.create({ data: { tenantId: other.tenantId, provider: "GROQ", model: "groq-unlisted",
+          encryptedApiKey: other.encrypt(fallback), fallbackOrder: 1 } });
+        dispatch.mockReset().mockImplementation(reply(401));
+        await other.step().catch(() => undefined);
+        expect(other.sent()).toEqual([other.keys.company, fallback]);
+      } finally { await other.dispose(); }
+    } finally { await f.dispose(); }
+  }, 300_000);
+
+  it("refuses every other credential inside a member-key loop, and any key while the SDK prints headers", async () => {
+    const f = await setup();
+    try {
       const { chatCompletion } = await import("../../services/ai-client");
-      await refused(withMemberPayer({ runId: f.runId, userId: f.alice }, () =>
-        chatCompletion({ provider: "DEEPSEEK", model: "deepseek-chat", apiKey: f.keys.company }, "s", [{ role: "user", content: "u" }])), /member-key-only/);
-      expect(dispatch).toHaveBeenCalledTimes(1);
+      dispatch.mockReset().mockImplementation(probing());
+      const refusals: string[] = [];
+      await f.step({ probe: async () => {
+        await chatCompletion({ provider: "DEEPSEEK", model: "deepseek-chat", apiKey: f.keys.company }, "s", [{ role: "user", content: "u" }])
+          .catch(err => { refusals.push(String(err.message)); });
+        return { ok: true };
+      } });
+      expect(refusals).toEqual(["Provider spend blocked: member-key-only"]);
+      // Two turns, two holds, the key released once for each.
+      expect(f.sent()).toEqual([f.keys.alice, f.keys.alice]);
+      expect((await f.holds()).map(h => [h.state, h.keySource])).toEqual([["settled", "member"], ["settled", "member"]]);
+      const { getTool } = await import("../../modules/agent/registry");
+      const { withMemberPayer } = await import("../../lib/member-key-scope");
+      await refused(withMemberPayer({ runId: f.runId, userId: f.alice }, async () =>
+        getTool("web_research_deep")!.handler({ companyId: f.companyId, query: "synthetic question" })), /not available in a run paid/);
+      vi.stubEnv("DEBUG", "true");
+      await refused(f.step());
+      expect(f.sent()).toHaveLength(2);
+    } finally { await f.dispose(); }
+  }, 300_000);
+
+  it("stops a loop that began on the company's key once the member pays for the run", async () => {
+    const f = await setup({ aliceKey: false });
+    try {
+      dispatch.mockReset().mockImplementation(probing());
+      await refused(f.step({ probe: async () => {
+        await f.register(f.alice, f.keys.alice);
+        await f.step(); // another loop of the same run, now paid by Alice
+        return { ok: true };
+      } }));
+      expect(f.sent()).toEqual([f.keys.company, f.keys.alice]);
+    } finally { await f.dispose(); }
+  }, 300_000);
+
+  it("stops when the company moves to another provider, even one the owner also has a key for", async () => {
+    const f = await setup({ state: "RUNNING" });
+    try {
+      await f.step();
+      const { registerOwnMemberProviderKey } = await import("../../services/member-provider-key");
+      await runWithTenant(f.tenantId, () => registerOwnMemberProviderKey({ tenantId: f.tenantId, userId: f.alice },
+        { companyId: f.companyId, provider: "GROQ" }, "gsk-alice-" + randomUUID()));
+      await f.db.userAIConfig.updateMany({ where: { tenantId: f.tenantId }, data: { provider: "GROQ", model: "llama-3.3-70b-versatile" } });
+      await refused(f.step());
+      expect(f.sent()).toEqual([f.keys.alice]);
+    } finally { await f.dispose(); }
+  }, 300_000);
+
+  it("halts on a charge above the approved worst case", async () => {
+    const f = await setup();
+    try {
+      dispatch.mockReset().mockImplementation(reply(200, { prompt_tokens: 30, completion_tokens: 900_000 }));
+      await refused(f.step(), /Provider spend blocked/);
+      const [hold] = await f.holds();
+      expect(hold.keySource).toBe("member");
+      expect(hold.actual! > hold.maximum).toBe(true);
+      dispatch.mockReset().mockImplementation(reply());
+      await refused(f.step(), /Provider spend blocked/);
+      expect(dispatch).not.toHaveBeenCalled();
     } finally { await f.dispose(); }
   }, 300_000);
 
@@ -226,6 +353,12 @@ describe.skipIf(!hasTestDb)("EKP-03 c: dispatch on the run owner's own key", () 
       expect(f.sent()).toEqual([f.keys.company, f.keys.company, f.keys.company]);
       expect((await f.holds()).map(h => h.keySource)).toEqual(["tenant", "tenant"]);
       expect(await f.log("run.member_key.bound")).toHaveLength(0);
+      // Off means off, also for a record left from an earlier flag-on period.
+      vi.stubEnv("MEMBER_PROVIDER_KEYS", "false");
+      await f.db.activityLog.create({ data: { tenantId: f.tenantId, actor: "system", action: "run.member_key.bound", resource: "run",
+        resourceId: f.runId, details: { userId: f.bob, provider: "DEEPSEEK" } } });
+      await f.step();
+      expect(f.sent()).toEqual(Array(4).fill(f.keys.company));
     } finally { await f.dispose(); }
   }, 300_000);
 
@@ -233,8 +366,10 @@ describe.skipIf(!hasTestDb)("EKP-03 c: dispatch on the run owner's own key", () 
     for (const mode of [{ company: "OLLAMA" as const, model: "llama3" }, { baseUrl: "https://proxy.example.invalid/v1" }]) {
       const f = await setup(mode);
       try {
-        await f.step().catch(() => undefined);
+        expect(await f.step()).toMatchObject({ finalContent: "done", servedBy: "byok-default" });
+        expect(f.sent()).toHaveLength(1);
         expect(f.sent()).not.toContain(f.keys.alice);
+        if (mode.baseUrl) expect(f.sent()).toEqual([f.keys.company]);
         expect(await f.log("run.member_key.bound")).toHaveLength(0);
       } finally { await f.dispose(); }
     }

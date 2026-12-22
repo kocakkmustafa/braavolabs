@@ -309,11 +309,17 @@ the first one off nothing below is read or written.
   withdrawn, owner changed, takeover on a company link, local CLI, company
   default changed to another provider, spend cap off. One link, no failover, no
   handoff. Inside such a loop the transport refuses every config that was not
-  released for this send, so a tool cannot dial the company's key either.
+  released for this send, so a model call made by a tool cannot use the
+  company's key either (`web_research_deep` is refused up front). A loop that
+  began on the company's link checks the record before every turn and stops
+  once another loop of the run was paid by the member. The key is sent to the
+  provider's own address only, never over a redirect to another host, and not
+  at all while `DEBUG=true` makes the Anthropic SDK print headers.
 - **Whose act.** The key is released only by `useRunOwnerProviderKey`, per
   send, after the hold, under the run, membership, consent and owner locks. A
-  run handed over or retried by someone else, or a step rerun by someone else,
-  is refused. Resuming a paused run is a continuation and is allowed.
+  run assigned, retried, resumed or continued last by someone else, a step rerun
+  by someone else, or steps someone else changed after the owner's last act, is
+  refused until the owner acts on the run themselves.
 - **Budgets.** The hold counts in tenant, company, project, agent, run and job
   scopes like a company-key hold, and is settled or left open by the same
   rules. The authority requires the member's key row for this route and the
@@ -324,8 +330,13 @@ the first one off nothing below is read or written.
 Known limits: turning `MEMBER_PROVIDER_KEYS` off mid-run also turns the
 recorded choice off (operator act). A takeover on a run that has not used a
 member key yet goes to the link the takeover names. Run cost attribution v1
-shows member turns as `unknown`. The hand-over, retry and binding evidence is
-`activity_log` until the columns in `EKP-03-c-schema-request.md` exist.
+shows member turns as `unknown`. Integration tools (for example
+`generate_image`) keep using the company's integration key: they are not model
+calls of the loop. Steering and chat messages from other members, and agent
+prompt edits, reach a member-paid run; they are logged and bounded by the
+budgets. The hand-over, retry and binding evidence is
+`activity_log` until the consent and payer columns requested for the next
+schema batch (EKP-03 c schema request) exist.
 
 ## Remaining gaps (recorded, not done here)
 

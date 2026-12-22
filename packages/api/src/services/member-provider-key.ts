@@ -175,7 +175,7 @@ export function useRunOwnerProviderKey(
     if (tenantId !== currentTenantId()) throw new Error();
     await tenantTx(async tx => {
       const run = await tx.run.findFirst({
-        where: { id: runId, tenantId }, select: { ownerUserId: true, workspaceId: true },
+        where: { id: runId, tenantId }, select: { ownerUserId: true, workspaceId: true, pipelineId: true, createdAt: true },
       });
       if (!run?.ownerUserId || !run.workspaceId) throw new Error();
       const owner = run.ownerUserId;
@@ -198,16 +198,29 @@ export function useRunOwnerProviderKey(
       const ownerActedLast = async () => {
         const assigned = await tx.activityLog.findFirst({
           where: { tenantId, action: "run.owner.assign", resource: "run", resourceId: runId },
-          orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { actor: true, details: true },
+          orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { actor: true, details: true, createdAt: true },
         });
         if (assigned && (assigned.actor !== owner ||
           (assigned.details as { ownerUserId?: unknown } | null)?.ownerUserId !== owner)) return false;
-        // Same for a retry (POST /runs/:id/retry): it starts paid work again, so the owner has to ask for it.
-        const retried = await tx.activityLog.findFirst({
-          where: { tenantId, action: "run.retry", resource: "run", resourceId: runId },
-          orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { actor: true },
+        // Retry, resume and continue (a claimed handoff) put the run to work again: the newest one has to be the owner's.
+        const logged = await tx.activityLog.findFirst({
+          where: { tenantId, action: { in: ["run.retry", "run.resume"] }, resource: "run", resourceId: runId },
+          orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { actor: true, createdAt: true },
         });
-        return !retried || retried.actor === owner;
+        const claim = await tx.handoffLedger.findFirst({
+          where: { tenantId, runId, claimedAt: { not: null } },
+          orderBy: [{ claimedAt: "desc" }, { id: "desc" }], select: { claimedBy: true, claimedAt: true },
+        });
+        const claimed = claim?.claimedAt ? { actor: claim.claimedBy, createdAt: claim.claimedAt } : null;
+        const last = logged && claimed ? (claimed.createdAt >= logged.createdAt ? claimed : logged) : logged ?? claimed;
+        if (last && last.actor !== owner) return false;
+        // The runner reads the live steps: a plan someone else changed after the owner's last act is not the owner's plan.
+        const since = [assigned?.createdAt, last?.createdAt].reduce<Date>((a, d) => (d && d > a ? d : a), run.createdAt);
+        return !(await tx.activityLog.findFirst({
+          where: { tenantId, action: { in: ["pipeline.revision", "pipeline.revision.restore"] }, resource: "pipeline",
+            resourceId: run.pipelineId, actor: { not: owner }, createdAt: { gte: since } },
+          select: { id: true },
+        }));
       };
       await selectAndHandoff(tx, b, handoff, ownerActedLast);
     });
@@ -229,7 +242,7 @@ async function selectAndHandoff(
     WHERE k.tenant_id = ${tenantId} AND k.membership_id = ${membershipId}
       AND k.provider = ${provider}::"AIProvider" AND u.id = ${userId}
       AND c.id = ${companyId} AND r.id = ${runId} AND r.owner_user_id = u.id
-      AND r.status = 'RUNNING' AND r.state = 'RUNNING' AND c.status = 'ACTIVE' AND p.enabled
+      AND r.status = 'RUNNING' AND (r.state IS NULL OR r.state = 'RUNNING') AND c.status = 'ACTIVE' AND p.enabled
       AND u.ai_consent_at IS NOT NULL
     FOR SHARE OF k, m, u, c, p, r`;
   if (rows.length !== 1 || !rows[0].ciphertext.startsWith("v4:")) throw new Error();

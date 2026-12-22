@@ -29,6 +29,8 @@ const bindings = (tx: Tx, { tenantId, runId }: Scope) => tx.activityLog.findMany
   where: { tenantId, action: MEMBER_KEY_BOUND, resource: "run", resourceId: runId }, select: { details: true }, take: 100,
 });
 
+const record = (b: { details: unknown }) => (b.details ?? {}) as { userId?: unknown; provider?: unknown };
+
 /** Read under the run's tenant; an unreadable record refuses instead of choosing a payer. */
 async function read<T>(tenantId: string, work: (tx: Tx) => Promise<T>): Promise<T> {
   try {
@@ -38,7 +40,11 @@ async function read<T>(tenantId: string, work: (tx: Tx) => Promise<T>): Promise<
   }
 }
 
-/** A loop that brings its own credential (a takeover, a local CLI) cannot serve a run a member already pays for. */
+/**
+ * Refuse any other credential on a run a member already pays for: a takeover,
+ * the server's CLI, and before every turn a loop that began on the company's
+ * link while another loop of the same run moved to the member's key.
+ */
 export async function refuseIfMemberBound(scope: Scope): Promise<void> {
   if (await read(scope.tenantId, async tx => (await bindings(tx, scope)).length > 0)) throw refuse();
 }
@@ -61,7 +67,7 @@ export async function memberKeyLink(scope: Scope, head: AIClientConfig | undefin
       select: { ownerUserId: true },
     });
     const userId = run?.ownerUserId;
-    if (!userId || bound.some(b => (b.details as { userId?: unknown } | null)?.userId !== userId)) return company();
+    if (!userId || bound.some(b => record(b).userId !== userId)) return company();
     const keys = await tx.memberProviderKey.findMany({
       where: { tenantId, membership: { tenantId, companyId, userId, company: { tenantId }, user: { tenantId } } },
       select: { provider: true },
@@ -73,7 +79,7 @@ export async function memberKeyLink(scope: Scope, head: AIClientConfig | undefin
     } else if (held.length && await tx.userAIConfig.count({ where: { tenantId } }) === 0) {
       provider = (agentModel && held.find(p => isModelCompatibleWithProvider(p, agentModel))) || (held.length === 1 ? held[0] : undefined);
     }
-    if (!provider) return company();
+    if (!provider || bound.some(b => record(b).provider !== provider)) return company();
     // Someone else's direct request never spends the owner's key, nor quietly the company's instead.
     const requester = currentRunRequester();
     if (requester !== undefined && requester !== userId) throw refuse();
@@ -96,6 +102,8 @@ export async function memberKeyLink(scope: Scope, head: AIClientConfig | undefin
 export async function memberSendConfig(scope: Scope, config: AIClientConfig): Promise<AIClientConfig> {
   const payer = currentMemberPayer();
   if (!payer || payer.runId !== scope.runId) throw refuse();
+  // The Anthropic SDK prints request headers, the key included, in this mode.
+  if (process.env.DEBUG === "true") throw refuse();
   let key: string | undefined;
   try {
     await runWithTenant(scope.tenantId, () => useRunOwnerProviderKey(

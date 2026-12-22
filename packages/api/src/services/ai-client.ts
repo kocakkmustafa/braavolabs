@@ -1,5 +1,5 @@
 import { teamDispatch } from "./team-model-policy";
-import { assertMemberPayerConfig } from "../lib/member-key-scope";
+import { assertMemberPayerConfig, currentMemberPayer } from "../lib/member-key-scope";
 import { consumeSingleSend, markWire, type SingleSend } from "../lib/single-send";
 import { reportedModel } from "../lib/modelPricing";
 /**
@@ -671,6 +671,8 @@ class EgressBoundAnthropic extends Anthropic {
     ...[request, { url }]: Parameters<Anthropic["prepareRequest"]>
   ): Promise<void> {
     bindSdkRequest(url, request);
+    // A member's key never follows a redirect to another host.
+    if (currentMemberPayer()) (request as { redirect?: RequestInit["redirect"] }).redirect = "error";
   }
 }
 
@@ -684,7 +686,9 @@ async function callAnthropic(
   onWire?: () => void,
 ): Promise<ChatCompletionResult> {
   // On a resumed step the outer loop checks ownership between attempts.
-  const client = new EgressBoundAnthropic({ apiKey: clientApiKey(config), ...(guarded ? { maxRetries: 0 } : {}) });
+  const client = new EgressBoundAnthropic({ apiKey: clientApiKey(config), ...(guarded ? { maxRetries: 0 } : {}),
+    // A member's key goes to the provider only, not to a gateway or token the server's environment names.
+    ...(currentMemberPayer() ? { baseURL: "https://api.anthropic.com", authToken: null } : {}) });
   let response: Awaited<ReturnType<typeof client.messages.create>>;
   try {
     onWire?.();
@@ -959,6 +963,7 @@ async function callGoogle(
         generationConfig: { maxOutputTokens: maxTokens },
         ...(tools?.length ? { tools: toGeminiTools(tools) } : {}),
       }),
+      ...(currentMemberPayer() ? { redirect: "error" as const } : {}),
     },
   );
 

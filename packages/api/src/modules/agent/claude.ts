@@ -1119,6 +1119,14 @@ export function withCostSoFar<E>(err: E, costUsd: number): E {
   return err;
 }
 
+function recordUnknownCost(gov: { tenantId: string; runId: string; runStepId?: string },
+    call: { provider: string; model: string; inputTokens: number | null; outputTokens: number | null }) {
+  return runWithTenant(gov.tenantId, () => tenantTx(tx => tx.activityLog.create({ data: {
+    tenantId: gov.tenantId, actor: "system", resource: "run", resourceId: gov.runId, action: "model.cost.unknown",
+    details: { runStepId: gov.runStepId, ...call },
+  } })));
+}
+
 async function runProviderAgentLoopInner(
   config: ProviderAgentLoopConfig,
   aiConfig: AIClientConfig,
@@ -1365,6 +1373,7 @@ async function runProviderAgentLoopInner(
       // A member's own key is spent only under a hold; there is no ungoverned member route.
       const memberKey = activeSource === "member-key";
       if (memberKey && route !== "member-key") throw new SpendBlocked("member-key-unavailable");
+      if (govContext && !memberKey && memberKeysOn()) await refuseIfMemberBound(govContext);
       // route "local": the tenant's own endpoint, exempt from token and task limits (falls through, ungoverned).
       if (govContext && isMeteredRoute(route)) {
         const gov = govContext;
@@ -1386,7 +1395,14 @@ async function runProviderAgentLoopInner(
           unpriced = true;
           // One wire request, no transport retries (the cap flag refuses any other cloud send).
           // A failed member key ends the step: no provider failover and no handoff to a company key.
-          if (memberKey) return await dial(mintSingleSend()).catch((err) => { throw err instanceof SpendBlocked ? err : new SpendBlocked("unavailable"); });
+          if (memberKey) {
+            return await dial(mintSingleSend()).catch(async (err) => {
+              if (err instanceof SpendBlocked) throw err;
+              // The request may have reached the provider: the member may have paid for it.
+              await recordUnknownCost(gov, { provider: sendConfig.provider, model: sendConfig.model, inputTokens: null, outputTokens: null }).catch(() => undefined);
+              throw new SpendBlocked("unavailable");
+            });
+          }
           return await dial(mintSingleSend());
         } else {
           const pa = govContext.providerAuthority;
@@ -1534,12 +1550,8 @@ async function runProviderAgentLoopInner(
 
     if (govContext && unpriced) {
       // Unknown price on the customer's own key: record usage with an unknown cost (never zero).
-      const gov = govContext;
-      await runWithTenant(gov.tenantId, () => tenantTx(tx => tx.activityLog.create({ data: {
-        tenantId: gov.tenantId, actor: "system", resource: "run", resourceId: gov.runId, action: "model.cost.unknown",
-        details: { runStepId: gov.runStepId, provider: callConfig.provider, model: result.model || callConfig.model,
-          inputTokens: result.usageIncomplete ? null : result.inputTokens, outputTokens: result.usageIncomplete ? null : result.outputTokens },
-      } })));
+      await recordUnknownCost(govContext, { provider: callConfig.provider, model: result.model || callConfig.model,
+        inputTokens: result.usageIncomplete ? null : result.inputTokens, outputTokens: result.usageIncomplete ? null : result.outputTokens });
     }
     if (govContext && process.env.RUN_COST_ATTRIBUTION === "true") await observeTurn(govContext, callConfig, result, activeSource);
     if (settled?.overrun) throw new SpendBlocked("overrun");
