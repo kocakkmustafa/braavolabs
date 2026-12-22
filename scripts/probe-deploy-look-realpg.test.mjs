@@ -228,10 +228,13 @@ test("text: the runner prints one file of fixed words, closes stderr, ends befor
   assert.deepEqual([...new Set([...workflow.matchAll(/inputs\.(\w+)/g)].map((m) => m[1]))], ["mode"]);
 });
 
-test("text: the switch list is 67 API switches and nine screen switches, each passed on by compose with the default off", () => {
-  const names = [...REMOTE.matchAll(/^names="(?:\$names )?([A-Z0-9_ ]+)"$/gm)].flatMap((m) => m[1].split(" "));
-  assert.equal(names.length, 76);
-  assert.equal(new Set(names).size, 76);
+test("text: the switch list is 67 API switches and nine screen switches passed on by compose with the default off, and two more", () => {
+  const all = [...REMOTE.matchAll(/^names="(?:\$names )?([A-Z0-9_ ]+)"$/gm)].flatMap((m) => m[1].split(" "));
+  assert.equal(all.length, 78);
+  assert.equal(new Set(all).size, 78);
+  assert.deepEqual(all.slice(-2), ["CSP_NONCE_MODE", "SEPARATE_WORKER"]);
+  assert.match(readFileSync(join(ROOT, "scripts/deploy-platform.sh"), "utf8"), /env_file_value SEPARATE_WORKER/);
+  const names = all.filter((n) => n !== "SEPARATE_WORKER");
   assert.equal(names.filter((n) => n.startsWith("NEXT_PUBLIC_UX_")).length, 9);
   const compose = readFileSync(join(ROOT, "ENV/compose.prod.yaml"), "utf8");
   const off = new Set([...compose.matchAll(/^\s+([A-Z0-9_]+): \$\{\1:-(?:false|0)\}/gm)].map((m) => m[1]));
@@ -384,7 +387,7 @@ test("disk_and_dump: age, size and free disk at their edges; a missing dump, con
 test("switches: on, or anything but a plain off, in the .env file or in a container is stop", T, () => {
   const step = okVersion();
   const env = readFileSync(join(fx, "env"), "utf8");
-  for (const line of ["RUN_TOOL_LOOP=true", "NEXT_PUBLIC_UX_INBOX=1", "WATCH_DECISIONS=\"true\"", "export  WATCH_DECISIONS = true", "WATCH_DECISIONS: true", " WATCH_DECISIONS=true",
+  for (const line of ["RUN_TOOL_LOOP=true", "CSP_NONCE_MODE=true", "SEPARATE_WORKER=true","NEXT_PUBLIC_UX_INBOX=1", "WATCH_DECISIONS=\"true\"", "export  WATCH_DECISIONS = true", "WATCH_DECISIONS: true", " WATCH_DECISIONS=true",
     "WATCH_DECISIONS=${OTHER}", "WATCH_DECISIONS=TRUE", "WATCH_DECISIONS=falsetrue", "WATCH_DECISIONS", "A=1; WATCH_DECISIONS=true", "WATCH_DECISIONS=false\nWATCH_DECISIONS=true"]) {
     writeFileSync(join(fx, "env"), `${env}${line}\n`);
     expectLook(log("switches"), { step }, line);

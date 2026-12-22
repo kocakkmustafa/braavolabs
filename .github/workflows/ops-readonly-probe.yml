@@ -321,8 +321,8 @@ name: Ops Read-Only Server Probe
 #                   pairing_role        the role aicos_pairing does not exist
 #                   default_privileges  new tables and sequences of aicos in schema public reach aicos_app
 #                   agents_tools        no recorded connector tool call (mcp_ name) of an agent whose tool list does not name the tool
-#                   switches            none of the 67 API and nine NEXT_PUBLIC_UX_ switches the update passes on for the first time
-#                                       is on: every mention in the host .env file and in the environment of the running api and ui
+#                   switches            none of the 67 API and nine NEXT_PUBLIC_UX_ switches the update passes on for the first time,
+#                                       nor CSP_NONCE_MODE nor SEPARATE_WORKER, is on: every mention in the host .env file and in the environment of the running api and ui
 #                                       containers is empty, false or 0; any other text is stop
 #                   postgres_version    PostgreSQL 16 or 18
 # No write, restart or deploy command exists in this file. Secret values are
@@ -1630,6 +1630,8 @@ jobs:
           names="$names TEAM_APPROVAL_DEFAULTS TELEGRAM_CHANNEL TELEMETRY_OPT_IN TENANT_REPOS_ENABLED TRIGGER_ORIGIN_GATE WATCH_DECISIONS WORK_SESSIONS"
           names="$names NEXT_PUBLIC_UX_INTENT NEXT_PUBLIC_UX_JOBS NEXT_PUBLIC_UX_WORKSPACE NEXT_PUBLIC_UX_APPROVALS NEXT_PUBLIC_UX_MODELS"
           names="$names NEXT_PUBLIC_UX_COMPANY NEXT_PUBLIC_UX_AGENTS NEXT_PUBLIC_UX_CODE NEXT_PUBLIC_UX_INBOX"
+          # Two more that the update reads for the first time: the web security policy mode and the separate worker of the deploy script.
+          names="$names CSP_NONCE_MODE SEPARATE_WORKER"
           # Every line that mentions a switch, wherever in the line, must be a plain "off" assignment of that switch. Any other
           # shape (on, indirect, YAML form, another spelling) is refused, never interpreted; so is an empty input. Whole-line
           # comments of the .env file are skipped. Nothing of the input is printed.
@@ -1653,7 +1655,7 @@ jobs:
                   if (!ok) bad = 1
                 }
               }
-              END { exit ((NR == 0 || n != 76 || bad) ? 1 : 0) }'
+              END { exit ((NR == 0 || n != 78 || bad) ? 1 : 0) }'
           }
           look_switches() {
             local role box
