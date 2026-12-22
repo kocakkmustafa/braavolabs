@@ -30,8 +30,9 @@ refusal before DNS.
 
 The rule source also holds service rules: a fixed provider origin, a path
 prefix matched on a segment boundary and a method set, for the LLM providers,
-research search APIs, memory embeddings, platform GitHub and Apple sign-in
-(Apple keys, token and revocation), the Slack app, voice, media and paid tools,
+research search APIs, memory embeddings, platform GitHub, Google and Apple
+sign-in (Google token exchange and signing certificates; Apple keys, token and
+revocation), the Slack app, voice, media and paid tools,
 push, email and store billing. `guardedDestinationAllowed` accepts an exact
 rule (above) or a service rule and nothing else. Encoded or backslash path
 separators and dot segments, non-default ports, credentials and non-HTTPS
@@ -43,8 +44,12 @@ With `EGRESS_RULES_ENFORCE=true` (read per call, so a toggle applies at once):
 |---|---|
 | Global `fetch` (research search, GitHub and Apple sign-in incl. `jose` remote JWKS, Apple revocation, Slack, embeddings, voice, media, paid tools, push, email, billing, Gemini, `packages/integrations` adapters) | `installEgressGuard()` runs first in `index.ts` and `worker.ts`. The request is built as fetch would build it, its URL and method are checked, a request without a rule is refused before any socket, and a rule match is sent with `redirect: "error"`. |
 | `safeExternalFetch` (credential-free MCP discovery, OAuth token refresh, upstream revoke, SSO, external adapters, custom voice, research page reads, OpenAI-compatible clients, provider model listing) | The entry URL and every redirect hop must match a rule, checked before DNS. A request with `requireLocalDestination` (local models) is local, not external, and is not bound. |
+| Anthropic SDK (`services/ai-client.ts`) | The SDK keeps its own HTTP stack. `EgressBoundAnthropic.prepareRequest`, the hook the SDK runs before every attempt with the final URL, calls `bindSdkRequest`: no rule, no socket and no SDK retry; a rule match is sent with `redirect: "error"`. `ANTHROPIC_BASE_URL` cannot move the call off the rules. |
+| `google-auth-library` (Google sign-in, Play billing token, Pub/Sub push verification) | Every client is built through `bindGoogleAuthClient`, a request interceptor that calls `bindSdkRequest` once per request, before the first send and outside the library's retries. |
 
-With the flag off both transports behave exactly as before.
+A new client of either library must be built the same way.
+
+With the flag off every transport behaves exactly as before.
 
 Intended side effect when ON, fail closed: every tenant-chosen destination
 (custom OpenAI-compatible base URLs, SSO issuers, external adapter base URLs,
@@ -53,16 +58,13 @@ research page reads, custom voice endpoints, skill publishing from a GitHub
 codeload URL) and every `packages/integrations` adapter host (Airtable,
 Notion, Google Workspace, social, Discord, Trello, Calendly, Intercom and the
 tenant-hosted Shopify, WordPress, Zendesk, WhatsApp) is refused, because no
-server-owned rule names it. Turning the flag on in production therefore needs a
+server-owned rule names it. (One shared exception: the Google adapters' token
+refresh uses the same `oauth2.googleapis.com/token` as sign-in and is allowed;
+their data APIs are refused.) Turning the flag on in production therefore needs a
 trusted way to provision per-tenant rules first (not built; separate).
 
 ## Outside the rule source (recorded)
 
-- Clients with their own HTTP stack: the Anthropic SDK (`node-fetch` with its
-  own agent, `services/ai-client.ts`, owned by MAL-01; `api.anthropic.com` has
-  a service rule the transport does not consult yet) and `google-auth-library`
-  (Google sign-in and Play billing tokens via `gaxios` with `node-fetch`; no
-  rule for `oauth2.googleapis.com` or `www.googleapis.com` yet).
 - Legacy MCP mode with `MCP_RUN_AUTHORITY` off and `EGRESS_RULES_ENFORCE` off:
   SSRF guard only. A secret placed in a URL path by a connector publisher is
   still treated as credential-free.

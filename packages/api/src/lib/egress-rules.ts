@@ -132,6 +132,10 @@ const SERVICE_RULES: readonly ServiceEgressRule[] = Object.freeze([
   // Platform SSO (modules/auth/auth.service.ts GitHub sign-in).
   svc("sso.github.token", "sso", "https://github.com", "/login/oauth/access_token", ["POST"]),
   svc("sso.github.user", "sso", "https://api.github.com", "/user", ["GET"]),
+  // google-auth-library (auth.service.ts sign-in, billing/iap/google.ts): code
+  // and service-account token exchange, and the ID token signing certificates.
+  svc("sso.google.token", "sso", "https://oauth2.googleapis.com", "/token", ["POST"]),
+  svc("sso.google.certs", "sso", "https://www.googleapis.com", "/oauth2/v1/certs", ["GET"]),
   // Sign in with Apple keys (jose remote JWKS uses the global fetch) and the
   // account-deletion token revocation (modules/user/apple-revocation.ts).
   svc("sso.apple.keys", "sso", "https://appleid.apple.com", "/auth/keys", ["GET"]),
@@ -188,6 +192,13 @@ export function serviceEgressRuleFor(target: unknown, method: unknown): ServiceE
   return SERVICE_RULES.find(r => r.origin === url.origin &&
     (url.pathname === r.pathPrefix || url.pathname.startsWith(`${r.pathPrefix}/`)) &&
     (r.methods as readonly string[]).includes(m));
+}
+
+/** Message of every refusal caused by the rule source, whatever error class carries it. */
+export const EGRESS_RULE_DENIED = "Destination denied by egress rules";
+
+export function isEgressRuleDenial(err: unknown): boolean {
+  return err instanceof Error && err.message === EGRESS_RULE_DENIED;
 }
 
 /** EGRESS_RULES_ENFORCE, read per call so a runtime toggle applies at once. Default OFF. */

@@ -88,8 +88,9 @@ async function callMcp<T>(
     };
     // BRA-504: under MCP authority every action, and every request that can
     // carry a secret (auth header or query string), leaves only through an
-    // exact server-owned egress rule. Credential-free discovery stays on the
-    // SSRF guard below and is outside the rule source.
+    // exact server-owned egress rule. Credential-free discovery goes through
+    // safeExternalFetch below: SSRF guard always, and the same rule source when
+    // EGRESS_RULES_ENFORCE is on.
     const authority = guarded || process.env.MCP_RUN_AUTHORITY === "true";
     const secret = Object.keys(auth).length > 0 || hasQuery;
     // Keep the actionable cleartext refusal: never let a credential go over http.
