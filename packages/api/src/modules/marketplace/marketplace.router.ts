@@ -37,6 +37,7 @@ import { connectorManifestSchema } from "@ai-company-os/connector-sdk";
 import { signManifest, verifyManifest, isSignedManifest, carryDeclaredCapabilities } from "./manifest-signature";
 import { randomUUID } from "node:crypto";
 import { connectorAad, refreshInstall, revokeInstall, uninstallInstall, audienceOf, toInstalledView } from "./connector-lifecycle";
+import { readConnectorSpend } from "./connector-spend-store";
 import { firstOffSiteCredentialUrl } from "./same-site";
 import { claimQuota } from "../billing/metering";
 import { getEffectivePlan } from "../billing/entitlement-ledger.service";
@@ -173,7 +174,8 @@ tenantRouter.get("/installed", async (req, res, next) => {
       },
       orderBy: { createdAt: "desc" },
     });
-    res.json(installs.map(toInstalledView));
+    const spend = await readConnectorSpend(req.auth!.tenantId, installs.map(i => i.id));
+    res.json(installs.map(install => ({ ...toInstalledView(install), spendUsd: spend.get(install.id) ?? null })));
   } catch (err) { next(err); }
 });
 

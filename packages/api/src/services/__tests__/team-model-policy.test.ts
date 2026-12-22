@@ -53,6 +53,8 @@ it("rejects an unverified endpoint, a provider alias and unsupported implicit ef
     await expect(authorize({...model, apiKey:"",baseUrl:"https://proxy.invalid"})).rejects.toThrow("Team model");
     await expect(authorize({...model, apiKey:"",provider:"OPENAI"})).rejects.toThrow("Team model");
     vi.stubEnv("TEAM_MODEL_POLICIES", JSON.stringify([{...rule,allowed:[{provider:"OPENAI",model:"gpt-4o"}]}]));
-    await expect(teamDispatch("a")!({provider:"OPENAI",model:"gpt-4o",apiKey:""})).rejects.toThrow("effort");
+    await expect(teamDispatch("a")!({provider:"OPENAI",model:"gpt-4o",apiKey:""})).rejects.toThrow("Team model");
+    // the caller's own unsupported effort is still named as such
+    await expect(teamDispatch("a")!({provider:"OPENAI",model:"gpt-4o",apiKey:""}, "low")).rejects.toThrow("effort");
   });
 });

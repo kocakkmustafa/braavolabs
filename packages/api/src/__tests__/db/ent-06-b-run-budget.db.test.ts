@@ -5,6 +5,7 @@
  *   R1  flags off: a run started by POST /pipelines/:id/run, POST /jobs/start and a signed POST /hooks/:slug/:event gets no
  *       budget, no run.budget row and the same refusal of a paid connector tool and of a reference paid tool
  *   R2  flag on: a budgeted job gets the approval card for both tools alike; a webhook run stays refused alike
+ *   R5  the monthly limits are read again before a paid tool and before a step (ENT-06 e); step reruns
  *   R3  admission: narrowing, exhausted and unreadable limits (nothing written, quota returned), concurrency, tenant isolation
  */
 import { createHmac, randomUUID } from "node:crypto";
@@ -20,6 +21,15 @@ import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant, type S
 bindEnvToTestDb();
 const wire = vi.hoisted(() => vi.fn());
 vi.mock("../../lib/mcp", () => ({ callTool: wire }));
+const TIERS = vi.hoisted(() => ({ paid: true }));
+vi.mock("../../modules/agent/tool-policy-config", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../modules/agent/tool-policy-config")>();
+  // the real table has paid:false on every plan (a founder decision): open here, one test uses the real one
+  const tiers = new Proxy(actual.TOOL_TIERS_BY_PLAN as object, {
+    get: (t, k) => (TIERS.paid && (k === "INDIVIDUAL" || k === "TEAM") ? { ...((t as Record<string, object>)[k as string]), paid: true } : (t as Record<string, unknown>)[k as string]),
+  });
+  return { ...actual, TOOL_TIERS_BY_PLAN: tiers };
+});
 vi.mock("../../services/push", () => ({ notifyTenantUsers: vi.fn().mockResolvedValue(undefined) }));
 vi.mock("../../modules/pipeline/runner", () => ({ enqueueRun: vi.fn(async () => "synthetic"), registerSchedule: vi.fn(), removeSchedule: vi.fn() }));
 vi.mock("../../middleware/rateLimit", () => ({ rateLimit: () => (_q: unknown, _s: unknown, next: () => void) => next() }));
@@ -53,6 +63,7 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("ENT-06 b run budget 
     const { pipelineRouter } = await import("../../modules/pipeline/router");
     const { jobsRouter } = await import("../../modules/jobs/router");
     const { webhookRouter } = await import("../../modules/webhook/router");
+    const { runRouter } = await import("../../modules/run/router");
     const { errorHandler } = await import("../../middleware/error");
     budgetModule = await import("../../modules/spend-cap/run-budget");
     ({ tenantTx } = await import("../../lib/db"));
@@ -62,6 +73,7 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("ENT-06 b run budget 
     app.use(express.json());
     app.use("/jobs", jobsRouter);
     app.use("/pipelines", pipelineRouter);
+    app.use("/runs", runRouter);
     app.use(errorHandler);
     server = app.listen(0, "127.0.0.1");
     await once(server, "listening");
@@ -76,7 +88,7 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("ENT-06 b run budget 
     vi.unstubAllEnvs();
   });
   beforeEach(async () => {
-    for (const flag of ["RUN_BUDGET_SOURCE", "MCP_SPEND_PARITY", "EXACT_ACTION_APPROVAL", "PROVIDER_SPEND_CAP", "MCP_RUN_AUTHORITY", "WORK_SESSIONS"]) vi.stubEnv(flag, "false");
+    for (const flag of ["RUN_BUDGET_SOURCE", "MCP_SPEND_PARITY", "EXACT_ACTION_APPROVAL", "PROVIDER_SPEND_CAP", "MCP_RUN_AUTHORITY", "WORK_SESSIONS", "STEP_APPROVAL_GATE"]) vi.stubEnv(flag, "false");
     wire.mockReset();
     seed = await seedTenant(db, "ent06b");
     tenants.push(seed.tenantId);
@@ -529,6 +541,274 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("ENT-06 b run budget 
       await paid(other.id, 5, now);
       expect(await room()).toBe(20 - 4 - 5);
     });
+
+    // ENT-06 c
+    const settledNow = async (runId: string, stepId: string, amount: number, agent = agentId) => {
+      // the trigger takes only a hold of a live claim: this fixture is a late bill (schema owner only)
+      await db.$transaction(async tx => {
+        await tx.$executeRawUnsafe("SET LOCAL session_replication_role = replica");
+        await tx.spendHold.create({ data: { tenantId: seed.tenantId, binding: "b", companyId: seed.companyId, projectId: seed.pipelineId, agentId: agent, runId,
+          stepId, claimAt: last, model: "m", keySource: "tenant", payer: "tenant", callId: randomUUID(), maximum: usd(amount), state: "settled", actual: usd(amount), closedAt: now } });
+      });
+    };
+    const mark = (action: string, resource: string, resourceId: string, createdAt: Date, details: object = {}) =>
+      db.activityLog.create({ data: { tenantId: seed.tenantId, actor: "system", action, resource, resourceId, details, createdAt } });
+    const touch = (id: string) => db.run.update({ where: { id }, data: { updatedAt: now } });
+
+    it("a hold settled this month for a step that ended last month is compared with that step's own cost", async () => {
+      await setProjectLimit(20);
+      const run = await old({ status: "CANCELLED", costUsd: 5, updatedAt: now, completedAt: now });
+      const ended = await step(run.id, 3, last);
+      await settledNow(run.id, ended.id, 3);
+      await touch(run.id);
+      // the bill of 3 is the step's own 3; the other 2 of the run are other money
+      expect(await room()).toBe(20 - 3 - 2);
+    });
+
+    it("a call of unknown price counts in its own month only", async () => {
+      await setProjectLimit(20);
+      const run = await old({ updatedAt: now });
+      await mark("model.cost.unknown", "run", run.id, instantBefore);
+      expect(await room()).toBe(20);
+      await mark("model.cost.unknown", "run", run.id, month);
+      expect(await refusal(admit())).toMatchObject({ status: 409, details: { cause: "model_cost_unknown" } });
+    });
+
+    it.each(["seen", "untouched"])("a malformed spend record refuses the agents of its run only (run row %s this month)", async (row) => {
+      const other = await db.agent.create({ data: { companyId: seed.companyId, name: "second", role: "second", systemPrompt: "" } });
+      await setAgentLimit(20);
+      await setAgentLimit(20, other.id);
+      const run = await old({ updatedAt: row === "seen" ? now : last });
+      const theirs = await step(run.id, 0, last, { agentId: other.id });
+      await mark("tool.spend", "run", run.id, now);
+      expect(await room()).toBe(20);
+      const second = () => refusal(admit({ steps: [{ agentRole: "second" }] }));
+      expect(await second()).toMatchObject({ status: 409, details: { cause: "spend_malformed" } });
+      // an unknown agent may be any of them
+      await db.runStep.update({ where: { id: theirs.id }, data: { agentId: null } });
+      expect(await refusal(admit())).toMatchObject({ status: 409, details: { cause: "spend_malformed" } });
+      await db.runStep.update({ where: { id: theirs.id }, data: { agentId: other.id } });
+      // the run's budget was admitted for this agent too
+      await mark("run.budget", "run", run.id, now, { agentIds: [agentId, other.id] });
+      expect(await refusal(admit())).toMatchObject({ status: 409, details: { cause: "spend_malformed" } });
+      // an admission record that cannot be read leaves the agents unknown
+      await db.activityLog.updateMany({ where: { tenantId: seed.tenantId, resourceId: run.id, action: "run.budget" }, data: { details: {} } });
+      expect(await refusal(admit())).toMatchObject({ status: 409, details: { cause: "spend_malformed" } });
+    });
+
+    it("the paid tools of a deleted run count for every agent, also when a hold names one of them", async () => {
+      const other = await db.agent.create({ data: { companyId: seed.companyId, name: "second", role: "second", systemPrompt: "" } });
+      await setAgentLimit(20);
+      const gone = randomUUID();
+      await paid(gone, 5, now);
+      expect(await room()).toBe(15);
+      await settledNow(gone, randomUUID(), 1, other.id);
+      expect(await room()).toBe(15);
+      // the same for a run that is there, but whose admission record cannot be read
+      const run = await old({ updatedAt: last });
+      const theirs = await step(run.id, 0, last, { agentId: other.id });
+      await settledNow(run.id, theirs.id, 1, other.id);
+      await paid(run.id, 2, now);
+      expect(await room()).toBe(15);
+      await mark("run.budget", "run", run.id, now, {});
+      expect(await room()).toBe(13);
+    });
+
+    it("a malformed spend record of a run without steps, or of a deleted one, refuses every agent; the project limit always", async () => {
+      const other = await db.agent.create({ data: { companyId: seed.companyId, name: "second", role: "second", systemPrompt: "" } });
+      await setAgentLimit(20);
+      const gone = randomUUID();
+      const bad = await mark("tool.spend", "run", gone, now);
+      expect(await refusal(admit())).toMatchObject({ status: 409, details: { cause: "spend_malformed" } });
+      // a bill of another agent does not prove that nobody else took part in the deleted run
+      await settledNow(gone, randomUUID(), 1, other.id);
+      expect(await refusal(admit())).toMatchObject({ status: 409, details: { cause: "spend_malformed" } });
+      await db.activityLog.delete({ where: { id: bad.id } });
+      expect(await room()).toBe(20);
+      const run = await old({ updatedAt: now });
+      await step(run.id, 0, last, { agentId: other.id });
+      await mark("tool.spend", "run", run.id, now);
+      expect(await room()).toBe(20);
+      await setProjectLimit(20);
+      expect(await refusal(admit())).toMatchObject({ status: 409, details: { cause: "spend_malformed" } });
+    });
+
+    it("a hold beyond its step's cost is inside the run cost, unless the worker lost its claim: then it comes on top, once", async () => {
+      await setProjectLimit(20);
+      const run = await old({ status: "CANCELLED", costUsd: 6, updatedAt: now, completedAt: now });
+      const taken = await step(run.id, 1, now);
+      await settledNow(run.id, taken.id, 3);
+      await touch(run.id);
+      // the run took the step's 3 although the row has 1: 6 in all
+      expect(await room()).toBe(20 - 6);
+      await mark("run_step.lost_claim", "run_step", randomUUID(), now, { runId: run.id, observedLegUsd: 2 });
+      expect(await room()).toBe(20 - 6);
+      // a lost claim's 2 reached neither the row nor the run: 6 + 2, however often it is recorded
+      await mark("run_step.lost_claim", "run_step", taken.id, now, { runId: run.id, observedLegUsd: 2 });
+      await mark("run_step.lost_claim", "run_step", taken.id, last, { runId: run.id, observedLegUsd: 2 });
+      expect(await room()).toBe(20 - 8);
+    });
+
+    it.each(["throws", "stops at the approval gate"])("a rerun that %s leaves last month's step cost in last month", async (how) => {
+      const gate = how !== "throws";
+      vi.stubEnv("RUN_BUDGET_SOURCE", "true");
+      vi.stubEnv("STEP_APPROVAL_GATE", String(gate));
+      await setProjectLimit(20);
+      await db.pipeline.update({ where: { id: seed.pipelineId }, data: { steps: [
+        { name: "s", agentRole: gate ? "test" : "nobody", order: 0, config: gate ? { planned: true, risk: "high", needsApproval: true } : {} }] } });
+      const run = await old({ status: "RUNNING", costUsd: 4, completedAt: null });
+      const failed = await step(run.id, 4, last, { status: "FAILED" });
+      expect(await room()).toBe(20);
+      const answer = await post(`/runs/steps/${failed.id}/rerun`, {});
+      expect(answer.status).toBe(gate ? 200 : 400);
+      expect(await db.runStep.findMany({ where: { runId: run.id } })).toMatchObject([
+        { id: failed.id, status: "FAILED", createdAt: last, startedAt: last, completedAt: last }]);
+      expect(await room()).toBe(20);
+    });
+  });
+
+  describe("R5 the monthly limits hold for a run that is already going", () => {
+    it("a manager id that names nobody does not stop a sequential pipeline", async () => {
+      vi.stubEnv("RUN_BUDGET_SOURCE", "true");
+      const { runGovernanceChecks } = await import("../../modules/governance/engine");
+      const run = await admit();
+      await db.pipeline.update({ where: { id: seed.pipelineId }, data: { managerAgentId: "gone" } });
+      try {
+        expect(await runWithTenant(seed.tenantId, () => runGovernanceChecks(run.id, seed.tenantId, 0))).toMatchObject({ allowed: true });
+      } finally { await db.pipeline.update({ where: { id: seed.pipelineId }, data: { managerAgentId: null } }); }
+    });
+
+    beforeEach(() => { for (const flag of ["RUN_BUDGET_SOURCE", "EXACT_ACTION_APPROVAL", "MCP_SPEND_PARITY"]) vi.stubEnv(flag, "true"); });
+    /** A run nobody gave a budget (webhook, schedule), with a cost. */
+    const unbudgeted = (costUsd: number) => db.run.create({ data: { pipelineId: seed.pipelineId, tenantId: seed.tenantId, workspaceId: seed.companyId, status: "RUNNING", costUsd } });
+    const governance = async (runId: string, cost = 0) => runWithTenant(seed.tenantId, async () =>
+      (await import("../../modules/governance/engine")).runGovernanceChecks(runId, seed.tenantId, cost));
+    const month = (runId: string, over: object = {}) => runWithTenant(seed.tenantId, () => tenantTx(tx =>
+      budgetModule.checkMonth(tx, { tenantId: seed.tenantId, runId, needMicros: 0, committedMicros: 0, reserve: false, ...over })));
+    const card = { status: "PENDING_APPROVAL", error: null, amounts: [ESTIMATE], spendRows: 0 };
+
+    it("money of runs without a budget refuses the paid tool of an admitted run, without a card", async () => {
+      await setProjectLimit(10);
+      const { id, budget } = await admit();
+      expect(budget).toBe(10);
+      const other = await unbudgeted(6);
+      for (const which of ["ref", "mcp"] as const) expect(await trace(id, which)).toEqual(card); // 6 + 4 is just inside
+      await db.run.update({ where: { id: other.id }, data: { costUsd: 6.01 } });
+      for (const which of ["ref", "mcp"] as const) {
+        expect(await trace(id, which)).toMatchObject({ status: "FAILED", error: expect.stringMatching(/monthly spend limit of the project/), amounts: [], spendRows: 0 });
+      }
+      vi.stubEnv("RUN_BUDGET_SOURCE", "false");
+      expect(await trace(id, "ref")).toEqual(card);
+    });
+
+    it("a lowered limit reaches a running run: its paid tool first, then its next step", async () => {
+      await setProjectLimit(50);
+      const { id } = await admit({}, 10);
+      await db.run.update({ where: { id }, data: { costUsd: 2 } });
+      await setProjectLimit(5);
+      expect(await trace(id, "ref")).toMatchObject({ status: "FAILED", amounts: [] });
+      expect(await governance(id, 2)).toEqual({ allowed: true });
+      await setProjectLimit(2);
+      expect(await governance(id, 2)).toMatchObject({ allowed: false, stopType: "hard_stop", details: { monthLimit: "project" } });
+      expect(await db.activityLog.count({ where: { tenantId: seed.tenantId, action: "governance.month_limit", resourceId: id } })).toBe(1);
+      expect(await db.activityLog.count({ where: { tenantId: seed.tenantId, action: "governance.hard_stop" } })).toBe(0);
+      // room again: it may go on
+      await setProjectLimit(3);
+      expect(await governance(id, 2)).toEqual({ allowed: true });
+    });
+
+    it("a run without a budget stops before its next step, also for model cost no row shows yet; switches off: as before", async () => {
+      await setAgentLimit(5);
+      const run = await unbudgeted(0);
+      await db.runStep.create({ data: { runId: run.id, stepIndex: 0, name: "s", agentId, status: "RUNNING", reasoning: "synthetic", startedAt: new Date() } });
+      expect(await governance(run.id, 4.9)).toEqual({ allowed: true });
+      expect(await governance(run.id, 5.1)).toMatchObject({ allowed: false, details: { monthLimit: "agent" } });
+      vi.stubEnv("PROVIDER_SPEND_CAP", "true"); // the spend store checks every model call itself
+      expect(await governance(run.id, 5.1)).toEqual({ allowed: true });
+      vi.stubEnv("PROVIDER_SPEND_CAP", "false");
+      vi.stubEnv("RUN_BUDGET_SOURCE", "false");
+      expect(await governance(run.id, 5.1)).toEqual({ allowed: true });
+    });
+
+    it("limits that cannot be read stop the run; no limit at all lets it go on", async () => {
+      const run = await unbudgeted(1);
+      expect(await governance(run.id, 1)).toEqual({ allowed: true });
+      await setProjectLimit(10, 20); // not the audited amount
+      expect(await governance(run.id, 1)).toMatchObject({ allowed: false, details: { monthLimit: "unreadable" } });
+      expect(await month(run.id)).toMatchObject({ ok: false, level: null });
+      for (const needMicros of [Number.NaN, -1, 0.5]) expect(await month(run.id, { needMicros })).toMatchObject({ ok: false, level: null });
+    });
+
+    it("parallel reservations never use the same room", async () => {
+      await setProjectLimit(10);
+      const runs = await Promise.all(Array.from({ length: 5 }, () => unbudgeted(0)));
+      const took = await Promise.all(runs.map(run => runWithTenant(seed.tenantId, () => tenantTx(async tx => {
+        const verdict = await budgetModule.checkMonth(tx, { tenantId: seed.tenantId, runId: run.id, needMicros: 4_000_000, committedMicros: 0, reserve: true });
+        if (verdict.ok) {
+          await tx.activityLog.create({ data: { tenantId: seed.tenantId, actor: "system", action: "tool.spend", resource: "run", resourceId: run.id,
+            details: { runId: run.id, estimatedMicros: 4_000_000 } } });
+        }
+        return verdict.ok;
+      }))));
+      expect(took.filter(Boolean)).toHaveLength(2);
+    });
+
+    it("another tenant's run is refused and its money is never counted", async () => {
+      await setProjectLimit(10);
+      const other = await seedTenant(db, "ent06e-other");
+      tenants.push(other.tenantId);
+      const foreign = await db.run.create({ data: { pipelineId: other.pipelineId, tenantId: other.tenantId, workspaceId: other.companyId, status: "RUNNING", costUsd: 50 } });
+      expect(await month(foreign.id)).toMatchObject({ ok: false, level: null });
+      expect(await month((await unbudgeted(1)).id)).toEqual({ ok: true });
+    });
+
+    it("a step rerun: only the newest attempt, only with room, and its cost reaches the run", async () => {
+      const { admitStepRerun, addRerunCost } = await import("../../modules/spend-cap/step-rerun");
+      await setProjectLimit(20);
+      const run = await unbudgeted(11);
+      const attempt = (createdAt: Date) => db.runStep.create({ data: { runId: run.id, stepIndex: 0, name: "s", agentId, status: "FAILED", reasoning: "synthetic", createdAt } });
+      const older = await attempt(new Date(Date.now() - 60_000)), newer = await attempt(new Date());
+      const ask = (step: typeof older) => refusal(runWithTenant(seed.tenantId, () => admitStepRerun(seed.tenantId, step, 11)));
+      expect(await ask(older)).toMatchObject({ status: 409, code: "STEP_ATTEMPT_SUPERSEDED" });
+      expect(await ask(newer)).toBeNull();
+      const cost = async () => Number((await db.run.findUniqueOrThrow({ where: { id: run.id } })).costUsd);
+      const add = (over: object = {}) => runWithTenant(seed.tenantId, () => addRerunCost(seed.tenantId, run.id, { stepId: newer.id, costUsd: 3, ...over }));
+      await add();
+      expect(await cost()).toBe(14);
+      // nothing ran, or it is already in the other worker's run
+      for (const over of [{ stepId: "" }, { lateCompleted: true }, { lostOwnership: true }, { priorPortionUsd: 3 }]) await add(over);
+      expect(await cost()).toBe(14);
+      await setProjectLimit(14);
+      expect(await ask(newer)).toMatchObject({ status: 402, code: "SPEND_STOPPED", details: { scope: "project" } });
+      // the route asks before it touches the row
+      for (const [step, status, code] of [[older, 409, "STEP_ATTEMPT_SUPERSEDED"], [newer, 402, "SPEND_STOPPED"]] as const) {
+        const answer = await post(`/runs/steps/${step.id}/rerun`, {});
+        const body = await answer.text();
+        expect(answer.status, body).toBe(status);
+        expect(body).toContain(code);
+        expect((await db.runStep.findUniqueOrThrow({ where: { id: step.id } })).status).toBe("FAILED");
+      }
+      await setProjectLimit(14, 15);
+      expect(await ask(newer)).toMatchObject({ status: 409, code: "RUN_BUDGET_UNREADABLE" });
+      vi.stubEnv("RUN_BUDGET_SOURCE", "false");
+      expect(await ask(older)).toBeNull();
+      await add();
+      expect(await cost()).toBe(14);
+    });
+
+    it("a malformed account limit stays out of a run no limit covers, as before", async () => {
+      await db.company.update({ where: { id: seed.companyId }, data: { config: { monthlyBudgetUsd: "ten" } } });
+      expect((await admit()).budget).toBeNull();
+      await setProjectLimit(10);
+      expect(await refusal(admit())).toMatchObject({ status: 409, details: { cause: "limit_malformed" } });
+    });
+  });
+
+  it("R6 a webhook start writes the same run.start record as a start by hand, whatever the switches", async () => {
+    const runs = await startAll();
+    const rows = await db.activityLog.findMany({ where: { tenantId: seed.tenantId, action: "run.start", resourceId: { in: [runs.manual, runs.webhook] } } });
+    expect(rows.map(r => r.resourceId).sort()).toEqual([runs.manual, runs.webhook].sort());
+    expect(rows.find(r => r.resourceId === runs.webhook)).toMatchObject({ actor: "webhook", resource: "run", details: { trigger: "webhook:order.created" } });
   });
 
   it("R3 a halted tenant gets no budget", async () => {

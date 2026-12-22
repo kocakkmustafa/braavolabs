@@ -23,6 +23,9 @@
  * `resumeAfterEscapeDenied` as a human reject (agent told once per approval; the
  * run resumes only if truly WAITING_APPROVAL with no other open gate).
  *
+ * Site permission exception (ONY-06 d): an unanswered question gives no permission and
+ * says nothing about the run, which is never cancelled for it.
+ *
  * Idempotent — re-running this cron twice in the same minute won't
  * double-cancel anything because each transition uses
  * `updateMany({ where: { status: PENDING } })`.
@@ -34,6 +37,7 @@ import { logger } from "../../lib/logger";
 import { runWithTenant, runWithoutTenant } from "../../lib/tenant-context";
 import { transitionRun } from "../run/transition";
 import { resumeAfterEscapeDenied } from "./escape-denied";
+import { isPermissionQuestion } from "./open-gate";
 import { grantClock } from "./grant-clock";
 import { expiryNotificationsEnabled } from "./expiry-notifications";
 import { notifyTenantUsers } from "../../services/push";
@@ -111,6 +115,12 @@ async function runApprovalExpiryImpl(): Promise<void> {
         const done = await runWithTenant(tenantId, () => expireOne(approval, tenantId, due, now));
         if (done) {
           rejected += 1;
+          // The run its copy on the phone waits on ends with the question. Never throws.
+          if (isPermissionQuestion(approval)) {
+            const { permissionQuestion, withdrawPhoneQuestion } = await import("./site-permission-request");
+            const question = permissionQuestion(approval);
+            if (question && question !== "invalid") await runWithTenant(tenantId, () => withdrawPhoneQuestion(question));
+          }
           if (expiryNotificationsEnabled()) notices.push({ tenantId, id: approval.id });
           // Escape denial commits before resume and has a separate audit transaction.
           // Preserve its failure signal without dropping the already committed notice.
@@ -229,7 +239,7 @@ async function expireOne(approval: StaleApproval, tenantId: string, due: Prisma.
       // state graph is skipped, so the status guard MUST be explicit: only a run still WAITING_APPROVAL is cancelled
       // (same pattern as escape-denied.ts); a COMPLETED/FAILED/RUNNING/PAUSED/CANCELLED run keeps its state and its
       // completedAt. Skipped runs are reported in the activity row (runCancelled=false).
-      if (approval.type !== "HANDOFF") {
+      if (approval.type !== "HANDOFF" && !isPermissionQuestion(approval)) {
         const o = await transitionRun(tx, approval.runId, "CANCELLED", {
           tenantId,
           extra: { completedAt: new Date() },

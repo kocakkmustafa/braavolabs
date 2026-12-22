@@ -214,4 +214,128 @@ describe.skipIf(!hasTestDb)("ONY-06 durable permissions", () => {
     const refreshed = await scopeFor(other);
     expect(await transact(tx => checkPermission(tx, refreshed, id))).toBe(false);
   });
+
+  describe("revoke counter of one user", () => {
+    const settled = async (work: Promise<unknown>, ms = 300) =>
+      Promise.race([work.then(() => true), new Promise<false>(r => setTimeout(() => r(false), ms))]);
+    async function people() {
+      const { buildApprovalStamp } = await import("../../modules/approval/exact-action");
+      const policy = await import("../../modules/approval/scoped-policy");
+      const { listSitePermissions } = await import("../../modules/approval/site-inventory");
+      const ids = [randomUUID(), randomUUID()] as const;
+      for (const id of ids) {
+        await db.user.create({ data: { id, tenantId: seed.tenantId, email: `${id}@example.invalid`, role: "MEMBER", emailVerifiedAt: new Date() } });
+        await db.companyMember.create({ data: { tenantId: seed.tenantId, companyId: seed.companyId, userId: id, role: "MEMBER" } });
+      }
+      const runId = await seedRun(db, seed, "RUNNING");
+      const decide = async (id: string, duration = "always") => {
+        const target = { tenantId: seed.tenantId, userId: id, companyId: seed.companyId, agentId, runId, planVersion: 1 };
+        const scope = { ...target, authorizationRevision: await transact(tx => policy.observePermissionRole(tx, target)),
+          policyRevision: (await epoch())!, role: "MEMBER", toolName: "browser.read", origin: "https://example.org",
+          mode: "auto", baseline: "inherit", restriction: "inherit", costMicros: 0, thresholdMicros: 1 };
+        const selection = { duration, surface: "desktop", actionHash: "v1:" + "3".repeat(64), expiresAt: Date.now() + 600_000 };
+        // The database clock, like the decide route.
+        const [{ now }] = await db.$queryRaw<[{ now: Date }]>`SELECT clock_timestamp() AS now`;
+        const row = await db.approval.create({ data: { ...buildApprovalStamp(policy.permissionAction(scope, selection)), runId,
+          type: "INPUT", status: "APPROVED", description: "Synthetic", decidedBy: id, decidedAt: now,
+          decidedChannel: "desktop", decidedClientId: "computer-1" } });
+        return { scope, id: row.id, claim: () => transact(tx => policy.claimPermission(tx, scope, selection, row.id)) };
+      };
+      const save = async (id: string) => {
+        const p = await decide(id);
+        expect(await p.claim()).toBe(true);
+        return p;
+      };
+      const works = (p: { scope: unknown; id: string }) => transact(tx => policy.checkPermission(tx, p.scope, p.id));
+      const revoke = (user: string, id: string) =>
+        transact(tx => policy.revokePermission(tx, { tenantId: seed.tenantId, userId: user }, id));
+      const listed = async (user: string) => (await transact(tx =>
+        listSitePermissions(tx, { tenantId: seed.tenantId, userId: user }))).entries.map(e => e.decisionId).sort();
+      return { policy, a: ids[0], b: ids[1], decide, save, works, revoke, listed };
+    }
+
+    it("ends every saved permission of the user who revokes and nobody else's", async () => {
+      const { a, b, save, works, revoke, listed } = await people();
+      const [a1, a2, b1] = [await save(a), await save(a), await save(b)];
+      expect([await works(a1), await works(a2), await works(b1)]).toEqual([true, true, true]);
+      expect(await listed(a)).toEqual([a1.id, a2.id].sort());
+      const before = await epoch();
+      // Another user can neither revoke it nor move its owner's counter.
+      expect(await revoke(b, a1.id)).toBe(false);
+      expect(await works(a2)).toBe(true);
+      expect(await revoke(a, a1.id)).toBe(true);
+      expect([await works(a1), await works(a2), await works(b1)]).toEqual([false, false, true]);
+      expect([await listed(a), await listed(b)]).toEqual([[], [b1.id]]);
+      expect(await epoch()).toBe(before); // the tenant-wide counter does not move
+      const a3 = await save(a);
+      expect(await works(a3)).toBe(true); // a new grant works again
+      expect(await listed(a)).toEqual([a3.id]);
+    });
+
+    it("refuses a permission decided before the revoke and claimed after it", async () => {
+      const { a, b, decide, save, works, revoke } = await people();
+      const saved = await save(a);
+      const [late, once, other] = [await decide(a), await decide(a, "once"), await decide(b)];
+      expect(await revoke(a, saved.id)).toBe(true);
+      expect(await late.claim()).toBe(false);
+      // Refused before it is spent, and nothing was stored.
+      expect(await db.approval.findUniqueOrThrow({ where: { id: late.id } })).toMatchObject({ consumedAt: null });
+      expect(await db.scopedPermission.findUnique({ where: { decisionId: late.id } })).toBeNull();
+      // A one-shot decision is not a saved permission; the other user is untouched.
+      expect(await once.claim()).toBe(true);
+      expect(await other.claim()).toBe(true);
+      expect(await works(other)).toBe(true);
+    });
+
+    it("orders a revoke and a use at the same moment", async () => {
+      const { policy, a, b, decide, save, works, revoke } = await people();
+      // A call that is already running keeps its answer; the revoke waits for it and then ends everything.
+      const [p, q, theirs] = [await save(a), await save(a), await save(b)];
+      let revoking!: Promise<boolean>;
+      await transact(async tx => {
+        expect(await policy.checkPermission(tx, q.scope, q.id)).toBe(true);
+        revoking = revoke(a, p.id);
+        expect(await settled(revoking)).toBe(false);
+        expect(await works(theirs)).toBe(true);
+      });
+      expect(await revoking).toBe(true);
+      expect([await works(p), await works(q), await works(theirs)]).toEqual([false, false, true]);
+
+      // The other way round: a check or a claim that meets an open revoke waits and is refused.
+      const [r, s, open] = [await save(a), await save(a), await decide(a)];
+      let checking!: Promise<boolean>;
+      let claiming!: Promise<boolean>;
+      await transact(async tx => {
+        expect(await policy.revokePermission(tx, { tenantId: seed.tenantId, userId: a }, r.id)).toBe(true);
+        checking = works(s);
+        claiming = open.claim();
+        expect(await settled(Promise.race([checking, claiming]))).toBe(false);
+      });
+      expect([await checking, await claiming]).toEqual([false, false]);
+
+      // Raced freely, nothing survives and nothing deadlocks.
+      for (let i = 0; i < 5; i++) {
+        const [x, y] = [await save(a), await save(a)];
+        const [revoked] = await Promise.all([revoke(a, x.id), works(x), works(y)]);
+        expect(revoked).toBe(true);
+        expect([await works(x), await works(y)]).toEqual([false, false]);
+      }
+    });
+
+    it("keeps a row from before the counter until its user's first revoke", async () => {
+      const { a, save, works, revoke, listed } = await people();
+      const [old, second] = [await save(a), await save(a)];
+      const key = { tenantId_userId: { tenantId: seed.tenantId, userId: a } };
+      // The state right after the migration: column default 1, no counter row.
+      await db.permissionRevokeEpoch.delete({ where: key });
+      expect((await db.scopedPermission.findUniqueOrThrow({ where: { decisionId: old.id } })).revokeEpoch).toBe(1n);
+      expect(await listed(a)).toEqual([old.id, second.id].sort());
+      expect(await works(old)).toBe(true);
+      await db.permissionRevokeEpoch.delete({ where: key });
+      expect(await revoke(a, second.id)).toBe(true);
+      expect((await db.permissionRevokeEpoch.findUniqueOrThrow({ where: key })).epoch).toBe(2n);
+      expect(await works(old)).toBe(false);
+      expect(await listed(a)).toEqual([]);
+    });
+  });
 });

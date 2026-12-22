@@ -44,7 +44,8 @@ vi.mock("../../../lib/db", () => ({
     },
     runStep: {
       findUnique: (...a: unknown[]) => runStepFindUnique(...a),
-      update: (...a: unknown[]) => runStepUpdate(...a),
+      findFirst: async () => null,
+      updateMany: (...a: unknown[]) => runStepUpdate(...a),
     },
     handoffLedger: {
       findFirst: (...a: unknown[]) => handoffFindFirst(...a),
@@ -231,7 +232,7 @@ describe("POST /runs/:id/continue", () => {
     approvalFindFirst.mockResolvedValue({ id: "ap-1" });
     const { nextErr } = await invoke(handler, { params: { id: "run-1" }, body: { provider: "OLLAMA", baseUrl: "http://x:11434/v1" } });
     expect(nextErr?.statusCode).toBe(409);
-    expect(approvalFindFirst).toHaveBeenCalledWith({ where: { runId: "run-1", status: "PENDING", type: { not: "HANDOFF" } }, select: { id: true } });
+    expect(approvalFindFirst).toHaveBeenCalledWith({ where: { runId: "run-1", status: "PENDING", type: { not: "HANDOFF" } }, select: { id: true, type: true, metadata: true } });
     expect(handoffFindFirst).not.toHaveBeenCalled();
     expect(claimHandoffMock).not.toHaveBeenCalled();
     expect(runUpdateMany).not.toHaveBeenCalled();
@@ -368,7 +369,7 @@ describe("POST /run-steps/:id/rerun — handoff guard", () => {
   // rerun uses prisma.runStep.findUnique with a rich include — mock it here.
   beforeEach(() => {
     runStepFindUnique.mockResolvedValue(stepRow());
-    runStepUpdate.mockResolvedValue({});
+    runStepUpdate.mockResolvedValue({ count: 1 });
   });
 
   it("CLAIMED ledger on the run → 409 (no rerun while a takeover is in flight)", async () => {
