@@ -193,8 +193,7 @@ d("AJS-12: workflow as a tool verifies its target and keeps no credential (real 
     const { runId, result } = await request(connectionId, "42");
     const { prisma } = await import("../../lib/db");
     const delegate = prisma.externalConnection as unknown as { findFirst: (...a: unknown[]) => Promise<unknown> };
-    const original = delegate.findFirst;
-    const real = original.bind(delegate);
+    const real = delegate.findFirst.bind(delegate);
     // Reads of this connection during the decision: 1 before the claim, 2 after the claim, 3 after the spend (the one the call
     // would use), 4 the last look inside beforeSend. The change lands after read 3, in the old window.
     let reads = 0;
@@ -209,7 +208,7 @@ d("AJS-12: workflow as a tool verifies its target and keeps no credential (real 
     try {
       expect(await approve(result.approvalId!)).toBeUndefined();
     } finally {
-      delegate.findFirst = original;
+      delegate.findFirst = real; // bound: the delegate is not a plain object
     }
     expect(reads).toBeGreaterThanOrEqual(4);
     expect(calls).toEqual([]);
