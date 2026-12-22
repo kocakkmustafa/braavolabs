@@ -140,7 +140,7 @@ export default function AgentsPage() {
                   {at("dropped", { count: result.droppedTools.length })}{at("labelSep")}{result.droppedTools.map((x, i) => <span key={`${x}-${i}`}>{i > 0 && at("listSep")}{ltr(x)}</span>)}
                 </div>
               )}
-              <details>
+              <details open>
                 <summary>{at("systemPrompt")}</summary>
                 <p style={{ whiteSpace: "pre-wrap", margin: "6px 0 0" }}>{result.draft.systemPrompt}</p>
               </details>
