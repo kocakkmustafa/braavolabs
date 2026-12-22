@@ -4,11 +4,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { EventEmitter } from "node:events";
 import { PassThrough, Writable } from "node:stream";
 const m = vi.hoisted(() => ({
-  spawn: vi.fn(), handler: vi.fn(), floor: vi.fn(), reply: "",
+  spawn: vi.fn(), handler: vi.fn(), floor: vi.fn(), activity: vi.fn(), toolCall: vi.fn(), reply: "",
   meta: { riskLevel: "medium", requiresApproval: false } as Record<string, unknown>,
 }));
 vi.mock("node:child_process", () => ({ spawn: m.spawn }));
 vi.mock("../../../lib/logger", () => ({ logger: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
+vi.mock("../../../lib/db", () => ({ prisma: { activityLog: { create: m.activity }, toolCall: { create: m.toolCall } } }));
 vi.mock("../registry", async (original) => ({
   ...(await original<typeof import("../registry")>()),
   getTool: (name: string) => name === "synthetic_tool"
@@ -121,5 +122,71 @@ describe("EKP-05 local CLI direct path", () => {
     m.floor.mockImplementation(team(floor));
     const error = await localApprovalRefusal({ riskLevel, requiresApproval: false } as never, "t", scope(agent));
     expect(error !== null).toBe(refused);
+  });
+});
+
+describe("EKP-05 the record of a local action", () => {
+  type Audit = { runId?: string; runStepId?: string; recordCalls: boolean };
+  const go = (o: { approval?: ReturnType<typeof scope>; audit?: Audit; tenantId?: string; toolNames?: string[] }) => runLocalAgentLoop({
+    systemPrompt: "Synthetic system", userMessage: "go", toolNames: ["synthetic_tool"], maxTurns: 1, ...o,
+  }).then(r => r.turns[0].toolCalls[0]);
+  const manager = { runId: "run-a", runStepId: "step-a", recordCalls: true };
+  const refused = { approval: scope("SUPERVISED"), tenantId: "tenant-a" };
+
+  it("a sequential step writes the activity entry only: its tool_calls row comes from the step executor", async () => {
+    const call = await go({ ...refused, audit: { ...manager, recordCalls: false } });
+    expect(m.activity).toHaveBeenCalledExactlyOnceWith({ data: {
+      tenantId: "tenant-a", actor: "system", action: "tool.refused", resource: "run", resourceId: "run-a",
+      details: { toolName: "synthetic_tool", reason: call.error, mode: "local_cli", runStepId: "step-a" },
+    } });
+    expect(m.toolCall).not.toHaveBeenCalled();
+  });
+
+  it("a manager or worker loop also writes a never-started row, without the arguments", async () => {
+    const call = await go({ ...refused, audit: manager });
+    expect(m.activity).toHaveBeenCalledOnce();
+    expect(m.toolCall).toHaveBeenCalledExactlyOnceWith({ data: {
+      runStepId: "step-a", toolName: "synthetic_tool", input: {}, output: {}, status: "FAILED", error: call.error,
+    } });
+    expect(JSON.stringify([m.activity.mock.calls, m.toolCall.mock.calls])).not.toContain("value");
+  });
+
+  it("every kind of refusal is recorded, also one outside a governed run", async () => {
+    for (const [meta, toolNames] of [
+      [{}, ["other_tool"]], [{ requiresApproval: true }, undefined], [{ paidExternalCall: true }, undefined],
+    ] as const) {
+      m.activity.mockClear();
+      m.meta = { riskLevel: "low", requiresApproval: false, ...meta };
+      const call = await go({ tenantId: "tenant-a", ...(toolNames ? { toolNames: [...toolNames] } : {}) });
+      expect(m.activity).toHaveBeenCalledExactlyOnceWith({ data: expect.objectContaining({
+        tenantId: "tenant-a", resource: "tool_call", details: { toolName: "synthetic_tool", reason: call.error, mode: "local_cli" } }) });
+    }
+    m.activity.mockClear();
+    expect((await go({ toolNames: ["other_tool"] })).error).toContain("allowed tool list");
+    expect(m.activity).not.toHaveBeenCalled(); // no tenant, no place to record
+    expect(m.handler).not.toHaveBeenCalled();
+  });
+
+  it("a record that cannot be written leaves the refusal a refusal", async () => {
+    m.activity.mockRejectedValueOnce(new Error("db down"));
+    m.toolCall.mockRejectedValueOnce(new Error("db down"));
+    expect((await go({ ...refused, audit: manager })).error).toContain("requires approval");
+    expect(m.toolCall).toHaveBeenCalledOnce();
+    expect(m.handler).not.toHaveBeenCalled();
+  });
+
+  it("a call that ran in a manager loop is recorded once, with its outcome, and never as refused", async () => {
+    const ran = { approval: scope("AUTONOMOUS"), tenantId: "tenant-a", audit: manager };
+    m.toolCall.mockRejectedValueOnce(new Error("db down"));
+    expect(await go(ran)).toMatchObject({ output: { ok: true } }); // the action ran whatever its record did
+    expect(m.handler).toHaveBeenCalledOnce();
+    expect(m.toolCall).toHaveBeenCalledExactlyOnceWith({ data: { runStepId: "step-a", toolName: "synthetic_tool",
+      input: { value: 1 }, output: { ok: true }, status: "COMPLETED", durationMs: expect.any(Number) } });
+    m.handler.mockRejectedValueOnce(new Error("boom"));
+    expect((await go(ran)).error).toBe("boom");
+    expect(m.toolCall).toHaveBeenLastCalledWith({ data: expect.objectContaining({ status: "FAILED", error: "boom", output: {} }) });
+    await go({ ...ran, audit: { ...manager, recordCalls: false } });
+    expect(m.toolCall).toHaveBeenCalledTimes(2);
+    expect(m.activity).not.toHaveBeenCalled();
   });
 });

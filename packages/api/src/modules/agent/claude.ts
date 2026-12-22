@@ -1775,7 +1775,8 @@ export async function runAgentLoop(config: {
       budgetUsd: config.budgetUsd,
       tenantId: config.tenantId,
       // EKP-05: a governed run keeps its approval level (team floor included) on the local path.
-      ...(gov ? { approval: { tenantId: gov.tenantId, companyId: gov.companyId, autonomy: gov.autonomy ?? "BALANCED" } } : {}),
+      ...(gov ? { approval: { tenantId: gov.tenantId, companyId: gov.companyId, autonomy: gov.autonomy ?? "BALANCED" },
+        audit: { runId: gov.runId, runStepId: gov.runStepId, recordCalls: !!gov.hierarchical } } : {}),
       assertResumeClaim: checkLocal ? async () => {
         await checkLocal();
         admitted = true;

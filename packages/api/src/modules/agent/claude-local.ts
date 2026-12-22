@@ -10,12 +10,15 @@
 import { controlInput } from "../external/webhook";
 import { drainDispatches } from "./resume-claim";
 import { spawn } from "node:child_process";
+import type { Prisma } from "@prisma/client";
+import { prisma } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import { assertLocalClaudeAllowed } from "../../lib/egress-guard";
 import { getTool, requiresApprovalForAutonomy, type AgentAutonomyLevel, type ToolMeta } from "./registry";
 import { effectiveAutonomy } from "../company/team-defaults";
 import { disabledFeatureForTool, isDeployMergeCall, outboundFeatureDisabledError } from "../../lib/outbound-gates";
 import { guardUngovernedTenantScope, ungovernedPaidRefusal, withActingTenant } from "./tool-executor";
+import { auditToolInput } from "../memory/capture-log";
 import type { AgentGovContext, AgentTurnResult, AgentLoopResult } from "./claude";
 
 interface LocalCallbacks {
@@ -27,6 +30,60 @@ interface LocalCallbacks {
    * govContext). Absent for an ungoverned call.
    */
   approval?: { tenantId: string; companyId: string; autonomy: AgentAutonomyLevel };
+  /**
+   * EKP-05: the run and step of a governed loop. `recordCalls` is set for a manager or worker loop: the hierarchical
+   * runner writes no tool_calls rows itself, while the sequential executor writes one per call of the result (logToolCalls).
+   */
+  audit?: { runId?: string; runStepId?: string; recordCalls: boolean };
+}
+
+/** A record that cannot be written is logged; it never changes what the call itself did. */
+async function writeRecord(message: string, about: Record<string, unknown>, write: () => Promise<unknown>): Promise<void> {
+  try {
+    await write();
+  } catch (err) {
+    logger.error({ ...about, error: err instanceof Error ? err.message : String(err) }, message);
+  }
+}
+
+/**
+ * EKP-05: a refused local action leaves its record. activity_log whenever the tenant is known; tool_calls in a
+ * manager or worker loop. No arguments are stored (the spam guard counts sends by input: a refused one was never sent),
+ * and durationMs stays null: the call never started.
+ */
+async function recordRefusal(name: string, error: string, tenantId: string | undefined, audit: LocalCallbacks["audit"]): Promise<void> {
+  const toolName = name.slice(0, 200);
+  const reason = error.slice(0, 500);
+  const { runId, runStepId } = audit ?? {};
+  const message = "Refused local tool call could not be recorded";
+  if (tenantId) {
+    await writeRecord(message, { runId, record: "activity_log" }, () => prisma.activityLog.create({ data: {
+      tenantId, actor: "system", action: "tool.refused",
+      ...(runId ? { resource: "run", resourceId: runId } : { resource: "tool_call" }),
+      details: { toolName, reason, mode: "local_cli", ...(runStepId ? { runStepId } : {}) },
+    } }));
+  }
+  if (audit?.recordCalls && runStepId) {
+    await writeRecord(message, { runId, record: "tool_calls" }, () => prisma.toolCall.create({ data: {
+      runStepId, toolName, input: {}, output: {}, status: "FAILED", error: reason,
+    } }));
+  }
+}
+
+/**
+ * The same record for a call that ran in a manager or worker loop. `delegate` is left out: its record is the
+ * delegation's own run step, and a stopped local manager starts again from those (parkRefused in hierarchical-runner.ts).
+ */
+async function recordRun(
+  call: { name: string; input: unknown }, result: { output?: unknown; error?: string; durationMs: number }, audit: LocalCallbacks["audit"],
+): Promise<void> {
+  if (!audit?.recordCalls || !audit.runStepId || call.name === "delegate") return;
+  const { runId, runStepId } = audit;
+  await writeRecord("tool ran but its record could not be written", { runId, runStepId, toolName: call.name }, () => prisma.toolCall.create({ data: {
+    runStepId, toolName: call.name, input: auditToolInput(call.name, call.input) as Prisma.InputJsonValue,
+    output: (result.output ?? {}) as Prisma.InputJsonValue, status: result.error === undefined ? "COMPLETED" : "FAILED",
+    durationMs: result.durationMs, ...(result.error === undefined ? {} : { error: result.error }),
+  } }));
 }
 
 /**
@@ -235,28 +292,18 @@ async function executeLocalTurn(
   const toolCallResults = await drainDispatches(
     parsedCalls.map(async (call, index) => {
       const toolStart = Date.now();
+      const refuse = async (error: string) => {
+        await recordRefusal(call.name, error, callbacks.approval?.tenantId ?? tenantId, callbacks.audit);
+        return { id: `local_${Date.now()}_${index}`, name: call.name, input: call.input, output: null, durationMs: Date.now() - toolStart, error };
+      };
       // SEC-BRA-06c: only tools the agent was configured with may run.
       if (!toolNames.includes(call.name)) {
-        return {
-          id: `local_${Date.now()}_${index}`,
-          name: call.name,
-          input: call.input,
-          output: null,
-          durationMs: Date.now() - toolStart,
-          error: `Tool "${call.name}" is not in this agent's allowed tool list`,
-        };
+        return refuse(`Tool "${call.name}" is not in this agent's allowed tool list`);
       }
       const registeredTool = getTool(call.name);
 
       if (!registeredTool) {
-        return {
-          id: `local_${Date.now()}_${index}`,
-          name: call.name,
-          input: call.input,
-          output: null,
-          durationMs: Date.now() - toolStart,
-          error: `Tool "${call.name}" not found in registry`,
-        };
+        return refuse(`Tool "${call.name}" not found in registry`);
       }
 
       // Local-CLI mode runs without a governance context — same defense
@@ -265,36 +312,22 @@ async function executeLocalTurn(
       // must be invoked from a governed pipeline run, never from the
       // bare local agent loop.
       if (registeredTool.meta?.requiresApproval) {
-        return {
-          id: `local_${Date.now()}_${index}`,
-          name: call.name,
-          input: call.input,
-          output: null,
-          durationMs: Date.now() - toolStart,
-          error: `Tool "${call.name}" requires spend approval and cannot run outside a governed pipeline run`,
-        };
+        return refuse(`Tool "${call.name}" requires spend approval and cannot run outside a governed pipeline run`);
       }
       // Local CLI mode: tenant-scoped ids run only when the caller supplied tenantId.
       const scopeError = await guardUngovernedTenantScope(registeredTool, call.input, call.name, tenantId);
       if (scopeError) {
-        return {
-          id: `local_${Date.now()}_${index}`,
-          name: call.name,
-          input: call.input,
-          output: null,
-          durationMs: Date.now() - toolStart,
-          error: scopeError,
-        };
+        return refuse(scopeError);
       }
       // BRA-227 PR-4a (A9): after the scope refusal, an explicit one: a paid tool does not run on the ungoverned path
       const paidError = ungovernedPaidRefusal(registeredTool.meta, call.name);
       if (paidError) {
-        return { id: `local_${Date.now()}_${index}`, name: call.name, input: call.input, output: null, durationMs: Date.now() - toolStart, error: paidError };
+        return refuse(paidError);
       }
 
       const approvalError = await localApprovalRefusal(registeredTool.meta, call.name, callbacks.approval);
       if (approvalError) {
-        return { id: `local_${Date.now()}_${index}`, name: call.name, input: call.input, output: null, durationMs: Date.now() - toolStart, error: approvalError };
+        return refuse(approvalError);
       }
 
       if (callbacks.assertResumeClaim) await callbacks.assertResumeClaim();
@@ -302,22 +335,26 @@ async function executeLocalTurn(
         const output = await registeredTool.handler(
           registeredTool.meta?.injectTenantId && tenantId ? withActingTenant(call.input, tenantId) : call.input,
         );
+        const durationMs = Date.now() - toolStart;
+        await recordRun(call, { output, durationMs }, callbacks.audit);
         return {
           id: `local_${Date.now()}_${index}`,
           name: call.name,
           input: call.input,
           output,
-          durationMs: Date.now() - toolStart,
+          durationMs,
         };
       } catch (err) {
         const error = err instanceof Error ? err.message : String(err);
         logger.error({ tool: call.name, error }, "Tool execution failed");
+        const durationMs = Date.now() - toolStart;
+        await recordRun(call, { error, durationMs }, callbacks.audit);
         return {
           id: `local_${Date.now()}_${index}`,
           name: call.name,
           input: call.input,
           output: null,
-          durationMs: Date.now() - toolStart,
+          durationMs,
           error,
         };
       }

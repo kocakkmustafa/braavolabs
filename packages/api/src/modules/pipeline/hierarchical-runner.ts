@@ -732,10 +732,11 @@ export async function processHierarchicalRun(opts: {
     ...(managerCheckpoint ? { checkpoint: managerCheckpoint as unknown as Prisma.InputJsonValue } : {}),
   });
   // The stop refused this delivery while the run was paused or cancelled: park, never save a failure to replay. A row
-  // without a checkpoint is a fresh start only if no tool is on record; otherwise a resume is refused, not repeated.
+  // without a checkpoint is a fresh start only if no started tool is on record; otherwise a resume is refused, not repeated.
+  // A call the local CLI refused has no duration: it never started (EKP-05).
   const parkRefused = async () => {
     const fresh = dispatch.kind === "start" && !managerCheckpoint && await prisma.toolCall
-      .findFirst({ where: { runStepId: managerStepId, runStep: ownRunStep(tenantId) }, select: { id: true } })
+      .findFirst({ where: { runStepId: managerStepId, runStep: ownRunStep(tenantId), durationMs: { not: null } }, select: { id: true } })
       .then((row) => row === null, () => false);
     await park(fresh);
   };
