@@ -128,6 +128,18 @@ describe("GET /runs/:id/activity", () => {
   });
 });
 
+describe("ordered review", () => {
+  it("shows each event by its name and a fixed label, and still hides a name it does not know", async () => {
+    const names = ["selected", "APPROVED", "REJECTED", "consumed", "expired", "steeringSetAside"];
+    logFindMany.mockResolvedValue([...names, "somethingNew"].map((n, i) => row(`o${i}`, 9 - i, { action: `orderedReview.${n}`, details: { stepIndex: 0, challenge: "HIDDEN" } })));
+    const { res } = await call();
+    expect(res.body.items.map((x: any) => x.action)).toEqual([...names.map((n) => `orderedReview.${n}`), "unknown"]);
+    expect(res.body.items.map((x: any) => x.summary)).toEqual(["Reviewers chosen", "Reviewer approved", "Reviewer rejected", "Review used", "Review expired",
+      "Queued messages set aside for review", "Event"].map((label) => `${label} · step 1`));
+    expect(JSON.stringify(res.body)).not.toContain("HIDDEN");
+  });
+});
+
 describe("bağlı id sınırı", () => {
   const mk = (p: string, n: number) => Array.from({ length: n }, (_, i) => ({ id: p + i }));
   it("steps/approvals take MAX+1 + sabit orderBy; sınır aşılırsa truncated ve IN listesi MAX ile kırpılır", async () => {
