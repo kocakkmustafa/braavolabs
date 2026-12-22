@@ -12,7 +12,7 @@ type Tx = Prisma.TransactionClient;
 type Transaction = <T>(fn: (tx: Tx) => Promise<T>) => Promise<T>;
 export type Admission = {
   runId: string; stepId: string; claimAt: Date; agentId: string; companyId: string; projectId: string;
-  model: string; keySource: "tenant" | "platform" | "trial"; payer: "tenant" | "platform";
+  model: string; keySource: "tenant" | "platform" | "trial" | "member"; payer: "tenant" | "platform" | "member";
   maximum: bigint | null;
   // Non-overlapping upstream ledger, including tool exposure. Missing scope
   // or unverifiable coverage must return null, never implicit zero spend.

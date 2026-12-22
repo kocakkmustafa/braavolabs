@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
 import type { Prisma } from "@prisma/client";
 import { describe, expect, it, vi } from "vitest";
 import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant } from "./db-harness";
+import { installIssuerRole, issuerTransaction } from "./mcp-issuer-role";
 
 const send = vi.hoisted(() => vi.fn());
 vi.mock("../../lib/ssrf", async original => ({ ...await original<typeof import("../../lib/ssrf")>(), safeExternalFetch: send }));
@@ -17,20 +17,7 @@ describe.skipIf(!hasTestDb)("isolated MCP issuer", () => {
     const { tenantId, companyId } = await seedTenant(db, "issuer");
     const slug = randomUUID();
     try {
-      // The throwaway DB owner installs the same NOLOGIN grants as an operator.
-      const [role] = await db.$queryRaw`SELECT NOT rolcanlogin AND NOT rolsuper AND NOT rolbypassrls AS safe FROM pg_roles WHERE rolname = 'aicos_mcp_issuer'` as { safe: boolean }[];
-      if (role && !role.safe) throw new Error("Unexpected existing issuer login");
-      {
-        const script = (name: string) => readFileSync(new URL("../../../../db/scripts/" + name, import.meta.url), "utf8");
-        const setup = script("mcp-issuer-role.sql").replace(/^\\ir .*$/m, script("mcp-issuer-grants.sql"));
-        expect(setup).toContain("GRANT INSERT (tenant_id, binding_id");
-        await db.$transaction(async tx => {
-          for (const sql of setup.replace(/--.*$/gm, "").split(";").map(s => s.trim())) {
-            if (role && sql.startsWith("CREATE ROLE")) continue;
-            if (sql && !["BEGIN", "COMMIT"].includes(sql)) await tx.$executeRawUnsafe(sql);
-          }
-        });
-      }
+      await installIssuerRole(db);
       // Only the database owner designates operators for a tenant.
       await db.mcpIssuerOperator.create({ data: { tenantId, id: "operator.alpha", provisionedBy: "dba.one" } });
       const accountId = randomUUID();
@@ -49,10 +36,7 @@ describe.skipIf(!hasTestDb)("isolated MCP issuer", () => {
         scopes: ["read", "get_me"], cachedToolsManifest: [{ name: "read", description: "Read data" }],
       } });
       const target = { tenantId, accountId, companyId, agentId: agent.id, installationId: install.id, toolName };
-      const transaction = <T>(fn: (tx: Prisma.TransactionClient) => Promise<T>) => db.$transaction(async tx => {
-        await tx.$executeRaw`SET LOCAL SESSION AUTHORIZATION aicos_mcp_issuer`;
-        return fn(tx);
-      }, { isolationLevel: "RepeatableRead" });
+      const transaction = issuerTransaction(db);
       const run = (input: unknown) => manageBinding(transaction, input);
       const inspect = { action: "inspect", target };
       await expect(manageBinding(fn => db.$transaction(fn), inspect)).rejects.toThrow("issuer refused");

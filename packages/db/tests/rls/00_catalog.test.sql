@@ -4,7 +4,7 @@
 \set ON_ERROR_STOP on
 BEGIN;
 \ir _helpers.sql
-SELECT plan(30);
+SELECT plan(34);
 
 SELECT has_function('public', 'current_tenant_id', ARRAY[]::text[], 'current_tenant_id() exists');
 
@@ -319,5 +319,47 @@ SELECT is(
   E'CREATE UNIQUE INDEX tenant_egress_rules_live_key ON public.tenant_egress_rules USING btree (tenant_id, purpose, origin, path_prefix) WHERE (revoked_at IS NULL)\n'
   || 'CHECK (((host_ended_at IS NULL) OR ((revoked_at IS NOT NULL) AND (host_ended_at = revoked_at)))) NOT VALID',
   'schema batch 4: one live egress rule per destination, host end only beside its revocation');
+-- Schema batch 4, second part (OTO-09 b, MAL-01, ENT-06, EK2-02).
+SELECT is(
+  (SELECT string_agg(tablename || ':' || policyname || ':' || cmd || ':' || qual, E'\n' ORDER BY tablename) FROM pg_policies
+    WHERE schemaname = 'public' AND tablename IN ('webhook_credentials', 'spend_session_holds', 'tenant_connector_spend'))
+   || E'\n' || (SELECT count(*)::text FROM pg_class WHERE relname IN ('webhook_credentials', 'spend_session_holds', 'tenant_connector_spend')
+       AND relnamespace = 'public'::regnamespace AND relrowsecurity),
+  E'spend_session_holds:tenant_rls:ALL:(tenant_id = current_tenant_id())\n'
+  || E'tenant_connector_spend:tenant_rls:ALL:(tenant_id = current_tenant_id())\n'
+  || E'webhook_credentials:tenant_rls:ALL:(tenant_id = current_tenant_id())\n3',
+  'schema batch 4 b: every new table under the tenant policy');
+SELECT is(
+  (SELECT string_agg(p.proname || ':' || p.prosecdef::text || ':' || coalesce(array_to_string(p.proconfig, ','), '-') || ':' ||
+            (p.proacl IS NOT NULL AND NOT EXISTS (SELECT 1 FROM aclexplode(p.proacl) a WHERE a.grantee = 0))::text, E'\n' ORDER BY p.proname)
+     FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace
+      AND p.proname IN ('guard_webhook_credential', 'guard_spend_session_hold', 'mirror_connector_spend', 'guard_connector_spend')),
+  E'guard_connector_spend:false:search_path=pg_catalog:true\n'
+  || E'guard_spend_session_hold:false:search_path=pg_catalog:true\n'
+  || E'guard_webhook_credential:false:search_path=pg_catalog:true\n'
+  || 'mirror_connector_spend:true:search_path=pg_catalog:true',
+  'schema batch 4 b functions: the mirror is a pinned definer, guards invoker, none for PUBLIC');
+SELECT is(
+  (SELECT string_agg(c.relname || '.' || t.tgname || '>' || t.tgfoid::regproc::text, ',' ORDER BY c.relname, t.tgname)
+     FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+    WHERE NOT t.tgisinternal AND (c.relname IN ('webhook_credentials', 'spend_session_holds', 'tenant_connector_spend')
+      OR (c.relname = 'tenant_connectors' AND t.tgname LIKE 'mirror_%'))),
+  'spend_session_holds.retain_spend_session_hold>retain_spend_state,'
+  || 'spend_session_holds.spend_session_hold_transition>guard_spend_session_hold,'
+  || 'tenant_connector_spend.guard_connector_spend>guard_connector_spend,'
+  || 'tenant_connector_spend.retain_connector_spend>retain_ledger_row,'
+  || 'tenant_connectors.mirror_connector_spend_insert>mirror_connector_spend,'
+  || 'tenant_connectors.mirror_connector_spend_update>mirror_connector_spend,'
+  || 'webhook_credentials.guard_webhook_credential>guard_webhook_credential,'
+  || 'webhook_credentials.retain_webhook_credential>retain_ledger_row',
+  'schema batch 4 b tables carry their guard, mirror and retention triggers');
+SELECT is(
+  (SELECT string_agg(x.indexdef || ' ' || (i.indisvalid AND i.indisready)::text, E'\n' ORDER BY x.indexname)
+     FROM pg_indexes x JOIN pg_index i ON i.indexrelid = ('public.' || x.indexname)::regclass
+    WHERE x.indexname IN ('usage_reports_tenant_call_prefix_idx', 'activity_log_usage_report_prefix_idx', 'activity_log_deploy_health_idx')),
+  E'CREATE INDEX activity_log_deploy_health_idx ON public.activity_log USING btree (tenant_id, resource_id, created_at) WHERE (action = ANY (ARRAY[''deploy_health.merge_record''::text, ''deploy_health.record''::text])) true\n'
+  || E'CREATE INDEX activity_log_usage_report_prefix_idx ON public.activity_log USING btree (tenant_id, resource_id text_pattern_ops) WHERE (action = ''usage.report.record''::text) true\n'
+  || 'CREATE INDEX usage_reports_tenant_call_prefix_idx ON public.usage_reports USING btree (tenant_id, call_id text_pattern_ops) WHERE (call_id IS NOT NULL) true',
+  'schema batch 4 b: the three lookup indexes are present and valid');
 SELECT * FROM finish();
 ROLLBACK;

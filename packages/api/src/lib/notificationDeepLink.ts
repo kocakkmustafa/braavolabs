@@ -37,7 +37,8 @@ const approvalLink = z.object({ v, kind: z.literal("approval"), id: id.optional(
 const riskLink = z.object({ v, kind: z.literal("risk"), id: id.optional(), stopType: stopType.optional() }).strict();
 const draftLink = z.object({ v, kind: z.literal("draft"), id: id.optional(), companyId: id.optional() }).strict();
 const runLink = z.object({ v, kind: z.literal("run"), id: id.optional() }).strict();
-const companyLink = z.object({ v, kind: z.literal("company"), id: id.optional() }).strict();
+// SOH-09 d: the digest skip notice also names its pipeline; the phone opens it when present.
+const companyLink = z.object({ v, kind: z.literal("company"), id: id.optional(), pipelineId: id.optional() }).strict();
 
 export const notificationDeepLinkSchema = z
   .discriminatedUnion("kind", [approvalLink, riskLink, draftLink, runLink, companyLink])
@@ -61,7 +62,7 @@ const KNOWN_FIELDS: Record<DeepLinkKind, readonly string[]> = {
   risk: ["id", "stopType"],
   draft: ["id", "companyId"],
   run: ["id"],
-  company: ["id"],
+  company: ["id", "pipelineId"],
 };
 
 /**

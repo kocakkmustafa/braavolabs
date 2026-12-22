@@ -32,6 +32,7 @@ No live call, no spend, no provider-account change.
 |---|---|---|
 | platform | `system`, `trial`, missing or unknown source | Refused before sending, always (`SpendBlocked("platform-off")`). `PLATFORM_SPEND_POLICY` is a frozen constant `0n`; `capAllows(0n, …)` is false for every amount. No env, row or body changes it. |
 | tenant-key | `byok-default` / `byok-fallback` on a cloud provider | Metered: worst-case hold, single send, settled-only receipt. Customer budgets enforced when set. |
+| member-key | `member-key` (only from `services/member-key-route.ts`) on a cloud provider | Metered like tenant-key, hold `key_source`/`payer` = `member`. See "Member keys". |
 | local | `byok-*` on OLLAMA / LMSTUDIO / CUSTOM | Exempt: no token, task or spend limit, no hold. A CUSTOM endpoint is the tenant's own; its price is unknown to us and never invented. |
 | subscription | `subscription` (not produced by the chain yet; MAL-10) | Not metered as API spend. Refused on the governed server path until MAL-10 defines it. |
 
@@ -290,6 +291,57 @@ are the member's claim, so inflated reports can fill a budget (the reporter is
 named), and a report of KNOWN cost cannot be corrected: the way out is a higher
 budget (at most 1,000,000 USD), no budget, or the next month, and removing the
 member from the company stops further reports.
+
+## Member keys (EKP-03 c, `services/member-key-route.ts`)
+
+Active only with `MEMBER_PROVIDER_KEYS=true` and `PROVIDER_SPEND_CAP=true`; with
+the first one off nothing below is read or written.
+
+- **When.** A governed loop whose company chain starts with a cloud provider
+  the run owner holds a key for, at the provider's own address. The key replaces
+  the credential only: provider and model stay the company's choice. A local
+  default or a company proxy (`baseUrl`) is never replaced. A tenant with no
+  provider row runs on the owner's key that fits the agent's model, or their
+  only key.
+- **Never another payer.** The first choice is recorded on the run
+  (`run.member_key.bound`: user, provider). From then on each loop uses that
+  member's key or stops with `member-key-unavailable`: key revoked, consent
+  withdrawn, owner changed, takeover on a company link, local CLI, company
+  default changed to another provider, spend cap off. One link, no failover, no
+  handoff. Inside such a loop the transport refuses every config that was not
+  released for this send, so a model call made by a tool cannot use the
+  company's key either (`web_research_deep` is refused before it starts;
+  the call can still have asked for approval and keeps its paid-tool reservation). A loop that
+  began on the company's link checks the record before every turn and stops
+  once another loop of the run was paid by the member. The key is sent to the
+  provider's own address only, never over a redirect to another host, and not
+  at all while `DEBUG=true` makes the Anthropic SDK print headers.
+- **Whose act.** The key is released only by `useRunOwnerProviderKey`, per
+  send, after the hold, under the run, membership, consent and owner locks. A
+  run assigned, retried, resumed or continued last by someone else, restarted
+  from a stopped or paused state by someone else's approval, a step rerun
+  by someone else, or steps someone else changed after the owner's last act, is
+  refused until the owner acts on the run themselves. Approving a step of a run
+  that is still waiting for it is a decision, not a restart, and is allowed.
+- **Budgets.** The hold counts in tenant, company, project, agent, run and job
+  scopes like a company-key hold, and is settled or left open by the same
+  rules. The authority requires the member's key row for this route and the
+  company's row for tenant-key; neither stands in for the other.
+- **Models.** `TEAM_MODEL_POLICIES` applies unchanged: it judges provider and
+  model of each turn, whoever pays.
+
+Known limits: a company send already checked when another loop records the
+member as payer still completes; the next one is refused. A company without a
+provider row keeps the recorded provider for the whole run. Turning `MEMBER_PROVIDER_KEYS` off mid-run also turns the
+recorded choice off (operator act). A takeover on a run that has not used a
+member key yet goes to the link the takeover names. Run cost attribution v1
+shows member turns as `unknown`. Integration tools (for example
+`generate_image`) keep using the company's integration key: they are not model
+calls of the loop. Steering and chat messages from other members, and agent
+prompt edits, reach a member-paid run; they are logged and bounded by the
+budgets. The hand-over, retry and binding evidence is
+`activity_log` until the consent and payer columns requested for the next
+schema batch (EKP-03 c schema request) exist.
 
 ## Remaining gaps (recorded, not done here)
 
