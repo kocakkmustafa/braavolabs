@@ -164,13 +164,16 @@ export async function askSitePermission(req: Request, actor: Actor, input: z.inf
     if (phoneApprovalId) return { ...out, phoneApprovalId };
   }
   // Nobody was asked: close the question again. It stays marked as a question, so it never counts as a refused gate.
-  await tenantTx(async tx => {
-    const closed = await tx.approval.updateMany({ where: { id: row.id, tenantId, runId, status: "PENDING" },
-      data: { status: "REJECTED", decidedAt: await grantClockIn(tx), metadata: { toolName: "browser.read",
-        closedBy: "system:not-sent", [PERMISSION_QUESTION]: { authority, choice, anchorRunId: anchor } } } });
-    if (closed.count === 1) await logClosed(tx, actor, "system", row.id, runId, "system:not-sent");
-  });
-  await closeAnchor(actor, anchor);
+  try {
+    await tenantTx(async tx => {
+      const closed = await tx.approval.updateMany({ where: { id: row.id, tenantId, runId, status: "PENDING" },
+        data: { status: "REJECTED", decidedAt: await grantClockIn(tx), metadata: { toolName: "browser.read",
+          closedBy: "system:not-sent", [PERMISSION_QUESTION]: { authority, choice, anchorRunId: anchor } } } });
+      if (closed.count === 1) await logClosed(tx, actor, "system", row.id, runId, "system:not-sent");
+    });
+  } finally {
+    await closeAnchor(actor, anchor);
+  }
   return null;
 }
 

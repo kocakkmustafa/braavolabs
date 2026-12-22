@@ -55,8 +55,8 @@ export function configurePairedSender(transaction: AuthorityTransaction): Paired
 
 /**
  * The outbox that also wakes the phone (PAIRED_PRIVATE_PUSH). Claim inside this
- * source's own `transaction`: the one push goes out after that commit. It never
- * fails the caller and takes at most the deadline above.
+ * source's own `transaction`: the one push goes out after that commit, within the
+ * deadline above once its device is locked. It never fails the caller.
  */
 export function pairedSender(transaction: AuthorityTransaction): PairedApprovalSource {
   const source = pairedOutbox(transaction);

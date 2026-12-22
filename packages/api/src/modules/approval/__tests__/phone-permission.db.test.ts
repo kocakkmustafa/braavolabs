@@ -412,6 +412,10 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       const unsent = await db.approval.findFirstOrThrow({ where: { tenantId, runId, id: { notIn: closedBefore.map(r => r.id) } } });
       expect(unsent).toMatchObject({ status: "REJECTED", metadata: { closedBy: "system:not-sent" } });
       expect(await closedRow(unsent.id)).toEqual([{ actor: "system", resource: "scoped_permission", details: { runId, closedBy: "system:not-sent" } }]);
+      const closers = async (id: string) => (await db.activityLog.findMany({ where: { tenantId, resourceId: id,
+        action: { notIn: ["site_permission.request"] } }, select: { action: true } })).map(row => row.action);
+      expect(await closers(late2.decisionId)).toEqual(["approval.expired"]);
+      expect(await closers(newer.decisionId)).toEqual(["approval.rejected"]);
       // It stays a site question for every reader of the run's gates, and is never offered or claimed.
       expect((await import("../open-gate")).isPermissionQuestion(unsent)).toBe(true);
       expect(await answered(unsent.id)).toBe("refused");
@@ -421,6 +425,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       expect(await anchorOf(stopped.phoneApprovalId)).toBe("WAITING_APPROVAL");
       expect((await request(`/runs/${stopRun}/stop`, "", {})).status).toBe(200);
       expect(await read(stopped.decisionId)).toMatchObject({ status: "REJECTED" });
+      expect(await closers(stopped.decisionId)).toEqual(["approval.closed_by_stop"]);
       expect(await anchorOf(stopped.phoneApprovalId)).toBe("CANCELLED");
       // The computer went away: at its deadline the anchor no longer holds the pipeline; one still open does.
       const { closeLapsedAnchors } = await import("../../run/anchor-run");

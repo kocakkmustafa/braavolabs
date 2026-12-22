@@ -176,7 +176,8 @@ async function askedPerson(approval: StaleApproval): Promise<string | null | und
   if (!isPermissionQuestion(approval)) return undefined;
   const { permissionQuestion } = await import("./site-permission-request");
   const question = permissionQuestion(approval);
-  return question && question !== "invalid" ? question.authority.userId : null;
+  return question && question !== "invalid" && question.authority.tenantId === approval.run.pipeline.company.tenantId
+    ? question.authority.userId : null;
 }
 
 function logExpired(tx: Prisma.TransactionClient, approval: StaleApproval, tenantId: string, runCancelled: boolean) {

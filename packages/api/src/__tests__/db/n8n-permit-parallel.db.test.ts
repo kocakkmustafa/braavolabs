@@ -311,6 +311,38 @@ d("n8n permits with parallel approvals (real Postgres)", () => {
     expect((await approval(a)).consumedAt).not.toBeNull();
   });
 
+  it("ONY-06 e: an open question of an agent (INPUT) and a gate that opens during the claim still count", async () => {
+    const claim = async (id: string) => {
+      const row = await approval(id);
+      const conn = await db.externalConnection.findUniqueOrThrow({ where: { id: connId } });
+      return runWithTenant(seed.tenantId, () => mod.claimN8nPermit(row as never, { tenantId: seed.tenantId, userId }, seed.companyId, conn as never,
+        mod.reviewFor(row, userId) as never));
+    };
+    const gate = (runId: string, type: "INPUT" | "SPEND") => db.approval.create({ data: { runId, tenantId: seed.tenantId, type, status: "PENDING",
+      description: "Synthetic", metadata: { toolName: "ask_user" } } });
+    const waiting = async () => {
+      const run = await startRun();
+      const id = await request(run, "wf-" + randomUUID());
+      await db.approval.update({ where: { id }, data: { status: "APPROVED", decidedBy: userId, decidedAt: new Date() } });
+      await setRun(run.runId, "WAITING_APPROVAL", "NEEDS_APPROVAL");
+      return { runId: run.runId, id };
+    };
+    const asked = await waiting();
+    await gate(asked.runId, "INPUT");
+    await claim(asked.id);
+    expect((await approval(asked.id)).consumedAt).not.toBeNull();
+    // RUNNING when the claim starts; a parallel call opens a SPEND gate after the consuming write.
+    const late = await waiting();
+    await setRun(late.runId, "RUNNING", "RUNNING");
+    m.afterWrite = async () => {
+      await gate(late.runId, "SPEND");
+      await setRun(late.runId, "WAITING_APPROVAL", "NEEDS_APPROVAL");
+    };
+    m.beforeClaim = async () => {};
+    await claim(late.id);
+    expect((await approval(late.id)).consumedAt).not.toBeNull();
+  });
+
   it("claims once while waiting on another gate, even when raced", async () => {
     const a = await approvedAlone();
     await a.gate("SPEND");

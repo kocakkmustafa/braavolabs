@@ -248,7 +248,8 @@ describe("DGR-06 expiry push", () => {
         baseline: "inherit", restriction: "inherit", costMicros: 0, thresholdMicros: 1 };
       const choice = { duration: "task", surface: "desktop", actionHash: "v1:" + "4".repeat(64), expiresAt: Date.now() };
       const site = (id: string, question: object) => ({ ...staleApproval(id, "INPUT"), metadata: { toolName: "browser.read", scopedPermissionQuestion: question } });
-      approvalFindMany.mockResolvedValue([site("site", { authority, choice }), site("damaged", {}), staleApproval("real", "INPUT")]);
+      approvalFindMany.mockResolvedValue([site("site", { authority, choice }), site("damaged", {}),
+        site("foreign", { authority: { ...authority, tenantId: "tenant-2", userId: "user-2" }, choice }), staleApproval("real", "INPUT")]);
       await runApprovalExpiry();
       expect(notifyOne.mock.calls.map(([user, kind, payload]) => [user, kind, payload.data])).toEqual([
         ["user-1", "approval", { kind: "approval", id: "site" }]]);

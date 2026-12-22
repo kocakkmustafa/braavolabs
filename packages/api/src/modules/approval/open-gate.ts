@@ -11,16 +11,16 @@ export function isPermissionQuestion(approval: { type?: unknown; metadata?: unkn
 }
 
 /**
- * Ids of the run's open gates, for a query that must check them itself. A positive
- * list on purpose: a site question that appears right after this read is not on it.
- * HANDOFF proposals do not gate a run.
+ * Ids of the run's open INPUT gates, for a query that must check them itself (every
+ * other type is known by its type). A positive list on purpose: a site question that
+ * appears right after this read is not on it.
  */
-export async function openGateIds(
+export async function openInputGateIds(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   client: { approval: { findMany(args: any): PromiseLike<Found[]> } }, tenantId: string, runId: string,
 ): Promise<string[]> {
   const rows = await client.approval.findMany({
-    where: { tenantId, runId, status: "PENDING", type: { not: "HANDOFF" } }, select: { id: true, type: true, metadata: true },
+    where: { tenantId, runId, status: "PENDING", type: "INPUT" }, select: { id: true, type: true, metadata: true },
   });
   return rows.filter(row => !isPermissionQuestion(row)).map(row => row.id);
 }
