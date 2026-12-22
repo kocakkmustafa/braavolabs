@@ -324,6 +324,74 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
         expect(await release(), input.op).toBeNull();
         expect(await consumeAs(grantA.approvalId), input.op).toBeNull();
       }
+      // BIL-02 e: in their own form a grant without a review does not serve them either, and one with a review
+      // serves exactly what it shows. The consumption is rolled back each time: the effect stays free for the test below.
+      const probe = async (approvalId: string, who = account) => {
+        let horizon: unknown = "not reached";
+        await runWithTenant(tenantId, () => consumeExecutionGrant((work) => transaction(async (tx) => {
+          horizon = await work(tx);
+          throw new Error("rolled back");
+        }), { owner: who, approvalId, effectId: dispatched.effectId, ...host }));
+        return horizon;
+      };
+      const { inputReview } = await import("../effect-review");
+      const { effectInputSchema } = await import("../effect-input");
+      const own = { kind: "computer.effect", v: 2, approvalId: null, actionHash: null, app: "com.apple.Notes", pngSha256: null };
+      const place = { appName: "Notes", windowId: 7, windowTitle: "Private title", field: { role: "text field", label: "Body" } };
+      const typed = { ...own, op: "type", x: null, y: null, value: "private words\r\n\u200b" };
+      for (const input of [typed, { ...own, op: "key", x: null, y: null, value: "cmd+s" }, { ...own, op: "scroll", x: 3, y: 4, value: "0,-120" }]) {
+        await setInput(input);
+        expect(await release(), input.op).toBeNull();
+        expect(await probe(grantA.approvalId), input.op).toBeNull();
+      }
+      await setInput(typed);
+      for (const id of [grantA.approvalId, grantB.approvalId, clickId]) await hide(id, true); // one live grant per assignment
+      const shownRun = await approvalRun();
+      const shownGrant = (await runWithTenant(tenantId, () => requestExecutionGrant(transaction, {
+        owner: phoneA.owner, effectId: dispatched.effectId, phone: { ...phoneA.binding, challengeHash: phoneA.challengeHash },
+        review: inputReview(effectInputSchema.parse(typed), place)!,
+        attest: async () => ({ runId: shownRun, companyId, pipelineId, surface: "desktop", relaySessionId, localActionId: "act-type" }),
+      })))!;
+      expect(await probe(shownGrant.approvalId)).toBeNull(); // nobody said yes
+      const seen = (await runWithTenant(tenantId, () => transaction((tx) => readPairedReview(tx, phoneA.phone, shownGrant.approvalId))))!;
+      expect((seen.action.input as { review: unknown }).review).toEqual({ kind: "computer.input.v1", app: "com.apple.Notes", op: "type",
+        value: typed.value, x: null, y: null, target: place });
+      const fields = { ...phoneA.owner, deviceId: seen.deviceId, keyId: seen.keyId, nonce: seen.nonce, approvalId: shownGrant.approvalId,
+        decision: "APPROVED", runId: shownRun, actionHash: shownGrant.actionHash, actionId: "act-type", expiresAtMs: seen.binding.expiresAt.getTime() };
+      const yes = { protocol: "braavo.signed-approval", version: 1, algorithm: "ES256", payload: fields,
+        signature: await phoneA.sign(signedApproval.signingInput(fields)!) };
+      const decide = (...more: [boolean?]) => runWithTenant(tenantId, () => transaction((tx) =>
+        commitPairedDecision(tx, phoneA.phone, shownGrant.approvalId, "APPROVED", yes, ...more)));
+      expect(await decide()).toBe(false); // a client that does not say it shows the text
+      expect(await decide(true)).toBe(true);
+      expect(await probe(shownGrant.approvalId)).toEqual(expect.any(Date));
+      expect(await probe(shownGrant.approvalId, { ...account, userId: randomUUID() })).toBe("not reached"); // another person
+      for (const over of [{ value: "private words\n\u200b" }, { app: "com.apple.Mail" }, { op: "key", value: "return" }, { v: 1 }]) {
+        await setInput({ ...typed, ...over }); // other contents than the approved ones
+        expect(await probe(shownGrant.approvalId), JSON.stringify(over)).toBeNull();
+        expect(await release(), JSON.stringify(over)).toBeNull();
+      }
+      await setInput(click); // a grant that shows a text serves no click
+      expect(await probe(shownGrant.approvalId)).toBeNull();
+      await setInput(typed);
+      await hide(shownGrant.approvalId, true);
+      expect(await probe(shownGrant.approvalId)).toBeNull(); // withdrawn
+      await hide(shownGrant.approvalId, false);
+      const age = (at: Date) => db.$transaction(async (tx) => {
+        await tx.$executeRaw`SET LOCAL session_replication_role = replica`;
+        await tx.$executeRaw`UPDATE paired_approvals SET expires_at = ${at} WHERE approval_id = ${shownGrant.approvalId}`;
+      });
+      await age(new Date(Date.now() - 1_000));
+      expect(await probe(shownGrant.approvalId)).toBeNull(); // old
+      await age(seen.binding.expiresAt);
+      expect(await probe(shownGrant.approvalId)).toEqual(expect.any(Date));
+      expect(await consumedAt()).toEqual([]);
+      // The private text is in the signed review only.
+      const logged = JSON.stringify([await db.activityLog.findMany({ where: { tenantId } }), await db.approval.findMany({ where: { tenantId } }),
+        await db.pairedOutbox.findMany({ where: { tenantId } })]);
+      for (const word of ["private words", "Private title"]) expect(logged).not.toContain(word);
+      await hide(shownGrant.approvalId, true);
+      for (const id of [grantA.approvalId, grantB.approvalId, clickId]) await hide(id, false);
       await setInput(click);
       // Revoked after the early check: the consuming transaction looks again.
       await hide(clickId, true);

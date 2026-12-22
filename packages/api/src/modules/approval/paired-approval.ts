@@ -14,6 +14,7 @@ import { beginSchema } from "../device-pairing/delegation-contract";
 import { createRedisRegistryStore, type RegistryRedis } from "../relay/registry-store";
 import { ACTION_HASH_VERSION, computeActionHash, isExactActionApprovalEnabled } from "./exact-action";
 import { grantClockIn } from "./grant-clock";
+import { needsReadableScreen, readableReview } from "../run/effect-review";
 
 const id = scopeSchema.shape.sessionId;
 const bindingSchema = z.strictObject({
@@ -135,6 +136,14 @@ const confirmation = z.strictObject({
   envelope: z.record(z.string(), z.unknown()),
 });
 
+// BIL-02: this review has parts only a newer app can show. An app says it can
+// with a header; without it nothing is disclosed and no yes is taken.
+export const showsHeader = "X-Braavo-Shows";
+export const phoneTooOld = {
+  error: "update_required",
+  message: "This request types, presses keys or scrolls on your computer. Update the Braavolabs app: this version cannot show you what would be done.",
+} as const;
+
 // Only the original phone can fetch the full review. Nothing here belongs
 // in a notification, watch message, error report or tenant-wide list.
 export async function phoneDecision(req: Request, operation: "review" | "decide") {
@@ -152,6 +161,7 @@ export async function phoneDecision(req: Request, operation: "review" | "decide"
   if (!actor || actor.userId !== req.auth.userId || actor.tenantId !== req.auth.tenantId) return null;
   const { readPairedReview, commitPairedDecision } = await import("../../lib/paired-outbox");
   const { phonePermissionTool } = await import("./phone-permission");
+  const shown = req.get(showsHeader) === readableReview;
   let permission: unknown;
   const outcome = await adapter.transaction(async tx => {
     const review = await readPairedReview(tx, actor, approvalId);
@@ -161,6 +171,7 @@ export async function phoneDecision(req: Request, operation: "review" | "decide"
         b.phoneSessionId !== actor.sessionId || !b.claimedAt || b.revokedAt ||
         action.type !== "SPEND" || action.tenantId !== actor.tenantId || action.runId !== b.runId ||
         computeActionHash(action) !== b.actionHash) return null;
+    if (!shown && choice?.decision !== "REJECTED" && needsReadableScreen(action)) return phoneTooOld;
     const fields = { ...actor, sessionId: b.ownerSessionId, deviceId, keyId, runId: b.runId, approvalId, actionId: b.localActionId,
       actionHash: b.actionHash, nonce, expiresAtMs: b.expiresAt.getTime() };
     if (!signedApproval.signingInput({ ...fields, decision: "APPROVED" })) return null;
@@ -172,7 +183,7 @@ export async function phoneDecision(req: Request, operation: "review" | "decide"
     // It is outside the limit above: the switch never makes an approval unreadable.
     if (!choice) return process.env.PAIRED_PHONE_STOP === "true" ? { ...result, relaySessionId: b.relaySessionId } : result;
     // Re-lock and verify the exact envelope against DB state in this same transaction.
-    if (!await commitPairedDecision(tx, actor, approvalId, choice.decision, choice.envelope)) return null;
+    if (!await commitPairedDecision(tx, actor, approvalId, choice.decision, choice.envelope, ...(shown ? [true] : []))) return null;
     if (action.toolName === phonePermissionTool) permission = action.input;
     return { success: true, approvalId, actionHash: b.actionHash, decision: choice.decision };
   });
