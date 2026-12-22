@@ -130,14 +130,17 @@ d("ordered review in a real sequential run", () => {
     return { status: res.status, body: await res.json() as any };
   }
   const read = (user: string, runId: string, k = keys.get(user)!) => http(user, `/${runId}?deviceId=${k.deviceId}&keyId=${k.keyId}`);
-  async function decide(user: string, runId: string, decision: "APPROVED" | "REJECTED" = "APPROVED") {
+  async function sign(user: string, runId: string, decision: "APPROVED" | "REJECTED" = "APPROVED") {
     const { status, body: card } = await read(user, runId);
     expect(status).toBe(200);
     const payload = card.sign[decision];
     const signature = Buffer.from(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, keys.get(user)!.privateKey,
       new TextEncoder().encode(signedApproval.signingInput(payload)!))).toString("base64url");
     const envelope = { protocol: "braavo.signed-approval", version: 1, algorithm: "ES256", payload, signature };
-    const body = { stepIndex: card.stepIndex, position: card.position, challenge: card.challenge, decision, envelope };
+    return { stepIndex: card.stepIndex, position: card.position, challenge: card.challenge, decision, envelope };
+  }
+  async function decide(user: string, runId: string, decision?: "APPROVED" | "REJECTED") {
+    const body = await sign(user, runId, decision);
     return { body, res: await http(user, `/${runId}/decide`, body) };
   }
   /** Takes the issued review away again, so the next resume issues a new one. */
@@ -256,10 +259,12 @@ d("ordered review in a real sequential run", () => {
     const runId = await start();
     await decide(first, runId);
     const { body: card } = await read(second, runId);
+    const signed = await sign(second, runId);
     const prior = await db.runStep.findFirstOrThrow({ where: { runId, stepIndex: 0, run: { tenantId: seed.tenantId } } });
     const change = (data: object) => db.runStep.updateMany({ where: { id: prior.id, run: { tenantId: seed.tenantId } }, data });
     await change({ output: "other text" });
     expect((await read(second, runId)).status).toBe(404);
+    expect((await http(second, `/${runId}/decide`, signed)).status).toBe(409); // signed before the edit
     await change({ output: prior.output });
     expect((await read(second, runId)).body).toEqual(card);
     await decide(second, runId);
@@ -303,6 +308,12 @@ d("ordered review in a real sequential run", () => {
     const passes = async (change: object = {}) => (await passOrderedReview({ ...input, ...change })).proceed;
     expect(await passes()).toBe(false); // not running yet
     await setRun(runId, { status: "RUNNING", state: "RUNNING" });
+    // The step before it changed after the last signature.
+    const prior = await db.runStep.findFirstOrThrow({ where: { runId, stepIndex: 0, run: { tenantId: seed.tenantId } } });
+    const output = (value: unknown) => db.runStep.updateMany({ where: { id: prior.id, run: { tenantId: seed.tenantId } }, data: { output: value as string } });
+    await output("other text");
+    expect(await passes()).toBe(false);
+    await output(prior.output);
     // The executing copy differs from the reviewed plan.
     expect(await passes({ config: { ...input.config, tone: "loud" } })).toBe(false);
     expect(await passes({ agentRole: "other" })).toBe(false);

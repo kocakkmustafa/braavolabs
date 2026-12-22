@@ -37,6 +37,9 @@ removed when the review is spent. Activity actions: `orderedReview.selected`, `.
 - The signatures bind the plan (step name, `agentRole`, config), not the agent's own prompt and tool list, the same as
   the existing step approval. An agent edited after signing runs with its new definition. Decide this before turning
   the flag on.
+- With `STEP_APPROVAL_GATE` OFF, `/steps/:id/rerun` drops the config of an ordinary step, so in a run that holds a review
+  that rerun is refused as a changed plan. `/runs/:id/retry` works.
+- The freeze starts when the review is issued. Before that, whoever may edit the pipeline can still remove the reviewers.
 - Turning the flag OFF also turns the plan freeze off. Stop runs that wait on a review first.
 - `/pause` then `/resume` during the signed step, with more than one worker slot, starts a second job that is refused
   and marks the run FAILED while the first still finishes the step. The step does not run twice.
