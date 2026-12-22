@@ -216,7 +216,7 @@ Exactly these keys, all present:
 | `approvalId`, `actionHash` | the approval of the action; `actionHash` is `v1:` + 64 lowercase hex |
 | `op` | `click`, `type`, `key` or `scroll` |
 | `x`, `y` | whole points in the window for `click` and `scroll`; null for `type` and `key` |
-| `value` | never empty. `type`: the text. `key`: one combination, the modifiers it has in the order `cmd+ctrl+alt+shift+`, then one key; launcher, force quit, lock and log out are refused. `scroll`: `dx,dy`, whole numbers from -5000 to 5000. `click`: the decimal **preview revision** the picture was taken under. It is only meaningful in the control session that made it: a host starts each session at another number, so it is no small counter (up to 16 digits) |
+| `value` | never empty, no half of a surrogate pair (it could not be hashed the same on both sides). `type`: the text. `key`: one combination, the modifiers it has in the order `cmd+ctrl+alt+shift+`, then one key; launcher, force quit, lock and log out are refused. `scroll`: `dx,dy`, whole numbers from -5000 to 5000. `click`: the decimal **preview revision** the picture was taken under. It is only meaningful in the control session that made it: a host starts each session at another number, so it is no small counter (up to 16 digits) |
 | `pngSha256` | click: SHA-256 (64 lowercase hex) of the redacted PNG the phone showed. Everything else: null |
 
 Version 1 had no `v` and no `pngSha256`. Any object with
@@ -335,6 +335,9 @@ grant, MOB-05, OTO-06, EK2-04, BIL-02) bind their own grant to `effectId` and
   platform checks their form, and the phone's execution grant names the
   effect hash, not the readable text. No production step producer writes
   `computer.effect` inputs yet.
+- Two asks for one assignment with different request ids at the same moment can
+  send two grants to the phone. At most one can be consumed for the effect, so
+  the cost is a second prompt, never a second run.
 - The click approval is matched, not stamped consumed: `consume_computer_click`
   requires the click to name the executing assignment, which does not exist
   yet when the step input is written. "First effect only" closes the reuse.
