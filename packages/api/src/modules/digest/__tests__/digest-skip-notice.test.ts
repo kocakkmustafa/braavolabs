@@ -28,7 +28,7 @@ describe("digest skip notice", () => {
     expect(findMany.mock.calls[0][0].where).toEqual({ tenantId: "t", companyMemberships: { some: { tenantId: "t", companyId: "c" } } });
     expect(notifyUser.mock.calls.map(c => c[0])).toEqual(["u1", "u2"]);
     expect(notifyUser).toHaveBeenCalledWith("u1", "risk", {
-      title: "Scheduled digest skipped", body: "A spending limit has no room left for it.", data: { kind: "company", id: "c" },
+      title: "Scheduled digest skipped", body: "A spending limit has no room left for it.", data: { kind: "company", id: "c", pipelineId: "p" },
       localized: { title: "push.digestSkippedTitle", body: "push.digestSkippedBudget" },
     });
     expect(bound).toBe("t");
