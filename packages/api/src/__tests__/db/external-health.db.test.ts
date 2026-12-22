@@ -269,3 +269,66 @@ it.skipIf(!hasTestDb)("OTO-01 b: first-observed finish time and per-connection t
     vi.unstubAllGlobals();
   }
 });
+
+// OTO-01 c follow-up (SMALL-2 B): two PATCHes of the threshold at the same moment
+// must not both claim the same old value in the audit row. The test row is held
+// locked so that both requests have read the old value before either writes.
+it.skipIf(!hasTestDb)("SMALL-2: two overlapping threshold edits audit a chain, not the same old value", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("No provider traffic"); }));
+  const { externalRouter } = await import("../../modules/external/router");
+  const { errorHandler } = await import("../../middleware/error");
+  const key = (await import("../../config/env")).env.JWT_SECRET;
+  const db = makeClient();
+  const app = express();
+  app.use("/api/v1/external-connections", express.json(), externalRouter, errorHandler);
+  const server = app.listen(0, "127.0.0.1");
+  const tenants: string[] = [];
+  try {
+    await once(server, "listening");
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/v1/external-connections`;
+    const seed = await seedTenant(db, "small2");
+    tenants.push(seed.tenantId);
+    const owner = randomUUID();
+    await db.user.create({ data: { id: owner, tenantId: seed.tenantId, role: "OWNER", email: `${owner}@example.invalid` } });
+    const headers = {
+      Authorization: `Bearer ${jwt.sign({ userId: owner, tenantId: seed.tenantId, role: "OWNER" }, key)}`,
+      "Content-Type": "application/json",
+    };
+    const conn = await db.externalConnection.create({ data: {
+      tenantId: seed.tenantId, platform: "N8N", label: "n8n", baseUrl: "https://n8n.example.com", encryptedCredentials: "synthetic", status: "ACTIVE",
+    } });
+    const patch = (lateAfterSec: number) =>
+      realFetch(`${base}/${conn.id}`, { method: "PATCH", headers, body: JSON.stringify({ lateAfterSec }) });
+
+    let both: Promise<Response[]> = Promise.resolve([]);
+    await db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM external_connections WHERE id = ${conn.id} FOR UPDATE`;
+      both = Promise.all([patch(600), patch(1200)]);
+      await new Promise((r) => setTimeout(r, 1500)); // both have read the old value and wait on the row lock
+    }, { timeout: 20000 });
+    expect((await both).map((r) => r.status)).toEqual([200, 200]);
+    expect((await patch(1800)).status).toBe(200); // a later edit audits the end of the chain
+
+    const audit = await db.activityLog.findMany({ where: { tenantId: seed.tenantId, resourceId: conn.id, action: "external.health_threshold.update" }, orderBy: { createdAt: "asc" } });
+    const rows = audit.map((a) => a.details as { from: number | null; to: number });
+    // Follow the chain from the default (null) by old value, not by timestamp (two rows may share a millisecond):
+    // every old value must be the previous row's new value, each used once.
+    expect(rows).toHaveLength(3);
+    const chain: number[] = [];
+    let at: number | null = null;
+    for (let i = 0; i < rows.length; i++) {
+      const next = rows.filter((r) => r.from === at);
+      expect(next).toHaveLength(1);
+      chain.push(next[0].to);
+      at = next[0].to;
+    }
+    expect(chain.slice(-1)).toEqual([1800]);
+    expect(new Set(chain)).toEqual(new Set([600, 1200, 1800]));
+    expect((await db.externalConnection.findUniqueOrThrow({ where: { id: conn.id, tenantId: seed.tenantId } })).lateAfterSec).toBe(1800);
+  } finally {
+    server.close();
+    await dropTenants(db, tenants);
+    await db.$disconnect();
+    vi.unstubAllGlobals();
+  }
+});
