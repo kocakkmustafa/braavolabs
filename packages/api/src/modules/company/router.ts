@@ -719,7 +719,7 @@ companyRouter.post("/:id/agents", async (req, res, next) => {
     // MAL-08: a new agent may name models only through its model mode; those are choices like any other.
     await assertModelChange({
       tenantId: req.auth!.tenantId, companyId: company.id, role: req.auth!.role,
-      before: null, after: { modelModeConfig: modeFields.modelModeConfig },
+      before: null, after: { modelMode: modeFields.modelMode, modelModeConfig: modeFields.modelModeConfig },
     });
     const agent = await createAgentGuarded(req.auth!.tenantId, (db) => db.agent.create({
       data: {
@@ -739,7 +739,7 @@ companyRouter.post("/:id/agents", async (req, res, next) => {
         action: "agent.create",
         resource: "agent",
         resourceId: agent.id,
-        details: { companyId: company.id, name: data.name, role: data.role, ...(modelAuthorityEnabled() ? modeFields as any : {}) },
+        details: { companyId: company.id, name: data.name, role: data.role, ...(modelAuthorityEnabled() ? { modelMode: agent.modelMode, modelModeConfig: agent.modelModeConfig } : {}) },
       },
     });
 

@@ -241,6 +241,10 @@ describe.skipIf(!hasTestDb)("MAL-08 model of an agent: role, provider, policy an
     expect((await call("PATCH", agentPath(), admin, { modelModeConfig: { compareModels: [A, "gpt-4o"] } })).status).toBe(422);
     expect((await call("POST", `/companies/${seed.companyId}/agents`, member, { name: "n", role: "r", ...mode })).status).toBe(403);
     expect((await call("POST", `/companies/${seed.companyId}/agents`, member, { name: "n", role: "r" })).status).toBe(201);
+    const plain = await call("POST", `/companies/${seed.companyId}/agents`, member, { name: "n2", role: "r", modelMode: "CASCADE", modelModeConfig: null });
+    expect(plain.status).toBe(201);
+    expect((await db.activityLog.findFirstOrThrow({ where: { resourceId: plain.body.id, action: "agent.create" } })).details)
+      .toMatchObject({ modelMode: "CASCADE", modelModeConfig: null });
 
     // The administrator moves on to A; version 1 holds the old model.
     expect((await setModel(admin, A)).status).toBe(200);
