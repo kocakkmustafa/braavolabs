@@ -3330,7 +3330,7 @@ for (const [name, mutate] of [
 }));
 
 // ---- package after the live v0.2.11: one manifest entry per migration ----
-const V0212_CANDIDATE = "e13396d0f6af17d9e2f3397b03475a38267a5824";
+const V0212_CANDIDATE = "56f8dd55f8e659a482ffb2f3d400f4fcf93b9a6d";
 const V0212_CANDIDATE_MIGRATIONS = 137;
 const V0212_COUNT = 70;
 const V0212_PREVIOUS = "2f79a920eff70eef74f43bf5cf3592e4e4234ad8";
