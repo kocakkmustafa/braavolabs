@@ -3,7 +3,8 @@
 //
 // PATCH /pipelines/:id/digest { enabled, maxCostUsd? } — ADMIN+ (billing:budget,
 // the bar of the other limits), member of the pipeline's company. Refuses a
-// schedule that fires more often than a digest may run. Design: digest-limit.md.
+// schedule that fires more often than a digest may run. An omitted maxCostUsd keeps
+// the stored ceiling; only an explicit null removes it. Design: digest-limit.md.
 import { Router } from "express";
 import type { Prisma } from "@prisma/client";
 import { z } from "zod";
@@ -14,8 +15,9 @@ import { requirePermission } from "../../middleware/require-permission";
 import { checkScheduleEdit, lockSchedule } from "../pipeline/schedule-policy";
 import { parseBudget } from "../spend-cap/scope-limits";
 import { isPlaybookConfig } from "../templates/playbook";
-import { DIGEST_KEY } from "./digest-limit";
+import { DIGEST_KEY, microsToUsd, parseDigestConfig } from "./digest-limit";
 import { lockCompanyDigests } from "./digest-lock";
+import { digestCeilingUnenforced } from "./digest-run-budget";
 import { assertDigestSchedule } from "./digest-schedule";
 
 const body = z.object({ enabled: z.boolean(), maxCostUsd: z.unknown().optional() }).strict();
@@ -25,9 +27,9 @@ export const digestRouter = Router();
 digestRouter.patch("/:id/digest", requirePermission("billing:budget"), async (req, res, next) => {
   try {
     const input = body.parse(req.body ?? {});
-    const maxCostUsd = parseBudget(input.maxCostUsd);
-    if (maxCostUsd === false) throw new AppError(400, "maxCostUsd must be null or a number between 0 and 1000000 with at most 2 decimals");
-    if (!input.enabled && maxCostUsd !== null) throw new AppError(400, "maxCostUsd needs enabled: true");
+    const asked = parseBudget(input.maxCostUsd);
+    if (asked === false) throw new AppError(400, "maxCostUsd must be null or a number between 0 and 1000000 with at most 2 decimals");
+    if (!input.enabled && asked !== null) throw new AppError(400, "maxCostUsd needs enabled: true");
     const auth = req.auth!;
     const where = { id: req.params.id as string, company: memberCompany(auth) };
     const digest = await tenantTx(async tx => {
@@ -35,17 +37,29 @@ digestRouter.patch("/:id/digest", requirePermission("billing:budget"), async (re
       if (!found) throw new AppError(404, "Pipeline not found");
       const scope = { tenantId: auth.tenantId, companyId: found.companyId, pipelineId: found.id };
       // Same locks and order as a digest admission: the set it counts cannot change under it.
-      if (!(await lockCompanyDigests(tx, scope))) throw new AppError(409, "Digest settings changed at the same time; retry");
+      // Turning a digest off only restores the ordinary schedule and must work even when that set is unreadable.
+      if (input.enabled && !(await lockCompanyDigests(tx, scope))) {
+        throw new AppError(409, "The company's digests changed at the same time, or it has too many pipelines to check");
+      }
       await lockSchedule(tx, scope);
       await checkScheduleEdit(tx, auth, found);
-      const pipeline = await tx.pipeline.findFirst({ where, select: { config: true, trigger: true, schedule: true } });
+      const pipeline = await tx.pipeline.findFirst({ where, select: { config: true, trigger: true, schedule: true, pipelineType: true } });
       if (!pipeline) throw new AppError(404, "Pipeline not found");
       if (isPlaybookConfig(pipeline.config)) throw new AppError(409, "A playbook cannot be a digest");
       const config = pipeline.config && typeof pipeline.config === "object" && !Array.isArray(pipeline.config)
         ? { ...(pipeline.config as Record<string, unknown>) } : {};
+      let maxCostUsd = asked;
       if (input.enabled) {
+        if (input.maxCostUsd === undefined) {
+          const stored = parseDigestConfig(pipeline.config);
+          if (stored === false) throw new AppError(409, "The stored digest settings are invalid; send maxCostUsd (null for no limit)");
+          maxCostUsd = stored && stored.maxCostMicros !== null ? microsToUsd(stored.maxCostMicros) : null;
+        }
         if (pipeline.trigger !== "SCHEDULED") throw new AppError(409, "Only a scheduled pipeline can be a digest");
         config[DIGEST_KEY] = maxCostUsd === null ? true : { maxCostUsd };
+        if (digestCeilingUnenforced(config, pipeline.pipelineType)) {
+          throw new AppError(409, "A digest with a cost limit cannot use a manager agent while the provider spend cap is off");
+        }
         assertDigestSchedule({ config, trigger: pipeline.trigger, schedule: pipeline.schedule });
       } else delete config[DIGEST_KEY];
       await tx.pipeline.update({ where: { id: found.id }, data: { config: config as Prisma.InputJsonValue } });

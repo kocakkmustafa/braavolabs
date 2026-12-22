@@ -91,6 +91,22 @@ describe("scheduled tick with the SOH-09 digest gate", () => {
     expect(notice).toHaveBeenCalledTimes(1);
   });
 
+  it("a notice that never settles does not hold up the tick", async () => {
+    admission.mockResolvedValue({ kind: "skip", reason: "digest_frequency", details: {} });
+    notice.mockReturnValue(new Promise(() => undefined));
+    await processScheduledTick(job);
+    expect(notice).toHaveBeenCalledTimes(1);
+  });
+
+  it("a digest that lost its slot under the lock is logged, without a notice", async () => {
+    admission.mockResolvedValue({ kind: "admit", jobBudget: null });
+    prismaMock.pipeline.findFirst.mockResolvedValue(null);
+    await processScheduledTick(job);
+    expect(prismaMock.run.create).not.toHaveBeenCalled();
+    expect(JSON.stringify(prismaMock.activityLog.create.mock.calls)).toContain("underLock");
+    expect(notice).not.toHaveBeenCalled();
+  });
+
   it("a digest set that changed while waiting is skipped, never admitted unlocked", async () => {
     admission.mockResolvedValue({ kind: "admit", jobBudget: null });
     lock.mockResolvedValue(false);

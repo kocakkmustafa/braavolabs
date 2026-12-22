@@ -73,6 +73,26 @@ describe.skipIf(!hasTestDb)("SOH-09 b digest lock, ceiling and setter on Postgre
     expect(await runsOf(s)).toBe(1);
   });
 
+  it("a run insert does not wait for the schedule lock, which still excludes other holders", async () => {
+    const { tenantTx } = await import("../../lib/db");
+    const { lockSchedule } = await import("../../modules/pipeline/schedule-policy");
+    const s = await company("fk", 1);
+    const scope = { tenantId: s.tenantId, companyId: s.companyId, pipelineId: s.ids[0]! };
+    let second = false;
+    let waiting: Promise<unknown> | undefined;
+    await runWithTenant(s.tenantId, () => tenantTx(async tx => {
+      await lockSchedule(tx, scope);
+      // Another connection, as in a manual start: with FOR UPDATE this insert would wait for this transaction.
+      const insert = db.run.create({ data: { pipelineId: scope.pipelineId, tenantId: s.tenantId, workspaceId: s.companyId, status: "PENDING", trigger: "manual" } });
+      expect(await Promise.race([insert.then(() => "inserted"), new Promise(resolve => setTimeout(resolve, 2_000, "blocked"))])).toBe("inserted");
+      waiting = tenantTx(async other => { await lockSchedule(other, scope); second = true; });
+      await new Promise(resolve => setTimeout(resolve, 200));
+      expect(second).toBe(false);
+    }));
+    await waiting;
+    expect(second).toBe(true);
+  });
+
   it("the run carries the room read under the lock, tenant-bound", async () => {
     const s = await company("room", 1, { digest: { maxCostUsd: 4 } });
     await db.tenant.update({ where: { id: s.tenantId }, data: { monthlyBudgetUsd: "1.50" } });
@@ -110,9 +130,9 @@ describe.skipIf(!hasTestDb)("SOH-09 b digest lock, ceiling and setter on Postgre
       status: "PENDING", trigger: "webhook:push", jobBudget: { maxUsd: 7, maxSteps: 2 } } });
     const loaded = () => ({ id: row.id, jobBudget: row.jobBudget, pipeline: { config: { digest: { maxCostUsd: 0.25 } } } });
     const stored = async () => (await db.run.findUnique({ where: { id: row.id } }))?.jobBudget;
-    expect(await runWithTenant(peer.tenantId, () => bindDigestCeiling(loaded(), peer.tenantId))).toBe(false);
+    expect(await runWithTenant(peer.tenantId, () => bindDigestCeiling(loaded(), peer.tenantId))).toMatchObject({ reason: "digest_ceiling_not_stored" });
     expect(await stored()).toEqual({ maxUsd: 7, maxSteps: 2 });
-    expect(await runWithoutTenant("test:soh-09-b", () => bindDigestCeiling(loaded(), s.tenantId))).toBe(true);
+    expect(await runWithoutTenant("test:soh-09-b", () => bindDigestCeiling(loaded(), s.tenantId))).toBeNull();
     expect(await stored()).toMatchObject({ maxUsd: 0.25, maxSteps: 2 });
   });
 
@@ -213,6 +233,7 @@ describe.skipIf(!hasTestDb)("SOH-09 b digest lock, ceiling and setter on Postgre
 
       expect(await patch(await user("MEMBER", s.tenantId, s.companyId), { enabled: true })).toBe(403);
       expect(await patch(await user("ADMIN", peer.tenantId, peer.companyId), { enabled: true })).toBe(404);
+      expect(await patch(await user("ADMIN", s.tenantId), { enabled: true })).toBe(404); // not a member of the company
       for (const bad of [{}, { enabled: true, maxCostUsd: -1 }, { enabled: true, maxCostUsd: "1" }, { enabled: true, every: 1 }, { enabled: false, maxCostUsd: 1 }]) {
         expect(await patch(admin, bad), JSON.stringify(bad)).toBe(400);
       }
@@ -224,12 +245,17 @@ describe.skipIf(!hasTestDb)("SOH-09 b digest lock, ceiling and setter on Postgre
       await db.pipeline.update({ where: { id }, data: { schedule: "0 8 * * *" } });
       expect(await patch(admin, { enabled: true, maxCostUsd: 0.5 })).toBe(200);
       expect(await config()).toEqual({ keep: 1, digest: { maxCostUsd: 0.5 } });
+      expect(await patch(admin, { enabled: true })).toBe(200); // an omitted ceiling is kept
+      expect(await config()).toEqual({ keep: 1, digest: { maxCostUsd: 0.5 } });
+      await db.pipeline.update({ where: { id }, data: { pipelineType: "HIERARCHICAL" } });
+      expect(await patch(admin, { enabled: true })).toBe(409);
+      await db.pipeline.update({ where: { id }, data: { pipelineType: "SEQUENTIAL" } });
       expect(await patch(admin, { enabled: true, maxCostUsd: null })).toBe(200);
       expect(await config()).toEqual({ keep: 1, digest: true });
       expect(await patch(admin, { enabled: false })).toBe(200);
       expect(await config()).toEqual({ keep: 1 });
       expect((await db.activityLog.findMany({ where: { tenantId: s.tenantId, action: "pipeline.digest.update" }, orderBy: { createdAt: "asc" } })).map(r => r.details))
-        .toEqual([{ enabled: true, maxCostUsd: 0.5 }, { enabled: true, maxCostUsd: null }, { enabled: false, maxCostUsd: null }]);
+        .toEqual([{ enabled: true, maxCostUsd: 0.5 }, { enabled: true, maxCostUsd: 0.5 }, { enabled: true, maxCostUsd: null }, { enabled: false, maxCostUsd: null }]);
     } finally {
       server.close();
     }

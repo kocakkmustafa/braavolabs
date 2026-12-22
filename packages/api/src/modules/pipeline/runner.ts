@@ -33,7 +33,7 @@ import { playbookRunRefusal } from "../templates/playbook";
 import { incrementMeter, checkQuota, claimQuota } from "../billing/metering";
 import { admitDigest, digestAdmission, type DigestAdmission, type DigestSkipReason } from "../digest/digest-limit";
 import { lockCompanyDigests } from "../digest/digest-lock";
-import { bindDigestCeiling } from "../digest/digest-run-budget";
+import { admitDigestRun } from "../digest/digest-run-budget";
 import { notifyDigestSkipped } from "../digest/digest-skip-notice";
 import {
   withSpan,
@@ -278,18 +278,19 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
 
   // SOH-09 b: every run of a digest pipeline keeps the digest's own ceiling, whatever started it. A malformed marker
   // never runs unbounded: the run fails before any step.
-  if (!(await bindDigestCeiling(run, tenantId))) {
-    const error = "Digest settings are invalid; nothing was run.";
+  const digestRefusal = await admitDigestRun(run, tenantId);
+  if (digestRefusal) {
+    const { error, reason } = digestRefusal;
     const failed = await prisma.run.updateMany({
       where: { id: runId, status: { in: ["PENDING", "RUNNING"] } },
       data: { status: "FAILED", ...(run.state ? { state: "FAILED" as const } : {}), error, completedAt: new Date() },
     });
     if (failed.count) {
       await prisma.activityLog.create({ data: { tenantId, actor: "system", action: "run.failed", resource: "run", resourceId: runId,
-        details: { reason: "digest_invalid" } } });
+        details: { reason } } });
       await publishRunEvent(runId, { type: "RUN_FAILED", error, costUsd: Number(run.costUsd ?? 0) });
     }
-    logger.warn({ runId, reason: "digest_invalid" }, "Pipeline runner: digest run refused");
+    logger.warn({ runId, reason }, "Pipeline runner: digest run refused");
     return;
   }
 
@@ -1505,7 +1506,11 @@ export async function processScheduledTick(
     const claim = await claimQuota(scope.tenantId, "runs");
     return { claim, run: claim.claimed ? await prisma.run.create({ data }) : null };
   })();
-  if (!admitted) return;
+  if (!admitted) {
+    // The slot is used up: a digest that lost it under the lock leaves a record too.
+    if (isDigest) await logTickSkip(scope.tenantId, pipelineId, "overlap", { slotMs, underLock: true });
+    return;
+  }
   if (admitted.skip) return skipDigest(admitted.skip);
   const { claim, run } = admitted;
   if (!run) {
