@@ -19,6 +19,7 @@ const httpSpecificPaths: string[] = [
       "req.headers['x-braavo-pairing-handle']",
       "req.headers.cookie",
       "req.headers['x-api-key']",
+      "req.headers['x-telegram-bot-api-secret-token']",
       "req.headers['x-health-probe-key']",
       "req.headers['stripe-signature']",
       "req.headers['x-webhook-signature']",

@@ -6,8 +6,8 @@ import type { TelegramJobAuthority } from "./jobs";
 
 // AJS-10: production `take` adapter over telegram_updates, telegram_job_consents
 // and telegram_links (schema batch #777). Only createTelegramJob calls it, and
-// that stays OFF outside tests; no route, bot transport or phone confirmation
-// writes these rows yet.
+// that stays OFF outside tests. webhook.ts writes the updates and confirm.ts the
+// consents, both behind TELEGRAM_CHANNEL.
 type Row = {
   tenant_id: string; bot_id: string; update_id: string; chat_type: string; issued_at: Date; message: string;
   operation: string; company_id: string; task_id: string; link_id: string; chat_id: string; sender_id: string;
@@ -17,7 +17,10 @@ type Row = {
   message_digest: string; plan_hash: string; confirmed_at: Date; consent_expires_at: Date; consent_revoked_at: Date | null;
 };
 
-const botIdSchema = z.string().regex(/^[1-9][0-9]{0,15}$/).refine(v => Number.isSafeInteger(Number(v)));
+export const botIdSchema = z.string().regex(/^[1-9][0-9]{0,15}$/).refine(v => Number.isSafeInteger(Number(v)));
+
+/** Bound on every lock wait of one Telegram authority transaction; well below its own timeout. */
+export const LOCK_TIMEOUT_MS = 5_000;
 
 export function telegramJobStore(options: {
   botId: string;
@@ -31,8 +34,11 @@ export function telegramJobStore(options: {
     // Locks the unconsumed update and its unrevoked consent FOR UPDATE and the
     // live link FOR SHARE (a revoke or relink waits for commit), then stamps
     // consumed_at on both once, in the caller's transaction. Anything missing,
-    // consumed, revoked or not a private CREATE_JOB returns null untouched.
+    // consumed, revoked or not a private CREATE_JOB returns null untouched. A
+    // lock not granted in time aborts the transaction, so nothing is consumed;
+    // the limit also covers the ownership locks taken after this.
     async take(tx: Prisma.TransactionClient, tenantId: string, updateId: string) {
+      await tx.$executeRaw`SELECT set_config('lock_timeout', ${`${LOCK_TIMEOUT_MS}ms`}, true)`;
       const rows = await tx.$queryRaw<Row[]>`
         SELECT u.tenant_id, u.bot_id, u.update_id, u.chat_type, u.issued_at, u.message, u.operation,
                u.company_id, u.task_id, u.link_id, l.chat_id, l.sender_id, l.user_id,
@@ -84,6 +90,12 @@ export function telegramJobStore(options: {
           expiresAt: r.consent_expires_at, revokedAt: r.consent_revoked_at, planHash: r.plan_hash,
         },
       };
+    },
+    async settle(tx, tenantId, updateId, outcome) {
+      const settled = await tx.telegramUpdate.updateMany({
+        where: { tenantId, botId, updateId, consumedAt: { not: null }, outcome: null }, data: { outcome },
+      });
+      if (settled.count !== 1) throw new Error("Telegram outcome not recorded");
     },
   };
 }

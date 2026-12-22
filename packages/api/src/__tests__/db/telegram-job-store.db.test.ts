@@ -69,6 +69,8 @@ d("Telegram job store consumes the stored update and consent once (real Postgres
     const c = await db.telegramJobConsent.findFirst({ where: { tenantId: s.tenantId, botId: BOT, updateId: s.updateId } });
     return { update: u?.consumedAt ?? null, consent: c?.consumedAt ?? null };
   };
+  const outcome = async (s: { tenantId: string; updateId: string }) => (await db.telegramUpdate.findUniqueOrThrow({
+    where: { tenantId_botId_updateId: { tenantId: s.tenantId, botId: BOT, updateId: s.updateId } } })).outcome;
 
   function source(answer: () => Promise<number>) {
     const calls: unknown[] = [];
@@ -87,6 +89,7 @@ d("Telegram job store consumes the stored update and consent once (real Postgres
     const after = await consumed(s);
     expect(after.update).toBeInstanceOf(Date);
     expect(after.consent?.getTime()).toBe(after.update?.getTime());
+    expect(await outcome(s)).toBe("started");
     expect(await ctx.runWithTenant(s.tenantId, () => mod.createTelegramJob(src, s.updateId))).toBe(false);
     expect(calls).toHaveLength(1);
   });
@@ -96,6 +99,7 @@ d("Telegram job store consumes the stored update and consent once (real Postgres
     const { s: src, calls } = source(async () => 409);
     expect(await ctx.runWithTenant(s.tenantId, () => mod.createTelegramJob(src, s.updateId))).toBe(false);
     expect(calls).toHaveLength(1);
+    expect(await outcome(s)).toBe("start_refused");
     const after = await consumed(s);
     expect(after.update).toBeInstanceOf(Date);
     expect(after.consent).toBeInstanceOf(Date);
@@ -161,6 +165,60 @@ d("Telegram job store consumes the stored update and consent once (real Postgres
     const after = await consumed(s);
     expect(after.update).toBeInstanceOf(Date);
     expect(after.consent).toBeInstanceOf(Date);
+  });
+
+  it("records an ambiguous start and a message refused after consumption", async () => {
+    const a = await seed();
+    const thrown = source(async () => { throw new Error("connection lost"); });
+    expect(await ctx.runWithTenant(a.tenantId, () => mod.createTelegramJob(thrown.s, a.updateId))).toBe(false);
+    expect(await outcome(a)).toBe("start_ambiguous");
+    const b = await seed({ message: "Başka bir iş" });
+    const refused = source(async () => 201);
+    expect(await ctx.runWithTenant(b.tenantId, () => mod.createTelegramJob(refused.s, b.updateId))).toBe(false);
+    expect(await outcome(b)).toBe("authority_refused");
+  });
+
+  it("gives up after the lock limit, consuming nothing, and the limit ends with the transaction", async () => {
+    const s = await seed();
+    const { s: src, calls } = source(async () => 201);
+    let release!: () => void;
+    const held = new Promise<void>(r => { release = r; });
+    let locked!: () => void;
+    const ready = new Promise<void>(r => { locked = r; });
+    const holder = db.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM telegram_links WHERE id = ${s.linkId}::uuid FOR UPDATE`;
+      locked();
+      await held;
+    }, { timeout: 20_000 });
+    await ready;
+    const began = Date.now();
+    expect(await ctx.runWithTenant(s.tenantId, () => mod.createTelegramJob(src, s.updateId))).toBe(false);
+    const waited = Date.now() - began;
+    release();
+    await holder;
+    expect(waited).toBeGreaterThanOrEqual(store.LOCK_TIMEOUT_MS - 100);
+    expect(waited).toBeLessThan(store.LOCK_TIMEOUT_MS + 5_000);
+    expect(calls).toHaveLength(0);
+    expect(await consumed(s)).toEqual({ update: null, consent: null });
+    // Still usable: the next attempt starts it.
+    expect(await ctx.runWithTenant(s.tenantId, () => mod.createTelegramJob(src, s.updateId))).toBe(true);
+    const [after] = await ctx.runWithTenant(s.tenantId, () => lib.tenantTx(tx => tx.$queryRaw<{ lock_timeout: string }[]>`SHOW lock_timeout`));
+    expect(after.lock_timeout).not.toBe("5s");
+  }, 30_000);
+
+  it("a third simultaneous creation is refused before its consent is spent", async () => {
+    const seeds = [await seed(), await seed(), await seed()];
+    let release!: () => void;
+    const held = new Promise<void>(r => { release = r; });
+    const { s: src, calls } = source(async () => { await held; return 201; });
+    const create = (s: { tenantId: string; updateId: string }) => ctx.runWithTenant(s.tenantId, () => mod.createTelegramJob(src, s.updateId));
+    const first = seeds.slice(0, mod.MAX_STARTING).map(create);
+    await expect.poll(() => calls.length).toBe(mod.MAX_STARTING);
+    expect(await create(seeds[2])).toBe(false);
+    expect(await consumed(seeds[2])).toEqual({ update: null, consent: null });
+    release();
+    expect(await Promise.all(first)).toEqual([true, true]);
+    expect(await create(seeds[2])).toBe(true);
   });
 
   it("a link revoke waits until jobs/start answered and the transaction committed", async () => {
