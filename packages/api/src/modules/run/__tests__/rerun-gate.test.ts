@@ -40,6 +40,11 @@ vi.mock("../handoff.service", async (importOriginal) => {
 });
 vi.mock("../../../config/env", () => ({ env: { NODE_ENV: "development", OFFLINE_MODE: false } }));
 
+const scopeStop = vi.hoisted(() => vi.fn());
+vi.mock("../../governance/engine", async (original) => ({
+  ...await original<typeof import("../../governance/engine")>(), scopeStopRefusal: scopeStop,
+}));
+
 import { runRouter } from "../router";
 
 function handler() {
@@ -65,6 +70,7 @@ function seed(stepName: string, stepIndex: number, steps: unknown[], runStatus =
 
 beforeEach(() => {
   vi.clearAllMocks();
+  scopeStop.mockResolvedValue(null);
   m.seedCost.mockResolvedValue({ totalUsd: 0, counted: new Map() });
   m.handoffFindFirst.mockResolvedValue(null);
   m.stepUpdate.mockResolvedValue({});
@@ -72,6 +78,23 @@ beforeEach(() => {
   m.executeStep.mockResolvedValue({ stepId: "", status: "INTERRUPTED" });
 });
 afterEach(() => vi.unstubAllEnvs());
+
+describe("rerun × global Stop (ONY-05 b)", () => {
+  it("refused with 409 before any write, audited without a push", async () => {
+    seed("Gönder", 0, [SAFE], "FAILED");
+    m.handoffFindFirst.mockResolvedValue({ status: "OPEN" });
+    const report = vi.fn().mockResolvedValue(undefined);
+    scopeStop.mockResolvedValue({ reason: "Global stop is engaged (tenant)", runStatus: "FAILED", report });
+    const { err } = await rerun();
+    expect(scopeStop).toHaveBeenCalledWith("run-1", "t-1");
+    expect(err?.statusCode).toBe(409);
+    expect(err.message).toMatch(/scope_stop_engaged/);
+    expect(report).toHaveBeenCalledWith({ push: false });
+    expect(m.cancelHandoff).not.toHaveBeenCalled();
+    expect(m.stepUpdate).not.toHaveBeenCalled();
+    expect(m.executeStep).not.toHaveBeenCalled();
+  });
+});
 
 describe("rerun × STEP_APPROVAL_GATE", () => {
   it("BRA-358: exhausted rerun leaves the handoff and the failed row untouched", async () => {

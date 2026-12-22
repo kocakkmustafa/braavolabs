@@ -10,12 +10,15 @@ vi.mock("../../../lib/db", () => ({
 }));
 
 import {
+  LATE_PIN,
   MAX_EVIDENCE_MS,
   MILESTONE_DIR,
+  hierarchicalMilestoneRefusal,
   isMilestoneStep,
   milestoneKey,
   milestoneOutputSha256,
   milestonePlanSha256,
+  pinMilestonePlan,
   requireMilestoneEvidence,
   type MilestoneGateDeps,
   type MilestoneRow,
@@ -215,6 +218,42 @@ describe("AJS-09 plans without milestones", () => {
     const spy = vi.spyOn(d, "pinnedPlan");
     expect(await requireMilestoneEvidence(input({ steps: plain, stepName: "b" }), d, ON)).toEqual({ proceed: true });
     expect(spy).toHaveBeenCalledWith("run1", "tenant", null);
+  });
+});
+
+describe("AJS-09 b pin at run start, late pin, hierarchical refusal", () => {
+  const run = { runId: "run1", tenantId: "tenant" };
+  const plain = [{ name: "a", order: 0 }];
+
+  it("run start pins the same hash the step gate compares; OFF touches nothing", async () => {
+    const pinnedPlan = vi.fn(async (_r: string, _t: string, c: string | null) => c);
+    expect(await pinMilestonePlan({ ...run, steps }, { pinnedPlan }, ON)).toEqual({ proceed: true });
+    expect(pinnedPlan).toHaveBeenCalledWith("run1", "tenant", milestonePlanSha256([...steps].sort((a, b) => a.order - b.order)));
+    pinnedPlan.mockClear();
+    expect(await pinMilestonePlan({ ...run, steps }, { pinnedPlan }, {} as NodeJS.ProcessEnv)).toEqual({ proceed: true });
+    expect(await hierarchicalMilestoneRefusal({ ...run, steps }, { pinnedPlan }, {} as NodeJS.ProcessEnv)).toBeNull();
+    expect(pinnedPlan).not.toHaveBeenCalled();
+  });
+
+  it("a late pin is refused at run start and at the step gate, even with matching evidence", async () => {
+    const { d } = deps({ 0: good }, undefined, LATE_PIN);
+    expect(await pinMilestonePlan({ ...run, steps }, d, ON)).toEqual({ proceed: false, message: expect.stringContaining("started before its milestones") });
+    expect(await requireMilestoneEvidence(input(), d, ON)).toEqual({ proceed: false, message: expect.stringContaining("started before its milestones") });
+  });
+
+  it("run start fails closed on an unreadable plan or pin", async () => {
+    expect((await pinMilestonePlan({ ...run, steps: null }, deps({}).d, ON)).proceed).toBe(false);
+    const broken = { pinnedPlan: async () => { throw new Error("db down"); } };
+    expect((await pinMilestonePlan({ ...run, steps }, broken, ON)).proceed).toBe(false);
+    expect(await hierarchicalMilestoneRefusal({ ...run, steps: plain }, broken, ON)).toContain("could not read");
+  });
+
+  it("hierarchical: refused with a milestone, with a pin, or with unreadable steps; allowed otherwise", async () => {
+    const { d } = deps({});
+    expect(await hierarchicalMilestoneRefusal({ ...run, steps }, d, ON)).toContain("hierarchical");
+    expect(await hierarchicalMilestoneRefusal({ ...run, steps: "x" }, d, ON)).toContain("could not read");
+    expect(await hierarchicalMilestoneRefusal({ ...run, steps: plain }, deps({}, undefined, "a".repeat(64)).d, ON)).toContain("changed while the run");
+    for (const ok of [plain, [], null]) expect(await hierarchicalMilestoneRefusal({ ...run, steps: ok }, d, ON)).toBeNull();
   });
 });
 

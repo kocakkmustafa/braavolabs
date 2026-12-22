@@ -9,7 +9,8 @@
  * Engaging it (1) appends an engage row, then (2) cancels every stoppable run in scope (fan-out, one
  * transaction per run, same approval -> run lock order as /runs/:id/stop), and (3) while it is engaged,
  * runGovernanceChecks refuses every run in scope before each order group and before each hierarchical
- * delegation, so a run started, resumed or approved after the fan-out halts before its next step.
+ * delegation (hierarchical loops also check before every model turn and tool call, step rerun and scheduled ticks before
+ * they start), so a run started, resumed or approved after the fan-out halts before its next step.
  *
  * State is an append-only ledger in activity_log (the same pattern as governance.hard_stop and the
  * paid-spend record): an engage row is active until a release row names its id. No ordering between
@@ -164,6 +165,25 @@ export async function checkScopeLatch(run: RunLike, tenantId: string, companyId:
     return { allowed: true };
   } catch (err) {
     logger.error({ err, tenantId, companyId }, "scope stop ledger unreadable; refusing run");
+    return { allowed: false, reason: "Stop state could not be read" };
+  }
+}
+
+/**
+ * ONY-05 b: the same gate for a pipeline that has no run yet (scheduled tick), so a stop creates no run that would only
+ * be refused and counted as a scheduled failure. Fails closed like checkScopeLatch.
+ */
+export async function checkScopeLatchForPipeline(pipelineId: string, tenantId: string): Promise<ScopeCheck> {
+  if (!scopeStopEnabled()) return { allowed: true };
+  try {
+    const pipeline = await prisma.pipeline.findFirst({
+      where: { id: pipelineId, company: { tenantId } },
+      select: { companyId: true, pipelineType: true, managerAgentId: true, steps: true },
+    });
+    if (!pipeline) return { allowed: false, reason: "Pipeline not found" };
+    return await checkScopeLatch({ steps: [], pipeline }, tenantId, pipeline.companyId);
+  } catch (err) {
+    logger.error({ err, tenantId, pipelineId }, "scope stop pipeline unreadable; refusing tick");
     return { allowed: false, reason: "Stop state could not be read" };
   }
 }

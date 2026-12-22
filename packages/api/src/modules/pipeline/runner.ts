@@ -17,6 +17,8 @@ import {
 import { isWorkerEnabled, resolveRunWorkerConcurrency, resolveWorkerDrainTimeoutMs } from "../../lib/worker-config";
 import { executeStep, checkGovernance, planResume, type StepDef, type StepExecutionResult } from "./executor";
 import { pausedStepsCostSeed } from "./approval-resume";
+import { pinMilestonePlan } from "./milestone-evidence";
+import { checkScopeLatchForPipeline } from "../governance/scope-stop";
 import { netOfCounted, readRunCostSeed, startOfPassUsd } from "./step-cost";
 import { publishRunEvent } from "../../lib/runEvents";
 import { isJobStateDualWriteEnabled } from "../run/transition";
@@ -428,6 +430,22 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
         details: { stepCount: allSteps.length, max: MAX_STEPS_PER_RUN },
       },
     });
+    runFailedCounter.add(1, { runId });
+    return;
+  }
+
+  // AJS-09 b (MILESTONE_EVIDENCE_GATE, default OFF): pin the plan this job is about to run before any step starts.
+  const pin = await pinMilestonePlan({ runId, tenantId, steps: run.pipeline.steps });
+  if (!pin.proceed) {
+    const spentUsd = Number(run.costUsd ?? 0);
+    if (!(await writeLifecycle(runId, tenantId, "FAILED", { error: pin.message, completedAt: new Date() }))) return;
+    await prisma.activityLog.create({
+      data: {
+        tenantId, actor: "system", action: "run.milestone_plan_refused", resource: "run", resourceId: runId,
+        details: { reason: pin.message },
+      },
+    });
+    await publishRunEvent(runId, { type: "RUN_FAILED", error: pin.message, costUsd: spentUsd });
     runFailedCounter.add(1, { runId });
     return;
   }
@@ -1172,6 +1190,7 @@ export type TickSkipReason =
   | "quota_exhausted"
   | "waiting_approval"
   | "overlap"
+  | "scope_stop"
   | DigestSkipReason;
 
 /**
@@ -1427,6 +1446,14 @@ export async function processScheduledTick(
   }
 
   const scope = { tenantId: pipeline.company.tenantId, companyId: pipeline.companyId, pipelineId };
+  // ONY-05 b (GOVERNANCE_SCOPE_STOP, default OFF): under a global Stop or a lock on an agent this pipeline can reach,
+  // no run is created: it would only be refused, burn quota and count toward the scheduled-failure pause.
+  const stop = await checkScopeLatchForPipeline(pipelineId, scope.tenantId);
+  if (!stop.allowed) {
+    logger.info({ pipelineId, latchId: stop.latch?.id, slotMs }, "Scheduled tick skipped — global stop or agent lock");
+    await logTickSkip(scope.tenantId, pipelineId, "scope_stop", { slotMs, latchId: stop.latch?.id ?? null, stopReason: stop.reason });
+    return;
+  }
   // SOH-09: a digest pipeline's frequency and cost are bound to the shared
   // limit before the schedule lock, quota or run. It reads in its own
   // tenant-bound transaction (spend holds are tenant-only) and never holds a

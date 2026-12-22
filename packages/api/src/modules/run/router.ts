@@ -1369,6 +1369,15 @@ runRouter.post("/steps/:id/rerun", async (req, res, next) => {
       throw new AppError(409, "A handoff is already resuming this run — cancel or complete it before rerunning the step.");
     }
 
+    // ONY-05 b (GOVERNANCE_SCOPE_STOP, default OFF): a rerun starts work outside the runner, so it checks the latch itself,
+    // before anything is written. Audited, not pushed: the caller gets the answer.
+    const { scopeStopRefusal } = await import("../governance/engine");
+    const stopped = await scopeStopRefusal(step.runId, req.auth!.tenantId);
+    if (stopped) {
+      await stopped.report({ push: false });
+      throw new AppError(409, `${stopped.reason}; step rerun refused (scope_stop_engaged)`);
+    }
+
     // Import and execute the step
     const { executeStep } = await import("../pipeline/executor");
     const stepDef: { name: string; agentRole: string; order: number; config?: Record<string, unknown> } = {

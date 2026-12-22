@@ -36,8 +36,15 @@ d("AJS-09: milestone evidence gate on real Postgres", () => {
     await db.$disconnect();
   });
 
-  async function setup() {
+  const pinAt = (runId: string, plan: unknown[] = steps) =>
+    runWithTenant(a.tenantId, () => gate.pinMilestonePlan({ runId, tenantId: a.tenantId, steps: plan }, gate.defaultMilestoneDeps, ON));
+  const pinRows = (runId: string) =>
+    db.activityLog.findMany({ where: { tenantId: a.tenantId, resourceId: runId, action: "run.milestone_plan_pinned" } });
+
+  async function setup(pinned = true) {
     const runId = await seedRun(db, a, "RUNNING");
+    // The runner pins before the first step.
+    if (pinned) expect(await pinAt(runId)).toEqual({ proceed: true });
     const t0 = Date.now() - 600_000;
     const base = { runId, stepIndex: 0, name: "design", reasoning: "r", input: {} as never };
     await db.runStep.create({
@@ -100,7 +107,39 @@ d("AJS-09: milestone evidence gate on real Postgres", () => {
     expect((await check(runId, b.tenantId, new Map([[0, rec]]))).proceed).toBe(false);
   });
 
-  it("the first gated check pins the plan in activity_log; an edit afterwards keeps the next stage closed", async () => {
+  it("concurrent first pins of two plan versions leave one pin; only that version may proceed", async () => {
+    const edited = steps.map((s) => (s.name === "build" ? { ...s, agentRole: "other" } : s));
+    for (let round = 0; round < 5; round++) {
+      const runId = await seedRun(db, a, "RUNNING");
+      const plans = Array.from({ length: 8 }, (_, i) => (i % 2 ? edited : steps));
+      const results = await Promise.all(plans.map((p) => pinAt(runId, p)));
+      const pins = await pinRows(runId);
+      expect(pins).toHaveLength(1);
+      const winner = (pins[0]!.details as { planSha256: string }).planSha256;
+      expect(results.map((r) => r.proceed)).toEqual(plans.map((p) => gate.milestonePlanSha256(p) === winner));
+    }
+  });
+
+  it("a run that already has steps is never pinned late: its later stages stay closed even with evidence", async () => {
+    const { runId, newest } = await setup(false);
+    const rec = new Map([[0, recordFor(runId, { v: "new" }, newest.completedAt!)]]);
+    expect(await pinAt(runId)).toEqual({ proceed: false, message: expect.stringContaining("started before its milestones") });
+    expect((await check(runId, a.tenantId, rec)).proceed).toBe(false);
+    expect(await pinRows(runId)).toEqual([]);
+    // Without milestones the same run is not concerned.
+    expect(await pinAt(runId, [{ name: "a", order: 0 }])).toEqual({ proceed: true });
+  });
+
+  it("a hierarchical run is refused once pinned, and allowed when neither pinned nor carrying a milestone", async () => {
+    const { runId } = await setup();
+    const free = await seedRun(db, a, "RUNNING");
+    const refusal = (id: string) =>
+      runWithTenant(a.tenantId, () => gate.hierarchicalMilestoneRefusal({ runId: id, tenantId: a.tenantId, steps: [] }, gate.defaultMilestoneDeps, ON));
+    expect(await refusal(runId)).toContain("changed while the run");
+    expect(await refusal(free)).toBeNull();
+  });
+
+  it("the run-start pin in activity_log holds; an edit afterwards keeps the next stage closed", async () => {
     const { runId, newest } = await setup();
     const rec = new Map([[0, recordFor(runId, { v: "new" }, newest.completedAt!)]]);
     expect(await check(runId, a.tenantId, rec)).toEqual({ proceed: true });

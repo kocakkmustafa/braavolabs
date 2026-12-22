@@ -21,6 +21,7 @@ import { beatRun } from "../run/heartbeat";
 import { tenantKeyProviderAuthority } from "../../lib/provider-authority";
 import { runAgentLoop, type AgentGovContext, type TranscriptCheckpoint } from "../agent/claude";
 import { isStepApprovalGateEnabled, pipelineHasGatedSteps } from "./step-approval";
+import { hierarchicalMilestoneRefusal, isMilestoneEvidenceGateEnabled } from "./milestone-evidence";
 import { requireToolNames, storedToolNames } from "./stored-tools";
 import { registerTool, getTool } from "../agent/registry";
 import {
@@ -41,6 +42,7 @@ import { delegationKey, loadDelegationResumePlan, startingCost, takeInterrupted,
 import { AsyncLocalStorage } from "node:async_hooks";
 import { ownRunStep } from "../run/own-run-step";
 import { createResumeGuard, ResumeClaimError } from "../agent/resume-claim";
+import { scopeStopEnabled } from "../governance/scope-stop";
 import { closeManagerDispatch, type ManagerOutcome } from "./manager-close";
 import { PARK_WAIT } from "./approval-resume";
 import { env } from "../../config/env";
@@ -77,10 +79,63 @@ interface DelegationContext {
   /** BRA-P0-04j: önceki denemenin COMPLETED delegasyonları (retry'da atlanır); ilk koşuda boş. */
   resume: DelegationResumePlan;
   continuedManager: boolean;
+  /** Runs before every model turn and tool call of the manager and its workers. */
   assertManager?: () => Promise<void>;
 }
 
 const DELEGATION_CTX = new AsyncLocalStorage<DelegationContext>();
+
+/** Not lost ownership: this runner still closes the run. As a ResumeClaimError it bypasses provider retry and failover. */
+class ScopeStopError extends ResumeClaimError {
+  constructor(reason: string) {
+    super(false);
+    this.message = reason;
+  }
+}
+
+/**
+ * ONY-05 b: the global Stop / agent lock for a hierarchical run, checked where the loops already prove ownership (before
+ * every model turn and every tool call, manager and workers). The first refusal is final for this delivery and is
+ * reported once, whatever number of parallel calls meet it. A run that is no longer RUNNING (cancelled by the fan-out)
+ * is left to the turn-boundary check, which parks it.
+ */
+function createScopeStopGuard(runId: string, tenantId: string) {
+  let refused: string | null = null;
+  let reported: Promise<void> | undefined;
+  return {
+    refused: () => refused !== null,
+    async check(): Promise<void> {
+      if (refused === null) {
+        let report: () => Promise<void> = async () => {};
+        let reason: string;
+        try {
+          const { scopeStopRefusal } = await import("../governance/engine");
+          const refusal = await scopeStopRefusal(runId, tenantId);
+          if (!refusal || refusal.runStatus !== "RUNNING") return;
+          ({ reason, report } = refusal);
+        } catch (err) {
+          logger.error({ runId, err }, "scope stop check failed; refusing the turn");
+          reason = "Stop state could not be read";
+        }
+        refused ??= reason;
+        reported ??= report().catch((err) => logger.error({ runId, err }, "scope stop refusal could not be recorded"));
+      }
+      await reported;
+      throw new ScopeStopError(refused);
+    },
+  };
+}
+
+/** AJS-09 b: the milestone gate again before a delegation (plan edited, or the flag turned on, while the manager runs). */
+async function milestoneRefusalNow(runId: string, tenantId: string): Promise<string | null> {
+  if (!isMilestoneEvidenceGateEnabled()) return null;
+  const run = await prisma.run.findFirst({
+    where: { id: runId, pipeline: { company: { tenantId } } },
+    select: { pipeline: { select: { steps: true } } },
+  });
+  if (!run) return "Milestone check could not read this pipeline; run refused.";
+  return hierarchicalMilestoneRefusal({ runId, tenantId, steps: run.pipeline.steps });
+}
 
 /**
  * Only RUNNING belongs to this runner. A manual governance stop writes FAILED.
@@ -275,8 +330,11 @@ function ensureDelegateToolRegistered(): void {
         // and same audit/push as the sequential runner's per-group check.
         const { runGovernanceChecks } = await import("../governance/engine");
         const verdict = await runGovernanceChecks(ctx.runId, ctx.tenantId, ctx.totalCost.value);
-        if (verdict.allowed) return null;
-        ctx.budgetStop.reason ??= verdict.reason ?? "Governance stop";
+        const refused = verdict.allowed
+          ? await milestoneRefusalNow(ctx.runId, ctx.tenantId)
+          : verdict.reason ?? "Governance stop";
+        if (refused === null) return null;
+        ctx.budgetStop.reason ??= refused;
         return ctx.budgetStop.reason;
       };
       const mine = ctx.budgetGate.tail.then(decide, decide);
@@ -546,6 +604,13 @@ export async function processHierarchicalRun(opts: {
     return;
   }
 
+  // AJS-09 b: the same reasoning for milestones (MILESTONE_EVIDENCE_GATE, default OFF).
+  const milestoneRefusal = await hierarchicalMilestoneRefusal({ runId, tenantId, steps: pipeline.steps });
+  if (milestoneRefusal !== null) {
+    await refuse(milestoneRefusal);
+    return;
+  }
+
   const manager = await prisma.agent.findUnique({ where: { id: pipeline.managerAgentId } });
   if (!manager || manager.companyId !== pipeline.companyId) {
     await refuse("Manager agent not found or moved to a different company.");
@@ -587,6 +652,11 @@ export async function processHierarchicalRun(opts: {
   const assertManager = opts.jobId ? createResumeGuard(async () =>
     !!(await prisma.runStep.findFirst({ where: managerKey, select: { id: true } })),
   ) : undefined;
+  const scopeStop = scopeStopEnabled() ? createScopeStopGuard(runId, tenantId) : undefined;
+  const guardTurn = scopeStop ? async () => {
+    await assertManager?.();
+    await scopeStop.check();
+  } : assertManager;
 
   // BRA-P0-04j: önceki denemeden COMPLETED delegasyonlar + maliyet tohumu. İlk koşuda satır
   // yoktur → sayaç 0, eski davranış. Bayraktan bağımsız (yalnız mevcut satırları okur).
@@ -614,7 +684,7 @@ export async function processHierarchicalRun(opts: {
     managerStepId,
     managerStartedAt: claimedAt,
     continuedManager: !!continued,
-    assertManager,
+    assertManager: guardTurn,
     budgetGate: { tail: Promise.resolve() },
     resume,
   };
@@ -645,6 +715,8 @@ export async function processHierarchicalRun(opts: {
         ] : []),
       ].join("\n"),
     }] : undefined;
+    // Before any work of this delivery; the loops repeat it at every turn. A saved final answer costs nothing more.
+    if (dispatch.kind !== "final") await scopeStop?.check();
     finalOutput = dispatch.kind === "final" ? dispatch.answer : await DELEGATION_CTX.run(ctx, async () => {
       const result = await runAgentLoop({
         systemPrompt: [
@@ -697,6 +769,12 @@ export async function processHierarchicalRun(opts: {
       return;
     }
     const outside = await stoppedFromOutside(runId, tenantId);
+    // Refused by the stop while its fan-out cancelled the run: park like any cancelled run, never save a failure to replay.
+    // Before the first saved turn there is nothing to continue from: mark the row as a fresh start.
+    if (outside !== null && scopeStop?.refused()) {
+      await park(dispatch.kind === "start" && !managerCheckpoint);
+      return;
+    }
     const message = err instanceof Error ? err.message : String(err);
     if (!await settle({ kind: "failure", error: message }, outside !== null)) return;
     await prisma.activityLog.create({
