@@ -116,6 +116,12 @@ describe("skill install router", () => {
     const a = await post("/decisions", w.request());
     const b = await post("/decisions", { nonsense: true });
     expect([a.status, b.status]).toEqual([409, 409]);
+    // A NUL would make Postgres raise: it is refused before any read.
+    w.state.role = "ADMIN";
+    w.deps.readVersion = async () => {
+      throw new Error("must not be reached");
+    };
+    expect((await post("/decisions", w.request({ target: "a\u0000b" }))).status).toBe(409);
     expect(await a.json()).toEqual(await b.json());
   });
 });

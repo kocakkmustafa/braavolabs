@@ -141,15 +141,19 @@ describe.skipIf(!hasTestDb)("skill install approval database store", () => {
     const r = row(owner);
     await issue(r);
     let spends: Promise<boolean>[] = [];
-    // Hold the row so every spend is really in flight at once, then let them go.
+    // Hold the row until all three spends queue behind this transaction, then let them go.
     await db.$transaction(
       async (tx) => {
         await tx.$queryRaw`SELECT id FROM skill_install_approvals WHERE id = ${r.id} FOR UPDATE`;
+        const [{ pid }] = await tx.$queryRaw<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
         spends = [consume(r), consume(r), consume(r)];
         for (let i = 0; ; i++) {
           const [w] = await db.$queryRaw<{ n: number }[]>`
-            SELECT count(*)::int AS n FROM pg_stat_activity
-            WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%consume_skill_install_approval%'`;
+            WITH RECURSIVE waiting(pid) AS (
+              SELECT ${pid}::int
+              UNION
+              SELECT a.pid FROM pg_stat_activity a JOIN waiting w ON w.pid = ANY(pg_blocking_pids(a.pid))
+            ) SELECT count(*)::int - 1 AS n FROM waiting`;
           if (w.n >= 3) break;
           if (i > 200) throw new Error(`only ${w.n} spends are waiting`);
           await new Promise((done) => setTimeout(done, 25));
