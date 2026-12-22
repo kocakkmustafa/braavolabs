@@ -109,6 +109,15 @@ BEGIN
   END IF;
 END $$;
 
+-- Schema batch 4 (ONY-06): the bound tenant's per-user revoke counter. The table has a
+-- SELECT-only policy; only the revoke trigger moves a counter.
+DO $$
+BEGIN
+  IF to_regprocedure('public.permission_revoke_epoch(text)') IS NOT NULL THEN
+    GRANT EXECUTE ON FUNCTION public.permission_revoke_epoch(text) TO aicos_app;
+  END IF;
+END $$;
+
 -- Schema batch (EKP-08): the runtime role reads a reviewer's live signing key only through the
 -- pinned read definer (it cannot read pairing_sessions or pairing_intents itself).
 DO $$

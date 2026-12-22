@@ -1,5 +1,6 @@
 import { memberCompany, requireMemberCompany } from "../../lib/company-scope";
-import { goalQuery, lookupGoal } from "./goal-verification";
+import { goalQuery, lookupGoal, readPosture } from "./goal-verification";
+import { budgetRefusal } from "./goal-budget-check";
 import { changeWorkSession, checkSessionReplay, sessionRequest, sessionsEnabled } from "../../lib/work-session";
 import { Router } from "express";
 import { z } from "zod";
@@ -36,18 +37,30 @@ jobsRouter.post("/goal-verification", planLimiter, async (req, res, next) => {
     res.set("Cache-Control", "private, no-store");
     const query = goalQuery.parse(req.body);
     const { tenantId, userId } = req.auth!;
-    await requireMemberCompany(query.companyId, req.auth!);
-    const result = await lookupGoal({ tenantId, userId }, query);
+    // query.companyId is the daemon's own company id, bound by the reviewer's record. Access is decided
+    // on the platform company named in the posture; the same record covers the posture's hash.
+    const posture = readPosture(query.budgetPosture);
+    if (!posture) throw new AppError(400, "Invalid budget posture");
+    await requireMemberCompany(posture.companyId, req.auth!);
+    const lookup = () => lookupGoal({ tenantId, userId }, query);
+    const budget = () => tenantTx(tx => budgetRefusal(tx, { tenantId, userId }, posture));
+    const row = await lookup();
+    const refused = row && await budget();
+    const matched = !!row && !refused;
     await prisma.activityLog.create({
       data: {
         tenantId, actor: userId, action: "job.goal_verification_read", resource: "goal",
-        details: { goalId: query.goalId, revision: query.revision, matched: !!result },
+        details: { goalId: query.goalId, revision: query.revision, matched, budgetCompanyId: posture.companyId, budgetRefused: refused },
       },
     });
-    // A withdrawal, replacement or expiry during the audit must win.
-    if (result) await requireMemberCompany(query.companyId, req.auth!);
-    const current = result && await lookupGoal({ tenantId, userId }, query);
-    res.json({ result: current && JSON.stringify(current) === JSON.stringify(result) ? current : null });
+    if (!matched) { res.json({ result: null, refused: refused ?? "no-review" }); return; }
+    // A withdrawal, replacement, expiry or new spend during the audit must win.
+    await requireMemberCompany(posture.companyId, req.auth!);
+    const refusedNow = await budget();
+    // The record is read last: it also checks the clock, so nothing expires or is withdrawn during the budget check.
+    const current = await lookup();
+    const same = !!current && !refusedNow && JSON.stringify(current) === JSON.stringify(row);
+    res.json(same ? { result: current } : { result: null, refused: refusedNow ?? "no-review" });
   } catch (err) { next(err); }
 });
 

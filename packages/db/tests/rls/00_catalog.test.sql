@@ -4,7 +4,7 @@
 \set ON_ERROR_STOP on
 BEGIN;
 \ir _helpers.sql
-SELECT plan(26);
+SELECT plan(30);
 
 SELECT has_function('public', 'current_tenant_id', ARRAY[]::text[], 'current_tenant_id() exists');
 
@@ -35,25 +35,25 @@ SELECT is(
 -- Default is one tenant_rls policy. BRA-359 tenants and BRA-437 device pairing
 -- instead have exact per-command policy sets pinned below.
 SELECT is((SELECT count(*)::int FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace
-             AND c.relkind = 'r' AND c.relrowsecurity AND c.relname NOT IN ('tenants', 'device_credentials', 'pairing_challenges', 'mcp_bindings', 'mcp_issuer_operators', 'mcp_binding_grants', 'slack_installations', 'permission_policy_epochs')
+             AND c.relkind = 'r' AND c.relrowsecurity AND c.relname NOT IN ('tenants', 'device_credentials', 'pairing_challenges', 'mcp_bindings', 'mcp_issuer_operators', 'mcp_binding_grants', 'slack_installations', 'permission_policy_epochs', 'permission_revoke_epochs', 'telegram_links')
              AND (SELECT count(*) FROM pg_policies p WHERE p.schemaname = 'public' AND p.tablename = c.relname) <> 1),
           0, 'every standard RLS table has exactly one policy');
-SELECT is((SELECT count(*)::int FROM pg_policies WHERE schemaname = 'public' AND tablename NOT IN ('tenants', 'device_credentials', 'pairing_challenges', 'mcp_bindings', 'mcp_issuer_operators', 'mcp_binding_grants', 'slack_installations', 'permission_policy_epochs')
+SELECT is((SELECT count(*)::int FROM pg_policies WHERE schemaname = 'public' AND tablename NOT IN ('tenants', 'device_credentials', 'pairing_challenges', 'mcp_bindings', 'mcp_issuer_operators', 'mcp_binding_grants', 'slack_installations', 'permission_policy_epochs', 'permission_revoke_epochs', 'telegram_links')
              AND (policyname <> 'tenant_rls' OR cmd <> 'ALL' OR roles <> ARRAY['public']::name[])),
           0, 'every standard policy is tenant_rls FOR ALL TO PUBLIC');
 
 -- Every policy compares against current_tenant_id().
-SELECT is((SELECT count(*)::int FROM pg_policies WHERE schemaname = 'public' AND tablename NOT IN ('tenants', 'device_credentials', 'pairing_challenges', 'mcp_bindings', 'mcp_issuer_operators', 'mcp_binding_grants', 'slack_installations', 'permission_policy_epochs')
+SELECT is((SELECT count(*)::int FROM pg_policies WHERE schemaname = 'public' AND tablename NOT IN ('tenants', 'device_credentials', 'pairing_challenges', 'mcp_bindings', 'mcp_issuer_operators', 'mcp_binding_grants', 'slack_installations', 'permission_policy_epochs', 'permission_revoke_epochs', 'telegram_links')
              AND (qual IS NULL OR qual NOT LIKE '%current_tenant_id()%')),
           0, 'every standard policy has a USING expression keyed on current_tenant_id()');
 
 -- An explicit WITH CHECK exists only where it was written on purpose, and it is
 -- keyed on the tenant as well (elsewhere WITH CHECK defaults to USING).
 SELECT is((SELECT array_agg(tablename::text ORDER BY tablename) FROM pg_policies
-            WHERE schemaname = 'public' AND tablename NOT IN ('tenants', 'device_credentials', 'pairing_challenges', 'mcp_bindings', 'mcp_issuer_operators', 'mcp_binding_grants', 'slack_installations', 'permission_policy_epochs') AND with_check IS NOT NULL),
+            WHERE schemaname = 'public' AND tablename NOT IN ('tenants', 'device_credentials', 'pairing_challenges', 'mcp_bindings', 'mcp_issuer_operators', 'mcp_binding_grants', 'slack_installations', 'permission_policy_epochs', 'permission_revoke_epochs', 'telegram_links') AND with_check IS NOT NULL),
           ARRAY['google_purchase_aliases', 'push_sessions'],
           'only the two documented standard tables carry an explicit WITH CHECK');
-SELECT is((SELECT count(*)::int FROM pg_policies WHERE schemaname = 'public' AND tablename NOT IN ('tenants', 'device_credentials', 'pairing_challenges', 'mcp_bindings', 'mcp_issuer_operators', 'mcp_binding_grants', 'slack_installations', 'permission_policy_epochs')
+SELECT is((SELECT count(*)::int FROM pg_policies WHERE schemaname = 'public' AND tablename NOT IN ('tenants', 'device_credentials', 'pairing_challenges', 'mcp_bindings', 'mcp_issuer_operators', 'mcp_binding_grants', 'slack_installations', 'permission_policy_epochs', 'permission_revoke_epochs', 'telegram_links')
              AND with_check IS NOT NULL AND with_check NOT LIKE '%current_tenant_id()%'),
           0, 'an explicit WITH CHECK is keyed on current_tenant_id()');
 
@@ -272,5 +272,52 @@ SELECT is(
   E'skill_install_approvals:tenant_rls:ALL:(tenant_id = current_tenant_id())\ntrue\n'
   || E'CREATE INDEX usage_reports_tenant_id_received_at_idx ON public.usage_reports USING btree (tenant_id, received_at)\ntrue',
   'schema batch 3: approvals under the tenant policy, tenant-wide usage index present');
+-- Schema batch 4 2026-12-22. ONY-06: the per-user counter is read-only and moved
+-- by the scoped permission triggers alone. AJS-10: one extra SELECT scope for
+-- the webhook, closed to the pairing executor; writes stay tenant-bound.
+SELECT is(
+  (SELECT string_agg(tablename || ':' || policyname || ':' || cmd || ':' || permissive || ':' || roles::text || ':' ||
+            coalesce(qual, '-') || ':' || coalesce(with_check, '-'), E'\n' ORDER BY tablename, policyname)
+     FROM pg_policies WHERE schemaname = 'public' AND tablename IN ('permission_revoke_epochs', 'telegram_links', 'tenant_egress_rules'))
+   || E'\n' || (SELECT count(*)::text FROM pg_class WHERE relname IN ('permission_revoke_epochs', 'telegram_links', 'tenant_egress_rules')
+       AND relnamespace = 'public'::regnamespace AND relrowsecurity),
+  $p$permission_revoke_epochs:epoch_read:SELECT:PERMISSIVE:{public}:(tenant_id = current_tenant_id()):-
+telegram_links:telegram_lookup:SELECT:PERMISSIVE:{public}:((CURRENT_USER <> 'aicos_pairing'::name) AND (current_setting('app.system_scope'::text, true) = 'on'::text)):-
+telegram_links:tenant_rls:ALL:PERMISSIVE:{public}:(tenant_id = current_tenant_id()):-
+tenant_egress_rules:tenant_rls:ALL:PERMISSIVE:{public}:(tenant_id = current_tenant_id()):-
+3$p$, 'schema batch 4: counter read-only, Telegram lookup SELECT only, egress rules tenant-bound');
+SELECT is(
+  (SELECT string_agg(p.proname || ':' || p.prosecdef::text || ':' || coalesce(array_to_string(p.proconfig, ','), '-') || ':' ||
+            (p.proacl IS NOT NULL AND NOT EXISTS (SELECT 1 FROM aclexplode(p.proacl) a WHERE a.grantee = 0))::text, E'\n' ORDER BY p.proname)
+     FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace
+      AND p.proname IN ('apply_external_control_decision', 'bump_permission_revoke_epoch', 'claim_paired_delivery', 'commit_signed_paired_decision',
+                        'end_paired_delivery', 'guard_paired_decision', 'guard_tenant_egress_rule', 'invalidate_paired_grant',
+                        'permission_revoke_epoch', 'stamp_permission_revoke_epoch')),
+  E'apply_external_control_decision:true:search_path=pg_catalog,join_collapse_limit=1,jit=off:true\n'
+  || E'bump_permission_revoke_epoch:true:search_path=pg_catalog:true\n'
+  || E'claim_paired_delivery:true:search_path=pg_catalog:true\n'
+  || E'commit_signed_paired_decision:true:search_path=pg_catalog:true\n'
+  || E'end_paired_delivery:true:search_path=pg_catalog:true\n'
+  || E'guard_paired_decision:false:search_path=pg_catalog:true\n'
+  || E'guard_tenant_egress_rule:false:search_path=pg_catalog:true\n'
+  || E'invalidate_paired_grant:true:search_path=pg_catalog:true\n'
+  || E'permission_revoke_epoch:true:search_path=pg_catalog:true\n'
+  || 'stamp_permission_revoke_epoch:true:search_path=pg_catalog:true',
+  'schema batch 4 functions: definers pinned without PUBLIC execute, guards invoker with a pinned path');
+SELECT is(
+  (SELECT string_agg(pg_get_triggerdef(t.oid), E'\n' ORDER BY t.tgname)
+     FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+    WHERE NOT t.tgisinternal AND c.relname IN ('scoped_permissions', 'permission_revoke_epochs', 'tenant_egress_rules')),
+  E'CREATE TRIGGER guard_tenant_egress_rule BEFORE INSERT OR UPDATE ON public.tenant_egress_rules FOR EACH ROW EXECUTE FUNCTION guard_tenant_egress_rule()\n'
+  || E'CREATE TRIGGER permission_revoke_epoch AFTER UPDATE OF revoked_at ON public.scoped_permissions FOR EACH ROW WHEN (((old.revoked_at IS NULL) AND (new.revoked_at IS NOT NULL))) EXECUTE FUNCTION bump_permission_revoke_epoch()\n'
+  || E'CREATE TRIGGER permission_revoke_stamp BEFORE INSERT OR UPDATE OF revoke_epoch ON public.scoped_permissions FOR EACH ROW EXECUTE FUNCTION stamp_permission_revoke_epoch()\n'
+  || 'CREATE TRIGGER retain_tenant_egress_rule BEFORE DELETE ON public.tenant_egress_rules FOR EACH ROW EXECUTE FUNCTION retain_ledger_row()',
+  'schema batch 4 tables carry their stamp, counter, guard and retention triggers');
+SELECT is(
+  (SELECT indexdef FROM pg_indexes WHERE indexname = 'tenant_egress_rules_live_key')
+   || E'\n' || (SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'paired_approvals_host_ended_check'),
+  E'CREATE UNIQUE INDEX tenant_egress_rules_live_key ON public.tenant_egress_rules USING btree (tenant_id, purpose, origin, path_prefix) WHERE (revoked_at IS NULL)\n'
+  || 'CHECK (((host_ended_at IS NULL) OR ((revoked_at IS NOT NULL) AND (host_ended_at = revoked_at)))) NOT VALID',
+  'schema batch 4: one live egress rule per destination, host end only beside its revocation');
 SELECT * FROM finish();
 ROLLBACK;

@@ -7,8 +7,8 @@ import { botIdSchema, limitLockWaits } from "./job-store";
 
 // ENT-05: durable `take` and `current` for telegramGate over telegram_updates
 // and telegram_links. Only telegramGate calls it, and that stays test-only. The
-// paired decision itself runs as aicos_pairing, which has no grant on these two
-// tables yet, so one production role cannot run the whole gate (telegram.md).
+// paired decision itself runs as aicos_pairing, which gets its grants on these two
+// tables from packages/db/scripts/telegram-gate-grants.sql (telegram.md).
 type LinkRow = {
   link_id: string; bot_id: string; chat_id: string; sender_id: string; tenant_id: string; user_id: string;
   phone_session_id: string; verified_at: Date; expires_at: Date; revoked_at: Date | null;

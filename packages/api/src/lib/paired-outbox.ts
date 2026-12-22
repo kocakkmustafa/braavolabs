@@ -80,7 +80,9 @@ async function lockGrant(tx: Tx, approvalId: string, tenantId: string, userId: s
   const [result] = await tx.$queryRaw<{ live: boolean }[]>`
     SELECT public.lock_paired_grant(${approvalId},${tenantId},${userId}) AS live`;
   if (!result?.live) return null;
-  const row = await tx.pairedApproval.findFirst({ where: { approvalId, tenantId, recipientUserId: userId, revokedAt: null } });
+  // hostEndedAt is not part of the binding: bindingSchema is strict and refuses unknown fields.
+  const row = await tx.pairedApproval.findFirst({ where: { approvalId, tenantId, recipientUserId: userId, revokedAt: null },
+    omit: { hostEndedAt: true } });
   if (!row || (row.surface !== "cli" && row.surface !== "desktop")) return null;
   const binding: PairedApprovalBinding = { ...row, surface: row.surface, revokedAt: null };
   if (!await hostActive(binding)) {
