@@ -330,6 +330,33 @@ describe.skipIf(!hasTestDb)("MAL-01 c a member reports only their own calls", ()
     } finally { await dropTenants(db, [a.tenantId]); await db.$disconnect(); }
   }, 60000);
 
+  // Both sizes stay under the member's daily share of 2,000, so only the open-report limit can refuse.
+  it.each([1_000, 1_900])("counts the member's old open reports behind %i newer settled ones", async newer => {
+    const db = makeClient();
+    const a = await seedTenant(db, "mal01c-h");
+    try {
+      const { MEMBER_OPEN_UNKNOWN } = await import("../../lib/usage-report-store");
+      const me = await member(db, a);
+      const run = await seedRun(db, a, "RUNNING");
+      await db.run.update({ where: { id: run }, data: { ownerUserId: me.userId } });
+      const now = new Date();
+      const month = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+      const row = (callId: string, createdAt: Date) => ({ tenantId: a.tenantId, actor: me.userId, action: "usage.report.record",
+        resource: "usage-report", resourceId: `usage-report:${callId}`, createdAt, details: { unknownCost: true } });
+      const settled = Array.from({ length: newer }, (_, i) => `new-${i}`);
+      await db.activityLog.createMany({ data: [
+        ...Array.from({ length: MEMBER_OPEN_UNKNOWN - 1 }, (_, i) => row(`old-${i}`, month)),
+        ...settled.map(callId => row(callId, now)),
+        ...settled.map(callId => ({ ...row(callId, now), actor: "admin", action: "usage.report.settle",
+          details: { binding: "b", costMicros: "1" } })),
+      ] });
+      const send = (callId: string) =>
+        record(a.tenantId, report(a, { callId, model: "deepseek-v9-preview" }, { runId: run }), own(me.userId));
+      expect((await send("last")).status).toBe("recorded");
+      expect(await send("over")).toEqual({ status: "quota" });
+    } finally { await dropTenants(db, [a.tenantId]); await db.$disconnect(); }
+  }, 60000);
+
   it("stops one member at their own share of the quota while others still report", async () => {
     const db = makeClient();
     const a = await seedTenant(db, "mal01c-s");
