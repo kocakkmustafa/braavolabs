@@ -48,3 +48,46 @@ describe("single-send transport gate", () => {
       [{ role: "user", content: "hi" }], 16)).resolves.toMatchObject({ content: "ok" });
   });
 });
+
+// ONY-09 d: a refusal by the egress rules frees the token only when nothing was sent.
+describe("wire evidence after a failure", () => {
+  afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); transport.mockReset(); });
+
+  const send = async (provider: "ANTHROPIC" | "DEEPSEEK" | "GOOGLE", before?: () => void) => {
+    const { chatCompletion } = await import("../ai-client");
+    const { mintSingleSend, reachedWire } = await import("../../lib/single-send");
+    const token = mintSingleSend();
+    before?.();
+    await expect(chatCompletion({ provider, model: "m", apiKey: "synthetic" }, "s",
+      [{ role: "user", content: "hi" }], 16, { singleSend: token })).rejects.toThrow();
+    return reachedWire(token);
+  };
+
+  it("OpenAI-compatible: released for a marked refusal, kept for a refused redirect hop and other errors", async () => {
+    const { deniedBeforeSend, EGRESS_RULE_DENIED } = await import("../../lib/egress-rules");
+    const { SsrfError } = await import("../../lib/ssrf");
+    transport.mockRejectedValueOnce(deniedBeforeSend(new SsrfError(EGRESS_RULE_DENIED)));
+    expect(await send("DEEPSEEK")).toBe(false);
+    for (const err of [new SsrfError(EGRESS_RULE_DENIED), new Error("socket closed"), Object.assign(new Error("x"), { name: "AbortError" })]) {
+      transport.mockRejectedValueOnce(err);
+      expect(await send("DEEPSEEK"), err.message).toBe(true);
+    }
+  });
+
+  it("Anthropic: released when its base URL has no rule, kept with the flag OFF", async () => {
+    // A closed loopback port: with the flag OFF the attempt fails there.
+    vi.stubEnv("ANTHROPIC_BASE_URL", "http://127.0.0.1:1");
+    expect(await send("ANTHROPIC")).toBe(true);
+    vi.stubEnv("EGRESS_RULES_ENFORCE", "true");
+    expect(await send("ANTHROPIC")).toBe(false);
+  });
+
+  it("Gemini: released when the guarded fetch refuses, kept when the sent request fails", async () => {
+    const { EgressDeniedError } = await import("../../lib/egress-guard");
+    const fetchMock = vi.fn().mockRejectedValueOnce(new EgressDeniedError()).mockRejectedValueOnce(new TypeError("fetch failed"));
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await send("GOOGLE")).toBe(false);
+    expect(await send("GOOGLE")).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+});

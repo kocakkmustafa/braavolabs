@@ -86,10 +86,9 @@ export async function listConnectorToolsForTenant(tenantId: string): Promise<Too
     // ENT-06: a priced install's tools are governed paid tools (connector-spend.ts); flag off: unchanged.
     const ceiling = parity ? connectorCallCeilingUsd(install) : null;
     // Where the governed paid path does not exist, a priced tool is not offered at all (no card for a call that cannot run).
-    // Not offered either: on the pinned MCP path (refused at dispatch) and once the install's cap is reached (no card for a
-    // call the cap check would refuse after its estimate was already reserved).
-    if (ceiling !== null && (ungovernedConnectorRefusal() || process.env.MCP_RUN_AUTHORITY === "true" ||
-        Number(install.spendUsd) >= Number(install.spendCapUsd))) continue;
+    // Not offered either once the install's cap is reached (no card for a call the cap check would refuse after its estimate
+    // was already reserved).
+    if (ceiling !== null && (ungovernedConnectorRefusal() || Number(install.spendUsd) >= Number(install.spendCapUsd))) continue;
     // An unpriced install that has already spent money (e.g. its auto-cap was cleared by a reinstall) stays off until it is priced.
     if (parity && ceiling === null && Number(install.spendUsd) > 0) continue;
     const manifest = (install.cachedToolsManifest ?? []) as unknown as McpTool[];
@@ -136,7 +135,10 @@ export async function executeMcpTool(
   args: unknown,
   permit?: object,
   installationId?: string,
-  /** ENT-06: the per-call ceiling the tool was offered with (null = unpriced). Absent on the pinned dispatch path. */
+  /**
+   * ENT-06: the per-call ceiling the tool was offered with (null = unpriced). On the pinned dispatch path it is the amount the
+   * executor reserved for this very call (null = nothing reserved).
+   */
   listed?: { listedCeilingUsd: number | null },
 ): Promise<unknown> {
   const pin = permit ? (await import("../agent/tool-executor")).takeMcpDispatch(permit, args) : undefined;
@@ -164,11 +166,8 @@ export async function executeMcpTool(
   if (priced) {
     const ungoverned = ungovernedConnectorRefusal();
     if (ungoverned) return refuse(ungoverned);
-    // The pinned dispatch path (MCP_RUN_AUTHORITY) rebuilds the tool from its binding without the paid meta, so no budget
-    // share was reserved for it: a priced call is never dispatched there.
-    if (pin || process.env.MCP_RUN_AUTHORITY === "true") {
-      return refuse("Paid connector tools are not available on the pinned MCP path; the action was not run");
-    }
+    // ENT-06 b: a pinned call without a stated reservation is never dispatched (the check above compared the amount).
+    if (pin && !listed) return refuse("This paid connector call has no reserved budget; the action was not run");
   }
   if (pin) {
     if (pin.tenantId !== tenantId || pin.installationId !== install.id ||
@@ -252,7 +251,8 @@ export async function executeMcpTool(
     return { ...rest, ...settled, ...(result.isError ? { status: "FAILED" } : {}) };
   } catch (err) {
     // Returning an error object here would record a completed action.
-    if (err instanceof AppError && isMcpRecovery(err.message)) throw err;
+    // A priced call says so itself: its spend record must read "unknown", not "failed".
+    if (err instanceof AppError && isMcpRecovery(err.message) && !priced) throw err;
     if (err instanceof AppError) {
       const safeMsg = scrubSecrets(err.message, secrets) as string;
       logger.info({ err: safeMsg, slug: connectorSlug }, "Connector tool failed");

@@ -14,7 +14,7 @@ vi.mock("../../lib/ssrf", async original => ({
 }));
 
 type Mode = { provider?: "DEEPSEEK" | "OLLAMA"; model?: string; source?: "byok-default" | "system" | "trial";
-  companyBudgetUsd?: number; credential?: boolean };
+  companyBudgetUsd?: number; credential?: boolean; baseUrl?: string };
 
 async function setup(mode: Mode = {}) {
   const db = makeClient();
@@ -40,7 +40,7 @@ async function setup(mode: Mode = {}) {
   const attempt = () => runWithoutTenant("worker:pipeline-runs", () => runProviderAgentLoop({
     systemPrompt: "test", userMessage: "hello", toolNames: [], tenantId, maxTurns: 1, maxTokens: 20_000, budgetUsd: 1,
     govContext: { tenantId, companyId, runId, runStepId: step.id, claimStartedAt: claimAt, providerAuthority },
-  }, { provider, model, apiKey: "synthetic" }, { source: mode.source ?? "byok-default" }));
+  }, { provider, model, apiKey: "synthetic", ...(mode.baseUrl ? { baseUrl: mode.baseUrl } : {}) }, { source: mode.source ?? "byok-default" }));
   return {
     db, tenantId, runId, attempt,
     holds: () => db.spendHold.findMany({ where: { tenantId } }),
@@ -90,6 +90,37 @@ describe.skipIf(!hasTestDb)("MAL-01 tenant-key provider authority (founder spend
       // The provider may have charged: the hold stays open at its worst case, never settled as zero.
       const [hold] = await f.holds();
       expect(hold).toMatchObject({ state: "open", actual: null });
+    } finally { vi.unstubAllEnvs(); await f.dispose(); }
+  }, 30000);
+
+  // ONY-09 d. The real transport refuses here before DNS; no request leaves the process.
+  it("releases the hold of a call the egress rules refused before anything was sent", async () => {
+    vi.stubEnv("PROVIDER_SPEND_CAP", "true");
+    vi.stubEnv("EGRESS_RULES_ENFORCE", "true");
+    const f = await setup({ baseUrl: "https://llm.example.invalid/v1" });
+    try {
+      const { safeExternalFetch } = await vi.importActual<typeof import("../../lib/ssrf")>("../../lib/ssrf");
+      dispatch.mockReset().mockImplementation(safeExternalFetch);
+      await expect(f.attempt()).rejects.toThrow(/spend blocked/i);
+      expect(dispatch).toHaveBeenCalledTimes(1);
+      expect(await f.holds()).toMatchObject([{ state: "cancelled", actual: null }]);
+      expect(await f.events("model.hold.cancelled")).toHaveLength(1);
+      expect(await f.events("model.spend")).toHaveLength(0);
+    } finally { vi.unstubAllEnvs(); await f.dispose(); }
+  }, 30000);
+
+  it("keeps the hold when the rules refused only a redirect hop, after the first request left", async () => {
+    vi.stubEnv("PROVIDER_SPEND_CAP", "true");
+    vi.stubEnv("EGRESS_RULES_ENFORCE", "true");
+    const f = await setup();
+    try {
+      const { SsrfError } = await import("../../lib/ssrf");
+      const { EGRESS_RULE_DENIED } = await import("../../lib/egress-rules");
+      dispatch.mockReset().mockRejectedValue(new SsrfError(EGRESS_RULE_DENIED));
+      await expect(f.attempt()).rejects.toThrow(/spend blocked/i);
+      const [hold] = await f.holds();
+      expect(hold).toMatchObject({ state: "open", actual: null });
+      expect(hold.maximum).toBeGreaterThan(0n);
     } finally { vi.unstubAllEnvs(); await f.dispose(); }
   }, 30000);
 

@@ -6,6 +6,7 @@ import { spawn } from "node:child_process";
 import { env } from "../../config/env";
 import { prisma, tenantTx } from "../../lib/db";
 import { logger } from "../../lib/logger";
+import { assertLocalClaudeAllowed } from "../../lib/egress-guard";
 import { AppError } from "../../middleware/error";
 import { planLimitHint } from "../../lib/subscription-copy";
 import { assertNoReservedStepNames } from "../pipeline/reserved-step-names";
@@ -37,6 +38,7 @@ async function callAI(
   tenantId: string,
 ): Promise<string> {
   if (isLocalMode) {
+    assertLocalClaudeAllowed();
     // Build conversation as text for CLI (Claude Code local mode)
     const prompt = messages
       .map((m) => `${m.role === "user" ? "User" : "Assistant"}: ${m.content}`)

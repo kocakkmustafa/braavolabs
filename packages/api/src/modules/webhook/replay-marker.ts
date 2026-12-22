@@ -35,8 +35,12 @@ export class ReplayMarker {
 
   static async claim(redis: Client, key: string): Promise<ReplayMarker | "busy" | "duplicate"> {
     const token = crypto.randomUUID();
-    if (await redis.set(key, `processing:${token}`, "EX", PROCESSING_TTL_S, "NX") !== null) return new ReplayMarker(redis, key, token);
-    return (await redis.get(key))?.startsWith("done:") ? "duplicate" : "busy";
+    const ours = `processing:${token}`;
+    if (await redis.set(key, ours, "EX", PROCESSING_TTL_S, "NX") !== null) return new ReplayMarker(redis, key, token);
+    const value = await redis.get(key);
+    // The first reply was lost and ioredis sent the SET again after reconnecting: the marker is our own.
+    if (value === ours) return new ReplayMarker(redis, key, token);
+    return value?.startsWith("done:") ? "duplicate" : "busy";
   }
 
   /** Throws when the marker is no longer ours: nothing may be started then. */
