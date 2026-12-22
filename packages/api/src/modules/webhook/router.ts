@@ -1,3 +1,4 @@
+import { Prisma } from "@prisma/client";
 import { memberCompany } from "../../lib/company-scope";
 import { Router, raw } from "express";
 import crypto from "crypto";
@@ -11,12 +12,19 @@ import { claimQuota, releaseQuota } from "../billing/metering";
 import { sameUtcMonth } from "../billing/period";
 import { isJobStateDualWriteEnabled, tryWriteReceipt } from "../run/transition";
 import { getWebhookTemplates, getWebhookTemplateById, getWebhookTemplateCategories } from "./templates";
-import { decideTrigger, originEvidence, triggerOriginGateEnabled, type TriggerRefusal } from "./trigger-origin";
+import { canonicalEvent, decideTrigger, originEvidence, triggerOriginGateEnabled, type TriggerRefusal } from "./trigger-origin";
 import { deployHealthCorrelationEnabled, recordDeployHealth } from "./deploy-health";
 import {
   SOURCE_HEADER, activeSourceSecret, decideIntake, describeGrants, intakeSourcesOf, isIntakeSourceId,
   sourceIntakeAuthEnabled, withGrant, withRevokedGrant, type IntakeRefusal, type IntakeSourceId,
 } from "./intake-source";
+import {
+  SIGNATURE_HEADERS, credentialSlot, decideProvider,
+  describeProviderSignatures, hasProviderCredential, isStoredProvider, matchNative, namesEvent, parseProviderCredential,
+  readNativeSignature, replayIdentity, signedTimeMs, withProviderCredential, withRevokedProviderCredential,
+  type CredentialSlot, type NativeMatch, type ProviderRefusal, type SignatureProvider, type StoredProvider,
+} from "./provider-signature";
+import { ReplayMarker } from "./replay-marker";
 import { requirePermission } from "../../middleware/require-permission";
 import { authMiddleware } from "../../middleware/auth";
 import { systemScope } from "../../middleware/system-scope";
@@ -31,6 +39,20 @@ const webhookParamsSchema = z.object({
 
 export const webhookRouter = Router();
 const NO_GRANT_KEY = crypto.randomBytes(32).toString("hex");
+
+/**
+ * Our Redis client queues commands while disconnected instead of rejecting them
+ * (maxRetriesPerRequest null), so an outage would hang the delivery: with the origin gate on, a
+ * call that takes this long counts as Redis being down.
+ */
+const REDIS_WAIT_MS = 2_000;
+function withinRedisWait<T>(call: Promise<T>): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error("Redis did not answer in time")), REDIS_WAIT_MS);
+  });
+  return Promise.race([call, late]).finally(() => clearTimeout(timer));
+}
 // BR-P0-004: signature-verified provider ingress (per-company HMAC).
 
 // POST /hooks/:companySlug/:event — handle external webhooks.
@@ -49,6 +71,12 @@ webhookRouter.post(
   // parser to avoid memory-exhaustion DoS.
   raw({ type: "*/*", limit: "1mb" }),
   async (req, res, next) => {
+    // OTO-09 b: the replay marker of a provider-native delivery. It is dropped when the delivery ends
+    // without having started anything, so a retry or a manual redelivery is not lost.
+    let marker: ReplayMarker | null = null;
+    let startedAny = false;
+    const gate = triggerOriginGateEnabled();
+    const bounded = <T>(call: Promise<T>): Promise<T> => (gate ? withinRedisWait(call) : call);
     try {
       const { companySlug, event } = webhookParamsSchema.parse(req.params);
 
@@ -63,8 +91,12 @@ webhookRouter.post(
       // the actual security gate; the rate-limit is just DoS hygiene.
       try {
         const rlKey = `rl:webhook:slug:${companySlug}`;
-        const rlCount = await redis.incr(rlKey);
-        if (rlCount === 1) await redis.expire(rlKey, 60);
+        // The expiry is chained to the count, not to our waiting for it: a count that Redis only
+        // executes after the wait below gave up must still expire, or the slug would stay at 429.
+        const rlCount = await bounded(redis.incr(rlKey).then(async (count) => {
+          if (count === 1) await redis.expire(rlKey, 60);
+          return count;
+        }));
         if (rlCount > 300) {
           res.status(429).json({ error: "Webhook rate limit exceeded for this slug" });
           return;
@@ -79,19 +111,26 @@ webhookRouter.post(
       // candidates or computing any HMAC.
       const signature = req.headers["x-webhook-signature"] as string | undefined;
       const timestamp = req.headers["x-webhook-timestamp"] as string | undefined;
-      if (!signature) {
+      // OTO-09 b: with the origin gate on, a delivery without our own signature may carry the
+      // provider's (GitHub, Stripe, Shopify, SendGrid). X-Webhook-Source belongs to our scheme.
+      const native = gate && !signature ? readNativeSignature(req.headers) : null;
+      if (native === "invalid" || (native && req.headers[SOURCE_HEADER] !== undefined)) {
+        res.status(401).json({ error: "Invalid webhook signature" });
+        return;
+      }
+      if (!signature && !native) {
         res.status(401).json({ error: "Missing X-Webhook-Signature header" });
         return;
       }
       // Replay protection: require the timestamp header so a captured
       // signed payload can't be replayed forever, and bind it into the
       // signed bytes below.
-      if (!timestamp) {
+      if (!native && !timestamp) {
         res.status(401).json({ error: "Missing X-Webhook-Timestamp header" });
         return;
       }
-      const ts = parseInt(timestamp, 10);
-      if (isNaN(ts) || Math.abs(Date.now() - ts) > 5 * 60 * 1000) {
+      let ts = parseInt(timestamp ?? "", 10);
+      if (!native && (isNaN(ts) || Math.abs(Date.now() - ts) > 5 * 60 * 1000)) {
         res.status(401).json({ error: "Webhook timestamp too old or invalid" });
         return;
       }
@@ -124,7 +163,7 @@ webhookRouter.post(
       // Timestamp is required (above), so always bind it into the signed
       // payload — never sign the raw body alone.
       const signedPayload = Buffer.concat([Buffer.from(`${timestamp}.`), rawBuffer]);
-      const sigBuf = Buffer.from(signature);
+      const sigBuf = Buffer.from(signature ?? "");
 
       // ENT-07: with SOURCE_INTAKE_AUTH (and the OTO-09 gate) on, a delivery that names its
       // issue/chat source is verified ONLY with that source's own grant secret, never with the
@@ -158,7 +197,18 @@ webhookRouter.post(
       };
       let company: (typeof candidates)[number] | undefined;
       let sawConfiguredSecret = false;
-      for (const candidate of candidates) {
+      let nativeMatch: NativeMatch<(typeof candidates)[number]> | null = null;
+      if (native) {
+        nativeMatch = matchNative(native, candidates, rawBuffer, event);
+        if (!nativeMatch) {
+          // One answer whether or not a credential is configured (no probing).
+          res.status(401).json({ error: "Invalid webhook signature" });
+          return;
+        }
+        company = nativeMatch.company;
+        verifiedSource = nativeMatch.verifiedSource;
+      }
+      for (const candidate of native ? [] : candidates) {
         const grantSecret = namedSource ? activeSourceSecret(candidate.config, namedSource) : undefined;
         // A named source always costs one HMAC, granted or not, so timing does not tell whether a
         // grant exists (the dummy key is random per process and never verifies anything).
@@ -190,7 +240,35 @@ webhookRouter.post(
         return;
       }
 
-      const gate = triggerOriginGateEnabled();
+      // OTO-09 b: read what the provider signed before the replay marker is set, so a delivery that
+      // is refused or ignored here can be sent again after the hook is fixed.
+      let parsedBody: Record<string, unknown> = {};
+      if (native && nativeMatch) {
+        try {
+          parsedBody = JSON.parse(rawBuffer.toString("utf8"));
+        } catch {
+          res.status(400).json({ error: "Webhook body is not valid JSON" });
+          return;
+        }
+        if (parsedBody === null || typeof parsedBody !== "object") {
+          res.status(400).json({ error: "Webhook body is not a JSON object" });
+          return;
+        }
+        if (!namesEvent(nativeMatch.provider, event, req.headers, parsedBody)) {
+          // GitHub's `ping`, or one hook URL receiving several events: accepted, starts nothing.
+          logger.info({ companySlug, event, provider: nativeMatch.provider }, "Webhook event is not the one of this URL, ignored");
+          res.json({ received: true, ignored: "event_mismatch", company: companySlug, event, triggeredRuns: [] });
+          return;
+        }
+        const signedAt = signedTimeMs(native, parsedBody, Date.now());
+        if (signedAt === null) {
+          res.status(401).json({ error: "Webhook timestamp too old or invalid" });
+          return;
+        }
+        ts = signedAt;
+      }
+      const proof = nativeMatch?.provider;
+      const deliveryId = proof ? replayIdentity(proof, event, parsedBody, rawBuffer) : undefined;
 
       // FINDINGS H5 — replay deduplication WITHIN the 5-minute window.
       // The timestamp window alone lets a captured, validly-signed request
@@ -201,12 +279,24 @@ webhookRouter.post(
       // Fail-open if Redis is down — the HMAC + timestamp window remain the
       // security gate; this only prevents in-window duplicate side effects.
       try {
-        const dedupKey = `wh:replay:${company.id}:${crypto
-          .createHash("sha256")
-          .update(signature)
-          .digest("hex")}`;
-        const firstSeen = await redis.set(dedupKey, "1", "EX", 6 * 60, "NX");
-        if (firstSeen === null) {
+        let duplicate: boolean;
+        if (proof) {
+          const claim = await bounded(ReplayMarker.claim(redis, `wh:native:${company.id}:${deliveryId}`));
+          if (claim === "busy") {
+            // The first copy is still being handled and may yet fail: a 200 would end the retries.
+            res.status(503).json({ error: "Webhook delivery is already being processed, retry later" });
+            return;
+          }
+          duplicate = claim === "duplicate";
+          if (claim instanceof ReplayMarker) marker = claim;
+        } else {
+          const dedupKey = `wh:replay:${company.id}:${crypto
+            .createHash("sha256")
+            .update(signature ?? "")
+            .digest("hex")}`;
+          duplicate = await bounded(redis.set(dedupKey, "1", "EX", 6 * 60, "NX")) === null;
+        }
+        if (duplicate) {
           logger.info({ companySlug, event }, "Webhook duplicate (replay within window) — skipped");
           res.json({ received: true, duplicate: true, company: companySlug, event, triggeredRuns: [] });
           return;
@@ -222,7 +312,7 @@ webhookRouter.post(
               action: "webhook.origin_gate",
               resource: "company",
               resourceId: company.id,
-              details: { origin: originEvidence(event, ts), refusedAll: "replay_check_unavailable" },
+              details: { origin: originEvidence(event, ts, proof), refusedAll: "replay_check_unavailable" },
             },
           }).catch((auditErr: unknown) => logger.warn({ err: auditErr, companySlug, event }, "Webhook origin gate audit write failed"));
           res.status(503).json({ error: "Webhook replay check unavailable" });
@@ -232,8 +322,7 @@ webhookRouter.post(
       }
 
       // Signature verified — now safe to parse the JSON.
-      let parsedBody: Record<string, unknown> = {};
-      if (rawBuffer.length > 0) {
+      if (!native && rawBuffer.length > 0) {
         try {
           parsedBody = JSON.parse(rawBuffer.toString("utf8"));
         } catch {
@@ -254,7 +343,7 @@ webhookRouter.post(
           resourceId: company.id,
           // ENT-07 b: a grant-verified delivery names its source, so a sender's switch to its
           // grant can be read back before activation (also with both flags off).
-          details: { event, payloadSize, payloadKeys: Object.keys(parsedBody), ...(verifiedSource ? { intakeSource: verifiedSource } : {}) },
+          details: { event, payloadSize, payloadKeys: native && Array.isArray(parsedBody) ? [] : Object.keys(parsedBody), ...(verifiedSource ? { intakeSource: verifiedSource } : {}), ...(proof ? { providerSignature: proof } : {}) },
         },
       });
 
@@ -268,7 +357,10 @@ webhookRouter.post(
       });
 
       const runs: string[] = [];
-      const refused: Array<{ pipelineId: string; reason: TriggerRefusal | IntakeRefusal }> = [];
+      // Runs whose enqueue reported a failure but that a worker took (or may take) anyway.
+      const taken: string[] = [];
+      let enqueueFailed = false;
+      const refused: Array<{ pipelineId: string; reason: TriggerRefusal | IntakeRefusal | ProviderRefusal }> = [];
       // KOD-13: deliveries the origin gate allowed for at least one pipeline (quota aside).
       let permitted = 0;
 
@@ -289,6 +381,11 @@ webhookRouter.post(
             refused.push({ pipelineId: pipeline.id, reason: intake.reason });
             continue;
           }
+        }
+        // OTO-09 b: a credential Stripe, Shopify or SendGrid issued starts only that provider's pipelines.
+        if (nativeMatch?.credential === "provider" && !decideProvider(pipeline.config, nativeMatch.provider as StoredProvider)) {
+          refused.push({ pipelineId: pipeline.id, reason: "provider_not_for_pipeline" });
+          continue;
         }
         if (gate) permitted++;
         // Atomic quota claim before enqueue (ISS-010). If the tenant has no
@@ -318,6 +415,9 @@ webhookRouter.post(
         // rather than aborting the whole delivery.
         let createdRunId: string | undefined;
         try {
+          // OTO-09 b: the lasting marker is in place before anything can start; if it cannot be
+          // written, this pipeline is not started.
+          if (marker) await bounded(marker.starting());
           const run = await prisma.run.create({
             data: {
               pipelineId: pipeline.id,
@@ -333,6 +433,9 @@ webhookRouter.post(
           createdRunId = run.id;
           await enqueueRun(run.id);
           runs.push(run.id);
+          startedAny = true;
+          // Best effort: left in "starting", another copy gets 503 instead of "duplicate", never a second run.
+          if (marker) await bounded(marker.done()).catch(() => undefined);
 
           logger.info(
             { pipelineId: pipeline.id, runId: run.id, event },
@@ -372,6 +475,11 @@ webhookRouter.post(
           }
           // Ay sınırı: releaseQuota geçerli ayı düşer; claim başka aydaysa iade atlanır.
           if (refund && sameUtcMonth(claimedAt, Date.now())) await releaseQuota(company.tenantId, "runs");
+          if (createdRunId && !refund) {
+            taken.push(createdRunId);
+            startedAny = true;
+            if (marker) await bounded(marker.done()).catch(() => undefined);
+          } else enqueueFailed = true;
           logger.error(
             { err: enqErr, pipelineId: pipeline.id, tenantId: company.tenantId, refunded: refund },
             "Webhook run enqueue failed — pipeline skipped",
@@ -392,11 +500,11 @@ webhookRouter.post(
             resource: "company",
             resourceId: company.id,
             details: {
-              origin: originEvidence(event, ts),
+              origin: originEvidence(event, ts, proof),
               triggeredRuns: runs,
               refused,
               // ENT-07: which credential verified the delivery (a source grant or the company secret).
-              ...(intakeAuth || verifiedSource ? { intakeSource: verifiedSource ?? "company_secret" } : {}),
+              ...(intakeAuth || verifiedSource ? { intakeSource: verifiedSource ?? (nativeMatch?.credential === "provider" ? "provider_credential" : "company_secret") } : {}),
             },
           },
         }).catch((auditErr: unknown) => logger.warn({ err: auditErr, companySlug, event }, "Webhook origin gate audit write failed"));
@@ -417,9 +525,24 @@ webhookRouter.post(
             event,
             payload: parsedBody,
             signedAtMs: ts,
+            proof: proof === "github" ? "github_signature" : verifiedSource ? "source_grant" : "company_signature",
+            runIds: [...runs, ...taken],
+            deliveryId,
           });
         } catch (healthErr) {
           logger.warn({ err: healthErr, companySlug, event }, "Webhook deploy health record failed");
+        }
+      }
+
+      // OTO-09 b: a provider-native delivery that started nothing may be sent again. When the reason is
+      // a failed enqueue the provider is told so (503); an exhausted quota or a refusal is final for
+      // this attempt (200), and a redelivery after the fix is handled as new.
+      if (marker && !startedAny) {
+        await bounded(marker.drop()).catch(() => undefined);
+        marker = null;
+        if (enqueueFailed) {
+          res.status(503).json({ error: "Webhook runs could not be started, retry later" });
+          return;
         }
       }
 
@@ -429,7 +552,11 @@ webhookRouter.post(
         event,
         triggeredRuns: runs,
       });
-    } catch (err) { next(err); }
+    } catch (err) {
+      // If this fails too the marker expires by itself (after 5 minutes unless a run was tried).
+      if (marker && !startedAny) await bounded(marker.drop()).catch(() => undefined);
+      next(err);
+    }
   },
 );
 
@@ -535,10 +662,10 @@ webhookTemplateRouter.post("/templates/:id/install", async (req, res, next) => {
           where: { id: company.id, tenantId: company.tenantId }, select: { config: true, updatedAt: true },
         });
         if (!fresh) throw new AppError(404, "Company not found");
-        const written = await prisma.company.updateMany({
-          where: { id: company.id, tenantId: company.tenantId, updatedAt: fresh.updatedAt },
-          data: { config: { ...((fresh.config as Record<string, any>) ?? {}), webhookSecret } },
-        });
+        const written = await prisma.company.updateMany(configSwap(
+          { id: company.id, tenantId: company.tenantId, ...fresh },
+          { ...((fresh.config as Record<string, any>) ?? {}), webhookSecret },
+        ));
         stored = written.count === 1;
         if (stored) storedConfig = fresh.config;
       }
@@ -550,7 +677,8 @@ webhookTemplateRouter.post("/templates/:id/install", async (req, res, next) => {
     // process.env directly with a localhost:4000 fallback — that fallback
     // could otherwise leak into the customer's setup instructions on a
     // misconfigured deployment.
-    const webhookUrl = `${env.APP_URL}/hooks/${company.slug}/${template.eventType}`;
+    // OTO-09 b: in the canonical form, the only one the route accepts (`orders/create` → `orders_create`).
+    const webhookUrl = `${env.APP_URL}/hooks/${company.slug}/${canonicalEvent(template.eventType)}`;
 
     // ENT-07 b: the hint is given with the flag off too, so a sender can switch to its grant first.
     let intakeHint: { source: IntakeSourceId; header: "X-Webhook-Source"; granted: boolean } | undefined;
@@ -568,6 +696,20 @@ webhookTemplateRouter.post("/templates/:id/install", async (req, res, next) => {
         intakeHint = { source, header: "X-Webhook-Source", granted: activeSourceSecret(storedConfig, source) !== undefined };
       }
     }
+
+    // OTO-09 b: the provider can sign itself (accepted only while the origin gate is on). GitHub
+    // takes our secret; the others issue one that an admin stores (provider-signatures routes).
+    const providerId = template.provider.toLowerCase();
+    const providerSignature = providerId === "github" || isStoredProvider(providerId)
+      ? {
+          provider: providerId as SignatureProvider,
+          header: SIGNATURE_HEADERS[providerId as SignatureProvider],
+          accepted: triggerOriginGateEnabled(),
+          ...(isStoredProvider(providerId)
+            ? { credentialStored: hasProviderCredential(storedConfig, providerId, template.eventType) }
+            : {}),
+        }
+      : undefined;
 
     await prisma.activityLog.create({
       data: {
@@ -607,6 +749,7 @@ webhookTemplateRouter.post("/templates/:id/install", async (req, res, next) => {
       // ENT-07: an issue/chat template is not started by webhookSecret once SOURCE_INTAKE_AUTH is on;
       // the source needs its own grant (POST /api/v1/webhooks/intake-sources/:source).
       ...(intakeHint ? { intakeSource: intakeHint } : {}),
+      ...(providerSignature ? { providerSignature } : {}),
     });
   } catch (err) { next(err); }
 });
@@ -632,18 +775,31 @@ function intakeSourceParam(req: import("express").Request): IntakeSourceId {
   return source;
 }
 
+/**
+ * ENT-07 c (gap 10): compare-and-set on Company.config that also holds within one millisecond.
+ * Comparing the config itself catches another writer that landed on the same `updatedAt`; moving
+ * `updatedAt` at least 1 ms forward makes a writer that read the old row (company PATCH, budget)
+ * lose its own `updatedAt` comparison.
+ */
+function configSwap(read: { id: string; tenantId: string; updatedAt: Date; config: unknown }, config: Record<string, unknown>) {
+  return {
+    where: {
+      id: read.id, tenantId: read.tenantId, updatedAt: read.updatedAt,
+      config: { equals: read.config === null ? Prisma.JsonNull : (read.config as Prisma.InputJsonValue) },
+    },
+    data: { config: config as Prisma.InputJsonValue, updatedAt: new Date(Math.max(Date.now(), read.updatedAt.getTime() + 1)) },
+  };
+}
+
 async function writeIntakeConfig(
-  company: { id: string; tenantId: string; updatedAt: Date },
+  company: { id: string; tenantId: string; updatedAt: Date; config: unknown },
   config: Record<string, unknown>,
   actor: string,
-  action: "webhook.intake_source.grant" | "webhook.intake_source.revoke",
-  source: IntakeSourceId,
+  action: "webhook.intake_source.grant" | "webhook.intake_source.revoke" | "webhook.provider_signature.set" | "webhook.provider_signature.revoke",
+  source: IntakeSourceId | CredentialSlot,
 ) {
   return tenantTx(async (tx) => {
-    const written = await tx.company.updateMany({
-      where: { id: company.id, tenantId: company.tenantId, updatedAt: company.updatedAt },
-      data: { config: config as any },
-    });
+    const written = await tx.company.updateMany(configSwap(company, config));
     if (written.count !== 1) return false;
     await tx.activityLog.create({
       data: {
@@ -699,6 +855,67 @@ webhookTemplateRouter.post(
         throw new AppError(409, "Company changed concurrently, retry");
       }
       res.json({ source, revoked: true });
+    } catch (err) { next(err); }
+  },
+);
+
+// ─── OTO-09 b · provider-issued signing credentials ─────────
+// Same authority and write path as the intake grants. The admin pastes what the provider shows
+// (Stripe endpoint secret, Shopify webhook secret, SendGrid public key); it is sealed at rest and
+// never returned. Storing one starts nothing while TRIGGER_ORIGIN_GATE is off.
+
+function storedProviderParam(req: import("express").Request): { provider: StoredProvider; slot: CredentialSlot } {
+  const provider = req.params.provider;
+  if (!isStoredProvider(provider)) throw new AppError(404, "Unknown signature provider");
+  const slot = credentialSlot(provider, req.body?.event);
+  if (!slot) throw new AppError(400, "event is a Stripe event name and only valid for stripe");
+  return { provider, slot };
+}
+
+// GET /api/v1/webhooks/provider-signatures?companyId= — configured providers, no credentials
+webhookTemplateRouter.get(
+  "/provider-signatures", requirePermission("integration:credentials-manage"),
+  async (req, res, next) => {
+    try {
+      const company = await intakeCompany(req);
+      res.json({ companyId: company.id, providers: describeProviderSignatures(company.config) });
+    } catch (err) { next(err); }
+  },
+);
+
+// POST /api/v1/webhooks/provider-signatures/:provider { companyId, credential, event? } — set or replace.
+// Stripe issues one secret per endpoint: `event` keeps one credential for each hook URL.
+webhookTemplateRouter.post(
+  "/provider-signatures/:provider", requirePermission("integration:credentials-manage"),
+  async (req, res, next) => {
+    try {
+      const { provider, slot } = storedProviderParam(req);
+      const credential = parseProviderCredential(provider, req.body?.credential);
+      if (!credential) throw new AppError(400, "credential does not look like one this provider issues");
+      const company = await intakeCompany(req);
+      const config = withProviderCredential(company, slot, credential, req.auth!.userId, new Date());
+      if (!config) throw new AppError(409, "Too many stored webhook credentials for this company");
+      if (!await writeIntakeConfig(company, config, req.auth!.userId, "webhook.provider_signature.set", slot)) {
+        throw new AppError(409, "Company changed concurrently, retry");
+      }
+      res.status(201).json({ provider, header: SIGNATURE_HEADERS[provider], active: true });
+    } catch (err) { next(err); }
+  },
+);
+
+// POST /api/v1/webhooks/provider-signatures/:provider/revoke { companyId, event? } — effective on the next delivery
+webhookTemplateRouter.post(
+  "/provider-signatures/:provider/revoke", requirePermission("integration:credentials-manage"),
+  async (req, res, next) => {
+    try {
+      const { provider, slot } = storedProviderParam(req);
+      const company = await intakeCompany(req);
+      const config = withRevokedProviderCredential(company.config, slot, req.auth!.userId, new Date());
+      if (!config) throw new AppError(404, "No active credential for this provider");
+      if (!await writeIntakeConfig(company, config, req.auth!.userId, "webhook.provider_signature.revoke", slot)) {
+        throw new AppError(409, "Company changed concurrently, retry");
+      }
+      res.json({ provider, revoked: true });
     } catch (err) { next(err); }
   },
 );

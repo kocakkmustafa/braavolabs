@@ -47,6 +47,7 @@ vi.mock("../../../lib/redis", () => ({
     incr: (...a: unknown[]) => redisIncr(...a),
     expire: (...a: unknown[]) => redisExpire(...a),
     set: (...a: unknown[]) => redisSet(...a),
+    eval: async () => 1,
   },
 }));
 
@@ -74,6 +75,7 @@ const envMock = vi.hoisted(() => ({ APP_URL: "https://app.braavolabs.com" }));
 vi.mock("../../../config/env", () => ({ env: envMock }));
 
 import { webhookRouter } from "../router";
+import { withGrant } from "../intake-source";
 
 function getHandler(router: Router, method: string, path: string) {
   const layer = (router as any).stack.find((l: any) => l.route && l.route.path === path && l.route.methods[method.toLowerCase()]);
@@ -124,7 +126,7 @@ const SHA = "c".repeat(40);
 const mergedPr = {
   action: "closed",
   number: 9,
-  pull_request: { merged: true, merge_commit_sha: SHA, base: { ref: "main" } },
+  pull_request: { merged: true, merge_commit_sha: SHA, merged_at: new Date().toISOString(), base: { ref: "main" } },
   repository: { full_name: "acme/app" },
 };
 const simDeploy = {
@@ -178,8 +180,39 @@ describe("KOD-13 deploy health wiring on POST /hooks", () => {
     expect(row).toMatchObject({
       tenantId: "tenant-1",
       resourceId: "company-1",
-      details: { mergeCommitSha: SHA, repository: "acme/app", prNumber: 9, signedAtMs: r.ts },
+      details: { mergeCommitSha: SHA, repository: "acme/app", prNumber: 9, signedAtMs: r.ts, proof: "company_signature", runIds: ["run-1"] },
     });
+  });
+
+  it("KOD-13 b: a delivery GitHub signed itself is recorded as github_signature with GitHub's own time", async () => {
+    const at = new Date(Math.floor(Date.now() / 1000) * 1000 - 3_600_000).toISOString();
+    const body = Buffer.from(JSON.stringify({ ...mergedPr, pull_request: { ...mergedPr.pull_request, merged_at: at, updated_at: at } }));
+    const mac = crypto.createHmac("sha256", SECRET).update(body).digest("hex");
+    const delivery = (signature: string) => ({
+      params: { companySlug: "acme", event: "pull_request" },
+      body,
+      headers: { "x-hub-signature-256": "sha256=" + signature, "x-github-event": "pull_request" },
+    });
+    const forged = await invoke(handler, delivery(mac.replace(/^./, (c) => (c === "0" ? "1" : "0"))));
+    expect(forged.res.statusCode).toBe(401);
+    expect(actions()).toEqual([]);
+    expect((await invoke(handler, delivery(mac))).res.statusCode).toBe(200);
+    const row = activityLogCreate.mock.calls.find((c) => c[0].data.action === "deploy_health.merge_record")![0].data;
+    expect(row.details).toMatchObject({ proof: "github_signature", runIds: ["run-1"], signedAtMs: Date.parse(at), mergedAtMs: Date.parse(at) });
+  });
+
+  it("KOD-13 b: a delivery signed with a source grant is not recorded as the company secret's", async () => {
+    const g = withGrant({ webhookSecret: SECRET }, "github", "admin", new Date());
+    companyFindMany.mockResolvedValue([{ ...COMPANY, config: g.config }]);
+    pipelineFindMany.mockResolvedValue([{ id: "p1", config: { webhookEvents: ["issues", "pull_request"], webhookSource: "github" } }]);
+    const body = Buffer.from(JSON.stringify(mergedPr));
+    const ts = String(Date.now());
+    await invoke(handler, {
+      params: { companySlug: "acme", event: "pull_request" }, body,
+      headers: { "x-webhook-signature": sign(ts, body, g.secret), "x-webhook-timestamp": ts, "x-webhook-source": "github" },
+    });
+    const row = activityLogCreate.mock.calls.find((c) => c[0].data.action === "deploy_health.merge_record")![0].data;
+    expect(row.details.proof).toBe("source_grant");
   });
 
   it("matches a permitted simulated deployment to the merge and writes the health record", async () => {

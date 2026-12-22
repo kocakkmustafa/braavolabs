@@ -556,7 +556,7 @@ export default function WebhooksPage() {
                       >
                         {t("app.webhooks.webhookUrlPrefix")}{" "}
                         <code style={{ color: "var(--color-on-surface-variant)" }}>
-                          https://yourdomain.com/hooks/{"<your-company>"}/${template.eventType}
+                          https://yourdomain.com/hooks/{"<your-company>"}/{template.eventType.toLowerCase().replace(/[^a-z0-9_.]/g, "_")}
                         </code>
                         <br />
                         {t("app.webhooks.footer")}

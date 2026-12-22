@@ -172,9 +172,11 @@ describe("Company.config secrets never reach a response", () => {
   it("POST /companies (create echo)", async () => {
     companyCreate.mockResolvedValue(leakyCompany());
     const res = await invoke(companyRouter, "post", "/", {
-      body: { name: "Acme", slug: "acme", primitives: ["CONTENT"], config: { niche: "saas" } },
+      body: { name: "Acme", slug: "acme", primitives: ["CONTENT"], config: { niche: "saas", webhookSecret: "seeded", intakeSources: { github: {} } } },
     });
     expect(res.statusCode).toBe(201);
+    // ENT-07 c: the creator cannot seed server-owned keys.
+    expect(companyCreate.mock.calls[0][0].data.config).toEqual({ niche: "saas" });
     expectClean(res.body);
   });
 

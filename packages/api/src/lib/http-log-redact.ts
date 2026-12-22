@@ -22,6 +22,10 @@ const httpSpecificPaths: string[] = [
       "req.headers['x-health-probe-key']",
       "req.headers['stripe-signature']",
       "req.headers['x-webhook-signature']",
+      // Provider-native webhook signatures (OTO-09 b): valid for up to 72 h with the same body.
+      "req.headers['x-hub-signature-256']",
+      "req.headers['x-shopify-hmac-sha256']",
+      "req.headers['x-twilio-email-event-webhook-signature']",
       "res.headers['set-cookie']",
       // Direct secret-carrying body fields.
       "req.body.password",
