@@ -167,7 +167,9 @@ export function buildApprovalResumeGuidance(approvals: readonly PausedApprovalVi
           return `- ${who}: ANSWERED. The human's answer arrives as a separate message; do NOT call this tool or ask the question again.`;
         }
         if (a.type === "EXTERNAL_CONTROL") {
-          return `- ${who}: APPROVED. The platform already ran the approved action; its outcome arrives as a separate message; do NOT call it again.`;
+          // An approved control can still be refused before dispatch (permit expired, connection changed) or fail:
+          // the row alone does not say, only the decide handler's message does.
+          return `- ${who}: APPROVED. The platform handles this action itself; a separate message says whether it was executed, failed or was not run. Until that message arrives the outcome is unknown: do NOT assume it ran and do NOT call it again.`;
         }
         return `- ${who}: APPROVED, but this kind of approval is not repeated by a second call; do NOT call it again.`;
       case "REJECTED":
