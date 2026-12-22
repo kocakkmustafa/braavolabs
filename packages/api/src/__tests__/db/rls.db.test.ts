@@ -53,8 +53,12 @@ d("RLS: runs, approvals, job_receipts (real Postgres, non-superuser role)", () =
       IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${ROLE}') THEN
         CREATE ROLE ${ROLE} NOSUPERUSER NOBYPASSRLS NOINHERIT;
       END IF; END $$`);
-    await db.$executeRawUnsafe(`GRANT USAGE ON SCHEMA public TO ${ROLE}`);
-    await db.$executeRawUnsafe(`GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ${ROLE}`);
+    // Same lock as the other files that grant on these tables (mcp-issuer-role.ts): parallel grants fail in PostgreSQL.
+    await db.$transaction([
+      db.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('test:table-grants'))`,
+      db.$executeRawUnsafe(`GRANT USAGE ON SCHEMA public TO ${ROLE}`),
+      db.$executeRawUnsafe(`GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ${ROLE}`),
+    ]);
 
     A = await seedTenant(db, "rls-a");
     B = await seedTenant(db, "rls-b");

@@ -12,6 +12,7 @@ import { drainDispatches } from "./resume-claim";
 import { spawn } from "node:child_process";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "../../lib/db";
+import { errorForLog } from "../../lib/error-log";
 import { logger } from "../../lib/logger";
 import { assertLocalClaudeAllowed } from "../../lib/egress-guard";
 import { getTool, requiresApprovalForAutonomy, type AgentAutonomyLevel, type ToolMeta } from "./registry";
@@ -38,22 +39,31 @@ interface LocalCallbacks {
 }
 
 /** A record that cannot be written is logged; it never changes what the call itself did. */
-async function writeRecord(message: string, about: Record<string, unknown>, write: () => Promise<unknown>): Promise<void> {
+async function writeRecord(message: string, about: Record<string, unknown>, write: () => Promise<unknown>): Promise<boolean> {
   try {
     await write();
   } catch (err) {
-    logger.error({ ...about, error: err instanceof Error ? err.message : String(err) }, message);
+    logger.error({ ...about, error: errorForLog(err) }, message);
+    return false;
   }
+  return true;
 }
+
+/** Text PostgreSQL accepts: no NUL, no half of a surrogate pair (a cut or the model can leave one). */
+const storable = (value: unknown, max: number): string =>
+  typeof value === "string" ? Buffer.from(value.replaceAll("\0", "").slice(0, max)).toString() : "(not a text)";
+
+/** Refusals of one reply that get rows of their own; the rest are counted in one entry, so a reply cannot flood the log. */
+const MAX_RECORDED_REFUSALS = 20;
 
 /**
  * EKP-05: a refused local action leaves its record. activity_log whenever the tenant is known; tool_calls in a
- * manager or worker loop. No arguments are stored (the spam guard counts sends by input: a refused one was never sent),
- * and durationMs stays null: the call never started.
+ * manager or worker loop. These rows hold no arguments (the spam guard counts sends by input: a refused one was never
+ * sent), so `error` must not quote one; durationMs stays null: the call never started.
  */
-async function recordRefusal(name: string, error: string, tenantId: string | undefined, audit: LocalCallbacks["audit"]): Promise<void> {
-  const toolName = name.slice(0, 200);
-  const reason = error.slice(0, 500);
+async function recordRefusal(name: unknown, error: string, tenantId: string | undefined, audit: LocalCallbacks["audit"]): Promise<void> {
+  const toolName = storable(name, 200);
+  const reason = storable(error, 500);
   const { runId, runStepId } = audit ?? {};
   const message = "Refused local tool call could not be recorded";
   if (tenantId) {
@@ -79,11 +89,15 @@ async function recordRun(
 ): Promise<void> {
   if (!audit?.recordCalls || !audit.runStepId || call.name === "delegate") return;
   const { runId, runStepId } = audit;
-  await writeRecord("tool ran but its record could not be written", { runId, runStepId, toolName: call.name }, () => prisma.toolCall.create({ data: {
-    runStepId, toolName: call.name, input: auditToolInput(call.name, call.input) as Prisma.InputJsonValue,
-    output: (result.output ?? {}) as Prisma.InputJsonValue, status: result.error === undefined ? "COMPLETED" : "FAILED",
-    durationMs: result.durationMs, ...(result.error === undefined ? {} : { error: result.error }),
+  const about = { runId, runStepId, toolName: call.name };
+  const outcome = { runStepId, toolName: call.name, status: result.error === undefined ? "COMPLETED" as const : "FAILED" as const, durationMs: result.durationMs };
+  const written = await writeRecord("tool ran but its record could not be written", about, () => prisma.toolCall.create({ data: {
+    ...outcome, input: auditToolInput(call.name, call.input) as Prisma.InputJsonValue,
+    output: (result.output ?? {}) as Prisma.InputJsonValue, ...(result.error === undefined ? {} : { error: result.error }),
   } }));
+  // A value the database refuses (NUL in an answer) must not hide that the tool ran: parkRefused starts a run again
+  // only when no started tool is on record.
+  if (!written) await writeRecord("tool ran but no record could be written", about, () => prisma.toolCall.create({ data: { ...outcome, input: {}, output: {} } }));
 }
 
 /**
@@ -283,7 +297,18 @@ async function executeLocalTurn(
 
   // Parse tool calls from response
   const parsedCalls = parseToolCalls(cliResult.result);
+  const auditTenant = callbacks.approval?.tenantId ?? tenantId;
+  let refusals = 0;
+  const record = async (name: unknown, reason: string) => {
+    if (++refusals <= MAX_RECORDED_REFUSALS) await recordRefusal(name, reason, auditTenant, callbacks.audit);
+  };
+  const recordRest = async () => {
+    const more = refusals - MAX_RECORDED_REFUSALS;
+    if (more > 0) await recordRefusal("(more calls)", `${more} more refused tool calls in the same reply`, auditTenant, callbacks.audit);
+  };
   if (toolsForbidden && parsedCalls.length > 0) {
+    await Promise.all(parsedCalls.map(call => record(call.name, "Tool calls are not allowed for this request")));
+    await recordRest();
     throw new Error("Tool calls are not allowed for this request");
   }
   const content = stripToolCalls(cliResult.result);
@@ -292,8 +317,8 @@ async function executeLocalTurn(
   const toolCallResults = await drainDispatches(
     parsedCalls.map(async (call, index) => {
       const toolStart = Date.now();
-      const refuse = async (error: string) => {
-        await recordRefusal(call.name, error, callbacks.approval?.tenantId ?? tenantId, callbacks.audit);
+      const refuse = async (error: string, reason = error) => {
+        await record(call.name, reason);
         return { id: `local_${Date.now()}_${index}`, name: call.name, input: call.input, output: null, durationMs: Date.now() - toolStart, error };
       };
       // SEC-BRA-06c: only tools the agent was configured with may run.
@@ -317,7 +342,8 @@ async function executeLocalTurn(
       // Local CLI mode: tenant-scoped ids run only when the caller supplied tenantId.
       const scopeError = await guardUngovernedTenantScope(registeredTool, call.input, call.name, tenantId);
       if (scopeError) {
-        return refuse(scopeError);
+        // The error can quote the id the model sent; the record does not.
+        return refuse(scopeError, "Tenant scope check refused the tool input");
       }
       // BRA-227 PR-4a (A9): after the scope refusal, an explicit one: a paid tool does not run on the ungoverned path
       const paidError = ungovernedPaidRefusal(registeredTool.meta, call.name);
@@ -360,7 +386,7 @@ async function executeLocalTurn(
       }
     }),
     !!callbacks.assertResumeClaim,
-  );
+  ).finally(recordRest);
 
   return {
     content,
