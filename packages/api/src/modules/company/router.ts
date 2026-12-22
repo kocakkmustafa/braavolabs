@@ -703,6 +703,9 @@ const agentEffortField = {
   expected: z.object({ model: z.string().optional(), reasoningEffort: z.enum(REASONING_EFFORTS).nullable().optional() }).strict().optional(),
 };
 
+/** agents.model of a row created without one (schema.prisma): what a derived cheap model starts from. */
+const NEW_AGENT_MODEL = "claude-sonnet-4-20250514";
+
 companyRouter.post("/:id/agents", async (req, res, next) => {
   try {
     const company = await prisma.company.findFirst({
@@ -719,7 +722,7 @@ companyRouter.post("/:id/agents", async (req, res, next) => {
     // MAL-08: a new agent may name models only through its model mode; those are choices like any other.
     await assertModelChange({
       tenantId: req.auth!.tenantId, companyId: company.id, role: req.auth!.role,
-      before: null, after: { modelMode: modeFields.modelMode, modelModeConfig: modeFields.modelModeConfig },
+      before: { model: NEW_AGENT_MODEL }, after: { modelMode: modeFields.modelMode, modelModeConfig: modeFields.modelModeConfig },
     });
     const agent = await createAgentGuarded(req.auth!.tenantId, (db) => db.agent.create({
       data: {

@@ -220,7 +220,11 @@ describe.skipIf(!hasTestDb)("MAL-08 model of an agent: role, provider, policy an
     policy([A]);
     const on = () => call("PATCH", agentPath(), member, { modelMode: "CASCADE" });
     expect(await on()).toMatchObject({ status: 422, body: { details: { reason: "policy" } } });
+    const create = () => call("POST", `/companies/${seed.companyId}/agents`, member, { name: "n", role: "r", modelMode: "CASCADE" });
+    expect(await create()).toMatchObject({ status: 422, body: { details: { reason: "policy" } } });
     vi.stubEnv("TEAM_MODEL_POLICIES", undefined);
+    // The model the route judges a new agent from is the one the database gives it.
+    expect(await create()).toMatchObject({ status: 201, body: { model: "claude-sonnet-4-20250514" } });
     expect((await on()).status).toBe(200);
     const log = await db.activityLog.findFirstOrThrow({ where: { resourceId: agentId, action: "agent.update" } });
     expect(log.details).toEqual({ modelMode: { from: null, to: "CASCADE" } });
