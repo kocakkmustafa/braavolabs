@@ -1,0 +1,210 @@
+/**
+ * ENT-06 b (BRA-489): a priced MCP connector tool on the pinned path (MCP_RUN_AUTHORITY + MCP_SPEND_PARITY). Real Postgres, the
+ * real pin, approval gate, reservation, replay and dispatch; provider identity and the MCP transport are fakes (nothing leaves).
+ * Runs as the schema owner and as aicos_app.
+ *
+ *   M1  card (scoped to the step and the authorization) → approve → exactly one call → spend row settled from the reported cost
+ *   M2  refused before a card: no budget share, budget below the estimate, not sequential, parity off, provider spend cap
+ *   M3  a price change after the approval never runs the call; a lost connection is recorded as unknown and never repeated
+ */
+import { randomUUID } from "node:crypto";
+import type { PrismaClient } from "@prisma/client";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant, type Seed } from "./db-harness";
+
+bindEnvToTestDb();
+const subject = "a".repeat(64);
+vi.mock("../../modules/marketplace/github-subject", async original => ({
+  ...await original<typeof import("../../modules/marketplace/github-subject")>(), githubSubject: vi.fn(async () => subject),
+}));
+const wire = vi.hoisted(() => vi.fn());
+vi.mock("../../lib/mcp", async original => ({ ...await original<typeof import("../../lib/mcp")>(), callTool: wire }));
+vi.mock("../../services/push", () => ({ notifyTenantUsers: vi.fn(async () => undefined) }));
+
+const CAP = 4;
+const FLAGS = { MCP_RUN_AUTHORITY: "true", MCP_SPEND_PARITY: "true", EXACT_ACTION_APPROVAL: "true", PROVIDER_SPEND_CAP: "false" };
+
+describe.skipIf(!hasTestDb)("ENT-06 b paid tools on the pinned MCP path", () => {
+  let db: PrismaClient;
+  const tenants: string[] = [];
+  const slugs: string[] = [];
+  let runWithTenant: typeof import("../../lib/tenant-context").runWithTenant;
+  let executeToolRaw: typeof import("../../modules/agent/tool-executor").executeTool;
+
+  beforeAll(async () => {
+    db = makeClient();
+    ({ runWithTenant } = await import("../../lib/tenant-context"));
+    ({ executeTool: executeToolRaw } = await import("../../modules/agent/tool-executor"));
+  });
+  afterAll(async () => {
+    await dropTenants(db, tenants);
+    await db.connector.deleteMany({ where: { slug: { in: slugs } } });
+    await db.$disconnect();
+  });
+  beforeEach(() => {
+    for (const [k, v] of Object.entries(FLAGS)) vi.stubEnv(k, v);
+    wire.mockReset().mockResolvedValue({ content: [{ type: "text", text: "done" }], meta: { costUsd: 1.25 } });
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  /** A manual run with one authorized binding on a priced install, and its running step. */
+  async function setup(budgetUsd: number | null = 10) {
+    const seed: Seed = await seedTenant(db, "ent06b-pin");
+    const { tenantId, companyId, pipelineId } = seed;
+    tenants.push(tenantId);
+    const accountId = randomUUID();
+    await db.user.create({ data: { id: accountId, tenantId, role: "ADMIN", email: accountId + "@example.invalid" } });
+    await db.companyMember.create({ data: { tenantId, companyId, userId: accountId, role: "OWNER" } });
+    const slug = "ent06b-" + randomUUID().slice(0, 8);
+    slugs.push(slug);
+    const toolName = `mcp_${slug}_read`;
+    const agent = await db.agent.create({ data: { companyId, name: "Agent", role: "research", systemPrompt: "t", tools: [toolName] } });
+    const connector = await db.connector.create({ data: { slug, vendor: "test", description: "Test", name: "Demo", visibility: "PUBLIC", isApproved: true,
+      authMethod: "API_KEY", mcpServerUrl: "https://api.githubcopilot.com/mcp/" } });
+    const { encrypt } = await import("../../lib/encryption");
+    const install = await db.tenantConnector.create({ data: { tenantId, connectorId: connector.id, spendCapUsd: CAP, scopes: ["read"],
+      encryptedCredentials: encrypt(JSON.stringify({ apiKey: "synthetic-only" }), tenantId + "|tenant_connector|" + connector.id),
+      audience: "https://api.githubcopilot.com", cachedToolsManifest: [{ name: "read", description: "Read data" }] } });
+    const target = { tenantId, accountId, companyId, agentId: agent.id, installationId: install.id, toolName };
+    const { observeMcpTarget } = await import("../../modules/marketplace/tool-authority");
+    const sourceRevision = await db.$transaction(tx => observeMcpTarget(tx, target), { isolationLevel: "RepeatableRead" });
+    const at = new Date(), expiresAt = new Date(Date.now() + 60_000);
+    const shared = { tenantId, accountId, agentId: agent.id, installationId: install.id, toolName, providerAccountRef: subject, sourceRevision,
+      baseline: "require-approval", restriction: "require-approval", grantRef: "CHG-100", expiresAt };
+    const binding = await db.mcpBinding.create({ data: { ...shared, grantedBy: "operator.alpha", grantedAt: at } });
+    await db.mcpIssuerOperator.create({ data: { tenantId, id: "operator.alpha", provisionedBy: "dba.one" } });
+    await db.mcpBindingGrant.create({ data: { ...shared, bindingId: binding.id, action: "issue", operatorId: "operator.alpha", recordedAt: at } });
+    const { markManualMcpStart } = await import("../../modules/marketplace/run-actor");
+    const { tenantTx } = await import("../../lib/db");
+    const inTenant = <T>(fn: () => Promise<T>) => runWithTenant(tenantId, fn);
+    const run = await inTenant(() => tenantTx(async tx => {
+      await markManualMcpStart(tx, accountId);
+      return tx.run.create({ data: { tenantId, pipelineId, workspaceId: companyId, ownerUserId: accountId, status: "PENDING", ...(budgetUsd === null ? {} : { budgetUsd }) } });
+    }));
+    await db.run.update({ where: { id: run.id }, data: { status: "RUNNING" } });
+    const startedAt = new Date();
+    const step = await db.runStep.create({ data: { startedAt, runId: run.id, agentId: agent.id, status: "RUNNING", name: "Read", stepIndex: 0, reasoning: "synthetic" } });
+    const scope = { tenantId, companyId, claimMs: startedAt.getTime(), runId: run.id, runStepId: step.id };
+    const bind = () => inTenant(async () => {
+      const { listConnectorToolsForTenant } = await import("../../modules/marketplace/dynamic-tools");
+      const { bindRunTools } = await import("../../modules/marketplace/tool-authority");
+      return bindRunTools(scope, agent.id, await listConnectorToolsForTenant(tenantId));
+    });
+    const spend = async () => {
+      const { createPaidSpend, loadSpendBudget } = await import("../../modules/approval/paid-spend");
+      const row = await db.run.findUniqueOrThrow({ where: { id: run.id }, select: { budgetUsd: true, jobBudget: true, costUsd: true } });
+      const share = await inTenant(() => loadSpendBudget(db as never, { tenantId, runId: run.id, currentStep: step, run: row, priorCostUsd: 0 }));
+      return createPaidSpend({ ...share, loopLlmMicros: () => 0, onCharge: () => {} });
+    };
+    const [tool] = await bind();
+    const call = async (over: object = {}, input: unknown = { q: "one" }) => {
+      const context = { ...scope, sequential: true as const, extraTools: new Map([[toolName, tool]]), spend: await spend(), ...over };
+      return inTenant(() => executeToolRaw(toolName, input, context as Parameters<typeof executeToolRaw>[2]));
+    };
+    const approve = async (id: string) => {
+      await db.approval.update({ where: { id }, data: { status: "APPROVED", decidedAt: new Date() } });
+      await db.run.update({ where: { id: run.id }, data: { status: "RUNNING" } });
+    };
+    const rows = (action: string) => db.activityLog.findMany({ where: { tenantId, resourceId: run.id, action } });
+    return { ...scope, tool, toolName, install, startedAt, bind, call, approve, rows, spend, inTenant, cards: () => db.approval.findMany({ where: { runId: run.id } }) };
+  }
+
+  it("M1 one scoped card, one call after approval, settled from the reported cost", async () => {
+    const t = await setup();
+    expect(t.tool.meta).toMatchObject({ paidBy: "tenant", moneyTouching: true, requiresApproval: true });
+    const asked = await Promise.all([t.call(), t.call()]);
+    expect(asked.map(a => a.status)).toEqual(["PENDING_APPROVAL", "PENDING_APPROVAL"]);
+    const [card, ...more] = await t.cards();
+    expect(more).toEqual([]);
+    expect(card).toMatchObject({ type: "SPEND", status: "PENDING", metadata: { toolName: t.toolName, moneyTouching: true, mcpAskScope: expect.stringContaining(t.runStepId) } });
+    expect(Number(card.amountUsd)).toBe(CAP);
+    // a pending card is found again by its scoped digest
+    await db.run.update({ where: { id: t.runId }, data: { status: "RUNNING" } });
+    expect(await t.call()).toMatchObject({ status: "PENDING_APPROVAL", approvalId: card.id });
+    expect(await t.rows("tool.spend")).toEqual([]);
+    await t.approve(card.id);
+    // a new request never picks the approval up
+    const again = await t.call();
+    expect(again.status).toBe("PENDING_APPROVAL");
+    expect(again.approvalId).not.toBe(card.id);
+    await db.run.update({ where: { id: t.runId }, data: { status: "RUNNING" } });
+    const replay = { replayApproved: true, replayApprovalId: card.id };
+    expect(await t.call(replay, { q: "changed" })).toMatchObject({ status: "FAILED", replayRefused: true });
+    expect(wire).not.toHaveBeenCalled();
+    const results = await Promise.all([t.call(replay), t.call(replay)]);
+    expect(results.map(r => r.status).sort()).toEqual(["COMPLETED", "FAILED"]);
+    expect(wire).toHaveBeenCalledTimes(1);
+    expect(wire).toHaveBeenCalledWith("https://api.githubcopilot.com/mcp/", "API_KEY", { apiKey: "synthetic-only" }, "read", { q: "one" }, true);
+    const [reserved, ...others] = await t.rows("tool.spend");
+    expect(others).toEqual([]);
+    expect(reserved.details).toMatchObject({ estimatedMicros: CAP * 1_000_000, toolName: t.toolName, runStepId: t.runStepId });
+    expect((await t.rows("tool.spend.result")).map(r => r.details)).toEqual([expect.objectContaining({ outcome: "completed" })]);
+    expect((await t.rows("tool.spend.adjust")).map(r => r.details)).toEqual([expect.objectContaining({ actualMicros: 1_250_000 })]);
+    expect(Number((await db.tenantConnector.findUniqueOrThrow({ where: { id: t.install.id } })).spendUsd)).toBe(1.25);
+    expect((await db.toolCall.findMany({ where: { runStepId: t.runStepId, status: "COMPLETED" } }))).toHaveLength(1);
+    // known gap: the recorded cost moves the install row, so the binding must be issued again (ENT-06 schema request)
+    expect(await t.bind()).toEqual([]);
+  });
+
+  it("M2 refused without a card: no share, no budget, too small, not sequential, hierarchical", async () => {
+    const t = await setup(3);
+    for (const over of [{ spend: undefined }, {}, { sequential: undefined }, { hierarchical: "worker" }]) {
+      expect((await t.call(over)).status).toBe("FAILED");
+    }
+    const none = await setup(null);
+    expect(await none.call()).toMatchObject({ status: "FAILED", paidRefused: true });
+    for (const x of [t, none]) {
+      expect(await x.cards()).toEqual([]);
+      expect(await x.rows("tool.spend")).toEqual([]);
+    }
+    expect(wire).not.toHaveBeenCalled();
+  });
+
+  it("M2 a tool bound as paid stops when a flag it needs changes; without the governed path it is not offered", async () => {
+    const t = await setup();
+    const card = await t.call();
+    await t.approve(card.approvalId!);
+    const replay = { replayApproved: true, replayApprovalId: card.approvalId };
+    for (const [flag, value] of [["MCP_SPEND_PARITY", "false"], ["PROVIDER_SPEND_CAP", "true"], ["EXACT_ACTION_APPROVAL", "false"]]) {
+      vi.stubEnv(flag, value);
+      expect(await t.call(replay), flag).toMatchObject({ status: "FAILED" });
+      expect((await t.bind()).filter(b => b.meta?.estimateCostUsd), flag).toEqual([]);
+      if (flag !== "MCP_SPEND_PARITY") expect(await t.bind(), flag).toEqual([]);
+      vi.stubEnv(flag, FLAGS[flag as keyof typeof FLAGS]);
+    }
+    expect((await db.approval.findUniqueOrThrow({ where: { id: card.approvalId! } })).consumedAt).toBeNull();
+    expect(wire).not.toHaveBeenCalled();
+    expect(await t.call(replay)).toMatchObject({ status: "COMPLETED" });
+    expect(wire).toHaveBeenCalledTimes(1);
+  });
+
+  it("M3 a price changed after the approval never runs the call and spends nothing", async () => {
+    const t = await setup();
+    const card = await t.call();
+    await t.approve(card.approvalId!);
+    await db.tenantConnector.update({ where: { id: t.install.id }, data: { spendCapUsd: 9 } });
+    expect(await t.call({ replayApproved: true, replayApprovalId: card.approvalId })).toMatchObject({ status: "FAILED", replayRefused: true });
+    expect(wire).not.toHaveBeenCalled();
+    expect(await t.rows("tool.spend")).toEqual([]);
+    expect((await db.approval.findUniqueOrThrow({ where: { id: card.approvalId! } })).consumedAt).toBeNull();
+  });
+
+  it("M3 a lost connection after the send is unknown, keeps the estimate counted and is never repeated", async () => {
+    const { AppError } = await import("../../middleware/error");
+    const { interrupted } = await import("../../lib/mcp-recovery");
+    const { runApprovedPausedCalls } = await import("../../modules/pipeline/approved-calls");
+    const { approvalPauseText } = await import("../../modules/agent/approval-pause");
+    const t = await setup();
+    const approvalId = (await t.call()).approvalId!;
+    await t.approve(approvalId);
+    wire.mockRejectedValueOnce(new AppError(502, interrupted));
+    const resume = async () => runApprovedPausedCalls({ tenantId: t.tenantId, companyId: t.companyId, runId: t.runId, runStepId: t.runStepId,
+      claimStartedAt: t.startedAt, approvalIds: [approvalId], allowedToolNames: [t.toolName], extraTools: new Map([[t.toolName, t.tool]]), spend: await t.spend(),
+      messages: [{ role: "tool", toolCallId: "one", content: JSON.stringify({ error: approvalPauseText(approvalId) }) }] });
+    expect((await t.inTenant(resume)).outcomes[0]).toMatchObject({ state: "UNKNOWN", mayHaveRun: true });
+    expect((await t.inTenant(resume)).outcomes[0]).toMatchObject({ mayHaveRun: true });
+    expect(wire).toHaveBeenCalledTimes(1);
+    expect((await t.rows("tool.spend.result")).map(r => r.details)).toEqual([expect.objectContaining({ outcome: "unknown" })]);
+    expect(await t.rows("tool.spend.adjust")).toEqual([]);
+  });
+});

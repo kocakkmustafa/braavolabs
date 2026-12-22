@@ -281,6 +281,9 @@ const envShape = z.object({
   ),
   // BRA-UX-API-03k: plan-wide agent quota. Default-off; plan numbers come from the founder (modules/company/agent-capacity.ts).
   AGENT_QUOTA_ENABLED: z.string().optional().default("false").transform((v) => v === "true"),
+  // ENT-06 b: write runs.budget_usd at run admission from the audited project/agent monthly limits
+  // (modules/spend-cap/run-budget.md). Default OFF; read from process.env per run, declared here so a mistyped value stops the boot.
+  RUN_BUDGET_SOURCE: z.enum(["true", "false", ""]).optional(),
   // BRA-P1-03-N1: /tenant-repos allowlist routes. Default-off (404). Needs the v* migration first.
   TENANT_REPOS_ENABLED: z.string().optional().default("false").transform((v) => v === "true"),
   // BRA-P2-02e: POST /agents/:id/worktree/plan (dry-run preview, no persistence). Default-off: 404 while false.

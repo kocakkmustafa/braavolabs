@@ -28,10 +28,17 @@ it has spent so far. Every later call is refused until an admin sets a cap, whic
 
 Runs started by hand (`POST /pipelines/:id/run`), by `POST /jobs/start` or by a signed webhook all claim one run from the quota
 before a run row exists, and the executor never reads the run's origin: the paid-call spend limit (`loadSpendBudget`: run budget
-and job budget) and every paid-call refusal are the same for all of them (`ent-06-parity.db.test.ts` P3, runs created directly in
-the database, not through the routes). Model calls are governed separately by MAL-01's provider authority, also origin-blind.
-Today no route writes `runs.budget_usd`, so every paid call (built-in or connector) is refused with "no budget" on every origin:
-equal and fail closed. Paid calls become usable once a run budget source exists (AJS-03 / MAL-04).
+and job budget) and every paid-call refusal are the same for all of them (`ent-06-parity.db.test.ts` P3 on database rows,
+`ent-06-b-run-budget.db.test.ts` R1 and R2 through the three HTTP routes). Model calls are governed separately by MAL-01's provider
+authority, also origin-blind. `runs.budget_usd` is written only behind `RUN_BUDGET_SOURCE` (default OFF, `spend-cap/run-budget.md`);
+a run without a budget has every paid call (built-in or connector) refused with "no budget": equal and fail closed.
+
+## Pinned path (`MCP_RUN_AUTHORITY`)
+
+With both flags on, a priced tool is bound with the same paid meta. It asks with a card scoped to its agent, step, install and
+authorization revision; only the replay of that approval spends it, in the same transaction as the budget reservation. The executor
+hands the connector the amount it reserved with the one-shot dispatch permit; a call without a reservation, or at another price, is
+refused before credentials are read. A lost connection after the send is recorded as unknown and never repeated.
 
 ## Known gaps
 
@@ -40,8 +47,10 @@ equal and fail closed. Paid calls become usable once a run budget source exists 
 - The per-call estimate is the whole cap (stable approval hashes), so the install cap is not a hard ceiling: the last call can
   overshoot it by up to one estimate, and parallel calls are limited only by the minute limit (5 per tool name, per profile).
 - A reported cost above the estimate is recorded (`mcp.cost.over_estimate`) but the run budget counts only the estimate.
-- Refusals before the wire after approval (decrypt, OAuth refresh, scope) keep the estimate counted, as for every paid tool.
-- Priced tools are not offered on the pinned MCP path (`MCP_RUN_AUTHORITY`) and are refused there at dispatch; mcpRestrictions
-  "require-approval" agents cannot use them (executor `cannotAsk`). A paid pinned path needs tool-executor work.
+- Refusals before the wire after approval (decrypt, OAuth refresh, scope, pin checks) keep the estimate counted, as for every paid tool.
+- Pinned path: a call that reports a cost updates `tenant_connectors.spend_usd`, and the source revision covers the whole row
+  version (`observeMcpTarget`, `xmin`). The binding is then stale and must be issued again before the next call (fail closed). An
+  exact fix needs a schema change (separate spend counter or an authority revision column).
+- Pinned paid cards carry no pending advisory (`approval/pending-advisory.ts` leaves out cards that are both scoped and paid).
 - Plan tier, store-sandbox and provider-key run-time gates apply only to the four built-in paid tools (`paidExternalCall`).
-- The webhook route writes no `run.start` activity row like the manual route does (route held by KOD-13 at the time).
+- The webhook route writes no `run.start` activity row like the manual route does (left for a later item).
