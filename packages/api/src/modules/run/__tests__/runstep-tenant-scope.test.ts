@@ -24,6 +24,7 @@ const m = vi.hoisted(() => ({
   findUniqueWheres: [] as unknown[],
   findFirstWheres: [] as unknown[],
   stepUpdate: vi.fn(),
+  stepUpdateMany: vi.fn(),
   handoffFindFirst: vi.fn(),
   activityCreate: vi.fn(),
   executeStep: vi.fn(),
@@ -52,6 +53,7 @@ vi.mock("../../../lib/db", () => ({
         return (m.rows as StepRow[]).find((r) => matches(r, a.where)) ?? null;
       },
       update: (...a: unknown[]) => m.stepUpdate(...a),
+      updateMany: (...a: unknown[]) => m.stepUpdateMany(...a),
     },
     handoffLedger: { findFirst: (...a: unknown[]) => m.handoffFindFirst(...a) },
     activityLog: { create: (...a: unknown[]) => m.activityCreate(...a) },
@@ -103,6 +105,7 @@ beforeEach(() => {
   m.findFirstWheres = [];
   m.handoffFindFirst.mockResolvedValue(null);
   m.stepUpdate.mockResolvedValue({});
+  m.stepUpdateMany.mockResolvedValue({ count: 1 });
   m.activityCreate.mockResolvedValue({});
   m.executeStep.mockResolvedValue({ stepId: "x", status: "COMPLETED" });
 });
@@ -120,6 +123,7 @@ describe.each([["/steps/:id/rollback"], ["/steps/:id/rerun"]])("POST /runs%s", (
     const missing = await call(path, "rs-does-not-exist", "tenant-a");
     expect(missing.err).toMatchObject({ statusCode: 404, message: err.message });
     expect(m.stepUpdate).not.toHaveBeenCalled();
+    expect(m.stepUpdateMany).not.toHaveBeenCalled();
     expect(m.activityCreate).not.toHaveBeenCalled();
     expect(m.executeStep).not.toHaveBeenCalled();
   });
@@ -133,7 +137,12 @@ describe.each([["/steps/:id/rollback"], ["/steps/:id/rerun"]])("POST /runs%s", (
     const { err } = await call(path, "rs-a", "tenant-a");
     expect(err).toBeUndefined();
     if (path.endsWith("/rerun")) expect(m.executeStep.mock.calls[0][5].budget.spentUsd).toBe(0.25);
-    expect(m.stepUpdate).toHaveBeenCalledWith(expect.objectContaining({ where: { id: "rs-a", ...(path.endsWith("/rerun") ? ownRunStep("tenant-a") : {}) } }));
+    if (path.endsWith("/rerun")) {
+      // every write of the rerun (take and put back) and its read of later attempts carry the tenant
+      expect(m.stepUpdateMany).toHaveBeenCalledTimes(2);
+      for (const [q] of m.stepUpdateMany.mock.calls) expect(q.where).toMatchObject({ id: "rs-a", ...ownRunStep("tenant-a") });
+      expect(m.findFirstWheres).toEqual([expect.objectContaining(ownRunStep("tenant-a"))]);
+    } else expect(m.stepUpdate).toHaveBeenCalledWith(expect.objectContaining({ where: { id: "rs-a" } }));
     expect(m.activityCreate).toHaveBeenCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ tenantId: "tenant-a", resourceId: "rs-a" }) }),
     );
