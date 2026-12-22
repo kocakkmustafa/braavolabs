@@ -209,7 +209,6 @@ describe.skipIf(!hasTestDb)("SOH-09 b digest lock, ceiling and setter on Postgre
   it("only an admin member marks a digest, with a schedule it can keep, and the change is audited", async () => {
     const { env } = await import("../../config/env");
     const { digestRouter } = await import("../../modules/digest/digest-router");
-    const { authMiddleware } = await import("../../middleware/auth");
     const { errorHandler } = await import("../../middleware/error");
     const s = await company("route", 1, { keep: 1 });
     const id = s.ids[0]!;
@@ -222,7 +221,7 @@ describe.skipIf(!hasTestDb)("SOH-09 b digest lock, ceiling and setter on Postgre
     const peer = await company("route-peer", 0);
     const admin = await user("ADMIN", s.tenantId, s.companyId);
     const app = express();
-    app.use(express.json(), authMiddleware, digestRouter, errorHandler);
+    app.use(express.json(), digestRouter, errorHandler);
     const server = app.listen(0, "127.0.0.1");
     try {
       await once(server, "listening");

@@ -1,5 +1,5 @@
 // SOH-09 b: the authorized way to mark a pipeline as a digest and set its
-// ceiling. Mounted inside the pipelines router (authenticated there).
+// ceiling. To be mounted inside the pipelines router; the route carries its own auth marker.
 //
 // PATCH /pipelines/:id/digest { enabled, maxCostUsd? } — ADMIN+ (billing:budget,
 // the bar of the other limits), member of the pipeline's company. Refuses a
@@ -10,6 +10,7 @@ import type { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { memberCompany } from "../../lib/company-scope";
 import { tenantTx } from "../../lib/db";
+import { authMiddleware } from "../../middleware/auth";
 import { AppError } from "../../middleware/error";
 import { requirePermission } from "../../middleware/require-permission";
 import { checkScheduleEdit, lockSchedule } from "../pipeline/schedule-policy";
@@ -24,7 +25,7 @@ const body = z.object({ enabled: z.boolean(), maxCostUsd: z.unknown().optional()
 
 export const digestRouter = Router();
 
-digestRouter.patch("/:id/digest", requirePermission("billing:budget"), async (req, res, next) => {
+digestRouter.patch("/:id/digest", authMiddleware, requirePermission("billing:budget"), async (req, res, next) => {
   try {
     const input = body.parse(req.body ?? {});
     const asked = parseBudget(input.maxCostUsd);
