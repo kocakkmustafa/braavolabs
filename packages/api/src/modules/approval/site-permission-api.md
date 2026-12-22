@@ -1,4 +1,4 @@
-# Site permissions HTTP contract (BRA-474 ONY-06 c)
+# Site permissions HTTP contract (BRA-474 ONY-06 c, d)
 
 Mounted at `/api/v1/site-permissions/v1` (`site-permission-router.ts`). For the desktop `SiteReadHost` (BIL-03, `src/site-read-host.ts` `SiteTrustTransport`) and site session (BIL-09).
 
@@ -7,7 +7,7 @@ Mounted at `/api/v1/site-permissions/v1` (`site-permission-router.ts`). For the 
 - `POST`, `Content-Type: application/json` only (415 otherwise). Responses are `Cache-Control: private, no-store`. Rate limit 300/min per user.
 - `policyRevision` is the tenant's server epoch (`permission_policy_epoch()`), read in the same transaction as the answer. It rises on every authority change (users, company members, companies, agents, MCP bindings, grants, preferences). It is **tenant-wide** (as delivered; finer granularity is a founder product decision).
 - **Fail closed on any epoch rise:** a task/always grant is bound (in its scope hash) to the epoch and role snapshot it was decided under. Once the epoch rises anywhere in the tenant, every earlier grant stops checking for good; re-listing does not revive it. The client must drop such grants and ask the user again. With a tenant-wide epoch this happens often in busy tenants (product decision noted for the founder).
-- Nothing here grants. A permission is minted only by `claimPermission` inside the supervised operation, from a decision whose channel was stamped by the decide route.
+- Nothing here grants without the user. A permission is minted only by `claimPermission` (`/claim` below), from a decision whose channel the server stamped: `desktop`/`cli` by the decide route, `phone` from the phone's signed decision (below). A task/always decision made before the user's last revoke cannot be claimed any more.
 
 ## POST /list
 Body: `{ "after"?: decisionId, "context"?: { companyId, agentId, runId, planVersion } }` (send `{}` for a plain list; a request without `Content-Type: application/json` is 415)
@@ -27,7 +27,7 @@ Body: `{ "after"?: decisionId, "context"?: { companyId, agentId, runId, planVers
 }
 ```
 
-- Only the caller's own unrevoked, unexpired standing permissions (`listSitePermissions`), at most 200 per page; continue with `after: next`.
+- Only the caller's own unrevoked, unexpired standing permissions that no later revoke of the caller ended (`listSitePermissions`), at most 200 per page; continue with `after: next`.
 - `principal` (only with `context`) is what a grant must match right now: `authorizationRevision` is the role snapshot of that run (`observePermissionRole`, share-locked), `role` the user's role. `null` when the caller is not a live member for that run, company and agent.
 - `verified` means the record matches its decision, not that it is usable now. `verified: false` rows are listed so their owner can revoke them.
 - `check` (verified entries only) is the grant-time binding read from the caller's own decision record: the values `/check` must echo, since the scope hash binds them. `null` when the decision is gone (an "always" restored from durable columns after its run was deleted): such a grant is listed and revocable but can no longer be checked. A grant whose `check.policyRevision` differs from the current `policyRevision` is dead (see above). `actionHash` is the decision's stored action hash (display/binding only; the server re-derives it).
@@ -38,13 +38,38 @@ Body: `{ "decisionId", "authority": { companyId, agentId, runId, planVersion, ro
 
 Build `authority` from the entry: `companyId`, `agentId`, `toolName`, `origin` plus every `check` field except `actionHash`; for "always" set `runId` to the current run (same `planVersion`). Any other field (e.g. `actionHash`, `what`, `documentId`) is refused with 400.
 
-Answer: `{ "allowed": boolean, "policyRevision" }`. `checkPermission` re-derives the role snapshot, the epoch, the stored scope hash, the decision channel and expiry; any mismatch is `allowed: false`. `false` after an epoch rise is final for that grant (ask the user again).
+Answer: `{ "allowed": boolean, "policyRevision" }`. `checkPermission` re-derives the role snapshot, the epoch, the stored scope hash, the decision channel, the caller's revoke counter and expiry; any mismatch is `allowed: false`. `false` after an epoch rise is final for that grant (ask the user again).
 
 ## POST /revoke
 Body: `{ "decisionId" }`. Answer: `{ "revoked": boolean, "policyRevision" }`.
 
-Actor-only: needs no current role, so a demoted user can still revoke their own grant. `revoked: true` once; another user's or an already revoked decision is `false`. Each revoke writes `activity_log` (`site_permission.revoke`). The next `/check` of that decision is `false` (revocation is read directly). Revoke does **not** bump the epoch yet: that needs a trigger (schema request ONY-06-c R2, with the tenant-wide caveat).
+Actor-only: needs no current role, so a demoted user can still revoke their own grant. `revoked: true` once; another user's or an already revoked decision is `false`. Each revoke writes `activity_log` (`site_permission.revoke`).
+
+**A revoke ends every permission the caller saved so far, not only the named one** (per-user counter, `permission_revoke_epochs`). The next `/check` of each is `false` and `/list` no longer shows them; drop them all in the client and ask the user again. `policyRevision` does not move, and other users of the tenant keep theirs. A read whose check committed before the revoke is not undone.
+
+## POST /request
+Body: `{ "context": { companyId, agentId, runId, planVersion }, "origin", "duration": "once|task|always", "surface": "desktop|cli|phone", "phone"?: { relaySessionId, host: "desktop|cli", deviceId, keyId, challengeHash } }`. `phone` exactly with `surface: "phone"`, which also needs the `X-Braavo-Pairing-Handle` of the owner session and never takes `always` (400).
+
+Answer: `{ "asked": { "decisionId", "actionHash", "expiresAt", "phoneApprovalId"? } | null }`. `null` is the one answer for every refusal: no live run of this caller, a caller who may not decide approvals (`approval:decide`), a supervised agent asked for more than `once`, no such phone, a site the phone cannot show exactly (only plain host names). Nothing is left open then. A new question replaces the open one of the same person and run (a client that was restarted can ask again).
+
+- The caller names the site, the duration and where to ask. Role, revisions, mode and every other authority value are read from the server and kept in the approval's metadata, bound by its action hash.
+- 10 minutes to answer and claim, 5 on the phone. The permission itself lasts: `once` one read within that time, `task` 24 hours at most, `always` 30 days.
+- **On the computer** the asking person decides through `POST /approvals/:id/decide` with the signed client proof of the same surface. An approval without it is 409; a note is 400; a reject needs no proof.
+- **The question never decides over the run.** A reject or an expiry does not cancel it, an approval does not start it and an open one does not hold it back (`open-gate.ts`).
+
+## POST /claim
+Body: `{ "decisionId" }`. Answer: `{ "status": "pending|claimed|refused|used" }`.
+
+`claimed` is said to one call only. For `once` it is the permission for one read (not listed, nothing for `/check`); for `task` and `always` the permission is saved, see `/list`. `pending`: not answered, or answered while the run waits at another gate or is paused. `refused`: rejected, replaced, expired, another person's, role or policy changed since the question, or (`task` and `always` only) given before the user's last revoke. An approved `once` is one read the user just allowed; a revoke of saved permissions does not take it back.
+
+## Phone decisions (`phone-permission.ts`)
+1. `/request` calls `requestPhonePermission` for a pending scoped approval with `surface: "phone"`, duration `once` or `task` (never `always`). The phone gets its own `p16_` grant, tool `site.permission.v1`, input `{ op: "allow-site", approvalId, authority, choice }`, on a separate waiting run.
+2. The phone reviews and signs it through `/approvals/:id/paired/{review,decide}` like every paired action.
+3. After that commit the runtime role copies the verdict once onto the scoped approval (`applyPhonePermission`): channel `phone`, the verified device, the phone's decision time. If the copy fails the permission stays unusable and the same copy can be repeated.
+4. From there it is an ordinary permission: claim, `/check`, `/list`, `/revoke`.
+
+No new flag: closed unless the flags of this route, `PAIRED_APPROVAL_OUTBOX` and `PAIRED_PHONE_DECISIONS` are all on (all OFF).
 
 ## Not yet (gaps)
-- Phone decisions: `commit_signed_paired_decision` does not stamp `decided_channel = 'phone'` (schema request ONY-06-c R1); phone once/task stay unclaimable (fail closed). The paired review path carries only SPEND actions today.
-- Revoke epoch bump (R2). Desktop wiring of this transport (BIL-03/BIL-09).
+- Desktop: `src/site-permissions-client.ts` uses these routes behind an unset flag. Missing: the screen, the native sender of the phone question, the signing of the decision on the computer.
+- No agent tool asks for a permission by itself yet.

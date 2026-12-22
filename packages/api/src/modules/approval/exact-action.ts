@@ -21,6 +21,7 @@
  * has no side effects on import.
  */
 import { createHash, randomBytes } from "node:crypto";
+import { hasGate } from "./open-gate";
 
 /** Only the literal string "true" enables exact-action approvals. */
 export function isExactActionApprovalEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -331,9 +332,5 @@ export async function hasOpenApproval(
   },
   runId: string,
 ): Promise<boolean> {
-  const open = await client.approval.findFirst({
-    where: { runId, status: OPEN_APPROVAL_STATUS, type: { not: NON_GATING_APPROVAL_TYPE } },
-    select: { id: true },
-  });
-  return open !== null;
+  return hasGate(client, { runId, status: OPEN_APPROVAL_STATUS, type: { not: NON_GATING_APPROVAL_TYPE } });
 }

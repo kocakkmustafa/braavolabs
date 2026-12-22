@@ -83,6 +83,19 @@ describe("Approval.tenantId doğrudan yazılır", () => {
     expect(created().tenantId).toBe("tenant-a");
   });
 
+  // ONY-06 d / BRA-P0-05: this metadata key takes an INPUT approval out of the gates of a run (open-gate.ts).
+  it("an agent cannot put the site question key into its INPUT approval", async () => {
+    const forged = { scopedPermissionQuestion: { authority: {}, choice: {} } };
+    await executeTool("ask_user", { question: "Which one?", ...forged, metadata: forged }, ctx());
+    await executeTool("ask_user", { question: forged, ...forged } as never, ctx());
+    expect(approvalCreate).toHaveBeenCalledTimes(2);
+    for (const [{ data }] of approvalCreate.mock.calls) {
+      expect(data.type).toBe("INPUT");
+      expect(Object.keys(data.metadata).sort()).toEqual(["question", "toolName"]);
+      expect(typeof data.metadata.question).toBe("string");
+    }
+  });
+
   it("HANDOFF (otomatik devir) defterin tenantId'sini taşır", async () => {
     createHandoff.mockResolvedValue({ id: "h1", tenantId: "tenant-a" });
     resolveViable.mockResolvedValue({ provider: "OPENAI", model: "m" });
@@ -90,6 +103,30 @@ describe("Approval.tenantId doğrudan yazılır", () => {
     await maybeOpenAutoHandoff("run-1", err);
     expect(created().type).toBe("HANDOFF");
     expect(created().tenantId).toBe("tenant-a");
+  });
+});
+
+describe("source scan: who can write a site question (ONY-06 d, BRA-P0-05)", () => {
+  const root = join(__dirname, "../../..");
+  const sources = (readdirSync(root, { recursive: true }) as string[])
+    .filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts") && !f.includes("__tests__") && !f.includes("node_modules"))
+    .map((f) => ({ f: f.split("\\").join("/"), s: readFileSync(join(root, f), "utf8") }));
+  const having = (re: RegExp) => sources.filter(({ s }) => re.test(s)).map(({ f }) => f).sort();
+
+  it("only the server's own site question module writes the key; a new writer has to be added here", () => {
+    expect(having(/scopedPermissionQuestion/)).toEqual(["modules/approval/open-gate.ts"]);
+    expect(having(/\[PERMISSION_QUESTION\]\s*:\s*\{/)).toEqual(["modules/approval/site-permission-request.ts"]);
+  });
+
+  it("INPUT approvals are created in three known places, and every metadata edit keeps the stored keys", () => {
+    expect(having(/\btype: "INPUT"/)).toEqual([
+      "modules/agent/question-limit.ts", "modules/agent/tool-executor.ts", "modules/approval/site-permission-request.ts"]);
+    // No approval write takes its metadata, or its whole data, from a request, a webhook or a tool input.
+    const writes = sources.flatMap(({ f, s }) => [...s.matchAll(/\bapproval\.(?:create|update|updateMany|upsert)\(/g)]
+      .map((m) => ({ f, block: s.slice(m.index, m.index + 1500).split(/\n\s*\}\);/)[0] })));
+    expect(writes.length).toBeGreaterThanOrEqual(20);
+    expect(writes.filter(({ block }) => /\breq\.|\.\.\.(?:body|input|scopedInput|payload|args|params)\b|metadata: (?:body|input|scopedInput|payload|args|params)\b/
+      .test(block.replace(/req\.auth!?/g, ""))).map(({ f }) => f)).toEqual([]);
   });
 });
 
