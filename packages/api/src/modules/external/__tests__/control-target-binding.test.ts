@@ -79,3 +79,52 @@ it("a webhook approval stays bound to its handle and its binding", () => {
   expect(boundTarget({ ...hook, baseUrl: "https://other.example.invalid" }, meta)).toBe(false);
   expect(boundTarget({ ...hook, encryptedCredentials: "poll|hook1|rotated" }, meta)).toBe(false);
 });
+
+// ── AJS-12 W: version in the binding, Make host allow-list, company scope of the target list ──
+
+it("a disable and re-enable is noticed: the same values with a newer configVersion no longer match", () => {
+  const before = { ...make, configVersion: 5n };
+  const meta = { binding: controlBinding(before), action: "TRIGGER", targetId: "42" };
+  expect(boundTarget(before, meta)).toBe(true);
+  expect(boundTarget({ ...before, configVersion: 6n }, meta)).toBe(false); // off and on again: enabled is true again, the version moved
+  expect(boundTarget({ ...before, configVersion: 5 }, meta)).toBe(true); // number and bigint of one version agree
+  expect(boundTarget({ ...before, configVersion: undefined }, meta)).toBe(false);
+});
+
+it("Make targets need a make.com host; other hosts name no scenario", async () => {
+  const { isMakeHost } = await import("../adapters/types");
+  for (const ok of ["https://eu1.make.com/api/v2/scenarios/42/logs", "https://us2.make.com/x", "https://make.com/x", "https://eu1.make.celonis.com/x"]) {
+    expect(isMakeHost(new URL(ok))).toBe(true);
+  }
+  for (const bad of ["https://evil.example/scenarios/42/logs", "https://make.com.evil.example/x", "https://notmake.com/x",
+    "https://eu1.make.com@evil.example/x", "https://user:pw@eu1.make.com/x", "http://eu1.make.com/x", "http://127.0.0.1:9/x",
+    "https://make.celonis.com.evil.example/x"]) {
+    expect(isMakeHost(new URL(bad))).toBe(false);
+  }
+  expect(allowedTarget({ ...make, baseUrl: "https://evil.example/scenarios/42/logs" }, "TRIGGER", "42")).toBe(false);
+  expect(allowedTarget({ ...make, baseUrl: "https://eu2.make.com/api/v2/scenarios/42/logs" }, "TRIGGER", "42")).toBe(true);
+});
+
+it("the Make adapter never sends the key to a non-Make host", async () => {
+  const { makeAdapter } = await import("../adapters/make");
+  const cfg = { baseUrl: "https://evil.example/api/v2/scenarios/42/logs", apiKey: "k", cursor: null };
+  await expect(makeAdapter.triggerWorkflow!(cfg, "42")).rejects.toThrow(/make\.com/);
+  await expect(makeAdapter.setActive!(cfg, "42", false)).rejects.toThrow(/make\.com/);
+  await expect(makeAdapter.discoverWorkflows!(cfg)).rejects.toThrow(/make\.com/);
+  await expect(makeAdapter.fetchExecutions(cfg)).rejects.toThrow(/make\.com/);
+});
+
+it("list_webhook_targets reads only tenant-wide connections and the acting company's own", async () => {
+  const findMany = vi.fn().mockResolvedValue([]);
+  const { prisma } = await import("../../../lib/db");
+  (prisma.externalConnection as unknown as { findMany: unknown }).findMany = findMany;
+  await executeTool("list_webhook_targets", {}, ctx as never);
+  expect(findMany.mock.calls.at(-1)![0].where).toEqual({
+    tenantId: "tenantA", enabled: true, platform: { in: ["GENERIC", "ZAPIER"] }, OR: [{ companyId: null }, { companyId: "companyA" }],
+  });
+  // The model cannot widen it: a companyId it names is refused or overwritten, never used.
+  await executeTool("list_webhook_targets", { companyId: "companyB" }, ctx as never);
+  expect(JSON.stringify(findMany.mock.calls.at(-1)![0].where)).not.toContain("companyB");
+  await executeTool("list_webhook_targets", {}, { tenantId: "tenantA", runId: "run" } as never);
+  expect(findMany.mock.calls.at(-1)![0].where.OR).toEqual([{ companyId: null }]);
+});

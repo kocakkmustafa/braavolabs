@@ -7,7 +7,7 @@ import { effectiveAutonomy } from "../company/team-defaults";
 
 import { pinN8n } from "../external/n8n-approval";
 import { retryStopEnabled } from "../external/adapters/types";
-import { allowedTarget, controlBinding, controlInput, usesWebhook } from "../external/webhook";
+import { allowedTarget, companyScope, controlBinding, controlInput, usesWebhook } from "../external/webhook";
 import { prisma, tenantTx } from "../../lib/db";
 import { mcpRestriction, type McpRestrictions } from "./tool-policy-config";
 import { openBoundedQuestion } from "./question-limit";
@@ -776,6 +776,10 @@ export async function executeTool(
     // Fails closed on unrecognised `*Id` fields (FINDINGS H2).
     await enforceTenantScopedSecondaryIds(scopedInput, context.tenantId, toolName);
     if (!dynamicTool && tool.meta?.injectTenantId) scopedInput = withActingTenant(scopedInput, context.tenantId);
+    // AJS-12: the webhook target list names only what the acting company may use (the model's value is never read).
+    if (!dynamicTool && toolName === "list_webhook_targets") {
+      scopedInput = { ...(scopedInput as Record<string, unknown>), companyId: context.companyId ?? null };
+    }
   } catch (err) {
     const error = err instanceof Error ? err.message : String(err);
     logger.warn({ toolName, tenantId: context.tenantId, error: tool.meta?.externalControl ? "Invalid control input" : error }, "Tool tenant isolation blocked");
@@ -910,9 +914,8 @@ export async function executeTool(
     // opens an approval for another company's automation.
     const conn = await prisma.externalConnection.findFirst({
       // Without an acting company only tenant-wide connections qualify (Prisma drops an undefined filter).
-      where: { id: connectionId, tenantId: context.tenantId,
-        OR: context.companyId ? [{ companyId: null }, { companyId: context.companyId }] : [{ companyId: null }] },
-      select: { id: true, tenantId: true, platform: true, label: true, enabled: true, encryptedCredentials: true, companyId: true, updatedAt: true, baseUrl: true },
+      where: { id: connectionId, tenantId: context.tenantId, OR: companyScope(context.companyId) },
+      select: { id: true, tenantId: true, platform: true, label: true, enabled: true, encryptedCredentials: true, companyId: true, updatedAt: true, baseUrl: true, configVersion: true },
     });
     if (!conn) {
       return {

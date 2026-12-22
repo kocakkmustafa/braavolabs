@@ -1,3 +1,4 @@
+import { fenceForeignData } from "./foreign-data";
 import { tenantKeyProviderAuthority } from "../../lib/provider-authority";
 import { createResumeGuard, ResumeClaimError } from "../agent/resume-claim";
 import { Prisma } from "@prisma/client";
@@ -1254,14 +1255,14 @@ function buildStepPrompt(
   ];
 
   if (input && typeof input === "object" && Object.keys(input as object).length > 0) {
-    parts.push("", "Input from previous step:", JSON.stringify(input, null, 2));
+    parts.push("", fenceForeignData("Input from previous step", input));
   }
 
   // Inject shared memory from other agents in this run
   if (Object.keys(memoryContext).length > 0) {
     parts.push("", "=== Shared context from other agents in this pipeline run ===");
     for (const [key, value] of Object.entries(memoryContext)) {
-      parts.push(`\n[${key}]:`, typeof value === "string" ? value : JSON.stringify(value, null, 2));
+      parts.push(`\n[${key}]:`, fenceForeignData("Shared value", value));
     }
     parts.push("=== End of shared context ===");
   }

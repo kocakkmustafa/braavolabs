@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { webhookId } from "../external/webhook";
+import { companyScope, webhookId } from "../external/webhook";
 import { retryStopEnabled } from "../external/adapters/types";
 import { prisma } from "../../lib/db";
 import { logger } from "../../lib/logger";
@@ -1623,10 +1623,14 @@ registerTool({
   inputSchema: { type: "object", properties: {}, additionalProperties: false },
   meta: { requiresApproval: false, riskLevel: "low", injectTenantId: true },
   handler: async (input) => {
-    const { tenantId } = input as { tenantId?: unknown };
+    const { tenantId, companyId } = input as { tenantId?: unknown; companyId?: unknown };
     if (typeof tenantId !== "string" || !tenantId) throw new Error("Tenant scope required");
+    // AJS-12: same scope external_control enforces: tenant-wide connections and the acting company's own. Without a
+    // company (ungoverned callers) only tenant-wide ones.
+    const where = { tenantId, enabled: true, platform: { in: ["GENERIC", "ZAPIER"] as ("GENERIC" | "ZAPIER")[] },
+      OR: companyScope(typeof companyId === "string" && companyId ? companyId : null) };
     const rows = await prisma.externalConnection.findMany({
-      where: { tenantId, enabled: true, platform: { in: ["GENERIC", "ZAPIER"] } },
+      where,
       select: { id: true, tenantId: true, platform: true, enabled: true, encryptedCredentials: true },
     });
     return rows.flatMap((row) => {
