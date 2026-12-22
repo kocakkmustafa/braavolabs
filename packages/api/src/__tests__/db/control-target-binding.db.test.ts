@@ -259,7 +259,8 @@ d("AJS-12: workflow as a tool verifies its target and keeps no credential (real 
     });
     const { executeStep } = await import("../../modules/pipeline/executor");
     await runWithTenant(seed.tenantId, () => executeStep(runId, { name: "work", agentRole: "worker", order: 0 } as never, 0, {}));
-    expect(outcome.control).toMatchObject({ status: "PENDING_APPROVAL", error: undefined });
+    expect(outcome.control?.error).toBeUndefined();
+    expect(outcome.control).toMatchObject({ status: "PENDING_APPROVAL" });
     const step = await db.runStep.findFirstOrThrow({ where: { runId, stepIndex: 0 } });
     const rows = await db.toolCall.findMany({ where: { runStepId: step.id } });
     expect(rows.length).toBeGreaterThan(0);
