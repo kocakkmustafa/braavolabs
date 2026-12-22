@@ -249,8 +249,14 @@ it.skipIf(!hasTestDb)("OTO-01 b: first-observed finish time and per-connection t
     // Outside 5 min to 30 days, or not an integer: refused, value kept.
     for (const bad of [299, 2592001, 600.5, "600"]) expect((await patch({ lateAfterSec: bad })).status).toBe(400);
     expect((await db.externalConnection.findUniqueOrThrow({ where: { id: conn.id } })).lateAfterSec).toBe(8 * 24 * 3600);
+    // The change is audited with old and new value; refused values and other fields write no row.
+    const audit = () => db.activityLog.findMany({ where: { resourceId: conn.id, action: "external.health_threshold.update" }, orderBy: { createdAt: "asc" } });
+    expect((await audit()).map((a) => a.details)).toEqual([{ from: null, to: 8 * 24 * 3600 }]);
+    expect((await patch({ label: "renamed" })).status).toBe(200);
+    expect(await audit()).toHaveLength(1);
     // null returns to the server default.
     expect((await patch({ lateAfterSec: null })).status).toBe(200);
+    expect((await audit()).map((a) => a.details)[1]).toEqual({ from: 8 * 24 * 3600, to: null });
     h = await get();
     expect(h.threshold).toEqual({ seconds: 3600, source: "env" });
     expect(fetchSpy).not.toHaveBeenCalled();
