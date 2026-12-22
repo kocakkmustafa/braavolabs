@@ -120,11 +120,12 @@ describe("rerun × another rerun in between (MAL-11 w)", () => {
     seed("Gönder", 0, [SAFE], "FAILED");
     m.handoffFindFirst.mockResolvedValue({ status: "OPEN" });
     const before = new Date("2026-12-01T00:00:00.000Z");
-    m.stepFindFirst.mockResolvedValueOnce(null).mockResolvedValueOnce({ createdAt: before }).mockResolvedValueOnce({ id: "rs-2" });
+    m.stepFindFirst.mockResolvedValueOnce(null).mockResolvedValueOnce({ id: "rs-1b", status: "RUNNING", createdAt: before }).mockResolvedValueOnce({ id: "rs-2" });
     const { err } = await rerun();
     expect(err?.statusCode).toBe(409);
     expect(err.message).toMatch(/step_rerun_conflict/);
-    expect(m.stepFindFirst.mock.calls[2][0].where.OR).toEqual([{ status: "COMPLETED", createdAt: { gt: CREATED } }, { createdAt: { gt: before } }]);
+    expect(m.stepFindFirst.mock.calls[2][0].where.OR).toEqual([{ status: "COMPLETED", createdAt: { gt: CREATED } }, { createdAt: { gt: before } },
+      { id: "rs-1b", status: { not: "RUNNING" } }]);
     expect(m.cancelHandoff).not.toHaveBeenCalled();
     expect(m.executeStep).not.toHaveBeenCalled();
     expectTakenAndPutBack();

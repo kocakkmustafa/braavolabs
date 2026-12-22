@@ -38,7 +38,9 @@ One line of JSON, a list of rules, one per company:
 
 Refused for a tenant with rules, because they call a model without a company: writing an agent (`agent/composer.ts`), a company
 (`company/builder.ts`) or a pipeline (`pipeline/router.ts`) from text, explaining a run (`run/router.ts`), testing an AI configuration
-(`settings/router.ts`), checking a key during onboarding (both onboarding routers) and worker-token benchmarks. The intent of a job
+(`settings/router.ts`), checking a key during onboarding (both onboarding routers) and platform-admin benchmarks. Benchmarks
+started with the worker token carry no tenant and are refused as soon as any tenant has a rule. Not all of them say why: text to pipeline
+and run explanation answer 502 "Couldn't reach your AI provider", the configuration test 400, the key checks "not valid". The intent of a job
 (`jobs/router.ts`) quietly falls back to "job".
 
 A refused session or step ends FAILED; a compare keeps the answers of the allowed models. The empty value is the trap: a compose entry like

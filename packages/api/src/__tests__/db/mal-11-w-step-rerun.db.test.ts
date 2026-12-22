@@ -168,12 +168,29 @@ describe.skipIf(!hasTestDb)("MAL-11 w: the old row of a step rerun", () => {
     await s.expectRows(attempt);
   }, 30_000);
 
-  it("a queued run in a worker (no request tenant): unchanged under another tenant's rule, capped under its own", async () => {
+  it("a request that reads while another rerun is working, and stalls until that one failed, runs nothing", async () => {
     const s = await setup();
+    // the state such a request reads: the row as it was, and the other rerun's attempt still working
+    const { id } = await db.runStep.create({ data: { runId: s.runId, agentId: s.old.agentId, stepIndex: 0, name: "s", status: "RUNNING", reasoning: "seed" } });
+    stall.once = () => db.runStep.update({ where: { id }, data: { status: "FAILED", completedAt: new Date() } });
+    const late = await s.post("rerun");
+    expect(late.status).toBe(409);
+    expect(JSON.stringify(late.body)).toContain("step_rerun_conflict");
+    expect(wire.efforts).toEqual([]);
+    await s.expectRows("FAILED");
+    // read again, the step can be rerun
+    expect((await s.post("rerun")).status).toBe(200);
+    await s.expectRows("FAILED", "COMPLETED");
+  }, 30_000);
+
+  it.each(["false", "true"])("a queued run in a worker (no request tenant, metered sends %s): unchanged under another tenant's rule, capped under its own", async (metered) => {
+    vi.stubEnv("PROVIDER_SPEND_CAP", metered);
+    const s = await setup();
+    await db.run.update({ where: { id: s.runId }, data: { status: "RUNNING", state: null } });
     const { executeStep } = await import("../../modules/pipeline/executor");
     const { withRunOwnerActor } = await import("../../services/team-model-policy");
     const { runWithoutTenant } = await import("../../lib/tenant-context");
-    const work = () => runWithoutTenant("worker:test", () => withRunOwnerActor(s.runId, s.tenantId, () =>
+    const work = () => runWithoutTenant("worker:pipeline-runs", () => withRunOwnerActor(s.runId, s.tenantId, () =>
       executeStep(s.runId, { name: "s", agentRole: "operator", order: 0 }, 0, {}, undefined)));
     for (const tenantId of [randomUUID(), s.tenantId]) {
       vi.stubEnv("TEAM_MODEL_POLICIES", JSON.stringify([{ tenantId, companyId: s.companyId,

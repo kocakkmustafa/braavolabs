@@ -1375,7 +1375,7 @@ runRouter.post("/steps/:id/rerun", async (req, res, next) => {
       throw new AppError(409, "A later attempt of this step completed; roll that attempt back before a rerun (step_attempt_superseded)");
     }
     const newest = await prisma.runStep.findFirst({
-      where: { ...attempts, createdAt: { gt: step.createdAt } }, orderBy: { createdAt: "desc" }, select: { createdAt: true },
+      where: { ...attempts, createdAt: { gt: step.createdAt } }, orderBy: { createdAt: "desc" }, select: { id: true, status: true, createdAt: true },
     });
 
     // E3/T5 rerun × handoff guard (B6.3). A rerun resets this step — so a
@@ -1490,6 +1490,8 @@ runRouter.post("/steps/:id/rerun", async (req, res, next) => {
         where: { ...attempts, OR: [
           { status: "COMPLETED", createdAt: { gt: step.createdAt } },
           { createdAt: { gt: newest?.createdAt ?? step.createdAt } },
+          // it was already working at the reads and has ended since
+          ...(newest ? [{ id: newest.id, status: { not: newest.status } }] : []),
         ] },
         select: { id: true },
       });

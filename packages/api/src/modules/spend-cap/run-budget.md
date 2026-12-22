@@ -56,7 +56,8 @@ counts, it never vanishes:
   however the rerun ends, so its old cost stays in its own month; only while the rerun works do both count this month.
 - A paid tool whose actual cost is reported after the month ended keeps its estimate in the month of the reservation.
 - The old row is put back only while it is as the rerun left it: another worker's claim in between stays, and so does the status of a
-  rollback in between (the row's error and dates still come back). This does not
+  rollback in between (the row's error and dates still come back, unless a
+  second rerun of the same row began meanwhile and ended last). This does not
   depend on the flag (MAL-11). A rerun from before that change, or whose process died, stays in the rerun's month: the safe side.
 
 ## Holds beyond their step's cost

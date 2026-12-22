@@ -73,9 +73,15 @@ it("a worker without a request tenant: another tenant's rule changes nothing, it
   await expect(work()).resolves.toMatchObject({ provider: primary.provider });
   await expect(work({ aiConfigOverride: { ...primary, apiKey: "synthetic" } })).resolves.toMatchObject({ provider: primary.provider });
   expect(m.send).toHaveBeenCalledTimes(2);
+  // the second try, without native tools
+  const extraTools = new Map([["probe", { name: "probe", description: "probe", inputSchema: { type: "object" as const }, handler: vi.fn() }]]);
+  m.send.mockResolvedValueOnce(new Response("tools are not supported", { status: 400 }));
+  await expect(work({ extraTools })).resolves.toMatchObject({ provider: primary.provider });
+  expect(m.send.mock.calls.slice(2).map(c => "tools" in JSON.parse(c[1].body))).toEqual([true, false]);
+  m.send.mockClear();
   configure([primary]);
   await expect(work()).rejects.toThrow("Team model");
-  expect(m.send).toHaveBeenCalledTimes(2);
+  expect(m.send).not.toHaveBeenCalled();
 });
 it("an effort only the rule imposes on a model that takes none is a refusal by the rule; the caller's own keeps its error", async () => {
   configure([backup], "medium");

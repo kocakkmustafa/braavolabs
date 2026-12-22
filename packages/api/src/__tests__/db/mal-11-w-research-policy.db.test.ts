@@ -198,9 +198,12 @@ describe.skipIf(!hasTestDb)("MAL-11 w: team model policy through the research ro
     // the third call is the first one of the debate round
     wire.during = async n => { if (n === 3) await s.removeMember(); };
     const { body } = await s.post("/compare", { companyId: s.companyId, query: QUERY, debateRounds: 1 });
-    await vi.waitFor(async () => {
-      expect((await db.webResearchSession.findUniqueOrThrow({ where: { id: body.id } })).status).toMatch(/^(COMPLETED|FAILED)$/);
+    const lost = await vi.waitFor(async () => {
+      const r = await db.webResearchSession.findUniqueOrThrow({ where: { id: body.id } });
+      expect(r.status).toBe("COMPLETED");
+      return r;
     }, { timeout: 15_000, interval: 50 });
+    expect((lost.findings as any).multiModel).toMatchObject({ synthesisStatus: "unavailable" });
     // the other debate call may already be on the wire
     expect(wire.calls.length).toBeGreaterThanOrEqual(3);
     expect(wire.calls.length).toBeLessThanOrEqual(4);
