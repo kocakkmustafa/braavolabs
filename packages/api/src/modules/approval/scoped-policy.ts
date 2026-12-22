@@ -4,6 +4,7 @@
 import { createHash } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import { z } from "zod";
+import { PERMISSION_QUESTION } from "./open-gate";
 import { canonicalize, computeActionHash, consumeGrant } from "./exact-action";
 
 
@@ -32,8 +33,7 @@ const choice = z.strictObject({
 }).refine(c => c.surface !== "phone" || c.duration !== "always");
 type Authority = z.infer<typeof authority>;
 export const PERMISSION_RECORD = "scopedPermission";
-// The open question of site-permission-request.ts, beside its approval.
-export const PERMISSION_QUESTION = "scopedPermissionQuestion";
+export { PERMISSION_QUESTION };
 export const permissionAuthority = authority;
 
 /** Never return the record (origin, revisions, role) through generic approval payloads. */
@@ -231,8 +231,8 @@ export async function checkPermission(tx: Tx, input: unknown, decisionId: string
 }
 
 // Ends every permission this user saved so far, not only the named one: a
-// database trigger moves the user's revoke counter (founder, 2026-12-22). The
-// other users of the tenant keep theirs.
+// database trigger moves the user's revoke counter. The other users of the
+// tenant keep theirs.
 export async function revokePermission(tx: Tx, principal: unknown, decisionId: string) {
   const { grantClockIn } = await import("./grant-clock");
   const where = { ...actor.parse(principal), decisionId: id.parse(decisionId), revokedAt: null };

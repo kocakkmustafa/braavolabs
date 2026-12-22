@@ -274,7 +274,9 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       const { asked } = (await sp("/request", onPhone, pair.ownerHandle)).body;
       expect(asked).toEqual({ decisionId: expect.any(String), actionHash: expect.stringMatching(/^v1:/),
         expiresAt: expect.any(Number), phoneApprovalId: expect.stringMatching(/^p16_/) });
-      expect((await sp("/request", onDesktop)).body).toEqual({ asked: null }); // one open question
+      // The team's activity list never shows which site was asked for.
+      expect(await db.activityLog.findMany({ where: { tenantId, action: "site_permission.request" }, select: { resource: true }, distinct: ["resource"] }))
+        .toEqual([{ resource: "scoped_permission" }]);
       expect(await answered(asked.decisionId)).toBe("pending");
       expect((await review(asked.phoneApprovalId)).action).toMatchObject({ toolName: phonePermissionTool,
         input: { authority: { origin, companyId, agentId, runId, userId }, choice: { duration: "task", surface: "phone" } } });
@@ -328,7 +330,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       expect(await runState()).toEqual(running);
 
       // Another person of the tenant cannot take the answer.
-      const { claimSitePermission, settleQuestionRun } = await import("../site-permission-request");
+      const { claimSitePermission } = await import("../site-permission-request");
       const theirs = (await sp("/request", onDesktop)).body.asked;
       expect(await onComputer(theirs, "APPROVED", "desktop")).toBe(200);
       expect(await runWithTenant(tenantId, () => claimSitePermission({ tenantId, userId: randomUUID() }, theirs.decisionId))).toBe("refused");
@@ -342,22 +344,49 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       expect(await read(late2.decisionId)).toMatchObject({ status: "REJECTED", decidedBy: null });
       expect((await runState()).status).toBe("WAITING_APPROVAL");
       expect(await answered(late2.decisionId)).toBe("refused");
-      // But a gate that was approved while the question was open is no longer held back by it.
-      const askedRow = { id: late2.decisionId, createdAt: (await read(late2.decisionId)).createdAt };
-      const settle = () => inApp(tx => settleQuestionRun(tx, askedRow, runId, tenantId));
-      expect(await settle()).toMatchObject({ enqueue: false });
+      // An open question does not hold a run whose own gate is approved; another open gate does.
+      const { hasOpenApproval } = await import("../exact-action");
+      const { driveApprovedRun } = await import("../router");
       await db.approval.updateMany({ where: { tenantId, runId, status: "PENDING" }, data: { status: "REJECTED" } }); // left by the first part
+      await db.run.update({ where: { id: runId }, data: running as never });
+      const open = (await sp("/request", onDesktop)).body.asked;
+      await db.run.update({ where: { id: runId }, data: { status: "WAITING_APPROVAL", state: "NEEDS_APPROVAL" } });
       const gate = await db.approval.create({ data: { runId, tenantId, type: "SPEND", description: "Synthetic", status: "PENDING" } });
-      expect(await settle()).toMatchObject({ enqueue: false });
-      await db.approval.update({ where: { id: gate.id }, data: { status: "APPROVED", decidedAt: new Date() } });
-      expect(await settle()).toMatchObject({ enqueue: true });
+      const second = await db.approval.create({ data: { runId, tenantId, type: "SPEND", description: "Synthetic", status: "PENDING" } });
+      const drive = () => inApp(tx => driveApprovedRun(tx as never, gate.id, runId, tenantId));
+      expect(await drive()).toMatchObject({ enqueue: false });
+      expect(await inApp(tx => hasOpenApproval(tx, runId))).toBe(true);
+      await db.approval.updateMany({ where: { id: { in: [gate.id, second.id] } }, data: { status: "APPROVED", decidedAt: new Date() } });
+      expect(await inApp(tx => hasOpenApproval(tx, runId))).toBe(false);
+      // Answered while the run waits: the answer is kept until the run goes on.
+      expect(await onComputer(open, "APPROVED", "desktop")).toBe(200);
+      expect((await runState()).status).toBe("WAITING_APPROVAL");
+      expect(await answered(open.decisionId)).toBe("pending");
+      expect(await drive()).toMatchObject({ enqueue: true });
       expect((await runState()).status).toBe("RUNNING");
       await db.run.update({ where: { id: runId }, data: running as never });
+      expect(await answered(open.decisionId)).toBe("claimed");
+
+      // A new question replaces the open one, also the copy on the phone, and closes the run that one waited on.
+      const anchorOf = async (id: string) => (await db.run.findFirstOrThrow({ where: { approvals: { some: { id } } } })).status;
+      const old = (await sp("/request", onPhone, pair.ownerHandle)).body.asked;
+      expect(await anchorOf(old.phoneApprovalId)).toBe("WAITING_APPROVAL");
+      const newer = (await sp("/request", onPhone, pair.ownerHandle)).body.asked;
+      expect(await answered(old.decisionId)).toBe("refused");
+      expect(await anchorOf(old.phoneApprovalId)).toBe("CANCELLED");
+      // Refused on the web: the phone is not waited for any more.
+      expect(await onComputer(newer, "REJECTED", null)).toBe(200);
+      expect(await anchorOf(newer.phoneApprovalId)).toBe("CANCELLED");
+      // A site the phone would not show is not asked there.
+      expect((await sp("/request", { ...onPhone, origin: "https://my_app.example.com" }, pair.ownerHandle)).body).toEqual({ asked: null });
 
       // A supervised agent is asked about each read only.
       await db.agent.update({ where: { id: agentId }, data: { autonomy: "SUPERVISED" } });
       expect((await sp("/request", onDesktop)).body).toEqual({ asked: null });
       expect((await sp("/request", { ...onDesktop, duration: "once" })).body.asked).toMatchObject({ decisionId: expect.any(String) });
+      // A person who may not decide approvals is not asked.
+      await db.user.update({ where: { id: userId }, data: { role: "MEMBER" } });
+      expect((await sp("/request", { ...onDesktop, duration: "once" })).body).toEqual({ asked: null });
     } finally {
       server.close();
       await db.approval.deleteMany({ where: { tenantId } });

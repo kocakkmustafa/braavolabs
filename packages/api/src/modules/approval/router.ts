@@ -27,7 +27,8 @@ import { expiryNotificationsEnabled } from "./expiry-notifications";
 import { withApprovalDetails } from "./details";
 import { verifyDecisionClient } from "./decision-client";
 import { resumeAfterEscapeDenied } from "./escape-denied";
-import { permissionQuestion, settleQuestionRun } from "./site-permission-request";
+import { hasGate } from "./open-gate";
+import { permissionQuestion, withdrawPhoneQuestion } from "./site-permission-request";
 import {
   type ApprovalArtifact,
   extractArtifactFromInput,
@@ -269,10 +270,7 @@ export async function driveApprovedRun(
       if (typeof (tx as { $queryRaw?: unknown }).$queryRaw === "function") {
         await tx.$queryRaw`SELECT id FROM runs WHERE id = ${runId} FOR UPDATE`;
       }
-      const pendingGate = await tx.approval.findFirst({
-        where: { runId, id: { not: approvalId }, status: "PENDING", type: { not: "HANDOFF" }, run: { pipeline: { company: { tenantId } } } },
-        select: { id: true },
-      });
+      const pendingGate = await hasGate(tx, { runId, id: { not: approvalId }, status: "PENDING", type: { not: "HANDOFF" }, run: { pipeline: { company: { tenantId } } } });
       if (pendingGate) {
         const waiting = await readRunState(tx, runId, tenantId);
         if (!waiting) throw new AppError(404, "Run not found");
@@ -295,11 +293,8 @@ export async function driveApprovedRun(
   if (typeof (tx as { $queryRaw?: unknown }).$queryRaw === "function") {
     await tx.$queryRaw`SELECT id FROM runs WHERE id = ${runId} FOR UPDATE`;
   }
-  const otherGate = await tx.approval.findFirst({
-    // tenant scope through the run (approvals.tenant_id is nullable for legacy rows)
-    where: { runId, id: { not: approvalId }, status: "PENDING", type: { not: "HANDOFF" }, run: { pipeline: { company: { tenantId } } } },
-    select: { id: true },
-  });
+  // tenant scope through the run (approvals.tenant_id is nullable for legacy rows)
+  const otherGate = await hasGate(tx, { runId, id: { not: approvalId }, status: "PENDING", type: { not: "HANDOFF" }, run: { pipeline: { company: { tenantId } } } });
   if (otherGate) return { enqueue: false, from: "NEEDS_APPROVAL" };
   const cur = await readRunState(tx, runId, tenantId);
   if (!cur) throw new AppError(404, "Run not found");
@@ -507,8 +502,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
           }
         }
       } else if (siteQuestion) {
-        // Neither answer starts or cancels the run (ONY-06 d).
-        ({ enqueue, from } = await settleQuestionRun(tx, approval, approval.runId, tenantId));
+        // Neither answer starts or cancels the run (ONY-06 d); the question never held it (open-gate.ts).
       } else if (decision === "APPROVED") {
         ({ enqueue, from } = await driveApprovedRun(tx, approval.id, approval.runId, tenantId));
         // The parallel approval that resumed the run also queues its job (after its own control was sent): a second n8n
@@ -588,6 +582,9 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
         ? "Approval was closed by the system (the run was stopped or the approval expired)"
         : "Approval was just decided by another admin");
     }
+
+    // Refused here: the copy that waits on the phone must not be answered any more.
+    if (siteQuestion && siteQuestion !== "invalid") await withdrawPhoneQuestion(siteQuestion);
 
     // EXTERNAL_CONTROL: the approved decision is a control command on a
     // connected automation (trigger / pause / resume). Run it now — OUTSIDE the
@@ -779,7 +776,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
     // current runner replays from step group 0; per-step idempotency keys
     // keep most external side effects safe. (REJECTED leaves the run as
     // CANCELLED — no enqueue needed.) HANDOFF handled its own enqueue above.
-    if ((decision === "APPROVED" || approval.type === "SANDBOX_ESCAPE" || siteQuestion) && result.enqueue) {
+    if ((decision === "APPROVED" || approval.type === "SANDBOX_ESCAPE") && result.enqueue) {
       try {
         await enqueueRun(approval.runId);
       } catch (err) {

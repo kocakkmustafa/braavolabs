@@ -24,7 +24,7 @@
  * run resumes only if truly WAITING_APPROVAL with no other open gate).
  *
  * Site permission exception (ONY-06 d): an unanswered question gives no permission and
- * says nothing about the run, which is never cancelled for it (settleQuestionRun).
+ * says nothing about the run, which is never cancelled for it.
  *
  * Idempotent — re-running this cron twice in the same minute won't
  * double-cancel anything because each transition uses
@@ -37,7 +37,7 @@ import { logger } from "../../lib/logger";
 import { runWithTenant, runWithoutTenant } from "../../lib/tenant-context";
 import { transitionRun } from "../run/transition";
 import { resumeAfterEscapeDenied } from "./escape-denied";
-import { permissionQuestion, settleQuestionRun, startAfterQuestion } from "./site-permission-request";
+import { isPermissionQuestion } from "./open-gate";
 import { grantClock } from "./grant-clock";
 import { expiryNotificationsEnabled } from "./expiry-notifications";
 import { notifyTenantUsers } from "../../services/push";
@@ -157,7 +157,6 @@ async function runApprovalExpiryImpl(): Promise<void> {
 
 type StaleApproval = {
   id: string;
-  createdAt: Date;
   runId: string;
   type: ApprovalType;
   tenantId: string | null;
@@ -224,9 +223,7 @@ async function expireOne(approval: StaleApproval, tenantId: string, due: Prisma.
     // Cancel path (and HANDOFF): claim + run cancel + activity log in ONE tenantTx, so a
     // failure after the claim rolls the claim back instead of stranding the run in
     // WAITING_APPROVAL with a REJECTED approval.
-    const siteQuestion = permissionQuestion(approval) !== null;
-    let settled: Awaited<ReturnType<typeof settleQuestionRun>> | undefined;
-    const won = await tenantTx(async (tx) => {
+    return tenantTx(async (tx) => {
       const claim = await claimOnce(tx);
       if (claim.count !== 1) return false;
       await markClosedBy(tx, approval, tenantId, "system:expiry");
@@ -236,9 +233,7 @@ async function expireOne(approval: StaleApproval, tenantId: string, due: Prisma.
       // state graph is skipped, so the status guard MUST be explicit: only a run still WAITING_APPROVAL is cancelled
       // (same pattern as escape-denied.ts); a COMPLETED/FAILED/RUNNING/PAUSED/CANCELLED run keeps its state and its
       // completedAt. Skipped runs are reported in the activity row (runCancelled=false).
-      if (siteQuestion) {
-        settled = await settleQuestionRun(tx, approval, approval.runId, tenantId);
-      } else if (approval.type !== "HANDOFF") {
+      if (approval.type !== "HANDOFF" && !isPermissionQuestion(approval)) {
         const o = await transitionRun(tx, approval.runId, "CANCELLED", {
           tenantId,
           extra: { completedAt: new Date() },
@@ -253,8 +248,6 @@ async function expireOne(approval: StaleApproval, tenantId: string, due: Prisma.
       await logExpired(tx, approval, tenantId, runCancelled);
       return true;
     });
-    if (won && settled) await startAfterQuestion(approval.runId, tenantId, settled);
-    return won;
   }
 
   const claim = await tenantTx(async (tx) => {

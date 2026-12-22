@@ -50,17 +50,17 @@ Actor-only: needs no current role, so a demoted user can still revoke their own 
 ## POST /request
 Body: `{ "context": { companyId, agentId, runId, planVersion }, "origin", "duration": "once|task|always", "surface": "desktop|cli|phone", "phone"?: { relaySessionId, host: "desktop|cli", deviceId, keyId, challengeHash } }`. `phone` exactly with `surface: "phone"`, which also needs the `X-Braavo-Pairing-Handle` of the owner session and never takes `always` (400).
 
-Answer: `{ "asked": { "decisionId", "actionHash", "expiresAt", "phoneApprovalId"? } | null }`. `null` is the one answer for every refusal: no live run of this caller, an open question of this person in this run, a supervised agent asked for more than `once`, no such phone. Nothing is left open then.
+Answer: `{ "asked": { "decisionId", "actionHash", "expiresAt", "phoneApprovalId"? } | null }`. `null` is the one answer for every refusal: no live run of this caller, a caller who may not decide approvals (`approval:decide`), a supervised agent asked for more than `once`, no such phone, a site the phone cannot show exactly (only plain host names). Nothing is left open then. A new question replaces the open one of the same person and run (a client that was restarted can ask again).
 
 - The caller names the site, the duration and where to ask. Role, revisions, mode and every other authority value are read from the server and kept in the approval's metadata, bound by its action hash.
-- 10 minutes to answer and claim. The permission itself lasts: `once` one read within those 10 minutes, `task` 24 hours at most, `always` 30 days.
+- 10 minutes to answer and claim, 5 on the phone. The permission itself lasts: `once` one read within that time, `task` 24 hours at most, `always` 30 days.
 - **On the computer** the asking person decides through `POST /approvals/:id/decide` with the signed client proof of the same surface. An approval without it is 409; a note is 400; a reject needs no proof.
-- **The question never decides over the run.** A reject or an expiry does not cancel it and an approval does not start it. Only when the open question alone held back a run whose other gate was approved, the run goes on.
+- **The question never decides over the run.** A reject or an expiry does not cancel it, an approval does not start it and an open one does not hold it back (`open-gate.ts`).
 
 ## POST /claim
 Body: `{ "decisionId" }`. Answer: `{ "status": "pending|claimed|refused|used" }`.
 
-`claimed` is said to one call only. For `once` it is the permission for one read (not listed, nothing for `/check`); for `task` and `always` the permission is saved, see `/list`. `refused`: rejected, expired, another person's, given before the user's last revoke, or role or policy changed since the question.
+`claimed` is said to one call only. For `once` it is the permission for one read (not listed, nothing for `/check`); for `task` and `always` the permission is saved, see `/list`. `pending`: not answered, or answered while the run waits at another gate or is paused. `refused`: rejected, replaced, expired, another person's, role or policy changed since the question, or (`task` and `always` only) given before the user's last revoke. An approved `once` is one read the user just allowed; a revoke of saved permissions does not take it back.
 
 ## Phone decisions (`phone-permission.ts`)
 1. `/request` calls `requestPhonePermission` for a pending scoped approval with `surface: "phone"`, duration `once` or `task` (never `always`). The phone gets its own `p16_` grant, tool `site.permission.v1`, input `{ op: "allow-site", approvalId, authority, choice }`, on a separate waiting run.
