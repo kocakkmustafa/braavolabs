@@ -42,7 +42,7 @@ With `EGRESS_RULES_ENFORCE=true` (read per call, so a toggle applies at once):
 
 | Transport | Binding |
 |---|---|
-| Global `fetch` (research search, GitHub and Apple sign-in incl. `jose` remote JWKS, Apple revocation, Slack, embeddings, voice, media, paid tools, push, email, billing, Gemini, `packages/integrations` adapters) | `installEgressGuard()` runs first in `index.ts` and `worker.ts`. The request is built as fetch would build it, its URL and method are checked, a request without a rule is refused before any socket, and a rule match is sent with `redirect: "error"`. |
+| Global `fetch` (research search, GitHub and Apple sign-in incl. `jose` remote JWKS, Apple revocation, Slack, embeddings, voice, media, paid tools, push, email, store billing, Gemini, `packages/integrations` adapters except Stripe and HubSpot, see below) | `installEgressGuard()` runs first in `index.ts` and `worker.ts`. The request is built as fetch would build it, its URL and method are checked, a request without a rule is refused before any socket, and a rule match is sent with `redirect: "error"`. |
 | `safeExternalFetch` (credential-free MCP discovery, OAuth token refresh, upstream revoke, SSO, external adapters, custom voice, research page reads, OpenAI-compatible clients, provider model listing) | The entry URL and every redirect hop must match a rule, checked before DNS. A request with `requireLocalDestination` (local models) is local, not external, and is not bound. |
 | Anthropic SDK (`services/ai-client.ts`) | The SDK keeps its own HTTP stack. `EgressBoundAnthropic.prepareRequest`, the hook the SDK runs before every attempt with the final URL, calls `bindSdkRequest`: no rule, no socket and no SDK retry; a rule match is sent with `redirect: "error"`. `ANTHROPIC_BASE_URL` cannot move the call off the rules. |
 | `google-auth-library` (Google sign-in, Play billing token, Pub/Sub push verification) | Every client is built through `bindGoogleAuthClient`, a request interceptor that calls `bindSdkRequest` once per request, before the first send and outside the library's retries. |
@@ -55,7 +55,7 @@ Intended side effect when ON, fail closed: every tenant-chosen destination
 (custom OpenAI-compatible base URLs, SSO issuers, external adapter base URLs,
 connector OAuth token and revoke endpoints, credential-free MCP discovery,
 research page reads, custom voice endpoints, skill publishing from a GitHub
-codeload URL) and every `packages/integrations` adapter host (Airtable,
+codeload URL) and every fetch-based `packages/integrations` adapter host (Airtable,
 Notion, Google Workspace, social, Discord, Trello, Calendly, Intercom and the
 tenant-hosted Shopify, WordPress, Zendesk, WhatsApp) is refused, because no
 server-owned rule names it. (One shared exception: the Google adapters' token
@@ -63,8 +63,23 @@ refresh uses the same `oauth2.googleapis.com/token` as sign-in and is allowed;
 their data APIs are refused.) Turning the flag on in production therefore needs a
 trusted way to provision per-tenant rules first (not built; separate).
 
+Before activation:
+
+- `ENV/compose.prod.yaml` does not pass `EGRESS_RULES_ENFORCE` to the API or the
+  worker container, so setting it in the host `.env` has no effect there yet.
+- A refused LLM call (Anthropic or OpenAI-compatible) counts as sent for a
+  governed spend hold, so the hold stays at its worst-case amount although
+  nothing left.
+
 ## Outside the rule source (recorded)
 
+- `packages/integrations` clients with their own HTTP stack: the Stripe SDK
+  (`stripe/billing.ts`, checkout and portal; Node `https`) and the HubSpot SDK
+  (`@hubspot/api-client`; `node-fetch`). They consult no rule: with the flag on
+  they still send, and neither host has a rule. Bind them before activation.
+- `LLM_PROVIDER=local`: `modules/agent/claude-local.ts` and
+  `modules/company/builder.ts` start the local `claude` program, which opens its
+  own connections with the server's environment.
 - Legacy MCP mode with `MCP_RUN_AUTHORITY` off and `EGRESS_RULES_ENFORCE` off:
   SSRF guard only. A secret placed in a URL path by a connector publisher is
   still treated as credential-free.
