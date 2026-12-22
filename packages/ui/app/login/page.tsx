@@ -33,8 +33,6 @@ export default function LoginPage() {
   // refactor for a one-line query check. window.location is safe inside
   // 'use client' since it's only evaluated in the browser.
   const [mode, setMode] = useState<"login" | "register">("login");
-  /** Set when the account is closed: the panel takes the place of the form. */
-  const [closed, setClosed] = useState<{ pass: string | null } | null>(null);
   useEffect(() => {
     if (typeof window !== "undefined") {
       const params = new URLSearchParams(window.location.search);
@@ -57,6 +55,8 @@ export default function LoginPage() {
   const [forgotEmail, setForgotEmail] = useState("");
   const [forgotStatus, setForgotStatus] = useState<"idle" | "invalid" | "loading" | "sent" | "error">("idle");
   const [forgotError, setForgotError] = useState<string | null>(null);
+  /** Set when the account is closed: the panel takes the place of the form. */
+  const [closed, setClosed] = useState<{ pass: string | null } | null>(null);
 
   useEffect(() => {
     // router.replace, NOT push — see comment block above for why.
