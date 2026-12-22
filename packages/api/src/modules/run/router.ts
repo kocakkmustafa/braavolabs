@@ -56,6 +56,7 @@ import { rowSummarySelect, withRowSummary } from "./row-summary";
 import { ownRunStep } from "./own-run-step";
 import { withRunOwnerActor } from "../../services/team-model-policy";
 import { runSpendStop } from "../spend-cap/spend-stop";
+import { bindDigestCeiling, digestRunBudget, digestRunRefusal } from "../digest/digest-run-budget";
 
 export const runRouter = Router();
 runRouter.use(authMiddleware);
@@ -616,7 +617,12 @@ runRouter.post("/:id/retry", async (req, res, next) => {
     const startUsd = startOfPassUsd(run.costUsd, (await readRunCostSeed(run.id, tenantId)).totalUsd);
     // BRA-209: match governance for token and step limits. A sequential step with the same name still counts.
     const steps = run.steps.filter((step) => !isManagerDispatchRow(step, run.pipeline));
-    const budget = evaluateRetryBudget({ jobBudget: run.jobBudget, retryCount: run.retryCount, costUsd: startUsd, steps });
+    // SOH-09 b: judge the budget the runner will bind, so a spent digest does not use up an attempt.
+    const refusal = digestRunRefusal(run.pipeline, run.jobBudget);
+    if (refusal) throw retryCodes(409, refusal.reason, refusal.error);
+    const bound = digestRunBudget(run.pipeline.config, run.jobBudget);
+    const jobBudget = bound.kind === "bound" ? bound.jobBudget : run.jobBudget;
+    const budget = evaluateRetryBudget({ jobBudget, retryCount: run.retryCount, costUsd: startUsd, steps });
     if (!budget.allowed) throw retryCodes(409, "retry_budget_exhausted", { reason: budget.reason, stopped: budget.stopped });
 
     const limit = retryLimit(run.jobBudget);
@@ -1421,6 +1427,10 @@ runRouter.post("/steps/:id/rerun", async (req, res, next) => {
     ) {
       throw new AppError(409, "Step requires approval and its run is finished; use /runs/:id/retry (step_gate_requires_retry)");
     }
+
+    // SOH-09 b: the digest ceiling the runner would apply, before the allowance below is read from the run.
+    const digestRefusal = await bindDigestCeiling(step.run, req.auth!.tenantId);
+    if (digestRefusal) throw new AppError(409, digestRefusal.error);
 
     // A manual rerun bypasses processRun. Read the same costs before changing the failed row or handoff.
     const costs = await readRunCostSeed(step.runId, req.auth!.tenantId);

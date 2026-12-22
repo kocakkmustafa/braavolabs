@@ -1,6 +1,6 @@
 // SOH-09: pure digest-limit rules and the admission decision on a fake
 // transaction. Real PostgreSQL coverage: __tests__/db/digest-limit.db.test.ts.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   DIGEST_COMPANY_DAILY, DIGEST_MIN_GAP_MS, decimalMicros, digestAdmission, microsToUsd, monthStart,
   parseDigestConfig, smallest,
@@ -51,7 +51,7 @@ describe("money helpers", () => {
 type Rows = {
   config?: unknown; lastRun?: { id: string; createdAt: Date } | null; companyRuns?: number;
   tenantBudget?: string | null; companyConfig?: unknown; projectAudit?: unknown;
-  holds?: { open: bigint; settled: bigint }; runCost?: string | null; stepCost?: string | null; pipelines?: number;
+  holds?: { open: bigint; settled: bigint }; pipelineType?: string; runCost?: string | null; stepCost?: string | null; pipelines?: number;
 };
 
 function fakeTx(rows: Rows) {
@@ -59,7 +59,7 @@ function fakeTx(rows: Rows) {
   const pipelineConfig = rows.config ?? { digest: true };
   const tx = {
     pipeline: {
-      async findFirst() { calls.push("pipeline.findFirst"); return { config: pipelineConfig }; },
+      async findFirst() { calls.push("pipeline.findFirst"); return { config: pipelineConfig, pipelineType: rows.pipelineType ?? "SEQUENTIAL" }; },
       async findMany() {
         calls.push("pipeline.findMany");
         return Array.from({ length: rows.pipelines ?? 1 }, (_, i) => ({ id: `p${i}`, config: i === 0 ? pipelineConfig : {} }));
@@ -100,6 +100,15 @@ describe("digestAdmission", () => {
   it("skips a malformed marker", async () => {
     const { tx } = fakeTx({ config: { digest: "hourly" } });
     expect(await digestAdmission(tx, scope, now)).toMatchObject({ kind: "skip", reason: "digest_invalid" });
+  });
+  it("skips a manager digest with a ceiling nothing would enforce, before any other read", async () => {
+    vi.stubEnv("PROVIDER_SPEND_CAP", "false");
+    const { tx, calls } = fakeTx({ config: { digest: { maxCostUsd: 1 } }, pipelineType: "HIERARCHICAL" });
+    expect(await digestAdmission(tx, scope, now)).toMatchObject({ kind: "skip", details: { cause: "ceiling_unenforced" } });
+    expect(calls).toEqual(["pipeline.findFirst"]);
+    vi.stubEnv("PROVIDER_SPEND_CAP", "true");
+    expect(await digestAdmission(tx, scope, now)).toMatchObject({ kind: "admit" });
+    vi.unstubAllEnvs();
   });
   it("admits at most one digest per pipeline per gap", async () => {
     const { tx } = fakeTx({ lastRun: { id: "r1", createdAt: new Date(now.getTime() - DIGEST_MIN_GAP_MS + 1) } });
