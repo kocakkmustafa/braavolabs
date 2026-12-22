@@ -92,6 +92,7 @@ export function executorRouter() {
   // handle required). 201 once sent to the owner's one verified phone.
   r.post("/assignments/:assignmentId/grant", wrap(async (req, res) => {
     const out = await requestEffectGrant(req, String(req.params.assignmentId));
+    if (out && "error" in out) return res.status(409).json(out);
     return out ? res.status(201).json(out) : refused(res);
   }));
 

@@ -242,8 +242,8 @@
   {
     "file": "packages/api/src/modules/run/execution-grant.ts",
     "kind": "queryRaw",
-    "count": 1,
-    "reason": "Restricted tenant-bound pairing executor. Parameterized once-only execution grant consume (definer) rechecks the exact signed review, live assignment, connection and unsettled effect under lock before commit."
+    "count": 2,
+    "reason": "BIL-02: one SELECT reads the readable reviews of named grants (review_json is granted to the pairing role only), names the tenant and binds every value. Restricted tenant-bound pairing executor. Parameterized once-only execution grant consume (definer) rechecks the exact signed review, live assignment, connection and unsettled effect under lock before commit."
   },
   {
     "file": "packages/api/src/modules/run/effect-input.ts",

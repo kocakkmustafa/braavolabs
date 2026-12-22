@@ -9,7 +9,8 @@ import { scopeSchema, type Scope } from "../device-pairing/contract";
 import { grantClockIn } from "../approval/grant-clock";
 import { executionGrantEnabled, requestExecutionGrant } from "./execution-grant";
 import { readAssignedWork, readDispatch, readSettlement } from "./executor-dispatch";
-import { effectReviewed } from "./effect-input";
+import { effectReviewed, readableStep } from "./effect-input";
+import { inputReview, targetSchema, type InputReview } from "./effect-review";
 import { scoped } from "./execution-assignment";
 import { uuidSchema, type Actor } from "./executor-contract";
 import { executionAnchorPrefix } from "./anchor-run";
@@ -39,7 +40,15 @@ const request = z.strictObject({
   deviceId: z.string().min(1).max(200),
   keyId: z.string().min(1).max(200),
   challengeHash: z.string().regex(/^[0-9a-f]{64}$/),
+  // BIL-02: where a text, keys or a scroll would go, read by the desktop's native code.
+  target: targetSchema.optional(),
 });
+
+/** The host sent no target: it is too old to show its user what would be done. */
+export const hostTooOld = {
+  error: "update_required",
+  message: "This step types, presses keys or scrolls. Update Braavolabs on the computer: this version cannot show you what would be done.",
+} as const;
 
 const closed = { status: "CANCELLED" as const, state: "CANCELLED" as const };
 
@@ -65,13 +74,16 @@ async function closeExpiredAnchors(actor: Actor) {
   });
 }
 
-export type ExecutionGrantRequested = { approvalId: string; effectId: string; phone: { deviceId: string; keyId: string } };
+export type ExecutionGrantRequested = { approvalId: string; effectId: string; phone: { deviceId: string; keyId: string };
+  // The same review the phone shows, for the screen of the computer that asked. Private text.
+  review?: InputReview };
 
 // POST /executor/v1/assignments/:assignmentId/grant. null: refused (one
 // generic answer for flags off, no pairing executor, bad handle, no
 // dispatched unknown effect, no or two phones, a live grant already sent for
 // this assignment, a used requestId, or an inactive host).
-export async function requestEffectGrant(req: Request, assignmentId: string): Promise<ExecutionGrantRequested | null> {
+export async function requestEffectGrant(req: Request, assignmentId: string):
+Promise<ExecutionGrantRequested | typeof hostTooOld | null> {
   const secret = takePairingHandle(req);
   const transaction = pairingAuthority();
   const parsed = request.safeParse(req.body);
@@ -94,6 +106,12 @@ export async function requestEffectGrant(req: Request, assignmentId: string): Pr
     // not the one the phone approved).
     const work = await readAssignedWork(actor, assignmentId, effect.computerId);
     if (!work || !await effectReviewed(transaction, actor, effect.computerId, work.effectId, work.step.input)) return null;
+    // A text, keys or a scroll: nobody is asked for what they cannot read, on the computer too.
+    const step = readableStep(work.step.input);
+    if (step && (!body.target || body.surface !== "desktop")) return hostTooOld;
+    if (!step && body.target) return null;
+    const review = step && body.target ? inputReview(step, body.target) : undefined;
+    if (review === null) return null;
     await closeExpiredAnchors(actor);
     // Cheap refusals before any run row is written: a live grant already
     // sent for this assignment (read by the pairing role, the only role that
@@ -120,7 +138,7 @@ export async function requestEffectGrant(req: Request, assignmentId: string): Pr
     }).catch(() => null);
     if (!anchor) return null;
     const record = await requestExecutionGrant(transaction, {
-      owner, effectId: effect.effectId,
+      owner, effectId: effect.effectId, review,
       phone: { deviceId: body.deviceId, keyId: body.keyId, challengeHash: body.challengeHash },
       attest: async () => ({ ...anchor, surface: body.surface, relaySessionId: body.relaySessionId,
         localActionId: randomUUID() }),
@@ -135,6 +153,6 @@ export async function requestEffectGrant(req: Request, assignmentId: string): Pr
       return null;
     }
     return { approvalId: record.approvalId, effectId: record.effect.effectId,
-      phone: { deviceId: record.target.deviceId, keyId: record.target.keyId } };
+      phone: { deviceId: record.target.deviceId, keyId: record.target.keyId }, ...(review ? { review } : {}) };
   });
 }

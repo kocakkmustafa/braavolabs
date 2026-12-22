@@ -11,7 +11,10 @@ vi.mock("../executor-dispatch", () => ({
 }));
 const db = vi.hoisted(() => ({ run: { findFirst: vi.fn() }, activityLog: { create: vi.fn() } }));
 const logError = vi.hoisted(() => vi.fn());
-vi.mock("../../../lib/paired-outbox", () => ({ issuePairedGrant: vi.fn(), pairedOutbox: vi.fn() }));
+const outbox = vi.hoisted(() => ({ issue: vi.fn(), lock: vi.fn(), claim: vi.fn(), push: vi.fn() }));
+vi.mock("../../../lib/paired-outbox", () => ({ issuePairedGrant: outbox.issue,
+  pairedOutbox: (transaction: unknown) => ({ transaction, lock: outbox.lock, claimAndEnqueue: outbox.claim }) }));
+vi.mock("../../device-pairing/destination", () => ({ configureDestinationChallenge: vi.fn(), withPairedPushTarget: outbox.push }));
 vi.mock("../../approval/grant-clock", () => ({ grantClockIn: vi.fn() }));
 vi.mock("../../../lib/db", () => ({ prisma: db }));
 vi.mock("../../../lib/logger", () => ({ logger: { error: logError } }));
@@ -36,7 +39,7 @@ const review = canonicalAction(action);
 const expected = (over: Partial<Parameters<typeof executionGrantAuthorizes>[1]> = {}) =>
   ({ tenantId, approvalRunId, actionHash: computeActionHash(action), readback: readback(), ...over });
 
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => { vi.unstubAllEnvs(); vi.clearAllMocks(); });
 
 describe("MOB-02 execution grant", () => {
   it("is its own tool with no amount", () => {
@@ -83,6 +86,61 @@ describe("MOB-02 execution grant", () => {
     expect(() => executionAction(tenantId, approvalRunId, { ...input, localTaskId: randomUUID() })).toThrow();
     expect(() => executionAction(tenantId, approvalRunId, { ...input, amountUsd: 1 })).toThrow();
     expect(() => executionAction(tenantId, approvalRunId, { ...input, effect: { ...effect, effectId: effect.effectId.toUpperCase() } })).toThrow();
+  });
+
+  it("wakes the phone once, after the grant is committed, and never for one that was rolled back", async () => {
+    for (const key of ["RUN_EXECUTION_HOST", "COMPUTER_ASSIGNMENTS", "EXECUTOR_CONTRACT", "PAIRED_APPROVAL_OUTBOX",
+      "PAIRED_PHONE_DECISIONS", "EXECUTION_GRANTS", "PAIRED_PRIVATE_PUSH"]) vi.stubEnv(key, "true");
+    readSettlement.mockResolvedValue(readback());
+    db.run.findFirst.mockResolvedValue({ workspaceId: "c1", pipelineId: "p1" });
+    db.activityLog.create.mockResolvedValue({});
+    const phone = { deviceId: "d1", keyId: "k1", challengeHash: "e".repeat(64) };
+    const events: string[] = [];
+    const tx = { deviceCredential: { findMany: async () => [{ ...phone, publicKey: "pk", phoneSession: "ps" }] },
+      pairedApproval: { findFirst: async () => null }, pairedOutbox: { findFirst: async () => phone } };
+    let commits = true;
+    const transaction = (async (work: (t: unknown) => Promise<unknown>) => {
+      const value = await work({ ...tx });
+      if (!commits) { events.push("rolled back"); throw new Error("commit failed"); }
+      events.push("committed");
+      return value;
+    }) as never;
+    outbox.issue.mockImplementation(async (run: (w: (t: unknown) => unknown) => unknown, attest: (t: unknown) => Promise<unknown>) =>
+      run(async t => (await attest(t)) && "p16_1"));
+    outbox.lock.mockResolvedValue({ approvalId: "p16_1" });
+    outbox.claim.mockResolvedValue(true);
+    outbox.push.mockImplementation(async (_t: unknown, id: string) => { events.push("push " + id); return true; });
+    const ask = () => runWithTenant(tenantId, () => requestExecutionGrant(transaction, { owner: { tenantId, userId: "u1", sessionId: "s1" },
+      effectId: effect.effectId, phone, attest: async () => ({ runId: approvalRunId, companyId: "c1", pipelineId: "p1",
+        surface: "desktop" as const, relaySessionId: "relay-1", localActionId: "act-1" }) }));
+    expect(await ask()).toMatchObject({ approvalId: "p16_1" });
+    expect(events).toEqual(["committed", "push p16_1"]);
+    events.length = 0;
+    commits = false;
+    expect(await ask()).toBeNull();
+    expect(events).toEqual(["rolled back"]);
+    commits = true;
+    outbox.claim.mockResolvedValue(false); // the claim was lost: nothing to announce
+    events.length = 0;
+    expect(await ask()).toBeNull();
+    expect(events).toEqual([]);
+    vi.stubEnv("PAIRED_PRIVATE_PUSH", "false");
+    outbox.claim.mockResolvedValue(true);
+    expect(await ask()).toMatchObject({ approvalId: "p16_1" });
+    expect(events).toEqual(["committed"]);
+  });
+
+  it("binds every part of a readable review", () => {
+    const shown = { kind: "computer.input.v1", app: "com.apple.Notes", op: "type", value: "hi\n", x: null, y: null,
+      target: { appName: "Notes", windowId: 7, windowTitle: "Shopping", field: { role: "text field", label: "" } } };
+    const hash = (r: unknown) => computeActionHash(executionAction(tenantId, approvalRunId, { ...input, review: r }));
+    const others = [{ ...shown, value: "hi" }, { ...shown, app: "com.apple.Mail" }, { ...shown, op: "key" },
+      { ...shown, target: { ...shown.target, windowTitle: "Bank" } }, { ...shown, target: { ...shown.target, windowId: 8 } }, undefined];
+    expect(new Set([shown, ...others].map(hash)).size).toBe(others.length + 1);
+    const signed = executionAction(tenantId, approvalRunId, { ...input, review: shown });
+    expect(executionGrantAuthorizes(canonicalAction(signed), expected({ actionHash: computeActionHash(signed) }))).toBe(true);
+    expect(executionGrantAuthorizes(canonicalAction(signed), expected())).toBe(false);
+    expect(() => hash({ ...shown, note: "cut" })).toThrow();
   });
 
   it("stays off unless every flag is literally true", async () => {

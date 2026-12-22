@@ -7,6 +7,7 @@ import { currentTenantId } from "./tenant-context";
 import { buildApprovalStamp, canonicalAction, computeActionHash, isExactActionApprovalEnabled, type ExactAction } from "../modules/approval/exact-action";
 import type { PairedApprovalBinding, PairedApprovalSource } from "../modules/approval/paired-approval";
 import { grantClockIn } from "../modules/approval/grant-clock";
+import { needsReadableScreen } from "../modules/run/effect-review";
 import { createRedisRegistryStore, type RegistryRedis } from "../modules/relay/registry-store";
 
 type Tx = Prisma.TransactionClient;
@@ -171,9 +172,11 @@ export async function readPairedReview(tx: Tx, actor: Scope, approvalId: string)
 // Caller supplies only authenticated phone scope and a choice to compare.
 // Rebuild every signed field from the locked original even after preflight.
 export async function commitPairedDecision(tx: Tx, actor: Scope, approvalId: string,
-  decision: "APPROVED" | "REJECTED", envelope: unknown) {
+  decision: "APPROVED" | "REJECTED", envelope: unknown, shown = false) {
   const review = await readPairedReview(tx, actor, approvalId);
   if (!review) return false;
+  // BIL-02: a yes to a readable review counts only from a client that says it shows one.
+  if (decision === "APPROVED" && !shown && needsReadableScreen(review.action)) return false;
   const { binding: b, nonce, deviceId, keyId } = review;
   const key = await crypto.subtle.importKey("raw", new Uint8Array(Buffer.from(b.publicKey, "hex")),
     { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);

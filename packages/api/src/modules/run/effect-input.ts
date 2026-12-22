@@ -4,6 +4,7 @@ import type { AuthorityTransaction } from "../../lib/device-credential-store";
 import { runWithTenant } from "../../lib/tenant-context";
 import { canonicalAction, computeActionHash } from "../approval/exact-action";
 import { computerAction } from "../agent/computer-step";
+import { readable, reviewShows } from "./effect-review";
 import { scoped } from "./execution-assignment";
 import type { Actor } from "./executor-contract";
 
@@ -27,8 +28,8 @@ const coordinate = z.number().int().nonnegative().max(65_535);
 export const effectInputSchema = z.strictObject({
   kind: z.literal(kind),
   v: z.literal(effectInputVersion),
-  approvalId: z.string().min(1).max(200).refine(whole),
-  actionHash: z.string().regex(/^v1:[0-9a-f]{64}$/),
+  approvalId: z.string().min(1).max(200).refine(whole).nullable(),
+  actionHash: z.string().regex(/^v1:[0-9a-f]{64}$/).nullable(),
   app: z.string().regex(/^[A-Za-z0-9_.-]{1,200}$/),
   op: z.enum(["click", "type", "key", "scroll"]),
   x: coordinate.nullable(),
@@ -36,6 +37,9 @@ export const effectInputSchema = z.strictObject({
   value: z.string().min(1).max(65_536).refine(whole),
   pngSha256: z.string().regex(/^[0-9a-f]{64}$/).nullable(),
 }).refine(i => (i.op === "click") === (i.pngSha256 !== null))
+  // A click names the approval that showed its picture. Everything else is
+  // reviewed in the execution grant itself, so there is no other approval to name.
+  .refine(i => (i.op === "click") === (i.approvalId !== null) && (i.op === "click") === (i.actionHash !== null))
   // A click's value is the preview revision the desktop took the picture under.
   .refine(i => i.op !== "click" || /^[1-9][0-9]{0,15}$/.test(i.value))
   // What the desktop cannot carry out must not spend a grant: a scroll is "dx,dy" at a point.
@@ -48,11 +52,27 @@ export type EffectInput = z.infer<typeof effectInputSchema>;
 const isEffect = (input: unknown) => typeof input === "object" && input !== null && !Array.isArray(input) &&
   (input as { kind?: unknown }).kind === kind;
 
-// Only a click has a review the person can read: the phone shows its picture
-// and point. The execution grant alone shows ids and a hash, so a yes to it
-// says nothing about a text, keys or a scroll. Until they have a review of
-// their own they are never dispatched, released or signed.
-const reviewable = (step: EffectInput) => step.op === "click";
+// A click has its own review: the phone shows its picture and point. A text,
+// keys and a scroll are shown in the execution grant (effect-review.ts), so
+// without grants, or longer than a person can be shown, they are never
+// dispatched, released or signed.
+const reviewable = (step: EffectInput) => step.op === "click" ||
+  (process.env.EXECUTION_GRANTS === "true" && readable(step.value));
+
+/** A supervised text, key or scroll: its grant must carry the readable review. */
+export function readableStep(input: unknown): EffectInput | null {
+  const parsed = effectInputSchema.safeParse(input);
+  return parsed.success && parsed.data.op !== "click" ? parsed.data : null;
+}
+
+// Whether the execution grant shows what this step does. Only a supervised text,
+// key or scroll has a review in its grant; for anything else one must be absent.
+export function grantShows(input: unknown, review: unknown): boolean {
+  if (!isEffect(input)) return review === undefined;
+  if (effectInputRefused(input)) return false;
+  const step = readableStep(input);
+  return step ? reviewShows(step, review) : review === undefined;
+}
 
 // A supervised effect in any form but version 2, or one nobody can review.
 // Other computer steps (remote commands, plain step inputs) are not this
@@ -78,11 +98,16 @@ export const effectInputRefused = (input: unknown) => {
 // and two effects under one approval go one after the other. The later one
 // then finds the consumed grant of the earlier one and is refused, whatever
 // the order the effects were dispatched or committed in.
+//
+// A text, keys and a scroll have no approval of their own: their review is the
+// execution grant, checked wherever a grant is (grantShows), and that grant is
+// consumed once by the same rule as every other.
 export async function effectReviewedIn(tx: Prisma.TransactionClient, actor: Actor, computerId: string,
   effectId: string, input: unknown, hold: boolean): Promise<boolean> {
   if (!isEffect(input)) return true;
   const parsed = effectInputSchema.safeParse(input);
   if (!parsed.success || !reviewable(parsed.data)) return false;
+  if (parsed.data.op !== "click") return true;
   const step = parsed.data;
   // A statement of its own: the read below must start after the lock is held.
   if (hold) await tx.$queryRaw`SELECT approval_id FROM paired_approvals WHERE approval_id = ${step.approvalId}
