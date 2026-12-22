@@ -1062,6 +1062,12 @@ function hostOverride(h, name = "host/signing-override.yaml", body = SIGNING_OVE
 function composeCalls(calls) {
   return calls.split("\n").filter((line) => line.startsWith("docker compose "));
 }
+test("no compose up of the deploy script can follow depends_on to the database container", () => {
+  const script = readFileSync(join(ROOT, "scripts/deploy-platform.sh"), "utf8");
+  const ups = script.split("\n").filter((line) => /^\s*compose .*\bup -d\b/.test(line));
+  assert.ok(ups.length >= 4);
+  for (const line of ups) assert.match(line, /up -d --no-deps /, line);
+});
 function assertOverridesKept(result, extras) {
   const tail = extras.map((path) => `-f ${path}`).join(" ");
   const calls = composeCalls(result.calls).filter((line) => line.includes("compose.digest-override.yaml"));
@@ -1069,6 +1075,7 @@ function assertOverridesKept(result, extras) {
   assert.ok(calls.some((line) => line.includes(" run --rm --no-deps api")), "migration ran");
   assert.ok(calls.some((line) => line.includes(" config --images")), "prepull listed images");
   assert.ok(calls.some((line) => line.includes(" exec -T postgres ")), "backup ran");
+  assert.ok(calls.some((line) => line.endsWith(" up -d --no-deps postgres-backup-offsite postgres-backup")), "backup services started");
   for (const line of calls) {
     assert.ok(line.includes(`/compose.digest-override.yaml ${tail} `), `every compose call keeps the overrides in order: ${line}`);
   }

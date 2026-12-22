@@ -629,6 +629,13 @@ verify_health() {
   return 1
 }
 
+# --no-deps, so both services are named: without it compose follows depends_on to postgres and
+# recreates the live database container as soon as its compose block changed. Its new labels
+# would then fail verify_compose_identity (exit 66) on every later deploy.
+start_backup_services() {
+  compose --profile backup up -d --no-deps postgres-backup-offsite postgres-backup
+}
+
 rollback_application() {
   rollback_result=pending
   journal_transition ROLLBACK_APPLICATION pending || return 1
@@ -651,7 +658,7 @@ rollback_application() {
     if test "${worker_stale:-0}" = 1; then compose --profile worker rm -sf worker || return 1; fi
     compose up -d --no-deps api ui || return 1
   fi
-  compose --profile backup up -d postgres-backup || return 1
+  start_backup_services || return 1
   verify_health || return 1
   test "$(resolve_running_ref aicos-api ghcr.io/kocakkmustafa/braavolabs/api)" = "$previous_api" || return 1
   test "$(resolve_running_ref aicos-ui ghcr.io/kocakkmustafa/braavolabs/ui)" = "$previous_ui" || return 1
@@ -1667,7 +1674,7 @@ remote_main() {
   cutover_result=complete
   after_cutover_transition CUTOVER complete || exit "$?"
   backup_result=pending
-  compose --profile backup up -d postgres-backup || { fail_after_cutover "$EXIT_CUTOVER"; exit "$?"; }
+  start_backup_services || { fail_after_cutover "$EXIT_CUTOVER"; exit "$?"; }
   backup_result=running
   after_cutover_transition VERIFY_TARGET pending || exit "$?"
   verify_health || { health_result=failed; fail_after_cutover "$EXIT_HEALTH_ROLLED_BACK"; exit "$?"; }

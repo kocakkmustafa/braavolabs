@@ -629,8 +629,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      # `compose up -d postgres-backup` (the deploy script) starts this too,
-      # so the off-site copier needs no change to the deploy script.
+      # The deploy script names both services itself (start_backup_services, with --no-deps);
+      # this entry covers a hand-made `compose up -d postgres-backup`.
       postgres-backup-offsite:
         condition: service_started
     environment:

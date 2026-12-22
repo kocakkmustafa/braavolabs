@@ -164,8 +164,13 @@ docker compose -p env --env-file /opt/braavolabs/app/.env \
   up -d --no-deps api ui
 docker compose -p env --env-file /opt/braavolabs/app/.env \
   -f $R0/input/ENV/compose.prod.yaml -f $R0/compose.digest-override.yaml \
-  --profile backup up -d postgres-backup
+  --profile backup up -d --no-deps postgres-backup
 ```
+
+`--no-deps` keeps compose away from the database container. If the running API carries a
+host override (a third file in its `com.docker.compose.project.config_files` label), add it
+with a further `-f` to both commands. After the return stop `aicos-backup-offsite` when R0's
+compose file does not know it.
 
 A plain `docker compose up` without `-p env` and both `-f` files opens the wrong
 project and can recreate or orphan containers. On production, `up` recreates the
