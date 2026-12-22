@@ -116,11 +116,12 @@ describe.skipIf(!hasTestDb)("AJS-03 w budget setters and alert push", () => {
     expect(push).toHaveBeenCalledTimes(1);
   }, 30000);
 
-  it.each(["role", "preference"] as const)("does not push, and does not wait, while the %s is being changed", async what => {
+  it.each(["role", "membership", "preference"] as const)("does not push, and does not wait, while the %s is being changed", async what => {
     if (what === "preference") await db.notificationPref.create({ data: { userId: admin } });
     await alert();
     await db.$transaction(async tx => {
       if (what === "role") await tx.user.update({ where: { id: admin }, data: { role: "MEMBER" } });
+      else if (what === "membership") await tx.companyMember.deleteMany({ where: { tenantId: seed.tenantId, userId: admin } });
       else await tx.notificationPref.update({ where: { userId: admin }, data: { risks: false } });
       expect(await drain()).toMatchObject({ retry: 1, accepted: 0 });
     }, { timeout: 20_000 });
@@ -202,14 +203,19 @@ describe.skipIf(!hasTestDb)("AJS-03 w budget setters and alert push", () => {
     expect((await alerts()).map(a => [a.action, a.resourceId])).toEqual([["budget.project.warn", runId]]);
 
     const job = await import("../../modules/spend-cap/alert-delivery");
-    // OFF: nothing is read or sent.
+    const sweeps = vi.spyOn(globalThis, "setInterval");
+    const started = () => sweeps.mock.calls.filter(c => c[1] === 60_000).length;
+    // OFF: no sweep starts, nothing is read or sent.
     vi.stubEnv("BUDGET_ALERT_DELIVERY", "false");
     job.initBudgetAlertDelivery();
     await job.stopBudgetAlertDelivery();
+    expect(started()).toBe(0);
     expect(await deliveries()).toEqual([]);
     // ON: the real sweep, the real sender.
     vi.stubEnv("BUDGET_ALERT_DELIVERY", "true");
     job.initBudgetAlertDelivery();
+    expect(started()).toBe(1);
+    sweeps.mockRestore();
     try {
       await vi.waitFor(async () => expect(await deliveries()).toMatchObject([{ userId: admin, outcome: "accepted", attempts: 1n }]), { timeout: 15_000, interval: 100 });
     } finally { await job.stopBudgetAlertDelivery(); }

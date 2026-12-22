@@ -45,7 +45,8 @@ AJS-03 b consumes schema batch #777 (`agents.monthly_budget_usd`,
   the company limit. Without the field nothing is compared, as before. The
   other 409 (three lost races) carries no such code.
 - **Desktop**: the Approvals settings page sets and removes both limits (build
-  flag, OFF) and always names the limit it showed.
+  flag, OFF) and names the limit it showed. A stored limit that cannot be read
+  cannot be named: the desktop loads it again right before it replaces it.
 
 ## Threshold alerts: send vs delivery (`alert-delivery.ts`)
 
@@ -75,7 +76,9 @@ AJS-03 b consumes schema batch #777 (`agents.monthly_budget_usd`,
   membership and preference rows: a demotion, a removal from the company or an
   opt-out waits until the request (at most 5 s) is over. The locks are taken
   with `SKIP LOCKED`: while one of the rows is being changed nothing is sent and
-  nothing waits; the alert is tried again later. The run is not locked, its
+  the push does not wait; the alert is tried again later. A membership change
+  holds its company row while it waits for the push, so other work that needs
+  that row can wait for the same bounded time. The run is not locked, its
   heartbeat must not wait. Left open: a person WITHOUT a preference row has
   nothing to lock, so a first opt-out made during the request can still receive
   that one push. A recipient without a current device gets `retry` until
@@ -99,6 +102,9 @@ AJS-03 b consumes schema batch #777 (`agents.monthly_budget_usd`,
 1. The phone's raise-limit or terminate approval on a stop (MAL-04).
 2. Real user readback (U): a real phone receiving a real alert.
 3. Web and phone UI for the project and agent budget setters.
+4. The lists of projects and agents show the STORED limit. When it differs from
+   its latest record (a copied config), paid calls are refused, but no read says
+   so; saving a limit repairs it. A client needs a field for this state.
 
 Pre-existing `budget.alert.delivery` activity rows (only written while
 `BUDGET_ALERT_DELIVERY` was on; it has never been on in production) are no

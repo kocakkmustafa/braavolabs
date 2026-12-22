@@ -102,7 +102,8 @@ async function eligible(db: Tx | typeof prisma, tenantId: string, alertId: strin
  * seen here or waits for this one push. SKIP LOCKED: a row somebody is changing
  * right now means "not now" (retry with backoff), so this never waits while it
  * holds the push session, which rules out a deadlock with a sign-out. The run
- * is not locked: its heartbeat must not wait for a push.
+ * is not locked: its heartbeat must not wait for a push. A person without a
+ * preference row has nothing to hold: a first opt-out made meanwhile does not wait.
  */
 async function lockedEligible(tx: Tx, tenantId: string, alertId: string, runId: string, userId: string) {
   const companyId = await companyOf(tx, tenantId, runId);
