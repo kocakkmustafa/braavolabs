@@ -142,7 +142,7 @@ export async function reservedProviderCall(
   if (!Number.isSafeInteger(turn) || turn < 0) throw new SpendBlocked("invalid turn");
   if (source === "trial") throw new SpendBlocked("trial unsupported");
   // Founder spending policy: the platform key is OFF here too, not only in the production authority.
-  if (source !== "byok-default" && source !== "byok-fallback") throw new SpendBlocked("platform-off");
+  if (source !== "byok-default" && source !== "byok-fallback" && source !== "member-key") throw new SpendBlocked("platform-off");
   // Same logical attempt on redelivery cannot spend again. The separate
   // binding also detects changed model, credential route or request.
   const callId = attemptId(tenantId, runId, stepId, turn);
@@ -159,11 +159,11 @@ export async function reservedProviderCall(
     target: () => runId,
     async admit(tx, call, period) {
       const a = await providerAuthority.approved(tx, attempt, period);
-      const tenantKey = source === "byok-default" || source === "byok-fallback";
+      // The route and the approved key source must name the same payer: member key or company key, never swapped.
+      const expected = source === "member-key" ? "member" : "tenant";
       if (!a || a.approved !== true || a.callId !== callId || a.binding !== binding || a.tenantId !== tenantId ||
           !Number.isSafeInteger(a.expiresAt) || a.expiresAt <= Date.now() || !a.maximum ||
-          (!tenantKey && source !== "system") || a.keySource !== (tenantKey ? "tenant" : "platform") ||
-          a.payer !== a.keySource) return null;
+          a.keySource !== expected || a.payer !== a.keySource) return null;
       permit = Object.freeze({ ...attempt, maximum: a.maximum, expiresAt: a.expiresAt });
       if (!a || a.runId !== runId || a.stepId !== stepId || a.companyId !== companyId ||
           a.claimAt.getTime() !== claimStartedAt.getTime() || a.model !== model) return null;

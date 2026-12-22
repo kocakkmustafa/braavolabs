@@ -10,12 +10,22 @@ function mobileRoute(data: Record<string, unknown>): string | null {
     case "risk": return "/risks";
     case "draft": return "/drafts";
     case "run": { const id = safeId(data.id); return id ? `/runs/${id}` : "/(tabs)/workflows"; }
-    case "company": { const id = safeId(data.id); return id ? `/companies/${id}` : "/(tabs)/companies"; }
+    case "company": {
+      const id = safeId(data.id); const pipelineId = safeId(data.pipelineId);
+      if (id && pipelineId) return `/workflows/${pipelineId}`;
+      return id ? `/companies/${id}` : "/(tabs)/companies";
+    }
     default: return null;
   }
 }
 
 describe("notification deep link contract", () => {
+  it("lets only the company link carry a pipelineId (digest skip notice) and passes nothing else", () => {
+    expect(deepLinkDataFor({ kind: "company", id: "c", pipelineId: "p1", title: "x" })).toEqual({ data: { v: 1, kind: "company", id: "c", pipelineId: "p1" }, dropped: ["title"] });
+    expect(deepLinkDataFor({ kind: "company", id: "c", pipelineId: "../x" }).data).toEqual({ v: 1, kind: "company", id: "c" });
+    expect(deepLinkDataFor({ kind: "run", id: "r", pipelineId: "p1" })).toEqual({ data: { v: 1, kind: "run", id: "r" }, dropped: ["pipelineId"] });
+    expect(() => buildDeepLink({ kind: "draft", id: "d", pipelineId: "p" })).toThrow();
+  });
   it("accepts every kind with and without ids and adds v:1", () => {
     for (const kind of DEEP_LINK_KINDS) {
       expect(buildDeepLink({ kind })).toEqual({ v: 1, kind });
@@ -47,8 +57,9 @@ describe("notification deep link contract", () => {
       { kind: "run" as const, id: "run_9" },
       { kind: "company" as const, id: "co-2" },
       { kind: "run" as const },
+      { kind: "company" as const, id: "co-2", pipelineId: "pl_7" },
     ];
-    const routes = ["/(tabs)/approvals", "/risks", "/drafts", "/runs/run_9", "/companies/co-2", "/(tabs)/workflows"];
+    const routes = ["/(tabs)/approvals", "/risks", "/drafts", "/runs/run_9", "/companies/co-2", "/(tabs)/workflows", "/workflows/pl_7"];
     cases.forEach((c, i) => {
       const wire = JSON.parse(JSON.stringify(buildDeepLink(c)));
       expect(parseDeepLink(wire)).toEqual({ v: 1, ...c });

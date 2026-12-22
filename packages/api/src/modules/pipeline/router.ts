@@ -4,6 +4,7 @@ import { lockSchedule, checkScheduleEdit, configureSchedule, policyEnabled, sche
 import { Router } from "express";
 import { authMiddleware } from "../../middleware/auth";
 import { prisma, tenantTx } from "../../lib/db";
+import { memberKeysOn } from "../../services/member-key-route";
 import { LIST_TAKE, capRows } from "../../lib/list-cap";
 import { AppError } from "../../middleware/error";
 import { toPublicCompany } from "../company/redact";
@@ -814,9 +815,27 @@ pipelineRouter.patch("/:id", async (req, res, next) => {
       JSON.stringify(patchData.steps) !== JSON.stringify(pipeline.steps ?? []);
 
     const update = { where: { id: pipeline.id }, data: { ...patchData, steps: patchData.steps as any } };
-    const updated = policyEnabled() ? await tenantTx(async tx => {
-      await checkScheduleEdit(tx, req.auth!, pipeline);
-      return tx.pipeline.update(update);
+    const revision = { data: {
+      tenantId: req.auth!.tenantId,
+      actor: req.auth!.userId,
+      action: "pipeline.revision",
+      resource: "pipeline",
+      resourceId: pipeline.id,
+      details: {
+        // The steps as they were BEFORE this edit — what "Restore" reverts to.
+        previousSteps: pipeline.steps ?? [],
+        stepCountBefore: Array.isArray(pipeline.steps) ? pipeline.steps.length : 0,
+        stepCountAfter: Array.isArray(patchData.steps) ? patchData.steps.length : 0,
+        at: new Date().toISOString(),
+      } as any,
+    } };
+    // EKP-03 c: a member's key trusts this record to know who changed the plan, so both commit together.
+    const revisionInTx = stepsChanged && memberKeysOn();
+    const updated = policyEnabled() || revisionInTx ? await tenantTx(async tx => {
+      if (policyEnabled()) await checkScheduleEdit(tx, req.auth!, pipeline);
+      const row = await tx.pipeline.update(update);
+      if (revisionInTx) await tx.activityLog.create(revision);
+      return row;
     }) : await prisma.pipeline.update(update);
 
     // E4 — reconcile the BullMQ schedule against the RESULTING state (G1/G3).
@@ -830,24 +849,7 @@ pipelineRouter.patch("/:id", async (req, res, next) => {
       await removeSchedule(updated.id);
     }
 
-    if (stepsChanged) {
-      await prisma.activityLog.create({
-        data: {
-          tenantId: req.auth!.tenantId,
-          actor: req.auth!.userId,
-          action: "pipeline.revision",
-          resource: "pipeline",
-          resourceId: pipeline.id,
-          details: {
-            // The steps as they were BEFORE this edit — what "Restore" reverts to.
-            previousSteps: pipeline.steps ?? [],
-            stepCountBefore: Array.isArray(pipeline.steps) ? pipeline.steps.length : 0,
-            stepCountAfter: Array.isArray(patchData.steps) ? patchData.steps.length : 0,
-            at: new Date().toISOString(),
-          } as any,
-        },
-      });
-    }
+    if (stepsChanged && !revisionInTx) await prisma.activityLog.create(revision);
 
     await prisma.activityLog.create({
       data: {
