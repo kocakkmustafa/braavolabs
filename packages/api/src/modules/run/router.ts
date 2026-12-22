@@ -31,6 +31,7 @@ import { listTenantProviderLinks, isCloudBlockedByLocalDefault, LOCAL_DEFAULT_CL
 import { assertKeylessLocalBaseUrl } from "../../services/takeover-config";
 import { createHandoff, claimHandoff, HandoffClaimError, cancelOpenHandoffForRun, reopenClaimedHandoff } from "./handoff.service";
 import { hasOpenApproval } from "../approval/exact-action";
+import { endQuestions } from "../approval/open-gate";
 import { isStepApprovalGateEnabled, resolveStepByIdentity, stepRequiresApproval } from "../pipeline/step-approval";
 import { isOrderedReviewGateEnabled } from "../pipeline/ordered-review";
 import { hasOrderedReview } from "../pipeline/ordered-review-signer";
@@ -393,6 +394,7 @@ runRouter.post("/:id/stop", async (req, res, next) => {
       throw new AppError(400, "Run is not in a stoppable state");
     }
 
+    const ended: Array<{ type: string; metadata: unknown }> = [];
     await tenantTx(async (tx) => {
       // BRA-227 PR-1a: a stopped run must not keep an undecided approval. Left PENDING, a later "approve" used to
       // be able to move the CANCELLED run back to RUNNING and enqueue it (flag OFF). The gate is closed with the
@@ -419,7 +421,10 @@ runRouter.post("/:id/stop", async (req, res, next) => {
           // "system:*" marker would be rejected by the database. The actor is the operator who stopped the run.
           data: { status: "REJECTED", decidedAt: new Date() },
         });
-        if (closed.count === 1) closedIds.push(a.id);
+        if (closed.count === 1) {
+          closedIds.push(a.id);
+          ended.push(a);
+        }
         if (closed.count === 1 && a.type === "HANDOFF") {
           const meta = a.metadata && typeof a.metadata === "object" && !Array.isArray(a.metadata) ? (a.metadata as Record<string, unknown>) : {};
           const handoffId = typeof meta.handoffId === "string" ? meta.handoffId : "";
@@ -473,6 +478,7 @@ runRouter.post("/:id/stop", async (req, res, next) => {
         },
       });
     });
+    await endQuestions(req.auth!.tenantId, ended);
 
     res.json({ success: true, status: "CANCELLED" });
   } catch (err) { next(err); }

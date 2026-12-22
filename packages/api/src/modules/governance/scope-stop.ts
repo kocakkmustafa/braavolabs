@@ -22,6 +22,7 @@
 import type { Prisma } from "@prisma/client";
 import { prisma, tenantTx } from "../../lib/db";
 import { logger } from "../../lib/logger";
+import { endQuestions } from "../approval/open-gate";
 import { transitionRun } from "../run/transition";
 
 export function scopeStopEnabled(): boolean {
@@ -254,8 +255,9 @@ export async function cancelRunForScope(actor: Actor, runId: string, latchId: st
   const tenantId = actor.tenantId;
   const tenantScope = { pipeline: { company: { tenantId } } };
   class Ended extends Error {}
+  const closedRows: Array<{ type: string; metadata: unknown }> = [];
   try {
-    return await tenantTx(async (tx) => {
+    const outcome = await tenantTx(async (tx) => {
       const open = (await tx.approval.findMany({
         where: { runId, status: "PENDING", run: tenantScope },
         select: { id: true, type: true, metadata: true },
@@ -269,6 +271,7 @@ export async function cancelRunForScope(actor: Actor, runId: string, latchId: st
         });
         if (closed.count !== 1) continue;
         closedIds.push(a.id);
+        closedRows.push(a);
         const handoffId = a.type === "HANDOFF" ? asRecord(a.metadata).handoffId : undefined;
         if (typeof handoffId === "string" && handoffId) {
           await tx.handoffLedger.updateMany({
@@ -301,6 +304,8 @@ export async function cancelRunForScope(actor: Actor, runId: string, latchId: st
       }
       return "stopped" as const;
     });
+    await endQuestions(tenantId, closedRows);
+    return outcome;
   } catch (err) {
     if (err instanceof Ended) return "ended";
     throw err;

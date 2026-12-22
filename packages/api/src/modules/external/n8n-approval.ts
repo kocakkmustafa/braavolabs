@@ -1,5 +1,6 @@
 import type { Prisma } from "@prisma/client";
 import { deriveApprovalDetails } from "../approval/details";
+import { openGateIds } from "../approval/open-gate";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { currentN8nAuthority, type ControlScope } from "./n8n-authority";
@@ -71,14 +72,17 @@ export async function matchesN8n(row: Row, actor: { userId: string; tenantId: st
 //                     same rule by which driveApprovedRun leaves it waiting.
 // Anything else is refused: waiting with no open gate or with a `state` that
 // says otherwise, and every paused, failed or finished run. HANDOFF proposals
-// do not gate a run, so they never count. For RUNNING the status alone counts:
+// do not gate a run, so they never count, and neither does an open site
+// permission question (`gates` comes from openGateIds, approval/open-gate.ts;
+// the control itself is APPROVED here, so it is never on that list). For
+// RUNNING the status alone counts:
 // without JOB_STATE_DUAL_WRITE the resume writes only `status`, and an older
 // `state` value stays behind (see currentJobState).
-const liveRun = (approvalId: string): Prisma.RunWhereInput => ({
+const liveRun = (gates: string[]): Prisma.RunWhereInput => ({
   OR: [
     { status: "RUNNING" },
     { status: "WAITING_APPROVAL", OR: [{ state: null }, { state: "NEEDS_APPROVAL" }],
-      approvals: { some: { id: { not: approvalId }, status: "PENDING", type: { not: "HANDOFF" } } } },
+      approvals: { some: { id: { in: gates }, status: "PENDING", type: { not: "HANDOFF" } } } },
   ],
 });
 /**
@@ -100,18 +104,19 @@ async function spendDecision(row: { id: string; runId: string }, actor: { userId
     const now = await grantClockIn(tx);
     const where = { id: row.id, runId: row.runId, tenantId: actor.tenantId, status: "APPROVED" as const,
       type: "EXTERNAL_CONTROL" as const, decidedBy: actor.userId };
+    const gates = await openGateIds(tx, actor.tenantId, row.runId);
     const claimed = await tx.approval.updateMany({
       where: {
         ...where, ...only, consumedAt: null,
         ...(dated ? { expiresAt: { gt: now } } : { OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] }),
-        run: { AND: [liveRun(row.id), { pipeline: { company: { ...memberCompany(actor), id: companyId } } }] },
+        run: { AND: [liveRun(gates), { pipeline: { company: { ...memberCompany(actor), id: companyId } } }] },
       },
       data: { consumedAt: now },
     });
     if (claimed.count !== 1) throw new Error("Control no longer available");
     const after = await grantClockIn(tx);
     const held = await tx.approval.findFirst({
-      where: { ...where, consumedAt: now, run: liveRun(row.id) }, select: { expiresAt: true, createdAt: true },
+      where: { ...where, consumedAt: now, run: liveRun(gates) }, select: { expiresAt: true, createdAt: true },
     });
     if (!held) throw new Error("Control no longer available");
     if (held.expiresAt ? held.expiresAt <= after : dated) throw new Error("Approval expired");

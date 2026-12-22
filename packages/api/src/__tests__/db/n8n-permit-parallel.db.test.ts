@@ -291,6 +291,26 @@ d("n8n permits with parallel approvals (real Postgres)", () => {
     return { ...run, id, claim, gate };
   }
 
+  it("ONY-06 e: an open site permission question is no other gate; a real one beside it is", async () => {
+    const run = await startRun();
+    const a = await request(run, "wf-site");
+    await db.approval.create({ data: { runId: run.runId, tenantId: seed.tenantId, type: "INPUT", status: "PENDING", description: "Site permission",
+      metadata: { toolName: "browser.read", scopedPermissionQuestion: {} } } });
+    await db.approval.update({ where: { id: a }, data: { status: "APPROVED", decidedBy: userId, decidedAt: new Date() } });
+    await setRun(run.runId, "WAITING_APPROVAL", "NEEDS_APPROVAL");
+    const claim = async () => {
+      const row = await approval(a);
+      const conn = await db.externalConnection.findUniqueOrThrow({ where: { id: connId } });
+      return runWithTenant(seed.tenantId, () => mod.claimN8nPermit(row as never, { tenantId: seed.tenantId, userId }, seed.companyId, conn as never,
+        mod.reviewFor(row, userId) as never));
+    };
+    await expect(claim()).rejects.toThrow("Control no longer available");
+    expect((await approval(a)).consumedAt).toBeNull();
+    await db.approval.create({ data: { runId: run.runId, tenantId: seed.tenantId, type: "SPEND", status: "PENDING", description: "Synthetic" } });
+    await claim();
+    expect((await approval(a)).consumedAt).not.toBeNull();
+  });
+
   it("claims once while waiting on another gate, even when raced", async () => {
     const a = await approvedAlone();
     await a.gate("SPEND");

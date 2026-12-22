@@ -10,6 +10,36 @@ export function isPermissionQuestion(approval: { type?: unknown; metadata?: unkn
   return approval.type === "INPUT" && !!meta && typeof meta === "object" && !Array.isArray(meta) && PERMISSION_QUESTION in meta;
 }
 
+/**
+ * Ids of the run's open gates, for a query that must check them itself. A positive
+ * list on purpose: a site question that appears right after this read is not on it.
+ * HANDOFF proposals do not gate a run.
+ */
+export async function openGateIds(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  client: { approval: { findMany(args: any): PromiseLike<Found[]> } }, tenantId: string, runId: string,
+): Promise<string[]> {
+  const rows = await client.approval.findMany({
+    where: { tenantId, runId, status: "PENDING", type: { not: "HANDOFF" } }, select: { id: true, type: true, metadata: true },
+  });
+  return rows.filter(row => !isPermissionQuestion(row)).map(row => row.id);
+}
+
+/**
+ * After approvals were closed (stop, scope stop, expiry, replaced): the run a site
+ * question's copy on the phone waits on ends with it. Other approvals are ignored.
+ * Call after the commit, in the tenant's context. Never throws.
+ */
+export async function endQuestions(tenantId: string, closed: ReadonlyArray<{ type: string; metadata: unknown }>) {
+  const questions = closed.filter(isPermissionQuestion);
+  if (!questions.length) return;
+  const { permissionQuestion, withdrawPhoneQuestion } = await import("./site-permission-request");
+  for (const row of questions) {
+    const question = permissionQuestion(row);
+    if (question && question !== "invalid" && question.authority.tenantId === tenantId) await withdrawPhoneQuestion(question);
+  }
+}
+
 type Found = { id: string; type?: unknown; metadata?: unknown };
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Reader = { approval: { findFirst(args: any): PromiseLike<Found | null> } };

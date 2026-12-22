@@ -107,6 +107,23 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("captures a playbook only f
     expect((await post("/templates/playbooks/from-run", { runId: good, extra: 1 })).status).toBe(400);
     expect(await db.pipeline.count({ where: { companyId } })).toBe(before);
 
+    // BRA-474 ONY-06 e: a site permission question of the run is no gate of it, however it ended; a real one beside it is.
+    const siteQuestion = (runId: string, status: "REJECTED" | "PENDING") => db.approval.create({ data: { runId, tenantId, type: "INPUT",
+      status, description: "Site permission", metadata: { toolName: "browser.read", scopedPermissionQuestion: {} } } });
+    for (const status of ["REJECTED", "PENDING"] as const) {
+      const blocked = await makeRun({ approval: status });
+      await siteQuestion(blocked, "REJECTED");
+      expect((await capture(blocked)).status).toBe(409);
+      const input = await makeRun();
+      await db.approval.create({ data: { runId: input, tenantId, type: "INPUT", status, description: "synthetic", metadata: { toolName: "ask_user" } } });
+      expect((await capture(input)).status).toBe(409);
+    }
+    expect(await db.pipeline.count({ where: { companyId } })).toBe(before);
+    const asked = await makeRun();
+    await siteQuestion(asked, "REJECTED");
+    await siteQuestion(asked, "PENDING");
+    expect((await capture(asked)).status).toBe(201);
+
     // Successful, authorized run: captured by the owner.
     const created = await capture(good);
     expect(created.status).toBe(201);

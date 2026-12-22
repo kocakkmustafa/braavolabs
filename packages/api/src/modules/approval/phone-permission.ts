@@ -11,7 +11,8 @@
 import type { Prisma } from "@prisma/client";
 import { z } from "zod";
 import type { AuthorityTransaction } from "../../lib/device-credential-store";
-import { issuePairedGrant, pairedOutbox, type TaskAttestation } from "../../lib/paired-outbox";
+import { issuePairedGrant, type TaskAttestation } from "../../lib/paired-outbox";
+import { pairedSender } from "../../lib/paired-sender";
 import { currentTenantId } from "../../lib/tenant-context";
 import { scopeSchema, type Scope } from "../device-pairing/contract";
 import { executorContractEnabled } from "../run/executor-dispatch";
@@ -79,7 +80,8 @@ async function onePhone(tx: Tx, owner: Scope, expected: PhonePermissionRequest["
 /**
  * Sends one pending scoped permission to the owner's one paired phone. Returns
  * the id of the phone grant, or null (one answer for every refusal). Runs on
- * the dedicated pairing executor; issue and delivery claim commit together.
+ * the dedicated pairing executor; issue and delivery claim commit together, then
+ * the phone is woken once (PAIRED_PRIVATE_PUSH).
  */
 export async function requestPhonePermission(transaction: AuthorityTransaction, request: PhonePermissionRequest):
   Promise<string | null> {
@@ -95,9 +97,9 @@ export async function requestPhonePermission(transaction: AuthorityTransaction, 
   if (tenantId !== currentTenantId() || authority.tenantId !== tenantId || authority.userId !== userId ||
       policy === "deny" || authority.costMicros !== 0 || (policy !== "eligible" && choice.duration !== "once")) return null;
   const actionHash = computeActionHash(permissionAction(authority, choice));
-  const source = pairedOutbox(transaction);
+  const source = pairedSender(transaction);
   try {
-    return await transaction(async tx => {
+    return await source.transaction(async tx => {
       const box: { sent?: Pick<Original, "relaySessionId" | "localActionId" | "publicKey"> } = {};
       const issued = await issuePairedGrant(work => work(tx), async inner => {
         const now = await grantClockIn(inner);
