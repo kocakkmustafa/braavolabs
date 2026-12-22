@@ -186,6 +186,21 @@ it("commits consumption before the transaction timeout when jobs/start does not 
   expect(START_WAIT_MS).toBeLessThan(30_000);
 });
 
+it("starts nothing and consumes nothing when lock waits used up the whole budget", async () => {
+  const f = fixture();
+  const take = f.source.take.getMockImplementation()!;
+  const real = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(real);
+  f.source.take.mockImplementationOnce(async (...args: Parameters<typeof take>) => {
+    const taken = await take(...args);
+    clock.mockReturnValue(real + START_WAIT_MS);
+    return taken;
+  });
+  try { expect(await f.run()).toBe(false); } finally { clock.mockRestore(); }
+  expect(f.source.start).not.toHaveBeenCalled();
+  expect(f.log.at(-1)).toBe("rollback");
+});
+
 it("fails closed when the authority transaction or take throws", async () => {
   const f = fixture();
   f.source.take.mockRejectedValueOnce(new Error("lock timeout"));

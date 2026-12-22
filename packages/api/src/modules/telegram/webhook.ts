@@ -4,6 +4,7 @@ import { z } from "zod";
 import { tenantTx } from "../../lib/db";
 import { runWithoutTenant, runWithTenant } from "../../lib/tenant-context";
 import { grantClockIn } from "../approval/grant-clock";
+import { limitLockWaits } from "./job-store";
 
 // AJS-10 c: Telegram's own webhook call. It proves only that Telegram delivered
 // the message to our bot; the text grants nothing. A CREATE_JOB row waits for a
@@ -11,7 +12,7 @@ import { grantClockIn } from "../approval/grant-clock";
 export const SECRET_HEADER = "x-telegram-bot-api-secret-token";
 /** createTelegramJob and telegramGate refuse older events, so older text is not kept. */
 export const FRESH_MS = 60_000;
-/** A message is stored only while its chat has fewer than this many from the last minute. */
+/** A message is stored only while its chat has fewer than this many from the last minute. Parallel deliveries can pass it slightly. */
 export const MAX_RECENT = 5;
 
 const telegramNumber = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
@@ -67,6 +68,7 @@ export async function storeTelegramUpdate(botId: string, body: unknown, route: C
   const tenantId = await route(botId, chatId);
   if (!tenantId) return false;
   return runWithTenant(tenantId, () => tenantTx(async tx => {
+    await limitLockWaits(tx);
     const link = await tx.telegramLink.findFirst({ where: { tenantId, botId, chatId, senderId: chatId, revokedAt: null } });
     const now = await grantClockIn(tx);
     const age = now.getTime() - issuedAt.getTime();

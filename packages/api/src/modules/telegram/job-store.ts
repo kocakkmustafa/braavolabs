@@ -19,8 +19,13 @@ type Row = {
 
 export const botIdSchema = z.string().regex(/^[1-9][0-9]{0,15}$/).refine(v => Number.isSafeInteger(Number(v)));
 
-/** Bound on every lock wait of one Telegram authority transaction; well below its own timeout. */
+/** Bound on each lock wait of one Telegram authority transaction; well below its own timeout. */
 export const LOCK_TIMEOUT_MS = 5_000;
+
+/** Applies LOCK_TIMEOUT_MS to every later lock wait of this transaction, and to nothing after it. */
+export async function limitLockWaits(tx: Prisma.TransactionClient): Promise<void> {
+  await tx.$executeRaw`SELECT set_config('lock_timeout', ${`${LOCK_TIMEOUT_MS}ms`}, true)`;
+}
 
 export function telegramJobStore(options: {
   botId: string;
@@ -38,7 +43,7 @@ export function telegramJobStore(options: {
     // lock not granted in time aborts the transaction, so nothing is consumed;
     // the limit also covers the ownership locks taken after this.
     async take(tx: Prisma.TransactionClient, tenantId: string, updateId: string) {
-      await tx.$executeRaw`SELECT set_config('lock_timeout', ${`${LOCK_TIMEOUT_MS}ms`}, true)`;
+      await limitLockWaits(tx);
       const rows = await tx.$queryRaw<Row[]>`
         SELECT u.tenant_id, u.bot_id, u.update_id, u.chat_type, u.issued_at, u.message, u.operation,
                u.company_id, u.task_id, u.link_id, l.chat_id, l.sender_id, l.user_id,

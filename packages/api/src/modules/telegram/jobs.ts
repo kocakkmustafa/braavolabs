@@ -26,6 +26,7 @@ const record = z.strictObject({
 });
 
 type Tx = Prisma.TransactionClient;
+/** From the start of the transaction to the last moment a jobs/start answer still counts. */
 export const START_WAIT_MS = 20_000;
 type Request = { message: string; workspaceId: string; planHash: string; idempotencyKey: string };
 
@@ -66,9 +67,10 @@ export async function createTelegramJob(source: TelegramJobAuthority | undefined
   starting++;
   try {
     return await source.transaction(async tx => {
+      const began = Date.now();
       const taken = await source.take(tx, tenantId, updateId);
       if (!taken) return false;
-      const outcome = await attempt(source, tx, tenantId, updateId, taken);
+      const outcome = await attempt(source, tx, tenantId, updateId, taken, began + START_WAIT_MS);
       await source.settle?.(tx, tenantId, updateId, outcome);
       return outcome === "started";
     });
@@ -80,7 +82,7 @@ export async function createTelegramJob(source: TelegramJobAuthority | undefined
 }
 
 async function attempt(
-  source: TelegramJobAuthority, tx: Tx, tenantId: string, updateId: string, consumed: unknown,
+  source: TelegramJobAuthority, tx: Tx, tenantId: string, updateId: string, consumed: unknown, deadline: number,
 ): Promise<TelegramOutcome> {
   const taken = record.safeParse(consumed);
   if (!taken.success) return "authority_refused";
@@ -106,13 +108,17 @@ async function attempt(
       now - e.issuedAt.getTime() >= 60_000 || now >= owner.expiresAt.getTime() ||
       now >= c.expiresAt.getTime()) return "authority_refused";
 
+  // Lock waits used the whole budget: roll back, so nothing is consumed or started.
+  const left = deadline - Date.now();
+  if (left <= 0) throw new Error("No time left to start");
+
   const key = createHash("sha256").update(JSON.stringify([e.botId, updateId])).digest("hex");
   let timer: NodeJS.Timeout | undefined;
   try {
     // Answer before the interactive transaction timeout (DB_TX_TIMEOUT_MS, 30 s by
     // default) so the consumption still commits. A late answer is ambiguous:
     // evidence is kept, the hold ends and the idempotency key absorbs any retry.
-    const late = new Promise<null>(resolve => { timer = setTimeout(resolve, START_WAIT_MS, null); });
+    const late = new Promise<null>(resolve => { timer = setTimeout(resolve, left, null); });
     const status = await Promise.race([source.start(actor, {
       message: e.message, workspaceId: e.companyId, planHash: c.planHash, idempotencyKey: "telegram:" + key,
     }), late]);

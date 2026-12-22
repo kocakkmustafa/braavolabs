@@ -3,7 +3,7 @@ import type { AuthorityTransaction } from "../../lib/device-credential-store";
 import { currentTenantId } from "../../lib/tenant-context";
 import { grantClockIn } from "../approval/grant-clock";
 import type { TelegramAuthority } from "./gate";
-import { botIdSchema, LOCK_TIMEOUT_MS } from "./job-store";
+import { botIdSchema, limitLockWaits } from "./job-store";
 
 // ENT-05: durable `take` and `current` for telegramGate over telegram_updates
 // and telegram_links. Only telegramGate calls it, and that stays test-only. The
@@ -34,7 +34,7 @@ export function telegramGateStore(options: { botId: string; transaction: Authori
     async take(tx, updateId) {
       const tenantId = currentTenantId();
       if (!tenantId) return null;
-      await tx.$executeRaw`SELECT set_config('lock_timeout', ${`${LOCK_TIMEOUT_MS}ms`}, true)`;
+      await limitLockWaits(tx);
       const rows = await tx.$queryRaw<EventRow[]>`
         SELECT u.update_id, u.chat_type, u.issued_at, u.approval_id, u.operation, l.id AS link_id, l.bot_id,
                l.chat_id, l.sender_id, l.tenant_id, l.user_id, l.phone_session_id, l.verified_at, l.expires_at, l.revoked_at

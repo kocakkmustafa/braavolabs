@@ -262,7 +262,9 @@ d("Telegram intake and phone confirmation (real Postgres)", () => {
     const s = await seed();
     const updateId = await waitingJob(s);
     const answers = await Promise.all([1, 2, 3].map(() => call(s, "/confirm", confirmation(s, updateId))));
-    expect(answers.map(a => a.status).sort()).toEqual([201, 404, 404]);
+    // A loser either finds the consent consumed (404) or shares it and starts nothing (409).
+    expect(answers.filter(a => a.status === 201)).toHaveLength(1);
+    expect(answers.every(a => [201, 404, 409].includes(a.status))).toBe(true);
     expect(await consents(s)).toHaveLength(1);
     expect(start).toHaveBeenCalledTimes(1);
   });
@@ -274,6 +276,14 @@ d("Telegram intake and phone confirmation (real Postgres)", () => {
       .toEqual({ status: 202, body: { status: "CONFIRMED" } });
     expect(start).not.toHaveBeenCalled();
     expect(await consents(s)).toMatchObject([{ updateId, consumedAt: null }]);
+    // A start that never ran can be asked for again: same consent, one job. Another plan or phone cannot use it.
+    expect((await call(s, "/pending")).body.jobs).toMatchObject([{ updateId }]);
+    const later = await phoneSession(s.tenantId, s.userId, s.password);
+    expect((await call(s, "/confirm", confirmation(s, updateId), later.handle)).status).toBe(404);
+    expect((await call(s, "/confirm", confirmation(s, updateId, { planHash: "v1:" + "e".repeat(64) }))).status).toBe(404);
+    expect((await call(s, "/confirm", confirmation(s, updateId))).status).toBe(201);
+    expect(await consents(s)).toHaveLength(1);
+    expect(start).toHaveBeenCalledTimes(1);
   });
 
   it.each([[409, "start_refused"], [200, "start_replayed"], [503, "start_ambiguous"]])(
@@ -346,6 +356,14 @@ d("Telegram intake and phone confirmation (real Postgres)", () => {
     expect(await ctx.runWithTenant(s.tenantId, () => createTelegramJob(source, updateId))).toBe(false);
     expect(start).not.toHaveBeenCalled();
     expect(await outcome(s, updateId)).toBe("start_refused");
+  });
+
+  it("a phone session that cannot be checked starts nothing", async () => {
+    const { startWithLivePhone } = await import("../../modules/telegram/phone-session");
+    const actor = { tenantId: randomUUID(), userId: randomUUID(), sessionId: randomUUID() };
+    const down = async () => { throw new Error("pairing database unavailable"); };
+    expect(await ctx.runWithTenant(actor.tenantId, () => startWithLivePhone(down, start)(actor, {} as never))).toBe(403);
+    expect(start).not.toHaveBeenCalled();
   });
 
   it("a sign-out during jobs/start waits until the job was created", async () => {

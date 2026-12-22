@@ -7,6 +7,7 @@ import { currentOwner } from "../../lib/run-loop-store";
 import { currentTenantId } from "../../lib/tenant-context";
 import { grantClockIn } from "../approval/grant-clock";
 import { scopeSchema, type Scope } from "../device-pairing/contract";
+import { limitLockWaits } from "./job-store";
 import { livePhoneSession } from "./phone-session";
 import { FRESH_MS, MAX_RECENT } from "./webhook";
 
@@ -20,7 +21,9 @@ const confirmSchema = z.strictObject({
 });
 
 const waiting = (botId: string, actor: Scope, now: Date): Prisma.TelegramUpdateWhereInput => ({
-  tenantId: actor.tenantId, botId, operation: "CREATE_JOB", chatType: "private", consumedAt: null, consent: null,
+  tenantId: actor.tenantId, botId, operation: "CREATE_JOB", chatType: "private", consumedAt: null,
+  // Not confirmed yet, or confirmed by this same phone session but not started yet.
+  OR: [{ consent: null }, { consent: { phoneUserId: actor.userId, phoneSessionId: actor.sessionId, consumedAt: null, revokedAt: null } }],
   issuedAt: { gt: new Date(now.getTime() - FRESH_MS), lte: now },
   link: { userId: actor.userId, phoneSessionId: actor.sessionId, revokedAt: null, expiresAt: { gt: now } },
 });
@@ -36,7 +39,11 @@ export async function pendingTelegramJobs(botId: string, actor: Scope) {
   });
 }
 
-/** Writes the single consent of one waiting message; the update id, or null for every refusal. */
+/**
+ * Writes the single consent of one waiting message; the update id, or null for
+ * every refusal. Repeating the same confirmation before the consent is consumed
+ * returns the same consent, so a start refused as busy can be tried again.
+ */
 export async function confirmTelegramJob(
   botId: string, pairing: AuthorityTransaction, actor: Scope, body: unknown,
 ): Promise<string | null> {
@@ -45,6 +52,7 @@ export async function confirmTelegramJob(
   const { updateId, companyId, messageDigest, planHash } = parsed.data;
   const { tenantId, userId, sessionId } = actor;
   return tenantTx(async tx => {
+    await limitLockWaits(tx);
     // Holds the owner's membership and user row through commit; with it, the
     // phone session found live next cannot be revoked before the consent exists.
     if (await currentOwner(tx, tenantId, companyId) !== userId || !await livePhoneSession(pairing, actor)) return null;
@@ -60,7 +68,11 @@ export async function confirmTelegramJob(
       phoneUserId: userId, phoneSessionId: sessionId, messageDigest, planHash, confirmedAt: now,
       expiresAt: new Date(Math.min(row.issuedAt.getTime() + FRESH_MS, row.link.expiresAt.getTime())),
     }] });
-    if (consent.count !== 1) return null;
+    if (consent.count !== 1) {
+      return await tx.telegramJobConsent.findFirst({ where: { tenantId, botId, updateId, companyId, linkId: row.linkId,
+        phoneUserId: userId, phoneSessionId: sessionId, messageDigest, planHash, consumedAt: null, revokedAt: null },
+        select: { id: true } }) ? updateId : null;
+    }
     await tx.activityLog.create({ data: { tenantId, actor: userId, action: "telegram.job_confirmed",
       resource: "telegram_update", resourceId: updateId, details: { companyId } } });
     return updateId;

@@ -23,9 +23,10 @@ export async function livePhoneSession(transaction: AuthorityTransaction, actor:
 }
 
 // The `start` of a TelegramJobAuthority: a consent given by a phone that has
-// since signed out or changed its password starts nothing.
+// since signed out or changed its password starts nothing. If that cannot be
+// checked, nothing was started either, so the answer is a refusal, not ambiguous.
 export function startWithLivePhone(
   transaction: AuthorityTransaction, start: TelegramJobAuthority["start"],
 ): TelegramJobAuthority["start"] {
-  return async (actor, body) => await livePhoneSession(transaction, actor) ? start(actor, body) : 403;
+  return async (actor, body) => await livePhoneSession(transaction, actor).catch(() => false) ? start(actor, body) : 403;
 }
