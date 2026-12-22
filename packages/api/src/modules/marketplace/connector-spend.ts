@@ -3,7 +3,7 @@
  *
  * A connector install that carries a spend cap (`spendCapUsd`) is a PRICED connector: its tools can cost the customer money.
  * Behind MCP_SPEND_PARITY (default OFF) such a tool is a paid tool exactly like the built-in paid tools (BRA-227): it declares a
- * fixed upper bound per call (`estimateCostUsd`), says the customer pays (`paidBy: "tenant"`) and is money-touching, so the
+ * upper bound per call (`estimateCostUsd`: what is left of the cap), says the customer pays (`paidBy: "tenant"`) and is money-touching, so the
  * executor runs it only on the governed path: an exact-action approval grant, the run's budget share, the per-run paid call cap,
  * a spend record before dispatch and settlement from the cost the connector reports. Wherever that path does not exist it is
  * refused: under PROVIDER_SPEND_CAP (unbounded), in hierarchical loops, in ungoverned loops and with EXACT_ACTION_APPROVAL off.
@@ -28,23 +28,28 @@ function finitePositive(v: unknown): number | null {
 }
 
 /**
- * The per-call upper bound of a priced install in USD: its cap, never above the runtime ceiling. Fixed for a given cap (not the
- * remaining amount), so an approval's amount and action hash stay the same between the card and its replay. null = unpriced.
+ * The per-call upper bound of a priced install in USD: what is left of its cap in whole cents, never above the runtime ceiling.
+ * 0 = nothing left; null = unpriced. An approval is bound to this amount: when another call spends in between, the approved one no
+ * longer matches and must be asked again at the new amount. So an approved call never reaches beyond the cap.
  */
-export function connectorCallCeilingUsd(install: { spendCapUsd?: unknown }): number | null {
+export function connectorCallCeilingUsd(install: { spendCapUsd?: unknown }, spentUsd = 0): number | null {
   const cap = finitePositive(install.spendCapUsd);
-  return cap === null ? null : Math.min(cap, MCP_COST_CEILING_USD);
+  if (cap === null) return null;
+  // toPrecision first: 4 - 1.1 is 2.8999999999999999 and must stay 2.90
+  const left = Math.floor(Number(((cap - spentUsd) * 100).toPrecision(12))) / 100;
+  return left > 0 ? Math.min(left, MCP_COST_CEILING_USD) : 0;
 }
 
 /** The tool meta of a priced connector tool: the risk meta raised to a governed paid tool. */
-export function pricedConnectorMeta(base: ToolMeta, ceilingUsd: number): ToolMeta {
+export function pricedConnectorMeta(base: ToolMeta, price: { ceilingUsd: number; connector?: ToolMeta["connector"] }): ToolMeta {
   return {
     ...base,
     requiresApproval: true,
     riskLevel: "high",
     moneyTouching: true,
     paidBy: "tenant",
-    estimateCostUsd: () => ceilingUsd,
+    estimateCostUsd: () => price.ceilingUsd,
+    ...(price.connector ? { connector: price.connector } : {}),
   };
 }
 

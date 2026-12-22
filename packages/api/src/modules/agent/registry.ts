@@ -73,6 +73,11 @@ export interface ToolMeta {
    * key (web_research_deep's search key). A paid tool that sets neither keeps the PR-4a label "platform"; any other value refuses.
    */
   paidBy?: "tenant" | "platform";
+  /**
+   * ENT-06 e: a priced MCP connector tool. `refresh` reads what is left of the install's spend cap and makes it the estimate; a text
+   * means the call may not run. The executor asks right before it uses the estimate.
+   */
+  connector?: { installationId: string; refresh: () => Promise<string | null> };
 }
 
 export type AgentAutonomyLevel = "SUPERVISED" | "BALANCED" | "AUTONOMOUS";

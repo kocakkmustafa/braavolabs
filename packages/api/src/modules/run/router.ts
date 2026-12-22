@@ -39,6 +39,7 @@ import { assertTransitioned, resumeToRunning, AlreadyRunningError, revertRunAfte
 import { decideResume, toLegacyStatus, type JobState } from "./job-state";
 import { evaluateRetryBudget, retryLimit } from "./retry";
 import { stepAllowanceMicros } from "../pipeline/loop-budget";
+import { addRerunCost, admitStepRerun } from "../spend-cap/step-rerun";
 import { readRunCostSeed, startOfPassUsd } from "../pipeline/step-cost";
 import { toJobReceiptDto } from "./receipt";
 import { assignRunOwner, approveRunDelivery } from "./delivery";
@@ -1441,6 +1442,8 @@ runRouter.post("/steps/:id/rerun", async (req, res, next) => {
     if (!stepAllowanceMicros(step.run, budget, step.id, 0)) {
       throw new AppError(409, "Run budget exhausted; step rerun refused");
     }
+    // ENT-06 e (RUN_BUDGET_SOURCE): only the newest attempt, and only while the monthly limits have room.
+    await admitStepRerun(req.auth!.tenantId, step, budget.spentUsd);
 
     // Stale açık handoff yalnız rerun KABUL edildikten sonra iptal edilir (kimlik/kapı 409'ları durum yazmaz).
     if (relatedHandoff?.status === "OPEN") {
@@ -1498,6 +1501,7 @@ runRouter.post("/steps/:id/rerun", async (req, res, next) => {
     if (result.stepId === "" || result.lateCompleted || (budgetSource && result.status === "FAILED" && result.costUsd === 0)) {
       await undoReset();
     }
+    await addRerunCost(req.auth!.tenantId, step.runId, result);
 
     await prisma.activityLog.create({
       data: {

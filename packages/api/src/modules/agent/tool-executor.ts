@@ -393,6 +393,19 @@ function paidSpendDeps(): SpendDeps {
   return { db: prisma as unknown as SpendDeps["db"], tx: tenantTx as unknown as SpendDeps["tx"] };
 }
 
+type MonthOf = (tx: Prisma.TransactionClient, needMicros: number | null, reserve: boolean) => Promise<string | null>;
+
+/** ENT-06 e: the monthly limits of this run (spend-cap/run-budget.ts), or null while RUN_BUDGET_SOURCE is off. */
+async function monthCheck(tenantId: string, runId: string, spend: { committedMicros(): number }): Promise<MonthOf | null> {
+  if (process.env.RUN_BUDGET_SOURCE !== "true") return null;
+  const { checkMonth, monthCheckEnabled } = await import("../spend-cap/run-budget");
+  if (!monthCheckEnabled()) return null;
+  return async (tx, needMicros, reserve) => {
+    const verdict = await checkMonth(tx, { tenantId, runId, needMicros: needMicros ?? Number.NaN, committedMicros: Math.ceil(spend.committedMicros()), reserve });
+    return verdict.ok ? null : verdict.error;
+  };
+}
+
 /**
  * BRA-227 PR-3: close a paid call's record once the handler returned or threw. Append-only, best effort (the reserve row written
  * before the call already carries the money, and the charge is in the loop ledger): one result row, `cancelled_in_flight` when
@@ -1062,6 +1075,11 @@ export async function executeTool(
     // PR-3: for a paid tool the amount IS the tool's own estimate (shown on the card, bound into the action hash). An unusable
     // estimate leaves null here; the gates below refuse it.
     let paidEstimateMicros: number | null = null;
+    // ENT-06 e: a connector's estimate is what is left of its spend cap NOW, on a replay too.
+    if (paidTool && meta?.connector) {
+      const refused = await meta.connector.refresh().catch(() => "what is left of this connector's spend cap could not be read; the action was not run");
+      if (refused) return { output: null, status: "FAILED", durationMs: Date.now() - start, error: `Tool "${toolName}": ${refused}`, paidRefused: true };
+    }
     if (paidTool) {
       try {
         const rawEstimate = meta!.estimateCostUsd!(scopedInput);
@@ -1093,6 +1111,7 @@ export async function executeTool(
     // hashes differently, so an old approval cannot authorise it.
     let exactStamp: ApprovalStamp | undefined;
     let grantConsumed = false;
+    let monthOf: MonthOf | null = null;
     if (isExactActionApprovalEnabled()) {
       // BRA-227 PR-3 run-time gates (paid tools only), immediately before the grant is spent and before any card: (i) the run is
       // exactly RUNNING, (ii) estimate <= remaining budget, (iii) fewer than MAX_PAID_CALLS_PER_RUN paid calls so far. All
@@ -1133,9 +1152,9 @@ export async function executeTool(
         }
         paidByValue = payer;
         // PR-4b (B5): plan tier, sandbox subscription, provider key. Before any card AND before an approved call is replayed (a plan that
-        // dropped after the approval must not run it). Temporary refusal: no card, no grant spent. The four real tools only (paidExternalCall).
-        if (meta?.paidExternalCall) {
-          const rt = await checkPaidRuntimeGates(toolName, { tenantId: context.tenantId, companyId: context.companyId });
+        // dropped after the approval must not run it). Temporary refusal: no card, no grant spent. The four real tools (paidExternalCall) and priced connector tools.
+        if (meta?.paidExternalCall || meta?.connector) {
+          const rt = await checkPaidRuntimeGates(toolName, { tenantId: context.tenantId, companyId: context.companyId }, { ownCredential: !!meta.connector });
           if (!rt.ok) {
             logger.warn({ toolName, runId: context.runId, gate: rt.gate }, "Paid call refused by a run-time gate");
             return { output: null, status: "FAILED", durationMs: Date.now() - start, error: rt.error, paidRefused: true };
@@ -1151,9 +1170,18 @@ export async function executeTool(
           logger.warn({ toolName, runId: context.runId, gate: gates.gate }, "Paid call refused by a run-time gate");
           return { output: null, status: "FAILED", durationMs: Date.now() - start, error: `Tool "${toolName}": ${gates.error}`, paidRefused: true };
         }
+        // ENT-06 e: the monthly limits as they are now, so that no card asks for a call they refuse; the binding check is in the reservation.
+        monthOf = await monthCheck(context.tenantId, context.runId, context.spend);
+        if (monthOf) {
+          const month = await tenantTx(tx => monthOf!(tx, paidEstimateMicros, false)).catch(() => "the monthly spend could not be read; the action was not run");
+          if (month) {
+            logger.warn({ toolName, runId: context.runId }, "Paid call refused by a monthly limit");
+            return { output: null, status: "FAILED", durationMs: Date.now() - start, error: `Tool "${toolName}": ${month}`, paidRefused: true };
+          }
+        }
         // PR-4b (D-2): a full or unknown per-minute limit opens no card (the exact check stays in the reservation transaction)
         // (the four real tools only: they carry paidExternalCall; the exact check for every paid tool stays inside the reservation)
-        const minuteFull = meta?.paidExternalCall ? await paidMinutePreGate(paidSpendDeps(), { tenantId: context.tenantId, toolName, minuteLimit: resolvePaidMinuteLimit(PAID_CALLS_PER_MINUTE, toolName) }) : null;
+        const minuteFull = meta?.paidExternalCall || meta?.connector ? await paidMinutePreGate(paidSpendDeps(), { tenantId: context.tenantId, toolName, minuteLimit: resolvePaidMinuteLimit(PAID_CALLS_PER_MINUTE, toolName) }) : null;
         if (minuteFull) {
           return { output: null, status: "FAILED", durationMs: Date.now() - start, error: `Tool "${toolName}": ${minuteFull}`, paidRefused: true };
         }
@@ -1206,7 +1234,14 @@ export async function executeTool(
           // CAS on the database clock, spend row). Without a candidate grant there is nothing to open a transaction for.
           const candidate = await hasGrantCandidate(prisma, expectedGrant, context.replayApprovalId);
           if (candidate) {
+            const estimateMicros = paidEstimateMicros;
+            const month = monthOf;
+            const installationId = meta?.connector?.installationId;
+            const store = installationId ? await import("../marketplace/connector-spend-store") : null;
             const reserved = await reserveAndConsume(paidSpendDeps(), {
+              ...(month ? { month: tx => month(tx as never, estimateMicros, true) } : {}),
+              ...(store && installationId ? { installationId,
+                install: tx => store.installRefusal(tx as never, { tenantId: context.tenantId, installationId, estimateMicros }) } : {}),
               effectKey: paidEffect?.effectKey,
               tenantId: context.tenantId,
               runId: context.runId,

@@ -37,7 +37,7 @@ import {
   connectorCallCeilingUsd, connectorReportedCost, mcpSpendParityEnabled, pricedConnectorMeta, reportedConnectorCostUsd,
   ungovernedConnectorRefusal,
 } from "./connector-spend";
-import { addConnectorSpend, connectorSpentUsd, readConnectorSpend } from "./connector-spend-store";
+import { connectorSpentUsd, livePrice, readConnectorSpend, recordConnectorCost } from "./connector-spend-store";
 
 const TOOL_PREFIX = "mcp_";
 
@@ -86,13 +86,15 @@ export async function listConnectorToolsForTenant(tenantId: string): Promise<Too
   for (const install of installs) {
     const installationId = install.profile && install.profile !== "default" ? install.id : undefined;
     // ENT-06: a priced install's tools are governed paid tools (connector-spend.ts); flag off: unchanged.
-    const ceiling = parity ? connectorCallCeilingUsd(install) : null;
+    const spentUsd = parity ? connectorSpentUsd(spend, install.id) : 0;
+    const ceiling = parity ? connectorCallCeilingUsd(install, spentUsd) : null;
     // Where the governed paid path does not exist, a priced tool is not offered at all (no card for a call that cannot run).
     // Not offered either once the install's cap is reached (no card for a call the cap check would refuse after its estimate
     // was already reserved).
-    if (ceiling !== null && (ungovernedConnectorRefusal() || connectorSpentUsd(spend, install.id) >= Number(install.spendCapUsd))) continue;
+    if (ceiling !== null && (ungovernedConnectorRefusal() || ceiling <= 0)) continue;
     // An unpriced install that has already spent money (e.g. its auto-cap was cleared by a reinstall) stays off until it is priced.
-    if (parity && ceiling === null && connectorSpentUsd(spend, install.id) > 0) continue;
+    if (parity && ceiling === null && spentUsd > 0) continue;
+    const price = ceiling === null ? null : livePrice(tenantId, install.id, ceiling);
     const manifest = (install.cachedToolsManifest ?? []) as unknown as McpTool[];
     for (const tool of manifest) {
       // SEC-BRA-03b: out-of-scope tools are never shown to the agent
@@ -109,10 +111,10 @@ export async function listConnectorToolsForTenant(tenantId: string): Promise<Too
         description:
           `[${install.connector.name}${installationId ? " / " + install.profile : ""}] ${tool.description ?? ""}`.trim().slice(0, 1000),
         inputSchema: tool.inputSchema ?? { type: "object", properties: {} },
-        meta: ceiling === null ? riskMeta : pricedConnectorMeta(riskMeta, ceiling),
+        meta: price ? pricedConnectorMeta(riskMeta, price) : riskMeta,
         remote: { name: tool.name, description: tool.description, connectorSlug: install.connector.slug, connectorName: install.connector.name, declaredCapability: tool.capability },
         handler: async (args) => executeMcpTool(tenantId, install.connector.slug, tool.name, args, undefined, installationId,
-          parity ? { listedCeilingUsd: ceiling } : undefined),
+          parity ? { listedCeilingUsd: price && price.ceilingUsd } : undefined),
       });
     }
   }
@@ -155,15 +157,15 @@ export async function executeMcpTool(
   // ENT-06 (MCP_SPEND_PARITY): a priced call runs only on the governed paid path. Before the wire it reports a definite
   // failure, after it an unknown outcome, so the executor's spend record settles it like any other paid tool.
   const parity = mcpSpendParityEnabled();
-  const ceiling = parity ? connectorCallCeilingUsd(install) : null;
+  // Read only where a rule needs it.
+  const spentUsd = parity || install.spendCapUsd ? connectorSpentUsd(await readConnectorSpend(tenantId, [install.id]), install.id) : 0;
+  const ceiling = parity ? connectorCallCeilingUsd(install, spentUsd) : null;
   const priced = ceiling !== null;
   const refuse = (error: string) => (priced ? { status: "FAILED", error } : { error });
   if (parity && listed && listed.listedCeilingUsd !== ceiling) {
     // offered unpriced (nothing reserved) or at another amount: never dispatch on a stale price
     return { status: "FAILED", error: `Connector "${connectorSlug}" changed its price since this tool was offered; the action was not run` };
   }
-  // Read only where a rule needs it.
-  const spentUsd = parity || install.spendCapUsd ? connectorSpentUsd(await readConnectorSpend(tenantId, [install.id]), install.id) : 0;
   if (parity && !priced && spentUsd > 0) {
     return { error: `Connector "${connectorSlug}" has spent money without a spend cap. Set a cap on Settings → Marketplace.` };
   }
@@ -191,7 +193,7 @@ export async function executeMcpTool(
   const denied = checkConnectorCallAllowed(install, remoteToolName);
   if (denied) return refuse(denied);
   // Spend cap check.
-  if (install.spendCapUsd && spentUsd >= Number(install.spendCapUsd)) {
+  if (install.spendCapUsd && (spentUsd >= Number(install.spendCapUsd) || ceiling === 0)) {
     return refuse(`Connector "${connectorSlug}" has hit its per-tenant spend cap ($${install.spendCapUsd}). Raise the cap on Settings → Marketplace.`);
   }
   let creds: Record<string, string> = {};
@@ -228,7 +230,7 @@ export async function executeMcpTool(
     // accurate over time.
     const cost = reportedConnectorCostUsd(result.meta);
     if (cost > 0) {
-      await addConnectorSpend(tenantId, install.id, cost);
+      await recordConnectorCost(tenantId, install.id, cost);
       if (parity && !priced) await capUnpricedSpend(tenantId, install.id, connectorSlug, remoteToolName, cost);
     }
     const scrubbed = scrubSecrets(result, secrets) as typeof result;
@@ -276,9 +278,9 @@ async function capUnpricedSpend(
   try {
     const { getToolCallContext } = await import("../../lib/tool-call-context");
     const ctx = getToolCallContext();
-    // Unreadable: this call's own cost, never above the real total.
+    // Unreadable, or this call's cost could not be written: its own cost, never above the real total.
     const spentAfter = connectorSpentUsd(await readConnectorSpend(tenantId, [installId]).catch(() => new Map()), installId);
-    const cap = Number.isFinite(spentAfter) ? String(spentAfter) : costUsd.toFixed(2);
+    const cap = Number.isFinite(spentAfter) && spentAfter > costUsd ? String(spentAfter) : costUsd.toFixed(2);
     await tenantTx(async (tx) => {
       await tx.tenantConnector.updateMany({ where: { id: installId, tenantId, spendCapUsd: null }, data: { spendCapUsd: cap } });
       await tx.activityLog.create({

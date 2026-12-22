@@ -11,8 +11,9 @@
 //
 // Admissions of one tenant are serialized on its spend fence row, the lock the
 // spend store takes, and a live run's whole budget counts as used. So the
-// budgets handed out together never exceed the room of a limit. Runs without a
-// budget are not held back by them (run-budget.md, known gaps).
+// budgets handed out together never exceed the room of a limit. What happens
+// after the admission (runs without a budget, a lowered limit, a run that goes
+// on later) is caught by `checkMonth`, before each paid tool and each step.
 import type { Prisma } from "@prisma/client";
 import { AppError } from "../../middleware/error";
 import { clientUsage } from "../../lib/usage-report-store";
@@ -141,15 +142,22 @@ function paidUnknown(run: RunLedger, agentId: string | null): boolean {
  * least its whole budget: the larger of the two, never the sum. Pure.
  */
 export function runExposure(run: RunLedger, agentId: string | null): bigint {
+  const used = runUse(run, agentId);
+  return takesPart(run, agentId) && run.live && run.budget !== null ? max(run.budget, used) : used;
+}
+
+/** Budget and paid tools are not split per agent: they count in full for each agent of the run. */
+const takesPart = (run: RunLedger, agentId: string | null) =>
+  agentId === null || run.admitted === null || run.admitted.includes(agentId) || run.agents.has(agentId);
+
+/** The part of `runExposure` that is spent or held already, without the unused rest of a live budget. Pure. */
+export function runUse(run: RunLedger, agentId: string | null): bigint {
   const steps = [...run.steps.values()];
   const explained = steps.reduce((sum, s) => sum + (s.lost ? 0n : max(s.settled - s.total)), 0n);
   const rest = max(run.undated - explained);
   const own = steps.filter(s => agentId === null || s.agentId === agentId || s.agentId === "");
-  // Budget and paid tools are not split per agent: they count in full for each agent of the run.
-  const mine = agentId === null || run.admitted === null || run.admitted.includes(agentId) || run.agents.has(agentId);
-  const used = own.reduce((sum, s) => sum + max(s.cost, s.settled) + s.open, 0n)
-    + (agentId === null || mayInvolve(run, agentId) ? rest : 0n) + (mine ? run.paid : 0n);
-  return mine && run.live && run.budget !== null ? max(run.budget, used) : used;
+  return own.reduce((sum, s) => sum + max(s.cost, s.settled) + s.open, 0n)
+    + (agentId === null || mayInvolve(run, agentId) ? rest : 0n) + (takesPart(run, agentId) ? run.paid : 0n);
 }
 
 type StepDates = { status: string; createdAt: Date; startedAt: Date | null; completedAt: Date | null };
@@ -343,6 +351,28 @@ export async function admitRunBudget(tx: Tx, input: RunBudgetInput): Promise<Run
   const fence = await tx.spendFence.update({ where: { tenantId }, data: { targetRun: null, revision: { increment: 1 } } });
   const start = monthStart(fence.observedAt);
 
+  const { limits, acting, project } = await readLimits(tx, tenantId, companyId, pipeline);
+  // The source: a project limit covers the run; agent limits only when no acting agent is without one.
+  const limited = new Set(limits.filter(l => l.level === "agent").map(l => l.id));
+  const covered = project !== null || (acting.complete && acting.ids.every(id => limited.has(id)));
+  if (!covered) return null;
+  // The spend store stopped this tenant after an overrun: no paid tool budget either.
+  if (fence.halted) throw exhausted("tenant");
+  const rooms = await roomsOf(tx, { tenantId, companyId, projectId: pipeline.id }, limits, start, runExposure);
+  for (const { level, room } of rooms) if (room <= 0n) throw exhausted(level); // limit 0 = paid calls OFF
+  let micros = rooms.reduce((low, r) => (r.room < low ? r.room : low), MAX_RUN_BUDGET_MICROS);
+  const job = input.jobBudget?.maxUsd;
+  if (job !== undefined) {
+    const cap = BigInt(Math.floor(Number((job * 1_000_000).toPrecision(15))));
+    if (cap < micros) micros = cap;
+  }
+  return { micros, agentIds: acting.ids, limits: rooms };
+}
+
+type Limit = { level: Level; id: string; limit: bigint };
+
+/** The monthly limits that count for this pipeline's steps, and for `moreAgents`. One that cannot be read or proven throws. */
+async function readLimits(tx: Tx, tenantId: string, companyId: string, pipeline: { id: string; steps: unknown }, moreAgents: readonly string[] = []) {
   const tenant = await tx.tenant.findUnique({ where: { id: tenantId }, select: { monthlyBudgetUsd: true } });
   const company = await tx.company.findFirst({ where: { id: companyId, tenantId }, select: { config: true, agents: { select: { id: true, name: true, role: true } } } });
   if (!tenant || !company) throw unreadable("scope_missing");
@@ -350,31 +380,33 @@ export async function admitRunBudget(tx: Tx, input: RunBudgetInput): Promise<Run
   if (!authorized) throw unreadable("project_limit");
   const acting = actingAgents(pipeline.steps, company.agents);
   const agentLimits = new Map<string, bigint>();
-  for (const agentId of acting.ids) {
+  for (const agentId of new Set([...acting.ids, ...moreAgents])) {
     const limit = await authorizedAgentLimit(tx, { tenantId, agentId });
     if (limit === false) throw unreadable("agent_limit");
     if (limit !== null) agentLimits.set(agentId, limit);
   }
-  // The source: a project limit covers the run; agent limits only when no acting agent is without one.
-  const covered = authorized.project !== null ||
-    (acting.complete && acting.ids.every(id => agentLimits.has(id)));
-  if (!covered) return null;
-  // The spend store stopped this tenant after an overrun: no paid tool budget either.
-  if (fence.halted) throw exhausted("tenant");
-
   const tenantLimit = decimalMicros(tenant.monthlyBudgetUsd);
   const rawCompany = (company.config as Record<string, unknown> | null)?.monthlyBudgetUsd;
   const parsedCompany = rawCompany == null ? null : validateBudgetInput(rawCompany);
   if (tenantLimit === false || (parsedCompany && !parsedCompany.ok)) throw unreadable("limit_malformed");
 
-  const limits: { level: Level; id: string; limit: bigint }[] = [];
+  const limits: Limit[] = [];
   if (tenantLimit !== null) limits.push({ level: "tenant", id: tenantId, limit: tenantLimit });
   if (parsedCompany?.ok) limits.push({ level: "company", id: companyId, limit: budgetMicros(parsedCompany.value) });
   if (authorized.project !== null) limits.push({ level: "project", id: pipeline.id, limit: authorized.project });
   for (const [id, limit] of agentLimits) limits.push({ level: "agent", id, limit });
 
-  const scope = tenantLimit !== null ? {}
-    : parsedCompany || agentLimits.size > 0 ? { companyId } : { companyId, projectId: pipeline.id };
+  return { limits, acting, project: authorized.project };
+}
+
+/** What is left of each limit this month; `money` says how one run counts. Anything unreadable throws. */
+async function roomsOf(
+  tx: Tx, at: { tenantId: string; companyId: string; projectId: string }, limits: readonly Limit[], start: Date,
+  money: (run: RunLedger, agentId: string | null) => bigint,
+): Promise<RunBudget["limits"]> {
+  const { tenantId, companyId, projectId } = at;
+  const has = (level: Level) => limits.some(l => l.level === level);
+  const scope = has("tenant") ? {} : has("company") || has("agent") ? { companyId } : { companyId, projectId };
   const ledger = await readLedger(tx, tenantId, scope, start);
   const rooms: RunBudget["limits"] = [];
   for (const { level, id, limit } of limits) {
@@ -386,19 +418,74 @@ export async function admitRunBudget(tx: Tx, input: RunBudgetInput): Promise<Run
     }
     if (runs.some(r => paidUnknown(r, level === "agent" ? id : null))) throw unreadable("spend_malformed");
     // Calls the customer's own executors reported; one of unknown cost cannot be measured (MAL-01 b).
-    const client = await clientUsage(tx, tenantId, { companyId, projectId: pipeline.id, agentId: level === "agent" ? id : "", runId: "" }, start);
+    const client = await clientUsage(tx, tenantId, { companyId, projectId, agentId: level === "agent" ? id : "", runId: "" }, start);
     if (client.unknownCostCalls > 0) throw unreadable("client_cost_unknown");
-    const room = limit - client[level] - runs.reduce((sum, r) => sum + runExposure(r, level === "agent" ? id : null), 0n);
-    if (room <= 0n) throw exhausted(level); // limit 0 = paid calls OFF
+    const room = limit - client[level] - runs.reduce((sum, r) => sum + money(r, level === "agent" ? id : null), 0n);
     rooms.push({ level, id, room });
+    if (room <= 0n) break; // used up: the caller stops here, the limits after it are not read
   }
-  let micros = rooms.reduce((low, r) => (r.room < low ? r.room : low), MAX_RUN_BUDGET_MICROS);
-  const job = input.jobBudget?.maxUsd;
-  if (job !== undefined) {
-    const cap = BigInt(Math.floor(Number((job * 1_000_000).toPrecision(15))));
-    if (cap < micros) micros = cap;
+  return rooms;
+}
+
+export type MonthVerdict = { ok: true } | { ok: false; level: Level | null; error: string };
+
+/**
+ * ENT-06 e: the monthly limits of a run that is already going, read again NOW. `needMicros` is what the caller wants to spend (a paid
+ * tool's estimate; 0 = "may it go on at all"). Every run counts with what it has spent, not with its unused budget: each one asks
+ * again before it spends, so nothing has to be kept free. So runs without a budget, a lowered limit, a changed plan and a finished
+ * run that goes on again are all covered here.
+ *
+ * `reserve`: the caller writes its spend row in this same transaction. The tenant's fence is then taken first, as in the admission
+ * and the spend store, so two reservations never use the same room. Without it this is only a look ahead.
+ * No limit = nothing to check. Anything unreadable refuses. A database error is thrown: the caller refuses then.
+ */
+export async function checkMonth(tx: Tx, a: {
+  tenantId: string; runId: string; needMicros: number;
+  /** What this run has spent on models so far, all steps, also what no row shows yet. */
+  committedMicros: number; reserve: boolean;
+}): Promise<MonthVerdict> {
+  const { tenantId, runId } = a;
+  const refuse = (level: Level | null, error: string): MonthVerdict => ({ ok: false, level, error });
+  const unread = "the monthly spend could not be read; the action was not run";
+  if (![a.needMicros, a.committedMicros].every(v => Number.isSafeInteger(v) && v >= 0)) return refuse(null, unread);
+  try {
+    let fence: { halted: boolean; observedAt: Date } | null = null;
+    if (a.reserve) {
+      await tx.spendFence.createMany({ data: [{ tenantId }], skipDuplicates: true });
+      fence = await tx.spendFence.update({ where: { tenantId }, data: { targetRun: null, revision: { increment: 1 } } });
+    }
+    const run = await tx.run.findFirst({
+      where: { id: runId, pipeline: { company: { tenantId } } },
+      select: { costUsd: true, steps: { select: { agentId: true, costUsd: true } },
+        pipeline: { select: { id: true, companyId: true, steps: true, managerAgentId: true } } },
+    });
+    if (!run) return refuse(null, unread);
+    const { pipeline } = run;
+    const agents = [...run.steps.map(s => s.agentId), pipeline.managerAgentId].filter((id): id is string => !!id);
+    const { limits } = await readLimits(tx, tenantId, pipeline.companyId, pipeline, agents);
+    if (limits.length === 0) return { ok: true };
+    if (a.needMicros > 0) {
+      fence ??= await tx.spendFence.findUnique({ where: { tenantId } });
+      if (fence?.halted) return refuse("tenant", "spending is stopped for this account after an overrun; the action was not run");
+    }
+    // Turns of the running step whose cost no row has yet.
+    const stored = max(cost(run.costUsd), run.steps.reduce((sum, s) => sum + cost(s.costUsd), 0n));
+    const need = BigInt(a.needMicros) + max(BigInt(a.committedMicros) - stored);
+    const start = monthStart(a.reserve ? fence!.observedAt : new Date());
+    const rooms = await roomsOf(tx, { tenantId, companyId: pipeline.companyId, projectId: pipeline.id }, limits, start, runUse);
+    // Used up refuses also a caller that asks for nothing: a limit of 0 is OFF.
+    const full = rooms.find(r => r.room <= 0n || need > r.room);
+    if (!full) return { ok: true };
+    return refuse(full.level, `the monthly spend limit of the ${full.level === "tenant" ? "account" : full.level} does not cover it; the action was not run`);
+  } catch (err) {
+    if (err instanceof AppError) return refuse(null, unread);
+    throw err;
   }
-  return { micros, agentIds: acting.ids, limits: rooms };
+}
+
+/** Is the monthly re-read on? The provider spend cap already checks every model call against these limits, and refuses paid tools. */
+export function monthCheckEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.RUN_BUDGET_SOURCE === "true" && env.PROVIDER_SPEND_CAP !== "true";
 }
 
 /** Exact NUMERIC(10,6) text. */
