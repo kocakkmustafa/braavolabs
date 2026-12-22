@@ -54,6 +54,7 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("Connector profiles",
       expect((await request("install", named)).status).toBe(409);
       const list = await (await request("installed")).json();
       expect(list).toHaveLength(2);
+      expect(list.map((row: { spendUsd: unknown }) => row.spendUsd)).toEqual(["0", "0"]);
       expect(JSON.stringify(list)).not.toMatch(/Credentials|work-only|legacy-only/);
       const previous = { profile: "default", installationId: (await legacy.json()).id, accountRevision: "legacy" };
       expect((await request("install", { credentials: { apiKey: "replacement" } })).status).toBe(200);

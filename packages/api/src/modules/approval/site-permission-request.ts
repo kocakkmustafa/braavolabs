@@ -24,7 +24,7 @@ import { takePairingHandle } from "../device-pairing/handle";
 import { executionAnchorPrefix } from "../run/anchor-run";
 import { buildApprovalStamp, computeActionHash } from "./exact-action";
 import { grantClockIn } from "./grant-clock";
-import { isPermissionQuestion } from "./open-gate";
+import { endQuestions, isPermissionQuestion } from "./open-gate";
 import { applyPhonePermission, phonePermissionEnabled, requestPhonePermission } from "./phone-permission";
 import {
   PERMISSION_QUESTION, claimPermission, currentPolicyRevision, observePermissionRole, permissionAction,
@@ -62,7 +62,8 @@ export const permissionRequest = z.strictObject({
   }).optional(),
 }).refine(b => (b.surface === "phone") === (b.phone !== undefined) && !(b.surface === "phone" && b.duration === "always"));
 
-const question = z.object({ authority: permissionAuthority, choice: permissionChoice, phoneApprovalId: id.optional() });
+// anchorRunId: the run the phone's copy waits on, known before the phone is asked.
+const question = z.object({ authority: permissionAuthority, choice: permissionChoice, anchorRunId: id.optional(), phoneApprovalId: id.optional() });
 
 /** The stored question, "invalid" when the key is there but unreadable, null for every other approval. */
 export function permissionQuestion(approval: { type: string; metadata: unknown }): z.infer<typeof question> | "invalid" | null {
@@ -89,6 +90,8 @@ export async function askSitePermission(req: Request, actor: Actor, input: z.inf
   }
   const { tenantId, userId } = actor;
   const { runId, companyId, agentId } = context;
+  // The separate waiting run the phone grant needs (never the executing run).
+  const anchor = phone ? executionAnchorPrefix + randomUUID() : undefined;
   const asked = await tenantTx(async tx => {
     // Two questions of one person for one run come one after the other, so the later one sees the earlier.
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('site-question'), hashtext(${`${tenantId}:${userId}:${runId}`}))`;
@@ -113,15 +116,18 @@ export async function askSitePermission(req: Request, actor: Actor, input: z.inf
     // One open question per person and run: a new one replaces it, so a client that
     // was restarted and lost its question can ask again.
     const replaced = await tx.approval.findMany({ where: open, select: { id: true, type: true, metadata: true } });
-    if (replaced.length) await tx.approval.updateMany({ where: { tenantId, runId, id: { in: replaced.map(q => q.id) }, status: "PENDING" },
-      data: { status: "REJECTED", decidedAt: now } });
+    for (const old of replaced) {
+      const closed = await tx.approval.updateMany({ where: { id: old.id, tenantId, runId, status: "PENDING" },
+        data: { status: "REJECTED", decidedAt: now } });
+      if (closed.count === 1) await logClosed(tx, actor, userId, old.id, runId, "system:replaced");
+    }
     const ttl = phone ? PHONE_QUESTION_TTL_MS : QUESTION_TTL_MS;
     const choice = permissionChoice.parse({ duration, surface, expiresAt: now.getTime() + (duration === "once" ? ttl : LASTS_MS[duration]),
       actionHash: computeActionHash({ tenantId, runId, type: "browser.read", toolName: "browser.read", input: { origin }, amountUsd: null }) });
     const stamp = buildApprovalStamp(permissionAction(authority, choice), now, ttl);
     const row = await tx.approval.create({ data: { ...stamp, runId, type: "INPUT", status: "PENDING",
       description: "Site permission", createdAt: now,
-      metadata: { toolName: "browser.read", [PERMISSION_QUESTION]: { authority, choice } } },
+      metadata: { toolName: "browser.read", [PERMISSION_QUESTION]: { authority, choice, ...(anchor ? { anchorRunId: anchor } : {}) } } },
     select: { id: true, createdAt: true } });
     const run = await tx.run.findFirst({ where: { id: runId, tenantId }, select: { pipelineId: true } });
     await tx.activityLog.create({ select: { id: true }, data: { tenantId, actor: userId, action: "site_permission.request",
@@ -131,12 +137,10 @@ export async function askSitePermission(req: Request, actor: Actor, input: z.inf
   });
   if (!asked) return null;
   const { row, authority, choice, stamp, pipelineId, replaced } = asked;
-  for (const old of replaced.map(permissionQuestion)) if (old && old !== "invalid") await withdrawPhoneQuestion(old);
+  await endQuestions(tenantId, replaced);
   const out = { decisionId: row.id, actionHash: stamp.actionHash, expiresAt: stamp.expiresAt.getTime() };
-  if (!phone) return out;
+  if (!phone || !anchor) return out;
 
-  // The separate waiting run the phone grant needs (never the executing run).
-  const anchor = executionAnchorPrefix + randomUUID();
   let phoneApprovalId: string | null = null;
   try {
     await tenantTx(async tx => tx.run.create({ select: { id: true }, data: { id: anchor, tenantId, workspaceId: companyId, pipelineId,
@@ -151,7 +155,7 @@ export async function askSitePermission(req: Request, actor: Actor, input: z.inf
       // Replaced or stopped while it was being sent: withdrawn below. The phone may have allowed it already.
       const kept = await tenantTx(tx => tx.approval.updateMany({ where: { id: row.id, tenantId, runId,
         status: { in: ["PENDING", "APPROVED"] } }, data: { metadata: {
-        toolName: "browser.read", [PERMISSION_QUESTION]: { authority, choice, phoneApprovalId } } } }));
+        toolName: "browser.read", [PERMISSION_QUESTION]: { authority, choice, anchorRunId: anchor, phoneApprovalId } } } }));
       if (kept.count === 1) return { ...out, phoneApprovalId };
     }
   } catch (err) {
@@ -159,13 +163,24 @@ export async function askSitePermission(req: Request, actor: Actor, input: z.inf
     // Sent, but the link was not kept: the phone can still decide it.
     if (phoneApprovalId) return { ...out, phoneApprovalId };
   }
-  // Nobody was asked: close the question again.
-  await tenantTx(async tx => tx.approval.updateMany({ where: { id: row.id, tenantId, runId, status: "PENDING" },
-    data: { status: "REJECTED", decidedAt: await grantClockIn(tx),
-      metadata: { toolName: "browser.read", closedBy: "system:not-sent" } } }));
-  await closeAnchor(actor, anchor);
+  // Nobody was asked: close the question again. It stays marked as a question, so it never counts as a refused gate.
+  try {
+    await tenantTx(async tx => {
+      const closed = await tx.approval.updateMany({ where: { id: row.id, tenantId, runId, status: "PENDING" },
+        data: { status: "REJECTED", decidedAt: await grantClockIn(tx), metadata: { toolName: "browser.read",
+          closedBy: "system:not-sent", [PERMISSION_QUESTION]: { authority, choice, anchorRunId: anchor } } } });
+      if (closed.count === 1) await logClosed(tx, actor, "system", row.id, runId, "system:not-sent");
+    });
+  } finally {
+    await closeAnchor(actor, anchor);
+  }
   return null;
 }
+
+/** A question closed without an answer. Like the question itself not shown in the team's activity list; no site in it. */
+const logClosed = (tx: Tx, { tenantId }: Actor, by: string, decisionId: string, runId: string, closedBy: string) =>
+  tx.activityLog.create({ select: { id: true }, data: { tenantId, actor: by, action: "site_permission.closed",
+    resource: "scoped_permission", resourceId: decisionId, details: { runId, closedBy } } });
 
 async function closeAnchor(actor: Actor, runId: string) {
   const { closeGrantAnchor } = await import("../run/execution-grant-request");
@@ -174,15 +189,13 @@ async function closeAnchor(actor: Actor, runId: string) {
 }
 
 /**
- * The question is over (answered elsewhere, replaced or lapsed): close the run its
- * phone grant waits on. The phone cannot sign it any more, and the pipeline's
- * scheduled ticks are not held by it. Never throws.
+ * The question is over (answered elsewhere, stopped, replaced or lapsed): close the
+ * run its phone grant waits on. The phone cannot sign it any more, and the pipeline's
+ * scheduled ticks are not held by it. When nobody is left to end the question, the
+ * run is closed at its deadline (closeLapsedAnchors). Never throws.
  */
-export async function withdrawPhoneQuestion({ authority: { tenantId, userId }, phoneApprovalId }: z.infer<typeof question>) {
-  if (!phoneApprovalId) return;
-  const signed = await tenantTx(tx => tx.approval.findFirst({ where: { id: phoneApprovalId, tenantId }, select: { runId: true } }))
-    .catch(() => null);
-  if (signed) await closeAnchor({ tenantId, userId }, signed.runId);
+export async function withdrawPhoneQuestion({ authority: { tenantId, userId }, anchorRunId }: z.infer<typeof question>) {
+  if (anchorRunId) await closeAnchor({ tenantId, userId }, anchorRunId);
 }
 
 /**

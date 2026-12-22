@@ -46,7 +46,8 @@
     "riskReason.failures": "Art arda başarısız adım sayısı: {count}.",
     "riskReason.spam": "Yanıtsız ileti sayısı: {count} · Alıcı: {target}",
     "riskReason.brand": "İçerik bir marka güvenliği kalıbıyla eşleşti: {pattern}",
-    "riskReason.manual": "Bu çalıştırma için bir yönetişim durdurma kaydı bulundu."
+    "riskReason.manual": "Bu çalıştırma için bir yönetişim durdurma kaydı bulundu.",
+    "riskReason.month": "Aylık harcama sınırı bu çalıştırma için yer bırakmıyor."
   },
   "en": {
     "common.tagline": "Braavolabs — a workspace for models and agents.",
@@ -95,7 +96,8 @@
     "riskReason.failures": "Consecutive step failures: {count}.",
     "riskReason.spam": "Unanswered outreach messages: {count} · Recipient: {target}",
     "riskReason.brand": "Content matched a brand safety pattern: {pattern}",
-    "riskReason.manual": "A governance stop record was found for this run."
+    "riskReason.manual": "A governance stop record was found for this run.",
+    "riskReason.month": "The monthly spend limit leaves no room for this run."
   },
   "es-419": {
     "common.tagline": "Braavolabs — un espacio de trabajo para modelos y agentes.",
@@ -144,7 +146,8 @@
     "riskReason.failures": "Fallos de pasos consecutivos: {count}.",
     "riskReason.spam": "Mensajes de contacto sin respuesta: {count} · Destinatario: {target}",
     "riskReason.brand": "El contenido coincidió con un patrón de seguridad de marca: {pattern}",
-    "riskReason.manual": "Se encontró un registro de detención de gobernanza para esta ejecución."
+    "riskReason.manual": "Se encontró un registro de detención de gobernanza para esta ejecución.",
+    "riskReason.month": "El límite de gasto mensual no deja margen para esta ejecución."
   },
   "pt-BR": {
     "common.tagline": "Braavolabs — um espaço de trabalho para modelos e agentes.",
@@ -193,7 +196,8 @@
     "riskReason.failures": "Falhas consecutivas de etapas: {count}.",
     "riskReason.spam": "Mensagens de contato sem resposta: {count} · Destinatário: {target}",
     "riskReason.brand": "O conteúdo correspondeu a um padrão de segurança de marca: {pattern}",
-    "riskReason.manual": "Foi encontrado um registro de parada de governança para esta execução."
+    "riskReason.manual": "Foi encontrado um registro de parada de governança para esta execução.",
+    "riskReason.month": "O limite de gastos mensal não deixa margem para esta execução."
   },
   "de": {
     "common.tagline": "Braavolabs — ein Arbeitsbereich für Modelle und Agenten.",
@@ -242,7 +246,8 @@
     "riskReason.failures": "Aufeinanderfolgende fehlgeschlagene Schritte: {count}.",
     "riskReason.spam": "Unbeantwortete Kontaktnachrichten: {count} · Empfänger: {target}",
     "riskReason.brand": "Der Inhalt entspricht einem Markensicherheitsmuster: {pattern}",
-    "riskReason.manual": "Für diesen Lauf wurde ein Governance-Stoppdatensatz gefunden."
+    "riskReason.manual": "Für diesen Lauf wurde ein Governance-Stoppdatensatz gefunden.",
+    "riskReason.month": "Das monatliche Ausgabenlimit lässt keinen Spielraum für diesen Lauf."
   },
   "fr": {
     "common.tagline": "Braavolabs — un espace de travail pour les modèles et les agents.",
@@ -291,7 +296,8 @@
     "riskReason.failures": "Échecs consécutifs d'étapes : {count}.",
     "riskReason.spam": "Messages de prise de contact sans réponse : {count} · Destinataire : {target}",
     "riskReason.brand": "Le contenu correspond à un motif de sécurité de marque : {pattern}",
-    "riskReason.manual": "Un enregistrement d'arrêt de gouvernance a été trouvé pour cette exécution."
+    "riskReason.manual": "Un enregistrement d'arrêt de gouvernance a été trouvé pour cette exécution.",
+    "riskReason.month": "La limite de dépenses mensuelle ne laisse plus de marge pour cette exécution."
   },
   "ja": {
     "common.tagline": "Braavolabs — モデルとエージェントのためのワークスペース。",
@@ -340,7 +346,8 @@
     "riskReason.failures": "連続して失敗した手順の数：{count}。",
     "riskReason.spam": "未回答の対外連絡メッセージ数：{count} · 宛先：{target}",
     "riskReason.brand": "コンテンツがブランド安全性のパターンに一致しました：{pattern}",
-    "riskReason.manual": "この実行のガバナンス停止レコードが見つかりました。"
+    "riskReason.manual": "この実行のガバナンス停止レコードが見つかりました。",
+    "riskReason.month": "月間支出上限に、この実行のための余裕がありません。"
   },
   "ar": {
     "common.tagline": "Braavolabs — مساحة عمل للنماذج والوكلاء.",
@@ -389,7 +396,8 @@
     "riskReason.failures": "إخفاقات الخطوات المتتالية: {count}.",
     "riskReason.spam": "رسائل تواصل بلا رد: {count} · المستلم: {target}",
     "riskReason.brand": "طابق المحتوى نمطًا لسلامة العلامة التجارية: {pattern}",
-    "riskReason.manual": "عُثر على سجلّ إيقاف حوكمة لهذه العملية."
+    "riskReason.manual": "عُثر على سجلّ إيقاف حوكمة لهذه العملية.",
+    "riskReason.month": "لا يترك حدّ الإنفاق الشهري مجالًا لهذه العملية."
   },
   "it": {
     "common.tagline": "Braavolabs — uno spazio di lavoro per modelli e agenti.",
@@ -438,7 +446,8 @@
     "riskReason.failures": "Passaggi falliti consecutivi: {count}.",
     "riskReason.spam": "Messaggi di contatto senza risposta: {count} · Destinatario: {target}",
     "riskReason.brand": "Il contenuto corrisponde a uno schema di sicurezza del marchio: {pattern}",
-    "riskReason.manual": "È stato trovato un record di arresto della governance per questa esecuzione."
+    "riskReason.manual": "È stato trovato un record di arresto della governance per questa esecuzione.",
+    "riskReason.month": "Il limite di spesa mensile non lascia margine per questa esecuzione."
   },
   "ko": {
     "common.tagline": "Braavolabs — 모델과 에이전트를 위한 워크스페이스.",
@@ -487,7 +496,8 @@
     "riskReason.failures": "연속으로 실패한 단계 수: {count}.",
     "riskReason.spam": "응답 없는 연락 메시지 수: {count} · 수신자: {target}",
     "riskReason.brand": "콘텐츠가 브랜드 안전 패턴과 일치했습니다: {pattern}",
-    "riskReason.manual": "이 실행에 대한 거버넌스 중지 기록이 발견되었습니다."
+    "riskReason.manual": "이 실행에 대한 거버넌스 중지 기록이 발견되었습니다.",
+    "riskReason.month": "월간 지출 한도에 이 실행을 위한 여유가 없습니다."
   },
   "id": {
     "common.tagline": "Braavolabs — ruang kerja untuk model dan agen.",
@@ -536,7 +546,8 @@
     "riskReason.failures": "Kegagalan langkah berturut-turut: {count}.",
     "riskReason.spam": "Pesan penjangkauan tanpa balasan: {count} · Penerima: {target}",
     "riskReason.brand": "Konten cocok dengan pola keamanan merek: {pattern}",
-    "riskReason.manual": "Catatan penghentian tata kelola ditemukan untuk proses ini."
+    "riskReason.manual": "Catatan penghentian tata kelola ditemukan untuk proses ini.",
+    "riskReason.month": "Batas pengeluaran bulanan tidak menyisakan ruang untuk proses ini."
   },
   "pl": {
     "common.tagline": "Braavolabs — obszar roboczy dla modeli i agentów.",
@@ -585,7 +596,8 @@
     "riskReason.failures": "Kolejne nieudane kroki: {count}.",
     "riskReason.spam": "Wiadomości kontaktowe bez odpowiedzi: {count} · Odbiorca: {target}",
     "riskReason.brand": "Treść pasuje do wzorca bezpieczeństwa marki: {pattern}",
-    "riskReason.manual": "Dla tego uruchomienia znaleziono zapis zatrzymania przez mechanizm nadzoru."
+    "riskReason.manual": "Dla tego uruchomienia znaleziono zapis zatrzymania przez mechanizm nadzoru.",
+    "riskReason.month": "Miesięczny limit wydatków nie pozostawia miejsca na to uruchomienie."
   },
   "hi": {
     "common.tagline": "Braavolabs — मॉडल और एजेंट के लिए वर्कस्पेस।",
@@ -634,7 +646,8 @@
     "riskReason.failures": "लगातार असफल चरण: {count}।",
     "riskReason.spam": "बिना जवाब वाले संपर्क संदेश: {count} · प्राप्तकर्ता: {target}",
     "riskReason.brand": "कॉन्टेंट ब्रांड सुरक्षा पैटर्न से मेल खाता है: {pattern}",
-    "riskReason.manual": "इस रन के लिए गवर्नेंस रोकने का रिकॉर्ड मिला है।"
+    "riskReason.manual": "इस रन के लिए गवर्नेंस रोकने का रिकॉर्ड मिला है।",
+    "riskReason.month": "मासिक खर्च सीमा में इस रन के लिए जगह नहीं बची है।"
   },
   "zh-Hans": {
     "common.tagline": "Braavolabs — 面向模型和智能体的工作区。",
@@ -683,6 +696,7 @@
     "riskReason.failures": "连续失败的步骤数：{count}。",
     "riskReason.spam": "未获回复的联系消息数：{count} · 收件人：{target}",
     "riskReason.brand": "内容匹配了品牌安全模式：{pattern}",
-    "riskReason.manual": "找到了此运行的治理停止记录。"
+    "riskReason.manual": "找到了此运行的治理停止记录。",
+    "riskReason.month": "每月支出上限已没有余额供此次运行使用。"
   }
 }

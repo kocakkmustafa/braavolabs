@@ -11,12 +11,12 @@ import type { Router } from "express";
 vi.mock("../../../lib/logger", () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 
 const m = vi.hoisted(() => ({
-  seedCost: vi.fn(), stepFindUnique: vi.fn(), stepUpdate: vi.fn(), handoffFindFirst: vi.fn(), activityCreate: vi.fn(),
+  seedCost: vi.fn(), stepFindUnique: vi.fn(), stepUpdateMany: vi.fn(), handoffFindFirst: vi.fn(), activityCreate: vi.fn(),
   executeStep: vi.fn(), runFindFirst: vi.fn(), userFindFirst: vi.fn(), memberFindFirst: vi.fn(),
 }));
 vi.mock("../../../lib/db", () => ({
   prisma: {
-    runStep: { findUnique: (...a: unknown[]) => m.stepFindUnique(...a), update: (...a: unknown[]) => m.stepUpdate(...a) },
+    runStep: { findUnique: (...a: unknown[]) => m.stepFindUnique(...a), findFirst: async () => null, updateMany: (...a: unknown[]) => m.stepUpdateMany(...a) },
     handoffLedger: { findFirst: (...a: unknown[]) => m.handoffFindFirst(...a) },
     activityLog: { create: (...a: unknown[]) => m.activityCreate(...a) },
     run: { findFirst: (...a: unknown[]) => m.runFindFirst(...a) },
@@ -75,7 +75,7 @@ beforeEach(() => {
   });
   m.seedCost.mockResolvedValue({ totalUsd: 0, counted: new Map() });
   m.handoffFindFirst.mockResolvedValue(null);
-  m.stepUpdate.mockResolvedValue({});
+  m.stepUpdateMany.mockResolvedValue({ count: 1 });
   m.activityCreate.mockResolvedValue({});
   m.executeStep.mockImplementation(dispatchTwice);
   m.runFindFirst.mockImplementation(async (q: any) => q.where.ownerUserId === undefined || q.where.ownerUserId === "owner"

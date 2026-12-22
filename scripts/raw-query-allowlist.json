@@ -1,5 +1,11 @@
 [
   {
+    "file": "packages/api/src/modules/spend-cap/alert-delivery.ts",
+    "kind": "queryRaw",
+    "count": 2,
+    "reason": "AJS-03 push delivery transaction (tenantTx) only. Hold the recipient's user, membership and preference rows FOR SHARE SKIP LOCKED through the bounded push. Bound tenant, company and user only."
+  },
+  {
     "file": "packages/api/src/modules/telegram/gate-store.ts",
     "kind": "queryRaw",
     "count": 2,
@@ -244,6 +250,12 @@
     "kind": "queryRaw",
     "count": 1,
     "reason": "Restricted tenant-bound pairing executor. Parameterized once-only execution grant consume (definer) rechecks the exact signed review, live assignment, connection and unsettled effect under lock before commit."
+  },
+  {
+    "file": "packages/api/src/modules/run/effect-input.ts",
+    "kind": "queryRaw",
+    "count": 3,
+    "reason": "BIL-02 click review check. First: FOR UPDATE on the one click approval row, only inside the consuming pairing transaction, so a revoke or a second effect under it waits. Second: the signed review text in the tenant-bound pairing executor transaction (review_json is granted to the pairing role only), with the database clock. Third: the effects whose step names that approval, a JSONB filter over a three-table join, inside tenantTx (scoped). None writes; all name the tenant and bind every value."
   },
   {
     "file": "packages/api/src/modules/agent/version-control.ts",

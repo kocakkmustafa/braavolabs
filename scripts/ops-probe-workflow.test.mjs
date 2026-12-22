@@ -541,7 +541,7 @@ const NEW_BAD_FORMS = [
 ];
 test("BRA-554 forbidden write forms: every remote body and the whole workflow are clean today, and each new write form injected into each of them is caught", () => {
   const bodies = remoteBodies();
-  assert.deepEqual(bodies.map(([tag]) => tag), ["REMOTE", "REMOTE_ENV", "REMOTE_RLS", "REMOTE_CENSUS", "REMOTE_MEMPEAKS", "REMOTE_REVERIFY", "REMOTE_PREDEPLOY", "REMOTE_BACKUP"]);
+  assert.deepEqual(bodies.map(([tag]) => tag), ["REMOTE", "REMOTE_ENV", "REMOTE_RLS", "REMOTE_CENSUS", "REMOTE_MEMPEAKS", "REMOTE_REVERIFY", "REMOTE_PREDEPLOY", "REMOTE_LOOK", "REMOTE_BACKUP"]);
   assertNoWriteForms(workflow, "whole workflow");
   for (const [tag, body] of bodies) {
     assertNoWriteForms(body, tag);
@@ -609,9 +609,10 @@ test("probe workflow stays read-only: no write/restart/deploy commands, set +x, 
   // BRA-349: `docker compose` appears exactly once, as the pre-deploy backup command run by predeploy-preflight (exec of pg_dump, output counted, never stored)
   assert.equal((workflow.match(/docker[\s-]+compose/g) ?? []).length, 1);
   assert.match(workflow, /docker compose -p env --env-file "\$app_root\/app\/\.env" -f "\$app_root\/app\/ENV\/compose\.prod\.yaml" exec -T postgres timeout 600 pg_dump --no-owner --no-acl -U aicos -d aicos_prod <\/dev\/null 2>\/dev\/null \| gzip -c 2>\/dev\/null \| wc -c/);
-  // docker exec appears exactly five times: BRA-159 rls psql, BRA-162 backup-health backup container (ls/stat/gzip -t), off-site checks and read-only psql,
-  // and BRA-244 census (one read-only psql entry point, pgq, used by its six groups).
-  assert.equal((workflow.match(/docker\s+exec/g) ?? []).length, 5);
+  // docker exec appears exactly seven times: BRA-159 rls psql, BRA-162 backup-health backup container (ls/stat/gzip -t), off-site checks and read-only psql,
+  // BRA-244 census (one read-only psql entry point, pgq, used by its six groups), and deploy-look (one read-only psql entry point, look_db,
+  // and one ls/stat of the newest dump in the backup container; both are pinned in scripts/probe-deploy-look-realpg.test.mjs).
+  assert.equal((workflow.match(/docker\s+exec/g) ?? []).length, 7);
   assert.match(workflow, /docker exec -i \\\n\s+-e PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=5000[^']*' \\\n\s+"\$names" psql -X -q -At -v ON_ERROR_STOP=1 -U aicos -d aicos_prod 2>\/dev\/null <<'SQL'/);
   // BRA-547: the only systemctl call is the read-only `is-active --quiet` on a fixed name.
   // Exactly one `systemctl` token in the whole file, and that line is anchored at both ends, so a second command chained on the
@@ -2302,8 +2303,8 @@ const RV_SUM_LINES_A = RV_SUM_ORDER.map((k) => `reverify_sum_min_${k}=${RV_SUM_A
 
 test("reverify-readout is a dispatch option and a validated mode; the existing six modes stay in place", () => {
   const modes = probeModes(workflow);
-  assert.deepEqual(modes, ["memory", "env-inventory", "rls-readout", "backup-health", "mem-peaks", "census", "reverify-readout", "predeploy-preflight"]);
-  assert.match(workflow, /"\$PROBE_MODE" == census \|\| "\$PROBE_MODE" == reverify-readout \|\| "\$PROBE_MODE" == predeploy-preflight \]\]/);
+  assert.deepEqual(modes, ["memory", "env-inventory", "rls-readout", "backup-health", "mem-peaks", "census", "reverify-readout", "predeploy-preflight", "deploy-look"]);
+  assert.match(workflow, /"\$PROBE_MODE" == census \|\| "\$PROBE_MODE" == reverify-readout \|\| "\$PROBE_MODE" == predeploy-preflight \|\| "\$PROBE_MODE" == deploy-look \]\]/);
   assert.match(workflow, /elif \[\[ "\$PROBE_MODE" == reverify-readout \]\]; then/);
   const dedented = workflow.split("\n").map((l) => l.replace(/^ {10}/, "")).join("\n");
   assert.match(dedented, /^REMOTE_REVERIFY$/m);

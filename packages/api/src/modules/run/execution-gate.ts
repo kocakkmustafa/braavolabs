@@ -3,7 +3,8 @@ import { runWithTenant } from "../../lib/tenant-context";
 import { computeActionHash } from "../approval/exact-action";
 import { consumeExecutionGrant, executionAction, type Effect } from "./execution-grant";
 import { uuidSchema, type Actor } from "./executor-contract";
-import { readAssignedWork, readSettlement, verifyFetch } from "./executor-dispatch";
+import { readAssignedWork, readSettlement, signDispatch, verifyFetch } from "./executor-dispatch";
+import { effectReviewed } from "./effect-input";
 import { grantClockIn } from "../approval/grant-clock";
 import { closeGrantAnchor } from "./execution-grant-request";
 import { scoped } from "./execution-assignment";
@@ -88,6 +89,7 @@ const minDate = (...d: Date[]) => new Date(Math.min(...d.map(x => x.getTime())))
 
 export type ReleasedWork = NonNullable<Awaited<ReturnType<typeof readAssignedWork>>> & {
   grant?: { approvalId: string; startBy: string; startWithinMs: number };
+  proof?: Awaited<ReturnType<typeof signDispatch>>;
 };
 
 // MOB-04 c: the horizon is compared with the database clock (the clock the
@@ -103,7 +105,9 @@ const dbClock = (tenantId: string) => scoped(tenantId, grantClockIn);
 // `grant.startWithinMs` (startBy minus the database clock at reply): the
 // computer must not begin the effect at or after either. A repeated read by
 // the same connection after a lost reply gets the same work under the
-// already consumed grant (never a second consumption). null (204) while no
+// already consumed grant (never a second consumption). With a dispatch key
+// configured the reply carries the platform's proof, which names that grant;
+// nothing is signed without one. null (204) while no
 // approved grant exists or on any refusal.
 export async function releaseAssignedWork(actor: Actor, assignmentId: string, query: Record<string, unknown>,
   transaction: AuthorityTransaction | undefined = pairingAuthority(),
@@ -119,9 +123,15 @@ export async function releaseAssignedWork(actor: Actor, assignmentId: string, qu
     id: assignmentId, tenantId: actor.tenantId, userId: actor.userId, computerId, connectionId, ended: false,
   }, select: { expiresAt: true } }));
   if (!lease) return null;
+  // BIL-02: a click whose point or picture is not the one the phone approved
+  // is never released, and its execution grant is not spent on it.
+  if (!await effectReviewed(transaction, actor, computerId, work.effectId, work.step.input)) return null;
   const serve = async (approvalId: string, startBy: Date): Promise<ReleasedWork | null> => {
     const within = startBy.getTime() - (await clock()).getTime();
-    return within > 0 ? { ...work, grant: { approvalId, startBy: startBy.toISOString(), startWithinMs: within } } : null;
+    if (within <= 0) return null;
+    const grant = { approvalId, startBy: startBy.toISOString(), startWithinMs: within };
+    const proof = await signDispatch(actor, work, grant);
+    return { ...work, grant, ...(proof ? { proof } : {}) };
   };
   // Re-read after a lost reply: the grant was consumed for this effect and is
   // not revoked since. The definer's horizon is not stored, so the re-read
