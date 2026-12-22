@@ -10,6 +10,7 @@ import { pinN8n } from "../external/n8n-approval";
 import { retryStopEnabled } from "../external/adapters/types";
 import { allowedTarget, controlBinding, controlInput, usesWebhook } from "../external/webhook";
 import { prisma, tenantTx } from "../../lib/db";
+import { runWithTenant } from "../../lib/tenant-context";
 import { mcpRestriction, type McpRestrictions } from "./tool-policy-config";
 import { openBoundedQuestion } from "./question-limit";
 import { transitionRun } from "../run/transition";
@@ -389,9 +390,14 @@ function pendingCardWhere(tenantId: string, runId: string, actionHash: string) {
   return { tenantId, runId, type: "SPEND" as const, status: "PENDING" as const, actionHash, expiresAt: { gt: new Date() } };
 }
 
-/** BRA-227 PR-3: the database slices the paid-call code needs (the RLS-bound client and its multi-statement unit). */
-function paidSpendDeps(): SpendDeps {
-  return { db: prisma as unknown as SpendDeps["db"], tx: tenantTx as unknown as SpendDeps["tx"] };
+/**
+ * BRA-227 PR-3: the database slices the paid-call code needs (the RLS-bound client and its multi-statement unit).
+ * ENT-06 e: the unit is bound to the run's tenant. A queue worker runs without one, and the policies of the money tables
+ * (`spend_fences`, `tenant_connector_spend`) show and take rows only of a bound tenant.
+ */
+function paidSpendDeps(tenantId: string): SpendDeps {
+  const tx: typeof tenantTx = (fn, options) => runWithTenant(tenantId, () => tenantTx(fn, options));
+  return { db: prisma as unknown as SpendDeps["db"], tx: tx as unknown as SpendDeps["tx"] };
 }
 
 type MonthOf = (tx: Prisma.TransactionClient, needMicros: number | null, reserve: boolean) => Promise<string | null>;
@@ -422,7 +428,7 @@ async function settlePaidSpend(
   if (reservation.done || !context.runId) return;
   reservation.done = true;
   try {
-    const deps = paidSpendDeps();
+    const deps = paidSpendDeps(context.tenantId);
     let status: string | null = null;
     try {
       status = (await deps.db.run.findFirst({ where: { id: context.runId, pipeline: { company: { tenantId: context.tenantId } } }, select: { status: true } }))?.status ?? null;
@@ -1161,7 +1167,7 @@ export async function executeTool(
             return { output: null, status: "FAILED", durationMs: Date.now() - start, error: rt.error, paidRefused: true };
           }
         }
-        const gates = await checkPaidCallGates(paidSpendDeps(), {
+        const gates = await checkPaidCallGates(paidSpendDeps(context.tenantId), {
           tenantId: context.tenantId,
           runId: context.runId,
           estimateMicros: paidEstimateMicros,
@@ -1174,7 +1180,7 @@ export async function executeTool(
         // ENT-06 e: the monthly limits as they are now, so that no card asks for a call they refuse; the binding check is in the reservation.
         monthOf = await monthCheck(context.tenantId, context.runId, context.spend);
         if (monthOf) {
-          const month = await tenantTx(tx => monthOf!(tx, paidEstimateMicros, false)).catch(() => "the monthly spend could not be read; the action was not run");
+          const month = await runWithTenant(context.tenantId, () => tenantTx(tx => monthOf!(tx, paidEstimateMicros, false))).catch(() => "the monthly spend could not be read; the action was not run");
           if (month) {
             logger.warn({ toolName, runId: context.runId }, "Paid call refused by a monthly limit");
             return { output: null, status: "FAILED", durationMs: Date.now() - start, error: `Tool "${toolName}": ${month}`, paidRefused: true };
@@ -1182,7 +1188,7 @@ export async function executeTool(
         }
         // PR-4b (D-2): a full or unknown per-minute limit opens no card (the exact check stays in the reservation transaction)
         // (the four real tools only: they carry paidExternalCall; the exact check for every paid tool stays inside the reservation)
-        const minuteFull = meta?.paidExternalCall || meta?.connector ? await paidMinutePreGate(paidSpendDeps(), { tenantId: context.tenantId, toolName, minuteLimit: resolvePaidMinuteLimit(PAID_CALLS_PER_MINUTE, toolName) }) : null;
+        const minuteFull = meta?.paidExternalCall || meta?.connector ? await paidMinutePreGate(paidSpendDeps(context.tenantId), { tenantId: context.tenantId, toolName, minuteLimit: resolvePaidMinuteLimit(PAID_CALLS_PER_MINUTE, toolName) }) : null;
         if (minuteFull) {
           return { output: null, status: "FAILED", durationMs: Date.now() - start, error: `Tool "${toolName}": ${minuteFull}`, paidRefused: true };
         }
@@ -1239,7 +1245,7 @@ export async function executeTool(
             const month = monthOf;
             const installationId = meta?.connector?.installationId;
             const store = installationId ? await import("../marketplace/connector-spend-store") : null;
-            const reserved = await reserveAndConsume(paidSpendDeps(), {
+            const reserved = await reserveAndConsume(paidSpendDeps(context.tenantId), {
               ...(month ? { month: tx => month(tx as never, estimateMicros, true) } : {}),
               ...(store && installationId ? { installationId,
                 install: tx => store.installRefusal(tx as never, { tenantId: context.tenantId, installationId, estimateMicros }) } : {}),
