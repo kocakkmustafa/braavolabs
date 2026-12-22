@@ -3,6 +3,7 @@
 // membership from the session (registerOwnMemberProviderKey), and the run path
 // derives the whole binding from the run record (useRunOwnerProviderKey). Both
 // stay behind MEMBER_PROVIDER_KEYS (OFF). Paid dispatch: member-key-route.ts.
+import { planHash } from "./run-consent";
 import type { Prisma } from "@prisma/client";
 import type { AuthPayload } from "../middleware/auth";
 import { z } from "zod";
@@ -196,6 +197,13 @@ export function useRunOwnerProviderKey(
       // Read only once the run row is held FOR SHARE: a reassignment updates
       // that row and writes its log in one transaction, so every committed
       // one is visible here and none can commit until this one ends.
+      const ownerConsents = async () => {
+        const now = await tx.run.findFirst({ where: { id: runId, tenantId }, select: { ownerConsentUserId: true, ownerConsentPlanHash: true,
+          memberPayerUserId: true, memberPayerProvider: true, pipeline: { select: { steps: true } } } });
+        return !!now && now.ownerConsentUserId === owner && now.ownerConsentPlanHash === planHash(now.pipeline.steps)
+          && (now.memberPayerUserId === null || (now.memberPayerUserId === owner && now.memberPayerProvider === provider));
+      };
+      // The history must say the same as the consent on the run.
       const ownerActedLast = async () => {
         const newest = { orderBy: [{ createdAt: "desc" as const }, { id: "desc" as const }], take: 5 };
         const assigned = await tx.activityLog.findMany({
@@ -227,7 +235,7 @@ export function useRunOwnerProviderKey(
           select: { id: true },
         }));
       };
-      await selectAndHandoff(tx, b, handoff, ownerActedLast);
+      await selectAndHandoff(tx, b, handoff, async () => await ownerConsents() && await ownerActedLast());
     });
   });
 }

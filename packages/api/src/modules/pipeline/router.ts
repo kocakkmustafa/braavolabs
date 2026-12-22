@@ -1,4 +1,5 @@
 import { memberCompany } from "../../lib/company-scope";
+import { carryPlanConsent, startConsent } from "../../services/run-consent";
 import { joinWorkSession, sessionRequest } from "../../lib/work-session";
 import { lockSchedule, checkScheduleEdit, configureSchedule, policyEnabled, scheduleFields } from "./schedule-policy";
 import { Router } from "express";
@@ -546,6 +547,7 @@ const startPipeline = (reviewOnly: boolean): import("express").RequestHandler =>
       workspaceId: pipeline.companyId,
       // BRA-P1-06-N2: varsayılan owner = koşuyu başlatan kullanıcı.
       ownerUserId: req.auth!.userId,
+      ...startConsent(req.auth!.userId, pipeline.steps),
       ...paired?.data,
       ...(jobBudget ? { jobBudget: jobBudget as Prisma.InputJsonValue } : {}),
     };
@@ -834,7 +836,10 @@ pipelineRouter.patch("/:id", async (req, res, next) => {
     const updated = policyEnabled() || revisionInTx ? await tenantTx(async tx => {
       if (policyEnabled()) await checkScheduleEdit(tx, req.auth!, pipeline);
       const row = await tx.pipeline.update(update);
-      if (revisionInTx) await tx.activityLog.create(revision);
+      if (revisionInTx) {
+        await tx.activityLog.create(revision);
+        await carryPlanConsent(tx, { tenantId: req.auth!.tenantId, pipelineId: pipeline.id, before: pipeline.steps, after: row.steps }, req.auth!.userId);
+      }
       return row;
     }) : await prisma.pipeline.update(update);
 
@@ -986,6 +991,7 @@ pipelineRouter.post("/:id/revisions/restore", async (req, res, next) => {
         where: { id: pipeline.id },
         data: { steps: snapshot as any },
       });
+      await carryPlanConsent(tx, { tenantId: req.auth!.tenantId, pipelineId: pipeline.id, before: pipeline.steps, after: snapshot }, req.auth!.userId);
       await tx.activityLog.create({
         data: {
           tenantId: req.auth!.tenantId,

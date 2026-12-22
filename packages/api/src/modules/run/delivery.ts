@@ -9,6 +9,7 @@ import { memberCompany } from "../../lib/company-scope";
  * - Yetki: yeni ayrık eylem YOK (rbac.ts değişmez); mevcut ROLE_RANK ile ADMIN+ kontrolü.
  * - Her where kiracıya (Pipeline → Company → tenantId) bağlıdır; yabancı kiracı 404.
  */
+import { recordRunConsent } from "../../services/run-consent";
 import { prisma, tenantTx } from "../../lib/db";
 import { AppError } from "../../middleware/error";
 import { ROLE_RANK, type AppRole } from "../../lib/rbac";
@@ -56,6 +57,7 @@ export async function assignRunOwner(
       data: { ownerUserId },
     });
     if (r.count === 0) throw new AppError(409, "Run changed concurrently");
+    await recordRunConsent(tx, { tenantId: actor.tenantId, runId: run.id }, actor.userId);
     await tx.activityLog.create({
       data: {
         tenantId: actor.tenantId,

@@ -2,7 +2,8 @@
 //
 // Active only with MEMBER_PROVIDER_KEYS and PROVIDER_SPEND_CAP both on: without
 // spend holds a member's money would pass every budget. The first choice of
-// this route is written to the run (`run.member_key.bound`), and from then on
+// this route is written once to the run (`runs.member_payer_*`, with the log
+// row `run.member_key.bound`), only for the owner who consented; from then on
 // every loop of the run is paid with that member's key or refused. It never
 // moves to another member's key or to the company's.
 // See modules/spend-cap/spend-policy.md, "Member keys".
@@ -25,9 +26,14 @@ const MEMBER_CREDENTIAL_MARKER = "[member-credential]";
 export const memberKeysOn = () => process.env.MEMBER_PROVIDER_KEYS === "true";
 const refuse = () => new SpendBlocked("member-key-unavailable");
 
-const bindings = (tx: Tx, { tenantId, runId }: Scope) => tx.activityLog.findMany({
-  where: { tenantId, action: MEMBER_KEY_BOUND, resource: "run", resourceId: runId }, select: { details: true }, take: 100,
-});
+/** The payer on the run and every logged choice: all of them must name the same person and provider. */
+async function bindings(tx: Tx, { tenantId, runId }: Scope): Promise<{ details: unknown }[]> {
+  const run = await tx.run.findFirst({ where: { id: runId, tenantId }, select: { memberPayerUserId: true, memberPayerProvider: true } });
+  const logged = await tx.activityLog.findMany({
+    where: { tenantId, action: MEMBER_KEY_BOUND, resource: "run", resourceId: runId }, select: { details: true }, take: 100,
+  });
+  return run?.memberPayerUserId ? [{ details: { userId: run.memberPayerUserId, provider: run.memberPayerProvider } }, ...logged] : logged;
+}
 
 const record = (b: { details: unknown }) => (b.details ?? {}) as { userId?: unknown; provider?: unknown };
 
@@ -86,16 +92,26 @@ export async function memberKeyLink(scope: Scope, head: AIClientConfig | undefin
     const requester = currentRunRequester();
     if (requester !== undefined && requester !== userId) throw refuse();
     if (!bound.length) {
+      // Nobody but the consenting owner becomes the payer. A second loop of the
+      // same run waits here for the row and then needs the same payer.
+      const own = { id: runId, tenantId, ownerUserId: userId, ownerConsentUserId: userId };
+      const set = await tx.run.updateMany({ where: { ...own, memberPayerUserId: null }, data: { memberPayerUserId: userId, memberPayerProvider: provider } });
+      if (!set.count) {
+        if (await tx.run.count({ where: { ...own, memberPayerUserId: userId, memberPayerProvider: provider } }) !== 1) throw refuse();
+        return link(userId, provider, head);
+      }
       await tx.activityLog.create({ data: {
         tenantId, actor: "system", action: MEMBER_KEY_BOUND, resource: "run", resourceId: runId, details: { userId, provider },
       } });
     }
-    return { userId, config: {
-      provider, model: head?.model ?? PROVIDER_DEFAULT_MODELS[provider], apiKey: MEMBER_CREDENTIAL_MARKER,
-      getApiKey: () => { throw refuse(); },
-    } };
+    return link(userId, provider, head);
   });
 }
+
+const link = (userId: string, provider: MemberProvider, head: AIClientConfig | undefined): MemberKeyLink => ({ userId, config: {
+  provider, model: head?.model ?? PROVIDER_DEFAULT_MODELS[provider], apiKey: MEMBER_CREDENTIAL_MARKER,
+  getApiKey: () => { throw refuse(); },
+} });
 
 /**
  * The config for exactly one send. The key is selected again under the run,

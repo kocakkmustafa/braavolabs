@@ -1,4 +1,5 @@
 import { computerLocation } from "./execution-assignment";
+import { recordRunConsent } from "../../services/run-consent";
 import { executorSettlement, scheduledHostEnabled, verifiedHost } from "./scheduled-host";
 import { withoutPermissionRecord } from "../approval/scoped-policy";
 import { sessionsEnabled } from "../../lib/work-session";
@@ -534,6 +535,7 @@ runRouter.post("/:id/resume", async (req, res, next) => {
     try {
       await tenantTx(async (tx) => {
         startedFrom = (await resumeToRunning(tx, run.id, req.auth!.tenantId, { rejectIfAlreadyRunning: true, explicit:true })).from;
+        await recordRunConsent(tx, { tenantId: req.auth!.tenantId, runId: run.id }, req.auth!.userId);
         await tx.activityLog.create({
           data: {
             tenantId: req.auth!.tenantId,
@@ -652,6 +654,7 @@ runRouter.post("/:id/retry", async (req, res, next) => {
         // Yanıt/log/iade koşulu için artırılmış GÜNCEL değer (bayat okuma değil).
         const fresh = (await tx.run.findFirst({ where: { id: run.id, ...tenantScope }, select: { retryCount: true } })) as { retryCount: number | null } | null;
         retryCount = fresh?.retryCount ?? retryCount;
+        await recordRunConsent(tx, { tenantId, runId: run.id }, req.auth!.userId);
         await tx.activityLog.create({
           data: {
             tenantId,
@@ -870,7 +873,11 @@ runRouter.post("/:id/continue", handoffLimiter, async (req, res, next) => {
     let alreadyRunning = false;
     let startedFrom: JobState = "PAUSED";
     try {
-      startedFrom = (await tenantTx((tx) => resumeToRunning(tx, run.id, req.auth!.tenantId, { rejectIfAlreadyRunning: dual }))).from;
+      startedFrom = (await tenantTx(async (tx) => {
+        const resumed = await resumeToRunning(tx, run.id, req.auth!.tenantId, { rejectIfAlreadyRunning: dual });
+        await recordRunConsent(tx, { tenantId: req.auth!.tenantId, runId: run.id }, req.auth!.userId);
+        return resumed;
+      })).from;
     } catch (err) {
       if (err instanceof AlreadyRunningError) {
         alreadyRunning = true; // dual write on only: claimed as before, no second enqueue
