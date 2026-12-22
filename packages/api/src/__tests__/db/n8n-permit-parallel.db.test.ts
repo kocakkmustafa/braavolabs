@@ -210,6 +210,9 @@ d("n8n permits with parallel approvals (real Postgres)", () => {
     vi.stubEnv("JOB_STATE_DUAL_WRITE", dual);
     onTestFinished(() => { vi.stubEnv("JOB_STATE_DUAL_WRITE", "true"); });
     const run = await startRun();
+    // An approval decided before this request does not make it a parallel one.
+    await db.approval.create({ data: { runId: run.runId, tenantId: seed.tenantId, type: "SPEND", status: "APPROVED", description: "earlier",
+      decidedBy: userId, decidedAt: new Date(Date.now() - 60_000) } });
     const a = await request(run, "wf-a");
     await setRun(run.runId, "RUNNING", "RUNNING");
     expect(await decideOn(a)).toMatchObject({ statusCode: 409 });

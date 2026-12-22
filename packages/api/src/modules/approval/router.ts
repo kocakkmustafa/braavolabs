@@ -439,7 +439,9 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
               // ENT-10 d: with both flags off the first of two parallel approvals has already resumed the run. Only then:
               // a lone request decided before its run is parked is still refused, it would leave the run without a job.
               ...(isJobStateDualWriteEnabled() || isExactActionApprovalEnabled() ? [] : [{ status: "RUNNING" as const,
-                approvals: { some: { id: { not: approval.id }, status: "APPROVED" as const, type: { not: "HANDOFF" as const } } } }]),
+                approvals: { some: { id: { not: approval.id }, status: "APPROVED" as const, type: { not: "HANDOFF" as const },
+                  // Decided while this request was open: an older approval of the run is not a parallel one.
+                  decidedAt: { gte: approval.createdAt } } } }]),
             ] } : {}),
             pipeline: { company: { ...memberCompany(req.auth!), ...(review ? { id: companyId } : {}) } },
           },
@@ -693,9 +695,15 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
         let alreadyRunning = false;
         let startedFrom: JobState = "FAILED";
         try {
-          startedFrom = (await tenantTx((tx) =>
-            resumeToRunning(tx, approval.runId, tenantId, { rejectIfAlreadyRunning: isJobStateDualWriteEnabled() }),
-          )).from;
+          startedFrom = (await tenantTx(async (tx) => {
+            const resumed = await resumeToRunning(tx, approval.runId, tenantId, { rejectIfAlreadyRunning: isJobStateDualWriteEnabled() });
+            // ENT-10 d: same mark as an approval that restarts the run (read by n8n-approval.ts).
+            if (!isActiveRun(resumed.from)) {
+              await tx.activityLog.create({ data: { tenantId, actor: req.auth!.userId, action: "approval.takeover_started",
+                resource: "approval", resourceId: approval.id, details: { runId: approval.runId, restartedInactiveRun: true } } });
+            }
+            return resumed;
+          })).from;
         } catch (e) {
           if (e instanceof AlreadyRunningError) {
             alreadyRunning = true;

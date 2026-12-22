@@ -170,6 +170,21 @@ d("Make, Zapier and generic controls need a live run (real Postgres)", () => {
       expect(m.fetch).toHaveBeenCalledTimes(1);
     });
 
+    it("a takeover that restarts a failed run does not send the control requested before the failure", async () => {
+      const runId = await seedRun(db, seed, "RUNNING");
+      const id = await request(runId, await connect("MAKE"));
+      await setRun(runId, "FAILED");
+      const ledger = await db.handoffLedger.create({ data: { tenantId: seed.tenantId, runId, reason: "MANUAL", stepIndex: 0, fromProvider: "OPENAI", fromModel: "synthetic", checkpoint: { messages: [], stepBoundary: true } } });
+      const takeover = await db.approval.create({ data: { runId, tenantId: seed.tenantId, type: "HANDOFF", status: "PENDING", description: "takeover",
+        metadata: { handoffId: ledger.id, suggestedProvider: "ANTHROPIC", suggestedModel: "synthetic" } } });
+      expect(await approve(takeover.id)).toBeUndefined();
+      expect((await run(runId)).status).toBe("RUNNING");
+      expect(await approve(id)).toBeUndefined();
+      expect(m.fetch).not.toHaveBeenCalled();
+      expect((await approval(id)).consumedAt).toBeNull();
+      expect(await said(runId)).toEqual([expect.stringMatching(/was not run: The run was stopped or paused after this was requested\./)]);
+    });
+
     it("two parallel approvals are each sent once", async () => {
       const runId = await seedRun(db, seed, "RUNNING");
       const ids = [await request(runId, await connect("MAKE")), await request(runId, await connect("ZAPIER"))];
