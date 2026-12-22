@@ -9,9 +9,12 @@ vi.mock("../executor-dispatch", () => ({
   executorContractEnabled: () => process.env.RUN_EXECUTION_HOST === "true" &&
     process.env.COMPUTER_ASSIGNMENTS === "true" && process.env.EXECUTOR_CONTRACT === "true",
 }));
+const db = vi.hoisted(() => ({ run: { findFirst: vi.fn() }, activityLog: { create: vi.fn() } }));
+const logError = vi.hoisted(() => vi.fn());
 vi.mock("../../../lib/paired-outbox", () => ({ issuePairedGrant: vi.fn(), pairedOutbox: vi.fn() }));
 vi.mock("../../approval/grant-clock", () => ({ grantClockIn: vi.fn() }));
-vi.mock("../../../lib/db", () => ({ prisma: {} }));
+vi.mock("../../../lib/db", () => ({ prisma: db }));
+vi.mock("../../../lib/logger", () => ({ logger: { error: logError } }));
 import { consumeExecutionGrant, executionAction, executionGrantAuthorizes, executionGrantEnabled, executionTool,
   requestExecutionGrant } from "../execution-grant";
 import { runWithTenant } from "../../../lib/tenant-context";
@@ -101,6 +104,34 @@ describe("MOB-02 execution grant", () => {
     })).toBeNull();
     expect(transaction).not.toHaveBeenCalled();
     expect(readSettlement).not.toHaveBeenCalled();
+  });
+
+  it("says the grant went out when only its log entry failed, and reports that failure", async () => {
+    for (const key of ["RUN_EXECUTION_HOST", "COMPUTER_ASSIGNMENTS", "EXECUTOR_CONTRACT", "PAIRED_APPROVAL_OUTBOX",
+      "PAIRED_PHONE_DECISIONS", "EXECUTION_GRANTS"]) vi.stubEnv(key, "true");
+    const sent = { approvalId: "p16_1" };
+    const ask = (transaction: () => Promise<unknown>) => runWithTenant(tenantId, () => requestExecutionGrant(transaction as never, {
+      owner: { tenantId, userId: "u", sessionId: "s" }, effectId: effect.effectId,
+      phone: { deviceId: "d", keyId: "k", challengeHash: "c".repeat(64) }, attest: vi.fn() }));
+    try {
+      readSettlement.mockResolvedValue(readback());
+      db.run.findFirst.mockResolvedValue({ workspaceId: "c1", pipelineId: "p1" });
+      // One hiccup: written by the second try, nothing to report.
+      db.activityLog.create.mockRejectedValueOnce(new Error("db down")).mockResolvedValueOnce({});
+      expect(await ask(async () => sent)).toBe(sent);
+      expect(db.activityLog.create).toHaveBeenCalledTimes(2);
+      expect(logError).not.toHaveBeenCalled();
+      db.activityLog.create.mockReset().mockRejectedValue(new Error("db down"));
+      expect(await ask(async () => sent)).toBe(sent);
+      expect(logError).toHaveBeenCalledTimes(1);
+      expect(logError.mock.calls[0][0]).toMatchObject({ approvalId: "p16_1", effectId: effect.effectId });
+      // The grant itself failed: refused, and no entry claims it was sent.
+      db.activityLog.create.mockReset();
+      expect(await ask(async () => { throw new Error("rolled back"); })).toBeNull();
+      expect(db.activityLog.create).not.toHaveBeenCalled();
+    } finally {
+      readSettlement.mockReset();
+    }
   });
 
   it("consumes nothing while off, for another tenant, a malformed id or another computer", async () => {

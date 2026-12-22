@@ -590,6 +590,15 @@ export interface ReserveConsumeArgs {
   minuteLimit: number | null;
   /** PR-4b: who pays (from the tool's meta, `resolvePaidBy`); written on the spend row. */
   paidBy: PaidBy;
+  /**
+   * ENT-06 e: more limits, checked inside the reservation transaction; a text refuses (nothing written, the grant stays).
+   * `month` runs before every other lock (it takes the tenant's spend fence, which the admission and the spend store take first).
+   * `install` runs after the gates and holds the connector install's spend row until the commit.
+   */
+  month?: (tx: SpendTx) => Promise<string | null>;
+  install?: (tx: SpendTx) => Promise<string | null>;
+  /** The connector install that is paid, written on the spend row. */
+  installationId?: string;
 }
 
 export type ReserveConsumeResult =
@@ -601,7 +610,7 @@ export type ReserveConsumeResult =
 
 /**
  * BRA-227 PR-4a (A1/A2/A3): ONE transaction (READ COMMITTED), in this FIXED order:
- *   1. run lock · 2. tenant+tool lock · 3. the run is exactly RUNNING (FOR SHARE) + the database clock + the last-minute count of this
+ *   0. the monthly limits, when asked for (ENT-06 e: the spend fence first) · 1. run lock · 2. tenant+tool lock · 3. the run is exactly RUNNING (FOR SHARE) + the database clock + the last-minute count of this
  *   tenant's spend rows for this tool · 4. the record of the run (budget, call cap; a read that hits the cap is unreadable) ·
  *   5. the gates in `PAID_GATE_ORDER` (the per-minute limit last) · 6. the grant, spent by compare-and-set with the DATABASE clock
  *   (use window, own approval id) · 7. the `tool.spend` row (created_at = the database clock) · commit.
@@ -616,6 +625,8 @@ export async function reserveAndConsume(deps: SpendDeps, a: ReserveConsumeArgs):
       // FIRST statement: a lock wait is bounded (SET LOCAL semantics: set_config(..., is_local = true)). On expiry the statement fails, the
       // transaction rolls back (nothing written, the grant stays) and the catch below answers "not run" (temporary). Never "ran", never permanent.
       await tx.$executeRaw`SELECT set_config('lock_timeout', ${`${PAID_LOCK_TIMEOUT_MS}ms`}, true)`;
+      const overMonth = await a.month?.(tx);
+      if (overMonth) return { ok: false as const, kind: "refused" as const, gate: "budget" as const, error: overMonth };
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${a.runId}))`;
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('paid-tool'), hashtext(${`${a.tenantId}:${a.toolName}`}))`;
       // The run is re-read here under the locks with a row lock (FOR SHARE: a cancel or pause that is writing waits for this
@@ -654,6 +665,8 @@ export async function reserveAndConsume(deps: SpendDeps, a: ReserveConsumeArgs):
         rateLimited,
       });
       if (!verdict.ok) return { ok: false as const, kind: "refused" as const, gate: verdict.gate, error: verdict.error };
+      const overInstall = await a.install?.(tx);
+      if (overInstall) return { ok: false as const, kind: "refused" as const, gate: "budget" as const, error: overInstall };
       release = a.spend.holdLoopShare(a.estimateMicros);
       // the paid path ALWAYS applies the 30-minute window (not tied to any flag)
       const grant = await consumeGrant(tx, a.expected, now, { useWindow: true, ...(a.grantApprovalId !== undefined ? { approvalId: a.grantApprovalId } : {}) });
@@ -690,6 +703,7 @@ export async function reserveAndConsume(deps: SpendDeps, a: ReserveConsumeArgs):
             estimatedUsd: microsToUsd(a.estimateMicros),
             estimatedMicros: a.estimateMicros,
             paidBy: a.paidBy ?? "platform",
+            ...(a.installationId ? { installationId: a.installationId } : {}),
           },
         },
       });

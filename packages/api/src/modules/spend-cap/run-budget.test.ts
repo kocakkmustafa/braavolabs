@@ -40,6 +40,13 @@ describe("ENT-06 b run exposure", () => {
     // the hold's step has its own cost, so the undated rest is other money
     expect(runExposure(run({ steps: new Map([["1", step("a", 0n, 3n, 0n, 3n)]]), undated: 5n, paid: 0n }), null)).toBe(8n);
   });
+  it("ENT-06 c: a lost claim's hold hides no other money of the run", () => {
+    const both = (lost?: true) => new Map([["1", { ...step("a", 1n, 3n), lost }], ["2", step("a", 0n, 4n)]]);
+    expect(runExposure(run({ steps: both(), undated: 6n, paid: 0n }), null)).toBe(3n + 4n);
+    expect(runExposure(run({ steps: both(true), undated: 6n, paid: 0n }), null)).toBe(3n + 4n + (6n - 4n));
+    // nothing undated: its hold is counted once already
+    expect(runExposure(run({ steps: both(true), paid: 0n }), null)).toBe(3n + 4n);
+  });
   it("counts paid tools and the budget in full for each agent of the run, never for a stranger", () => {
     expect(runExposure(run(), "a")).toBe(4n + 10n + 5n);
     expect(runExposure(run(), "b")).toBe(1n + 5n);

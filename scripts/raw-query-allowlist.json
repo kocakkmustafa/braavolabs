@@ -246,6 +246,12 @@
     "reason": "Restricted tenant-bound pairing executor. Parameterized once-only execution grant consume (definer) rechecks the exact signed review, live assignment, connection and unsettled effect under lock before commit."
   },
   {
+    "file": "packages/api/src/modules/run/effect-input.ts",
+    "kind": "queryRaw",
+    "count": 3,
+    "reason": "BIL-02 click review check. First: FOR UPDATE on the one click approval row, only inside the consuming pairing transaction, so a revoke or a second effect under it waits. Second: the signed review text in the tenant-bound pairing executor transaction (review_json is granted to the pairing role only), with the database clock. Third: the effects whose step names that approval, a JSONB filter over a three-table join, inside tenantTx (scoped). None writes; all name the tenant and bind every value."
+  },
+  {
     "file": "packages/api/src/modules/agent/version-control.ts",
     "kind": "queryRaw",
     "count": 1,
