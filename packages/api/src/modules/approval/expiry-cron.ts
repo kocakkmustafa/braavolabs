@@ -164,7 +164,7 @@ type StaleApproval = {
   runId: string;
   type: ApprovalType;
   tenantId: string | null;
-  run: { pipeline: { company: { id: string } } };
+  run: { pipeline: { company: { id: string; tenantId: string } } };
   metadata: unknown;
 };
 
