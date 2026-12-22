@@ -25,5 +25,5 @@ A spend stop is a provider call refused because a customer limit is reached: `Sp
 - A step rerun (`/steps/:id/rerun`) clears the old row's error only while it works and gives it back afterwards (MAL-11); if its process dies in between, no row agrees with the run's spend error and `spendStop` is null (missed offer, the safe direction).
 - A rerun of one step (`/run-steps/:id/rerun`) does not rewrite `run.error`: a run that ended on another error and whose rerun hits a limit shows no `spendStop` (missed offer).
 - A retry keeps the old `run.error` while RUNNING; a later FAILED write without an error (handoff decision failure, a governance stop with no reason) could leave the old spend error in place. It names a raise only if the old refusal row is still the newest one that decides (in a hierarchical run only the newest manager row counts, so old worker refusals cannot); no realistic path was found.
-- Project and agent limits have server setters (`PATCH /pipelines/:id/budget`, `PATCH /agents/:id/budget`) but no compare-and-set and no phone raise.
+- Project and agent limits have server setters (`PATCH /pipelines/:id/budget`, `PATCH /agents/:id/budget`), with the same compare-and-set (`scope-limits.md`), but no phone raise.
 - Live: only with `PROVIDER_SPEND_CAP` on (founder decision) and a real customer limit; not verified live.

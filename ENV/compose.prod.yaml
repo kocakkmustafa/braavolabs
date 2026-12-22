@@ -231,6 +231,7 @@ services:
       # WORKTREE_PLAN_ENABLED, EXTERNAL_ALLOW_INSECURE_HTTP (local development only) and
       # TEAM_MODEL_POLICIES (an empty value refuses every model call, so it has no safe default).
       # Runs, budgets and schedules
+      AGENT_MODEL_AUTHORITY: ${AGENT_MODEL_AUTHORITY:-false}
       AGENT_QUESTION_LIMIT: ${AGENT_QUESTION_LIMIT:-false}
       AGENT_QUOTA_ENABLED: ${AGENT_QUOTA_ENABLED:-false}
       BUDGET_ALERT_DELIVERY: ${BUDGET_ALERT_DELIVERY:-false}
@@ -499,6 +500,7 @@ services:
       # ONY-09 outbound destination rules. Same value on api and worker.
       EGRESS_RULES_ENFORCE: ${EGRESS_RULES_ENFORCE:-false}
       # Product switches the run worker reads, all OFF. Same value on api and worker.
+      AGENT_MODEL_AUTHORITY: ${AGENT_MODEL_AUTHORITY:-false}
       AGENT_QUESTION_LIMIT: ${AGENT_QUESTION_LIMIT:-false}
       AGENT_QUOTA_ENABLED: ${AGENT_QUOTA_ENABLED:-false}
       GOVERNANCE_SCOPE_STOP: ${GOVERNANCE_SCOPE_STOP:-false}

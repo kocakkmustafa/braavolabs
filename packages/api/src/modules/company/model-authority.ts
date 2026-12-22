@@ -25,6 +25,9 @@ import { companyMonthCostUsd } from "./summary";
 
 export const modelAuthorityEnabled = (): boolean => process.env.AGENT_MODEL_AUTHORITY === "true";
 
+/** The one place that asks the role; rbac-coverage.test.ts looks for this call. */
+const mayChooseModel = (role: string): boolean => roleCan(role as AppRole, "agent:model");
+
 /** Why a model cannot be put on an agent now. `budget` is the only one a higher limit lifts. */
 export type ModelRefusal = "no-provider" | "not-served" | "policy" | "no-price" | "budget-unreadable" | "budget" | "effort";
 
@@ -99,7 +102,7 @@ export async function loadModelAuthority(
     return supportedReasoningEfforts({ ...usable.config, model: actual }).filter(level => REASONING_EFFORTS.indexOf(level) <= ceiling);
   };
   return {
-    canChange: roleCan(input.role as AppRole, "agent:model"),
+    canChange: mayChooseModel(input.role),
     provider: usable?.provider ?? null,
     source: usable ? (local ? "local" : "byok") : null,
     budget,
@@ -187,7 +190,7 @@ export async function assertModelChange(input: {
   const newEffort = effort !== undefined && effort !== (input.before?.reasoningEffort ?? null);
   const derives = input.after.modelMode === "CASCADE" && turnsModeOn(input.before, input.after);
   if (added.length === 0 && !newEffort && !derives) return;
-  if ((added.length > 0 || newEffort) && !roleCan(input.role as AppRole, "agent:model")) {
+  if ((added.length > 0 || newEffort) && !mayChooseModel(input.role)) {
     throw new AppError(403, "Changing the model of an agent needs an administrator", undefined, "MODEL_CHANGE_FORBIDDEN");
   }
   const authority = input.authority ?? await loadModelAuthority(input);
@@ -206,8 +209,8 @@ export async function assertModelChange(input: {
 }
 
 /**
- * The model mode of the company reaches every agent without its own. Any member may turn it (founder decision
- * 2026-11-15); but where that takes the stored list of an agent into use, the list is judged as on the agent itself.
+ * The model mode of the company reaches every agent without its own. Any member may turn it, on purpose; but where
+ * that takes the stored list of an agent into use, the list is judged as on the agent itself.
  */
 export async function assertCompanyModeChange(input: {
   tenantId: string; companyId: string; role: string; before: unknown; after: unknown;
