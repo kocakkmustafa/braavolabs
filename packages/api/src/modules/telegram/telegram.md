@@ -51,7 +51,7 @@ The phone routes also need the pairing executor (`PAIRING_DATABASE_URL`, runtime
 `aicos_app`). Without it `/pending` and `/confirm` answer 404 while the webhook still
 stores messages, so do not turn the channel on without it.
 
-The compose files do not pass the Telegram variables to the container yet. When the
+`ENV/compose.prod.yaml` passes the Telegram variables to the API, off and empty by default. When the
 webhook is registered, keep Telegram's `max_connections` low: anyone can write to a
 bot, and every well-formed command costs one short lookup.
 

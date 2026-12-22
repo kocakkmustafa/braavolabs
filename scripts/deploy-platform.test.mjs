@@ -1062,6 +1062,12 @@ function hostOverride(h, name = "host/signing-override.yaml", body = SIGNING_OVE
 function composeCalls(calls) {
   return calls.split("\n").filter((line) => line.startsWith("docker compose "));
 }
+test("no compose up of the deploy script can follow depends_on to the database container", () => {
+  const script = readFileSync(join(ROOT, "scripts/deploy-platform.sh"), "utf8");
+  const ups = script.split("\n").filter((line) => /^\s*compose .*\bup -d\b/.test(line));
+  assert.ok(ups.length >= 4);
+  for (const line of ups) assert.match(line, /up -d --no-deps /, line);
+});
 function assertOverridesKept(result, extras) {
   const tail = extras.map((path) => `-f ${path}`).join(" ");
   const calls = composeCalls(result.calls).filter((line) => line.includes("compose.digest-override.yaml"));
@@ -1069,6 +1075,7 @@ function assertOverridesKept(result, extras) {
   assert.ok(calls.some((line) => line.includes(" run --rm --no-deps api")), "migration ran");
   assert.ok(calls.some((line) => line.includes(" config --images")), "prepull listed images");
   assert.ok(calls.some((line) => line.includes(" exec -T postgres ")), "backup ran");
+  assert.ok(calls.some((line) => line.endsWith(" up -d --no-deps postgres-backup-offsite postgres-backup")), "backup services started");
   for (const line of calls) {
     assert.ok(line.includes(`/compose.digest-override.yaml ${tail} `), `every compose call keeps the overrides in order: ${line}`);
   }
@@ -3327,6 +3334,121 @@ for (const [name, mutate] of [
   assert.equal(result.status, 1, result.stderr);
   assert.equal(readFileSync(join(h.state, "migrate-count"), "utf8"), "0");
   assert.equal(readFileSync(join(h.state, "cutover-count"), "utf8"), "0");
+}));
+
+// ---- package after the live v0.2.11: one manifest entry per migration ----
+const V0212_CANDIDATE = "56f8dd55f8e659a482ffb2f3d400f4fcf93b9a6d";
+const V0212_CANDIDATE_MIGRATIONS = 137;
+const V0212_COUNT = 70;
+const V0212_PREVIOUS = "2f79a920eff70eef74f43bf5cf3592e4e4234ad8";
+const V0212_ENTRIES = readFileSync(SCRIPT, "utf8")
+  .match(/^readonly REVIEWED_V0212_MANIFEST='([^']+)'$/m)[1].split("\n").map((line) => line.split("  "));
+const V0212_PATHS = V0212_ENTRIES.map(([, path]) => path);
+// The reviewed tree, extracted once (over a hundred files), independent of later migrations.
+let v0212Tree;
+function v0212Snapshot() {
+  if (!v0212Tree) {
+    v0212Tree = mkdtempSync(join(tmpdir(), "braavo-v0212-"));
+    process.on("exit", () => rmSync(v0212Tree, { recursive: true, force: true }));
+    const archive = spawnSync("git", ["-C", ROOT, "archive", V0212_CANDIDATE, "packages/db/prisma/migrations"],
+      { maxBuffer: 64 * 1024 * 1024 });
+    assert.equal(archive.status, 0, archive.stderr.toString());
+    assert.equal(spawnSync("tar", ["-xf", "-", "-C", v0212Tree], { input: archive.stdout }).status, 0);
+  }
+  return v0212Tree;
+}
+function buildV0212Input(h) {
+  const input = join(h.root, "v0212-input");
+  cpSync(v0212Snapshot(), input, { recursive: true });
+  writeV0212Delta(input);
+  return input;
+}
+function writeV0212Delta(input, paths = V0212_PATHS) {
+  writeTenantsPolicyDelta(input, paths, { previous: V0212_PREVIOUS });
+}
+function runV0212Guard(h, input, { remote = false, previous = V0212_PREVIOUS } = {}) {
+  return runTenantsPolicyGuard(h, input, remote ? { previous: "", remote: previous } : { previous });
+}
+function writeExtra(input, sql = "ALTER TABLE tenants ADD COLUMN extra TEXT;\n") {
+  mkdirSync(dirname(join(input, TENANTS_POLICY_EXTRA)));
+  writeFileSync(join(input, TENANTS_POLICY_EXTRA), sql);
+}
+
+test("v0.2.11 package: every entry names one migration and its exact content", () => {
+  assert.equal(V0212_ENTRIES.length, V0212_COUNT);
+  assert.equal(new Set(V0212_PATHS).size, V0212_COUNT);
+  assert.deepEqual(V0212_PATHS, [...V0212_PATHS].sort());
+  for (const [hash, path, ...rest] of V0212_ENTRIES) {
+    assert.equal(rest.length, 0);
+    assert.match(path, /^packages\/db\/prisma\/migrations\/\d{14}_[a-z0-9_]+\/migration\.sql$/);
+    assert.equal(sha256File(join(ROOT, path)), hash, path);
+  }
+  const tree = spawnSync("git", ["-C", ROOT, "ls-tree", "-r", "--name-only", V0212_CANDIDATE, "packages/db/prisma/migrations"],
+    { encoding: "utf8" }).stdout.split("\n").filter((path) => path.endsWith("/migration.sql"));
+  assert.equal(tree.length, V0212_CANDIDATE_MIGRATIONS);
+});
+for (const remote of [false, true]) {
+  test(`v0.2.11 package: the exact reviewed package passes ${remote ? "remote" : "local"} admission`, () => withHarness((h) => {
+    const result = runV0212Guard(h, buildV0212Input(h), { remote });
+    assert.equal(result.status, 0, result.stderr);
+  }));
+}
+for (const previous of ["9".repeat(40), "xyz", V023_PREVIOUS]) {
+  test(`v0.2.11 package: refused against another live release (${previous.slice(0, 7)})`, () => withHarness((h) => {
+    const input = buildV0212Input(h);
+    sealTenantsPolicyDelta(input, { previous });
+    assert.equal(runV0212Guard(h, input, { previous }).status, 68);
+    assert.equal(runV0212Guard(h, input, { previous, remote: true }).status, 68);
+  }));
+}
+const swap = ([a, b, ...rest]) => [b, a, ...rest];
+for (const [name, mutate] of [
+  ["a candidate mismatch", (input) => sealTenantsPolicyDelta(input, { previous: V0212_PREVIOUS, candidate: "2".repeat(40) })],
+  ["an api digest mismatch", (input) => sealTenantsPolicyDelta(input, { previous: V0212_PREVIOUS, api: UI })],
+  ["a ui digest mismatch", (input) => sealTenantsPolicyDelta(input, { previous: V0212_PREVIOUS, ui: API })],
+  ["one appended byte in the first SQL", (input) => writeFileSync(join(input, V0212_PATHS[0]), "\n", { flag: "a" })],
+  ["one appended byte in the last SQL", (input) => writeFileSync(join(input, V0212_PATHS.at(-1)), "\n", { flag: "a" })],
+  ["a resealed replacement SQL", (input) => {
+    writeFileSync(join(input, V0212_PATHS[5]), "DELETE FROM tenants;\n");
+    writeV0212Delta(input);
+  }],
+  ["a resealed replacement the generic rule would admit", (input) => {
+    writeFileSync(join(input, V0212_PATHS[5]), "ALTER TABLE tenants ADD COLUMN extra TEXT;\n");
+    writeV0212Delta(input);
+  }],
+  ["an extra SQL outside the manifest", (input) => writeExtra(input)],
+  ["an extra SQL inside the manifest", (input) => {
+    writeExtra(input);
+    writeV0212Delta(input, [...V0212_PATHS, TENANTS_POLICY_EXTRA]);
+  }],
+  ["a delta without its last file", (input) => writeV0212Delta(input, V0212_PATHS.slice(0, -1))],
+  ["a delta without the tenants policy", (input) => writeV0212Delta(input, V0212_PATHS.filter((path) => path !== TENANTS_POLICY_PATH))],
+  ["one package file on its own", (input) => writeV0212Delta(input, [V0212_PATHS.at(-1)])],
+  ["a reviewed SQL missing on disk", (input) => rmSync(join(input, V0212_PATHS[7]))],
+  ["a swapped order", (input) => writeV0212Delta(input, swap(V0212_PATHS))],
+  ["a package path only in the discovery list", (input) => {
+    writeExtra(input);
+    writeV0212Delta(input, [TENANTS_POLICY_EXTRA]);
+    writeFileSync(join(input, "migration-delta.name-status"), `A\t${V0212_PATHS[3]}\n`);
+    sealTenantsPolicyDelta(input, { previous: V0212_PREVIOUS });
+  }],
+  ["files arriving as modifications", (input) => {
+    writeFileSync(join(input, "migration-delta.name-status"), V0212_PATHS.map((path) => `M\t${path}\n`).join(""));
+    sealTenantsPolicyDelta(input, { previous: V0212_PREVIOUS });
+  }],
+  ["drift in an older SQL", (input) => writeFileSync(join(input, REVIEWED_ENUM_MIGRATION), "\n", { flag: "a" })],
+  ["a symlinked SQL", (input) => {
+    rmSync(join(input, V0212_PATHS[3])); symlinkSync(join(ROOT, V0212_PATHS[3]), join(input, V0212_PATHS[3]));
+  }],
+  ["a stale seal", (input) => {
+    const file = join(input, "migration-delta.meta");
+    writeFileSync(file, readFileSync(file, "utf8").replace("deltaSha256=", "deltaSha256=0"));
+  }],
+]) test(`v0.2.11 package: refuses ${name}`, () => withHarness((h) => {
+  const input = buildV0212Input(h); mutate(input);
+  const result = runV0212Guard(h, input);
+  assert.equal(result.status, 68, result.stderr);
+  assert.equal(readFileSync(join(h.state, "migrate-count"), "utf8"), "0");
 }));
 
 // ---- K-88 exit-code coverage (test only; the script is unchanged) ----

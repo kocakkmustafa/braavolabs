@@ -72,7 +72,7 @@ Order of deploys:
 1. the migration `20261222110200` (before the code, as every migration), then `mcp-issuer-grants.sql` for the issuer role;
 2. this release with the flag off, on every API, worker and issuer process. No older release may still run: it would check the cap
    against the old column;
-3. in a later deploy the flag on, same value for API and worker (`ENV/compose.prod.yaml` must pass it first). Never in the deploy that
+3. in a later deploy the flag on, same value for API and worker (`ENV/compose.prod.yaml` passes it to both, default `false`). Never in the deploy that
    brings this release: old processes would still run beside it.
 
 Way back: turn the flag off, nothing else is needed while this release or a later one runs. To go back to a release that reads the old
