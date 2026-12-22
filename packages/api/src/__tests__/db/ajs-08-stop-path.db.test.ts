@@ -13,7 +13,8 @@ const pairingUrl = process.env.TEST_PAIRING_DATABASE_URL;
 // lookup sees that end, and the signed record still arrives, over the mounted routes,
 // real login and phone sessions, PostgreSQL as aicos_pairing and Redis.
 // Only the enrolled key is seeded (its enrolment has its own test).
-describe.skipIf(!hasTestDb || !pairingUrl || !process.env.TEST_REDIS_URL)("AJS-08 signed Stop, whole path", () => {
+// The executor refuses to start beside an owner connection, so this runs only as aicos_app.
+describe.skipIf(!hasTestDb || !pairingUrl || !process.env.TEST_REDIS_URL || !process.env.TEST_RUNTIME_DATABASE_URL)("AJS-08 signed Stop, whole path", () => {
   const db = makeClient();
   let tenantId: string, companyId: string, pipelineId: string;
   const userId = randomUUID(), peer = randomUUID(), password = randomUUID();
