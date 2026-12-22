@@ -309,7 +309,7 @@ it.skipIf(!hasTestDb)("SMALL-2: two overlapping threshold edits audit a chain, n
     expect((await both).map((r) => r.status)).toEqual([200, 200]);
     expect((await patch(1800)).status).toBe(200); // a later edit audits the end of the chain
 
-    const audit = await db.activityLog.findMany({ where: { resourceId: conn.id, action: "external.health_threshold.update" }, orderBy: { createdAt: "asc" } });
+    const audit = await db.activityLog.findMany({ where: { tenantId: seed.tenantId, resourceId: conn.id, action: "external.health_threshold.update" }, orderBy: { createdAt: "asc" } });
     const rows = audit.map((a) => a.details as { from: number | null; to: number });
     // Follow the chain from the default (null) by old value, not by timestamp (two rows may share a millisecond):
     // every old value must be the previous row's new value, each used once.
@@ -324,7 +324,7 @@ it.skipIf(!hasTestDb)("SMALL-2: two overlapping threshold edits audit a chain, n
     }
     expect(chain.slice(-1)).toEqual([1800]);
     expect(new Set(chain)).toEqual(new Set([600, 1200, 1800]));
-    expect((await db.externalConnection.findUniqueOrThrow({ where: { id: conn.id } })).lateAfterSec).toBe(1800);
+    expect((await db.externalConnection.findUniqueOrThrow({ where: { id: conn.id, tenantId: seed.tenantId } })).lateAfterSec).toBe(1800);
   } finally {
     server.close();
     await dropTenants(db, tenants);
