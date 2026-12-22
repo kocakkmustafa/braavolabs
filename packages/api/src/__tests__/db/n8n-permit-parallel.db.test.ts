@@ -68,7 +68,7 @@ d("n8n permits with parallel approvals (real Postgres)", () => {
     await db.companyMember.create({ data: { tenantId, companyId, userId, role: "OWNER" } });
     agentId = (await db.agent.create({ data: { companyId, name: "Agent", role: "ops", systemPrompt: "test", tools: [] } })).id;
     const app = express();
-    app.post("/api/v1/workflows/:id/:verb", (req, res) => { calls.push(`${req.params.id}/${req.params.verb}`); res.json({ id: req.params.id }); });
+    app.post("/api/v1/workflows/:id/:verb", (req, res) => { calls.push(`${req.params.id}/${req.params.verb}`); res.status(req.params.id === "wf-down" ? 500 : 200).json({ id: req.params.id }); });
     server = app.listen(0, "127.0.0.1");
     await new Promise<void>(resolve => server.once("listening", resolve));
     const { encrypt } = await import("../../lib/encryption");
@@ -141,7 +141,39 @@ d("n8n permits with parallel approvals (real Postgres)", () => {
     expect(calls).toEqual(["wf-a/deactivate", "wf-b/deactivate"]);
     expect((await db.run.findUniqueOrThrow({ where: { id: run.runId } })).status).toBe("RUNNING");
     expect(m.enqueue).toHaveBeenCalledTimes(1);
-    expect((await messages(run.runId)).every(c => c.startsWith("External control PAUSE executed"))).toBe(true);
+    const executed = expect.stringMatching(/^External control PAUSE executed/);
+    expect(await messages(run.runId)).toEqual([executed, executed]);
+  });
+
+  it("with exact-action approval ON and dual write OFF the first control is also sent while the run waits", async () => {
+    vi.stubEnv("JOB_STATE_DUAL_WRITE", "false");
+    vi.stubEnv("EXACT_ACTION_APPROVAL", "true");
+    try {
+      const run = await startRun();
+      const a = await request(run, "wf-a");
+      const b = await request(run, "wf-b");
+      await setRun(run.runId, "WAITING_APPROVAL", null);
+      expect(await decideOn(a)).toBeUndefined();
+      expect(calls).toEqual(["wf-a/deactivate"]);
+      expect((await db.run.findUniqueOrThrow({ where: { id: run.runId } })).status).toBe("WAITING_APPROVAL");
+      expect(await decideOn(b)).toBeUndefined();
+      expect(calls).toEqual(["wf-a/deactivate", "wf-b/deactivate"]);
+      expect(m.enqueue).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.stubEnv("JOB_STATE_DUAL_WRITE", "true");
+      vi.stubEnv("EXACT_ACTION_APPROVAL", "");
+    }
+  });
+
+  it("a provider error is reported as failed, keeps the permit spent and is not sent again", async () => {
+    const run = await startRun();
+    const id = await request(run, "wf-down");
+    expect(await decideOn(id)).toBeUndefined();
+    expect(calls).toEqual(["wf-down/deactivate"]);
+    expect((await approval(id)).consumedAt).not.toBeNull();
+    expect(await messages(run.runId)).toEqual([expect.stringMatching(/^External control PAUSE failed: /)]);
+    expect(await decideOn(id)).toMatchObject({ statusCode: 409 });
+    expect(calls).toHaveLength(1);
   });
 
   it("two approvals decided at the same moment are each sent exactly once", async () => {
@@ -175,6 +207,8 @@ d("n8n permits with parallel approvals (real Postgres)", () => {
     await a.gate("SPEND");
     const r = await Promise.allSettled([a.claim(), a.claim(), a.claim()]);
     expect(r.filter(x => x.status === "fulfilled")).toHaveLength(1);
+    expect(r.flatMap(x => x.status === "rejected" ? [(x.reason as Error).message] : [])).toEqual(
+      ["Control no longer available", "Control no longer available"]);
   });
 
   it("a legacy waiting run (no state column value) with another open gate is accepted", async () => {
@@ -211,7 +245,7 @@ d("n8n permits with parallel approvals (real Postgres)", () => {
     expect((await approval(a.id)).consumedAt).toBeNull();
   });
 
-  it.each<[RunStatus, RunState]>([["PAUSED", "PAUSED"], ["FAILED", "FAILED"], ["CANCELLED", "CANCELLED"], ["COMPLETED", "COMPLETED"]])(
+  it.each<[RunStatus, RunState]>([["PENDING", "READY"], ["PAUSED", "PAUSED"], ["FAILED", "FAILED"], ["CANCELLED", "CANCELLED"], ["COMPLETED", "COMPLETED"]])(
     "refuses a %s run even with another open gate", async (status, state) => {
       const a = await approvedAlone();
       await a.gate("SPEND");

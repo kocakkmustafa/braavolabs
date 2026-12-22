@@ -569,8 +569,9 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
       const action = (typeof meta.action === "string" ? meta.action : "") as "TRIGGER" | "PAUSE" | "RESUME" | "RETRY" | "STOP";
       const targetId = typeof meta.targetId === "string" ? meta.targetId : "";
       let resultText: string;
-      // OTO-02 b: false until every check passed, so a refusal is never
-      // reported to the agent as an attempt on the platform.
+      // OTO-02 b: false until the binding, permit and effect claims passed: a
+      // refusal up to there certainly sent nothing. runControlAction can still
+      // refuse before its request; that stays the more cautious "failed".
       let attempted = false;
       try {
         const conn = await prisma.externalConnection.findFirst({
