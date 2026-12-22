@@ -22,6 +22,7 @@
 import type { Prisma } from "@prisma/client";
 import { prisma, tenantTx } from "../../lib/db";
 import { logger } from "../../lib/logger";
+import { endQuestions } from "../approval/open-gate";
 import { transitionRun } from "../run/transition";
 
 export function scopeStopEnabled(): boolean {
@@ -244,18 +245,21 @@ export async function runsInScope(tenantId: string, scope: StopScope, companyId:
 }
 
 export type CancelOutcome = "stopped" | "ended";
+type ClosedApproval = { type: string; metadata: unknown };
 
 /**
  * Cancel one run for a scope stop. Same order as /runs/:id/stop: open approvals are closed FIRST (and an open
  * HANDOFF ledger with them), the run is transitioned SECOND, so a concurrent approve cannot deadlock or revive
  * it. A run that already reached a terminal state other than CANCELLED rolls the closures back ("ended").
+ * The approvals it closed are added to `closed` after the commit, for endQuestions.
  */
-export async function cancelRunForScope(actor: Actor, runId: string, latchId: string): Promise<CancelOutcome> {
+export async function cancelRunForScope(actor: Actor, runId: string, latchId: string, closed: ClosedApproval[]): Promise<CancelOutcome> {
   const tenantId = actor.tenantId;
   const tenantScope = { pipeline: { company: { tenantId } } };
   class Ended extends Error {}
+  const closedRows: ClosedApproval[] = [];
   try {
-    return await tenantTx(async (tx) => {
+    const outcome = await tenantTx(async (tx) => {
       const open = (await tx.approval.findMany({
         where: { runId, status: "PENDING", run: tenantScope },
         select: { id: true, type: true, metadata: true },
@@ -269,6 +273,7 @@ export async function cancelRunForScope(actor: Actor, runId: string, latchId: st
         });
         if (closed.count !== 1) continue;
         closedIds.push(a.id);
+        closedRows.push(a);
         const handoffId = a.type === "HANDOFF" ? asRecord(a.metadata).handoffId : undefined;
         if (typeof handoffId === "string" && handoffId) {
           await tx.handoffLedger.updateMany({
@@ -301,6 +306,8 @@ export async function cancelRunForScope(actor: Actor, runId: string, latchId: st
       }
       return "stopped" as const;
     });
+    closed.push(...closedRows);
+    return outcome;
   } catch (err) {
     if (err instanceof Ended) return "ended";
     throw err;
@@ -328,14 +335,17 @@ export async function engageScopeStop(actor: Actor, scope: StopScope, companyId:
     select: { id: true },
   }));
   const result: EngageResult = { latchId: row.id, stopped: [], ended: [], failed: [] };
+  const closed: ClosedApproval[] = [];
   for (const runId of await runsInScope(actor.tenantId, scope, companyId)) {
     try {
-      result[await cancelRunForScope(actor, runId, row.id)].push(runId);
+      result[await cancelRunForScope(actor, runId, row.id, closed)].push(runId);
     } catch (err) {
       logger.error({ err, runId, latchId: row.id }, "scope stop could not cancel run");
       result.failed.push(runId);
     }
   }
+  // Only now: closing a phone question can wait for a push on its way, and no run may go on meanwhile.
+  await endQuestions(actor.tenantId, closed);
   return result;
 }
 
