@@ -33,6 +33,7 @@ model Tenant {
   mcpBindings McpBinding[]
   mcpPreferences McpPreference[]
   reviewSubjects ReviewSubject[]
+  artifactDrafts ArtifactDraft[]
   spendFence SpendFence?
   spendHolds SpendHold[]
   jobMessages          JobMessage[]
@@ -232,6 +233,7 @@ model User {
   reviewSubjects ReviewSubject[]
   pairingReceipts PairingReceipt[]
   artifactReviews ArtifactReview[]
+  artifactDrafts ArtifactDraft[]
   pairingIntents PairingIntent[]
   companyMemberships CompanyMember[]
 }
@@ -735,6 +737,7 @@ model Run {
   chatMessages JobMessage[]
   loopReceipts RunLoopReceipt[]
   artifactReviews ArtifactReview[]
+  artifactDrafts ArtifactDraft[]
 
   @@unique([tenantId, idempotencyKey])
   @@index([tenantId, ownerUserId])
@@ -1944,6 +1947,8 @@ model ExternalRun {
   connectionId String    @map("connection_id")
   externalId   String    @map("external_id")
   workflowName String?   @map("workflow_name")
+  // OTO-03: set once, never erased (database guard). NULL = not seen: no retry.
+  workflowId   String?   @map("workflow_id")
   status       String
   startedAt    DateTime? @map("started_at")
   finishedAt   DateTime? @map("finished_at")
@@ -2808,6 +2813,32 @@ model ArtifactReview {
 
   @@index([tenantId, runId])
   @@map("artifact_reviews")
+}
+
+// KOD-07: the cleared draft a review shows. Pairing executor only; at most one live per run
+// (partial unique index artifact_drafts_live, not modelled). Aborting erases the text.
+model ArtifactDraft {
+  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId    String    @map("tenant_id")
+  userId      String    @map("user_id")
+  runId       String    @map("run_id")
+  sessionId   String    @map("session_id")
+  // Client-side session of the text (part of the signed action), not an authority.
+  draftSessionId String @map("draft_session_id")
+  kind        String
+  revision    String    @unique @db.Uuid
+  digest      String
+  clearedText String?   @map("cleared_text")
+  clearedAt   DateTime  @default(dbgenerated("clock_timestamp()")) @map("cleared_at") @db.Timestamptz(3)
+  abortedAt   DateTime? @map("aborted_at") @db.Timestamptz(3)
+  tenant      Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  run         Run       @relation(fields: [runId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([runId])
+  @@index([userId])
+  @@index([tenantId])
+  @@map("artifact_drafts")
 }
 
 // Independent issuer only. No raw provider account or credential storage.
