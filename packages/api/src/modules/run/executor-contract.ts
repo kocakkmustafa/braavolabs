@@ -38,6 +38,12 @@ export const settleSchema = identitySchema.extend({
   resultHash: hex64.refine(h => h !== abandonedResultHash), ...proof,
 });
 export const abandonSchema = z.strictObject({ effectHash: hex64 });
+// MOB-04 c: proof of possession for reading a dispatched effect while
+// EXECUTION_GRANTS is on. Sent as query values, so issuedAtMs arrives as a
+// decimal string.
+export const fetchSchema = identitySchema.extend({
+  issuedAtMs: z.string().regex(/^[1-9][0-9]{0,15}$/).transform(Number).pipe(ms), signature: signatureSchema,
+});
 
 // The computer id is derived from the tenant, the user and the public key,
 // never chosen by the daemon. Two tenants can only collide on it by
@@ -77,6 +83,12 @@ export const statement = {
     JSON.stringify([executorDomain, executorVersion, "ES256", "settle", a.tenantId, a.userId,
       b.computerId, b.keyId, b.connectionId, b.assignmentId, b.effectId, b.effectHash,
       b.outcome, b.resultHash, b.issuedAtMs]),
+  // MOB-04 c: reading the dispatched effect of one assignment (and so
+  // consuming its execution grant) is signed by the enrolled computer key for
+  // the connection that signed the claim. Fresh only; not once-only.
+  fetch: (a: Actor, b: Identity & { assignmentId: string; issuedAtMs: number }) =>
+    JSON.stringify([executorDomain, executorVersion, "ES256", "fetch", a.tenantId, a.userId,
+      b.computerId, b.keyId, b.connectionId, b.assignmentId, b.issuedAtMs]),
 };
 
 // Platform dispatch proof (server to executor). Signed by the platform

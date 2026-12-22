@@ -40,6 +40,7 @@
  * The current state is therefore `state` only when it still projects onto
  * `status`; otherwise it is re-derived from `status` (self-healing).
  */
+import { nonExecutableRun } from "./anchor-run";
 import type { Prisma } from "@prisma/client";
 import {
   applyTransition,
@@ -166,7 +167,7 @@ export async function transitionRun(
   const from = currentJobState(row.status, dual ? row.state : null);
   // Review snapshots never become executable, even via retry or
   // legacy unchecked resume. Stop and expiry must still be possible.
-  if (runId.startsWith("pr16_") && (to === "RESUMING" || to === "RUNNING")) {
+  if (nonExecutableRun(runId) && (to === "RESUMING" || to === "RUNNING")) {
     return { ok: false, reason: "illegal_transition", from, to };
   }
   if (opts.onlyIfStatus && !opts.onlyIfStatus.includes(row.status)) {

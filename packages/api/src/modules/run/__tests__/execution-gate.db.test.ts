@@ -14,7 +14,7 @@ import type { AuthorityTransaction } from "../../../lib/device-credential-store"
 
 bindEnvToTestDb();
 
-// BRA-428 MOB-04 b: the executor consumes the MOB-02 execution grant once
+// BRA-428 MOB-04 b, c: the executor consumes the MOB-02 execution grant once
 // before the effect reaches the computer, and a result is recorded and
 // believed only when a consumed grant binds that same effect. Two phones'
 // grants for one effect, read at once, consume exactly once.
@@ -164,8 +164,21 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
         return x.settleEffect(account, { ...body, signature: await csign(statement.settle(account,
           { ...body, assignmentId, effectHash: dispatched.effectHash })) });
       };
-      const release = (connectionId = host.connectionId, computerId = host.computerId, via: AuthorityTransaction | undefined = transaction) =>
-        gate.releaseAssignedWork(account, assignmentId, computerId, connectionId, via);
+      // MOB-04 c: every read carries the signed `fetch` proof of the enrolled
+      // computer key for the connection its claim signed.
+      type Over = { connectionId?: string; computerId?: string; keyId?: string; issuedAtMs?: number; assignment?: string;
+        signWith?: (input: string) => Promise<string> };
+      const fetchProof = async (o: Over = {}) => {
+        const body = { computerId: o.computerId ?? host.computerId, keyId: o.keyId ?? host.keyId,
+          connectionId: o.connectionId ?? host.connectionId, issuedAtMs: o.issuedAtMs ?? Date.now() };
+        const signature = await (o.signWith ?? csign)(statement.fetch(account, { ...body, assignmentId: o.assignment ?? assignmentId }));
+        return { ...body, issuedAtMs: String(body.issuedAtMs), signature };
+      };
+      const release = async (o: Over = {}, via: AuthorityTransaction | undefined = transaction) =>
+        gate.releaseAssignedWork(account, assignmentId, await fetchProof(o), via);
+      const forger = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+      const forge = async (input: string) => Buffer.from(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" },
+        forger.privateKey, new TextEncoder().encode(input))).toString("base64url");
       const consumptions = async () => (await db.$queryRaw<{ approval_id: string }[]>`SELECT approval_id
         FROM execution_grant_consumptions WHERE effect_id = ${dispatched.effectId}::uuid`).map(r => r.approval_id);
 
@@ -226,14 +239,31 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
 
       // Refusals that consume nothing: another connection, another computer,
       // a malformed connection.
-      expect(await release(randomUUID())).toBeNull();
-      expect(await release(host.connectionId, randomUUID())).toBeNull();
-      expect(await release("not-a-uuid")).toBeNull();
+      expect(await release({ connectionId: randomUUID() })).toBeNull();
+      expect(await release({ computerId: randomUUID() })).toBeNull();
+      expect(await release({ connectionId: "not-a-uuid" })).toBeNull();
+      // MOB-04 c: a forged connection is refused and consumes nothing: the bare
+      // connection id of the live claim without a proof, the right values signed
+      // by another key, a stale proof, a proof for another assignment or key id.
+      const bare = { computerId: host.computerId, connectionId: host.connectionId };
+      expect(await gate.releaseAssignedWork(account, assignmentId, bare, transaction)).toBeNull();
+      expect(await gate.releaseAssignedWork(account, assignmentId,
+        { ...(await fetchProof()), signature: "A".repeat(86) }, transaction)).toBeNull();
+      expect(await release({ signWith: forge })).toBeNull();
+      expect(await release({ issuedAtMs: Date.now() - 60_000 })).toBeNull();
+      expect(await release({ issuedAtMs: Date.now() + 60_000 })).toBeNull();
+      expect(await release({ assignment: randomUUID() })).toBeNull();
+      expect(await release({ keyId: "other" })).toBeNull();
+      expect(await gate.releaseAssignedWork(account, randomUUID(), await fetchProof(), transaction)).toBeNull();
+      expect(await x.verifyFetch(account, assignmentId, await fetchProof({ signWith: forge }))).toBeNull();
+      expect(await x.verifyFetch(account, assignmentId, await fetchProof()))
+        .toEqual({ computerId: host.computerId, connectionId: host.connectionId });
       expect(await consumedAt()).toEqual([]);
       // Flag off: the MOB-04 contract is unchanged and consumes nothing.
       vi.stubEnv("EXECUTION_GRANTS", "false");
-      expect(await release("ignored")).toMatchObject({ effectId: dispatched.effectId, status: "unknown" });
-      expect((await release("ignored"))?.grant).toBeUndefined();
+      expect(await gate.releaseAssignedWork(account, assignmentId, { computerId: host.computerId }, transaction))
+        .toMatchObject({ effectId: dispatched.effectId, status: "unknown" });
+      expect((await release())?.grant).toBeUndefined();
       vi.stubEnv("EXECUTION_GRANTS", "true");
       expect(await consumedAt()).toEqual([]);
 
@@ -248,6 +278,10 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
         expect(w).toMatchObject({ effectId: dispatched.effectId, effectHash: dispatched.effectHash, assignmentId,
           computerId: host.computerId, grant: { approvalId: winners[0] } });
         expect(Date.parse(w!.grant!.startBy)).toBeGreaterThan(Date.now());
+        // MOB-04 c: startWithinMs is startBy minus the database clock at reply.
+        const [{ now }] = await db.$queryRaw<{ now: Date }[]>`SELECT clock_timestamp() AS now`;
+        expect(w!.grant!.startWithinMs).toBeGreaterThan(0);
+        expect(w!.grant!.startWithinMs).toBeGreaterThanOrEqual(Date.parse(w!.grant!.startBy) - now.getTime());
       }
       const direct = [[grantA.approvalId, ca], [grantB.approvalId, cb]].filter(([, h]) => h !== null);
       expect(direct.length).toBeLessThanOrEqual(1);
@@ -260,7 +294,8 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       // The re-read never extends past one lease length after the consumption.
       const stamped = (await db.approval.findUniqueOrThrow({ where: { id: winners[0] } })).consumedAt!;
       expect(Date.parse(again.grant!.startBy)).toBeLessThanOrEqual(stamped.getTime() + 15_000);
-      expect(await release(randomUUID())).toBeNull();
+      expect(await release({ connectionId: randomUUID() })).toBeNull();
+      expect(await release({ signWith: forge })).toBeNull();
       expect(await consumptions()).toEqual(winners);
 
       // Result record: settles once, bound to the consumed grant's effect.

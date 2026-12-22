@@ -154,9 +154,14 @@ export async function requestExecutionGrant(transaction: AuthorityTransaction, r
             task.runId.startsWith("pr16_") || task.runId === effect.runId ||
             task.companyId !== executing.workspaceId || task.pipelineId !== executing.pipelineId) return null;
         // One live grant per assignment (and so per effect): an earlier grant
-        // must be revoked or rejected before another is sent.
+        // must be revoked, rejected or expired (MOB-04 c: an undecided grant
+        // whose phone never answered must not block the assignment for good)
+        // before another is sent. A consumed grant always blocks.
+        const at = await grantClockIn(inner);
         if (await inner.pairedApproval.findFirst({ where: { tenantId, localTaskId: effect.assignmentId, revokedAt: null,
-          approval: { tenantId, status: { not: "REJECTED" } } }, select: { approvalId: true } })) return null;
+          approval: { tenantId, status: { not: "REJECTED" } },
+          OR: [{ expiresAt: { gt: at } }, { approval: { consumedAt: { not: null } } }] },
+          select: { approvalId: true } })) return null;
         const input = { op: "execute", relaySessionId: task.relaySessionId, localTaskId: effect.assignmentId,
           localActionId: task.localActionId, effect };
         const action = executionAction(tenantId, task.runId, input);
