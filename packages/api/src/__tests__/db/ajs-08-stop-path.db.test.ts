@@ -84,7 +84,7 @@ describe.skipIf(!hasTestDb || !pairingUrl || !process.env.TEST_REDIS_URL)("AJS-0
         ${phone.sessionId}, ${ids.deviceId}, ${ids.keyId}, ${publicKey}, ${challenge}, now(), 'APPROVE', now())`,
       db.$executeRaw`INSERT INTO device_credentials (public_key, tenant_id, user_id, session_id, phone_session, challenge_hash,
         device_id, key_id, authorized_at, valid_until, enrolled_at, delegation_id) VALUES (${publicKey}, ${tenantId}, ${userId},
-        ${owner.sessionId}, ${phone.sessionId}, ${challenge}, ${ids.deviceId}, ${ids.keyId}, now(), now() + interval '4 minutes',
+        ${owner.sessionId}, ${phone.sessionId}, ${challenge}, ${ids.deviceId}, ${ids.keyId}, now(), now() + interval '2 minutes',
         now(), ${delegation})`,
     ]);
   }, 120_000);
