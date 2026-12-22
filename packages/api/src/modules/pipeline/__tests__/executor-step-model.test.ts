@@ -43,6 +43,12 @@ vi.mock("../../../services/takeover-config", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../../services/takeover-config")>();
   return { ...actual, resolveTakeoverConfig: async () => ({ provider: "OLLAMA", model: "gemma3:4b", apiKey: "", baseUrl: "http://gpu:11434/v1" }) };
 });
+const gatePassed = vi.hoisted(() => ({ value: false }));
+vi.mock("../step-approval", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../step-approval")>();
+  return { ...actual, requireStepApproval: async (i: Parameters<typeof actual.requireStepApproval>[0]) =>
+    gatePassed.value ? { proceed: true, gated: true } : actual.requireStepApproval(i) };
+});
 vi.mock("../../run/handoff.trigger", () => ({ maybeOpenAutoHandoff: vi.fn() }));
 
 import { executeStep } from "../executor";
@@ -65,6 +71,7 @@ const completedOutput = () => runStepUpdate.mock.calls.find((c) => c[0]?.data?.s
 
 beforeEach(() => {
   vi.clearAllMocks();
+  gatePassed.value = false;
   runFindUnique.mockResolvedValue(FULL_RUN);
   runStepCreate.mockResolvedValue({ id: "rs-1", startedAt: new Date() });
   runStepUpdate.mockResolvedValue({});
@@ -107,6 +114,35 @@ describe("executor → loop allowance (MAL-01 founder spending policy)", () => {
     runAgentLoopMock.mockResolvedValue(loopResult({}));
     await executeStep("run-1", STEP_DEF, 0, {});
     expect(runAgentLoopMock.mock.calls[0][0]).toMatchObject({ overrideSource: "byok-default" });
+  });
+});
+
+describe("executor → Step configuration in the prompt (EKP-08 c)", () => {
+  // Natural-language pipelines store the config a model wrote, of any JSON type.
+  it.each([
+    ["a string", "write three posts"],
+    ["a number", 7],
+    ["a list", ["a", "b"]],
+    ["an object", { tone: "short" }],
+  ])("prints %s as stored", async (_name, config) => {
+    runAgentLoopMock.mockResolvedValue(loopResult({}));
+    const r = await executeStep("run-1", { ...STEP_DEF, config } as any, 0, {});
+    expect(r.status).toBe("COMPLETED");
+    expect(JSON.stringify(runAgentLoopMock.mock.calls[0][0])).toContain(
+      JSON.stringify(`Step configuration:\n${JSON.stringify(config, null, 2)}`).slice(1, -1));
+  });
+  const ordered = { ...STEP_DEF, config: { tone: "short", orderedApprovers: ["reviewer-1"] } } as any;
+  it("leaves the reviewer ids out once the ordered review has passed", async () => {
+    gatePassed.value = true;
+    runAgentLoopMock.mockResolvedValue(loopResult({}));
+    await executeStep("run-1", ordered, 0, {});
+    const sent = JSON.stringify(runAgentLoopMock.mock.calls[0][0]);
+    expect(sent).toContain("tone");
+    expect(sent).not.toMatch(/reviewer-1|orderedApprovers/);
+  });
+  it("never calls the model for an ordered step while the flag is OFF", async () => {
+    await executeStep("run-1", ordered, 0, {}).catch(() => undefined);
+    expect(runAgentLoopMock).not.toHaveBeenCalled();
   });
 });
 
