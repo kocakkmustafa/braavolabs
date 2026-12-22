@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 import { deriveApprovalDetails } from "../approval/details";
 import { createHash } from "node:crypto";
 import { z } from "zod";
@@ -62,6 +63,24 @@ export async function matchesN8n(row: Row, actor: { userId: string; tenantId: st
 
 // The approval transition and the provider effect are separate. Burn the
 // latter before I/O, including on provider timeout. Never retry an old row.
+//
+// ENT-10 c: the run must be live in one of exactly two states, read together
+// with the consuming write in one statement:
+//   RUNNING           this decision (or a later one) resumed the run;
+//   WAITING_APPROVAL  only while ANOTHER gate of the run is still PENDING, the
+//                     same rule by which driveApprovedRun leaves it waiting.
+// Anything else is refused: waiting with no open gate or with a `state` that
+// says otherwise, and every paused, failed or finished run. HANDOFF proposals
+// do not gate a run, so they never count. For RUNNING the status alone counts:
+// without JOB_STATE_DUAL_WRITE the resume writes only `status`, and an older
+// `state` value stays behind (see currentJobState).
+const liveRun = (approvalId: string): Prisma.RunWhereInput => ({
+  OR: [
+    { status: "RUNNING" },
+    { status: "WAITING_APPROVAL", OR: [{ state: null }, { state: "NEEDS_APPROVAL" }],
+      approvals: { some: { id: { not: approvalId }, status: "PENDING", type: { not: "HANDOFF" } } } },
+  ],
+});
 const permits = new WeakMap<object, { conn: Connection; review: z.infer<typeof controlReview> }>();
 export async function claimN8nPermit(row: Row, actor: { userId: string; tenantId: string },
   companyId: string, conn: Connection, review: z.infer<typeof controlReview>) {
@@ -80,16 +99,21 @@ export async function claimN8nPermit(row: Row, actor: { userId: string; tenantId
     const claimed = await tx.approval.updateMany({
       where: {
         ...where, user: { tenantId: actor.tenantId, role: { in: ["ADMIN", "OWNER"] } },
-        metadata: { equals: row.metadata as import("@prisma/client").Prisma.InputJsonObject },
+        metadata: { equals: row.metadata as Prisma.InputJsonObject },
         consumedAt: null, expiresAt: { gt: now },
-        run: { status: "RUNNING", pipeline: { company: { ...memberCompany(actor), id: companyId } } },
+        run: { AND: [liveRun(row.id), { pipeline: { company: { ...memberCompany(actor), id: companyId } } }] },
       },
       data: { consumedAt: now },
     });
     if (claimed.count !== 1) throw new Error("Control no longer available");
     const after = await grantClockIn(tx);
-    const held = await tx.approval.findFirst({ where: { ...where, consumedAt: now }, select: { expiresAt: true } });
-    if (!held?.expiresAt || held.expiresAt <= after) throw new Error("Approval expired");
+    // The run is re-read too: a stop or a sibling's rejection that committed
+    // during the write rolls the claim back.
+    const held = await tx.approval.findFirst({
+      where: { ...where, consumedAt: now, run: liveRun(row.id) }, select: { expiresAt: true },
+    });
+    if (!held) throw new Error("Control no longer available");
+    if (!held.expiresAt || held.expiresAt <= after) throw new Error("Approval expired");
   });
   // Never use the pre-claim connection snapshot after an async spend.
   // A changed row burns this decision without dispatch.
