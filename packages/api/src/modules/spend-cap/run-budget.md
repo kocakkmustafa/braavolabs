@@ -31,21 +31,21 @@ Hierarchical pipelines get no budget: paid tools do not run in hierarchical loop
 ## Where it is called
 
 - `POST /jobs/start` (`jobs/start.ts`). The pipeline is new, so only agent limits can be the source.
+- `POST /pipelines/:id/run` (`pipeline/router.ts`). The quota claim moves into the same transaction, so a refusal costs no quota. A
+  paired review (`/:id/paired-review`) calls no tool and gets no budget.
 
 ## Known gaps
 
-1. `POST /pipelines/:id/run` does not call it yet (file held by EKP-08 c), so a project limit is not a source in production code yet.
-   The call must run in `tenantTx(create)` with the quota claim inside the same transaction, so a refusal returns the quota.
-2. Scheduled runs (`runner.ts`) and webhook runs get no budget on purpose: unattended work never unlocks paid tools.
-3. Paid tools of a run count in full for each of its agents, and may also be inside the run cost: the safe side for
+1. Scheduled runs (`runner.ts`) and webhook runs get no budget on purpose: unattended work never unlocks paid tools.
+2. Paid tools of a run count in full for each of its agents, and may also be inside the run cost: the safe side for
    admission. The run costs (not the paid tools) of a deleted run count only as far as the spend store has them.
-4. A finished run releases its unused budget. If it is rerun or resumed later it keeps its old budget, so the month can go over by
+3. A finished run releases its unused budget. If it is rerun or resumed later it keeps its old budget, so the month can go over by
    what was released. Steps edited after admission can bring in an agent whose limit was not checked.
-5. A run without `maxUsd` takes the whole room, so a second run is refused until the first one ends. Paused runs hold theirs.
-6. An admission reads at most 10,000 runs, and 10,000 spend rows per 5,000 runs; above that it refuses.
-7. The flag is not passed to the containers by `ENV/compose.prod.yaml` yet.
-8. **The month can go over its limit through runs without a budget.** Scheduled, webhook and pipeline-route runs are not held back by
-   the budgets already handed out: with a limit of 50, a job admitted with 50 and a webhook run of the same agent can spend 100
+4. A run without `maxUsd` takes the whole room, so a second run is refused until the first one ends. Paused runs hold theirs.
+5. An admission reads at most 10,000 runs, and 10,000 spend rows per 5,000 runs; above that it refuses.
+6. The flag is not passed to the containers by `ENV/compose.prod.yaml` yet.
+7. **The month can go over its limit through runs without a budget.** Scheduled and webhook runs, and runs no limit covers, are not held
+   back by the budgets already handed out: with a limit of 50, a job admitted with 50 and a webhook run of the same agent can spend 100
    together. The spend store would have to count live run budgets, or the paid-tool gate would have to read the monthly room again.
-9. **Lowering a limit does not reach a run already admitted.** It keeps its budget until it ends; stop the run to stop its spending.
+8. **Lowering a limit does not reach a run already admitted.** It keeps its budget until it ends; stop the run to stop its spending.
    The same re-read at the paid-tool gate would close this.

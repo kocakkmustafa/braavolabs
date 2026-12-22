@@ -4,7 +4,7 @@
  *
  *   R1  flags off: a run started by POST /pipelines/:id/run, POST /jobs/start and a signed POST /hooks/:slug/:event gets no
  *       budget, no run.budget row and the same refusal of a paid connector tool and of a reference paid tool
- *   R2  flag on: a budgeted job gets the approval card for both tools alike; the origins without a source stay refused alike
+ *   R2  flag on: a budgeted job gets the approval card for both tools alike; a webhook run stays refused alike
  *   R3  admission: narrowing, exhausted and unreadable limits (nothing written, quota returned), concurrency, tenant isolation
  */
 import { createHmac, randomUUID } from "node:crypto";
@@ -116,7 +116,7 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("ENT-06 b run budget 
   }
   /** One run per public origin, started over HTTP. */
   async function startAll() {
-    const byHand = await post(`/pipelines/${seed.pipelineId}/run`, {});
+    const byHand = await post(`/pipelines/${seed.pipelineId}/run`, { budget: { maxUsd: 5 } });
     expect(byHand.status).toBe(201);
     const job = await startJob();
     expect(job.status).toBe(201);
@@ -156,7 +156,7 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("ENT-06 b run budget 
     await db.activityLog.create({ data: { tenantId: seed.tenantId, actor: userId, action: "pipeline.budget.update", resource: "pipeline", resourceId: seed.pipelineId, details: { monthlyBudgetUsd: audited } } });
   }
   type Pipe = { id: string; pipelineType: string; steps: unknown };
-  /** Admission and the run insert of a caller that has a project (the pipeline route once it is wired). */
+  /** Admission and the run insert, without the route. */
   const admit = (over: Partial<Pipe> = {}, maxUsd?: number) => runWithTenant(seed.tenantId, () => tenantTx(async tx => {
     const budget = await budgetModule.admitRunBudget(tx, { tenantId: seed.tenantId, companyId: seed.companyId,
       pipeline: { id: seed.pipelineId, pipelineType: "SEQUENTIAL", steps: [{ agentRole: "test" }], ...over }, jobBudget: maxUsd === undefined ? null : { maxUsd } });
@@ -185,7 +185,7 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("ENT-06 b run budget 
     }
   });
 
-  it("R2 flag on: a budgeted job asks for approval, both tools alike; the origins without a source stay refused alike", async () => {
+  it("R2 flag on: a budgeted job asks for approval, both tools alike; a webhook run stays refused alike", async () => {
     await setAgentLimit(50);
     // the plan card's own ceiling is 1 USD, below the estimate: raise it on the stored run to reach the card
     vi.stubEnv("RUN_BUDGET_SOURCE", "true");
@@ -195,9 +195,9 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("ENT-06 b run budget 
     const job = await db.run.findUniqueOrThrow({ where: { id: runs.job } });
     const maxUsd = (job.jobBudget as { maxUsd: number }).maxUsd;
     expect(Number(job.budgetUsd)).toBe(maxUsd);
-    const [row] = await db.activityLog.findMany({ where: { tenantId: seed.tenantId, action: "run.budget" } });
+    const [row] = await db.activityLog.findMany({ where: { tenantId: seed.tenantId, action: "run.budget", resourceId: runs.job } });
     expect(row).toMatchObject({ resource: "run", resourceId: runs.job, actor: userId,
-      details: { budgetUsd: job.budgetUsd!.toFixed(6), agentIds: [agentId], limits: [{ level: "agent", id: agentId, roomUsd: "50.000000" }] } });
+      details: { budgetUsd: job.budgetUsd!.toFixed(6), agentIds: [agentId], limits: [{ level: "agent", id: agentId, roomUsd: "45.000000" }] } });
     // below the estimate: both refused with the same words, no card
     const small = await trace(runs.job, "ref");
     expect(small).toMatchObject({ status: "FAILED", amounts: [], spendRows: 0 });
@@ -206,11 +206,14 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("ENT-06 b run budget 
     const card = { status: "PENDING_APPROVAL", error: null, amounts: [ESTIMATE], spendRows: 0 };
     expect(await trace(runs.job, "ref")).toEqual(card);
     expect(await trace(runs.job, "mcp")).toEqual(card);
-    for (const id of [runs.manual, runs.webhook]) {
-      const ref = await trace(id, "ref");
-      expect(ref.error).toMatch(/no budget is defined for this run/);
-      expect(await trace(id, "mcp")).toEqual(ref);
-    }
+    // the run started by hand has its own budget: the same card
+    expect(Number((await db.run.findUniqueOrThrow({ where: { id: runs.manual } })).budgetUsd)).toBe(5);
+    expect(await trace(runs.manual, "ref")).toEqual(card);
+    expect(await trace(runs.manual, "mcp")).toEqual(card);
+    // unattended: never a budget
+    const ref = await trace(runs.webhook, "ref");
+    expect(ref.error).toMatch(/no budget is defined for this run/);
+    expect(await trace(runs.webhook, "mcp")).toEqual(ref);
   });
 
   it("R3 jobs/start refuses an unreadable or used-up limit: nothing written, quota returned", async () => {
@@ -310,6 +313,27 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("ENT-06 b run budget 
     expect(new Set(ids).size).toBe(1);
     expect(await quota()).toBe(1);
     expect((await startJob()).status).toBe(402);
+  });
+
+  it("R3 pipelines/:id/run takes the project limit; a refusal writes nothing and costs no quota", async () => {
+    vi.stubEnv("RUN_BUDGET_SOURCE", "true");
+    const start = (body: object = {}) => post(`/pipelines/${seed.pipelineId}/run`, body);
+    expect(await (await start()).json()).toMatchObject({ budgetUsd: null });
+    await setProjectLimit(10);
+    const first = await start({ budget: { maxUsd: 4 } });
+    expect(first.status).toBe(201);
+    const { id } = await first.json() as { id: string };
+    expect(Number((await db.run.findUniqueOrThrow({ where: { id } })).budgetUsd)).toBe(4);
+    expect(await db.activityLog.findFirst({ where: { tenantId: seed.tenantId, action: "run.budget", resourceId: id } }))
+      .toMatchObject({ actor: userId, details: { limits: [{ level: "project", id: seed.pipelineId }] } });
+    expect((await start()).status).toBe(201); // takes the last 6
+    const [runs, used] = [await db.run.count({ where: { tenantId: seed.tenantId } }), await quota()];
+    const full = await start();
+    expect(full.status).toBe(402);
+    expect(await full.json()).toMatchObject({ code: "SPEND_STOPPED", details: { scope: "project" } });
+    await setProjectLimit(20, 10);
+    expect((await start()).status).toBe(409);
+    expect([await db.run.count({ where: { tenantId: seed.tenantId } }), await quota()]).toEqual([runs, used]);
   });
 
   it("R3 the spend fence is locked before the work session, the spend store's order", async () => {
