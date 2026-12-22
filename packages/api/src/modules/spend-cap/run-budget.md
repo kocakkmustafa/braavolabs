@@ -11,10 +11,11 @@ tool call is refused with "no budget is defined for this run", on every origin.
   are read only through their audited setters (`scope-limits.ts`). No source = no budget = paid calls stay refused.
 - **Agents** are matched with the executor's own order. Its agent list has no order, so all matches of the deciding tier count.
 - **Narrowing**: tenant and company monthly limits, and the job budget's `maxUsd`. They are never a source on their own.
-- **Room** of a limit = limit − money used this UTC month. Per run: the largest of run cost, step costs and settled holds (they
-  describe the same calls), plus open holds, plus recorded paid tools. A live run counts at least its whole budget. Usage the
-  customer's own executors reported (`usage_reports`) is added. Paid tools of a run that was deleted this month still count, for
-  every company and project of the tenant, because the record does not say which one it was.
+- **Room** of a limit = limit − money used this UTC month (from the database clock), see "Which month". Per step the larger of its cost
+  and its settled holds (they describe the same calls), plus open holds, plus recorded paid tools. A live run counts at least its whole
+  budget: the larger of budget and use, never both. Usage the customer's own executors reported (`usage_reports`) is added. Paid tools
+  of a run that was deleted this month still count, for every company and project of the tenant, because the record does not say which
+  one it was.
 - **Refusals** (the transaction rolls back, nothing is written): `409 RUN_BUDGET_UNREADABLE` when a limit, a cost or the spend record
   cannot be read or is cut off, or a run that counts for one of the limits made a model call of unknown price this month; `402 SPEND_STOPPED` with the scope
   when no room is left or the spend store has halted the tenant. The whole run is refused, also one that would use only a free local
@@ -27,6 +28,25 @@ tool call is refused with "no budget is defined for this run", on every origin.
 - **Record**: a `run.budget` activity row (budget, agents, rooms) in the same transaction.
 
 Hierarchical pipelines get no budget: paid tools do not run in hierarchical loops.
+
+## Which month
+
+| Money | Counts in this month when |
+|---|---|
+| open hold | always |
+| settled hold | it was settled this month |
+| paid tool | it was reserved this month; an adjustment lowers only a reservation of the same month, never the month itself |
+| step cost | the step was created, started or ended this month, or has not ended |
+| run cost beyond all its step costs | the run was live, or ended, this month |
+| budget of a live run | always, in full |
+
+A run that was only cancelled or edited this month brings nothing in from steps that ended earlier. When a date is missing the money
+counts, it never vanishes:
+
+- A step has one cost and no split. One that reaches into the month (also one that was parked last month and whose run was cancelled
+  this month, because it has no end of its own) counts in full, so a part can count in both months.
+- A run cost that no step explains has no date. It counts in full in the month the run ends, and in every month while the run is live.
+- A paid tool whose actual cost is reported after the month ended keeps its estimate in the month of the reservation.
 
 ## Where it is called
 
@@ -42,7 +62,7 @@ Hierarchical pipelines get no budget: paid tools do not run in hierarchical loop
 3. A finished run releases its unused budget. If it is rerun or resumed later it keeps its old budget, so the month can go over by
    what was released. Steps edited after admission can bring in an agent whose limit was not checked.
 4. A run without `maxUsd` takes the whole room, so a second run is refused until the first one ends. Paused runs hold theirs.
-5. An admission reads at most 10,000 runs, and 10,000 spend rows per 5,000 runs; above that it refuses.
+5. An admission reads at most 10,000 runs, 50,000 steps of the month, and 10,000 spend rows per 5,000 runs; above that it refuses.
 6. The flag is not passed to the containers by `ENV/compose.prod.yaml` yet.
 7. A model call of unknown price is marked (`model.cost.unknown`) only while `PROVIDER_SPEND_CAP` is on. With it off such a call is
    stored at a fallback price without a mark, and admission takes that price as measured.

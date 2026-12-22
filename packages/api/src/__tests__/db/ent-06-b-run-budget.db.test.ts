@@ -392,6 +392,123 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("ENT-06 b run budget 
     expect(await refusal(admit({}, 1))).toMatchObject({ status: 409, details: { cause: "model_cost_unknown" } });
   });
 
+  describe("R4 only money of the current UTC month counts", () => {
+    const now = new Date();
+    const month = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+    const last = new Date(month.getTime() - 86_400_000);
+    const instantBefore = new Date(month.getTime() - 1);
+    const usd = (micros: number) => BigInt(micros * 1_000_000);
+    /** A run row with its own dates; `updatedAt` is written last because every other write moves it. */
+    async function old(over: { status?: "RUNNING" | "COMPLETED" | "CANCELLED"; costUsd?: number; budgetUsd?: number; createdAt?: Date; updatedAt?: Date; completedAt?: Date | null } = {}) {
+      const { updatedAt = last, ...data } = { status: "COMPLETED" as const, createdAt: last, completedAt: last as Date | null, ...over };
+      return db.run.create({ data: { pipelineId: seed.pipelineId, tenantId: seed.tenantId, workspaceId: seed.companyId, ...data, updatedAt } });
+    }
+    const step = (runId: string, costUsd: number, at: Date, over: object = {}) => db.runStep.create({ data: { runId, stepIndex: 0, name: "s", agentId,
+      status: "COMPLETED", reasoning: "synthetic", costUsd, createdAt: at, startedAt: at, completedAt: at, ...over } });
+    async function paid(runId: string, usdAmount: number, at: Date) {
+      return db.activityLog.create({ data: { tenantId: seed.tenantId, actor: "system", action: "tool.spend", resource: "run", resourceId: runId,
+        details: { runId, estimatedMicros: usdAmount * 1_000_000 }, createdAt: at } });
+    }
+    const room = async () => {
+      const { budget, id } = await admit();
+      await db.run.delete({ where: { id } });
+      return budget;
+    };
+
+    it("a run that spent its limit last month and is cancelled this month leaves the whole room", async () => {
+      await setProjectLimit(20);
+      const run = await old({ status: "CANCELLED", costUsd: 20, updatedAt: now, completedAt: now });
+      await step(run.id, 20, last);
+      await paid(run.id, 20, last);
+      expect(await room()).toBe(20);
+      await setAgentLimit(20);
+      expect(await room()).toBe(20);
+    });
+
+    it("a run across both months counts this month's side only", async () => {
+      await setProjectLimit(20);
+      const run = await old({ status: "RUNNING", costUsd: 7, updatedAt: now, completedAt: null });
+      await step(run.id, 4, last);
+      const second = await step(run.id, 3, now, { status: "RUNNING", completedAt: null });
+      await paid(run.id, 8, last);
+      await paid(run.id, 2, now);
+      const hold = { tenantId: seed.tenantId, binding: "b", companyId: seed.companyId, projectId: seed.pipelineId, agentId, runId: run.id,
+        stepId: second.id, claimAt: second.startedAt!, model: "m", keySource: "tenant", payer: "tenant", maximum: usd(9), state: "open" };
+      for (const [actual, closedAt] of [[6, instantBefore], [2, month]] as const) {
+        const callId = randomUUID();
+        await db.spendHold.create({ data: { ...hold, callId } });
+        // the trigger stamps closed_at with the server clock: this fixture needs its own date (schema owner only)
+        await db.$transaction(async tx => {
+          await tx.$executeRawUnsafe("SET LOCAL session_replication_role = replica");
+          await tx.spendHold.update({ where: { tenantId_callId: { tenantId: seed.tenantId, callId } }, data: { state: "settled", actual: usd(actual), closedAt } });
+        });
+      }
+      await db.run.update({ where: { id: run.id }, data: { status: "COMPLETED", completedAt: now } });
+      // step 3 (its hold of 2 is the same money) + paid 2; then only the holds show the cost
+      expect(await room()).toBe(20 - 3 - 2);
+      await db.runStep.update({ where: { id: second.id }, data: { costUsd: 0 } });
+      await db.run.update({ where: { id: run.id }, data: { costUsd: 4 } });
+      expect(await room()).toBe(20 - 2 - 2);
+    });
+
+    it("a live run of last month holds its whole budget, once", async () => {
+      await setProjectLimit(20);
+      const run = await old({ status: "RUNNING", costUsd: 6, budgetUsd: 10, completedAt: null });
+      await step(run.id, 5, last);
+      await step(run.id, 1, now);
+      await paid(run.id, 9, last);
+      await paid(run.id, 2, now);
+      expect(await room()).toBe(10);
+      // no budget: only this month's 1 + 2
+      await db.run.update({ where: { id: run.id }, data: { budgetUsd: null } });
+      expect(await room()).toBe(17);
+    });
+
+    it("the first instant of the UTC month is inside, the one before it is not", async () => {
+      await setProjectLimit(20);
+      const run = await old({ status: "CANCELLED", costUsd: 7, updatedAt: now, completedAt: now });
+      await step(run.id, 4, instantBefore);
+      await step(run.id, 3, month);
+      await paid(run.id, 5, instantBefore);
+      await paid(run.id, 2, month);
+      expect(await room()).toBe(20 - 3 - 2);
+    });
+
+    it("an adjustment of last month's reservation neither frees this month nor makes it negative", async () => {
+      await setProjectLimit(20);
+      const { recordSpendAdjust } = await import("../../modules/approval/paid-spend");
+      const run = await old({ status: "CANCELLED", updatedAt: now, completedAt: now });
+      const adjust = async (spendId: string, estimate: number, actual: number) => expect(await recordSpendAdjust(db as never, {
+        tenantId: seed.tenantId, runId: run.id, spendId, estimateMicros: estimate * 1_000_000, actualUsd: actual })).toBe(true);
+      await adjust((await paid(run.id, 9, last)).id, 9, 1);
+      expect(await room()).toBe(20);
+      await adjust((await paid(run.id, 6, now)).id, 6, 4);
+      expect(await room()).toBe(16);
+    });
+
+    it("money without a date counts: an unexplained run cost and a step parked since last month", async () => {
+      await setProjectLimit(20);
+      const run = await old({ status: "CANCELLED", costUsd: 7, updatedAt: now, completedAt: now });
+      await step(run.id, 4, last);
+      expect(await room()).toBe(17);
+      const parked = await old({ status: "CANCELLED", costUsd: 2, updatedAt: now, completedAt: now });
+      await step(parked.id, 2, last, { status: "PENDING", completedAt: null });
+      expect(await room()).toBe(15);
+      // the same money in a run that ended last month is last month's
+      await db.run.updateMany({ where: { tenantId: seed.tenantId }, data: { completedAt: last, updatedAt: last } });
+      expect(await room()).toBe(20);
+    });
+
+    it("a paid tool and a rerun step of this month count although the run row was not touched", async () => {
+      await setProjectLimit(20);
+      const run = await old({ costUsd: 4 });
+      await step(run.id, 4, last, { startedAt: now, completedAt: now });
+      const other = await old();
+      await paid(other.id, 5, now);
+      expect(await room()).toBe(20 - 4 - 5);
+    });
+  });
+
   it("R3 a halted tenant gets no budget", async () => {
     await setProjectLimit(10);
     await db.spendFence.create({ data: { tenantId: seed.tenantId, halted: true } });

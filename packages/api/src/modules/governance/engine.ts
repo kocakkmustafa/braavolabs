@@ -280,7 +280,7 @@ async function checkCostAnomaly(ctx: CheckContext): Promise<GovernanceCheckResul
   if (ctx.currentCost <= budget * old) return { allowed: true };
   const admitted = await prisma.activityLog.findFirst({
     where: { tenantId: ctx.tenantId, resource: "run", resourceId: ctx.run.id, action: "run.budget" }, select: { id: true },
-  });
+  }).catch(() => null); // unreadable: the stricter old share
   const share = admitted ? 1 + old : old;
   const threshold = budget * share;
   if (ctx.currentCost > threshold) {
