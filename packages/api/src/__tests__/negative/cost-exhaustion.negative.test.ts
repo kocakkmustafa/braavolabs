@@ -8,6 +8,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const spendUpdate = vi.hoisted(() => vi.fn());
+const spendRows = vi.hoisted(() => vi.fn());
 const findFirst = vi.hoisted(() => vi.fn());
 const callTool = vi.hoisted(() => vi.fn());
 const decrypt = vi.hoisted(() => vi.fn());
@@ -19,6 +20,7 @@ vi.mock("../../lib/logger", () => ({ logger: { info: vi.fn(), warn: vi.fn(), err
 vi.mock("../../lib/db", () => ({
   prisma: {
     tenantConnector: { findFirst, update: spendUpdate, updateMany: async () => ({ count: 1 }) },
+    tenantConnectorSpend: { findMany: spendRows },
     toolCall: { count: toolCallCount, create: vi.fn().mockResolvedValue({}), findMany: vi.fn().mockResolvedValue([]) },
     run: { findFirst: runFindUnique },
     activityLog: { create: activityCreate, findFirst: vi.fn().mockResolvedValue(null) },
@@ -35,13 +37,16 @@ import { runGovernanceChecks } from "../../modules/governance/engine";
 import type { ToolDefinition } from "../../modules/agent/registry";
 
 const install = (over: Record<string, unknown> = {}) => ({
-  id: "inst-1", spendUsd: 0, spendCapUsd: 10, encryptedCredentials: "enc", revokedAt: null,
+  id: "inst-1", spendCapUsd: 10, encryptedCredentials: "enc", revokedAt: null,
   audience: "https://mcp.acme.example", scopes: [],
   connector: { id: "conn-1", slug: "acme", mcpServerUrl: "https://mcp.acme.example/rpc", authMethod: "API_KEY" },
   ...over,
 });
 
+const spent = (spendUsd: number) => spendRows.mockResolvedValue([{ installationId: "inst-1", spendUsd }]);
+
 beforeEach(() => {
+  spent(0);
   for (const m of [spendUpdate, findFirst, callTool, decrypt, toolCallCount, runFindUnique, activityCreate]) m.mockReset();
   decrypt.mockReturnValue(JSON.stringify({ apiKey: "k" }));
   callTool.mockResolvedValue({ content: [] });
@@ -49,8 +54,9 @@ beforeEach(() => {
 });
 
 describe("connector spend cap", () => {
-  it.each([[10], [10.01], [9999]])("spend %s >= cap 10 → refused before decrypt and upstream", async (spent) => {
-    findFirst.mockResolvedValue(install({ spendUsd: spent }));
+  it.each([[10], [10.01], [9999]])("spend %s >= cap 10 → refused before decrypt and upstream", async (amount) => {
+    findFirst.mockResolvedValue(install());
+    spent(amount);
     const out = (await executeMcpTool("tenant-a", "acme", "lookup", {})) as { error: string };
     expect(out.error).toMatch(/spend cap/);
     expect(decrypt).not.toHaveBeenCalled();
@@ -58,7 +64,8 @@ describe("connector spend cap", () => {
   });
 
   it("just under the cap still runs (control: the refusal above is the cap, not a blanket failure)", async () => {
-    findFirst.mockResolvedValue(install({ spendUsd: 9.99 }));
+    findFirst.mockResolvedValue(install());
+    spent(9.99);
     await executeMcpTool("tenant-a", "acme", "lookup", {});
     expect(callTool).toHaveBeenCalledTimes(1);
   });
@@ -74,7 +81,8 @@ describe("connector spend cap", () => {
   });
 
   it("through executeTool: a capped connector tool never calls the upstream", async () => {
-    findFirst.mockResolvedValue(install({ spendUsd: 10 }));
+    findFirst.mockResolvedValue(install());
+    spent(10);
     const tool: ToolDefinition = {
       name: "mcp_acme_lookup", description: "x", inputSchema: { type: "object", properties: {} },
       meta: { requiresApproval: false, riskLevel: "low" },

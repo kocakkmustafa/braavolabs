@@ -8,7 +8,8 @@
  *            is not marked `production` (sandbox, test, other, or unknown/NULL) refuses. Stripe-sourced streams are real payments.
  *   key      the provider key: the company's own active integration (three tools) or the platform's search key (web_research_deep)
  *
- * Applies to tools that carry `meta.paidExternalCall` (the four real ones); a request-scoped test tool that only declares an estimate does not.
+ * Applies to tools that carry `meta.paidExternalCall` (the four real ones) and, for plan and sandbox, to priced MCP connector tools
+ * (`meta.connector`, ENT-06 e); a request-scoped test tool that only declares an estimate does not.
  */
 import { prisma } from "../../lib/db";
 import { logger } from "../../lib/logger";
@@ -23,7 +24,8 @@ const refuse = (gate: "plan" | "sandbox" | "key", error: string): PaidRuntimeVer
 /** The platform-key tool: its provider key is the platform's search key, not the company's integration. */
 const PLATFORM_KEY_TOOLS: ReadonlySet<string> = new Set(["web_research_deep"]);
 
-export async function checkPaidRuntimeGates(toolName: string, scope: { tenantId: string; companyId: string }): Promise<PaidRuntimeVerdict> {
+export async function checkPaidRuntimeGates(toolName: string, scope: { tenantId: string; companyId: string },
+  opts: { ownCredential?: boolean } = {}): Promise<PaidRuntimeVerdict> {
   // (a) plan tier. An unknown / unreadable plan resolves to MANUAL_REVIEW (paid closed) or to a name the table does not know: both refuse.
   try {
     const { resolveToolPlan } = await import("./tool-policy");
@@ -52,7 +54,8 @@ export async function checkPaidRuntimeGates(toolName: string, scope: { tenantId:
     return refuse("sandbox", `Tool "${toolName}": the subscription source could not be checked right now; the action was not run`);
   }
 
-  // (c) the provider key
+  // (c) the provider key. A connector brings the install's own credential: the connector checks it before anything is sent.
+  if (opts.ownCredential) return { ok: true };
   try {
     if (PLATFORM_KEY_TOOLS.has(toolName)) {
       const { assertSearchProviderConfigured } = await import("../research/research.service");

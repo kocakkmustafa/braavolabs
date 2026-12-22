@@ -39,6 +39,7 @@ import { assertTransitioned, resumeToRunning, AlreadyRunningError, revertRunAfte
 import { decideResume, toLegacyStatus, type JobState } from "./job-state";
 import { evaluateRetryBudget, retryLimit } from "./retry";
 import { stepAllowanceMicros } from "../pipeline/loop-budget";
+import { addRerunCost, admitStepRerun } from "../spend-cap/step-rerun";
 import { readRunCostSeed, startOfPassUsd } from "../pipeline/step-cost";
 import { toJobReceiptDto } from "./receipt";
 import { assignRunOwner, approveRunDelivery } from "./delivery";
@@ -1455,6 +1456,8 @@ runRouter.post("/steps/:id/rerun", async (req, res, next) => {
     if (!stepAllowanceMicros(step.run, budget, step.id, 0)) {
       throw new AppError(409, "Run budget exhausted; step rerun refused");
     }
+    // ENT-06 e (RUN_BUDGET_SOURCE): only the newest attempt, and only while the monthly limits have room.
+    await admitStepRerun(req.auth!.tenantId, step, budget.spentUsd);
 
     // MAL-11 w: the executor writes the new attempt on its own row, so this row is RUNNING only while the rerun works (it keeps
     // a second request out) and gets its own state back however the rerun ends. A row left RUNNING would block a later rerun, a
@@ -1515,6 +1518,7 @@ runRouter.post("/steps/:id/rerun", async (req, res, next) => {
       // Never hides the step's own answer or error.
       await putBack().catch((err) => logger.error({ stepId: step.id, err }, "step rerun: the row could not be put back"));
     }
+    await addRerunCost(req.auth!.tenantId, step.runId, result);
 
     await prisma.activityLog.create({
       data: {

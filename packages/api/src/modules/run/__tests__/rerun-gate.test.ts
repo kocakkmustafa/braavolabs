@@ -6,6 +6,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Router } from "express";
 
+const money = vi.hoisted(() => ({ admit: vi.fn(), cost: vi.fn() }));
+vi.mock("../../spend-cap/step-rerun", () => ({ admitStepRerun: money.admit, addRerunCost: money.cost }));
 vi.mock("../../../lib/logger", () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 
 const m = vi.hoisted(() => ({
@@ -210,6 +212,20 @@ describe("rerun × STEP_APPROVAL_GATE", () => {
       expect((await rerun()).err, `${flag}/${i}`).toBe(i === 0 ? boom : undefined);
       expectTakenAndPutBack(`${flag}/${i}`);
     }
+  });
+
+  it("ENT-06 e: the monthly limits are asked before anything is written, and the cost is handed on after the step", async () => {
+    const result = { stepId: "rs-2", status: "COMPLETED", costUsd: 3 };
+    m.executeStep.mockResolvedValue(result);
+    seed("Gönder", 1, [SAFE, RISKY]);
+    money.admit.mockRejectedValueOnce(new Error("limit"));
+    expect((await rerun()).err.message).toBe("limit");
+    expect(m.stepUpdateMany).not.toHaveBeenCalled();
+    expect(m.executeStep).not.toHaveBeenCalled();
+    expect(money.cost).not.toHaveBeenCalled();
+    expect((await rerun()).err).toBeUndefined();
+    expect(money.admit).toHaveBeenLastCalledWith("t-1", expect.objectContaining({ id: "rs-1", runId: "run-1", stepIndex: 1 }), expect.any(Number));
+    expect(money.cost).toHaveBeenCalledWith("t-1", "run-1", result);
   });
 
   it("MAL-11 w: a put back that finds the row changed, or fails, never hides the step's own answer or error", async () => {

@@ -38,6 +38,7 @@ export interface McpInvokeResult {
   content?: Array<{ type: "text"; text: string } | { type: "image"; data: string }>;
   isError?: boolean;
   meta?: Record<string, unknown>;
+  _meta?: Record<string, unknown>;
 }
 
 interface JsonRpcRequest {
