@@ -52,10 +52,14 @@ async function writeRecord(message: string, about: Record<string, unknown>, writ
 /** Text PostgreSQL accepts: no NUL, no half of a surrogate pair (a cut or the model can leave one). */
 const storable = (value: string, max: number): string => Buffer.from(value.replaceAll("\0", "").slice(0, max)).toString();
 
-/** A JSON value with every text made storable; {} for one that is not JSON. */
+/** A JSON value with every text and key made storable; {} for one that is not JSON. */
 const storableJson = (value: unknown): Prisma.InputJsonValue => {
   try {
-    return JSON.parse(JSON.stringify(value ?? {}, (_key, part) => typeof part === "string" ? storable(part, part.length) : part));
+    return JSON.parse(JSON.stringify(value ?? {}, (_key, part) => {
+      if (typeof part === "string") return storable(part, part.length);
+      if (!part || typeof part !== "object" || Array.isArray(part)) return part;
+      return Object.fromEntries(Object.entries(part).map(([name, item]) => [storable(name, name.length), item]));
+    }));
   } catch {
     return {};
   }
