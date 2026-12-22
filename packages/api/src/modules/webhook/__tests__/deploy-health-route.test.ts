@@ -47,6 +47,7 @@ vi.mock("../../../lib/redis", () => ({
     incr: (...a: unknown[]) => redisIncr(...a),
     expire: (...a: unknown[]) => redisExpire(...a),
     set: (...a: unknown[]) => redisSet(...a),
+    eval: async () => 1,
   },
 }));
 

@@ -54,14 +54,6 @@ export const SIGNED_TIME_TOLERANCE_MS = 5 * 60 * 1000;
 export const NATIVE_WINDOW_MS = 72 * 60 * 60 * 1000;
 /** The replay marker must outlive the window plus the clock skew allowed ahead. */
 export const NATIVE_REPLAY_TTL_S = (NATIVE_WINDOW_MS + 2 * SIGNED_TIME_TOLERANCE_MS) / 1000;
-/**
- * The marker has two phases. PROCESSING is short, so a delivery whose process died can be sent
- * again; a second copy arriving meanwhile gets 503, not "duplicate". DONE is written just before
- * the first run is created and lasts NATIVE_REPLAY_TTL_S.
- */
-export const MARKER_PROCESSING = "processing";
-export const MARKER_DONE = "done";
-export const NATIVE_PROCESSING_TTL_S = 5 * 60;
 
 export type NativeSignature =
   | { provider: "github" | "shopify"; mac: Buffer }
@@ -187,13 +179,13 @@ export function matchNative<C extends Candidate>(native: NativeSignature, candid
  */
 const has = (b: Record<string, unknown>, key: string) => asRecord(b[key]) !== undefined;
 const GITHUB_SHAPES: Record<string, (b: Record<string, unknown>) => boolean> = {
-  push: (b) => typeof b.ref === "string" && b.ref_type === undefined,
+  push: (b) => typeof b.ref === "string" && typeof b.before === "string" && typeof b.after === "string",
   issues: (b) => has(b, "issue") && !has(b, "comment"),
   issue_comment: (b) => has(b, "issue") && has(b, "comment"),
   pull_request: (b) => has(b, "pull_request") && !has(b, "review") && !has(b, "comment") && !has(b, "thread"),
   deployment_status: (b) => has(b, "deployment_status"),
   release: (b) => has(b, "release"),
-  workflow_run: (b) => has(b, "workflow_run"),
+  workflow_run: (b) => has(b, "workflow_run") && !has(b, "deployment") && !has(b, "deployment_status"),
 };
 
 /**
@@ -374,10 +366,14 @@ export const hasProviderCredential = (config: unknown, provider: StoredProvider,
 /** Most entries kept per company (`/hooks` reads the whole config on every delivery). */
 export const MAX_CREDENTIAL_SLOTS = 50;
 
-/** Config with the credential set, or undefined when it would be one entry too many. */
+/** Config with the credential set (at the limit a revoked entry makes room), or undefined when all are active. */
 export function withProviderCredential(company: Candidate, slot: CredentialSlot, credential: string, actor: string, now: Date) {
-  const entries = entriesOf(company.config);
-  if (!Object.hasOwn(entries, slot) && Object.keys(entries).length >= MAX_CREDENTIAL_SLOTS) return undefined;
+  const entries = { ...entriesOf(company.config) };
+  if (!Object.hasOwn(entries, slot) && Object.keys(entries).length >= MAX_CREDENTIAL_SLOTS) {
+    const revoked = Object.keys(entries).find((k) => asRecord(entries[k])?.revokedAt !== undefined);
+    if (!revoked) return undefined;
+    delete entries[revoked];
+  }
   const entry: Entry = {
     sealed: encryptForTenant(credential, company.tenantId, aad(company, slot)), setBy: actor, setAt: now.toISOString(),
   };

@@ -19,11 +19,12 @@ import {
   sourceIntakeAuthEnabled, withGrant, withRevokedGrant, type IntakeRefusal, type IntakeSourceId,
 } from "./intake-source";
 import {
-  MARKER_DONE, MARKER_PROCESSING, NATIVE_PROCESSING_TTL_S, NATIVE_REPLAY_TTL_S, SIGNATURE_HEADERS, credentialSlot, decideProvider,
+  SIGNATURE_HEADERS, credentialSlot, decideProvider,
   describeProviderSignatures, hasProviderCredential, isStoredProvider, matchNative, namesEvent, parseProviderCredential,
   readNativeSignature, replayIdentity, signedTimeMs, withProviderCredential, withRevokedProviderCredential,
   type CredentialSlot, type NativeMatch, type ProviderRefusal, type SignatureProvider, type StoredProvider,
 } from "./provider-signature";
+import { ReplayMarker } from "./replay-marker";
 import { requirePermission } from "../../middleware/require-permission";
 import { authMiddleware } from "../../middleware/auth";
 import { systemScope } from "../../middleware/system-scope";
@@ -70,9 +71,10 @@ webhookRouter.post(
   // parser to avoid memory-exhaustion DoS.
   raw({ type: "*/*", limit: "1mb" }),
   async (req, res, next) => {
-    // OTO-09 b: the replay marker of a provider-native delivery while it has started nothing. It is
-    // dropped when the delivery ends that way, so a retry or a manual redelivery is not lost.
-    let undoMarker: string | null = null;
+    // OTO-09 b: the replay marker of a provider-native delivery. It is dropped when the delivery ends
+    // without having started anything, so a retry or a manual redelivery is not lost.
+    let marker: ReplayMarker | null = null;
+    let startedAny = false;
     const gate = triggerOriginGateEnabled();
     const bounded = <T>(call: Promise<T>): Promise<T> => (gate ? withinRedisWait(call) : call);
     try {
@@ -89,8 +91,12 @@ webhookRouter.post(
       // the actual security gate; the rate-limit is just DoS hygiene.
       try {
         const rlKey = `rl:webhook:slug:${companySlug}`;
-        const rlCount = await bounded(redis.incr(rlKey));
-        if (rlCount === 1) await bounded(redis.expire(rlKey, 60));
+        // The expiry is chained to the count, not to our waiting for it: a count that Redis only
+        // executes after the wait below gave up must still expire, or the slug would stay at 429.
+        const rlCount = await bounded(redis.incr(rlKey).then(async (count) => {
+          if (count === 1) await redis.expire(rlKey, 60);
+          return count;
+        }));
         if (rlCount > 300) {
           res.status(429).json({ error: "Webhook rate limit exceeded for this slug" });
           return;
@@ -262,6 +268,7 @@ webhookRouter.post(
         ts = signedAt;
       }
       const proof = nativeMatch?.provider;
+      const deliveryId = proof ? replayIdentity(proof, event, parsedBody, rawBuffer) : undefined;
 
       // FINDINGS H5 — replay deduplication WITHIN the 5-minute window.
       // The timestamp window alone lets a captured, validly-signed request
@@ -272,22 +279,24 @@ webhookRouter.post(
       // Fail-open if Redis is down — the HMAC + timestamp window remain the
       // security gate; this only prevents in-window duplicate side effects.
       try {
-        const dedupKey = proof
-          ? `wh:native:${company.id}:${replayIdentity(proof, event, parsedBody, rawBuffer)}`
-          : `wh:replay:${company.id}:${crypto
-          .createHash("sha256")
-          .update(signature ?? "")
-          .digest("hex")}`;
-        const firstSeen = await bounded(proof
-          ? redis.set(dedupKey, MARKER_PROCESSING, "EX", NATIVE_PROCESSING_TTL_S, "NX")
-          : redis.set(dedupKey, "1", "EX", 6 * 60, "NX"));
-        if (proof && firstSeen !== null) undoMarker = dedupKey;
-        if (proof && firstSeen === null && await bounded(redis.get(dedupKey)) !== MARKER_DONE) {
-          // The first copy is still being handled and may yet fail: the provider must keep retrying.
-          res.status(503).json({ error: "Webhook delivery is already being processed, retry later" });
-          return;
+        let duplicate: boolean;
+        if (proof) {
+          const claim = await bounded(ReplayMarker.claim(redis, `wh:native:${company.id}:${deliveryId}`));
+          if (claim === "busy") {
+            // The first copy is still being handled and may yet fail: a 200 would end the retries.
+            res.status(503).json({ error: "Webhook delivery is already being processed, retry later" });
+            return;
+          }
+          duplicate = claim === "duplicate";
+          if (claim instanceof ReplayMarker) marker = claim;
+        } else {
+          const dedupKey = `wh:replay:${company.id}:${crypto
+            .createHash("sha256")
+            .update(signature ?? "")
+            .digest("hex")}`;
+          duplicate = await bounded(redis.set(dedupKey, "1", "EX", 6 * 60, "NX")) === null;
         }
-        if (firstSeen === null) {
+        if (duplicate) {
           logger.info({ companySlug, event }, "Webhook duplicate (replay within window) — skipped");
           res.json({ received: true, duplicate: true, company: companySlug, event, triggeredRuns: [] });
           return;
@@ -334,7 +343,7 @@ webhookRouter.post(
           resourceId: company.id,
           // ENT-07 b: a grant-verified delivery names its source, so a sender's switch to its
           // grant can be read back before activation (also with both flags off).
-          details: { event, payloadSize, payloadKeys: Array.isArray(parsedBody) ? [] : Object.keys(parsedBody), ...(verifiedSource ? { intakeSource: verifiedSource } : {}), ...(proof ? { providerSignature: proof } : {}) },
+          details: { event, payloadSize, payloadKeys: native && Array.isArray(parsedBody) ? [] : Object.keys(parsedBody), ...(verifiedSource ? { intakeSource: verifiedSource } : {}), ...(proof ? { providerSignature: proof } : {}) },
         },
       });
 
@@ -408,7 +417,7 @@ webhookRouter.post(
         try {
           // OTO-09 b: the lasting marker is in place before anything can start; if it cannot be
           // written, this pipeline is not started.
-          if (undoMarker) await bounded(redis.set(undoMarker, MARKER_DONE, "EX", NATIVE_REPLAY_TTL_S));
+          if (marker) await bounded(marker.starting());
           const run = await prisma.run.create({
             data: {
               pipelineId: pipeline.id,
@@ -423,8 +432,10 @@ webhookRouter.post(
 
           createdRunId = run.id;
           await enqueueRun(run.id);
-          undoMarker = null;
           runs.push(run.id);
+          startedAny = true;
+          // Best effort: left in "starting", another copy gets 503 instead of "duplicate", never a second run.
+          if (marker) await bounded(marker.done()).catch(() => undefined);
 
           logger.info(
             { pipelineId: pipeline.id, runId: run.id, event },
@@ -466,7 +477,8 @@ webhookRouter.post(
           if (refund && sameUtcMonth(claimedAt, Date.now())) await releaseQuota(company.tenantId, "runs");
           if (createdRunId && !refund) {
             taken.push(createdRunId);
-            undoMarker = null;
+            startedAny = true;
+            if (marker) await bounded(marker.done()).catch(() => undefined);
           } else enqueueFailed = true;
           logger.error(
             { err: enqErr, pipelineId: pipeline.id, tenantId: company.tenantId, refunded: refund },
@@ -501,18 +513,6 @@ webhookRouter.post(
         logger.info({ companySlug, event, refused }, "Webhook source grant refused pipelines");
       }
 
-      // OTO-09 b: a provider-native delivery that started nothing may be sent again. When the reason is
-      // a failed enqueue the provider is told to retry; an exhausted quota or a refusal is final for
-      // this attempt (200), and a redelivery after the fix is handled as new.
-      if (undoMarker) {
-        await bounded(redis.del(undoMarker)).catch(() => undefined);
-        undoMarker = null;
-        if (enqueueFailed) {
-          res.status(503).json({ error: "Webhook runs could not be started, retry later" });
-          return;
-        }
-      }
-
       // KOD-13 (BRA-520): a permitted merged-PR delivery becomes a merge record; a permitted
       // simulated deployment_status is matched to it and written as a health record. Only
       // activity_log rows; nothing is deployed. Both flags must be on. Runs are already
@@ -527,9 +527,22 @@ webhookRouter.post(
             signedAtMs: ts,
             proof: proof === "github" ? "github_signature" : verifiedSource ? "source_grant" : "company_signature",
             runIds: [...runs, ...taken],
+            deliveryId,
           });
         } catch (healthErr) {
           logger.warn({ err: healthErr, companySlug, event }, "Webhook deploy health record failed");
+        }
+      }
+
+      // OTO-09 b: a provider-native delivery that started nothing may be sent again. When the reason is
+      // a failed enqueue the provider is told so (503); an exhausted quota or a refusal is final for
+      // this attempt (200), and a redelivery after the fix is handled as new.
+      if (marker && !startedAny) {
+        await bounded(marker.drop()).catch(() => undefined);
+        marker = null;
+        if (enqueueFailed) {
+          res.status(503).json({ error: "Webhook runs could not be started, retry later" });
+          return;
         }
       }
 
@@ -540,10 +553,8 @@ webhookRouter.post(
         triggeredRuns: runs,
       });
     } catch (err) {
-      if (undoMarker) {
-        // If this fails too the marker expires by itself (NATIVE_PROCESSING_TTL_S unless a run was tried).
-        try { await bounded(redis.del(undoMarker)); } catch { /* see above */ }
-      }
+      // If this fails too the marker expires by itself (after 5 minutes unless a run was tried).
+      if (marker && !startedAny) await bounded(marker.drop()).catch(() => undefined);
       next(err);
     }
   },

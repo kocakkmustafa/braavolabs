@@ -58,7 +58,9 @@ does not fail the delivery (runs are already enqueued).
 - The health is the provider's reported deployment state. The platform does not probe the
   deployed service itself.
 - The record links the runs of its own delivery (`runIds`), not their outcome: no verdict or
-  approval is copied into it. With the quota exhausted or every enqueue failed the list is empty.
+  approval is copied into it. With the quota exhausted or every enqueue failed the list
+  is empty, and it stays empty when GitHub's delivery is sent again and then starts runs: each
+  delivery is recorded once (`deliveryId`; merges per repository and SHA).
 - Merges made by automatic PR repair rounds (KOD-04) are not marked: those rounds are recorded
   only by the CLI on the user's machine, and the platform has no record of them to link to.
 

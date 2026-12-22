@@ -168,6 +168,19 @@ describe("recordDeployHealth", () => {
     });
   });
 
+  it("a provider-native deployment that is sent again is recorded once", async () => {
+    const { db, create, findFirst } = fakeDb();
+    const ctx = { ...CTX, event: "deployment_status", payload: deployStatus(), signedAtMs: 6000, deliveryId: "github:abc" };
+    expect((await recordDeployHealth(db, ctx)).recorded).toBe("health");
+    expect(create.mock.calls[0][0].data.details.deliveryId).toBe("github:abc");
+    findFirst.mockResolvedValue({ id: "h1" });
+    expect(await recordDeployHealth(db, ctx)).toEqual({ recorded: "health_duplicate" });
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(findFirst.mock.lastCall![0].where).toMatchObject({
+      tenantId: "tenant-1", resourceId: "company-1", action: "deploy_health.record", details: { path: ["deliveryId"], equals: "github:abc" },
+    });
+  });
+
   it("a redelivery after the lookback writes nothing: merged_at is too old (window not restarted)", async () => {
     const { db, create, findFirst } = fakeDb(null); // the first record is out of the lookup range
     const at = 4000 + MERGE_LOOKBACK_MS + 1;

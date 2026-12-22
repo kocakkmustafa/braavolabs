@@ -14,7 +14,7 @@ vi.mock("../../../lib/logger", () => ({
 const m = vi.hoisted(() => ({
   companyFindMany: vi.fn(), companyFindFirst: vi.fn(), txCompanyUpdateMany: vi.fn(), companyUpdateMany: vi.fn(),
   pipelineFindFirst: vi.fn(), pipelineUpdate: vi.fn(), pipelineFindMany: vi.fn(), runCreate: vi.fn(),
-  activityLogCreate: vi.fn(), txActivityLogCreate: vi.fn(), redisSet: vi.fn(), redisDel: vi.fn(), redisGet: vi.fn(), runUpdateMany: vi.fn(),
+  activityLogCreate: vi.fn(), txActivityLogCreate: vi.fn(), redisSet: vi.fn(), redisEval: vi.fn(), store: new Map<string, string>(), runUpdateMany: vi.fn(),
   enqueueRun: vi.fn(), claimQuota: vi.fn(),
 }));
 vi.mock("../../../lib/db", () => ({
@@ -29,7 +29,7 @@ vi.mock("../../../lib/db", () => ({
   }),
 }));
 vi.mock("../../../lib/redis", () => ({
-  redis: { incr: vi.fn(async () => 1), expire: vi.fn(async () => 1), set: m.redisSet, del: m.redisDel, get: m.redisGet },
+  redis: { incr: vi.fn(async () => 1), expire: vi.fn(async () => 1), set: m.redisSet, eval: m.redisEval, get: async (k: string) => m.store.get(k) ?? null },
 }));
 vi.mock("../../pipeline/runner", () => ({ enqueueRun: m.enqueueRun }));
 vi.mock("../../billing/metering", () => ({ claimQuota: m.claimQuota, releaseQuota: vi.fn() }));
@@ -40,6 +40,7 @@ vi.mock("../../../config/env", () => ({ env: { APP_URL: "https://app.braavolabs.
 
 import { webhookRouter, webhookTemplateRouter } from "../router";
 import { withGrant } from "../intake-source";
+import { redis } from "../../../lib/redis";
 import {
   NATIVE_WINDOW_MS, decideProvider, matchNative, parseProviderCredential, readNativeSignature, replayIdentity, signedTimeMs,
   withProviderCredential, withRevokedProviderCredential, type NativeSignature,
@@ -132,7 +133,7 @@ const SHOPIFY = { id: "p-shopify", config: { webhookTemplate: { templateId: "sho
 const SENDGRID = { id: "p-sendgrid", config: { webhookTemplate: { templateId: "sendgrid-email-bounced", provider: "SendGrid", eventType: "bounce" } } };
 const RELAY = { id: "p-relay", config: { webhookEvents: ["invoice.paid", "orders_create", "bounce"] } };
 
-const pushed = () => ({ ref: "refs/heads/main", repository: { full_name: "acme/app", pushed_at: Math.floor(Date.now() / 1000) } });
+const pushed = () => ({ ref: "refs/heads/main", before: "a", after: "b", repository: { full_name: "acme/app", pushed_at: Math.floor(Date.now() / 1000) } });
 const started = (res: any) => res.body.triggeredRuns;
 const rows = (action: string) => m.activityLogCreate.mock.calls.map((c) => c[0].data).filter((d) => d.action === action);
 
@@ -143,9 +144,14 @@ describe("OTO-09 b · provider-native signatures on POST /hooks", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     process.env.TRIGGER_ORIGIN_GATE = "true";
-    m.redisSet.mockResolvedValue("OK");
-    m.redisDel.mockResolvedValue(1);
-    m.redisGet.mockResolvedValue("done");
+    // A small in-memory Redis: SET NX and the marker's compare-and-swap (real one: replay-marker.db.test.ts)
+    m.store.clear();
+    m.redisSet.mockImplementation(async (k: string, v: string) => (m.store.has(k) ? null : (m.store.set(k, v), "OK")));
+    m.redisEval.mockImplementation(async (_s: string, _n: number, k: string, expected: string, next: string) => {
+      if (m.store.get(k) !== expected) return 0;
+      if (next) m.store.set(k, next); else m.store.delete(k);
+      return 1;
+    });
     m.runUpdateMany.mockResolvedValue({ count: 1 });
     m.companyFindMany.mockResolvedValue([COMPANY]);
     m.pipelineFindMany.mockResolvedValue([PUSH, ISSUE, STRIPE, SHOPIFY, SENDGRID, RELAY]);
@@ -260,84 +266,95 @@ describe("OTO-09 b · provider-native signatures on POST /hooks", () => {
   it("GitHub and Shopify deliveries need a recent time inside the signed body", async () => {
     const stale = NATIVE_WINDOW_MS + 60_000;
     const bad = [
-      github("push", { ref: "x" }),
-      github("push", { ref: "x", repository: { pushed_at: Math.floor((Date.now() - stale) / 1000) } }),
+      github("push", { ref: "x", before: "a", after: "b" }),
+      github("push", { ref: "x", before: "a", after: "b", repository: { pushed_at: Math.floor((Date.now() - stale) / 1000) } }),
       // A commit date is chosen by whoever pushes: it neither dates nor refreshes a delivery.
-      github("push", { ref: "x", head_commit: { timestamp: iso() }, repository: { updated_at: iso(stale) } }),
-      github("push", { ref: "x", repository: { updated_at: iso(-10 * 60_000) } }),
+      github("push", { ref: "x", before: "a", after: "b", head_commit: { timestamp: iso() }, repository: { updated_at: iso(stale) } }),
+      github("push", { ref: "x", before: "a", after: "b", repository: { updated_at: iso(-10 * 60_000) } }),
       shopify("orders/create", { id: 1 }),
       shopify("orders/create", { id: 1, updated_at: iso(stale) }),
     ];
     for (const r of bad) expect((await send(r)).res.statusCode).toBe(401);
     expect(m.redisSet).not.toHaveBeenCalled();
-    expect((await send(github("push", { ref: "x", repository: { updated_at: iso(NATIVE_WINDOW_MS - 60_000) } }))).res.statusCode).toBe(200);
+    expect((await send(github("push", { ref: "x", before: "a", after: "b", repository: { updated_at: iso(NATIVE_WINDOW_MS - 60_000) } }))).res.statusCode).toBe(200);
   });
 
-  it("replay: the marker outlives the window, a redelivery is a duplicate, Redis down is 503", async () => {
+  const phase = () => [...m.store.values()].map((v) => v.split(":")[0]);
+
+  it("replay: the marker is lasting before a run is created, a redelivery is a duplicate, Redis down is 503", async () => {
     const r = github("push", pushed());
+    m.runCreate.mockImplementationOnce(async () => { expect(phase()).toEqual(["starting"]); return { id: "run-1" }; });
     await send(r);
-    const [key, claim, , claimTtl, nx] = m.redisSet.mock.calls[0];
-    expect([claim, claimTtl, nx]).toEqual(["processing", 300, "NX"]);
-    const [doneKey, done, , ttl] = m.redisSet.mock.calls[1];
-    expect([doneKey, done]).toEqual([key, "done"]);
-    expect(ttl * 1000).toBeGreaterThan(NATIVE_WINDOW_MS + 5 * 60_000);
-    expect(m.redisSet.mock.invocationCallOrder[1]).toBeLessThan(m.runCreate.mock.invocationCallOrder[0]);
-    m.redisSet.mockResolvedValue(null);
+    expect(phase()).toEqual(["done"]);
+    expect(m.redisEval.mock.calls[0][5] * 1000).toBeGreaterThan(NATIVE_WINDOW_MS + 5 * 60_000);
     const again = await send({ ...r, headers: { ...r.headers, "x-github-delivery": "other" } });
-    expect(m.redisSet.mock.calls[2][0]).toBe(key);
     expect(again.res.body).toMatchObject({ duplicate: true, triggeredRuns: [] });
-    m.redisGet.mockResolvedValue("processing"); // the first copy is still being handled
-    expect((await send(r)).res.statusCode).toBe(503);
     m.redisSet.mockRejectedValue(new Error("down"));
     expect((await send(r)).res.statusCode).toBe(503);
     expect(m.runCreate).toHaveBeenCalledTimes(1);
   });
 
-  it("a failure before any run drops the marker so the provider's retry works; a duplicate never drops it", async () => {
-    m.pipelineFindMany.mockRejectedValueOnce(new Error("db"));
-    const failed = await send(github("push", pushed()));
-    expect(failed.nextErr).toBeInstanceOf(Error);
-    expect(m.redisDel).toHaveBeenCalledWith(m.redisSet.mock.calls[0][0]);
-    m.redisDel.mockClear();
-    await send(github("push", pushed()));
-    m.redisSet.mockResolvedValue(null);
-    await send(github("push", pushed()));
-    expect(m.redisDel).not.toHaveBeenCalled();
+  it("a copy that arrives while the first is handled is 503, not a duplicate, and starts nothing", async () => {
+    const r = github("push", pushed());
+    let second: any;
+    m.enqueueRun.mockImplementationOnce(async () => { second = await send(r); throw new Error("queue"); });
+    expect((await send(r)).res.statusCode).toBe(503);
+    expect(second.res.statusCode).toBe(503);
+    expect(m.runCreate).toHaveBeenCalledTimes(1);
+    expect(started((await send(r)).res)).toEqual(["run-p-push"]);
   });
 
-  it("nothing started: a failed enqueue is 503, quota and refusal are 200, and all three can be sent again", async () => {
-    const key = () => m.redisSet.mock.calls[0][0];
-    m.enqueueRun.mockRejectedValue(new Error("queue"));
-    expect((await send(github("push", pushed()))).res.statusCode).toBe(503);
-    expect(m.redisDel).toHaveBeenCalledWith(key());
-
-    m.enqueueRun.mockResolvedValue(undefined);
-    m.claimQuota.mockResolvedValue({ claimed: false, value: 100, limit: 100 });
-    expect((await send(github("push", pushed()))).res.statusCode).toBe(200);
-    expect(m.redisDel).toHaveBeenCalledTimes(2);
-
-    m.pipelineFindMany.mockResolvedValue([ISSUE]);
-    const refused = await send(github("push", pushed()));
-    expect([refused.res.statusCode, started(refused.res)]).toEqual([200, []]);
-    expect(m.redisDel).toHaveBeenCalledTimes(3);
+  it("nothing started: an error, a failed enqueue (503), quota and refusal (200) can all be sent again", async () => {
+    const r = github("push", pushed());
+    m.pipelineFindMany.mockRejectedValueOnce(new Error("db"));
+    expect((await send(r)).nextErr).toBeInstanceOf(Error);
+    expect(phase()).toEqual([]);
+    m.enqueueRun.mockRejectedValueOnce(new Error("queue"));
+    expect((await send(r)).res.statusCode).toBe(503);
+    expect(phase()).toEqual([]);
+    m.claimQuota.mockResolvedValueOnce({ claimed: false, value: 100, limit: 100 });
+    expect((await send(r)).res.statusCode).toBe(200);
+    expect(phase()).toEqual([]);
+    m.pipelineFindMany.mockResolvedValueOnce([ISSUE]);
+    const refused = await send(r);
+    expect([refused.res.statusCode, started(refused.res), phase()]).toEqual([200, [], []]);
+    expect(started((await send(r)).res)).toEqual(["run-p-push"]);
   });
 
   it("the marker stays when a worker took the run although enqueue failed, or when one of two runs started", async () => {
-    m.enqueueRun.mockRejectedValue(new Error("queue"));
-    m.runUpdateMany.mockResolvedValue({ count: 0 });
+    m.enqueueRun.mockRejectedValueOnce(new Error("queue"));
+    m.runUpdateMany.mockResolvedValueOnce({ count: 0 });
     expect((await send(github("push", pushed()))).res.statusCode).toBe(200);
-    m.runUpdateMany.mockResolvedValue({ count: 1 });
+    expect(phase()).toEqual(["done"]);
+    m.store.clear();
     m.pipelineFindMany.mockResolvedValue([PUSH, { ...PUSH, id: "p-push-2" }]);
-    m.enqueueRun.mockReset().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("queue"));
+    m.enqueueRun.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("queue"));
     const { res } = await send(github("push", pushed()));
-    expect([res.statusCode, started(res)]).toEqual([200, ["run-p-push"]]);
-    expect(m.redisDel).not.toHaveBeenCalled();
+    expect([res.statusCode, started(res), phase()]).toEqual([200, ["run-p-push"], ["done"]]);
   });
 
-  it("no run is created when the lasting marker cannot be written", async () => {
-    m.redisSet.mockResolvedValueOnce("OK").mockRejectedValueOnce(new Error("down"));
+  it("no run is created when the lasting marker cannot be written or was lost", async () => {
+    m.redisEval.mockRejectedValueOnce(new Error("down"));
+    expect((await send(github("push", pushed()))).res.statusCode).toBe(503);
+    m.claimQuota.mockImplementationOnce(async () => { m.store.clear(); return { claimed: true, value: 1, limit: 100 }; });
     expect((await send(github("push", pushed()))).res.statusCode).toBe(503);
     expect(m.runCreate).not.toHaveBeenCalled();
+  });
+
+  it("a rate count that Redis answers late still gets its expiry", async () => {
+    vi.useFakeTimers();
+    try {
+      let answer!: (n: number) => void;
+      vi.mocked(redis.incr).mockReturnValueOnce(new Promise<number>((res) => { answer = res; }) as any);
+      vi.mocked(redis.expire).mockClear();
+      const pending = send(github("push", pushed()));
+      await vi.advanceTimersByTimeAsync(2_100);
+      expect((await pending).res.statusCode).toBe(200);
+      expect(redis.expire).not.toHaveBeenCalled();
+      answer(1);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(redis.expire).toHaveBeenCalledWith("rl:webhook:slug:acme", 60);
+    } finally { vi.useRealTimers(); }
   });
 
   it("a Redis that never answers is 503, not a hanging request", async () => {
@@ -355,7 +372,7 @@ describe("OTO-09 b · provider-native signatures on POST /hooks", () => {
     const at = { updated_at: iso() };
     for (const [event, body] of [
       ["issues", pushed()], ["issues", { issue: at, comment: at }], ["pull_request", { pull_request: at, review: {} }],
-      ["push", { ref: "v1", ref_type: "tag", repository: at }],
+      ["push", { ref: "main", workflow: "x", inputs: {}, repository: at }],
     ] as const) expect((await send(github(event, body))).res.body.ignored).toBe("event_mismatch");
     expect(m.runCreate).not.toHaveBeenCalled();
     expect(started((await send(github("issues", { issue: at }))).res)).toEqual(["run-p"]);
@@ -367,6 +384,7 @@ describe("OTO-09 b · provider-native signatures on POST /hooks", () => {
     m.companyFindMany.mockResolvedValue([c]);
     m.pipelineFindMany.mockResolvedValue([STRIPE, { id: "p-refund", config: { webhookTemplate: { templateId: "stripe-refund-issued", provider: "Stripe", eventType: "charge.refunded" } } }]);
     expect(started((await send(stripe("charge.refunded", { secret: other }))).res)).toEqual(["run-p-refund"]);
+    m.store.clear(); // the synthetic deliveries share one event id
     expect(started((await send(stripe("invoice.paid"))).res)).toEqual(["run-p-stripe"]);
     expect((await send(stripe("invoice.paid", { secret: other }))).res.statusCode).toBe(401);
   });
@@ -499,6 +517,8 @@ describe("OTO-09 b · admin routes and template install", () => {
     const full = Object.fromEntries(Array.from({ length: 50 }, (_, i) => [`stripe:e${i}`, {}]));
     m.companyFindFirst.mockResolvedValue({ ...base, config: { providerSignatures: full } });
     expect((await call(set, { params, body })).nextErr?.statusCode).toBe(409);
+    m.companyFindFirst.mockResolvedValue({ ...base, config: { providerSignatures: { ...full, "stripe:e7": { revokedAt: "x" } } } });
+    expect((await call(set, { params, body })).res.statusCode).toBe(201);
   });
 
   it("lists without credentials and revokes by dropping the sealed value", async () => {

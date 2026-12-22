@@ -416,7 +416,7 @@ export const WEBHOOK_TEMPLATES: WebhookTemplate[] = [
       { sourceField: "issue.user.login", targetField: "issue.reporter", description: "Reporter username" },
       { sourceField: "issue.labels", targetField: "issue.labels", description: "Issue labels" },
     ],
-    setupInstructions: "In GitHub repo → Settings → Webhooks → 'Add webhook'. Select 'Issues' event. Set Content type to 'application/json' and Secret to the webhook secret.",
+    setupInstructions: "In GitHub repo → Settings → Webhooks → 'Add webhook'. Select 'Issues' event. Set Content type to 'application/json' and Secret to the GitHub intake grant of this company (or to the webhook secret while no grant is required).",
     popularity: 75,
   },
   {

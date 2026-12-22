@@ -50,6 +50,9 @@ export const MERGE_LOOKBACK_MS = POST_MERGE_WINDOW_MS + 60 * 60 * 1000;
 export const MERGE_RECORD_ACTION = "deploy_health.merge_record";
 export const DEPLOY_HEALTH_ACTION = "deploy_health.record";
 
+/** How far a signed time may lie ahead of our clock, so a row is never older than this before it. */
+const SIGNED_TIME_SKEW_MS = 5 * 60 * 1000;
+
 const SHA_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const REPO_RE = /^[a-z0-9_.-]{1,100}\/[a-z0-9_.-]{1,100}$/;
 const MAX_TEXT = 200;
@@ -202,13 +205,15 @@ export type DeployHealthContext = {
    * only claim; what a run decided stays in the run and its approvals.
    */
   runIds: readonly string[];
+  /** Set for a provider-native delivery: one that started nothing can be sent again, its record is written once. */
+  deliveryId?: string;
 };
 
 /** `source_grant`: our own scheme, signed with a source's intake grant (ENT-07) instead of the company secret. */
 export type DeliveryProof = "github_signature" | "company_signature" | "source_grant";
 
 export type DeployHealthResult =
-  | { recorded: "none" }
+  | { recorded: "none" | "health_duplicate" }
   | { recorded: "merge" | "merge_duplicate" | "merge_too_old"; repository: string; mergeCommitSha: string }
   | { recorded: "health"; outcome: CorrelationOutcome; mergeRecordId: string | null };
 
@@ -282,6 +287,17 @@ export async function recordDeployHealth(db: DeployHealthDb, ctx: DeployHealthCo
     return { recorded: "merge", repository: delivery.repository, mergeCommitSha: delivery.mergeCommitSha };
   }
 
+  if (ctx.deliveryId && await db.activityLog.findFirst({
+    where: {
+      tenantId: ctx.tenantId,
+      createdAt: { gte: new Date(ctx.signedAtMs - SIGNED_TIME_SKEW_MS) },
+      resourceId: ctx.companyId,
+      action: DEPLOY_HEALTH_ACTION,
+      details: { path: ["deliveryId"], equals: ctx.deliveryId },
+    },
+    select: { id: true },
+  })) return { recorded: "health_duplicate" };
+
   // Only a simulated deployment is looked up; a live one is refused without reading merges.
   const merge = delivery.simulated ? storedMergeOf(await findMerge(db, ctx, delivery.repository, delivery.sha)) : null;
 
@@ -308,6 +324,7 @@ export async function recordDeployHealth(db: DeployHealthDb, ctx: DeployHealthCo
         deliveredAtMs: ctx.signedAtMs,
         proof: ctx.proof,
         runIds: [...ctx.runIds],
+        ...(ctx.deliveryId ? { deliveryId: ctx.deliveryId } : {}),
       },
     },
   });

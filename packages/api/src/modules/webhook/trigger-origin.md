@@ -80,8 +80,9 @@ queued for the shared schema writer (after AJS-08, per coordination 2026-12-20).
 ## Provider-native signatures (OTO-09 b)
 
 Code: `provider-signature.ts`. Only while the gate is on, and only when the delivery carries no
-`X-Webhook-Signature`, the provider's own signature is accepted. With the gate off nothing
-changes: such a delivery is refused with 401.
+`X-Webhook-Signature`, the provider's own signature is accepted. With the gate off such a delivery
+is refused with 401 as before. Not behind the gate: the canonical `webhookUrl` and a
+`providerSignature` hint in the template install response, and the admin routes below.
 
 | Provider | Header | Credential | What it may start |
 |---|---|---|---|
@@ -99,7 +100,8 @@ off too, so a credential can be stored ahead):
 - `GET /api/v1/webhooks/provider-signatures?companyId=`: which providers are configured.
 - `POST /api/v1/webhooks/provider-signatures/:provider` `{ companyId, credential, event? }`: set or
   replace. `event` (Stripe only, e.g. `invoice.paid`) keeps a credential for that hook URL; it is
-  tried first, then the one stored without `event`. At most 50 entries per company.
+  tried first, then the one stored without `event`. At most 50 entries per company; a revoked
+  one makes room.
 - `POST /api/v1/webhooks/provider-signatures/:provider/revoke` `{ companyId, event? }`: effective on the next delivery.
 
 The credential is sealed (AES-256-GCM, bound to tenant, company and provider) in
@@ -118,24 +120,26 @@ Rules:
 - Age: Stripe and SendGrid sign a time, accepted for 5 minutes. GitHub and Shopify do not, so the
   newest time the provider wrote inside the signed body (`updated_at`, `pushed_at`...) must be at
   most 72 hours old, else 401. An event without such a time is refused. Commit dates do not count.
-- Replay: from just before the first run is created the marker lives 72 hours and 10 minutes,
-  longer than any accepted age. It is keyed on the Stripe event id, or on the body, so a manual
-  "Redeliver" of a delivery that started a run is answered as a duplicate within that time. While
-  the first copy is still being handled (at most 5 minutes) another copy gets 503.
+- Replay (`replay-marker.ts`): from just before the first run is created the marker lives 72 hours
+  and 10 minutes, longer than any accepted age. It is keyed on the Stripe event id, or on the body,
+  so a manual "Redeliver" of a delivery that started a run is answered as a duplicate within that
+  time. While the first copy is still being handled another copy gets 503.
 - A delivery that started nothing drops its marker and can be sent again: a failed enqueue answers
-  503 (the provider retries), an exhausted quota or a refusal by every pipeline answers 200 (send
-  it again after the fix). When at least one run started, pipelines whose enqueue failed are not
-  retried.
+  503 (a provider that retries does so; GitHub is not known to, use "Redeliver"), an exhausted
+  quota or a refusal by every pipeline answers 200 (send it again after the fix). Each such copy
+  writes its own activity rows, bounded by the per-slug rate limit. When at least one run started,
+  pipelines whose enqueue failed are not retried.
 - GitHub's content type must be `application/json`; a form-encoded delivery gets 400.
-- With the gate on, a Redis call that takes over 2 seconds counts as Redis being down (503).
+- With the gate on, a rate-limit or marker call that takes over 2 seconds counts as Redis being
+  down (503 for the marker). The queue's own Redis calls inside the enqueue have no such limit.
 
 Limits, stated plainly:
 - GitHub's event and Shopify's topic are in unsigned headers. Someone who captured a delivery
   cannot change its body, but could send a Shopify body once to another declared Shopify event
   (Shopify sends equal bodies for two topics, so its marker keeps the event). The same holds for
   GitHub events outside the checked list (`GITHUB_SHAPES`).
-- If the process dies after the marker became lasting and before the run was enqueued, that
-  delivery is lost (a redelivery is a duplicate).
+- If the process dies between the lasting marker and the end of the first enqueue, that delivery is
+  not run again: every further copy gets 503 for the marker's life.
 - The replay bound for GitHub and Shopify depends on Redis keeping the marker; a flushed Redis
   reopens at most the 72-hour window.
 - Whether SendGrid signs a retry with a fresh time is not verified; if it does not, retries after
