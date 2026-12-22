@@ -13,10 +13,17 @@ tool call is refused with "no budget is defined for this run", on every origin.
 - **Narrowing**: tenant and company monthly limits, and the job budget's `maxUsd`. They are never a source on their own.
 - **Room** of a limit = limit − money used this UTC month. Per run: the largest of run cost, step costs and settled holds (they
   describe the same calls), plus open holds, plus recorded paid tools. A live run counts at least its whole budget. Usage the
-  customer's own executors reported (`usage_reports`) is added.
+  customer's own executors reported (`usage_reports`) is added. Paid tools of a run that was deleted this month still count, for
+  every company and project of the tenant, because the record does not say which one it was.
 - **Refusals** (the transaction rolls back, nothing is written): `409 RUN_BUDGET_UNREADABLE` when a limit, a cost or the spend record
-  cannot be read or is cut off; `402 SPEND_STOPPED` with the scope when no room is left. A limit of 0 means paid calls are off.
-- **Concurrency**: admissions of a tenant are serialized on its `spend_fences` row, the lock the spend store takes.
+  cannot be read or is cut off, or a counted run made a model call of unknown price this month; `402 SPEND_STOPPED` with the scope
+  when no room is left or the spend store has halted the tenant. The whole run is refused, also one that would use only a free local
+  model: a limit of 0 stops every new job of that agent.
+- **Same request twice**: a refused request whose idempotency key already has a run gets that run back.
+- **Cost anomaly stop**: with the flag on it fires above 120% of the run budget (CLAUDE.md rule 8). With the flag off it keeps its old
+  share, 20% of a budget that nothing writes.
+- **Concurrency**: admissions of a tenant are serialized on its `spend_fences` row, the lock the spend store takes, and taken before
+  the work session row, in the store's order.
 - **Record**: a `run.budget` activity row (budget, agents, rooms) in the same transaction.
 
 Hierarchical pipelines get no budget: paid tools do not run in hierarchical loops.
@@ -30,10 +37,15 @@ Hierarchical pipelines get no budget: paid tools do not run in hierarchical loop
 1. `POST /pipelines/:id/run` does not call it yet (file held by EKP-08 c), so a project limit is not a source in production code yet.
    The call must run in `tenantTx(create)` with the quota claim inside the same transaction, so a refusal returns the quota.
 2. Scheduled runs (`runner.ts`) and webhook runs get no budget on purpose: unattended work never unlocks paid tools.
-3. Paid tools of a run count in full for each of its agents, and may also be inside the run cost: the safe side, a run can be refused
-   early, never late.
+3. Paid tools of a run count in full for each of its agents, and may also be inside the run cost: the safe side for
+   admission. The run costs (not the paid tools) of a deleted run count only as far as the spend store has them.
 4. A finished run releases its unused budget. If it is rerun or resumed later it keeps its old budget, so the month can go over by
    what was released. Steps edited after admission can bring in an agent whose limit was not checked.
 5. A run without `maxUsd` takes the whole room, so a second run is refused until the first one ends. Paused runs hold theirs.
-6. An admission reads at most 10,000 runs and as many spend rows; above that it refuses.
+6. An admission reads at most 10,000 runs, and 10,000 spend rows per 5,000 runs; above that it refuses.
 7. The flag is not passed to the containers by `ENV/compose.prod.yaml` yet.
+8. **The month can go over its limit through runs without a budget.** Scheduled, webhook and pipeline-route runs are not held back by
+   the budgets already handed out: with a limit of 50, a job admitted with 50 and a webhook run of the same agent can spend 100
+   together. The spend store would have to count live run budgets, or the paid-tool gate would have to read the monthly room again.
+9. **Lowering a limit does not reach a run already admitted.** It keeps its budget until it ends; stop the run to stop its spending.
+   The same re-read at the paid-tool gate would close this.

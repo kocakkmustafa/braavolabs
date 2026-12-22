@@ -70,7 +70,11 @@ export async function observeMcpTarget(tx: Tx, target: Target): Promise<string> 
   const matches = tools.data.filter(tool => tool.name === parsed.remoteName);
   if (matches.length !== 1) throw unavailable();
   const tool = matches[0];
-  const meta = deriveConnectorToolMeta(tool.name, tool.description, tool.inputSchema, tool.riskHint);
+  const risk = deriveConnectorToolMeta(tool.name, tool.description, tool.inputSchema, tool.riskHint);
+  // ENT-06 b: the role and plan bar of a priced tool is the one it had when it was put on the agent (money-touching).
+  const priced = mcpSpendParityEnabled()
+    ? connectorCallCeilingUsd(await tx.tenantConnector.findFirstOrThrow({ where: { id: installationId, tenantId }, select: { spendCapUsd: true } })) : null;
+  const meta = priced === null ? risk : pricedConnectorMeta(risk, priced);
   const { runnable } = await filterRunnableAgentTools({
     tenantId, role: source.role, stored: [toolName], db: tx, connectorTools: new Map([[toolName, meta]]),
   });

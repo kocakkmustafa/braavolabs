@@ -11,7 +11,8 @@
 //
 // Admissions of one tenant are serialized on its spend fence row, the lock the
 // spend store takes, and a live run's whole budget counts as used. So the
-// budgets handed out together never exceed the room of a limit.
+// budgets handed out together never exceed the room of a limit. Runs without a
+// budget are not held back by them (run-budget.md, known gaps).
 import type { Prisma } from "@prisma/client";
 import { AppError } from "../../middleware/error";
 import { clientUsage } from "../../lib/usage-report-store";
@@ -19,6 +20,7 @@ import { SPEND_ACTION, SPEND_READ_CAP, sumRecordedSpend } from "../approval/paid
 import { validateBudgetInput } from "../company/budget";
 import { decimalMicros, monthStart } from "../digest/digest-limit";
 import type { JobBudget } from "../run/job-budget";
+import { UNPRICED_ACTION } from "../run/receipt-coverage";
 import { authorizedAgentLimit, authorizedScopeLimits, budgetMicros } from "./scope-limits";
 import { SPEND_STOPPED, SPEND_STOPPED_STATUS } from "./spend-stop";
 
@@ -97,6 +99,8 @@ export type RunLedger = {
   cost: bigint; paid: bigint; agents: Map<string, AgentShare>;
   /** Agents the run's budget was admitted for; null = unknown, so it counts for every agent. */
   admitted: readonly string[] | null;
+  /** The run was deleted and only its paid tools are left: its scopes are unknown, so it counts for all of them. */
+  orphan?: true;
 };
 
 /**
@@ -159,19 +163,35 @@ async function readLedger(tx: Tx, tenantId: string, scope: { companyId?: string;
     if (h.state === "open") s.open += h._sum.maximum ?? 0n;
     else s.settled += h._sum.actual ?? 0n;
   }
+  // Deleting a pipeline deletes its runs, not the money their paid tools spent this month.
+  const paid = await tx.activityLog.groupBy({
+    by: ["resourceId"], where: { tenantId, resource: "run", action: SPEND_ACTION.reserve, createdAt: { gte: start } },
+    orderBy: { resourceId: "asc" }, take: RUN_READ_CAP + 1,
+  });
+  if (paid.length > RUN_READ_CAP) throw unreadable("too_many_spend_rows");
+  const unseen = paid.map(r => r.resourceId).filter((id): id is string => id !== null && !ledger.has(id));
+  for (let i = 0; i < unseen.length; i += CHUNK) {
+    const part = unseen.slice(i, i + CHUNK);
+    const alive = new Set((await tx.run.findMany({ where: { id: { in: part }, pipeline: { company: { tenantId } } }, select: { id: true } })).map(r => r.id));
+    for (const id of part) {
+      if (!alive.has(id)) ledger.set(id, { companyId: "", projectId: "", live: false, budget: null, cost: 0n, paid: 0n, agents: new Map(), admitted: null, orphan: true });
+    }
+  }
   const ids = [...ledger.keys()];
   for (let i = 0; i < ids.length; i += CHUNK) {
     const rows = await tx.activityLog.findMany({
       where: { tenantId, resource: "run", resourceId: { in: ids.slice(i, i + CHUNK) },
-        action: { in: [SPEND_ACTION.reserve, SPEND_ACTION.adjust, RUN_BUDGET_ACTION] } },
-      select: { id: true, action: true, resourceId: true, details: true }, take: RUN_READ_CAP + 1,
+        action: { in: [SPEND_ACTION.reserve, SPEND_ACTION.adjust, RUN_BUDGET_ACTION, UNPRICED_ACTION] } },
+      select: { id: true, action: true, resourceId: true, details: true, createdAt: true }, take: RUN_READ_CAP + 1,
     });
     if (rows.length > RUN_READ_CAP) throw unreadable("too_many_spend_rows");
     const perRun = new Map<string, typeof rows>();
     for (const row of rows) perRun.set(row.resourceId!, [...(perRun.get(row.resourceId!) ?? []), row]);
     for (const [runId, own] of perRun) {
       const run = ledger.get(runId)!;
-      const spend = own.filter(r => r.action !== RUN_BUDGET_ACTION);
+      // A model call without a known price: the step holds a guess, and a guess is not a measure.
+      if (own.some(r => r.action === UNPRICED_ACTION && r.createdAt >= start)) throw unreadable("model_cost_unknown");
+      const spend = own.filter(r => r.action === SPEND_ACTION.reserve || r.action === SPEND_ACTION.adjust);
       const recorded = sumRecordedSpend(spend, { tenantId, runId });
       if (spend.length >= SPEND_READ_CAP || recorded.micros === Number.MAX_SAFE_INTEGER) throw unreadable("spend_malformed");
       run.paid = BigInt(recorded.micros);
@@ -214,6 +234,8 @@ export async function admitRunBudget(tx: Tx, input: RunBudgetInput): Promise<Run
   const covered = authorized.project !== null ||
     (acting.complete && acting.ids.every(id => agentLimits.has(id)));
   if (!covered) return null;
+  // The spend store stopped this tenant after an overrun: no paid tool budget either.
+  if (fence.halted) throw exhausted("tenant");
 
   const tenantLimit = decimalMicros(tenant.monthlyBudgetUsd);
   const rawCompany = (company.config as Record<string, unknown> | null)?.monthlyBudgetUsd;
@@ -231,8 +253,8 @@ export async function admitRunBudget(tx: Tx, input: RunBudgetInput): Promise<Run
   const ledger = await readLedger(tx, tenantId, scope, start);
   const rooms: RunBudget["limits"] = [];
   for (const { level, id, limit } of limits) {
-    const runs = level === "company" ? ledger.filter(r => r.companyId === id)
-      : level === "project" ? ledger.filter(r => r.projectId === id) : ledger;
+    const runs = level === "company" ? ledger.filter(r => r.orphan || r.companyId === id)
+      : level === "project" ? ledger.filter(r => r.orphan || r.projectId === id) : ledger;
     // Calls the customer's own executors reported; one of unknown cost cannot be measured (MAL-01 b).
     const client = await clientUsage(tx, tenantId, { companyId, projectId: pipeline.id, agentId: level === "agent" ? id : "", runId: "" }, start);
     if (client.unknownCostCalls > 0) throw unreadable("client_cost_unknown");

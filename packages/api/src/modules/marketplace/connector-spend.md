@@ -38,7 +38,11 @@ a run without a budget has every paid call (built-in or connector) refused with 
 With both flags on, a priced tool is bound with the same paid meta. It asks with a card scoped to its agent, step, install and
 authorization revision; only the replay of that approval spends it, in the same transaction as the budget reservation. The executor
 hands the connector the amount it reserved with the one-shot dispatch permit; a call without a reservation, or at another price, is
-refused before credentials are read. A lost connection after the send is recorded as unknown and never repeated.
+refused before credentials are read. Only a tool's own error result is recorded as failed; every other error after approval, a lost
+connection, an HTTP or a protocol error, is recorded as unknown and never repeated.
+
+A priced tool needs the role and plan of a money-touching tool at bind time too, so a MEMBER's run cannot bind it. The separate
+issuer process (`scripts/mcp-issuer.ts`) runs the same check: give it the same `MCP_SPEND_PARITY` value as the API.
 
 ## Known gaps
 
@@ -47,10 +51,16 @@ refused before credentials are read. A lost connection after the send is recorde
 - The per-call estimate is the whole cap (stable approval hashes), so the install cap is not a hard ceiling: the last call can
   overshoot it by up to one estimate, and parallel calls are limited only by the minute limit (5 per tool name, per profile).
 - A reported cost above the estimate is recorded (`mcp.cost.over_estimate`) but the run budget counts only the estimate.
-- Refusals before the wire after approval (decrypt, OAuth refresh, scope, pin checks) keep the estimate counted, as for every paid tool.
+- Refusals before the wire after approval (decrypt, OAuth refresh, scope, pin checks, the provider identity probe) keep the
+  estimate counted and the approval spent, as for every paid tool, and are reported as "was run and failed" although nothing was sent.
+- The estimate is the whole cap and the replay charges it before the cost is known: a cap equal to the run budget lets the approved
+  call run and then stops the step with "Run budget exhausted after paid replay".
+- A lost connection reads "outcome unknown, do not repeat" but loses the reconnect advice an unpriced call gets.
 - Pinned path: a call that reports a cost updates `tenant_connectors.spend_usd`, and the source revision covers the whole row
-  version (`observeMcpTarget`, `xmin`). The binding is then stale and must be issued again before the next call (fail closed). An
-  exact fix needs a schema change (separate spend counter or an authority revision column).
+  version (`observeMcpTarget`, `xmin`). Every binding of that install, for every agent, account and tool, is then stale and must be
+  issued again. Cards already approved under the old revision can never run ("expired, already used or changed"), and a parallel
+  call that had already reserved is refused at its last check with its approval and estimate spent. All of it fails closed. An exact
+  fix needs a schema change (separate spend counter or an authority revision column).
 - Pinned paid cards carry no pending advisory (`approval/pending-advisory.ts` leaves out cards that are both scoped and paid).
 - Plan tier, store-sandbox and provider-key run-time gates apply only to the four built-in paid tools (`paidExternalCall`).
 - The webhook route writes no `run.start` activity row like the manual route does (left for a later item).

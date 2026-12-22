@@ -139,7 +139,7 @@ async function reportGovernanceStop(
   // Push to mobile companion app — `risks` pref defaults to ON
   // because cost anomalies / runaway loops are exactly what users
   // want to know about while away from their desk.
-  const reasonCopy = governanceReasonCopy(result, config.costAnomalyThreshold);
+  const reasonCopy = governanceReasonCopy(result, costAnomalyShare(config));
   notifyTenantUsers(tenantId, "risk", {
     title: `Risk halted a run · ${stopType}`,
     body: result.reason ?? "A safety stop fired",
@@ -267,18 +267,27 @@ export function checkJobBudget(ctx: CheckContext): GovernanceCheckResult {
 }
 
 /**
- * Cost anomaly: run cost exceeds threshold % of budget.
+ * ENT-06 b: a run budget from RUN_BUDGET_SOURCE is money the run may use, so the stop is "more than 20% over budget"
+ * (CLAUDE.md rule 8). With the flag off the old share stays (20% of a budget nothing writes).
+ */
+function costAnomalyShare(config: GovernanceConfig): number {
+  return process.env.RUN_BUDGET_SOURCE === "true" ? 1 + config.costAnomalyThreshold : config.costAnomalyThreshold;
+}
+
+/**
+ * Cost anomaly: run cost exceeds the allowed share of its budget.
  */
 function checkCostAnomaly(ctx: CheckContext): GovernanceCheckResult {
   const budget = Number(ctx.run.budgetUsd ?? 0);
   if (budget <= 0) return { allowed: true };
 
-  const threshold = budget * ctx.config.costAnomalyThreshold;
+  const share = costAnomalyShare(ctx.config);
+  const threshold = budget * share;
   if (ctx.currentCost > threshold) {
     return {
       allowed: false,
       stopType: "cost_anomaly_stop",
-      reason: `Run cost $${ctx.currentCost.toFixed(4)} exceeds ${(ctx.config.costAnomalyThreshold * 100).toFixed(0)}% of budget ($${budget.toFixed(2)})`,
+      reason: `Run cost $${ctx.currentCost.toFixed(4)} exceeds ${(share * 100).toFixed(0)}% of budget ($${budget.toFixed(2)})`,
       details: { currentCost: ctx.currentCost, budget, threshold },
     };
   }

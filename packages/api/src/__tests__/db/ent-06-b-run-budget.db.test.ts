@@ -76,7 +76,7 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("ENT-06 b run budget 
     vi.unstubAllEnvs();
   });
   beforeEach(async () => {
-    for (const flag of ["RUN_BUDGET_SOURCE", "MCP_SPEND_PARITY", "EXACT_ACTION_APPROVAL", "PROVIDER_SPEND_CAP", "MCP_RUN_AUTHORITY"]) vi.stubEnv(flag, "false");
+    for (const flag of ["RUN_BUDGET_SOURCE", "MCP_SPEND_PARITY", "EXACT_ACTION_APPROVAL", "PROVIDER_SPEND_CAP", "MCP_RUN_AUTHORITY", "WORK_SESSIONS"]) vi.stubEnv(flag, "false");
     wire.mockReset();
     seed = await seedTenant(db, "ent06b");
     tenants.push(seed.tenantId);
@@ -102,10 +102,10 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("ENT-06 b run budget 
 
   const post = (path: string, body: unknown) => http(base + path, { method: "POST", body: JSON.stringify(body), headers: {
     "Content-Type": "application/json", Authorization: "Bearer " + jwt.sign({ userId, tenantId: seed.tenantId, role: "OWNER" }, key) } });
-  async function startJob() {
+  async function startJob(over: Record<string, unknown> = {}) {
     const plan = { message: "Müşteri raporunu hazırla", workspaceId: seed.companyId };
     const { planHash } = await (await post("/jobs/plan", plan)).json() as { planHash: string };
-    return post("/jobs/start", { ...plan, planHash, idempotencyKey: randomUUID() });
+    return post("/jobs/start", { ...plan, planHash, idempotencyKey: randomUUID(), ...over });
   }
   async function hook() {
     const body = JSON.stringify({ order: randomUUID() });
@@ -277,6 +277,97 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("ENT-06 b run budget 
     await db.run.updateMany({ where: { tenantId: seed.tenantId, status: "PENDING" }, data: { status: "CANCELLED" } });
     await spend({ runId: run.id });
     expect(await refusal(admit())).toMatchObject({ status: 409, details: { cause: "spend_malformed" } });
+  });
+
+  it("R2 an admitted budget, untouched, reaches the approval card", async () => {
+    vi.stubEnv("EXACT_ACTION_APPROVAL", "true");
+    vi.stubEnv("MCP_SPEND_PARITY", "true");
+    await setProjectLimit(10);
+    const run = await admit();
+    expect(run.budget).toBe(10);
+    for (const which of ["ref", "mcp"] as const) expect(await trace(run.id, which)).toMatchObject({ status: "PENDING_APPROVAL", amounts: [ESTIMATE] });
+  });
+
+  it("R2 the cost anomaly stop lets a run use its budget and stops it above 120%", async () => {
+    vi.stubEnv("RUN_BUDGET_SOURCE", "true");
+    const { runGovernanceChecks } = await import("../../modules/governance/engine");
+    await setProjectLimit(10);
+    const run = await admit();
+    const check = (cost: number) => runWithTenant(seed.tenantId, () => runGovernanceChecks(run.id, seed.tenantId, cost));
+    expect(await check(10)).toMatchObject({ allowed: true });
+    expect(await check(12.5)).toMatchObject({ allowed: false, stopType: "cost_anomaly_stop", reason: expect.stringMatching(/120% of budget/) });
+    vi.stubEnv("RUN_BUDGET_SOURCE", "false");
+    expect(await check(2.5)).toMatchObject({ allowed: false, reason: expect.stringMatching(/ 20% of budget/) });
+  });
+
+  it("R3 the same key several times at once gives one run, also when the first one takes the last room", async () => {
+    vi.stubEnv("RUN_BUDGET_SOURCE", "true");
+    await setAgentLimit(0.01); // below the plan card's own ceiling: the first run takes it all
+    const idempotencyKey = randomUUID();
+    const answers = await Promise.all([1, 2, 3].map(() => startJob({ idempotencyKey })));
+    expect(answers.every(a => a.status === 200 || a.status === 201)).toBe(true);
+    const ids = await Promise.all(answers.map(async a => (await a.json() as { runId: string }).runId));
+    expect(new Set(ids).size).toBe(1);
+    expect(await quota()).toBe(1);
+    expect((await startJob()).status).toBe(402);
+  });
+
+  it("R3 the spend fence is locked before the work session, the spend store's order", async () => {
+    vi.stubEnv("RUN_BUDGET_SOURCE", "true");
+    vi.stubEnv("WORK_SESSIONS", "true");
+    await setAgentLimit(5);
+    const session = await db.workSession.create({ data: { tenantId: seed.tenantId, companyId: seed.companyId, ownerId: userId } });
+    await db.spendFence.create({ data: { tenantId: seed.tenantId } });
+    let job!: ReturnType<typeof startJob>;
+    await runWithTenant(seed.tenantId, () => tenantTx(async tx => {
+      await tx.spendFence.update({ where: { tenantId: seed.tenantId }, data: { revision: { increment: 1 } } });
+      const [{ pid }] = await tx.$queryRaw<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
+      job = startJob({ workSessionId: session.id });
+      await vi.waitFor(async () => {
+        const [{ n }] = await db.$queryRaw<{ n: number }[]>`SELECT count(*)::int AS n FROM pg_stat_activity WHERE ${pid}::int = ANY(pg_blocking_pids(pid))`;
+        expect(n).toBeGreaterThan(0);
+      }, { timeout: 4000, interval: 50 });
+      expect(await tx.$queryRaw`SELECT id FROM work_sessions WHERE id = ${session.id}::uuid FOR UPDATE NOWAIT`).toHaveLength(1);
+    }));
+    expect((await job).status).toBe(201);
+    expect(await db.workSessionRun.count({ where: { sessionId: session.id } })).toBe(1);
+  });
+
+  it("R3 a halted tenant gets no budget", async () => {
+    await setProjectLimit(10);
+    await db.spendFence.create({ data: { tenantId: seed.tenantId, halted: true } });
+    expect(await refusal(admit())).toEqual({ status: 402, code: "SPEND_STOPPED", details: { scope: "tenant" } });
+  });
+
+  it("R3 paid tools of a deleted run still count this month, last month's do not", async () => {
+    await setProjectLimit(20);
+    for (const createdAt of [new Date(), new Date(Date.now() - 40 * 86_400_000)]) {
+      const runId = randomUUID();
+      await db.activityLog.create({ data: { tenantId: seed.tenantId, actor: "system", action: "tool.spend", resource: "run", resourceId: runId,
+        details: { runId, estimatedMicros: 7_000_000 }, createdAt } });
+    }
+    expect((await admit()).budget).toBe(13);
+  });
+
+  it("R3 counts settled holds and client reports of this month; a call of unknown price refuses", async () => {
+    await setProjectLimit(20);
+    const run = await db.run.create({ data: { pipelineId: seed.pipelineId, tenantId: seed.tenantId, workspaceId: seed.companyId, status: "RUNNING" } });
+    const step = await db.runStep.create({ data: { runId: run.id, stepIndex: 0, name: "s", agentId, status: "RUNNING", reasoning: "synthetic", startedAt: new Date() } });
+    const callId = randomUUID();
+    await db.spendHold.create({ data: { tenantId: seed.tenantId, binding: "b", companyId: seed.companyId, projectId: seed.pipelineId, agentId, runId: run.id,
+      stepId: step.id, claimAt: step.startedAt!, model: "m", keySource: "tenant", payer: "tenant", callId, maximum: 3_000_000n, state: "open" } });
+    await db.spendHold.update({ where: { tenantId_callId: { tenantId: seed.tenantId, callId } }, data: { state: "settled", actual: 2_000_000n, closedAt: new Date() } });
+    await db.run.update({ where: { id: run.id }, data: { status: "COMPLETED" } });
+    const report = { tenantId: seed.tenantId, binding: "b", companyId: seed.companyId, projectId: seed.pipelineId, route: "tenant-key", provider: "p", model: "m", reportedAt: new Date() };
+    await db.usageReport.create({ data: { ...report, callId: randomUUID(), costMicros: 4_000_000n } });
+    expect((await admit({}, 1)).budget).toBe(1);
+    expect((await admit()).budget).toBe(20 - 2 - 4 - 1);
+    await db.run.updateMany({ where: { tenantId: seed.tenantId, status: "PENDING" }, data: { status: "CANCELLED" } });
+    const unpriced = await db.activityLog.create({ data: { tenantId: seed.tenantId, actor: "system", action: "model.cost.unknown", resource: "run", resourceId: run.id } });
+    expect(await refusal(admit())).toMatchObject({ status: 409, details: { cause: "model_cost_unknown" } });
+    await db.activityLog.delete({ where: { id: unpriced.id } });
+    await db.usageReport.create({ data: { ...report, callId: randomUUID(), costMicros: null } });
+    expect(await refusal(admit())).toMatchObject({ status: 409, details: { cause: "client_cost_unknown" } });
   });
 
   it("R3 the column's own maximum bounds a large limit", async () => {

@@ -48,12 +48,12 @@ describe.skipIf(!hasTestDb)("ENT-06 b paid tools on the pinned MCP path", () => 
   afterEach(() => vi.unstubAllEnvs());
 
   /** A manual run with one authorized binding on a priced install, and its running step. */
-  async function setup(budgetUsd: number | null = 10) {
+  async function setup(budgetUsd: number | null = 10, role: "ADMIN" | "MEMBER" = "ADMIN") {
     const seed: Seed = await seedTenant(db, "ent06b-pin");
     const { tenantId, companyId, pipelineId } = seed;
     tenants.push(tenantId);
     const accountId = randomUUID();
-    await db.user.create({ data: { id: accountId, tenantId, role: "ADMIN", email: accountId + "@example.invalid" } });
+    await db.user.create({ data: { id: accountId, tenantId, role, email: accountId + "@example.invalid" } });
     await db.companyMember.create({ data: { tenantId, companyId, userId: accountId, role: "OWNER" } });
     const slug = "ent06b-" + randomUUID().slice(0, 8);
     slugs.push(slug);
@@ -67,7 +67,10 @@ describe.skipIf(!hasTestDb)("ENT-06 b paid tools on the pinned MCP path", () => 
       audience: "https://api.githubcopilot.com", cachedToolsManifest: [{ name: "read", description: "Read data" }] } });
     const target = { tenantId, accountId, companyId, agentId: agent.id, installationId: install.id, toolName };
     const { observeMcpTarget } = await import("../../modules/marketplace/tool-authority");
+    // the operator issues while the tool is still unpriced (parity off)
+    if (role === "MEMBER") vi.stubEnv("MCP_SPEND_PARITY", "false");
     const sourceRevision = await db.$transaction(tx => observeMcpTarget(tx, target), { isolationLevel: "RepeatableRead" });
+    vi.stubEnv("MCP_SPEND_PARITY", "true");
     const at = new Date(), expiresAt = new Date(Date.now() + 60_000);
     const shared = { tenantId, accountId, agentId: agent.id, installationId: install.id, toolName, providerAccountRef: subject, sourceRevision,
       baseline: "require-approval", restriction: "require-approval", grantRef: "CHG-100", expiresAt };
@@ -112,8 +115,9 @@ describe.skipIf(!hasTestDb)("ENT-06 b paid tools on the pinned MCP path", () => 
   it("M1 one scoped card, one call after approval, settled from the reported cost", async () => {
     const t = await setup();
     expect(t.tool.meta).toMatchObject({ paidBy: "tenant", moneyTouching: true, requiresApproval: true });
+    // whichever parks the run first, the other one may find it parked: never two cards
     const asked = await Promise.all([t.call(), t.call()]);
-    expect(asked.map(a => a.status)).toEqual(["PENDING_APPROVAL", "PENDING_APPROVAL"]);
+    expect(asked.map(a => a.status)).toContain("PENDING_APPROVAL");
     const [card, ...more] = await t.cards();
     expect(more).toEqual([]);
     expect(card).toMatchObject({ type: "SPEND", status: "PENDING", metadata: { toolName: t.toolName, moneyTouching: true, mcpAskScope: expect.stringContaining(t.runStepId) } });
@@ -147,13 +151,15 @@ describe.skipIf(!hasTestDb)("ENT-06 b paid tools on the pinned MCP path", () => 
   });
 
   it("M2 refused without a card: no share, no budget, too small, not sequential, hierarchical", async () => {
-    const t = await setup(3);
-    for (const over of [{ spend: undefined }, {}, { sequential: undefined }, { hierarchical: "worker" }]) {
-      expect((await t.call(over)).status).toBe("FAILED");
+    const t = await setup();
+    for (const over of [{ spend: undefined }, { sequential: undefined }, { hierarchical: "worker" }]) {
+      expect(await t.call(over)).toMatchObject({ status: "FAILED", error: expect.stringMatching(/MCP policy denied/) });
     }
+    const small = await setup(3);
+    expect(await small.call()).toMatchObject({ status: "FAILED", paidRefused: true, error: expect.stringMatching(/budget/) });
     const none = await setup(null);
-    expect(await none.call()).toMatchObject({ status: "FAILED", paidRefused: true });
-    for (const x of [t, none]) {
+    expect(await none.call()).toMatchObject({ status: "FAILED", paidRefused: true, error: expect.stringMatching(/no budget is defined/) });
+    for (const x of [t, small, none]) {
       expect(await x.cards()).toEqual([]);
       expect(await x.rows("tool.spend")).toEqual([]);
     }
@@ -176,6 +182,26 @@ describe.skipIf(!hasTestDb)("ENT-06 b paid tools on the pinned MCP path", () => 
     expect(wire).not.toHaveBeenCalled();
     expect(await t.call(replay)).toMatchObject({ status: "COMPLETED" });
     expect(wire).toHaveBeenCalledTimes(1);
+  });
+
+  it("M2 a priced tool keeps the role bar of a money-touching tool at run time", async () => {
+    const t = await setup(10, "MEMBER");
+    expect(t.tool).toBeUndefined();
+    vi.stubEnv("MCP_SPEND_PARITY", "false");
+    expect(await t.bind()).toHaveLength(1);
+  });
+
+  it("M3 known gap: a reported cost makes the other approved card unusable, without a call or a spend", async () => {
+    const t = await setup(20);
+    const cards: string[] = [];
+    for (const q of ["one", "two"]) {
+      cards.push((await t.call({}, { q })).approvalId!);
+      await t.approve(cards.at(-1)!);
+    }
+    expect(await t.call({ replayApproved: true, replayApprovalId: cards[0] }, { q: "one" })).toMatchObject({ status: "COMPLETED" });
+    expect(await t.call({ replayApproved: true, replayApprovalId: cards[1] }, { q: "two" })).toMatchObject({ status: "FAILED", replayRefused: true });
+    expect(wire).toHaveBeenCalledTimes(1);
+    expect(await t.rows("tool.spend")).toHaveLength(1);
   });
 
   it("M3 a price changed after the approval never runs the call and spends nothing", async () => {

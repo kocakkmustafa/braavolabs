@@ -249,6 +249,14 @@ jobsRouter.post("/start", startLimiter, async (req, res, next) => {
         }
         throw new AppError(409, "Idempotency key unavailable");
       }
+      // ENT-06 b: the same key may have won the race and taken the room this request was refused for.
+      if (err instanceof AppError && (err.code === "SPEND_STOPPED" || err.code === "RUN_BUDGET_UNREADABLE")) {
+        const raced = await replay();
+        if (raced) {
+          res.json(raced);
+          return;
+        }
+      }
       throw err;
     }
 
