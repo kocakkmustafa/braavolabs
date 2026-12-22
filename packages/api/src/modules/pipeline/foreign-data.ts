@@ -1,7 +1,11 @@
 import { randomBytes } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 
-/** What the server stored on the run row when the run was created. Never read from the run's text or a request body. */
+/**
+ * Columns of the run row the server wrote when the run was created; never the run's text or a request body. `trigger`
+ * never changes afterwards. The owner can (run/delivery.ts): a cleared owner fences a member's text, the safe side, and
+ * an owner given to a webhook or scheduled run unfences nothing.
+ */
 export interface RunOrigin {
   trigger?: string | null;
   ownerUserId?: string | null;
