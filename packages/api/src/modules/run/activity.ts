@@ -34,10 +34,12 @@ export const ACTION_LABELS: Readonly<Record<string, string>> = {
   "run.delivery.approve": "Delivery approved",
   "run.explain": "Failure explained",
   "run.stop": "Run stopped",
+  "run.pause": "Run paused",
   "run.resume": "Run resumed",
   "run.retry": "Run retried",
   "run.steer": "Steering message sent",
   "run.chat.send": "Chat message sent",
+  "run.chat.edit": "Chat message edited",
   "run.handoff_requested": "Handoff requested",
   "run.handoff_created": "Handoff created",
   "run.handoff_claimed": "Handoff claimed",
@@ -55,6 +57,13 @@ export const ACTION_LABELS: Readonly<Record<string, string>> = {
   "approval.expired": "Approval expired",
   "approval.consumed": "Approval used",
   "approval.closed_by_continue": "Approval closed by continue",
+  // pipeline/ordered-review.ts and its gate write these names in camelCase, outside ACTION_SAFE
+  "orderedReview.selected": "Reviewers chosen",
+  "orderedReview.APPROVED": "Reviewer approved",
+  "orderedReview.REJECTED": "Reviewer rejected",
+  "orderedReview.consumed": "Review used",
+  "orderedReview.expired": "Review expired",
+  "orderedReview.steeringSetAside": "Queued messages set aside for review",
 };
 
 const RESULTS: Readonly<Record<string, string>> = {
@@ -67,10 +76,12 @@ const MAX_INT = 9999;
 
 const isInt = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= MAX_INT;
 
+const labelled = (action: string) => Object.prototype.hasOwnProperty.call(ACTION_LABELS, action);
+
 /** Eylem etiketi: bilinen → sabit etiket; bilinmeyen ama kod-biçimli → "Event (action)"; aksi hâlde "Event". */
 export function actionLabel(action: unknown): string {
   if (typeof action !== "string") return "Event";
-  if (Object.prototype.hasOwnProperty.call(ACTION_LABELS, action)) return ACTION_LABELS[action];
+  if (labelled(action)) return ACTION_LABELS[action];
   return ACTION_SAFE.test(action) ? `Event (${action})` : "Event";
 }
 
@@ -96,7 +107,8 @@ export function safeActor(actor: unknown): string | undefined {
   return actor;
 }
 
-export interface ActivityItem { id: string; action: string; at: string; actor?: string; summary: string }
+/** queued: only on `run.chat.send`; false when no agent gets the message because the run no longer listens. */
+export interface ActivityItem { id: string; action: string; at: string; actor?: string; summary: string; queued?: boolean }
 /** truncated: koşunun adım/onay sayısı ACTIVITY_MAX_LINKED_IDS'i aştı; bazı olaylar listelenmedi. */
 export interface ActivityPage { items: ActivityItem[]; nextCursor: string | null; truncated: boolean }
 
@@ -106,10 +118,11 @@ export function toActivityItem(r: ActivityRow): ActivityItem {
   const actor = safeActor(r.actor);
   return {
     id: r.id,
-    action: typeof r.action === "string" && ACTION_SAFE.test(r.action) ? r.action : "unknown",
+    action: typeof r.action === "string" && (labelled(r.action) || ACTION_SAFE.test(r.action)) ? r.action : "unknown",
     at: r.createdAt.toISOString(),
     ...(actor ? { actor } : {}),
     summary: summarize(r.action, r.details),
+    ...(r.action === "run.chat.send" ? { queued: (r.details as { queued?: unknown } | null)?.queued !== false } : {}),
   };
 }
 

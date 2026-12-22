@@ -4,10 +4,12 @@ import { issuePairedGrant, pairedOutbox, type TaskAttestation } from "../../lib/
 import type { AuthorityTransaction } from "../../lib/device-credential-store";
 import { currentTenantId } from "../../lib/tenant-context";
 import { prisma } from "../../lib/db";
+import { logger } from "../../lib/logger";
 import { canonicalAction, computeActionHash, type ExactAction } from "../approval/exact-action";
 import { grantClockIn } from "../approval/grant-clock";
 import { scopeSchema, type Scope } from "../device-pairing/contract";
-import { executorContractEnabled, readSettlement } from "./executor-dispatch";
+import { effectReviewedIn } from "./effect-input";
+import { executorContractEnabled, readAssignedWork, readSettlement } from "./executor-dispatch";
 import { uuidSchema } from "./executor-contract";
 
 // BRA-235 MOB-02 execution grant (G16 x G21). Internal, unmounted, OFF.
@@ -195,9 +197,16 @@ export async function requestExecutionGrant(transaction: AuthorityTransaction, r
   } catch {
     return unavailable();
   }
-  await prisma.activityLog.create({ data: { tenantId, actor: "system", action: "approval.requested",
+  // The grant is committed and on its way to the phone from here on. A failed
+  // log entry must not turn that into "refused": the caller would close the
+  // approval's run and the host would ask, and the phone prompt, a second time.
+  // It is tried twice and then reported as an error, never dropped silently.
+  const entry = { data: { tenantId, actor: "system", action: "approval.requested",
     resource: "approval", resourceId: record.approvalId,
-    details: { gate: "execution-grant", effectId: effect.effectId, assignmentId: effect.assignmentId } } });
+    details: { gate: "execution-grant", effectId: effect.effectId, assignmentId: effect.assignmentId } } };
+  await prisma.activityLog.create(entry).catch(() => prisma.activityLog.create(entry)).catch((err: unknown) =>
+    logger.error({ err, approvalId: record.approvalId, effectId: effect.effectId },
+      "[execution-grant] grant sent, but its activity log entry failed"));
   return record;
 }
 
@@ -233,6 +242,8 @@ export async function consumeExecutionGrant(transaction: AuthorityTransaction, r
     const readback = await readSettlement({ tenantId, userId }, request.effectId);
     const effect = readback && effectOf(readback);
     if (!effect || effect.effectId !== request.effectId || effect.computerId !== request.computerId) return unavailable();
+    const work = await readAssignedWork({ tenantId, userId }, effect.assignmentId, effect.computerId);
+    if (!work || work.effectId !== effect.effectId) return unavailable();
     const deadline = await transaction(async tx => {
       const grant = await tx.pairedApproval.findFirst({ where: { approvalId: request.approvalId, tenantId,
         recipientUserId: userId, localTaskId: effect.assignmentId, revokedAt: null },
@@ -243,6 +254,8 @@ export async function consumeExecutionGrant(transaction: AuthorityTransaction, r
       const review = canonicalAction(action);
       if (!executionGrantAuthorizes(review, { tenantId, approvalRunId: grant.runId, actionHash: grant.actionHash, readback }))
         return null;
+      // BIL-02: the click's own approval, locked until this commits. Revoked since, or used by another effect: no.
+      if (!await effectReviewedIn(tx, { tenantId, userId }, effect.computerId, effect.effectId, work.step.input, true)) return null;
       const [row] = await tx.$queryRaw<{ deadline: Date | null }[]>`
         SELECT public.consume_execution_grant(${tenantId},${userId},${request.approvalId},
           ${review},${request.computerId}::uuid,${request.connectionId}::uuid) AS deadline`;

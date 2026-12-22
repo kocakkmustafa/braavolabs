@@ -38,7 +38,11 @@ execution grant, and the reverse.
    and no other live (unrevoked, not rejected) grant may exist for the same
    assignment.
 4. Claims and enqueues it to that one phone under the same locks, or rolls
-   everything back, then writes `approval.requested` to `activity_log`.
+   everything back, then writes `approval.requested` to `activity_log`. The
+   grant is committed before that entry: if the entry fails it is tried once
+   more and then reported as an error in the service log, and the answer still
+   says that the grant was sent (BIL-02). It used to say "refused" and close
+   the approval run of a grant the phone already had.
 
 The effect check in step 1 is a read before the pairing transaction, not
 atomic with it: a grant may be sent for an effect that settles a moment
@@ -110,5 +114,9 @@ format.
   the run-worker process has the pairing executor. Tested on PG18 as owner
   and `aicos_app` with `aicos_pairing`, including two verified phones on one
   owner session refused (route and direct) and forged fetches refused.
+- Done in BIL-02 (`effect-input.ts`): for a supervised click neither the
+  request nor the consumption happens unless the click is the one the phone
+  approved, picture included; the signed dispatch names the consumed grant
+  (`executor-contract.md`, "Dispatch proof", version 2).
 - Desktop and CLI clients, phone UI copy for this tool, device and live
   evidence (H, L, U).

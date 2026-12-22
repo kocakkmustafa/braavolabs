@@ -43,8 +43,8 @@ import { addRerunCost, admitStepRerun } from "../spend-cap/step-rerun";
 import { readRunCostSeed, startOfPassUsd } from "../pipeline/step-cost";
 import { toJobReceiptDto } from "./receipt";
 import { assignRunOwner, approveRunDelivery } from "./delivery";
-import { buildCodeSummary, buildReceiptSummaries, CODE_SUMMARY_TOOL_NAMES, MAX_SUMMARY_CALLS } from "./code-summary";
-import { buildEvidencePack, EVIDENCE_PACK_TOOL_NAMES, MAX_PACK_APPROVALS, MAX_PACK_CALLS, MAX_PACK_STEPS } from "./evidence-pack";
+import { buildCodeSummary, buildReceiptSummaries } from "./code-summary";
+import { loadCodeSummaryCalls, loadEvidencePack } from "./load-evidence-pack";
 import { env } from "../../config/env";
 import { toPublicCompany } from "../company/redact";
 import { INBOX_BUCKETS, jobBucket, type InboxBucket, type RunEvent } from "@ai-company-os/core";
@@ -495,6 +495,10 @@ runRouter.post("/:id/pause", async (req, res, next) => {
     await tenantTx(async (tx) => {
       const o = await transitionRun(tx, run.id, "PAUSED", { tenantId: req.auth!.tenantId, legacyUnchecked: true });
       assertTransitioned(o, { status: 409, message: "Run is finished and cannot be paused" });
+      if (!o.ok || o.noop) return;
+      await tx.activityLog.create({
+        data: { tenantId: req.auth!.tenantId, actor: req.auth!.userId, action: "run.pause", resource: "run", resourceId: run.id },
+      });
     });
 
     res.json({ success: true, status: "PAUSED" });
@@ -1555,7 +1559,7 @@ runRouter.get("/:id/receipt", async (req, res, next) => {
       return;
     }
     // BRA-P1-03-N3: eklemeli, salt-okur türetilmiş bölümler (yol + sayı; veri yoksa null). Var olan alanlar değişmez.
-    const { calls, truncated } = await loadCodeSummaryCalls(run.id, tenantId);
+    const { calls, truncated } = await loadCodeSummaryCalls(prisma, run.id, tenantId);
     res.json({ ...toJobReceiptDto(receipt), ...buildReceiptSummaries(run.id, calls, truncated) });
   } catch (err) { next(err); }
 });
@@ -1572,25 +1576,10 @@ runRouter.get("/:id/code-summary", async (req, res, next) => {
       select: { id: true },
     });
     if (!run) throw new AppError(404, "Run not found");
-    const { calls, truncated } = await loadCodeSummaryCalls(run.id, tenantId);
+    const { calls, truncated } = await loadCodeSummaryCalls(prisma, run.id, tenantId);
     res.json(buildCodeSummary(run.id, calls, new Date(), truncated));
   } catch (err) { next(err); }
 });
-
-/** code-summary ve makbuz ortak okuyucusu: kiracı + koşu kapsamlı, yalnız izinli diff/test araçları. */
-async function loadCodeSummaryCalls(runId: string, tenantId: string) {
-  // En YENİ çağrılar okunur (nihai durum sondadır); sınır aşılırsa en eskiler atılır ve diff `complete:false` olur.
-  const rows = await prisma.toolCall.findMany({
-    where: {
-      runStep: { runId, run: { pipeline: { company: { tenantId } } } },
-      OR: CODE_SUMMARY_TOOL_NAMES.map((n) => ({ toolName: { equals: n, mode: "insensitive" as const } })),
-    },
-    orderBy: [{ runStep: { stepIndex: "desc" } }, { createdAt: "desc" }, { id: "desc" }], // `id`: aynı createdAt'te belirleyici sıra
-    take: MAX_SUMMARY_CALLS + 1,
-    select: { toolName: true, status: true, input: true, output: true },
-  });
-  return { calls: rows.slice(0, MAX_SUMMARY_CALLS).reverse(), truncated: rows.length > MAX_SUMMARY_CALLS };
-}
 
 // ── BRA-P1-06-N2: job owner + insan onaylı teslim (mantık delivery.ts'te) ──
 // PATCH /api/v1/runs/:id/owner — body { ownerUserId: string | null }; ADMIN+ ya da mevcut owner.
@@ -1619,60 +1608,12 @@ runRouter.post("/:id/delivery/approve", async (req, res, next) => {
 // Makbuz yoksa 404 receipt_not_found (paket makbuza bağlıdır). Yalnız yol/sayı/ref döner.
 runRouter.get("/:id/evidence", async (req, res, next) => {
   try {
-    const tenantId = req.auth!.tenantId;
-    const run = await prisma.run.findFirst({
-      where: { id: req.params.id, pipeline: { company: { tenantId } } },
-      select: {
-        id: true,
-        costUsd: true,
-        steps: {
-          orderBy: { stepIndex: "asc" },
-          take: MAX_PACK_STEPS + 1,
-          select: { stepIndex: true, name: true, status: true, costUsd: true, startedAt: true, completedAt: true },
-        },
-        approvals: {
-          orderBy: { createdAt: "asc" },
-          take: MAX_PACK_APPROVALS + 1,
-          select: { id: true, type: true, status: true, decidedBy: true, decidedAt: true, createdAt: true, amountUsd: true },
-        },
-      },
-    });
-    if (!run) throw new AppError(404, "Run not found");
-    const receipt = await prisma.jobReceipt.findFirst({
-      where: { runId: run.id, tenantId },
-      orderBy: { createdAt: "desc" },
-    });
-    if (!receipt) {
+    const found = await loadEvidencePack(prisma, req.params.id, req.auth!.tenantId);
+    if (!found) throw new AppError(404, "Run not found");
+    if (!found.pack) {
       res.status(404).json({ error: "receipt_not_found" });
       return;
     }
-    const summaryCalls = await loadCodeSummaryCalls(run.id, tenantId);
-    // Makbuzdan sonra gelen çağrılar süzülmez: paket "şimdiki durum" görünümüdür; makbuz contentHash'i kendi anındaki kanıtı bağlar.
-    const rows = await prisma.toolCall.findMany({
-      where: {
-        runStep: { runId: run.id, run: { pipeline: { company: { tenantId } } } },
-        OR: EVIDENCE_PACK_TOOL_NAMES.map((n) => ({ toolName: { equals: n, mode: "insensitive" as const } })),
-      },
-      orderBy: [{ runStep: { stepIndex: "desc" } }, { createdAt: "desc" }, { id: "desc" }],
-      take: MAX_PACK_CALLS + 1,
-      select: { id: true, toolName: true, status: true, output: true, createdAt: true },
-    });
-    res.json(
-      buildEvidencePack({
-        runId: run.id,
-        receipt: toJobReceiptDto(receipt),
-        runCostUsd: run.costUsd,
-        steps: run.steps.slice(0, MAX_PACK_STEPS),
-        approvals: run.approvals.slice(0, MAX_PACK_APPROVALS),
-        calls: rows.slice(0, MAX_PACK_CALLS).reverse(),
-        summaries: buildReceiptSummaries(run.id, summaryCalls.calls, summaryCalls.truncated),
-        truncated: {
-          calls: rows.length > MAX_PACK_CALLS,
-          steps: run.steps.length > MAX_PACK_STEPS,
-          approvals: run.approvals.length > MAX_PACK_APPROVALS,
-          summaryCalls: summaryCalls.truncated,
-        },
-      }),
-    );
+    res.json(found.pack);
   } catch (err) { next(err); }
 });

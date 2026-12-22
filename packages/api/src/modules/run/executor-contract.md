@@ -5,6 +5,10 @@ all `true` (and `WORK_SESSIONS` for any attempt to be current). Synthetic tests
 only; no device, live or usability evidence. This file is the contract the
 desktop and CLI daemon clients and BIL-02's signed-spend verifier build on.
 
+Versions: the executor statements are version 1. The **dispatch proof** and the
+**supervised effect input** are version 2 (BIL-02); version 1 of either is
+refused on both sides, never read as version 2.
+
 ## Identity
 
 An executor is a desktop or CLI daemon ("computer") holding a P-256 key.
@@ -57,7 +61,7 @@ per minute per user, shared by all of that user's computers.
 |---|---|---|
 | `POST /enroll` | `{computerId, keyId, publicKey, issuedAtMs, signature}` | `201 {computerId, keyId}` |
 | `DELETE /computers/:computerId` | none | `200 {status:"revoked"}`, `503` + `Retry-After: 1` on `conflict` (call again), else 409 |
-| `GET /offers[?runId=]` | none | `200 {offers:[{runId, stepId, attempt, sessionId, revision}]}`: the owner's running steps configured for a computer and not yet claimed, every value from server state |
+| `GET /offers[?runId=]` | none | `200 {offers:[{runId, stepId, attempt, sessionId, revision, about:{task, step, effect:{app, op}\|null}}]}`: the owner's running steps configured for a computer and not yet claimed, every value from server state. `about` is for the owner to read before starting the step: it is not signed, and never carries the text or the point. `effect` is null for a step that is no supervised effect |
 | `POST /claims` | `{runId, stepId, computerId, keyId, connectionId, issuedAtMs, signature}` | `201 {assignmentId}`. The verified binding is the server's current offer for that step; sign exactly the offer you read |
 | `POST /reports` | signed `report` body | `200 {ok:true}`. Sequence 1 acknowledges; then heartbeat `running` with sequence+1 about every 5 s. The lease is 15 s; a lapsed lease is never renewed and the attempt cannot be claimed again |
 | `GET /assignments/:id/effect?computerId=` (`EXECUTION_GRANTS` off) | none | `204` until the server dispatched; then `200` work (below) while the effect is unknown and the assignment live |
@@ -118,8 +122,10 @@ never a failure report and never permission to retry the same effect.
    `effectHash`; treat it as an opaque id to sign. With `EXECUTION_GRANTS`
    on, sign a fresh `fetch` statement for every poll; while it answers `204`
    after the dispatch, the owner's host asks once for the phone grant
-   (`POST /assignments/:id/grant`, owner pairing handle, a new random
-   `requestId` per ask) and keeps polling; then honour `grant.startBy` and
+   (`POST /assignments/:id/grant`, owner pairing handle, a random
+   `requestId`) and keeps polling. An ask whose reply was lost is repeated with
+   the **same** `requestId` only: the id is used up when a grant was sent and
+   free again when none was, so a repeat never prompts twice. Then honour `grant.startBy` and
    `grant.startWithinMs` as above.
 6. Settle with the signed `settle` statement over the server `effectHash`.
    A timeout or transport error is resolved by reading back, never by
@@ -129,13 +135,33 @@ never a failure report and never permission to retry the same effect.
 
 ## Dispatch proof (verification key distribution)
 
-When the operator configures a platform dispatch key, every work answer
-carries `proof = {alg:"ES256", kid, stepDigest, issuedAtMs, expiresAtMs, signature}`
+Version 2. When the operator configures a platform dispatch key, a work answer
+released under a consumed execution grant carries
+`proof = {version:2, alg:"ES256", kid, stepDigest, issuedAtMs, expiresAtMs, signature}`
 signed by the platform over
-`["braavo.executor-dispatch", 1, "ES256", kid, tenantId, userId, computerId, assignmentId, effectId, effectHash, runId, stepId, attempt, sessionId, stepDigest, issuedAtMs, expiresAtMs]`
+`["braavo.executor-dispatch", 2, "ES256", kid, tenantId, userId, computerId, assignmentId, effectId, effectHash, runId, stepId, attempt, sessionId, stepDigest, grantApprovalId, startWithinMs, issuedAtMs, expiresAtMs]`
 with `stepDigest = sha256(canonical({stepIndex, name, input}))` (sorted keys,
-no whitespace, `canonical` in `executor-contract.ts`) and
-`expiresAtMs = issuedAtMs + 60000`.
+no whitespace, `canonical` in `executor-contract.ts`),
+`grantApprovalId = grant.approvalId`, `startWithinMs = grant.startWithinMs` and
+`expiresAtMs = issuedAtMs + min(60000, startWithinMs)`.
+
+- **Why the grant is named in the signed text** and not only checked before
+  signing: both hold. The gate (`releaseAssignedWork`) is the only caller of
+  `signDispatch` and calls it after the consumption, so nothing is signed
+  without a consumed grant. Naming the grant and its start window lets the
+  executor see that itself: a server front without the signing key can
+  neither attach a grant to signed work nor stretch the time to start it.
+- With `EXECUTION_GRANTS` off no proof is ever issued, so an executor that
+  requires one does nothing.
+- **Old and new together.** An executor that knows only version 1 rebuilds
+  the version 1 text, so a version 2 signature fails there ("bad dispatch
+  signature") and it does nothing. An executor of version 2 refuses a proof
+  whose `version` is not exactly 2 before it checks the signature, and says
+  that the dispatch has another version. No side falls back.
+- **Test vectors**: `__tests__/fixtures/dispatch-proof.v2.json`, made with a
+  throwaway key. `accepted` holds the work answer, the exact signed text and
+  the canonical step; `refused` holds answers every executor must refuse at
+  `nowMs`. Executors copy the file byte for byte into their own tests.
 
 - Server key: `EXECUTOR_DISPATCH_KEY` (P-256 PKCS#8, base64url) and
   `EXECUTOR_DISPATCH_KID` (`[A-Za-z0-9_.-]{1,64}`). Absent or invalid: no
@@ -146,7 +172,8 @@ no whitespace, `canonical` in `executor-contract.ts`) and
   run time (that would trust the channel it is meant to check). Rotation:
   ship the new `kid` in a release, then switch the server; keep the old `kid`
   pinned for one release.
-- Executors verify before acting: known pinned `kid`; signature; `tenantId`,
+- Executors verify before acting: `proof.version` is 2; `grant` present with
+  `startWithinMs > 0`; known pinned `kid`; signature; `tenantId`,
   `userId` and `computerId` equal their own enrollment; `assignmentId` is
   their own claim; `now <= expiresAtMs` and `issuedAtMs` not more than 5 s
   ahead; `stepDigest` equals the digest of the received `step`; `effectId`
@@ -160,11 +187,14 @@ no whitespace, `canonical` in `executor-contract.ts`) and
 verifier of the dispatch proof above plus a field match:
 
 - The work's `step.input` for a supervised native effect is the JSON object
-  `{"kind":"computer.effect","approvalId","actionHash","app","op","x","y","value"}`
-  (`x`, `y`, `value` may be null). The verifier requires `kind`, and requires
-  `approvalId`, `actionHash`, `app`, `op`, `x`, `y`, `value` of the
-  `EffectInput` to equal the snapshot's exactly. `control_id` stays local
-  (the live desktop control session) and is not in the proof.
+  of "Supervised effect input" below. The verifier requires `kind` and `v`,
+  and requires `approvalId`, `actionHash`, `app`, `op`, `x`, `y`, `value`
+  of the `EffectInput` to equal the snapshot's exactly. The webview never
+  names a picture: `pngSha256` is taken from the signed snapshot alone and
+  must equal the hash native code made of its own unspent preview, before the
+  pointer moves.
+  `control_id` stays local (the live desktop control session) and is not in
+  the proof.
 - The permit TTL is `min(ttl_ms, expiresAtMs - now, PERMIT_MAX_SECS)`.
 - The permit's one-use key is `effectId`; the settled-id ledger records it.
 - After the native attempt the desktop settles with `succeeded` (applied),
@@ -175,6 +205,47 @@ verifier of the dispatch proof above plus a field match:
   `effectId` and `effectHash`, is consumed once (MOB-04 b, behind
   `EXECUTION_GRANTS`). The
   desktop's trust anchor is the pinned dispatch key alone.
+
+## Supervised effect input (`computer.effect`, version 2)
+
+Exactly these keys, all present:
+`{"kind":"computer.effect","v":2,"approvalId","actionHash","app","op","x","y","value","pngSha256"}`
+
+| Field | Rule |
+|---|---|
+| `approvalId`, `actionHash` | the approval of the action; `actionHash` is `v1:` + 64 lowercase hex |
+| `op` | `click`, `type`, `key` or `scroll` |
+| `x`, `y` | whole points in the window for `click` and `scroll`; null for `type` and `key` |
+| `value` | never empty, no half of a surrogate pair (it could not be hashed the same on both sides). `type`: the text. `key`: one combination, the modifiers it has in the order `cmd+ctrl+alt+shift+`, then one key; launcher, force quit, lock and log out are refused. `scroll`: `dx,dy`, whole numbers from -5000 to 5000. `click`: the decimal **preview revision** the picture was taken under. It is only meaningful in the control session that made it: a host starts each session at another number, so it is no small counter (up to 16 digits) |
+| `pngSha256` | click: SHA-256 (64 lowercase hex) of the redacted PNG the phone showed. Everything else: null |
+
+Version 1 had no `v` and no `pngSha256`. Any object with
+`kind: "computer.effect"` in another form is refused: the worker fails the step at once
+("not in the current form"), `dispatchEffect` creates no effect, and executors
+refuse to run it. `type`, `key` and `scroll` are refused by the platform in the
+same way until they have a review of their own (see Open). Steps of another `kind` are not affected.
+
+Who makes the picture hash, and where it is checked:
+
+1. **Made** by the native code of the desktop, over the exact bytes of the
+   redacted PNG it encoded itself. A web view never supplies it.
+2. It goes into the signed `computer.click.v1` review; the frame deposit takes
+   only bytes with that hash (`agent/approval-frame.md`), so the phone shows
+   that picture and signs its hash.
+3. The **platform** compares the step with that review (`effectReviewed`,
+   `effect-input.ts`): the owner's unrevoked, unexpired, APPROVED, unspent
+   click approval with the step's `actionHash`, the same app, point, preview revision and
+   picture, and an assignment on the same computer. Checked before the phone
+   is asked for the execution grant, and again inside the transaction that
+   consumes that grant, with the click approval's row locked: a revoke is seen
+   or waits. A mismatch answers `409` and `204` and spends nothing. One approval
+   serves only one effect with a consumed grant: a retry after that needs a new
+   approval.
+4. The **desktop** compares the signed `pngSha256` with the hash of the preview it kept
+   for that revision, before the button goes down.
+
+The review expires with its preview (at most 60 s after the capture), and the
+work must be released before that.
 
 ## Worker integration
 
@@ -190,7 +261,7 @@ usual, then `runStepOnComputer` (`executor-worker.ts`):
 3. `succeeded`: the step is COMPLETED with output
    `{executor:{effectId, effectHash, resultHash, computer}}` (the last 12
    characters of the computer id), no model cost; `failed`, `unclaimed`,
-   `blocked`, `not_running`, `unknown` or contract off: the step is FAILED with a plain
+   `blocked`, `not_running`, `unknown`, `invalid` (old supervised input) or contract off: the step is FAILED with a plain
    reason; run paused or cancelled while waiting: the step goes back to
    PENDING (INTERRUPTED, audit `executor.step_interrupted`); attempt replaced:
    the claim is lost and nothing is written. Transient database errors while
@@ -241,7 +312,8 @@ happened: abandoning accepts that, and the step may be dispatched again.
 | `dispatchEffect(actor, assignmentId)` (server only) | `execution_effects.assignment_id` unique, none while the step has an unsettled effect |
 | `settleEffect(actor, body)` | `settled_at IS NULL` CAS |
 | `abandonEffect(actor, effectId, body)` | `settled_at IS NULL` CAS |
-| `readSettlement`, `readDispatch`, `readAssignedWork`, `verifyFetch` (MOB-04 c) | read only |
+| `readSettlement`, `readDispatch`, `readAssignedWork`, `verifyFetch` (MOB-04 c) | read only, never signs |
+| `signDispatch(actor, work, grant)` (execution gate only) | nothing stored; each reply is signed anew under the same consumed grant |
 
 The exact effect hash is
 `sha256(JSON[ "braavo.execution-effect", 1, tenant, user, run, step, attempt, session, revision, stepIndex, name, sha256(canonical(input)) ])`
@@ -260,8 +332,21 @@ grant, MOB-05, OTO-06, EK2-04, BIL-02) bind their own grant to `effectId` and
 
 ## Open
 
-- Desktop and CLI daemon clients (not built here); BIL-02 verifier and its
-  caller. The MOB-02 executor-bound grant, its consumption and its
+- CLI daemon client (not built here); the desktop client and verifier live in
+  the desktop repo (BIL-02).
+- `type`, `key` and `scroll` have a form but no phone review yet: the phone's
+  execution grant shows ids and a hash, not the text. The platform therefore
+  refuses them: the step fails at once, nothing is dispatched, released or
+  signed. They open with a review a person can read (app, exact text or keys,
+  where it goes), bound to the step like the click. No production step producer writes
+  `computer.effect` inputs yet.
+- Two asks for one assignment with different request ids at the same moment can
+  send two grants to the phone. At most one can be consumed for the effect, so
+  the cost is a second prompt, never a second run.
+- The click approval is matched, not stamped consumed: `consume_computer_click`
+  requires the click to name the executing assignment, which does not exist
+  yet when the step input is written. The lock in the consuming transaction closes the reuse.
+- The MOB-02 executor-bound grant, its consumption and its
   production caller are built (MOB-02 b, MOB-04 b, c; `EXECUTION_GRANTS` OFF).
 - `fetch` is fresh only (30 s), not once-only: a replay inside that window by
   a holder of the owner's access token reads the same work for the same
