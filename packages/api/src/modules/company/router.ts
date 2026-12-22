@@ -31,6 +31,7 @@ import { getEffectivePlan } from "../billing/entitlement-ledger.service";
 import { toPublicCompany } from "./redact";
 import { companyCreateConfig } from "./create-config";
 import { buildModelsOverview } from "./models-overview";
+import { assertModelChange, buildModelOptions, loadModelAuthority, modelAuthorityEnabled } from "./model-authority";
 import { buildCompanySummary } from "./summary";
 import { buildProjectBudget } from "./budget-projects";
 import { loadCompanyActivity } from "./activity";
@@ -489,7 +490,18 @@ companyRouter.get("/:id/models", async (req, res, next) => {
       select: { id: true },
     });
     if (!company) throw new AppError(404, "Company not found");
-    res.json(await buildModelsOverview(req.auth!.tenantId, company.id));
+    const authority = modelAuthorityEnabled()
+      ? await loadModelAuthority({ tenantId: req.auth!.tenantId, companyId: company.id, role: req.auth!.role }) : undefined;
+    res.json(await buildModelsOverview(req.auth!.tenantId, company.id, new Date(), authority));
+  } catch (err) { next(err); }
+});
+
+// GET /api/v1/companies/:id/models/options (MAL-08): the models that may be put on an agent now, and why not.
+// Read only, for every member; the write is judged again by the agent routes. 404 while AGENT_MODEL_AUTHORITY is off.
+companyRouter.get("/:id/models/options", async (req, res, next) => {
+  try {
+    if (!modelAuthorityEnabled()) throw new AppError(404, "Not found");
+    res.json(await buildModelOptions({ tenantId: req.auth!.tenantId, companyId: req.params.id, role: req.auth!.role }));
   } catch (err) { next(err); }
 });
 
@@ -694,6 +706,12 @@ companyRouter.post("/:id/agents", async (req, res, next) => {
     const tools = await guardAgentTools({
       tenantId: req.auth!.tenantId, role: req.auth!.role, requested: data.tools ?? [], previous: [], where: "company.agent.create",
     });
+    const modeFields = agentModeFields(data);
+    // MAL-08: a new agent may name models only through its model mode; those are choices like any other.
+    await assertModelChange({
+      tenantId: req.auth!.tenantId, companyId: company.id, role: req.auth!.role,
+      before: null, after: { modelModeConfig: modeFields.modelModeConfig },
+    });
     const agent = await createAgentGuarded(req.auth!.tenantId, (db) => db.agent.create({
       data: {
         companyId: company.id,
@@ -701,7 +719,7 @@ companyRouter.post("/:id/agents", async (req, res, next) => {
         role: data.role,
         systemPrompt: data.systemPrompt ?? "",
         tools: tools as any,
-        ...agentModeFields(data),
+        ...modeFields,
       },
     }));
 

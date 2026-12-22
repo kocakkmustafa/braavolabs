@@ -3,6 +3,7 @@ import type { Prisma } from "@prisma/client";
 import { AppError } from "../../middleware/error";
 import { logger } from "../../lib/logger";
 import { guardRestoredAgentTools } from "./tool-policy";
+import { assertModelChange, modelAuthorityEnabled } from "../company/model-authority";
 import type { AgentDiff } from "@ai-company-os/core";
 
 /** Serialize every authenticated history writer on the same tenant-owned agent. */
@@ -152,6 +153,19 @@ export async function rollbackToVersion(
     });
   const restoredTools = restored?.accepted;
   const droppedTools = restored?.dropped ?? [];
+
+  // MAL-08: a rollback may bring back a model the actor could not choose today; it is judged like a new choice.
+  if (modelAuthorityEnabled()) {
+    const current = await db.agent.findFirst({
+      where: { id: agentId, company: { tenantId: toolActor.tenantId } },
+      select: { companyId: true, model: true, modelModeConfig: true },
+    });
+    if (!current) throw new AppError(404, "Agent not found");
+    await assertModelChange({
+      tenantId: toolActor.tenantId, companyId: current.companyId, role: toolActor.role,
+      before: current, after: { model: snap.model },
+    });
+  }
 
   // Update agent to the target snapshot's values
   const updated = await db.agent.update({

@@ -2,6 +2,7 @@ import type { Prisma } from "@prisma/client";
 import { tenantTx } from "../../lib/db";
 import { AppError } from "../../middleware/error";
 import { guardAgentTools } from "../agent/tool-policy";
+import { assertModelChange, modelAuthorityEnabled } from "./model-authority";
 
 type AgentChanges = Pick<Prisma.AgentUpdateInput,
   "name" | "role" | "systemPrompt" | "model" | "maxTokens" | "tools" | "autonomy" | "modelMode" | "modelModeConfig">;
@@ -53,6 +54,11 @@ export function updateAgentWithHistory(input: {
       });
       data = { ...input.data, tools: accepted as any };
     }
+    // MAL-08: a new model on the agent needs the role, the route, the policy and room in the company limit.
+    await assertModelChange({
+      tenantId: input.tenantId, companyId: company.id, role: input.toolActor.role,
+      before: agent, after: { model: input.data.model, modelModeConfig: input.data.modelModeConfig },
+    });
     const latest = await tx.agentVersion.findFirst({
       where: { agentId: agent.id, agent: { company: { tenantId: input.tenantId } } }, orderBy: { version: "desc" },
     });
@@ -75,14 +81,16 @@ export function updateAgentWithHistory(input: {
       },
     });
     const updated = await tx.agent.update({ where: { id: agent.id, company: { tenantId: input.tenantId } }, data });
+    const modelChange = modelAuthorityEnabled() && updated.model !== agent.model
+      ? { model: { from: agent.model, to: updated.model } } : undefined;
+    const details = input.kind === "nl-edit"
+      ? { version, updatedFields: input.updatedFields ?? [], ...modelChange } : modelChange;
     await tx.activityLog.create({
       data: {
         tenantId: input.tenantId, actor: input.actor,
         action: input.kind === "nl-edit" ? "agent.nl-edit.apply" : "agent.update",
         resource: "agent", resourceId: agent.id,
-        ...(input.kind === "nl-edit" ? {
-          details: { version, updatedFields: input.updatedFields ?? [] },
-        } : {}),
+        ...(details ? { details } : {}),
       },
     });
     return { agent: updated, version };

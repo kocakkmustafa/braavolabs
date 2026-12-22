@@ -1,4 +1,5 @@
 import { memberCompany } from "../../lib/company-scope";
+import { assertModelChange } from "../company/model-authority";
 /**
  * A/B Test Router — Agent prompt/config variant testing
  *
@@ -372,6 +373,13 @@ abTestRouter.post("/:id/promote-winner", async (req, res, next) => {
     // (agentId + version).
     const agent = await prisma.agent.findUnique({ where: { id: test.agentId } });
     if (!agent) throw new AppError(404, "Agent for test no longer exists");
+
+    // MAL-08: the variant's model goes on the agent, so it is judged like any other choice, before the first write.
+    const promoted = (winner.config ?? {}) as Record<string, unknown>;
+    await assertModelChange({
+      tenantId: req.auth!.tenantId, companyId: agent.companyId, role: req.auth!.role,
+      before: agent, after: { model: promoted.model },
+    });
 
     const lastVersion = await prisma.agentVersion.findFirst({
       where: { agentId: test.agentId },
