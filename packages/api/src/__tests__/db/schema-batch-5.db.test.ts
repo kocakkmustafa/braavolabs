@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { PrismaClient } from "@prisma/client";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant } from "./db-harness";
 
 bindEnvToTestDb();
@@ -153,5 +153,106 @@ describe.skipIf(!hasTestDb || !pairingUrl)("KOD-07 artifact review as the pairin
     const replace = bound(s.tenantId, async tx => { expect(await abort(tx, s, d!.revision)).toBe(1); order.push("replace"); });
     await Promise.all([decision, replace]);
     expect(order).toEqual(["decision", "replace"]);
+  });
+});
+
+describe.skipIf(!hasTestDb)("run payer, target and counters under concurrency", () => {
+  const db = makeClient();
+  // The API's own role where the job has one; the owner otherwise.
+  const app = new PrismaClient({ datasources: { db: { url: process.env.TEST_RUNTIME_DATABASE_URL ?? process.env.TEST_DATABASE_URL } } });
+  const tenants: string[] = [];
+  const bound = <T,>(tenantId: string, action: (tx: Tx) => Promise<T>) => app.$transaction(async tx => {
+    await bind(tx, tenantId);
+    return action(tx);
+  });
+  afterAll(async () => {
+    vi.unstubAllEnvs();
+    await dropTenants(db, tenants);
+    await Promise.all([db.$disconnect(), app.$disconnect()]);
+  });
+
+  async function seed() {
+    const base = await seedTenant(db, "sb5c");
+    tenants.push(base.tenantId);
+    const userId = randomUUID();
+    await db.user.create({ data: { id: userId, tenantId: base.tenantId, role: "OWNER", email: `${userId}@example.invalid`, emailVerifiedAt: new Date() } });
+    return { ...base, userId };
+  }
+  const computer = async (tenantId: string, userId: string) => {
+    const computerId = randomUUID();
+    await db.executorCredential.create({ data: { computerId, tenantId, userId, keyId: randomUUID(), publicKey: "04" + hex() + hex(), name: "Mac", app: "desktop" } });
+    return computerId;
+  };
+
+  it("fixes one payer when two sends race for it", async () => {
+    const { tenantId, pipelineId, userId } = await seed();
+    const run = await bound(tenantId, tx => tx.run.create({ data: { tenantId, pipelineId, trigger: "manual", ownerUserId: userId, ownerConsentUserId: userId, ownerConsentPlanHash: sha("plan") } }));
+    const send = (provider: "GROQ" | "OPENAI") => bound(tenantId, async tx => {
+      const { count } = await tx.run.updateMany({ where: { id: run.id, tenantId, memberPayerUserId: null }, data: { memberPayerUserId: userId, memberPayerProvider: provider } });
+      await new Promise(resolve => setTimeout(resolve, 100));
+      return count;
+    });
+    const won = await Promise.all([send("GROQ"), send("OPENAI")]);
+    expect([...won].sort()).toEqual([0, 1]);
+    const row = await db.run.findUniqueOrThrow({ where: { id: run.id } });
+    expect(row).toMatchObject({ memberPayerUserId: userId, memberPayerProvider: won[0] ? "GROQ" : "OPENAI" });
+    await expect(bound(tenantId, tx => tx.run.update({ where: { id: run.id, tenantId }, data: { memberPayerProvider: won[0] ? "OPENAI" : "GROQ" } }))).rejects.toThrow(/immutable run payer/);
+  });
+
+  it("adds up hosted use counted at the same time", async () => {
+    const { tenantId } = await seed();
+    const key = { tenantId, metric: "cpu_micros", day: new Date("2026-12-22T00:00:00Z") };
+    const count = () => bound(tenantId, tx => tx.$executeRaw`INSERT INTO hosted_usage (tenant_id, metric, day, value) VALUES (${tenantId}, 'cpu_micros', ${key.day}::date, 5)
+      ON CONFLICT (tenant_id, metric, day) DO UPDATE SET value = hosted_usage.value + excluded.value, measured_at = clock_timestamp()`);
+    await Promise.all(Array.from({ length: 8 }, count));
+    expect((await db.hostedUsage.findUniqueOrThrow({ where: { tenantId_metric_day: key } })).value).toBe(40n);
+  });
+
+  it("lets only the computer asked for take the run, through the real reservation", async () => {
+    vi.stubEnv("WORK_SESSIONS", "true");
+    vi.stubEnv("RUN_EXECUTION_HOST", "true");
+    vi.stubEnv("RUN_RECEIPT_USAGE", "true");
+    vi.stubEnv("COMPUTER_ASSIGNMENTS", "true");
+    const { changeWorkSession, joinWorkSession } = await import("../../lib/work-session");
+    const { reserveIn } = await import("../../modules/run/execution-assignment");
+    const { tenantId, companyId, pipelineId, userId } = await seed();
+    const actor = { tenantId, userId };
+    await db.companyMember.create({ data: { tenantId, companyId, userId, role: "OWNER" } });
+    const wanted = await computer(tenantId, userId), other = await computer(tenantId, userId);
+    const { sessionId } = await db.$transaction(tx => changeWorkSession(tx, actor, companyId));
+    const start = async (targetComputerId?: string) => {
+      const run = await db.$transaction(async tx => {
+        await joinWorkSession(tx, actor, companyId, sessionId);
+        return tx.run.create({ data: { tenantId, workspaceId: companyId, ownerUserId: userId, pipelineId, trigger: "manual", status: "PENDING", targetComputerId } });
+      });
+      await db.run.update({ where: { id: run.id }, data: { status: "RUNNING" } });
+      const attempt = new Date();
+      const step = await db.runStep.create({ data: { runId: run.id, stepIndex: 0, name: "fixture", reasoning: "test", status: "RUNNING", startedAt: attempt } });
+      return async (computerId: string) => {
+        const { revision } = await db.workSession.findFirstOrThrow({ where: { tenantId, id: sessionId } });
+        return bound(tenantId, tx => reserveIn(tx, { ...actor, runId: run.id, stepId: step.id, attempt, sessionId, revision: Number(revision) },
+          { ...actor, computerId, connectionId: randomUUID() }));
+      };
+    };
+    const targeted = await start(wanted);
+    expect(await targeted(other)).toBeNull();
+    expect(await targeted(wanted)).toEqual(expect.any(String));
+    const free = await start();
+    expect(await free(other)).toEqual(expect.any(String));
+  });
+
+  it.skipIf(!pairingUrl)("gives the pairing executor nothing of the new tables or run columns", async () => {
+    const pairing = new PrismaClient({ datasources: { db: { url: pairingUrl } } });
+    try {
+      const [row] = await pairing.$queryRaw<{ tables: string[] | null; columns: string[] | null }[]>`
+        SELECT (SELECT array_agg(t) FROM unnest(ARRAY['caller_model_grants','hosted_usage','run_cost_consents','run_model_costs','webhook_sender_grants']) t
+            WHERE has_table_privilege('public.' || t, 'SELECT') OR has_table_privilege('public.' || t, 'INSERT')
+              OR has_table_privilege('public.' || t, 'UPDATE') OR has_table_privilege('public.' || t, 'DELETE')) AS tables,
+          (SELECT array_agg(c) FROM unnest(ARRAY['owner_consent_user_id','owner_consent_plan_hash','member_payer_user_id','member_payer_provider','target_computer_id']) c
+            WHERE has_column_privilege('public.runs', c, 'UPDATE')) AS columns`;
+      expect(row).toEqual({ tables: null, columns: null });
+    } finally {
+      await pairing.$disconnect();
+    }
   });
 });
