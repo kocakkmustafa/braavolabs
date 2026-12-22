@@ -12,7 +12,7 @@ A platform admin: an account with a verified e-mail address listed in `MARKETPLA
 
 1. The message comes from the person, or from a parent or guardian, and says that the person is under 18. A guess from a name, a picture or a way of writing is not a reason.
 2. The person owns the address: they write from the address of the account, or answer a message sent to it.
-3. If it is not clear, ask only: "Are you 18 or over?" Never ask for an age, a birth date or an identity document, and do not write one down if it is sent.
+3. If it is not clear, answer with the rule ("Braavolabs is only for people aged 18 and over") and wait for the reply. Never ask for an age, a birth date or an identity document, and do not write one down if it is sent.
 4. Run the check below. It changes nothing.
 
 ## Steps
