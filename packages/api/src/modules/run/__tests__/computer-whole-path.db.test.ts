@@ -69,7 +69,7 @@ async function contractExecutor(folder: string) {
   const me = { computerId: computerIdFor(actor, publicKey), keyId: "contract" };
   expect((await call("POST", "/enroll", await signed({ ...me, publicKey }, b => statement.enroll(actor, b)))).status).toBe(201);
   const approved = "c".repeat(64);
-  tell("computer.json", { computerId: me.computerId, pngSha256: approved });
+  tell("computer.json", { computerId: me.computerId, pngSha256: approved, revision: 281_474_976_710_001 });
   const offer = await poll(async () => (await call("GET", "/offers")).body?.offers[0]);
   expect(offer.about.effect).toEqual({ app: "com.apple.Notes", op: "click" });
 
@@ -233,7 +233,7 @@ it.skipIf(!ready || (real && !desktop)).each(cases)("%s", async (_name, samePict
         { timeout: 60_000, interval: 100 });
       return JSON.parse(readFileSync(file, "utf8")) as T;
     };
-    const computer = await told<{ computerId: string; pngSha256: string }>("computer.json");
+    const computer = await told<{ computerId: string; pngSha256: string; revision: number }>("computer.json");
 
     // The phone approves that exact click, and only then the step is written.
     const clickRun = randomUUID();
@@ -243,7 +243,7 @@ it.skipIf(!ready || (real && !desktop)).each(cases)("%s", async (_name, samePict
     const { sessionId } = await db.$transaction((tx) => changeWorkSession(tx, account, companyId));
     const at = Date.now();
     const action = computerAction(tenantId, clickRun, { op: "click", relaySessionId, localTaskId: "look", localActionId: "act-click",
-      computerSessionId: "control-1", bundleId: "com.apple.Notes", windowId: 3, revision: 1,
+      computerSessionId: "control-1", bundleId: "com.apple.Notes", windowId: 3, revision: computer.revision,
       assignment: { computerId: computer.computerId, connectionId: randomUUID(), sessionId, runId: clickRun, stepId: "look",
         attemptMs: at, revision: 1 },
       pngSha256: computer.pngSha256, pointsWidth: 64, pointsHeight: 48, x: 3, y: 4, capturedAtMs: at, expiresAtMs: at + 60_000 });
@@ -260,7 +260,7 @@ it.skipIf(!ready || (real && !desktop)).each(cases)("%s", async (_name, samePict
     await approve(approvalId, "computer.click.v1");
 
     const input = { kind: "computer.effect", v: 2, approvalId, actionHash, app: "com.apple.Notes", op: "click",
-      x: 3, y: 4, value: "1", pngSha256: computer.pngSha256 };
+      x: 3, y: 4, value: String(computer.revision), pngSha256: computer.pngSha256 };
     await db.pipeline.update({ where: { id: pipelineId }, data: { steps: [{ name: "write", order: 0, config: { executionHost: "computer" } }] } });
     const run = await db.$transaction(async (tx) => {
       await joinWorkSession(tx, account, companyId, sessionId);
