@@ -79,9 +79,20 @@ describe("requests", () => {
   });
 
   it("a long history comes completely, not only its first 20 parts", async () => {
-    for (let n = 1; n <= 45; n++) fetchMock.mockResolvedValueOnce(json(part(n, n < 45 ? `c${n}` : null)));
-    await downloadClosedAccountData(PASS);
-    expect(click).toHaveBeenCalledTimes(45);
+    vi.useFakeTimers();
+    try {
+      for (let n = 1; n <= 45; n++) {
+        // The server's limit of 20 further parts a minute.
+        if (n === 22 || n === 42) fetchMock.mockResolvedValueOnce(json({ error: "slow down" }, 429));
+        fetchMock.mockResolvedValueOnce(json(part(n, n < 45 ? `c${n}` : null)));
+      }
+      const done = downloadClosedAccountData(PASS);
+      await vi.advanceTimersByTimeAsync(3 * 61_000);
+      await done;
+      expect(click).toHaveBeenCalledTimes(45);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("saves nothing that belongs to somebody else", async () => {

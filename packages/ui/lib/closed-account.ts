@@ -9,6 +9,8 @@ import { prepareExportPart, type ExportProgress } from "./personal-export";
 export const ACCOUNT_CLOSED = "ACCOUNT_CLOSED";
 /** A part holds 1,000 rows of each list. The limit only ends a loop with a server that never finishes. */
 const MAX_PARTS = 1000;
+/** The server hands out 20 further parts a minute; after that the download waits and goes on. */
+const PAUSE_MS = 61_000;
 
 /** The pass inside an ACCOUNT_CLOSED refusal, or null for any other error. */
 export function closedAccountPass(error: unknown): string | null {
@@ -49,13 +51,24 @@ function save(filename: string, payload: unknown) {
   }
 }
 
+async function nextPart(pass: string, cursor: string): Promise<unknown> {
+  const ask = () => request(pass, "/users/me/export/page", { method: "POST", body: JSON.stringify({ cursor }) });
+  try {
+    return await ask();
+  } catch (error) {
+    if (!(error instanceof ApiRequestError) || error.status !== 429) throw error;
+    await new Promise((done) => setTimeout(done, PAUSE_MS));
+    return ask();
+  }
+}
+
 /** Downloads every part, one file each. Throws unless the last part is reached. */
 export async function downloadClosedAccountData(pass: string): Promise<void> {
   const { userId, tenantId } = owner(pass);
   let progress: ExportProgress | null = null;
   for (let page = 0; page < MAX_PARTS; page++) {
     const data: unknown = progress?.status === "more"
-      ? await request(pass, "/users/me/export/page", { method: "POST", body: JSON.stringify({ cursor: progress.cursor }) })
+      ? await nextPart(pass, progress.cursor)
       : await request(pass, "/users/me/export?paged=1");
     const part = prepareExportPart(data, userId, tenantId, progress);
     save(part.filename, part.payload);
