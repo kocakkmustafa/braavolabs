@@ -1447,9 +1447,14 @@ runRouter.post("/steps/:id/rerun", async (req, res, next) => {
       await cancelOpenHandoffForRun(step.runId, "rerun", req.auth!.userId);
     }
 
+    const ownStep = { id: step.id, ...ownRunStep(req.auth!.tenantId) };
+    // ENT-06 c: an aborted rerun gives the row its own start back, else its old cost counts in this month (run-budget.md).
+    const undoReset = () => prisma.runStep.update({
+      where: ownStep, data: { status: step.status, startedAt: step.startedAt, completedAt: step.completedAt },
+    });
     // Reset step status to RUNNING
     await prisma.runStep.update({
-      where: { id: step.id },
+      where: ownStep,
       data: {
         status: "RUNNING",
         error: null,
@@ -1468,12 +1473,18 @@ runRouter.post("/steps/:id/rerun", async (req, res, next) => {
       step.input,
       undefined,
       { budget },
-    ), req.auth!.userId);
+    ), req.auth!.userId).catch(async (err: unknown) => {
+      // It threw instead of returning a step. With the flag OFF the row stays RUNNING, as before.
+      if (process.env.RUN_BUDGET_SOURCE === "true") {
+        await undoReset().catch((undoErr) => logger.warn({ stepId: step.id, err: undoErr }, "step rerun: the row could not be put back"));
+      }
+      throw err;
+    });
 
     // BRA-P0-03d: kapı adımı çalıştırmadı (onay bekliyor): satır RUNNING'te takılı kalmasın.
     // teyit #391 r3 Y-r3-2: the same when another worker had already COMPLETED this step (`lateCompleted`: stepId is the finished row, not "")
     if (result.stepId === "" || result.lateCompleted) {
-      await prisma.runStep.update({ where: { id: step.id }, data: { status: step.status, completedAt: step.completedAt } });
+      await undoReset();
     }
 
     await prisma.activityLog.create({

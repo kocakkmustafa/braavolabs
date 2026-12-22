@@ -61,9 +61,13 @@ async function rerun() {
 const SAFE = { name: "Gönder", agentRole: "operator", order: 0, config: { planned: true, risk: "low", needsApproval: false } };
 const RISKY = { name: "Gönder", agentRole: "operator", order: 1, config: { planned: true, risk: "high", needsApproval: true } };
 
+const STARTED = new Date("2026-11-30T10:00:00.000Z");
+const ENDED = new Date("2026-11-30T10:01:00.000Z");
+const OWN_STEP = { id: "rs-1", run: { pipeline: { company: { tenantId: "t-1" } } } };
+
 function seed(stepName: string, stepIndex: number, steps: unknown[], runStatus = "RUNNING", budgetUsd: number | null = null) {
   m.stepFindUnique.mockResolvedValue({
-    id: "rs-1", runId: "run-1", name: stepName, stepIndex, status: "FAILED", input: {}, completedAt: new Date(),
+    id: "rs-1", runId: "run-1", name: stepName, stepIndex, status: "FAILED", input: {}, startedAt: STARTED, completedAt: ENDED,
     run: { status: runStatus, budgetUsd, pipeline: { steps, company: { tenantId: "t-1" } } },
   });
 }
@@ -142,7 +146,7 @@ describe("rerun × STEP_APPROVAL_GATE", () => {
     vi.stubEnv("STEP_APPROVAL_GATE", "true");
     seed("Gönder", 1, [SAFE, RISKY]);
     await rerun();
-    expect(m.stepUpdate).toHaveBeenLastCalledWith({ where: { id: "rs-1" }, data: expect.objectContaining({ status: "FAILED" }) });
+    expect(m.stepUpdate).toHaveBeenLastCalledWith({ where: OWN_STEP, data: { status: "FAILED", startedAt: STARTED, completedAt: ENDED } });
   });
 
   it("teyit #391 r3 Y-r3-2: başka işçi adımı zaten bitirdiyse (lateCompleted, stepId dolu) RunStep RUNNING'de kalmaz, önceki durumuna döner", async () => {
@@ -152,7 +156,7 @@ describe("rerun × STEP_APPROVAL_GATE", () => {
     const { err } = await rerun();
     expect(err).toBeUndefined();
     expect(m.stepUpdate).toHaveBeenCalledTimes(2); // RUNNING'e alma + geri yazma
-    expect(m.stepUpdate).toHaveBeenLastCalledWith({ where: { id: "rs-1" }, data: expect.objectContaining({ status: "FAILED" }) });
+    expect(m.stepUpdate).toHaveBeenLastCalledWith({ where: OWN_STEP, data: { status: "FAILED", startedAt: STARTED, completedAt: ENDED } });
   });
 
   it("lateCompleted olmayan normal tamamlanma: satır geri yazılmaz (canlı davranış aynı)", async () => {
@@ -160,6 +164,21 @@ describe("rerun × STEP_APPROVAL_GATE", () => {
     m.executeStep.mockResolvedValue({ stepId: "rs-1", status: "COMPLETED" });
     await rerun();
     expect(m.stepUpdate).toHaveBeenCalledTimes(1);
+  });
+
+  it("ENT-06 c: a rerun that throws puts the row back only while RUN_BUDGET_SOURCE is on; the caller gets the step's own error", async () => {
+    const boom = new Error("no agent");
+    for (const [flag, writes] of [["false", 1], ["true", 2]] as const) {
+      m.stepUpdate.mockClear();
+      vi.stubEnv("RUN_BUDGET_SOURCE", flag);
+      seed("Gönder", 1, [SAFE, RISKY]);
+      m.executeStep.mockRejectedValue(boom);
+      expect((await rerun()).err).toBe(boom);
+      expect(m.stepUpdate).toHaveBeenCalledTimes(writes);
+    }
+    expect(m.stepUpdate).toHaveBeenLastCalledWith({ where: OWN_STEP, data: { status: "FAILED", startedAt: STARTED, completedAt: ENDED } });
+    m.stepUpdate.mockResolvedValueOnce({}).mockRejectedValueOnce(new Error("db down"));
+    expect((await rerun()).err).toBe(boom);
   });
 
   it("kapı kapalı: eski gevşek eşleşme değişir DEĞİL ve executeStep'e config VERİLMEZ (prompt birebir eski)", async () => {

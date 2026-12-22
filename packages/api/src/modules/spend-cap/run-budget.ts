@@ -28,6 +28,8 @@ type Tx = Prisma.TransactionClient;
 type Level = "tenant" | "company" | "project" | "agent";
 
 export const RUN_BUDGET_ACTION = "run.budget";
+/** Written by executor.ts when a worker's step was taken over while it was paying. */
+const LOST_CLAIM_ACTION = "run_step.lost_claim";
 export const RUN_BUDGET_UNREADABLE = "RUN_BUDGET_UNREADABLE";
 /** Runs and ledger rows one admission reads; more counts as unreadable, never as a partial sum. */
 export const RUN_READ_CAP = 10_000;
@@ -95,7 +97,9 @@ function cost(value: unknown): bigint {
 }
 
 /** One step's money. `cost` and `settled` are this month's and describe the same calls; `total` is the step row's whole cost. */
-export type StepMoney = { agentId: string; cost: bigint; total: bigint; settled: bigint; open: bigint };
+export type StepMoney = { agentId: string; cost: bigint; total: bigint; settled: bigint; open: bigint;
+  /** A worker lost its claim on this step after paying: that money is on its holds only, never in the run cost. */
+  lost?: true };
 /** One run's money of the current UTC month. */
 export type RunLedger = {
   companyId: string; projectId: string; live: boolean; budget: bigint | null;
@@ -111,6 +115,8 @@ export type RunLedger = {
   orphan?: true;
   /** It made a model call of unknown price this month: its cost is a guess. */
   unpriced?: true;
+  /** Its paid tool records of this month cannot be added up: `paid` is unknown. */
+  malformed?: true;
 };
 
 /** Only a run this agent certainly took no part in is left out. */
@@ -118,18 +124,25 @@ function mayInvolve(run: RunLedger, agentId: string): boolean {
   return run.agents.size === 0 || run.agents.has("") || run.agents.has(agentId);
 }
 
+/** The paid tools of a run whose record is malformed: unknown for its scopes, its agents and the agents it was admitted for. */
+function paidUnknown(run: RunLedger, agentId: string | null): boolean {
+  return run.malformed === true && (agentId === null || mayInvolve(run, agentId) || run.admitted?.includes(agentId) === true);
+}
+
 /**
  * Money of one run that counts against one limit this month. A step's cost and
  * its settled holds describe the same calls (the larger one wins, per step, so
  * two steps never hide each other); the undated rest of the run cost counts
- * less what settled holds already show beyond their step's cost. Open holds and
+ * less what settled holds already show beyond their step's cost: the run took
+ * it from the step's result although the row missed it. A lost claim is the
+ * exception: its result is thrown away, so its holds come on top. Open holds and
  * paid tools come on top. A step cost may already contain a paid tool: it then
  * counts twice, the safe side paid-spend.ts takes too. A live run counts at
  * least its whole budget: the larger of the two, never the sum. Pure.
  */
 export function runExposure(run: RunLedger, agentId: string | null): bigint {
   const steps = [...run.steps.values()];
-  const explained = steps.reduce((sum, s) => sum + max(s.settled - s.total), 0n);
+  const explained = steps.reduce((sum, s) => sum + (s.lost ? 0n : max(s.settled - s.total)), 0n);
   const rest = max(run.undated - explained);
   const own = steps.filter(s => agentId === null || s.agentId === agentId || s.agentId === "");
   // Budget and paid tools are not split per agent: they count in full for each agent of the run.
@@ -255,7 +268,28 @@ async function readLedger(tx: Tx, tenantId: string, scope: { companyId?: string;
       ledger.set(id, entry(run.pipeline.companyId, run.pipelineId));
     }
   }
+  // A lost claim is recorded on its step (executor.ts): what its holds show beyond the step's cost is missing from the run cost too.
+  const beyond = new Map([...ledger.values()].filter(r => r.undated > 0n)
+    .flatMap(r => [...r.steps]).filter(([, s]) => s.settled > s.total));
+  const beyondIds = [...beyond.keys()];
+  for (let i = 0; i < beyondIds.length; i += CHUNK) {
+    for (const row of await tx.activityLog.groupBy({
+      by: ["resourceId"], where: { tenantId, resource: "run_step", action: LOST_CLAIM_ACTION, resourceId: { in: beyondIds.slice(i, i + CHUNK) } },
+    })) beyond.get(row.resourceId!)!.lost = true;
+  }
   const ids = [...ledger.keys()];
+  // Runs known only through a hold or a paid tool: who took part comes from their steps; no steps (deleted) = unknown.
+  const read = new Set(runs.map(r => r.id));
+  const others = ids.filter(id => !read.has(id));
+  for (let i = 0; i < others.length; i += CHUNK) {
+    const part = others.slice(i, i + CHUNK);
+    const seen = new Set<string>();
+    for (const s of await tx.runStep.groupBy({ by: ["runId", "agentId"], where: { runId: { in: part }, run: { pipeline: { company: { tenantId } } } } })) {
+      seen.add(s.runId);
+      ledger.get(s.runId)!.agents.add(s.agentId ?? "");
+    }
+    for (const id of part) if (!seen.has(id)) ledger.get(id)!.agents.add("");
+  }
   for (let i = 0; i < ids.length; i += CHUNK) {
     const logs = await tx.activityLog.findMany({
       where: { tenantId, resource: "run", resourceId: { in: ids.slice(i, i + CHUNK) },
@@ -275,8 +309,9 @@ async function readLedger(tx: Tx, tenantId: string, scope: { companyId?: string;
       if (own.some(r => r.action === UNPRICED_ACTION)) run.unpriced = true;
       const spend = own.filter(r => r.action === SPEND_ACTION.reserve || r.action === SPEND_ACTION.adjust);
       const recorded = sumRecordedSpend(spend, { tenantId, runId });
-      if (spend.length >= SPEND_READ_CAP || recorded.micros === Number.MAX_SAFE_INTEGER) throw unreadable("spend_malformed");
-      run.paid = BigInt(recorded.micros);
+      // Refused per limit (admitRunBudget): it must not stop an agent or a project that has no part in this run.
+      if (spend.length >= SPEND_READ_CAP || recorded.micros === Number.MAX_SAFE_INTEGER) run.malformed = true;
+      else run.paid = BigInt(recorded.micros);
       const admitted = own.filter(r => r.action === RUN_BUDGET_ACTION).map(r => (r.details as { agentIds?: unknown } | null)?.agentIds);
       if (admitted.length === 1 && Array.isArray(admitted[0]) && admitted[0].every((v): v is string => typeof v === "string")) {
         run.admitted = admitted[0];
@@ -341,6 +376,7 @@ export async function admitRunBudget(tx: Tx, input: RunBudgetInput): Promise<Run
     if (runs.some(r => r.unpriced && (level !== "agent" || mayInvolve(r, id)))) {
       throw unreadable("model_cost_unknown");
     }
+    if (runs.some(r => paidUnknown(r, level === "agent" ? id : null))) throw unreadable("spend_malformed");
     // Calls the customer's own executors reported; one of unknown cost cannot be measured (MAL-01 b).
     const client = await clientUsage(tx, tenantId, { companyId, projectId: pipeline.id, agentId: level === "agent" ? id : "", runId: "" }, start);
     if (client.unknownCostCalls > 0) throw unreadable("client_cost_unknown");
