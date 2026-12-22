@@ -32,6 +32,7 @@ import { assertKeylessLocalBaseUrl } from "../../services/takeover-config";
 import { createHandoff, claimHandoff, HandoffClaimError, cancelOpenHandoffForRun, reopenClaimedHandoff } from "./handoff.service";
 import { hasOpenApproval } from "../approval/exact-action";
 import { isStepApprovalGateEnabled, resolveStepByIdentity, stepRequiresApproval } from "../pipeline/step-approval";
+import { isOrderedReviewGateEnabled } from "../pipeline/ordered-review";
 import { hasOrderedReview } from "../pipeline/ordered-review-signer";
 import { transitionRun, isJobStateDualWriteEnabled, currentJobState } from "./transition";
 import { assertTransitioned, resumeToRunning, AlreadyRunningError, revertRunAfterEnqueueFailure } from "./resume";
@@ -50,7 +51,7 @@ import { bucketWhere, isInboxBucket, jobStaleAfterMs } from "./job-bucket-query"
 import { loadRunActivity } from "./activity";
 import { afterCursorWhere, decodeCursor, encodeCursor, LIST_ORDER, parseLimit } from "./list-cursor";
 import { deriveStepGraph } from "./step-graph";
-import { lockRunForSteering } from "./steering";
+import { lockRunForSteering, refuseDuringSignedStep } from "./steering";
 import { editChat, loadChat, postChat, CHAT_RATE_LIMIT } from "./chat";
 import { rowSummarySelect, withRowSummary } from "./row-summary";
 import { ownRunStep } from "./own-run-step";
@@ -1024,6 +1025,7 @@ runRouter.post("/:id/steer", async (req, res, next) => {
     const id = await tenantTx(async (tx) => {
       const run = await lockRunForSteering(tx, tenantId, req.params.id as string);
       if (!run.steerable) throw new AppError(400, "Run is not steerable (already finished)");
+      await refuseDuringSignedStep(tx, tenantId, run.id);
 
       const msg = await tx.steeringMessage.create({
         data: { runId: run.id, kind: "STEER", content: content.slice(0, 4000), targetAgentId, createdBy: userId },
@@ -1414,7 +1416,8 @@ runRouter.post("/steps/:id/rerun", async (req, res, next) => {
       stepDef.agentRole = matchingStep.agentRole;
       // BRA-P0-03d: config YALNIZ kapı açıkken taşınır (kapalıyken rerun prompt'u eskisiyle birebir aynı:
       // executeStep config'i "Step configuration" olarak prompt'a yazar). Taşınmazsa kapı atlanırdı.
-      if ((isStepApprovalGateEnabled() || hasOrderedReview(matchingStep)) && matchingStep.config !== undefined && matchingStep.config !== null) {
+      // EKP-08 d: with ORDERED_REVIEW_GATE ON every step of an ordered plan keeps its config: the frozen plan is compared with it.
+      if ((isStepApprovalGateEnabled() || hasOrderedReview(matchingStep) || (ordered && isOrderedReviewGateEnabled())) && matchingStep.config !== undefined && matchingStep.config !== null) {
         stepDef.config = matchingStep.config; // false/0/"" dahil: stepRequiresApproval fail-closed gated sayar
       }
     }

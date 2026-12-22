@@ -11,6 +11,7 @@ import { controlInput } from "../external/webhook";
 import { drainDispatches } from "./resume-claim";
 import { spawn } from "node:child_process";
 import { logger } from "../../lib/logger";
+import { assertLocalClaudeAllowed } from "../../lib/egress-guard";
 import { getTool, requiresApprovalForAutonomy, type AgentAutonomyLevel, type ToolMeta } from "./registry";
 import { effectiveAutonomy } from "../company/team-defaults";
 import { disabledFeatureForTool, isDeployMergeCall, outboundFeatureDisabledError } from "../../lib/outbound-gates";
@@ -140,6 +141,7 @@ async function callClaudeCLI(
   prompt: string,
   systemPrompt?: string,
 ): Promise<{ result: string; costUsd: number; inputTokens: number | null; outputTokens: number | null }> {
+  assertLocalClaudeAllowed();
   // Use stdin piping to avoid OS argument length limits with long prompts AND system prompts
   const args = ["-p", "-", "--output-format", "json"];
 

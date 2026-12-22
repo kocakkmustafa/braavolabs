@@ -10,6 +10,7 @@ import { filterRunnableAgentTools, resolveToolPlan } from "../agent/tool-policy"
 import { type McpRestrictions, MAX_TOOLS_PER_AGENT, mcpRestriction } from "../agent/tool-policy-config";
 import { deriveConnectorToolMeta } from "./connector-tool-risk";
 import { checkConnectorCallAllowed } from "./connector-lifecycle";
+import { connectorCallCeilingUsd, mcpSpendParityEnabled, pricedConnectorMeta, ungovernedConnectorRefusal } from "./connector-spend";
 import { parseConnectorToolName } from "./dynamic-tools";
 
 import { id, query, type issuerTarget } from "./authority-target";
@@ -69,7 +70,11 @@ export async function observeMcpTarget(tx: Tx, target: Target): Promise<string> 
   const matches = tools.data.filter(tool => tool.name === parsed.remoteName);
   if (matches.length !== 1) throw unavailable();
   const tool = matches[0];
-  const meta = deriveConnectorToolMeta(tool.name, tool.description, tool.inputSchema, tool.riskHint);
+  const risk = deriveConnectorToolMeta(tool.name, tool.description, tool.inputSchema, tool.riskHint);
+  // ENT-06 b: the role and plan bar of a priced tool is the one it had when it was put on the agent (money-touching).
+  const priced = mcpSpendParityEnabled()
+    ? connectorCallCeilingUsd(await tx.tenantConnector.findFirstOrThrow({ where: { id: installationId, tenantId }, select: { spendCapUsd: true } })) : null;
+  const meta = priced === null ? risk : pricedConnectorMeta(risk, priced);
   const { runnable } = await filterRunnableAgentTools({
     tenantId, role: source.role, stored: [toolName], db: tx, connectorTools: new Map([[toolName, meta]]),
   });
@@ -259,7 +264,7 @@ async function pinRunTool(scope: RunScope, toolName: string): Promise<{ ref: str
     if (!step?.agentId || step.run.mcpActor?.tenantId !== tenantId || !accountId || accountId !== step.run.ownerUserId) throw unavailable();
     const install = await tx.tenantConnector.findFirst({
       where: { tenantId, ...(parsed.installationId ? { id: parsed.installationId, profile: { not: "default" } } : { profile: "default" }), connector: { slug: parsed.slug }, isEnabled: true, revokedAt: null },
-      select: { id: true, profile: true, cachedToolsManifest: true, connector: { select: { name: true, authMethod: true } } },
+      select: { id: true, profile: true, cachedToolsManifest: true, spendCapUsd: true, spendUsd: true, connector: { select: { name: true, authMethod: true } } },
     });
     // OAuth refresh can rotate credentials during dispatch. No implicit rebind.
     if (!install || install.connector.authMethod === "OAUTH2") throw unavailable();
@@ -273,7 +278,13 @@ async function pinRunTool(scope: RunScope, toolName: string): Promise<{ ref: str
     const remote = z.array(connectorManifestToolSchema).parse(install.cachedToolsManifest)
       .find(tool => tool.name === parsed.remoteName);
     if (!remote) throw unavailable();
-    const meta = deriveConnectorToolMeta(remote.name, remote.description, remote.inputSchema, remote.riskHint);
+    const risk = deriveConnectorToolMeta(remote.name, remote.description, remote.inputSchema, remote.riskHint);
+    // ENT-06 b: a priced install stays a governed paid tool on the pinned path (same rules as listConnectorToolsForTenant).
+    const parity = mcpSpendParityEnabled();
+    const ceiling = parity ? connectorCallCeilingUsd(install) : null;
+    if (parity && (ceiling === null ? Number(install.spendUsd) > 0
+      : ungovernedConnectorRefusal() !== null || Number(install.spendUsd) >= Number(install.spendCapUsd))) throw unavailable();
+    const meta = ceiling === null ? risk : pricedConnectorMeta(risk, ceiling);
     return {
       ref, pin: { claimMs: scope.claimMs, runId, runStepId, tenantId, ...request, authorizationRevision: snapshot.authorizationRevision, grant: Object.freeze(grant) },
       tool: {

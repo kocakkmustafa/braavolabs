@@ -62,8 +62,11 @@ logged, not turned into a 500.
 
 Known edge: if Redis stores the replay marker but the client sees an error (timeout),
 the delivery gets 503 and the provider's retry is answered as a duplicate, so that
-event does not run. This is the fail-closed side of the trade. (Our own signature scheme only: a
-provider-native retry gets 503 for up to 5 minutes and is then handled normally.)
+event does not run. This is the fail-closed side of the trade. If only the connection drops and our
+client sends the marker again, the first copy itself is answered as a duplicate (200, gate on or
+off) and does not run; this is open. (Our own signature scheme only: with a
+provider-native signature further copies get 503 for up to 5 minutes, and a copy sent after that is
+handled normally. A provider that retries sends one; GitHub is not known to, use "Redeliver".)
 
 ## Before turning it on
 
@@ -140,7 +143,16 @@ Limits, stated plainly:
   (Shopify sends equal bodies for two topics, so its marker keeps the event). The same holds for
   GitHub events outside the checked list (`GITHUB_SHAPES`).
 - If the process dies between the lasting marker and the end of the first enqueue, that delivery is
-  not run again: every further copy gets 503 for the marker's life.
+  not run again: every further copy gets 503 for the marker's life (72 hours and 10 minutes). The
+  same happens when nothing started but Redis did not answer the drop of the lasting marker within 2
+  seconds and the process restarts before the queued drop is sent. The marker is kept that long on
+  purpose: from outside, this case looks the same as a run that did start. To run such a delivery
+  anyway, first check that no run of it exists, then delete its `wh:native:<company id>:...` key.
+- A run whose insert was committed although the reply was lost is marked FAILED before the delivery
+  is offered again (OTO-09 c). Two narrow cases remain: the database does not answer that update
+  either, or it commits the insert only after the update found no row. The run then stays PENDING
+  although its quota unit was given back, and the sweeper may start it next to the retry's run (or,
+  after 24 hours, close it and give a unit back once more).
 - The replay bound for GitHub and Shopify depends on Redis keeping the marker; a flushed Redis
   reopens at most the 72-hour window.
 - Whether SendGrid signs a retry with a fresh time is not verified; if it does not, retries after

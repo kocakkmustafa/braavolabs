@@ -6,6 +6,7 @@
  */
 
 import Stripe from "stripe";
+import { checkSdkEgress } from "../lib/egress";
 
 export interface StripeConfig {
   secretKey: string;
@@ -14,9 +15,28 @@ export interface StripeConfig {
 
 let _stripe: Stripe | null = null;
 
+/**
+ * The SDK's own default Node client, checked against the egress rules before
+ * each attempt. It never follows a redirect. A refusal must be a rejection: the
+ * SDK never settles the call when makeRequest throws synchronously.
+ */
+function egressBoundHttpClient(): Stripe.HttpClient {
+  const client = Stripe.createNodeHttpClient();
+  const send = client.makeRequest.bind(client);
+  client.makeRequest = async (...args) => {
+    const [host, port, path, method, , , protocol] = args;
+    checkSdkEgress(`${protocol}://${host}:${port}${path}`, method);
+    return send(...args);
+  };
+  return client;
+}
+
 function getStripe(config: StripeConfig): Stripe {
   if (!_stripe) {
-    _stripe = new Stripe(config.secretKey, { apiVersion: "2025-02-24.acacia" });
+    _stripe = new Stripe(config.secretKey, {
+      apiVersion: "2025-02-24.acacia",
+      httpClient: egressBoundHttpClient(),
+    });
   }
   return _stripe;
 }

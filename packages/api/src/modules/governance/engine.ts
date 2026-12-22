@@ -219,7 +219,8 @@ async function reportGovernanceStop(
   // Push to mobile companion app — `risks` pref defaults to ON
   // because cost anomalies / runaway loops are exactly what users
   // want to know about while away from their desk.
-  const reasonCopy = governanceReasonCopy(result, config.costAnomalyThreshold);
+  const reasonCopy = governanceReasonCopy(result, typeof result.details?.threshold === "number" && typeof result.details.budget === "number"
+    ? Math.round((result.details.threshold / result.details.budget) * 100) / 100 : config.costAnomalyThreshold);
   notifyTenantUsers(tenantId, "risk", {
     title: `Risk halted a run · ${stopType}`,
     body: result.reason ?? "A safety stop fired",
@@ -347,18 +348,26 @@ export function checkJobBudget(ctx: CheckContext): GovernanceCheckResult {
 }
 
 /**
- * Cost anomaly: run cost exceeds threshold % of budget.
+ * Cost anomaly: run cost exceeds the allowed share of its budget. ENT-06 b: a budget written at admission (it has a
+ * `run.budget` record) is money the run may use, so its stop is "more than 20% over budget" (CLAUDE.md rule 8). The
+ * record decides, not the flag: a run admitted before the flag went off keeps its rule. Any other budget keeps the old share.
  */
-function checkCostAnomaly(ctx: CheckContext): GovernanceCheckResult {
+async function checkCostAnomaly(ctx: CheckContext): Promise<GovernanceCheckResult> {
   const budget = Number(ctx.run.budgetUsd ?? 0);
   if (budget <= 0) return { allowed: true };
 
-  const threshold = budget * ctx.config.costAnomalyThreshold;
+  const old = ctx.config.costAnomalyThreshold;
+  if (ctx.currentCost <= budget * old) return { allowed: true };
+  const admitted = await prisma.activityLog.findFirst({
+    where: { tenantId: ctx.tenantId, resource: "run", resourceId: ctx.run.id, action: "run.budget" }, select: { id: true },
+  }).catch(() => null); // unreadable: the stricter old share
+  const share = admitted ? 1 + old : old;
+  const threshold = budget * share;
   if (ctx.currentCost > threshold) {
     return {
       allowed: false,
       stopType: "cost_anomaly_stop",
-      reason: `Run cost $${ctx.currentCost.toFixed(4)} exceeds ${(ctx.config.costAnomalyThreshold * 100).toFixed(0)}% of budget ($${budget.toFixed(2)})`,
+      reason: `Run cost $${ctx.currentCost.toFixed(4)} exceeds ${(share * 100).toFixed(0)}% of budget ($${budget.toFixed(2)})`,
       details: { currentCost: ctx.currentCost, budget, threshold },
     };
   }

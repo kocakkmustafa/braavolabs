@@ -37,6 +37,8 @@ vi.mock("../oauth-refresh", () => ({
   OAuthRefreshError: class extends Error {},
 }));
 vi.mock("../../agent/tool-executor", () => ({ takeMcpDispatch: () => ({ tenantId: "t1", installationId: "inst-1", toolName: "mcp_acme_lookup_item" }) }));
+const recheck = vi.fn();
+vi.mock("../tool-authority", () => ({ recheckRunTool: (...a: unknown[]) => recheck(...a), verifyDispatchSubject: vi.fn() }));
 vi.mock("../connector-lifecycle", () => ({
   connectorAad: () => "aad",
   checkConnectorCallAllowed: () => null,
@@ -45,6 +47,7 @@ vi.mock("../connector-lifecycle", () => ({
 }));
 
 import { AppError } from "../../../middleware/error";
+import { interrupted } from "../../../lib/mcp-recovery";
 import { runWithToolCallContext } from "../../../lib/tool-call-context";
 import { listConnectorToolsForTenant, executeMcpTool } from "../dynamic-tools";
 import { connectorCallCeilingUsd, pricedConnectorMeta, reportedConnectorCostUsd, ungovernedConnectorRefusal } from "../connector-spend";
@@ -246,18 +249,34 @@ describe("flag ON: priced connector tools take the paid path", () => {
     expect(db.transaction).toHaveBeenCalledTimes(1);
   });
 
-  it("never dispatches a priced call on the pinned MCP path; such tools are not offered there", async () => {
+  it("ENT-06 b: on the pinned MCP path a priced tool is offered, and dispatched only with its reserved amount", async () => {
     process.env.EXACT_ACTION_APPROVAL = "true";
     process.env.MCP_RUN_AUTHORITY = "true";
     db.findMany.mockResolvedValue([install({ spendCapUsd: "10" })]);
-    expect(await listConnectorToolsForTenant("t1")).toEqual([]);
+    const [tool] = await listConnectorToolsForTenant("t1");
+    expect(tool.meta?.estimateCostUsd!({})).toBe(10);
     db.findFirst.mockResolvedValue(install({ spendCapUsd: "10" }));
-    // without a pin the authority check already refuses; the priced refusal stands behind it
-    await expect(executeMcpTool("t1", "acme", "lookup_item", {}, undefined, undefined, { listedCeilingUsd: 10 })).rejects.toThrow(/MCP authority required/);
-    // with a pin (a permit from the executor) the priced call is refused before the pin checks or credentials
-    expect(await executeMcpTool("t1", "acme", "lookup_item", {}, {}, undefined)).toEqual({ status: "FAILED", error: expect.stringMatching(/pinned MCP path/) });
+    // the listed handler has no permit: the authority check refuses it
+    await expect(tool.handler({})).rejects.toThrow(/MCP authority required/);
+    // a permit without a reservation, with none made, or with another amount never reaches the pin checks or the credentials
+    for (const listed of [undefined, { listedCeilingUsd: null }, { listedCeilingUsd: 9 }]) {
+      expect(await executeMcpTool("t1", "acme", "lookup_item", {}, {}, undefined, listed)).toEqual({ status: "FAILED", error: expect.stringMatching(/the action was not run/) });
+    }
+    // the right amount goes on to the pin checks (this mock's pin is not an issued one)
+    recheck.mockRejectedValueOnce(new Error("MCP authority unavailable"));
+    await expect(executeMcpTool("t1", "acme", "lookup_item", {}, {}, undefined, { listedCeilingUsd: 10 })).rejects.toThrow(/MCP authority unavailable/);
+    expect(recheck).toHaveBeenCalledTimes(1);
     expect(decrypt).not.toHaveBeenCalled();
     expect(callTool).not.toHaveBeenCalled();
+  });
+
+  it("ENT-06 b: a lost connection after a priced call is an unknown outcome, never a thrown failure; unpriced still throws", async () => {
+    process.env.EXACT_ACTION_APPROVAL = "true";
+    db.findFirst.mockResolvedValue(install({ spendCapUsd: "10" }));
+    callTool.mockRejectedValue(new AppError(502, interrupted));
+    expect(await executeMcpTool("t1", "acme", "lookup_item", {}, undefined, undefined, { listedCeilingUsd: 10 })).toEqual({ status: "UNKNOWN", error: interrupted });
+    db.findFirst.mockResolvedValue(install());
+    await expect(executeMcpTool("t1", "acme", "lookup_item", {}, undefined, undefined, { listedCeilingUsd: null })).rejects.toThrow(interrupted);
   });
 
   it("a priced install whose cap is reached is not offered", async () => {

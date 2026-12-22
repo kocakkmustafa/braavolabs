@@ -4,6 +4,7 @@ const stripe = vi.hoisted(() => ({ createCheckoutSession: vi.fn() }));
 
 vi.mock("stripe", () => ({
   default: class StripeMock {
+    static createNodeHttpClient = () => ({ makeRequest: vi.fn() });
     checkout = { sessions: { create: stripe.createCheckoutSession } };
   },
 }));

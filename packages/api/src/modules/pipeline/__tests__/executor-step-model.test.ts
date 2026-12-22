@@ -2,7 +2,7 @@
  * BRA-P0-06c — executeStep, adım çıktısına fiilen çalışan provider/model'i yazar
  * (makbuz `step` kanıtı bunu okur). Alanlar yoksa anahtar hiç eklenmez.
  */
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { afterEach, describe, it, expect, vi, beforeEach } from "vitest";
 
 vi.mock("../../../lib/logger", () => ({
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -140,9 +140,13 @@ describe("executor → Step configuration in the prompt (EKP-08 c)", () => {
     expect(sent).toContain("tone");
     expect(sent).not.toMatch(/reviewer-1|orderedApprovers/);
   });
-  it("never calls the model for an ordered step while the flag is OFF", async () => {
-    await executeStep("run-1", ordered, 0, {}).catch(() => undefined);
+  afterEach(() => vi.unstubAllEnvs());
+  it("refuses an ordered step while the flag is OFF and never calls the model", async () => {
+    vi.stubEnv("ORDERED_REVIEW_GATE", undefined);
+    expect(await executeStep("run-1", ordered, 0, {})).toMatchObject({
+      stepId: "", status: "FAILED", reasoning: "Ordered review cannot authorize execution" });
     expect(runAgentLoopMock).not.toHaveBeenCalled();
+    expect(runStepCreate).not.toHaveBeenCalled();
   });
 });
 

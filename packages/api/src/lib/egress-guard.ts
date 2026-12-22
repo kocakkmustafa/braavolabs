@@ -10,17 +10,23 @@
 // bounce the request elsewhere. safeExternalFetch (lib/ssrf.ts) applies the same
 // check on its own transport. Clients with their own HTTP stack (Anthropic SDK,
 // google-auth-library) keep that stack and call bindSdkRequest from the hook the
-// client runs before each request: see egress-rules.md.
+// client runs before each request; the Stripe and HubSpot SDKs reach the same
+// check through a global symbol: see egress-rules.md.
 
 import type { OAuth2Client } from "google-auth-library";
-import { EGRESS_RULE_DENIED, egressRulesEnforced, guardedDestinationAllowed } from "./egress-rules";
+import { deniedBeforeSend, EGRESS_RULE_DENIED, egressRulesEnforced, guardedDestinationAllowed } from "./egress-rules";
 
+/** Always thrown before the refused request is handed to its transport. */
 export class EgressDeniedError extends Error {
   constructor() {
     super(EGRESS_RULE_DENIED);
     this.name = "EgressDeniedError";
+    deniedBeforeSend(this);
   }
 }
+
+/** Read by packages/integrations/src/lib/egress.ts, which cannot import this package. */
+const CHECK = Symbol.for("braavo.egressGuard.check");
 
 const ORIGINAL = Symbol.for("braavo.egressGuard.original");
 
@@ -63,6 +69,16 @@ export function bindGoogleAuthClient<T extends OAuth2Client>(client: T): T {
   return client;
 }
 
+/**
+ * A child process opens its own connections, which no in-process check sees.
+ * Called before each start of the local `claude` program (LLM_PROVIDER=local).
+ */
+export function assertLocalClaudeAllowed(): void {
+  if (!egressRulesEnforced()) return;
+  throw new Error("LLM_PROVIDER=local is refused while EGRESS_RULES_ENFORCE is on: the local claude program " +
+    "opens its own connections, which the egress rules cannot check. Use LLM_PROVIDER=api.");
+}
+
 /** Wraps a fetch implementation with the rule check. Exported for tests. */
 export function guardFetch(original: FetchFn): FetchFn {
   const existing = (original as unknown as Record<symbol, unknown>)[ORIGINAL];
@@ -88,6 +104,10 @@ export function guardFetch(original: FetchFn): FetchFn {
 
 /** Idempotent. Called once at the top of each process entry point. */
 export function installEgressGuard(): void {
+  Object.defineProperty(globalThis, CHECK, {
+    value: (url: string, method: string) => assertEgressAllowed(url, { method }),
+    configurable: true,
+  });
   if (typeof globalThis.fetch !== "function") return;
   globalThis.fetch = guardFetch(globalThis.fetch);
 }

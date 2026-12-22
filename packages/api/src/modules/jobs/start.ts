@@ -109,12 +109,20 @@ export async function createPlannedRun(input: StartRunInput): Promise<StartedRun
       const { markManualMcpStart } = await import("../marketplace/run-actor");
       await markManualMcpStart(tx, input.ownerUserId);
     }
+    // ENT-06 b: with the flag on, an unreadable or used-up monthly limit refuses here and nothing is written.
+    // Before the work session: the spend store also locks the tenant's spend fence first and the session after it.
+    const source = process.env.RUN_BUDGET_SOURCE === "true" ? await import("../spend-cap/run-budget") : null;
+    const budget = source && await source.admitRunBudget(tx, {
+      tenantId: input.tenantId, companyId: input.workspaceId,
+      pipeline: { id: pipeline.id, pipelineType: "SEQUENTIAL", steps }, jobBudget: input.budget,
+    });
     if (input.workSessionId) {
       if (!input.ownerUserId) throw new Error("Missing work session owner");
       await joinWorkSession(tx, { tenantId: input.tenantId, userId: input.ownerUserId }, input.workspaceId, input.workSessionId);
     }
     const run = await tx.run.create({
       data: {
+        ...(source && budget ? { budgetUsd: source.budgetUsdText(budget.micros) } : {}),
         pipelineId: pipeline.id,
         status: "PENDING",
         trigger: "manual",
@@ -128,6 +136,9 @@ export async function createPlannedRun(input: StartRunInput): Promise<StartedRun
       },
       select: { id: true, status: true },
     });
+    if (source && budget) {
+      await source.recordRunBudget(tx, { tenantId: input.tenantId, runId: run.id, actor: input.ownerUserId ?? null }, budget);
+    }
     return { runId: run.id, pipelineId: pipeline.id, state: run.status };
   });
 }

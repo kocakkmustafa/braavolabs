@@ -39,7 +39,8 @@ export type RunCost =
 
 export interface ThresholdInfo {
   seconds: number;
-  source: "server_default" | "env" | "connection";
+  /** "poll_floor": the value was raised to two poll intervals, so neither the connection nor the env/default value is what applies. */
+  source: "server_default" | "env" | "connection" | "poll_floor";
 }
 
 /** A stored per-connection threshold is used only when it is an integer inside the bounds (the column CHECK). */
@@ -64,9 +65,10 @@ export function lateThreshold(
   const base = own ?? configured ?? DEFAULT_LATE_AFTER_SEC;
   const bounded = Math.min(MAX_LATE_AFTER_SEC, Math.max(MIN_LATE_AFTER_SEC, base));
   const interval = Number.isFinite(pollIntervalSec) && pollIntervalSec > 0 ? pollIntervalSec : 0;
+  const floored = Math.min(MAX_LATE_AFTER_SEC, Math.max(bounded, 2 * interval));
   return {
-    seconds: Math.min(MAX_LATE_AFTER_SEC, Math.max(bounded, 2 * interval)),
-    source: own != null ? "connection" : configured == null ? "server_default" : "env",
+    seconds: floored,
+    source: floored > bounded ? "poll_floor" : own != null ? "connection" : configured == null ? "server_default" : "env",
   };
 }
 

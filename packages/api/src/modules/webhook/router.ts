@@ -413,13 +413,19 @@ webhookRouter.post(
         // can't slowly drain the tenant's monthly run quota with no runs to
         // show for it. Skip the failed pipeline and keep processing the rest
         // rather than aborting the whole delivery.
-        let createdRunId: string | undefined;
+        // OTO-09 c: the id is known before the insert, so an insert that was committed although its
+        // reply was lost is closed below too; left PENDING, the sweeper would start it next to the retry's run.
+        const runId = crypto.randomUUID();
+        let inserting = false;
+        let created = false;
         try {
           // OTO-09 b: the lasting marker is in place before anything can start; if it cannot be
           // written, this pipeline is not started.
           if (marker) await bounded(marker.starting());
+          inserting = true;
           const run = await prisma.run.create({
             data: {
+              id: runId,
               pipelineId: pipeline.id,
               status: "PENDING",
               trigger: `webhook:${event}`,
@@ -430,7 +436,7 @@ webhookRouter.post(
             },
           });
 
-          createdRunId = run.id;
+          created = true;
           await enqueueRun(run.id);
           runs.push(run.id);
           startedAny = true;
@@ -447,36 +453,40 @@ webhookRouter.post(
           // kazanıldıysa (count===1): CAS throw ederse satır PENDING kalır ve sweeper yönetir (iş
           // çalışırsa claim yerinde, 24 sa+ ise sweeper iade eder); count 0 → işçi aldı, iade yok.
           let refund = true;
-          if (createdRunId) {
+          if (inserting) {
             try {
               // Bayrak açıkken `state` de FAILED + FAILED makbuzu (sweeper kalıbı); kapalıyken `state` adlandırılmaz.
               const dual = isJobStateDualWriteEnabled();
               const res = await prisma.run.updateMany({
-                where: { id: createdRunId, status: "PENDING" },
+                where: { id: runId, status: "PENDING", tenantId: company.tenantId },
                 data: { status: "FAILED", ...(dual ? { state: "FAILED" as const } : {}), error: "enqueue_failed" },
               });
-              refund = res.count === 1;
+              // No row and no reply from the insert: nothing was created, the claim goes back.
+              const closed = res.count === 1;
+              refund = closed || !created;
               // BRA-219 (F4): this path is system-scoped (no tenant context), where tenantTx alone would pass
               // through unbound. runWithTenant binds the run's tenant so the receipt's raw run_steps read
               // runs with app.tenant_id set (the bare prisma never did).
               // The CAS already won here: a receipt-transaction failure must not flip `refund` (the run is
               // FAILED and the sweeper only handles PENDING, so the quota would never come back).
-              if (refund && dual) {
+              if (closed && dual) {
                 try {
-                  await runWithTenant(company.tenantId, () => tenantTx((tx) => tryWriteReceipt(tx, createdRunId!, "FAILED", company.tenantId)));
+                  await runWithTenant(company.tenantId, () => tenantTx((tx) => tryWriteReceipt(tx, runId, "FAILED", company.tenantId)));
                 } catch (receiptErr) {
-                  logger.warn({ err: receiptErr, runId: createdRunId }, "Webhook: receipt transaction failed after enqueue failure (non-fatal, quota still refunded)");
+                  logger.warn({ err: receiptErr, runId }, "Webhook: receipt transaction failed after enqueue failure (non-fatal, quota still refunded)");
                 }
               }
             } catch (markErr) {
-              refund = false;
-              logger.error({ err: markErr, runId: createdRunId }, "Webhook: marking run FAILED after enqueue failure failed — no refund, sweeper owns the run");
+              // Without a reply from the insert the run most likely does not exist (database down): the
+              // delivery stays retryable, as before.
+              refund = !created;
+              logger.error({ err: markErr, runId, created }, "Webhook: marking run FAILED after enqueue failure failed — if the run exists, the sweeper owns it");
             }
           }
           // Ay sınırı: releaseQuota geçerli ayı düşer; claim başka aydaysa iade atlanır.
           if (refund && sameUtcMonth(claimedAt, Date.now())) await releaseQuota(company.tenantId, "runs");
-          if (createdRunId && !refund) {
-            taken.push(createdRunId);
+          if (!refund) {
+            taken.push(runId);
             startedAny = true;
             if (marker) await bounded(marker.done()).catch(() => undefined);
           } else enqueueFailed = true;
@@ -553,7 +563,7 @@ webhookRouter.post(
         triggeredRuns: runs,
       });
     } catch (err) {
-      // If this fails too the marker expires by itself (after 5 minutes unless a run was tried).
+      // If this fails too the marker expires by itself (after 5 minutes, or 72 h 10 min if a run was tried).
       if (marker && !startedAny) await bounded(marker.drop()).catch(() => undefined);
       next(err);
     }

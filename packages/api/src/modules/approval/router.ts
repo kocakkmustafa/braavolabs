@@ -18,6 +18,7 @@ import { transitionRun, isJobStateDualWriteEnabled, currentJobState, type RunTra
 import { decideResume, isTerminal, toLegacyStatus, type JobState } from "../run/job-state";
 import { assertTransitioned, resumeToRunning, AlreadyRunningError, revertRunAfterEnqueueFailure } from "../run/resume";
 import { reopenClaimedHandoff } from "../run/handoff.service";
+import { refuseDuringSignedStep } from "../run/steering";
 import { z } from "zod";
 import { afterCursorWhere, decodeCursor, encodeCursor, LIST_ORDER, parseLimit } from "../run/list-cursor";
 import { toPublicCompany } from "../company/redact";
@@ -537,6 +538,8 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
         // step, even if the rollout flag changes while waiting for the user.
         const stepAnswer = boundedInput && typeof prevMeta.runStepId === "string";
         if (approval.type === "INPUT" && decision === "APPROVED" && !stepAnswer) {
+          // The run row is locked by the transition above. A refusal rolls the whole decision back.
+          await refuseDuringSignedStep(tx, tenantId, approval.runId, true);
           await tx.steeringMessage.create({
             data: {
               runId: approval.runId,
