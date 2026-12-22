@@ -12,6 +12,12 @@ vi.mock("../../middleware/auth", () => ({
     req.auth = { tenantId: "t1", userId: "u1", role: role.value }; next();
   },
 }));
+const limited = vi.hoisted(() => ({ keys: [] as unknown[] }));
+vi.mock("../../middleware/rateLimit", () => ({
+  rateLimit: (o: { identify: (req: unknown) => unknown }) => (req: unknown, _res: unknown, next: () => void) => {
+    limited.keys.push(o.identify(req)); next();
+  },
+}));
 vi.mock("../../lib/db", () => ({ tenantTx: (fn: (tx: unknown) => unknown) => fn({}) }));
 vi.mock("../../lib/usage-report-store", () => ({ recordUsageReport: record, settleUsageReport: settle,
   listUnknownReports: list }));
@@ -47,6 +53,14 @@ describe("POST /spend/usage-reports", () => {
     role.value = "OWNER";
     await post({});
     expect(record).toHaveBeenLastCalledWith({}, "t1", { userId: "u1", reach: "tenant" }, {});
+  });
+
+  it("is rate limited per person, not per tenant", async () => {
+    vi.stubEnv("PROVIDER_SPEND_CAP", "true");
+    record.mockResolvedValue({ status: "invalid" });
+    limited.keys.length = 0;
+    await post({});
+    expect(limited.keys).toEqual(["t1:u1"]);
   });
 
   it("refuses an unknown role", async () => {

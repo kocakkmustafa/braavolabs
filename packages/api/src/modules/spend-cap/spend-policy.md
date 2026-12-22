@@ -247,16 +247,22 @@ from the session, never from the body.
 |---|---|
 | ADMIN, OWNER (`billing:budget`) | any company, project, agent, run of the tenant |
 | MEMBER, with `scope.runId` (and its `projectId`) | a run they own (`runs.owner_user_id`), while a member of its company; `agentId` only if that agent has a step in the run |
-| MEMBER, without `scope.runId` | `route: "tenant-key"` only, `scope: { companyId }` only (no project or agent), and only for a provider they registered their own key for (`member_provider_keys`, EKP-03) |
+| MEMBER, without `scope.runId` | `route: "tenant-key"` only, `scope: { companyId }` only (no project or agent), and only for a provider they registered their own key for (`member_provider_keys`, EKP-03; registering needs `MEMBER_PROVIDER_KEYS=true`, so with that flag OFF this row answers 404 unless a key is already stored) |
 
 Answers: 201 `recorded`, 200 `duplicate` (both with `costMicros`, a string or
 null = unknown), 400 `invalid`, 404 `unknown-scope` (also for a scope the
 member may not use), 409 `conflict`, 429 `quota`. A client must use random,
 unguessable call ids (they are unique per tenant) and resend the identical
 report on retry. At most 10,000 new rows per tenant and 2,000 per member in a
-rolling 24 h; a redelivery is still answered when full. Each write takes the
-tenant's spend fence first, so the quota is exact and an admission never reads
-between a check and its insert. Every new row writes a `usage.report.record`
+rolling 24 h; a redelivery is still answered when full, as long as the member
+may still use that scope (after leaving the company, losing the run or
+revoking the key it is 404, though the first report stays counted). A member's
+report is `invalid` above 2,000,000 tokens in either direction, and `quota`
+while 20 of their own unknown-cost reports of this month are unsettled (send
+it again after they are settled). More than 240 requests per person per minute
+answer 429 with an `error` body instead of `status`. Each new row is written
+under the tenant's spend fence, so the quota is exact and an admission never
+reads between a check and its insert. Every new row writes a `usage.report.record`
 activity row naming the reporter.
 
 `GET /api/v1/spend/usage-reports/unknown-cost?after=<callId>` (ADMIN): the
@@ -275,9 +281,13 @@ calls instead of being skipped.
 
 Known limits: a MEMBER whose key exists only on their own machine and who
 reports outside a run gets 404, so that usage stays uncounted (nothing on the
-server ties the call to them); token counts are the member's claim, so an
-inflated report can fill a budget (the reporter is named; an administrator
-raises the budget); a report of KNOWN cost cannot be corrected.
+server ties the call to them). One open unknown-cost report of any member
+stops budgeted metered calls in the whole tenant, other companies included,
+until an administrator settles it; there is no bulk settlement. Token counts
+are the member's claim, so inflated reports can fill a budget (the reporter is
+named), and a report of KNOWN cost cannot be corrected: the way out is a higher
+budget (at most 1,000,000 USD), no budget, or the next month, and removing the
+member from the company stops further reports.
 
 ## Remaining gaps (recorded, not done here)
 

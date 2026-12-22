@@ -16,6 +16,7 @@
 import { Router } from "express";
 import { authMiddleware } from "../../middleware/auth";
 import { requirePermission } from "../../middleware/require-permission";
+import { rateLimit } from "../../middleware/rateLimit";
 import { tenantTx } from "../../lib/db";
 import { roleCan, type AppRole } from "../../lib/rbac";
 import { listUnknownReports, recordUsageReport, settleUsageReport } from "../../lib/usage-report-store";
@@ -28,6 +29,9 @@ usageReportRouter.use((_req, res, next) => {
   next();
 });
 usageReportRouter.use(authMiddleware);
+// Per person, so one member cannot use up the tenant's allowance. Bounds redeliveries, which no quota counts.
+usageReportRouter.use(rateLimit({ windowMs: 60_000, maxRequests: 240, keyPrefix: "rl:spend:usage-reports",
+  identify: req => req.auth ? `${req.auth.tenantId}:${req.auth.userId}` : req.ip }));
 
 usageReportRouter.post("/usage-reports", async (req, res, next) => {
   try {

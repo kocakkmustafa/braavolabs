@@ -277,7 +277,8 @@ describe.skipIf(!hasTestDb)("MAL-01 c a member reports only their own calls", ()
       // An administrator still reports for the whole tenant.
       expect((await record(a.tenantId, report(a, { callId: "m4" }, { runId: theirs }))).status).toBe("recorded");
       const logs = await db.activityLog.findMany({ where: { tenantId: a.tenantId, action: "usage.report.record" }, orderBy: { resourceId: "asc" } });
-      expect(logs.map(l => [l.resourceId, l.actor])).toEqual([["m1", me.userId], ["m2", me.userId], ["m4", "admin"]]);
+      expect(logs.map(l => [l.resourceId, l.actor])).toEqual([["usage-report:m1", me.userId],
+        ["usage-report:m2", me.userId], ["usage-report:m4", "admin"]]);
       // Leaving the company ends it, even for a run they own.
       await db.companyMember.delete({ where: { id: me.membershipId } });
       expect(await send("m7", { runId: mine })).toEqual({ status: "unknown-scope" });
@@ -304,6 +305,30 @@ describe.skipIf(!hasTestDb)("MAL-01 c a member reports only their own calls", ()
       expect(await db.usageReport.count({ where: { tenantId: a.tenantId } })).toBe(1);
     } finally { await dropTenants(db, [a.tenantId]); await db.$disconnect(); }
   }, 30000);
+
+  it("holds a member to 20 open unknown-cost reports until one is settled, and to a real call's size", async () => {
+    const db = makeClient();
+    const a = await seedTenant(db, "mal01c-o");
+    try {
+      const { MEMBER_MAX_TOKENS, MEMBER_OPEN_UNKNOWN } = await import("../../lib/usage-report-store");
+      const me = await member(db, a);
+      const run = await seedRun(db, a, "RUNNING");
+      await db.run.update({ where: { id: run }, data: { ownerUserId: me.userId } });
+      const send = (callId: string, extra: Record<string, unknown> = {}) =>
+        record(a.tenantId, report(a, { callId, ...extra }, { runId: run }), own(me.userId));
+      const unknown = { model: "deepseek-v9-preview" };
+      for (let i = 0; i < MEMBER_OPEN_UNKNOWN; i++) expect((await send(`o${i}`, unknown)).status).toBe("recorded");
+      expect(await send("more", unknown)).toEqual({ status: "quota" });
+      expect((await send("o0", unknown)).status).toBe("duplicate");
+      expect((await send("priced")).status).toBe("recorded");
+      await settle(a.tenantId, "o0", "1");
+      expect((await send("more", unknown)).status).toBe("recorded");
+      expect(await send("more2", unknown)).toEqual({ status: "quota" });
+      expect((await send("big", { inputTokens: MEMBER_MAX_TOKENS })).status).toBe("recorded");
+      expect(await send("big2", { inputTokens: MEMBER_MAX_TOKENS + 1 })).toEqual({ status: "invalid" });
+      expect(await send("big3", { outputTokens: MEMBER_MAX_TOKENS + 1 })).toEqual({ status: "invalid" });
+    } finally { await dropTenants(db, [a.tenantId]); await db.$disconnect(); }
+  }, 60000);
 
   it("stops one member at their own share of the quota while others still report", async () => {
     const db = makeClient();
@@ -369,7 +394,7 @@ describe.skipIf(!hasTestDb)("MAL-01 c an administrator settles one unknown-cost 
       expect((await db.usageReport.findFirstOrThrow({ where: { tenantId: a.tenantId, callId: "u1" } })).costMicros).toBeNull();
       const logs = await db.activityLog.findMany({ where: { tenantId: a.tenantId, action: "usage.report.settle" } });
       expect(logs).toHaveLength(1);
-      expect(logs[0]).toMatchObject({ actor: "admin", resource: "usage-report", resourceId: "u1",
+      expect(logs[0]).toMatchObject({ actor: "admin", resource: "usage-report", resourceId: "usage-report:u1",
         details: { costMicros: "250000", reason: "read from the provider bill", companyId: a.companyId } });
     } finally { await dropTenants(db, [a.tenantId, b.tenantId]); await db.$disconnect(); }
   }, 30000);
@@ -410,7 +435,7 @@ describe.skipIf(!hasTestDb)("MAL-01 c an administrator settles one unknown-cost 
       await expect(f.attempt()).rejects.toThrow(/spend blocked: company/i);
       await record(g.seed.tenantId, report(g.seed, { model: "deepseek-v9-preview" }));
       await g.db.activityLog.create({ data: { tenantId: g.seed.tenantId, actor: "admin", action: "usage.report.settle",
-        resource: "usage-report", resourceId: "cli:call-1", details: { binding: "ur1:other", costMicros: "0" } } });
+        resource: "usage-report", resourceId: "usage-report:cli:call-1", details: { binding: "ur1:other", costMicros: "0" } } });
       await expect(g.attempt()).rejects.toThrow(/spend blocked/i);
       expect(dispatch).not.toHaveBeenCalled();
     } finally { vi.unstubAllEnvs(); await f.dispose(); await g.dispose(); }
@@ -431,6 +456,44 @@ describe.skipIf(!hasTestDb)("MAL-01 c an administrator settles one unknown-cost 
       expect(await usage("other")).toEqual({ tenant: 0n, company: 0n, project: 0n, agent: 0n, run: 0n, unknownCostCalls: 0 });
     } finally { await dropTenants(db, [a.tenantId]); await db.$disconnect(); }
   }, 30000);
+
+  it("counts by the month the report was received, not the month it was settled", async () => {
+    const db = makeClient();
+    const a = await seedTenant(db, "mal01c-p");
+    try {
+      const run = await seedRun(db, a, "RUNNING");
+      await record(a.tenantId, report(a, { model: "deepseek-v9-preview" }, { runId: run }));
+      const { receivedAt } = await db.usageReport.findFirstOrThrow({ where: { tenantId: a.tenantId } });
+      const start = new Date(receivedAt.getTime() + 1);
+      await new Promise(done => setTimeout(done, 20));
+      await settle(a.tenantId, "cli:call-1", "9");
+      const { tenantTx } = await import("../../lib/db");
+      const { clientUsage } = await import("../../lib/usage-report-store");
+      const usage = (runId: string, from: Date) => runWithTenant(a.tenantId, () => tenantTx(tx => clientUsage(tx, a.tenantId,
+        { companyId: a.companyId, projectId: a.pipelineId, agentId: "x", runId }, from)));
+      expect(await usage(run, start)).toEqual({ tenant: 0n, company: 0n, project: 0n, agent: 0n, run: 9n, unknownCostCalls: 0 });
+      expect(await usage(run, receivedAt)).toMatchObject({ tenant: 9n, company: 9n, project: 9n, run: 9n, unknownCostCalls: 0 });
+    } finally { await dropTenants(db, [a.tenantId]); await db.$disconnect(); }
+  }, 30000);
+
+  it("sums more settlements than one page, per agent", async () => {
+    const db = makeClient();
+    const a = await seedTenant(db, "mal01c-g");
+    try {
+      const n = 2_050;
+      await db.usageReport.createMany({ data: Array.from({ length: n }, (_, i) => ({ tenantId: a.tenantId, callId: `p${i}`, binding: `b${i}`,
+        companyId: a.companyId, projectId: a.pipelineId, agentId: i % 2 ? "odd" : "even", route: "tenant-key", provider: "DEEPSEEK",
+        model: "deepseek-v9-preview", reportedAt: new Date() })) });
+      await db.activityLog.createMany({ data: Array.from({ length: n }, (_, i) => ({ tenantId: a.tenantId, actor: "admin",
+        action: "usage.report.settle", resource: "usage-report", resourceId: `usage-report:p${i}`,
+        details: { binding: `b${i}`, costMicros: i % 2 ? "3" : "2" } })) });
+      const { tenantTx } = await import("../../lib/db");
+      const { clientUsage } = await import("../../lib/usage-report-store");
+      expect(await runWithTenant(a.tenantId, () => tenantTx(tx => clientUsage(tx, a.tenantId,
+        { companyId: a.companyId, projectId: a.pipelineId, agentId: "odd", runId: "none" }, new Date(Date.now() - 3_600_000)))))
+        .toEqual({ tenant: 5125n, company: 5125n, project: 5125n, agent: 3075n, run: 0n, unknownCostCalls: 0 });
+    } finally { await dropTenants(db, [a.tenantId]); await db.$disconnect(); }
+  }, 60000);
 
   it("an agent budget alone also refuses while an unknown-cost report is unsettled", async () => {
     vi.stubEnv("PROVIDER_SPEND_CAP", "true");
