@@ -117,6 +117,25 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("a run started over the API
     // 4. Another person approves the delivery, the owner saves the playbook.
     const approved = await call(reviewer, "POST", `/runs/${runId}/delivery/approve`);
     expect(approved.status, JSON.stringify(approved.body)).toBe(200);
+    // The receipt has no diff, test or pull request, so the result stays UNVERIFIED. That is enough only while every tool
+    // the agent has is known not to touch code; each of these facts alone refuses.
+    expect(run.body.resultStatus).toBe("UNVERIFIED");
+    const refusedWhile = async (change: () => Promise<unknown>, undo: () => Promise<unknown>) => {
+      await change();
+      expect(await call(owner, "POST", "/marketplace/templates/playbooks/from-run", { runId })).toMatchObject({ status: 409, body: { error: "Only a successfully completed run can become a playbook" } });
+      await undo();
+    };
+    const step = await db.runStep.findFirstOrThrow({ where: { runId } });
+    const { updatedAt } = await db.agent.findUniqueOrThrow({ where: { id: agent.body.id } });
+    const bind = (tools: string[]) => () => db.agent.update({ where: { id: agent.body.id }, data: { tools, updatedAt } });
+    await refusedWhile(bind(["crm_search_contacts", "create_pull_request"]), bind(["crm_search_contacts"]));
+    await refusedWhile(bind(["mcp_p_abc_github_git_commit"]), bind(["crm_search_contacts"]));
+    for (const toolName of ["run_tests", "git_commit", "mcp_p_abc_notes_read"]) {
+      let id = "";
+      await refusedWhile(async () => { ({ id } = await db.toolCall.create({ data: { runStepId: step.id, toolName, status: "FAILED" } })); },
+        () => db.toolCall.delete({ where: { id } }));
+    }
+    await refusedWhile(() => db.runStep.update({ where: { id: step.id }, data: { agentId: null } }), () => db.runStep.update({ where: { id: step.id }, data: { agentId: agent.body.id } }));
     const saved = await call(owner, "POST", "/marketplace/templates/playbooks/from-run", { runId });
     expect(saved.status, JSON.stringify(saved.body)).toBe(201);
     const book = saved.body.pipelineId as string;
@@ -127,7 +146,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("a run started over the API
     expect(verifyCanonical(signed.body.statement, signed.body.signature, publicKeyB64(privateKey))).toBe(true);
     const after = await call(owner, "GET", `/runs/${runId}/evidence`);
     expect(JSON.parse(signed.body.statement)).toMatchObject({
-      run: { id: runId }, review: { reviewer, startedBy: owner, reviewerSetUpAgents: false }, job: { id: job.body.id, createdBy: owner },
+      run: { id: runId, resultStatus: "UNVERIFIED" }, review: { reviewer, startedBy: owner, reviewerSetUpAgents: false }, job: { id: job.body.id, createdBy: owner },
       playbook: { id: book, capturedBy: owner },
       evidence: { packHash: after.body.packHash, receiptHash: after.body.receipt.contentHash },
       permissionsUsed: ["crm_search_contacts"],

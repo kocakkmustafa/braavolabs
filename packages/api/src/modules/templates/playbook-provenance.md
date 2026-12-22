@@ -18,7 +18,7 @@ the text. Both happen in `signedRunProvenance`; the rules are the pure function 
 
 ## Statement `braavo.run-provenance.v1`
 
-`contract`, `issuedAt`, `run` (id, completedAt, commits), `review` (reviewer, reviewedAt, startedBy, activityId,
+`contract`, `issuedAt`, `run` (id, completedAt, resultStatus, commits), `review` (reviewer, reviewedAt, startedBy, activityId,
 reviewerSetUpAgents), `job` (id, createdBy), `playbook` (id, capturedBy, capturedAt, definitionDigest, agentsDigest),
 `evidence` (packHash, receiptHash), `permissionsUsed`. Ids only, no names, addresses or text of the run.
 
@@ -29,7 +29,8 @@ statement must require the exact contract, so one can never pass as another.
 
 - The playbook was captured from this run: a user can send `config` when creating a pipeline, so the marker counts only
   together with the `playbook.capture` row that capture itself wrote, and the steps still have the captured digest.
-- The run was started by a person, completed with every step, is not UNVERIFIED, and every approval was approved.
+- The run was started by a person, completed with every step, and every approval was approved. An UNVERIFIED result counts only when the run
+  could not touch code (`run/machine-check.ts`, playbook.md).
 - The approver is not the owner or starter, did nothing else on the run except spend approvals and ordered-review verdicts,
   and no row says that they created or edited the job. Every action on the job counts except the few in `JOB_HARMLESS`
   (schedule pause, digest, budget), so an action added later refuses until somebody looks at it.
@@ -40,6 +41,8 @@ statement must require the exact contract, so one can never pass as another.
 
 ## Said, not refused
 
+- `run.resultStatus` UNVERIFIED: the run could not touch code, so no diff, test or pull request confirmed its result. It rests on
+  the review alone (see playbook.md).
 - `job.createdBy` is null when no row names the creator (a template install, a plan card, an old job).
 - `review.reviewerSetUpAgents`: the reviewer created or edited an agent that worked in the run, at any time. In a small team
   the reviewer is often the person who set up the agents; the reader decides. Null when no row names who made one of the

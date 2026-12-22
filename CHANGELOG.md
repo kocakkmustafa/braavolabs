@@ -11,7 +11,9 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   `GET /marketplace/templates/playbooks/:id/provenance` states from the platform's own
   records that the run behind a playbook succeeded and was approved by someone who
   neither started it, worked on it nor wrote its job, and signs that with the skill
-  registry's key. Behind `PLAYBOOK_CAPTURE` (OFF); 503 without a key. The run activity
+  registry's key. A run whose result no machine check confirmed (`UNVERIFIED`) can now
+  become a playbook when the stored tool facts show that it was no code job; it stays
+  `UNVERIFIED` everywhere and the signed statement says so. Behind `PLAYBOOK_CAPTURE` (OFF); 503 without a key. The run activity
   list now shows ordered-review events by name. See
   `packages/api/src/modules/templates/playbook-provenance.md`.
 

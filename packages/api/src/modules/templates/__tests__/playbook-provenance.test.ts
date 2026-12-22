@@ -16,7 +16,7 @@ type Facts = Mutable<ProvenanceFacts>;
 
 const facts = (): Facts => ({
   run: {
-    id: "run-0001", pipelineId: "pipe-0001", status: "COMPLETED", state: null, resultStatus: "VERIFIED", trigger: "manual",
+    id: "run-0001", pipelineId: "pipe-0001", status: "COMPLETED", state: null, resultStatus: "VERIFIED", nothingToCheck: false, trigger: "manual",
     completedAt: at(10), ownerUserId: OWNER, deliveryApprovedById: REVIEWER, deliveryApprovedAt: at(11),
     steps: [{ status: "COMPLETED" }],
     approvals: [{ status: "APPROVED", type: "SPEND", decidedBy: REVIEWER }],
@@ -78,6 +78,13 @@ describe("run provenance rules", () => {
     expect(runProvenance(f, at(13)).review.startedBy).toBe(OWNER);
   });
 
+  it("says when no machine check confirmed the result of a job that cannot touch code", () => {
+    const f = facts();
+    f.run.resultStatus = "UNVERIFIED";
+    f.run.nothingToCheck = true;
+    expect(runProvenance(f, at(13)).run.resultStatus).toBe("UNVERIFIED");
+  });
+
   it("lets both talk about a finished run, but not to its agent", () => {
     const f = facts();
     f.events.push({ id: "act-8", action: "run.chat.send", actor: REVIEWER, createdAt: at(10), queued: false });
@@ -116,7 +123,7 @@ describe("run provenance rules", () => {
     ["edited steps", "playbook_changed", (f) => { f.playbook.digest = "f".repeat(64); }],
     ["a failed run", "run_not_successful", (f) => { f.run.status = "FAILED"; }],
     ["a run in another state", "run_not_successful", (f) => { f.run.state = "RUNNING"; }],
-    ["an unverified result", "run_not_successful", (f) => { f.run.resultStatus = "UNVERIFIED"; }],
+    ["an unverified result of a code job", "run_not_successful", (f) => { f.run.resultStatus = "UNVERIFIED"; }],
     ["no step", "run_not_successful", (f) => { f.run.steps = []; }],
     ["a failed step", "run_not_successful", (f) => { f.run.steps.push({ status: "FAILED" }); }],
     ["a receipt that does not say success", "run_not_successful", (f) => { f.pack!.receipt.outcome = "FAILED"; }],

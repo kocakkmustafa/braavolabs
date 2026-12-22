@@ -21,6 +21,7 @@ import { prisma, tenantTx } from "../../lib/db";
 import { AppError } from "../../middleware/error";
 import type { EvidencePack } from "../run/evidence-pack";
 import { loadEvidencePack } from "../run/load-evidence-pack";
+import { runHasNothingToCheck } from "../run/machine-check";
 import { registryKey, signCanonical, signingConfigured } from "../skills-registry/signing";
 import { definitionDigest, readPlaybookMarker, type PlaybookMarker } from "./playbook";
 
@@ -66,6 +67,8 @@ export interface ProvenanceFacts {
   run: {
     id: string; pipelineId: string; status: string; state: string | null; resultStatus: string | null; trigger: string;
     completedAt: Date | null; ownerUserId: string | null; deliveryApprovedById: string | null; deliveryApprovedAt: Date | null;
+    /** The run could not touch code, so no machine check is missing (run/machine-check.ts). */
+    nothingToCheck: boolean;
     steps: ReadonlyArray<{ status: string }>;
     approvals: ReadonlyArray<{ status: string; type: string; decidedBy: string | null }>;
   };
@@ -86,7 +89,8 @@ export interface ProvenanceFacts {
 export interface RunProvenance {
   contract: typeof RUN_PROVENANCE_CONTRACT;
   issuedAt: string;
-  run: { id: string; completedAt: string | null; commits: string[] };
+  /** `resultStatus` UNVERIFIED: no machine check confirmed the result, it rests on the review alone. Never so for a code job. */
+  run: { id: string; completedAt: string | null; resultStatus: string | null; commits: string[] };
   review: { reviewer: string; reviewedAt: string; startedBy: string; activityId: string; reviewerSetUpAgents: boolean | null };
   /** `createdBy` is null when no record says who created the job (for example a template install). */
   job: { id: string; createdBy: string | null };
@@ -135,7 +139,7 @@ export function runProvenance(f: ProvenanceFacts, now: Date): RunProvenance {
   }
   if (f.playbook.digest !== marker.definitionDigest) refuse("playbook_changed");
 
-  if (run.status !== "COMPLETED" || (run.state !== null && run.state !== "COMPLETED") || run.resultStatus === "UNVERIFIED" ||
+  if (run.status !== "COMPLETED" || (run.state !== null && run.state !== "COMPLETED") || (run.resultStatus === "UNVERIFIED" && !run.nothingToCheck) ||
       !run.steps.length || run.steps.some((s) => s.status !== "COMPLETED")) refuse("run_not_successful");
   if (run.trigger !== "manual") refuse("run_not_manual");
   if (run.approvals.some((a) => a.status !== "APPROVED")) refuse("approvals_open");
@@ -171,7 +175,7 @@ export function runProvenance(f: ProvenanceFacts, now: Date): RunProvenance {
     contract: RUN_PROVENANCE_CONTRACT,
     issuedAt: now.toISOString(),
     run: {
-      id: run.id, completedAt: run.completedAt?.toISOString() ?? null,
+      id: run.id, completedAt: run.completedAt?.toISOString() ?? null, resultStatus: run.resultStatus,
       commits: commits.status === "available" ? commits.value.map((c) => c.sha) : [],
     },
     review: {
@@ -243,8 +247,9 @@ async function readFacts(actor: { tenantId: string; userId: string }, playbookId
     });
     const allKnown = made.length === agentIds.length && run.steps.every((s) => s.agentId);
     const evidence = await loadEvidencePack(tx, run.id, tenantId);
+    const nothingToCheck = run.resultStatus === "UNVERIFIED" && await runHasNothingToCheck(tx, run.id, tenantId);
     return {
-      run, playbook: { id: playbook.id, marker, digest: definitionDigest(playbook) }, captures, events, jobEvents,
+      run: { ...run, nothingToCheck }, playbook: { id: playbook.id, marker, digest: definitionDigest(playbook) }, captures, events, jobEvents,
       reviewerSetUpAgents: agentEdit ? true : allKnown ? false : null, pack: evidence?.pack ?? null, tools: calls.map((c) => c.toolName),
     };
   }, { isolationLevel: "RepeatableRead" });
