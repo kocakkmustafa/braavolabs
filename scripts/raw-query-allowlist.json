@@ -1,5 +1,17 @@
 [
   {
+    "file": "packages/api/src/modules/telegram/gate-store.ts",
+    "kind": "queryRaw",
+    "count": 2,
+    "reason": "ENT-05 take and current in the caller's tenant transaction. Lock the unconsumed event FOR UPDATE and its live link FOR SHARE through commit. Bound tenant, bot, update and link only."
+  },
+  {
+    "file": "packages/api/src/modules/telegram/job-store.ts",
+    "kind": "executeRaw",
+    "count": 1,
+    "reason": "AJS-10/ENT-05 limitLockWaits in the caller's tenant transaction (job take, gate take, intake, confirmation): transaction-local lock_timeout from a constant."
+  },
+  {
     "file": "packages/api/src/modules/coding-completion/prisma-store.ts",
     "kind": "queryRaw",
     "count": 2,
