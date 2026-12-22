@@ -9,13 +9,15 @@
 // before a socket opens, and redirects are refused so a rule destination cannot
 // bounce the request elsewhere. safeExternalFetch (lib/ssrf.ts) applies the same
 // check on its own transport. Clients with their own HTTP stack (Anthropic SDK,
-// google-auth-library) stay outside: see egress-rules.md.
+// google-auth-library) keep that stack and call bindSdkRequest from the hook the
+// client runs before each request: see egress-rules.md.
 
-import { egressRulesEnforced, guardedDestinationAllowed } from "./egress-rules";
+import type { OAuth2Client } from "google-auth-library";
+import { EGRESS_RULE_DENIED, egressRulesEnforced, guardedDestinationAllowed } from "./egress-rules";
 
 export class EgressDeniedError extends Error {
   constructor() {
-    super("Destination denied by egress rules");
+    super(EGRESS_RULE_DENIED);
     this.name = "EgressDeniedError";
   }
 }
@@ -37,6 +39,28 @@ export function assertEgressAllowed(input: unknown, init?: RequestInit): void {
   if (!egressRulesEnforced()) return;
   const { url, method } = requestTarget(input);
   if (!guardedDestinationAllowed(url, init?.method ?? method ?? "GET")) throw new EgressDeniedError();
+}
+
+/**
+ * For a client that sends through its own HTTP stack. Call it from the hook that
+ * sees the final URL and request options. OFF: nothing changes. ON: throws
+ * without a rule match, otherwise forbids redirects on the options that are sent.
+ */
+export function bindSdkRequest(url: string | URL, options: { method?: string; redirect?: RequestInit["redirect"] }): void {
+  if (!egressRulesEnforced()) return;
+  assertEgressAllowed(url, { method: options.method });
+  options.redirect = "error";
+}
+
+/** Binds a google-auth-library client. The hook runs once per request, before its first send and outside its retries. */
+export function bindGoogleAuthClient<T extends OAuth2Client>(client: T): T {
+  client.transporter.interceptors.request.add({
+    resolved: async config => {
+      bindSdkRequest(config.url, config);
+      return config;
+    },
+  });
+  return client;
 }
 
 /** Wraps a fetch implementation with the rule check. Exported for tests. */

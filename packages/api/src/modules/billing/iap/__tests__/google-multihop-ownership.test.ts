@@ -7,6 +7,7 @@ const authMocks = vi.hoisted(() => ({
 
 vi.mock("google-auth-library", () => ({
   JWT: class {
+    transporter = { interceptors: { request: { add: () => undefined } } };
     getAccessToken = authMocks.getAccessToken;
   },
   OAuth2Client: class {},
