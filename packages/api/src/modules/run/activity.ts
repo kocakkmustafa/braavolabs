@@ -54,6 +54,13 @@ export const ACTION_LABELS: Readonly<Record<string, string>> = {
   "approval.expired": "Approval expired",
   "approval.consumed": "Approval used",
   "approval.closed_by_continue": "Approval closed by continue",
+  // pipeline/ordered-review.ts and its gate write these names in camelCase, outside ACTION_SAFE
+  "orderedReview.selected": "Reviewers chosen",
+  "orderedReview.APPROVED": "Reviewer approved",
+  "orderedReview.REJECTED": "Reviewer rejected",
+  "orderedReview.consumed": "Review used",
+  "orderedReview.expired": "Review expired",
+  "orderedReview.steeringSetAside": "Queued messages set aside for review",
 };
 
 const RESULTS: Readonly<Record<string, string>> = {
@@ -66,10 +73,12 @@ const MAX_INT = 9999;
 
 const isInt = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= MAX_INT;
 
+const labelled = (action: string) => Object.prototype.hasOwnProperty.call(ACTION_LABELS, action);
+
 /** Eylem etiketi: bilinen → sabit etiket; bilinmeyen ama kod-biçimli → "Event (action)"; aksi hâlde "Event". */
 export function actionLabel(action: unknown): string {
   if (typeof action !== "string") return "Event";
-  if (Object.prototype.hasOwnProperty.call(ACTION_LABELS, action)) return ACTION_LABELS[action];
+  if (labelled(action)) return ACTION_LABELS[action];
   return ACTION_SAFE.test(action) ? `Event (${action})` : "Event";
 }
 
@@ -105,7 +114,7 @@ export function toActivityItem(r: ActivityRow): ActivityItem {
   const actor = safeActor(r.actor);
   return {
     id: r.id,
-    action: typeof r.action === "string" && ACTION_SAFE.test(r.action) ? r.action : "unknown",
+    action: typeof r.action === "string" && (labelled(r.action) || ACTION_SAFE.test(r.action)) ? r.action : "unknown",
     at: r.createdAt.toISOString(),
     ...(actor ? { actor } : {}),
     summary: summarize(r.action, r.details),

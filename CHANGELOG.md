@@ -7,6 +7,14 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
 
 ## [Unreleased]
 
+- **Signed provenance of a reviewed run** (MAL-12, BRA-502).
+  `GET /marketplace/templates/playbooks/:id/provenance` states from the platform's own
+  records that the run behind a playbook succeeded and was approved by someone who
+  neither started it, worked on it nor wrote its job, and signs that with the skill
+  registry's key. Behind `PLAYBOOK_CAPTURE` (OFF); 503 without a key. The run activity
+  list now shows ordered-review events by name. See
+  `packages/api/src/modules/templates/playbook-provenance.md`.
+
 - **Community skill registry** (`/api/v1/skills`, branch `feat/skill-registry`).
   Publishers release SKILL.md packages from a GitHub tag (proved with a
   `.braavo-publisher` file); the registry builds a canonical, size-limited text

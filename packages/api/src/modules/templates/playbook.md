@@ -67,5 +67,4 @@ the scheduler.
   `agentsDigest`; pin the ONY-06 policy epoch (#761) once merged.
 - The webhook template install does not refuse a playbook up front (file held by
   another writer); the runner gate fails those runs instead.
-- MAL-12 signed skills can read provenance from the `playbook.capture` activity row;
-  no signature here.
+- The signed statement about a playbook's run (MAL-12) is in `playbook-provenance.md`.
