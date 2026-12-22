@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  PLATFORM_SPEND_POLICY, PlatformSpendOff, WORST_CASE_FACTOR, assertNotPlatformRoute, capAllows, listPrice,
+  PLATFORM_SPEND_POLICY, PlatformSpendOff, WORST_CASE_FACTOR, assertNotPlatformRoute, capAllows, isMeteredRoute, listPrice,
   measureCall, platformRouteAllows, routeOf, samePricedModel, settledMicros, validBound, worstCaseMicros,
 } from "./route-policy";
 
@@ -37,6 +37,11 @@ describe("platform cap (founder spending policy 2026-12-20)", () => {
     expect(routeOf(undefined, "ANTHROPIC")).toBe("platform");
     expect(routeOf("anything", "OPENAI")).toBe("platform");
     expect(routeOf("byok-default", "ANTHROPIC")).toBe("tenant-key");
+    // EKP-03 c: a member's own key is its own metered route, and never a local one.
+    expect(routeOf("member-key", "ANTHROPIC")).toBe("member-key");
+    expect(routeOf("member-key", "OLLAMA")).toBe("platform");
+    expect(["tenant-key", "member-key", "platform", "subscription", "local", undefined]
+      .map(r => isMeteredRoute(r as Parameters<typeof isMeteredRoute>[0]))).toEqual([true, true, false, false, false, false]);
     expect(routeOf("byok-fallback", "DEEPSEEK")).toBe("tenant-key");
     expect(routeOf("byok-default", "OLLAMA")).toBe("local");
     expect(routeOf("byok-default", "LMSTUDIO")).toBe("local");

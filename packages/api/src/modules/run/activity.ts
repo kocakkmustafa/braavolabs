@@ -48,6 +48,7 @@ export const ACTION_LABELS: Readonly<Record<string, string>> = {
   "run.hierarchical_completed": "Run completed",
   "run_step.rollback": "Step rolled back",
   "run_step.rerun": "Step rerun",
+  "tool.refused": "Tool call refused",
   "approval.requested": "Approval requested",
   "approval.approved": "Approval approved",
   "approval.rejected": "Approval rejected",

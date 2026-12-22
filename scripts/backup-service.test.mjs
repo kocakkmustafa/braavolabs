@@ -354,7 +354,7 @@ test('BRA-169/170: separation of duties between the dump service and the off-sit
   assert.match(offsiteService, /- postgres_backup_data:\/backups:ro\n/, 'the copier sees backups read-only');
   assert.match(offsiteService, /- postgres_backup_offsite_state:\/state\n/);
   assert.match(compose, /\nvolumes:\n(?:[\s\S]*\n)?  postgres_backup_offsite_state:\n/);
-  assert.match(service, /\n      postgres-backup-offsite:\n        condition: service_started\n/, 'deploy `up -d postgres-backup` starts the copier too');
+  assert.match(service, /\n      postgres-backup-offsite:\n        condition: service_started\n/, 'a hand-made `up -d postgres-backup` starts the copier too');
   for (const text of [service, offsiteService]) assert.match(text, /\n    profiles:\n      - backup\n/);
   assert.match(offsiteService, /AWS_DEFAULT_REGION: \$\{BACKUP_S3_REGION:-\$\{AWS_DEFAULT_REGION:-eu-central-1\}\}/, 'BRA-172: default region is Frankfurt');
 });
