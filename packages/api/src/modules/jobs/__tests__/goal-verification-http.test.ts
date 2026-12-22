@@ -43,7 +43,7 @@ beforeEach(() => {
   state.refusal.mockResolvedValue(null);
 });
 
-type Harness = { publishPass(goal?: object): Promise<string>; post(body: unknown): Promise<{ status: number; json: any }>; url: string };
+type Harness = { publishPass(goal?: object, platformCompany?: string): Promise<string>; post(body: unknown): Promise<{ status: number; json: any }>; url: string };
 async function setup(run: (h: Harness) => Promise<void>) {
   const { jobsRouter } = await import("../router");
   const app = express();
@@ -62,10 +62,10 @@ async function setup(run: (h: Harness) => Promise<void>) {
     await writeFile(evidence, "independent test result");
     await run({
       url,
-      publishPass: async (goal = {}) => {
+      publishPass: async (goal = {}, platformCompany = "platform") => {
         await writeFile(snapshot, JSON.stringify({ goal: { id: goalId, company_id: companyId, status: "WAITING", ledger: { awaitingVerification: true },
           reviewBudget: budgetPosture, reviewBudgetHash: sha(budgetPosture), ...goal }, tasks: [] }));
-        return await publish(state.directory, ["pass", ...ids, snapshot, evidence], "reviewer") as string;
+        return await publish(state.directory, ["pass", ...ids, platformCompany, snapshot, evidence], "reviewer") as string;
       },
       post: async body => {
         const res = await fetch(url, { method: "POST", headers: { authorization: "test", "content-type": "application/json" }, body: JSON.stringify(body) });
@@ -113,6 +113,12 @@ it("refuses old clients, unreadable postures, another posture and a company the 
   expect(state.refusal).not.toHaveBeenCalled();
   state.member.mockResolvedValue(null);
   expect((await post(body)).status).toBe(404);
+}));
+
+it("publishes nothing for a posture of another platform company than the reviewer names", () => setup(async ({ publishPass }) => {
+  await expect(publishPass({}, "platform-2")).rejects.toThrow("another platform company");
+  // The old argument order, without the platform company, is refused too.
+  await expect(publish(state.directory, ["pass", ...ids, "snapshot", "evidence"], "reviewer")).rejects.toThrow("Independent review required");
 }));
 
 it("publishes nothing for a missing, altered or old budget posture", () => setup(async ({ publishPass }) => {

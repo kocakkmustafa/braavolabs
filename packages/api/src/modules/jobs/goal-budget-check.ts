@@ -127,8 +127,9 @@ export async function budgetRefusal(tx: Tx, auth: { tenantId: string; userId: st
     const known = groups[0]?._count.costMicros ?? 0;
     if (calls !== reported.calls || calls - known !== reported.unknownCostCalls ||
         (groups[0]?._sum.costMicros ?? 0n) !== BigInt(reported.costMicros)) return "reports-mismatch";
-    // The daemon metered customer-key work this month but reported nothing at all.
-    if (calls === 0 && participants.some(p => p.route === "tenant-key" && (p.spentUsd > 0 || p.unpricedCalls > 0))) return "reports-mismatch";
+    // The daemon metered customer-key work this month but reported nothing this month.
+    const spent = claimed.spentUsd > 0 || participants.some(p => p.route === "tenant-key" && (p.spentUsd > 0 || p.unpricedCalls > 0));
+    if (spent && await tx.usageReport.count({ where: { tenantId, companyId, receivedAt: { gte: start }, callId: { startsWith: `${source}.` } } }) === 0) return "reports-mismatch";
     const mine = await tx.activityLog.count({ where: { tenantId, actor: userId, action: REPORT_ACTION.record, resource: REPORT_RESOURCE,
       resourceId: { startsWith: `${REPORT_RESOURCE}:${source}.` } } });
     if (mine !== calls) return "reports-mismatch";

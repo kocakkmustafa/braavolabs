@@ -77,13 +77,27 @@ describe.skipIf(!hasTestDb)("EK2-02 d goal budget check", () => {
     expect(await check(posture())).toBe("reports-mismatch");
   }, 30000);
 
+  it("does not let older reports stand for this month's spend", async () => {
+    const callId = await report();
+    await db.$transaction([db.$executeRawUnsafe("SET LOCAL session_replication_role = replica"),
+      db.usageReport.updateMany({ where: { tenantId: seed.tenantId, callId }, data: { receivedAt: new Date(MONTH.getTime() - 1000) } })]);
+    const line = (route: string, provider: string, spentUsd: number) => [{ agentId: "ag_1", provider, model: "m", route, budgetUsd: null, spentUsd, unpricedCalls: 0 }];
+    expect(await check(posture())).toBe("reports-mismatch");
+    // Spend of the company outside the goal's own agents counts too.
+    expect(await check(posture({}, { participants: line("local", "OLLAMA", 0) }))).toBe("reports-mismatch");
+    expect(await check(posture({}, { company: { budgetUsd: 10, spentUsd: 0, unpricedCalls: 0 }, participants: line("tenant-key", "DEEPSEEK", 1) }))).toBe("reports-mismatch");
+    expect(await check(posture({}, { company: { budgetUsd: 10, spentUsd: 0, unpricedCalls: 0 }, participants: line("local", "OLLAMA", 0) }))).toBeNull();
+  }, 30000);
+
   it("refuses reports of another person, company or route under the same source", async () => {
     const other = randomUUID();
     await db.user.create({ data: { id: other, tenantId: seed.tenantId, email: `${other}@example.invalid`, role: "MEMBER" } });
     await report({}, other);
     expect(await check(posture())).toBe("reports-mismatch");
     await report({ callId: `${"d".repeat(32)}.1`, route: "local", provider: "OLLAMA", model: "llama3" });
-    expect(await check(posture({ costMicros: "0" }, { source: "d".repeat(32) }))).toBe("reports-mismatch");
+    // Stated exactly as stored (a local call has no cost), so only the route is wrong.
+    const local = await db.usageReport.findFirstOrThrow({ where: { tenantId: seed.tenantId, route: "local" } });
+    expect(await check(posture({ costMicros: (local.costMicros ?? 0n).toString(), unknownCostCalls: local.costMicros === null ? 1 : 0 }, { source: "d".repeat(32) }))).toBe("reports-mismatch");
     const second = await db.company.create({ data: { id: randomUUID(), tenantId: seed.tenantId, name: "Two", slug: `two-${randomUUID()}`, status: "ACTIVE" } });
     await report({ callId: `${"e".repeat(32)}.1` }, userId, second.id);
     expect(await check(posture({}, { source: "e".repeat(32) }))).toBe("reports-mismatch");
