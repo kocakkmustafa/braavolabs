@@ -177,11 +177,12 @@ externalRouter.patch("/:id", requirePermission("integration:credentials-manage")
     });
     if (!conn) throw new AppError(404, "Connection not found");
     const patch = patchSchema.parse(req.body);
+    const mine = { id: conn.id, tenantId: req.auth!.tenantId };
     const updated = await tenantTx(async (tx) => {
       // Old value read in the same transaction as the write (audit "from").
-      const before = await tx.externalConnection.findUniqueOrThrow({ where: { id: conn.id }, select: { lateAfterSec: true } });
+      const before = await tx.externalConnection.findUniqueOrThrow({ where: mine, select: { lateAfterSec: true } });
       const row = await tx.externalConnection.update({
-        where: { id: conn.id },
+        where: mine,
         data: patch,
         select: PUBLIC_SELECT,
       });
