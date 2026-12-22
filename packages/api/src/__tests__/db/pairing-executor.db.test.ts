@@ -63,6 +63,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("boots a dedicated tenant-s
   const { computeActionHash } = await import("../../modules/approval/exact-action");
   app.use("/relay", relayRouter);
   app.use("/approvals", approvalRouter);
+  app.use("/paired-stops/v1", (await import("../../modules/device-pairing/stop-router")).pairedStopRouter());
   app.use("/runs", (await import("../../modules/run/router")).runRouter);
   app.use("/pipelines", (await import("../../modules/pipeline/router")).pipelineRouter);
   app.use(errorHandler);
@@ -382,7 +383,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("boots a dedicated tenant-s
     // run, relay and both sessions of a delivery the phone received; record only.
     const { commitPairedStop } = await import("../../modules/device-pairing/stop-claim");
     const { stopSigningInput } = await import("../../modules/device-pairing/stop-authority");
-    const { verifyPairedChain } = await import("../../modules/approval/paired-chain");
+    const { pairedLink, verifyPairedChain } = await import("../../modules/approval/paired-chain");
     const signedStop = async (override: Record<string, unknown> = {}) => {
       const payload = { ...pair.owner.scope, ...pair.binding, runId, relaySessionId,
         nonce: randomUUID().replace(/-/g, ""), expiresAtMs: Date.now() + 60_000, ...override };
@@ -410,9 +411,26 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("boots a dedicated tenant-s
     const chainBefore = await decisionLinks();
     expect(chainBefore.length).toBeGreaterThan(0);
     const stop = await signedStop();
+    // The mounted route: access token plus the phone's pairing handle, nothing else.
+    const stopHttp = (op: "review" | "record",
+      over: { target?: string; envelope?: unknown; handle?: string; actor?: string } = {}) =>
+      request("/paired-stops/v1/" + op, over.handle ?? pair.phone.secret, { approvalId: over.target ?? id,
+        ...(op === "record" ? { confirmed: true, envelope: over.envelope ?? stop } : {}) }, over.actor);
     vi.stubEnv("PAIRED_PHONE_STOP", "false");
     expect(await stopAs(pair.phone.scope, stop)).toBeNull();
+    expect((await stopHttp("review")).status).toBe(404);
+    expect((await stopHttp("record")).status).toBe(404);
     vi.stubEnv("PAIRED_PHONE_STOP", "true");
+    const toSign = await stopHttp("review");
+    expect(toSign.status).toBe(200);
+    expect(await toSign.json()).toEqual({ fields: { ...pair.owner.scope, ...pair.binding, runId, relaySessionId } });
+    for (const over of [{ handle: pair.owner.secret }, { handle: "" }, { actor: peer }, { target: "p16_" + randomUUID() }]) {
+      expect((await stopHttp("review", over)).status).toBe(404);
+      expect((await stopHttp("record", over)).status).toBe(404);
+    }
+    expect((await stopHttp("record", { envelope: rejection })).status).toBe(404);
+    expect((await stopHttp("record", { envelope: await signedStop({ runId: cliTask.runId }) })).status).toBe(404);
+    expect((await stopHttp("record", { envelope: { ...stop, signature: "A".repeat(86) } })).status).toBe(404);
     expect(await stopAs(pair.phone.scope, rejection)).toBeNull(); // a signed decision never grants Stop
     expect(await stopAs(pair.owner.scope, stop)).toBeNull();
     expect(await stopAs({ ...pair.phone.scope, userId: peer }, stop)).toBeNull();
@@ -446,9 +464,21 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("boots a dedicated tenant-s
     expect(await db.pairedApproval.updateMany({ where: { tenantId, approvalId: reviewed }, data: { revokedAt: new Date() } }))
       .toEqual({ count: 1 });
     expect(await stopAs(pair.phone.scope, await signedStop(), tenantId, reviewed)).toBeNull();
+    expect((await stopHttp("review", { target: reviewed })).status).toBe(404);
+    expect((await stopHttp("record", { target: reviewed })).status).toBe(404);
     expect(await stopRows()).toEqual([]);
-    const committed = (await stopAs(pair.phone.scope, stop))!;
-    expect(committed).toBeTruthy();
+    // One real Stop over HTTP, raced against itself: exactly one records.
+    const raced = await Promise.all([stopHttp("record"), stopHttp("record")]);
+    expect(raced.map(r => r.status).sort()).toEqual([200, 404]);
+    const won = raced.find(r => r.ok)!;
+    expect(won.headers.get("cache-control")).toBe("private, no-store");
+    const reply = await won.json() as { recorded: boolean; receipt: { receiptRef: string } };
+    expect(reply).toEqual({ recorded: true, receipt: expect.any(Object) }); // no chain internals
+    const stopRef = reply.receipt.receiptRef;
+    const [stopLink] = await runWithTenant(tenantId, () => transaction(tx => tx.$queryRaw<{ value: unknown }[]>`
+      SELECT public.read_paired_stop_link(${tenantId},${stopRef}::uuid,${userId}) AS value`));
+    const committed = { link: pairedLink.parse(stopLink?.value) };
+    expect(committed.link.receipt).toEqual(reply.receipt);
     expect(committed.link.receipt).toMatchObject({ protocol: "braavo.stop-audit", version: 1, decision: "STOPPED",
       actorRef: approved.actorRef, deviceRef: approved.deviceRef, sessionRef: approved.sessionRef,
       phoneSessionRef: approved.phoneSessionRef,
@@ -462,6 +492,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("boots a dedicated tenant-s
       phone_session_id: pair.phone.scope.sessionId, device_id: pair.binding.deviceId, key_id: pair.binding.keyId,
       run_id: runId, relay_session_id: relaySessionId }]);
     expect(await stopAs(pair.phone.scope, stop)).toBeNull(); // replay: same nonce
+    expect((await stopHttp("record")).status).toBe(404);
     expect(await stopAs(pair.phone.scope, await signedStop())).toBeNull(); // one Stop per run and relay
     expect((await stopRows() as unknown[]).length).toBe(1);
     expect(await decisionLinks()).toEqual(chainBefore);

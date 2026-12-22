@@ -21,6 +21,7 @@ import { beatRun } from "../run/heartbeat";
 import { tenantKeyProviderAuthority } from "../../lib/provider-authority";
 import { runAgentLoop, type AgentGovContext, type TranscriptCheckpoint } from "../agent/claude";
 import { isStepApprovalGateEnabled, pipelineHasGatedSteps } from "./step-approval";
+import { hierarchicalMilestoneRefusal, isMilestoneEvidenceGateEnabled } from "./milestone-evidence";
 import { requireToolNames, storedToolNames } from "./stored-tools";
 import { registerTool, getTool } from "../agent/registry";
 import {
@@ -41,6 +42,7 @@ import { delegationKey, loadDelegationResumePlan, startingCost, takeInterrupted,
 import { AsyncLocalStorage } from "node:async_hooks";
 import { ownRunStep } from "../run/own-run-step";
 import { createResumeGuard, ResumeClaimError } from "../agent/resume-claim";
+import { scopeStopEnabled } from "../governance/scope-stop";
 import { closeManagerDispatch, type ManagerOutcome } from "./manager-close";
 import { PARK_WAIT } from "./approval-resume";
 import { env } from "../../config/env";
@@ -60,7 +62,7 @@ interface DelegationContext {
    * Set when a delegation was refused by governance: the job budget (BRA-P0-08) or,
    * since BRA-111, any of the five risk stops (cost anomaly, loop, spam, brand, hard stop).
    */
-  budgetStop: { reason: string | null };
+  budgetStop: { reason: string | null; cause?: "scope_stop" | "milestone_evidence" };
   /**
    * BRA-111 ("Durdur"): set when the run was paused / cancelled / put to WAITING_APPROVAL
    * from outside while delegating. No new step starts after it; the run is left in the
@@ -77,10 +79,71 @@ interface DelegationContext {
   /** BRA-P0-04j: önceki denemenin COMPLETED delegasyonları (retry'da atlanır); ilk koşuda boş. */
   resume: DelegationResumePlan;
   continuedManager: boolean;
+  /** Runs before every model turn and tool call of the manager and its workers. */
   assertManager?: () => Promise<void>;
+  scopeStop?: ScopeStopGuard;
 }
 
 const DELEGATION_CTX = new AsyncLocalStorage<DelegationContext>();
+
+/** Not lost ownership: this runner still closes the run. As a ResumeClaimError it bypasses provider retry and failover. */
+class ScopeStopError extends ResumeClaimError {
+  constructor(reason: string) {
+    super(false);
+    this.message = reason;
+  }
+}
+
+/**
+ * ONY-05 b: the global Stop / agent lock for a hierarchical run, checked where the loops already prove ownership (before
+ * every model turn and every tool call, manager and workers). The first refusal is final for this delivery and is
+ * reported once, whatever number of parallel calls meet it. A run that is no longer RUNNING (cancelled by the fan-out)
+ * is left to the turn-boundary check, which parks it.
+ */
+function createScopeStopGuard(runId: string, tenantId: string, stop: DelegationContext["budgetStop"]) {
+  let refused: string | null = null;
+  let reported: Promise<void> | undefined;
+  // The loop turns a refusal inside a delegation into an ordinary tool error. The run-level stop reason keeps a manager
+  // that answers anyway (or was on its last turn) from closing the run, or saving its answer, as a success.
+  const refuse = (reason: string, report: () => Promise<void>) => {
+    refused ??= reason;
+    reported ??= report().catch((err) => logger.error({ runId, err }, "scope stop refusal could not be recorded"));
+    if (stop.reason === null) Object.assign(stop, { reason, cause: "scope_stop" });
+  };
+  return {
+    refused: () => refused !== null,
+    /** The delegation's governance check met the latch first and already reported it. */
+    adopt: (reason: string) => refuse(reason, async () => {}),
+    async check(): Promise<void> {
+      if (refused === null) {
+        const { scopeStopRefusal } = await import("../governance/engine");
+        const refusal = await scopeStopRefusal(runId, tenantId);
+        if (!refusal || !["RUNNING", "UNKNOWN"].includes(refusal.runStatus)) {
+          return;
+        }
+        refuse(refusal.reason, () => refusal.report());
+      }
+      await reported;
+      throw new ScopeStopError(refused!);
+    },
+  };
+}
+type ScopeStopGuard = ReturnType<typeof createScopeStopGuard>;
+
+/** AJS-09 b: the milestone gate again before a delegation (plan edited, or the flag turned on, while the manager runs). */
+async function milestoneRefusalNow(runId: string, tenantId: string): Promise<string | null> {
+  if (!isMilestoneEvidenceGateEnabled()) return null;
+  try {
+    const run = await prisma.run.findFirst({
+      where: { id: runId, pipeline: { company: { tenantId } } },
+      select: { pipeline: { select: { steps: true } } },
+    });
+    if (run) return await hierarchicalMilestoneRefusal({ runId, tenantId, steps: run.pipeline.steps });
+  } catch (err) {
+    logger.error({ runId, err }, "milestone check failed; refusing the delegation");
+  }
+  return "Milestone check could not read this run's plan; run refused.";
+}
 
 /**
  * Only RUNNING belongs to this runner. A manual governance stop writes FAILED.
@@ -275,8 +338,15 @@ function ensureDelegateToolRegistered(): void {
         // and same audit/push as the sequential runner's per-group check.
         const { runGovernanceChecks } = await import("../governance/engine");
         const verdict = await runGovernanceChecks(ctx.runId, ctx.tenantId, ctx.totalCost.value);
-        if (verdict.allowed) return null;
-        ctx.budgetStop.reason ??= verdict.reason ?? "Governance stop";
+        if (!verdict.allowed) {
+          const reason = verdict.reason ?? "Governance stop";
+          if (verdict.details && "scopeStop" in verdict.details) ctx.scopeStop?.adopt(reason);
+          ctx.budgetStop.reason ??= reason;
+          return ctx.budgetStop.reason;
+        }
+        const milestone = await milestoneRefusalNow(ctx.runId, ctx.tenantId);
+        if (milestone === null) return null;
+        if (ctx.budgetStop.reason === null) Object.assign(ctx.budgetStop, { reason: milestone, cause: "milestone_evidence" });
         return ctx.budgetStop.reason;
       };
       const mine = ctx.budgetGate.tail.then(decide, decide);
@@ -390,15 +460,18 @@ function ensureDelegateToolRegistered(): void {
           ctx.totalCost.value += paidUsd;
           if (err && typeof err === "object") ctx.countedWorkerErrors.add(err);
           // A crashed worker must not leave its step RUNNING: it would hide from the loop stop's FAILED chain.
+          // A worker the global stop refused did not fail: PENDING keeps its checkpoint, and five refused workers do not
+          // read as a failure loop once the stop is released.
+          const message = (err instanceof Error ? err.message : String(err)).slice(0, 500);
           try {
             await prisma.runStep.update({
               where: workerKey,
               data: {
-                status: "FAILED",
-                error: (err instanceof Error ? err.message : String(err)).slice(0, 500),
+                ...(err instanceof ScopeStopError
+                  ? { status: "PENDING" as const, reasoning: `Stopped before its next call: ${message}`, error: null, startedAt: null, completedAt: null }
+                  : { status: "FAILED" as const, error: message, completedAt: new Date() }),
                 costUsd: priorRowCostUsd + paidUsd,
                 ...workerSpend.tokens(),
-                completedAt: new Date(),
               },
             });
           } catch (markErr) {
@@ -546,6 +619,19 @@ export async function processHierarchicalRun(opts: {
     return;
   }
 
+  // AJS-09 b: the same reasoning for milestones (MILESTONE_EVIDENCE_GATE, default OFF).
+  const milestoneRefusal = await hierarchicalMilestoneRefusal({ runId, tenantId, steps: pipeline.steps });
+  if (milestoneRefusal !== null) {
+    if (!(await refuse(milestoneRefusal))) return;
+    await prisma.activityLog.create({
+      data: {
+        tenantId, actor: "system", action: "run.milestone_plan_refused", resource: "run", resourceId: runId,
+        details: { reason: milestoneRefusal },
+      },
+    });
+    return;
+  }
+
   const manager = await prisma.agent.findUnique({ where: { id: pipeline.managerAgentId } });
   if (!manager || manager.companyId !== pipeline.companyId) {
     await refuse("Manager agent not found or moved to a different company.");
@@ -587,6 +673,12 @@ export async function processHierarchicalRun(opts: {
   const assertManager = opts.jobId ? createResumeGuard(async () =>
     !!(await prisma.runStep.findFirst({ where: managerKey, select: { id: true } })),
   ) : undefined;
+  const budgetStop: DelegationContext["budgetStop"] = { reason: null };
+  const scopeStop = scopeStopEnabled() ? createScopeStopGuard(runId, tenantId, budgetStop) : undefined;
+  const guardTurn = scopeStop ? async () => {
+    await assertManager?.();
+    await scopeStop.check();
+  } : assertManager;
 
   // BRA-P0-04j: önceki denemeden COMPLETED delegasyonlar + maliyet tohumu. İlk koşuda satır
   // yoktur → sayaç 0, eski davranış. Bayraktan bağımsız (yalnız mevcut satırları okur).
@@ -608,13 +700,14 @@ export async function processHierarchicalRun(opts: {
     // Taban max(run.costUsd, tohum): sayaç yalnız artar, run.costUsd hiçbir yazımda düşmez.
     totalCost: { value: startingCost(resume) },
     countedWorkerErrors: new WeakSet(),
-    budgetStop: { reason: null },
+    budgetStop,
     runStop: { status: null },
     companyId: pipeline.companyId,
     managerStepId,
     managerStartedAt: claimedAt,
     continuedManager: !!continued,
-    assertManager,
+    assertManager: guardTurn,
+    scopeStop,
     budgetGate: { tail: Promise.resolve() },
     resume,
   };
@@ -630,6 +723,14 @@ export async function processHierarchicalRun(opts: {
     ...(beforeLocalStart ? { checkpoint: { beforeLocalStart: true } } : {}),
     ...(managerCheckpoint ? { checkpoint: managerCheckpoint as unknown as Prisma.InputJsonValue } : {}),
   });
+  // The stop refused this delivery while the run was paused or cancelled: park, never save a failure to replay. A row
+  // without a checkpoint is a fresh start only if no tool is on record; otherwise a resume is refused, not repeated.
+  const parkRefused = async () => {
+    const fresh = dispatch.kind === "start" && !managerCheckpoint && await prisma.toolCall
+      .findFirst({ where: { runStepId: managerStepId, runStep: ownRunStep(tenantId) }, select: { id: true } })
+      .then((row) => row === null, () => false);
+    await park(fresh);
+  };
   let finalOutput: string;
   try {
     if (dispatch.kind === "failed") throw new Error(dispatch.error);
@@ -645,6 +746,8 @@ export async function processHierarchicalRun(opts: {
         ] : []),
       ].join("\n"),
     }] : undefined;
+    // Before any work of this delivery; the loops repeat it at every turn. A saved final answer costs nothing more.
+    if (dispatch.kind !== "final") await scopeStop?.check();
     finalOutput = dispatch.kind === "final" ? dispatch.answer : await DELEGATION_CTX.run(ctx, async () => {
       const result = await runAgentLoop({
         systemPrompt: [
@@ -697,6 +800,10 @@ export async function processHierarchicalRun(opts: {
       return;
     }
     const outside = await stoppedFromOutside(runId, tenantId);
+    if (outside !== null && scopeStop?.refused()) {
+      await parkRefused();
+      return;
+    }
     const message = err instanceof Error ? err.message : String(err);
     if (!await settle({ kind: "failure", error: message }, outside !== null)) return;
     await prisma.activityLog.create({
@@ -720,6 +827,10 @@ export async function processHierarchicalRun(opts: {
   }
 
   if (await stoppedFromOutside(runId, tenantId) !== null) {
+    if (scopeStop?.refused()) {
+      await parkRefused();
+      return;
+    }
     await settle(ctx.budgetStop.reason !== null
       ? { kind: "failure", error: ctx.budgetStop.reason }
       : { kind: "answer", text: finalOutput }, true);
@@ -747,7 +858,7 @@ export async function processHierarchicalRun(opts: {
         action: "run.hierarchical_failed",
         resource: "run",
         resourceId: runId,
-        details: { error: ctx.budgetStop.reason.slice(0, 500), cause: "job_budget" },
+        details: { error: ctx.budgetStop.reason.slice(0, 500), cause: ctx.budgetStop.cause ?? "job_budget" },
       },
     });
     return;

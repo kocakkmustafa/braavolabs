@@ -61,7 +61,7 @@ The organization authority for connector tools (ENT-01 / ONY-06 `readToolAuthori
 
 Mounted at `/api/v1/skill-install/v1`.
 
-- Returns 404 while the flag is off, or while no approval store is configured.
+- Returns 404 while the flag is off. When it is on, the database store is used without further wiring.
 - Needs authentication. Responses are `private, no-store`. The rate limit is 30 requests per minute per user.
 - Every refusal is the same `409 {"error":"refused"}`.
 
@@ -110,12 +110,20 @@ The reply is `200 {"consumed": true}`.
 
 ### Store
 
-`SkillInstallApprovalStore` is injected:
+`SkillInstallApprovalStore` (`service.ts`):
 
 - `issue(row) → {expiresAt} | null`
 - `consume(row) → boolean`
 
-The durable table and its two definer functions are the pending shared-schema request `ENT-03-schema-request.md`. Until that lands, the route stays 404 in production, and the tests use an in-memory store.
+Production uses `prisma-store.ts` over the table `skill_install_approvals` and its two `SECURITY DEFINER` functions (schema batch 3, migration `20261221200000_skill_install_approvals`):
+
+- `issue_skill_install_approval` rechecks that the actor is the tenant's `OWNER` or `ADMIN`, and takes both dates from one database clock reading. A repeated id or any other refusal is `null`.
+- `consume_skill_install_approval` spends the row once, bound to tenant, user and decision digest. Concurrent spends wait on the row and exactly one returns true. Any refusal is `false`.
+- The runtime role `aicos_app` can read the table under the tenant policy but cannot write it directly. A trigger refuses the write.
+- The tenant is bound from the request context, not from the row, so the functions compare two independent values. A call without a tenant context is refused.
+- `consume` runs in `READ COMMITTED`. A stricter level would turn a concurrent second spend into a serialization error instead of a refusal.
+
+The migration and then `app-role-setup.sql` (which grants `EXECUTE` to `aicos_app`) must have run before the flag is turned on. `SKILL_INSTALL_AUTHORITY` and `SKILL_REGISTRY_PRIVATE_KEY` must also reach the API container: `ENV/compose.prod.yaml` lists its variables one by one and passes neither today. With the flag alone, every request is refused because signing is not configured.
 
 ## What the CLI ENT-03 binding must wire next
 
@@ -132,10 +140,10 @@ These are CLI-side tasks for the next increment; this PR does not change the CLI
 ## Open gaps (not done here)
 
 - **Pinned key:** `skill-registry-key.ts` stays empty. EK3-01 custody is the founder's decision.
-- **Approval table:** the durable table waits for the schema batch writer. The route stays off and unconfigured until then.
+- **Retention:** nothing deletes old approval rows. They go only with their user or tenant.
 - **Review-level findings:** a version that a moderator approved despite `review`-level findings is not "clean", so it cannot be installed through this issuer. Allowing it would need a recorded override, which is not designed here.
 - **Tenant skill policy:** there is no per-tenant skill allow or deny list. Authority is tenant `OWNER` or `ADMIN` only.
 - **Text filter:** the EK3-06 rules also run the micro-app credential and template filters. A skill name or permission containing words such as `secret`, `password` or `token:` has no permission source and is refused (fail closed). The CLI's identifier rules differ slightly; a permission the CLI rejects makes it refuse before it spends the approval.
 - **Body size:** the API's JSON limit is 1 MB and `/consume` carries the signed revocation list, so past roughly 2,500 long revocation entries consume refuses (fail closed). The fix then is to bind the entries by digest in the store row.
-- **Audit:** `activity_log` rows for issue and consume are written by the two database definers in the schema request, in the same statement as the write. The in-memory test store writes none.
+- **Audit:** `activity_log` rows for issue and consume are written by the two database functions, in the same transaction as the write. The in-memory test store writes none.
 - **Activation:** turning the flag on and real organization data are founder steps.

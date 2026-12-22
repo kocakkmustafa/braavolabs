@@ -26,6 +26,8 @@ import { assertReasoningEffortSupported, type ReasoningEffort } from "./reasonin
 import type { MessageParam, Tool } from "@anthropic-ai/sdk/resources/messages";
 import { logger } from "../lib/logger";
 import { encryptForTenant, decryptForTenant } from "../lib/encryption";
+import { bindSdkRequest } from "../lib/egress-guard";
+import { isEgressRuleDenial } from "../lib/egress-rules";
 import { safeExternalFetch, SsrfError } from "../lib/ssrf";
 import { env } from "../config/env";
 
@@ -662,6 +664,15 @@ function normalizeAnthropicStopReason(reason: string | null): ChatStopReason {
 
 // ─── Anthropic implementation ─────────────────────────────
 
+/** The SDK has its own HTTP stack; this is its hook before each attempt, with the final URL. */
+class EgressBoundAnthropic extends Anthropic {
+  protected override async prepareRequest(
+    ...[request, { url }]: Parameters<Anthropic["prepareRequest"]>
+  ): Promise<void> {
+    bindSdkRequest(url, request);
+  }
+}
+
 async function callAnthropic(
   config: AIClientConfig,
   systemPrompt: string,
@@ -672,7 +683,7 @@ async function callAnthropic(
   onWire?: () => void,
 ): Promise<ChatCompletionResult> {
   // On a resumed step the outer loop checks ownership between attempts.
-  const client = new Anthropic({ apiKey: clientApiKey(config), ...(guarded ? { maxRetries: 0 } : {}) });
+  const client = new EgressBoundAnthropic({ apiKey: clientApiKey(config), ...(guarded ? { maxRetries: 0 } : {}) });
   let response: Awaited<ReturnType<typeof client.messages.create>>;
   try {
     onWire?.();
@@ -684,6 +695,9 @@ async function callAnthropic(
       ...(tools?.length ? { tools: toAnthropicTools(tools) } : {}),
     });
   } catch (err) {
+    if (isEgressRuleDenial(err)) {
+      throw new Error("Refusing to call ANTHROPIC: destination policy rejected the request.");
+    }
     throw new ProviderHttpError("ANTHROPIC", config.model, providerStatus(err));
   }
 

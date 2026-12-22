@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { nonExecutableRun } from "../run/anchor-run";
 import type { AuthorityTransaction } from "../../lib/device-credential-store";
 import { currentTenantId } from "../../lib/tenant-context";
 import { createRedisRegistryStore, type RegistryRedis } from "../relay/registry-store";
@@ -109,7 +110,7 @@ export async function superviseComputerLoop(transaction: AuthorityTransaction, d
         const original = Object.freeze({ ...proposal.original });
         const preview = computerAction(original.tenantId, original.runId, proposal.preview).input as Ticket["step"];
         if (
-          original.runId.startsWith("pr16_") ||
+          nonExecutableRun(original.runId) ||
           original.tenantId !== target.tenantId ||
           original.recipientUserId !== target.userId ||
           original.relaySessionId !== target.relaySessionId ||

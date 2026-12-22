@@ -96,12 +96,15 @@ export async function recordFailurePause(tx: Prisma.TransactionClient,
 
 // One lock order for the first policy, edits and tick admission. Include the
 // company row so archive or tenant transfer cannot race a new scheduled run.
+// NO KEY UPDATE: still exclusive among lock holders, edits and deletes, but a run
+// insert's foreign-key check passes. With FOR UPDATE a manual start (quota row,
+// then run insert) and a tick (this lock, then quota row) could deadlock.
 export async function lockSchedule(tx: Prisma.TransactionClient,
   { tenantId, companyId, pipelineId }: { tenantId: string; companyId: string; pipelineId: string }) {
   const rows = await tx.$queryRaw<Array<{ id: string }>>`
     SELECT p.id FROM pipelines p JOIN companies c ON c.id = p.company_id
     WHERE p.id = ${pipelineId} AND p.company_id = ${companyId} AND c.tenant_id = ${tenantId}
-    FOR UPDATE OF p FOR SHARE OF c`;
+    FOR NO KEY UPDATE OF p FOR SHARE OF c`;
   if (!rows.length) throw new AppError(404, "Pipeline not found");
 }
 

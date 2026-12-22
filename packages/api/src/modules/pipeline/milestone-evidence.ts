@@ -18,7 +18,13 @@
  * MILESTONE_EVIDENCE_GATE (default OFF, only the literal "true", read at call
  * time). OFF: nothing is read and behaviour is unchanged. The gate sits in
  * `executeStep`, which every path (sequential and parallel runner, /resume,
- * /continue, retry, /steps/:id/rerun) passes. Hierarchical runs do not use it.
+ * /continue, retry, /steps/:id/rerun) passes. The runner pins the plan before the
+ * first step (pinMilestonePlan). A hierarchical manager delegates freely: no
+ * delegation is bound to a plan step, so evidence cannot be enforced there and
+ * hierarchicalMilestoneRefusal refuses such a run (like the step approval gate).
+ * Limits: a milestone removed BEFORE the flag was turned on leaves no trace, so let
+ * active runs finish before enabling it; a redelivered run whose steps are all
+ * done but which was never finalized is refused too when its plan changed.
  */
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -101,7 +107,8 @@ export interface MilestoneGateInput {
 export interface MilestoneGateDeps {
   latestRow: (runId: string, stepIndex: number, tenantId: string) => Promise<MilestoneRow | null>;
   /**
-   * Returns the plan hash pinned for this run (the earliest pin). With `candidate` and no pin yet, pins it first.
+   * Returns the plan hash pinned for this run. With `candidate` and no pin yet, pins it first (one winner), or
+   * returns LATE_PIN when the run already has steps: what those ran under is unknown.
    * Pins live in activity_log (append-only, server-written); no schema change.
    * The pipeline row is editable while a run lives; the pin keeps a removed or moved milestone from opening a stage.
    */
@@ -130,19 +137,36 @@ async function latestRunStep(runId: string, stepIndex: number, tenantId: string)
 
 const PIN_ACTION = "run.milestone_plan_pinned";
 
+/** pinnedPlan's answer for a run that started work before its plan was pinned; never equal to a hash. */
+export const LATE_PIN = "late-pin";
+
+/** One fixed row id per run: the primary key lets exactly one concurrent first pin win. */
+export function milestonePinId(tenantId: string, runId: string): string {
+  return `mpin_${createHash("sha256").update(JSON.stringify(["milestone-plan-pin-v1", tenantId, runId])).digest("hex")}`;
+}
+
 async function pinnedRunPlan(runId: string, tenantId: string, candidate: string | null): Promise<string | null> {
+  // ReadCommitted: after waiting on another first pin, the re-read must see the winner's row.
   return tenantTx(async (tx) => {
     const where = { tenantId, resource: "run", resourceId: runId, action: PIN_ACTION };
     const read = async () => {
-      const row = await tx.activityLog.findFirst({ where, orderBy: [{ createdAt: "asc" }, { id: "asc" }], select: { details: true } });
-      const hash = (row?.details as { planSha256?: unknown } | null)?.planSha256;
-      return row ? (typeof hash === "string" ? hash : "unreadable") : null;
+      const rows = await tx.activityLog.findMany({ where, select: { details: true } });
+      if (!rows.length) return null;
+      const hashes = new Set(rows.map((r) => (r.details as { planSha256?: unknown } | null)?.planSha256));
+      const [hash] = hashes;
+      return hashes.size === 1 && typeof hash === "string" ? hash : "unreadable";
     };
     const pinned = await read();
     if (pinned !== null || candidate === null) return pinned;
-    await tx.activityLog.create({ data: { ...where, actor: "system", details: { planSha256: candidate } } });
-    return read();
-  });
+    const started = await tx.runStep.findFirst({ where: { runId, run: { pipeline: { company: { tenantId } } } }, select: { id: true } });
+    // Re-read first: a sibling step may have pinned and opened its row since the read above.
+    if (started) return (await read()) ?? LATE_PIN;
+    await tx.activityLog.createMany({
+      data: [{ ...where, id: milestonePinId(tenantId, runId), actor: "system", details: { planSha256: candidate } }],
+      skipDuplicates: true,
+    });
+    return (await read()) ?? "unreadable";
+  }, { isolationLevel: "ReadCommitted" });
 }
 
 /** Hash of the whole stored plan in runner order: any edit while the run lives changes it. */
@@ -193,33 +217,92 @@ export async function readMilestoneEvidence(
   }
 }
 
+const deny = (message: string): MilestoneGateResult => ({ proceed: false, message });
+
+/** Stored definitions in runner order (a missing `order` falls back to the array index). */
+function inRunnerOrder(steps: unknown[]) {
+  return (steps as Array<Record<string, unknown> | null>)
+    .map((s, idx) => ({ def: s, order: typeof s?.order === "number" ? s.order : idx }))
+    .sort((a, b) => a.order - b.order);
+}
+
+/**
+ * Compares this plan with the run's pin; with `pin`, pins it first. A plan without milestones is never pinned; once
+ * pinned, a removal still compares. Throws when the pin cannot be read.
+ */
+async function checkPlanPin(
+  runId: string,
+  tenantId: string,
+  stored: ReturnType<typeof inRunnerOrder>,
+  deps: Pick<MilestoneGateDeps, "pinnedPlan">,
+  pin: boolean,
+): Promise<MilestoneGateResult> {
+  const plan = milestonePlanSha256(stored.map((s) => s.def ?? null));
+  const hasMilestone = stored.some((s) => isMilestoneStep(s.def?.config));
+  const pinned = await deps.pinnedPlan(runId, tenantId, pin && hasMilestone ? plan : null);
+  if (pinned === LATE_PIN || (pinned === null && hasMilestone)) {
+    return deny("This run started before its milestones were recorded; later stages stay closed. Start a new run instead.");
+  }
+  if (pinned !== null && pinned !== plan) {
+    return deny("This pipeline changed while the run was in progress; later stages stay closed. Start a new run instead.");
+  }
+  return { proceed: true };
+}
+
+/**
+ * Run start: pins the plan the runner is about to execute, before any step. OFF: reads and writes nothing.
+ * Throws when the pin cannot be read: no step ran yet, so the caller lets the queue retry the job.
+ */
+export async function pinMilestonePlan(
+  input: { runId: string; tenantId: string; steps: unknown },
+  deps: Pick<MilestoneGateDeps, "pinnedPlan"> = defaultMilestoneDeps,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<MilestoneGateResult> {
+  if (!isMilestoneEvidenceGateEnabled(env)) return { proceed: true };
+  if (!Array.isArray(input.steps)) return deny("Milestone check could not read this pipeline; nothing was run.");
+  return checkPlanPin(input.runId, input.tenantId, inRunnerOrder(input.steps), deps, true);
+}
+
+/**
+ * Why a hierarchical run must not (go on to) delegate, or null. Refused when its plan carries a milestone, and when the
+ * run holds a pin: only a sequential plan with milestones is ever pinned, so the pipeline was switched mid-run.
+ * Throws when the pin cannot be read (run start: the queue retries; before a delegation: the caller refuses).
+ */
+export async function hierarchicalMilestoneRefusal(
+  input: { runId: string; tenantId: string; steps: unknown },
+  deps: Pick<MilestoneGateDeps, "pinnedPlan"> = defaultMilestoneDeps,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<string | null> {
+  if (!isMilestoneEvidenceGateEnabled(env)) return null;
+  const steps = input.steps ?? [];
+  if (!Array.isArray(steps)) return "Milestone check could not read this pipeline; run refused.";
+  if (steps.some((s) => isMilestoneStep((s as { config?: unknown } | null)?.config))) {
+    return "Milestone evidence cannot be enforced in hierarchical pipelines; run refused.";
+  }
+  if ((await deps.pinnedPlan(input.runId, input.tenantId, null)) === null) return null;
+  return "This pipeline changed while the run was in progress; run refused. Start a new run instead.";
+}
+
 export async function requireMilestoneEvidence(
   input: MilestoneGateInput,
   deps: MilestoneGateDeps = defaultMilestoneDeps,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<MilestoneGateResult> {
   if (!isMilestoneEvidenceGateEnabled(env)) return { proceed: true };
-  const deny = (message: string): MilestoneGateResult => ({ proceed: false, message });
   if (!Array.isArray(input.steps)) return deny("Milestone check could not read this pipeline; nothing was run.");
-  const stored = (input.steps as Array<Record<string, unknown> | null>)
-    .map((s, idx) => ({ def: s, order: typeof s?.order === "number" ? s.order : idx }))
-    .sort((a, b) => a.order - b.order);
+  const stored = inRunnerOrder(input.steps);
   const sorted = stored.map(({ def, order }) => ({ name: def?.name, config: def?.config, order }));
   const current = sorted[input.stepIndex];
   // The stored definition decides; a caller's step that does not sit at this position is refused.
   if (!current || current.name !== input.stepName) {
     return deny("Milestone check could not place this step in its pipeline; nothing was run.");
   }
+  // The runner pinned the whole plan at run start; any edit since (a milestone removed, moved or swapped for another step
+  // at the same position) closes the later stages, so evidence can never attach to another step.
+  // Compare only: this re-read plan may not be the one the runner is executing, so a step never creates the pin.
   try {
-    // Pin the whole plan on this run's first gated check; afterwards any edit (a milestone removed, moved or swapped
-    // for another step at the same position) closes the later stages, so evidence can never attach to another step.
-    const plan = milestonePlanSha256(stored.map((s) => s.def ?? null));
-    // A plan without milestones is not pinned (no row, no edit refusal); once pinned, a later removal still compares.
-    const hasMilestone = sorted.some((s) => isMilestoneStep(s.config));
-    const pinned = await deps.pinnedPlan(input.runId, input.tenantId, hasMilestone ? plan : null);
-    if (pinned !== null && pinned !== plan) {
-      return deny("This pipeline changed while the run was in progress; later stages stay closed. Start a new run instead.");
-    }
+    const pin = await checkPlanPin(input.runId, input.tenantId, stored, deps, false);
+    if (!pin.proceed) return pin;
   } catch {
     return deny("Milestone check could not read this run's plan; nothing was run.");
   }

@@ -30,7 +30,8 @@ the exact JSON array built by `statement.*` in `executor-contract.ts`:
 `["braavo.executor", 1, "ES256", <op>, tenantId, userId, ...]`. No whitespace,
 lowercase UUIDs (uppercase is rejected, not normalised), `issuedAtMs` at most
 30 s old and 5 s ahead. Replay is also closed in the database (enroll by
-computer, claim by attempt, report by sequence, settle by effect).
+computer, claim by attempt, report by sequence, settle by effect). `fetch`
+(MOB-04 c) is a read and is fresh only, not once-only.
 
 | op | Signed fields after tenant, user |
 |---|---|
@@ -38,6 +39,10 @@ computer, claim by attempt, report by sequence, settle by effect).
 | `claim` | computerId, keyId, connectionId, runId, stepId, attempt (ISO 8601 ms), sessionId, revision, issuedAtMs |
 | `report` | computerId, keyId, connectionId, assignmentId, sequence, event (`running` or `end`), issuedAtMs |
 | `settle` | computerId, keyId, connectionId, assignmentId, effectId, effectHash, outcome, resultHash, issuedAtMs |
+| `fetch` | computerId, keyId, connectionId, assignmentId, issuedAtMs |
+
+Example `fetch` signing input (one line, numbers unquoted):
+`["braavo.executor",1,"ES256","fetch","<tenantId>","<userId>","<computerId>","<keyId>","<connectionId>","<assignmentId>",1766361600000]`.
 
 ## HTTP transport
 
@@ -55,7 +60,9 @@ per minute per user, shared by all of that user's computers.
 | `GET /offers[?runId=]` | none | `200 {offers:[{runId, stepId, attempt, sessionId, revision}]}`: the owner's running steps configured for a computer and not yet claimed, every value from server state |
 | `POST /claims` | `{runId, stepId, computerId, keyId, connectionId, issuedAtMs, signature}` | `201 {assignmentId}`. The verified binding is the server's current offer for that step; sign exactly the offer you read |
 | `POST /reports` | signed `report` body | `200 {ok:true}`. Sequence 1 acknowledges; then heartbeat `running` with sequence+1 about every 5 s. The lease is 15 s; a lapsed lease is never renewed and the attempt cannot be claimed again |
-| `GET /assignments/:id/effect?computerId=[&connectionId=]` | none | `204` until the server dispatched; then `200` work (below) while the effect is unknown and the assignment live. With `EXECUTION_GRANTS` on (MOB-04 b) `connectionId` (the one the claim signed) is required and the reply stays `204` until the owner's phone-approved execution grant for this effect is consumed once for this computer and connection; the work then carries `grant:{approvalId, startBy}` |
+| `GET /assignments/:id/effect?computerId=` (`EXECUTION_GRANTS` off) | none | `204` until the server dispatched; then `200` work (below) while the effect is unknown and the assignment live |
+| `GET /assignments/:id/effect?computerId=&keyId=&connectionId=&issuedAtMs=&signature=` (`EXECUTION_GRANTS` on, MOB-04 b, c) | the signed `fetch` statement as query values (`issuedAtMs` a decimal string without leading zeros), exactly these five and no other parameter (anything else answers `204`) | As above, but only with a fresh `fetch` signature by the enrolled key of `computerId` for the `connectionId` the claim signed and this assignment; a bare, forged, stale or other connection's request gets `204` and consumes nothing. The reply stays `204` until the owner's phone-approved execution grant for this effect is consumed once for this computer and connection; the work then carries `grant:{approvalId, startBy, startWithinMs}`. A query without a valid lowercase `computerId` is 409 |
+| `POST /assignments/:id/grant` (MOB-04 c) | header `X-Braavo-Pairing-Handle` of the owner pairing session (side `owner`); body exactly `{relaySessionId, surface:"desktop"\|"cli", requestId, deviceId, keyId, challengeHash}` | `201 {approvalId, effectId, phone:{deviceId, keyId}}`: the run.executor.effect.v1 grant for this assignment's dispatched unknown effect was sent to the owner session's one verified phone. The handle is read only over HTTPS, with no query string in the URL and exactly one `Authorization: Bearer` header (`device-pairing/handle.ts`); otherwise the answer is a plain 409. The grant's approval anchor run is never executable (no resume, retry or redelivery). 404 while the executor contract is off and 401 without the access token, as every route; 409 for the execution grant flags off, no pairing executor, a missing or phone-side handle, a phone that does not match, zero or two phones, no dispatched unknown effect, a live grant already sent for this assignment, a used `requestId`, an inactive relay host or any other refusal |
 | `POST /settlements` | signed `settle` body | `200` settlement readback |
 | `GET /effects/:effectId` | none | `200` readback, `404` |
 | `POST /effects/:effectId/abandon` | `{effectHash}` | `200 {status:"abandoned", ...}` |
@@ -64,12 +71,32 @@ per minute per user, shared by all of that user's computers.
 Work (`GET .../effect`):
 `{status:"unknown", effectId, effectHash, assignmentId, computerId, runId, stepId, attempt, sessionId, dispatchedAt, step:{stepIndex, name, input}, proof?, grant?}`.
 
-With `EXECUTION_GRANTS` on (MOB-04 b, `execution-gate.ts`): do not begin the
-effect at or after `grant.startBy`; a repeated read by the same connection after
-a lost reply gets the same work under the already consumed grant (never a
-second consumption). `POST /settlements` is refused unless such a consumed
-grant binds exactly that effect (id, hash, assignment, computer, attempt), and
-the worker treats a settled result without one as unknown, never success.
+With `EXECUTION_GRANTS` on (MOB-04 b, c, `execution-gate.ts`):
+
+- `grant.startWithinMs` is the binding limit: `startBy` minus the database
+  clock when the reply was built (always > 0). The computer must not begin
+  the effect at or after (the moment it sent the request + `startWithinMs`),
+  measured on its own monotonic clock, so its wall-clock skew does not
+  matter. `grant.startBy` is the same limit as an ISO 8601 instant of the
+  **database** clock, for logs and display only; never compare it with the
+  computer's wall clock. Too late: do nothing and do not settle; the effect
+  stays unknown.
+- A repeated read by the same connection after a lost reply (with a new
+  `fetch` signature) gets the same work under the already consumed grant
+  (never a second consumption), never later than one lease length (15 s)
+  after the consumption.
+- `POST /settlements` is refused unless such a consumed grant binds exactly
+  that effect (id, hash, assignment, computer, attempt), and the worker
+  treats a settled result without one as unknown, never success.
+- The grant is asked for by the owner's host with `POST /assignments/:id/grant`
+  once the effect read keeps answering `204`. The server creates the grant's
+  approval anchor run (`pex_<uuid>`, `WAITING_APPROVAL`, deadline 5 min,
+  same company and pipeline as the executing run) and closes it
+  (`CANCELLED`) when the grant is consumed, refused, rejected or revoked, or
+  at the owner's next ask after its deadline passed.
+- The separate run-worker process (`worker.ts`) configures the same
+  `aicos_pairing` executor as the API (`PAIRING_DATABASE_URL`) and refuses to
+  start without it, so a settled result can be bound there too.
 
 Readback: `{status:"settled", outcome:"succeeded"|"failed", resultHash, settledAt, ...}`,
 `{status:"unknown", ...}` or `{status:"abandoned", settledAt, ...}`. Only
@@ -88,7 +115,12 @@ never a failure report and never permission to retry the same effect.
    `end`) only after settling.
 5. Poll the effect. Execute only the received `step` snapshot, at most once
    per `effectId` (persist the settled ids locally). Do not recompute
-   `effectHash`; treat it as an opaque id to sign.
+   `effectHash`; treat it as an opaque id to sign. With `EXECUTION_GRANTS`
+   on, sign a fresh `fetch` statement for every poll; while it answers `204`
+   after the dispatch, the owner's host asks once for the phone grant
+   (`POST /assignments/:id/grant`, owner pairing handle, a new random
+   `requestId` per ask) and keeps polling; then honour `grant.startBy` and
+   `grant.startWithinMs` as above.
 6. Settle with the signed `settle` statement over the server `effectHash`.
    A timeout or transport error is resolved by reading back, never by
    executing again. A resent settlement is safe (once-only).
@@ -209,7 +241,7 @@ happened: abandoning accepts that, and the step may be dispatched again.
 | `dispatchEffect(actor, assignmentId)` (server only) | `execution_effects.assignment_id` unique, none while the step has an unsettled effect |
 | `settleEffect(actor, body)` | `settled_at IS NULL` CAS |
 | `abandonEffect(actor, effectId, body)` | `settled_at IS NULL` CAS |
-| `readSettlement`, `readDispatch`, `readAssignedWork` | read only |
+| `readSettlement`, `readDispatch`, `readAssignedWork`, `verifyFetch` (MOB-04 c) | read only |
 
 The exact effect hash is
 `sha256(JSON[ "braavo.execution-effect", 1, tenant, user, run, step, attempt, session, revision, stepIndex, name, sha256(canonical(input)) ])`
@@ -229,7 +261,16 @@ grant, MOB-05, OTO-06, EK2-04, BIL-02) bind their own grant to `effectId` and
 ## Open
 
 - Desktop and CLI daemon clients (not built here); BIL-02 verifier and its
-  caller; MOB-02 executor-bound grant.
+  caller. The MOB-02 executor-bound grant, its consumption and its
+  production caller are built (MOB-02 b, MOB-04 b, c; `EXECUTION_GRANTS` OFF).
+- `fetch` is fresh only (30 s), not once-only: a replay inside that window by
+  a holder of the owner's access token reads the same work for the same
+  connection; it cannot report or settle without the key.
+- Approval anchor runs (`pex_`) whose grant is never consumed and whose
+  owner never asks again stay `WAITING_APPROVAL` after their 5 min deadline
+  (they hold that pipeline's scheduled ticks) until a sweeper closes them;
+  none exists yet. They also appear in run lists like the `pr16_` review
+  anchors.
 - Platform dispatch key custody and the pinned public key in release builds
   (operator / founder step; no key exists).
 - Enrollment authority is the owner session plus key possession; an

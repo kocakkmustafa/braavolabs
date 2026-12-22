@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { enrollmentInput } from "../../device-pairing/contract";
 import {
-  abandonedResultHash, abandonSchema, canonical, claimSchema, computerIdFor, effectHash, enrollSchema, fresh, freshness,
+  abandonedResultHash, abandonSchema, canonical, claimSchema, computerIdFor, effectHash, enrollSchema, fetchSchema, fresh, freshness,
   settleSchema, statement, verifyStatement,
 } from "../executor-contract";
 
@@ -87,6 +87,23 @@ describe("executor contract v1", () => {
       { ...settle, resultHash: "0".repeat(64) }, { ...settle, assignmentId: randomUUID() }]) {
       expect(await verifyStatement(k.publicKey, settled, statement.settle(actor, changed))).toBe(false);
     }
+    // MOB-04 c: the fetch proof is its own operation, bound to the assignment and connection.
+    const fetchBody = { ...identity, assignmentId, issuedAtMs };
+    const fetched = await k.sign(statement.fetch(actor, fetchBody));
+    expect(statement.fetch(actor, fetchBody)).toBe(JSON.stringify(["braavo.executor", 1, "ES256", "fetch",
+      actor.tenantId, actor.userId, identity.computerId, identity.keyId, identity.connectionId, assignmentId, issuedAtMs]));
+    expect(await verifyStatement(k.publicKey, fetched, statement.fetch(actor, fetchBody))).toBe(true);
+    for (const changed of [{ ...fetchBody, assignmentId: randomUUID() }, { ...fetchBody, connectionId: randomUUID() },
+      { ...fetchBody, computerId: randomUUID() }, { ...fetchBody, keyId: "k2" }, { ...fetchBody, issuedAtMs: issuedAtMs + 1 }])
+      expect(await verifyStatement(k.publicKey, fetched, statement.fetch(actor, changed))).toBe(false);
+    expect(await verifyStatement(k.publicKey, claim, statement.fetch(actor, fetchBody))).toBe(false);
+    expect(await verifyStatement(k.publicKey, fetched, report)).toBe(false);
+    // Query values: issuedAtMs is a decimal string; nothing else is accepted.
+    const q = { ...identity, issuedAtMs: String(issuedAtMs), signature: fetched };
+    expect(fetchSchema.parse(q).issuedAtMs).toBe(issuedAtMs);
+    for (const bad of [{ ...q, issuedAtMs: "01" }, { ...q, issuedAtMs: "1e3" }, { ...q, issuedAtMs: issuedAtMs },
+      { ...q, assignmentId }, { ...q, connectionId: undefined }, { ...q, computerId: identity.computerId.toUpperCase() }])
+      expect(fetchSchema.safeParse(bad).success).toBe(false);
   });
 
   it("rejects malformed keys, signatures and bodies without throwing", async () => {

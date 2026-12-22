@@ -18,6 +18,7 @@
  * Tek çekirdek nokta: `executeStep` (sıralı + paralel runner, /resume ve /continue
  * ile yeniden kuyruğa alma, retry, /steps/:id/rerun hepsi buradan geçer).
  */
+import { nonExecutableRun } from "../run/anchor-run";
 import { createHash } from "node:crypto";
 import { prisma } from "../../lib/db";
 import { logger } from "../../lib/logger";
@@ -32,6 +33,7 @@ import {
   type ExactAction,
 } from "../approval/exact-action";
 import { grantClock } from "../approval/grant-clock";
+import { isOrderedReviewGateEnabled, passOrderedReview, reviewedPlanUnchanged } from "./ordered-review-gate";
 
 /** Yalnız literal "true" kapıyı açar. */
 export function isStepApprovalGateEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -120,10 +122,15 @@ export function buildStepAction(i: StepGateInput): ExactAction {
  */
 export async function requireStepApproval(input: StepGateInput): Promise<StepGateResult> {
   if (input.config && typeof input.config === "object" && "orderedApprovers" in input.config) {
+    // EKP-08 c: only the named reviewers' own signatures can pass this step (ORDERED_REVIEW_GATE, default OFF).
+    if (isOrderedReviewGateEnabled() && !input.runId.startsWith("pr16_")) return passOrderedReview(input);
     return { proceed: false, reason: "gate_unavailable", message: "Ordered review cannot authorize execution" };
   }
-  if (input.runId.startsWith("pr16_")) {
+  if (nonExecutableRun(input.runId)) {
     return { proceed: false, reason: "gate_unavailable", message: "Paired review cannot execute a step" };
+  }
+  if (isOrderedReviewGateEnabled() && !(await reviewedPlanUnchanged(input))) {
+    return { proceed: false, reason: "gate_unavailable", message: "The plan changed after an ordered review was issued; start a new run" };
   }
   if (!isStepApprovalGateEnabled() || !stepRequiresApproval(input.config)) {
     return { proceed: true, gated: false };

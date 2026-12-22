@@ -8,6 +8,7 @@ import {
   reportAssignment, revokeExecutor, settleEffect,
 } from "./executor-dispatch";
 import { releaseAssignedWork } from "./execution-gate";
+import { requestEffectGrant } from "./execution-grant-request";
 import { computerOffers } from "./executor-worker";
 import { readStalls, stallEventsEnabled } from "./executor-stall";
 
@@ -72,16 +73,25 @@ export function executorRouter() {
     ? res.json({ ok: true }) : refused(res))));
 
   // The dispatched effect for the assigned computer, once the server has
-  // dispatched it. 204 until then. With EXECUTION_GRANTS on (MOB-04 b) also
-  // 204 until the owner's phone-approved grant for this effect is consumed
-  // once for this computer and `connectionId`; the work then carries
-  // `grant.startBy`.
+  // dispatched it. 204 until then. With EXECUTION_GRANTS on (MOB-04 b, c) the
+  // query is the signed `fetch` proof (computerId, keyId, connectionId,
+  // issuedAtMs, signature) and the reply stays 204 until the owner's
+  // phone-approved grant for this effect is consumed once for this computer
+  // and connection; the work then carries `grant.startBy` and
+  // `grant.startWithinMs`.
   r.get("/assignments/:assignmentId/effect", wrap(async (req, res) => {
-    const computerId = String(req.query.computerId ?? "");
-    if (!uuidSchema.safeParse(computerId).success) return refused(res);
-    const work = await releaseAssignedWork(actorOf(req), String(req.params.assignmentId), computerId,
-      String(req.query.connectionId ?? ""));
+    const query = req.query as Record<string, unknown>;
+    if (!uuidSchema.safeParse(query.computerId).success) return refused(res);
+    const work = await releaseAssignedWork(actorOf(req), String(req.params.assignmentId), query);
     return work ? res.json(work) : res.sendStatus(204);
+  }));
+
+  // MOB-04 c: the owner's live desktop or CLI host asks for the phone
+  // execution grant of this assignment's dispatched effect (owner pairing
+  // handle required). 201 once sent to the owner's one verified phone.
+  r.post("/assignments/:assignmentId/grant", wrap(async (req, res) => {
+    const out = await requestEffectGrant(req, String(req.params.assignmentId));
+    return out ? res.status(201).json(out) : refused(res);
   }));
 
   r.post("/settlements", wrap(async (req, res) => {

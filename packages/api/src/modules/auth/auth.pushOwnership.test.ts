@@ -19,7 +19,7 @@ vi.mock("../../lib/logger", () => ({ logger: { warn } }));
 vi.mock("../../integrations/email-templates", () => ({ sendWelcomeEmail: vi.fn(), sendPasswordResetEmail: vi.fn(), sendVerifyEmail: vi.fn() }));
 vi.mock("bcryptjs", () => ({ default: { hashSync: () => "synthetic-dummy-hash" } }));
 vi.mock("./password-hash", () => ({ comparePassword, hashPassword: vi.fn() }));
-vi.mock("google-auth-library", () => ({ OAuth2Client: class {} }));
+vi.mock("google-auth-library", () => ({ OAuth2Client: class { transporter = { interceptors: { request: { add: () => undefined } } }; } }));
 vi.mock("jose", () => ({ createRemoteJWKSet: vi.fn(), jwtVerify: vi.fn() }));
 
 import { issueTokenPair, login, refreshTokens } from "./auth.service";

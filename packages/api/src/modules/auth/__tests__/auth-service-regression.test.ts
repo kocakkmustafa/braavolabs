@@ -53,6 +53,7 @@ vi.mock("../password-hash", () => ({
   comparePassword: vi.fn(),
 }));
 vi.mock("google-auth-library", () => ({ OAuth2Client: class {
+  transporter = { interceptors: { request: { add: () => undefined } } };
   constructor(...args: unknown[]) { googleConstructor(...args); }
   getToken(...args: unknown[]) { return googleGetToken(...args); }
   verifyIdToken(...args: unknown[]) { return googleVerify(...args); }

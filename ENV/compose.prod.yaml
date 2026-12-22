@@ -213,6 +213,8 @@ services:
       PAIRED_APPROVAL_OUTBOX: ${PAIRED_APPROVAL_OUTBOX:-false}
       AUTH_COOKIE_MODE: ${AUTH_COOKIE_MODE:-false}
       JOB_STATE_DUAL_WRITE: ${JOB_STATE_DUAL_WRITE:-false}
+      # EKP-08 ordered step reviews; needs JOB_STATE_DUAL_WRITE. Same value on api and worker.
+      ORDERED_REVIEW_GATE: ${ORDERED_REVIEW_GATE:-false}
       RLS_BIND_SYSTEM_SCOPE: ${RLS_BIND_SYSTEM_SCOPE:-false}
       # OTO-09 trigger origin gate and ENT-07 per-source intake authority (SOURCE_INTAKE_AUTH
       # acts only with the gate on). Only the API serves /hooks; the worker does not read them.
@@ -411,6 +413,8 @@ services:
       EXACT_ACTION_APPROVAL: ${EXACT_ACTION_APPROVAL:-false}
       STEP_APPROVAL_GATE: ${STEP_APPROVAL_GATE:-false}
       JOB_STATE_DUAL_WRITE: ${JOB_STATE_DUAL_WRITE:-false}
+      # EKP-08 ordered step reviews; needs JOB_STATE_DUAL_WRITE. Same value on api and worker.
+      ORDERED_REVIEW_GATE: ${ORDERED_REVIEW_GATE:-false}
       # Worker sizing. The drain wait plus the 5 s force-exit margin in
       # runStandaloneWorker must end before stop_grace_period below.
       RUN_WORKER_CONCURRENCY: ${RUN_WORKER_CONCURRENCY:-1}
