@@ -1,6 +1,7 @@
 /** OTO-09 b — the replay marker against a real Redis (the atomic compare runs as a script there). */
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import crypto from "crypto";
+import net from "net";
 import { Redis } from "ioredis";
 import { NATIVE_REPLAY_TTL_S } from "../provider-signature";
 import { PROCESSING_TTL_S, ReplayMarker } from "../replay-marker";
@@ -58,6 +59,48 @@ const url = process.env.TEST_REDIS_URL;
     await m.starting();
     await m.drop();
     expect(await redis.exists(key)).toBe(0);
+  });
+
+  it("OTO-09 c: a claim whose reply was lost, so that ioredis sends the SET again, is still our own", async () => {
+    // A proxy that cuts the connection instead of passing on the first reply to the claim.
+    const target = new URL(url!);
+    let cuts = 0;
+    let sets = 0;
+    const proxy = net.createServer((client) => {
+      const server = net.connect(Number(target.port || 6379), target.hostname);
+      let cut = false;
+      client.on("data", (data) => {
+        if (data.includes("processing:")) { sets++; cut = cuts === 0; }
+        server.write(data);
+      });
+      server.on("data", (data) => {
+        if (cut) { cuts++; client.destroy(); server.destroy(); } else client.write(data);
+      });
+      client.on("error", () => undefined).on("close", () => server.destroy());
+      server.on("error", () => undefined).on("close", () => client.destroy());
+    });
+    await new Promise<void>((ok) => { proxy.listen(0, "127.0.0.1", ok); });
+    // The options of lib/redis.ts
+    const lossy = new Redis({
+      host: "127.0.0.1", port: (proxy.address() as net.AddressInfo).port, maxRetriesPerRequest: null, enableReadyCheck: false,
+      ...(target.username ? { username: decodeURIComponent(target.username) } : {}),
+      ...(target.password ? { password: decodeURIComponent(target.password) } : {}),
+    });
+    lossy.on("error", () => undefined);
+    try {
+      const m = await ReplayMarker.claim(lossy, key);
+      expect([cuts, sets]).toEqual([1, 2]);
+      expect(m).toBeInstanceOf(ReplayMarker);
+      expect(await ReplayMarker.claim(redis, key)).toBe("busy"); // another copy still is
+      await (m as ReplayMarker).starting(); // the script accepts the token of the re-sent claim
+      expect(await redis.get(key)).toMatch(/^starting:/);
+      await (m as ReplayMarker).drop();
+      expect(await redis.exists(key)).toBe(0);
+    } finally {
+      lossy.disconnect();
+      await new Promise((ok) => { proxy.close(ok); });
+      await redis.del(key);
+    }
   });
 
   it("a handler whose marker lapsed cannot start, and does not touch the next copy's marker", async () => {
