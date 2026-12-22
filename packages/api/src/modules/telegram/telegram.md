@@ -59,11 +59,11 @@ bot, and every well-formed command costs one short lookup.
 
 - No route creates a link. A link is bound to one phone session, which lives five
   minutes, so a usable channel also needs a decision on how long a link lasts.
-- `telegram_links` has no system-scope read policy. Under `aicos_app` the webhook
-  finds no tenant and drops every message. As the table owner the lookup works, but the
-  pairing executor refuses that role, so no production setup runs the whole flow yet.
-- `aicos_pairing` has no grant on the Telegram tables, so no single production role
-  can run a whole `telegramGate` decision.
+- The system-scope lookup of `telegram_links` (`telegram_lookup`) comes with migration
+  `20261222100400`; before it the webhook drops every message under `aicos_app`.
+- `telegramGate` needs `packages/db/scripts/telegram-gate-grants.sql`, run as owner after
+  the other pairing grants and only once this API version is deployed. It is still not
+  wired to a production caller.
 - The production mount passes no `start`: `/confirm` stores the consent, answers
   `202 CONFIRMED` and starts no job.
 - The bot sends no replies, and the gate writes no `outcome`.
