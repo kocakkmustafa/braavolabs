@@ -149,7 +149,24 @@ describe.skipIf(!hasTestDb)("AJS-03 w budget setters and alert push", () => {
     }
     expect(await logs()).toBe(3);
     // Two admins saw 12.50 and raise it at once: one wins, the other is told.
-    const both = await Promise.all([20, 30].map(v => patch(path, { monthlyBudgetUsd: v, expectedMonthlyBudgetUsd: 12.5 })));
+    // The row is held until both requests have read it and wait to write, so only the updatedAt guard can stop the second.
+    let pair!: Promise<Awaited<ReturnType<typeof patch>>[]>;
+    await db.$transaction(async tx => {
+      if (kind === "pipelines") await tx.$queryRaw`SELECT id FROM pipelines WHERE id = ${id} FOR UPDATE`;
+      else await tx.$queryRaw`SELECT id FROM agents WHERE id = ${id} FOR UPDATE`;
+      pair = Promise.all([20, 30].map(v => patch(path, { monthlyBudgetUsd: v, expectedMonthlyBudgetUsd: 12.5 })));
+      pair.catch(() => {}); // awaited below; not unhandled when the wait fails first
+      await vi.waitFor(async () => {
+        // Everybody who waits for this transaction, directly or behind the other writer.
+        const [row] = await tx.$queryRaw<{ waiting: number }[]>`
+          WITH RECURSIVE w(pid) AS (
+            SELECT pg_backend_pid()
+            UNION SELECT l.pid FROM pg_locks l JOIN w ON w.pid = ANY(pg_blocking_pids(l.pid)) WHERE NOT l.granted
+          ) SELECT count(*)::int - 1 AS waiting FROM w`;
+        expect(row!.waiting).toBe(2);
+      }, { timeout: 15_000, interval: 50 });
+    }, { timeout: 20_000 });
+    const both = await pair;
     expect(both.map(r => r.status).sort()).toEqual([200, 409]);
     const won = both.find(r => r.status === 200)!.body.monthlyBudgetUsd;
     expect(both.find(r => r.status === 409)!.body).toMatchObject({ code: "BUDGET_CHANGED", details: { monthlyBudgetUsd: won } });
@@ -211,14 +228,22 @@ describe.skipIf(!hasTestDb)("AJS-03 w budget setters and alert push", () => {
     await job.stopBudgetAlertDelivery();
     expect(started()).toBe(0);
     expect(await deliveries()).toEqual([]);
-    // ON: the real sweep, the real sender.
+    // ON: the real sweep, the real sender. Other database files run beside this one on the same
+    // database: the sweep gets only this test's tenant, so it cannot take their alerts.
+    const { prisma } = await import("../../lib/db");
+    const tenants = vi.spyOn(prisma.tenant, "findMany")
+      .mockImplementation((() => db.tenant.findMany({ where: { id: tenantId }, select: { id: true } })) as never);
     vi.stubEnv("BUDGET_ALERT_DELIVERY", "true");
-    job.initBudgetAlertDelivery();
-    expect(started()).toBe(1);
-    sweeps.mockRestore();
     try {
+      job.initBudgetAlertDelivery();
+      expect(started()).toBe(1);
+      sweeps.mockRestore();
       await vi.waitFor(async () => expect(await deliveries()).toMatchObject([{ userId: admin, outcome: "accepted", attempts: 1n }]), { timeout: 15_000, interval: 100 });
-    } finally { await job.stopBudgetAlertDelivery(); }
+      expect(tenants).toHaveBeenCalledExactlyOnceWith({ select: { id: true } });
+    } finally {
+      await job.stopBudgetAlertDelivery();
+      tenants.mockRestore();
+    }
     const mine = push.mock.calls.map(c => JSON.parse(String(c[1].body))[0]).filter(m => m.to === token);
     expect(mine).toMatchObject([{ body: "A budget reached 80% of its limit.", data: { v: 1, kind: "run", id: runId } }]);
   }, 120000);
