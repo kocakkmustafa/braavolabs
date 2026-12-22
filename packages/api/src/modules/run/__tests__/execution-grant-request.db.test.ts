@@ -241,7 +241,9 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       for (const over of [{}, { surface: "cli" }, { surface: "cli", target }]) {
         const old = await ask(ownerA.secret, phoneA, over);
         expect(old.status).toBe(409);
-        expect(await old.json()).toEqual({ error: "update_required", message: expect.stringContaining("Update Braavolabs on the computer") });
+        expect(await old.json()).toEqual("surface" in over
+          ? { error: "desktop_required", message: expect.stringContaining("Start it in the Braavolabs desktop app") }
+          : { error: "update_required", message: expect.stringContaining("Update Braavolabs on the computer") });
       }
       for (const bad of [{ ...target, field: null }, { ...target, windowId: 0 }, { ...target, windowTitle: "a".repeat(501) }, { ...target, note: "" }])
         expect(await (await ask(ownerA.secret, phoneA, { target: bad })).json()).toEqual({ error: "refused" });

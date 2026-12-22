@@ -80,7 +80,7 @@ itself: its input has one more part, `review`, built by the server
   words and all of them. The grant is claimed once, in the consuming
   transaction, by the rule that already exists; there is no second rule and no
   second question on the phone.
-- Nothing is cut. A text over 8192 bytes (as JSON) or a review over 12288 is
+- Nothing is cut. A text over 8192 bytes (as JSON) or a review over 13312 is
   refused; such a text fails its step before anything is dispatched.
 - `grantShows` compares the stored review with the step when the work is
   released, again inside the consuming transaction, and on every repeated read.
@@ -89,12 +89,17 @@ itself: its input has one more part, `review`, built by the server
 - **Clients that cannot show it.** The phone sends `X-Braavo-Shows: computer.input.v1`
   with `paired/review` and `paired/decide`. Without it the answer is
   `426 {error:"update_required", message}`: no text is disclosed and no yes is
-  taken (a no always is). A host that sends no `target` gets `409` with the same `error`.
+  taken (a no always is). A host that sends no `target` gets `409` with the same `error`; the terminal
+  (`surface: "cli"`) has no screen for it and gets `409 {error:"desktop_required", message}`.
   A decision that comes any other way (`commitPairedDecision` without `shown`)
   cannot approve it either.
 - **The text may be private.** It is in the grant's stored review, in the answer
   to the one phone and in the `201` answer to the host that asked (its user sees
   it before the phone's yes). It is not in a push, list, log or `activity_log`.
+  `GET /runs/:id` gives only the app and the kind of action. It stays in the
+  step's input and in the grant's row as long as those rows are kept.
+- `X-Braavo-Shows` is the phone app's own word: it keeps an old app from
+  approving blindly, it does not prove what a changed app draws.
 - If the `201` answer is lost, the repeat gets `409` like every used request
   id, and the host never showed the text: it must not act. The grant expires.
 

@@ -50,6 +50,12 @@ export const hostTooOld = {
   message: "This step types, presses keys or scrolls. Update Braavolabs on the computer: this version cannot show you what would be done.",
 } as const;
 
+/** The step was asked for from the terminal, which has no screen that shows it. */
+export const desktopOnly = {
+  error: "desktop_required",
+  message: "This step types, presses keys or scrolls. Start it in the Braavolabs desktop app: the terminal cannot show you what would be done.",
+} as const;
+
 const closed = { status: "CANCELLED" as const, state: "CANCELLED" as const };
 
 // Closes one approval anchor of this owner that is still waiting (after its
@@ -83,7 +89,7 @@ export type ExecutionGrantRequested = { approvalId: string; effectId: string; ph
 // dispatched unknown effect, no or two phones, a live grant already sent for
 // this assignment, a used requestId, or an inactive host).
 export async function requestEffectGrant(req: Request, assignmentId: string):
-Promise<ExecutionGrantRequested | typeof hostTooOld | null> {
+Promise<ExecutionGrantRequested | typeof hostTooOld | typeof desktopOnly | null> {
   const secret = takePairingHandle(req);
   const transaction = pairingAuthority();
   const parsed = request.safeParse(req.body);
@@ -108,7 +114,8 @@ Promise<ExecutionGrantRequested | typeof hostTooOld | null> {
     if (!work || !await effectReviewed(transaction, actor, effect.computerId, work.effectId, work.step.input)) return null;
     // A text, keys or a scroll: nobody is asked for what they cannot read, on the computer too.
     const step = readableStep(work.step.input);
-    if (step && (!body.target || body.surface !== "desktop")) return hostTooOld;
+    if (step && body.surface !== "desktop") return desktopOnly;
+    if (step && !body.target) return hostTooOld;
     if (!step && body.target) return null;
     const review = step && body.target ? inputReview(step, body.target) : undefined;
     if (review === null) return null;

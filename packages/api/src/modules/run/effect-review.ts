@@ -16,7 +16,7 @@ const grantTool = "run.executor.effect.v1";
 /** JSON bytes of a text one person can still read, and of the whole review
  * (the phone's review answer is limited to 16384 bytes). */
 export const readableTextBytes = 8_192;
-const reviewBytes = 12_288;
+const reviewBytes = 13_312;
 
 const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
 export const readable = (value: string) => bytes(value) <= readableTextBytes;

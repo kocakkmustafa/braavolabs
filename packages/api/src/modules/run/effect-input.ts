@@ -74,6 +74,14 @@ export function grantShows(input: unknown, review: unknown): boolean {
   return step ? reviewShows(step, review) : review === undefined;
 }
 
+/** What a run's readers see of a step input. The text of a supervised effect may be
+ * private: only the phone that is asked and the desktop that acts get it. */
+export function publicStepInput(input: unknown): unknown {
+  if (!isEffect(input)) return input;
+  const { app, op } = input as { app?: unknown; op?: unknown };
+  return { kind, app: typeof app === "string" ? app : null, op: typeof op === "string" ? op : null };
+}
+
 // A supervised effect in any form but version 2, or one nobody can review.
 // Other computer steps (remote commands, plain step inputs) are not this
 // file's business.
