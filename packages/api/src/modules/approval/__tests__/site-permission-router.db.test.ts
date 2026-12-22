@@ -87,31 +87,35 @@ describe.skipIf(!hasTestDb)("site permission route (db)", () => {
       };
       const first = await claimTask();
       const second = await claimTask();
-      const id = first.id;
 
       const after = await call("/list", {});
       const { companyId: _c2, agentId: _a2, toolName: _t2, origin: _o2, ...stored } = authority;
-      expect(after.body.entries.find((e: { decisionId: string }) => e.decisionId === id)).toEqual({ decisionId: id,
+      expect(after.body.entries.find((e: { decisionId: string }) => e.decisionId === first.id)).toEqual({ decisionId: first.id,
         duration: "task", surface: "desktop", expiresAt: first.selection.expiresAt, verified: true, origin: "https://example.org",
         toolName: "browser.read", companyId, agentId, runId, check: { ...stored, runId, actionHash: first.actionHash } });
       expect(after.body.entries).toHaveLength(2);
       expect((await call("/list", {}, other)).body.entries).toEqual([]);
 
       // The listed check binding is exactly what /check needs.
-      const entry = after.body.entries.find((e: { decisionId: string }) => e.decisionId === id);
+      const entry = after.body.entries.find((e: { decisionId: string }) => e.decisionId === first.id);
       const { actionHash: _h, ...echo } = entry.check;
       const checked = { companyId, agentId, toolName: "browser.read", origin: "https://example.org", ...echo };
-      expect((await call("/check", { decisionId: id, authority: checked })).body).toEqual({ allowed: true, policyRevision });
+      expect((await call("/check", { decisionId: first.id, authority: checked })).body).toEqual({ allowed: true, policyRevision });
       // Identity comes from the token: the other user cannot use the grant.
-      expect((await call("/check", { decisionId: id, authority: checked }, other)).body.allowed).toBe(false);
-      expect((await call("/check", { decisionId: id, authority: { ...checked, policyRevision: "999999" } })).body.allowed).toBe(false);
+      expect((await call("/check", { decisionId: first.id, authority: checked }, other)).body.allowed).toBe(false);
+      expect((await call("/check", { decisionId: first.id, authority: { ...checked, policyRevision: "999999" } })).body.allowed).toBe(false);
 
-      // Owner-only revoke, audited; its effect alone (epoch unchanged) refuses the next check.
+      // Owner-only revoke, audited; the tenant epoch does not move, the user's own revoke counter does.
       expect((await call("/revoke", { decisionId: second.id }, other)).body.revoked).toBe(false);
       expect((await call("/check", { decisionId: second.id, authority: checked })).body.allowed).toBe(true);
       expect((await call("/revoke", { decisionId: second.id })).body).toEqual({ revoked: true, policyRevision });
       expect((await call("/revoke", { decisionId: second.id })).body.revoked).toBe(false);
       expect((await call("/check", { decisionId: second.id, authority: checked })).body.allowed).toBe(false);
+      // The user's revoke ends the permissions saved before it as well: refused and no longer listed.
+      expect((await call("/check", { decisionId: first.id, authority: checked })).body.allowed).toBe(false);
+      expect((await call("/list", {})).body).toMatchObject({ entries: [], policyRevision });
+      // A permission given after the revoke works.
+      const { id } = await claimTask();
       expect((await call("/check", { decisionId: id, authority: checked })).body.allowed).toBe(true);
       expect((await call("/list", {})).body.entries.map((e: { decisionId: string }) => e.decisionId)).toEqual([id]);
       expect(await db.activityLog.count({ where: { tenantId, actor: userId, action: "site_permission.revoke", resourceId: second.id } })).toBe(1);

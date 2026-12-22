@@ -123,7 +123,7 @@ Production uses `prisma-store.ts` over the table `skill_install_approvals` and i
 - The tenant is bound from the request context, not from the row, so the functions compare two independent values. A call without a tenant context is refused.
 - `consume` runs in `READ COMMITTED`. A stricter level would turn a concurrent second spend into a serialization error instead of a refusal.
 
-The migration and then `app-role-setup.sql` (which grants `EXECUTE` to `aicos_app`) must have run before the flag is turned on. `SKILL_INSTALL_AUTHORITY` and `SKILL_REGISTRY_PRIVATE_KEY` must also reach the API container: `ENV/compose.prod.yaml` lists its variables one by one and passes neither today. With the flag alone, every request is refused because signing is not configured.
+The migration and then `app-role-setup.sql` (which grants `EXECUTE` to `aicos_app`) must have run before the flag is turned on. `SKILL_INSTALL_AUTHORITY` and `SKILL_REGISTRY_PRIVATE_KEY` must also reach the API container: `ENV/compose.prod.yaml` lists its variables one by one; it passes the flag (default `false`) but not the key. With the flag alone, every request is refused because signing is not configured.
 
 ## What the CLI ENT-03 binding must wire next
 

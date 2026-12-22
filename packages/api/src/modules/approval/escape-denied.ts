@@ -13,6 +13,7 @@ import { AppError } from "../../middleware/error";
 import { transitionRun, isJobStateDualWriteEnabled, currentJobState, type RunTransitionClient } from "../run/transition";
 import { assertTransitioned } from "../run/resume";
 import type { JobState } from "../run/job-state";
+import { hasGate } from "./open-gate";
 import { sandboxEscapeDeniedMessage } from "./sandbox-escape";
 
 /** A transaction client or the plain prisma client (cron). */
@@ -56,10 +57,7 @@ export async function resumeAfterEscapeDenied(
   if (typeof tx.$queryRaw === "function") {
     await (tx as unknown as { $queryRaw: (s: TemplateStringsArray, ...v: unknown[]) => PromiseLike<unknown> }).$queryRaw`SELECT id FROM runs WHERE id = ${runId} FOR UPDATE`;
   }
-  const otherGate = await tx.approval.findFirst({
-    where: { runId, id: { not: approvalId }, status: "PENDING", type: { not: "HANDOFF" }, run: { pipeline: { company: { tenantId } } } },
-    select: { id: true },
-  });
+  const otherGate = await hasGate(tx, { runId, id: { not: approvalId }, status: "PENDING", type: { not: "HANDOFF" }, run: { pipeline: { company: { tenantId } } } });
   if (otherGate) return { enqueue: false, from: "NEEDS_APPROVAL" };
   const first = await transitionRun(tx, runId, "RESUMING", { tenantId, legacyUnchecked: true, onlyIfStatus: ["WAITING_APPROVAL"] });
   if (!first.ok) {

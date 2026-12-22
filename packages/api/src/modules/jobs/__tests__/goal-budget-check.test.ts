@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { budgetRefusal } from "../goal-budget-check";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { budgetRefusal, goalBudgetRefusal } from "../goal-budget-check";
 
 vi.mock("../../../lib/db", () => ({}));
 vi.mock("../../../config/env", () => ({ env: {} }));
@@ -51,3 +51,46 @@ it.each([{ budgetUsd: 1, spentUsd: 1, unpricedCalls: 0 }, { budgetUsd: 1, spentU
   "refuses a company line that does not hold: %j", async company => {
     expect(await budgetRefusal(down, auth, { ...good, company }, now)).toBe("budget-used");
   });
+
+describe("goalBudgetRefusal (EK2-02 e)", () => {
+  const conflict = Object.assign(new Error("could not serialize access"), { code: "P2034" });
+  const rawConflict = Object.assign(new Error("40001"), { code: "P2010", meta: { code: "40001" } });
+  /** A transaction runner that hands `down` to the check, or fails before it as told. */
+  const runner = (fails: unknown[]) => vi.fn(async (fn: (tx: never) => Promise<unknown>, options?: unknown) => {
+    void options;
+    const next = fails.shift();
+    if (next) throw next;
+    return fn(down);
+  });
+
+  it("reads everything in one repeatable-read snapshot", async () => {
+    const run = runner([]);
+    expect(await goalBudgetRefusal(auth, good, now, run as never)).toBe("budget-unreadable"); // `down` fails every read
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(run.mock.calls[0][1]).toEqual({ isolationLevel: "RepeatableRead" });
+  });
+
+  it.each([["P2034", conflict], ["40001", rawConflict]])("tries once more after a refused snapshot (%s), then refuses", async (_name, err) => {
+    const once = runner([err]);
+    expect(await goalBudgetRefusal(auth, { ...good, version: "x" }, now, once as never)).toBe("posture-invalid");
+    expect(once).toHaveBeenCalledTimes(2);
+    const twice = runner([err, err, err]);
+    expect(await goalBudgetRefusal(auth, good, now, twice as never)).toBe("budget-unreadable");
+    expect(twice).toHaveBeenCalledTimes(2);
+  });
+
+  it("refuses at once on any other failure of the transaction", async () => {
+    const run = runner([new Error("no tenant context")]);
+    expect(await goalBudgetRefusal(auth, good, now, run as never)).toBe("budget-unreadable");
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  it("passes a conflict inside the reads on to the retry", async () => {
+    let calls = 0;
+    const tx = new Proxy({}, { get() { calls++; throw conflict; } }) as never;
+    const run = vi.fn(async (fn: (tx: never) => Promise<unknown>) => fn(tx));
+    expect(await goalBudgetRefusal(auth, good, now, run as never)).toBe("budget-unreadable");
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(calls).toBe(2);
+  });
+});

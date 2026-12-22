@@ -147,7 +147,8 @@ function verifyAgainstDecision(row: StoredPermission, decision: StoredDecision |
 
 /**
  * Lists the principal's unrevoked, unexpired standing permissions inside the
- * caller's tenant transaction. Never returns another user's rows. Revoke with
+ * caller's tenant transaction, without those an earlier revoke of the same user
+ * ended. Never returns another user's rows. Revoke with
  * revokePermission(tx, principal, decisionId); revoke needs no current role.
  */
 export async function listSitePermissions(tx: Tx, input: unknown, cursor: unknown = {}):
@@ -156,8 +157,12 @@ export async function listSitePermissions(tx: Tx, input: unknown, cursor: unknow
   const { after } = page.parse(cursor);
   const { grantClockIn } = await import("./grant-clock");
   const now = await grantClockIn(tx);
+  // No counter row yet means no revoke yet (starting value 1). Display only: no lock.
+  const counter = await tx.permissionRevokeEpoch.findUnique({
+    where: { tenantId_userId: { tenantId, userId } }, select: { epoch: true },
+  });
   const rows = await tx.scopedPermission.findMany({
-    where: { tenantId, userId, revokedAt: null, expiresAt: { gt: now }, ...(after ? { decisionId: { gt: after } } : {}) },
+    where: { tenantId, userId, revokedAt: null, revokeEpoch: counter?.epoch ?? 1n, expiresAt: { gt: now }, ...(after ? { decisionId: { gt: after } } : {}) },
     // Stable key order so a truncated list can be continued with `next`.
     orderBy: { decisionId: "asc" },
     take: SITE_INVENTORY_LIMIT + 1,
