@@ -202,7 +202,7 @@ export default function CompanyDetailPage() {
 
   // A clear refusal keeps the server's reason; a lost or unreadable answer gets a translated sentence, never "Failed to fetch".
   const composerFailure = (e: any): string => describeFailure(e,
-    mayBeSaved(classifyAgentFailure(e)) ? t("app.agents.error.generic") : e?.message ?? t("app.companyDetail.composerFailed"));
+    e?.status === 409 ? t("app.agents.error.badDraft") : mayBeSaved(classifyAgentFailure(e)) ? t("app.agents.error.generic") : e?.message ?? t("app.companyDetail.composerFailed"));
 
   // Step 1 only drafts: nothing is saved until the person presses Create under the shown draft (handleCreateComposed).
   const handleCompose = async () => {
@@ -797,7 +797,8 @@ export default function CompanyDetailPage() {
           onClick={(e) => { if (e.target === e.currentTarget && !composerLoading) setComposerOpen(false); }}
           style={{
             position: "fixed", inset: 0, background: "rgba(0,0,0,0.75)", backdropFilter: "blur(8px)",
-            display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1000, padding: 24,
+            display: "flex", alignItems: "center", justifyContent: "center",
+            zIndex: 110, padding: 24, // over the page and the bell, under the command palette (200) and toasts (300)
           }}
         >
           <div

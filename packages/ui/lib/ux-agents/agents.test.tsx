@@ -111,6 +111,7 @@ describe("hata durumları açık metin", () => {
     expect(classifyAgentFailure(e(403))).toBe("forbidden");
     expect(classifyAgentFailure(e(404))).toBe("notFound");
     expect(classifyAgentFailure(e(429))).toBe("rateLimit");
+    expect(classifyAgentFailure(e(409))).toBe("badDraft");
     expect(classifyAgentFailure(e(504))).toBe("timeout");
     expect(classifyAgentFailure(e(400, "Configure an AI provider in Settings"))).toBe("noProvider");
     expect(classifyAgentFailure(e(400, "role must be snake_case"))).toBe("badDraft");

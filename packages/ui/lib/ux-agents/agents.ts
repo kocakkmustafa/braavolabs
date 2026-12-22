@@ -60,6 +60,7 @@ export function classifyAgentFailure(error: unknown): AgentFailure {
   if (r.status === 403) return "forbidden";
   if (r.status === 404) return "notFound";
   if (r.status === 429) return "rateLimit";
+  if (r.status === 409) return "badDraft"; // the draft's one-time key is used up: a clear answer, a new draft is needed
   if (r.status === 408 || r.status === 504 || r.name === "TimeoutError" || r.code === "REQUEST_TIMEOUT") return "timeout";
   if (r.status === 400) return /ai provider|api key|configure/i.test(message) ? "noProvider" : "badDraft";
   if (r.name === "TypeError" && /failed to fetch|fetch failed|networkerror|load failed/i.test(message)) return "network";
