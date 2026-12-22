@@ -8,7 +8,13 @@ const NOW = 1800000001000;
 let tenant: string | undefined = "tenant1";
 vi.mock("../../../lib/tenant-context", () => ({ currentTenantId: () => tenant }));
 vi.mock("../../approval/grant-clock", () => ({ grantClockIn: async () => new Date(NOW) }));
-const { commitPairedStop, readPairedStop } = await import("../stop-claim");
+const store = new Map<string, string>();
+const redis = {
+  set: vi.fn(async (k: string, v: string, _ex: string, _ttl: number) => { store.set(k, v); }),
+  get: vi.fn(async (k: string) => store.get(k) ?? null),
+};
+vi.mock("../../../lib/redis", () => ({ redis }));
+const { commitPairedStop, readPairedStop, rereadPairedStop } = await import("../stop-claim");
 
 const phone = { tenantId: "tenant1", userId: "user1", sessionId: "mobile1" };
 const stop: Stop = { tenantId: "tenant1", userId: "user1", sessionId: "desktop1", deviceId: "phone2", keyId: "key2",
@@ -25,7 +31,7 @@ beforeAll(async () => {
   other = await gen();
   publicHex = Buffer.from(await crypto.subtle.exportKey("raw", pair.publicKey)).toString("hex");
 });
-beforeEach(() => { vi.stubEnv("PAIRED_PHONE_STOP", "true"); tenant = "tenant1"; });
+beforeEach(() => { vi.stubEnv("PAIRED_PHONE_STOP", "true"); tenant = "tenant1"; store.clear(); vi.clearAllMocks(); });
 afterEach(() => { vi.unstubAllEnvs(); });
 
 async function sign(payload: Stop, keys = pair) {
@@ -132,4 +138,45 @@ it("treats a replay as no receipt and rolls back a committed row whose readback 
     link(ref, { decidedAtMs: stop.expiresAtMs }), null, { receipt: {} }]) {
     await expect(go(tx({ read }), good)).rejects.toThrow();
   }
+});
+
+it("reads the receipt of this phone's own attempt again, and only that", async () => {
+  const out = (await go(tx(), await sign(stop)))!;
+  expect(out.attempt).toEqual({ runId: "run1", nonce: stop.nonce });
+  const again = (over: { t?: ReturnType<typeof tx>; actor?: typeof phone; approval?: string; nonce?: string } = {}) =>
+    rereadPairedStop((over.t ?? tx()) as never, over.actor ?? phone, over.approval ?? "approval1", over.nonce ?? stop.nonce);
+  const t = tx();
+  expect(await again({ t })).toEqual({ receipt: out.receipt, attempt: out.attempt });
+  expect(t.calls).toHaveLength(1); // one read, no claim
+  expect(t.calls[0]!.values).toEqual(["tenant1", claimId, "user1"]);
+  // The key says nothing about the attempt, and expires.
+  const [key, , ex, ttl] = redis.set.mock.calls[0]!;
+  expect(key).toMatch(/^paired-stop:[0-9a-f]{64}$/);
+  expect([ex, ttl]).toEqual(["EX", 900]);
+  for (const over of [{ nonce: "t".repeat(32) }, { approval: "approval2" }, { actor: { ...phone, sessionId: "mobile2" } },
+    { actor: { ...phone, userId: "user2" } }]) {
+    const none = tx();
+    expect(await again({ ...over, t: none })).toBeNull();
+    expect(none.calls).toEqual([]);
+  }
+  expect(await again({ t: tx({ read: null }) })).toBeNull(); // rolled back or access lost
+  expect(await again({ t: tx({ read: link("b".repeat(32)) }) })).toBeNull();
+  tenant = "tenant2";
+  expect(await again()).toBeNull();
+  tenant = "tenant1";
+  vi.stubEnv("PAIRED_PHONE_STOP", "false");
+  expect(await again()).toBeNull();
+});
+
+it("records without Redis; only the later read then finds nothing", async () => {
+  redis.set.mockRejectedValueOnce(new Error("down"));
+  const good = await sign(stop);
+  expect((await go(tx(), good))?.receipt.receiptRef).toBe(ref);
+  redis.get.mockRejectedValueOnce(new Error("down"));
+  expect(await rereadPairedStop(tx() as never, phone, "approval1", stop.nonce)).toBeNull();
+  // A store that never answers must not hold the transaction.
+  redis.set.mockImplementationOnce(() => new Promise(() => {}));
+  const started = Date.now();
+  expect((await go(tx(), good))?.receipt.receiptRef).toBe(ref);
+  expect(Date.now() - started).toBeLessThan(4000);
 });
