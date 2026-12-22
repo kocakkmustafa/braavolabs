@@ -111,7 +111,7 @@ a decision. A signed decision stays bound to the authenticated origin session
 and separate phone session by deviceProof and commit_signed_paired_decision,
 unchanged. No signed decision grants Stop, guest access or a second reviewer.
 
-device-pairing/stop-claim.ts (PAIRED_PHONE_STOP, OFF, unmounted) runs on the
+device-pairing/stop-claim.ts (PAIRED_PHONE_STOP, OFF) runs on the
 pairing executor. Tenant, user and phone session come from authentication;
 origin session, run, relay session, device, key and public key come from a
 server-created paired delivery that phone already received. Only nonce and
@@ -132,8 +132,27 @@ transaction rolls back.
 
 It records who asked. It never cancels, retires or resumes a run, and the
 legacy relay kill neither waits for nor depends on it. Missing: the mobile
-signer and route that submit the envelope, and host-side confirmation that the
+signer that submits the envelope, and host-side confirmation that the
 stop took effect (H/L).
+
+device-pairing/stop-router.ts mounts it at `/api/v1/paired-stops/v1`, phone
+side only: access token plus the phone pairing handle, JSON POST. Every route is
+404 unless PAIRED_PHONE_STOP and PAIRED_APPROVAL_OUTBOX are exactly `true`.
+It does not depend on EXACT_ACTION_APPROVAL or PAIRED_PHONE_DECISIONS.
+
+| Route | Body | 200 |
+|---|---|---|
+| `/review` | `{approvalId}` | `{fields: {tenantId, userId, deviceId, keyId, sessionId, runId, relaySessionId}}` |
+| `/record` | `{approvalId, confirmed: true, envelope}` | `{recorded: true, receipt}` |
+
+approvalId names the `p16_` delivery this phone session received. `sessionId`
+is the origin session; the phone adds a fresh 32 character base64url nonce and
+expiresAtMs (at most 120 s ahead by the server clock) and signs the array above.
+Every refusal, a replay included, is one generic 404. 503 means the audit failed
+and rolled back, or its outcome is unknown. Neither says anything about the run.
+`recorded` is an audit fact, not proof that the host stopped: the app must send
+the ordinary Stop first and must never wait for this route. A lost 200 cannot
+be read back by the phone yet.
 
 ## MOB-12 Watch decisions (BRA-435)
 
