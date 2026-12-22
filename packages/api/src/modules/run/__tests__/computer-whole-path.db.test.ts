@@ -124,7 +124,9 @@ it.skipIf(!ready || (real && !desktop)).each(cases)("%s", async (_name, samePict
   vi.stubEnv("EXECUTOR_DISPATCH_KEY", Buffer.from(await crypto.subtle.exportKey("pkcs8", dispatchKey.privateKey)).toString("base64url"));
   vi.stubEnv("EXECUTOR_DISPATCH_KID", "whole-path");
   const db = makeClient();
-  const pairing = new PrismaClient({ datasourceUrl: process.env.TEST_PAIRING_DATABASE_URL });
+  // The setup does the phone's work in one transaction; a busy machine needs more than the default 5 s for it.
+  const pairing = new PrismaClient({ datasourceUrl: process.env.TEST_PAIRING_DATABASE_URL,
+    transactionOptions: { maxWait: 20_000, timeout: 30_000 } });
   const folder = mkdtempSync(join(tmpdir(), "whole-path-"));
   const { tenantId, companyId, pipelineId } = await seedTenant(db, "bil02w");
   const { redis } = await import("../../../lib/redis");
