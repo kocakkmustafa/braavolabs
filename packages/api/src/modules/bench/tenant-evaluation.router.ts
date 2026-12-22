@@ -48,7 +48,9 @@ tenantEvaluationRouter.use((_req, _res, next) => {
   const on = process.env.BENCH_TENANT_EVAL === "true" && process.env.PROVIDER_SPEND_CAP === "true";
   if (on) next();
   else next("router");
-}, authMiddleware, requirePermission("settings:ai-config"), (_req, res, next) => {
+});
+tenantEvaluationRouter.use(authMiddleware);
+tenantEvaluationRouter.use(requirePermission("settings:ai-config"), (_req, res, next) => {
   res.set("Cache-Control", "private, no-store");
   next();
 });
