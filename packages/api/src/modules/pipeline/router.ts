@@ -15,6 +15,7 @@ import { scheduleQueue } from "../../lib/queue";
 import * as cron from "node-cron";
 import { claimQuota } from "../billing/metering";
 import { parseJobBudget } from "../run/job-budget";
+import { toPublicRun } from "../run/public-run";
 import { assertPlaybookEdit, playbookReplayBudget } from "../templates/playbook";
 import type { Prisma } from "@prisma/client";
 import { env } from "../../config/env";
@@ -612,7 +613,7 @@ const startPipeline = (reviewOnly: boolean): import("express").RequestHandler =>
     // Enqueue run for BullMQ processing
     const jobId = await enqueueRun(run.id);
 
-    res.status(201).json({ ...run, jobId });
+    res.status(201).json({ ...toPublicRun(run), jobId });
   } catch (err) { next(err); }
 };
 /**
@@ -734,7 +735,7 @@ pipelineRouter.get("/:id", async (req, res, next) => {
     if (!pipeline || pipeline.company.tenantId !== req.auth!.tenantId) {
       throw new AppError(404, "Pipeline not found");
     }
-    res.json({ ...pipeline, company: toPublicCompany(pipeline.company) });
+    res.json({ ...pipeline, runs: pipeline.runs.map(run => toPublicRun(run)), company: toPublicCompany(pipeline.company) });
   } catch (err) { next(err); }
 });
 

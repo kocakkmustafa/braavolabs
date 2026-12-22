@@ -63,6 +63,7 @@ describe("RESERVED_RUN_COLUMNS vs the Run model", () => {
         "id", "pipelineId", "status", "state", "resultStatus", "tenantId", "workspaceId",
         "idempotencyKey", "planVersion", "evidenceRef", "retryCount", "heartbeatAt", "deadline",
         "deliveryApprovedById", "deliveryApprovedAt",
+        "ownerConsentUserId", "ownerConsentPlanHash", "memberPayerUserId", "memberPayerProvider", "targetComputerId",
       ].sort(),
     );
   });

@@ -37,7 +37,8 @@ export async function bootstrapPairing() {
                'device_credentials','pairing_challenges','paired_approvals','paired_outbox',
                'approvals','runs','pipelines','companies','company_members',
                'watch_credentials','watch_decision_grants','watch_decisions',
-               'telegram_links','telegram_updates'))
+               'telegram_links','telegram_updates',
+               'artifact_drafts','artifact_reviews','review_subjects'))
             OR (c.relname IN ('telegram_links','telegram_updates') AND has_any_column_privilege(c.oid,'INSERT'))
             OR (c.relname IN ('runs','pipelines','companies','company_members','paired_outbox')
               AND has_any_column_privilege(c.oid,'INSERT,UPDATE'))
@@ -54,6 +55,14 @@ export async function bootstrapPairing() {
         AND NOT EXISTS (SELECT FROM pg_attribute WHERE attnum > 0 AND NOT attisdropped
           AND ((attrelid = to_regclass('public.telegram_links') AND attname <> 'revoked_at')
             OR (attrelid = to_regclass('public.telegram_updates') AND attname NOT IN ('consumed_at','outcome')))
+          AND has_column_privilege(attrelid,attnum,'UPDATE'))
+        -- KOD-07: a draft is only aborted, a review starts open and is only previewed or closed, a subject never changes.
+        AND NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid = to_regclass('public.artifact_reviews')
+          AND attname IN ('reviewed_at','closed_at','decision','receipt_ref') AND has_column_privilege(attrelid,attnum,'INSERT'))
+        AND NOT EXISTS (SELECT FROM pg_attribute WHERE attnum > 0 AND NOT attisdropped
+          AND ((attrelid = to_regclass('public.artifact_drafts') AND attname NOT IN ('aborted_at','cleared_text'))
+            OR (attrelid = to_regclass('public.artifact_reviews') AND attname NOT IN ('reviewed_at','closed_at','decision','receipt_ref'))
+            OR attrelid = to_regclass('public.review_subjects'))
           AND has_column_privilege(attrelid,attnum,'UPDATE'))
         AND (NOT ${process.env.WATCH_DECISIONS === "true"} OR (
           has_function_privilege(to_regprocedure('public.consume_watch_grant(text,text,text,text,text)'), 'EXECUTE')
