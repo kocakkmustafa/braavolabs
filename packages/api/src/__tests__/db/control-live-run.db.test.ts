@@ -156,6 +156,20 @@ d("Make, Zapier and generic controls need a live run (real Postgres)", () => {
         }
       });
 
+    it.each(["PAUSED", "FAILED"] as const)("a %s run with two open controls sends neither; a fresh request after the restart is sent", async status => {
+      const runId = await seedRun(db, seed, "RUNNING");
+      const conn = await connect("MAKE");
+      const ids = [await request(runId, conn), await request(runId, await connect("ZAPIER"))];
+      await setRun(runId, status);
+      for (const id of ids) expect(await approve(id)).toBeUndefined();
+      expect(m.fetch).not.toHaveBeenCalled();
+      for (const id of ids) expect((await approval(id)).consumedAt).toBeNull();
+      expect((await said(runId))[1]).toMatch(dual ? /was not run: The run was not active|was not run: Control no longer/ : /was not run: The run was stopped or paused after this was requested\./);
+      await setRun(runId, "RUNNING");
+      expect(await approve(await request(runId, conn))).toBeUndefined();
+      expect(m.fetch).toHaveBeenCalledTimes(1);
+    });
+
     it("two parallel approvals are each sent once", async () => {
       const runId = await seedRun(db, seed, "RUNNING");
       const ids = [await request(runId, await connect("MAKE")), await request(runId, await connect("ZAPIER"))];
@@ -163,6 +177,19 @@ d("Make, Zapier and generic controls need a live run (real Postgres)", () => {
       expect(m.fetch).toHaveBeenCalledTimes(2);
       for (const id of ids) expect((await approval(id)).consumedAt).not.toBeNull();
     });
+  });
+
+  it.each(PLATFORMS)("%s: a connection disabled during the spend is not used", async platform => {
+    const runId = await seedRun(db, seed, "RUNNING");
+    const conn = await connect(platform);
+    const id = await request(runId, conn);
+    m.beforeClaim = async () => { await db.externalConnection.update({ where: { id: conn.id }, data: { enabled: false } }); };
+    expect(await approve(id)).toBeUndefined();
+    expect(m.beforeClaim).toBeNull();
+    expect(m.fetch).not.toHaveBeenCalled();
+    // Like n8n: the change came after the live-run spend, so this decision is used up.
+    expect((await approval(id)).consumedAt).not.toBeNull();
+    expect(await said(runId)).toEqual([expect.stringMatching(/was not run: control target changed\./)]);
   });
 
   it.each(PLATFORMS)("%s: an unreadable credential is 'not run', and keeps no effect key", async platform => {
@@ -173,6 +200,7 @@ d("Make, Zapier and generic controls need a live run (real Postgres)", () => {
     expect(m.fetch).not.toHaveBeenCalled();
     expect(await said(runId)).toEqual([expect.stringMatching(/^External control TRIGGER was not run: (Credential decryption failed|Webhook unavailable)\. This approval sent nothing/)]);
     expect(await db.taskEffect.count({ where: { runId } })).toBe(0);
+    expect((await approval(id)).consumedAt).not.toBeNull();
   });
 
   it("a provider error after the request stays 'failed' and keeps its effect key", async () => {

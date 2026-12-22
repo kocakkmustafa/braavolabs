@@ -18,7 +18,7 @@ import { decrypt } from "../../lib/encryption";
 import { logger } from "../../lib/logger";
 import { AppError } from "../../middleware/error";
 import { ADAPTERS, credentialsAad } from "./poller";
-import { retryStopEnabled } from "./adapters/types";
+import { assertPublicUrl, retryStopEnabled } from "./adapters/types";
 import type {
   ControlResult,
   ExternalActionType,
@@ -89,9 +89,10 @@ export async function runControlAction(args: {
   type: ExternalActionType;
   targetId: string;
   /**
-   * Runs once, after every local check and the credential decryption, directly
-   * before the provider request. A rejection stops the request. Until it was
-   * called, a thrown error means that nothing was sent.
+   * Runs once, after the target, credential and destination checks, directly
+   * before the adapter is called. A rejection stops the request. Until it was
+   * called, a thrown error means that nothing was sent; after it, a failure is
+   * treated as possibly sent.
    */
   beforeSend?: () => Promise<void>;
 }): Promise<ControlResult> {
@@ -140,6 +141,16 @@ export async function runControlAction(args: {
     }
   } else {
     cfg.apiKey = decryptKey(conn);
+  }
+
+  // The adapter repeats this check (and the fetch pins the address); here it
+  // tells a refused or unresolvable destination apart from a failed request.
+  try {
+    await assertPublicUrl(webhook ? destination : conn.baseUrl);
+  } catch (err) {
+    const message = webhook ? "Webhook unavailable" : (err as Error).message.slice(0, 300);
+    await tryAudit(conn, actor, type, targetId, false, message);
+    throw new AppError(502, message);
   }
 
   await args.beforeSend?.();

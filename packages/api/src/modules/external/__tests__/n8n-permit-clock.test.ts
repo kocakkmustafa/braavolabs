@@ -14,6 +14,7 @@ vi.mock("../../../lib/db", () => {
         return { count: 1 };
       },
       findFirst: async ({ where }: any) => m.row.consumedAt === where.consumedAt ? { expiresAt: m.row.expiresAt } : null,
+      findMany: async () => [],
     },
   };
   return {

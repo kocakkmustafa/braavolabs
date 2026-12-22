@@ -18,7 +18,7 @@ vi.mock("../../../lib/db", () => {
     company: { findMany: async () => [{ id: "company" }] },
     externalConnection: { findFirst: m.connection },
     approval: { create: m.create, findUnique: m.lookup, findFirst: m.lookup, findMany: m.list, updateMany: m.claim },
-    activityLog: { create: m.audit }, steeringMessage: { create: m.steer },
+    activityLog: { create: m.audit, findFirst: async () => null }, steeringMessage: { create: m.steer },
     taskEffect: { createMany: m.effect, updateMany: async () => ({ count: 1 }) },
     run: { findMany: async () => [], findFirst: m.run, updateMany: async () => ({ count: 1 }) },
   };

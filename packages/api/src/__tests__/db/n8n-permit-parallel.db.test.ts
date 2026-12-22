@@ -7,7 +7,7 @@
  * states a permit accepts are exactly RUNNING, or WAITING_APPROVAL with another open gate; a refused permit is reported
  * as "not run" and does not take the run-wide effect key of a later, fresh approval (RUN_TASK_EFFECTS).
  */
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { Prisma, PrismaClient } from "@prisma/client";
 import type { Router } from "express";
 import express from "express";
@@ -190,13 +190,43 @@ d("n8n permits with parallel approvals (real Postgres)", () => {
     }
   });
 
-  it("ENT-10 d: with a flag ON a control on a run that is already RUNNING stays refused at the decision", async () => {
+  it("ENT-10 d: a run restarted by another approval after a pause does not send the n8n control requested before it", async () => {
+    vi.stubEnv("JOB_STATE_DUAL_WRITE", "false");
+    onTestFinished(() => { vi.stubEnv("JOB_STATE_DUAL_WRITE", "true"); });
+    const run = await startRun();
+    await setRun(run.runId, "RUNNING", null);
+    const control = await request(run, "wf-a");
+    const spend = await db.approval.create({ data: { runId: run.runId, tenantId: seed.tenantId, type: "SPEND", status: "PENDING", description: "gate" } });
+    await setRun(run.runId, "PAUSED", null);
+    expect(await decideOn(spend.id)).toBeUndefined();
+    expect((await db.run.findUniqueOrThrow({ where: { id: run.runId } })).status).toBe("RUNNING");
+    expect(await decideOn(control)).toBeUndefined();
+    expect(calls).toEqual([]);
+    expect((await approval(control)).consumedAt).toBeNull();
+    expect(await messages(run.runId)).toEqual([expect.stringMatching(/was not run: The run was stopped or paused after this was requested\./)]);
+  });
+
+  it.each(["true", "false"])("ENT-10 d: a lone control on a run that is already RUNNING stays refused at the decision (dual write %s)", async dual => {
+    vi.stubEnv("JOB_STATE_DUAL_WRITE", dual);
+    onTestFinished(() => { vi.stubEnv("JOB_STATE_DUAL_WRITE", "true"); });
     const run = await startRun();
     const a = await request(run, "wf-a");
     await setRun(run.runId, "RUNNING", "RUNNING");
     expect(await decideOn(a)).toMatchObject({ statusCode: 409 });
     expect((await approval(a)).status).toBe("PENDING");
     expect(calls).toEqual([]);
+  });
+
+  it("ENT-10 d: two approved identical RETRY requests are sent once without RUN_TASK_EFFECTS, with both flags OFF", async () => {
+    vi.stubEnv("JOB_STATE_DUAL_WRITE", "false");
+    vi.stubEnv("EXTERNAL_RETRY_STOP", "true");
+    onTestFinished(() => { vi.stubEnv("JOB_STATE_DUAL_WRITE", "true"); vi.stubEnv("EXTERNAL_RETRY_STOP", ""); });
+    await db.externalRun.create({ data: { connectionId: connId, externalId: "51", status: "FAILED" } });
+    const run = await startRun();
+    await setRun(run.runId, "RUNNING", null);
+    const ids = [await request(run, "51", "RETRY"), await request(run, "51", "RETRY")];
+    for (const id of ids) expect(await decideOn(id)).toBeUndefined();
+    expect(calls).toEqual(["51/retry"]);
   });
 
   it("ENT-10 d: two approved identical RETRY requests are sent once without RUN_TASK_EFFECTS; other actions keep repeating", async () => {

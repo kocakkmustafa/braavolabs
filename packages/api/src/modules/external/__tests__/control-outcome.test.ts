@@ -1,12 +1,12 @@
 import { beforeEach, expect, it, vi } from "vitest";
 
 // ENT-10 d: what runControlAction reports is what happened at the platform, never what happened to the audit row.
-const m = vi.hoisted(() => ({ audit: vi.fn(), fetch: vi.fn(), decrypt: vi.fn(), log: vi.fn() }));
+const m = vi.hoisted(() => ({ audit: vi.fn(), fetch: vi.fn(), decrypt: vi.fn(), log: vi.fn(), safe: vi.fn() }));
 vi.mock("../../../lib/db", () => ({ prisma: { activityLog: { create: m.audit } }, tenantTx: vi.fn() }));
 vi.mock("../../../lib/encryption", () => ({ decrypt: m.decrypt, encrypt: vi.fn() }));
 vi.mock("../../../lib/logger", () => ({ logger: { error: m.log, warn: vi.fn(), info: vi.fn() } }));
 vi.mock("../../../lib/ssrf", async original => ({
-  ...(await original<typeof import("../../../lib/ssrf")>()), assertSafeExternalUrl: vi.fn(), safeExternalFetch: m.fetch,
+  ...(await original<typeof import("../../../lib/ssrf")>()), assertSafeExternalUrl: m.safe, safeExternalFetch: m.fetch,
 }));
 import { runControlAction } from "../control";
 
@@ -42,6 +42,15 @@ it.each([["unreadable credential", {}], ["another target", { targetId: "43" }], 
     await expect(act(over)).rejects.toThrow();
     expect(beforeSend).not.toHaveBeenCalled();
     expect(m.fetch).not.toHaveBeenCalled();
+  });
+
+it.each([["unresolvable host", {}], ["plain http", { conn: { ...conn, baseUrl: "http://make.example.invalid/scenarios/42/logs" } }]])(
+  "a refused destination (%s) never reaches beforeSend and is audited", async (label, over) => {
+    if (label === "unresolvable host") m.safe.mockRejectedValue(new Error("Host could not be resolved"));
+    await expect(act(over)).rejects.toMatchObject({ statusCode: 502 });
+    expect(beforeSend).not.toHaveBeenCalled();
+    expect(m.fetch).not.toHaveBeenCalled();
+    expect(m.audit.mock.calls[0][0].data.details).toMatchObject({ ok: false });
   });
 
 it("a lost success audit row is not a provider failure: the action is reported as done, once, and logged", async () => {

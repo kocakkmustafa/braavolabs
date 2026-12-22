@@ -111,10 +111,23 @@ async function spendDecision(row: { id: string; runId: string }, actor: { userId
     if (claimed.count !== 1) throw new Error("Control no longer available");
     const after = await grantClockIn(tx);
     const held = await tx.approval.findFirst({
-      where: { ...where, consumedAt: now, run: liveRun(row.id) }, select: { expiresAt: true },
+      where: { ...where, consumedAt: now, run: liveRun(row.id) }, select: { expiresAt: true, createdAt: true },
     });
     if (!held) throw new Error("Control no longer available");
     if (held.expiresAt ? held.expiresAt <= after : dated) throw new Error("Approval expired");
+    // With JOB_STATE_DUAL_WRITE off, approving anything on a paused or failed
+    // run restarts it. That is no consent to the controls that were requested
+    // before the stop: the decision left a mark, and they stay unsent.
+    const siblings = await tx.approval.findMany({
+      where: { runId: row.runId, id: { not: row.id }, status: "APPROVED", run: { pipeline: { company: { tenantId: actor.tenantId } } } },
+      select: { id: true },
+    });
+    const restarted = siblings.length > 0 && await tx.activityLog.findFirst({
+      where: { tenantId: actor.tenantId, resource: "approval", resourceId: { in: siblings.map(s => s.id) }, action: "approval.approved",
+        createdAt: { gte: held.createdAt }, details: { path: ["restartedInactiveRun"], equals: true } },
+      select: { id: true },
+    });
+    if (restarted) throw new Error("The run was stopped or paused after this was requested");
   });
 }
 
