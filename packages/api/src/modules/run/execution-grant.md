@@ -94,5 +94,21 @@ format.
   consumption). Issue-time "one live grant per assignment" is a read, so two
   phones asking at once can both get a grant; the effect-keyed consumption
   keeps execution single.
+- Done in MOB-04 c / MOB-02 c (`execution-grant-request.ts`): the production
+  caller. `POST /executor/v1/assignments/:id/grant` (owner access token plus
+  owner pairing handle; body `{relaySessionId, surface, requestId, deviceId,
+  keyId, challengeHash}`) reads the dispatched unknown effect of that
+  assignment from the server, creates the approval anchor run (`pex_<uuid>`,
+  `WAITING_APPROVAL` / `NEEDS_APPROVAL`, deadline 5 min on the database
+  clock, the executing run's company and pipeline, once per `requestId`:
+  a reused one is 409) and calls `requestExecutionGrant` for the owner session's one
+  verified phone (sender `paired_approvals`, target `paired_outbox`). A
+  refused request closes its anchor (`CANCELLED`); the gate closes it after
+  the consumption or when the grant is rejected or revoked. The effect read
+  now needs the executor's signed `fetch` proof (no bare connection id), the
+  horizon is compared with the database clock (`grant.startWithinMs`), and
+  the run-worker process has the pairing executor. Tested on PG18 as owner
+  and `aicos_app` with `aicos_pairing`, including two verified phones on one
+  owner session refused (route and direct) and forged fetches refused.
 - Desktop and CLI clients, phone UI copy for this tool, device and live
   evidence (H, L, U).

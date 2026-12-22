@@ -4,7 +4,7 @@ import { z } from "zod";
 import { tenantTx } from "../../lib/db";
 import { runWithTenant } from "../../lib/tenant-context";
 import {
-  abandonedResultHash, abandonSchema, claimSchema, computerIdFor, effectHash, enrollSchema, fresh, reportSchema,
+  abandonedResultHash, abandonSchema, claimSchema, computerIdFor, effectHash, enrollSchema, fetchSchema, fresh, reportSchema,
   settleSchema, statement, uuidSchema, verifyStatement, dispatchProofTtlMs, dispatchStatement, stepDigest,
   type Actor, type AttemptBinding, type DispatchClaims,
 } from "./executor-contract";
@@ -335,6 +335,28 @@ export async function readAssignedWork(actor: Actor, assignmentId: string, compu
   const proof = await dispatchProof(actor, { computerId, assignmentId, effectId, effectHash: hash, runId, stepId,
     attempt, sessionId }, work.step);
   return proof ? { ...work, proof } : work;
+}
+
+// MOB-04 c: proof of possession for GET /assignments/:id/effect while
+// EXECUTION_GRANTS is on. The `fetch` statement must verify under the active
+// enrolled key of the named computer (share-locked, as for every executor
+// statement), be fresh, and name the live assignment's own computer and
+// connection (the ones its claim signed). Returns that verified channel or
+// null. Not once-only: a replay within the freshness window by a holder of
+// the owner's access token reads the same work for the same connection and
+// can neither report nor settle without the key.
+export async function verifyFetch(actor: Actor, assignmentId: string, query: unknown, now = Date.now()) {
+  if (!executorContractEnabled() || !uuidSchema.safeParse(assignmentId).success) return null;
+  const parsed = fetchSchema.safeParse(query);
+  if (!parsed.success || !fresh(parsed.data.issuedAtMs, now)) return null;
+  const b = parsed.data;
+  return guarded(actor.tenantId, async tx => {
+    const key = await lockedKey(tx, actor, b.computerId, b.keyId);
+    if (!key || !await verifyStatement(key, b.signature, statement.fetch(actor, { ...b, assignmentId }))) return null;
+    const live = await tx.executionAssignment.findFirst({ where: { id: assignmentId, tenantId: actor.tenantId,
+      userId: actor.userId, computerId: b.computerId, connectionId: b.connectionId, ended: false }, select: { id: true } });
+    return live ? { computerId: b.computerId, connectionId: b.connectionId } : null;
+  });
 }
 
 // Owner abandon of an effect left unknown, for example after its computer

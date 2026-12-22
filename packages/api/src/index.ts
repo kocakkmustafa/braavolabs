@@ -105,6 +105,7 @@ import "./modules/agent/registry";
 
 import { capturePairingHandle } from "./modules/device-pairing/handle";
 import { watchDecisionRouter } from "./modules/device-pairing/watch-router";
+import { pairedStopRouter } from "./modules/device-pairing/stop-router";
 import { configurePairedApprovals } from "./modules/approval/paired-approval";
 import { configurePairedSender } from "./lib/paired-sender";
 import { bootstrapPairing } from "./lib/pairing-bootstrap";
@@ -289,7 +290,7 @@ api.use("/marketplace", marketplaceRouter);
 api.use("/bench/compare", benchCompareRouter);
 // Community skill registry: signed, reviewed SKILL.md packages and a revocation list.
 api.use("/skills", skillsRegistryRouter);
-// BRA-483 ENT-03: trusted skill install issuer. 404 while SKILL_INSTALL_AUTHORITY is off or no approval store is configured.
+// BRA-483 ENT-03: trusted skill install issuer. 404 while SKILL_INSTALL_AUTHORITY is off.
 api.use("/skill-install/v1", skillInstallRouter());
 // Public Braavolabs Bench leaderboard.
 api.use("/bench", benchRouter);
@@ -316,6 +317,8 @@ api.use("/approvals", approvalRouter);
 api.use("/site-permissions/v1", sitePermissionRouter());
 // BRA-435 MOB-12: Watch keys, single-use grants and decisions (phone side). 404 while WATCH_DECISIONS is off.
 api.use("/watch-decisions/v1", watchDecisionRouter());
+// BRA-408 AJS-08 b: signed phone Stop record (never stops the run itself). 404 while PAIRED_PHONE_STOP is off.
+api.use("/paired-stops/v1", pairedStopRouter());
 api.use("/approval-frames/v1", approvalFrameRouter()); // BIL-05: 404 unless APPROVAL_FRAMES (OFF)
 // BRA-532 (SOH-11): trusted document selection bridge, 404 while KNOWLEDGE_SELECTION is off.
 api.use("/memory", knowledgeSelectionHttpRouter());

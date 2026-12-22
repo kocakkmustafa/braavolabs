@@ -53,14 +53,20 @@ export type TriggerDecision =
 /** Evidence recorded for gated deliveries that reach the pipeline decision. `emailAuthenticated` is always false: nothing on the platform verifies it. */
 export type TriggerOriginEvidence = {
   kind: "signed_webhook";
-  scheme: "hmac-sha256";
+  scheme: "hmac-sha256" | "ecdsa-p256-sha256";
   signedAtMs: number;
   event: string;
+  /** OTO-09 b: set when the provider's own signature verified the delivery (provider-signature.ts). */
+  provider?: string;
   emailAuthenticated: false;
 };
 
-export function originEvidence(event: string, signedAtMs: number): TriggerOriginEvidence {
-  return { kind: "signed_webhook", scheme: "hmac-sha256", signedAtMs, event, emailAuthenticated: false };
+export function originEvidence(event: string, signedAtMs: number, provider?: string): TriggerOriginEvidence {
+  return {
+    kind: "signed_webhook",
+    scheme: provider === "sendgrid" ? "ecdsa-p256-sha256" : "hmac-sha256",
+    signedAtMs, event, ...(provider ? { provider } : {}), emailAuthenticated: false,
+  };
 }
 
 const asRecord = (v: unknown): Record<string, unknown> | undefined =>

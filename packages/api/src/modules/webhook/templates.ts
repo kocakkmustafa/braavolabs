@@ -244,7 +244,7 @@ export const WEBHOOK_TEMPLATES: WebhookTemplate[] = [
       { sourceField: "data.object.items.data[0].price.unit_amount", targetField: "subscription.price", description: "Price in cents" },
       { sourceField: "data.object.metadata.plan", targetField: "subscription.plan", description: "Plan name" },
     ],
-    setupInstructions: "In Stripe Dashboard → Developers → Webhooks, add 'customer.subscription.created' event to your endpoint.",
+    setupInstructions: "In Stripe Dashboard → Developers → Webhooks, add a separate endpoint for this webhook URL and select only the 'customer.subscription.created' event.",
     popularity: 85,
   },
   {
@@ -277,7 +277,7 @@ export const WEBHOOK_TEMPLATES: WebhookTemplate[] = [
       { sourceField: "data.object.amount_paid", targetField: "invoice.amount", description: "Amount paid in cents" },
       { sourceField: "data.object.hosted_invoice_url", targetField: "invoice.url", description: "Invoice URL" },
     ],
-    setupInstructions: "In Stripe Dashboard → Developers → Webhooks, add 'invoice.paid' event to your endpoint.",
+    setupInstructions: "In Stripe Dashboard → Developers → Webhooks, add a separate endpoint for this webhook URL and select only the 'invoice.paid' event.",
     popularity: 80,
   },
   {
@@ -310,7 +310,7 @@ export const WEBHOOK_TEMPLATES: WebhookTemplate[] = [
       { sourceField: "data.object.amount_refunded", targetField: "refund.amount", description: "Refund amount in cents" },
       { sourceField: "data.object.refunds.data[0].reason", targetField: "refund.reason", description: "Refund reason" },
     ],
-    setupInstructions: "In Stripe Dashboard → Developers → Webhooks, add 'charge.refunded' event to your endpoint.",
+    setupInstructions: "In Stripe Dashboard → Developers → Webhooks, add a separate endpoint for this webhook URL and select only the 'charge.refunded' event.",
     popularity: 70,
   },
 
@@ -348,7 +348,7 @@ export const WEBHOOK_TEMPLATES: WebhookTemplate[] = [
       { sourceField: "pusher.name", targetField: "push.author", description: "Pusher username" },
       { sourceField: "repository.full_name", targetField: "push.repository", description: "Repository name" },
     ],
-    setupInstructions: "In GitHub repo → Settings → Webhooks → 'Add webhook'. Set Payload URL, Content type to 'application/json', and select 'Push events'.",
+    setupInstructions: "In GitHub repo → Settings → Webhooks → 'Add webhook'. Set Payload URL, Content type to 'application/json', Secret to the webhook secret, and select 'Push events'.",
     popularity: 90,
   },
   {
@@ -384,7 +384,7 @@ export const WEBHOOK_TEMPLATES: WebhookTemplate[] = [
       { sourceField: "pull_request.user.login", targetField: "pr.author", description: "PR author" },
       { sourceField: "pull_request.html_url", targetField: "pr.url", description: "PR URL" },
     ],
-    setupInstructions: "In GitHub repo → Settings → Webhooks → 'Add webhook'. Select 'Pull requests' event.",
+    setupInstructions: "In GitHub repo → Settings → Webhooks → 'Add webhook'. Select 'Pull requests' event. Set Content type to 'application/json' and Secret to the webhook secret.",
     popularity: 87,
   },
   {
@@ -416,7 +416,7 @@ export const WEBHOOK_TEMPLATES: WebhookTemplate[] = [
       { sourceField: "issue.user.login", targetField: "issue.reporter", description: "Reporter username" },
       { sourceField: "issue.labels", targetField: "issue.labels", description: "Issue labels" },
     ],
-    setupInstructions: "In GitHub repo → Settings → Webhooks → 'Add webhook'. Select 'Issues' event.",
+    setupInstructions: "In GitHub repo → Settings → Webhooks → 'Add webhook'. Select 'Issues' event. Set Content type to 'application/json' and Secret to the GitHub intake grant of this company (or to the webhook secret while no grant is required).",
     popularity: 75,
   },
   {
@@ -448,7 +448,7 @@ export const WEBHOOK_TEMPLATES: WebhookTemplate[] = [
       { sourceField: "release.body", targetField: "release.notes", description: "Release notes" },
       { sourceField: "release.html_url", targetField: "release.url", description: "Release URL" },
     ],
-    setupInstructions: "In GitHub repo → Settings → Webhooks → 'Add webhook'. Select 'Releases' event.",
+    setupInstructions: "In GitHub repo → Settings → Webhooks → 'Add webhook'. Select 'Releases' event. Set Content type to 'application/json' and Secret to the webhook secret.",
     popularity: 68,
   },
 
@@ -1116,7 +1116,7 @@ export const WEBHOOK_TEMPLATES: WebhookTemplate[] = [
       { sourceField: "data.object.payment_status", targetField: "payment.status", description: "Payment status" },
       { sourceField: "data.object.metadata", targetField: "payment.metadata", description: "Session metadata" },
     ],
-    setupInstructions: "In Stripe Dashboard → Developers → Webhooks, add 'checkout.session.completed' event.",
+    setupInstructions: "In Stripe Dashboard → Developers → Webhooks, add a separate endpoint for this webhook URL and select only the 'checkout.session.completed' event.",
     popularity: 86,
   },
   {
@@ -1147,7 +1147,7 @@ export const WEBHOOK_TEMPLATES: WebhookTemplate[] = [
       { sourceField: "workflow_run.html_url", targetField: "workflow.url", description: "Run URL" },
       { sourceField: "workflow_run.head_branch", targetField: "workflow.branch", description: "Branch name" },
     ],
-    setupInstructions: "In GitHub repo → Settings → Webhooks, select 'Workflow runs' event.",
+    setupInstructions: "In GitHub repo → Settings → Webhooks, select 'Workflow runs' event. Set Content type to 'application/json' and Secret to the webhook secret.",
     popularity: 65,
   },
   {

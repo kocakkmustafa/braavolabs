@@ -23,7 +23,8 @@ const identity = z
   .string()
   .min(1)
   .max(256)
-  .refine((v) => !/\s/.test(v));
+  // No whitespace or control characters; Postgres text cannot hold NUL, so it must refuse here, not raise there.
+  .refine((v) => !/[\s\p{Cc}]/u.test(v));
 const hex64 = z.string().regex(/^[a-f0-9]{64}$/);
 const permissions = z.array(identity).min(1).max(50);
 

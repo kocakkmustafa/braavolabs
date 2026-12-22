@@ -12,7 +12,7 @@ import type { Server } from "node:http";
 const m = vi.hoisted(() => ({
   enabled: true,
   enroll: vi.fn(), revoke: vi.fn(), claim: vi.fn(), report: vi.fn(), work: vi.fn(), settle: vi.fn(),
-  read: vi.fn(), abandon: vi.fn(), offers: vi.fn(), stallsOn: true, stalls: vi.fn(),
+  read: vi.fn(), abandon: vi.fn(), offers: vi.fn(), stallsOn: true, stalls: vi.fn(), verify: vi.fn(), grant: vi.fn(),
 }));
 vi.mock("../../../middleware/auth", () => ({
   authMiddleware: (req: any, res: any, next: any) => {
@@ -27,8 +27,9 @@ vi.mock("../../../middleware/rateLimit", () => ({ rateLimit: () => (_req: any, _
 vi.mock("../executor-dispatch", () => ({
   executorContractEnabled: () => m.enabled,
   enrollExecutor: m.enroll, revokeExecutor: m.revoke, claimAssignment: m.claim, reportAssignment: m.report,
-  readAssignedWork: m.work, settleEffect: m.settle, readSettlement: m.read, abandonEffect: m.abandon,
+  readAssignedWork: m.work, settleEffect: m.settle, readSettlement: m.read, abandonEffect: m.abandon, verifyFetch: m.verify,
 }));
+vi.mock("../execution-grant-request", () => ({ requestEffectGrant: m.grant, closeGrantAnchor: vi.fn() }));
 vi.mock("../executor-worker", () => ({ computerOffers: m.offers }));
 vi.mock("../executor-stall", () => ({ stallEventsEnabled: () => m.enabled && m.stallsOn, readStalls: m.stalls }));
 
@@ -54,7 +55,7 @@ afterAll(() => new Promise<void>(r => server.close(() => r())));
 beforeEach(() => {
   m.enabled = true;
   m.stallsOn = true;
-  for (const f of [m.enroll, m.revoke, m.claim, m.report, m.work, m.settle, m.read, m.abandon, m.offers, m.stalls]) f.mockReset();
+  for (const f of [m.enroll, m.revoke, m.claim, m.report, m.work, m.settle, m.read, m.abandon, m.offers, m.stalls, m.verify, m.grant]) f.mockReset();
 });
 
 const call = (method: string, path: string, body?: unknown, headers: Record<string, string> = auth) =>
@@ -124,6 +125,43 @@ describe("executor router", () => {
     m.abandon.mockResolvedValue({ status: "abandoned" });
     expect((await call("POST", `/effects/${E}/abandon`, { effectHash: "a".repeat(64) })).status).toBe(200);
     expect(m.abandon).toHaveBeenCalledWith({ tenantId: T, userId: U }, E, { effectHash: "a".repeat(64) });
+  });
+
+  it("MOB-04 c: with EXECUTION_GRANTS on, a bare or forged connection reads nothing", async () => {
+    vi.stubEnv("EXECUTION_GRANTS", "true");
+    try {
+      const X = "3b9a2c1e-1111-4222-8333-444455556666";
+      const tx = vi.fn();
+      (await import("../../../lib/device-credential-store")).configureCredentialExecutor(tx as never);
+      m.verify.mockResolvedValue(null);
+      m.work.mockResolvedValue({ effectId: E, step: { input: {} } });
+      expect((await call("GET", `/assignments/${A}/effect?computerId=${C}&connectionId=${X}`)).status).toBe(204);
+      const signed = `computerId=${C}&keyId=k&connectionId=${X}&issuedAtMs=1&signature=${"A".repeat(86)}`;
+      expect((await call("GET", `/assignments/${A}/effect?${signed}`)).status).toBe(204);
+      expect(m.verify).toHaveBeenLastCalledWith({ tenantId: T, userId: U }, A,
+        { computerId: C, keyId: "k", connectionId: X, issuedAtMs: "1", signature: "A".repeat(86) });
+      expect(m.work).not.toHaveBeenCalled();
+      expect(tx).not.toHaveBeenCalled();
+      expect((await call("GET", `/assignments/${A}/effect?connectionId=${X}`)).status).toBe(409);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("MOB-04 c: grant request from the owner's host, generic refusal otherwise", async () => {
+    m.grant.mockResolvedValueOnce({ approvalId: "p16_x", effectId: E, phone: { deviceId: "d", keyId: "k" } })
+      .mockResolvedValueOnce(null);
+    const ok = await call("POST", `/assignments/${A}/grant`, { relaySessionId: "r" });
+    expect(ok.status).toBe(201);
+    expect(ok.headers.get("cache-control")).toBe("private, no-store");
+    expect(await ok.json()).toEqual({ approvalId: "p16_x", effectId: E, phone: { deviceId: "d", keyId: "k" } });
+    expect(m.grant.mock.calls[0][1]).toBe(A);
+    expect(m.grant.mock.calls[0][0].auth).toEqual({ tenantId: T, userId: U, role: "OWNER" });
+    expect((await call("POST", `/assignments/${A}/grant`, {})).status).toBe(409);
+    expect((await call("POST", `/assignments/${A}/grant`, {}, {})).status).toBe(401);
+    m.enabled = false;
+    expect((await call("POST", `/assignments/${A}/grant`, {})).status).toBe(404);
+    expect(m.grant).toHaveBeenCalledTimes(2);
   });
 
   it("revocation: revoked, retryable conflict, otherwise a generic refusal", async () => {

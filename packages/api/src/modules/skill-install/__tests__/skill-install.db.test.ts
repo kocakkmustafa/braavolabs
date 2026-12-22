@@ -5,15 +5,15 @@ import express from "express";
 import jwt from "jsonwebtoken";
 import { expect, it, vi } from "vitest";
 import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant } from "../../../__tests__/db/db-harness";
-import { memoryStore, signedVersion, skillMd, syntheticRegistry } from "./fixture";
+import { signedVersion, skillMd, syntheticRegistry } from "./fixture";
 
 bindEnvToTestDb();
 
 // ENT-03: POST /skill-install/v1/decisions and /consume over real HTTP, real
 // auth and real Postgres reads (users under tenantTx, skill registry tables,
 // signed revocation list). With TEST_RUNTIME_DATABASE_URL the router runs as
-// restricted aicos_app. The approval store is the in-memory one: its table is
-// a pending shared-schema request. Synthetic registry key generated here.
+// restricted aicos_app. The router is the one index.ts mounts, with the
+// database approval store. Synthetic registry key generated here.
 it.skipIf(!hasTestDb)(
   "ENT-03: organization authority, signed permission source and revocation over real Postgres",
   async () => {
@@ -22,12 +22,10 @@ it.skipIf(!hasTestDb)(
     vi.stubEnv("JWT_SECRET", secret);
     vi.stubEnv("SKILL_INSTALL_AUTHORITY", "true");
     vi.stubEnv("SKILL_REGISTRY_PRIVATE_KEY", reg.key.export({ type: "pkcs8", format: "pem" }).toString());
-    const { skillInstallRouter, setSkillInstallStore } = await import("../router");
+    const { skillInstallRouter } = await import("../router");
     const { _resetRevocationCache } = await import("../../skills-registry/skills.router");
     const { errorHandler } = await import("../../../middleware/error");
     const { sha256 } = await import("../contract");
-    const mem = memoryStore(() => Date.now());
-    setSkillInstallStore(mem.store);
     const db = makeClient();
     const app = express();
     app.use("/api/v1/skill-install/v1", express.json(), skillInstallRouter(), errorHandler);
@@ -114,12 +112,19 @@ it.skipIf(!hasTestDb)(
       await db.user.update({ where: { id: admin }, data: { role: "ADMIN" } });
       // Promoting back moved the user row: the old decision is no longer current.
       expect((await call("/consume", consumeBody(out), admin, seed.tenantId)).status).toBe(409);
-      expect([...mem.rows.values()].every((r) => !r.consumed)).toBe(true);
+      const approval = (o: { approval: { id: string } }) => db.skillInstallApproval.findUniqueOrThrow({ where: { id: o.approval.id } });
+      const stored = await approval(out);
+      expect(stored).toMatchObject({ tenantId: seed.tenantId, userId: admin, operation: "install", skillName: name, consumedAt: null });
+      expect(stored.expiresAt.getTime()).toBe(out.approval.expiresAt);
+      expect(stored.expiresAt.getTime() - stored.issuedAt.getTime()).toBe(5 * 60_000);
 
       const fresh = await (await call("/decisions", request, admin, seed.tenantId)).json();
       expect((await call("/consume", consumeBody(fresh), member, seed.tenantId)).status).toBe(409);
-      expect((await call("/consume", consumeBody(fresh), admin, seed.tenantId)).status).toBe(200);
+      // Eight parallel spends of one approval: exactly one wins, and a replay is refused.
+      const raced = await Promise.all(Array.from({ length: 8 }, () => call("/consume", consumeBody(fresh), admin, seed.tenantId)));
+      expect(raced.map((r) => r.status).sort()).toEqual([200, ...Array(7).fill(409)]);
       expect((await call("/consume", consumeBody(fresh), admin, seed.tenantId)).status).toBe(409);
+      expect((await approval(fresh)).consumedAt).not.toBeNull();
 
       // A revocation, written as the moderator route writes it, refuses both consume and issue.
       const third = await (await call("/decisions", request, admin, seed.tenantId)).json();
@@ -127,9 +132,9 @@ it.skipIf(!hasTestDb)(
       await db.skillRevocation.create({ data: { name, version: v.version, sha256: v.sha256, reason: "synthetic" } });
       _resetRevocationCache();
       expect((await call("/consume", consumeBody(third), admin, seed.tenantId)).status).toBe(409);
+      expect((await approval(third)).consumedAt).toBeNull();
       expect((await call("/decisions", request, admin, seed.tenantId)).status).toBe(409);
     } finally {
-      setSkillInstallStore(null);
       server.close();
       await db.skillRevocation.deleteMany({ where: { name } }).catch(() => undefined);
       await db.skillPackage.deleteMany({ where: { name } }).catch(() => undefined);

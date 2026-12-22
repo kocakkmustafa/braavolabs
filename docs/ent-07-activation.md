@@ -52,9 +52,9 @@ deliveries that hit the short recreate gap).
    installs on affected companies during the window.
 5. **Every active grant must be one an admin made on purpose.** Since ENT-07 b admins grant
    ahead of activation, so active grants are expected; compare them with the
-   `webhook.intake_source.grant` audit rows. A grant without such a row can only come from the
-   company-create gap (`intake-source.md` gap 2): a secret a member seeded themselves. Treat it
-   as a finding to investigate, not as "sender ready".
+   `webhook.intake_source.grant` audit rows. A grant without such a row can only come from a
+   company created before ENT-07 c closed the create gap (`intake-source.md` gap 2): a secret a
+   member seeded themselves. Treat it as a finding to investigate, not as "sender ready".
 
 ## Running commands on the production host
 
@@ -147,7 +147,8 @@ which source each company must grant.
    `X-Webhook-Source: <source>`; the same provider's other events (GitHub push, pull_request,
    deployment_status) stay on the company secret **without** the header, otherwise the generic
    pipelines stop (`source_grant_not_for_pipeline`). The Braavo HMAC scheme stays the same;
-   provider-native signatures are still not accepted (gap 3), so a relay is needed either way.
+   of the provider-native signatures only GitHub's is accepted, and only while
+   `TRIGGER_ORIGIN_GATE` is on (gap 3); the other sources need a relay either way.
    Ask every sender to confirm it does not send an `X-Webhook-Source` header today (the
    inventory cannot see headers; an unknown value would be refused once on).
    Readback while still off: a switched sender's deliveries write `webhook.<event>` activity rows
@@ -225,7 +226,9 @@ Choose by cause:
    answer 404; template install goes back to its earlier write path.
 3. **Senders that switched to a grant keep working** (ENT-07 b): with the flag off a delivery
    that names its source and is signed with its active grant is still accepted and still starts
-   only that source's intake pipelines. The company `webhookSecret` regains its earlier reach
+   only that source's intake pipelines. **Exception:** a sender that uses GitHub's own
+   `X-Hub-Signature-256` is accepted only while `TRIGGER_ORIGIN_GATE` is on; turning the gate off
+   refuses all its deliveries (401) until it goes through a relay again. The company `webhookSecret` regains its earlier reach
    (it starts intake pipelines again). Keep it stable anyway (fact 4): a sender that never
    switched relies on it.
 4. Grants stay in `Company.config.intakeSources` and stay in use (point 3). The company API never
@@ -247,6 +250,6 @@ Choose by cause:
 
 - Done in ENT-07 b: compose wiring (fact 1) and the grant-ahead and dual-accept transition
   (fact 2); a grant-signed delivery is held to the ON rule already while the flag is off.
-- Close the company-create gap (fact 5, `intake-source.md` gap 2) before activation, so no
-  member-seeded grant can exist.
+- Done in ENT-07 c: the company-create gap (fact 5, `intake-source.md` gap 2). Companies created
+  before it still need the fact 5 check.
 - Remaining design gaps of the feature itself stay in `intake-source.md`.

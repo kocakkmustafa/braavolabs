@@ -70,7 +70,7 @@ describe("guidance states only what the approval rows say", () => {
     expect(kept).toMatch(/tool message above/);
   });
   // Codex P2 on #374: only a SPEND approval is a grant the executor consumes when the model repeats the call.
-  // INPUT (ask_user): the answer is delivered as a message. EXTERNAL_CONTROL: the platform ALREADY ran the action on approve.
+  // INPUT (ask_user): the answer is delivered as a message. EXTERNAL_CONTROL: the platform handles the action on approve and reports it.
   it("INPUT: the answer comes as a message; the model must NOT ask / call again", () => {
     const text = buildApprovalResumeGuidance([{ id: "i1", status: "APPROVED", type: "INPUT", toolName: "ask_user" }]);
     expect(text).toMatch(/ask_user \(approval i1\): ANSWERED/);
@@ -78,9 +78,11 @@ describe("guidance states only what the approval rows say", () => {
     expect(text).toMatch(/do NOT (?:call|ask)/);
     expect(text).not.toMatch(/Call it again with exactly the same input/);
   });
-  it("EXTERNAL_CONTROL APPROVED: the action already ran on the platform — never 'call it again' (a repeat would run it twice)", () => {
+  it("EXTERNAL_CONTROL APPROVED: never claims it ran (the permit can be refused) and never says 'call it again'", () => {
     const text = buildApprovalResumeGuidance([{ id: "e1", status: "APPROVED", type: "EXTERNAL_CONTROL", toolName: "external_control" }]);
-    expect(text).toMatch(/already (?:ran|executed)/i);
+    expect(text).not.toMatch(/already (?:ran|run|executed)/i);
+    expect(text).toMatch(/separate message says whether it was executed, failed or was not run/);
+    expect(text).toMatch(/do NOT assume it ran/);
     expect(text).toMatch(/do NOT call it again/);
     expect(text).not.toMatch(/Call it again with exactly the same input/);
   });

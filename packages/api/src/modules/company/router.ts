@@ -29,6 +29,7 @@ import { seedCreatorAsOwner } from "./owner-seed";
 import { companyMembersRouter } from "./members";
 import { getEffectivePlan } from "../billing/entitlement-ledger.service";
 import { toPublicCompany } from "./redact";
+import { companyCreateConfig } from "./create-config";
 import { buildModelsOverview } from "./models-overview";
 import { buildCompanySummary } from "./summary";
 import { buildProjectBudget } from "./budget-projects";
@@ -146,7 +147,8 @@ companyRouter.post("/", async (req, res, next) => {
     const company = await tenantTx(async (tx) => {
       await assertCompanyCapacity(tx, tenantId);
       const created = await tx.company.create({
-        data: { ...data, config: data.config as any, tenantId },
+        // ENT-07 c: server-owned keys (webhookSecret, intakeSources, providerSignatures) are never seeded here.
+        data: { ...data, config: companyCreateConfig(data.config) as any, tenantId },
       });
       await seedCreatorAsOwner(tx, { tenantId, companyId: created.id, userId: req.auth!.userId });
       await tx.activityLog.create({

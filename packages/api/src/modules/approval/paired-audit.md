@@ -111,7 +111,7 @@ a decision. A signed decision stays bound to the authenticated origin session
 and separate phone session by deviceProof and commit_signed_paired_decision,
 unchanged. No signed decision grants Stop, guest access or a second reviewer.
 
-device-pairing/stop-claim.ts (PAIRED_PHONE_STOP, OFF, unmounted) runs on the
+device-pairing/stop-claim.ts (PAIRED_PHONE_STOP, OFF) runs on the
 pairing executor. Tenant, user and phone session come from authentication;
 origin session, run, relay session, device, key and public key come from a
 server-created paired delivery that phone already received. Only nonce and
@@ -119,7 +119,8 @@ expiry come from the envelope, and expiry is bounded to 120 s. After the
 signature verifies it calls commit_signed_paired_stop, which rechecks under
 lock: both live pairing sessions, enrolled unrevoked credential, membership,
 active company, verified ADMIN/OWNER, the run owning that relay session through
-that delivery and not finished. One Stop per relay session and per nonce; a
+that delivery and not completed more than 120 s ago. One Stop per run and relay
+session, and per tenant nonce; a
 replay returns no receipt. The insert projects a strict `braavo.stop-audit`
 receipt (decision STOPPED, approvalRef = Stop event alias, actionRef = (run,
 relay)) into paired_audit.receipts, and link_receipt chains it in the same
@@ -132,8 +133,43 @@ transaction rolls back.
 
 It records who asked. It never cancels, retires or resumes a run, and the
 legacy relay kill neither waits for nor depends on it. Missing: the mobile
-signer and route that submit the envelope, and host-side confirmation that the
+signer that submits the envelope, and host-side confirmation that the
 stop took effect (H/L).
+
+device-pairing/stop-router.ts mounts it at `/api/v1/paired-stops/v1`, phone
+side only: access token plus the phone pairing handle, JSON POST. Every route is
+404 unless PAIRED_PHONE_STOP and PAIRED_APPROVAL_OUTBOX are exactly `true`.
+It does not depend on EXACT_ACTION_APPROVAL or PAIRED_PHONE_DECISIONS.
+
+| Route | Body | 200 |
+|---|---|---|
+| `/review` | `{approvalId}` | `{fields: {tenantId, userId, deviceId, keyId, sessionId, runId, relaySessionId}}` |
+| `/record` | `{approvalId, confirmed: true, envelope}` | `{recorded: true, receipt}` |
+
+approvalId names the `p16_` delivery this phone session received. `sessionId`
+is the origin session; the phone adds a fresh 32 character base64url nonce and
+expiresAtMs (at most 120 s ahead by the server clock) and signs the UTF-8 bytes
+of the array above as compact `JSON.stringify` output, where version and
+expiresAtMs are numbers. The envelope is exactly:
+
+```
+{"protocol":"braavo.signed-stop","version":1,"algorithm":"ES256",
+ "payload":{tenantId,userId,deviceId,keyId,sessionId,runId,relaySessionId,nonce,expiresAtMs},
+ "signature":"<raw 64 byte r||s, unpadded base64url, 86 characters, never DER>"}
+```
+
+Any extra key is refused. Every refusal of the claim, a replay included, is one
+generic 404. Before it, the shared layers answer as elsewhere: 400 for a pairing
+handle without TLS or with a query string, 401 for the login, 429 above 60
+requests a minute per user. 503 on `/record` means the audit rolled back or its
+outcome is unknown; on `/review` nothing was written. None of these says
+anything about the run.
+`recorded` is an audit fact, not proof that the host stopped. The app must send
+the ordinary Stop at once and must never wait for this route. It should call
+`/review` when it opens the delivery, not at the moment of Stop: an observed host
+end revokes the delivery for good, after which both routes answer 404 and that
+Stop stays unrecorded. Sending `/record` alongside the ordinary Stop narrows this
+race but does not close it. A lost 200 cannot be read back by the phone yet.
 
 ## MOB-12 Watch decisions (BRA-435)
 

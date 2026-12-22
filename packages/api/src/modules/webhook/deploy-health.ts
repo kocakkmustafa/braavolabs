@@ -17,15 +17,18 @@
  *    and SHA, requires the deployment to be delivered after the merge and within the
  *    window, and writes the outcome (activity_log `deploy_health.record`).
  *
- * Times come from the signed timestamp of each delivery (X-Webhook-Timestamp): the router
- * accepts it within ±5 minutes of server time and the HMAC binds it, so the sender can shift
- * it by at most that much; payload dates are never used.
+ * Times come from the signed time of each delivery: X-Webhook-Timestamp (accepted within ±5
+ * minutes of server time), or, when GitHub signed the delivery itself (KOD-13 b), the time GitHub
+ * wrote into the signed body. The post-merge window starts at `pull_request.merged_at` when that
+ * is earlier than the delivery, so a redelivery can never restart it: `merged_at` can only move
+ * the start back, never forward.
  *
- * Limits, stated plainly: the payload content (repository, SHA, state, simulation marker)
- * is what the signed sender says. The signature proves the sender held the company secret,
- * not that GitHub produced the event or that a deployment happened. The simulation marker
- * is a label, not proof; it only decides that this item never treats an event as a live
- * deployment.
+ * Limits, stated plainly: each record names its `proof`. `github_signature` means the body
+ * verified under X-Hub-Signature-256 with the secret the company gave GitHub: GitHub, or someone
+ * else holding that secret (it is usually the company secret, so any relay), sent exactly this.
+ * `company_signature` means a relay holding the
+ * company secret said so. Neither proves that a deployment happened. The simulation marker is a
+ * label, not proof; it only decides that this item never treats an event as a live deployment.
  */
 import type { prisma } from "../../lib/db";
 import { canonicalEvent } from "./trigger-origin";
@@ -47,6 +50,9 @@ export const MERGE_LOOKBACK_MS = POST_MERGE_WINDOW_MS + 60 * 60 * 1000;
 export const MERGE_RECORD_ACTION = "deploy_health.merge_record";
 export const DEPLOY_HEALTH_ACTION = "deploy_health.record";
 
+/** How far a signed time may lie ahead of our clock, so a row is never older than this before it. */
+const SIGNED_TIME_SKEW_MS = 5 * 60 * 1000;
+
 const SHA_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const REPO_RE = /^[a-z0-9_.-]{1,100}\/[a-z0-9_.-]{1,100}$/;
 const MAX_TEXT = 200;
@@ -57,6 +63,7 @@ export type MergeRecord = {
   mergeCommitSha: string;
   prNumber: number;
   baseRef: string | null;
+  mergedAtMs: number;
 };
 
 export type DeploymentHealthState = "healthy" | "unhealthy" | "pending" | "unknown";
@@ -83,7 +90,8 @@ export type CorrelationOutcome =
 export type StoredMerge = {
   id: string;
   prNumber: number;
-  signedAtMs: number;
+  /** Start of the post-merge window: `merged_at`, or the delivery's signed time when that is earlier. */
+  startedAtMs: number;
 };
 
 const asRecord = (v: unknown): Record<string, unknown> | undefined =>
@@ -117,7 +125,8 @@ export function readHealthDelivery(event: string, payload: unknown): HealthDeliv
     const repository = repositoryOf(body);
     const mergeCommitSha = shaOf(pr.merge_commit_sha);
     const prNumber = typeof body.number === "number" ? body.number : pr.number;
-    if (!repository || !mergeCommitSha) return null;
+    const mergedAtMs = typeof pr.merged_at === "string" ? Date.parse(pr.merged_at) : NaN;
+    if (!repository || !mergeCommitSha || !Number.isFinite(mergedAtMs)) return null;
     if (typeof prNumber !== "number" || !Number.isSafeInteger(prNumber) || prNumber <= 0) return null;
     return {
       kind: "merge",
@@ -125,6 +134,7 @@ export function readHealthDelivery(event: string, payload: unknown): HealthDeliv
       mergeCommitSha,
       prNumber,
       baseRef: text(asRecord(pr.base)?.ref),
+      mergedAtMs,
     };
   }
 
@@ -173,8 +183,8 @@ export function healthOfState(state: string): DeploymentHealthState {
 export function correlate(deploy: DeploymentObservation, merge: StoredMerge | null, deliveredAtMs: number): CorrelationOutcome {
   if (!deploy.simulated) return "live_deployment_not_accepted";
   if (!merge) return "no_merge_record";
-  if (deliveredAtMs < merge.signedAtMs) return "deploy_before_merge";
-  if (deliveredAtMs - merge.signedAtMs > POST_MERGE_WINDOW_MS) return "stale";
+  if (deliveredAtMs < merge.startedAtMs) return "deploy_before_merge";
+  if (deliveredAtMs - merge.startedAtMs > POST_MERGE_WINDOW_MS) return "stale";
   return healthOfState(deploy.state);
 }
 
@@ -186,13 +196,25 @@ export type DeployHealthContext = {
   companyId: string;
   event: string;
   payload: unknown;
-  /** Verified X-Webhook-Timestamp of this delivery. */
+  /** Verified signed time of this delivery (see the header). */
   signedAtMs: number;
+  /** Which signature verified it. */
+  proof: DeliveryProof;
+  /**
+   * Runs this delivery started: the agent work that decides about it. The link is the record's
+   * only claim; what a run decided stays in the run and its approvals.
+   */
+  runIds: readonly string[];
+  /** Set for a provider-native delivery: one that started nothing can be sent again, its record is written once. */
+  deliveryId?: string;
 };
 
+/** `source_grant`: our own scheme, signed with a source's intake grant (ENT-07) instead of the company secret. */
+export type DeliveryProof = "github_signature" | "company_signature" | "source_grant";
+
 export type DeployHealthResult =
-  | { recorded: "none" }
-  | { recorded: "merge" | "merge_duplicate"; repository: string; mergeCommitSha: string }
+  | { recorded: "none" | "health_duplicate" }
+  | { recorded: "merge" | "merge_duplicate" | "merge_too_old"; repository: string; mergeCommitSha: string }
   | { recorded: "health"; outcome: CorrelationOutcome; mergeRecordId: string | null };
 
 function storedMergeOf(row: { id: string; details: unknown } | null): StoredMerge | null {
@@ -202,14 +224,14 @@ function storedMergeOf(row: { id: string; details: unknown } | null): StoredMerg
   const prNumber = d?.prNumber;
   if (typeof signedAtMs !== "number" || !Number.isFinite(signedAtMs)) return null;
   if (typeof prNumber !== "number") return null;
-  return { id: row.id, prNumber, signedAtMs };
+  const mergedAtMs = typeof d?.mergedAtMs === "number" ? d.mergedAtMs : signedAtMs;
+  return { id: row.id, prNumber, startedAtMs: Math.min(signedAtMs, mergedAtMs) };
 }
 
 /**
  * The company's FIRST merge record for this repository and SHA inside the lookback range.
- * First, not latest: a redelivered merge event within the lookback must not restart the
- * post-merge window. A redelivery more than 25 hours later is stored again and does restart it
- * (the lookup is bounded on purpose; see deploy-health.md, Load).
+ * The lookup is bounded on purpose (deploy-health.md, Load); a redelivery that arrives after it
+ * is not stored at all, because its `merged_at` is then older than the lookback.
  */
 async function findMerge(db: DeployHealthDb, ctx: DeployHealthContext, repository: string, sha: string) {
   return db.activityLog.findFirst({
@@ -234,6 +256,10 @@ export async function recordDeployHealth(db: DeployHealthDb, ctx: DeployHealthCo
   if (!delivery) return { recorded: "none" };
 
   if (delivery.kind === "merge") {
+    // Nothing can be matched to a merge this old, and storing it again would look like a new one.
+    if (ctx.signedAtMs - delivery.mergedAtMs > MERGE_LOOKBACK_MS) {
+      return { recorded: "merge_too_old", repository: delivery.repository, mergeCommitSha: delivery.mergeCommitSha };
+    }
     // One merge record per repository and SHA in the lookback range (a concurrent duplicate can
     // still slip in; the lookup then takes the first, so the window is anchored to the earliest).
     if (await findMerge(db, ctx, delivery.repository, delivery.mergeCommitSha)) {
@@ -251,12 +277,26 @@ export async function recordDeployHealth(db: DeployHealthDb, ctx: DeployHealthCo
           mergeCommitSha: delivery.mergeCommitSha,
           prNumber: delivery.prNumber,
           baseRef: delivery.baseRef,
+          mergedAtMs: delivery.mergedAtMs,
           signedAtMs: ctx.signedAtMs,
+          proof: ctx.proof,
+          runIds: [...ctx.runIds],
         },
       },
     });
     return { recorded: "merge", repository: delivery.repository, mergeCommitSha: delivery.mergeCommitSha };
   }
+
+  if (ctx.deliveryId && await db.activityLog.findFirst({
+    where: {
+      tenantId: ctx.tenantId,
+      createdAt: { gte: new Date(ctx.signedAtMs - SIGNED_TIME_SKEW_MS) },
+      resourceId: ctx.companyId,
+      action: DEPLOY_HEALTH_ACTION,
+      details: { path: ["deliveryId"], equals: ctx.deliveryId },
+    },
+    select: { id: true },
+  })) return { recorded: "health_duplicate" };
 
   // Only a simulated deployment is looked up; a live one is refused without reading merges.
   const merge = delivery.simulated ? storedMergeOf(await findMerge(db, ctx, delivery.repository, delivery.sha)) : null;
@@ -280,8 +320,11 @@ export async function recordDeployHealth(db: DeployHealthDb, ctx: DeployHealthCo
         liveDeployment: false,
         mergeRecordId: merge?.id ?? null,
         prNumber: merge?.prNumber ?? null,
-        mergedAtMs: merge?.signedAtMs ?? null,
+        mergedAtMs: merge?.startedAtMs ?? null,
         deliveredAtMs: ctx.signedAtMs,
+        proof: ctx.proof,
+        runIds: [...ctx.runIds],
+        ...(ctx.deliveryId ? { deliveryId: ctx.deliveryId } : {}),
       },
     },
   });

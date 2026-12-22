@@ -6,7 +6,7 @@ import type { PublicKey } from "./service";
 // BRA-408 trusted Stop authority. A signed approval or rejection never
 // authorizes Stop: the protocol name and field set below are distinct, so no
 // decision envelope verifies here and no stop envelope verifies as a decision.
-// Only stop-claim.ts calls this (OFF, unmounted); the relay kill path is unchanged. Never block
+// Only stop-claim.ts calls this (PAIRED_PHONE_STOP, OFF); the relay kill path is unchanged. Never block
 // an emergency Stop on this reader, never use it to retire a run or relay.
 export const stopProtocol = "braavo.signed-stop";
 const version = 1;
