@@ -34,6 +34,7 @@ const API_FLAGS = [
   "HEALTH_PROBE_KEY",
   "TRIGGER_ORIGIN_GATE",
   "SOURCE_INTAKE_AUTH",
+  "EGRESS_RULES_ENFORCE",
 ];
 
 function walk(dir, out = []) {
@@ -168,6 +169,13 @@ for (const name of API_FLAGS) {
     assert.ok(src, `${name} is no longer referenced in packages/api/src; remove it from API_FLAGS`);
   });
 }
+
+test("EGRESS_RULES_ENFORCE (worker): same OFF default as the api", () => {
+  const value = composeServiceEnv(compose, "worker").get("EGRESS_RULES_ENFORCE");
+  assert.ok(value, "EGRESS_RULES_ENFORCE is missing from compose.prod.yaml worker.environment");
+  assert.match(value, OFF_COMPOSE("EGRESS_RULES_ENFORCE"));
+  assert.equal(value, apiEnv.get("EGRESS_RULES_ENFORCE"));
+});
 
 // BRA-012 checks the filtered API inventory offline. Keep these cases in the existing flag contract suite.
 const cli = fileURLToPath(new URL("./approval-flag-evidence.mjs", import.meta.url));

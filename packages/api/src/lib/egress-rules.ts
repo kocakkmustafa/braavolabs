@@ -160,7 +160,13 @@ const SERVICE_RULES: readonly ServiceEgressRule[] = Object.freeze([
   svc("billing.apple-sandbox", "billing", "https://api.storekit-sandbox.itunes.apple.com", "/inApps/v1", ["GET"]),
   svc("billing.apple-receipt", "billing", "https://buy.itunes.apple.com", "/verifyReceipt", ["POST"]),
   svc("billing.apple-receipt-sandbox", "billing", "https://sandbox.itunes.apple.com", "/verifyReceipt", ["POST"]),
-  svc("billing.google", "billing", "https://androidpublisher.googleapis.com", "/androidpublisher/v3", ["GET", "POST"]),
+  // Stripe SDK (packages/integrations stripe/billing.ts): only the resources it calls.
+  svc("billing.stripe.customers", "billing", "https://api.stripe.com", "/v1/customers", ["GET", "POST"]),
+  svc("billing.stripe.subscriptions", "billing", "https://api.stripe.com", "/v1/subscriptions", ["GET", "POST"]),
+  svc("billing.stripe.subscription-items", "billing", "https://api.stripe.com", "/v1/subscription_items", ["GET", "POST"]),
+  svc("billing.stripe.portal", "billing", "https://api.stripe.com", "/v1/billing_portal/sessions", ["POST"]),
+  svc("billing.stripe.checkout", "billing", "https://api.stripe.com", "/v1/checkout/sessions", ["POST"]),
+  svc("billing.google","billing", "https://androidpublisher.googleapis.com", "/androidpublisher/v3", ["GET", "POST"]),
 ]);
 
 if (new Set(SERVICE_RULES.map(r => r.id)).size !== SERVICE_RULES.length ||
@@ -199,6 +205,22 @@ export const EGRESS_RULE_DENIED = "Destination denied by egress rules";
 
 export function isEgressRuleDenial(err: unknown): boolean {
   return err instanceof Error && err.message === EGRESS_RULE_DENIED;
+}
+
+const beforeSend = new WeakSet<object>();
+
+/** Marks a refusal thrown before its call sent anything, DNS included. */
+export function deniedBeforeSend<E extends Error>(err: E): E {
+  beforeSend.add(err);
+  return err;
+}
+
+/**
+ * True only for a marked refusal. The message is not enough: a redirect hop is
+ * refused with the same one after the first request already left.
+ */
+export function isDeniedBeforeSend(err: unknown): boolean {
+  return typeof err === "object" && err !== null && beforeSend.has(err);
 }
 
 /** EGRESS_RULES_ENFORCE, read per call so a runtime toggle applies at once. Default OFF. */

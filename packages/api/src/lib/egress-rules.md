@@ -42,12 +42,18 @@ With `EGRESS_RULES_ENFORCE=true` (read per call, so a toggle applies at once):
 
 | Transport | Binding |
 |---|---|
-| Global `fetch` (research search, GitHub and Apple sign-in incl. `jose` remote JWKS, Apple revocation, Slack, embeddings, voice, media, paid tools, push, email, store billing, Gemini, `packages/integrations` adapters except Stripe and HubSpot, see below) | `installEgressGuard()` runs first in `index.ts` and `worker.ts`. The request is built as fetch would build it, its URL and method are checked, a request without a rule is refused before any socket, and a rule match is sent with `redirect: "error"`. |
+| Global `fetch` (research search, GitHub and Apple sign-in incl. `jose` remote JWKS, Apple revocation, Slack, embeddings, voice, media, paid tools, push, email, store billing, Gemini, fetch-based `packages/integrations` adapters) | `installEgressGuard()` runs first in `index.ts` and `worker.ts`. The request is built as fetch would build it, its URL and method are checked, a request without a rule is refused before any socket, and a rule match is sent with `redirect: "error"`. |
 | `safeExternalFetch` (credential-free MCP discovery, OAuth token refresh, upstream revoke, SSO, external adapters, custom voice, research page reads, OpenAI-compatible clients, provider model listing) | The entry URL and every redirect hop must match a rule, checked before DNS. A request with `requireLocalDestination` (local models) is local, not external, and is not bound. |
 | Anthropic SDK (`services/ai-client.ts`) | The SDK keeps its own HTTP stack. `EgressBoundAnthropic.prepareRequest`, the hook the SDK runs before every attempt with the final URL, calls `bindSdkRequest`: no rule, no socket and no SDK retry; a rule match is sent with `redirect: "error"`. `ANTHROPIC_BASE_URL` cannot move the call off the rules. |
 | `google-auth-library` (Google sign-in, Play billing token, Pub/Sub push verification) | Every client is built through `bindGoogleAuthClient`, a request interceptor that calls `bindSdkRequest` once per request, before the first send and outside the library's retries. |
+| Stripe SDK (`packages/integrations`, `stripe/billing.ts`) | The SDK's default Node client is kept; its `makeRequest` checks the final URL before every attempt. Rules exist only for the resources the platform calls (customers, subscriptions, subscription items, portal and checkout sessions). That client never follows a redirect. Idempotency keys and SDK retries are unchanged, so a refused call is refused again on each SDK retry, always without a socket. |
+| HubSpot SDK (`packages/integrations`, `hubspot/client.ts`) | A request middleware checks the final URL before the request, and any redirect hop is refused before its socket. `api.hubapi.com` has no rule, like every other tenant integration, so with the flag on HubSpot sync is refused. |
+| Local `claude` program (`LLM_PROVIDER=local`; `modules/agent/claude-local.ts`, `modules/company/builder.ts`) | A child process opens its own connections, so it is refused before it starts (`assertLocalClaudeAllowed`). |
 
-A new client of either library must be built the same way.
+A new client of any of these libraries must be built the same way.
+`packages/integrations` cannot import the API, so `installEgressGuard()` publishes
+the check under the global symbol `braavo.egressGuard.check`; a process with the
+flag on that did not install it refuses every Stripe and HubSpot request.
 
 With the flag off every transport behaves exactly as before.
 
@@ -63,23 +69,23 @@ refresh uses the same `oauth2.googleapis.com/token` as sign-in and is allowed;
 their data APIs are refused.) Turning the flag on in production therefore needs a
 trusted way to provision per-tenant rules first (not built; separate).
 
-Before activation:
+`ENV/compose.prod.yaml` passes the flag to the API and the worker, default
+`false`. `ENV/compose.yaml` holds only Postgres and Redis, so it has no service
+to pass it to.
 
-- `ENV/compose.prod.yaml` does not pass `EGRESS_RULES_ENFORCE` to the API or the
-  worker container, so setting it in the host `.env` has no effect there yet.
-- A refused LLM call (Anthropic or OpenAI-compatible) counts as sent for a
-  governed spend hold, so the hold stays at its worst-case amount although
-  nothing left.
+## Governed spend holds
+
+A governed LLM call opens a spend hold at its worst-case amount. A refusal
+releases the hold only when it was thrown before anything was sent
+(`isDeniedBeforeSend`: the guarded `fetch`, the Anthropic hook, the entry check of
+`safeExternalFetch` before DNS). A governed call is one request without retries,
+so nothing left. Every other failure keeps the hold: a redirect hop refused after
+the first request left (same message, not marked), a socket error, a timeout, a 5xx.
+Paid tools (media, voice) are not covered: their recorded estimate stays counted
+after any failure (`modules/spend-cap/spend-policy.md`).
 
 ## Outside the rule source (recorded)
 
-- `packages/integrations` clients with their own HTTP stack: the Stripe SDK
-  (`stripe/billing.ts`, checkout and portal; Node `https`) and the HubSpot SDK
-  (`@hubspot/api-client`; `node-fetch`). They consult no rule: with the flag on
-  they still send, and neither host has a rule. Bind them before activation.
-- `LLM_PROVIDER=local`: `modules/agent/claude-local.ts` and
-  `modules/company/builder.ts` start the local `claude` program, which opens its
-  own connections with the server's environment.
 - Legacy MCP mode with `MCP_RUN_AUTHORITY` off and `EGRESS_RULES_ENFORCE` off:
   SSRF guard only. A secret placed in a URL path by a connector publisher is
   still treated as credential-free.

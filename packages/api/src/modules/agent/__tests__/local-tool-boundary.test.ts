@@ -120,3 +120,19 @@ describe("BRA-316 local replay boundaries", () => {
     if (billed) expect(onUsage).toHaveBeenCalledWith(1, 1);
   });
 });
+
+describe("ONY-09 d: the local program under EGRESS_RULES_ENFORCE", () => {
+  it("ON: refuses with a clear reason before starting it, without a charge; OFF: starts it", async () => {
+    const onPaid = vi.fn();
+    const go = () => runLocalAgentLoop({ systemPrompt: "s", userMessage: "go", toolNames: [], maxTurns: 1, onPaid });
+    try {
+      vi.stubEnv("EGRESS_RULES_ENFORCE", "true");
+      await expect(go()).rejects.toThrow("LLM_PROVIDER=local is refused while EGRESS_RULES_ENFORCE is on");
+      expect(m.spawn).not.toHaveBeenCalled();
+      expect(onPaid).not.toHaveBeenCalled();
+      vi.stubEnv("EGRESS_RULES_ENFORCE", "false");
+      await expect(go()).resolves.toMatchObject({ finalContent: "Plain reply" });
+      expect(m.spawn).toHaveBeenCalledOnce();
+    } finally { vi.unstubAllEnvs(); }
+  });
+});

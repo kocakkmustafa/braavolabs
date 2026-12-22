@@ -216,6 +216,9 @@ services:
       # EKP-08 ordered step reviews; needs JOB_STATE_DUAL_WRITE. Same value on api and worker.
       ORDERED_REVIEW_GATE: ${ORDERED_REVIEW_GATE:-false}
       RLS_BIND_SYSTEM_SCOPE: ${RLS_BIND_SYSTEM_SCOPE:-false}
+      # ONY-09 outbound destination rules; read packages/api/src/lib/egress-rules.md before
+      # turning it on. Same value on api and worker.
+      EGRESS_RULES_ENFORCE: ${EGRESS_RULES_ENFORCE:-false}
       # OTO-09 trigger origin gate and ENT-07 per-source intake authority (SOURCE_INTAKE_AUTH
       # acts only with the gate on). Only the API serves /hooks; the worker does not read them.
       # Both stay OFF until release preparation: read docs/ent-07-activation.md before
@@ -415,6 +418,8 @@ services:
       JOB_STATE_DUAL_WRITE: ${JOB_STATE_DUAL_WRITE:-false}
       # EKP-08 ordered step reviews; needs JOB_STATE_DUAL_WRITE. Same value on api and worker.
       ORDERED_REVIEW_GATE: ${ORDERED_REVIEW_GATE:-false}
+      # ONY-09 outbound destination rules. Same value on api and worker.
+      EGRESS_RULES_ENFORCE: ${EGRESS_RULES_ENFORCE:-false}
       # Worker sizing. The drain wait plus the 5 s force-exit margin in
       # runStandaloneWorker must end before stop_grace_period below.
       RUN_WORKER_CONCURRENCY: ${RUN_WORKER_CONCURRENCY:-1}

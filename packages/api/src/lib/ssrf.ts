@@ -40,7 +40,7 @@ import { lookup as dnsLookup } from "node:dns/promises";
 import { request as httpRequest, type IncomingMessage } from "node:http";
 import { request as httpsRequest, type RequestOptions } from "node:https";
 import { isIP, type LookupFunction } from "node:net";
-import { EGRESS_RULE_DENIED, egressRulesEnforced, guardedDestinationAllowed } from "./egress-rules";
+import { deniedBeforeSend, EGRESS_RULE_DENIED, egressRulesEnforced, guardedDestinationAllowed } from "./egress-rules";
 
 export interface SsrfGuardOptions {
   /**
@@ -589,7 +589,7 @@ export async function safeExternalFetch(
   // whose resolution must stay local (requireLocalDestination) is not external.
   const ruleBound = egressRulesEnforced() && options.requireLocalDestination !== true;
   if (ruleBound && !guardedDestinationAllowed(input, init.method ?? "GET")) {
-    throw new SsrfError(EGRESS_RULE_DENIED);
+    throw deniedBeforeSend(new SsrfError(EGRESS_RULE_DENIED));
   }
   let target = await resolveSafeTarget(input, guardOptions, init.signal);
   const prepared = options.prepareRequest ? await options.prepareRequest() : {};
