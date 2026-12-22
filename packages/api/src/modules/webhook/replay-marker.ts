@@ -9,8 +9,9 @@
  *              earlier phases it is "busy" (503), because the first copy may still fail and a 200
  *              would end the provider's retries.
  *
- * A delivery that started nothing drops its marker. The value carries a random token and every
- * change compares it atomically, so a stalled handler never touches the marker of a later copy.
+ * A delivery that started nothing drops its marker. The value is `<phase>:<token>` and every change
+ * compares the random token atomically, so a stalled handler never touches the marker of a later
+ * copy. The phase is not compared: a change whose reply was lost must not lock its own owner out.
  */
 import crypto from "crypto";
 import type { Redis } from "ioredis";
@@ -18,11 +19,12 @@ import { NATIVE_REPLAY_TTL_S } from "./provider-signature";
 
 export const PROCESSING_TTL_S = 5 * 60;
 
-// ARGV: expected value, next value ("" deletes), ttl in seconds
-const SWAP = `
-if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
+// ARGV: owner token, next phase ("" deletes), ttl in seconds
+const MOVE = `
+local value = redis.call('GET', KEYS[1])
+if not value or string.sub(value, -string.len(ARGV[1])) ~= ARGV[1] then return 0 end
 if ARGV[2] == '' then return redis.call('DEL', KEYS[1]) end
-redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3])
+redis.call('SET', KEYS[1], ARGV[2] .. ':' .. ARGV[1], 'EX', ARGV[3])
 return 1`;
 
 type Client = Pick<Redis, "set" | "get" | "eval">;
@@ -40,20 +42,20 @@ export class ReplayMarker {
   /** Throws when the marker is no longer ours: nothing may be started then. */
   async starting(): Promise<void> {
     if (this.phase !== "processing") return;
-    if (!await this.swap(`starting:${this.token}`)) throw new Error("Webhook replay marker was lost");
+    if (!await this.move("starting")) throw new Error("Webhook replay marker was lost");
     this.phase = "starting";
   }
 
   async done(): Promise<void> {
     if (this.phase === "done") return;
-    if (await this.swap(`done:${this.token}`)) this.phase = "done";
+    if (await this.move("done")) this.phase = "done";
   }
 
   async drop(): Promise<void> {
-    await this.swap("");
+    await this.move("");
   }
 
-  private async swap(next: string): Promise<boolean> {
-    return await this.redis.eval(SWAP, 1, this.key, `${this.phase}:${this.token}`, next, NATIVE_REPLAY_TTL_S) === 1;
+  private async move(next: "starting" | "done" | ""): Promise<boolean> {
+    return await this.redis.eval(MOVE, 1, this.key, this.token, next, NATIVE_REPLAY_TTL_S) === 1;
   }
 }

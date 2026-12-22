@@ -147,9 +147,9 @@ describe("OTO-09 b · provider-native signatures on POST /hooks", () => {
     // A small in-memory Redis: SET NX and the marker's compare-and-swap (real one: replay-marker.db.test.ts)
     m.store.clear();
     m.redisSet.mockImplementation(async (k: string, v: string) => (m.store.has(k) ? null : (m.store.set(k, v), "OK")));
-    m.redisEval.mockImplementation(async (_s: string, _n: number, k: string, expected: string, next: string) => {
-      if (m.store.get(k) !== expected) return 0;
-      if (next) m.store.set(k, next); else m.store.delete(k);
+    m.redisEval.mockImplementation(async (_s: string, _n: number, k: string, token: string, next: string) => {
+      if (!m.store.get(k)?.endsWith(token)) return 0;
+      if (next) m.store.set(k, `${next}:${token}`); else m.store.delete(k);
       return 1;
     });
     m.runUpdateMany.mockResolvedValue({ count: 1 });

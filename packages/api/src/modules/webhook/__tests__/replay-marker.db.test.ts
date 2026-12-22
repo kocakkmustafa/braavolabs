@@ -41,6 +41,25 @@ const url = process.env.TEST_REDIS_URL;
     expect(await redis.exists(key)).toBe(0);
   });
 
+  it("a change that was applied although its reply was lost can still be repeated or dropped", async () => {
+    let lose = true;
+    const lossy = {
+      set: redis.set.bind(redis), get: redis.get.bind(redis),
+      eval: async (...a: Parameters<Redis["eval"]>) => {
+        const reply = await redis.eval(...a);
+        if (lose) throw new Error("reply lost");
+        return reply;
+      },
+    } as unknown as Redis;
+    const m = (await ReplayMarker.claim(lossy, key)) as ReplayMarker;
+    await expect(m.starting()).rejects.toThrow("reply lost");
+    expect(await redis.get(key)).toMatch(/^starting:/);
+    lose = false;
+    await m.starting();
+    await m.drop();
+    expect(await redis.exists(key)).toBe(0);
+  });
+
   it("a handler whose marker lapsed cannot start, and does not touch the next copy's marker", async () => {
     const stalled = await claimed();
     await redis.del(key); // the 5 minutes passed

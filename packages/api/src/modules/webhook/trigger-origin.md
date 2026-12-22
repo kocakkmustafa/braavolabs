@@ -62,7 +62,8 @@ logged, not turned into a 500.
 
 Known edge: if Redis stores the replay marker but the client sees an error (timeout),
 the delivery gets 503 and the provider's retry is answered as a duplicate, so that
-event does not run. This is the fail-closed side of the trade.
+event does not run. This is the fail-closed side of the trade. (Our own signature scheme only: a
+provider-native retry gets 503 for up to 5 minutes and is then handled normally.)
 
 ## Before turning it on
 
