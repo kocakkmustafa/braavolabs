@@ -29,3 +29,6 @@ export type BenchErrorCode = (typeof BENCH_ERROR_CODE)[keyof typeof BENCH_ERROR_
 export const BENCH_DEFAULT_MAX_COST_USD = 0.25;
 /** Upper bound accepted for an explicit cap. */
 export const BENCH_MAX_COST_CAP_USD = 1;
+
+/** GOZ-10: eval_results.suite of a customer evaluation (`bench:<slug>`). Readable only with settings:ai-config. */
+export const EVALUATION_SUITE_PREFIX = "bench:";

@@ -178,7 +178,7 @@ describe("runBenchSuite — platform spend OFF (founder policy 2026-12-20)", () 
     const result = await runBenchSuite({ suiteSlug: "agent-reasoning", provider: "GROQ", model: "llama-3.3-70b-versatile" });
     expect(result).toEqual({
       skipped: true, provider: "GROQ", model: "llama-3.3-70b-versatile",
-      reason: expect.stringContaining("platform keys"),
+      reason: expect.stringContaining("platform keys"), errorCode: "PLATFORM_SPEND_OFF",
     });
     expect(runAgentLoopMock).not.toHaveBeenCalled();
     expect(benchRunCreate).toHaveBeenCalledExactlyOnceWith({
