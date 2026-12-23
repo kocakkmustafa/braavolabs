@@ -896,7 +896,7 @@ d("ordered review in a real sequential run", () => {
     await ended(runId, "COMPLETED");
     expect(ran).toEqual(["draft", "free", "mail", "post", "report"]);
     const [report] = await stepRows(runId, 4);
-    expect((report.input as Array<{ content: string }>).map(o => o.content)).toEqual(["mail done", "free done", "post done"]);
+    expect((report.input as Array<string | { content: string }>).map(o => typeof o === "string" ? o : o.content)).toEqual(["mail done", "free done", "post done"]);
 
     // Nobody is asked to sign once a step of the group has failed.
     during.free = async () => { throw new Error("no luck"); };
