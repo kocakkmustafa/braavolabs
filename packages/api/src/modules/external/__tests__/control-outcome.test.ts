@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -165,7 +166,7 @@ describe("MAKE_RUN_AUTHORITY", () => {
     "ON: a stop answered with %j counts as done: %s", async (body, done) => {
       vi.stubEnv("MAKE_RUN_AUTHORITY", "true");
       m.fetch.mockResolvedValue(new Response(typeof body === "string" ? body : JSON.stringify(body), { status: 200 }));
-      const sent = makeAdapter.setActive!({ baseUrl: conn.baseUrl, apiKey: "synthetic" }, "42", false);
+      const sent = makeAdapter.setActive!({ baseUrl: conn.baseUrl, apiKey: randomUUID() }, "42", false);
       if (done) await expect(sent).resolves.toMatchObject({ ok: true });
       else expect(controlFailure(await sent.catch((e: unknown) => e))).toBe("UNKNOWN");
     });
