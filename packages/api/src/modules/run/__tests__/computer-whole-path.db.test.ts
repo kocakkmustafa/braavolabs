@@ -248,7 +248,7 @@ it.skipIf(!ready || (real && !desktop)).each(cases)("%s", async (_name, op, same
     let ended: { code: unknown; log: string } | undefined;
     if (!real) contractExecutor(folder).then(() => { ended = { code: 0, log: "1 passed" }; },
       (error: Error) => { ended = { code: 1, log: String(error.stack) }; });
-    else execFile(desktop!, ["with_the_real_platform", "--ignored", "--nocapture"],
+    else execFile(desktop!, ["computer_executor::tests::whole_path::with_the_real_platform", "--exact", "--ignored", "--nocapture"],
       { env: { PATH: process.env.PATH, HOME: folder, TMPDIR: folder, BRAAVO_WHOLE_PATH: folder }, timeout: 100_000 },
       (error, stdout, stderr) => { ended = { code: error ? error.code ?? "killed" : 0, log: stdout + stderr }; });
     const told = async <T>(name: string): Promise<T> => {
