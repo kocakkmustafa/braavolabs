@@ -173,6 +173,9 @@ const envShape = z.object({
   // and get no system scope; they must be moved into `tenantTx` before the database-side flip
   // (static scan is a separate ticket). The policy side lives in PR #281.
   RLS_BIND_SYSTEM_SCOPE: z.string().optional().default("false").transform((v) => v === "true"),
+  // GOZ-10: a customer's own evaluations (/bench/evaluations) on their own key.
+  // Active only together with PROVIDER_SPEND_CAP; read from process.env per request.
+  BENCH_TENANT_EVAL: z.string().optional(),
   ENCRYPTION_KEY: z.string().min(32),
   // Sentry — leave unset in dev, set in prod. The SDK no-ops when missing.
   // Empty string tolerated (docker-compose default substitution).
