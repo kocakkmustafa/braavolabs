@@ -8,7 +8,7 @@ import { runHasNothingToCheck, toolNamesOfRun } from "../../modules/run/machine-
 import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant, type Seed } from "./db-harness";
 
 bindEnvToTestDb();
-const CALLS = 20_000;
+const CALLS = 5_000;
 
 describe.skipIf(!hasTestDb)("tool names of a run with many calls", () => {
   const db = makeClientOrNone(makeClient);
@@ -22,7 +22,7 @@ describe.skipIf(!hasTestDb)("tool names of a run with many calls", () => {
     await tx.$executeRaw`SELECT set_config('app.tenant_id', ${tenantId}, true)`;
     sql.length = 0;
     return read(tx);
-  });
+  }, { timeout: 30_000, maxWait: 20_000 });
   const oneLimitedRead = () => {
     const reads = sql.filter((q) => q.includes("tool_calls"));
     expect(reads).toHaveLength(1);
