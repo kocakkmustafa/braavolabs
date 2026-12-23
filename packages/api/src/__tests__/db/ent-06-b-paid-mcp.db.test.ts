@@ -241,11 +241,12 @@ describe.skipIf(!hasTestDb)("ENT-06 b paid tools on the pinned MCP path", () => 
   it("M4 the reviewer's advice reads a pinned paid card with its budget (ENT-06 e)", async () => {
     vi.stubEnv("PENDING_ADVISORY_READ", "true");
     const t = await setup();
+    await db.pipeline.updateMany({ where: { companyId: t.companyId }, data: { steps: [{ name: "Read", agentRole: "research", order: 0 }] } });
     const card = (await t.call()).approvalId!;
     const { readPendingAdvice } = await import("../../modules/approval/pending-advisory");
     const { ownerUserId } = await db.run.findUniqueOrThrow({ where: { id: t.runId } });
     const advice = () => t.inTenant(() => readPendingAdvice({ tenantId: t.tenantId, userId: ownerUserId! }, card));
-    expect(await advice()).toMatchObject({ authority: "none", restriction: "require-approval", budget: { state: "within", estimateMicros: String(CAP * 1_000_000) } });
+    expect(await advice()).toMatchObject({ authority: "none", restriction: "require-approval", refusedBy: [], unchecked: ["agent_tool_list", "connector_limits"], budget: { state: "within", estimateMicros: String(CAP * 1_000_000) } });
     await db.run.update({ where: { id: t.runId }, data: { budgetUsd: 3 } });
     expect(await advice()).toMatchObject({ restriction: "deny", budget: { state: "over" } });
   });

@@ -2,23 +2,28 @@
 // gets its snapshot only from server state, read in one tenant transaction:
 // the pending exact-action card, the agent that asked (the persisted run step
 // the card names), the effective restriction (EK2-03 ordered verdict for MCP
-// cards, under the ONY-06 policy epoch), the paid-agent condition and the
-// remaining run budget of the waiting run. Each bound gate that refuses
-// (policy deny, run budget, call cap, agent paid calls off) turns the
-// effective restriction into "deny", so the optional reviewer is never
-// consulted for it. Other run-time checks (step allowance, plan and provider
-// key, rate limits, task effect) are NOT bound here and still apply at replay;
-// the result names them in `unchecked`, so "require-approval" never reads as
-// "will run". The whole binding is read again
-// after the review; any change, expiry or unreadable input discards the
+// cards, under the ONY-06 policy epoch), the paid-agent condition, the
+// remaining run budget of the waiting run and its step's share of it, the
+// agent's month, the monthly limits, the task effect, and (after the
+// transaction) plan, provider key and per-minute limits: the checks the replay
+// applies, read by the same code. Each one that refuses or cannot be read turns
+// the effective restriction into "deny" and is named in `refusedBy`, so the
+// optional reviewer is never consulted for it. What is not read is named in
+// `unchecked`, so "require-approval" never reads as "will run": the replay
+// checks everything again. The whole binding is read again after the review; any change, expiry or unreadable input discards the
 // advice. Read-only: no grant, no decision, no spend, no dispatch token. The
 // result carries authority "none" and must never reach /decide.
 import type { Prisma } from "@prisma/client";
 import { approvalReviewer } from "@braavo/core";
 import { AppError } from "../../middleware/error";
 import { orderedVerdictIn } from "./ordered-verdict";
+import { runEffectKey, stepEffectKey } from "../../lib/task-effects";
+import { stepAllowanceMicros } from "../pipeline/loop-budget";
+import { agentMonthIn, checkMonth, monthCheckEnabled } from "../spend-cap/run-budget";
+import { isExactActionApprovalEnabled } from "./exact-action";
 import {
-  evaluateBudgetAndCap, loadSpendBudget, remainingBudgetMicros, SPEND_ACTION, SPEND_READ_CAP, sumRecordedSpend, usdToMicros,
+  evaluateBudgetAndCap, loadSpendBudget, PAID_CALLS_PER_MINUTE, paidMinutePreGate, remainingBudgetMicros, resolvePaidMinuteLimit,
+  SPEND_ACTION, SPEND_READ_CAP, sumRecordedSpend, usdToMicros,
 } from "./paid-spend";
 import { currentPolicyRevision } from "./scoped-policy";
 
@@ -38,6 +43,26 @@ export interface PendingBinding {
   policy: "deny" | "require-approval";
   agent: AgentState;
   budget: { state: BudgetState; limitMicros: string | null; remainingMicros: string | null; estimateMicros: string | null };
+  /** The agent's calendar month (UTC); null for a card that costs nothing. */
+  agentMonth: { state: "within" | "over" | "no_limit" | "unknown"; limitMicros: string | null; usedMicros: string | null } | null;
+  /** Every check that would refuse the call now, in the order of REFUSALS. */
+  refusedBy: Refusal[];
+  toolName: string;
+  paid: boolean;
+}
+
+export const REFUSALS = Object.freeze([
+  "policy", "paid_calls_off", "agent_paid_off", "run_budget", "call_cap", "step_allowance", "agent_month", "monthly_limit",
+  "task_effect", "plan", "provider_key", "rate_limit",
+] as const);
+export type Refusal = (typeof REFUSALS)[number];
+
+/** Pure: any refusal narrows to deny. Never relaxes. */
+export function withRefusals(b: PendingBinding, more: readonly Refusal[]): PendingBinding {
+  const all = new Set([...b.refusedBy, ...more]);
+  const refusedBy = REFUSALS.filter(r => all.has(r));
+  const restriction: Restriction = refusedBy.length > 0 ? "deny" : b.snapshot.facts.restriction;
+  return { ...b, refusedBy, snapshot: { ...b.snapshot, facts: { ...b.snapshot.facts, restriction } } };
 }
 
 const unavailable = () => new AppError(404, "Approval advice unavailable");
@@ -77,9 +102,47 @@ export function effectiveRestriction(policy: "deny" | "require-approval", agent:
   return "require-approval";
 }
 
-async function readBudget(tx: Tx, tenantId: string, run: { id: string; budgetUsd: unknown; jobBudget: unknown; costUsd: unknown }, amountUsd: unknown) {
+type RunMoney = { id: string; budgetUsd: unknown; jobBudget: unknown; costUsd: unknown };
+
+/**
+ * The share of the run's allowance this step gets when it resumes (runner.ts: the steps with the same order that still have to run
+ * share what is left), in micro-USD. 0 = refused or unreadable, Infinity = the run has no allowance to share.
+ */
+async function readStepShare(tx: Tx, tenantId: string, run: RunMoney, steps: unknown, step: { id: string; stepIndex: number; costUsd: unknown }): Promise<number> {
+  if (!Array.isArray(steps) || !steps.every(s => s && typeof s === "object")) return 0;
+  const orders = (steps as { order?: number | null }[]).map((s, i) => s.order ?? i).sort((a, b) => a - b);
+  const own = orders[step.stepIndex];
+  if (own === undefined || !orders.every(Number.isFinite)) return 0;
+  const group = orders.flatMap((order, i) => (order === own ? [i] : []));
+  const scope = { runId: run.id, run: { pipeline: { company: { tenantId } } } };
+  const done = await tx.runStep.findMany({
+    where: { ...scope, status: "COMPLETED", stepIndex: { in: group } }, select: { stepIndex: true }, distinct: ["stepIndex"],
+  });
+  const finished = new Set(done.map(d => d.stepIndex));
+  const { _sum } = await tx.runStep.aggregate({ where: scope, _sum: { costUsd: true } });
+  const cost = Number(String(step.costUsd ?? 0));
+  return stepAllowanceMicros(run, {
+    spentUsd: Math.max(Number(String(run.costUsd ?? 0)), Number(String(_sum.costUsd ?? 0))),
+    counted: new Map([[step.id, cost]]),
+    activeSteps: group.filter(i => i === step.stepIndex || !finished.has(i)).length,
+  }, step.id, cost);
+}
+
+/** Has this action been requested in this run already (RUN_TASK_EFFECTS)? Then the replay does not send it again. */
+async function effectTaken(tx: Tx, a: { tenantId: string; runId: string; paid: boolean; stepIndex: number; toolName: string; input: unknown }): Promise<boolean> {
+  if (process.env.RUN_TASK_EFFECTS !== "true") return false;
+  let effectKey: string;
+  try {
+    effectKey = a.paid ? runEffectKey(a.toolName, a.input) : stepEffectKey(a.stepIndex, a.toolName, a.input);
+  } catch {
+    return true; // an input that cannot be bound never runs
+  }
+  return !!(await tx.taskEffect.findFirst({ where: { tenantId: a.tenantId, runId: a.runId, effectKey }, select: { runId: true } }));
+}
+
+async function readBudget(tx: Tx, tenantId: string, run: RunMoney, amountUsd: unknown) {
   const estimate = amountUsd === null || amountUsd === undefined ? null : usdToMicros(Number(String(amountUsd)));
-  const unknown = { state: "unknown" as const, limitMicros: null, remainingMicros: null, estimateMicros: estimate === null ? null : String(estimate) };
+  const unknown = { state: "unknown" as const, limitMicros: null, remainingMicros: null, estimateMicros: estimate === null ? null : String(estimate), seedMicros: 0 };
   if (estimate === null || estimate <= 0) return unknown;
   const { limitMicros, seedMicros } = await loadSpendBudget(tx as never, { tenantId, runId: run.id, run, priorCostUsd: 0 });
   if (limitMicros === null) return unknown;
@@ -98,7 +161,7 @@ async function readBudget(tx: Tx, tenantId: string, run: { id: string; budgetUsd
   const state: BudgetState = verdict.ok ? "within" : verdict.gate === "call_cap" ? "call_cap" : "over";
   return {
     state, limitMicros: String(limitMicros),
-    remainingMicros: String(remainingBudgetMicros(limitMicros, seedMicros, recorded.micros)), estimateMicros: String(estimate),
+    remainingMicros: String(remainingBudgetMicros(limitMicros, seedMicros, recorded.micros)), estimateMicros: String(estimate), seedMicros,
   };
 }
 
@@ -121,7 +184,7 @@ export async function pendingBindingIn(tx: Tx, actor: { tenantId: string; userId
       run: { select: {
         id: true, budgetUsd: true, jobBudget: true, costUsd: true, ownerUserId: true,
         mcpActor: { select: { tenantId: true, userId: true } },
-        pipeline: { select: { companyId: true } },
+        pipeline: { select: { id: true, companyId: true, steps: true } },
       } },
     },
   });
@@ -139,7 +202,7 @@ export async function pendingBindingIn(tx: Tx, actor: { tenantId: string; userId
   if (ask && ask.companyId !== companyId) return null;
   const step = await tx.runStep.findFirst({
     where: { id: runStepId, runId: card.run.id, run: { pipeline: { companyId, company: { tenantId } } } },
-    select: { agentId: true },
+    select: { id: true, agentId: true, stepIndex: true, costUsd: true },
   });
   if (!step?.agentId || (ask && step.agentId !== ask.agentId)) return null;
   const agent = await tx.agent.findFirst({
@@ -167,9 +230,32 @@ export async function pendingBindingIn(tx: Tx, actor: { tenantId: string; userId
   if (!policyRevision || !Number.isSafeInteger(policyRevision)) return null;
 
   const paid = !!paidStep;
-  const budget = paid
+  const { seedMicros, ...budget } = paid
     ? await readBudget(tx, tenantId, card.run, card.amountUsd)
-    : { state: "not_paid" as const, limitMicros: null, remainingMicros: null, estimateMicros: null };
+    : { state: "not_paid" as const, limitMicros: null, remainingMicros: null, estimateMicros: null, seedMicros: 0 };
+  const refusedBy: Refusal[] = [];
+  if (policy === "deny") refusedBy.push("policy");
+  if (paid && (process.env.PROVIDER_SPEND_CAP === "true" || !isExactActionApprovalEnabled())) refusedBy.push("paid_calls_off");
+  if (paid && agentState === "paid_off") refusedBy.push("agent_paid_off");
+  if (budget.state === "call_cap") refusedBy.push("call_cap");
+  if (budget.state === "over" || budget.state === "unknown") refusedBy.push("run_budget");
+  const need = Number(budget.estimateMicros ?? 0);
+  const share = await readStepShare(tx, tenantId, card.run, card.run.pipeline.steps, step);
+  if (share <= 0 || need > share) refusedBy.push("step_allowance");
+  let agentMonth: PendingBinding["agentMonth"] = null;
+  if (paid) {
+    const { limit, used } = await agentMonthIn(tx, { tenantId, companyId, projectId: card.run.pipeline.id, agentId: agent.id });
+    const state = limit === false || (limit !== null && used === null) ? "unknown"
+      : limit === null ? "no_limit" : used! + BigInt(need) > limit ? "over" : "within";
+    agentMonth = {
+      state, limitMicros: typeof limit === "bigint" ? String(limit) : null, usedMicros: used === null ? null : String(used),
+    };
+    if (state === "unknown" || state === "over") refusedBy.push("agent_month");
+  }
+  if (monthCheckEnabled() && !(await checkMonth(tx, {
+    tenantId, runId: card.run.id, needMicros: need, committedMicros: Math.ceil(seedMicros), reserve: false,
+  })).ok) refusedBy.push("monthly_limit");
+  if (await effectTaken(tx, { tenantId, runId: card.run.id, paid, stepIndex: step.stepIndex, toolName, input: meta.input })) refusedBy.push("task_effect");
   const risk = typeof meta.riskLevel === "string" && risks.has(meta.riskLevel) ? meta.riskLevel : "high";
   const snapshot = {
     tenantId, agentId: agent.id, runId: card.run.id, approvalId: card.id, status: "PENDING" as const,
@@ -181,22 +267,55 @@ export async function pendingBindingIn(tx: Tx, actor: { tenantId: string; userId
       restriction: effectiveRestriction(policy, agentState, budget.state, paid),
     },
   };
-  return { snapshot, companyId, runStepId, authorizationRevision, policy, agent: agentState, budget };
+  return withRefusals({
+    snapshot, companyId, runStepId, authorizationRevision, policy, agent: agentState, budget, agentMonth, refusedBy, toolName, paid,
+  }, []);
 }
 
-/** Run-time checks the replay still applies that this binding does not read. */
-export const UNCHECKED_AT_REPLAY = Object.freeze(["step_allowance", "plan_and_provider_key", "rate_limit", "task_effect"] as const);
+/**
+ * The checks the executor makes outside a transaction, by its own functions: plan, sandbox purchase and provider key, and the
+ * per-minute limits. They open their own tenant transactions, so they run after the binding's. Unreadable = refused.
+ */
+export async function runtimeRefusals(b: PendingBinding): Promise<Refusal[]> {
+  const { tenantId } = b.snapshot;
+  const { toolName, companyId } = b;
+  const connector = toolName.startsWith("mcp_");
+  const { getToolMeta } = await import("../agent/registry");
+  const meta = connector ? undefined : getToolMeta(toolName);
+  const out: Refusal[] = [];
+  if (b.paid) {
+    if (!connector && typeof meta?.estimateCostUsd !== "function") return ["paid_calls_off"]; // no such paid tool any more
+    if (connector || meta?.paidExternalCall) {
+      const { checkPaidRuntimeGates } = await import("../agent/paid-runtime-gates");
+      const gate = await checkPaidRuntimeGates(toolName, { tenantId, companyId }, { ownCredential: connector });
+      if (!gate.ok) out.push(gate.gate === "key" ? "provider_key" : "plan");
+    }
+    const { prisma, tenantTx } = await import("../../lib/db");
+    const minuteLimit = resolvePaidMinuteLimit(PAID_CALLS_PER_MINUTE, toolName);
+    if (await paidMinutePreGate({ db: prisma as never, tx: tenantTx as never }, { tenantId, toolName, minuteLimit })) out.push("rate_limit");
+  }
+  const { toolRateLimitError } = await import("../agent/tool-executor");
+  if (await toolRateLimitError(toolName, meta?.rateLimit, companyId).catch(() => "unreadable")) out.push("rate_limit");
+  return out;
+}
+
+/** Checks of the replay that this read does not make. A connector's own limits (price, install cap, key) are checked when it is called. */
+export const UNCHECKED_AT_REPLAY = Object.freeze(["agent_tool_list"] as const);
+export const UNCHECKED_CONNECTOR = Object.freeze([...UNCHECKED_AT_REPLAY, "connector_limits"] as const);
 
 // Revisions stay server-side (scoped-policy.ts: never in general approval responses); they are compared, not returned.
 export interface PendingAdvice {
   version: typeof PENDING_ADVISORY_VERSION;
   authority: "none";
-  unchecked: typeof UNCHECKED_AT_REPLAY;
+  /** Empty = nothing that was read refuses the call now. Information, not a promise. */
+  refusedBy: readonly Refusal[];
+  unchecked: typeof UNCHECKED_AT_REPLAY | typeof UNCHECKED_CONNECTOR;
   approvalId: string;
   advisory: approvalReviewer.Advisory;
   restriction: Restriction;
   agent: AgentState;
   budget: PendingBinding["budget"];
+  agentMonth: PendingBinding["agentMonth"];
 }
 
 type Read = () => Promise<PendingBinding | null>;
@@ -213,19 +332,23 @@ export async function adviseOver(read: Read, reviewer?: approvalReviewer.Reviewe
   const last = await read().catch(() => null);
   if (!last || JSON.stringify(last) !== JSON.stringify(first) || Date.now() >= first.snapshot.expiresAtMs) return null;
   return {
-    version: PENDING_ADVISORY_VERSION, authority: "none", unchecked: UNCHECKED_AT_REPLAY, approvalId: first.snapshot.approvalId,
-    advisory, restriction: first.snapshot.facts.restriction, agent: first.agent, budget: first.budget,
+    version: PENDING_ADVISORY_VERSION, authority: "none", approvalId: first.snapshot.approvalId,
+    unchecked: first.toolName.startsWith("mcp_") ? UNCHECKED_CONNECTOR : UNCHECKED_AT_REPLAY,
+    advisory, restriction: first.snapshot.facts.restriction, refusedBy: first.refusedBy,
+    agent: first.agent, budget: first.budget, agentMonth: first.agentMonth,
   };
 }
 
-/** Flag PENDING_ADVISORY_READ (default OFF). Caller runs inside the actor's tenant context. Unmounted. */
+/** Flag PENDING_ADVISORY_READ (default OFF). Caller runs inside the actor's tenant context.
+ * Read by GET /approvals/:id/advice (router.ts), which passes no reviewer: the route spends nothing. */
 export async function readPendingAdvice(
   actor: { tenantId: string; userId: string }, approvalId: unknown, reviewer?: approvalReviewer.Reviewer,
 ): Promise<PendingAdvice> {
   if (process.env.PENDING_ADVISORY_READ !== "true" || typeof approvalId !== "string") throw unavailable();
   const { tenantTx } = await import("../../lib/db");
   let conflict = false;
-  const read: Read = () => tenantTx(tx => pendingBindingIn(tx, actor, approvalId), { isolationLevel: "RepeatableRead" })
+  const read: Read = () => tenantTx(tx => pendingBindingIn(tx, actor, approvalId), { isolationLevel: "RepeatableRead", timeout: 15_000 })
+    .then(async b => b && withRefusals(b, await runtimeRefusals(b)))
     .catch(error => {
       // A concurrent policy change (same mapping as readOrderedVerdict): read again, never reuse.
       if (error?.code === "P2034" ||

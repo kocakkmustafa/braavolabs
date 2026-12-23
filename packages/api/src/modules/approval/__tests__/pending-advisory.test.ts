@@ -7,7 +7,7 @@ vi.mock("../ordered-verdict", () => ({ orderedVerdictIn: verdict.fn }));
 
 import {
   pendingBindingIn,
-  adviseOver, agentCondition, effectiveRestriction, readPendingAdvice, type PendingBinding,
+  adviseOver, agentCondition, effectiveRestriction, readPendingAdvice, REFUSALS, withRefusals, type PendingBinding,
 } from "../pending-advisory";
 
 // One fixed expiry, so two reads of an unchanged binding are byte-identical.
@@ -20,6 +20,7 @@ const binding = (over: Partial<PendingBinding> = {}, restriction: "deny" | "requ
   },
   companyId: "c1", runStepId: "s1", authorizationRevision: null, policy: "require-approval", agent: "limit_unset",
   budget: { state: "within", limitMicros: "5000000", remainingMicros: "4000000", estimateMicros: "1000000" },
+  agentMonth: { state: "no_limit", limitMicros: null, usedMicros: "250000" }, refusedBy: [], toolName: "generate_image", paid: true,
   ...over,
 });
 
@@ -52,6 +53,18 @@ describe("effectiveRestriction", () => {
   });
 });
 
+describe("withRefusals", () => {
+  it("any refusal narrows to deny, in one fixed order and once; none changes nothing", () => {
+    for (const refusal of REFUSALS) {
+      expect(withRefusals(binding(), [refusal])).toMatchObject({ refusedBy: [refusal], snapshot: { facts: { restriction: "deny" } } });
+    }
+    expect(withRefusals(binding({ refusedBy: ["task_effect"] }), ["rate_limit", "run_budget", "rate_limit"]).refusedBy)
+      .toEqual(["run_budget", "task_effect", "rate_limit"]);
+    expect(withRefusals(binding(), [])).toEqual(binding());
+    expect(withRefusals(binding({}, "deny"), []).snapshot.facts.restriction).toBe("deny"); // never relaxes
+  });
+});
+
 describe("adviseOver", () => {
   it("returns local advice with authority none and the bound gates", async () => {
     const b = binding();
@@ -59,13 +72,15 @@ describe("adviseOver", () => {
     expect(advice).toMatchObject({
       version: "pending-advisory.v1", authority: "none", approvalId: "ap1", restriction: "require-approval",
       agent: "limit_unset", budget: b.budget,
-      unchecked: ["step_allowance", "plan_and_provider_key", "rate_limit", "task_effect"],
+      unchecked: ["agent_tool_list"], refusedBy: [], agentMonth: b.agentMonth,
       advisory: { kind: "advisory", source: "local", flags: ["SPEND", "UNKNOWN_TRANSFER", "APPROVAL_REQUIRED"] },
     });
     // No field the decide route reads, nothing that looks like a grant.
     expect(Object.keys(advice!).sort()).toEqual([
-      "advisory", "agent", "approvalId", "authority", "budget", "restriction", "unchecked", "version",
+      "advisory", "agent", "agentMonth", "approvalId", "authority", "budget", "refusedBy", "restriction", "unchecked", "version",
     ]);
+    const connector = await adviseOver(async () => binding({ toolName: "mcp_demo_read" }));
+    expect(connector?.unchecked).toEqual(["agent_tool_list", "connector_limits"]);
     // Revisions are compared server-side, never returned.
     expect(JSON.stringify(advice)).not.toMatch(/policyRevision|authorizationRevision|nonce|actionHash/);
   });
@@ -97,6 +112,8 @@ describe("adviseOver", () => {
       b => { b.agent = "paid_off"; },
       b => { b.snapshot.facts.restriction = "deny"; },
       b => { b.authorizationRevision = "rotated"; },
+      b => { b.agentMonth!.usedMicros = "250001"; },
+      b => { b.refusedBy = ["rate_limit"]; },
     ];
     for (const change of changes) {
       let n = 0;
@@ -139,18 +156,22 @@ describe("pendingBindingIn, MCP ask card", () => {
   const scope = (o: Record<string, string> = {}) => JSON.stringify([
     "mcp-ask.v1", o.agentId ?? "a1", o.companyId ?? "c1", o.runStepId ?? "s1", "inst1", o.rev ?? "rev1", "slug", "remote",
   ]);
-  const fakeTx = (o: { meta?: Record<string, unknown>; stepAgent?: string | null; actor?: { tenantId: string; userId: string } | null; owner?: string; tenant?: string } = {}) => ({
+  const fakeTx = (o: { meta?: Record<string, unknown>; stepAgent?: string | null; actor?: { tenantId: string; userId: string } | null; owner?: string; tenant?: string; steps?: unknown; effect?: object; budgetUsd?: string; costUsd?: string } = {}) => ({
     approval: { findFirst: vi.fn(async () => ({
       id: "ap1", type: "SPEND", amountUsd: null, nonce: "n".repeat(32), actionHash: "v1:" + "0".repeat(64),
       expiresAt: new Date(Date.now() + 60_000),
-      metadata: o.meta ?? { toolName: "mcp_slug_remote", riskLevel: "low", mcpAskScope: scope() },
+      metadata: o.meta ?? { toolName: "mcp_slug_remote", input: { q: "one" }, riskLevel: "low", mcpAskScope: scope() },
       run: {
-        id: "r1", budgetUsd: null, jobBudget: null, costUsd: null, ownerUserId: o.owner ?? "u-owner",
+        id: "r1", budgetUsd: o.budgetUsd ?? null, jobBudget: null, costUsd: o.costUsd ?? null, ownerUserId: o.owner ?? "u-owner",
         mcpActor: o.actor === undefined ? { tenantId: "t1", userId: "u-owner" } : o.actor,
-        pipeline: { companyId: "c1" },
+        pipeline: { id: "p1", companyId: "c1", steps: "steps" in o ? o.steps : [{ name: "one" }] },
       },
     })) },
-    runStep: { findFirst: vi.fn(async () => (o.stepAgent === null ? null : { agentId: o.stepAgent ?? "a1" })) },
+    runStep: {
+      findFirst: vi.fn(async () => (o.stepAgent === null ? null : { id: "s1", agentId: o.stepAgent ?? "a1", stepIndex: 0, costUsd: null })),
+      findMany: vi.fn(async () => []), aggregate: vi.fn(async () => ({ _sum: { costUsd: null } })),
+    },
+    taskEffect: { findFirst: vi.fn(async (_q: { where: { effectKey: string } }) => o.effect ?? null) },
     agent: { findFirst: vi.fn(async () => ({ id: "a1", monthlyBudgetUsd: null })) },
     activityLog: { findMany: vi.fn(async () => []) },
     $queryRaw: vi.fn(async () => [{ epoch: "12", tenant: o.tenant ?? "t1" }]),
@@ -170,6 +191,26 @@ describe("pendingBindingIn, MCP ask card", () => {
     });
     verdict.fn.mockResolvedValue({ authorizationRevision: "rev1", effect: "deny" });
     expect((await call(fakeTx()))?.snapshot.facts.restriction).toBe("deny");
+  });
+
+  it("binds the step's share of the run's allowance and the task effect for a card that costs nothing", async () => {
+    verdict.fn.mockResolvedValue({ authorizationRevision: "rev1", effect: "require-approval" });
+    const refused = async (o: Parameters<typeof fakeTx>[0]) => (await call(fakeTx(o)))?.refusedBy;
+    expect(await refused({})).toEqual([]);
+    expect(await refused({ budgetUsd: "1.00", costUsd: "0.50" })).toEqual([]);
+    expect(await refused({ budgetUsd: "1.00", costUsd: "1.00" })).toEqual(["step_allowance"]);
+    for (const steps of [null, [], "x", [{ order: "a" }], [null]]) expect(await refused({ steps }), JSON.stringify(steps)).toEqual(["step_allowance"]);
+
+    const taken = fakeTx({ effect: { runId: "r1" } });
+    vi.stubEnv("RUN_TASK_EFFECTS", "");
+    expect((await call(taken))?.refusedBy).toEqual([]);
+    expect(taken.taskEffect.findFirst).not.toHaveBeenCalled();
+    vi.stubEnv("RUN_TASK_EFFECTS", "true");
+    expect((await call(taken))?.refusedBy).toEqual(["task_effect"]);
+    expect(taken.taskEffect.findFirst.mock.calls[0][0].where).toMatchObject({ tenantId: "t1", runId: "r1", effectKey: expect.stringMatching(/^[0-9a-f]{64}$/) });
+    expect(await refused({})).toEqual([]);
+    // An input that cannot be bound never runs.
+    expect(await refused({ meta: { toolName: "mcp_slug_remote", mcpAskScope: scope() } })).toEqual(["task_effect"]);
   });
 
   it("gives no binding when anything named by the card does not match", async () => {
