@@ -66,7 +66,8 @@ d("retry and stop of one execution, n8n and Make (real Postgres)", () => {
     app.use(express.json());
     app.use("/approvals", approvalRouter);
     const one = (req: express.Request) => live.find(e => e.id === req.params.id);
-    app.get("/api/v1/executions", (_req, res) => void res.json({ data: live.map(e => ({ id: e.id, workflowId: e.workflow, status: e.status })) }));
+    // n8n: running ones only when asked for.
+    app.get("/api/v1/executions", (req, res) => void res.json({ data: live.filter(e => (e.status === "running") === (req.query.status === "running")).map(e => ({ id: e.id, workflowId: e.workflow, status: e.status })) }));
     app.get("/api/v1/executions/:id", (req, res) => {
       calls.push(`read/${req.params.id}`);
       if (readFails) return void res.status(503).json({});
@@ -156,10 +157,12 @@ d("retry and stop of one execution, n8n and Make (real Postgres)", () => {
   const used = async (id: string) => (await db.approval.findUniqueOrThrow({ where: { id } })).consumedAt !== null;
 
   describe.each(["N8N", "MAKE"] as const)("%s", platform => {
+    // Make: 32 hex characters, as in its logs; n8n: a number.
+    const [e1, e2] = platform === "MAKE" ? [randomUUID(), randomUUID()].map(x => x.replaceAll("-", "")) : ["101", "102"];
     const workflow = platform === "MAKE" ? "42" : "wf1";
-    const sent = platform === "MAKE" ? { RETRY: "42/replay/e1", STOP: "42/stop/e2" } : { RETRY: "retry/e1", STOP: "stop/e2" };
+    const sent = platform === "MAKE" ? { RETRY: `42/replay/${e1}`, STOP: `42/stop/${e2}` } : { RETRY: `retry/${e1}`, STOP: `stop/${e2}` };
     const start = async () => {
-      live = [{ id: "e1", workflow, status: FAILED[platform] }, { id: "e2", workflow, status: WORKING[platform] }];
+      live = [{ id: e1, workflow, status: FAILED[platform] }, { id: e2, workflow, status: WORKING[platform] }];
       const connectionId = await connect(platform);
       expect((await poll(connectionId)).status).toBe("ACTIVE");
       return { connectionId, run: await startRun() };
@@ -167,26 +170,26 @@ d("retry and stop of one execution, n8n and Make (real Postgres)", () => {
 
     it("poll, request, decision, one retry; a stop needs a reason; both leave a record", async () => {
       const { connectionId, run } = await start();
-      expect(await mirror(connectionId, "e1")).toMatchObject({ status: "FAILED", workflowId: workflow });
-      expect(await mirror(connectionId, "e2")).toMatchObject({ status: "RUNNING", workflowId: workflow });
+      expect(await mirror(connectionId, e1)).toMatchObject({ status: "FAILED", workflowId: workflow });
+      expect(await mirror(connectionId, e2)).toMatchObject({ status: "RUNNING", workflowId: workflow });
       expect(await mirror(connectionId, "edit1")).toBeNull();
 
-      const retry = await ask(run, connectionId, "RETRY", "e1");
+      const retry = await ask(run, connectionId, "RETRY", e1);
       expect(retry.status, retry.error).toBe("PENDING_APPROVAL");
       expect(calls).toEqual([]);
       const row = await db.approval.findUniqueOrThrow({ where: { id: retry.approvalId! } });
       // The desktop app shows this text and compares it with what it returns.
-      expect(row.description).toBe(`RETRY ${platform} · ${connectionId} · e1 · ${run.runId}`);
+      expect(row.description).toBe(`RETRY ${platform} · ${connectionId} · ${e1} · ${run.runId}`);
       expect(row.metadata).toMatchObject({ reversible: false });
       expect(await approve(row.id)).toBe(200);
-      expect(calls).toEqual(["read/e1", sent.RETRY]);
+      expect(calls).toEqual([`read/${e1}`, sent.RETRY]);
       if (platform === "N8N") expect(bodies).toEqual([{ loadWorkflow: false }]);
 
-      const stop = await ask(run, connectionId, "STOP", "e2");
+      const stop = await ask(run, connectionId, "STOP", e2);
       expect(stop.status, stop.error).toBe("PENDING_APPROVAL");
       expect(await approve(stop.approvalId!)).toBe(400);
       expect(await approve(stop.approvalId!, { reason: "It repeats itself" })).toBe(200);
-      expect(calls).toEqual(["read/e1", sent.RETRY, sent.STOP]);
+      expect(calls).toEqual([`read/${e1}`, sent.RETRY, `read/${e2}`, sent.STOP]);
       expect(await said(run.runId)).toEqual([
         `External control RETRY executed: ${platform === "N8N" ? "Execution retried" : "Execution replayed on the latest version of the scenario"}`,
         "External control STOP executed: Execution stopped"]);
@@ -194,7 +197,7 @@ d("retry and stop of one execution, n8n and Make (real Postgres)", () => {
 
       // Repeated in no run of this tenant, also not with a fresh approval.
       const second = await startRun();
-      const again = await ask(second, connectionId, "RETRY", "e1");
+      const again = await ask(second, connectionId, "RETRY", e1);
       expect(await approve(again.approvalId!)).toBe(200);
       expect(await said(second.runId)).toEqual([expect.stringMatching(/^External control RETRY was not run: Control already requested/)]);
       expect(calls.filter(c => c === sent.RETRY)).toHaveLength(1);
@@ -214,16 +217,33 @@ d("retry and stop of one execution, n8n and Make (real Postgres)", () => {
       for (const [change, words] of cases) {
         readFails = false;
         const { connectionId, run } = await start();
-        const asked = await ask(run, connectionId, "RETRY", "e1");
+        const asked = await ask(run, connectionId, "RETRY", e1);
         expect(asked.status, asked.error).toBe("PENDING_APPROVAL");
         change();
         calls.length = 0;
         expect(await approve(asked.approvalId!)).toBe(200);
-        expect(calls).toEqual(["read/e1"]);
+        expect(calls).toEqual([`read/${e1}`]);
         expect(await used(asked.approvalId!)).toBe(false);
         expect(await said(run.runId)).toEqual([expect.stringMatching(new RegExp(`^External control RETRY was not run: .*${words.source}.*This approval sent nothing`))]);
       }
     }, 90_000);
+
+    it("a stop is sent only while the platform still calls it running, of the workflow we know", async () => {
+      const cases: Array<[() => void, RegExp]> = [[() => { live[1].status = DONE[platform]; }, /no longer running/],
+        [() => { readFails = true; }, /could not be checked .*503/]];
+      if (platform === "N8N") cases.push([() => { live[1].workflow = "wf2"; }, /belongs to another workflow/]);
+      for (const [change, words] of cases) {
+        readFails = false;
+        const { connectionId, run } = await start();
+        const asked = await ask(run, connectionId, "STOP", e2);
+        change();
+        calls.length = 0;
+        expect(await approve(asked.approvalId!, { reason: "x" })).toBe(200);
+        expect(calls).toEqual([`read/${e2}`]);
+        expect(await used(asked.approvalId!)).toBe(false);
+        expect(await said(run.runId)).toEqual([expect.stringMatching(words)]);
+      }
+    }, 60_000);
 
     it("an execution without a known workflow is not retried; a later poll brings the id", async () => {
       const { connectionId, run } = await start();
@@ -238,16 +258,16 @@ d("retry and stop of one execution, n8n and Make (real Postgres)", () => {
     it("the answer of the platform: a refusal is 'failed', a time-out is 'unknown' and is not repeated", async () => {
       const { connectionId, run } = await start();
       reply = 410;
-      const stop = await ask(run, connectionId, "STOP", "e2");
+      const stop = await ask(run, connectionId, "STOP", e2);
       expect(await approve(stop.approvalId!, { reason: "x" })).toBe(200);
       reply = 504;
-      const retry = await ask(run, connectionId, "RETRY", "e1");
+      const retry = await ask(run, connectionId, "RETRY", e1);
       expect(await approve(retry.approvalId!)).toBe(200);
       const texts = await said(run.runId);
       expect(texts[0]).toMatch(/^External control STOP failed: .*410/);
       expect(texts[1]).toMatch(/^External control RETRY: outcome unknown\. .*504/);
       reply = 200;
-      const again = await ask(run, connectionId, "RETRY", "e1");
+      const again = await ask(run, connectionId, "RETRY", e1);
       expect(await approve(again.approvalId!)).toBe(200);
       expect((await said(run.runId)).at(-1)).toMatch(/was not run: Control already requested/);
       expect(calls.filter(c => c === sent.RETRY)).toHaveLength(1);
@@ -255,10 +275,10 @@ d("retry and stop of one execution, n8n and Make (real Postgres)", () => {
 
     it("the switch OFF: no request, and an open one is refused", async () => {
       const { connectionId, run } = await start();
-      const open = await ask(run, connectionId, "RETRY", "e1");
+      const open = await ask(run, connectionId, "RETRY", e1);
       vi.stubEnv("EXTERNAL_RETRY_STOP", "");
       expect(await approve(open.approvalId!)).toBe(409);
-      for (const action of ["RETRY", "STOP"]) expect((await ask(run, connectionId, action, "e1")).status).toBe("FAILED");
+      for (const action of ["RETRY", "STOP"]) expect((await ask(run, connectionId, action, e1)).status).toBe("FAILED");
       expect(calls).toEqual([]);
     });
   });

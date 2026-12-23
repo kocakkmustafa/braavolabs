@@ -62,7 +62,7 @@ beforeAll(async () => {
   app.use(express.json());
   app.use("/approvals", approvalRouter);
   app.use("/external-connections", externalRouter);
-  app.get("/api/v1/executions/:id", (req, res) => void res.json({ id: req.params.id, workflowId: "wf", status: "error" }));
+  app.get("/api/v1/executions/:id", (req, res) => void res.json({ id: req.params.id, workflowId: "wf", status: req.params.id === "42" ? "running" : "error" }));
   app.post(["/api/v1/workflows/:id/:action", "/api/v1/executions/:id/:action"], (req, res) => {
     calls.push(req.path);
     res.json({});

@@ -71,6 +71,14 @@ export const n8nAdapter: ExternalAdapter = {
     if (!res.ok) throw new Error(`n8n API returned ${res.status}`);
     const body = (await res.json()) as { data?: any[] };
     const list = Array.isArray(body.data) ? body.data : [];
+    // n8n leaves running executions out of the plain list; only a STOP needs them. An older n8n refuses this filter:
+    // then they stay unknown and cannot be stopped from here, as before.
+    if (retryStopEnabled()) {
+      u.searchParams.set("status", "running");
+      const running = await n8nFetch(u, cfg.apiKey).then(async r => (r.ok ? ((await r.json()) as { data?: any[] }).data : []), () => []).catch(() => []);
+      const seen = new Set(list.map(e => String(e.id)));
+      if (Array.isArray(running)) list.push(...running.filter(e => e?.id != null && !seen.has(String(e.id))));
+    }
 
     const executions: NormalizedExecution[] = list.map((e) => ({
       externalId: String(e.id),

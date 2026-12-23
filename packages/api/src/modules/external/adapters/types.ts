@@ -170,7 +170,7 @@ export interface ExternalAdapter {
   stopExecution?(cfg: ExternalConnConfig, targetId: string): Promise<ControlResult>;
   retryExecution?(cfg: ExternalConnConfig, targetId: string): Promise<ControlResult>;
   /**
-   * What the platform says about one execution right now. Read before a retry is approved for sending, because the
+   * What the platform says about one execution right now. Read before a retry or a stop is sent, because the
    * mirrored row is only as new as the last poll. Required when capabilities.retryExecution is true.
    */
   readExecution?(cfg: ExternalConnConfig, targetId: string): Promise<{ workflowId?: string; status: NormalizedStatus; retried?: boolean }>;

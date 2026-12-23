@@ -162,7 +162,7 @@ export async function runControlAction(args: {
     throw new AppError(502, message);
   }
 
-  if (type === "RETRY") await sameFailedExecution(conn, targetId, () => adapter.readExecution!(cfg, targetId));
+  if (type === "RETRY" || (type === "STOP" && pinned)) await sameExecution(conn, type, targetId, () => adapter.readExecution!(cfg, targetId));
 
   const permit = await args.beforeSend?.();
   if ((pinned || permit) && !spendN8nPermit(permit, conn, actor, type, targetId)) {
@@ -188,11 +188,13 @@ export async function runControlAction(args: {
 
 /**
  * OTO-03: the mirror is only as new as the last poll. Before the approval is spent the platform itself must still call
- * this execution failed, of the workflow the approval is bound to (n8n-authority.ts binds the same stored id, and the
- * database never lets it change), and not yet repeated with success. No answer is no proof: nothing is sent.
+ * this execution failed (RETRY) or running (STOP), of the workflow we know it under (the database never lets that id
+ * change; a platform that was reset gives old numbers to other executions), and for a retry not yet repeated with
+ * success. No answer is no proof: nothing is sent.
  */
-async function sameFailedExecution(
+async function sameExecution(
   conn: ControllableConnection,
+  type: "RETRY" | "STOP",
   targetId: string,
   read: () => Promise<{ workflowId?: string; status: string; retried?: boolean }>,
 ): Promise<void> {
@@ -200,14 +202,18 @@ async function sameFailedExecution(
     where: { connectionId: conn.id, externalId: targetId, connection: { tenantId: conn.tenantId } },
     select: { workflowId: true },
   });
-  if (!known?.workflowId) throw new AppError(409, "The workflow of this execution is not known");
+  if (!known || (!known.workflowId && type === "RETRY")) throw new AppError(409, "The workflow of this execution is not known");
   let live;
   try {
     live = await read();
   } catch (err) {
     throw new AppError(502, `The execution could not be checked (${(err as Error).message.slice(0, 200)})`);
   }
-  if (live.workflowId !== known.workflowId) throw new AppError(409, "The execution belongs to another workflow");
+  if (known.workflowId && live.workflowId !== known.workflowId) throw new AppError(409, "The execution belongs to another workflow");
+  if (type === "STOP") {
+    if (live.status !== "RUNNING") throw new AppError(409, "The execution is no longer running");
+    return;
+  }
   if (live.status !== "FAILED") throw new AppError(409, "The execution is no longer failed");
   if (live.retried) throw new AppError(409, "The execution was already repeated with success");
 }

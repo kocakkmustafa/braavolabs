@@ -38,19 +38,31 @@ generic) and do not depend on a switch: reading a time-out as "failed" was a fau
 2xx is also "unknown", because the workflow behind it may have done part of its work.
 
 ## Retry and stop of one execution (OTO-03)
-Same pinned approval, for n8n and Make; everything above holds. In addition:
+Same pinned approval, for n8n and Make; what stands above holds, with these differences:
 - The approval is bound to the mirrored execution (`external_runs`), its state (`FAILED` for a retry, `RUNNING` for a
   stop), the policy revision and, for a retry and every Make action, the workflow the execution belongs to
   (`external_runs.workflow_id`, written by the poll and never changed by the database afterwards). Rows from before that
   column get the id with the next poll that still lists them; until then a retry is refused.
-- Before a retry is sent, the platform is asked for the execution itself. Another workflow, a state other than failed, or
-  (n8n) an earlier retry with success gives 409; no answer gives 502. Nothing is sent and the approval is not spent.
+- Before anything is sent, the platform is asked for the execution itself. Another workflow, a state other than failed
+  (stop: running), an earlier retry with success (n8n), or no answer: nothing is sent. The decision itself still answers
+  200, and the run's own message says "was not run" with the reason. That approval is decided, so the agent must ask again.
+- A retry that succeeded or whose outcome is unknown is never sent again for that execution, in no run of the workspace.
+  Only a clear refusal of the platform frees it.
+- The two requests together may take up to 24 seconds; the desktop app waits 40.
+- n8n leaves running executions out of its plain list, so with the switch ON the poll also asks for `status=running`.
+  An n8n that does not know this filter shows no running execution, and nothing can be stopped there.
 - n8n repeats with the workflow as it was when it failed (`loadWorkflow: false`). Make has no such choice: a replay uses
   the old data on the latest version of the scenario. The desktop app says so on the card.
 - A Make execution listed without an `id` of its own cannot be controlled. A Make warning counts as failed.
 - A stop needs a written reason; the desktop app asks for it. The web page and the phone cannot approve it yet.
 - A successful stop of an execution that Make had not started yet (202) says so. A running module is allowed to finish
   (`force` is not sent).
+
+## Reading executions (with every switch OFF too)
+- Make's numeric status 2 (warning) and 3 (error) are now "failed"; they stood as "pending" before. Rows of type `modify`
+  (changes of the scenario) are no longer stored as executions.
+- A platform that was reset may give a known number to an execution of another workflow. That row is left as it is and
+  a server log line says so; the other executions of the poll are stored.
 
 ## If the queue is away after a decision
 The decision stands and its answer does not wait for the queue longer than 2.5 seconds (if Make was silent for its 12
@@ -83,6 +95,7 @@ Read from the public pages only; no Make account was used.
 - Whether `isActive` can still show the old state directly after the call. If it does, the result is "unknown", never "executed".
 
 - The states an execution shows after a stop, and full example answers of the execution calls.
+- Whether every n8n version accepts `status=running`; it was not tried against a real n8n.
 - n8n: what `retry` does without `loadWorkflow` is not documented, so it is always sent.
 
 ## Turning it on and back
