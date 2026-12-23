@@ -65,6 +65,10 @@ export const PRIVILEGED_ACTIONS = {
   "settings:ai-config": "ADMIN",
   "governance:hard-stop": "ADMIN",
   "sso:configure": "ADMIN",
+  // ONY-09: administrators edit the settings that name a destination, so only
+  // the owner widens where they may point. Seeing and removing narrows.
+  "egress:approve": "OWNER",
+  "egress:manage": "ADMIN",
 
   // Approval rows can authorize SPEND and EXTERNAL_CONTROL actions and resume
   // runs. The schema has no assigned approver or per-row requiredRole, so a
