@@ -43,7 +43,10 @@ const abs = (v: bigint) => (v < 0n ? -v : v);
 /**
  * Pure part. Null unless the run was compared (finished, every hold closed, no
  * conflict, readable). `outside` is the recorded cost beyond receipts at the
- * finest level known, never netted between steps or models.
+ * finest level known, never netted between steps or models. One exception: run
+ * cost that stands on no step, beside a step that records less than its
+ * receipts, is that step's own lost row write (the run total is written apart
+ * from it), so only the rest of it is outside.
  */
 export function explainReceipts(
   match: RunMatch,
@@ -111,7 +114,9 @@ export function explainReceipts(
   let unexplained: bigint | null = 0n;
   let modelsDiffer = false;
   let modelsUnknown = !modelsReadable;
-  let fine = compared.unassigned;
+  let fine = 0n;
+  let loose = compared.unassigned; // run cost on no unit
+  let short = 0n; // receipts beyond what their unit recorded
   let manager: RunCauses["manager"] = null;
   const explain = (gap: bigint) => { if (unexplained !== null) unexplained += gap; };
 
@@ -134,6 +139,7 @@ export function explainReceipts(
       for (const m of unpriced.get(id)?.models ?? []) open.add(m);
     }
     tools += tool;
+    short += max(0n, unit.paid - unit.cost);
     const own = [...rows.values()].reduce((n, v) => n + v, 0n);
     if (unit.manager && unit.agentId !== null) {
       manager = { agentId: unit.agentId, ownMicroUsd: rows.size ? own.toString() : null, runLevelMicroUsd: unit.cost.toString() };
@@ -179,8 +185,9 @@ export function explainReceipts(
     }
     const other = unit.cost - own;
     if (agent && agent.other !== null) agent.other += max(0n, other);
-    beyond += max(0n, other);
-    fine += max(beyond, max(0n, unit.cost - unit.paid));
+    // For the manager, run cost beyond its own calls is run cost on no unit.
+    if (unit.manager) { loose += max(0n, other); fine += beyond; }
+    else fine += max(beyond + max(0n, other), max(0n, unit.cost - unit.paid));
     // An unpriced call has a sub-micro estimate; each one can round by one micro.
     let gap = other - tool;
     if (abs(gap) <= BigInt(calls)) gap = 0n;
@@ -191,17 +198,17 @@ export function explainReceipts(
     explain(max(over, under));
   }
   // Run cost on no step and no manager; a tool or unpriced row without a step may belong to it.
-  const loose = toolSum(null);
-  tools += loose;
+  const stray = toolSum(null);
+  tools += stray;
   if (unpriced.has(null)) { unpricedCost = null; unexplained = null; }
-  explain(abs(compared.unassigned - loose) + compared.stepsOverRun);
+  explain(abs(compared.unassigned - stray) + compared.stepsOverRun);
   if (!toolsReadable) unexplained = null;
 
   const status = unexplained === null ? "unknown"
     : unexplained > 0n ? "unexplained"
       : tools > 0n || unpricedCost !== 0n ? "expected" : "none";
   return {
-    outside: fine,
+    outside: fine + max(0n, loose - short),
     causes: {
       version: "run-receipt-causes.v1",
       status,

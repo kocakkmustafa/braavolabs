@@ -23,9 +23,11 @@ read in the same repeatable-read transaction as the holds.
 `null` coverage means it could not be read (read cap, malformed ledger); the
 receipts are still shown. A settled amount that never reached the recorded cost
 no longer hides an equal cost outside holds: the gaps are taken per step and,
-where `run_model_costs` has rows, per model, and never netted. One consequence:
-run cost that stands on no step of a sequential run is outside, even when the
-run total equals the receipts.
+where `run_model_costs` has rows, per model, and never netted. One exception:
+run cost on no step, beside a step that records less than its receipts, is read
+as that step's own lost row write (the run total is written apart from it), so
+only the rest is outside; `match` still shows `differs` and `causes` counts it
+as unexplained.
 
 Retries: a retried step's earlier holds stay on the run. Only settled holds
 are summed; open ones are `pending`; cancelled ones are proven no-charge. An

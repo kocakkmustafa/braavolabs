@@ -96,6 +96,18 @@ describe("run receipt causes", () => {
     expect(steps.result).toMatchObject({ outside: 40n, causes: { status: "unexplained" } });
   });
 
+  it("reads run cost on no step as the lost row write of a step that is short, and counts only the rest as outside", () => {
+    const base = { charges: [paid("s1", "a", "m1", 40n)], steps: [step("s1", "a", null)], models: [row("s1", "m1", "0.00004")] };
+    expect(explain({ ...base, cost: "0.00004" })).toMatchObject({ match: { status: "differs" }, result: { outside: 0n, causes: { status: "unexplained" } } });
+    expect(explain({ ...base, cost: "0.00014" }).result).toMatchObject({ outside: 100n });
+    expect(explain({ ...base, models: [], cost: "0.00014" }).result).toMatchObject({ outside: 100n });
+    // The same for a worker of a manager whose own figure is known; not when it is unknown.
+    const team = { charges: [paid("d", "mgr", "m1", 12n), paid("s1", "w", "m2", 30n)], cost: "0.000042", pipeline: hierarchical,
+      steps: [step("d", "mgr", null, "manager:dispatch", 0), step("s1", "w", null)] };
+    expect(explain({ ...team, models: [row(null, "m1", "0.000012"), row("s1", "m2", "0.00003")] }).result).toMatchObject({ outside: 0n });
+    expect(explain({ ...team, models: [row("s1", "m2", "0.00003")] }).result).toMatchObject({ outside: 30n });
+  });
+
   it("gives the manager two figures: its own calls and the run-level cost", () => {
     const steps = [step("d", "mgr", null, "manager:dispatch", 0), step("s1", "w", "0.00003")];
     const charges = [paid("d", "mgr", "m1", 12n), paid("s1", "w", "m2", 30n)];
