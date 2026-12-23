@@ -43,7 +43,7 @@ Desktop, phone and CLI (`braavo stop-all`) list, engage and release. They show w
 ## Limits by design
 
 - One request that was already sent (a model answer, a tool call, an effect a computer already received) is not recalled; its cost and result are recorded and the work ends at its next check.
-- A run that waits for an approval and that the fan-out missed: a parallel step still at work ends at its next model turn, only with EXACT_ACTION_APPROVAL on, where it continues from its checkpoint after the release and the approval; the tool calls of the answer it already has still run. The approval stays open. With that switch off such a step works to its end, because it could only start over and repeat what it already did.
+- A run that waits for an approval or is paused and that the fan-out missed: a parallel step still at work ends at its next model turn, only with EXACT_ACTION_APPROVAL on, where it continues from its checkpoint after the release and the approval (a paused run: the resume); the tool calls of the answer it already has still run. The approval stays open. With that switch off such a step works to its end, because it could only start over and repeat what it already did.
 - An effect released to a computer just before a stop, which the computer has not fetched yet: it is no longer handed out. The step then waits for its settlement time and ends as "unknown", like every effect without an answer.
 - Work that belongs to no run (model comparison, research, benchmarks started by a person) is not covered.
 - A stop engaged between the tick's check and the run insert lets that one run be created; the gate refuses it before its first step (or the fan-out cancels it).

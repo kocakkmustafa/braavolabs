@@ -558,6 +558,9 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
     memoryKey: stepDef.writeMemoryKey,
   });
 
+  // ONY-05: a step can still be at work in a run that is already over (a hard stop); that run keeps its own end and its own reason.
+  const keepOwnEnd = () => (stopGateEnabled() ? { onlyIfStatus: [...STOPPABLE] } : undefined);
+
   let globalStepIndex = 0;
 
   for (const orderIndex of sortedOrders) {
@@ -627,7 +630,7 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
           error: governance.reason,
           costUsd: totalCost,
           completedAt: new Date(),
-        }))
+        }, keepOwnEnd()))
       ) {
         return;
       }
@@ -917,8 +920,7 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
       // stop messages tend to fit; full step output stays in run_steps.error.
       error: failed ? (failureReason ?? "Run failed for an unspecified reason.").slice(0, 500) : null,
       completedAt: new Date(),
-      // ONY-05: a stop also ends the step of a run that is already over; that run keeps its own end and its own reason.
-    }, failed && stopGateEnabled() ? { onlyIfStatus: [...STOPPABLE] } : undefined))
+    }, keepOwnEnd()))
   ) {
     // Run was paused/cancelled/moved from outside: no completion side effects.
     return;

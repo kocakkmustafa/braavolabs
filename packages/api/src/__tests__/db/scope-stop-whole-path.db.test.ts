@@ -290,6 +290,32 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("ONY-05 the whole path of a stop,
     vi.stubEnv("JOB_STATE_DUAL_WRITE", "false");
   }, LONG);
 
+  it.each([["false", 1], ["true", 1], ["false", 2], ["true", 2]] as const)("S7 a step that ends by itself after the hard stop and the global Stop leaves the run its own end (JOB_STATE_DUAL_WRITE=%s, %i steps)", async (dual, steps) => {
+    vi.stubEnv("JOB_STATE_DUAL_WRITE", dual);
+    await db.pipeline.update({ where: { id: seed.pipelineId }, data: { steps: ["write", "check"].slice(0, steps).map((name, order) => ({ name, agentRole: "writer", order })) } });
+    let id = "";
+    const gate = Promise.withResolvers<void>();
+    wire.during = async () => {
+      await gate.promise;
+      if (wire.calls !== 2) return; // the last answer of the step: no tool call and no turn follows
+      expect((await call("POST", `/governance/hard-stop/${id}`, { reason: "enough" })).status).toBe(200);
+      expect((await engage()).status).toBe(200);
+    };
+    try {
+      id = await startRun();
+      gate.resolve();
+      await until(async () => (await run(id)).steps[0]?.status === "COMPLETED", "the end of the step");
+      const { runQueue } = await import("../../lib/queue");
+      await until(async () => (await runQueue.getActiveCount()) === 0, "the end of the job");
+      expect(wire.calls).toBe(2);
+      expect(await run(id)).toMatchObject({ status: "FAILED", error: "Hard stop: enough", steps: [{ status: "COMPLETED" }] });
+      expect(await db.activityLog.count({ where: { tenantId: seed.tenantId, resourceId: id, action: { in: ["run.completed", "run.governance_stop"] } } })).toBe(0);
+    } finally {
+      vi.stubEnv("JOB_STATE_DUAL_WRITE", "false");
+      await db.pipeline.update({ where: { id: seed.pipelineId }, data: { steps: [{ name: "write", agentRole: "writer", order: 0 }] } });
+    }
+  }, LONG);
+
   it("S8 a Stop pressed several times is one push for a run that meets all of them", async () => {
     const { runGovernanceChecks } = await import("../../modules/governance/engine");
     const { runWithTenant } = await import("../../lib/tenant-context");
