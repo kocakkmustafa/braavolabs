@@ -55,9 +55,12 @@ export function manifestFor(v: { name: string; version: string; sha256: string; 
 /** No key, no signature: approval and the revocation list refuse rather than emit anything unsigned. */
 function requireSigning(): void {
   if (!signingConfigured()) throw new AppError(503, "skill registry signing is not configured");
+  // A key change that does not lead to this key: signing on with the retired key would hide it.
+  rotationOr503(activeRotation);
 }
 
 /** Reads the key change, or answers a plain 503: a wrong one is an operator mistake that must not stay unnoticed. */
+const maySign = (): boolean => { try { requireSigning(); return true; } catch { return false; } };
 function rotationOr503<T>(read: () => T): T {
   try { return read(); } catch (err) {
     logger.error({ err }, "skill registry key change is misconfigured");
@@ -239,7 +242,7 @@ authed.post("/publish", publishLimiter, async (req, res, next) => {
     const level = worst(findings);
     const releasedBefore = await prisma.skillVersion.count({ where: { state: "APPROVED", package: { publisherId: publisher.id } } });
     const trusted = publisher.official || publisher.verified;
-    const state = level === "block" ? "REJECTED" : trusted && level === null && releasedBefore > 0 && signingConfigured() ? "APPROVED" : "NEEDS_REVIEW";
+    const state = level === "block" ? "REJECTED" : trusted && level === null && releasedBefore > 0 && maySign() ? "APPROVED" : "NEEDS_REVIEW";
     const skillMd = bundle.files.find(f => f.path === "SKILL.md")!.content;
     const description = (frontmatter(skillMd).description ?? "").slice(0, 500);
     const approvedAt = new Date().toISOString();

@@ -18,10 +18,14 @@ The code is never an argument, never in the environment and never in a file; the
 
 ## Changing the key
 
-1. `skill-registry:recovery change --from <active public key> --file <copy of the standby> --out rotation.json` signs the statement `{version, kind, from, to, issuedAt}` **with the standby key**. A stolen active key can neither make nor stop it.
-2. On the server, in one restart: `SKILL_REGISTRY_PRIVATE_KEY` becomes the standby key and `SKILL_REGISTRY_ROTATION` the printed base64 value. Both or neither: with only one of them the registry answers 503 and says so in its log.
-3. `GET /api/v1/skills/key-rotation` now returns the statement. The command line and its daemon read it before they use the registry, check it against their two built-in keys and from then on trust only the standby.
+1. `skill-registry:recovery change --from <active public key> --file <copy of the standby> --out rotation.json` signs the statement `{version, kind, from, to, issuedAt}` **with the standby key**. A stolen active key cannot make it.
+2. On the server, in one restart: `SKILL_REGISTRY_PRIVATE_KEY` becomes the standby key and `SKILL_REGISTRY_ROTATION` the printed base64 value. Both or neither. With only the statement the registry answers 503, signs nothing and says so in its log. With only the key the server cannot notice it: every client refuses its signatures. So check step 3 at once.
+3. `GET /api/v1/skills/key-rotation` must now answer 200 with the statement (404: the value is missing). The command line and its daemon read it before they use the registry, check it against their two built-in keys and from then on trust only the standby.
 4. Packages approved before the change stay installable: the server signs the same manifest bytes with the current key when it hands them out. The stored row is not changed.
-5. The next release of the command line builds in the standby as active and a new standby. It ignores the old statement.
+5. The next release of the command line builds in the standby as active and a new standby. It ignores the old statement. Keep the value set as long as rows signed by the retired key exist. Before a second change those rows have to be signed again in the database: the server follows one change at a time.
+
+Order of releases: the server with this code first, then a command line with two built-in keys.
+
+The statement reaches a client only through the server. Somebody who holds the active key **and** controls the server or its connection can hide it from clients that have not read it yet. So after a theft a release of the command line with new built-in keys follows at once; the published statement only shortens the time until then.
 
 If the active key was stolen, first check the approved versions in the database: step 4 trusts the rows of the registry, not the old signature alone.

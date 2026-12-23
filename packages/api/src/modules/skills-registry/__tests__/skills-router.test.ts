@@ -242,6 +242,7 @@ describe("key change", () => {
     set(signRotation(PUB, retired));
     expect((await call("get", "/key-rotation", {})).err).toMatchObject({ statusCode: 503 });
     expect((await served(retired)).err).toMatchObject({ statusCode: 503 });
+    expect((await call("get", "/revocations", {})).err).toMatchObject({ statusCode: 503 });
   });
 
   it("keeps the two fixed addresses free of skills", async () => {
