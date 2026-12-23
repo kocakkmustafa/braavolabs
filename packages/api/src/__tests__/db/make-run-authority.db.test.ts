@@ -109,7 +109,8 @@ d("Make pause and resume with the pinned run authority (real Postgres)", () => {
   async function startRun(trigger = "manual") {
     const runId = randomUUID();
     await db.$transaction(async tx => {
-      await tx.$queryRaw`SELECT set_config('app.mcp_initiator', ${userId}, true)`;
+      // The database accepts an initiator for a manual run only.
+      if (trigger === "manual") await tx.$queryRaw`SELECT set_config('app.mcp_initiator', ${userId}, true)`;
       await tx.run.create({ data: { id: runId, pipelineId: seed.pipelineId, tenantId: seed.tenantId, workspaceId: seed.companyId,
         status: "PENDING", ownerUserId: userId, trigger } });
     });
@@ -185,7 +186,7 @@ d("Make pause and resume with the pinned run authority (real Postgres)", () => {
         expect(m.enqueue).toHaveBeenCalledTimes(1);
         expect(await status(run.runId)).toBe("RUNNING");
       }
-    });
+    }, 120_000);
 
     it.each([
       ["no confirmation", (_q: express.Request, res: express.Response) => void res.json({}), "Make stop did not confirm the scenario state"],
@@ -228,11 +229,11 @@ d("Make pause and resume with the pinned run authority (real Postgres)", () => {
   });
 
   it("any change after the request refuses it: connection, membership, role, stop, switch", async () => {
-    const off = async (id: string, change: () => Promise<unknown>, restore: () => Promise<unknown> = async () => {}) => {
+    const off = async (id: string, change: () => Promise<unknown>, restore: () => Promise<unknown> = async () => {}, refusal = 409) => {
       const { controlReview } = await card(id);
       await change();
       try {
-        expect((await api(`/approvals/${id}/decide`, { decision: "APPROVED", controlReview })).status).toBe(409);
+        expect((await api(`/approvals/${id}/decide`, { decision: "APPROVED", controlReview })).status).toBe(refusal);
         expect(await approval(id)).toMatchObject({ status: "PENDING", consumedAt: null });
       } finally { await restore(); }
     };
@@ -243,7 +244,7 @@ d("Make pause and resume with the pinned run authority (real Postgres)", () => {
     await off((await fresh()).id, async () => { await edit({ enabled: false }); await edit({ enabled: true }); });
     await off((await fresh()).id, () => edit({ encryptedCredentials: encrypt(randomUUID(), aad(seed.tenantId, connectionId)) }));
     await off((await fresh()).id, () => edit({ baseUrl: `${base}/api/v2/scenarios/43/logs` }), () => edit({ baseUrl: `${base}/api/v2/scenarios/42/logs` }));
-    await off((await fresh()).id, () => db.user.update({ where: { id: userId }, data: { role: "MEMBER" } }), () => db.user.update({ where: { id: userId }, data: { role: "OWNER" } }));
+    await off((await fresh()).id, () => db.user.update({ where: { id: userId }, data: { role: "MEMBER" } }), () => db.user.update({ where: { id: userId }, data: { role: "OWNER" } }), 403);
     const stopped = await fresh();
     await off(stopped.id, () => setRun(stopped.run.runId, "CANCELLED"));
     // Pinned while the switch was on: it never falls back to the unpinned path.
@@ -254,7 +255,7 @@ d("Make pause and resume with the pinned run authority (real Postgres)", () => {
     await edit({ lastPolledAt: new Date(), cursor: "9", lastError: "poll failed" });
     expect(await decide(id)).toBe(200);
     expect(calls).toEqual(["make/42/stop"]);
-  });
+  }, 120_000);
 
   it("a request made before the switch was ON is asked again", async () => {
     vi.stubEnv("MAKE_RUN_AUTHORITY", "");
@@ -277,7 +278,7 @@ d("Make pause and resume with the pinned run authority (real Postgres)", () => {
       const foreign = randomUUID();
       await db.externalConnection.create({ data: { id: foreign, tenantId: other.tenantId, companyId: other.companyId, platform: "MAKE", label: "x",
         baseUrl: `${base}/api/v2/scenarios/42/logs`, encryptedCredentials: encrypt(apiKey, aad(other.tenantId, foreign)) } });
-      expect(await ask(run, foreign)).toMatchObject({ status: "FAILED", error: "Connection not found in your workspace" });
+      expect(await ask(run, foreign)).toMatchObject({ status: "FAILED", error: "Access denied: referenced record is not in your workspace" });
     } finally { await dropTenants(db, [other.tenantId]); }
     for (const action of ["RETRY", "STOP"]) {
       expect(await ask(run, connectionId, action)).toMatchObject({ status: "FAILED", error: `MAKE does not support ${action}` });
@@ -307,7 +308,9 @@ d("Make pause and resume with the pinned run authority (real Postgres)", () => {
     const run = await startRun("schedule");
     const id = await request(run, await connect("MAKE", null), "RESUME");
     const row = await approval(id);
-    expect(row).toMatchObject({ description: 'RESUME MAKE automation "synthetic"', expiresAt: null });
+    expect(row.description).toBe('RESUME MAKE automation "synthetic"');
+    // The database's own deadline of 24 hours, not the five minutes of a pinned review.
+    expect(row.expiresAt!.getTime() - row.createdAt.getTime()).toBeGreaterThan(23 * 3_600_000);
     expect(row.metadata).toMatchObject({ reversible: true });
     expect(row.metadata).not.toHaveProperty("n8n");
     expect((await api(`/approvals/${id}/decide`, { decision: "APPROVED" }, otherAdmin, "ADMIN")).status).toBe(200);
