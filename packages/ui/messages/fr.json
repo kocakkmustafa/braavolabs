@@ -1858,6 +1858,41 @@
       },
       "refreshList": "Actualiser la liste",
       "loading": "Chargement…"
+    },
+    "runCost": {
+      "title": "Confirmer la limite de coût de cette exécution",
+      "verifiedLabel": "Limite supérieure vérifiée",
+      "verifiedBody": "Cette exécution ne peut pas dépenser plus que ce montant avec vos clés de fournisseur.",
+      "limitLabel": "Limite supérieure",
+      "unknown": "Inconnue",
+      "unverifiedBody": "La limite supérieure n’a pas pu être vérifiée : cette exécution peut coûter plus que votre budget de tâche.",
+      "budgetLabel": "Votre budget de tâche",
+      "budgetNote": "ce n’est pas une limite garantie",
+      "noLimit": "Aucune limite supérieure",
+      "unboundedBody": "Aucun budget de tâche n’est défini : rien ne limite ce que cette exécution peut dépenser avec vos clés de fournisseur.",
+      "reasonsHead": "Pourquoi ce n’est pas vérifié",
+      "reason": {
+        "capOff": "Le plafond de dépenses est désactivé ; le budget n’est contrôlé qu’entre les étapes.",
+        "google": "Les modèles Google peuvent facturer des jetons de réflexion non comptés.",
+        "deepseek": "La sortie de DeepSeek peut dépasser la limite de jetons avant d’être arrêtée.",
+        "custom": "Un point d’accès personnalisé n’est pas mesuré.",
+        "localRemote": "Un modèle local pointe vers un hôte public qui peut être un service payant.",
+        "unknownProvider": "Un fournisseur connecté n’est pas reconnu.",
+        "proxy": "Un fournisseur utilise sa propre adresse proxy, dont nous ne connaissons pas les tarifs.",
+        "other": "La limite n’a pas pu être vérifiée."
+      },
+      "ack": "Je comprends qu’il n’y a pas de limite vérifiée et j’approuve quand même cette exécution.",
+      "approveVerified": "Approuver jusqu’à {amount} et démarrer",
+      "approveUnverified": "Approuver sans limite vérifiée et démarrer",
+      "cancel": "Annuler",
+      "close": "Fermer",
+      "stale": "La limite a changé et rien n’a démarré. Examinez la nouvelle offre.",
+      "expired": "Cette offre a expiré et rien n’a démarré. Fermez cette fenêtre et relancez pour en obtenir une nouvelle.",
+      "noticeTitle": "Problème au démarrage de l’exécution",
+      "malformed": "La limite de coût de cette exécution n’a pas pu être lue. Rien n’a démarré. Rechargez la page et réessayez.",
+      "failed": "La demande de démarrage a échoué. Vérifiez vos exécutions avant de réessayer, au cas où elle aurait démarré.",
+      "recordedVerified": "Coût approuvé jusqu’à {amount} le {date}",
+      "recordedUnverified": "Coût approuvé sans limite vérifiée le {date}"
     }
   },
   "static": {

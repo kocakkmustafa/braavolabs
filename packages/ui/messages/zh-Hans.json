@@ -1858,6 +1858,41 @@
       },
       "refreshList": "刷新列表",
       "loading": "加载中…"
+    },
+    "runCost": {
+      "title": "确认此次运行的费用上限",
+      "verifiedLabel": "已验证的上限",
+      "verifiedBody": "此次运行使用你的提供商密钥，花费不会超过此金额。",
+      "limitLabel": "上限",
+      "unknown": "未知",
+      "unverifiedBody": "无法验证上限，因此此次运行的费用可能超过你的任务预算。",
+      "budgetLabel": "你的任务预算",
+      "budgetNote": "并非有保证的上限",
+      "noLimit": "没有上限",
+      "unboundedBody": "未设置任务预算，因此此次运行使用你的提供商密钥的花费不受任何限制。",
+      "reasonsHead": "为何未验证",
+      "reason": {
+        "capOff": "支出上限已关闭，预算只在步骤之间检查。",
+        "google": "Google 模型可能会对未计入的思考 token 计费。",
+        "deepseek": "DeepSeek 的输出可能在停止前超过 token 上限。",
+        "custom": "自定义端点不计量。",
+        "localRemote": "某个本地模型指向公共主机，该主机可能是付费服务。",
+        "unknownProvider": "无法识别某个已连接的提供商。",
+        "proxy": "某个提供商使用自己的代理地址，我们无法得知其价格。",
+        "other": "无法验证上限。"
+      },
+      "ack": "我了解没有已验证的上限，仍批准此次运行。",
+      "approveVerified": "批准最多 {amount} 并开始",
+      "approveUnverified": "在没有已验证上限的情况下批准并开始",
+      "cancel": "取消",
+      "close": "关闭",
+      "stale": "上限已变化，未开始任何运行。请查看新报价。",
+      "expired": "此报价已过期，未开始任何运行。请关闭此窗口并重新启动，以获取新报价。",
+      "noticeTitle": "启动运行时出现问题",
+      "malformed": "无法读取此次运行的费用上限。未开始任何运行。请重新加载页面后再试。",
+      "failed": "启动请求失败。重试之前请先查看你的运行记录，它可能已经开始。",
+      "recordedVerified": "已于 {date} 批准费用，最多 {amount}",
+      "recordedUnverified": "已于 {date} 在没有已验证上限的情况下批准费用"
     }
   },
   "static": {
