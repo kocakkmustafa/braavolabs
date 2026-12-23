@@ -73,4 +73,8 @@ of this very step.
 
 - An action an agent asked for is settled on its own run (`pca_`). The run that asked shows no `executorSettlement` for it,
   neither proven nor not proven; the question itself shows its result.
+- The digest of a schedule covers its steps and time, not the agent that does them: after a change of the agent's
+  instructions by another member the schedule keeps its session. Risky actions are still read and signed by the owner.
+- A schedule whose session passes to somebody else between the first read of a tick and its locks can meet the closing of
+  that person's account in the opposite lock order; Postgres then ends one of the two, and a tick lost so is not repeated.
 - No device, live or usability evidence.
