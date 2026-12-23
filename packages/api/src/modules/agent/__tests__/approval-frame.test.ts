@@ -275,6 +275,18 @@ describe("approval frame (BIL-05)", () => {
     expect(await frames.deposit(owner, body(w.bytes))).toBeNull();
   });
 
+  it("stores the frame while the grant is still locked, so a decision after it always finds it", async () => {
+    const w = world();
+    let inside = false;
+    const put = vi.spyOn(w.store, "put").mockImplementation(async () => inside);
+    const transaction: AuthorityTransaction = async (work) => {
+      inside = true;
+      return await work(w.tx as never).finally(() => (inside = false));
+    };
+    expect(await approvalFrames({ ...w.deps, transaction }).deposit(owner, body(w.bytes))).not.toBeNull();
+    expect(put).toHaveBeenCalledTimes(1);
+  });
+
   it("is write once: a second deposit cannot replace the frame", async () => {
     const w = world();
     const frames = approvalFrames(w.deps);

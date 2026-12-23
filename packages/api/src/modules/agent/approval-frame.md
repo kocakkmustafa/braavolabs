@@ -50,7 +50,8 @@ attempt, with the host run in the grant's company and pipeline (tenant-role
 probe; writes nothing). The phone's decision removes the frame
 (`approval/paired-approval.ts`); a revoked grant drops it on the next read. After
 a sign-out of either side nobody can read it from that moment, and its bytes end
-by TTL (at most 60 s after the deposit). The click's host run
+by TTL (at most 60 s after the deposit). The same holds when the desktop app crashes:
+the assignment is no longer live once its lease ends (15 s). The click's host run
 must differ from the approval run.
 
 Response:

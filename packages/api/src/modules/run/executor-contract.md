@@ -303,8 +303,8 @@ preview and calls
 its window and picture are, and with `background: true` that it would click without
 bringing the app to the front (left out: it brings it there). The window's title and that
 flag are in the signed review. The picture goes over `agent/approval-frame.md`: while
-`APPROVAL_FRAMES` is off nobody is asked (`409`). A phone app that does not send
-`X-Braavo-Shows` cannot read or approve a click (`execution-grant.md`). After the phone's yes the server ends the look and writes the
+`APPROVAL_FRAMES` is off nobody is asked (`409`). A phone app that does not name
+`computer.click.v1` in `X-Braavo-Shows` cannot read or approve a click (`execution-grant.md`). After the phone's yes the server ends the look and writes the
 click step, which that same computer must claim and which has its own
 execution grant. Both answers must come within the 60 seconds of the one preview.
 

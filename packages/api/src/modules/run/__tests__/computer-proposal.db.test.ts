@@ -50,7 +50,7 @@ const app = "com.apple.Notes";
 const step = { name: "write", agentRole: "worker", order: 0 };
 const window = "Shopping list";
 // A synthetic picture, never a capture: 16 by 12 blocks for a window of 64 by 48 points.
-const png = (() => {
+const paint = (shade: number) => {
   const chunk = (type: string, data: Buffer) => {
     const body = Buffer.concat([Buffer.from(type, "latin1"), data]);
     const [length, crc] = [data.length, crc32(body)].map(n => { const b = Buffer.alloc(4); b.writeUInt32BE(n); return b; });
@@ -58,8 +58,9 @@ const png = (() => {
   };
   const header = Buffer.from([0, 0, 0, 16, 0, 0, 0, 12, 8, 0, 0, 0, 0]);
   return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", header),
-    chunk("IDAT", deflateSync(Buffer.alloc(17 * 12, 0x80))), chunk("IEND", Buffer.alloc(0))]);
-})();
+    chunk("IDAT", deflateSync(Buffer.alloc(17 * 12, shade))), chunk("IEND", Buffer.alloc(0))]);
+};
+const png = paint(0x80);
 const picture = { computerSessionId: "control-1", windowId: 3, windowTitle: window, revision: 281_474_976_710_001,
   pngSha256: createHash("sha256").update(png).digest("hex"), pointsWidth: 64, pointsHeight: 48, ageMs: 5 };
 const actions = {
@@ -367,12 +368,12 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
     let clicked = "";
     // A click is answered only with its picture on the phone.
     const seen = person(async (review, approvalId) => {
-      if (review.toolName !== "computer.click.v1") return "APPROVED";
+      if (review.toolName !== "computer.click.v1") return "APPROVED" as const;
       clicked = approvalId;
       const { frame: f, binding } = (await until(async () => { const r = await frame(approvalId); return r.status === 200 && r; })).body;
       expect(Buffer.from(f.pngBase64, "base64").equals(png)).toBe(true);
       expect(binding).toMatchObject({ approvalId, pngSha256: picture.pngSha256, windowTitle: window, background: false, x: 3, y: 4 });
-      return "APPROVED";
+      return "APPROVED" as const;
     });
     const { runId, ended, results } = await agentAsks([actions.click, actions.type, actions.key, actions.scroll]);
     const r = await ended;
@@ -384,7 +385,7 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
     expect(seen.map(s => s.toolName)).toEqual(["computer.click.v1", ...Array(4).fill("run.executor.effect.v1")]);
     expect(seen[0].input).toMatchObject({ op: "click", bundleId: app, windowTitle: window, x: 3, y: 4, pngSha256: picture.pngSha256 });
     expect(seen[0].input).not.toHaveProperty("background");
-    // Decided: nobody gets the picture again, and a second one is not taken.
+    // Decided: nobody gets the picture again, and a second one is not taken. That the bytes go too is in paired-decision-http.test.ts.
     expect([(await frame(clicked)).status, (await deposit(clicked)).status]).toEqual([404, 404]);
     expect(seen.slice(2).map(s => s.input.review?.value)).toEqual([actions.type.text, "cmd+s", "0,-120"]);
     const runs = await proposals(runId);
@@ -421,7 +422,7 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
     await computer({ keepPicture: true });
     const wrong: number[] = [];
     const seen = person(async (_review, approvalId) => {
-      wrong.push((await deposit(approvalId, Buffer.concat([png, Buffer.alloc(1)]))).status, (await frame(approvalId)).status);
+      wrong.push((await deposit(approvalId, paint(0x40))).status, (await frame(approvalId)).status);
       wrong.push((await http("POST", "/approval-frames/v1/deposit", { approvalId, mediaType: "image/png", redacted: true, pngBase64: png.toString("base64") }, phone.handle)).status);
       return "REJECTED" as const;
     });
@@ -665,18 +666,25 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
     vi.stubEnv("EXECUTION_GRANTS", "true");
   }, 60_000);
 
-  it.skipIf(!desktop).each(["type", "key", "scroll", "click"] as const)("the real desktop client: %s", async op => {
+  it.skipIf(!desktop).each((["type", "key", "scroll", "click"] as const).flatMap(op => [[op, false], [op, true]] as const))("the real desktop client: %s, in the background: %s", async (op, background) => {
     if (me) { expect((await http("DELETE", `/executor/v1/computers/${me.computerId}`)).status).toBe(200); me = undefined; }
     const folder = mkdtempSync(join(tmpdir(), "whole-path-"));
     stops.push(() => rmSync(folder, { recursive: true, force: true }));
     writeFileSync(join(folder, "given.json"), JSON.stringify({ url, token, ip, handle: owner.handle, ...account, kid: "whole-path",
-      publicKey, op, samePicture: true, proposed: true, phone: named }));
+      publicKey, op, samePicture: true, proposed: true, background, phone: named }));
     let ended: { code: unknown; log: string } | undefined;
     execFile(desktop!, ["with_the_real_platform", "--ignored", "--nocapture"],
       { env: { PATH: process.env.PATH, HOME: folder, TMPDIR: folder, BRAAVO_WHOLE_PATH: folder }, timeout: 100_000 },
       (error, stdout, stderr) => { ended = { code: error ? error.code ?? "killed" : 0, log: stdout + stderr }; });
     await vi.waitFor(() => { if (!existsSync(join(folder, "computer.json"))) throw new Error(ended?.log ?? "still running"); }, { timeout: 60_000, interval: 100 });
-    const seen = person(() => "APPROVED");
+    // The phone answers a click only with the picture the desktop itself took and sent, under its title.
+    const seen = person(async (review, approvalId) => {
+      if (review.toolName !== "computer.click.v1") return "APPROVED" as const;
+      const { frame: f, binding } = (await until(async () => { const r = await frame(approvalId); return r.status === 200 && r; })).body;
+      expect(createHash("sha256").update(Buffer.from(f.pngBase64, "base64")).digest("hex")).toBe(review.input.pngSha256);
+      expect(binding).toMatchObject({ windowTitle: "Shopping list", background, x: 3, y: 4 });
+      return "APPROVED" as const;
+    });
     const asked = await agentAsks([actions[op]]);
     expect((await asked.ended).status).toBe("COMPLETED");
     await vi.waitFor(() => expect(ended).toBeDefined(), { timeout: 30_000 });
@@ -684,5 +692,7 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
     expect(asked.results.map(x => x.status), ended!.log).toEqual(["done"]);
     expect(JSON.parse(readFileSync(join(folder, "ended.json"), "utf8"))).toMatchObject({ outcome: "applied", confirmed: true, clicks: 1 });
     expect(seen).toHaveLength(op === "click" ? 2 : 1);
+    const told = op === "click" ? seen[0].input : (seen[0].input.review as unknown as { target: Record<string, unknown> }).target;
+    expect([told.windowTitle, told.background]).toEqual(["Shopping list", background || undefined]);
   }, 150_000);
 });

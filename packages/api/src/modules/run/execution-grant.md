@@ -93,8 +93,10 @@ itself: its input has one more part, `review`, built by the server
   A missing or unknown review, another text, app, point or kind of action:
   nothing is released and nothing is spent. A review for any other step is refused too.
 - **Clients that cannot show it.** This holds for a click (`computer.click.v1`) too,
-  which is shown by its picture and window title. The phone sends `X-Braavo-Shows: computer.input.v1`
-  with `paired/review` and `paired/decide`. Without it the answer is
+  which is shown by its picture and window title. The phone names what it shows in
+  `X-Braavo-Shows`, a comma-separated list, with `paired/review` and `paired/decide`:
+  `computer.input.v1` for a text, keys or a scroll, `computer.click.v1` for a click. An app names the
+  click only when it can show its picture. Without the name the answer is
   `426 {error:"update_required", message}`: no text is disclosed and no yes is
   taken (a no always is). A host that sends no `target` gets `409` with the same `error`; the terminal
   (`surface: "cli"`) has no screen for it and gets `409 {error:"desktop_required", message}`.

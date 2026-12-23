@@ -245,7 +245,7 @@ export function approvalFrames(deps: FrameDeps) {
       const now = (await deps.clock(tx)).getTime();
       const expiresAtMs = Math.min(binding.expiresAt.getTime(), grant.expiresAt.getTime(), click.step.expiresAtMs, now + FRAME_MAX_TTL_MS);
       if (!(click.step.capturedAtMs <= now && now < expiresAtMs)) return null;
-      return {
+      const record = {
         v: 1,
         tenantId: owner.tenantId,
         approvalId,
@@ -259,9 +259,10 @@ export function approvalFrames(deps: FrameDeps) {
         depositedAtMs: now,
         expiresAtMs,
       } satisfies FrameRecord;
+      // Still under the lock of the grant: a decision comes before this or removes the picture after it.
+      return (await deps.store.put(record, expiresAtMs - now)) ? record : null;
     });
     if (!record) return null;
-    if (!(await deps.store.put(record, record.expiresAtMs - record.depositedAtMs))) return null;
     return { version: FRAME_VERSION, approvalId, pngSha256: record.sha256, expiresAtMs: record.expiresAtMs };
   }
 

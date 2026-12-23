@@ -12,6 +12,7 @@ import type { EffectInput } from "./effect-input";
 // The text may be private. It belongs in the review answer to the one phone and
 // in the answer to the desktop that asked, never in a log, push, list or audit.
 export const readableReview = "computer.input.v1";
+const clickTool = "computer.click.v1";
 const grantTool = "run.executor.effect.v1";
 /** JSON bytes of a text one person can still read, and of the whole review
  * (the phone's review answer is limited to 16384 bytes). */
@@ -66,4 +67,11 @@ export function reviewShows(step: EffectInput, stored: unknown): boolean {
 /** A paired action with such a review, or a click, which is shown by its picture and window:
  * only a client that shows it may read or approve it. */
 export const needsReadableScreen = (action: { toolName?: unknown; input: unknown }): boolean =>
-  action.toolName === "computer.click.v1" || action.toolName === grantTool && typeof action.input === "object" && action.input !== null && "review" in action.input;
+  action.toolName === clickTool || action.toolName === grantTool && typeof action.input === "object" && action.input !== null && "review" in action.input;
+
+/** Whether a client that names what it shows (`X-Braavo-Shows`, a comma-separated list) can show this
+ * action. A click has its own name: an app that reads a text review out need not show a picture. */
+export function screenShows(header: string | undefined, action: { toolName?: unknown }): boolean {
+  const needed = action.toolName === clickTool ? clickTool : readableReview;
+  return (header ?? "").split(",").some(name => name.trim() === needed);
+}
