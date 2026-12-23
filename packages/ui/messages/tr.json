@@ -806,6 +806,7 @@
       "removed": "Kaldırıldı. Bu adım artık istekte bulunamaz.",
       "invalid": "1 ile 20 arasında paket kimliği girin, örneğin com.apple.Notes.",
       "pick": "Bu adımın kullanabileceği bilgisayarı seçin.",
+      "stepChanged": "Durduruldu: siz izin verdikten sonra bu adım, ajanı ya da ajanın ayarları değişti. Adımı ve ajanını okuyun, izin vermek için yeniden kaydedin.",
       "changed": "Kaydedilmedi. Bilgisayarlarınız ya da adımlar değişti. Sayfayı yenileyip tekrar deneyin.",
       "failed": "Kaydedilmedi. Buna yalnızca e-postası doğrulanmış bir sahip ya da yönetici izin verebilir."
     },

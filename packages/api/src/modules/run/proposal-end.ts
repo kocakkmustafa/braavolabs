@@ -1,0 +1,96 @@
+import type { Prisma } from "@prisma/client";
+import { prisma, tenantTx } from "../../lib/db";
+import { logger } from "../../lib/logger";
+import { runWithTenant } from "../../lib/tenant-context";
+import { grantClock, grantClockIn } from "../approval/grant-clock";
+import { proposalPrefix } from "./anchor-run";
+
+// BRA-455 BIL-02: how one action an agent asked for ends (computer-proposal.ts), also when the
+// process that waited for it is gone.
+type Tx = Prisma.TransactionClient;
+
+// Fixed words. Nothing the screen shows, the phone says or the computer reports is repeated here.
+export const answers = {
+  done: "Done. The computer reports that it carried out exactly this action.",
+  failed: "The computer reports that it did not carry this out as it was approved. Check the current state before you ask for anything else.",
+  declined: "The person refused this action. Nothing was done. Do not ask for it again; go on without it.",
+  expired: "Nobody approved this action in time. Nothing was done.",
+  not_started: "The action was not started on the computer in time, or it was ended there. Nothing was done.",
+  changed: "This step, its agent or the agent's settings changed after the owner allowed it to ask. Nothing was done. The owner has to read the step and allow it again.",
+  stopped: "This work was stopped. Nothing was done.",
+  unknown: "It is not known whether this action was carried out. Do not repeat it. A person has to check it first.",
+  earlier: "An action this step asked for before it was started again was already carried out or tried on the computer. The new one was not asked for. Check the current state first, then ask only for what is still missing.",
+  busy: "Another action is already waiting for this person. Only one can wait at a time.",
+  invalid: "This action is not possible: the key combination, the text or the position is not allowed, or the text is too long to be read on a phone.",
+  not_allowed: "This step may not act in that app.",
+  no_computer: "No computer is set for this step, or its owner cannot approve actions on it.",
+  no_session: "This run is not part of a work session, so no computer can take its actions.",
+  off: "Actions on a computer are switched off.",
+} as const;
+export type AnswerStatus = keyof typeof answers;
+
+// The end of one action: its step and its run together, once. Only a proposal run of this owner.
+export async function closeIn(tx: Tx, actor: { tenantId: string; userId: string }, runId: string, status: AnswerStatus) {
+  const now = await grantClockIn(tx);
+  const run = status === "done" ? "COMPLETED" as const : status === "failed" || status === "unknown" ? "FAILED" as const : "CANCELLED" as const;
+  const closed = await tx.run.updateMany({ where: { id: runId, tenantId: actor.tenantId, ownerUserId: actor.userId,
+    status: { in: ["RUNNING", "PAUSED"] }, completedAt: null }, data: { status: run, state: run, completedAt: now } });
+  await tx.runStep.updateMany({ where: { runId, status: "RUNNING", run: { tenantId: actor.tenantId, ownerUserId: actor.userId } },
+    data: { status: status === "done" ? "COMPLETED" : "FAILED", reasoning: answers[status], completedAt: now } });
+  if (closed.count) await tx.activityLog.create({ data: { tenantId: actor.tenantId, actor: "system", action: "computer_action.ended",
+    resource: "run", resourceId: runId, details: { result: status } } });
+  return closed.count === 1;
+}
+
+/** How an action ended whose process went away while it waited: by what the computer settled, never by a guess. */
+export async function leftBehind(tx: Tx, tenantId: string, runId: string): Promise<"done" | "failed" | "unknown" | "stopped"> {
+  const effect = await tx.executionEffect.findFirst({ where: { tenantId, assignment: { tenantId, runId } },
+    select: { settledAt: true, outcome: true } });
+  if (!effect) return "stopped";
+  return !effect.settledAt ? "unknown" : effect.outcome === "succeeded" ? "done" : "failed";
+}
+
+/**
+ * Closes this pipeline's actions whose time passed while nobody waited for them any more: their
+ * process went away. Each ends by what the computer settled, so that a step that is started again
+ * still hears of it.
+ */
+export async function closeLapsedProposals(tx: Tx, { tenantId, pipelineId, runId }: { tenantId: string; pipelineId: string; runId?: string }) {
+  const now = await grantClockIn(tx);
+  const lapsed = await tx.run.findMany({ where: { id: runId ?? { startsWith: proposalPrefix }, tenantId, pipelineId, ownerUserId: { not: null },
+    status: { in: ["RUNNING", "PAUSED"] }, completedAt: null, deadline: { lte: now } }, select: { id: true, ownerUserId: true } });
+  let closed = 0;
+  for (const run of lapsed) {
+    if (await closeIn(tx, { tenantId, userId: run.ownerUserId! }, run.id, await leftBehind(tx, tenantId, run.id))) closed += 1;
+  }
+  return closed;
+}
+
+const sweepPage = 200;
+/** A process that still waits ends its action itself, seconds after the deadline. */
+const sweepGraceMs = 5 * 60_000;
+/**
+ * Hourly, from the approval expiry cron, for every tenant: a pipeline without a schedule has no tick
+ * that would close them. Not behind the switch: what was left when it went off is closed too, and
+ * without the feature there is no such run.
+ */
+export async function sweepLapsedProposals(): Promise<number> {
+  const before = new Date((await grantClock()).getTime() - sweepGraceMs);
+  let closed = 0;
+  let after = proposalPrefix;
+  for (;;) {
+    const runs = await prisma.run.findMany({ where: { id: { startsWith: proposalPrefix, gt: after }, status: { in: ["RUNNING", "PAUSED"] },
+      completedAt: null, deadline: { lte: before } },
+    select: { id: true, pipelineId: true, pipeline: { select: { company: { select: { tenantId: true } } } } }, orderBy: { id: "asc" }, take: sweepPage });
+    for (const run of runs) {
+      const { tenantId } = run.pipeline.company;
+      try {
+        closed += await runWithTenant(tenantId, () => tenantTx(tx => closeLapsedProposals(tx, { tenantId, pipelineId: run.pipelineId, runId: run.id })));
+      } catch (err) {
+        logger.error({ runId: run.id, err }, "Closing a lapsed computer action failed");
+      }
+    }
+    if (runs.length < sweepPage) return closed;
+    after = runs[runs.length - 1].id;
+  }
+}

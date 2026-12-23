@@ -806,6 +806,7 @@
       "removed": "Removed. This step can no longer ask.",
       "invalid": "Enter 1 to 20 bundle identifiers, for example com.apple.Notes.",
       "pick": "Choose the computer this step may use.",
+      "stepChanged": "Stopped: this step, its agent or the agent's settings have changed since you allowed it. Read the step and its agent, then save again to allow it.",
       "changed": "Not saved. Your computers or the steps have changed. Reload the page and try again.",
       "failed": "Not saved. Only an owner or admin with a confirmed email can allow this."
     },

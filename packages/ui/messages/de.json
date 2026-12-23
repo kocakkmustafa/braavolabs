@@ -806,6 +806,7 @@
       "removed": "Entfernt. Dieser Schritt kann nicht mehr fragen.",
       "invalid": "Geben Sie 1 bis 20 Bundle-IDs ein, zum Beispiel com.apple.Notes.",
       "pick": "Wählen Sie den Computer, den dieser Schritt nutzen darf.",
+      "stepChanged": "Angehalten: Dieser Schritt, sein Agent oder dessen Einstellungen haben sich geändert, seit Sie es erlaubt haben. Lesen Sie den Schritt und seinen Agenten und speichern Sie erneut, um es zu erlauben.",
       "changed": "Nicht gespeichert. Ihre Computer oder die Schritte haben sich geändert. Laden Sie die Seite neu und versuchen Sie es noch einmal.",
       "failed": "Nicht gespeichert. Das kann nur ein Inhaber oder Admin mit bestätigter E-Mail-Adresse erlauben."
     },

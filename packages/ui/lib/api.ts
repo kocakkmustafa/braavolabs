@@ -486,9 +486,9 @@ export const api = {
   // BRA-455: which apps on their own computer a person lets one step ask for. 404 while it is off.
   getComputerScopes: (token: string, id: string) =>
     apiFetch<ComputerScopes>(`/pipelines/${id}/computer-scope`, { token }),
-  setComputerScope: (token: string, id: string, step: string, scope: ComputerScope | null) =>
+  setComputerScope: (token: string, id: string, step: string, scope: ComputerScope | null, definition: string) =>
     apiFetch<{ step: string; scope: ComputerScope | null }>(`/pipelines/${id}/computer-scope`,
-      { method: "PUT", body: JSON.stringify({ step, scope }), token }),
+      { method: "PUT", body: JSON.stringify({ step, scope, definition }), token }),
   pipelineCostEstimate: (token: string, id: string) =>
     apiFetch<{
       stepCount: number;

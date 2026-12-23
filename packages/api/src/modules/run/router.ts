@@ -49,6 +49,8 @@ import { buildCodeSummary, buildReceiptSummaries } from "./code-summary";
 import { loadCodeSummaryCalls, loadEvidencePack } from "./load-evidence-pack";
 import { env } from "../../config/env";
 import { toPublicCompany } from "../company/redact";
+import { publicPipeline } from "../pipeline/public-pipeline";
+import { publicRun } from "./anchor-run";
 import { INBOX_BUCKETS, jobBucket, type InboxBucket, type RunEvent } from "@ai-company-os/core";
 import { bucketWhere, isInboxBucket, jobStaleAfterMs } from "./job-bucket-query";
 import { loadRunActivity } from "./activity";
@@ -251,7 +253,7 @@ runRouter.get("/:id", async (req, res, next) => {
     // MAL-04 p: companyId for a run-level raise entry; spendStop (null unless the run FAILED on a reached limit).
     const companyId = run.pipeline.companyId;
     const spendStop = runSpendStop(run, companyId);
-    res.json({ ...run, ...session, ...(receipts ? { receiptUsage: receipts } : {}), ...host, ...settlement, ...labels?.(run.id), steps, approvals: run.approvals.map(withoutPermissionRecord), pipeline: { ...run.pipeline, company: toPublicCompany(run.pipeline.company) }, companyId, spendStop });
+    res.json({ ...publicRun(run), ...session, ...(receipts ? { receiptUsage: receipts } : {}), ...host, ...settlement, ...labels?.(run.id), steps, approvals: run.approvals.map(withoutPermissionRecord), pipeline: { ...publicPipeline(run.pipeline), company: toPublicCompany(run.pipeline.company) }, companyId, spendStop });
   } catch (err) { next(err); }
 });
 

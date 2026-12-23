@@ -3,7 +3,9 @@
 export interface ComputerScope { apps: string[]; window?: string; computerId?: string }
 export interface ComputerScopes {
   computers: { computerId: string; enrolledAt: string }[];
-  steps: { step: string; scope: ComputerScope | null }[];
+  // `definition`: the step as this answer describes it, sent back when the person allows it.
+  // `changed`: it is not the one they allowed before, so it permits nothing now.
+  steps: { step: string; scope: ComputerScope | null; definition: string; changed: boolean }[];
 }
 export interface ScopeDraft { apps: string; window: string; computerId: string }
 

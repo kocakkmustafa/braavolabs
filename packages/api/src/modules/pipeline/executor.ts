@@ -1,4 +1,5 @@
 import { fenceForeignData, isMemberInput } from "./foreign-data";
+import { stepAgent } from "./step-agent";
 import { tenantKeyProviderAuthority } from "../../lib/provider-authority";
 import { createResumeGuard, ResumeClaimError } from "../agent/resume-claim";
 import { Prisma } from "@prisma/client";
@@ -453,24 +454,7 @@ export async function executeStep(
       `Step "${stepLabel}" has no agent assigned. Open the pipeline editor and pick an agent for this step.`,
     );
   }
-  // Matcher (E5/T1 hardening — adversarial A3/B6): try an EXACT role/name match
-  // FIRST. Imported pipelines synthesize agents with exact roles
-  // (imported_llm / imported_operator); the loose startsWith/includes branches
-  // below let a short pre-existing agent name (e.g. "op", "ai") in the shared
-  // "imported-automations" bucket poison a later import's step. Exact-first
-  // guarantees a synthesized role binds to ITS synthesized agent; the loose
-  // branches remain only as a fallback for legacy/native pipelines whose steps
-  // were authored before this contract.
-  const agents = run.pipeline.company.agents;
-  const roleLower = agentRole.toLowerCase();
-  const agent =
-    agents.find((a) => a.role === agentRole || a.name === agentRole) ??
-    agents.find((a) => a.name.toLowerCase() === roleLower) ??
-    agents.find(
-      (a) =>
-        a.role.toLowerCase().startsWith(roleLower) ||
-        roleLower.includes(a.name.toLowerCase()),
-    );
+  const agent = stepAgent(run.pipeline.company.agents, agentRole);
   if (!agent) {
     const available = run.pipeline.company.agents
       .map((a) => `${a.name} (${a.role.slice(0, 40)})`)
@@ -812,12 +796,22 @@ export async function executeStep(
     // the connector tools, and read from the stored pipeline: neither the agent nor a caller's step definition can add it.
     if (process.env.COMPUTER_ACTIONS === "true" && run.ownerUserId) {
       const { computerActionFor, computerActionsEnabled, computerActionTool } = await import("../run/computer-proposal");
-      const { storedScope } = await import("../run/computer-scope");
-      const scope = computerActionsEnabled() ? storedScope(run.pipeline, run.ownerUserId, stepIndex, stepDef.name) : null;
-      if (scope) {
-        extraTools = new Map(extraTools).set(computerActionTool, computerActionFor({ tenantId: stepTenantId, companyId: run.pipeline.company.id,
-          pipelineId: run.pipelineId, userId: run.ownerUserId, runId: run.id, stepId: runStep.id, stepIndex, stepName: stepDef.name,
-          attempt: claimStartedAt, agentId: agent.id }, scope));
+      const { permittedScope, stepDefinition } = await import("../run/computer-scope");
+      const found = computerActionsEnabled()
+        ? permittedScope(run.pipeline, run.pipeline.company.agents, run.ownerUserId, stepIndex, stepDef.name) : null;
+      if (found) {
+        // What runs here (this agent, this definition) must be what the owner read, not only what is stored by now.
+        const definition = stepDefinition(stepDef, agent);
+        if (!found.changed && found.definition === definition) {
+          extraTools = new Map(extraTools).set(computerActionTool, computerActionFor({ tenantId: stepTenantId, companyId: run.pipeline.company.id,
+            pipelineId: run.pipelineId, userId: run.ownerUserId, runId: run.id, stepId: runStep.id, stepIndex, stepName: stepDef.name,
+            attempt: claimStartedAt, agentId: agent.id, definition }, found.scope));
+        } else {
+          await prisma.activityLog.create({ data: { tenantId: stepTenantId, actor: "system", action: "computer_action.step_changed",
+            resource: "run", resourceId: run.id, details: { stepName: stepDef.name, pipelineId: run.pipelineId,
+              message: "This step, its agent or the agent's settings changed after the owner allowed it apps on their computer. It cannot ask for anything there until the owner allows it again." } },
+          }).catch((err) => logger.warn({ runId, stepIndex, err }, "computer action: activity log failed (non-fatal)"));
+        }
       }
     }
 

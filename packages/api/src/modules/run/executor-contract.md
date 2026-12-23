@@ -264,7 +264,17 @@ wanted one exact window title and one of their own enrolled computers:
 on the pipeline page). It is stored in the pipeline's `config` under the
 person's own id, never in `steps`, which imports, templates and other members
 write. It counts only for runs that person owns. Only an owner or admin with a
-verified e-mail can allow one; anybody can take their own back. A step whose
+verified e-mail can allow one; anybody can take their own back.
+The permission is for the step as that person read it: a digest of the step (name, agent
+role, `config`, parallel, memory keys) and of its agent (id, name, role, instructions, tools,
+model and its mode, token limit, autonomy) is stored with it. `GET` gives the digest as
+`definition`, `PUT` must send it back (another one: 409). When anything of it changes, the
+permission counts for nothing: no tool, no new proposal, and what waits ends (`changed`).
+`GET` then says `changed: true` and the card tells the owner, who reads the step and saves
+again; a run that starts meanwhile logs `computer_action.step_changed`. Only what the step
+itself is counts: what earlier steps and tools hand to it is data, fenced as foreign, and can
+change without this. No other answer of the API carries `computerScopes`
+(`public-pipeline.ts`), nor the window and computer of a proposal run (`publicRun`). A step whose
 name is not unique, or that runs on the computer itself, has no scope. A webhook
 template install writes `config` without the lock of this route and can bring back
 a scope that was removed at the same moment; every action still needs its own yes.
@@ -289,7 +299,11 @@ it when none was enrolled yet), and the window on the host's `target` is the
 allowed one. One action waits per computer. An action handed over and never
 settled stops further ones in that run until it is settled or abandoned. When the
 process that waited went away, the action ends by what the computer settled, and the
-step that was started again is told so once (`earlier`) before it can ask anew.
+step that was started again is told so once (`earlier`) before it can ask anew. The same
+holds when the action was closed and the process went away before it saved the agent's step:
+each new attempt of that step in that run hears once that something was done or tried. An
+action nobody waits for any more is closed after its deadline by the next tick of its
+pipeline or by the hourly sweep of the approval cron, whichever comes first.
 
 **A click takes two answers.** Nobody can approve a point without its picture, so
 a click is first a `computer.look` step: `{kind, app, x, y}`, no effect, never

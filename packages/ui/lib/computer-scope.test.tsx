@@ -9,7 +9,7 @@ import { draftOf, scopeOf, type ComputerScopes } from "./computer-scope";
 
 const id = "11111111-1111-4111-8111-111111111111";
 const two = [{ computerId: id, enrolledAt: "2026-12-01T10:00:00.000Z" }, { computerId: id.replace(/1/g, "2"), enrolledAt: "2026-12-02T10:00:00.000Z" }];
-const steps = [{ step: "write", scope: { apps: ["com.apple.Notes"], window: "Shopping" } }, { step: "send", scope: null }];
+const steps = [{ step: "write", scope: { apps: ["com.apple.Notes"], window: "Shopping" }, definition: "d1", changed: false }, { step: "send", scope: null, definition: "d2", changed: false }];
 const draw = (found: ComputerScopes, locale = "en") => renderToStaticMarkup(
   <NextIntlClientProvider locale={locale} timeZone="UTC" messages={JSON.parse(readFileSync(resolve(`messages/${locale}.json`), "utf8"))}
     onError={error => { throw error; }}>
@@ -35,7 +35,11 @@ describe("the scope of a step on a person's computer (BRA-455)", () => {
     expect(one).not.toContain("<select");
     expect(draw({ computers: two, steps }).match(/<select/g)).toHaveLength(2);
     // One that was named and is gone stays visible instead of silently becoming "any".
-    expect(draw({ computers: [], steps: [{ step: "write", scope: { apps: ["a.b"], computerId: id } }] })).toContain("no longer connected");
+    expect(draw({ computers: [], steps: [{ step: "write", scope: { apps: ["a.b"], computerId: id }, definition: "d", changed: false }] })).toContain("no longer connected");
   });
-  it.each([...locales])("has all its words in %s", locale => expect(draw({ computers: two, steps }, locale)).not.toContain("computerScope"));
+  it("says why a step can no longer ask, only for the step that changed", () => {
+    expect(draw({ computers: two, steps })).not.toContain("have changed since");
+    expect(draw({ computers: two, steps: [{ ...steps[0], changed: true }, steps[1]] }).match(/have changed since you allowed it/g)).toHaveLength(1);
+  });
+  it.each([...locales])("has all its words in %s", locale => expect(draw({ computers: two, steps: steps.map(s => ({ ...s, changed: true })) }, locale)).not.toContain("computerScope"));
 });

@@ -806,6 +806,7 @@
       "removed": "Quitado. Este paso ya no puede pedir nada.",
       "invalid": "Ingresa de 1 a 20 identificadores de paquete, por ejemplo com.apple.Notes.",
       "pick": "Elige la computadora que puede usar este paso.",
+      "stepChanged": "Detenido: este paso, su agente o la configuración del agente cambiaron desde que lo permitió. Lea el paso y su agente y vuelva a guardar para permitirlo.",
       "changed": "No se guardó. Tus computadoras o los pasos cambiaron. Recarga la página e inténtalo de nuevo.",
       "failed": "No se guardó. Solo puede permitirlo un propietario o administrador con el correo confirmado."
     },

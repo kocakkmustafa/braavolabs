@@ -22,10 +22,10 @@ export function ComputerScopeCard({ token, pipelineId, stepsKey }: { token: stri
   }, [token, pipelineId, key]);
   // A new token reads again without throwing away what the person is writing.
   return read?.key === key && <ComputerScopeForm key={key} found={read.found}
-    save={(step, scope) => api.setComputerScope(token, pipelineId, step, scope).then(r => r.scope)} />;
+    save={(step, scope, definition) => api.setComputerScope(token, pipelineId, step, scope, definition).then(r => r.scope)} />;
 }
 
-export function ComputerScopeForm({ found, save }: { found: ComputerScopes; save: (step: string, scope: ComputerScope | null) => Promise<ComputerScope | null> }) {
+export function ComputerScopeForm({ found, save }: { found: ComputerScopes; save: (step: string, scope: ComputerScope | null, definition: string) => Promise<ComputerScope | null> }) {
   const t = useTranslations("app.computerScope");
   if (!found.steps.length) return null;
   return (
@@ -34,26 +34,31 @@ export function ComputerScopeForm({ found, save }: { found: ComputerScopes; save
       <section aria-labelledby="computer-scope-title" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
         <p id="computer-scope-title" className="bv-micro">{t("title")}</p>
         <p className="bv-caption" style={{ margin: 0, lineHeight: 1.5 }}>{t("note")}</p>
-        {found.steps.map((s, i) => <StepScope key={s.step} id={`computer-scope-${i}`} step={s.step} scope={s.scope} computers={found.computers} save={save} />)}
+        {found.steps.map((s, i) => <StepScope key={s.step} id={`computer-scope-${i}`} step={s.step} scope={s.scope} definition={s.definition} changed={s.changed} computers={found.computers} save={save} />)}
       </section>
     </>
   );
 }
 
-function StepScope({ id, step, scope, computers, save }: { id: string; step: string; scope: ComputerScope | null; computers: ComputerScopes["computers"];
-  save: (step: string, scope: ComputerScope | null) => Promise<ComputerScope | null> }) {
+function StepScope({ id, step, scope, definition, changed, computers, save }: { id: string; step: string; scope: ComputerScope | null;
+  definition: string; changed: boolean; computers: ComputerScopes["computers"];
+  save: (step: string, scope: ComputerScope | null, definition: string) => Promise<ComputerScope | null> }) {
   const t = useTranslations("app.computerScope");
   const locale = useLocale();
   const day = (at: string) => formatDateTime(at, locale, { timeZone: currentTimeZone(), dateStyle: "medium" });
   const [stored, setStored] = useState(scope);
   const [draft, setDraft] = useState(draftOf(scope));
+  // The step as it was when this page showed it: a later read in the background must not replace what the person read.
+  const [shown] = useState(definition);
+  const [ended, setEnded] = useState(changed);
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState<"saved" | "removed" | "invalid" | "pick" | "changed" | "failed" | null>(null);
   async function send(next: ComputerScope | null) {
     setBusy(true);
     setSaid(null);
     try {
-      const now = await save(step, next);
+      const now = await save(step, next, shown);
+      setEnded(false);
       setStored(now);
       setDraft(draftOf(now));
       setSaid(now ? "saved" : "removed");
@@ -71,6 +76,7 @@ function StepScope({ id, step, scope, computers, save }: { id: string; step: str
     <form aria-labelledby={`${id}-step`} onSubmit={e => { e.preventDefault(); submit(); }}
       style={{ display: "flex", flexDirection: "column", gap: 6 }}>
       <strong id={`${id}-step`} dir="auto" style={{ fontSize: 12, overflowWrap: "anywhere" }}>{step}</strong>
+      {ended && <p className="bv-caption" style={{ margin: 0, lineHeight: 1.5, color: "var(--color-error)" }}>{t("stepChanged")}</p>}
       <label htmlFor={`${id}-apps`} className="bv-caption">{t("apps")}</label>
       <input id={`${id}-apps`} dir="ltr" style={field} value={draft.apps} disabled={busy} autoComplete="off" spellCheck={false}
         placeholder="com.apple.Notes" aria-invalid={said === "invalid"} aria-describedby={`${id}-said`} onChange={e => change({ apps: e.target.value })} />

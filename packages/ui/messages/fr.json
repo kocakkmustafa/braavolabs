@@ -806,6 +806,7 @@
       "removed": "Supprimé. Cette étape ne peut plus rien demander.",
       "invalid": "Saisissez de 1 à 20 identifiants de bundle, par exemple com.apple.Notes.",
       "pick": "Choisissez l’ordinateur que cette étape peut utiliser.",
+      "stepChanged": "Arrêté : cette étape, son agent ou les réglages de l’agent ont changé depuis votre autorisation. Lisez l’étape et son agent, puis enregistrez à nouveau pour l’autoriser.",
       "changed": "Non enregistré. Vos ordinateurs ou les étapes ont changé. Rechargez la page et réessayez.",
       "failed": "Non enregistré. Seul un propriétaire ou un administrateur dont l’e-mail est confirmé peut l’autoriser."
     },

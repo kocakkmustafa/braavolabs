@@ -806,6 +806,7 @@
       "removed": "Dihapus. Langkah ini tidak dapat meminta lagi.",
       "invalid": "Masukkan 1 sampai 20 pengenal bundle, misalnya com.apple.Notes.",
       "pick": "Pilih komputer yang boleh dipakai langkah ini.",
+      "stepChanged": "Dihentikan: langkah ini, agennya, atau pengaturan agennya telah berubah sejak Anda mengizinkannya. Baca langkah dan agennya, lalu simpan lagi untuk mengizinkan.",
       "changed": "Tidak disimpan. Komputer Anda atau langkahnya telah berubah. Muat ulang halaman dan coba lagi.",
       "failed": "Tidak tersimpan. Hanya pemilik atau admin dengan email terkonfirmasi yang dapat mengizinkan ini."
     },
