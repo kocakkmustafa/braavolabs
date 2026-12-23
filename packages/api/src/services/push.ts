@@ -25,6 +25,7 @@ import { bounded } from "../modules/device/bounded";
 import { prisma } from "../lib/db";
 import { currentPushDevices, withCurrentPushDelivery, type PushDevice } from "../lib/pushOwnership";
 import { logger } from "../lib/logger";
+import { lockWake } from "../lib/lock-wake";
 import { deepLinkDataFor } from "../lib/notificationDeepLink";
 import { notificationText, type NotificationDescriptor } from "../lib/notificationCopy";
 
@@ -179,6 +180,7 @@ async function dispatch(devices: NotificationDevice[], payload: NotifyPayload) {
         body: payload.localized?.body ? notificationText(d.locale, payload.localized.body, payload.localized.parameters) : payload.body,
         data: linkData, ...(payload.badge !== undefined ? { badge: payload.badge } : {}),
         priority: payload.data.kind === "approval" || payload.data.kind === "risk" ? "high" as const : "default" as const,
+        ...(payload.data.kind === "approval" ? lockWake() : {}),
         channelId: payload.data.kind === "approval" ? "approvals" : payload.data.kind === "risk" ? "risks" : "default",
       }));
       const response = await fetch(EXPO_ENDPOINT, {
