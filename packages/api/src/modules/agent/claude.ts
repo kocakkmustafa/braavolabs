@@ -2,6 +2,7 @@ import { teamDispatch, TeamModelDenied } from "../../services/team-model-policy"
 import { memberKeyLink, memberKeysOn, memberSendConfig, refuseIfMemberBound } from "../../services/member-key-route";
 import { withMemberPayer } from "../../lib/member-key-scope";
 import { observeTurn } from "../run/cost-attribution";
+import { OWN_ENDPOINT_ACTION } from "../run/receipt-coverage";
 import { resumedTurnBase, reservedProviderCall, SpendBlocked, type ProviderAuthority } from "../../lib/provider-reservation";
 import { customerBudgetSet, noChargeFailure, tenantBudgetSet, type DialingAuthority } from "../../lib/provider-authority";
 import { tenantTx } from "../../lib/db";
@@ -1136,6 +1137,14 @@ function recordUnknownCost(gov: { tenantId: string; runId: string; runStepId?: s
   } })));
 }
 
+/** EK1-04: one row per turn attempt on the tenant's own CUSTOM endpoint, never an amount (see OWN_ENDPOINT_ACTION). */
+function recordOwnEndpointCall(gov: { tenantId: string; runId: string; runStepId?: string }, call: { provider: string; model: string }) {
+  return runWithTenant(gov.tenantId, () => tenantTx(tx => tx.activityLog.create({ data: {
+    tenantId: gov.tenantId, actor: "system", resource: "run", resourceId: gov.runId, action: OWN_ENDPOINT_ACTION,
+    details: { runStepId: gov.runStepId, ...call },
+  } })));
+}
+
 async function runProviderAgentLoopInner(
   config: ProviderAgentLoopConfig,
   aiConfig: AIClientConfig,
@@ -1445,6 +1454,16 @@ async function runProviderAgentLoopInner(
           ? await runWithTenant(toolTenant, () => tenantTx(tx => tenantBudgetSet(tx, toolTenant))).catch(() => true)
           : true;
         if (budgeted) throw new SpendBlocked("budget requires a governed run");
+      }
+      // EK1-04: no hold covers the tenant's own endpoint, so the run's receipt view is told about the send instead.
+      // Written BEFORE the send: nothing is paid yet, so a send that cannot be recorded does not happen.
+      if (govContext && callConfig.provider === "CUSTOM" && process.env.RUN_RECEIPT_USAGE === "true") {
+        try {
+          await recordOwnEndpointCall(govContext, { provider: callConfig.provider, model: callConfig.model });
+        } catch (err) {
+          logger.warn({ err, runId: govContext.runId }, "own endpoint call record failed; not sent");
+          throw new SpendBlocked("unavailable");
+        }
       }
       try {
         return await callProvider(
