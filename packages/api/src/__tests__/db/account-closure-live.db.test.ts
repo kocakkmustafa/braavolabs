@@ -173,11 +173,19 @@ describe.skipIf(!hasTestDb || !redisUrl)("work that is going on when an account 
     const owner = await person(seed, "OWNER", "OWNER");
     const kid = await person(seed, "MEMBER", "MEMBER");
     const { configurePairingSessions } = await import("../../modules/auth/pairing-sessions");
-    configurePairingSessions((action) => db.$transaction(action));
+    let away = false;
+    configurePairingSessions(async (action) => { if (away) throw new Error("pairing database away"); return db.$transaction(action); });
     for (const p of [owner, kid]) for (const side of ["phone", "owner"]) {
       await db.pairingSession.create({ data: { id: randomUUID().replace(/-/g, "").repeat(2), tenantId: p.tenantId, userId: p.id, side,
         authenticatedAt: new Date(), expiresAt: new Date(Date.now() + 300_000) } });
     }
+    // Even when they cannot be ended, the rest of the closing goes on and is not an error for support.
+    const run = await seedRun(db, seed, "RUNNING");
+    await db.run.update({ where: { id: run }, data: { ownerUserId: kid.id } });
+    away = true;
+    expect(await close(kid)).toMatchObject({ closed: true, stoppedRuns: 1 });
+    expect((await db.run.findUniqueOrThrow({ where: { id: run } })).status).toBe("CANCELLED");
+    away = false;
     await close(kid);
     const live = (p: Person) => db.pairingSession.count({ where: { tenantId: p.tenantId, userId: p.id, revokedAt: null } });
     expect([await live(kid), await live(owner)]).toEqual([0, 2]);
@@ -218,6 +226,7 @@ describe.skipIf(!hasTestDb || !redisUrl)("work that is going on when an account 
     expect(await name(kid)).toMatchObject({ status: 404, body: { error: "User not found" } });
     expect((await db.run.findUniqueOrThrow({ where: { id: run } })).ownerUserId).toBe(owner.id);
     expect(await call(owner, "POST", members, { userId: outside.id, role: "OWNER" })).toMatchObject({ status: 404, body: { error: "User not found" } });
+    expect((await call(owner, "POST", members, { userId: kid.id, role: "MEMBER" })).status).toBe(409); // a member already, as before
     const promoted = await call(owner, "PATCH", `${members}/${kid.id}`, { role: "OWNER" });
     expect(promoted.status).toBe(409);
     expect(JSON.stringify(promoted.body)).not.toMatch(/clos(ed|ure)/i);

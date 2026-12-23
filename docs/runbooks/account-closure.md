@@ -55,7 +55,7 @@ Do not switch `ACCOUNT_CLOSURE` off while closed accounts exist. They would be o
 
 ## Known limits
 
-- An outreach sequence whose next step fell due while the account was closed is paused and does not go on after an undo. The person starts a new one.
+- An outreach sequence whose next step fell due while the account was closed is paused and does not go on after an undo. A contact cannot be added to the same sequence twice, so the person makes a new sequence, which begins at its first step.
 - In a shared workspace, when every open account has been deleted later and only closed ones are left, the workspace stays until the closed person deletes the account or asks support to. Check `billing.stripe` then and end the subscription.
 - After a deletion nothing is kept, so nothing stops the same person from signing up again. If support learns of it, the same steps apply.
 - A question to several models at once that is already running finishes its one round.

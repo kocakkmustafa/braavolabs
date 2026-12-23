@@ -19,7 +19,6 @@ import { activeClosures, CLOSED_ACTION, REOPENED_ACTION } from "../../lib/accoun
 import { AppError } from "../../middleware/error";
 import { endQuestions } from "../approval/open-gate";
 import { revokeAllRefreshTokens } from "../auth/auth.service";
-import { retirePairingSessions } from "../auth/pairing-sessions";
 import { cancelRunForScope, STOPPABLE } from "../governance/scope-stop";
 import { revokeKnowledgeMember } from "../memory/knowledge-selection-hooks";
 import { transferSoleOwnerships } from "./owner-transfer";
@@ -170,10 +169,9 @@ export async function closeAccount(
     return { id: row.id, alone: s.alone, isNew: true };
   });
 
-  await revokeAllRefreshTokens(userId);
+  // Ends the short pairing sessions too. The account is refused already, so a failure here does not hold up the rest.
+  await revokeAllRefreshTokens(userId).catch((err: unknown) => logger.error({ err, closureId: done.id }, "account closure could not end sessions"));
   revokeKnowledgeMember({ tenantId, userId });
-  // They last 5 minutes and are refused without a session, so a failure here does not hold up the rest.
-  await retirePairingSessions(userId).catch((err: unknown) => logger.error({ err, closureId: done.id }, "account closure could not end pairing sessions"));
   const runs = await prisma.run.findMany({
     where: {
       status: { in: [...STOPPABLE] }, pipeline: { company: { tenantId } },

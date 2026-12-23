@@ -88,10 +88,11 @@ companyMembersRouter.post("/", requirePermission("billing:budget"), async (req, 
     const created = await tenantTx(async (tx: any) => {
       await lockCompany(tx, companyId, tenantId, req.auth!.userId);
       const user = await tx.user.findFirst({ where: { id: body.userId, tenantId }, select: { id: true, name: true, email: true } });
-      // The answer does not say that an account is closed.
-      if (!user || (await closedUserIds(tx, tenantId)).includes(user.id)) throw new AppError(404, "User not found");
+      if (!user) throw new AppError(404, "User not found");
       const dup = await tx.companyMember.findFirst({ where: { companyId, userId: user.id, tenantId }, select: { id: true } });
       if (dup) throw new AppError(409, "User is already a member of this company");
+      // The answer does not say that the account is closed.
+      if ((await closedUserIds(tx, tenantId)).includes(user.id)) throw new AppError(404, "User not found");
       const m = await tx.companyMember.create({
         data: { tenantId, companyId, userId: user.id, role: body.role, createdById: req.auth!.userId },
         select: { userId: true, role: true, createdAt: true },
