@@ -56,8 +56,14 @@ new coverage reaches an open stream.
 
 ## Not covered (remaining)
 
-- Local-model calls (OLLAMA, LM Studio, custom) leave no record by policy; they
-  cost us and the customer nothing on our ledger and are not listed.
+- Ollama and LM Studio calls leave no record: they cost nothing.
+- A CUSTOM endpoint may be a paid service at a price we do not know. While this
+  view is ON, each turn of a governed run loop writes one `model.endpoint.call`
+  row (no amount, no tokens) before it is sent; a row that cannot be written
+  means no send. It is counted in `unpricedCalls`, so the run is not `covered`
+  and a session total stays `not-covered`. Budgets do not read it (own
+  endpoints are exempt). Calls outside the run loop (for example run
+  explanation, compare, handoff summaries) are still not recorded.
 - Runs with no hold at all keep the `unknown` snapshot (unchanged #731 rule).
 - Clients (mobile, desktop, CLI) do not display the coverage block yet; their
   v1 parsers ignore the extra key (revision formula unchanged).
