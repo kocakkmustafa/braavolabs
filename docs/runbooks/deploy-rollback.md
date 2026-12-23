@@ -211,7 +211,8 @@ service, then reconcile.
 **Pairing grants first.** An API refuses to start pairing when `aicos_pairing` holds rights it
 does not know. Before going back to a version older than schema batch 5, run the three undo
 lines in the header of `packages/db/scripts/artifact-review-grants.sql` as owner (only when that
-script was run). The lines for the Telegram gate stand in `telegram-gate-grants.sql`.
+script was run). The lines for the Telegram gate stand in `telegram-gate-grants.sql`, the line
+for the lasting phone key in `phone-installation-grants.sql`.
 
 ### 3c. After a manual rollback: the next deploy stops with exit 66, silently
 

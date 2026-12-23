@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { NextFunction, Request, Response } from "express";
+import type { Prisma } from "@prisma/client";
 import { prisma } from "../../lib/db";
 import { pairingAuthority } from "../../lib/device-credential-store";
 import { redis } from "../../lib/redis";
@@ -12,14 +13,14 @@ import { bindMediaAuthority } from "./media-access";
 // EK1-06 verified caller identity. Design: caller-identity.md.
 // The calling installation proves itself with a device-bound P-256 key that
 // was enrolled earlier with proof of possession: a paired phone
-// (device_credentials) or a desktop/CLI executor (executor_credentials).
-// No new key material, enrollment or table.
+// (device_credentials), a desktop/CLI executor (executor_credentials) or the
+// lasting key of a phone (phone_installations, phone-installations.ts).
 
 export const callerDomain = "braavo.caller";
 export const callerVersion = 1;
 export const callerHeader = "x-braavo-caller";
 export const mediaGenerateOperation = "media.generate";
-export const callerKinds = ["device", "executor"] as const;
+export const callerKinds = ["device", "executor", "phone"] as const;
 export type CallerKind = (typeof callerKinds)[number];
 
 const idPattern = /^[A-Za-z0-9_:-]{1,200}$/;
@@ -31,7 +32,7 @@ const storeTimeoutMs = 1_500;
 
 export interface CallerClaim {
   kind: CallerKind;
-  credentialId: string; // deviceId (phone) or computerId (executor)
+  credentialId: string; // deviceId (device), computerId (executor) or installationId (phone)
   keyId: string;
   requestId: string; // lowercase UUID, once per request
   issuedAtMs: number;
@@ -62,45 +63,63 @@ export function parseCallerHeader(value: unknown): CallerClaim | null {
   if (!(callerKinds as readonly string[]).includes(kind) || !idPattern.test(credentialId) || !idPattern.test(keyId) ||
       !uuidSchema.safeParse(requestId).success || !msPattern.test(issued) ||
       !signatureSchema.safeParse(signature).success) return null;
-  if (kind === "executor" && !uuidSchema.safeParse(credentialId).success) return null;
+  if (kind !== "device" && !uuidSchema.safeParse(credentialId).success) return null;
+  if (kind === "phone" && !uuidSchema.safeParse(keyId).success) return null;
   return { kind: kind as CallerKind, credentialId, keyId, requestId, issuedAtMs: Number(issued), signature };
 }
 
+// The user still has the enrollment eligibility: verified e-mail, ADMIN or OWNER.
+const eligible = (a: { tenantId: string; userId: string }) =>
+  ({ id: a.userId, tenantId: a.tenantId, emailVerifiedAt: { not: null }, role: { in: ["ADMIN" as const, "OWNER" as const] } });
+
+// Public key of a paired phone of an eligible user: enrolled, unrevoked, and
+// both pairing sessions it was enrolled under (owner and phone) still live, as
+// for paired approvals. Only in a transaction of the pairing executor
+// (aicos_pairing), the one role that can read pairing_sessions.
+export async function livePairedKey(tx: Prisma.TransactionClient, actor: { tenantId: string; userId: string },
+  device: { deviceId: string; keyId: string }): Promise<string | null> {
+  const { tenantId, userId } = actor;
+  if (!await tx.user.findFirst({ where: eligible(actor), select: { id: true } })) return null;
+  const now = new Date();
+  const row = await tx.deviceCredential.findFirst({
+    where: { tenantId, userId, deviceId: device.deviceId, keyId: device.keyId,
+      enrolledAt: { not: null, lte: now }, revokedAt: null },
+    select: { publicKey: true, sessionId: true, phoneSession: true },
+  });
+  if (!row || row.sessionId === row.phoneSession) return null;
+  const sessions = await tx.pairingSession.count({ where: {
+    tenantId, userId, revokedAt: null, authenticatedAt: { lte: now }, expiresAt: { gt: now },
+    OR: [{ id: row.sessionId, side: "owner" }, { id: row.phoneSession, side: "phone" }],
+  } });
+  return sessions === 2 ? row.publicKey : null;
+}
+
 // Current public key of a live credential owned by exactly this tenant and
-// user, or null. Prisma filters only (no raw SQL). Live means:
-// - the user still has the enrollment eligibility (verified e-mail, ADMIN or
-//   OWNER), for both kinds;
-// - phone: enrolled, unrevoked, and both pairing sessions it was enrolled
-//   under (owner and phone) still live, as for paired approvals;
+// user, or null. Prisma filters only (no raw SQL). Live means, for an eligible
+// user:
+// - device: livePairedKey; without the pairing executor there is none;
+// - phone: unrevoked, used in the login it was enrolled in, and the paired key
+//   that vouched for it unrevoked. No pairing session: it outlives them;
 // - executor: unrevoked, and only while the executor contract is on, because
 //   only then can its owner revoke it (revokeExecutor).
-export async function liveCallerKey(actor: { tenantId: string; userId: string },
+export async function liveCallerKey(actor: { tenantId: string; userId: string; pushSessionId?: string },
   claim: Pick<CallerClaim, "kind" | "credentialId" | "keyId">): Promise<string | null> {
   const { tenantId, userId } = actor;
   if (claim.kind === "executor" && !executorContractEnabled()) return null;
-  const eligibility = { id: userId, tenantId, emailVerifiedAt: { not: null }, role: { in: ["ADMIN" as const, "OWNER" as const] } };
   if (claim.kind === "device") {
-    // pairing_sessions is readable only by the dedicated pairing executor
-    // (aicos_pairing); without it there is no phone identity.
     const authority = pairingAuthority();
-    if (!authority) return null;
-    return authority(async tx => {
-      if (!await tx.user.findFirst({ where: eligibility, select: { id: true } })) return null;
-      const now = new Date();
-      const row = await tx.deviceCredential.findFirst({
-        where: { tenantId, userId, deviceId: claim.credentialId, keyId: claim.keyId,
-          enrolledAt: { not: null, lte: now }, revokedAt: null },
-        select: { publicKey: true, sessionId: true, phoneSession: true },
-      });
-      if (!row || row.sessionId === row.phoneSession) return null;
-      const sessions = await tx.pairingSession.count({ where: {
-        tenantId, userId, revokedAt: null, authenticatedAt: { lte: now }, expiresAt: { gt: now },
-        OR: [{ id: row.sessionId, side: "owner" }, { id: row.phoneSession, side: "phone" }],
-      } });
-      return sessions === 2 ? row.publicKey : null;
-    });
+    return authority ? authority(tx => livePairedKey(tx, actor, { deviceId: claim.credentialId, keyId: claim.keyId })) : null;
   }
-  if (!await prisma.user.findFirst({ where: eligibility, select: { id: true } })) return null;
+  if (!await prisma.user.findFirst({ where: eligible(actor), select: { id: true } })) return null;
+  if (claim.kind === "phone") {
+    if (!actor.pushSessionId) return null;
+    const phone = await prisma.phoneInstallation.findFirst({
+      where: { tenantId, userId, installationId: claim.credentialId, keyId: claim.keyId, pushSession: actor.pushSessionId, revokedAt: null,
+        device: { tenantId, userId, enrolledAt: { not: null }, revokedAt: null } },
+      select: { publicKey: true },
+    });
+    return phone?.publicKey ?? null;
+  }
   const row = await prisma.executorCredential.findFirst({
     where: { tenantId, userId, computerId: claim.credentialId, keyId: claim.keyId, revokedAt: null },
     select: { publicKey: true },
@@ -133,6 +152,7 @@ function sentBody(req: Request): unknown {
 export interface VerifiedCaller {
   tenantId: string;
   userId: string;
+  pushSessionId?: string; // the login, for the second look at a phone's lasting key
   applicationId: string;
   operation: string;
   claim: CallerClaim;
@@ -150,13 +170,13 @@ export async function verifyCaller(req: Request, operation: string, now = Date.n
   } catch {
     return null;
   }
-  const actor = { tenantId, userId };
+  const actor = { tenantId, userId, pushSessionId: req.auth?.pushSessionId };
   const publicKey = await liveCallerKey(actor, claim);
   if (!publicKey) return null;
   const { signature, ...signed } = claim;
   if (!await verifyStatement(publicKey, signature, callerStatement(actor, operation, signed, bodyHash))) return null;
   if (!await firstUse(actor, claim)) return null;
-  return { tenantId, userId, applicationId: claim.kind + ":" + claim.credentialId, operation, claim };
+  return { ...actor, applicationId: claim.kind + ":" + claim.credentialId, operation, claim };
 }
 
 // Server model policy for a verified installation: exactly this target must be
