@@ -795,6 +795,12 @@
     "computerScope": {
       "title": "Ações no seu computador",
       "note": "Informe os apps em que o agente de uma etapa pode pedir um clique, um texto, uma tecla ou uma rolagem no seu próprio computador. Isso não aprova nada: cada ação espera o seu sim no telefone.",
+      "reads": "O que você permite: esta etapa e seu agente como estão agora",
+      "agent": "Agente",
+      "model": "Modelo",
+      "tools": "Ferramentas",
+      "instructions": "Instruções",
+      "settings": "Todas as outras configurações",
       "apps": "Apps (identificadores de pacote, separados por vírgulas)",
       "window": "Somente a janela com exatamente este título (opcional)",
       "computer": "Computador",

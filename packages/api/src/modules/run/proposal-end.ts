@@ -4,6 +4,8 @@ import { logger } from "../../lib/logger";
 import { runWithTenant } from "../../lib/tenant-context";
 import { grantClock, grantClockIn } from "../approval/grant-clock";
 import { proposalPrefix } from "./anchor-run";
+import { assignmentConsent } from "./execution-gate";
+import { abandonedResultHash } from "./executor-contract";
 
 // BRA-455 BIL-02: how one action an agent asked for ends (computer-proposal.ts), also when the
 // process that waited for it is gone.
@@ -17,6 +19,7 @@ export const answers = {
   expired: "Nobody approved this action in time. Nothing was done.",
   not_started: "The action was not started on the computer in time, or it was ended there. Nothing was done.",
   changed: "This step, its agent or the agent's settings changed after the owner allowed it to ask. Nothing was done. The owner has to read the step and allow it again.",
+  steered: "Somebody other than the owner of this computer wrote to this run while this step was running. Nothing was done, and this step cannot ask for anything on the computer any more. The owner can start the run again.",
   stopped: "This work was stopped. Nothing was done.",
   unknown: "It is not known whether this action was carried out. Do not repeat it. A person has to check it first.",
   earlier: "An action this step asked for before it was started again was already carried out or tried on the computer. The new one was not asked for. Check the current state first, then ask only for what is still missing.",
@@ -42,12 +45,24 @@ export async function closeIn(tx: Tx, actor: { tenantId: string; userId: string 
   return closed.count === 1;
 }
 
-/** How an action ended whose process went away while it waited: by what the computer settled, never by a guess. */
-export async function leftBehind(tx: Tx, tenantId: string, runId: string): Promise<"done" | "failed" | "unknown" | "stopped"> {
-  const effect = await tx.executionEffect.findFirst({ where: { tenantId, assignment: { tenantId, runId } },
-    select: { settledAt: true, outcome: true } });
-  if (!effect) return "stopped";
-  return !effect.settledAt ? "unknown" : effect.outcome === "succeeded" ? "done" : "failed";
+/**
+ * How an action ended whose process went away while it waited: by what the computer settled, else by
+ * whether the owner's yes was used, never by a guess. An effect is written before the phone answers,
+ * so its row alone says nothing. The run is locked first: a yes is used under the same lock.
+ */
+export async function leftBehind(tx: Tx, actor: { tenantId: string; userId: string }, runId: string): Promise<"done" | "failed" | "unknown" | "stopped"> {
+  const { tenantId } = actor;
+  await tx.$queryRaw`SELECT id FROM runs WHERE id = ${runId} AND tenant_id = ${tenantId} FOR UPDATE`;
+  const effects = await tx.executionEffect.findMany({ where: { tenantId, assignment: { tenantId, runId } },
+    select: { settledAt: true, outcome: true, resultHash: true, assignmentId: true } });
+  // Given up by the owner: settled in name only, the computer reported nothing.
+  const reported = effects.filter(e => e.settledAt && e.resultHash !== abandonedResultHash);
+  if (reported.length) return reported.some(e => e.outcome === "succeeded") ? "done" : "failed";
+  for (const e of effects) {
+    const consent = await assignmentConsent(actor, e.assignmentId).catch(() => null);
+    if (consent === null || consent === "used") return "unknown";
+  }
+  return "stopped";
 }
 
 /**
@@ -61,7 +76,8 @@ export async function closeLapsedProposals(tx: Tx, { tenantId, pipelineId, runId
     status: { in: ["RUNNING", "PAUSED"] }, completedAt: null, deadline: { lte: now } }, select: { id: true, ownerUserId: true } });
   let closed = 0;
   for (const run of lapsed) {
-    if (await closeIn(tx, { tenantId, userId: run.ownerUserId! }, run.id, await leftBehind(tx, tenantId, run.id))) closed += 1;
+    const actor = { tenantId, userId: run.ownerUserId! };
+    if (await closeIn(tx, actor, run.id, await leftBehind(tx, actor, run.id))) closed += 1;
   }
   return closed;
 }

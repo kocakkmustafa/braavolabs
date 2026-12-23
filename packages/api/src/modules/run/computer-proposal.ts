@@ -11,11 +11,12 @@ import type { ToolDefinition } from "../agent/registry";
 import { grantClockIn } from "../approval/grant-clock";
 import { proposalPrefix } from "./anchor-run";
 import { effectInputRefused, effectInputSchema, effectInputVersion } from "./effect-input";
-import { agentsOf, bundleId, permittedScope, type ComputerScope } from "./computer-scope";
+import { bundleId, permittedScope, teamOf, type ComputerScope } from "./computer-scope";
 import { scoped } from "./execution-assignment";
 import { assignmentConsent, executionGrantsRequired } from "./execution-gate";
 import { executionGrantEnabled } from "./execution-grant";
 import { closeGrantAnchor } from "./execution-grant-request";
+import { abandonedResultHash } from "./executor-contract";
 import { readDispatch } from "./executor-dispatch";
 import { runStepOnComputer, waits, type ComputerOutcome } from "./executor-worker";
 import { lookKind, lookSchema } from "./look-input";
@@ -91,7 +92,8 @@ async function doneEarlier(tx: Tx, asker: Asker): Promise<boolean> {
   const mine = before.filter(r => same.has(r.marker.parentStepId));
   if (mine.some(r => r.status === "COMPLETED" || r.status === "FAILED")) return true;
   // Closed as "nothing was done" while the computer was at it.
-  return await tx.executionEffect.count({ where: { tenantId, settledAt: { not: null }, assignment: { tenantId, runId: { in: mine.map(r => r.id) } } } }) > 0;
+  return await tx.executionEffect.count({ where: { tenantId, settledAt: { not: null }, resultHash: { not: abandonedResultHash },
+    assignment: { tenantId, runId: { in: mine.map(r => r.id) } } } }) > 0;
 }
 
 /** Writes the step of one proposal, or says why not. One transaction under one lock per owner.
@@ -102,17 +104,22 @@ export async function writeProposal(asker: Asker, proposed: Proposed, ordinal: n
   if (!input) return "invalid";
   const { tenantId, userId, companyId, pipelineId } = asker;
   const actor = { tenantId, userId };
-  return locked<Written | AnswerStatus>(tenantId, async tx => {
+  const over: string[] = [];
+  const written = await locked<Written | AnswerStatus>(tenantId, async tx => {
     await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`computer-action:${tenantId}:${userId}`}, 0))::text AS locked`;
     // The step that asks is still this attempt, of this owner, in this company and pipeline.
     const parent = await tx.runStep.findFirst({ where: { id: asker.stepId, runId: asker.runId, status: "RUNNING", startedAt: asker.attempt,
       run: { tenantId, ownerUserId: userId, pipelineId, workspaceId: companyId, status: "RUNNING", completedAt: null } },
-    select: { run: { select: { pipeline: { select: { steps: true, config: true } } } } } });
+    select: { createdAt: true, run: { select: { pipeline: { select: { steps: true, config: true } } } } } });
     if (!parent) return "stopped";
-    const found = permittedScope(parent.run.pipeline, await agentsOf(tx, tenantId, companyId), userId, asker.stepIndex, asker.stepName);
+    const found = permittedScope(parent.run.pipeline, await teamOf(tx, tenantId, companyId), userId, asker.stepIndex, asker.stepName);
     if (found && (found.changed || found.definition !== asker.definition)) return "changed";
     const scope = found?.scope;
     if (!scope || !scope.apps.includes(proposed.app)) return "not_allowed";
+    // What somebody else wrote to the running step (steering, chat, an answer) stands in its prompt as an instruction.
+    // Read by this step: taken in since its row was made, whichever attempt; a minute more for two clocks.
+    if (await tx.steeringMessage.findFirst({ where: { runId: asker.runId, run: { tenantId }, consumedAt: { gte: new Date(parent.createdAt.getTime() - 60_000) },
+      OR: [{ createdBy: null }, { createdBy: { not: userId } }] }, select: { id: true } })) return "steered";
     // The person who will be asked: the owner of the run, who can approve and enrol.
     const owner = await tx.user.findFirst({ where: { id: userId, tenantId, emailVerifiedAt: { not: null }, role: { in: ["ADMIN", "OWNER"] } },
       select: { id: true } });
@@ -126,18 +133,16 @@ export async function writeProposal(asker: Asker, proposed: Proposed, ordinal: n
     // Actions of this owner that are over make room; a live one keeps the next one out.
     const open = await tx.run.findMany({ where: { id: { startsWith: proposalPrefix }, tenantId, ownerUserId: userId,
       status: { in: ["RUNNING", "PAUSED"] }, completedAt: null }, select: { id: true, input: true } });
-    let earlier = false;
     for (const other of open) {
       if (!await liveProposal(tx, actor, other.id)) {
-        const end = await leftBehind(tx, tenantId, other.id);
-        await closeIn(tx, actor, other.id, end);
-        earlier ||= end !== "stopped" && markerOf(other.input)?.parentRunId === asker.runId;
+        await closeIn(tx, actor, other.id, await leftBehind(tx, actor, other.id));
+        over.push(other.id);
         continue;
       }
       const theirs = markerOf(other.input)?.computerId ?? null;
       if (theirs === null || computerId === null || theirs === computerId) return "busy";
     }
-    if (earlier || (!told && await doneEarlier(tx, asker))) return "earlier";
+    if (!told && await doneEarlier(tx, asker)) return "earlier";
     // The same proposal again (a repeated call of the same attempt) writes nothing.
     const idempotencyKey = `computer-action:${asker.stepId}:${asker.attempt.getTime()}:${ordinal}`;
     if (await tx.run.findFirst({ where: { tenantId, idempotencyKey }, select: { id: true } })) return "busy";
@@ -160,6 +165,9 @@ export async function writeProposal(asker: Asker, proposed: Proposed, ordinal: n
       resourceId: run.id, details: { parentRunId: asker.runId, parentStepId: asker.stepId, app: proposed.app, action: proposed.action } } });
     return { runId: run.id, stepId: step.id, attempt: now, click: proposed.action === "click" };
   });
+  // Their questions still stand on the phone, which shows one after the other: they would hold up the next.
+  for (const runId of over) await closeAnchors({ tenantId, userId, runId }).catch(() => undefined);
+  return written;
 }
 
 /** An action of this very run that was handed to the computer and never settled: nothing more is
@@ -328,7 +336,7 @@ async function released(t: Target, status: AnswerStatus): Promise<AnswerStatus> 
 }
 
 /** The phone questions of this action are over with it: their runs hold nothing any more. */
-async function closeAnchors(t: Target) {
+async function closeAnchors(t: Pick<Target, "tenantId" | "userId" | "runId">) {
   const transaction = pairingAuthority();
   if (!transaction) return;
   const ids = await scoped(t.tenantId, tx => tx.executionAssignment.findMany({ where: { tenantId: t.tenantId, userId: t.userId, runId: t.runId },

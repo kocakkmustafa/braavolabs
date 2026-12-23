@@ -795,6 +795,12 @@
     "computerScope": {
       "title": "Działania na Twoim komputerze",
       "note": "Podaj aplikacje, w których agent danego kroku może poprosić o kliknięcie, tekst, klawisz lub przewinięcie na Twoim komputerze. To niczego nie zatwierdza: każde działanie czeka na Twoją zgodę w telefonie.",
+      "reads": "Na co zezwalasz: ten krok i jego agent w obecnej postaci",
+      "agent": "Agent",
+      "model": "Model",
+      "tools": "Narzędzia",
+      "instructions": "Instrukcje",
+      "settings": "Wszystkie pozostałe ustawienia",
       "apps": "Aplikacje (identyfikatory pakietów, rozdzielone przecinkami)",
       "window": "Tylko okno o dokładnie takim tytule (opcjonalnie)",
       "computer": "Komputer",

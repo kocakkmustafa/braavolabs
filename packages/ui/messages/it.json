@@ -795,6 +795,12 @@
     "computerScope": {
       "title": "Azioni sul tuo computer",
       "note": "Indica le app in cui l’agente di un passaggio può chiedere un clic, un testo, un tasto o uno scorrimento sul tuo computer. Questo non approva nulla: ogni azione aspetta il tuo sì sul telefono.",
+      "reads": "Cosa consenti: questo passaggio e il suo agente come sono ora",
+      "agent": "Agente",
+      "model": "Modello",
+      "tools": "Strumenti",
+      "instructions": "Istruzioni",
+      "settings": "Tutte le altre impostazioni",
       "apps": "App (identificatori bundle, separati da virgole)",
       "window": "Solo la finestra con questo titolo esatto (facoltativo)",
       "computer": "Computer",

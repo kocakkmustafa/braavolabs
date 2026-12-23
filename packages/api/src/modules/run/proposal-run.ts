@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { Prisma } from "@prisma/client";
 import { proposalPrefix } from "./anchor-run";
-import { agentsOf, permittedScope } from "./computer-scope";
+import { teamOf, permittedScope } from "./computer-scope";
 
 // BRA-455 BIL-02: a `pca_` run holds the one action an agent asked for on its owner's
 // computer (computer-proposal.ts). The marker below is written by the server only, and no
@@ -62,7 +62,7 @@ Promise<ProposalMarker | "other" | "changed" | null> {
   const marker = row ? markerOf(row.input) : null;
   if (!row || !marker) return null;
   // A scope taken back or narrowed ends what waits under it.
-  const found = permittedScope(row, await agentsOf(tx, actor.tenantId, row.companyId), actor.userId, row.stepIndex, row.name);
+  const found = permittedScope(row, await teamOf(tx, actor.tenantId, row.companyId), actor.userId, row.stepIndex, row.name);
   if (found?.changed) return "changed";
   const scope = found?.scope;
   return scope && row.app !== null && scope.apps.includes(row.app) &&

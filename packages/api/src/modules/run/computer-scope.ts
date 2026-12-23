@@ -47,33 +47,47 @@ const canAsk = (steps: ReturnType<typeof ordered>, name: string) => {
 const agentFields = { id: true, name: true, role: true, systemPrompt: true, tools: true, model: true, maxTokens: true,
   autonomy: true, modelMode: true, modelModeConfig: true } as const satisfies Prisma.AgentSelect;
 type StepAgent = Prisma.AgentGetPayload<{ select: typeof agentFields }>;
-/** The agents a step of this company can name, in the caller's tenant transaction. */
-export const agentsOf = (tx: Prisma.TransactionClient, tenantId: string, companyId: string) =>
-  tx.agent.findMany({ where: { companyId, company: { tenantId } }, select: agentFields });
+// The name of the company stands in the step's prompt as trusted text, and any member can change it.
+type Team = { name: string; agents: StepAgent[] };
+/** The company and the agents a step of it can name, in the caller's tenant transaction. */
+export const teamOf = async (tx: Prisma.TransactionClient, tenantId: string, companyId: string): Promise<Team> =>
+  await tx.company.findFirst({ where: { id: companyId, tenantId }, select: { name: true, agents: { select: agentFields, orderBy: { id: "asc" } } } })
+    ?? { name: "", agents: [] };
 
 /** The digest of what one step is and who does it. A scope counts only for the definition its owner saw. */
-export function stepDefinition(step: StoredStep, agent: StepAgent): string {
+export function stepDefinition(step: StoredStep, agent: StepAgent, company: string): string {
   const { name, agentRole, config, parallel, readMemoryKeys, writeMemoryKey } = step;
-  const parts = { step: { name, agentRole, config, parallel, readMemoryKeys, writeMemoryKey },
+  const parts = { company, step: { name, agentRole, config, parallel, readMemoryKeys, writeMemoryKey },
     agent: Object.fromEntries(Object.keys(agentFields).map(key => [key, agent[key as keyof StepAgent]])) };
   // Through JSON once: a key without a value is the same as no key.
   return createHash("sha256").update("braavo.computer-step.v1\n" + canonicalJson(JSON.parse(JSON.stringify(parts)))).digest("hex");
 }
-const definitionOf = (step: StoredStep, agents: StepAgent[]) => {
-  const agent = typeof step.agentRole === "string" && step.agentRole ? stepAgent(agents, step.agentRole) : undefined;
-  return agent ? stepDefinition(step, agent) : null;
+const agentOf = (step: StoredStep, team: Team) =>
+  typeof step.agentRole === "string" && step.agentRole ? stepAgent(team.agents, step.agentRole) : undefined;
+const definitionOf = (step: StoredStep, team: Team) => {
+  const agent = agentOf(step, team);
+  return agent ? stepDefinition(step, agent, team.name) : null;
 };
+/** Everything the digest covers, for the person who allows it to read: from the same read as the digest. */
+function readable(step: StoredStep, team: Team) {
+  const agent = agentOf(step, team);
+  if (!agent) return null;
+  const { id: _id, name, role, systemPrompt, tools, model, ...settings } = agent;
+  const { agentRole, config, parallel, readMemoryKeys, writeMemoryKey } = step;
+  return { agent: name, role, instructions: systemPrompt, tools, model,
+    settings: JSON.stringify({ company: team.name, agentRole, config, parallel, readMemoryKeys, writeMemoryKey, ...settings }, null, 2) };
+}
 
 /** What this person allowed the step at this place of the stored pipeline, or null. `changed`: the
  * step is no longer the one they allowed, so it permits nothing until they allow it again. */
-export function permittedScope(pipeline: { steps: unknown; config: unknown }, agents: StepAgent[], userId: string, stepIndex: number, name: string):
+export function permittedScope(pipeline: { steps: unknown; config: unknown }, team: Team, userId: string, stepIndex: number, name: string):
 { scope: ComputerScope; definition: string | null; changed: boolean } | null {
   const steps = ordered(pipeline.steps);
   if (steps[stepIndex]?.name !== name || !canAsk(steps, name)) return null;
   const parsed = storedSchema.safeParse(own(own(own(pipeline.config, scopesKey), userId), name));
   if (!parsed.success) return null;
   const { definition: allowed, ...scope } = parsed.data;
-  const definition = definitionOf(steps[stepIndex], agents);
+  const definition = definitionOf(steps[stepIndex], team);
   return { scope, definition, changed: definition === null || definition !== allowed };
 }
 
@@ -90,7 +104,7 @@ computerScopeRouter.get("/:id/computer-scope", authMiddleware, async (req, res, 
     const found = await tenantTx(tx => tx.pipeline.findFirst({ where: { id: req.params.id as string, company: memberCompany(auth) },
       select: { steps: true, config: true, companyId: true } }));
     if (!found) throw new AppError(404, "Pipeline not found");
-    const agents = await tenantTx(tx => agentsOf(tx, auth.tenantId, found.companyId));
+    const team = await tenantTx(tx => teamOf(tx, auth.tenantId, found.companyId));
     const steps = ordered(found.steps);
     // Their own computers, to name one when there are several.
     const computers = await tenantTx(tx => tx.executorCredential.findMany({ where: { tenantId: auth.tenantId, userId: auth.userId, revokedAt: null },
@@ -98,8 +112,9 @@ computerScopeRouter.get("/:id/computer-scope", authMiddleware, async (req, res, 
     res.set("Cache-Control", "private, no-store");
     res.json({ computers, steps: steps.flatMap((s, idx) => {
       if (typeof s.name !== "string" || !canAsk(steps, s.name)) return [];
-      const mine = permittedScope(found, agents, auth.userId, idx, s.name);
-      return [{ step: s.name, scope: mine?.scope ?? null, changed: mine?.changed ?? false, definition: definitionOf(s, agents) ?? "" }];
+      const mine = permittedScope(found, team, auth.userId, idx, s.name);
+      return [{ step: s.name, scope: mine?.scope ?? null, changed: mine?.changed ?? false, definition: definitionOf(s, team) ?? "",
+        reads: readable(s, team) }];
     }) });
   } catch (err) { next(err); }
 });
@@ -124,7 +139,7 @@ computerScopeRouter.put("/:id/computer-scope", authMiddleware, async (req, res, 
         if (!owner) throw new AppError(403, "Insufficient permissions");
         const steps = ordered(found.steps);
         if (!canAsk(steps, step)) throw new AppError(409, "This pipeline has no single step of that name that an agent runs");
-        if (!definition || definition !== definitionOf(steps.find(s => s.name === step)!, await agentsOf(tx, auth.tenantId, found.companyId)))
+        if (!definition || definition !== definitionOf(steps.find(s => s.name === step)!, await teamOf(tx, auth.tenantId, found.companyId)))
           throw new AppError(409, "This step or its agent has changed. Read it again before you allow it");
         if (scope.computerId && !await tx.executorCredential.findFirst({ where: { tenantId: auth.tenantId, userId: auth.userId,
           computerId: scope.computerId, revokedAt: null }, select: { computerId: true } })) throw new AppError(409, "This computer is not enrolled");

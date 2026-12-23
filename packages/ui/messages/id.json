@@ -795,6 +795,12 @@
     "computerScope": {
       "title": "Tindakan di komputer Anda",
       "note": "Sebutkan aplikasi tempat agen suatu langkah boleh meminta klik, teks, tombol, atau gulir di komputer Anda sendiri. Ini tidak menyetujui apa pun: setiap tindakan menunggu persetujuan Anda di ponsel.",
+      "reads": "Yang Anda izinkan: langkah ini dan agennya seperti sekarang",
+      "agent": "Agen",
+      "model": "Model",
+      "tools": "Alat",
+      "instructions": "Instruksi",
+      "settings": "Semua pengaturan lainnya",
       "apps": "Aplikasi (pengenal bundle, dipisahkan koma)",
       "window": "Hanya jendela dengan judul persis ini (opsional)",
       "computer": "Komputer",

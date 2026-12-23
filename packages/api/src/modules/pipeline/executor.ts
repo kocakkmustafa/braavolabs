@@ -798,18 +798,29 @@ export async function executeStep(
       const { computerActionFor, computerActionsEnabled, computerActionTool } = await import("../run/computer-proposal");
       const { permittedScope, stepDefinition } = await import("../run/computer-scope");
       const found = computerActionsEnabled()
-        ? permittedScope(run.pipeline, run.pipeline.company.agents, run.ownerUserId, stepIndex, stepDef.name) : null;
+        ? permittedScope(run.pipeline, run.pipeline.company, run.ownerUserId, stepIndex, stepDef.name) : null;
       if (found) {
         // What runs here (this agent, this definition) must be what the owner read, not only what is stored by now.
-        const definition = stepDefinition(stepDef, agent);
-        if (!found.changed && found.definition === definition) {
+        const definition = stepDefinition(stepDef, agent, run.pipeline.company.name);
+        // A resumed step goes on with the messages it began with: only when it began with this very definition.
+        const began = { tenantId: stepTenantId, actor: "system", action: "computer_action.offered", resource: "run", resourceId: run.id };
+        const refused = found.changed
+          ? "This step, its agent or the agent's settings changed after the owner allowed it apps on their computer. It cannot ask for anything there until the owner allows it again."
+          : takeover ? "This step goes on with another model after a handoff. It cannot ask for anything on the owner's computer; start the run again for that."
+          : found.definition !== definition ? "This attempt does not run the step as it is stored (a single step that is run again, or a change meanwhile). It cannot ask for anything on the owner's computer; start the run again for that."
+          : resumed && !(await prisma.activityLog.findFirst({ where: { ...began, AND: [{ details: { path: ["stepId"], equals: runStep.id } },
+            { details: { path: ["definition"], equals: definition } }] }, select: { id: true } }))
+            ? "This step began before the owner allowed it as it is now. It cannot ask for anything on their computer; start the run again for that." : null;
+        if (!refused) {
+          // Without this record a resume could not tell what the step began with.
+          if (!resumed) await prisma.activityLog.create({ data: { ...began, details: { stepId: runStep.id, stepName: stepDef.name, pipelineId: run.pipelineId, definition } } })
+            .catch((err) => logger.warn({ runId, stepIndex, err }, "computer action: activity log failed (a resume of this step will have no tool)"));
           extraTools = new Map(extraTools).set(computerActionTool, computerActionFor({ tenantId: stepTenantId, companyId: run.pipeline.company.id,
             pipelineId: run.pipelineId, userId: run.ownerUserId, runId: run.id, stepId: runStep.id, stepIndex, stepName: stepDef.name,
             attempt: claimStartedAt, agentId: agent.id, definition }, found.scope));
         } else {
-          await prisma.activityLog.create({ data: { tenantId: stepTenantId, actor: "system", action: "computer_action.step_changed",
-            resource: "run", resourceId: run.id, details: { stepName: stepDef.name, pipelineId: run.pipelineId,
-              message: "This step, its agent or the agent's settings changed after the owner allowed it apps on their computer. It cannot ask for anything there until the owner allows it again." } },
+          await prisma.activityLog.create({ data: { tenantId: stepTenantId, actor: "system", action: found.changed ? "computer_action.step_changed" : "computer_action.not_offered",
+            resource: "run", resourceId: run.id, details: { stepName: stepDef.name, pipelineId: run.pipelineId, message: refused } },
           }).catch((err) => logger.warn({ runId, stepIndex, err }, "computer action: activity log failed (non-fatal)"));
         }
       }

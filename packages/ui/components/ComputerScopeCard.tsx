@@ -6,7 +6,7 @@ import { useEffect, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { currentTimeZone, formatDateTime } from "../i18n/locales";
 import { api, ApiRequestError } from "../lib/api";
-import { draftOf, scopeOf, type ComputerScope, type ComputerScopes } from "../lib/computer-scope";
+import { draftOf, scopeOf, type ComputerScope, type ComputerScopes, type StepReads } from "../lib/computer-scope";
 
 const field = { width: "100%", padding: "7px 9px", borderRadius: 8, border: "1px solid var(--bv-glass-border)",
   background: "var(--color-surface-container-low)", color: "var(--color-on-surface)", fontSize: 12 } as const;
@@ -34,14 +34,14 @@ export function ComputerScopeForm({ found, save }: { found: ComputerScopes; save
       <section aria-labelledby="computer-scope-title" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
         <p id="computer-scope-title" className="bv-micro">{t("title")}</p>
         <p className="bv-caption" style={{ margin: 0, lineHeight: 1.5 }}>{t("note")}</p>
-        {found.steps.map((s, i) => <StepScope key={s.step} id={`computer-scope-${i}`} step={s.step} scope={s.scope} definition={s.definition} changed={s.changed} computers={found.computers} save={save} />)}
+        {found.steps.map((s, i) => <StepScope key={s.step} id={`computer-scope-${i}`} step={s.step} scope={s.scope} definition={s.definition} changed={s.changed} reads={s.reads} computers={found.computers} save={save} />)}
       </section>
     </>
   );
 }
 
-function StepScope({ id, step, scope, definition, changed, computers, save }: { id: string; step: string; scope: ComputerScope | null;
-  definition: string; changed: boolean; computers: ComputerScopes["computers"];
+function StepScope({ id, step, scope, definition, changed, reads, computers, save }: { id: string; step: string; scope: ComputerScope | null;
+  definition: string; changed: boolean; reads: StepReads | null; computers: ComputerScopes["computers"];
   save: (step: string, scope: ComputerScope | null, definition: string) => Promise<ComputerScope | null> }) {
   const t = useTranslations("app.computerScope");
   const locale = useLocale();
@@ -49,7 +49,7 @@ function StepScope({ id, step, scope, definition, changed, computers, save }: { 
   const [stored, setStored] = useState(scope);
   const [draft, setDraft] = useState(draftOf(scope));
   // The step as it was when this page showed it: a later read in the background must not replace what the person read.
-  const [shown] = useState(definition);
+  const [shown] = useState({ definition, reads });
   const [ended, setEnded] = useState(changed);
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState<"saved" | "removed" | "invalid" | "pick" | "changed" | "failed" | null>(null);
@@ -57,7 +57,7 @@ function StepScope({ id, step, scope, definition, changed, computers, save }: { 
     setBusy(true);
     setSaid(null);
     try {
-      const now = await save(step, next, shown);
+      const now = await save(step, next, shown.definition);
       setEnded(false);
       setStored(now);
       setDraft(draftOf(now));
@@ -77,6 +77,16 @@ function StepScope({ id, step, scope, definition, changed, computers, save }: { 
       style={{ display: "flex", flexDirection: "column", gap: 6 }}>
       <strong id={`${id}-step`} dir="auto" style={{ fontSize: 12, overflowWrap: "anywhere" }}>{step}</strong>
       {ended && <p className="bv-caption" style={{ margin: 0, lineHeight: 1.5, color: "var(--color-error)" }}>{t("stepChanged")}</p>}
+      {shown.reads && <details open={ended}>
+        <summary className="bv-caption" style={{ cursor: "pointer" }}>{t("reads")}</summary>
+        <dl className="bv-caption" style={{ margin: "6px 0 0", display: "flex", flexDirection: "column", gap: 4 }}>
+          {([["agent", `${shown.reads.agent} (${shown.reads.role})`], ["model", shown.reads.model], ["tools", shown.reads.tools.join(", ")],
+            ["instructions", shown.reads.instructions], ["settings", shown.reads.settings]] as const).map(([name, text]) => text && <div key={name}>
+            <dt style={{ fontWeight: 600 }}>{t(name)}</dt>
+            <dd dir="auto" tabIndex={0} style={{ margin: 0, whiteSpace: "pre-wrap", overflowWrap: "anywhere", maxHeight: 220, overflowY: "auto" }}>{text}</dd>
+          </div>)}
+        </dl>
+      </details>}
       <label htmlFor={`${id}-apps`} className="bv-caption">{t("apps")}</label>
       <input id={`${id}-apps`} dir="ltr" style={field} value={draft.apps} disabled={busy} autoComplete="off" spellCheck={false}
         placeholder="com.apple.Notes" aria-invalid={said === "invalid"} aria-describedby={`${id}-said`} onChange={e => change({ apps: e.target.value })} />

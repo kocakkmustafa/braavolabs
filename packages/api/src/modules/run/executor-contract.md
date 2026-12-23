@@ -266,14 +266,20 @@ person's own id, never in `steps`, which imports, templates and other members
 write. It counts only for runs that person owns. Only an owner or admin with a
 verified e-mail can allow one; anybody can take their own back.
 The permission is for the step as that person read it: a digest of the step (name, agent
-role, `config`, parallel, memory keys) and of its agent (id, name, role, instructions, tools,
-model and its mode, token limit, autonomy) is stored with it. `GET` gives the digest as
-`definition`, `PUT` must send it back (another one: 409). When anything of it changes, the
+role, `config`, parallel, memory keys), of its agent (id, name, role, instructions, tools,
+model and its mode, token limit, autonomy) and of the company's name (it stands in the prompt)
+is stored with it. `GET` gives the digest as `definition` and all it covers as `reads`, which the
+card shows; `PUT` must send it back (another one: 409). When anything of it changes, the
 permission counts for nothing: no tool, no new proposal, and what waits ends (`changed`).
 `GET` then says `changed: true` and the card tells the owner, who reads the step and saves
-again; a run that starts meanwhile logs `computer_action.step_changed`. Only what the step
-itself is counts: what earlier steps and tools hand to it is data, fenced as foreign, and can
-change without this. No other answer of the API carries `computerScopes`
+again; a run that starts meanwhile logs `computer_action.step_changed`. What earlier steps and
+tools hand to the step is data, fenced as foreign, and can change without this.
+Three more things end it for one run (`computer_action.not_offered`, or the answer `steered`):
+a handoff to another model; an attempt that does not run the stored definition, or a resumed one
+that did not begin with it (`computer_action.offered` records what a step began with); and text
+that somebody other than the owner wrote to the running step (steering, chat, an answer to its
+question). The tenant's own model provider is not part of the digest: only who may change the
+AI settings (`settings:ai-config`) can change it. No other answer of the API carries `computerScopes`
 (`public-pipeline.ts`), nor the window and computer of a proposal run (`publicRun`). A step whose
 name is not unique, or that runs on the computer itself, has no scope. A webhook
 template install writes `config` without the lock of this route and can bring back
