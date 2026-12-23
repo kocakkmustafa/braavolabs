@@ -12,6 +12,12 @@
     "reason": "BIL-02 tenant transaction only. Locks one pipeline FOR UPDATE, through its company's tenant, while a person changes the apps an agent may use on their computer. Bound pipeline and tenant only."
   },
   {
+    "file": "packages/api/src/modules/run/proposal-end.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "BIL-02 caller's tenant transaction. Locks one proposal run FOR UPDATE before it is read how it ended, because a yes is spent under the same lock. Bound run and tenant only."
+  },
+  {
     "file": "packages/api/src/modules/run/proposal-run.ts",
     "kind": "queryRaw",
     "count": 1,

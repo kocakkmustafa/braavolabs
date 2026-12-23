@@ -795,6 +795,12 @@
     "computerScope": {
       "title": "Actions on your computer",
       "note": "Name the apps in which the agent of a step may ask for a click, a text, a key or a scroll on your own computer. This approves nothing: every action waits for your yes on your phone.",
+      "reads": "What you allow: this step and its agent as they are now",
+      "agent": "Agent",
+      "model": "Model",
+      "tools": "Tools",
+      "instructions": "Instructions",
+      "settings": "All other settings",
       "apps": "Apps (bundle identifiers, separated by commas)",
       "window": "Only the window with this exact title (optional)",
       "computer": "Computer",
@@ -806,6 +812,7 @@
       "removed": "Removed. This step can no longer ask.",
       "invalid": "Enter 1 to 20 bundle identifiers, for example com.apple.Notes.",
       "pick": "Choose the computer this step may use.",
+      "stepChanged": "Stopped: this step, its agent or the agent's settings have changed since you allowed it. Read the step and its agent, then save again to allow it.",
       "changed": "Not saved. Your computers or the steps have changed. Reload the page and try again.",
       "failed": "Not saved. Only an owner or admin with a confirmed email can allow this."
     },

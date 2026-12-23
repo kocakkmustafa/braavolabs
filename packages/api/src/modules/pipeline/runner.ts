@@ -1,5 +1,6 @@
 import { currentSchedulePolicy, lockSchedule, recordFailurePause } from "./schedule-policy";
-import { closeLapsedAnchors, closeLapsedProposals, executionAnchorPrefix, nonExecutableRun, proposalPrefix } from "../run/anchor-run";
+import { closeLapsedAnchors, executionAnchorPrefix, nonExecutableRun, proposalPrefix } from "../run/anchor-run";
+import { closeLapsedProposals } from "../run/proposal-end";
 import { DelayedError, type Job } from "bullmq";
 import type { Prisma } from "@prisma/client";
 import * as cron from "node-cron";
