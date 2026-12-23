@@ -24,7 +24,9 @@ export const signatureSchema = z.string().regex(/^[A-Za-z0-9_-]{86}$/);
 export const identitySchema = z.strictObject({ computerId: uuid, keyId: id, connectionId: uuid });
 const proof = { issuedAtMs: ms, signature: signatureSchema };
 
-export const enrollSchema = z.strictObject({ computerId: uuid, keyId: id, publicKey: publicKeySchema, ...proof });
+// EK1-06: which app enrolled. Optional, because older clients do not say it; signed when present.
+export const enrollSchema = z.strictObject({ computerId: uuid, keyId: id, publicKey: publicKeySchema,
+  app: z.enum(["desktop", "cli"]).optional(), ...proof });
 export const claimSchema = identitySchema.extend(proof);
 export const reportSchema = identitySchema.extend({
   assignmentId: uuid, sequence: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
@@ -68,9 +70,9 @@ type Identity = z.infer<typeof identitySchema>;
 // Canonical signing inputs. Values that the server already knows (tenant,
 // user, attempt, effect hash) are taken from server state, never the body.
 export const statement = {
-  enroll: (a: Actor, b: { computerId: string; keyId: string; publicKey: string; issuedAtMs: number }) =>
+  enroll: (a: Actor, b: { computerId: string; keyId: string; publicKey: string; issuedAtMs: number; app?: string }) =>
     JSON.stringify([executorDomain, executorVersion, "ES256", "enroll", a.tenantId, a.userId,
-      b.computerId, b.keyId, b.publicKey, b.issuedAtMs]),
+      b.computerId, b.keyId, b.publicKey, b.issuedAtMs, ...(b.app === undefined ? [] : [b.app])]),
   claim: (a: AttemptBinding, b: Identity & { issuedAtMs: number }) =>
     JSON.stringify([executorDomain, executorVersion, "ES256", "claim", a.tenantId, a.userId,
       b.computerId, b.keyId, b.connectionId, a.runId, a.stepId, a.attempt.toISOString(),

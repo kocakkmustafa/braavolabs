@@ -91,6 +91,7 @@ export async function enrollExecutor(actor: Actor, body: unknown, now = Date.now
     if (!await eligibleOwner(tx, actor)) return null;
     await tx.executorCredential.create({ data: {
       computerId: b.computerId, keyId: b.keyId, publicKey: b.publicKey, tenantId: actor.tenantId, userId: actor.userId,
+      app: b.app ?? null,
     } });
     await audit(tx, actor, "enroll", b.computerId);
     return { computerId: b.computerId, keyId: b.keyId };
