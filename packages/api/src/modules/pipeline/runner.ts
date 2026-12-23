@@ -21,7 +21,7 @@ import { isWorkerEnabled, resolveRunWorkerConcurrency, resolveWorkerDrainTimeout
 import { executeStep, checkGovernance, planResume, type StepDef, type StepExecutionResult } from "./executor";
 import { pausedStepsCostSeed } from "./approval-resume";
 import { pinMilestonePlan } from "./milestone-evidence";
-import { checkScopeLatchForPipeline } from "../governance/scope-stop";
+import { checkScopeLatchForPipeline, STOPPABLE, stopGateEnabled } from "../governance/scope-stop";
 import { netOfCounted, readRunCostSeed, startOfPassUsd } from "./step-cost";
 import { publishRunEvent } from "../../lib/runEvents";
 import { isJobStateDualWriteEnabled } from "../run/transition";
@@ -560,6 +560,9 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
     memoryKey: stepDef.writeMemoryKey,
   });
 
+  // ONY-05: a step can still be at work in a run that is already over (a hard stop); that run keeps its own end and its own reason.
+  const keepOwnEnd = () => (stopGateEnabled() ? { onlyIfStatus: [...STOPPABLE] } : undefined);
+
   let globalStepIndex = 0;
 
   for (const orderIndex of sortedOrders) {
@@ -629,7 +632,7 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
           error: governance.reason,
           costUsd: totalCost,
           completedAt: new Date(),
-        }))
+        }, keepOwnEnd()))
       ) {
         return;
       }
@@ -919,7 +922,7 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
       // stop messages tend to fit; full step output stays in run_steps.error.
       error: failed ? (failureReason ?? "Run failed for an unspecified reason.").slice(0, 500) : null,
       completedAt: new Date(),
-    }))
+    }, keepOwnEnd()))
   ) {
     // Run was paused/cancelled/moved from outside: no completion side effects.
     return;
