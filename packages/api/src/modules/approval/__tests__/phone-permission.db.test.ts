@@ -153,13 +153,15 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
         expect(response.status).toBe(200);
         return await response.json() as { fields: Record<string, unknown>; action: unknown };
       };
-      const decide = async (id: string, decision: string) => {
+      const signedChoice = async (id: string, decision: string) => {
         const { fields } = await review(id);
         const payload = { ...fields, decision };
         const envelope = { protocol: "braavo.signed-approval", version: 1, algorithm: "ES256", payload,
           signature: await pair.sign(signedApproval.signingInput(payload)!) };
-        return (await request(`/approvals/${id}/paired/decide`, pair.handle, { confirmed: true, decision, envelope })).status;
+        return { confirmed: true, decision, envelope };
       };
+      const decide = async (id: string, decision: string) =>
+        (await request(`/approvals/${id}/paired/decide`, pair.handle, await signedChoice(id, decision))).status;
       const claim = (p: Pending) => inApp(tx => claimPermission(tx, authority, p.choice, p.id));
       const works = (p: Pending) => inApp(tx => checkPermission(tx, authority, p.id));
       const read = (id: string) => db.approval.findUniqueOrThrow({ where: { id } });
@@ -302,6 +304,74 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       vi.stubEnv("EXECUTOR_CONTRACT", "true");
       expect(await read(lostAsk.decisionId)).toMatchObject({ status: "PENDING" });
       expect([await answered(lostAsk.decisionId), await answered(lostAsk.decisionId)]).toEqual(["claimed", "used"]);
+
+      // ---- ENT-05: the same question decided from Telegram, through its routes with its switch on.
+      // The chat only asks; the enrolled phone key signs. Synthetic updates, no bot.
+      const webhookValue = randomUUID();
+      for (const [key, value] of [["TELEGRAM_CHANNEL", "true"], ["TELEGRAM_BOT_ID", "7005"],
+        ["TELEGRAM_WEBHOOK_SECRET", webhookValue], ["RLS_BIND_SYSTEM_SCOPE", "true"]]) vi.stubEnv(key, value);
+      app.use("/telegram/v1", (await import("../../telegram/router")).telegramRouter());
+      const { telegramReply } = await import("../../telegram/replies");
+      const chatId = 1 + Number.parseInt(randomUUID().slice(0, 8), 16);
+      let updateId = 1 + Number.parseInt(randomUUID().slice(0, 7), 16);
+      const say = async (text: string) => {
+        const response = await fetch(base + "/telegram/v1/webhook", { method: "POST",
+          headers: { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": webhookValue },
+          body: JSON.stringify({ update_id: ++updateId, message: { date: Math.floor(Date.now() / 1000), text,
+            chat: { id: chatId, type: "private" }, from: { id: chatId, is_bot: false } } }) });
+        expect(response.status).toBe(200);
+        const answer = await response.text();
+        return answer === "OK" ? null : (JSON.parse(answer) as { text: string }).text;
+      };
+      const tg = async (path: string, body: unknown) => {
+        const response = await request("/telegram/v1" + path, pair.handle, body);
+        return { status: response.status, body: await response.json() as Record<string, any> };
+      };
+      const outcomes = async () => (await db.telegramUpdate.findMany({ where: { tenantId }, orderBy: { receivedAt: "asc" } })).map(u => u.outcome);
+      const askedOnPhone = async () => {
+        const question = (await sp("/request", { ...onPhone, duration: "once" }, pair.ownerHandle)).body.asked;
+        // Telegram dates its messages in whole seconds.
+        const second = Math.floor(Date.now() / 1000);
+        await expect.poll(() => Math.floor(Date.now() / 1000), { timeout: 3_000 }).toBeGreaterThan(second);
+        return question as { decisionId: string; phoneApprovalId: string };
+      };
+      expect((await tg("/link", {})).status).toBe(409); // not the owner of a company
+      await db.companyMember.updateMany({ where: { tenantId, companyId, userId }, data: { role: "OWNER" } });
+      expect(await say(`/start ${(await tg("/link", {})).body.code}`)).toBe(telegramReply("linked", "en"));
+
+      const chatAsk = await askedOnPhone();
+      expect(await say(`/status ${chatAsk.phoneApprovalId}`)).toBe(telegramReply("statusPending", "en"));
+      expect(await say(`/status p16_${randomUUID()}`)).toBe(telegramReply("statusNone", "en"));
+      expect(await say(`/approve ${chatAsk.phoneApprovalId}`)).toBe(telegramReply("decisionReceived", "en"));
+      expect(await read(chatAsk.phoneApprovalId)).toMatchObject({ status: "PENDING" });
+      const wanted = async () => (await tg("/pending", {})).body.decisions as { updateId: string }[];
+      expect(await wanted()).toMatchObject([{ updateId: String(updateId), approvalId: chatAsk.phoneApprovalId, decision: "APPROVED" }]);
+      // The other decision, and a body without a signature, leave the request where it is.
+      const sign = async (id: string, decision: string) => ({ updateId: String(updateId), ...await signedChoice(id, decision) });
+      expect((await tg("/decide", await sign(chatAsk.phoneApprovalId, "REJECTED"))).status).toBe(404);
+      expect((await tg("/decide", { updateId: String(updateId), confirmed: true, decision: "APPROVED" })).status).toBe(404);
+      expect(await outcomes()).toEqual(["status_pending", "status_none", null]);
+      // A signature that does not hold spends the request and decides nothing.
+      const forgedSign = await sign(chatAsk.phoneApprovalId, "APPROVED");
+      forgedSign.envelope.signature = await pair.sign("something else");
+      expect((await tg("/decide", forgedSign)).status).toBe(404);
+      expect((await outcomes()).at(-1)).toBe("refused");
+      expect(await wanted()).toEqual([]);
+      expect(await read(chatAsk.phoneApprovalId)).toMatchObject({ status: "PENDING" });
+      // Asked again and signed: decided once, as from the phone, and the site permission follows.
+      expect(await say(`/approve ${chatAsk.phoneApprovalId}`)).toBe(telegramReply("decisionReceived", "en"));
+      const yes = await sign(chatAsk.phoneApprovalId, "APPROVED");
+      expect(await tg("/decide", yes)).toEqual({ status: 200, body: { success: true, approvalId: chatAsk.phoneApprovalId,
+        actionHash: expect.stringMatching(/^v1:/), decision: "APPROVED" } });
+      expect((await tg("/decide", yes)).status).toBe(404);
+      expect(await read(chatAsk.phoneApprovalId)).toMatchObject({ status: "APPROVED", decidedChannel: "phone", decidedClientId: pair.phone.deviceId });
+      expect([await answered(chatAsk.decisionId), await answered(chatAsk.decisionId)]).toEqual(["claimed", "used"]);
+      const chatNo = await askedOnPhone();
+      expect(await say(`/reject ${chatNo.phoneApprovalId}`)).toBe(telegramReply("decisionReceived", "en"));
+      expect((await tg("/decide", await sign(chatNo.phoneApprovalId, "REJECTED"))).status).toBe(200);
+      expect(await answered(chatNo.decisionId)).toBe("refused");
+      expect(await outcomes()).toEqual(["status_pending", "status_none", "refused", "approved", "rejected"]);
+      await db.companyMember.updateMany({ where: { tenantId, companyId, userId }, data: { role: "MEMBER" } });
 
       // On the computer: only with the proof of an enrolled key, and the run goes on untouched.
       const { decisionClientStatement } = await import("../decision-client");

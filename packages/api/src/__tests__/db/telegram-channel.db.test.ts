@@ -2,7 +2,8 @@
  * AJS-10 c (BRA-413) — Telegram intake and phone confirmation over HTTP on real Postgres and Redis
  * (TEST_DATABASE_URL and TEST_REDIS_URL, else skip). The routes run as the runtime role; phone
  * sessions go through the real aicos_pairing executor in the aicos_app run and through the owner
- * connection in the owner run. Synthetic Telegram updates and jobs/start only.
+ * connection in the owner run. Synthetic Telegram updates. "/t" answers jobs/start itself; "/on" is the
+ * production mount with its switch on, whose jobs really start and stop at the queue.
  */
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -13,6 +14,9 @@ import jwt from "jsonwebtoken";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuthorityTransaction } from "../../lib/device-credential-store";
 import { bindEnvToTestDb, dropTenants, hasRuntimeRoleDb, hasTestDb, makeClient } from "./db-harness";
+
+const queue = vi.hoisted(() => ({ enqueue: vi.fn(async (_runId: string) => undefined) }));
+vi.mock("../../modules/pipeline/runner", async original => ({ ...await original<object>(), enqueueRun: queue.enqueue }));
 
 bindEnvToTestDb();
 const d = hasTestDb && process.env.TEST_REDIS_URL ? describe : describe.skip;
@@ -32,6 +36,8 @@ d("Telegram intake and phone confirmation (real Postgres)", () => {
   let ctx: typeof import("../../lib/tenant-context");
   let auth: typeof import("../../modules/auth/pairing-sessions");
   let webhook: typeof import("../../modules/telegram/webhook");
+  let reply: typeof import("../../modules/telegram/replies").telegramReply;
+  let confirmJob: typeof import("../../modules/telegram/confirm").confirmTelegramJob;
   let hashPassword: typeof import("../../modules/auth/password-hash").hashPassword;
   let shutdownPasswordPool: typeof import("../../modules/auth/password-hash").shutdownPasswordPool;
   const tenants: string[] = [];
@@ -50,6 +56,8 @@ d("Telegram intake and phone confirmation (real Postgres)", () => {
     ctx = await import("../../lib/tenant-context");
     auth = await import("../../modules/auth/pairing-sessions");
     webhook = await import("../../modules/telegram/webhook");
+    ({ telegramReply: reply } = await import("../../modules/telegram/replies"));
+    ({ confirmTelegramJob: confirmJob } = await import("../../modules/telegram/confirm"));
     ({ hashPassword, shutdownPasswordPool } = await import("../../modules/auth/password-hash"));
     const credentials = await import("../../lib/device-credential-store");
     if (hasRuntimeRoleDb) {
@@ -71,7 +79,11 @@ d("Telegram intake and phone confirmation (real Postgres)", () => {
     app.set("trust proxy", "loopback");
     app.use(capturePairingHandle, express.json());
     app.use("/t", telegramRouter({ botId: BOT, secret: SECRET, route, start: () => start }));
-    app.use("/consent-only", telegramRouter({ botId: BOT, secret: SECRET, route }));
+    for (const [key, value] of [["TELEGRAM_CHANNEL", "true"], ["TELEGRAM_BOT_ID", BOT], ["TELEGRAM_BOT_USERNAME", "synthetic_bot"],
+      ["TELEGRAM_WEBHOOK_SECRET", SECRET]]) vi.stubEnv(key, value);
+    app.use("/on", telegramRouter());
+    app.use("/jobs", (await import("../../modules/jobs/router")).jobsRouter);
+    app.use("/companies/:id/members", (await import("../../modules/company/members")).companyMembersRouter);
     const server = app.listen(0, "127.0.0.1");
     await once(server, "listening");
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -87,7 +99,7 @@ d("Telegram intake and phone confirmation (real Postgres)", () => {
     await shutdownPasswordPool?.();
     vi.unstubAllEnvs();
   });
-  beforeEach(() => { start.mockReset().mockResolvedValue(201); });
+  beforeEach(() => { start.mockReset().mockResolvedValue(201); queue.enqueue.mockClear(); });
 
   async function phoneSession(tenantId: string, userId: string, password: string, side: "phone" | "owner" = "phone") {
     const handle = await ctx.runWithTenant(tenantId, () => auth.startPairingSession({ tenantId, userId }, side, password));
@@ -95,7 +107,7 @@ d("Telegram intake and phone confirmation (real Postgres)", () => {
     return { handle: handle!, sessionId: id };
   }
 
-  async function seed(companies = 1) {
+  async function seed(companies = 1, linked = true) {
     const tenantId = randomUUID();
     const userId = randomUUID();
     const password = randomUUID();
@@ -110,24 +122,37 @@ d("Telegram intake and phone confirmation (real Postgres)", () => {
         members: { create: { tenantId, userId, role: "OWNER" } } } });
     }
     const phone = await phoneSession(tenantId, userId, password);
-    const link = await db.telegramLink.create({ data: { tenantId, botId: BOT, chatId: String(chatId), senderId: String(chatId), userId,
+    const link = linked && await db.telegramLink.create({ data: { tenantId, botId: BOT, chatId: String(chatId), senderId: String(chatId), userId,
       phoneSessionId: phone.sessionId, verifiedAt: new Date(Date.now() - 120_000), expiresAt: new Date(Date.now() + 600_000) } });
     routes.set(String(chatId), tenantId);
-    return { tenantId, userId, password, chatId, companyId: companyIds[0], ...phone, linkId: link.id };
+    return { tenantId, userId, password, chatId, companyId: companyIds[0], ...phone, linkId: link ? link.id : "" };
   }
   type Seeded = Awaited<ReturnType<typeof seed>>;
 
   const update = (chatId: number, text = `/job ${TEXT}`, message: object = {}) => ({ update_id: nextUpdate++, message: {
     message_id: 1, date: Math.floor(Date.now() / 1000) - 1, text,
     chat: { id: chatId, type: "private" }, from: { id: chatId, is_bot: false, first_name: "x" }, ...message } });
-  const deliver = async (body: unknown, secret: string | null = SECRET, prefix = "/t") => (await fetch(base + prefix + "/webhook", {
+  const post = (body: unknown, secret: string | null = SECRET, prefix = "/t") => fetch(base + prefix + "/webhook", {
     method: "POST", body: JSON.stringify(body),
     headers: { "content-type": "application/json", ...(secret === null ? {} : { "X-Telegram-Bot-Api-Secret-Token": secret }) },
-  })).status;
+  });
+  const deliver = async (body: unknown, secret: string | null = SECRET) => (await post(body, secret)).status;
+  /** The text the bot answers with, or null for silence. */
+  async function answer(body: unknown, prefix = "/on") {
+    const res = await post(body, SECRET, prefix);
+    expect(res.status).toBe(200);
+    const text = await res.text();
+    if (text === "OK") return null;
+    const said = JSON.parse(text) as { method: string; chat_id: number; text: string };
+    expect(Object.keys(said).sort()).toEqual(["chat_id", "method", "text"]);
+    expect(said.method).toBe("sendMessage");
+    return said.text;
+  }
+  const say = (chatId: number, text: string) => answer(update(chatId, text, { date: Math.floor(Date.now() / 1000) }));
   const stored = (s: Seeded) => db.telegramUpdate.findMany({ where: { tenantId: s.tenantId }, orderBy: { receivedAt: "asc" } });
 
-  async function call(s: Seeded, path: string, body: unknown = {}, handle = s.handle, prefix = "/t") {
-    const res = await fetch(base + prefix + path, { method: "POST", body: JSON.stringify(body), headers: {
+  async function call(s: Pick<Seeded, "tenantId" | "userId" | "handle">, path: string, body: unknown = {}, handle = s.handle, prefix = "/t", method = "POST") {
+    const res = await fetch(base + prefix + path, { method, ...(method === "POST" ? { body: JSON.stringify(body) } : {}), headers: {
       "content-type": "application/json", "x-forwarded-proto": "https", ...(handle ? { "x-braavo-pairing-handle": handle } : {}),
       authorization: "Bearer " + jwt.sign({ tenantId: s.tenantId, userId: s.userId, role: "OWNER" }, process.env.JWT_SECRET!) } });
     return { status: res.status, body: await res.json() as Record<string, unknown> };
@@ -139,6 +164,14 @@ d("Telegram intake and phone confirmation (real Postgres)", () => {
     expect(await deliver(u)).toBe(200);
     return String(u.update_id);
   }
+  const actorOf = (s: Seeded) => ({ tenantId: s.tenantId, userId: s.userId, sessionId: s.sessionId });
+  /** Stores the consent only, as when the process was busy or stopped before the start. */
+  const consentOnly = (s: Seeded, updateId: string) =>
+    ctx.runWithTenant(s.tenantId, () => confirmJob(BOT, pairing, actorOf(s), confirmation(s, updateId)));
+  const unlinked = () => seed(1, false);
+  const codeOf = async (s: Seeded, handle = s.handle) => (await call(s, "/link", {}, handle, "/on")).body.code as string;
+  const links = (s: Seeded) => db.telegramLink.findMany({ where: { tenantId: s.tenantId }, orderBy: { createdAt: "asc" } });
+  const signOut = (s: Seeded) => ctx.runWithTenant(s.tenantId, () => auth.retirePairingSessions(s.userId));
   const consents = (s: Seeded) => db.telegramJobConsent.findMany({ where: { tenantId: s.tenantId } });
   const outcome = async (s: Seeded, updateId: string) => (await db.telegramUpdate.findUniqueOrThrow({
     where: { tenantId_botId_updateId: { tenantId: s.tenantId, botId: BOT, updateId } } })).outcome;
@@ -265,19 +298,16 @@ d("Telegram intake and phone confirmation (real Postgres)", () => {
     expect(start).toHaveBeenCalledTimes(1);
   });
 
-  it("without a start the consent is stored and waits unconsumed", async () => {
+  it("a consent whose start never ran waits, and the same person can ask for it again", async () => {
     const s = await seed();
     const updateId = await waitingJob(s);
-    expect(await call(s, "/confirm", confirmation(s, updateId), s.handle, "/consent-only"))
-      .toEqual({ status: 202, body: { status: "CONFIRMED" } });
-    expect(start).not.toHaveBeenCalled();
+    expect(await consentOnly(s, updateId)).toBe(updateId);
     expect(await consents(s)).toMatchObject([{ updateId, consumedAt: null }]);
-    // A start that never ran can be asked for again: same consent, one job. Another plan or phone cannot use it.
     expect((await call(s, "/pending")).body.jobs).toMatchObject([{ updateId }]);
-    const later = await phoneSession(s.tenantId, s.userId, s.password);
-    expect((await call(s, "/confirm", confirmation(s, updateId), later.handle)).status).toBe(404);
+    // Another plan cannot use it; a later session of the same person can.
     expect((await call(s, "/confirm", confirmation(s, updateId, { planHash: "v1:" + "e".repeat(64) }))).status).toBe(404);
-    expect((await call(s, "/confirm", confirmation(s, updateId))).status).toBe(201);
+    const later = await phoneSession(s.tenantId, s.userId, s.password);
+    expect((await call(s, "/confirm", confirmation(s, updateId), later.handle)).status).toBe(201);
     expect(await consents(s)).toHaveLength(1);
     expect(start).toHaveBeenCalledTimes(1);
   });
@@ -303,19 +333,27 @@ d("Telegram intake and phone confirmation (real Postgres)", () => {
     expect(await consents(s)).toEqual([]);
   });
 
-  it("only the linked phone session sees or confirms the message", async () => {
+  it("only a phone session of the linked person sees or confirms the message", async () => {
     const s = await seed();
+    // The session that made the link lives five minutes, the link longer.
+    const past = await db.pairingSession.create({ data: { id: sha(randomUUID()), tenantId: s.tenantId, userId: s.userId, side: "phone",
+      authenticatedAt: new Date(Date.now() - 400_000), expiresAt: new Date(Date.now() - 100_000) } });
+    await db.telegramLink.update({ where: { id: s.linkId }, data: { revokedAt: new Date() } });
+    await db.telegramLink.create({ data: { tenantId: s.tenantId, botId: BOT, chatId: String(s.chatId), senderId: String(s.chatId),
+      userId: s.userId, phoneSessionId: past.id, verifiedAt: new Date(Date.now() - 120_000), expiresAt: new Date(Date.now() + 600_000) } });
     const updateId = await waitingJob(s);
     const foreign = await seed();
-    const later = await phoneSession(s.tenantId, s.userId, s.password);
     const ownerSide = await phoneSession(s.tenantId, s.userId, s.password, "owner");
     expect((await call(foreign, "/pending")).body.jobs).toEqual([]);
-    expect((await call(s, "/pending", {}, later.handle)).body.jobs).toEqual([]);
     expect((await call(foreign, "/confirm", confirmation(s, updateId))).status).toBe(404);
-    for (const handle of [later.handle, ownerSide.handle, foreign.handle, "", "0".repeat(64)]) {
+    for (const handle of [ownerSide.handle, foreign.handle, "", "0".repeat(64)]) {
       expect((await call(s, "/confirm", confirmation(s, updateId), handle)).status).toBe(404);
     }
     expect(await consents(s)).toEqual([]);
+    expect((await call(s, "/pending")).body.jobs).toMatchObject([{ updateId }]);
+    expect((await call(s, "/confirm", confirmation(s, updateId))).status).toBe(201);
+    expect(start.mock.calls[0][0]).toMatchObject({ sessionId: s.sessionId });
+    expect(await consents(s)).toMatchObject([{ phoneSessionId: past.id }]);
   });
 
   it("refuses a former owner and a signed-out phone", async () => {
@@ -334,21 +372,19 @@ d("Telegram intake and phone confirmation (real Postgres)", () => {
     const s = await seed();
     const updateId = await waitingJob(s);
     await ctx.runWithTenant(s.tenantId, () => auth.retirePairingSessions(s.userId));
-    const { confirmTelegramJob } = await import("../../modules/telegram/confirm");
-    const actor = { tenantId: s.tenantId, userId: s.userId, sessionId: s.sessionId };
-    expect(await ctx.runWithTenant(s.tenantId, () => confirmTelegramJob(BOT, pairing, actor, confirmation(s, updateId)))).toBeNull();
+    expect(await consentOnly(s, updateId)).toBeNull();
     expect(await consents(s)).toEqual([]);
   });
 
   it("a phone that signs out after confirming starts nothing", async () => {
     const s = await seed();
     const updateId = await waitingJob(s);
-    await call(s, "/confirm", confirmation(s, updateId), s.handle, "/consent-only");
+    await consentOnly(s, updateId);
     await ctx.runWithTenant(s.tenantId, () => auth.retirePairingSessions(s.userId));
     const { createTelegramJob } = await import("../../modules/telegram/jobs");
     const { telegramJobStore } = await import("../../modules/telegram/job-store");
     const { startWithLivePhone } = await import("../../modules/telegram/phone-session");
-    const source = telegramJobStore({ botId: BOT, transaction: lib.tenantTx as never, start: startWithLivePhone(pairing, start) });
+    const source = telegramJobStore({ botId: BOT, transaction: lib.tenantTx as never, start: startWithLivePhone(pairing, actorOf(s), start) });
     expect(await ctx.runWithTenant(s.tenantId, () => createTelegramJob(source, updateId))).toBe(false);
     expect(start).not.toHaveBeenCalled();
     expect(await outcome(s, updateId)).toBe("start_refused");
@@ -377,7 +413,7 @@ d("Telegram intake and phone confirmation (real Postgres)", () => {
     const { startWithLivePhone } = await import("../../modules/telegram/phone-session");
     const actor = { tenantId: randomUUID(), userId: randomUUID(), sessionId: randomUUID() };
     const down = async () => { throw new Error("pairing database unavailable"); };
-    expect(await ctx.runWithTenant(actor.tenantId, () => startWithLivePhone(down, start)(actor, {} as never))).toBe(403);
+    expect(await ctx.runWithTenant(actor.tenantId, () => startWithLivePhone(down, actor, start)(actor, {} as never))).toBe(403);
     expect(start).not.toHaveBeenCalled();
   });
 
@@ -395,5 +431,186 @@ d("Telegram intake and phone confirmation (real Postgres)", () => {
     expect((await call(s, "/confirm", confirmation(s, updateId))).status).toBe(201);
     await out;
     expect(order).toEqual(["created", "signed out"]);
+  });
+
+  it("a sign-out waits longer than the old five seconds of the pairing executor", async () => {
+    const s = await seed();
+    const updateId = await waitingJob(s);
+    let out: Promise<unknown> | undefined;
+    start.mockImplementation(async () => { out = signOut(s); await new Promise(r => setTimeout(r, 6_000)); return 201; });
+    expect((await call(s, "/confirm", confirmation(s, updateId))).status).toBe(201);
+    await out;
+    expect((await db.pairingSession.findUniqueOrThrow({ where: { id: s.sessionId } })).revokedAt).toBeInstanceOf(Date);
+  }, 30_000);
+
+  it("a new OWNER and a closed account wait for a running creation, without a deadlock", async () => {
+    const s = await seed();
+    const peer = randomUUID();
+    await db.user.create({ data: { id: peer, tenantId: s.tenantId, email: `${peer}@example.invalid`, role: "ADMIN" } });
+    const updateId = await waitingJob(s);
+    const order: string[] = [];
+    const later: Promise<unknown>[] = [];
+    const { closeAccount } = await import("../../modules/user/account-closure");
+    start.mockImplementation(async () => {
+      later.push(call(s, `/companies/${s.companyId}/members`, { userId: peer, role: "OWNER" }, "", "").then(r => { order.push(`owner ${r.status}`); }));
+      await new Promise(r => setTimeout(r, 300));
+      later.push(ctx.runWithTenant(s.tenantId, () => closeAccount({ tenantId: s.tenantId, userId: s.userId },
+        { reference: "synthetic", adminId: randomUUID(), newOwnerEmail: `${peer}@example.invalid` })).then(() => { order.push("closed"); }));
+      await new Promise(r => setTimeout(r, 700));
+      // jobs/start writes rows that point at the held tenant, company and user from its own connection.
+      await db.run.create({ data: { tenantId: s.tenantId, workspaceId: s.companyId, ownerUserId: s.userId, trigger: "manual", status: "COMPLETED",
+        pipelineId: (await db.pipeline.create({ data: { companyId: s.companyId, name: "P", trigger: "MANUAL", steps: [] } })).id } });
+      order.push("created");
+      return 201;
+    });
+    expect((await call(s, "/confirm", confirmation(s, updateId))).status).toBe(201);
+    await Promise.all(later);
+    expect(order).toEqual(["created", "owner 201", "closed"]);
+    expect(await db.telegramLink.count({ where: { tenantId: s.tenantId, revokedAt: null } })).toBe(0);
+  }, 30_000);
+
+  describe("links", () => {
+    it("the whole path with the switch on: link, message, plan, confirmation, real job, status, unlink", async () => {
+      const s = await unlinked();
+      await db.agent.create({ data: { companyId: s.companyId, name: "Reader", role: "reader", systemPrompt: "Read" } });
+      const issued = await call(s, "/link", {}, s.handle, "/on");
+      expect(issued).toEqual({ status: 201, body: { code: expect.stringMatching(/^[\w-]{43}$/), expiresInSeconds: 300,
+        url: `https://t.me/synthetic_bot?start=${issued.body.code}` } });
+      expect(await links(s)).toEqual([]);
+      expect(await answer(update(s.chatId, `/start ${issued.body.code}`, { date: Math.floor(Date.now() / 1000),
+        from: { id: s.chatId, is_bot: false, language_code: "tr" } }))).toBe(reply("linked", "tr"));
+      expect(await links(s)).toMatchObject([{ botId: BOT, chatId: String(s.chatId), senderId: String(s.chatId), userId: s.userId,
+        phoneSessionId: s.sessionId, revokedAt: null }]);
+      const shown = await call(s, "/link", {}, "", "/on", "GET");
+      expect(shown.body).toEqual({ link: { linkedAt: expect.any(String), expiresAt: expect.any(String) }, bot: "synthetic_bot" });
+      expect(Date.parse((shown.body.link as { expiresAt: string }).expiresAt)).toBeGreaterThan(Date.now() + 29 * 86_400_000);
+
+      expect(await say(s.chatId, `/job ${TEXT}`)).toBe(reply("jobReceived", "en"));
+      expect(await say(s.chatId, "/status")).toBe(reply("jobReceived", "en"));
+      expect(await db.run.count({ where: { tenantId: s.tenantId } })).toBe(0);
+      const [job] = (await call(s, "/pending", {}, s.handle, "/on")).body.jobs as { updateId: string; companyId: string; message: string }[];
+      const plan = await call(s, "/plan", { workspaceId: job.companyId, message: job.message }, "", "/jobs");
+      expect(plan.body).toMatchObject({ intent: "job", planHash: expect.stringMatching(/^v1:/) });
+      const yes = { updateId: job.updateId, companyId: job.companyId, messageDigest: sha(job.message), planHash: plan.body.planHash, confirmed: true };
+      expect(await call(s, "/confirm", yes, s.handle, "/on")).toEqual({ status: 201, body: { status: "STARTED" } });
+      const runs = await db.run.findMany({ where: { tenantId: s.tenantId } });
+      expect(runs).toMatchObject([{ ownerUserId: s.userId, workspaceId: s.companyId, status: "PENDING", input: { planHash: plan.body.planHash },
+        idempotencyKey: expect.stringMatching(/^telegram:/) }]);
+      expect(queue.enqueue).toHaveBeenCalledExactlyOnceWith(runs[0].id);
+      expect(await db.activityLog.count({ where: { tenantId: s.tenantId, actor: s.userId, action: "job.started" } })).toBe(1);
+      expect((await call(s, "/confirm", yes, s.handle, "/on")).status).toBe(404);
+      expect(await db.run.count({ where: { tenantId: s.tenantId } })).toBe(1);
+      expect(await say(s.chatId, "/status")).toBe(reply("jobStarted", "en"));
+      expect(await say(s.chatId, "merhaba")).toBe(reply("help", "en"));
+
+      expect(await say(s.chatId, "/unlink")).toBe(reply("unlinked", "en"));
+      for (const text of ["/unlink", `/job ${TEXT}`, "/status", "merhaba"]) expect(await say(s.chatId, text)).toBeNull();
+      expect((await call(s, "/link", {}, "", "/on", "GET")).body.link).toBeNull();
+      const log = await db.activityLog.findMany({ where: { tenantId: s.tenantId, action: { startsWith: "telegram." } }, orderBy: { createdAt: "asc" } });
+      expect(log.map(l => l.action)).toEqual(["telegram.linked", "telegram.update_stored", "telegram.job_confirmed", "telegram.unlinked"]);
+      for (const secret of [TEXT, String(s.chatId), String(issued.body.code)]) expect(JSON.stringify(log)).not.toContain(secret);
+    });
+
+    it("the real start refuses a plan that is not the current one, and a company without room", async () => {
+      const s = await seed();
+      await say(s.chatId, `/job ${TEXT}`);
+      const [job] = (await call(s, "/pending", {}, s.handle, "/on")).body.jobs as { updateId: string }[];
+      expect(await call(s, "/confirm", confirmation(s, job.updateId), s.handle, "/on")).toEqual({ status: 409, body: { status: "START_UNCONFIRMED" } });
+      expect(await outcome(s, job.updateId)).toBe("start_refused");
+      expect(await say(s.chatId, "/status")).toBe(reply("jobNotStarted", "en"));
+      expect(await db.run.count({ where: { tenantId: s.tenantId } })).toBe(0);
+    });
+
+    it("a code is good once, for the newest request, for a live phone and for a short time", async () => {
+      const s = await unlinked();
+      const old = await codeOf(s);
+      const code = await codeOf(s);
+      expect(await say(s.chatId, `/start ${old}`)).toBeNull();
+      expect(await say(s.chatId, `/start ${randomUUID()}${randomUUID().slice(0, 7)}`)).toBeNull();
+      expect(await links(s)).toEqual([]);
+      const answers = await Promise.all([say(s.chatId, `/start ${code}`), say(chat++, `/start ${code}`)]);
+      expect(answers.filter(Boolean)).toEqual([reply("linked", "en")]);
+      expect(await links(s)).toHaveLength(1);
+      const { redis } = await import("../../lib/redis");
+      const late = await codeOf(s);
+      const [key] = await redis.keys(`telegram:link:${BOT}:${sha(late)}`);
+      expect(await redis.ttl(key)).toBeGreaterThan(290);
+      expect(await redis.get(key)).not.toContain(late);
+      await redis.del(key);
+      expect(await say(s.chatId, `/start ${late}`)).toBeNull();
+      const gone = await codeOf(s);
+      await signOut(s);
+      expect(await say(s.chatId, `/start ${gone}`)).toBeNull();
+      expect((await links(s)).length).toBe(1);
+    });
+
+    it("only a live phone session of the sole owner of one company gets a code", async () => {
+      const s = await unlinked();
+      const ownerSide = await phoneSession(s.tenantId, s.userId, s.password, "owner");
+      for (const handle of ["", ownerSide.handle, "0".repeat(64)]) expect((await call(s, "/link", {}, handle, "/on")).status).toBe(404);
+      expect((await call(await seed(2), "/link", {}, undefined, "/on")).status).toBe(409);
+      const code = await codeOf(s);
+      await db.companyMember.updateMany({ where: { tenantId: s.tenantId }, data: { role: "MEMBER" } });
+      expect((await call(s, "/link", {}, s.handle, "/on")).status).toBe(409);
+      // The role is read again when the code is spent.
+      expect(await say(s.chatId, `/start ${code}`)).toBeNull();
+      expect(await links(s)).toEqual([]);
+    });
+
+    it("a chat that changes hands belongs to one account at a time", async () => {
+      const first = await seed();
+      const second = await unlinked();
+      expect(await say(first.chatId, `/start ${await codeOf(second)}`)).toBe(reply("chatTaken", "en"));
+      expect(await links(second)).toEqual([]);
+      const asked = await say(first.chatId, `/job ${TEXT}`);
+      expect(asked).toBe(reply("jobReceived", "en"));
+      expect(await say(first.chatId, "/unlink")).toBe(reply("unlinked", "en"));
+      expect(await say(first.chatId, `/start ${await codeOf(second)}`)).toBe(reply("linked", "en"));
+      // What the first account asked for from this chat is gone for both.
+      expect((await call(first, "/pending", {}, first.handle, "/on")).body).toEqual({ jobs: [], decisions: [] });
+      expect((await call(second, "/pending", {}, second.handle, "/on")).body).toEqual({ jobs: [], decisions: [] });
+      expect(await say(first.chatId, `/job ${TEXT}`)).toBe(reply("jobReceived", "en"));
+      expect(await stored(first)).toHaveLength(1);
+      expect(await stored(second)).toHaveLength(1);
+      // A new chat of the same account replaces the old one.
+      const moved = chat++;
+      expect(await say(moved, `/start ${await codeOf(second)}`)).toBe(reply("linked", "en"));
+      expect(await say(first.chatId, "/status")).toBeNull();
+      expect((await links(second)).filter(l => !l.revokedAt)).toMatchObject([{ chatId: String(moved) }]);
+    });
+
+    it("a link ends with a sign-out and with the web's unlink, and an old message ends no newer link", async () => {
+      const s = await seed();
+      const before = Math.floor(Date.now() / 1000) - 300;
+      expect(await answer(update(s.chatId, "/unlink", { date: before }))).toBeNull();
+      expect(await say(s.chatId, "/status")).toBe(reply("help", "en"));
+      const updateId = await waitingJob(s);
+      await signOut(s);
+      for (const text of [`/job ${TEXT}`, "/status", "x"]) expect(await say(s.chatId, text)).toBeNull();
+      const back = await phoneSession(s.tenantId, s.userId, s.password);
+      expect((await call(s, "/pending", {}, back.handle, "/on")).body.jobs).toEqual([]);
+      expect((await call(s, "/confirm", confirmation(s, updateId), back.handle)).status).toBe(404);
+      expect((await call(s, "/link", {}, "", "/on", "GET")).body.link).toBeNull();
+      const web = await seed();
+      const other = await seed();
+      expect((await call(web, "/link", {}, "", "/on", "DELETE")).body).toEqual({ ended: true });
+      expect((await call(web, "/link", {}, "", "/on", "DELETE")).body).toEqual({ ended: false });
+      expect(await say(web.chatId, "/status")).toBeNull();
+      expect(await say(other.chatId, "/status")).toBe(reply("help", "en"));
+    });
+
+    it("tells a linked chat why a message was not taken, and an unknown chat nothing", async () => {
+      const s = await seed();
+      const old = { date: Math.floor(Date.now() / 1000) - 90 };
+      expect(await answer(update(s.chatId, undefined, old))).toBe(reply("stale", "en"));
+      for (let i = 0; i < webhook.MAX_RECENT; i++) expect(await say(s.chatId, `/job ${TEXT}`)).toBe(reply("jobReceived", "en"));
+      expect(await say(s.chatId, `/job ${TEXT}`)).toBe(reply("tooMany", "en"));
+      const two = await seed(2);
+      expect(await say(two.chatId, `/job ${TEXT}`)).toBe(reply("oneCompany", "en"));
+      expect(await stored(two)).toEqual([]);
+      const nobody = chat++;
+      for (const text of ["/start", "/job x", "/status", `/status p16_${randomUUID()}`, "/unlink", "x"]) expect(await say(nobody, text)).toBeNull();
+      expect(await answer(update(nobody, undefined, old))).toBeNull();
+    });
   });
 });
