@@ -2,15 +2,24 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import type { RequestHandler } from "express";
 import { z } from "zod";
 import { tenantTx } from "../../lib/db";
+import type { AuthorityTransaction } from "../../lib/device-credential-store";
 import { runWithoutTenant, runWithTenant } from "../../lib/tenant-context";
 import { grantClockIn } from "../approval/grant-clock";
+import { telegramGate } from "./gate";
+import { telegramGateStore } from "./gate-store";
 import { limitLockWaits } from "./job-store";
+import { CONFIRM_MS } from "./jobs";
+import { codeSchema, redeemLinkCode, unlink } from "./links";
+import { onlyOwnedCompany } from "./ownership";
+import { linkStands } from "./phone-session";
+import { telegramReply, type ReplyKey } from "./replies";
 
 // AJS-10 c: Telegram's own webhook call. It proves only that Telegram delivered
 // the message to our bot; the text grants nothing. A CREATE_JOB row waits for a
-// separate confirmation on the paired phone (confirm.ts).
+// separate confirmation on the paired phone (confirm.ts), an APPROVED or REJECTED
+// row for a signature there (gate.ts).
 export const SECRET_HEADER = "x-telegram-bot-api-secret-token";
-/** createTelegramJob and telegramGate refuse older events, so older text is not kept. */
+/** An older message is not taken in, so a backlog after an outage asks for nothing. */
 export const FRESH_MS = 60_000;
 /** A message is stored only while its chat has fewer than this many from the last minute. Parallel deliveries can pass it slightly. */
 export const MAX_RECENT = 5;
@@ -24,21 +33,29 @@ const updateSchema = z.object({
   message: z.object({
     date: telegramNumber,
     chat: z.object({ id: telegramNumber, type: z.literal("private") }),
-    from: z.object({ id: telegramNumber, is_bot: z.literal(false) }),
+    from: z.object({ id: telegramNumber, is_bot: z.literal(false), language_code: z.unknown() }),
     text: z.string().max(4096),
     forward_origin: absent, forward_date: absent, via_bot: absent, sender_chat: absent,
   }),
 }).refine(u => u.message.chat.id === u.message.from.id);
 
-type Command = { operation: "CREATE_JOB"; message: string } | { operation: "STATUS"; message: string; approvalId: string };
+type Stored = { operation: "CREATE_JOB"; message: string }
+  | { operation: "STATUS" | "APPROVED" | "REJECTED"; message: string; approvalId: string };
+type Command = Stored | { operation: "LINK"; code: string } | { operation: "UNLINK" } | { operation: "LAST_JOB" } | { operation: "HELP" };
+const APPROVAL = { "/status": "STATUS", "/approve": "APPROVED", "/reject": "REJECTED" } as const;
 
-/** `/job <what to do>` or `/status <approval id>`; anything else is not for us. */
-export function parseCommand(text: string): Command | null {
-  if (text.includes("\0") || Buffer.from(text).toString() !== text) return null;
+/** What the text asks for. Anything unknown, also a command with a wrong value, is HELP. */
+export function parseCommand(text: string): Command {
+  if (text.includes("\0") || Buffer.from(text).toString() !== text) return { operation: "HELP" };
   const job = /^\/job\s([\s\S]+)$/.exec(text)?.[1].trim();
   if (job && job.length <= 4000) return { operation: "CREATE_JOB", message: job };
-  const approvalId = /^\/status\s(p16_[a-f0-9-]{36})$/.exec(text.trim())?.[1];
-  return approvalId ? { operation: "STATUS", message: text.trim(), approvalId } : null;
+  const line = text.trim();
+  if (line === "/unlink") return { operation: "UNLINK" };
+  if (line === "/status") return { operation: "LAST_JOB" };
+  const [, name, approvalId] = /^(\/status|\/approve|\/reject)\s(p16_[a-f0-9-]{36})$/.exec(line) ?? [];
+  if (name) return { operation: APPROVAL[name as keyof typeof APPROVAL], message: line, approvalId };
+  const code = codeSchema.safeParse(/^\/start\s(\S+)$/.exec(line)?.[1]);
+  return code.success ? { operation: "LINK", code: code.data } : { operation: "HELP" };
 }
 
 const digest = (value: string) => createHash("sha256").update(value).digest();
@@ -54,46 +71,109 @@ export const routeTelegramChat: ChatRoute = async (botId, chatId) => {
   return link?.tenantId ?? null;
 };
 
-/** Stores one verified update; false when it is not ours, not fresh, or already stored. */
-export async function storeTelegramUpdate(botId: string, body: unknown, route: ChatRoute = routeTelegramChat): Promise<boolean> {
+export type TelegramIntake = {
+  botId: string;
+  /** The pairing executor. Without it no link can be proven to stand, so nothing is taken in or answered. */
+  pairing: AuthorityTransaction | undefined;
+  route?: ChatRoute;
+};
+
+/**
+ * Handles one verified update; the answer for its chat, or null for silence. A chat without a
+ * standing link gets silence for everything but a valid link code, so nobody learns which chats,
+ * codes or accounts exist.
+ */
+export async function handleTelegramUpdate(
+  { botId, pairing, route = routeTelegramChat }: TelegramIntake, body: unknown,
+): Promise<{ chatId: number; key: ReplyKey; language: unknown } | null> {
   const parsed = updateSchema.safeParse(body);
-  if (!parsed.success) return false;
+  if (!parsed.success || !pairing) return null;
   const { update_id, message: m } = parsed.data;
-  const command = parseCommand(m.text);
-  if (!command) return false;
-  const updateId = String(update_id);
-  const chatId = String(m.chat.id);
   const issuedAt = new Date(m.date * 1000);
-  const tenantId = await route(botId, chatId);
-  if (!tenantId) return false;
-  return runWithTenant(tenantId, () => tenantTx(async tx => {
-    await limitLockWaits(tx);
+  if (Number.isNaN(issuedAt.getTime())) return null;
+  const chatId = String(m.chat.id);
+  const command = parseCommand(m.text);
+  const answer = async (): Promise<ReplyKey | null> => {
+    if (command.operation === "LINK") {
+      return Math.abs(Date.now() - issuedAt.getTime()) < FRESH_MS ? redeemLinkCode(botId, pairing, command.code, chatId, issuedAt) : null;
+    }
+    const tenantId = await route(botId, chatId);
+    if (!tenantId) return null;
+    return runWithTenant(tenantId, async () => {
+      // Also ends a link that no longer stands, so its chat can be linked elsewhere. A repeated
+      // delivery cannot end a link made after the message.
+      if (command.operation === "UNLINK") {
+        return await unlink(botId, tenantId, { chatId, verifiedAt: { lte: issuedAt } }) ? "unlinked" : null;
+      }
+      return linkedCommand({ botId, pairing, tenantId, chatId, updateId: String(update_id), issuedAt }, command);
+    });
+  };
+  const key = await answer();
+  return key && { chatId: m.chat.id, key, language: m.from.language_code };
+}
+
+type Arrived = { botId: string; pairing: AuthorityTransaction; tenantId: string; chatId: string; updateId: string; issuedAt: Date };
+
+async function linkedCommand(
+  { botId, pairing, tenantId, chatId, updateId, issuedAt }: Arrived, command: Exclude<Command, { operation: "LINK" | "UNLINK" }>,
+): Promise<ReplyKey | null> {
+  const found = await tenantTx(async tx => {
     const link = await tx.telegramLink.findFirst({ where: { tenantId, botId, chatId, senderId: chatId, revokedAt: null } });
     const now = await grantClockIn(tx);
-    const age = now.getTime() - issuedAt.getTime();
-    // Also rejects an unrepresentable date (NaN age).
-    if (!link || !(Math.abs(age) < FRESH_MS) || link.verifiedAt > issuedAt || link.expiresAt <= now) return false;
-    // The message cannot name a company, so it must be unambiguous: the only one this account owns.
-    const owned = await tx.companyMember.findMany({
-      where: { tenantId, userId: link.userId, role: "OWNER" }, select: { companyId: true }, take: 2 });
-    if (owned.length !== 1) return false;
-    if (await tx.telegramUpdate.count({ where: { tenantId, linkId: link.id,
-      receivedAt: { gt: new Date(now.getTime() - FRESH_MS) } } }) >= MAX_RECENT) return false;
+    return link && link.verifiedAt <= issuedAt && link.expiresAt > now ? { link, age: now.getTime() - issuedAt.getTime() } : null;
+  });
+  if (!found) return null;
+  const { link } = found;
+  const { userId } = link;
+  if (!await linkStands(pairing, { tenantId, userId, sessionId: link.phoneSessionId })) return null;
+  if (command.operation === "HELP") return "help";
+  if (command.operation === "LAST_JOB") return lastJob(botId, tenantId, link.id);
+  if (!(Math.abs(found.age) < FRESH_MS)) return "stale";
+
+  const refused = await tenantTx(async (tx): Promise<ReplyKey | "repeated" | null> => {
+    await limitLockWaits(tx);
+    const now = await grantClockIn(tx);
     // Telegram repeats a delivery until it gets a 2xx: the first row stands.
+    if (await tx.telegramUpdate.count({ where: { tenantId, botId, updateId } })) return "repeated";
+    // The message cannot name a company, so it must be unambiguous: the only one this account owns.
+    const companyId = await onlyOwnedCompany(tx, tenantId, userId);
+    if (!companyId) return "oneCompany";
+    if (await tx.telegramUpdate.count({ where: { tenantId, linkId: link.id,
+      receivedAt: { gt: new Date(now.getTime() - FRESH_MS) } } }) >= MAX_RECENT) return "tooMany";
     const stored = await tx.telegramUpdate.createMany({ skipDuplicates: true, data: [{
-      tenantId, botId, updateId, linkId: link.id, chatType: "private", issuedAt, companyId: owned[0].companyId,
+      tenantId, botId, updateId, linkId: link.id, chatType: "private", issuedAt, companyId,
       ...command, taskId: command.operation === "CREATE_JOB" ? `telegram:${botId}:${updateId}` : null,
     }] });
-    if (stored.count !== 1) return false;
+    if (stored.count !== 1) return "repeated";
     // Metadata only: no message text and no Telegram account id.
-    await tx.activityLog.create({ data: { tenantId, actor: link.userId, action: "telegram.update_stored",
+    await tx.activityLog.create({ data: { tenantId, actor: userId, action: "telegram.update_stored",
       resource: "telegram_update", resourceId: updateId, details: { operation: command.operation } } });
-    return true;
-  }));
+    return null;
+  });
+  if (refused && refused !== "repeated") return refused;
+  if (command.operation === "CREATE_JOB") return "jobReceived";
+  if (command.operation !== "STATUS") return "decisionReceived";
+  // The first delivery was answered or its request failed; the event is good once.
+  if (refused) return null;
+  return await telegramGate(telegramGateStore({ botId, transaction: pairing }), updateId) ? "statusPending" : "statusNone";
+}
+
+async function lastJob(botId: string, tenantId: string, linkId: string): Promise<ReplyKey> {
+  return tenantTx(async tx => {
+    const job = await tx.telegramUpdate.findFirst({ where: { tenantId, botId, linkId, operation: "CREATE_JOB" },
+      orderBy: { receivedAt: "desc" }, select: { issuedAt: true, consumedAt: true, outcome: true } });
+    if (!job) return "help";
+    if (!job.consumedAt) {
+      return (await grantClockIn(tx)).getTime() - job.issuedAt.getTime() < CONFIRM_MS ? "jobReceived" : "jobNotStarted";
+    }
+    if (job.outcome === "started" || job.outcome === "start_replayed") return "jobStarted";
+    return job.outcome === "start_refused" || job.outcome === "authority_refused" ? "jobNotStarted" : "jobUnclear";
+  });
 }
 
 /** Mount under systemScope and after a JSON parser. */
-export function telegramWebhook(options: { botId: string; secret: string; route?: ChatRoute }): RequestHandler {
+export function telegramWebhook(options: { secret: string } & Omit<TelegramIntake, "pairing">,
+  pairing: () => AuthorityTransaction | undefined): RequestHandler {
   const expected = digest(options.secret);
   return (req, res) => {
     if (!timingSafeEqual(digest(req.get(SECRET_HEADER) ?? ""), expected)) {
@@ -101,7 +181,12 @@ export function telegramWebhook(options: { botId: string; secret: string; route?
       return;
     }
     // Everything verified answers 200, or Telegram would repeat a message we
-    // will never accept. Only a failed store asks for another delivery.
-    storeTelegramUpdate(options.botId, req.body, options.route).then(() => res.sendStatus(200), () => res.sendStatus(503));
+    // will never accept. Only a failed store asks for another delivery. The reply
+    // travels in this answer (Telegram runs a method named there), so the API needs
+    // no bot token and calls nobody.
+    handleTelegramUpdate({ botId: options.botId, route: options.route, pairing: pairing() }, req.body).then(reply => {
+      if (!reply) res.sendStatus(200);
+      else res.json({ method: "sendMessage", chat_id: reply.chatId, text: telegramReply(reply.key, reply.language) });
+    }).catch(() => { res.sendStatus(503); });
   };
 }

@@ -34,6 +34,7 @@ async function fixture(operation: "STATUS" | "APPROVED" | "REJECTED" = "STATUS",
     publicKey, companyId: "c", pipelineId: "p", localActionId: "act", runId: "run", actionHash: computeActionHash(action), claimedAt: new Date(2),
     expiresAt: new Date(now + 90000), surface: "cli", relaySessionId: "r", revokedAt: null };
   let used = false;
+  const outcomes: string[] = [];
   const state: { current: unknown } = { current: undefined };
   const tx = {
     time: now, live: true, delay: 0, committed: false,
@@ -54,8 +55,14 @@ async function fixture(operation: "STATUS" | "APPROVED" | "REJECTED" = "STATUS",
   const source: TelegramAuthority = {
     async transaction(fn) {
       const before = tx.committed;
-      try { return await fn(tx as never); } catch (error) { tx.committed = before; throw error; }
+      const [spent, settled] = [used, outcomes.length];
+      try { return await fn(tx as never); } catch (error) {
+        tx.committed = before; used = spent; outcomes.length = settled;
+        throw error;
+      }
     },
+    async peek() { return used ? null : { approvalId, operation, userId: "u", sessionId: "phone" }; },
+    async settle(_tx, _id, outcome) { outcomes.push(outcome); },
     async take() {
       if (used) return null;
       used = true;
@@ -74,22 +81,24 @@ async function fixture(operation: "STATUS" | "APPROVED" | "REJECTED" = "STATUS",
     return { confirmed: true, decision, envelope: { protocol: "braavo.signed-approval", version: 1,
       algorithm: "ES256", payload, signature: Buffer.from(bytes).toString("base64url") } };
   }
-  return { event, owner, tx, sign, source, state, run: (choice?: unknown) =>
-    runWithTenant("t", () => telegramGate(source, "one", choice)) };
+  return { event, owner, tx, sign, source, state, outcomes, run: (choice?: unknown, actor = phone) =>
+    runWithTenant("t", () => telegramGate(source, "one", choice === undefined ? undefined : { actor, choice })) };
 }
 
 it("returns only pending status once", async () => {
   const f = await fixture();
-  expect(await f.run()).toEqual({ status: "PENDING" });
+  expect(await f.run()).toMatchObject({ status: "PENDING" });
   expect(await f.run()).toBeNull();
+  expect(f.outcomes).toEqual(["status_pending"]);
   expect(f.tx.committed).toBe(false);
 });
 it.each(["APPROVED", "REJECTED"] as const)("requires the signed %s grant", async decision => {
   const f = await fixture(decision);
   const choice = await f.sign(decision);
-  expect(await f.run(choice)).toEqual({ status: decision });
+  expect(await f.run(choice)).toMatchObject({ status: decision, approvalId, actionHash: expect.stringMatching(/^v1:/) });
   expect(f.tx.committed).toBe(true);
   expect(await f.run(choice)).toBeNull();
+  expect(f.outcomes).toEqual([decision.toLowerCase()]);
 });
 it.each([{ senderId: "7" }, { chatId: "7" }, { botId: "7" }, { chatType: "group" }, { bindingId: "old" },
   { updateId: "two" }, { username: "u" }, { message: "yes" }, { issuedAt: new Date(now + 1) },
@@ -99,14 +108,14 @@ it.each([{ senderId: "7" }, { chatId: "7" }, { botId: "7" }, { chatType: "group"
   expect(await f.run()).toBeNull();
 });
 it.each([{ revokedAt: new Date() }, { expiresAt: new Date(now) }, { verifiedAt: new Date(now + 1) },
-  ...["tenantId", "userId", "sessionId"].map(field => ({ phone: { ...phone, [field]: "other" } }))])(
+  ...["tenantId", "userId"].map(field => ({ phone: { ...phone, [field]: "other" } }))])(
   "rejects invalid owner %j", async patch => {
     const f = await fixture("APPROVED");
     Object.assign(f.owner, patch);
     expect(await f.run(await f.sign("APPROVED"))).toBeNull();
     expect(f.tx.committed).toBe(false);
   });
-it.each(["message", "missing", "unconfirmed", "nonce", "opposite", "expired", "inactive", "production", "off", "unavailable"])(
+it.each(["message", "missing", "unconfirmed", "nonce", "opposite", "expired", "inactive", "off", "unavailable"])(
   "fails closed for %s", async scenario => {
     const f = await fixture("APPROVED");
     let choice: unknown = await f.sign("APPROVED");
@@ -117,7 +126,6 @@ it.each(["message", "missing", "unconfirmed", "nonce", "opposite", "expired", "i
     if (scenario === "opposite") choice = { ...await f.sign("REJECTED"), decision: "APPROVED" };
     if (scenario === "expired") f.tx.delay = 50000;
     if (scenario === "inactive") f.tx.live = false;
-    if (scenario === "production") vi.stubEnv("NODE_ENV", "production");
     if (scenario === "off") vi.stubEnv("PAIRED_PHONE_DECISIONS", "false");
     if (scenario === "unavailable") f.source.take = async () => { throw new Error("offline"); };
     expect(await f.run(choice)).toBeNull();
@@ -159,7 +167,7 @@ it("rechecks the current owner inside the decision transaction after the signed 
     seen.push((tx as unknown as typeof f.tx).committed);
     return { ...structuredClone(f.owner), bindingId };
   };
-  expect(await f.run(await f.sign("APPROVED"))).toEqual({ status: "APPROVED" });
+  expect(await f.run(await f.sign("APPROVED"))).toMatchObject({ status: "APPROVED" });
   expect(seen).toEqual([true]);
 });
 it("rechecks the current owner on the status path", async () => {
@@ -167,7 +175,7 @@ it("rechecks the current owner on the status path", async () => {
   let calls = 0;
   const current = f.source.current;
   f.source.current = async (tx, bindingId) => { calls++; return current(tx, bindingId); };
-  expect(await f.run()).toEqual({ status: "PENDING" });
+  expect(await f.run()).toMatchObject({ status: "PENDING" });
   expect(calls).toBe(1);
 });
 it("rolls back when the grant expires while the owner is rechecked", async () => {
@@ -176,4 +184,36 @@ it("rolls back when the grant expires while the owner is rechecked", async () =>
   f.source.current = async (tx, bindingId) => { f.tx.time += 90000; return current(tx, bindingId); };
   expect(await f.run(await f.sign("APPROVED"))).toBeNull();
   expect(f.tx.committed).toBe(false);
+});
+
+it("a phone session that did not make the link may sign, one the approval is not bound to may not", async () => {
+  const f = await fixture("APPROVED");
+  f.owner.phone.sessionId = "earlier";
+  expect(await f.run(await f.sign("APPROVED"))).toMatchObject({ status: "APPROVED" });
+  const g = await fixture("APPROVED");
+  expect(await g.run(await g.sign("APPROVED"), { ...phone, sessionId: "later" })).toBeNull();
+  expect(g.outcomes).toEqual(["refused"]);
+  const h = await fixture("APPROVED");
+  expect(await h.run(await h.sign("APPROVED"), { ...phone, userId: "other" })).toBeNull();
+  expect(h.outcomes).toEqual([]);
+});
+it("gives a decision longer than a status question", async () => {
+  const age = async (operation: "STATUS" | "APPROVED", ms: number) => {
+    const f = await fixture(operation);
+    Object.assign(f.event, { issuedAt: new Date(now - ms) });
+    const answer = await f.run(operation === "STATUS" ? undefined : await f.sign("APPROVED"));
+    return [answer?.status ?? null, f.outcomes];
+  };
+  expect(await age("STATUS", 60_000)).toEqual([null, ["status_none"]]);
+  expect(await age("APPROVED", 90_000)).toEqual(["APPROVED", ["approved"]]);
+});
+it("keeps no outcome when the decision is rolled back", async () => {
+  const f = await fixture("APPROVED");
+  f.state.current = null;
+  expect(await f.run(await f.sign("APPROVED"))).toBeNull();
+  expect(f.outcomes).toEqual([]);
+});
+it("works outside the test runtime, where its switch decides", async () => {
+  vi.stubEnv("NODE_ENV", "production");
+  expect(await (await fixture()).run()).toMatchObject({ status: "PENDING" });
 });

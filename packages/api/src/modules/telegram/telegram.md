@@ -1,76 +1,92 @@
 # Telegram channel (AJS-10, ENT-05)
 
 OFF by default. While `TELEGRAM_CHANNEL` is not `true`, every path under
-`/api/v1/telegram/v1` answers 404. Nothing here calls Telegram.
+`/api/v1/telegram/v1` answers 404. Nothing here calls Telegram: the bot's replies
+travel in the answer to Telegram's own webhook call, so the API holds no bot token.
+
+A chat only asks. Every job is confirmed, and every approval signed, in the phone app.
+
+## Linking a chat
+
+1. `POST /link` from the live phone session (login plus pairing handle) of a person who
+   alone owns exactly one company. Answer: a code, good once and for 5 minutes. A new
+   code replaces the old one. Redis keeps only its hash.
+2. The person sends `/start <code>` to the bot from a private chat. The link is bound to
+   the bot, the chat, the tenant, the user and the phone session that asked for the code.
+3. The link lasts 30 days (`LINK_MS`). It ends earlier with `/unlink`, `DELETE /link`, a new
+   link of the same account or chat, a sign-out, a new password or a closed account.
+
+A chat linked in another tenant keeps that link and is told to send `/unlink` first.
+`GET /link` shows a person their own link and never the chat number.
+
+## Commands
+
+| Text | Effect |
+| --- | --- |
+| `/job <text>` | stored once as `CREATE_JOB`; waits 10 minutes for the phone |
+| `/status` | what became of the last job of this chat |
+| `/status <approval id>` | whether that approval still waits for this person |
+| `/approve <approval id>`, `/reject <approval id>` | stored once; waits 10 minutes for a signature on the phone |
+| `/unlink` | ends the link |
+
+Anything else from a linked chat gets the help text. A chat without a standing link gets
+no answer at all, whatever it sends. Replies are fixed sentences in 14 languages
+(`replies.ts`) and never repeat a message, a name, an id, a plan or a result.
 
 ## Flow
 
-1. `POST /webhook`: Telegram's own call. The `X-Telegram-Bot-Api-Secret-Token`
-   header must equal `TELEGRAM_WEBHOOK_SECRET` (401 otherwise). A fresh private
-   `/job <text>` or `/status <approval id>` from a linked account is stored once in
-   `telegram_updates`; `(tenant_id, bot_id, update_id)` is unique, so a repeated delivery
-   changes nothing. Every verified update answers 200, stored or not. A failed
-   store answers 503, and Telegram delivers again.
-2. `POST /pending`: the linked phone session lists its waiting messages.
-3. `POST /confirm`: the phone sends back the message digest and the plan hash it
-   showed. The single consent is written while the owner's membership, user row and
-   live phone session are held. The message text never grants anything. Repeating the
-   same confirmation before the consent is consumed returns the same consent, so a
-   start that never ran (busy process, lock limit) can be asked for again.
-4. `createTelegramJob` consumes the update and the consent once, checks the live
-   phone session again, calls `jobs/start` and writes `outcome` in the same
-   transaction. It runs only under `NODE_ENV=test`.
+1. `POST /webhook`: the `X-Telegram-Bot-Api-Secret-Token` header must equal
+   `TELEGRAM_WEBHOOK_SECRET` (401 otherwise). `(tenant_id, bot_id, update_id)` is unique,
+   so a repeated delivery changes nothing. Every verified update answers 200; a failed
+   store answers 503, and Telegram delivers again. A message older than a minute is refused.
+2. `POST /pending`: a live phone session of the same person lists `jobs` and `decisions`
+   that wait. It need not be the session that made the link.
+3. `POST /confirm`: the phone sends back the message digest and the plan hash it showed.
+   The single consent is written while the owner's membership, user row and live phone
+   session are held. Repeating the same confirmation before the consent is consumed
+   returns the same consent, so a start that never ran can be asked for again.
+4. `createTelegramJob` consumes the update and the consent once, checks the phone session
+   again, calls `startJob` (the code of `POST /jobs/start`: same plan check, company check,
+   quota and budget) and writes `outcome` in the same transaction.
+5. `POST /decide`: the signed envelope of `/approvals/:id/paired/decide`, checked by the
+   same code (`telegramGate`). The answer has the same shape.
 
-`outcome`: `authority_refused`, `started`, `start_replayed`, `start_refused`,
-`start_ambiguous`. A 5xx or a late answer is ambiguous: the job may exist. The update
-stays consumed in every case.
+`outcome` of a job: `authority_refused`, `started`, `start_replayed`, `start_refused`,
+`start_ambiguous`. A 5xx or a late answer is ambiguous: the job may exist. `outcome` of a
+status or decision: `status_pending`, `status_none`, `approved`, `rejected`, `refused`. The
+update stays consumed in every case; a decision that is rolled back gives it back.
 
-`telegramGateStore` gives `telegramGate` (approval status and decisions, ENT-05) its
-durable `take` and `current`. `current` holds the link `FOR SHARE` through commit, so
-a revoke or relink either happened before it and rolls the decision back, or waits.
+## Locks and time limits
 
-Each lock wait of these transactions is limited to 5 seconds. A wait that ends there
-consumes nothing. The whole creation, lock waits included, has 20 seconds from the
-start of its transaction, and starts nothing once less than 10 are left. One process
-creates two jobs at a time; a third confirmation is answered 409 and can be repeated.
-`DB_TX_TIMEOUT_MS` must stay well above that (default 30).
+Every transaction locks tenant, company, membership and user first and then link, update
+and consent. Deleting an account goes the same way. The company lock also makes a new
+`OWNER` row wait, because each way to add one locks the company first.
+
+Each lock wait is limited to 5 seconds; a wait that ends there consumes nothing. The whole
+creation, lock waits included, has 20 seconds from the start of its transaction, and starts
+nothing once less than 10 are left. One process creates two jobs at a time; a third
+confirmation is answered 409 and can be repeated. `DB_TX_TIMEOUT_MS` (default 30 s) must
+stay well above that. It also bounds the pairing executor, so a sign-out during a slow
+creation waits instead of failing.
 
 Requests to these paths are kept out of Sentry (`lib/sentry.ts`), as for Slack.
 
 ## Configuration
 
-`TELEGRAM_CHANNEL=true` needs all of these, or the API does not start:
+`TELEGRAM_CHANNEL=true` needs the first three, or the API does not start:
 
 | Variable | Value |
 | --- | --- |
 | `TELEGRAM_BOT_ID` | numeric bot id |
 | `TELEGRAM_WEBHOOK_SECRET` | 32 to 256 characters of `A-Z a-z 0-9 _ -` |
 | `RLS_BIND_SYSTEM_SCOPE` | `true` |
+| `TELEGRAM_BOT_USERNAME` | optional public name; `/link` then also returns a link that opens the chat |
 
-The phone routes also need the pairing executor (`PAIRING_DATABASE_URL`, runtime role
-`aicos_app`). Without it `/pending` and `/confirm` answer 404 while the webhook still
-stores messages, so do not turn the channel on without it.
+The channel also needs the pairing executor (`PAIRING_DATABASE_URL`, runtime role
+`aicos_app`). Without it no link can be proven, so the phone routes answer 404 and the
+webhook stores and answers nothing. `/status <id>` and `/decide` need
+`PAIRED_PHONE_DECISIONS` and, once this API version is deployed,
+`packages/db/scripts/telegram-gate-grants.sql`, run as owner after the other pairing grants.
 
-`ENV/compose.prod.yaml` passes the Telegram variables to the API, off and empty by default. When the
-webhook is registered, keep Telegram's `max_connections` low: anyone can write to a
-bot, and every well-formed command costs one short lookup.
-
-## Not done yet
-
-- No route creates a link. A link is bound to one phone session, which lives five
-  minutes, so a usable channel also needs a decision on how long a link lasts.
-- The system-scope lookup of `telegram_links` (`telegram_lookup`) comes with migration
-  `20261222100400`; before it the webhook drops every message under `aicos_app`.
-- `telegramGate` needs `packages/db/scripts/telegram-gate-grants.sql`, run as owner after
-  the other pairing grants and only once this API version is deployed. It is still not
-  wired to a production caller.
-- The production mount passes no `start`: `/confirm` stores the consent, answers
-  `202 CONFIRMED` and starts no job.
-- The bot sends no replies, and the gate writes no `outcome`.
-- A new OWNER row inserted during a creation is not blocked by the ownership locks.
-- Before `start` is wired: a creation holds the user row for up to 20 seconds, but the
-  pairing executor's transactions end after Prisma's default 5. A sign-out during a
-  slow `jobs/start` would fail instead of waiting, and the phone session would live
-  until it expires (5 minutes at most). Raise that limit or shorten the hold first.
-- Deleting an account locks user and link in the opposite order from a creation. One
-  of the two is then aborted by Postgres or ends at its time limit.
+When the webhook is registered, keep Telegram's `max_connections` low: anyone can write to
+a bot, and every well-formed command costs one short lookup.

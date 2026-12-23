@@ -1,4 +1,5 @@
 import { randomInt } from "node:crypto";
+import { env } from "../config/env";
 import { tenantTx } from "./db";
 import { runWithoutTenant } from "./tenant-context";
 import { PrismaClient } from "@prisma/client";
@@ -128,7 +129,9 @@ export async function bootstrapPairing() {
             AND set_config('app.tenant_id', ${tenantId}, true) = ${tenantId} AS ok`;
         if (!bound?.ok) throw new Error("Pairing scope unavailable");
         return action(tx);
-      });
+        // A sign-out waits for the account row, which a Telegram job start holds for up to 20 seconds
+        // (telegram/jobs.ts); Prisma's default of 5 would fail it. Connecting keeps the default limit.
+      }, { timeout: env.DB_TX_TIMEOUT_MS });
     };
     configurePairingSessions(transaction, true);
     configureCredentialExecutor(transaction);

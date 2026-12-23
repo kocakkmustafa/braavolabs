@@ -32,6 +32,12 @@ export const START_WAIT_MS = 20_000;
 export const MIN_START_MS = 10_000;
 type Request = { message: string; workspaceId: string; planHash: string; idempotencyKey: string };
 
+/**
+ * How long after its message a job can still be confirmed on the phone: opening the app, signing in and
+ * reading the plan takes minutes. A message must still arrive within a minute of being written (webhook.ts).
+ */
+export const CONFIRM_MS = 10 * 60_000;
+
 /** Jobs one process may be creating at once; see createTelegramJob. */
 export const MAX_STARTING = 2;
 let starting = 0;
@@ -40,15 +46,16 @@ let starting = 0;
 export type TelegramOutcome = "authority_refused" | "started" | "start_replayed" | "start_refused" | "start_ambiguous";
 
 // Production take: telegramJobStore (job-store.ts) over telegram_updates,
-// telegram_job_consents and telegram_links; still OFF outside tests. take runs
+// telegram_job_consents and telegram_links. take runs
 // inside transaction: it must scope lookup by tenant, then lock and atomically
 // consume the verified update and its independent, authenticated one-job consent
 // before returning. Consumption commits even when creation is refused or
 // ambiguous, so both stay as evidence and the update cannot be replayed. take
-// must also hold the unique current link through commit; the company OWNER
-// membership and user are held here. pairing_sessions are not visible to the
-// runtime role, so start must re-authenticate the phone session itself: use
-// startWithLivePhone (phone-session.ts), which relies on the user row held here.
+// must also hold the unique current link through commit, and the tenant and company
+// (ownership.ts); the company OWNER membership and user are held here. pairing_sessions are not visible to the
+// runtime role, so start must re-authenticate the confirming phone session itself: use
+// startWithLivePhone (phone-session.ts), which relies on the user row held here. The
+// phone in the record is the one that made the link, not the one that confirms.
 // settle records the outcome in the same transaction. Never populate authority
 // from Telegram text. start must use the authenticated jobs/start path (including
 // plan recomputation) on another connection and report the HTTP status. No live
@@ -62,7 +69,7 @@ export interface TelegramJobAuthority {
 
 export async function createTelegramJob(source: TelegramJobAuthority | undefined, updateId: string) {
   const tenantId = currentTenantId();
-  if (!tenantId || process.env.NODE_ENV !== "test" || !source || !id.safeParse(updateId).success) return false;
+  if (!tenantId || !source || !id.safeParse(updateId).success) return false;
   // Each creation holds one connection while jobs/start needs others. Refuse
   // before take, so a busy process never spends a consent on a starved start.
   if (starting >= MAX_STARTING) return false;
@@ -107,7 +114,7 @@ async function attempt(
   // Read the clock after the lock wait, so a delayed lock cannot start an expired consent.
   const now = (await grantClockIn(tx)).getTime();
   if (owner.verifiedAt > e.issuedAt || e.issuedAt > c.confirmedAt || c.confirmedAt.getTime() > now ||
-      now - e.issuedAt.getTime() >= 60_000 || now >= owner.expiresAt.getTime() ||
+      now - e.issuedAt.getTime() >= CONFIRM_MS || now >= owner.expiresAt.getTime() ||
       now >= c.expiresAt.getTime()) return "authority_refused";
 
   // Lock waits used too much of the budget: roll back, so nothing is consumed and

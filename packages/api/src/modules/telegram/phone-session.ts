@@ -4,6 +4,9 @@ import { grantClockIn } from "../approval/grant-clock";
 import type { Scope } from "../device-pairing/contract";
 import type { TelegramJobAuthority } from "./jobs";
 
+/** A slower check starts nothing: what is left must be enough for jobs/start (MIN_START_MS). */
+export const PHONE_CHECK_MS = 7_000;
+
 // pairing_sessions are invisible to the runtime role, so liveness is read
 // through the pairing executor, on its own connection. The caller must already
 // hold the user row FOR SHARE (currentOwner): every revocation (logout, a new
@@ -22,11 +25,31 @@ export async function livePhoneSession(transaction: AuthorityTransaction, actor:
   });
 }
 
+/**
+ * Whether the phone session that made a link was not ended by a sign-out, a new password or a
+ * closed account. Unlike the session itself, the link outlives its five minutes, so expiry is
+ * not looked at. A missing row does not stand.
+ */
+export async function linkStands(transaction: AuthorityTransaction, maker: Scope): Promise<boolean> {
+  if (currentTenantId() !== maker.tenantId) return false;
+  return transaction(async tx => Boolean(await tx.pairingSession.findFirst({
+    where: { id: maker.sessionId, tenantId: maker.tenantId, userId: maker.userId, side: "phone", revokedAt: null },
+    select: { id: true },
+  })));
+}
+
 // The `start` of a TelegramJobAuthority: a consent given by a phone that has
-// since signed out or changed its password starts nothing. If that cannot be
-// checked, nothing was started either, so the answer is a refusal, not ambiguous.
+// since signed out or changed its password starts nothing. `phone` is the session
+// that confirms now; the link names the one that made it. If either cannot be
+// checked in time, nothing was started, so the answer is a refusal, not ambiguous.
 export function startWithLivePhone(
-  transaction: AuthorityTransaction, start: TelegramJobAuthority["start"],
+  transaction: AuthorityTransaction, phone: Scope, start: TelegramJobAuthority["start"],
 ): TelegramJobAuthority["start"] {
-  return async (actor, body) => await livePhoneSession(transaction, actor).catch(() => false) ? start(actor, body) : 403;
+  return async (maker, body) => {
+    const began = Date.now();
+    const live = maker.userId === phone.userId && maker.tenantId === phone.tenantId &&
+      await Promise.all([livePhoneSession(transaction, phone), linkStands(transaction, maker)])
+        .then(ok => ok.every(Boolean), () => false);
+    return live && Date.now() - began <= PHONE_CHECK_MS ? start(phone, body) : 403;
+  };
 }
