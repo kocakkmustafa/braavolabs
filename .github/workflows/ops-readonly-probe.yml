@@ -1737,7 +1737,7 @@ jobs:
               else printf '%s=stop\n' "$label" >> "$probe_out"; probe_rc=1; fi
             done
             # Only behind a stop of api_override: the checks that stop it, in rows of their own, each one word of this list, once.
-            checks=" app-root env-file worker-mode previous-good live-images identity ui-mismatch label realpath count place path duplicate file owner parent shape shape-cr shape-json shape-indent shape-top shape-service shape-section shape-key shape-value shape-line shape-empty database-url dollar render journal previous-images unknown "
+            checks=" app-root env-file worker-mode previous-good live-images identity ui-mismatch label realpath count place path duplicate file owner parent shape shape-cr shape-json shape-json-frame shape-json-list shape-json-pair shape-json-tail shape-json-line shape-indent shape-top shape-service shape-section shape-key shape-value shape-line shape-empty database-url dollar render journal previous-images unknown "
             if grep -F -x -q -- "api_override=stop" "$raw_out"; then
               for check in $(sed -nE 's/^api_override_check=([a-z-]+)$/\1/p' "$raw_out"); do
                 case "$checks" in *" $check "*) checks="${checks/ $check / }"; printf 'api_override_check=%s\n' "$check" >> "$probe_out" ;; esac
