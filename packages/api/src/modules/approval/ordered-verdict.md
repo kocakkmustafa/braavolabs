@@ -41,7 +41,8 @@ An edit that commits during a reading ends that reading. It is started again fro
 
 ## Switches
 
-All off by default. Turn on in this order, in the API and in the worker:
+All off by default. `ENV/compose.prod.yaml` passes each of them to the API and to the worker. Turn on in this order, with the same
+value in both:
 
 1. `EXACT_ACTION_APPROVAL`, `MCP_AUTHORITY_READ`, `MCP_RUN_AUTHORITY` (with `MCP_TOOL_PREFERENCES` for stored rules)
 2. `ORDERED_RULES_READ`
