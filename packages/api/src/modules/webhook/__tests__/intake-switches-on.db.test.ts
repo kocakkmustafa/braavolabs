@@ -97,6 +97,7 @@ d("webhook intake with every switch on", () => {
     bindEnvToTestDb();
     owner = makeClient();
     ({ redis } = await import("../../../lib/redis"));
+    await redis.ping(); // connected: the route gives a Redis call 2 seconds, the first one included
     ({ env: { APP_URL: appUrl } } = await import("../../../config/env"));
     const { webhookRouter, webhookTemplateRouter } = await import("../router");
     const { companyRouter } = await import("../../company/router");
@@ -420,6 +421,24 @@ d("webhook intake with every switch on", () => {
     expect((await github("push", body)).body.triggeredRuns).toHaveLength(1);
     expect(await quota()).toBe(1);
     expect((await runsOf(pipe)).map((r) => r.status)).toEqual(["FAILED", "PENDING"]);
+  });
+
+  it("two copies and two pipelines: neither copy ends the retries while a start is open", async () => {
+    const pipes = [await hookPipeline({ webhookEvents: ["push"] }), await hookPipeline({ webhookEvents: ["push"] })];
+    const body = push();
+    let second: { status: number } | undefined;
+    h.enqueueRun.mockRejectedValueOnce(new Error("queue down"));
+    h.enqueueRun.mockImplementationOnce(async () => { await forgetMarkers(); second = await github("push", body); throw new Error("queue down"); });
+    expect((await github("push", body)).status).toBe(503);
+    expect(second?.status).toBe(503);
+    // A worker took the one that was started.
+    await owner.run.updateMany({ where: { tenantId: a.tenantId, status: "PENDING" }, data: { status: "COMPLETED" } });
+    expect((await github("push", body)).body.triggeredRuns).toHaveLength(1);
+    const states = await Promise.all(pipes.map(async (p) => (await runsOf(p)).map((r) => r.status).join()));
+    expect(states.sort()).toEqual(["FAILED,COMPLETED", "FAILED,PENDING"]);
+    expect(await quota()).toBe(2);
+    const text = "null";
+    expect((await post("push", text, ownScheme(companySecret, text))).status).toBe(400);
   });
 
   it.each(["github", "own scheme"])("an insert that arrives after the closing update finds its place taken (%s)", async (scheme) => {

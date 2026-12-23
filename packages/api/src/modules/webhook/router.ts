@@ -371,6 +371,10 @@ webhookRouter.post(
           res.status(400).json({ error: "Webhook body is not valid JSON" });
           return;
         }
+        if (gate && (parsedBody === null || typeof parsedBody !== "object")) {
+          res.status(400).json({ error: "Webhook body is not a JSON object" });
+          return;
+        }
       }
 
       // ENT-07 w: the stored value that verified this delivery, at the epoch it had then.
@@ -687,9 +691,10 @@ webhookRouter.post(
       // a failed enqueue the provider is told so (503); an exhausted quota or a refusal is final for
       // this attempt (200), and a redelivery after the fix is handled as new.
       const mailUnchecked = !startedAny && refused.some((x) => x.reason === "email_check_unavailable");
-      const undecided = !startedAny && elsewhere;
+      // Also when another pipeline started: its run id keeps a further copy from starting it again.
+      const undecided = elsewhere;
       if ((mailUnchecked || undecided) && ownKey) await bounded(redis.del(ownKey)).catch(() => undefined);
-      if (marker && !startedAny) {
+      if (marker && (!startedAny || undecided)) {
         await bounded(marker.drop()).catch(() => undefined);
         marker = null;
         if (enqueueFailed && !mailUnchecked && !undecided) {

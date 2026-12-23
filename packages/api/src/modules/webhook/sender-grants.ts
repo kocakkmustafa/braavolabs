@@ -72,7 +72,7 @@ export function senderOfPayload(source: IntakeSourceId, body: unknown): string |
       case "twilio": return at("From");
       case "intercom": {
         // `source` is who opened the conversation; in every later event the newest part names who acted.
-        if (/\.created$/.test(at("topic") ?? "")) return at("data", "item", "source", "author", "id");
+        if (/^conversation\.(?:[a-z_]+\.)*created$/.test(at("topic") ?? "")) return at("data", "item", "source", "author", "id");
         const parts = asRecord(asRecord(asRecord(b.data)?.item)?.conversation_parts)?.conversation_parts;
         const newest = Array.isArray(parts) ? asRecord(parts.at(-1)) : undefined;
         return str(asRecord(newest?.author)?.id);
