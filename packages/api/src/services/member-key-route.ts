@@ -31,6 +31,9 @@ const bindings = (tx: Tx, { tenantId, runId }: Scope) => tx.activityLog.findMany
 
 const record = (b: { details: unknown }) => (b.details ?? {}) as { userId?: unknown; provider?: unknown };
 
+const ofSchedule = async (tx: Tx, { tenantId, runId }: Scope) => await tx.workSession.count({
+  where: { tenantId, schedulePipelineId: { not: null }, members: { some: { runId, tenantId } } } }) > 0;
+
 /** Read under the run's tenant; an unreadable record refuses instead of choosing a payer. */
 async function read<T>(tenantId: string, work: (tx: Tx) => Promise<T>): Promise<T> {
   try {
@@ -67,6 +70,8 @@ export async function memberKeyLink(scope: Scope, head: AIClientConfig | undefin
       select: { ownerUserId: true },
     });
     const userId = run?.ownerUserId;
+    // OTO-06: the owner of a scheduled run lent their computer, not their money: the company pays, as for every schedule.
+    if (userId && await ofSchedule(tx, scope)) return company();
     if (!userId || bound.some(b => record(b).userId !== userId)) return company();
     const keys = await tx.memberProviderKey.findMany({
       where: { tenantId, membership: { tenantId, companyId, userId, company: { tenantId }, user: { tenantId } } },

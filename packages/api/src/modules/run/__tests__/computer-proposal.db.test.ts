@@ -594,6 +594,44 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
     return { ...account, companyId: seed.companyId, pipelineId: seed.pipelineId, runId, stepId, stepIndex: 0, stepName: "write", attempt, agentId, definition };
   };
 
+  it("OTO-06: an agent of a scheduled run asks inside the session of its schedule, and the question is no attempt of the schedule", async () => {
+    const { writeProposal } = await import("../computer-proposal");
+    const { stopForScheduledFailures } = await import("../../pipeline/runner");
+    const { bindSchedule } = await import("../../pipeline/schedule-session");
+    if (!me) await enroll();
+    const a = await asker();
+    const saved = await db.pipeline.update({ where: { id: seed.pipelineId }, data: { trigger: "SCHEDULED", schedule: "0 9 * * *" } });
+    try {
+      // What the person allowed one step is what binds it: the steps themselves run on the server.
+      await bindSchedule(account, saved);
+      const session = await db.workSession.findFirstOrThrow({ where: { tenantId: seed.tenantId, schedulePipelineId: saved.id, closed: false } });
+      const { id: runId } = await db.$transaction(async tx => {
+        await tx.$queryRaw`SELECT set_config('app.work_session', ${session.id}, true)`;
+        return tx.run.create({ data: { tenantId: seed.tenantId, workspaceId: seed.companyId, ownerUserId: account.userId, pipelineId: saved.id,
+          trigger: "scheduled", status: "PENDING" } });
+      });
+      await db.run.update({ where: { id: runId }, data: { status: "RUNNING" } });
+      await db.runStep.update({ where: { id: a.stepId }, data: { runId } });
+      expect(await writeProposal({ ...a, runId }, actions.type as Proposed, 1)).toMatchObject({ click: false });
+      const [asked] = await proposals(runId);
+      expect(asked).toMatchObject({ trigger: "scheduled", ownerUserId: account.userId });
+      expect(await db.workSessionRun.findUnique({ where: { runId: asked.id } })).toMatchObject({ sessionId: session.id });
+      // A refused action is a failed run of its own, never a failure of the schedule.
+      const now = { status: "FAILED" as const, completedAt: new Date() };
+      await db.run.update({ where: { id: runId }, data: now });
+      await db.run.update({ where: { id: asked.id }, data: now });
+      const scope = { tenantId: seed.tenantId, companyId: seed.companyId, pipelineId: saved.id };
+      const failures = (threshold: number) => run(seed.tenantId, () => stopForScheduledFailures(scope,
+        async () => ({ threshold, activeSince: new Date(Date.now() - 3_600_000) })));
+      expect(await failures(2)).toBe(false);
+      expect(await failures(1)).toBe(true);
+    } finally {
+      await db.pipeline.update({ where: { id: seed.pipelineId }, data: { trigger: "MANUAL", schedule: null, enabled: true } });
+      await db.run.updateMany({ where: { tenantId: seed.tenantId, status: { in: ["RUNNING", "PENDING"] } },
+        data: { status: "CANCELLED", completedAt: new Date() } });
+    }
+  }, 60_000);
+
   it("one proposal makes one step, one action waits at a time, and the scope is the person's own", async () => {
     const { writeProposal } = await import("../computer-proposal");
     const { computerOffers } = await import("../executor-worker");
