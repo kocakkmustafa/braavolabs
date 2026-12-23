@@ -20,6 +20,7 @@ import { decideResume, isTerminal, toLegacyStatus, type JobState } from "../run/
 import { assertTransitioned, resumeToRunning, AlreadyRunningError, revertRunAfterEnqueueFailure } from "../run/resume";
 import { reopenClaimedHandoff } from "../run/handoff.service";
 import { refuseDuringSignedStep } from "../run/steering";
+import { notTheirComputer } from "../run/computer-task";
 import { z } from "zod";
 import { afterCursorWhere, decodeCursor, encodeCursor, LIST_ORDER, parseLimit } from "../run/list-cursor";
 import { toPublicCompany } from "../company/redact";
@@ -726,6 +727,8 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
         if (!handoffId || !suggestedProvider) {
           throw new Error("handoff approval is missing handoffId/suggestedProvider metadata");
         }
+        // KOD-02: a takeover would bring the run back to its owner's computer.
+        if (notTheirComputer(approval.run, req.auth!.userId)) throw new Error("only its owner can start a run for a computer again");
         const claimed = await claimHandoff({
           handoffId,
           provider: suggestedProvider as any,

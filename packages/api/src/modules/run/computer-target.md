@@ -16,7 +16,7 @@ do work on the server. Turning it off stops new launches; a run already started 
 | `GET /api/v1/executor/v1/computers` | none | `200 {computers:[{computerId, name, app, enrolledAt, revoked:false}], truncated}`: the caller's own computers that are not revoked, newest first, at most 100. `name` and `app` are null until set. Nobody sees another person's computer, not even an admin |
 | `PATCH /api/v1/executor/v1/computers/:computerId` | `{name}`, 1 to 64 characters or null | `200` the same row; anything else `409 {"error":"refused"}`. Refused: control, direction and invisible characters, a name without a letter or digit, a revoked or foreign computer, a caller who is not a verified owner or admin |
 | `POST /api/v1/pipelines/:id/run-on-computer` | `{targetComputerId, workHash, budget?, costConsent?, workSessionId?}` | `201` the run with `targetComputerId` and `jobId` |
-| `GET /api/v1/pipelines/:id` | none | also `computerTask: true` or `false`, and `computerWork: {text, hash}` or null: the stored work as the person reads it before the launch. `text` is JSON in which characters that no screen shows or that reorder text are escapes; `hash` is its SHA-256 |
+| `GET /api/v1/pipelines/:id` | none | also `computerTask: true` or `false`, and `computerWork: {text, hash}` or null: the stored work as the person reads it before the launch. `text` is JSON in which characters that no screen shows, that reorder text or that look like an ordinary space are escapes; `hash` is its SHA-256 |
 | `GET /api/v1/runs/:id` | none | also `targetComputerId`, for the run's owner only |
 
 The launch has its own URL, so an older server answers 404 instead of dropping the target and running the pipeline anywhere.
@@ -24,7 +24,7 @@ The launch has its own URL, so an older server answers 404 instead of dropping t
 
 Refusals of the launch (`code`): `COMPUTER_REQUIRED` 400, `COMPUTER_TASK_INPUT` 400 (the body carried an `input`), `COMPUTER_TASK_REQUIRED`
 409, `COMPUTER_TASK_CHANGED` 409 (`workHash` is missing or is not the hash of the work as it is now; checked again under the lock of the
-pipeline row, so a change by a colleague between reading and starting is never run), `COMPANY_NOT_ACTIVE` 409, `COMPUTER_UNAVAILABLE` 409 (revoked, foreign and unknown are one answer), `COMPUTER_OWNER_REQUIRED` 403.
+pipeline row, so a change by a colleague between reading and starting is never run), `COMPANY_NOT_ACTIVE` 409 (a paused or archived company is refused earlier, 409 without a code; one paused during the launch answers `COMPUTER_TASK_CHANGED`), `COMPUTER_UNAVAILABLE` 409 (revoked, foreign and unknown are one answer), `COMPUTER_OWNER_REQUIRED` 403.
 While the switch is on, nothing else starts such a pipeline: `/run` and a paired review answer 409 `COMPUTER_REQUIRED`, a schedule skips the
 tick (`computer_task` in the activity log) and a webhook skips the pipeline. None of them takes a quota unit.
 Budget, cost consent, quota and playbook rules are those of `/run`. A refused launch writes nothing and takes no quota unit.
@@ -47,8 +47,8 @@ does not know every kind; a host refuses one it does not know.
    computer (`guard_assignment_target`). The claim of another computer is a plain 409.
 3. The worker refuses a run with a target whose pipeline is no longer a step for a computer, before any step; `executeStep` refuses it
    again for a retry of one step. Both ignore the switch.
-4. The owner of such a run cannot be changed, and only the owner may resume or retry it (409 `RUN_HAS_COMPUTER`): it would come back to that
-   person's computer.
+4. The owner of such a run cannot be changed, and only the owner may resume or retry it, hand it off or continue it (409 `RUN_HAS_COMPUTER`): it would
+   come back to that person's computer. A takeover approved by somebody else does not start it either: the run stays failed.
 
 There is no grant before the launch. A grant names one dispatched effect, its hash and its computer; none of these exist yet, and a yes to
 less would be a yes to something the person did not see. The launch chooses the place, the grant after the dispatch allows the act.

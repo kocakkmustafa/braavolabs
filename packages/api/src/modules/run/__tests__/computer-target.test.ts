@@ -76,6 +76,15 @@ describe("the work the person reads", () => {
     expect(JSON.parse(text)).toEqual(hidden);
     expect(text).not.toMatch(/[\p{Cf}]/u);
   });
+  it("writes a filler, a selector, a blank pattern and every space but the ordinary one as escapes", () => {
+    for (const c of ["\u3164", "\u115f", "\u034f", "\ufe0f", "\u{e0100}", "\u2800", "\u00a0", "\u2003", "\u3000", "\u2028", "\ue000"]) {
+      const value = { kind: "computer.remote-exec", command: `a${c}b c` };
+      const { text } = work(value);
+      expect(text).not.toContain(c);
+      expect(text).toMatch(/a(\\u[0-9a-f]{4}){1,2}b c/);
+      expect(JSON.parse(text)).toEqual(value);
+    }
+  });
   it("has another hash as soon as anything in it differs", () => {
     const hashes = [input, { ...input, command: "ls " }, { ...input, cwd: "/" }, { kind: "computer.remote-exec", command: "\u202e" },
       { kind: "computer.remote-exec", command: "\\u202e" }].map(value => work(value).hash);

@@ -222,6 +222,11 @@ describe.skipIf(!hasTestDb)("a run for one named computer", { timeout: 60_000 },
     expect((await call(owner, "POST", `/runs/${body.id}/retry`)).status).toBe(200);
     await db.run.update({ where: { id: body.id }, data: { status: "PAUSED", state: "PAUSED" } });
     expect((await call(colleague, "POST", `/runs/${body.id}/resume`)).body.code).toBe("RUN_HAS_COMPUTER");
+    // A takeover is a start too. Neither half leaves anything behind.
+    expect((await call(colleague, "POST", `/runs/${body.id}/handoff`)).body.code).toBe("RUN_HAS_COMPUTER");
+    expect((await call(colleague, "POST", `/runs/${body.id}/continue`, { provider: "ANTHROPIC" })).body.code).toBe("RUN_HAS_COMPUTER");
+    expect(await db.handoffLedger.count({ where: { runId: body.id } })).toBe(0);
+    expect((await db.run.findUniqueOrThrow({ where: { id: body.id } })).status).toBe("PAUSED");
     expect((await call(owner, "POST", `/runs/${body.id}/resume`)).status).toBe(200);
     vi.stubEnv("JOB_STATE_DUAL_WRITE", "");
   });

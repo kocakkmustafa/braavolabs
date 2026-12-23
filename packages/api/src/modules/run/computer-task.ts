@@ -25,11 +25,11 @@ export function computerTaskInput(pipeline: Pipe): Prisma.InputJsonObject | null
 }
 
 /** The stored work as the person reads it before the launch, and the hash the launch sends back. Characters that no
- * screen shows, or that reorder text, are written as escapes, so that what is read is what runs. */
+ * screen shows, that reorder text or that look like an ordinary space are written as escapes, so that what is read is what runs. */
 export function computerWork(pipeline: Pipe): { text: string; hash: string } | null {
   const input = computerTaskInput(pipeline);
   if (!input) return null;
-  const text = JSON.stringify(input, null, 2).replace(/(?!\n)[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Co}\p{Cn}\p{Surrogate}]/gu,
+  const text = JSON.stringify(input, null, 2).replace(/(?![\n ])[\p{C}\p{Z}\p{Default_Ignorable_Code_Point}⠀]/gu,
     c => [...Array(c.length).keys()].map(i => "\\u" + c.charCodeAt(i).toString(16).padStart(4, "0")).join(""));
   return { text, hash: createHash("sha256").update(text).digest("hex") };
 }
