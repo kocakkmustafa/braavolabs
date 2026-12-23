@@ -125,6 +125,9 @@ export default function EgressRulesCard({ token }: { token: string }) {
       setFailed(!egressHidden(e));
     }
   }, [token]);
+  // A change can rotate the access token; the reload after it must use the newest one.
+  const latestLoad = useRef(load);
+  latestLoad.current = load;
   useEffect(() => {
     void load();
     return () => { seq.current++; };
@@ -143,7 +146,7 @@ export default function EgressRulesCard({ token }: { token: string }) {
       const key = egressErrorKey(e);
       setNotice({ kind: "alert", text: key ? copy(key) : describeFailure(e) });
     }
-    await load();
+    await latestLoad.current();
     setBusy(false);
   }
 

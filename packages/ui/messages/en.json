@@ -708,6 +708,7 @@
       "ended": "Ended",
       "viaSource": "· via {source}",
       "planUnavailable": "Your plan can't be shown right now.",
+      "stripeBlocked": "Subscription details can't be shown: this server's outbound rules blocked the request to Stripe. Your subscription itself has not changed.",
       "portalUnavailable": "Billing portal is unavailable right now. Please try again later.",
       "manageBilling": "Manage Billing",
       "meterRuns": "Runs This Month",

@@ -708,6 +708,7 @@
       "ended": "Terminato il",
       "viaSource": "· tramite {source}",
       "planUnavailable": "Al momento non è possibile mostrare il tuo piano.",
+      "stripeBlocked": "Impossibile mostrare i dettagli dell'abbonamento: le regole per le connessioni in uscita di questo server hanno bloccato la richiesta a Stripe. Il tuo abbonamento non è cambiato.",
       "portalUnavailable": "Il portale di fatturazione non è disponibile al momento. Riprova più tardi.",
       "manageBilling": "Gestisci fatturazione",
       "meterRuns": "Esecuzioni questo mese",

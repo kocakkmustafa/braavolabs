@@ -708,6 +708,7 @@
       "ended": "Zakończono",
       "viaSource": "· przez {source}",
       "planUnavailable": "Nie można teraz wyświetlić Twojego planu.",
+      "stripeBlocked": "Nie można wyświetlić szczegółów subskrypcji: reguły połączeń wychodzących tego serwera zablokowały żądanie do Stripe. Sama subskrypcja się nie zmieniła.",
       "portalUnavailable": "Portal rozliczeń jest obecnie niedostępny. Spróbuj ponownie później.",
       "manageBilling": "Zarządzaj rozliczeniami",
       "meterRuns": "Wykonania w tym miesiącu",

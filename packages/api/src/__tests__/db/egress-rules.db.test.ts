@@ -197,7 +197,7 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("ONY-09: approved des
     const { tenantId, companyId, ids, call } = await workspace("egress-f");
     await db.oidcConnection.create({ data: {
       tenantId, issuer: "https://login.example.com/", clientId: "c", encryptedSecret: "x", redirectUri: "https://app.example.com/cb",
-      tokenEndpoint: "https://login.example.com/oauth", jwksUri: "https://keys.example.com/jwks",
+      tokenEndpoint: "https://login.example.com/oauth", jwksUri: "https://keys.example.com/jwks?v=2",
     } });
     await db.integration.create({ data: { companyId, provider: "HUBSPOT", credentials: "x" } });
     await db.userAIConfig.createMany({ data: [
@@ -213,6 +213,9 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("ONY-09: approved des
       "sso https://login.example.com/.well-known/openid-configuration true",
       "sso https://login.example.com/oauth true",
     ]);
+    // Approving the listed address clears it, although the stored one carries a query.
+    expect((await call("OWNER", "POST", "", { purpose: "sso", url: "https://keys.example.com/jwks", methods: ["GET"] })).status).toBe(201);
+    expect(JSON.stringify((await call("ADMIN")).body.pending)).not.toContain("keys.example.com");
     await db.tenantEgressRule.createMany({ data: Array.from({ length: 200 }, (_, i) => ({
       tenantId, purpose: "llm", origin: `https://h${i}.example.com`, pathPrefix: "/", methods: ["POST"], approvedBy: ids.OWNER,
     })) });

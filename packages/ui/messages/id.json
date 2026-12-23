@@ -708,6 +708,7 @@
       "ended": "Telah berakhir pada",
       "viaSource": "· melalui {source}",
       "planUnavailable": "Paket Anda tidak dapat ditampilkan saat ini.",
+      "stripeBlocked": "Detail langganan tidak dapat ditampilkan: aturan koneksi keluar server ini memblokir permintaan ke Stripe. Langganan Anda sendiri tidak berubah.",
       "portalUnavailable": "Portal penagihan sedang tidak tersedia. Silakan coba lagi nanti.",
       "manageBilling": "Kelola penagihan",
       "meterRuns": "Eksekusi bulan ini",

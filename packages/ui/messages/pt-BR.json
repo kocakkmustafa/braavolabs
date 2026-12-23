@@ -708,6 +708,7 @@
       "ended": "Encerrada em",
       "viaSource": "· via {source}",
       "planUnavailable": "Não é possível mostrar seu plano agora.",
+      "stripeBlocked": "Não é possível mostrar os detalhes da assinatura: as regras de conexões de saída deste servidor bloquearam a solicitação ao Stripe. Sua assinatura não mudou.",
       "portalUnavailable": "O portal de cobrança está indisponível no momento. Tente novamente mais tarde.",
       "manageBilling": "Gerenciar cobrança",
       "meterRuns": "Execuções neste mês",

@@ -708,6 +708,7 @@
       "ended": "已结束：",
       "viaSource": "· 通过 {source}",
       "planUnavailable": "暂时无法显示您的套餐。",
+      "stripeBlocked": "无法显示订阅详情：此服务器的出站连接规则阻止了对 Stripe 的请求。您的订阅本身没有变化。",
       "portalUnavailable": "账单门户暂时无法使用，请稍后再试。",
       "manageBilling": "管理账单",
       "meterRuns": "本月运行次数",

@@ -708,6 +708,7 @@
       "ended": "Beendet am",
       "viaSource": "· über {source}",
       "planUnavailable": "Ihr Tarif kann gerade nicht angezeigt werden.",
+      "stripeBlocked": "Abodetails können nicht angezeigt werden: Die Regeln dieses Servers für ausgehende Verbindungen haben die Anfrage an Stripe blockiert. Ihr Abo selbst ist unverändert.",
       "portalUnavailable": "Das Abrechnungsportal ist derzeit nicht verfügbar. Bitte versuche es später erneut.",
       "manageBilling": "Abrechnung verwalten",
       "meterRuns": "Runs diesen Monat",

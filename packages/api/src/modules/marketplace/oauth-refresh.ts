@@ -13,6 +13,7 @@
 
 import { prisma } from "../../lib/db";
 import { encrypt, decrypt } from "../../lib/encryption";
+import { carryDeniedBeforeSend, isDeniedBeforeSend } from "../../lib/egress-rules";
 import { logger } from "../../lib/logger";
 import { safeExternalFetch } from "../../lib/ssrf";
 import { connectorAad } from "./connector-lifecycle";
@@ -119,7 +120,7 @@ async function doRefresh(
     json = await res.json();
   } catch (err) {
     if (err instanceof OAuthRefreshError) throw err;
-    throw new OAuthRefreshError();
+    throw carryDeniedBeforeSend(err, new OAuthRefreshError());
   }
   const body = json as { access_token?: unknown; expires_in?: unknown; refresh_token?: unknown } | null;
   if (!body || typeof body !== "object" || typeof body.access_token !== "string" || !body.access_token) {
@@ -180,7 +181,8 @@ export function ensureFreshCredentials(
       return fresh;
     })
     .catch((err) => {
-      failedUntil.set(install.id, Date.now() + NEGATIVE_TTL_MS);
+      // Refused by the egress rules: no token endpoint was contacted, so there is nothing to back off from.
+      if (!isDeniedBeforeSend(err)) failedUntil.set(install.id, Date.now() + NEGATIVE_TTL_MS);
       throw err;
     })
     .finally(() => inflight.delete(install.id));

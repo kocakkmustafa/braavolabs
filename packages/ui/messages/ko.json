@@ -708,6 +708,7 @@
       "ended": "종료일:",
       "viaSource": "· {source} 경유",
       "planUnavailable": "지금은 플랜을 표시할 수 없습니다.",
+      "stripeBlocked": "구독 세부정보를 표시할 수 없습니다. 이 서버의 외부 연결 규칙이 Stripe 요청을 차단했습니다. 구독 자체는 변경되지 않았습니다.",
       "portalUnavailable": "지금은 결제 포털을 사용할 수 없습니다. 나중에 다시 시도해 주세요.",
       "manageBilling": "결제 관리",
       "meterRuns": "이번 달 실행 수",

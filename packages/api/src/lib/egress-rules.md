@@ -69,7 +69,9 @@ tenant-hosted Shopify, WordPress, Zendesk, WhatsApp) is refused until that
 tenant's owner approves it, because no server-owned rule names it. (One shared exception: the Google adapters' token
 refresh uses the same `oauth2.googleapis.com/token` as sign-in and is allowed;
 their data APIs need an approval.) Research page reads and the codeload URL
-outside a tenant's request stay refused.
+outside a tenant's request stay refused. An approval covers GET and POST only: the PUT, PATCH
+and DELETE calls of the Shopify, Sheets, Zendesk, Trello, Notion and Airtable adapters stay refused
+(nothing in the API uses them today).
 
 ## Approved by the tenant's owner
 

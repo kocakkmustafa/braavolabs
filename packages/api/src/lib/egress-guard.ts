@@ -71,9 +71,13 @@ async function sendApproved(request: Request): Promise<Response> {
     throw new EgressDeniedError();
   }
   const body = request.body === null ? undefined : new Uint8Array(await request.arrayBuffer());
+  // The global fetch adds these two while it sends; the pinned transport does not, and GitHub refuses a request without a User-Agent.
+  const headers = new Headers(request.headers);
+  if (!headers.has("user-agent")) headers.set("user-agent", "node");
+  if (!headers.has("accept")) headers.set("accept", "*/*");
   try {
     return await safeExternalFetch(request.url, {
-      method: request.method, headers: request.headers, signal: request.signal, ...(body ? { body } : {}),
+      method: request.method, headers, signal: request.signal, ...(body ? { body } : {}),
     }, { requireHttps: true, maxRedirects: 0, tenantEgress: { purpose: "integration" } });
   } catch (err) {
     if (isDeniedBeforeSend(err)) throw new EgressDeniedError();

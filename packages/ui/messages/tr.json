@@ -708,6 +708,7 @@
       "ended": "Sona erdi:",
       "viaSource": "· {source} üzerinden",
       "planUnavailable": "Planınız şu anda gösterilemiyor.",
+      "stripeBlocked": "Abonelik ayrıntıları gösterilemiyor: bu sunucunun giden bağlantı kuralları Stripe isteğini engelledi. Aboneliğinizde bir değişiklik olmadı.",
       "portalUnavailable": "Faturalandırma portalı şu anda kullanılamıyor. Lütfen daha sonra tekrar deneyin.",
       "manageBilling": "Faturalamayı Yönet",
       "meterRuns": "Bu Ayki Çalıştırmalar",

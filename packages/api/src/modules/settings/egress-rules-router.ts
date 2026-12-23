@@ -141,7 +141,8 @@ egressRulesRouter.get("/", requirePermission("egress:manage"), async (req, res, 
     ]);
     const seen = new Set<string>();
     const pending = configured.flatMap(c => {
-      const to = approvableDestination(c.url);
+      // A query or fragment is never part of an approval; the rest of the address decides.
+      const to = approvableDestination(c.url.replace(/[?#].*$/s, ""));
       const display = to ? `${to.origin}${to.pathPrefix}` : shown(c.url);
       const missing = c.methods.filter(m => !to || !(serviceEgressRuleFor(display, m) || rules.some(r =>
         r.purpose === c.purpose && r.origin === to.origin && underPathPrefix(to.pathPrefix, r.pathPrefix) && r.methods.includes(m))));

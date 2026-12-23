@@ -218,6 +218,8 @@ export async function executeMcpTool(
   } catch (err) {
     const msg = err instanceof OAuthRefreshError ? err.message : "OAuth token yenilenemedi";
     logger.info({ slug: connectorSlug }, "Connector OAuth refresh failed");
+    // Refused by the egress rules before anything was sent: the executor releases the reserved amount.
+    if (priced && isDeniedBeforeSend(err)) throw err;
     return refuse(msg);
   }
   if (pin) {
