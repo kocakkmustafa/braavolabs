@@ -1577,7 +1577,7 @@
         "saved": "Agente guardado.",
         "close": "Cerrar",
         "tooShort": "La descripción del agente debe tener al menos 10 caracteres: cuenta un poco más de lo que debe hacer.",
-        "maybeSaved": "Si se cortó la conexión, el agente puede haberse guardado ya: revisa la lista de agentes antes de reintentar."
+        "maybeSaved": "No llegó una respuesta clara, así que el agente puede estar ya guardado. Revisa primero la lista de agentes."
       }
     },
     "models": {
@@ -1827,7 +1827,7 @@
       "creating": "Creando…",
       "discard": "Descartar borrador",
       "created": "se creó.",
-      "maybeSaved": "Si se cortó la conexión, el agente puede estar ya guardado: revisa la lista antes de reintentar.",
+      "maybeSaved": "No llegó una respuesta clara, así que el agente puede estar ya guardado. Revisa primero la lista de agentes.",
       "listTitle": "Agentes",
       "listError": "No se pudo cargar la lista de agentes.",
       "empty": "Aún no hay agentes en este espacio de trabajo.",
@@ -2248,6 +2248,26 @@
       "invalidCredentials": "Correo electrónico o contraseña incorrectos.",
       "rateLimited": "Demasiados intentos. Vuelve a intentarlo más tarde.",
       "unavailable": "El inicio de sesión no está disponible temporalmente. Vuelve a intentarlo más tarde."
+    },
+    "adultsOnly": "Braavolabs es solo para personas de 18 años o más.",
+    "closed": {
+      "apple": "Tu conexión de «Iniciar sesión con Apple» no se ha eliminado automáticamente. Sigue las instrucciones de Apple para dejar de usar «Iniciar sesión con Apple» con Braavolabs. La eliminación de tu cuenta de Braavolabs ya se ha completado. Las suscripciones de la tienda deben cancelarse por separado.",
+      "appleLink": "Eliminar el acceso de Apple",
+      "title": "Cuenta cerrada",
+      "body": "Esta cuenta está cerrada porque Braavolabs es solo para personas de 18 años o más. Todavía puedes descargar tus datos y eliminar tu cuenta.",
+      "signInFirst": "Inicia sesión para descargar tus datos o eliminar tu cuenta.",
+      "download": "Descargar mis datos",
+      "downloading": "Preparando tus datos…",
+      "downloaded": "Tus datos se descargaron.",
+      "delete": "Eliminar mi cuenta",
+      "deleteConfirm": "¿Eliminar tu cuenta y tus datos para siempre? Esto no se puede deshacer.",
+      "deleteYes": "Sí, eliminar",
+      "cancel": "Cancelar",
+      "deleting": "Eliminando…",
+      "deleted": "Tu cuenta se eliminó.",
+      "failed": "No funcionó. Inténtalo de nuevo.",
+      "expired": "Se acabó el tiempo para este paso. Inicia sesión de nuevo para continuar.",
+      "back": "Volver a iniciar sesión"
     }
   },
   "footer": {

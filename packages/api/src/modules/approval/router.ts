@@ -12,7 +12,7 @@ import { LIST_TAKE, capRows } from "../../lib/list-cap";
 import { AppError } from "../../middleware/error";
 import { enqueueRun } from "../pipeline/runner";
 import { runControlAction } from "../external/control";
-import { boundTarget } from "../external/webhook";
+import { boundTarget, companyScope } from "../external/webhook";
 import { isExactActionApprovalEnabled } from "./exact-action";
 import { transitionRun, isJobStateDualWriteEnabled, currentJobState, type RunTransitionClient, type TransitionOutcome } from "../run/transition";
 import { decideResume, isTerminal, toLegacyStatus, type JobState } from "../run/job-state";
@@ -606,7 +606,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
       let attempted = false;
       try {
         const readConn = () => prisma.externalConnection.findFirst({
-          where: { id: connectionId, tenantId: req.auth!.tenantId, OR: [{ companyId: null }, { companyId: approval.run.pipeline.company.id }] },
+          where: { id: connectionId, tenantId: req.auth!.tenantId, OR: companyScope(approval.run.pipeline.company.id) },
         });
         let conn = await readConn();
         if (!conn) throw new Error("connection not found");
@@ -632,6 +632,10 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
         // at most once. RETRY always takes it: each retry starts a new execution.
         let acknowledge: (() => Promise<unknown>) | undefined;
         const beforeSend = async () => {
+          // AJS-12: the last look, after the credential and destination checks and before anything is sent or claimed:
+          // a connection disabled, edited or re-keyed since the read above (even back to the same values) sends nothing.
+          const latest = await readConn();
+          if (!latest || !boundTarget(latest, meta)) throw new Error("control target changed");
           if (process.env.RUN_TASK_EFFECTS === "true" || action === "RETRY") {
             const { claimControl } = await import("../../lib/task-effects");
             acknowledge = await claimControl(req.auth!.tenantId, approval.runId, { connectionId, action, targetId });

@@ -1577,7 +1577,7 @@
         "saved": "Agent gespeichert.",
         "close": "Schließen",
         "tooShort": "Die Agentenbeschreibung braucht mindestens 10 Zeichen: sag etwas mehr dazu, was er tun soll.",
-        "maybeSaved": "Wenn die Verbindung abbrach, ist der Agent eventuell schon gespeichert: prüfe die Agentenliste, bevor du es erneut versuchst."
+        "maybeSaved": "Es kam keine eindeutige Antwort, der Agent ist eventuell schon gespeichert. Prüfe zuerst die Agentenliste."
       }
     },
     "models": {
@@ -1827,7 +1827,7 @@
       "creating": "Wird erstellt…",
       "discard": "Entwurf verwerfen",
       "created": "wurde erstellt.",
-      "maybeSaved": "Falls die Verbindung abbrach, ist der Agent evtl. schon gespeichert: prüfe die Liste vor einem neuen Versuch.",
+      "maybeSaved": "Es kam keine eindeutige Antwort, der Agent ist eventuell schon gespeichert. Prüfe zuerst die Agentenliste.",
       "listTitle": "Agenten",
       "listError": "Die Agentenliste konnte nicht geladen werden.",
       "empty": "In diesem Arbeitsbereich gibt es noch keine Agenten.",
@@ -2248,6 +2248,26 @@
       "invalidCredentials": "E-Mail-Adresse oder Passwort ist falsch.",
       "rateLimited": "Zu viele Versuche. Bitte versuche es später erneut.",
       "unavailable": "Die Anmeldung ist vorübergehend nicht verfügbar. Bitte versuche es später erneut."
+    },
+    "adultsOnly": "Braavolabs ist nur für Personen ab 18 Jahren.",
+    "closed": {
+      "apple": "Ihre Verbindung für „Mit Apple anmelden“ wurde nicht automatisch entfernt. Folgen Sie Apples Anleitung, um „Mit Apple anmelden“ für Braavolabs nicht mehr zu verwenden. Die Löschung Ihres Braavolabs-Kontos ist bereits abgeschlossen. Store-Abonnements müssen separat gekündigt werden.",
+      "appleLink": "Apple-Zugriff entfernen",
+      "title": "Konto geschlossen",
+      "body": "Dieses Konto ist geschlossen, weil Braavolabs nur für Personen ab 18 Jahren ist. Du kannst deine Daten weiterhin herunterladen und dein Konto löschen.",
+      "signInFirst": "Melde dich an, um deine Daten herunterzuladen oder dein Konto zu löschen.",
+      "download": "Meine Daten herunterladen",
+      "downloading": "Deine Daten werden vorbereitet…",
+      "downloaded": "Deine Daten wurden heruntergeladen.",
+      "delete": "Mein Konto löschen",
+      "deleteConfirm": "Dein Konto und deine Daten endgültig löschen? Das kann nicht rückgängig gemacht werden.",
+      "deleteYes": "Ja, löschen",
+      "cancel": "Abbrechen",
+      "deleting": "Wird gelöscht…",
+      "deleted": "Dein Konto wurde gelöscht.",
+      "failed": "Das hat nicht geklappt. Bitte versuche es erneut.",
+      "expired": "Die Zeit für diesen Schritt ist abgelaufen. Melde dich erneut an, um fortzufahren.",
+      "back": "Zurück zur Anmeldung"
     }
   },
   "footer": {

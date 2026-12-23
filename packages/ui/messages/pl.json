@@ -1577,7 +1577,7 @@
         "saved": "Agent zapisany.",
         "close": "Zamknij",
         "tooShort": "Opis agenta musi mieć co najmniej 10 znaków: napisz nieco więcej o tym, co ma robić.",
-        "maybeSaved": "Jeśli połączenie zostało przerwane, agent mógł już zostać zapisany: sprawdź listę agentów przed ponowną próbą."
+        "maybeSaved": "Nie nadeszła jednoznaczna odpowiedź, więc agent mógł już zostać zapisany. Najpierw sprawdź listę agentów."
       }
     },
     "models": {
@@ -1827,7 +1827,7 @@
       "creating": "Tworzenie…",
       "discard": "Odrzuć szkic",
       "created": "został utworzony.",
-      "maybeSaved": "Jeśli połączenie zerwało się, agent mógł już zostać zapisany: sprawdź listę przed ponowną próbą.",
+      "maybeSaved": "Nie nadeszła jednoznaczna odpowiedź, więc agent mógł już zostać zapisany. Najpierw sprawdź listę agentów.",
       "listTitle": "Agenci",
       "listError": "Nie udało się wczytać listy agentów.",
       "empty": "W tej przestrzeni roboczej nie ma jeszcze agentów.",
@@ -2248,6 +2248,26 @@
       "invalidCredentials": "Nieprawidłowy adres e-mail lub hasło.",
       "rateLimited": "Zbyt wiele prób. Spróbuj ponownie później.",
       "unavailable": "Logowanie jest chwilowo niedostępne. Spróbuj ponownie później."
+    },
+    "adultsOnly": "Braavolabs jest tylko dla osób, które ukończyły 18 lat.",
+    "closed": {
+      "apple": "Połączenie Zaloguj się przez Apple nie zostało usunięte automatycznie. Postępuj zgodnie z instrukcjami Apple, aby przestać używać tej metody dla Braavolabs. Usunięcie konta Braavolabs zostało już zakończone. Subskrypcje sklepu trzeba anulować osobno.",
+      "appleLink": "Usuń dostęp Apple",
+      "title": "Konto zamknięte",
+      "body": "To konto jest zamknięte, ponieważ Braavolabs jest tylko dla osób, które ukończyły 18 lat. Nadal możesz pobrać swoje dane i usunąć konto.",
+      "signInFirst": "Zaloguj się, aby pobrać swoje dane lub usunąć konto.",
+      "download": "Pobierz moje dane",
+      "downloading": "Przygotowywanie danych…",
+      "downloaded": "Twoje dane zostały pobrane.",
+      "delete": "Usuń moje konto",
+      "deleteConfirm": "Usunąć na zawsze konto i dane? Tej operacji nie można cofnąć.",
+      "deleteYes": "Tak, usuń",
+      "cancel": "Anuluj",
+      "deleting": "Usuwanie…",
+      "deleted": "Twoje konto zostało usunięte.",
+      "failed": "Nie udało się. Spróbuj ponownie.",
+      "expired": "Czas na ten krok minął. Zaloguj się ponownie, aby kontynuować.",
+      "back": "Wróć do logowania"
     }
   },
   "footer": {

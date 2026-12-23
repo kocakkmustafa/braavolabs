@@ -262,7 +262,7 @@ describe("membership change census", () => {
       if (n) sites.set(relative(root, f), n);
     }
     expect([...sites.keys()].sort()).toEqual([
-      "modules/company/members.ts", "modules/company/router.ts", "modules/user/erasure-tombstones.ts", "modules/user/user.router.ts",
+      "modules/company/members.ts", "modules/company/router.ts", "modules/user/account-closure.ts", "modules/user/erasure-tombstones.ts", "modules/user/user.router.ts",
     ]);
     for (const [f, n] of sites) {
       if (outOfProcess.includes(f)) continue;

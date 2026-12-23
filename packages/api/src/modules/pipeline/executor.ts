@@ -1,3 +1,4 @@
+import { fenceForeignData, isMemberInput } from "./foreign-data";
 import { tenantKeyProviderAuthority } from "../../lib/provider-authority";
 import { createResumeGuard, ResumeClaimError } from "../agent/resume-claim";
 import { Prisma } from "@prisma/client";
@@ -772,7 +773,7 @@ export async function executeStep(
     }
 
     // Build the step-specific prompt
-    const stepPrompt = buildStepPrompt(stepDef, input, run.pipeline.company.name, memoryContext);
+    const stepPrompt = buildStepPrompt(stepDef, input, run.pipeline.company.name, memoryContext, isMemberInput(run, input));
 
     // D-005 (E5/T7): resolve THIS tenant's installed connector tools and splice
     // them REQUEST-SCOPED into the agent loop. They are never written to the
@@ -1255,11 +1256,13 @@ export async function executeStep(
  * Build a context-rich prompt for a pipeline step.
  * Includes shared memory context from previous agents.
  */
-function buildStepPrompt(
+export function buildStepPrompt(
   stepDef: StepDef,
   input: unknown,
   companyName: string,
   memoryContext: Record<string, unknown> = {},
+  /** AJS-12: the input is what the member who started the run wrote. */
+  memberInput = false,
 ): string {
   const parts = [
     `You are executing step "${stepDef.name}" for company "${companyName}".`,
@@ -1272,14 +1275,15 @@ function buildStepPrompt(
   ];
 
   if (input && typeof input === "object" && Object.keys(input as object).length > 0) {
-    parts.push("", "Input from previous step:", JSON.stringify(input, null, 2));
+    if (memberInput) parts.push("", "Input from previous step:", JSON.stringify(input, null, 2));
+    else parts.push("", fenceForeignData("Input from previous step", input));
   }
 
   // Inject shared memory from other agents in this run
   if (Object.keys(memoryContext).length > 0) {
     parts.push("", "=== Shared context from other agents in this pipeline run ===");
     for (const [key, value] of Object.entries(memoryContext)) {
-      parts.push(`\n[${key}]:`, typeof value === "string" ? value : JSON.stringify(value, null, 2));
+      parts.push(`\n[${key}]:`, fenceForeignData("Shared value", value));
     }
     parts.push("=== End of shared context ===");
   }

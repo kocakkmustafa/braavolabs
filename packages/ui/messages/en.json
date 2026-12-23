@@ -1577,7 +1577,7 @@
         "saved": "Agent saved.",
         "close": "Close",
         "tooShort": "Describe the agent in at least 10 characters: say a bit more about what it should do.",
-        "maybeSaved": "If the connection dropped, the agent may already be saved: check the agent list before retrying."
+        "maybeSaved": "No clear answer came back, so the agent may already be saved. Check the agent list first."
       }
     },
     "models": {
@@ -1827,7 +1827,7 @@
       "creating": "Creating…",
       "discard": "Discard draft",
       "created": "was created.",
-      "maybeSaved": "If the connection dropped, the agent may already be saved: check the list before retrying.",
+      "maybeSaved": "No clear answer came back, so the agent may already be saved. Check the agent list first.",
       "listTitle": "Agents",
       "listError": "The agent list could not be loaded.",
       "empty": "No agents in this workspace yet.",
@@ -2248,6 +2248,26 @@
       "invalidCredentials": "Invalid email or password.",
       "rateLimited": "Too many attempts. Please try again later.",
       "unavailable": "Sign-in is temporarily unavailable. Please try again later."
+    },
+    "adultsOnly": "Braavolabs is only for people aged 18 and over.",
+    "closed": {
+      "apple": "Your Sign in with Apple connection has not been removed automatically. Follow Apple’s instructions to stop using Sign in with Apple for Braavolabs. Your Braavolabs account deletion is already complete. Store subscriptions must be cancelled separately.",
+      "appleLink": "Remove Apple access",
+      "title": "Account closed",
+      "body": "This account is closed because Braavolabs is only for people aged 18 and over. You can still download your data and delete your account.",
+      "signInFirst": "Sign in to download your data or delete your account.",
+      "download": "Download my data",
+      "downloading": "Preparing your data…",
+      "downloaded": "Your data was downloaded.",
+      "delete": "Delete my account",
+      "deleteConfirm": "Delete your account and your data for good? This cannot be undone.",
+      "deleteYes": "Yes, delete",
+      "cancel": "Cancel",
+      "deleting": "Deleting…",
+      "deleted": "Your account was deleted.",
+      "failed": "That did not work. Please try again.",
+      "expired": "Your time for this step has run out. Sign in again to continue.",
+      "back": "Back to sign in"
     }
   },
   "footer": {

@@ -610,8 +610,8 @@ export default function ConnectionsPage() {
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="bv-glass bv-rise w-full max-w-[480px] overflow-hidden"
-            style={{ borderRadius: 20 }}
+            className="bv-glass bv-rise w-full max-w-[480px] overflow-y-auto"
+            style={{ borderRadius: 20, maxHeight: "100%" }}
           >
             {/* Modal header */}
             <div

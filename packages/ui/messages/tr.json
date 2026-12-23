@@ -1577,7 +1577,7 @@
         "saved": "Ajan kaydedildi.",
         "close": "Kapat",
         "tooShort": "Ajan tarifi en az 10 karakter olmalı: ne yapacağını biraz daha anlat.",
-        "maybeSaved": "Bağlantı koptuysa ajan zaten kaydedilmiş olabilir: yeniden denemeden önce ajan listesine bak."
+        "maybeSaved": "Net bir yanıt gelmedi, ajan zaten kaydedilmiş olabilir. Önce ajan listesine bak."
       }
     },
     "models": {
@@ -1827,7 +1827,7 @@
       "creating": "Oluşturuluyor…",
       "discard": "Taslaktan vazgeç",
       "created": "oluşturuldu.",
-      "maybeSaved": "Bağlantı koptuysa ajan zaten kaydedilmiş olabilir: yeniden denemeden önce listeye bak.",
+      "maybeSaved": "Net bir yanıt gelmedi, ajan zaten kaydedilmiş olabilir. Önce ajan listesine bak.",
       "listTitle": "Ajanlar",
       "listError": "Ajan listesi yüklenemedi.",
       "empty": "Bu çalışma alanında henüz ajan yok.",
@@ -2248,6 +2248,26 @@
       "invalidCredentials": "E-posta veya şifre hatalı.",
       "rateLimited": "Çok fazla deneme yapıldı. Lütfen daha sonra tekrar dene.",
       "unavailable": "Giriş geçici olarak kullanılamıyor. Lütfen daha sonra tekrar dene."
+    },
+    "adultsOnly": "Braavolabs yalnızca 18 yaş ve üzeri kişiler içindir.",
+    "closed": {
+      "apple": "Apple ile Giriş bağlantınız otomatik olarak kaldırılmadı. Braavolabs için Apple ile Giriş kullanımını durdurmak üzere Apple’ın yönergelerini izleyin. Braavolabs hesabınızın silinmesi tamamlandı. Mağaza abonelikleri ayrıca iptal edilmelidir.",
+      "appleLink": "Apple erişimini kaldırın",
+      "title": "Hesap kapatıldı",
+      "body": "Braavolabs yalnızca 18 yaş ve üzeri kişiler için olduğundan bu hesap kapatıldı. Verilerini indirebilir ve hesabını silebilirsin.",
+      "signInFirst": "Verilerini indirmek ya da hesabını silmek için giriş yap.",
+      "download": "Verilerimi indir",
+      "downloading": "Verilerin hazırlanıyor…",
+      "downloaded": "Verilerin indirildi.",
+      "delete": "Hesabımı sil",
+      "deleteConfirm": "Hesabın ve verilerin kalıcı olarak silinsin mi? Bu işlem geri alınamaz.",
+      "deleteYes": "Evet, sil",
+      "cancel": "Vazgeç",
+      "deleting": "Siliniyor…",
+      "deleted": "Hesabın silindi.",
+      "failed": "Bu işlem olmadı. Lütfen tekrar dene.",
+      "expired": "Bu adım için süren doldu. Devam etmek için yeniden giriş yap.",
+      "back": "Girişe dön"
     }
   },
   "footer": {

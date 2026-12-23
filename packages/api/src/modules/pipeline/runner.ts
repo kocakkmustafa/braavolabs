@@ -303,6 +303,7 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
       tenantId,
       pipeline: run.pipeline,
       input: run.input,
+      origin: { trigger: run.trigger, ownerUserId: run.ownerUserId, idempotencyKey: run.idempotencyKey },
       jobId: job.id,
       deferBusy: () => deferBusyManager(job, token),
       ownerFinished: async (id) => {

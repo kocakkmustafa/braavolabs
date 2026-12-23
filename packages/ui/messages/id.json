@@ -1577,7 +1577,7 @@
         "saved": "Agen tersimpan.",
         "close": "Tutup",
         "tooShort": "Deskripsi agen minimal 10 karakter: jelaskan sedikit lebih banyak apa yang harus dilakukannya.",
-        "maybeSaved": "Jika koneksi terputus, agen mungkin sudah tersimpan: periksa daftar agen sebelum mencoba lagi."
+        "maybeSaved": "Tidak ada jawaban yang jelas, jadi agen mungkin sudah tersimpan. Periksa daftar agen terlebih dahulu."
       }
     },
     "models": {
@@ -1827,7 +1827,7 @@
       "creating": "Membuat…",
       "discard": "Buang draf",
       "created": "telah dibuat.",
-      "maybeSaved": "Jika koneksi terputus, agen mungkin sudah tersimpan: periksa daftar sebelum mencoba lagi.",
+      "maybeSaved": "Tidak ada jawaban yang jelas, jadi agen mungkin sudah tersimpan. Periksa daftar agen terlebih dahulu.",
       "listTitle": "Agen",
       "listError": "Daftar agen tidak dapat dimuat.",
       "empty": "Belum ada agen di ruang kerja ini.",
@@ -2248,6 +2248,26 @@
       "invalidCredentials": "Email atau kata sandi tidak valid.",
       "rateLimited": "Terlalu banyak percobaan. Coba lagi nanti.",
       "unavailable": "Layanan masuk untuk sementara tidak tersedia. Coba lagi nanti."
+    },
+    "adultsOnly": "Braavolabs hanya untuk orang berusia 18 tahun ke atas.",
+    "closed": {
+      "apple": "Koneksi Masuk dengan Apple Anda belum dihapus secara otomatis. Ikuti petunjuk Apple untuk berhenti menggunakan Masuk dengan Apple untuk Braavolabs. Penghapusan akun Braavolabs Anda sudah selesai. Langganan toko harus dibatalkan secara terpisah.",
+      "appleLink": "Hapus akses Apple",
+      "title": "Akun ditutup",
+      "body": "Akun ini ditutup karena Braavolabs hanya untuk orang berusia 18 tahun ke atas. Kamu masih dapat mengunduh datamu dan menghapus akunmu.",
+      "signInFirst": "Masuk untuk mengunduh datamu atau menghapus akunmu.",
+      "download": "Unduh data saya",
+      "downloading": "Menyiapkan datamu…",
+      "downloaded": "Datamu sudah diunduh.",
+      "delete": "Hapus akun saya",
+      "deleteConfirm": "Hapus akun dan datamu untuk selamanya? Tindakan ini tidak dapat dibatalkan.",
+      "deleteYes": "Ya, hapus",
+      "cancel": "Batal",
+      "deleting": "Menghapus…",
+      "deleted": "Akunmu sudah dihapus.",
+      "failed": "Tidak berhasil. Silakan coba lagi.",
+      "expired": "Waktu untuk langkah ini sudah habis. Masuk lagi untuk melanjutkan.",
+      "back": "Kembali ke halaman masuk"
     }
   },
   "footer": {

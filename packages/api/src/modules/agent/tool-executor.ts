@@ -8,7 +8,7 @@ import { effectiveAutonomy } from "../company/team-defaults";
 
 import { pinN8n } from "../external/n8n-approval";
 import { retryStopEnabled } from "../external/adapters/types";
-import { allowedTarget, controlBinding, controlInput, usesWebhook } from "../external/webhook";
+import { allowedTarget, companyScope, controlBinding, controlInput, usesWebhook } from "../external/webhook";
 import { prisma, tenantTx } from "../../lib/db";
 import { runWithTenant } from "../../lib/tenant-context";
 import { mcpRestriction, type McpRestrictions } from "./tool-policy-config";
@@ -257,6 +257,15 @@ export async function enforceTenantScopedSecondaryIds(
 export function withActingTenant(input: unknown, tenantId: string): Record<string, unknown> {
   const obj = input && typeof input === "object" && !Array.isArray(input) ? (input as Record<string, unknown>) : {};
   return { ...obj, tenantId };
+}
+
+/**
+ * The acting tenant and, for the webhook target list, the acting company (AJS-12: it names only what that company may
+ * use). The model's own values are never read; without a company only tenant-wide targets are listed.
+ */
+export function withActingScope(toolName: string, input: unknown, tenantId: string, companyId?: string | null): Record<string, unknown> {
+  const scoped = withActingTenant(input, tenantId);
+  return toolName === "list_webhook_targets" ? { ...scoped, companyId: companyId ?? null } : scoped;
 }
 
 function isTenantRowIdKey(key: string): boolean {
@@ -798,7 +807,7 @@ export async function executeTool(
     // agent prompt-injection can mutate a victim tenant's CRM/draft/seq.
     // Fails closed on unrecognised `*Id` fields (FINDINGS H2).
     await enforceTenantScopedSecondaryIds(scopedInput, context.tenantId, toolName);
-    if (!dynamicTool && tool.meta?.injectTenantId) scopedInput = withActingTenant(scopedInput, context.tenantId);
+    if (!dynamicTool && tool.meta?.injectTenantId) scopedInput = withActingScope(toolName, scopedInput, context.tenantId, context.companyId);
   } catch (err) {
     const error = err instanceof Error ? err.message : String(err);
     logger.warn({ toolName, tenantId: context.tenantId, error: tool.meta?.externalControl ? "Invalid control input" : error }, "Tool tenant isolation blocked");
@@ -933,9 +942,8 @@ export async function executeTool(
     // opens an approval for another company's automation.
     const conn = await prisma.externalConnection.findFirst({
       // Without an acting company only tenant-wide connections qualify (Prisma drops an undefined filter).
-      where: { id: connectionId, tenantId: context.tenantId,
-        OR: context.companyId ? [{ companyId: null }, { companyId: context.companyId }] : [{ companyId: null }] },
-      select: { id: true, tenantId: true, platform: true, label: true, enabled: true, encryptedCredentials: true, companyId: true, updatedAt: true, baseUrl: true },
+      where: { id: connectionId, tenantId: context.tenantId, OR: companyScope(context.companyId) },
+      select: { id: true, tenantId: true, platform: true, label: true, enabled: true, encryptedCredentials: true, companyId: true, updatedAt: true, baseUrl: true, configVersion: true },
     });
     if (!conn) {
       return {

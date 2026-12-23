@@ -1,4 +1,5 @@
 import { runWithTenant } from "../../lib/tenant-context";
+import { isAccountClosed } from "../../lib/account-closure";
 import { memberCompany } from "../../lib/company-scope";
 import { randomUUID } from "node:crypto";
 import { controlState, transact, type Registry } from "./registry";
@@ -305,7 +306,10 @@ collaborationRouter.get("/rooms/:roomId/events", route(async (req, res) => {
     try {
       if (!r) throw new Error("Stream unavailable");
       // Polling runs outside the HTTP tenant context.
-      await runWithTenant(tenantId, () => authorizeRoom({ tenantId, userId }, roomId));
+      await runWithTenant(tenantId, async () => {
+        await authorizeRoom({ tenantId, userId }, roomId);
+        if (await isAccountClosed(tenantId, userId)) throw new Error("Account closed");
+      });
       if (released) return;
       const state = r.state;
       const count = state.sequence - cursor;

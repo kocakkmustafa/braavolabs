@@ -1,5 +1,11 @@
 [
   {
+    "file": "packages/api/src/modules/jobs/goal-budget-check.ts",
+    "kind": "queryRaw",
+    "count": 3,
+    "reason": "EK2-02 the three prefix reads of one daemon's usage reports and their audit rows, as a byte range (~>=~ / ~<~) that the text_pattern_ops prefix indexes serve under RLS; Prisma cannot write these operators. Caller's tenantTx (app.tenant_id bound) only; every query also filters tenant_id. Bound values only."
+  },
+  {
     "file": "packages/api/src/modules/spend-cap/alert-delivery.ts",
     "kind": "queryRaw",
     "count": 2,
@@ -478,6 +484,12 @@
     "kind": "queryRaw",
     "count": 1,
     "reason": "Serialize pairing password verification and revocation with FOR UPDATE in a restricted authority transaction. Both tenant and user are bound in SQL after account resolution."
+  },
+  {
+    "file": "packages/api/src/modules/user/account-closure.ts",
+    "kind": "queryRaw",
+    "count": 4,
+    "reason": "Row locks (`FOR UPDATE`) on the tenant and the person inside tenantTx, as DELETE /users/me takes them: closing, reopening, deletion and hand-over run one after another. Bound tenant and user only."
   },
   {
     "file": "packages/api/src/modules/user/owner-transfer.ts",

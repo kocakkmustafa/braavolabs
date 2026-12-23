@@ -1577,7 +1577,7 @@
         "saved": "Agent enregistré.",
         "close": "Fermer",
         "tooShort": "La description de l'agent doit faire au moins 10 caractères : précise un peu ce qu'il doit faire.",
-        "maybeSaved": "Si la connexion a coupé, l'agent est peut-être déjà enregistré : vérifie la liste des agents avant de réessayer."
+        "maybeSaved": "Aucune réponse claire n'est arrivée, l'agent est peut-être déjà enregistré. Vérifie d'abord la liste des agents."
       }
     },
     "models": {
@@ -1827,7 +1827,7 @@
       "creating": "Création…",
       "discard": "Abandonner le brouillon",
       "created": "a été créé.",
-      "maybeSaved": "Si la connexion a coupé, l'agent est peut-être déjà enregistré : vérifie la liste avant de réessayer.",
+      "maybeSaved": "Aucune réponse claire n'est arrivée, l'agent est peut-être déjà enregistré. Vérifie d'abord la liste des agents.",
       "listTitle": "Agents",
       "listError": "Impossible de charger la liste des agents.",
       "empty": "Aucun agent dans cet espace de travail pour l'instant.",
@@ -2248,6 +2248,26 @@
       "invalidCredentials": "Adresse e-mail ou mot de passe incorrect.",
       "rateLimited": "Trop de tentatives. Veuillez réessayer plus tard.",
       "unavailable": "La connexion est temporairement indisponible. Veuillez réessayer plus tard."
+    },
+    "adultsOnly": "Braavolabs est réservé aux personnes de 18 ans et plus.",
+    "closed": {
+      "apple": "Votre connexion « Se connecter avec Apple » n’a pas été supprimée automatiquement. Suivez les instructions d’Apple pour ne plus utiliser « Se connecter avec Apple » pour Braavolabs. La suppression de votre compte Braavolabs est déjà terminée. Les abonnements de boutique doivent être résiliés séparément.",
+      "appleLink": "Retirer l’accès Apple",
+      "title": "Compte fermé",
+      "body": "Ce compte est fermé, car Braavolabs est réservé aux personnes de 18 ans et plus. Vous pouvez toujours télécharger vos données et supprimer votre compte.",
+      "signInFirst": "Connectez-vous pour télécharger vos données ou supprimer votre compte.",
+      "download": "Télécharger mes données",
+      "downloading": "Préparation de vos données…",
+      "downloaded": "Vos données ont été téléchargées.",
+      "delete": "Supprimer mon compte",
+      "deleteConfirm": "Supprimer définitivement votre compte et vos données ? Cette action est irréversible.",
+      "deleteYes": "Oui, supprimer",
+      "cancel": "Annuler",
+      "deleting": "Suppression…",
+      "deleted": "Votre compte a été supprimé.",
+      "failed": "Cela n’a pas fonctionné. Veuillez réessayer.",
+      "expired": "Le temps prévu pour cette étape est écoulé. Reconnectez-vous pour continuer.",
+      "back": "Retour à la connexion"
     }
   },
   "footer": {

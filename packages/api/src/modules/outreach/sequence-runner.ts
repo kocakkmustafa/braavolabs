@@ -8,6 +8,7 @@
 
 import { Queue, Worker, type Job } from "bullmq";
 import { prisma } from "../../lib/db";
+import { closureOfWork } from "../../lib/account-closure";
 import { logger } from "../../lib/logger";
 import { runWithoutTenant } from "../../lib/tenant-context";
 import { registerWorker } from "../../lib/queue";
@@ -98,6 +99,16 @@ export async function processSequenceStep(job: Job<SequenceJobData>): Promise<vo
 
   if (enrollment.status !== "ACTIVE") {
     logger.info({ enrollmentId, status: enrollment.status }, "Enrollment not active — skipping");
+    return;
+  }
+
+  // Nobody in the workspace has an open account any more: nothing goes out in its name.
+  if (await closureOfWork(enrollment.sequence.company.tenantId)) {
+    await prisma.outreachEnrollment.updateMany({
+      where: { id: enrollmentId, status: "ACTIVE", sequence: { company: { tenantId: enrollment.sequence.company.tenantId } } },
+      data: { status: "PAUSED" },
+    });
+    logger.warn({ enrollmentId }, "Outreach sequence paused — account closed");
     return;
   }
 
