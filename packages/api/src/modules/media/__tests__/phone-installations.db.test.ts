@@ -396,7 +396,8 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("EK1-06 the lasting k
       { kind: "phone", credentialId: mine.installationId, keyId: mine.keyId }));
     expect(await key()).toBe(mine.key.publicKey);
     await db.user.update({ where: { id: me.id }, data: { role: "MEMBER" } });
-    expect([await key(), await chat(me, mine)]).toEqual([null, 403]);
+    // Without the role nobody is asked for a proof on these routes, and this key proves nothing.
+    expect([await key(), await chat(me, mine)]).toEqual([null, 200]);
     await db.user.update({ where: { id: me.id }, data: { role: "OWNER", emailVerifiedAt: null } });
     expect([await key(), await chat(me, mine)]).toEqual([null, 403]);
   });
