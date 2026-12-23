@@ -1,6 +1,6 @@
 import type { Prisma } from "@prisma/client";
 import { SPEND_ACTION, sumRecordedSpend } from "../approval/paid-spend";
-import { readRunCoverage, readRunEntries, NO_PRICE, type Held, type RunCoverage } from "./receipt-coverage";
+import { readRunCoverage, readRunEntries, OWN_ENDPOINT_ACTION, UNPRICED_ACTION, type Held, type RunCoverage } from "./receipt-coverage";
 import { compareUnits, readMatchInput, matchReceipts, toMicros, type Charge, type RunMatch, type Step } from "./receipt-match";
 
 // GOZ-04 (BRA-394) / MAL-03 (BRA-392): why a finished run's recorded cost is not
@@ -81,9 +81,12 @@ export function explainReceipts(
   const toolRows = new Map<string | null, Entry[]>();
   const toolStep = new Map<string, string | null>();
   const unpriced = new Map<string | null, { calls: number; unseen: boolean; models: Set<string> }>();
+  let unseen = false; // a call that left no cost anywhere: nothing says what it cost
   for (const e of record.entries) {
     if (e.action === SPEND_ACTION.reserve) toolStep.set(e.id, stepOf(e.details));
-    if (!NO_PRICE.has(e.action)) continue; // own endpoints too: their row has no tokens, so the cause stays unknown
+    // The tenant's own endpoint always records cost 0, so it can never stand behind a gap.
+    if (e.action === OWN_ENDPOINT_ACTION) unseen = true;
+    if (e.action !== UNPRICED_ACTION) continue;
     const at = stepOf(e.details);
     const found = unpriced.get(at) ?? { calls: 0, unseen: false, models: new Set<string>() };
     const model = (e.details as { model?: unknown } | null)?.model;
@@ -134,7 +137,6 @@ export function explainReceipts(
   let doubt = 0n; // cost on no model that can be a short model's own lost row
   let lostOnStep = 0n; // the same lost step write, once as the step's gap
   let lostOnRun = 0n; // and once as run cost on no step
-  let unseen = false; // an unpriced call left no cost anywhere: nothing says what it cost
   let manager: RunCauses["manager"] = null;
   const explain = (gap: bigint) => { if (unexplained !== null) unexplained += gap; };
 

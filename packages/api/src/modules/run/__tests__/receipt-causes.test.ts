@@ -27,11 +27,18 @@ function explain(o: { charges?: ModelCharge[]; steps: Step[]; cost: string; mode
 }
 
 describe("run receipt causes", () => {
-  it("reads a call on the tenant's own endpoint like a call without a price that left no tokens", () => {
-    const told = (action: string | null) => explain({ steps: [step("s", "a", "0.5")], cost: "0.5", models: [row("s", "own", "0.5")],
-      entries: action ? [{ id: "x", action, details: { runStepId: "s", provider: "CUSTOM", model: "own" } }] : [] }).result;
-    expect(told(OWN_ENDPOINT_ACTION)).toEqual(told(UNPRICED_ACTION));
-    expect(told(OWN_ENDPOINT_ACTION)).not.toEqual(told(null));
+  it("never lets a call on the tenant's own endpoint, which records no cost, explain or hide a gap", () => {
+    const own = (stepId?: string): Entry => ({ id: `e${n++}`, action: OWN_ENDPOINT_ACTION, details: { provider: "CUSTOM", model: "own", ...(stepId ? { runStepId: stepId } : {}) } });
+    for (const at of ["s1", undefined]) {
+      // Nothing else to explain: what the call cost the tenant is not known.
+      expect(explain({ steps: [step("s1", "a", "0")], cost: "0", entries: [own(at)] }).result!.causes)
+        .toMatchObject({ status: "unknown", unexplainedMicroUsd: null, modelStatus: "unknown" });
+      // A gap in another step, or on a model of the same name, stays a gap.
+      const { result } = explain({ steps: [step("s1", "a", "0"), step("s2", "a", "0.0005")], cost: "0.0005", models: [row("s2", "m1", "0.0005")], entries: [own(at)] });
+      expect(result).toMatchObject({ outside: 500n, causes: { status: "unexplained", unexplainedMicroUsd: "500" } });
+      expect(explain({ steps: [step("s1", "a", "0.0005")], cost: "0.0005", models: [row("s1", "own", "0.0005")], entries: [own(at)] }).result!.causes)
+        .toMatchObject({ status: "unexplained", unexplainedMicroUsd: "500" });
+    }
   });
 
   it("explains nothing when every model of every step equals its receipts", () => {

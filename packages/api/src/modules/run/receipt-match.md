@@ -56,6 +56,8 @@ or `differs`) and its ledger rows could be read. It answers two questions.
 
 **Is the gap a recording error?** A paid tool (`tool.spend`) and a call without
 a known price (`model.cost.unknown`) have their own ledger row with their step.
+A call on the tenant's own endpoint (`model.endpoint.call`) always records cost
+0: it explains no gap, but a run with one is never `none` or `expected`.
 
 | Field | Meaning |
 |---|---|
