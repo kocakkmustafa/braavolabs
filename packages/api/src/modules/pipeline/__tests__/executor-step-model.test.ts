@@ -262,8 +262,9 @@ describe("executor → foreign text reaches the model as marked data (AJS-12)", 
     ["the output of an earlier step in a member's run", memberRun, { content: evil }],
     ["a webhook run", { ...memberRun, trigger: "webhook:lead", ownerUserId: null }, goal],
     ["a Telegram run", { ...memberRun, idempotencyKey: "telegram:abc" }, goal],
+    ["a shared draft a member starts", { ...memberRun, idempotencyKey: "foreign-input:abc" }, goal],
     ["a run without a stored owner", { ...memberRun, ownerUserId: null }, goal],
-    ["an unknown origin", { ...memberRun, trigger: "shared-draft" }, goal],
+    ["an unknown origin", { ...memberRun, trigger: "new-door" }, goal],
   ])("%s is fenced", async (_name, run, input) => {
     runFindUnique.mockResolvedValue(run);
     runAgentLoopMock.mockResolvedValue(loopResult({}));

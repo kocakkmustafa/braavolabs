@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 
 /**
@@ -12,15 +12,26 @@ export interface RunOrigin {
   idempotencyKey?: string | null;
 }
 
+/** Keys only the server gives a run whose text came from outside; a client that sends one itself only gets more fencing. */
+const FOREIGN_KEYS = ["telegram:", "foreign-input:"];
+
 /**
- * AJS-12: true only for a run a signed-in member started: `trigger` and `ownerUserId` are written by the server
- * (pipeline/router.ts, jobs/start.ts). A Telegram message starts through the same door under a "telegram:" key
- * (telegram/jobs.ts), so that key makes the text foreign; a client that sends such a key itself only gets more fencing.
- * Everything else (webhook, schedule, an old row without an owner, a way to start added later) is foreign. A start from
- * a shared draft does not exist yet: it must store its own trigger, never "manual".
+ * What the run stores when a member starts it with text the app marks as foreign: the phone sends a shared draft as
+ * `{ source, untrustedGoal }` (mobile lib/draftAuthority.ts). The mark can only add the fence, never take it away.
+ */
+export function foreignStart(input: unknown): { idempotencyKey?: string } {
+  const marked = typeof input === "object" && input !== null && Object.hasOwn(input, "untrustedGoal");
+  return marked ? { idempotencyKey: `foreign-input:${randomUUID()}` } : {};
+}
+
+/**
+ * AJS-12: true only for a run a signed-in member started with an own text: `trigger` and `ownerUserId` are written by the
+ * server (pipeline/router.ts, jobs/start.ts). A shared draft and a Telegram message (telegram/jobs.ts) start through the
+ * same doors and are told apart by the stored key. Everything else (webhook, schedule, an old row without an owner, a way
+ * to start added later) is foreign.
  */
 export function startedByMember(run: RunOrigin | null | undefined): boolean {
-  return run?.trigger === "manual" && !!run.ownerUserId && !run.idempotencyKey?.startsWith("telegram:");
+  return run?.trigger === "manual" && !!run.ownerUserId && !FOREIGN_KEYS.some((key) => run.idempotencyKey?.startsWith(key));
 }
 
 /** True when `input` is the text the member started this run with, not the output of an earlier step. */

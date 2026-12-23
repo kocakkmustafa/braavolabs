@@ -137,9 +137,10 @@ describe("AJS-12: the stored origin decides what the manager and the worker read
   it.each([
     ["a webhook", { trigger: "webhook:lead", ownerUserId: null, idempotencyKey: null }],
     ["a Telegram message", { trigger: "manual", ownerUserId: "u1", idempotencyKey: "telegram:abc" }],
+    ["a shared draft a member starts", { trigger: "manual", ownerUserId: "u1", idempotencyKey: "foreign-input:abc" }],
     ["a schedule", { trigger: "scheduled", ownerUserId: null, idempotencyKey: null }],
     ["a manual run without a stored owner", { trigger: "manual", ownerUserId: null, idempotencyKey: null }],
-    ["a way to start this code does not know (a shared draft)", { trigger: "shared-draft", ownerUserId: "u1", idempotencyKey: null }],
+    ["a way to start this code does not know", { trigger: "new-door", ownerUserId: "u1", idempotencyKey: null }],
     ["no origin", undefined],
   ])("%s: fenced for the manager and the worker, the row keeps the task", async (_name, origin) => {
     const got = await messages(origin);
