@@ -471,9 +471,14 @@ relayRouter.post("/sessions/:id/commands", async (req, res, next) => {
     if (record.sealed && !SEALED_PLAINTEXT_COMMANDS.includes(parsed.type)) throw new AppError(409, "Sealed session: send this content sealed");
     if (commandId) {
       const claim = await claimCommand(record, commandId, parsed);
-      if (claim !== "new") return answerClaimed(res, claim, commandId);
+      // An unsettled claim never holds a Stop back: repeating one is harmless, losing one is not.
+      if (claim !== "new" && !(claim === "unconfirmed" && parsed.type === "kill")) return answerClaimed(res, claim, commandId);
     }
     const delivered = await publishControlCommand(record, parsed);
+    // The same Stop, sent twice at once: the other request delivered it and ended the session.
+    if (!delivered && commandId && parsed.type === "kill" && await findCommandClaim(record, commandId, parsed) === "duplicate") {
+      return answerClaimed(res, "duplicate", commandId);
+    }
     if (commandId) await settleCommandClaim(record, commandId, parsed, delivered);
     if (!delivered) {
       throw new AppError(503, "Command delivery could not be confirmed. Check the session before retrying.");

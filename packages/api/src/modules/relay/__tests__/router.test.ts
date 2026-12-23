@@ -206,6 +206,7 @@ vi.mock("../../../lib/redis", async () => {
   };
 });
 
+import { createHash } from "node:crypto";
 import { relayRouter, relayState } from "../router";
 import { registerSession as coreRegisterSession, authorizeCommand, DEFAULT_MAX_SESSIONS_PER_TENANT } from "../relay.core";
 import { __relayTestControls, redis } from "../../../lib/redis";
@@ -1282,6 +1283,64 @@ describe("relay commands v2 (RELAY_COMMAND_RECEIPTS)", () => {
     resume();
     expect((await first).res.body).toEqual({ success: true, commandId, duplicate: false });
     expect(await s.published()).toHaveLength(1);
+  });
+
+  const claimKey = (tenantId: string, id: string) => `relay:sess:cmds:id:${tenantId}:${id}:${commandId}`;
+  const killHash = createHash("sha256").update(JSON.stringify(["kill"])).digest("hex");
+
+  it("publishes a Stop again when its claim was left pending by a request that never finished", async () => {
+    const s = await session("v2-stop-pending");
+    await redis.set(claimKey("v2-stop-pending", s.id), `pending:${killHash}`, "EX", 3600);
+    expect((await s.send({ type: "kill", commandId })).res.body).toEqual({ success: true, commandId, duplicate: false });
+    expect(await s.published()).toMatchObject([{ type: "kill", commandId }]);
+    expect(await redis.get(claimKey("v2-stop-pending", s.id))).toBe(`done:${killHash}`);
+  });
+
+  it("publishes a Stop although the claim store is unavailable", async () => {
+    const s = await session("v2-stop-noclaim");
+    __relayTestControls.setRegistryFailure(true);
+    expect((await s.send({ type: "kill", commandId })).res.body).toEqual({ success: true, commandId, duplicate: false });
+    __relayTestControls.setRegistryFailure(false);
+    expect(await s.published()).toHaveLength(1);
+  });
+
+  it("does not hold a repeated Stop back behind one that is still publishing, and answers both", async () => {
+    const s = await session("v2-stop-race");
+    const resume = __relayTestControls.pauseNextExec();
+    const first = s.send({ type: "kill", commandId });
+    await new Promise(resolve => setTimeout(resolve, 10));
+    expect((await s.send({ type: "kill", commandId })).res.body).toEqual({ success: true, commandId, duplicate: false });
+    resume();
+    expect((await first).res.body).toEqual({ success: true, commandId, duplicate: true });
+    expect(await s.published()).toHaveLength(1);
+    expect(await redis.get(claimKey("v2-stop-race", s.id))).toBe(`done:${killHash}`);
+  });
+
+  it("still answers 503 for a Stop whose publish fails, and a retry is delivered", async () => {
+    const s = await session("v2-stop-fail");
+    __relayTestControls.setForceExecError(true);
+    expect((await s.send({ type: "kill", commandId })).nextErr?.statusCode).toBe(503);
+    __relayTestControls.setForceExecError(false);
+    expect((await s.send({ type: "kill", commandId })).res.body).toEqual({ success: true, commandId, duplicate: false });
+  });
+
+  it("frees a steer claim left pending after a short time, not after the buffer lifetime", async () => {
+    const s = await session("v2-steer-pending");
+    const body = { type: "steer", message: "go", commandId };
+    const resume = __relayTestControls.pauseNextExec();
+    const lost = s.send(body);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    try {
+      expect(__relayTestControls.ttl(claimKey("v2-steer-pending", s.id))).toBe(30);
+      expect((await s.send(body)).nextErr?.statusCode).toBe(503);
+      __relayTestControls.setClock(31);
+      expect((await s.send(body)).res.body).toEqual({ success: true, commandId, duplicate: false });
+      expect(__relayTestControls.ttl(claimKey("v2-steer-pending", s.id))).toBe(31 + 3600);
+    } finally {
+      __relayTestControls.setClock(0);
+      resume();
+      await lost;
+    }
   });
 
   it("repeats the answer for a retried Stop although the first one ended the session", async () => {

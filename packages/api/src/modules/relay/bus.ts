@@ -208,8 +208,10 @@ export async function publishControlCommand(session: SessionRecord, cmd: Control
 }
 
 // ─── Relay commands v2: one server receipt per commandId ───────────────
-// The claim holds a hash of the command, never its text, for as long as the
-// command buffer lives: "pending:<hash>" while publishing, then "done:<hash>".
+// The claim holds a hash of the command, never its text: "pending:<hash>" while
+// publishing, then "done:<hash>" for as long as the command buffer lives. A
+// pending claim is short: an API that died while publishing never settles it.
+const PENDING_CLAIM_SECONDS = 30;
 const CLAIM_KEY = (tenantId: string, sessionId: string, commandId: string) =>
   `relay:sess:cmds:id:${ns(tenantId, sessionId)}:${commandId}`;
 
@@ -225,13 +227,13 @@ async function readClaim(key: string, hash: string): Promise<CommandClaim> {
   return stored && !stored.endsWith(`:${hash}`) ? "conflict" : "unconfirmed";
 }
 
-/** Claim a commandId before publishing. A Redis failure is "unconfirmed": nothing may be published. */
+/** Claim a commandId before publishing. A Redis failure is "unconfirmed": only a Stop may still be published. */
 export async function claimCommand(session: SessionRecord, commandId: string, cmd: ControlCommand): Promise<CommandClaim> {
   const { tenantId, sessionId } = session;
   const key = CLAIM_KEY(tenantId, sessionId, commandId);
   const hash = commandHash(cmd);
   try {
-    if (await redis.set(key, `pending:${hash}`, "EX", TTL_SECONDS, "NX")) return "new";
+    if (await redis.set(key, `pending:${hash}`, "EX", PENDING_CLAIM_SECONDS, "NX")) return "new";
     return await readClaim(key, hash);
   } catch (err) {
     logger.warn({ sessionId, tenantId, err }, "Relay command claim failed");

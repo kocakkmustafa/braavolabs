@@ -6,7 +6,7 @@ Switches (only the exact value turns on): platform `RELAY_COMMAND_RECEIPTS=true`
 
 ## Ids
 
-- `commandId`: made by the phone, `^[A-Za-z0-9_-]{8,64}$`, one per user action. A retry of the same action reuses it.
+- `commandId`: made by the phone, `^[A-Za-z0-9_-]{8,64}$`, one per user action. Only an immediate retry of a steer whose send failed reuses it; every Stop tap gets a new one.
 - `turnId`: made by the computer, `^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`.
 
 ## Command (`POST /relay/sessions/:id/commands`, plaintext only)
@@ -17,8 +17,9 @@ Switches (only the exact value turns on): platform `RELAY_COMMAND_RECEIPTS=true`
   - Same `commandId`, same content: `202` with `duplicate:true`; nothing is published again.
   - Same `commandId`, other content: `409`.
   - A failed publish releases the claim; the answer stays `503`.
-  - A second request while the first is still publishing: `503`.
-  - The claim lives in Redis per tenant + session + commandId for the lifetime of the command buffer and holds a hash of the command, never its text.
+  - A second steer request while the first is still publishing: `503`. An unfinished claim expires after 30 seconds.
+  - A `kill` is never held back by an unfinished or unreadable claim: it is published again (repeating a Stop is harmless).
+  - The confirmed claim lives in Redis per tenant + session + commandId for the lifetime of the command buffer and holds a hash of the command, never its text.
   - Malformed `turnId` or `commandId`: `400`.
 - Without `commandId`: as before (a `turnId` is still passed to the host).
 - Sealed sessions are unchanged.
@@ -42,5 +43,9 @@ With the switch off the platform refuses both types like any unknown type (`400`
 ## Phone (companion screen of a `cli` session)
 
 - Sends `commandId` with steer and Stop; sends `turnId` with steer only when a `turn` event named one.
+- Reuses the `commandId` of a steer only for the same words in the same turn within 60 seconds of a send that got no HTTP answer or a `503`. `duplicate:true` is shown as "already sent".
+- After a steer that named a turn, the next steer waits for the receipt, a new `turn`, or 4 polls. A Stop never waits.
+- A late receipt never replaces the message of a newer command. A daemon chat sends no receipts, so its commands carry no ids.
+- `write_failed` is shown as "delivery could not be confirmed": the turn may have started.
 - Says only what it knows. An answer without `commandId` (server switch off) keeps the earlier text. No receipt stays "sent, not confirmed".
 - `refused_stale_turn` keeps the typed text so it can be sent again on purpose.
