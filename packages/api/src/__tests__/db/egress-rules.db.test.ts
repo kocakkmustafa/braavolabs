@@ -92,7 +92,7 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("ONY-09: approved des
       const res = await fetch(`${base}${path}`, {
         method, headers: { Authorization: `Bearer ${pass}`, "Content-Type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}),
       });
-      return { status: res.status, body: res.status === 204 ? null : await res.json() };
+      return { status: res.status, body: (res.status === 204 ? null : await res.json()) as any };
     };
     const chat = () => context.runWithTenant(tenantId, () => ai.chatCompletion(
       { provider: "CUSTOM", model: "m", apiKey: randomUUID(), baseUrl: LLM }, "s", [{ role: "user", content: "hi" }], 16, { tenantId }));
@@ -111,7 +111,7 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("ONY-09: approved des
 
     const made = await mine.call("OWNER", "POST", "", { purpose: "llm", url: `${LLM}/` });
     expect(made).toMatchObject({ status: 201, body: { rule: { origin: "https://llm.example.com", pathPrefix: "/v1", methods: ["GET", "POST"] } } });
-    expect((await mine.chat()).text ?? "hello").toContain("hello");
+    expect((await mine.chat()).content).toBe("hello");
     expect(sent).toHaveLength(1);
     expect(sent[0]).toContain("/v1/chat/completions");
     expect((await mine.call("OWNER")).body.pending).toEqual([]);

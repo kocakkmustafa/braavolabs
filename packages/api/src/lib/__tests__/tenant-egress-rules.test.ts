@@ -164,8 +164,8 @@ describe("the integration adapters (global fetch, HubSpot SDK)", () => {
     expect(original).not.toHaveBeenCalled();
     expect(Buffer.from(sent[0]!.body as Uint8Array).toString()).toBe('{"title":"x"}');
     // GitHub answers 403 without a User-Agent; the pinned transport adds none by itself.
-    expect(new Headers(sent[0]!.headers as HeadersInit).get("user-agent")).toBe("node");
-    expect(new Headers(sent[0]!.headers as HeadersInit).get("x-a")).toBe("1");
+    expect(new Headers(sent[0]!.headers as Record<string, string>).get("user-agent")).toBe("node");
+    expect(new Headers(sent[0]!.headers as Record<string, string>).get("x-a")).toBe("1");
     await runWithTenant("t2", () => refusal(guarded(url, { method: "POST" })));
     await refusal(guarded(url));
     expect(sent).toHaveLength(1);
