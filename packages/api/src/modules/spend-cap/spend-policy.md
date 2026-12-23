@@ -400,3 +400,8 @@ schema batch (EKP-03 c schema request) exist.
    closed on timeout; a materialized period total would remove it.
 8. **Provider-side budget on platform keys** (enforcement B): a provider
    account step for the founder or release owner.
+
+## Client session holds (KOD-10)
+
+A client session on the customer's own key can reserve one call before it sends
+it, so devices side by side cannot pass a budget together: `session-holds.md`.

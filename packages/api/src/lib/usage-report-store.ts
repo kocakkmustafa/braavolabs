@@ -23,6 +23,7 @@ import { z } from "zod";
 import type { AIProvider, Prisma } from "@prisma/client";
 import { LOCAL_PROVIDERS, type AIProviderType } from "../services/ai-client";
 import { settledMicros } from "../modules/spend-cap/route-policy";
+import { holdOfReport, replaceHoldByReport, sessionExposure } from "./session-hold-ledger";
 
 type Tx = Prisma.TransactionClient;
 
@@ -87,7 +88,7 @@ const callIdOf = (resourceId: string | null) =>
  * settlement takes (lib/spend-store.ts), held until this transaction ends.
  * Returns the database clock at the moment the lock was held.
  */
-async function takeFence(tx: Tx, tenantId: string): Promise<Date> {
+export async function takeFence(tx: Tx, tenantId: string): Promise<Date> {
   await tx.spendFence.createMany({ data: [{ tenantId }], skipDuplicates: true });
   const fence = await tx.spendFence.update({ where: { tenantId }, data: { targetRun: null, revision: { increment: 1 } },
     select: { observedAt: true } });
@@ -220,6 +221,10 @@ export async function recordUsageReport(tx: Tx, tenantId: string, reporter: Repo
     (member && unknownCost && await tooManyOpenUnknown(tx, tenantId, reporter.userId, at));
   // The same report may have been stored while this one waited for the fence.
   if (full) return await stored() ?? { status: "quota" };
+  // KOD-10: a call that reserved first. Its report must describe the same call, and then carries the cost alone.
+  const held = await holdOfReport(tx, tenantId, reporter.userId, { callId: report.callId, route: report.route, model: report.model,
+    companyId: report.scope.companyId });
+  if (held === "conflict") return await stored() ?? { status: "conflict" };
   // ON CONFLICT DO NOTHING: a duplicate key never aborts the surrounding transaction.
   const inserted = await tx.usageReport.createMany({
     data: [{
@@ -233,6 +238,7 @@ export async function recordUsageReport(tx: Tx, tenantId: string, reporter: Repo
     skipDuplicates: true,
   });
   if (inserted.count === 1) {
+    if (held) await replaceHoldByReport(tx, held, at);
     // Who reported what (metadata only), in the same transaction as the row.
     await tx.activityLog.create({ data: { tenantId, actor: reporter.userId, action: REPORT_ACTION.record, resource: REPORT_RESOURCE,
       resourceId: resourceIdOf(report.callId), createdAt: at, details: { unknownCost, companyId: report.scope.companyId, runId: report.scope.runId ?? null,
@@ -351,7 +357,10 @@ async function settledReports(tx: Tx, tenantId: string, ids: { companyId: string
 }
 
 export type ClientUsage = Readonly<{
-  /** Known cost (priced here, or settled by an administrator) of tenant-key reports received since the period start, per scope. */
+  /**
+   * Known cost (priced here, or settled by an administrator) of tenant-key reports received since the period start, per scope.
+   * `tenant` and `company` also hold the calls of client sessions that reserved (session-hold-ledger.ts): open ones at their worst case.
+   */
   tenant: bigint; company: bigint; project: bigint; agent: bigint; run: bigint;
   /** Tenant-key reports of unknown, unsettled cost (never counted as zero): anywhere in the tenant this period, or on this run. */
   unknownCostCalls: number;
@@ -374,10 +383,11 @@ export async function clientUsage(tx: Tx, tenantId: string,
   });
   const settled = unknown === 0 ? [] : await settledReports(tx, tenantId, ids, start);
   const add = (counts: (r: (typeof settled)[number]) => boolean) => settled.reduce((total, r) => counts(r) ? total + r.cost : total, 0n);
+  const sessions = await sessionExposure(tx, tenantId, ids.companyId, start);
   const inCompany = (r: (typeof settled)[number]) => r.inPeriod && r.companyId === ids.companyId;
   return {
-    tenant: await sum(period) + add(r => r.inPeriod),
-    company: await sum({ ...period, companyId: ids.companyId }) + add(inCompany),
+    tenant: await sum(period) + add(r => r.inPeriod) + sessions.tenant,
+    company: await sum({ ...period, companyId: ids.companyId }) + add(inCompany) + sessions.company,
     project: await sum({ ...period, companyId: ids.companyId, projectId: ids.projectId }) + add(r => inCompany(r) && r.projectId === ids.projectId),
     agent: await sum({ ...period, companyId: ids.companyId, agentId: ids.agentId }) + add(r => inCompany(r) && r.agentId === ids.agentId),
     run: await sum({ companyId: ids.companyId, runId: ids.runId }) + add(r => r.onRun),

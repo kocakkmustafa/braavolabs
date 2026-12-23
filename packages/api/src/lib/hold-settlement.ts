@@ -23,6 +23,7 @@ import { prisma, tenantTx } from "./db";
 import { logger } from "./logger";
 import { runWithTenant, runWithoutTenant } from "./tenant-context";
 import { spendStore } from "./spend-store";
+import { sweepSessionHolds } from "./session-hold-store";
 import { resolveHold } from "../modules/spend-cap/reservation";
 import { HOLD_IDENTITY_MISMATCH } from "./provider-reservation";
 
@@ -126,6 +127,8 @@ export function runHoldSettlement(opts: { now?: number; graceMs?: number } = {})
         try {
           const r = await settleTenantHolds(id, opts);
           result.settled += r.settled;
+          // KOD-10: holds of client sessions, closed the same way at their worst case.
+          result.settled += await sweepSessionHolds(id, { now: opts.now ?? Date.now(), graceMs: opts.graceMs ?? HOLD_SETTLEMENT_GRACE_MS });
           result.skipped += r.skipped;
         } catch (err) {
           result.errors++;

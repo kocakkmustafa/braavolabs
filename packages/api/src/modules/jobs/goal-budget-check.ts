@@ -62,7 +62,7 @@ const holds = (l: { budgetUsd: number | null; spentUsd: number; unpricedCalls: n
  * settled holds of the same runs (the larger counts), a hold settled this month
  * for an older run is added, open holds count at their worst case.
  */
-async function platformExposure(tx: Tx, tenantId: string, companyId: string | null, start: Date): Promise<bigint> {
+export async function platformExposure(tx: Tx, tenantId: string, companyId: string | null, start: Date): Promise<bigint> {
   const scope = companyId === null ? {} : { companyId };
   const run = { createdAt: { gte: start }, pipeline: { ...scope, company: { tenantId } } };
   const runs = micros((await tx.run.aggregate({ where: run, _sum: { costUsd: true } }))._sum.costUsd) ?? 0n;
