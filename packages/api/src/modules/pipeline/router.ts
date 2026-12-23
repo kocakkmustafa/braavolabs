@@ -1,4 +1,5 @@
 import { memberCompany } from "../../lib/company-scope";
+import { carryPlanConsent, startConsent } from "../../services/run-consent";
 import { joinWorkSession, sessionRequest } from "../../lib/work-session";
 import { lockSchedule, checkScheduleEdit, configureSchedule, policyEnabled, scheduleFields } from "./schedule-policy";
 import { Router } from "express";
@@ -552,6 +553,7 @@ const startPipeline = (reviewOnly: boolean): import("express").RequestHandler =>
       ownerUserId: req.auth!.userId,
       // AJS-12: the app says that this text came from outside (a shared draft); the run keeps that from its start on.
       ...foreignStart(req.body.input),
+      ...startConsent(req.auth!.userId, pipeline.steps),
       ...paired?.data,
       ...(jobBudget ? { jobBudget: jobBudget as Prisma.InputJsonValue } : {}),
     };
@@ -846,7 +848,10 @@ pipelineRouter.patch("/:id", async (req, res, next) => {
     const updated = policyEnabled() || revisionInTx ? await tenantTx(async tx => {
       if (policyEnabled()) await checkScheduleEdit(tx, req.auth!, pipeline);
       const row = await tx.pipeline.update(update);
-      if (revisionInTx) await tx.activityLog.create(revision);
+      if (revisionInTx) {
+        await tx.activityLog.create(revision);
+        await carryPlanConsent(tx, { tenantId: req.auth!.tenantId, pipelineId: pipeline.id, before: pipeline.steps, after: row.steps }, req.auth!.userId);
+      }
       return row;
     }) : await prisma.pipeline.update(update);
 
@@ -998,6 +1003,7 @@ pipelineRouter.post("/:id/revisions/restore", async (req, res, next) => {
         where: { id: pipeline.id },
         data: { steps: snapshot as any },
       });
+      await carryPlanConsent(tx, { tenantId: req.auth!.tenantId, pipelineId: pipeline.id, before: pipeline.steps, after: snapshot }, req.auth!.userId);
       await tx.activityLog.create({
         data: {
           tenantId: req.auth!.tenantId,

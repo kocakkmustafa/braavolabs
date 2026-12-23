@@ -1409,7 +1409,10 @@ async function runProviderAgentLoopInner(
             return await dial(token).catch(async (err) => {
               if (err instanceof SpendBlocked) throw err;
               // The request may have reached the provider: the member may have paid for it.
-              if (!noChargeFailure(err, token)) await recordUnknownCost(gov, { provider: sendConfig.provider, model: sendConfig.model, inputTokens: null, outputTokens: null }).catch(() => undefined);
+              if (!noChargeFailure(err, token)) await recordUnknownCost(gov, { provider: sendConfig.provider, model: sendConfig.model, inputTokens: null, outputTokens: null })
+                // The log is then the only trace of the possible charge. Ids only: neither error may carry provider data here.
+                .catch(() => logger.error({ tenantId: gov.tenantId, runId: gov.runId, runStepId: gov.runStepId, provider: sendConfig.provider },
+                  "Member key: a failed send of unknown cost could not be recorded"));
               throw new SpendBlocked("unavailable");
             });
           }

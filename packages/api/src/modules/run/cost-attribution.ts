@@ -7,9 +7,10 @@ import { LOCAL_PROVIDERS, type AIClientConfig, type ChatCompletionResult } from 
 const evidence = { actor: "system", resource: "run", action: "run.model.observed" };
 const source = z.object({
   model: z.string().refine(s => s === "unknown" || reportedModel(s) === s),
-  keySource: z.enum(["byok-default", "byok-fallback", "unknown"]),
-  payer: z.enum(["tenant", "unknown"]),
-}).strict().refine(s => s.keySource !== "unknown" || (s.payer === "unknown" && s.model !== "unknown"));
+  keySource: z.enum(["byok-default", "byok-fallback", "member", "unknown"]),
+  payer: z.enum(["tenant", "member", "unknown"]),
+}).strict().refine(s => s.keySource !== "unknown" || (s.payer === "unknown" && s.model !== "unknown"))
+  .refine(s => (s.keySource === "member") === (s.payer === "member"));
 
 type Claim = { tenantId: string; runId: string; runStepId: string; claimStartedAt?: Date };
 
@@ -23,10 +24,12 @@ export async function observeTurn(claim: Claim, config: AIClientConfig, result: 
         (context.kind === "tenant" ? context.tenantId !== tenantId : context.reason !== "worker:pipeline-runs") ||
         result.provider !== config.provider) return;
     const byok = typeof config.getApiKey === "function" && (link === "byok-default" || link === "byok-fallback");
+    // EKP-03: only member-key-route.ts makes this link, always at the provider's own address.
+    const member = link === "member-key";
     const details = source.safeParse({
       model: reportedModel(result.reportedModel) ?? "unknown",
-      keySource: byok ? link : "unknown",
-      payer: byok && !config.baseUrl && !LOCAL_PROVIDERS.has(config.provider) ? "tenant" : "unknown",
+      keySource: member ? "member" : byok ? link : "unknown",
+      payer: member ? "member" : byok && !config.baseUrl && !LOCAL_PROVIDERS.has(config.provider) ? "tenant" : "unknown",
     });
     if (!details.success) return;
     await runWithTenant(tenantId, () => tenantTx(async tx => {
