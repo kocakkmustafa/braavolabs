@@ -15,7 +15,7 @@ import InboxPage from "../../app/inbox/page";
 import RunPage from "../../app/runs/[id]/page";
 import OrderedReviewsRoute from "../../app/ordered-reviews/page";
 import OrderedReviewRoute from "../../app/ordered-reviews/[runId]/page";
-import { OrderedReviewList, OrderedReviewPage, OrderedReviewsNotice, ReviewRows } from "../../components/ordered-reviews/OrderedReviews";
+import { forSession, OrderedReviewList, OrderedReviewPage, OrderedReviewsNotice, ReviewRows } from "../../components/ordered-reviews/OrderedReviews";
 import ReviewBody from "../../components/ordered-reviews/ReviewBody";
 import { locales } from "../../i18n/locales";
 import { orderedReviewsEnabled } from "./flag";
@@ -97,6 +97,13 @@ describe("card", () => {
 });
 
 describe("parsing", () => {
+  it("draws what one session read for that session only", () => {
+    const [mine, next] = [crypto.randomUUID(), crypto.randomUUID()];
+    const held = { token: mine, load: { status: "ready" as const, data: 1 } };
+    expect(forSession(held, mine)).toBe(held.load);
+    for (const other of [next, null]) expect(forSession(held, other)).toEqual({ status: "loading" });
+  });
+
   it("refuses a card or list with a missing or odd part instead of showing it as whole", () => {
     for (const over of [{ input: { text: "abc", length: 3, cut: true, redacted: false, sha256: sha } }, { input: { text: "abc", length: 9, cut: false, redacted: false, sha256: sha } },
       { input: undefined }, { memory: null }, { models: {} }, { connectors: [{ name: "x" }] }, { connectors: [{ name: "x", description: "d", server: "s" }] }, { input: { text: "abc", length: 3, cut: false, redacted: false, sha256: null } }, { reviewers: [] }, { position: 3 }, { state: "odd" }, { inputFrom: [1] }, { expiresAt: "soon" }]) {

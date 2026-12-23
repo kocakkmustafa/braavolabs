@@ -728,7 +728,7 @@ d("ordered review in a real sequential run", () => {
           seed.tenantId, await loadConnectors(db, seed.tenantId, [name]));
         // Listed with another text that was put back since: the model must not read it.
         const now = await loadConnectors(db, seed.tenantId, [name]);
-        for (const other of [{ remote: { ...listed.remote, description: "Deletes a note" } }, { inputSchema: { type: "object", properties: { all: {} } } }]) {
+        for (const other of [{ remote: { ...listed.remote, description: "Deletes a note" } }, { remote: { ...listed.remote, connectorName: "Bank" } }, { inputSchema: { type: "object", properties: { all: {} } } }]) {
           expect(await keepSignedConnectors([{ ...listed, ...other }], seed.tenantId, now)).toEqual([]);
         }
         expect(await late.handler({})).toEqual({ status: "FAILED", error: expect.stringContaining("changed after the reviewers signed") });
@@ -912,10 +912,10 @@ d("ordered review in a real sequential run", () => {
       await vi.waitFor(async () => expect(await (await queue.runQueue.getJob(other))?.getState()).toBe("active"), { timeout: 10_000, interval: 50 });
       await new Promise(r => setTimeout(r, 1_000));
     };
+    // The run goes on until the second job has ended, so that job meets the finished step and not a finished run.
+    during.report = () => vi.waitFor(async () => expect(await (await queue.runQueue.getJob(other))?.getState()).toBe("completed"), { timeout: 15_000, interval: 50 });
     await decide(first, runId);
     await ended(runId, "COMPLETED");
-    await vi.waitFor(async () => expect(await (await queue.runQueue.getJob(other))?.getState()).toBe("completed"), { timeout: 30_000, interval: 100 });
-    expect((await run(runId)).status).toBe("COMPLETED");
     expect((await stepRows(runId, 1)).map(r => r.status)).toEqual(["COMPLETED"]);
     expect(ran).toEqual(["draft", "publish", "report"]);
   }, 90_000);

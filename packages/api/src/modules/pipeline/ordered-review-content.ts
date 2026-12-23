@@ -24,7 +24,7 @@ export type SignedModels = {
   /** Set only where a run may be paid with its owner's own keys: the providers those keys are for. */
   ownerKeys: string[] | null;
 };
-export type SignedConnector = { name: string; description: string; server: string; parameters: unknown; digest: string };
+export type SignedConnector = { name: string; title: string; description: string; server: string; parameters: unknown; digest: string };
 type Install = Prisma.TenantConnectorGetPayload<{ include: { connector: true } }>;
 
 export const digest = (value: unknown) => createHash("sha256").update(canonicalize(value ?? null)).digest("hex");
@@ -117,7 +117,7 @@ async function connectorsOf(installs: readonly Install[], listed: ReadonlySet<un
     return manifest.flatMap(tool => {
       const name = makeConnectorToolName(connector.slug, tool.name, profile);
       if (!listed.has(name) || !isToolInScope(install.scopes, tool.name)) return [];
-      return [{ name, description: tool.description ?? "", server: endpoint(connector.mcpServerUrl) ?? "unreadable",
+      return [{ name, title: connector.name, description: tool.description ?? "", server: endpoint(connector.mcpServerUrl) ?? "unreadable",
         parameters: tool.inputSchema ?? null,
         digest: digest({ tool, install: install.id, profile: install.profile, account: install.accountRevision, connector: connector.id,
           slug: connector.slug, title: connector.name, url: connector.mcpServerUrl }) }];
@@ -145,7 +145,7 @@ export async function keepSignedConnectors(tools: readonly ToolDefinition[], ten
     return new Set(names.filter(name => matches(now, name)));
   };
   // The tool was listed a moment before this look: what the model would read of it must be the signed text too.
-  const reads = (t: ToolDefinition) => signed.some(c => c.name === t.name && c.description === (t.remote?.description ?? "") &&
+  const reads = (t: ToolDefinition) => signed.some(c => c.name === t.name && c.title === t.remote?.connectorName && c.description === (t.remote.description ?? "") &&
     digest(t.inputSchema) === digest(c.parameters ?? { type: "object", properties: {} }));
   const same = await unchanged(tools.map(t => t.name));
   return tools.filter(t => same.has(t.name) && reads(t)).map(tool => boundRunTool(tool) ? tool : { ...tool, handler: async (...args) => {

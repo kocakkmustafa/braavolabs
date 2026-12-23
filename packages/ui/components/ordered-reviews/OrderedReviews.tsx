@@ -13,12 +13,14 @@ import ReviewBody from "./ReviewBody";
 type Load<T> = { status: "loading" } | { status: "error" } | { status: "gone" } | { status: "ready"; data: T };
 type Fetch<T> = (token: string, signal: AbortSignal) => Promise<T>;
 
+/** What one session read is never drawn for the next one. */
+export const forSession = <T,>(held: { token: string | null; load: Load<T> }, token: string | null): Load<T> => held.token === token ? held.load : { status: "loading" };
+
 /** Loads on open, on "try again" and when the tab is shown again. An answer for another session is dropped. */
 function useReviewData<T>(read: Fetch<T>) {
   const { token, hydrated } = useAuthGuard();
   const [held, setHeld] = useState<{ token: string | null; load: Load<T> }>({ token: null, load: { status: "loading" } });
-  // What one session read is never drawn for the next one.
-  const load: Load<T> = held.token === token ? held.load : { status: "loading" };
+  const load = forSession(held, token);
   const pending = useRef<AbortController | null>(null);
   const reload = useCallback(() => {
     if (!hydrated || !token) return;
