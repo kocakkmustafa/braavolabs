@@ -66,6 +66,8 @@ function world(bytes = png()) {
     computerSessionId: "cs",
     bundleId: "org.example",
     windowId: 7,
+    windowTitle: "Shopping list",
+    background: true,
     revision: 3,
     pngSha256: sha256(bytes),
     pointsWidth: 16,
@@ -197,8 +199,10 @@ describe("approval frame (BIL-05)", () => {
       deviceId: "dev",
       keyId: "key",
       op: "click",
+      windowTitle: "Shopping list",
+      background: true,
     });
-    expect(Object.keys(got!.binding)).toHaveLength(35);
+    expect(Object.keys(got!.binding)).toHaveLength(37);
     expect(w.probes).toEqual([
       {
         tenantId: "tenant",
@@ -269,6 +273,18 @@ describe("approval frame (BIL-05)", () => {
       return r && { ...r, action: { ...r.action, toolName: "computer.type.v1" } };
     });
     expect(await frames.deposit(owner, body(w.bytes))).toBeNull();
+  });
+
+  it("stores the frame while the grant is still locked, so a decision after it always finds it", async () => {
+    const w = world();
+    let inside = false;
+    const put = vi.spyOn(w.store, "put").mockImplementation(async () => inside);
+    const transaction: AuthorityTransaction = async (work) => {
+      inside = true;
+      return await work(w.tx as never).finally(() => (inside = false));
+    };
+    expect(await approvalFrames({ ...w.deps, transaction }).deposit(owner, body(w.bytes))).not.toBeNull();
+    expect(put).toHaveBeenCalledTimes(1);
   });
 
   it("is write once: a second deposit cannot replace the frame", async () => {
