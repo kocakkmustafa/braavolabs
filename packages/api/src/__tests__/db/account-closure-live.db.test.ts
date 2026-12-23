@@ -236,14 +236,14 @@ describe.skipIf(!hasTestDb || !redisUrl)("work that is going on when an account 
     });
     return {
       release: async () => { release(); await ended; },
-      /** Until this many transactions stand still behind the held row, directly or one behind the other. */
+      /** Until at least this many transactions stand still behind the held row, directly or one behind the other. */
       behind: (n: number) => vi.waitFor(async () => {
         const [row] = await db.$queryRaw<{ n: number }[]>`
           WITH RECURSIVE queue(pid) AS (
             SELECT pid FROM pg_stat_activity WHERE ${holder}::int = ANY(pg_blocking_pids(pid))
             UNION SELECT a.pid FROM pg_stat_activity a JOIN queue q ON q.pid = ANY(pg_blocking_pids(a.pid)))
           SELECT count(*)::int AS n FROM queue`;
-        expect(row.n).toBe(n);
+        expect(row.n).toBeGreaterThanOrEqual(n);
       }, { timeout: 15_000, interval: 50 }),
     };
   }

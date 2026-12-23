@@ -139,7 +139,10 @@ export interface CloseResult {
   stoppedRuns: number;
   /** Running work that could not be stopped now. It is refused at its next step; call again to finish. */
   unfinishedRuns: number;
-  /** False: a session could not be ended now. The account is refused everywhere all the same; call again to finish. */
+  /**
+   * False: a session could not be ended now. The account is refused everywhere all the same; call again to finish.
+   * True covers the sessions found by this call: a sign-in in the same moment can store one just after it.
+   */
   sessionsEnded: boolean;
 }
 

@@ -15,7 +15,7 @@ The same list opens more than this page. Name only people who may do all of it:
 | Accounts | check, close and reopen an account (this page) |
 | Connector marketplace | approve a connector for the public catalogue or take it out again; publish connectors without the limit of the plan |
 | Skill registry | read the review queue and the reports; approve, reject and revoke versions; verify or suspend a publisher |
-| Template library | read and approve templates of other workspaces |
+| Template library | read and approve public templates of other workspaces that wait for approval |
 | Bench | start a run, which calls paid models |
 | Operations switches | read whether `JOB_STATE_DUAL_WRITE`, `EXACT_ACTION_APPROVAL` and `STEP_APPROVAL_GATE` are on; nothing can be switched there |
 
@@ -69,6 +69,7 @@ Do not switch `ACCOUNT_CLOSURE` off while closed accounts exist. They would be o
 
 ## Known limits
 
+- A sign-in in the very moment of the closing can leave one stored session behind, also when the answer says `sessionsEnded: true`. It is refused while the account is closed, but an undo would let it work again. So make the same close call once more before an undo.
 - An outreach sequence whose next step fell due while the account was closed is paused and does not go on after an undo. A contact cannot be added to the same sequence twice, so the person makes a new sequence, which begins at its first step.
 - In a shared workspace, when every open account has been deleted later and only closed ones are left, the workspace stays until the closed person deletes the account or asks support to. Check `billing.stripe` then and end the subscription.
 - After a deletion nothing is kept, so nothing stops the same person from signing up again. If support learns of it, the same steps apply.
