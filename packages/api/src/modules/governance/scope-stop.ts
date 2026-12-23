@@ -9,8 +9,9 @@
  * Engaging it (1) appends an engage row, then (2) cancels every stoppable run in scope (fan-out, one
  * transaction per run, same approval -> run lock order as /runs/:id/stop), and (3) while it is engaged,
  * runGovernanceChecks refuses every run in scope before each order group and before each hierarchical
- * delegation (hierarchical loops also check before every model turn and tool call, step rerun and scheduled ticks before
- * they start), so a run started, resumed or approved after the fan-out halts before its next step.
+ * delegation, the loops themselves ask before every model turn and tool call (sequential, hierarchical and step rerun),
+ * scheduled ticks before they start and the computer executor before every claim, dispatch and release, so a run started,
+ * resumed or approved after the fan-out halts at its next check.
  *
  * State is an append-only ledger in activity_log (the same pattern as governance.hard_stop and the
  * paid-spend record): an engage row is active until a release row names its id. No ordering between
@@ -22,11 +23,17 @@
 import type { Prisma } from "@prisma/client";
 import { prisma, tenantTx } from "../../lib/db";
 import { logger } from "../../lib/logger";
+import { accountClosureEnabled, closureOfWork } from "../../lib/account-closure";
 import { endQuestions } from "../approval/open-gate";
 import { transitionRun } from "../run/transition";
 
 export function scopeStopEnabled(): boolean {
   return process.env.GOVERNANCE_SCOPE_STOP === "true";
+}
+
+/** Work must ask the gate below: a scope stop or a closed account can refuse it. */
+export function stopGateEnabled(): boolean {
+  return scopeStopEnabled() || accountClosureEnabled();
 }
 
 export type StopScope =
@@ -105,6 +112,7 @@ export async function readActiveLatches(db: LedgerReader, tenantId: string, keys
 
 type AgentLike = { id: string; name: string; role: string };
 type RunLike = {
+  ownerUserId?: string | null;
   steps: Array<{ agentId: string | null }>;
   pipeline: { pipelineType: string; managerAgentId: string | null; steps: unknown };
 };
@@ -131,10 +139,12 @@ export function runCanReachAgent(run: RunLike, agent: AgentLike): boolean {
 
 export interface ScopeCheck {
   allowed: boolean;
-  latch?: Latch;
+  latch?: Pick<Latch, "id" | "resourceId"> & { resource: Latch["resource"] | "account" };
   reason?: string;
 }
 
+/** Read by the whole team, so it does not say that an account was closed: closing has one reason only. */
+export const CLOSED_ACCOUNT_STOP = "This work was stopped by support";
 export const STOP_UNREADABLE = "Stop state could not be read";
 
 /** One dropped connection must not end a run for good; a second failure in a row refuses it. */
@@ -151,9 +161,13 @@ export async function retryOnce<T>(read: () => Promise<T>): Promise<T> {
  * only agents of the run's own company.
  */
 export async function checkScopeLatch(run: RunLike, tenantId: string, companyId: string): Promise<ScopeCheck> {
-  if (!scopeStopEnabled()) return { allowed: true };
+  if (!stopGateEnabled()) return { allowed: true };
   try {
-    return await retryOnce(() => readScopeLatch(run, tenantId, companyId));
+    return await retryOnce(async () => {
+      const closure = await closureOfWork(tenantId, run.ownerUserId);
+      if (closure) return { allowed: false, latch: { id: closure, resource: "tenant", resourceId: tenantId }, reason: CLOSED_ACCOUNT_STOP };
+      return scopeStopEnabled() ? readScopeLatch(run, tenantId, companyId) : { allowed: true };
+    });
   } catch (err) {
     logger.error({ err, tenantId, companyId }, "scope stop ledger unreadable; refusing run");
     return { allowed: false, reason: STOP_UNREADABLE };
@@ -190,7 +204,7 @@ async function readScopeLatch(run: RunLike, tenantId: string, companyId: string)
  * be refused and counted as a scheduled failure. Fails closed like checkScopeLatch.
  */
 export async function checkScopeLatchForPipeline(pipelineId: string, tenantId: string): Promise<ScopeCheck> {
-  if (!scopeStopEnabled()) return { allowed: true };
+  if (!stopGateEnabled()) return { allowed: true };
   try {
     const pipeline = await retryOnce(() => prisma.pipeline.findFirst({
       where: { id: pipelineId, company: { tenantId } },

@@ -11,7 +11,7 @@ vi.mock("../../../lib/ssrf", async original => ({
 import { runControlAction } from "../control";
 
 const conn = { id: "conn", tenantId: "tenant", platform: "MAKE", enabled: true,
-  baseUrl: "https://make.example.invalid/scenarios/42/logs", encryptedCredentials: "cipher" };
+  baseUrl: "https://eu1.make.com/scenarios/42/logs", encryptedCredentials: "cipher" };
 const beforeSend = vi.fn();
 const act = (over: Record<string, unknown> = {}) => runControlAction({ conn, actor: "user", type: "TRIGGER", targetId: "42", beforeSend, ...over });
 
@@ -44,13 +44,22 @@ it.each([["unreadable credential", {}], ["another target", { targetId: "43" }], 
     expect(m.fetch).not.toHaveBeenCalled();
   });
 
-it.each([["unresolvable host", {}], ["plain http", { conn: { ...conn, baseUrl: "http://make.example.invalid/scenarios/42/logs" } }]])(
-  "a refused destination (%s) never reaches beforeSend and is audited", async (label, over) => {
-    if (label === "unresolvable host") m.safe.mockRejectedValue(new Error("Host could not be resolved"));
-    await expect(act(over)).rejects.toMatchObject({ statusCode: 502 });
+it("a refused destination (unresolvable host) never reaches beforeSend and is audited", async () => {
+  m.safe.mockRejectedValue(new Error("Host could not be resolved"));
+  await expect(act()).rejects.toMatchObject({ statusCode: 502 });
+  expect(beforeSend).not.toHaveBeenCalled();
+  expect(m.fetch).not.toHaveBeenCalled();
+  expect(m.audit.mock.calls[0][0].data.details).toMatchObject({ ok: false });
+});
+
+// AJS-12: a Make address that is not https on a make.com host names no scenario, so it is refused at the target check,
+// earlier than the destination check (plain http for every adapter stays covered in https-required.test.ts).
+it.each(["http://eu1.make.com/scenarios/42/logs", "https://make.example.invalid/scenarios/42/logs"])(
+  "a Make address %s is refused as a target before beforeSend and before any request", async baseUrl => {
+    await expect(act({ conn: { ...conn, baseUrl } })).rejects.toMatchObject({ statusCode: 400, message: "Invalid control target" });
     expect(beforeSend).not.toHaveBeenCalled();
     expect(m.fetch).not.toHaveBeenCalled();
-    expect(m.audit.mock.calls[0][0].data.details).toMatchObject({ ok: false });
+    expect(m.decrypt).not.toHaveBeenCalled();
   });
 
 it("a lost success audit row is not a provider failure: the action is reported as done, once, and logged", async () => {

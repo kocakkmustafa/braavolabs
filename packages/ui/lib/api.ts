@@ -1,3 +1,4 @@
+import type { ComputerScope, ComputerScopes } from "./computer-scope";
 import type { InboxBucket, JobCodeSummary, JobReceipt, ModelsOverview } from "@ai-company-os/core";
 import { parseRunsPage, parseApprovalGroupsPage } from "./inboxParse";
 import { parseCompareOptions, parseCompareSession, type CompareRequest } from "./compare";
@@ -5,6 +6,7 @@ import { parseApprovalDecision } from "./approvalDecision";
 import { parseCompanySummary } from "./company-summary/parse";
 import { parsePlanResponse, parseStartResponse, planRequestBody } from "./planCardParse";
 import { requestDeadline } from "./request-deadline";
+import { draftKey } from "./one-time-key";
 import { defaultLocale, localeFromCookieHeader } from "../i18n/locales";
 import {
   captureAuthSession, isAuthSessionCurrent, refreshAuthSession,
@@ -35,7 +37,8 @@ interface FetchOptions extends RequestInit {
 }
 
 export class ApiRequestError extends Error {
-  constructor(public readonly status: number, message: string, public readonly code?: string, public readonly serverError?: string) {
+  constructor(public readonly status: number, message: string, public readonly code?: string, public readonly serverError?: string,
+    /** Only with ACCOUNT_CLOSED at sign-in: see closed-account.ts. */ public readonly closedAccountToken?: string) {
     super(message);
     this.name = "ApiRequestError";
   }
@@ -146,11 +149,11 @@ export async function restoreSessionFromCookie(): Promise<boolean> {
 // Refresh failed (revoked / expired / Redis-down fail-closed): drop the
 // dead session and send the user to /login instead of leaving them on a
 // page where every request silently 401s.
-function hardLogout(session: AuthSessionSnapshot): void {
+function hardLogout(session: AuthSessionSnapshot, to = "/login"): void {
   if (!isAuthSessionCurrent(session)) return;
   useAppStore.getState().clearAuth();
   if (typeof window !== "undefined" && !window.location.pathname.startsWith("/login")) {
-    window.location.href = "/login";
+    window.location.href = to;
   }
 }
 
@@ -167,7 +170,10 @@ async function throwApiError(res: Response, session: AuthSessionSnapshot, deadli
     body?.issues?.[0]?.message ||
     body?.error ||
     `API error: ${res.status}`;
-  throw new ApiRequestError(res.status, detail, typeof body?.code === "string" ? body.code : undefined, typeof body?.error === "string" ? body.error : undefined);
+  const closedPass = body?.code === "ACCOUNT_CLOSED" && typeof body.details?.closedAccountToken === "string" ? body.details.closedAccountToken : undefined;
+  // Support closed the account while this session was open: end it and say why.
+  if (body?.code === "ACCOUNT_CLOSED" && !closedPass && session.token) hardLogout(session, "/login?closed=1");
+  throw new ApiRequestError(res.status, detail, typeof body?.code === "string" ? body.code : undefined, typeof body?.error === "string" ? body.error : undefined, closedPass);
 }
 
 export async function apiFetch<T>(path: string, options: FetchOptions = {}): Promise<T> {
@@ -477,6 +483,12 @@ export const api = {
   // Pre-run cost ESTIMATE (range, never exact) using the tenant's configured
   // provider/model. Labelled as an estimate in the UI; live `costUsd` on the
   // run is the source of truth.
+  // BRA-455: which apps on their own computer a person lets one step ask for. 404 while it is off.
+  getComputerScopes: (token: string, id: string) =>
+    apiFetch<ComputerScopes>(`/pipelines/${id}/computer-scope`, { token }),
+  setComputerScope: (token: string, id: string, step: string, scope: ComputerScope | null, definition: string) =>
+    apiFetch<{ step: string; scope: ComputerScope | null }>(`/pipelines/${id}/computer-scope`,
+      { method: "PUT", body: JSON.stringify({ step, scope, definition }), token }),
   pipelineCostEstimate: (token: string, id: string) =>
     apiFetch<{
       stepCount: number;
@@ -706,8 +718,9 @@ export const api = {
   // call composeAgentConfirm only from the button under the shown draft, never right after composeAgentDraft.
   composeAgentDraft: (token: string, companyId: string, description: string) =>
     apiFetch<unknown>(`/companies/${companyId}/agents/compose/draft`, { method: "POST", body: JSON.stringify({ description }), token }),
-  composeAgentConfirm: (token: string, companyId: string, draft: unknown) =>
-    apiFetch<unknown>(`/companies/${companyId}/agents/compose/confirm`, { method: "POST", body: JSON.stringify({ confirmed: true, draft }), token }),
+  // The key belongs to this one draft: whoever repeats the request (also the browser by itself) gets the same agent back.
+  composeAgentConfirm: (token: string, companyId: string, draft: object) =>
+    apiFetch<unknown>(`/companies/${companyId}/agents/compose/confirm`, { method: "POST", body: JSON.stringify({ confirmed: true, draft, idempotencyKey: draftKey(draft) }), token }),
 
   // Pipeline CRUD
   getPipeline: (token: string, id: string) =>

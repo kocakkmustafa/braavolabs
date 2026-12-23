@@ -11,7 +11,7 @@
  * program (agent/claude-local.ts) can do work that leaves no tool call; neither stores a provider, so both refuse. Names,
  * prompts and answers do not count. Everything unknown or mixed is a code job.
  */
-import type { Prisma } from "@prisma/client";
+import type { Prisma, ToolCallStatus } from "@prisma/client";
 
 /** Built-in tools that cannot change or test code. A connector's tool, or one added later, is not here and so refuses. */
 export const NO_CODE_TOOLS: ReadonlySet<string> = new Set([
@@ -48,15 +48,29 @@ export function nothingToCheck({ boundTools, outputs, calledTools, evidence }: M
     Array.isArray(evidence) && evidence.every((e) => (e as { kind?: unknown } | null)?.kind === "step");
 }
 
+/**
+ * The different tools a run called, first called first; null when there are more than `max`: a part must not be judged.
+ * `groupBy`, because Prisma sends no LIMIT for `distinct` with `take` and reads every call of the run into memory.
+ */
+export async function toolNamesOfRun(
+  tx: Pick<Prisma.TransactionClient, "toolCall">, runId: string, tenantId: string, max: number, status?: ToolCallStatus,
+): Promise<string[] | null> {
+  const rows = await tx.toolCall.groupBy({
+    by: ["toolName"], where: { status, runStep: { run: { id: runId, pipeline: { company: { tenantId } } } } },
+    orderBy: [{ _min: { createdAt: "asc" } }, { toolName: "asc" }], take: max + 1,
+  });
+  return rows.length > max ? null : rows.map((r) => r.toolName);
+}
+
 export async function runHasNothingToCheck(
   tx: Pick<Prisma.TransactionClient, "runStep" | "toolCall" | "jobReceipt">, runId: string, tenantId: string,
 ): Promise<boolean> {
   const run = { id: runId, pipeline: { company: { tenantId } } };
   const steps = await tx.runStep.findMany({ where: { run }, select: { output: true, agent: { select: { tools: true } } }, take: MAX_ROWS + 1 });
-  const calls = await tx.toolCall.findMany({ where: { runStep: { run } }, distinct: ["toolName"], select: { toolName: true }, take: MAX_ROWS + 1 });
+  const calledTools = await toolNamesOfRun(tx, runId, tenantId, MAX_ROWS);
   const receipt = await tx.jobReceipt.findFirst({ where: { runId, tenantId }, orderBy: { createdAt: "desc" }, select: { evidence: true } });
-  if (steps.length > MAX_ROWS || calls.length > MAX_ROWS) return false;
+  if (steps.length > MAX_ROWS || !calledTools) return false;
   return nothingToCheck({
-    boundTools: steps.map((s) => s.agent?.tools ?? null), outputs: steps.map((s) => s.output), calledTools: calls.map((c) => c.toolName), evidence: receipt?.evidence ?? null,
+    boundTools: steps.map((s) => s.agent?.tools ?? null), outputs: steps.map((s) => s.output), calledTools, evidence: receipt?.evidence ?? null,
   });
 }

@@ -332,6 +332,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
@@ -397,6 +399,18 @@ jobs:
           pnpm --filter @ai-company-os/memory build
           pnpm --filter @ai-company-os/integrations build
           pnpm --filter @ai-company-os/connector-sdk build
+      # KOD-09, EK2-08: code-completion-cli.db.test.ts and run-accounts-cli.db.test.ts run the real CLI source against these routes and this database. The public
+      # CLI repository at one fixed commit, in a folder only those tests read (BRAAVO_CLI_DIR below). Both steps stay above
+      # the steps that make the role passwords, and no package script runs, so the install sees no secret.
+      - name: Check out the CLI (pinned)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: kocakkmustafa/braavolabs-cli
+          ref: 2170f3d4d5317a3d63e18a099e601fe75b074fd1
+          path: .braavo-cli
+          persist-credentials: false
+      - name: Install the CLI's packages (frozen lockfile, no scripts)
+        run: pnpm --dir .braavo-cli --ignore-workspace install --prod --frozen-lockfile --ignore-scripts
       - name: Provision disposable restricted pairing executor
         env:
           OWNER_URL: postgresql://aicos:aicos_ci@localhost:5432/aicos_ci
@@ -419,6 +433,7 @@ jobs:
           REDIS_URL: "redis://localhost:6379"
           # BRA-227 PR-0b: the end-to-end approval test drives a real BullMQ worker (throwaway CI Redis service of this job)
           TEST_REDIS_URL: "redis://localhost:6379"
+          BRAAVO_CLI_DIR: ${{ github.workspace }}/.braavo-cli
           JWT_SECRET: "ci-test-jwt-secret-must-be-at-least-32-characters-long-xx"
           ENCRYPTION_KEY: "ci-test-encryption-key-32-chars-minimum-aabbccddeeff00"
           NODE_ENV: "test"
@@ -467,6 +482,7 @@ jobs:
           # BRA-227 PR-1 (Codex note on #366): the end-to-end approval test also runs as the restricted runtime role
           # (throwaway CI Redis service of this job; without it the file skips in this step)
           TEST_REDIS_URL: "redis://localhost:6379"
+          BRAAVO_CLI_DIR: ${{ github.workspace }}/.braavo-cli
           # Same CI-only values as the existing steps above (no new key-like constant); the pragma
           # is per-line because the secret scan reads each commit's diff, not the final tree.
           JWT_SECRET: "ci-test-jwt-secret-must-be-at-least-32-characters-long-xx"  # gitleaks:allow
@@ -639,7 +655,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Release regressions compare two fixed historical migration commits.
+          # Release regressions compare two fixed historical migration commits, and the deploy-look list is compared with the last live release.
           fetch-depth: 0
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:

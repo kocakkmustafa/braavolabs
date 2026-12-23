@@ -44,6 +44,11 @@ it.each([[undefined, false], ["manager", true], ["worker", true]] as const)(
     expect(local.mock.calls[0][0].audit).toEqual({ runId: "run-A", runStepId: "step-A", recordCalls });
   });
 
+it("AJS-12: an ungoverned call hands over its acting company", async () => {
+  await runAgentLoop({ systemPrompt: "test", userMessage: "go", toolNames: ["synthetic_tool"], tenantId: "tenant-A", companyId: "co-A" });
+  expect(local.mock.calls[0][0]).toMatchObject({ tenantId: "tenant-A", companyId: "co-A" });
+});
+
 it("an ungoverned call carries no run to record against", async () => {
   await run();
   expect(local.mock.calls[0][0]).not.toHaveProperty("audit");

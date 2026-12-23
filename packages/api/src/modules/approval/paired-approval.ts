@@ -14,6 +14,7 @@ import { beginSchema } from "../device-pairing/delegation-contract";
 import { createRedisRegistryStore, type RegistryRedis } from "../relay/registry-store";
 import { ACTION_HASH_VERSION, computeActionHash, isExactActionApprovalEnabled } from "./exact-action";
 import { grantClockIn } from "./grant-clock";
+import { needsReadableScreen, screenShows } from "../run/effect-review";
 
 const id = scopeSchema.shape.sessionId;
 const bindingSchema = z.strictObject({
@@ -135,6 +136,14 @@ const confirmation = z.strictObject({
   envelope: z.record(z.string(), z.unknown()),
 });
 
+// BIL-02: this review has parts only a newer app can show. An app says it can
+// with a header; without it nothing is disclosed and no yes is taken.
+export const showsHeader = "X-Braavo-Shows";
+export const phoneTooOld = {
+  error: "update_required",
+  message: "This request does something on your computer that this version cannot show. Update the Braavolabs app to read what would be done.",
+} as const;
+
 // Only the original phone can fetch the full review. Nothing here belongs
 // in a notification, watch message, error report or tenant-wide list.
 export async function phoneDecision(req: Request, operation: "review" | "decide") {
@@ -153,6 +162,7 @@ export async function phoneDecision(req: Request, operation: "review" | "decide"
   const { readPairedReview, commitPairedDecision } = await import("../../lib/paired-outbox");
   const { phonePermissionTool } = await import("./phone-permission");
   let permission: unknown;
+  let clicked = false;
   const outcome = await adapter.transaction(async tx => {
     const review = await readPairedReview(tx, actor, approvalId);
     if (!review) return null;
@@ -161,16 +171,23 @@ export async function phoneDecision(req: Request, operation: "review" | "decide"
         b.phoneSessionId !== actor.sessionId || !b.claimedAt || b.revokedAt ||
         action.type !== "SPEND" || action.tenantId !== actor.tenantId || action.runId !== b.runId ||
         computeActionHash(action) !== b.actionHash) return null;
+    const readable = needsReadableScreen(action);
+    const shown = readable && screenShows(req.get(showsHeader), action);
+    if (readable && !shown && choice?.decision !== "REJECTED") return phoneTooOld;
     const fields = { ...actor, sessionId: b.ownerSessionId, deviceId, keyId, runId: b.runId, approvalId, actionId: b.localActionId,
       actionHash: b.actionHash, nonce, expiresAtMs: b.expiresAt.getTime() };
     if (!signedApproval.signingInput({ ...fields, decision: "APPROVED" })) return null;
     const result = { fields, companyId: b.companyId, pipelineId: b.pipelineId, surface: b.surface,
         action: { toolName: action.toolName, amountUsd: action.amountUsd, input: action.input } };
     if (Buffer.byteLength(JSON.stringify(result)) > 16384) return null;
-    if (!choice) return result;
+    // AJS-08: the relay session the phone later compares with what it signs for
+    // a Stop. Sent only with the Stop record ON; the phone refuses unknown keys.
+    // It is outside the limit above: the switch never makes an approval unreadable.
+    if (!choice) return process.env.PAIRED_PHONE_STOP === "true" ? { ...result, relaySessionId: b.relaySessionId } : result;
     // Re-lock and verify the exact envelope against DB state in this same transaction.
-    if (!await commitPairedDecision(tx, actor, approvalId, choice.decision, choice.envelope)) return null;
+    if (!await commitPairedDecision(tx, actor, approvalId, choice.decision, choice.envelope, ...(shown ? [true] : []))) return null;
     if (action.toolName === phonePermissionTool) permission = action.input;
+    clicked = action.toolName === "computer.click.v1";
     return { success: true, approvalId, actionHash: b.actionHash, decision: choice.decision };
   });
   // The signed decision is committed. Only now does the runtime role copy a site
@@ -180,6 +197,11 @@ export async function phoneDecision(req: Request, operation: "review" | "decide"
     const { copyPhoneVerdict } = await import("./site-permission-request");
     const applied = await copyPhoneVerdict({ tenantId: actor.tenantId, userId: actor.userId }, approvalId, permission).catch(() => null);
     if (!applied) logger.warn({ approvalId }, "phone site permission not applied");
+  }
+  // BIL-05: decided, so the picture is of no more use. The answer does not wait for it: without this it
+  // ends by its own time (60 s at most), and after a decision nobody can read it.
+  if (outcome && "decision" in outcome && clicked) {
+    void import("../agent/approval-frame-store").then(({ dropFrame }) => dropFrame(actor.tenantId, approvalId)).catch(() => undefined);
   }
   return outcome;
 }

@@ -9,7 +9,7 @@ import { configurePairedApprovals } from "../paired-approval";
 import { approvalRouter } from "../router";
 import { errorHandler } from "../../../middleware/error";
 
-const mocks = vi.hoisted(() => ({
+const mocks = vi.hoisted(() => ({ drop: vi.fn(),
   review: vi.fn(), commit: vi.fn(), legacy: vi.fn(), member: vi.fn(), resolve: vi.fn(),
 }));
 vi.mock("../../../config/env", () => ({ env: {
@@ -24,6 +24,7 @@ vi.mock("../../pipeline/runner", () => ({ enqueueRun: vi.fn() }));
 vi.mock("../../external/control", () => ({ runControlAction: vi.fn() }));
 vi.mock("../../agent/claude", () => ({ runAgentLoop: vi.fn() }));
 vi.mock("../../auth/pairing-sessions", () => ({ bindPairingRequest: mocks.resolve }));
+vi.mock("../../agent/approval-frame-store", () => ({ dropFrame: mocks.drop }));
 vi.mock("../../../lib/paired-outbox", () => ({ readPairedReview: mocks.review, commitPairedDecision: mocks.commit }));
 
 // Real HTTP, auth, permission, handle capture and routing. The authority adapter
@@ -65,12 +66,12 @@ beforeEach(() => {
   mocks.member.mockResolvedValue({ id: actor.userId, tenantId: actor.tenantId, role: "ADMIN" });
   mocks.review.mockResolvedValue(review);
 });
-function post(path: string, data: unknown, phone = handle, id = approvalId) {
+function post(path: string, data: unknown, phone = handle, id = approvalId, more: Record<string, string> = {}) {
   const token = jwt.sign({ userId: actor.userId, tenantId: actor.tenantId, role: "OWNER" },
     "paired-http-test-only-synthetic-material");
   return fetch(base + id + "/" + path, { method: "POST", body: JSON.stringify(data), headers: {
     Authorization: "Bearer " + token, "Content-Type": "application/json", "X-Forwarded-Proto": "https",
-    "X-Braavo-Pairing-Handle": phone,
+    "X-Braavo-Pairing-Handle": phone, ...more,
   } });
 }
 it("returns a private exact review without authority records", async () => {
@@ -81,6 +82,49 @@ it("returns a private exact review without authority records", async () => {
       actionHash: binding.actionHash, nonce: review.nonce, expiresAtMs: binding.expiresAt.getTime() },
     action: { toolName: "tool", input: action.input, amountUsd: 1 } });
   expect(mocks.commit).not.toHaveBeenCalled();
+});
+it("BIL-02: discloses a readable review only to an app that shows it, and takes no yes from another", async () => {
+  const typed = { ...action, toolName: "run.executor.effect.v1", amountUsd: null, input: { op: "execute", review: { value: "private words" } } };
+  mocks.review.mockResolvedValue({ ...review, action: typed, binding: { ...binding, actionHash: computeActionHash(typed) } });
+  mocks.commit.mockResolvedValue(true);
+  const yes = { ...body, decision: "APPROVED" };
+  const shows = (value: string) => ({ "X-Braavo-Shows": value });
+  for (const more of [{}, shows(""), shows("computer.input.v2")]) for (const [path, data] of [["paired/review", {}], ["paired/decide", yes]] as const) {
+    const response = await post(path, data, handle, approvalId, more);
+    expect(response.status).toBe(426);
+    const text = await response.text();
+    expect(JSON.parse(text)).toEqual({ error: "update_required", message: expect.stringContaining("Update the Braavolabs app") });
+    expect(text).not.toContain("private words");
+  }
+  expect(mocks.commit).not.toHaveBeenCalled();
+  // No is always taken.
+  expect((await post("paired/decide", body)).status).toBe(200);
+  expect(await (await post("paired/review", {}, handle, approvalId, shows("computer.input.v1"))).text()).toContain("private words");
+  expect((await post("paired/decide", yes, handle, approvalId, shows("computer.input.v1"))).status).toBe(200);
+  expect(mocks.commit).toHaveBeenLastCalledWith(tx, actor, approvalId, "APPROVED", body.envelope, true);
+});
+it("BIL-05: a click too: only an app that says it shows clicks reads one and can say yes", async () => {
+  const click = { ...action, toolName: "computer.click.v1", amountUsd: null, input: { op: "click", windowTitle: "private title" } };
+  mocks.review.mockResolvedValue({ ...review, action: click, binding: { ...binding, actionHash: computeActionHash(click) } });
+  mocks.commit.mockResolvedValue(true);
+  const yes = { ...body, decision: "APPROVED" };
+  const shows = (value: string) => ({ "X-Braavo-Shows": value });
+  // The app before this one, and this one with its pictures switched off, name only the first.
+  for (const more of [{}, shows("computer.input.v1"), shows("computer.click.v2")]) for (const [path, data] of [["paired/review", {}], ["paired/decide", yes]] as const) {
+    const response = await post(path, data, handle, approvalId, more);
+    expect(response.status).toBe(426);
+    expect(await response.text()).not.toContain("private title");
+  }
+  expect(mocks.commit).not.toHaveBeenCalled();
+  const both = shows("computer.input.v1, computer.click.v1");
+  expect(await (await post("paired/review", {}, handle, approvalId, both)).text()).toContain("private title");
+  expect(mocks.drop).not.toHaveBeenCalled();
+  // Decided either way: the picture goes. The answer does not wait for that.
+  mocks.drop.mockReturnValue(new Promise(() => {}));
+  expect((await post("paired/decide", body)).status).toBe(200);
+  expect((await post("paired/decide", yes, handle, approvalId, both)).status).toBe(200);
+  await vi.waitFor(() => expect(mocks.drop.mock.calls).toEqual([[actor.tenantId, approvalId], [actor.tenantId, approvalId]]));
+  expect(mocks.commit).toHaveBeenLastCalledWith(tx, actor, approvalId, "APPROVED", body.envelope, true);
 });
 it("requires the gate, original phone and current permission", async () => {
   vi.stubEnv("PAIRED_PHONE_DECISIONS", "false");

@@ -431,7 +431,7 @@ export default function PipelinesPage() {
           <div
             className="bv-glass bv-rise"
             onClick={(e) => e.stopPropagation()}
-            style={{ width: "100%", maxWidth: 440, padding: 24 }}
+            style={{ width: "100%", maxWidth: 440, maxHeight: "100%", overflowY: "auto", padding: 24 }}
           >
             {/* Modal header */}
             <div className="flex items-center gap-3 mb-4">

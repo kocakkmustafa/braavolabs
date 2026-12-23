@@ -43,7 +43,7 @@ vi.mock("../../../lib/db", () => {
       return {
         ...h.row,
         pipelineId: "pipe-1",
-        trigger: "MANUAL",
+        trigger: h.row.trigger ?? "MANUAL",
         input: {},
         pipeline: {
           name: "P",
@@ -388,6 +388,12 @@ describe("final job-budget check after the last order group (BRA-155)", () => {
     expect(h.row.error).toBe("step broke");
     expect(finalCalls()).toHaveLength(0);
   });
+});
+
+it("AJS-12: the manager runner gets the origin the server stored on the run, not one from the job", async () => {
+  setRow({ pipelineType: "HIERARCHICAL", status: "RUNNING", state: "RUNNING", trigger: "webhook:lead", ownerUserId: null, idempotencyKey: "k-12345678" });
+  await run({ data: { runId: "run-1", tenantId: "t1", trigger: "manual", ownerUserId: "attacker" } });
+  expect(h.manager.mock.calls[0][0].origin).toEqual({ trigger: "webhook:lead", ownerUserId: null, idempotencyKey: "k-12345678" });
 });
 
 describe("BRA-209: verify the previous manager job before takeover", () => {
