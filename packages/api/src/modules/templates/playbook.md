@@ -86,6 +86,10 @@ This covers start paths that never pass `POST /run`, such as the scheduler. The 
 that waits in the queue is refused when the workspace changes before it is picked up. The webhook template install
 refuses a playbook up front (409, `assertPlaybookEdit`).
 
+`POST /runs/steps/:id/rerun` executes a step outside the runner, so it would skip this gate and the limits on steps,
+tokens and time. It is refused for every playbook, also a damaged one (409 `playbook_step_rerun_refused`), before anything
+is written. `POST /runs/:id/retry` goes through the runner and its gate.
+
 ## List
 
 `GET /api/v1/marketplace/templates/playbooks?companyId&cursor&limit` (same flag; off: the path is an ordinary template

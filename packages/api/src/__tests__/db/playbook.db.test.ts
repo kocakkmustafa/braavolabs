@@ -14,6 +14,8 @@ vi.mock("../../modules/pipeline/runner", () => ({
   enqueueRun: vi.fn(async () => "synthetic"), registerSchedule: vi.fn(), removeSchedule: vi.fn(),
 }));
 vi.mock("../../middleware/rateLimit", () => ({ rateLimit: () => (_req: unknown, _res: unknown, next: () => void) => next() }));
+const executeStep = vi.hoisted(() => vi.fn(async () => ({ stepId: "", status: "COMPLETED", costUsd: 0 })));
+vi.mock("../../modules/pipeline/executor", async (original) => ({ ...await original<typeof import("../../modules/pipeline/executor")>(), executeStep }));
 bindEnvToTestDb();
 
 it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("captures a playbook only from a successful authorized run and holds every replay to its cap", async () => {
@@ -27,6 +29,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("captures a playbook only f
   const { templatesRouter } = await import("../../modules/templates/templates.router");
   const { webhookTemplateRouter } = await import("../../modules/webhook/router");
   const { getWebhookTemplates } = await import("../../modules/webhook/templates");
+  const { runRouter } = await import("../../modules/run/router");
   const { authMiddleware } = await import("../../middleware/auth");
   const { playbookRunGate } = await import("../../modules/templates/playbook");
   const { errorHandler } = await import("../../middleware/error");
@@ -36,6 +39,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("captures a playbook only f
   app.use(express.json());
   app.use("/pipelines", pipelineRouter);
   app.use("/templates", templatesRouter);
+  app.use("/runs", runRouter);
   app.use("/webhooks", authMiddleware, webhookTemplateRouter);
   app.use(errorHandler);
   const server = app.listen(0, "127.0.0.1");
@@ -389,12 +393,30 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("captures a playbook only f
       await db.agent.update({ where: { id: agent.id }, data: { tools } });
       return id;
     }))).status).toBe(409);
+    // A step of a playbook is never rerun outside the runner, whose gate it would skip; the row stays as it was.
+    const failedStep = (runId: string) => db.runStep.create({ data: { runId, agentId: agent.id, stepIndex: 0, name: "Draft", reasoning: "synthetic",
+      status: "FAILED", completedAt: new Date() } });
+    const playbookRun = await db.run.create({ data: { pipelineId: pb.pipelineId, tenantId, workspaceId: companyId, status: "FAILED", trigger: "manual",
+      ownerUserId: owner, jobBudget: { maxUsd: 1, maxSteps: 5, warnRatio: 0.8 } } });
+    const playbookStep = await failedStep(playbookRun.id);
+    const rerunRefused = async () => {
+      expect(await code(await post("/runs/steps/" + playbookStep.id + "/rerun", {}, admin))).toEqual([409, "playbook_step_rerun_refused"]);
+      expect(await db.runStep.findUniqueOrThrow({ where: { id: playbookStep.id } })).toEqual(playbookStep);
+      expect(executeStep).not.toHaveBeenCalled();
+    };
+    await rerunRefused();
     // A damaged marker fails closed.
     await db.pipeline.update({ where: { id: pb.pipelineId }, data: { config: { playbook: "damaged" } } });
+    await rerunRefused();
     expect((await post(replay, {})).status).toBe(409);
     expect((await call("PATCH", "/pipelines/" + pb.pipelineId, { trigger: "WEBHOOK" })).status).toBe(409);
     expect((await list()).items.find((i) => i.id === pb.pipelineId)).toMatchObject({ refusal: "playbook_damaged", cap: null });
     expect((await post("/templates/file/export", { sourceCompanyId: companyId }, admin)).status).toBe(409); // no copy without its limit
+
+    // The same failed step of an ordinary pipeline still reruns.
+    const ordinary = await failedStep(await makeRun({ status: "FAILED" }));
+    expect((await post("/runs/steps/" + ordinary.id + "/rerun", {}, admin)).status).toBe(200);
+    expect(executeStep).toHaveBeenCalledTimes(1);
 
     // Ordinary pipelines keep the legacy budget path unchanged.
     const legacy = await post("/pipelines/" + pipelineId + "/run", { budget: { maxUsd: 50 } });
