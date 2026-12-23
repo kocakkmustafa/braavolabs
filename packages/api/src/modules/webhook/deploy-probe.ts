@@ -27,7 +27,7 @@ const publicHttps = (raw: string): boolean => {
 export const ProbesSchema = z.object({
   probes: z.array(z.object({
     environment: z.string().min(1).max(200),
-    // No query and no user info: the address is shown to members of the company.
+    // No query and no user info: the address is written to the company's activity, which its members read.
     url: z.string().max(500).refine(publicHttps, "url must be https without user info, query or fragment"),
   }).strict()).max(10).refine(list => new Set(list.map(p => p.environment)).size === list.length, "one address per environment"),
 }).strict();

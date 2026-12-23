@@ -69,25 +69,42 @@ describe.skipIf(!hasTestDb)("KOD-04 budget ledger", () => {
     const step = await db.runStep.create({ data: { runId: running, agentId, stepIndex: 0, name: "s", reasoning: "r", status: "RUNNING", startedAt: claimAt } });
     await db.spendHold.create({ data: { tenantId: a.tenantId, callId: randomUUID(), binding: "b", companyId: a.companyId, projectId: a.pipelineId,
       agentId, runId: running, stepId: step.id, claimAt, model: "m", keySource: "tenant", payer: "tenant", maximum: 2n * M, state: "open" } });
+    const step0 = (runId: string) => db.runStep.create({ data: { runId, agentId, stepIndex: 0, name: "s", reasoning: "r", status: "COMPLETED" } });
+    const action = `pca_${randomUUID()}`; // an action on a person's computer calls no model
+    await db.run.create({ data: { id: action, pipelineId: a.pipelineId, status: "COMPLETED" } });
+    await step0(action);
+    const held = await seedRun(db, a, "RUNNING"); // its call is counted by its hold
+    const heldStep = await db.runStep.create({ data: { runId: held, agentId, stepIndex: 0, name: "s", reasoning: "r", status: "RUNNING", startedAt: claimAt } });
+    await db.spendHold.create({ data: { tenantId: a.tenantId, callId: randomUUID(), binding: "b", companyId: a.companyId, projectId: a.pipelineId,
+      agentId, runId: held, stepId: heldStep.id, claimAt, model: "m", keySource: "tenant", payer: "tenant", maximum: 100_000n, state: "open" } });
+    const secondPipeline = await db.pipeline.create({ data: { companyId: second.id, name: "p2" } });
+    const secondAgent = await db.agent.create({ data: { companyId: second.id, name: "coder", role: "coder", systemPrompt: "" } });
+    const elsewhere = await db.run.create({ data: { pipelineId: secondPipeline.id, status: "FAILED" } });
+    await db.runStep.create({ data: { runId: elsewhere.id, agentId: secondAgent.id, stepIndex: 0, name: "s", reasoning: "r", status: "FAILED" } });
     await report(a.companyId, 250_000n);
     await report(a.companyId, 50_000n, agentId);
     await report(second.id, 100_000n);
     await db.tenant.update({ where: { id: a.tenantId }, data: { monthlyBudgetUsd: "40.00" } });
     expect((await call(admin, a.tenantId, "PATCH", `/companies/${a.companyId}/budget`, { monthlyBudgetUsd: 20 })).status).toBe(200);
 
-    const seen = await call(member, a.tenantId, "GET", `/companies/${a.companyId}/budget/projects`);
+    const plain = await call(member, a.tenantId, "GET", `/companies/${a.companyId}/budget/projects`);
+    expect(plain.status).toBe(200);
+    expect(Object.keys(plain.body).sort()).toEqual(["budget", "companyId", "month", "projects", "totalSpentUsd"]);
+    const seen = await call(member, a.tenantId, "GET", `/companies/${a.companyId}/budget/projects?ledger=1`);
     expect(seen.status).toBe(200);
-    expect(seen.body).toMatchObject({ unpricedRunCount: 1, totalSpentUsd: "1.500000", budget: { limitUsd: 20, limitReadable: true } });
-    expect(seen.body.ledger).toEqual({ version: "budget-ledger-v1", month: seen.body.month, unknownCostCalls: 0,
-      company: { limitReadable: true, limitUsd: 20, spentUsd: "3.800000" }, tenant: { limitReadable: true, limitUsd: 40, spentUsd: "3.900000" } });
+    const { ledger, ...rest } = seen.body;
+    expect(rest).toEqual(plain.body);
+    expect(ledger).toEqual({ version: "budget-ledger-v1", month: seen.body.month, unknownCostCalls: 0,
+      company: { limitReadable: true, limitUsd: 20, spentUsd: "3.900000", unpricedRuns: 1 },
+      tenant: { limitReadable: true, limitUsd: 40, spentUsd: "4.000000", unpricedRuns: 2 } });
 
     const none = await call(member, a.tenantId, "GET", `/agents/${agentId}/budget`);
     expect(none.status).toBe(200);
-    expect(none.body.ledger.agent).toEqual({ limitReadable: true, limitUsd: null, spentUsd: "2.450000" });
+    expect(none.body.ledger.agent).toEqual({ limitReadable: true, limitUsd: null, spentUsd: "2.550000", unpricedRuns: 1 });
     expect((await call(member, a.tenantId, "PATCH", `/agents/${agentId}/budget`, { monthlyBudgetUsd: 3 })).status).toBe(403);
     expect((await call(admin, a.tenantId, "PATCH", `/agents/${agentId}/budget`, { monthlyBudgetUsd: 3 })).status).toBe(200);
     expect((await call(member, a.tenantId, "GET", `/agents/${agentId}/budget`)).body.ledger).toMatchObject({
-      company: { limitUsd: 20 }, tenant: { limitUsd: 40 }, agent: { limitReadable: true, limitUsd: 3, spentUsd: "2.450000" } });
+      company: { limitUsd: 20 }, tenant: { limitUsd: 40 }, agent: { limitReadable: true, limitUsd: 3, spentUsd: "2.550000", unpricedRuns: 1 } });
 
     await report(second.id, null);
     expect((await call(member, a.tenantId, "GET", `/agents/${agentId}/budget`)).body.ledger.unknownCostCalls).toBe(1);
@@ -97,14 +114,17 @@ describe.skipIf(!hasTestDb)("KOD-04 budget ledger", () => {
     await db.agent.update({ where: { id: agentId }, data: { monthlyBudgetUsd: "9.00" } }); // not by the setter
     expect((await call(member, a.tenantId, "GET", `/agents/${agentId}/budget`)).body.ledger.agent).toMatchObject({ limitReadable: false, limitUsd: null });
     await db.company.update({ where: { id: a.companyId }, data: { config: { monthlyBudgetUsd: "20" } } });
-    const seen = (await call(member, a.tenantId, "GET", `/companies/${a.companyId}/budget/projects`)).body;
-    expect(seen.budget).toMatchObject({ limitUsd: null, limitReadable: false });
+    const seen = (await call(member, a.tenantId, "GET", `/companies/${a.companyId}/budget/projects?ledger=1`)).body;
     expect(seen.ledger.company).toMatchObject({ limitUsd: null, limitReadable: false });
   });
 
   it("answers 404 to a person outside the company and to another tenant", async () => {
     expect((await call(outsider, a.tenantId, "GET", `/agents/${agentId}/budget`)).status).toBe(404);
     expect((await call(stranger, other.tenantId, "GET", `/agents/${agentId}/budget`)).status).toBe(404);
-    expect((await call(stranger, other.tenantId, "GET", `/companies/${a.companyId}/budget/projects`)).status).toBe(404);
+    for (const query of ["", "?ledger=1"])
+      expect((await call(stranger, other.tenantId, "GET", `/companies/${a.companyId}/budget/projects${query}`)).status).toBe(404);
+    const refused = await call(outsider, a.tenantId, "GET", `/companies/${a.companyId}/budget/projects?ledger=1`);
+    expect(refused.status).toBe(404);
+    expect(refused.body.ledger).toBeUndefined();
   });
 });

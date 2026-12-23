@@ -3,7 +3,7 @@
  * DEPLOY_HEALTH_CORRELATION is off. Reading and reporting a repair round: any member of the company.
  * The addresses the platform may look at: administrators (repo:manage).
  */
-import { Router } from "express";
+import { Router, type RequestHandler } from "express";
 import { z } from "zod";
 import { memberCompany, requireMemberCompany } from "../../lib/company-scope";
 import { prisma, tenantTx } from "../../lib/db";
@@ -44,9 +44,11 @@ deployHealthRouter.post("/:id/repair-rounds", authMiddleware, async (req, res, n
   } catch (err) { next(err); }
 });
 
-deployHealthRouter.put("/:id/deploy-health/probes", authMiddleware, requirePermission("repo:manage"), async (req, res, next) => {
+// Before the permission check: while the switch is off nobody learns that this path exists.
+const switchedOn: RequestHandler = (_req, _res, next) => { try { enabled(); next(); } catch (err) { next(err); } };
+
+deployHealthRouter.put("/:id/deploy-health/probes", authMiddleware, switchedOn, requirePermission("repo:manage"), async (req, res, next) => {
   try {
-    enabled();
     const auth = req.auth!;
     const { probes } = ProbesSchema.parse(req.body ?? {});
     for (let attempt = 0; attempt < 3; attempt++) {

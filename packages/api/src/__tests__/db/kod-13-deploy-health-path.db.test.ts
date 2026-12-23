@@ -141,7 +141,8 @@ describe.skipIf(!hasTestDb)("KOD-13 deploy health, whole path", () => {
     vi.stubEnv("DEPLOY_HEALTH_CORRELATION", "false");
     expect((await call(member, "GET", path)).status).toBe(404);
     expect((await call(member, "POST", `/companies/${a.companyId}/repair-rounds`, round(1))).status).toBe(404);
-    expect((await call(admin, "PUT", `${path}/probes`, { probes: [] })).status).toBe(404);
+    for (const who of [admin, member, outsider])
+      expect((await call(who, "PUT", `${path}/probes`, { probes: [] })).status).toBe(404);
   });
 
   it("finds a merge record behind thousands of others, shows every page, and both lookups use the index", async () => {
