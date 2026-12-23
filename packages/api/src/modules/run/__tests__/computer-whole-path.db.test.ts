@@ -11,7 +11,7 @@ import express from "express";
 import jwt from "jsonwebtoken";
 import { describe, expect, it, vi } from "vitest";
 import * as protocol from "../../../../../braavo-core/src/device-pairing";
-import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant } from "../../../__tests__/db/db-harness";
+import { acquireRealQueueLock, bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant } from "../../../__tests__/db/db-harness";
 import type { AuthorityTransaction } from "../../../lib/device-credential-store";
 import { computerAction } from "../../agent/computer-step";
 import { computeActionHash } from "../../approval/exact-action";
@@ -29,14 +29,17 @@ bindEnvToTestDb();
 // really; the dispatch key exists for this test only; the screen is a
 // synthetic picture and the input a counter. Nobody but the computer claims,
 // fetches, settles or closes anything.
+// KOD-02: one case starts from the phone's own request for one computer and goes through the real queue and worker.
 const desktop = process.env.DESKTOP_TEST_BINARY;
 const ready = hasTestDb && process.env.TEST_PAIRING_DATABASE_URL && process.env.TEST_REDIS_URL;
 
 type Given = { url: string; token: string; ip: string; handle: string; tenantId: string; userId: string; kid: string;
   publicKey: string; op: Op; samePicture: boolean; phone: Record<string, string> };
-type Op = "click" | "type" | "key" | "scroll";
+// "command": the stored work of a run the phone started for this computer (KOD-02), no supervised effect.
+type Op = "click" | "type" | "key" | "scroll" | "command";
 // Line end, tab and a character nobody sees: the phone must get every one of them.
-const values = { type: "Merhaba dünya\r\n\t\u200bson", key: "cmd+s", scroll: "0,-120" };
+const command = { kind: "computer.remote-exec", command: "true" };
+const values = { type: "Merhaba dünya\r\n\t\u200bson", key: "cmd+s", scroll: "0,-120", command: "" };
 // Where the input goes. The Rust side of the test reads the same from its synthetic screen.
 const targetOf = (op: Op) => ({ appName: "Notes", windowId: 3, windowTitle: "Shopping list",
   field: op === "scroll" ? null : { role: "text area", label: "Note" } });
@@ -77,7 +80,7 @@ async function contractExecutor(folder: string) {
   const approved = "c".repeat(64);
   tell("computer.json", { computerId: me.computerId, pngSha256: approved, revision: 281_474_976_710_001 });
   const offer = await poll(async () => (await call("GET", "/offers")).body?.offers[0]);
-  expect(offer.about.effect).toEqual({ app: "com.apple.Notes", op: g.op });
+  expect(offer.about.effect).toEqual(g.op === "command" ? null : { app: "com.apple.Notes", op: g.op });
 
   const host = { ...me, connectionId: randomUUID() };
   const { about: _about, attempt, ...rest } = offer;
@@ -94,7 +97,7 @@ async function contractExecutor(folder: string) {
     // One request id, repeated until the server has dispatched the effect.
     const request = { surface: "desktop", requestId: randomUUID(), ...g.phone };
     const ask = (more = {}) => call("POST", `/assignments/${assignmentId}/grant`, { ...request, ...more }, g.handle);
-    if (g.op === "click") await poll(async () => (await ask()).status === 201);
+    if (g.op === "click" || g.op === "command") await poll(async () => (await ask()).status === 201);
     else {
       // A host that cannot show the text is told so, and nobody is asked.
       expect((await poll(async () => { const r = await ask(); return r.body?.error === "update_required" && r; })).status).toBe(409);
@@ -111,9 +114,10 @@ async function contractExecutor(folder: string) {
     expect([proof.version, proof.kid, proof.stepDigest]).toEqual([2, g.kid, stepDigest(step)]);
     expect(await verifyStatement(g.publicKey, proof.signature, dispatchStatement(actor, { ...work, ...proof,
       grantApprovalId: grant.approvalId, startWithinMs: grant.startWithinMs })), canonical(step)).toBe(true);
-    const input = effectInputSchema.parse(step.input);
+    const input = g.op === "command" ? null : effectInputSchema.parse(step.input);
+    if (!input) expect(step.input).toEqual(command);
     // The picture, or for the others the place, must still be the approved one.
-    const clicks = (g.op === "click" ? input.pngSha256 === (g.samePicture ? approved : "d".repeat(64)) : g.samePicture) ? 1 : 0;
+    const clicks = (g.op === "click" && input ? input.pngSha256 === (g.samePicture ? approved : "d".repeat(64)) : g.samePicture) ? 1 : 0;
     const settled = await call("POST", "/settlements", await signed({ ...host, effectId: work.effectId as string,
       outcome: clicks ? "succeeded" : "failed", resultHash: "a".repeat(64) },
     b => statement.settle(actor, { ...b, assignmentId, effectHash: work.effectHash })));
@@ -131,13 +135,15 @@ const cases = [
   ["does not type when another window is in front", "type", false, "failed", "failed", 0],
   ["presses the keys the person read", "key", true, "applied", "succeeded", 1],
   ["scrolls where the person read", "scroll", true, "applied", "succeeded", 1],
+  ["does once the stored work of a run the phone started for this computer", "command", true, "applied", "succeeded", 1],
 ] as const;
 describe.each([["an executor written from the contract", false], ["the real desktop client", true]] as const)("%s", (_side, real) => {
-it.skipIf(!ready || (real && !desktop)).each(cases)("%s", async (_name, op, samePicture, outcome, status, clicks) => {
+it.skipIf(!ready || (real && !desktop)).each(cases.filter(([, op]) => !real || op !== "command"))("%s", async (_name, op, samePicture, outcome, status, clicks) => {
   vi.resetModules(); // the pairing authority is set once per server process
   vi.stubEnv("REDIS_URL", process.env.TEST_REDIS_URL!);
   for (const key of ["EXACT_ACTION_APPROVAL", "PAIRING_PASSWORD_SESSIONS", "PAIRED_APPROVAL_OUTBOX", "PAIRED_PHONE_DECISIONS",
     "WORK_SESSIONS", "RUN_EXECUTION_HOST", "COMPUTER_ASSIGNMENTS", "EXECUTOR_CONTRACT", "EXECUTION_GRANTS"]) vi.stubEnv(key, "true");
+  vi.stubEnv("COMPUTER_TARGET", String(op === "command"));
   const dispatchKey = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
   vi.stubEnv("EXECUTOR_DISPATCH_KEY", Buffer.from(await crypto.subtle.exportKey("pkcs8", dispatchKey.privateKey)).toString("base64url"));
   vi.stubEnv("EXECUTOR_DISPATCH_KID", "whole-path");
@@ -162,6 +168,11 @@ it.skipIf(!ready || (real && !desktop)).each(cases)("%s", async (_name, op, same
   app.use("/auth", authRouter);
   app.use("/device-pairing/v1", pairingRouter(protocol, (action) => db.$transaction(action)));
   app.use("/executor/v1", executorRouter());
+  let stopWorker: (() => Promise<void>) | undefined;
+  if (op === "command") {
+    app.use("/pipelines", (await import("../../pipeline/router")).pipelineRouter);
+    app.use("/runs", (await import("../router")).runRouter);
+  }
   app.use(errorHandler);
   const ip = `2001:db8::${tenantId.slice(0, 8).replace(/(.{4})/, "$1:")}`;
   const server = app.listen(0, "127.0.0.1");
@@ -258,6 +269,42 @@ it.skipIf(!ready || (real && !desktop)).each(cases)("%s", async (_name, op, same
     };
     const computer = await told<{ computerId: string; pngSha256: string; revision: number }>("computer.json");
 
+    // KOD-02: the phone reads the list, names the computer, starts the task for it and nothing else; the real worker runs it.
+    const fromPhone = async () => {
+      const ask = async (method: string, path: string, body?: unknown) => {
+        const response = await fetch(url + path, { method, body: body && JSON.stringify(body), headers: {
+          "Content-Type": "application/json", Authorization: "Bearer " + token } });
+        const text = await response.text();
+        expect(response.ok, path + text).toBe(true);
+        return JSON.parse(text);
+      };
+      const step = { name: "write", agentRole: "worker", order: 0, config: { executionHost: "computer", input: command } };
+      await db.agent.create({ data: { companyId, name: "Worker", role: "worker", systemPrompt: "t", tools: [] } });
+      await db.pipeline.update({ where: { id: pipelineId }, data: { steps: [step] } });
+      const release = await acquireRealQueueLock(process.env.TEST_REDIS_URL!);
+      const { initPipelineRunner } = await import("../../pipeline/runner");
+      const { closeWorkers } = await import("../../../lib/queue");
+      stopWorker = async () => { await closeWorkers().catch(() => undefined); await release(); };
+      initPipelineRunner();
+      const [listed] = (await ask("GET", "/executor/v1/computers")).computers;
+      expect(listed).toMatchObject({ computerId: computer.computerId, name: null, revoked: false });
+      expect((await ask("PATCH", `/executor/v1/computers/${listed.computerId}`, { name: "Desk" })).name).toBe("Desk");
+      expect((await ask("GET", `/pipelines/${pipelineId}`)).computerTask).toBe(true);
+      const { id, targetComputerId } = await ask("POST", `/pipelines/${pipelineId}/run-on-computer`,
+        { targetComputerId: listed.computerId, budget: { maxUsd: 1 } });
+      expect(targetComputerId).toBe(computer.computerId);
+      return vi.waitFor(async () => {
+        const run = await ask("GET", `/runs/${id}`);
+        if (!["COMPLETED", "FAILED"].includes(run.status)) throw new Error("still " + run.status);
+        expect(run).toMatchObject({ status: "COMPLETED", targetComputerId: computer.computerId, input: command });
+        const executed = run.steps[0].output.executor;
+        expect(executed.computer).toBe(computer.computerId.slice(-12));
+        return { status: "succeeded", computerId: computer.computerId };
+      }, { timeout: 90_000, interval: 200 });
+    };
+    const point = op === "scroll" ? { x: 3, y: 4 } : { x: null, y: null };
+    // Everything else starts from rows, as before.
+    const fromRows = async () => {
     const data = { tenantId, workspaceId: companyId, ownerUserId: userId, pipelineId };
     const { sessionId } = await db.$transaction((tx) => changeWorkSession(tx, account, companyId));
     // The phone approves that exact click, and only then the step is written.
@@ -285,7 +332,6 @@ it.skipIf(!ready || (real && !desktop)).each(cases)("%s", async (_name, op, same
       return { approvalId, actionHash, x: 3, y: 4, value: String(computer.revision), pngSha256: computer.pngSha256 };
     };
     // Everything else is read in the execution grant: the step names no other approval.
-    const point = op === "scroll" ? { x: 3, y: 4 } : { x: null, y: null };
     const input = { kind: "computer.effect", v: 2, app: "com.apple.Notes", op,
       ...(op === "click" ? await approvedClick() : { approvalId: null, actionHash: null, ...point, value: values[op], pngSha256: null }) };
     await db.pipeline.update({ where: { id: pipelineId }, data: { steps: [{ name: "write", order: 0, config: { executionHost: "computer" } }] } });
@@ -299,7 +345,10 @@ it.skipIf(!ready || (real && !desktop)).each(cases)("%s", async (_name, op, same
       status: "RUNNING", startedAt: attempt, input } });
 
     // From here the desktop is on its own. The run waits for it as in production ...
-    const worked = runStepOnComputer({ ...account, runId: run.id, stepId, attempt }, { claimMs: 40_000, settleMs: 60_000, pollMs: 100 });
+    return { worked: runStepOnComputer({ ...account, runId: run.id, stepId, attempt }, { claimMs: 40_000, settleMs: 60_000, pollMs: 100 }) };
+    };
+    const { worked } = op === "command" ? { worked: fromPhone() } : await fromRows();
+    worked.catch(() => undefined); // reported where it is awaited
     // ... and the phone gets the execution grant the desktop asked for. Nothing was consumed before the yes.
     const grant = await vi.waitFor(async () => {
       const row = await db.pairedApproval.findFirst({ where: { tenantId, runId: { startsWith: "pex_" } }, select: { approvalId: true } });
@@ -308,7 +357,7 @@ it.skipIf(!ready || (real && !desktop)).each(cases)("%s", async (_name, op, same
     }, { timeout: 45_000, interval: 100 });
     expect((await db.approval.findUniqueOrThrow({ where: { id: grant } })).consumedAt).toBeNull();
     expect(await db.executionEffect.count({ where: { tenantId, settledAt: { not: null } } })).toBe(0);
-    await approve(grant, "run.executor.effect.v1", op === "click" ? undefined : { kind: "computer.input.v1", app: "com.apple.Notes", op,
+    await approve(grant, "run.executor.effect.v1", op === "click" || op === "command" ? undefined : { kind: "computer.input.v1", app: "com.apple.Notes", op,
       value: values[op], ...point, target: targetOf(op) });
 
     expect(await told("ended.json")).toEqual({ outcome, confirmed: true, clicks, forgotten: true });
@@ -324,6 +373,7 @@ it.skipIf(!ready || (real && !desktop)).each(cases)("%s", async (_name, op, same
     const { computerOffers } = await import("../executor-worker");
     expect(await computerOffers(account)).toEqual([]);
   } finally {
+    await stopWorker?.();
     server.close();
     rmSync(folder, { recursive: true, force: true });
     await db.approval.deleteMany({ where: { tenantId } });

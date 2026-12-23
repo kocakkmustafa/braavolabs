@@ -37,10 +37,15 @@ export async function assignRunOwner(
 ): Promise<{ id: string; ownerUserId: string | null }> {
   const run = await prisma.run.findFirst({
     where: { id: runId, ...tenantScope(actor) },
-    select: { id: true, ownerUserId: true, pipeline: { select: { companyId: true } } },
+    select: { id: true, ownerUserId: true, targetComputerId: true, pipeline: { select: { companyId: true } } },
   });
   if (!run) throw new AppError(404, "Run not found");
   if (!canActOnRun(actor, run.ownerUserId)) throw new AppError(403, "Insufficient permissions");
+
+  // KOD-02: the run waits for its owner's own computer; nobody else's could ever take it.
+  if (run.targetComputerId && ownerUserId !== run.ownerUserId) {
+    throw new AppError(409, "A run started for one computer keeps its owner.", undefined, "RUN_HAS_COMPUTER");
+  }
 
   if (ownerUserId !== null) {
     const user = await prisma.user.findFirst({
