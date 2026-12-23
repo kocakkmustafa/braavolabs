@@ -321,6 +321,79 @@ export async function listUnknownReports(tx: Tx, tenantId: string, after?: strin
   };
 }
 
+const READ_PAGE = 100;
+const CALL_ID = /^[A-Za-z0-9_:.-]{1,200}$/;
+
+/** Reports of one company, by exactly one of: the run they name, the random source their call ids start with, or one call. */
+export const UsageReportQuerySchema = z.object({
+  companyId: id,
+  runId: id.optional(),
+  // No "_": it is a wildcard in the prefix match.
+  source: z.string().regex(/^[A-Za-z0-9:.-]{16,160}$/).optional(),
+  callId: z.string().regex(CALL_ID).optional(),
+  after: z.string().regex(CALL_ID).optional(),
+}).strict().refine(q => [q.runId, q.source, q.callId].filter(v => v !== undefined).length === 1);
+
+export type StoredReport = Readonly<{ callId: string; runId: string | null; route: string; provider: string; model: string;
+  inputTokens: string | null; outputTokens: string | null;
+  /** What the ledger counts for this call; null = unknown, never zero. */
+  costMicros: string | null;
+  /** `priced` by the server at receipt, `settled` by an administrator, null while unknown. */
+  costSource: "priced" | "settled" | null; receivedAt: string }>;
+export type ReadResult =
+  | { status: "ok"; reports: StoredReport[]; next: string | null }
+  | { status: "invalid" | "unknown-scope" };
+
+/**
+ * EK2-08: the stored reports with the cost the ledger counts, so a client can
+ * check its own record of a run. `own` reader (MEMBER): a current member of the
+ * company, for a run they own or for reports they sent themselves; one report of
+ * somebody else in the answer makes the whole answer `unknown-scope`.
+ */
+export async function readUsageReports(tx: Tx, tenantId: string, reader: Reporter, raw: unknown): Promise<ReadResult> {
+  const parsed = UsageReportQuerySchema.safeParse(raw);
+  if (!parsed.success || !tenantId) return { status: "invalid" };
+  const { companyId, runId, source, callId, after } = parsed.data;
+  if (!await tx.company.findFirst({ where: { id: companyId, tenantId }, select: { id: true } })) return { status: "unknown-scope" };
+  const own = reader.reach !== "tenant";
+  if (own) {
+    if (!reader.userId || !await tx.companyMember.findFirst({ where: { tenantId, companyId, userId: reader.userId,
+      company: { tenantId }, user: { tenantId } }, select: { id: true } })) return { status: "unknown-scope" };
+    if (runId && !await tx.run.findFirst({ where: { id: runId, ownerUserId: reader.userId, pipeline: { companyId, company: { tenantId } } },
+      select: { id: true } })) return { status: "unknown-scope" };
+  }
+  const rows = await tx.usageReport.findMany({
+    where: { tenantId, companyId, ...(runId ? { runId } : {}),
+      AND: [callId ? { callId } : source ? { callId: { startsWith: `${source}.` } } : {}, after ? { callId: { gt: after } } : {}] },
+    orderBy: { callId: "asc" }, take: READ_PAGE + 1,
+  });
+  if (own && !runId) {
+    const mine = await tx.activityLog.count({ where: { tenantId, actor: reader.userId, action: REPORT_ACTION.record,
+      resource: REPORT_RESOURCE, resourceId: { in: rows.map(r => resourceIdOf(r.callId)) } } });
+    if (mine !== rows.length) return { status: "unknown-scope" };
+  }
+  const page = rows.slice(0, READ_PAGE);
+  const open = page.filter(r => r.route === "tenant-key" && r.costMicros === null);
+  const logs = open.length === 0 ? [] : await tx.activityLog.findMany({
+    where: { ...settlementsOf(tenantId), resourceId: { in: open.map(r => resourceIdOf(r.callId)) } },
+    select: { resourceId: true, details: true } });
+  const settled = new Map(logs.map(l => { const v = readSettlement(l); return [v.callId, v] as const; }));
+  return {
+    status: "ok",
+    reports: page.map(r => {
+      const statement = settled.get(r.callId);
+      if (statement && statement.binding !== r.binding) throw new Error("Invalid usage settlement");
+      const cost = r.costMicros ?? statement?.cost ?? null;
+      return { callId: r.callId, runId: r.runId, route: r.route, provider: r.provider, model: r.model,
+        inputTokens: r.inputTokens?.toString() ?? null, outputTokens: r.outputTokens?.toString() ?? null,
+        costMicros: cost === null ? null : cost.toString(),
+        costSource: r.costMicros !== null ? "priced" as const : statement ? "settled" as const : null,
+        receivedAt: r.receivedAt.toISOString() };
+    }),
+    next: rows.length > READ_PAGE ? page[page.length - 1].callId : null,
+  };
+}
+
 const SETTLEMENT_READ = 1_000;
 
 /** Settled unknown-cost reports that count for this call: received since `start`, or on this run. */
