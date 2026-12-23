@@ -139,6 +139,11 @@ export interface CloseResult {
   stoppedRuns: number;
   /** Running work that could not be stopped now. It is refused at its next step; call again to finish. */
   unfinishedRuns: number;
+  /**
+   * False: a session could not be ended now. The account is refused everywhere all the same; call again to finish.
+   * True covers the sessions found by this call: a sign-in in the same moment can store one just after it.
+   */
+  sessionsEnded: boolean;
 }
 
 export async function closeAccount(
@@ -170,7 +175,13 @@ export async function closeAccount(
   });
 
   // Ends the short pairing sessions too. The account is refused already, so a failure here does not hold up the rest.
-  await revokeAllRefreshTokens(userId).catch((err: unknown) => logger.error({ err, closureId: done.id }, "account closure could not end sessions"));
+  let sessionsEnded = false;
+  try {
+    sessionsEnded = await revokeAllRefreshTokens(userId);
+    if (!sessionsEnded) logger.error({ closureId: done.id }, "account closure could not end sessions");
+  } catch (err) {
+    logger.error({ err, closureId: done.id }, "account closure could not end sessions");
+  }
   revokeKnowledgeMember({ tenantId, userId });
   const runs = await prisma.run.findMany({
     where: {
@@ -192,8 +203,8 @@ export async function closeAccount(
     }
   }
   await endQuestions(tenantId, ended);
-  logger.info({ closureId: done.id, isNew: done.isNew, stoppedRuns, unfinishedRuns }, "account closure");
-  return { closed: done.isNew, stoppedRuns, unfinishedRuns };
+  logger.info({ closureId: done.id, isNew: done.isNew, stoppedRuns, unfinishedRuns, sessionsEnded }, "account closure");
+  return { closed: done.isNew, stoppedRuns, unfinishedRuns, sessionsEnded };
 }
 
 /**

@@ -6,6 +6,7 @@ import { memberActivity } from "../../lib/member-activity";
  * All risk checks run between pipeline steps and can halt execution.
  */
 
+import type { Prisma } from "@prisma/client";
 import { prisma, tenantTx } from "../../lib/db";
 import { runWithTenant } from "../../lib/tenant-context";
 import { logger } from "../../lib/logger";
@@ -146,19 +147,29 @@ async function reportScopeStop(
   push = true,
 ): Promise<void> {
   const latchId = (result.details?.scopeStop as { latchId: string } | null)?.latchId;
-  if (push && latchId) {
+  if (latchId) {
+    let first: boolean | undefined;
     try {
-      const earlier = await prisma.activityLog.findMany({
-        where: { tenantId, resource: "run", resourceId: runId, action: "governance.scope_stop" },
-        select: { details: true },
-      });
-      push = !earlier.some((r) => {
-        const d = r.details as { pushed?: unknown; scopeStop?: { latchId?: unknown } | null } | null;
-        return d?.scopeStop?.latchId === latchId && d.pushed !== false;
-      });
+      // Refusals of one run in flight at the same instant (parallel steps, tool calls, two deliveries) wait for each other
+      // here, so each sees the rows of the one before and only the first of a latch pushes.
+      first = await runWithTenant(tenantId, () => tenantTx(async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('scope-stop-report'), hashtext(${runId}))`;
+        const earlier = await tx.activityLog.findMany({
+          where: { tenantId, resource: "run", resourceId: runId, action: "governance.scope_stop" },
+          select: { details: true },
+        });
+        const pushes = push && !earlier.some((r) => {
+          const d = r.details as { pushed?: unknown; scopeStop?: { latchId?: unknown } | null } | null;
+          return d?.scopeStop?.latchId === latchId && d.pushed !== false;
+        });
+        await tx.activityLog.create({ data: stopRow(tenantId, runId, "scope_stop", pushes ? result : { ...result, details: { ...result.details, pushed: false } }) });
+        return pushes;
+      }));
     } catch (err) {
-      logger.warn({ runId, err }, "scope stop push lookup failed; pushing");
+      // A refusal is never lost over this: it is recorded, and pushed if asked, without the comparison.
+      logger.warn({ runId, err }, "scope stop report could not be compared with earlier ones");
     }
+    if (first !== undefined) return announceGovernanceStop(tenantId, runId, "scope_stop", result, config, first);
   }
   await reportGovernanceStop(tenantId, runId, "scope_stop", push ? result : { ...result, details: { ...result.details, pushed: false } }, config, push);
 }
@@ -211,27 +222,35 @@ export async function scopeStopRefusal(runId: string, callerTenantId: string): P
 async function reportGovernanceStop(
   tenantId: string,
   runId: string,
-  stopType: RiskStopType | "job_budget" | "scope_stop" | "month_limit",
+  stopType: StopKind,
   result: GovernanceCheckResult,
   config: GovernanceConfig,
   push = true,
 ): Promise<void> {
   // Log the risk event
-  await prisma.activityLog.create({
-    data: {
-      tenantId,
-      actor: "governance",
-      action: `governance.${stopType}`,
-      resource: "run",
-      resourceId: runId,
-      details: {
-        reason: result.reason,
-        stopType: result.stopType,
-        ...result.details,
-      },
-    },
-  });
+  await prisma.activityLog.create({ data: stopRow(tenantId, runId, stopType, result) });
+  announceGovernanceStop(tenantId, runId, stopType, result, config, push);
+}
 
+type StopKind = RiskStopType | "job_budget" | "scope_stop" | "month_limit";
+
+const stopRow = (tenantId: string, runId: string, stopType: StopKind, result: GovernanceCheckResult) => ({
+  tenantId,
+  actor: "governance",
+  action: `governance.${stopType}`,
+  resource: "run",
+  resourceId: runId,
+  details: {
+    reason: result.reason,
+    stopType: result.stopType,
+    ...result.details,
+  } as Prisma.InputJsonObject,
+});
+
+/** After the audit row: the server log and, unless `push` is false, the tenant's devices. */
+function announceGovernanceStop(
+  tenantId: string, runId: string, stopType: StopKind, result: GovernanceCheckResult, config: GovernanceConfig, push: boolean,
+): void {
   logger.warn(
     { runId, stopType, reason: result.reason },
     "Governance check failed",
