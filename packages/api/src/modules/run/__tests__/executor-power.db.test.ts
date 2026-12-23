@@ -1,5 +1,9 @@
+import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant } from "../../../__tests__/db/db-harness";
 
@@ -8,7 +12,7 @@ import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant } from 
 vi.mock("../../../lib/redis", () => ({ redis: {} }));
 vi.mock("../../../middleware/rateLimit", () => ({ rateLimit: () => (_req: any, _res: any, next: any) => next() }));
 vi.mock("../../../middleware/auth", async original => ({ ...await original<object>(), authMiddleware: async (req: any, res: any, next: any) => {
-  const [tenantId, userId] = String(req.headers.authorization ?? "").split(":");
+  const [tenantId, userId] = String(req.headers.authorization ?? "").replace("Bearer ", "").split(":");
   if (!userId) return res.sendStatus(401);
   req.auth = { tenantId, userId, role: "OWNER" };
   const { runWithTenant } = await import("../../../lib/tenant-context");
@@ -39,6 +43,7 @@ describe.skipIf(!hasTestDb)("computer sleep events", () => {
     const app = express();
     app.use(express.json());
     app.use("/executor", executorRouter());
+    app.use("/executor/v1", executorRouter());
     app.use("/runs", runRouter);
     app.use((err: Error, _req: any, res: any, _next: any) => res.status(500).json({ error: String(err) }));
     const server = app.listen(0);
@@ -60,7 +65,7 @@ describe.skipIf(!hasTestDb)("computer sleep events", () => {
       const enroll = { computerId: me.computerId, keyId: me.keyId, publicKey: k.publicKey, issuedAtMs: Date.now() };
       expect((await http("/executor/enroll", { ...enroll, signature: await k.sign(statement.enroll(actor, enroll)) })).status).toBe(201);
 
-      const claim = async () => {
+      const start = async (input: object = { path: "notes.md" }) => {
         const run = await db.$transaction(async tx => {
           await joinWorkSession(tx, actor, companyId, sessionId);
           return tx.run.create({ data: { tenantId, workspaceId: companyId, ownerUserId: userId, pipelineId, trigger: "manual", status: "PENDING" } });
@@ -68,15 +73,19 @@ describe.skipIf(!hasTestDb)("computer sleep events", () => {
         await db.run.update({ where: { id: run.id }, data: { status: "RUNNING" } });
         const attempt = new Date();
         const { id: stepId } = await db.runStep.create({ data: { runId: run.id, stepIndex: 0, name: "write", reasoning: "test", status: "RUNNING",
-          startedAt: attempt, input: { path: "notes.md" } } });
+          startedAt: attempt, input } });
+        return { runId: run.id, stepId, attempt };
+      };
+      const claim = async () => {
+        const { runId, stepId, attempt } = await start();
         const { claimAssignment } = await import("../executor-dispatch");
         const { readWorkSession } = await import("../../../lib/work-session");
-        const { revision } = (await db.$transaction(tx => readWorkSession(tx, actor, run.id)))!;
-        const at = { ...actor, runId: run.id, stepId, attempt, sessionId, revision };
+        const { revision } = (await db.$transaction(tx => readWorkSession(tx, actor, runId)))!;
+        const at = { ...actor, runId, stepId, attempt, sessionId, revision };
         const body = { ...me, issuedAtMs: Date.now() };
         const assignmentId = (await claimAssignment(actor, at, { ...body, signature: await k.sign(statement.claim(at, body)) }))!;
         expect(assignmentId).toBeTruthy();
-        return { runId: run.id, stepId, assignmentId, attempt };
+        return { runId, stepId, assignmentId, attempt };
       };
       const report = async (assignmentId: string, sequence: number) => {
         const body = { ...me, assignmentId, sequence, event: "running", issuedAtMs: Date.now() };
@@ -146,10 +155,39 @@ describe.skipIf(!hasTestDb)("computer sleep events", () => {
       expect((await phone(three.runId)).asleep).toBeTruthy();
       await db.run.update({ where: { id: three.runId }, data: { status: "FAILED", completedAt: new Date() } });
       expect((await phone(three.runId)).asleep).toBeUndefined();
+
+      // The same with the real desktop client, where DESKTOP_TEST_BINARY names the compiled Rust test program of the
+      // desktop repo (see computer-whole-path.db.test.ts): it falls asleep while it waits for the phone.
+      if (!process.env.DESKTOP_TEST_BINARY) return;
+      const folder = mkdtempSync(join(tmpdir(), "sleep-"));
+      try {
+        await db.pipeline.update({ where: { id: pipelineId }, data: { steps: [{ name: "write", order: 0, config: { executionHost: "computer" } }] } });
+        const four = await start({ kind: "computer.effect", v: 2, app: "com.apple.Notes", op: "type", approvalId: null, actionHash: null, x: null, y: null, value: "hello", pngSha256: null });
+        writeFileSync(join(folder, "given.json"), JSON.stringify({ url: base, token: `${tenantId}:${userId}`, ip: "127.0.0.1", handle: "none", ...actor, phone: {} }));
+        let ended: { code: unknown; log: string } | undefined;
+        execFile(process.env.DESKTOP_TEST_BINARY, ["sleep_with_the_real_platform", "--ignored", "--nocapture"],
+          { env: { PATH: process.env.PATH, HOME: folder, TMPDIR: folder, BRAAVO_WHOLE_PATH: folder }, timeout: 90_000 },
+          (error, stdout, stderr) => { ended = { code: error ? error.code ?? "killed" : 0, log: stdout + stderr }; });
+        const told = (name: string) => vi.waitFor(() => { if (!existsSync(join(folder, name))) throw new Error(`no ${name}: ${ended?.log ?? "still running"}`); }, { timeout: 40_000, interval: 100 });
+        await vi.waitFor(async () => expect(await phone(four.runId)).toEqual({ host: "computer", asleep: undefined }), { timeout: 40_000, interval: 200 });
+        writeFileSync(join(folder, "sleep"), "");
+        await told("asleep");
+        expect(await phone(four.runId)).toEqual({ host: "unknown", asleep: { runId: four.runId, stepId: four.stepId, startedAt: four.attempt.toISOString(),
+          computer: expect.stringMatching(/^[a-f0-9]{12}$/), since: expect.any(String) } });
+        const { id } = await db.executionAssignment.findFirstOrThrow({ where: { tenantId, runId: four.runId }, select: { id: true } });
+        expect(await dispatchEffect(actor, id)).toBeNull();
+        writeFileSync(join(folder, "wake"), "");
+        await told("awake");
+        expect(await phone(four.runId)).toEqual({ host: "unknown", asleep: undefined });
+        expect(await dispatchEffect(actor, id)).toBeNull();
+        await vi.waitFor(() => expect(ended).toBeDefined(), { timeout: 20_000 });
+        expect(ended!.code, ended!.log).toBe(0);
+        expect(ended!.log).toContain("1 passed");
+      } finally { rmSync(folder, { recursive: true, force: true }); }
     } finally {
       server.close();
       await dropTenants(db, [tenantId]);
       await db.$disconnect();
     }
-  }, 60_000);
+  }, 150_000);
 });
