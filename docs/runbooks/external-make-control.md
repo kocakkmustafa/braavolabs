@@ -47,10 +47,12 @@ Same pinned approval, for n8n and Make; what stands above holds, with these diff
   (stop: running), an earlier retry with success (n8n), or no answer: nothing is sent. The decision itself still answers
   200, and the run's own message says "was not run" with the reason. That approval is decided, so the agent must ask again.
 - A retry that succeeded or whose outcome is unknown is never sent again for that execution, in no run of the workspace.
-  Only a clear refusal of the platform frees it.
+  Only a clear refusal, or a request that never reached the platform, frees it.
 - The two requests together may take up to 24 seconds; the desktop app waits 40.
 - n8n leaves running executions out of its plain list, so with the switch ON the poll also asks for `status=running`.
   An n8n that does not know this filter shows no running execution, and nothing can be stopped there.
+- An execution stored as running that ends after 50 newer ones were listed is not read again: it keeps showing
+  "running" and cannot be retried from here. A stop of it is refused by the live check. Retry it at the platform.
 - n8n repeats with the workflow as it was when it failed (`loadWorkflow: false`). Make has no such choice: a replay uses
   the old data on the latest version of the scenario. The desktop app says so on the card.
 - A Make execution listed without an `id` of its own cannot be controlled. A Make warning counts as failed.
@@ -66,7 +68,7 @@ Same pinned approval, for n8n and Make; what stands above holds, with these diff
 
 ## If the queue is away after a decision
 The decision stands and its answer does not wait for the queue longer than 2.5 seconds (if Make was silent for its 12
-seconds too, the desktop may reach its own limit of 15 and say "offline"; the decision is saved all the same); the run is continued by the approval resume sweeper
+seconds twice, the answer may take close to 27; the desktop waits 40, and the decision is saved even if it says "offline"); the run is continued by the approval resume sweeper
 (every minute, for decisions of the last 24 hours) with the same job id, so it is not continued twice. The mark is
 `details.resume` on the `approval.approved` / `approval.rejected` activity row: `open`, then `queued`,
 `not_waiting` (another approval holds the run) or `continued_otherwise` (resume, takeover or review came first). If the
