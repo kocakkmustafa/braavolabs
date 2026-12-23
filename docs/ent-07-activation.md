@@ -251,8 +251,8 @@ Choose by cause:
 
 ## Further switches (ENT-07 w, OTO-09 w)
 
-All default OFF, read per request like the two above. Not in `ENV/compose.prod.yaml` yet: until they are
-listed on the `api` service, a line in the host `.env` does nothing. Order:
+All default OFF, read per request like the two above. `ENV/compose.prod.yaml` lists them on the `api`
+service, so a `true` in the host `.env` takes effect with the next recreate of the API. Order:
 
 1. `WEBHOOK_CREDENTIAL_STORE=true` (needs the migration that adds `webhook_credentials`; independent of
    the gate). New grants and provider credentials go sealed into the table. Then move the older ones:
