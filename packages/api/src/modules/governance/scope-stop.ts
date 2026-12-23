@@ -106,6 +106,8 @@ export async function readActiveLatches(db: LedgerReader, tenantId: string, keys
       ...(keys ? { OR: keys.map((k) => ({ resource: k.resource, resourceId: k.resourceId })) } : {}),
     },
     select: { id: true, action: true, resource: true, resourceId: true, actor: true, details: true, createdAt: true },
+    // Oldest first: a Stop pressed twice keeps naming the same latch, and the push goes out once per latch.
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
   });
   return activeFromLedger(rows);
 }

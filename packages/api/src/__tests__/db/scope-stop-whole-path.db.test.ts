@@ -9,6 +9,8 @@
  *   S4  stop while a step rerun works: its run is over, so only the check inside the loop can end it
  *   S5  many refusals of one run at the same instant: every one is recorded, one is pushed
  *   S6  the same as S3 while the run waits for the approval of another step: no further model call, the wait stays
+ *   S7  a run ended by a hard stop whose step still works: the Stop ends that step too, the run keeps its own reason
+ *   S8  a Stop pressed several times pushes once
  */
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -262,5 +264,41 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("ONY-05 the whole path of a stop,
     expect(wire.sent).not.toContain("paused for human approval");
     expect(Number(done.steps[0].costUsd)).toBeGreaterThan(Number(over.steps[0].costUsd));
     vi.stubEnv("EXACT_ACTION_APPROVAL", "false");
+  }, LONG);
+
+  it.each(["false", "true"])("S7 a step still at work in a run that a hard stop already ended obeys the global Stop (JOB_STATE_DUAL_WRITE=%s)", async (dual) => {
+    vi.stubEnv("JOB_STATE_DUAL_WRITE", dual);
+    let id = "";
+    let stop: Answer | undefined;
+    const gate = Promise.withResolvers<void>();
+    wire.during = async () => {
+      await gate.promise;
+      if (stop) return;
+      expect((await call("POST", `/governance/hard-stop/${id}`, { reason: "enough" })).status).toBe(200);
+      stop = await engage();
+    };
+    id = await startRun();
+    gate.resolve();
+    const over = await until(async () => { const r = await run(id); return r.steps[0]?.status === "FAILED" && r; }, "the end of the step");
+    expect(stop!.body.stopped).not.toContain(id); // the fan-out has nothing to cancel here
+    expect({ calls: wire.calls, ran }).toEqual({ calls: 1, ran: 0 });
+    expect(over.steps[0].error).toBe("Global stop is engaged (company)");
+    expect(await refusals(id)).toHaveLength(1);
+    const { runQueue } = await import("../../lib/queue");
+    await until(async () => (await runQueue.getActiveCount()) === 0, "the end of the job");
+    expect(await run(id)).toMatchObject({ status: "FAILED", error: "Hard stop: enough" });
+    vi.stubEnv("JOB_STATE_DUAL_WRITE", "false");
+  }, LONG);
+
+  it("S8 a Stop pressed several times is one push for a run that meets all of them", async () => {
+    const { runGovernanceChecks } = await import("../../modules/governance/engine");
+    const { runWithTenant } = await import("../../lib/tenant-context");
+    const runId = await seedRun(db, seed, "RUNNING");
+    for (let i = 0; i < 6; i++) {
+      await latchOnly();
+      expect((await runWithTenant(seed.tenantId, () => runGovernanceChecks(runId, seed.tenantId, 0))).allowed).toBe(false);
+    }
+    expect(await refusals(runId)).toHaveLength(6);
+    expect(pushes(runId)).toBe(1);
   }, LONG);
 });
