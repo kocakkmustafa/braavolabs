@@ -31,7 +31,7 @@ describe.skipIf(!hasTestDb)("EK2-02 reads by call id prefix", () => {
   const row = (tenantId: string, companyId: string, callId: string) => ({ tenantId, callId, binding: "b", companyId, route: "tenant-key",
     provider: "DEEPSEEK", model: "m", costMicros: cost(callId), reportedAt: SINCE });
   const audit = (tenantId: string, callId: string, actor = "u", action = "usage.report.record", resource = "usage-report") =>
-    ({ tenantId, actor, action, resource, resourceId: `usage-report:${callId}` });
+    ({ tenantId, actor, action, resource, details: { companyId: seed.companyId }, resourceId: `usage-report:${callId}` });
   const load = () => import("../../modules/jobs/goal-budget-check");
   async function inTenant<T>(fn: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
     const { tenantTx } = await import("../../lib/db");
@@ -142,7 +142,8 @@ describe.skipIf(!hasTestDb)("EK2-02 reads by call id prefix", () => {
       const ownPage = await plan(page);
       expect(ownPage).toContain("activity_log_usage_report_prefix_idx");
       expect(ownPage).toMatch(/Index Cond: .*resource_id ~>=~ .*resource_id ~<~ /);
-      expect(ownPage).not.toContain("Seq Scan");
+      expect(ownPage).not.toContain("usage_reports");
+      expect(await tx.$queryRaw(ownCallIdsSql(seed.tenantId, other.companyId, "u", PLAN_SOURCE))).toEqual([]);
       // Control, the read before: under row-level security LIKE stays a filter over the tenant's rows.
       if (hasRuntimeRoleDb) {
         const old = await plan(Prisma.sql`SELECT count(*) FROM usage_reports WHERE tenant_id = ${seed.tenantId} AND call_id LIKE ${`${PLAN_SOURCE}.%`}`);

@@ -130,7 +130,7 @@ describe.skipIf(!hasTestDb)("EK2-08 reads back what is stored", () => {
       await db.usageReport.createMany({ data: all.map(callId => ({ tenantId: a.tenantId, callId, binding: "x", companyId: a.companyId,
         route: "tenant-key", provider: "DEEPSEEK", model: "deepseek-chat", costMicros: 1n, reportedAt: new Date() })) });
       await db.activityLog.createMany({ data: all.map(callId => ({ tenantId: a.tenantId, actor: mine.includes(callId) ? me.userId : "peer",
-        action: "usage.report.record", resource: "usage-report", resourceId: `usage-report:${callId}` })) });
+        action: "usage.report.record", resource: "usage-report", details: { companyId: a.companyId }, resourceId: `usage-report:${callId}` })) });
       const seen: string[][] = [];
       for (let after: string | undefined; ;) {
         const page = await read(a.tenantId, own(me.userId), { companyId: a.companyId, source: SOURCE, ...(after ? { after } : {}) });

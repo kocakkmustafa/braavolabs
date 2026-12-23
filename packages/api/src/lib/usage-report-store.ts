@@ -370,17 +370,16 @@ export type ReadResult =
 
 /**
  * One page (and one more) of the call ids under `source` that this person reported for the company, in byte order.
- * One read, however many reports of others lie between. The byte range is what activity_log_usage_report_prefix_idx
+ * One read of the audit rows alone: a join to usage_reports could not use its key under row-level security. The byte range is what activity_log_usage_report_prefix_idx
  * serves under row-level security, and only a literal action proves its predicate (it is REPORT_ACTION.record; a
  * test compares them). `source` holds [A-Za-z0-9:.-] only, and "/" is the character after ".". For tenantTx only.
  */
 export const ownCallIdsSql = (tenantId: string, companyId: string, userId: string, source: string, after?: string) => Prisma.sql`
-  SELECT r.call_id AS "callId" FROM activity_log l
-    JOIN usage_reports r ON r.tenant_id = l.tenant_id AND r.call_id = substr(l.resource_id, ${REPORT_RESOURCE.length + 2}::int)
+  SELECT substr(l.resource_id, ${REPORT_RESOURCE.length + 2}::int) AS "callId" FROM activity_log l
   WHERE l.tenant_id = ${tenantId} AND l.actor = ${userId} AND l.action = 'usage.report.record' AND l.resource = ${REPORT_RESOURCE}
     AND l.resource_id ~>=~ ${resourceIdOf(`${source}.`)} AND l.resource_id ~<~ ${resourceIdOf(`${source}/`)}
     AND l.resource_id ~>~ ${resourceIdOf(after ?? "")}
-    AND r.tenant_id = ${tenantId} AND r.company_id = ${companyId}
+    AND l.details->>'companyId' = ${companyId}
   ORDER BY l.resource_id USING ~<~ LIMIT ${READ_PAGE + 1}`;
 
 /**
