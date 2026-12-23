@@ -44,7 +44,8 @@ const incident = (conn: Row, health: ConnectionHealth) => "eha_" + createHash("s
 
 /**
  * Is a pause from here the reason for the silence? One n8n connection holds many flows: a pause explains the silence only
- * when every success seen belongs to the paused flow. A run that was under way at the pause and ended after it is no sign of a resume.
+ * when the newest successes all belong to flows that are paused now. A run that was under way at the pause and ended after
+ * it is no sign of a resume.
  */
 async function pausedOnPurpose(conn: Row, health: ConnectionHealth): Promise<boolean> {
   const { tenantId } = conn;
@@ -52,23 +53,28 @@ async function pausedOnPurpose(conn: Row, health: ConnectionHealth): Promise<boo
     where: { tenantId, resourceId: conn.id, action: { in: ["external.control.pause", "external.control.resume"] }, details: { path: ["ok"], equals: true } },
     orderBy: { createdAt: "desc" }, take: 500, select: { action: true, createdAt: true, details: true },
   });
-  const flowOf = (c: { details: unknown }) => conn.platform === "N8N" ? (c.details as { targetId?: unknown } | null)?.targetId : undefined;
-  const last = new Map<unknown, Date | null>();
-  for (const c of controls) if (!last.has(flowOf(c))) last.set(flowOf(c), c.action === "external.control.pause" ? c.createdAt : null);
-  const paused = [...last].flatMap(([flow, at]) => at ? [{ flow, at }] : []);
-  if (!paused.length) return false;
-  if (!health.lastSuccess) return true;
-  const success = { connectionId: conn.id, connection: { tenantId }, status: "COMPLETED" };
-  const all = await prisma.externalRun.count({ where: success });
-  for (const { flow, at } of paused) {
-    // Counted from both sides: a run whose flow is not known counts as one of another flow.
-    const explained = await prisma.externalRun.count({ where: {
-      ...success, ...(typeof flow === "string" ? { raw: { path: ["workflowId"], equals: flow } } : {}),
-      OR: [{ startedAt: { lte: at } }, { startedAt: null, finishedAt: { lte: at } }],
-    } });
-    if (explained === all) return true;
+  const field = (json: unknown, name: string) => conn.platform === "N8N" ? (json as Record<string, unknown> | null)?.[name] : undefined;
+  // The last word on each flow: when it was paused, or null when it was resumed.
+  const flows = new Map<unknown, Date | null>();
+  for (const c of controls) {
+    const flow = field(c.details, "targetId");
+    if (!flows.has(flow)) flows.set(flow, c.action === "external.control.pause" ? c.createdAt : null);
   }
-  return false;
+  const pauses = [...flows.values()].filter((at) => at !== null);
+  if (!pauses.length) return false;
+  if (!health.lastSuccess) return true;
+  const runs = await prisma.externalRun.findMany({
+    where: { connectionId: conn.id, connection: { tenantId }, status: "COMPLETED" },
+    orderBy: [{ startedAt: { sort: "desc", nulls: "last" } }, { id: "desc" }], take: 50,
+    select: { startedAt: true, finishedAt: true, raw: true },
+  });
+  // Rows from before the flow was kept say nothing about it: they count only when no row names one.
+  const named = runs.filter((r) => field(r.raw, "workflowId") !== undefined);
+  return (named.length ? named : runs).every((r) => {
+    const at = named.length ? flows.get(field(r.raw, "workflowId")) : pauses[0];
+    const began = r.startedAt ?? r.finishedAt;
+    return !!at && !!began && +began <= +at;
+  });
 }
 
 /** True when this call was the one that said it. */

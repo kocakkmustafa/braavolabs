@@ -58,6 +58,13 @@ it.skipIf(!hasTestDb)("MOB-14: one silence is said once, to the people who may s
     const under = await connect();
     await run(under, "last", 7200, "COMPLETED", "flow-a");
     await control(under, "external.control.pause", true, "flow-a", at(7205));
+    // Every flow paused, with an old success from before flows were kept: nothing to say.
+    const all = await connect();
+    await run(all, "a", 7100, "COMPLETED", "flow-a");
+    await run(all, "b", 7200, "COMPLETED", "flow-b");
+    await run(all, "before", 80_000);
+    await control(all, "external.control.pause", true, "flow-a");
+    await control(all, "external.control.pause", true, "flow-b");
     // Two flows behind one connection: pausing one does not explain that the other stopped.
     const two = await connect();
     await run(two, "a", 7100, "COMPLETED", "flow-a");
@@ -92,7 +99,7 @@ it.skipIf(!hasTestDb)("MOB-14: one silence is said once, to the people who may s
     });
     expect((await logged()).map(l => l.resourceId).sort()).toEqual([late, never, two].sort());
     expect((await logged()).find(l => l.resourceId === never)!.details).toMatchObject({ verdict: "NO_SUCCESS", lastSuccessAt: null });
-    expect([healthy, fresh, paused, back, under]).not.toContain((await logged())[0]!.resourceId);
+    expect([healthy, fresh, paused, back, under, all]).not.toContain((await logged())[0]!.resourceId);
 
     sent.length = 0;
     await sweepHealthAlerts(send);
