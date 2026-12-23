@@ -1072,6 +1072,10 @@ function hostOverride(h, name = "host/signing-override.yaml", body = SIGNING_OVE
 // root "<parent of the app root>/root-home" plays /root. Folders are 0700 and the file 0600, as root keeps them.
 const rootHome = (h) => join(dirname(h.appRoot), "root-home");
 const signingBody = (value = randomUUID()) => `services:\n  api:\n    environment:\n      SKILL_REGISTRY_PRIVATE_KEY: ${value}\n`;
+// The live file (2026-12-23) is one line of JSON; compose reads it like the indented form.
+const jsonBody = (value = randomUUID()) => JSON.stringify({ services: { api: { environment: {
+  SKILL_REGISTRY_PRIVATE_KEY: `-----BEGIN SYNTHETIC-----\n${value}\n-----END SYNTHETIC-----\n` } } } });
+const FORMS = [["indented", signingBody], ["one line of JSON", jsonBody]];
 function rootOverride(h, name = "registry/signing.yaml", body = signingBody(), mode = 0o600) {
   const path = join(rootHome(h), name);
   mkdirSync(dirname(path), { recursive: true });
@@ -1167,10 +1171,10 @@ test("a rollback after failed target health recreates with the same host overrid
   }));
 
 // The first live update (2026-12-23) stopped here: the file lies in the root account's home, outside the app root.
-test("a signing override in the root account's home is kept by a deploy and by the next deploy, and the look passes before both", () =>
+for (const [form, body] of FORMS) test(`a signing override in the root account's home (${form}) is kept by a deploy and by the next deploy, and the look passes before both`, () =>
   withHarness((h) => {
     const value = randomUUID();
-    const signing = rootOverride(h, undefined, signingBody(value));
+    const signing = rootOverride(h, undefined, body(value));
     const live = { FAKE_API_EXTRA_FILES: signing };
     assertLook(h, live, "go-on");
     const first = runRemote(h, live);
@@ -1194,9 +1198,9 @@ test("a signing override in the root account's home is kept by a deploy and by t
     }
   }));
 
-test("the way back keeps the override in the root account's home, and the next deploy starts from there", () =>
+for (const [form, body] of FORMS) test(`the way back keeps the override in the root account's home (${form}), and the next deploy starts from there`, () =>
   withHarness((h) => {
-    const signing = rootOverride(h);
+    const signing = rootOverride(h, undefined, body());
     const failed = runRemote(h, { FAKE_API_EXTRA_FILES: signing, FAIL_TARGET_HEALTH: "1" });
     assert.equal(failed.status, 70, failed.stderr);
     assert.equal(readCurrentTransition(h), "ROLLBACK_APPLICATION:restored");
@@ -1321,6 +1325,19 @@ test("on the server the root account's home is /root, the owner is root, and onl
   assert.match(body, /\n {2}if test "\$\{DEPLOY_HERMETIC_TEST:-0\}" = 1 && test "\$app_root" != \/opt\/braavolabs; then\n {4}owner_uid=[^\n]*; secret_root=[^\n]*\n {2}fi\n/);
 });
 
+test("the JSON form is accepted with spaces, several variables and the plain escapes, and says the same as JSON.parse", () =>
+  withHarness((h) => {
+    for (const text of [jsonBody(), jsonBody("k".repeat(6000)), jsonBody() + "\n", ' { "services" : { "api" : { "environment" : { "A" : "b" , "C_1":"" } } } } ',
+      '{"services": {"api": {"environment": {"A": "q\\"q", "B": "s\\\\", "C": "t\\tn\\nr\\r"}}}}', '{"services":{"api":{"environment":{"A":"}}}}","B":"\\\\\\"}{"}}}}']) {
+      const path = rootOverride(h, undefined, text);
+      const result = runHealth(h, {}, `app_root="${h.appRoot}"; verify_api_overrides "${path}" && printf ok`);
+      assert.deepEqual([result.stdout, result.stderr], ["ok", ""], text);
+      const parsed = JSON.parse(text);
+      assert.deepEqual([Object.keys(parsed), Object.keys(parsed.services), Object.keys(parsed.services.api)], [["services"], ["api"], ["environment"]]);
+      for (const value of Object.values(parsed.services.api.environment)) assert.equal(typeof value, "string");
+    }
+  }));
+
 test("a dollar sign in the root account's home is only a doubled one or a braced name", () =>
   withHarness((h) => {
     const verify = (value) => {
@@ -1336,6 +1353,8 @@ test("a dollar sign in the root account's home is only a doubled one or a braced
 
 for (const [name, check, setup] of [
   ["a root-home override with a bare dollar sign", "dollar", (h) => ({ FAKE_API_EXTRA_FILES: rootOverride(h, undefined, signingBody("a$PART-x")) })],
+  ["a root-home override in JSON with a bare dollar sign", "dollar", (h) => ({ FAKE_API_EXTRA_FILES: rootOverride(h, undefined, jsonBody("a$PART-x")) })],
+  ["a root-home override in JSON reading DATABASE_URL", "database-url", (h) => ({ FAKE_API_EXTRA_FILES: rootOverride(h, undefined, jsonBody("${DATABASE_URL}")) })],
   ["a root-home override of another owner", "owner", (h) => ({ FAKE_API_EXTRA_FILES: rootOverride(h), DEPLOY_TEST_ROOT_UID: String(process.getuid() + 1) })],
   ["a root-home override its group may read", "owner", (h) => ({ FAKE_API_EXTRA_FILES: rootOverride(h, undefined, undefined, 0o640) })],
   ["a root home others may enter", "parent", (h) => {
@@ -1416,7 +1435,20 @@ for (const [name, check, setup] of [
     "services:\n  api:\n    environment:\n      RUN_WORKER_ENABLED: \"false\"\n") })],
   ["an override setting NODE_OPTIONS", "shape-key", (h) => ({ FAKE_API_EXTRA_FILES: hostOverride(h, "host/node.yaml",
     "services:\n  api:\n    environment:\n      - NODE_OPTIONS=--require=/x\n") })],
-  ...[["written as JSON", "json", '{"services":{"api":{"environment":{"A":"b"}}}}\n'], ["with quoted names", "json", '"services":\n  "api":\n'],
+  ...[["in JSON with a second service", "json-frame", '{"services":{"ui":{"environment":{"A":"b"}}}}'], ["in JSON with a name first", "json-frame", '{"name":"x","services":{"api":{"environment":{"A":"b"}}}}'],
+    ["in JSON with an image first", "json-frame", '{"services":{"api":{"image":"x","environment":{"A":"b"}}}}'], ["in JSON with an image behind", "json-tail", '{"services":{"api":{"environment":{"A":"b"},"image":"x"}}}'],
+    ["in JSON with a volume beside", "json-tail", '{"services":{"api":{"environment":{"A":"b"}}},"volumes":{}}'], ["in JSON with a bracket too few", "json-tail", '{"services":{"api":{"environment":{"A":"b"}}}'],
+    ["in JSON with text behind", "json-tail", '{"services":{"api":{"environment":{"A":"b"}}}} x'], ["in JSON with a list", "json-list", '{"services":{"api":{"environment":["A=b"]}}}'],
+    ["in JSON without a variable", "json-pair", '{"services":{"api":{"environment":{}}}}'], ["in JSON with a number", "json-pair", '{"services":{"api":{"environment":{"A":1}}}}'],
+    ["in JSON with an object as value", "json-pair", '{"services":{"api":{"environment":{"A":{"B":"c"}}}}}'], ["in JSON with a name in small letters", "json-pair", '{"services":{"api":{"environment":{"a":"b"}}}}'],
+    ["in JSON with another escape", "json-pair", '{"services":{"api":{"environment":{"A":"\\u0041"}}}}'], ["in JSON with an escape YAML does not know", "json-pair", '{"services":{"api":{"environment":{"A":"a\\/b"}}}}'], ["in JSON with a tab in a value", "json-pair", '{"services":{"api":{"environment":{"A":"b\tc"}}}}'],
+    ["in JSON with a comma at the end", "json-pair", '{"services":{"api":{"environment":{"A":"b",}}}}'], ["in JSON over two lines", "json-line", '{"services":{"api":{"environment":{"A":"b"}}}}\n{}\n'],
+    ["in JSON setting DATABASE_URL", "key", '{"services":{"api":{"environment":{"A":"b","DATABASE_URL":"x"}}}}'], ["in JSON setting NODE_OPTIONS", "key", '{"services":{"api":{"environment":{"NODE_OPTIONS":"x"}}}}'],
+    ["in JSON taking the API off the queue", "key", '{"services":{"api":{"environment":{"RUN_WORKER_ENABLED":"false"}}}}'],
+    ...["\u0085", "\u2028", "\u2029"].flatMap((end) => [
+      [`in JSON with a comment that hides a line behind U+${end.codePointAt(0).toString(16)}`, "cr", `${jsonBody()}\n# a${end}---${end}{"services":{"postgres":{"image":"x"}}}\n`],
+      [`with a comment that hides a line behind U+${end.codePointAt(0).toString(16)}`, "cr", `# a${end}name: x\n${signingBody()}`]]),
+    ["with quoted names", "json", '"services":\n  "api":\n'],
     ["indented by four", "indent", "services:\n    api:\n        environment:\n            A: b\n"], ["with line ends of Windows", "cr", SIGNING_OVERRIDE.replaceAll("\n", "\r\n")],
     ["with a name in small letters", "line", "services:\n  api:\n    environment:\n      small: b\n"], ["with a quoted variable name", "line", 'services:\n  api:\n    environment:\n      "A": b\n'],
     ["with a second service first", "service", "services:\n  ui:\n    environment:\n      A: b\n"], ["with a version line", "top", 'version: "3"\n' + SIGNING_OVERRIDE],
