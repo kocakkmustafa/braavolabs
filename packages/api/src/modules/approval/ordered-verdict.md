@@ -15,7 +15,7 @@ result that lets a call run without a person.
 | The approved call is about to be sent | `pinRunTool` (before the credential, and after the account check) | nothing is sent |
 
 The last row is the enforcement for every channel. The reading and the decision only tell the person earlier.
-`GET /api/v1/marketplace/ordered-verdict` gives the same verdict for a target of the caller.
+`GET /api/v1/marketplace/tool-authority/ordered` gives the same verdict for a target of the caller.
 
 ## The reading of a card
 
