@@ -43,6 +43,7 @@ import {
 } from "../../services/reasoning-effort";
 import { compareWithHistory, type BenchHistoryComparison } from "./bench-history";
 import { BUILTIN_SUITES, type BenchTask } from "./suites";
+import { candidateSystemPrompt, JUDGE_SYSTEM_PROMPT, judgeUserMessage, parseVerdict, rubricHash } from "./bench-rubric";
 import {
   BENCH_DEFAULT_MAX_COST_USD,
   BENCH_MAX_COST_CAP_USD,
@@ -113,7 +114,11 @@ export type RunBenchResult =
        * recorded profile and judge; null when there is none. */
       history?: BenchHistoryComparison | null;
     }
-  | { skipped: true; provider: BenchProviderName; model: string; reason: string };
+  | {
+      skipped: true; provider: BenchProviderName; model: string; reason: string;
+      /** Constant code of the reason (also on the audit row). */
+      errorCode?: BenchErrorCode;
+    };
 
 interface TaskScore {
   taskId: string;
@@ -255,6 +260,7 @@ async function recordNonCompletedRun(
         notes: opts.notes,
         status,
         errorCode,
+        rubricHash: rubricHash(suite.tasks, suite.maxScorePerTask),
       },
     });
   } catch {
@@ -273,7 +279,7 @@ export async function runBenchSuite(opts: RunBenchOptions): Promise<RunBenchResu
       "Bench combination skipped before any provider call",
     );
     await recordNonCompletedRun(opts, opts.model, BENCH_RUN_STATUS.SKIPPED, errorCode, Date.now() - preflightAt);
-    return { skipped: true, provider: opts.provider, model: opts.model, reason };
+    return { skipped: true, provider: opts.provider, model: opts.model, reason, errorCode };
   };
   const cap = opts.maxCostUsd ?? BENCH_DEFAULT_MAX_COST_USD;
   if (!Number.isFinite(cap) || cap < 0 || cap > BENCH_MAX_COST_CAP_USD) {
@@ -340,16 +346,13 @@ export async function runBenchSuite(opts: RunBenchOptions): Promise<RunBenchResu
     totalCost += cost;
     if (totalCost > cap) throw new BenchCostCapError();
   };
-  const roleLine = opts.role ? ` You are acting as the "${opts.role}" agent role.` : "";
 
   try {
     for (const task of tasks) {
       // 1) Have the candidate model answer the task — FORCED to the
       //    requested provider×model via aiConfigOverride (D-010).
       const answer = await runAgentLoop({
-        systemPrompt:
-          "You are an autonomous AI agent running inside Braavolabs." + roleLine +
-          " Answer the user's question precisely. Keep responses focused and under 300 words.",
+        systemPrompt: candidateSystemPrompt(opts.role),
         userMessage: task.prompt,
         toolNames: [],
         model: opts.model,
@@ -361,31 +364,14 @@ export async function runBenchSuite(opts: RunBenchOptions): Promise<RunBenchResu
 
       // 2) Have a fixed judge model score the answer against the rubric.
       const judge = await runAgentLoop({
-        systemPrompt:
-          "You are an impartial grader. Score the candidate's answer against the rubric on a 0..10 integer scale. " +
-          "Respond as STRICT JSON: {\"score\": int, \"notes\": string}. " +
-          "Penalise hallucination, missing required points, off-topic responses. " +
-          "Award full marks only if every rubric criterion is satisfied.",
-        userMessage:
-          `RUBRIC:\n${task.rubric}\n\nCANDIDATE'S ANSWER:\n${answer.finalContent.slice(0, 4000)}`,
+        systemPrompt: JUDGE_SYSTEM_PROMPT,
+        userMessage: judgeUserMessage(task.rubric, answer.finalContent),
         toolNames: [],
         model: judgeTarget.model,
         aiConfigOverride: judgeConfig,
       });
       charge(judge.totalCostUsd);
-      let parsed: { score?: number; notes?: string } | null = null;
-      try {
-        parsed = JSON.parse(judge.finalContent.trim());
-      } catch {
-        const match = judge.finalContent.match(/\{[\s\S]*\}/);
-        if (match) {
-          try {
-            parsed = JSON.parse(match[0]);
-          } catch {
-            /* swallow */
-          }
-        }
-      }
+      const parsed = parseVerdict(judge.finalContent);
       const score = Math.max(0, Math.min(suite.maxScorePerTask, Math.round(Number(parsed?.score ?? 0))));
       // Executed effort: what the loop bound on the wire; an explicit request
       // only reaches here after the exact-endpoint check passed.
@@ -420,6 +406,7 @@ export async function runBenchSuite(opts: RunBenchOptions): Promise<RunBenchResu
   const normalised = maxTotal > 0 ? totalScore / maxTotal : 0;
   const durationMs = Date.now() - startedAt;
 
+  const usedRubric = rubricHash(suite.tasks, suite.maxScorePerTask);
   const run = await prisma.benchRun.create({
     data: {
       suiteId: suite.id,
@@ -434,13 +421,14 @@ export async function runBenchSuite(opts: RunBenchOptions): Promise<RunBenchResu
       costUsd: totalCost,
       durationMs,
       notes: opts.notes,
+      rubricHash: usedRubric,
     },
   });
   // History is advisory: a read failure never loses the completed run.
   const history = await compareWithHistory({
     suiteId: suite.id,
     maxScorePerTask: suite.maxScorePerTask,
-    run: { id: run.id, ranAt: run.ranAt, provider: opts.provider, model: actualModel, scoresByTask: scores, scoreNormalised: normalised, costUsd: totalCost, durationMs },
+    run: { id: run.id, ranAt: run.ranAt, provider: opts.provider, model: actualModel, scoresByTask: scores, scoreNormalised: normalised, costUsd: totalCost, durationMs, rubricHash: usedRubric },
   }).catch(() => null);
   return { skipped: false, runId: run.id, score: normalised, cost: totalCost, history };
 }
