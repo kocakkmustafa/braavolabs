@@ -156,6 +156,30 @@ describe.skipIf(!hasTestDb)("EK1-06 grants per installation (Postgres)", () => {
     expect(await may(second)).toBe(false);
   });
 
+  it("lists one's own live installations to choose from, and nobody else's", async () => {
+    const { tenantId } = await seedTenant(db, "ek106-installations");
+    tenants.push(tenantId);
+    const [me, peer, member] = [await person(tenantId, "OWNER"), await person(tenantId, "ADMIN"), await person(tenantId, "MEMBER")];
+    const [mine, removed] = [await computer(me), await computer(me)];
+    await computer(peer);
+    await db.executorCredential.updateMany({ where: { tenantId, computerId: removed.slice("executor:".length) }, data: { revokedAt: new Date() } });
+    const [phone, twice, pending] = [randomUUID(), randomUUID(), randomUUID()];
+    for (const [deviceId, enrolledAt] of [[phone, new Date()], [twice, new Date()], [twice, new Date()], [pending, null]] as const) {
+      await db.deviceCredential.create({ data: { tenantId, userId: me.id, sessionId: randomUUID(), phoneSession: randomUUID(),
+        publicKey: "04" + (randomUUID() + randomUUID() + randomUUID() + randomUUID()).replace(/-/g, ""),
+        challengeHash: createHash("sha256").update(randomUUID()).digest("hex"), deviceId, keyId: randomUUID(),
+        authorizedAt: new Date(), validUntil: new Date(Date.now() + 60_000), enrolledAt } });
+    }
+    vi.stubEnv("MEDIA_CALLER_IDENTITY", "");
+    expect((await call(me, "GET", "/installations")).status).toBe(404);
+    vi.stubEnv("MEDIA_CALLER_IDENTITY", "true");
+    expect((await call(member, "GET", "/installations")).status).toBe(403);
+    const { status, body } = await call(me, "GET", "/installations");
+    expect(status).toBe(200);
+    expect(body.installations.map((i: { applicationId: string }) => i.applicationId).sort()).toEqual([mine, "device:" + phone].sort());
+    expect(Object.keys(body.installations[0]).sort()).toEqual(["app", "applicationId", "enrolledAt", "name"]);
+  });
+
   it("counts every live grant, and frees the places of revoked installations", async () => {
     const { tenantId } = await seedTenant(db, "ek106-grants-limit");
     tenants.push(tenantId);

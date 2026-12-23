@@ -123,6 +123,13 @@ async function firstUse(actor: { tenantId: string; userId: string }, claim: Call
   }
 }
 
+// The JSON parser turns "no body" into {}; the client signs what it sent.
+function sentBody(req: Request): unknown {
+  const { "transfer-encoding": chunked, "content-length": length } = req.headers;
+  const nothingSent = chunked === undefined && Number(length ?? 0) === 0;
+  return nothingSent && Object.keys(req.body ?? {}).length === 0 ? null : req.body ?? null;
+}
+
 export interface VerifiedCaller {
   tenantId: string;
   userId: string;
@@ -139,7 +146,7 @@ export async function verifyCaller(req: Request, operation: string, now = Date.n
   if (!claim || !fresh(claim.issuedAtMs, now)) return null;
   let bodyHash: string;
   try {
-    bodyHash = sha256(canonical(req.body ?? null));
+    bodyHash = sha256(canonical(sentBody(req)));
   } catch {
     return null;
   }

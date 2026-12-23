@@ -74,6 +74,16 @@ export async function sendVerifyEmail(params: { to: string; verifyUrl: string; l
   await sendEmail({ to: params.to, subject: notificationText(locale, "verify.subject"), body: shell(content, notificationText(locale, "verify.preheader"), locale), tracking: false });
 }
 
+/** EK1-06: the code a person types to connect a computer. Never logged, never in the subject. */
+export async function sendConnectionCodeEmail(params: { to: string; code: string; computer: string; locale?: string }): Promise<void> {
+  const locale = resolveNotificationLocale(params.locale);
+  const text = escapedCopy(locale);
+  const content = heading(text("connect.heading")) + paragraph(text("connect.body", { computer: params.computer }))
+    + `<p dir="ltr" style="margin:0 0 16px;font-family:monospace;font-size:28px;letter-spacing:4px;">${escapeHtml(params.code)}</p>`
+    + paragraph(text("connect.expiry"));
+  await sendEmail({ to: params.to, subject: notificationText(locale, "connect.subject"), body: shell(content, notificationText(locale, "connect.preheader"), locale), tracking: false });
+}
+
 function escapeHtml(value: string): string {
   return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#039;");
 }

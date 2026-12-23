@@ -19,6 +19,7 @@ import pinoHttp from "pino-http";
 import { httpLogRedact } from "./lib/http-log-redact";
 import { env } from "./config/env";
 import { createCorsOptions } from "./lib/cors";
+import { generationCallerGate } from "./modules/media/generation-caller";
 import { logger } from "./lib/logger";
 import { prisma } from "./lib/db";
 import { redis } from "./lib/redis";
@@ -266,6 +267,10 @@ api.get("/health", healthHandler);
 api.get("/ready", readyHandler);
 // Keep probe traffic out of the read SLO, including both /api/v1 aliases.
 if (process.env.OTEL_EXPORTER_OTLP_ENDPOINT) api.use(createReadLatencyMetrics());
+// EK1-06: asks the calling app for its proof on routes that start a model, a run
+// or a call. Before every router; passes everything on while
+// GENERATION_CALLER_IDENTITY is off.
+api.use(generationCallerGate());
 // Public one-click unsubscribe (signed token, no auth). Own prefix, mounted
 // before any general router.
 api.use("/public/unsubscribe", unsubscribeRouter);

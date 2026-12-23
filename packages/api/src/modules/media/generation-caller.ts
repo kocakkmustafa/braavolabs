@@ -1,0 +1,95 @@
+import { Router, type NextFunction, type Request, type Response } from "express";
+import { env } from "../../config/env";
+import { webOrigins } from "../../lib/cors";
+import { prisma } from "../../lib/db";
+import { authMiddleware } from "../../middleware/auth";
+import { AppError } from "../../middleware/error";
+import { callerHeader, verifyCaller } from "./caller-identity";
+
+// EK1-06: every route that makes a model answer, starts or steers a run, turns
+// on something that starts runs by itself, or places a call. A new route of
+// that kind belongs in this list. Design: caller-identity.md, "Other routes".
+// Not here: /media/generate (own switch and grants), decisions on approvals
+// (own signatures) and the routes of the executor contract (signed themselves).
+export const generationRoutes: ReadonlyArray<readonly ["post" | "patch", string]> = [
+  // asks a model
+  ["post", "/research"],
+  ["post", "/research/compare"],
+  ["post", "/research/compare/selected"],
+  ["post", "/research/cascade"],
+  ["post", "/research/cascade/selected"],
+  ["post", "/runs/:id/explain"],
+  ["post", "/runs/:id/handoff"],
+  ["post", "/companies/build"],
+  ["post", "/companies/build/:sessionId/answer"],
+  ["post", "/companies/:id/agents/compose/draft"],
+  ["post", "/companies/:companyId/agents/:agentId/nl-edit"],
+  ["post", "/pipelines/from-natural-language"],
+  ["post", "/jobs/plan"],
+  ["post", "/jobs/goal-verification"],
+  ["post", "/memory/consolidate"],
+  ["post", "/settings/ai-config/test"],
+  ["post", "/bench/evaluations"],
+  // starts, continues or steers a run
+  ["post", "/pipelines/:id/run"],
+  ["post", "/pipelines/:id/paired-review"],
+  ["post", "/jobs/start"],
+  ["post", "/runs/:id/resume"],
+  ["post", "/runs/:id/retry"],
+  ["post", "/runs/:id/continue"],
+  ["post", "/runs/steps/:id/rerun"],
+  ["post", "/runs/:id/steer"],
+  ["post", "/runs/:id/chat"],
+  ["patch", "/runs/:id/chat/:messageId"],
+  // makes something that starts runs by itself
+  ["post", "/pipelines"],
+  ["patch", "/pipelines/:id"],
+  ["post", "/pipelines/:id/revisions/restore"],
+  ["post", "/pipelines/:id/schedule/resume"],
+  ["post", "/companies/:id/resume"],
+  ["post", "/companies/build/:sessionId/confirm"],
+  ["post", "/onboarding/hero-company"],
+  ["patch", "/ab-tests/:id/start"],
+  ["post", "/automation-imports"],
+  // calls somebody
+  ["post", "/voice/agents/:id/dial"],
+];
+
+export const generationCallerEnabled = () => process.env.GENERATION_CALLER_IDENTITY === "true";
+
+// A browser always sends Origin with these methods. It holds no installation
+// key, so it keeps the access of its login. This is a statement about our own
+// apps, not a defence against somebody who imitates a browser with a stolen token.
+const fromBrowser = (req: Request) =>
+  typeof req.headers.origin === "string" &&
+  webOrigins(env.NODE_ENV, env.APP_URL, process.env.ALLOWED_ORIGINS).includes(req.headers.origin);
+
+// Only an owner or admin can enroll an app. Asking others for a proof they can
+// never have would shut them out of our apps. The role is the one in the database.
+const mayEnroll = (req: Request) => req.auth?.role === "OWNER" || req.auth?.role === "ADMIN";
+
+async function check(req: Request, _res: Response, next: NextFunction) {
+  try {
+    if (req.headers[callerHeader] === undefined && (fromBrowser(req) || !mayEnroll(req))) return next();
+    // The exact address as it was sent, below /api/v1: a proof for one run opens no other.
+    const operation = req.method + " " + req.url;
+    const caller = await verifyCaller(req, operation).catch(() => null); // never say which check failed
+    if (!caller) throw new AppError(403, "Caller identity required", undefined, "CALLER_IDENTITY_REQUIRED");
+    await prisma.activityLog.create({ select: { id: true }, data: {
+      tenantId: caller.tenantId, actor: caller.userId, action: "caller.verified",
+      resource: "caller", resourceId: caller.applicationId,
+      details: { operation: req.method + " " + req.route.path, requestId: caller.claim.requestId },
+    } });
+    next();
+  } catch (err) { next(err); }
+}
+
+// Mounted before all routers. An Express router matches here exactly as the
+// real one does (letter case, trailing slash), so no other spelling
+// of an address gets past it. Switched off it matches nothing.
+export function generationCallerGate() {
+  const r = Router();
+  r.use((_req, _res, next) => next(generationCallerEnabled() ? undefined : "router"));
+  for (const [method, path] of generationRoutes) r[method](path, authMiddleware, check);
+  return r;
+}

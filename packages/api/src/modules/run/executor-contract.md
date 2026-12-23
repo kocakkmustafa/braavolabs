@@ -29,6 +29,17 @@ An executor is a desktop or CLI daemon ("computer") holding a P-256 key.
   every live assignment of that computer and leaves its unsettled effects
   unknown.
 
+- **Enrollment code** (EK1-06, `ENROLLMENT_CODE`, off): an access token alone
+  enrolls nothing. After the signature is checked, `POST /enroll` without a code
+  answers `409 {"error":"code_required"}`, with a wrong, spent or expired one
+  `409 {"error":"code_invalid"}`. `POST /enroll/code` `{computerId, publicKey}`
+  mails 8 digits to the verified address (`202 {"expiresInSeconds":600}`, 404
+  while off, 429 after five an hour). A code belongs to one public key, works
+  once and ends after five tries; a new one replaces it. The key is not refused
+  by these answers: send the same enrollment again with `code` and a new
+  `issuedAtMs` and signature. `code` is not part of the signed text. It lives in
+  Redis as an HMAC; without Redis or e-mail nothing can be enrolled.
+
 Every executor statement is ES256 (IEEE P1363 r||s, base64url, no padding) over
 the exact JSON array built by `statement.*` in `executor-contract.ts`:
 `["braavo.executor", 1, "ES256", <op>, tenantId, userId, ...]`. No whitespace,
@@ -59,7 +70,7 @@ per minute per user, shared by all of that user's computers.
 
 | Method and path | Body / query | Answer |
 |---|---|---|
-| `POST /enroll` | `{computerId, keyId, publicKey, issuedAtMs, app?, signature}`; `app` (EK1-06): `desktop` or `cli`, stored as signed. A server without EK1-06 refuses the field: deploy it before a client that sends it | `201 {computerId, keyId}` |
+| `POST /enroll` | `{computerId, keyId, publicKey, issuedAtMs, app?, code?, signature}`; `app` (EK1-06): `desktop` or `cli`, stored as signed. A server without EK1-06 refuses the field: deploy it before a client that sends it | `201 {computerId, keyId}` |
 | `DELETE /computers/:computerId` | none | `200 {status:"revoked"}`, `503` + `Retry-After: 1` on `conflict` (call again), else 409 |
 | `GET /offers[?runId=]` | none | `200 {offers:[{runId, stepId, attempt, sessionId, revision, about:{task, step, effect:{app, op}\|null}}]}`: the owner's running steps configured for a computer and not yet claimed, every value from server state. `about` is for the owner to read before starting the step: it is not signed, and never carries the text or the point. `effect` is null for a step that is no supervised effect |
 | `POST /claims` | `{runId, stepId, computerId, keyId, connectionId, issuedAtMs, signature}` | `201 {assignmentId}`. The verified binding is the server's current offer for that step; sign exactly the offer you read |
