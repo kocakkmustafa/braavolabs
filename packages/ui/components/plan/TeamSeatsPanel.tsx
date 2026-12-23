@@ -33,7 +33,8 @@ export default function TeamSeatsPanel({ token, initial = null }: { token: strin
       const text = await work();
       if (text) setNote({ text, failed: false });
     } catch (err) {
-      setNote({ text: describeFailure(err), failed: true });
+      const code = (err as { code?: unknown } | null)?.code;
+      setNote({ text: code === "SEATS_IN_USE" ? t("inUse") : code === "SEATS_STALE" ? t("stale") : describeFailure(err), failed: true });
       await load(); // somebody else may have changed the seats
     }
     working.current = false;
@@ -68,7 +69,9 @@ export default function TeamSeatsPanel({ token, initial = null }: { token: strin
           <button type="button" className="bv-btn bv-btn-sm bv-btn-ghost min-h-11" disabled={busy} onClick={() => void refresh()}>{t("refresh")}</button>
         )}
       </div>
-      <p className="bv-body text-on-surface">{t(seats.hasSeat ? "youHave" : "youHaveNot")}</p>
+      {(seats.hasSeat || !seats.canStart || !members) && (
+        <p className="bv-body text-on-surface">{t(seats.hasSeat ? "youHave" : seats.canStart ? "unknown" : "youHaveNot")}</p>
+      )}
       {members && (
         <p className="bv-caption mt-1">
           {seats.capacity === null ? t("unknown") : t("used", { used, total: seats.capacity })}

@@ -20,6 +20,7 @@ import { requirePermission } from "../../middleware/require-permission";
 import { iapLedgerStreamId } from "../billing/entitlement-mapping";
 import { verifyAppleReceipt } from "../billing/iap/apple";
 import { observeAppleSeats, syncAppleSeats } from "./apple-seats";
+import { maySit } from "./gate";
 import { teamSeatsEnabled } from "./settings";
 import { changeSeats, readSeats, type ChangeResult, type SeatState } from "./store";
 import { recordStripeSeats, stripeSeatItem } from "./stripe-seats";
@@ -41,6 +42,8 @@ function view(state: SeatState, userId: string) {
     /** Bought seats that can be used; null = not known yet, then everybody keeps working. */
     capacity: state.capacity,
     hasSeat: match.active.includes(userId),
+    /** The answer of the seat check when this person starts work now. */
+    canStart: maySit(state, userId),
     canAssign: match.canAssign,
     endsAt: match.term?.endsAt ?? null,
     renews: match.term?.renews ?? null,
@@ -129,13 +132,17 @@ seatsRouter.post("/quantity", ...manage, async (req, res, next) => {
     if (quantity < item.quantity && after < state.assigned.length) {
       throw new AppError(409, "More members have a seat than would be left. Take seats away first.", { assigned: state.assigned.length }, "SEATS_IN_USE");
     }
+    if (quantity > item.quantity && state.match.state !== "team-active" && state.match.state !== "team-ending") {
+      const [status, message, code] = REFUSED.term;
+      throw new AppError(status, message, undefined, code);
+    }
     const changed = quantity !== item.quantity;
     if (changed) {
       const log = (action: string) => prisma.activityLog.create({ data: {
         tenantId, actor: userId, action, resource: "tenant", resourceId: tenantId, details: { from: item.quantity, to: quantity },
       } });
       await log("billing.seat_quantity_requested");
-      await updateSubscriptionSeats(config, streamId, item.id, quantity);
+      await updateSubscriptionSeats(config, streamId, item.id, quantity, quantity > item.quantity);
       await log("billing.seat_quantity_changed");
     }
     // Nothing is counted here: the signed Stripe event brings the new number.

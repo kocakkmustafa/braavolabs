@@ -14,7 +14,7 @@ const draw = (initial: TeamSeats | null, locale = "en") => renderToStaticMarkup(
     <TeamSeatsPanel token="t" initial={initial} />
   </NextIntlClientProvider>);
 
-const own: TeamSeats = { state: "team-active", revision: 3, capacity: 2, hasSeat: true, canAssign: false, monthlyUsdEstimate: null };
+const own: TeamSeats = { state: "team-active", revision: 3, capacity: 2, hasSeat: true, canStart: true, canAssign: false, monthlyUsdEstimate: null };
 const managed: TeamSeats = {
   ...own, stripeQuantity: 2, members: [
     { id: "a", name: "Ada", email: "a@example.test", seat: "active", purchaser: true },
@@ -33,7 +33,10 @@ describe("Team seat panel", () => {
     const html = draw(own);
     expect(html).toContain("You have a seat.");
     expect(html).not.toMatch(/<button|<li|<input|\$/);
-    expect(draw({ ...own, hasSeat: false })).toContain("You have no seat.");
+    expect(draw({ ...own, hasSeat: false, canStart: false })).toContain("You have no seat.");
+    const uncounted = draw({ ...own, hasSeat: false, capacity: null });
+    expect(uncounted).toContain("everybody keeps working");
+    expect(uncounted).not.toContain("You have no seat.");
   });
 
   it("a manager sees every member; the buyer's seat has no button; a full plan locks giving", () => {

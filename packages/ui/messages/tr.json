@@ -717,7 +717,9 @@
         "change": "Değiştir",
         "ask": "Koltuk sayısı {from} yerine {to} olsun mu? Bu, faturanı değiştirir.",
         "askYes": "Evet, değiştir",
-        "cancel": "Vazgeç"
+        "cancel": "Vazgeç",
+        "inUse": "Bundan daha çok kişinin koltuğu var. Önce koltuk geri al.",
+        "stale": "Koltuklar bu arada değişti. Bak ve yeniden dene."
       }
     },
     "drafts": {
@@ -3536,7 +3538,8 @@
       "network": "Sunucuya ulaşılamadı. Bağlantınızı kontrol edip yeniden deneyin.",
       "rateLimit": "Çok fazla istek gönderildi. Yeniden denemeden önce bekleyin.",
       "timeout": "İstek zaman aşımına uğradı. Sonucu belirsiz olabilir; bir işlemi yeniden denemeden önce güncel durumu kontrol edin.",
-      "generic": "Beklenmeyen bir hata oluştu. Tekrar deneyin veya gösterilen referansla destek ekibine başvurun."
+      "generic": "Beklenmeyen bir hata oluştu. Tekrar deneyin veya gösterilen referansla destek ekibine başvurun.",
+      "seat": "Koltuğun yok. Her şeyi okuyabilirsin ama iş başlatamazsın. Çalışma alanı yöneticisinden koltuk iste."
     },
     "forecast": {
       "loadFailed": "Tahmin yüklenemedi. Tekrar deneyin.",

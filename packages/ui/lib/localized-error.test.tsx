@@ -24,6 +24,10 @@ describe("safe localized error envelopes", () => {
     expect(classifyFailure(error)).toBe(kind);
     expect(useLocalizedFailure()(error, "Action failed")).not.toContain("PRIVATE_UPSTREAM_DETAIL");
   });
+  it("tells a member without a Team seat what is missing (EK4-04)", () => {
+    const error = Object.assign(new Error("PRIVATE_UPSTREAM_DETAIL"), { status: 403, code: "SEAT_REQUIRED" });
+    expect(useLocalizedFailure()(error, "Action failed")).toContain("Ask a workspace admin for a seat");
+  });
   it("recognizes the real deadline code and retains uncertain-outcome guidance", () => {
     const message = useLocalizedFailure()({ code: "REQUEST_TIMEOUT", message: "PRIVATE" });
     expect(message).toContain("outcome may be uncertain"); expect(message).toContain("before retrying");

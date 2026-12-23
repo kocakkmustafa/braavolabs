@@ -17,7 +17,7 @@ import { AppError } from "../../middleware/error";
 import { signAppStoreJwt, type VerifiedReceipt } from "../billing/iap/apple";
 import { iapLedgerStreamId } from "../billing/entitlement-mapping";
 import { lockTenantRow } from "../billing/entitlement-ledger.service";
-import { teamSeatsEnabled } from "./settings";
+import { isSingleSeatPurchase, teamSeatsEnabled } from "./settings";
 import { loadSeats, recordCapacity, writeRevision, type SeatState, type Tx } from "./store";
 
 const PRODUCTION = "https://api.storekit.apple.com";
@@ -44,22 +44,25 @@ async function call(chain: Chain, method: "GET" | "POST" | "DELETE", path = "", 
 }
 
 /**
- * Ask Apple how many seats this purchase has and keep the answer. Does nothing for an ordinary purchase, for a group
- * whose invitations Apple hosts (its members are not ours to seat; capacity stays unknown) or while the switch is off.
+ * Ask Apple how many seats this purchase has and keep the answer. An ordinary purchase is one seat or stays unknown
+ * (isSingleSeatPurchase). Does nothing for a group whose invitations Apple hosts (its members are not ours to seat;
+ * capacity stays unknown) or while the switch is off.
  */
 export async function observeAppleSeats(input: {
   tenantId: string; verified: VerifiedReceipt; eventId: string;
 }): Promise<boolean> {
   const { tenantId, verified, eventId } = input;
   const group = verified.groupSeats;
-  if (!teamSeatsEnabled() || !group || group.assignedByGroup) return false;
+  if (!teamSeatsEnabled() || group?.assignedByGroup) return false;
   if (verified.status !== "active" && verified.status !== "in_grace_period") return false;
-  if (group.management !== "DEVELOPER") {
+  if (!group && !isSingleSeatPurchase(verified.startedAt)) return false;
+  if (group && group.management !== "DEVELOPER") {
     logger.warn({ code: "APPLE_GROUP_NOT_DEVELOPER_HOSTED" }, "Team purchase without developer-hosted invitations: seats not counted");
     return false;
   }
   const at = new Date();
-  const info = await call({ originalTransactionId: verified.originalTransactionId, sandbox: verified.storeEnvironment === "sandbox" }, "GET");
+  const info = group ? await call({ originalTransactionId: verified.originalTransactionId, sandbox: verified.storeEnvironment === "sandbox" }, "GET")
+    : { totalSeatCount: 1 };
   if (!Number.isSafeInteger(info?.totalSeatCount) || info.totalSeatCount < 1) throw new AppError(502, "Apple returned no seat number");
   // Known from the login that verified the purchase, also when that was before Team seats were switched on.
   const subscription = await prisma.mobileSubscription.findFirst({
@@ -167,8 +170,14 @@ async function send(tenantId: string, chain: Chain, claim: Claim): Promise<void>
       if (claim.phase !== "releasing" || (err as { appleCode?: unknown }).appleCode !== NO_AVAILABLE_SEATS) throw err;
     }
     if (claim.phase === "requested") {
-      await writePhase(prisma as unknown as Tx, tenantId, claim, "claimed");
-      return;
+      const givenBack = await tenantTx(async tx => {
+        await lockTenantRow(tx, tenantId);
+        await writePhase(tx, tenantId, claim, "claimed");
+        const now = (await readClaims(tx, tenantId)).find(c => c.requestId === claim.requestId);
+        return !!now && ORDER[now.phase] >= ORDER.releasing;
+      });
+      if (!givenBack) return;
+      // Another sync released this seat while our request was under way; it may have reached Apple after the release.
     }
   }
   if (claim.seatClaimId) await call(chain, "DELETE", `/${encodeURIComponent(claim.seatClaimId)}`);

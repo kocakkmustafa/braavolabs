@@ -88,7 +88,7 @@ export interface ServiceEgressRule {
   readonly purpose: ServiceEgressPurpose;
   readonly origin: string;
   readonly pathPrefix: string;
-  readonly methods: readonly ("GET" | "POST")[];
+  readonly methods: readonly ("GET" | "POST" | "DELETE")[];
   readonly providerProof: "none";
 }
 
@@ -109,7 +109,7 @@ export function defineServiceEgressRule(spec: ServiceEgressRule): ServiceEgressR
 }
 
 const svc = (id: string, purpose: ServiceEgressPurpose, origin: string, pathPrefix: string,
-  methods: readonly ("GET" | "POST")[]) =>
+  methods: readonly ("GET" | "POST" | "DELETE")[]) =>
   defineServiceEgressRule({ id, purpose, origin, pathPrefix, methods, providerProof: "none" });
 
 const SERVICE_RULES: readonly ServiceEgressRule[] = Object.freeze([
@@ -158,6 +158,9 @@ const SERVICE_RULES: readonly ServiceEgressRule[] = Object.freeze([
   // Store billing verification (modules/billing/iap).
   svc("billing.apple", "billing", "https://api.storekit.itunes.apple.com", "/inApps/v1", ["GET"]),
   svc("billing.apple-sandbox", "billing", "https://api.storekit-sandbox.itunes.apple.com", "/inApps/v1", ["GET"]),
+  // Seats of a Team group purchase (modules/team-seats/apple-seats.ts).
+  svc("billing.apple-seats", "billing", "https://api.storekit.apple.com", "/groups/v1/transactions", ["GET", "POST", "DELETE"]),
+  svc("billing.apple-seats-sandbox", "billing", "https://api.storekit-sandbox.apple.com", "/groups/v1/transactions", ["GET", "POST", "DELETE"]),
   svc("billing.apple-receipt", "billing", "https://buy.itunes.apple.com", "/verifyReceipt", ["POST"]),
   svc("billing.apple-receipt-sandbox", "billing", "https://sandbox.itunes.apple.com", "/verifyReceipt", ["POST"]),
   // Stripe SDK (packages/integrations stripe/billing.ts): only the resources that adapter uses

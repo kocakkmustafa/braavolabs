@@ -717,7 +717,9 @@
         "change": "Ubah",
         "ask": "Ubah dari {from} menjadi {to} kursi? Ini mengubah tagihan Anda.",
         "askYes": "Ya, ubah",
-        "cancel": "Batal"
+        "cancel": "Batal",
+        "inUse": "Lebih banyak orang yang punya kursi. Ambil kembali kursi dulu.",
+        "stale": "Kursi sudah berubah sementara itu. Periksa lalu coba lagi."
       }
     },
     "drafts": {
@@ -3536,7 +3538,8 @@
       "network": "Server tidak dapat dijangkau. Periksa koneksi dan coba lagi.",
       "rateLimit": "Terlalu banyak permintaan. Tunggu sebelum mencoba lagi.",
       "timeout": "Waktu permintaan habis. Hasilnya mungkin belum pasti; periksa status saat ini sebelum mengulangi tindakan.",
-      "generic": "Terjadi kesalahan tak terduga. Coba lagi atau hubungi dukungan dengan referensi yang ditampilkan."
+      "generic": "Terjadi kesalahan tak terduga. Coba lagi atau hubungi dukungan dengan referensi yang ditampilkan.",
+      "seat": "Anda tidak punya kursi. Anda bisa membaca semuanya, tetapi tidak bisa memulai pekerjaan. Minta kursi kepada admin ruang kerja."
     },
     "forecast": {
       "loadFailed": "Prakiraan tidak dapat dimuat. Coba lagi.",

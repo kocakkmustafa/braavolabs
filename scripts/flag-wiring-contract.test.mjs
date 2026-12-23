@@ -143,6 +143,7 @@ const COMPANIONS = {
     "PAIRING_DATABASE_URL",
     "MARKETPLACE_ADMIN_EMAILS", // without it ACCOUNT_CLOSURE refuses every administrator
     "TEAM_SEAT_MONTHLY_USD", // a price shown to seat managers, never charged; empty shows none
+    "TEAM_SINGLE_SEAT_SINCE", // a date; empty refuses nobody for a purchase without a seat number
     "RUN_MAX_TURNS",
     "RUN_MAX_AGENT_MESSAGES",
     "EXECUTOR_DISPATCH_KEY",

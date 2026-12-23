@@ -53,7 +53,13 @@ Off: the routes answer 404 and nothing below runs. On:
   at every provider notification and by "count again".
 - Membership: a member who leaves or closes the account gives the seat back in the same
   transaction; the App Store is told after the commit and again later if it did not answer.
-- `gate.ts` refuses starting work without a working seat; reading stays open.
+- A store purchase without a seat number counts as one seat when it began on or after
+  `TEAM_SINGLE_SEAT_SINCE`; otherwise its number stays unknown and nobody is refused.
+- More Stripe seats are invoiced at once and count when paid; fewer are credited on the next
+  invoice. While a payment fails no seat can be added.
+- `gate.ts` refuses starting work without a working seat: runs, reruns, retries, resumed and
+  continued runs, jobs, the pipeline builder, and setting up work that starts by itself.
+  Reading, stopping, pausing and deciding approvals stay open.
 - `/billing/seats` is the API of the panel on the billing page.
 
 Prices, products and the sale itself are settings outside this code.

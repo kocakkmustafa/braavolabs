@@ -113,9 +113,14 @@ export async function updateSubscriptionSeats(
   subscriptionId: string,
   itemId: string,
   quantity: number,
+  more: boolean,
 ): Promise<void> {
   if (!Number.isSafeInteger(quantity) || quantity < 1) throw new Error("Invalid seat quantity");
-  await getStripe(config).subscriptions.update(subscriptionId, { items: [{ id: itemId, quantity }] });
+  await getStripe(config).subscriptions.update(subscriptionId, {
+    items: [{ id: itemId, quantity }],
+    // More seats are invoiced now and count only once that invoice is paid; fewer are credited on the next one.
+    ...(more ? { proration_behavior: "always_invoice", payment_behavior: "pending_if_incomplete" } : {}),
+  });
 }
 
 export async function cancelSubscription(

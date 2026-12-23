@@ -717,7 +717,9 @@
         "change": "Modifier",
         "ask": "Passer de {from} à {to} places ? Cela modifie votre facture.",
         "askYes": "Oui, modifier",
-        "cancel": "Annuler"
+        "cancel": "Annuler",
+        "inUse": "Plus de personnes ont une place. Retirez d’abord des places.",
+        "stale": "Les places ont changé entre-temps. Vérifiez-les et réessayez."
       }
     },
     "drafts": {
@@ -3536,7 +3538,8 @@
       "network": "Le serveur est injoignable. Vérifiez la connexion et réessayez.",
       "rateLimit": "Trop de requêtes. Attendez avant de réessayer.",
       "timeout": "La requête a dépassé son délai. Son résultat peut être incertain ; vérifiez l'état actuel avant de réessayer une action.",
-      "generic": "Une erreur inattendue s'est produite. Réessayez ou contactez l'assistance avec la référence affichée."
+      "generic": "Une erreur inattendue s'est produite. Réessayez ou contactez l'assistance avec la référence affichée.",
+      "seat": "Vous n’avez pas de place. Vous pouvez tout lire, mais pas lancer de travail. Demandez une place à un admin de l’espace."
     },
     "forecast": {
       "loadFailed": "La prévision n'a pas pu être chargée. Réessayez.",

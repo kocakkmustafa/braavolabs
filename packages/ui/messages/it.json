@@ -717,7 +717,9 @@
         "change": "Modifica",
         "ask": "Passare da {from} a {to} posti? Questo cambia la tua fattura.",
         "askYes": "Sì, modifica",
-        "cancel": "Annulla"
+        "cancel": "Annulla",
+        "inUse": "Più persone hanno un posto. Togli prima dei posti.",
+        "stale": "I posti sono cambiati nel frattempo. Controllali e riprova."
       }
     },
     "drafts": {
@@ -3536,7 +3538,8 @@
       "network": "Impossibile raggiungere il server. Controlla la connessione e riprova.",
       "rateLimit": "Troppe richieste. Attendi prima di riprovare.",
       "timeout": "La richiesta è scaduta. L’esito potrebbe essere incerto; verifica lo stato attuale prima di riprovare un’azione.",
-      "generic": "Si è verificato un errore imprevisto. Riprova o contatta l’assistenza con il riferimento mostrato."
+      "generic": "Si è verificato un errore imprevisto. Riprova o contatta l’assistenza con il riferimento mostrato.",
+      "seat": "Non hai un posto. Puoi leggere tutto, ma non avviare lavori. Chiedi un posto a un amministratore dello spazio."
     },
     "forecast": {
       "loadFailed": "Impossibile caricare la previsione. Riprova.",

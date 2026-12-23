@@ -254,6 +254,7 @@ services:
       # EK4-04 Team seats, api only. The seat price is passed through empty: unset shows no price.
       TEAM_SEATS: ${TEAM_SEATS:-false}
       TEAM_SEAT_MONTHLY_USD: ${TEAM_SEAT_MONTHLY_USD:-}
+      TEAM_SINGLE_SEAT_SINCE: ${TEAM_SINGLE_SEAT_SINCE:-}
       WORK_SESSIONS: ${WORK_SESSIONS:-false}
       # Connectors, external runs and deploy signals
       CONNECTOR_SPEND_TABLE: ${CONNECTOR_SPEND_TABLE:-false}

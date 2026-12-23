@@ -175,7 +175,6 @@ export async function closeAccount(
   // Ends the short pairing sessions too. The account is refused already, so a failure here does not hold up the rest.
   await revokeAllRefreshTokens(userId).catch((err: unknown) => logger.error({ err, closureId: done.id }, "account closure could not end sessions"));
   revokeKnowledgeMember({ tenantId, userId });
-  await syncAppleSeats(tenantId);
   const runs = await prisma.run.findMany({
     where: {
       status: { in: [...STOPPABLE] }, pipeline: { company: { tenantId } },
@@ -196,6 +195,7 @@ export async function closeAccount(
     }
   }
   await endQuestions(tenantId, ended);
+  await syncAppleSeats(tenantId);
   logger.info({ closureId: done.id, isNew: done.isNew, stoppedRuns, unfinishedRuns }, "account closure");
   return { closed: done.isNew, stoppedRuns, unfinishedRuns };
 }

@@ -294,12 +294,13 @@ export async function verifyAppleReceipt(
 
     const expiresAt = new Date(tx.expiresDate ?? Date.now());
     const startedAt = new Date(tx.originalPurchaseDate);
-    const status = mapAppleStatus(last.status, expiresAt);
+    const groupSeats = groupSeatsOf(tx);
+    // EK4-04: a seat given by somebody else's purchase belongs to that team and grants nothing by itself.
+    const status = groupSeats?.assignedByGroup && teamSeatsEnabled() ? "revoked" : mapAppleStatus(last.status, expiresAt);
     const graceEnd =
       status === "in_grace_period" && typeof renewal.gracePeriodExpiresDate === "number"
         ? new Date(renewal.gracePeriodExpiresDate)
         : null;
-    const groupSeats = groupSeatsOf(tx);
     return {
       originalTransactionId: tx.originalTransactionId,
       status,

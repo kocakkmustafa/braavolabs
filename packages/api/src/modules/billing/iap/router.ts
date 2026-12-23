@@ -64,6 +64,7 @@ import {
 import {
   iapCredentialDigest,
   iapCredentialReference,
+  iapLedgerStreamId,
   mapIapVerify,
   mapAppleNotify,
   mapGoogleNotify,
@@ -94,7 +95,8 @@ import {
 import { idDigest } from "../log-digest";
 import { runWithTenant } from "../../../lib/tenant-context";
 import { applyAppleUnclaim, observeAppleSeats, syncAppleSeats } from "../../team-seats/apple-seats";
-import { teamSeatsEnabled } from "../../team-seats/settings";
+import { isSingleSeatPurchase, teamSeatsEnabled } from "../../team-seats/settings";
+import { recordCapacity } from "../../team-seats/store";
 
 export const iapRouter = Router();
 
@@ -957,13 +959,20 @@ iapRouter.post("/verify", authMiddleware, iapVerifyRateLimit, async (req, res, n
       },
     });
 
-    if (teamSeatsEnabled() && groupSeats && catalogProduct.publicTier === "TEAM") {
+    if (teamSeatsEnabled() && catalogProduct.publicTier === "TEAM") {
       // The purchase is granted either way. Until the seats are counted nobody loses one; refresh counts again.
       try {
-        const counted = await observeAppleSeats({ tenantId, verified, eventId: `verify:${crypto.randomUUID()}` });
-        if (counted) await syncAppleSeats(tenantId);
+        const eventId = `verify:${crypto.randomUUID()}`;
+        if (provider === "apple") {
+          if (await observeAppleSeats({ tenantId, verified, eventId })) await syncAppleSeats(tenantId);
+        } else if (isSingleSeatPurchase(verified.startedAt)) {
+          // Google Play sells no seat numbers.
+          await recordCapacity({
+            tenantId, source: "google", streamId: iapLedgerStreamId("google", verified.originalTransactionId), quantity: 1, at: new Date(), eventId,
+          });
+        }
       } catch {
-        logger.warn({ provider: "apple", code: "APPLE_SEATS_UNAVAILABLE" }, "Bought seats could not be counted yet");
+        logger.warn({ provider, code: "TEAM_SEATS_UNAVAILABLE" }, "Bought seats could not be counted yet");
       }
     }
 
@@ -1304,6 +1313,8 @@ async function applyAppleReliable(note: AppleNotification): Promise<void> {
         expiresAt: verified.expiresAt,
         autoRenew: verified.autoRenew,
         lastVerifiedAt: new Date(),
+        // EK4-04: after a plan change in the App Store the next read has to ask for the new product.
+        ...(teamSeatsEnabled() ? { productId: note.productId } : {}),
       },
     });
   } catch (error) {
@@ -1403,7 +1414,7 @@ async function applyAppleReliable(note: AppleNotification): Promise<void> {
 
   // EK4-04: every notification of a Team purchase with several seats is a reason to count again (added seats, a
   // smaller renewal, a partial refund). A failed count is retried by Apple; the steps above are all repeatable.
-  if (teamSeatsEnabled() && verified.groupSeats && catalogProduct.publicTier === "TEAM") {
+  if (teamSeatsEnabled() && catalogProduct.publicTier === "TEAM") {
     try {
       await runWithTenant(updated.tenantId, async () => {
         const counted = await observeAppleSeats({ tenantId: updated.tenantId, verified, eventId: note.notificationUUID });

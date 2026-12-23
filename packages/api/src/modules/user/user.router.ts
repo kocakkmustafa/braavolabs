@@ -329,8 +329,6 @@ userRouter.delete("/me", async (req, res, next) => {
     });
     // BRA-532: after commit, every document selection of the erased user ends.
     revokeKnowledgeMember({ tenantId, userId });
-    // EK4-04: tells the App Store that the seat is free. Does nothing without Team seats and never fails the erasure.
-    if (!lastUser) await syncAppleSeats(tenantId);
     // After commit: append the erasure ledger. The erasure is already done and
     // must not be reported as failed, so a write error is logged for the operator.
     await appendErasureLedger(tombstones, env.ERASURE_LEDGER_PATH).catch((err: unknown) => {
@@ -354,6 +352,8 @@ userRouter.delete("/me", async (req, res, next) => {
       },
     }).catch((): AppleRevocationOutcome => "UNKNOWN");
     if (user.appleId) logger.info({ userId, appleRevocation }, "DSR: Sign in with Apple revocation outcome");
+    // EK4-04: tells the App Store that the seat is free. Does nothing without Team seats and never fails the erasure.
+    if (!lastUser) await syncAppleSeats(tenantId);
 
     res.json({
       success: true,

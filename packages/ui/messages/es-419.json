@@ -717,7 +717,9 @@
         "change": "Cambiar",
         "ask": "¿Cambiar de {from} a {to} lugares? Esto cambia tu factura.",
         "askYes": "Sí, cambiar",
-        "cancel": "Cancelar"
+        "cancel": "Cancelar",
+        "inUse": "Hay más personas con lugar. Quita lugares primero.",
+        "stale": "Los lugares cambiaron mientras tanto. Revísalos e inténtalo de nuevo."
       }
     },
     "drafts": {
@@ -3536,7 +3538,8 @@
       "network": "No se pudo acceder al servidor. Revisa la conexión y vuelve a intentarlo.",
       "rateLimit": "Demasiadas solicitudes. Espera antes de volver a intentarlo.",
       "timeout": "Se agotó el tiempo de espera de la solicitud. Su resultado puede ser incierto; revisa el estado actual antes de reintentar una acción.",
-      "generic": "Ocurrió un error inesperado. Vuelve a intentarlo o contacta a soporte con la referencia mostrada."
+      "generic": "Ocurrió un error inesperado. Vuelve a intentarlo o contacta a soporte con la referencia mostrada.",
+      "seat": "No tienes lugar. Puedes leer todo, pero no iniciar trabajos. Pide un lugar a un administrador del espacio."
     },
     "forecast": {
       "loadFailed": "No se pudo cargar el pronóstico. Vuelve a intentarlo.",

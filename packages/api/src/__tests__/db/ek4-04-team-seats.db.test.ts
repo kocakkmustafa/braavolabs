@@ -18,13 +18,13 @@ const DAY = 86_400_000;
 
 const stripe = vi.hoisted(() => ({
   subscription: null as null | Record<string, any>,
-  updates: [] as { itemId: string; quantity: number }[],
+  updates: [] as { itemId: string; quantity: number; more: boolean }[],
   checkout: [] as number[],
 }));
 vi.mock("@ai-company-os/integrations", async (original) => ({
   ...await original<typeof import("@ai-company-os/integrations")>(),
   getSubscription: async () => stripe.subscription,
-  updateSubscriptionSeats: async (_c: unknown, _s: string, itemId: string, quantity: number) => { stripe.updates.push({ itemId, quantity }); },
+  updateSubscriptionSeats: async (_c: unknown, _s: string, itemId: string, quantity: number, more: boolean) => { stripe.updates.push({ itemId, quantity, more }); },
   createCustomer: async () => "cus_checkout",
   createCheckoutSession: async (...args: unknown[]) => { stripe.checkout.push(args[5] as number); return "https://checkout.example.invalid"; },
 }));
@@ -35,15 +35,24 @@ vi.mock("../../modules/billing/iap/jws", async (original) => ({
 
 /** The part of the App Store Server API this path uses. */
 const apple = {
-  chain: "", seats: 0, management: "DEVELOPER", down: false,
+  chain: "", seats: 0, management: "DEVELOPER", ownership: "PURCHASED", down: false,
   claims: new Map<string, string>(), requests: [] as string[],
+  /** Holds the next claim until go(). */
+  slow: null as Promise<void> | null, go: () => {}, waiting: 0,
 };
 const jws = (payload: object) => `e30.${Buffer.from(JSON.stringify(payload)).toString("base64url")}.${"A".repeat(86)}`;
 const appleTx = () => ({
   originalTransactionId: apple.chain, bundleId: process.env.APPLE_BUNDLE_ID, productId: "com.braavolabs.team.monthly",
   purchaseDate: Date.now() - DAY, originalPurchaseDate: Date.now() - DAY, expiresDate: Date.now() + 20 * DAY,
-  environment: "Production", inAppOwnershipType: "PURCHASED", quantity: apple.seats, multiSeatInfo: { invitationManagement: apple.management },
+  environment: "Production", inAppOwnershipType: apple.ownership,
+  // No management = an ordinary purchase without a seat number.
+  ...(apple.management ? { quantity: apple.seats, multiSeatInfo: { invitationManagement: apple.management } } : {}),
 });
+async function held(init?: RequestInit) {
+  if (init?.method !== "POST" || !apple.slow) return;
+  apple.waiting += 1;
+  await apple.slow;
+}
 function appleServer(url: string, init?: RequestInit): Response {
   const json = (body: object, status = 200) => new Response(JSON.stringify(body), { status });
   if (url.includes("/inApps/v1/subscriptions/")) {
@@ -94,13 +103,14 @@ describe.skipIf(!hasTestDb || !redisUrl)("EK4-04 Team seats, whole path (Postgre
     set("APPLE_PRIVATE_KEY", generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey.export({ type: "pkcs8", format: "pem" }).toString());
     const real = globalThis.fetch;
     vi.stubGlobal("fetch", (url: string | URL, init?: RequestInit) =>
-      String(url).startsWith("https://api.storekit") ? Promise.resolve(appleServer(String(url), init)) : real(url, init));
+      String(url).startsWith("https://api.storekit") ? held(init).then(() => appleServer(String(url), init)) : real(url, init));
 
     ({ closeAccount } = await import("../../modules/user/account-closure"));
     ({ runWithTenant } = await import("../../lib/tenant-context"));
     const { billingRouter, stripeWebhookRouter } = await import("../../modules/billing/router");
     const { iapRouter } = await import("../../modules/billing/iap/router");
     const { pipelineRouter } = await import("../../modules/pipeline/router");
+    const { runRouter } = await import("../../modules/run/router");
     const { userRouter } = await import("../../modules/user/user.router");
     const { errorHandler } = await import("../../middleware/error");
     const app = express();
@@ -109,6 +119,7 @@ describe.skipIf(!hasTestDb || !redisUrl)("EK4-04 Team seats, whole path (Postgre
     app.use("/billing/iap", iapRouter);
     app.use("/billing", billingRouter);
     app.use("/pipelines", pipelineRouter);
+    app.use("/runs", runRouter);
     app.use("/users", userRouter);
     app.use(errorHandler);
     await new Promise<void>((done) => { server = app.listen(0, "127.0.0.1", () => done()); });
@@ -117,8 +128,9 @@ describe.skipIf(!hasTestDb || !redisUrl)("EK4-04 Team seats, whole path (Postgre
   beforeEach(() => {
     vi.stubEnv("TEAM_SEATS", "true");
     vi.stubEnv("TEAM_SEAT_MONTHLY_USD", "");
+    vi.stubEnv("TEAM_SINGLE_SEAT_SINCE", "");
     Object.assign(stripe, { subscription: null, updates: [], checkout: [] });
-    Object.assign(apple, { chain: String(Math.floor(Math.random() * 1e15)), seats: 3, management: "DEVELOPER", down: false, claims: new Map(), requests: [] });
+    Object.assign(apple, { chain: String(Math.floor(Math.random() * 1e15)), seats: 3, management: "DEVELOPER", ownership: "PURCHASED", down: false, claims: new Map(), requests: [], slow: null, waiting: 0 });
   });
   afterAll(async () => {
     vi.unstubAllEnvs();
@@ -165,9 +177,9 @@ describe.skipIf(!hasTestDb || !redisUrl)("EK4-04 Team seats, whole path (Postgre
     return customer;
   }
   /** Stripe's signed event: the subscription has this many seats, said this many seconds ago. */
-  async function stripeSays(seed: Seed, quantity: number, secondsAgo: number) {
+  async function stripeSays(seed: Seed, quantity: number, secondsAgo: number, status = "active") {
     const object = {
-      id: `sub_${seed.tenantId}`, customer: `cus_${seed.tenantId}`, status: "active", cancel_at_period_end: false,
+      id: `sub_${seed.tenantId}`, customer: `cus_${seed.tenantId}`, status, cancel_at_period_end: false,
       current_period_end: Math.floor((Date.now() + 20 * DAY) / 1000), items: { data: [{ id: "si_team", quantity, price: { id: price } }] },
     };
     stripe.subscription = object;
@@ -206,7 +218,7 @@ describe.skipIf(!hasTestDb || !redisUrl)("EK4-04 Team seats, whole path (Postgre
     expect((await call(owner, "POST", "/billing/seats/quantity", { quantity: 1, expectedQuantity: 2 })).body.code).toBe("SEATS_IN_USE");
     expect(stripe.updates).toEqual([]);
     expect((await call(owner, "POST", "/billing/seats/quantity", { quantity: 4, expectedQuantity: 2 })).status).toBe(202);
-    expect(stripe.updates).toEqual([{ itemId: "si_team", quantity: 4 }]);
+    expect(stripe.updates).toEqual([{ itemId: "si_team", quantity: 4, more: true }]);
     expect((await seats(owner)).capacity).toBe(2); // only the signed event counts
 
     await stripeSays(seed, 4, 100);
@@ -311,6 +323,97 @@ describe.skipIf(!hasTestDb || !redisUrl)("EK4-04 Team seats, whole path (Postgre
     apple.down = false;
     expect((await again()).status).toBe(200);
     expect((await seats(owner)).capacity).toBe(3);
+  });
+
+  it("an ordinary purchase is one seat from the set date on, before it and without a date nobody is refused", async () => {
+    apple.management = "";
+    const buy = async () => {
+      const t = await team();
+      apple.chain = String(Math.floor(Math.random() * 1e15));
+      await call(t.owner, "POST", "/billing/iap/verify", { provider: "apple", receipt: apple.chain, productId: "com.braavolabs.team.monthly" });
+      return t;
+    };
+    const day = (ago: number) => new Date(Date.now() - ago * DAY).toISOString().slice(0, 10);
+    const old = await buy();
+    expect([(await seats(old.owner)).capacity, await start(old.seed, old.c)]).toEqual([null, "may start"]);
+    vi.stubEnv("TEAM_SINGLE_SEAT_SINCE", day(-2));
+    expect((await seats((await buy()).owner)).capacity).toBe(null);
+    vi.stubEnv("TEAM_SINGLE_SEAT_SINCE", day(5));
+    const now = await buy();
+    expect(await seats(now.a)).toMatchObject({ capacity: 1, hasSeat: false, canStart: false });
+    expect([await start(now.seed, now.owner), await start(now.seed, now.a)]).toEqual(["may start", "403 SEAT_REQUIRED"]);
+    expect(apple.requests).toEqual([]);
+  });
+
+  it("a seat given by another team's purchase buys no plan, also when it was accepted before", async () => {
+    const { seed, owner } = await team();
+    apple.ownership = "ASSIGNED";
+    const verify = () => call(owner, "POST", "/billing/iap/verify", { provider: "apple", receipt: apple.chain, productId: "com.braavolabs.team.monthly" });
+    expect((await verify()).body.code).toBe("APPLE_SEAT_NOT_A_PURCHASE");
+    vi.stubEnv("TEAM_SEATS", "");
+    expect((await verify()).body.outcome).toBe("granted");
+    vi.stubEnv("TEAM_SEATS", "true");
+    expect((await seats(owner)).state).toBe("team-active");
+    expect((await call(null, "POST", "/billing/iap/apple/notify", { signedPayload: jws({ notificationType: "DID_RENEW", notificationUUID: randomUUID(), signedDate: Date.now() + 1000,
+      data: { bundleId: process.env.APPLE_BUNDLE_ID, environment: "Production", signedTransactionInfo: jws(appleTx()), signedRenewalInfo: jws({ autoRenewStatus: 1 }) } }) })).status).toBe(200);
+    expect((await seats(owner)).state).toBe("not-team");
+    expect(await db.mobileSubscription.findFirst({ where: { tenantId: seed.tenantId }, select: { status: true } })).toEqual({ status: "revoked" });
+  });
+
+  it("no other door starts work without a seat: old runs, schedules, the builder; switching off stays open", async () => {
+    vi.stubEnv("JOB_STATE_DUAL_WRITE", "true");
+    const { seed, owner, c } = await team();
+    await link(seed);
+    await stripeSays(seed, 1, 100);
+    const run = (status: "PAUSED" | "FAILED") => db.run.create({ data: { pipelineId: seed.pipelineId, status } });
+    const paused = await run("PAUSED");
+    const failed = await run("FAILED");
+    const steps = [{ name: "one", agentRole: "writer", order: 0 }];
+    const doors: [string, string, object][] = [
+      ["POST", `/runs/${paused.id}/resume`, {}],
+      ["POST", `/runs/${failed.id}/retry`, {}],
+      ["POST", `/runs/${paused.id}/continue`, { provider: "OPENAI", model: "m" }],
+      ["POST", "/pipelines/from-natural-language", { companyId: seed.companyId, description: "Write a short weekly report for me" }],
+      ["POST", "/pipelines", { companyId: seed.companyId, name: "n", steps, trigger: "SCHEDULED", schedule: "0 9 * * *" }],
+      ["PATCH", `/pipelines/${seed.pipelineId}`, { trigger: "SCHEDULED", schedule: "0 9 * * *" }],
+    ];
+    for (const [method, path, body] of doors) {
+      const got = await call(c, method, path, body);
+      expect([path, got.status, got.body.code]).toEqual([path, 403, "SEAT_REQUIRED"]);
+    }
+    expect((await call(owner, "POST", `/runs/${paused.id}/continue`, { provider: "OPENAI", model: "m" })).status).toBe(400); // no open handoff
+    expect((await db.run.findMany({ where: { id: { in: [paused.id, failed.id] } }, orderBy: { status: "asc" } })).map(r => r.status).sort()).toEqual(["FAILED", "PAUSED"]);
+    await db.pipeline.update({ where: { id: seed.pipelineId }, data: { trigger: "SCHEDULED", schedule: "0 9 * * *", enabled: true } });
+    expect((await call(c, "POST", `/pipelines/${seed.pipelineId}/schedule/resume`)).body.code).toBe("SEAT_REQUIRED");
+    expect((await call(c, "PATCH", `/pipelines/${seed.pipelineId}`, { name: "other" })).body.code).toBe("SEAT_REQUIRED");
+    expect((await call(c, "POST", `/pipelines/${seed.pipelineId}/schedule/pause`)).status).toBe(200);
+    expect((await call(c, "PATCH", `/pipelines/${seed.pipelineId}`, { name: "other" })).status).toBe(200);
+  });
+
+  it("while a payment fails nobody buys more seats", async () => {
+    const { seed, owner } = await team();
+    await link(seed);
+    await stripeSays(seed, 4, 100);
+    await stripeSays(seed, 4, 50, "past_due");
+    expect((await seats(owner)).state).toBe("team-grace");
+    expect((await call(owner, "POST", "/billing/seats/quantity", { quantity: 9, expectedQuantity: 4 })).body.code).toBe("SEATS_NO_TERM");
+    expect(stripe.updates).toEqual([]);
+  });
+
+  it("a claim that reaches Apple after its release is given back", async () => {
+    const { owner, a } = await team();
+    apple.seats = 4;
+    apple.slow = new Promise<void>((go) => { apple.go = go; });
+    const buying = call(owner, "POST", "/billing/iap/verify", { provider: "apple", receipt: apple.chain, productId: "com.braavolabs.team.monthly" });
+    await vi.waitFor(() => expect(apple.waiting).toBe(1), { timeout: 10_000 });
+    apple.slow = null;
+    expect((await change(owner, 0, ["revoke", a])).status).toBe(200);
+    apple.go();
+    await buying;
+    // Two members are left beside the buyer; nothing of the late claim remains.
+    await call(owner, "POST", "/billing/seats/refresh");
+    expect(apple.claims.size).toBe(2);
+    expect((await call(owner, "POST", "/billing/seats/refresh")).body.store).toBe("none");
   });
 
   it("another workspace sees and changes nothing", async () => {

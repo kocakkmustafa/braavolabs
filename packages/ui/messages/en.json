@@ -717,7 +717,9 @@
         "change": "Change",
         "ask": "Change from {from} to {to} seats? This changes your bill.",
         "askYes": "Yes, change it",
-        "cancel": "Cancel"
+        "cancel": "Cancel",
+        "inUse": "More people have a seat than that. Take seats away first.",
+        "stale": "The seats changed in the meantime. Check them and try again."
       }
     },
     "drafts": {
@@ -3536,7 +3538,8 @@
       "network": "The server could not be reached. Check the connection and retry.",
       "rateLimit": "Too many requests. Wait before trying again.",
       "timeout": "The request timed out. Its outcome may be uncertain; check current state before retrying an action.",
-      "generic": "An unexpected error occurred. Try again or contact support with the reference shown."
+      "generic": "An unexpected error occurred. Try again or contact support with the reference shown.",
+      "seat": "You have no seat. You can read everything but not start work. Ask a workspace admin for a seat."
     },
     "forecast": {
       "loadFailed": "The forecast could not be loaded. Try again.",

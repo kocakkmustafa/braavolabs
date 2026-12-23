@@ -536,6 +536,7 @@ runRouter.post("/:id/resume", async (req, res, next) => {
     if (run.status !== "PAUSED" && run.status !== "WAITING_APPROVAL") {
       throw new AppError(400, "Run is not paused or waiting on approval");
     }
+    await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS)
     // BRA-P0-05 bypass guard: resume must never stand in for the decision. An
     // undecided approval is answered via POST /approvals/:id/decide, which
     // needs approval:decide (fail-closed, also for not-yet-expired-by-cron rows).
@@ -606,6 +607,7 @@ runRouter.post("/:id/retry", async (req, res, next) => {
     });
     if (!run || run.pipeline.company.tenantId !== tenantId) throw new AppError(404, "Run not found");
     if (!isJobStateDualWriteEnabled()) throw retryCodes(409, "retry_disabled");
+    await assertSeat(tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS)
     // Hiyerarşik koşu retry'ı AÇIK (BRA-P0-04j): hiyerarşik yürütücü aynı koşunun önceki COMPLETED
     // delegasyonlarını atlar ve maliyeti onlardan tohumlar (pipeline/hierarchical-resume.ts).
 
@@ -820,6 +822,7 @@ runRouter.post("/:id/continue", handoffLimiter, async (req, res, next) => {
       where: { id: req.params.id as string, pipeline: { company: { tenantId: req.auth!.tenantId } } },
     });
     if (!run) throw new AppError(404, "Run not found");
+    await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS)
 
     // BRA-P0-05 bypass guard: /handoff + /continue must not flip a run to
     // RUNNING while an approval it is waiting on is still undecided. Checked

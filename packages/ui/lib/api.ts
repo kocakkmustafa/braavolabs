@@ -256,6 +256,7 @@ export interface TeamSeats {
   revision: number;
   capacity: number | null;
   hasSeat: boolean;
+  canStart: boolean;
   canAssign: boolean;
   monthlyUsdEstimate: number | null;
   /** The two below only for somebody who may manage seats. */
