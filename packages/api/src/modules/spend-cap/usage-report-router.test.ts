@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 const record = vi.hoisted(() => vi.fn());
 const settle = vi.hoisted(() => vi.fn());
 const list = vi.hoisted(() => vi.fn());
+const read = vi.hoisted(() => vi.fn());
 const role = vi.hoisted(() => ({ value: "ADMIN" }));
 vi.mock("../../middleware/auth", () => ({
   authMiddleware: (req: { auth?: unknown }, _res: unknown, next: () => void) => {
@@ -20,7 +21,7 @@ vi.mock("../../middleware/rateLimit", () => ({
 }));
 vi.mock("../../lib/db", () => ({ tenantTx: (fn: (tx: unknown) => unknown) => fn({}) }));
 vi.mock("../../lib/usage-report-store", () => ({ recordUsageReport: record, settleUsageReport: settle,
-  listUnknownReports: list }));
+  listUnknownReports: list, readUsageReports: read }));
 
 async function post(body: unknown, path = "/usage-reports", method = "POST") {
   const { usageReportRouter } = await import("./usage-report-router");
@@ -35,7 +36,36 @@ async function post(body: unknown, path = "/usage-reports", method = "POST") {
   } finally { server.close(); }
 }
 
-afterEach(() => { vi.unstubAllEnvs(); record.mockReset(); settle.mockReset(); list.mockReset(); role.value = "ADMIN"; });
+afterEach(() => { vi.unstubAllEnvs(); record.mockReset(); settle.mockReset(); list.mockReset(); read.mockReset(); role.value = "ADMIN"; });
+
+describe("GET /spend/usage-reports", () => {
+  const ask = () => post(null, "/usage-reports?companyId=c1&source=s", "GET");
+
+  it("is 404 while the spend cap is off", async () => {
+    vi.stubEnv("PROVIDER_SPEND_CAP", "false");
+    expect((await ask()).status).toBe(404);
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it.each([["ADMIN", "tenant"], ["OWNER", "tenant"], ["MEMBER", "own"]])("%s reads with reach %s", async (who, reach) => {
+    vi.stubEnv("PROVIDER_SPEND_CAP", "true");
+    role.value = who;
+    read.mockResolvedValue({ status: "ok", reports: [], next: null });
+    expect(await ask()).toEqual({ status: 200, body: { version: "usage-report-list.v1", reports: [], next: null } });
+    expect(read).toHaveBeenCalledWith({}, "t1", { userId: "u1", reach }, { companyId: "c1", source: "s" });
+  });
+
+  it("refuses an unknown role and maps the refusals of the store", async () => {
+    vi.stubEnv("PROVIDER_SPEND_CAP", "true");
+    role.value = "GUEST";
+    expect((await ask()).status).toBe(403);
+    expect(read).not.toHaveBeenCalled();
+    role.value = "MEMBER";
+    read.mockResolvedValueOnce({ status: "invalid" }).mockResolvedValueOnce({ status: "unknown-scope" });
+    expect(await ask()).toEqual({ status: 400, body: { status: "invalid" } });
+    expect(await ask()).toEqual({ status: 404, body: { status: "unknown-scope" } });
+  });
+});
 
 describe("POST /spend/usage-reports", () => {
   it("is 404 and never reaches the store while PROVIDER_SPEND_CAP is off", async () => {

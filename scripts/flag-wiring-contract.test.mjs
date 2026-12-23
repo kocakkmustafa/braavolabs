@@ -324,6 +324,14 @@ for (const [service, names] of Object.entries(COMPANIONS)) {
   }
 }
 
+test("the goal review directory is mounted read-only into the api alone, and is no directory by default", () => {
+  const mount = "      - ${GOAL_REVIEW_DIR:-/dev/null}:/run/braavolabs/goal-verification:ro";
+  assert.deepEqual(compose.split("\n").filter(l => l.includes("/run/braavolabs/goal-verification")), [mount]);
+  const api = compose.split("\n  api:\n")[1].split("\n  ui:\n")[0];
+  assert.ok(api.includes(`\n    volumes:\n${mount}\n`));
+  assert.ok(read("packages/api/src/modules/jobs/goal-verification.ts").includes("`/run/braavolabs/goal-verification/${key}.json`"));
+});
+
 test("names that must not reach the containers through compose stay out", () => {
   for (const name of NOT_PASSED) {
     assert.ok(!apiEnv.has(name) && !workerEnv.has(name), `${name} is passed by compose.prod.yaml`);

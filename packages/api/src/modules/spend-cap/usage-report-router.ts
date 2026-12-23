@@ -19,7 +19,7 @@ import { requirePermission } from "../../middleware/require-permission";
 import { rateLimit } from "../../middleware/rateLimit";
 import { tenantTx } from "../../lib/db";
 import { roleCan, type AppRole } from "../../lib/rbac";
-import { listUnknownReports, recordUsageReport, settleUsageReport } from "../../lib/usage-report-store";
+import { listUnknownReports, readUsageReports, recordUsageReport, settleUsageReport } from "../../lib/usage-report-store";
 
 export const usageReportRouter = Router();
 const CALL_ID = /^[A-Za-z0-9_:.-]{1,200}$/;
@@ -47,6 +47,21 @@ usageReportRouter.post("/usage-reports", async (req, res, next) => {
       case "quota": res.status(429).json({ status: "quota" }); return;
       default: res.status(400).json({ status: "invalid" });
     }
+  } catch (err) {
+    next(err);
+  }
+});
+
+// EK2-08: what is stored for a run, a report source or one call. Same callers as POST.
+usageReportRouter.get("/usage-reports", async (req, res, next) => {
+  try {
+    const { tenantId, userId, role } = req.auth!;
+    const wide = roleCan(role as AppRole, "billing:budget");
+    if (!wide && role !== "MEMBER") { res.status(403).json({ error: "Insufficient permissions" }); return; }
+    const result = await tenantTx(tx => readUsageReports(tx, tenantId, { userId, reach: wide ? "tenant" : "own" }, req.query));
+    res.setHeader("Cache-Control", "private, no-store");
+    if (result.status === "ok") { res.json({ version: "usage-report-list.v1", reports: result.reports, next: result.next }); return; }
+    res.status(result.status === "invalid" ? 400 : 404).json({ status: result.status });
   } catch (err) {
     next(err);
   }
