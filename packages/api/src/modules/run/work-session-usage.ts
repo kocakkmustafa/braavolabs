@@ -2,7 +2,8 @@ import { tenantTx } from "../../lib/db";
 import { runWithTenant } from "../../lib/tenant-context";
 import { readWorkSession } from "../../lib/work-session";
 import { projectWorkSession } from "../spend-cap/work-session";
-import { readRunCoverage, sessionCoverage, SESSION_COVERAGE_RUN_CAP } from "./receipt-coverage";
+import { readRunRecord } from "./receipt-causes";
+import { sessionCoverage, SESSION_COVERAGE_RUN_CAP } from "./receipt-coverage";
 import { matchSessionTotals, readSessionLedger } from "./session-totals";
 
 // Every refresh, including Redis callbacks, resolves the authenticated
@@ -23,7 +24,7 @@ export async function readWorkSessionUsage(actor: { tenantId: string; userId: st
       const rows = await tx.spendHold.findMany({
         where: { tenantId, runId: { in: runIds } },
         select: { runId: true, tenantId: true, companyId: true, projectId: true, callId: true,
-          agentId: true, model: true, state: true, actual: true },
+          stepId: true, agentId: true, model: true, state: true, actual: true },
         orderBy: { callId: "asc" },
       });
       const view = projectWorkSession(tenantId, runId, membership, runs, rows);
@@ -36,7 +37,8 @@ export async function readWorkSessionUsage(actor: { tenantId: string; userId: st
         for (const job of view.jobs) {
           const own = rows.filter(row => row.runId === job.runId);
           const settledMicros = own.reduce((sum, row) => row.state === "settled" && row.actual !== null ? sum + row.actual : sum, 0n);
-          const coverage = await readRunCoverage(tx, tenantId, job.runId, { heldCalls: own.length, pending: job.pending, settledMicros });
+          // Step and model detail included, so a lost write behind an equal unheld cost is not covered.
+          const { coverage } = await readRunRecord(tx, tenantId, job.runId, { heldCalls: own.length, pending: job.pending, settledMicros }, own);
           if (!coverage) break;
           covered.push({ ...coverage, settledMicros });
         }

@@ -35,6 +35,7 @@ import {
   trackDelegation,
   clearDelegationCounter,
 } from "./hierarchical";
+import { createModelCosts } from "./model-cost";
 import { delegationKey, loadDelegationResumePlan, startingCost, takeInterrupted, takeReusable, type DelegationResumePlan, type InterruptedDelegation } from "./hierarchical-resume";
 
 // Register the `delegate` tool exactly once on module load. The
@@ -382,6 +383,8 @@ function ensureDelegateToolRegistered(): void {
       // row on this delegation's run-step) and the loop honours pause/cancel at turn boundaries.
       const workerKey = { id: stepRowId, status: "RUNNING" as const, startedAt, ...owned };
       const workerSpend = loopSpend(resumedRow);
+      const workerModels = createModelCosts({ tenantId: ctx.tenantId, runId: ctx.runId, stepId: stepRowId,
+        claim: { id: stepRowId, startedAt }, priorUsd: priorRowCostUsd });
       let workerResult: Awaited<ReturnType<typeof runAgentLoop>>;
       try {
         const resumeMessages = resumedRow
@@ -407,11 +410,12 @@ function ensureDelegateToolRegistered(): void {
             ...(process.env.RUN_TOOL_LOOP === "true" ? {toolGuard:{agentId:worker.id,paused:false}} : {}),
             ...(ctx.assertManager ? { assertResumeClaim: ctx.assertManager } : {}),
             approvalStop: ctx.runStop,
-            onPaid: workerSpend.onPaid,
+            onPaid: (delta, model) => { workerSpend.onPaid(delta); workerModels.add(delta, model); },
             onUsage: workerSpend.onUsage,
           },
         });
       } catch (err) {
+        await workerModels.finish(); // GOZ-04: while the row is still this worker's claim
         if (err instanceof ResumeClaimError && err.lost) throw err;
         if (!isTurnBoundaryInterrupt(err)) {
           // BRA-210: the crashed loop's completed turns were PAID. Count them on
@@ -471,6 +475,7 @@ function ensureDelegateToolRegistered(): void {
         });
         return { error: `Delegation interrupted: run is ${ctx.runStop.status}` };
       }
+      await workerModels.finish();
       workerSpend.onResult(workerResult);
       ctx.totalCost.value += workerResult.totalCostUsd ?? 0;
 
@@ -692,10 +697,16 @@ export async function processHierarchicalRun(opts: {
 
   const managerSpend = loopSpend(dispatch.kind === "start" ? undefined : dispatch);
   let managerCheckpoint: TranscriptCheckpoint | undefined;
-  const settle = (outcome: ManagerOutcome, observedStop = false) => closeManagerDispatch({
-    runId, tenantId, managerId: manager.id, id: managerStepId, startedAt: claimedAt,
-    costUsd: ctx.totalCost.value, ...managerSpend.tokens(), outcome, observedStop,
-  });
+  // GOZ-04: the manager's own calls per model, a figure of its own beside the run-level total.
+  const managerModels = createModelCosts({ tenantId, runId, stepId: null, claim: { id: managerStepId, startedAt: claimedAt },
+    priorUsd: Math.max(0, startingCost(resume) - resume.delegationCost) });
+  const settle = async (outcome: ManagerOutcome, observedStop = false) => {
+    await managerModels.finish();
+    return closeManagerDispatch({
+      runId, tenantId, managerId: manager.id, id: managerStepId, startedAt: claimedAt,
+      costUsd: ctx.totalCost.value, ...managerSpend.tokens(), outcome, observedStop,
+    });
+  };
   const park = (beforeLocalStart = false) => settle({
     kind: "park",
     ...(beforeLocalStart ? { checkpoint: { beforeLocalStart: true } } : {}),
@@ -745,7 +756,7 @@ export async function processHierarchicalRun(opts: {
         // No dispatch row → no safe place to record calls: fail closed rather than run ungoverned.
         govContext: {
           ...requireManagerGovContext(ctx, manager.autonomy),
-          onPaid: managerSpend.onPaid,
+          onPaid: (delta, model) => { managerSpend.onPaid(delta); managerModels.add(delta, model); },
           onUsage: managerSpend.onUsage,
           claimStartedAt: claimedAt,
           ...(process.env.PROVIDER_SPEND_CAP === "true" ? { providerAuthority: tenantKeyProviderAuthority() } : {}),

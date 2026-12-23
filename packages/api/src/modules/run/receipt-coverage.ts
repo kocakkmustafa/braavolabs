@@ -35,7 +35,9 @@ const count = (v: unknown) => typeof v === "number" && Number.isSafeInteger(v) &
 export function classifyCoverage(
   held: Held,
   entries: readonly { id: string; action: string; details: unknown }[],
-  recorded: { run: unknown; steps: unknown; terminal: boolean },
+  // `detail`: cost beyond receipts step by step and model by model (receipt-causes.ts);
+  // null = it could not be told, undefined = totals only.
+  recorded: { run: unknown; steps: unknown; terminal: boolean; detail?: bigint | null },
   scope: { tenantId: string; runId: string },
 ): RunCoverage | null {
   const { heldCalls, pending, settledMicros } = held;
@@ -69,12 +71,13 @@ export function classifyCoverage(
   // frame is not refreshed then). So the gap is known only for a finished run
   // with every hold closed; before that it is null, never a stale zero. Same
   // rule as MAL-01's outside ledger: run/step cost beyond settled receipts, or
-  // paid tools, whichever is higher. Totals only: a settled amount missing from
-  // the run cost could mask an equal cost outside holds (recorded gap).
-  if (recorded.terminal && pending === 0 && run !== null && steps !== null && toolSpend.micros !== Number.MAX_SAFE_INTEGER) {
+  // paid tools, whichever is higher. The step and model detail is never netted, so
+  // a settled amount missing from the run cost cannot mask an equal unheld cost.
+  if (recorded.terminal && recorded.detail !== null && pending === 0 && run !== null && steps !== null && toolSpend.micros !== Number.MAX_SAFE_INTEGER) {
     const legacy = (run > steps ? run : steps) - settledMicros;
     const tool = BigInt(toolSpend.micros);
     outside = legacy > tool ? legacy : tool;
+    if (recorded.detail !== undefined && recorded.detail > outside) outside = recorded.detail;
     if (outside < 0n) outside = 0n;
   }
   const unpricedTokens = tokensKnown && Number.isSafeInteger(input + output)
@@ -91,8 +94,8 @@ export function classifyCoverage(
   };
 }
 
-/** Coverage of one run, read inside the caller's transaction. Null when unreadable or over the read cap. */
-export async function readRunCoverage(tx: Tx, tenantId: string, runId: string, held: Held): Promise<RunCoverage | null> {
+/** Paid-tool and unpriced-call rows of one run. Null when over the read cap. */
+export async function readRunEntries(tx: Tx, tenantId: string, runId: string) {
   const entries = await tx.activityLog.findMany({
     where: { tenantId, actor: "system", resource: "run", resourceId: runId,
       action: { in: [UNPRICED_ACTION, SPEND_ACTION.reserve, SPEND_ACTION.adjust] } },
@@ -100,14 +103,19 @@ export async function readRunCoverage(tx: Tx, tenantId: string, runId: string, h
   });
   if (entries.length > COVERAGE_READ_CAP ||
       entries.filter(e => e.action !== UNPRICED_ACTION).length >= SPEND_READ_CAP) return null;
+  return entries;
+}
+
+/** Coverage of one run, read inside the caller's transaction. Null when unreadable. */
+export async function readRunCoverage(tx: Tx, tenantId: string, runId: string, held: Held,
+  entries: readonly { id: string; action: string; details: unknown }[], detail: bigint | null): Promise<RunCoverage | null> {
   const run = await tx.run.findFirst({ where: { id: runId, pipeline: { company: { tenantId } } }, select: { costUsd: true, status: true } });
   if (!run) return null;
   const steps = await tx.runStep.aggregate({ where: { runId, run: { pipeline: { company: { tenantId } } } }, _sum: { costUsd: true } });
   // A stopped run can leave a step RUNNING whose in-flight turn still records
   // cost afterwards, so the run is settled only when no step is running.
   const running = await tx.runStep.count({ where: { runId, status: "RUNNING", run: { pipeline: { company: { tenantId } } } } });
-  const coverage = classifyCoverage(held, entries, { run: run.costUsd, steps: steps._sum.costUsd, terminal: TERMINAL.has(run.status) && running === 0 }, { tenantId, runId });
-  return coverage;
+  return classifyCoverage(held, entries, { run: run.costUsd, steps: steps._sum.costUsd, terminal: TERMINAL.has(run.status) && running === 0, detail }, { tenantId, runId });
 }
 
 /**

@@ -25,6 +25,7 @@ import { runWithTenant, runWithoutTenant } from "./tenant-context";
 import { spendStore } from "./spend-store";
 import { resolveHold } from "../modules/spend-cap/reservation";
 import { HOLD_IDENTITY_MISMATCH } from "./provider-reservation";
+import { addSweptModelCost } from "../modules/pipeline/model-cost";
 
 type Tx = Prisma.TransactionClient;
 
@@ -93,6 +94,9 @@ export async function settleTenantHolds(tenantId: string, opts: { now?: number; 
             await tx.runStep.updateMany({ where: { id: row.stepId, runId: row.runId, run: own },
               data: { costUsd: step.costUsd === null ? usd : { increment: usd } } });
             await tx.run.updateMany({ where: { id: row.runId, ...own }, data: { costUsd: run.costUsd === null ? usd : { increment: usd } } });
+            // GOZ-04: and to the same step's per-model record, or the match would show this call as missing there.
+            await addSweptModelCost(tx, { tenantId, runId: row.runId, stepId: row.stepId, model: row.model,
+              micros: row.maximum, priorStepUsd: Number(step.costUsd ?? 0) });
             await tx.activityLog.create({ data: {
               tenantId, actor: "system", resource: "run", resourceId: row.runId, action: "model.hold.settled-worst-case",
               details: { callId: row.callId, runStepId: row.stepId, maximumMicros: row.maximum.toString(),

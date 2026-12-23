@@ -1213,6 +1213,7 @@ runRouter.get("/:id/stream", async (req, res) => {
   let finishing = false;
   let highestRevision = -1;
   let showingUnknown = false;
+  let shownBody = "";
   function done() {
     writeFrame("event: done\ndata: {}\n\n");
     requestEnd();
@@ -1250,13 +1251,18 @@ runRouter.get("/:id/stream", async (req, res) => {
         writeFrame(`event: work-session-usage\ndata: ${JSON.stringify(replacement)}\n\n`);
       }
     }
-    // A failed read clears the display, never the high-water mark.
+    // A failed read clears the display, never the high-water mark. The
+    // revision counts receipts only: coverage, match and causes can change at
+    // an unchanged one (the run finished, a cost was recorded), so a changed
+    // body replaces the frame too. Reads are serialized, so it is the newer one.
     const { revision } = snapshot;
+    const body = JSON.stringify(snapshot);
     if (revision === null ? !showingUnknown :
-        revision > highestRevision || (showingUnknown && revision === highestRevision)) {
+        revision > highestRevision || (revision === highestRevision && (showingUnknown || body !== shownBody))) {
       showingUnknown = revision === null;
       if (revision !== null) highestRevision = revision;
-      writeFrame(`event: run-receipts\ndata: ${JSON.stringify(snapshot)}\n\n`);
+      shownBody = body;
+      writeFrame(`event: run-receipts\ndata: ${body}\n\n`);
     }
     if (final && !closed) done();
     else if (dirty && !backpressured) void refreshReceipts();
