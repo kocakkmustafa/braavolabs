@@ -172,6 +172,7 @@ beforeEach(() => {
   store.undoLog = [];
   store.beforeWriteAt.clear();
   activityLogCreate.mockResolvedValue({});
+  approvalFindMany.mockResolvedValue([]);
   enqueueRunMock.mockResolvedValue(undefined);
   store.ledgerCancel.mockResolvedValue({ count: 1 });
   claimHandoffMock.mockResolvedValue({ id: "hl-1", status: "CLAIMED", claimedAt: CLAIMED_AT });

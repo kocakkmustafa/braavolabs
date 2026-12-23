@@ -34,6 +34,7 @@ vi.mock("../../../lib/db", () => {
   const tx = {
     $queryRaw: async () => [{ now: new Date(), expiresAt: new Date(Date.now() + 60_000) }],
     approval: {
+      findMany: async () => [], // ENT-10: no decision whose job is still missing
       updateMany: (...a: unknown[]) => approvalUpdateMany(...a),
       update: (...a: unknown[]) => approvalUpdate(...a),
     },
@@ -215,6 +216,6 @@ describe("approval decide — HANDOFF branch (B4b/B4d)", () => {
     // Generic branch flips run to RUNNING INSIDE the tx.
     expect(txRun).toHaveBeenCalledWith(expect.objectContaining({ data: { status: "RUNNING" } }));
     expect(claimHandoffMock).not.toHaveBeenCalled();
-    expect(enqueueRunMock).toHaveBeenCalledWith("run-1");
+    expect(enqueueRunMock).toHaveBeenCalledWith("run-1", { jobId: "approval-ap-1" });
   });
 });
