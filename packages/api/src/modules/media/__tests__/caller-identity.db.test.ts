@@ -112,6 +112,11 @@ describe.skipIf(!hasTestDb)("EK1-06 caller identity on real Postgres", () => {
     }
 
     const me = { tenantId, userId };
+    // Identity alone opens nothing: the exact target must be granted to this installation.
+    expect(await attempt(me, "executor", computerId, "exec-k", exec)).toBe(false);
+    for (const applicationId of ["executor:" + computerId, "device:" + deviceId]) {
+      await db.callerModelGrant.create({ data: { ...me, applicationId, operation: "media.generate", ...target, grantedBy: userId } });
+    }
     expect(await attempt(me, "executor", computerId, "exec-k", exec)).toBe(true);
     expect(await attempt(me, "device", deviceId, "phone-k", phone)).toBe(true);
     // Unknown, pending, wrong key id, wrong signer, another user, another tenant.
@@ -142,7 +147,7 @@ describe.skipIf(!hasTestDb)("EK1-06 caller identity on real Postgres", () => {
     // Admitted installations were recorded, by id only.
     const logged = await db.activityLog.findMany({ where: { tenantId, action: "media.caller.verified" } });
     expect(logged.map(r => r.resourceId).sort()).toEqual(
-      ["device:" + deviceId, "device:" + deviceId, "executor:" + computerId].sort());
+      ["device:" + deviceId, "device:" + deviceId, "executor:" + computerId, "executor:" + computerId].sort());
     expect(JSON.stringify(logged)).not.toContain(body.prompt);
     vi.unstubAllEnvs();
     if (pairingDb !== db) await pairingDb.$disconnect();

@@ -94,11 +94,22 @@ describe.skipIf(!hasTestDb)("executor contract", () => {
       // A chosen (non-derived) id is refused before anything is looked up, so a
       // failed enrollment says nothing about ids enrolled in other tenants.
       expect(await x.enrollExecutor(actor, await enrollBody(a, { ...ca, computerId: randomUUID() }))).toBeNull();
+      // EK1-06: the app is part of what is signed: a name added, changed or taken away afterwards is refused.
+      const named = async (app: string) => {
+        const body = { computerId: cb.computerId, keyId: cb.keyId, publicKey: b.publicKey, issuedAtMs: Date.now(), app };
+        return { ...body, signature: await b.sign(statement.enroll(actor, body)) };
+      };
+      expect(await x.enrollExecutor(actor, { ...await enrollBody(b, cb), app: "desktop" })).toBeNull();
+      expect(await x.enrollExecutor(actor, { ...await named("cli"), app: "desktop" })).toBeNull();
+      expect(await x.enrollExecutor(actor, { ...await named("cli"), app: undefined })).toBeNull();
+      expect(await x.enrollExecutor(actor, await named("web"))).toBeNull();
       const upper = { ...ca, computerId: ca.computerId.toUpperCase() };
       expect(await x.enrollExecutor(actor, await enrollBody(a, upper))).toBeNull();
       expect(await x.enrollExecutor(actor, await enrollBody(a, ca))).toEqual({ computerId: ca.computerId, keyId: ca.keyId });
       expect(await x.enrollExecutor(actor, await enrollBody(a, ca))).toBeNull();
-      expect(await x.enrollExecutor(actor, await enrollBody(b, cb))).toEqual({ computerId: cb.computerId, keyId: cb.keyId });
+      expect(await x.enrollExecutor(actor, await named("cli"))).toEqual({ computerId: cb.computerId, keyId: cb.keyId });
+      expect(await db.executorCredential.findMany({ where: { tenantId, revokedAt: null }, select: { keyId: true, app: true }, orderBy: { keyId: "asc" } }))
+        .toEqual([{ keyId: "cli-b", app: "cli" }, { keyId: "desk-a", app: null }]);
 
       // Claim: exact attempt, enrolled key, same owner. Not the stranger, not a forged key.
       expect(await x.claimAssignment(stranger, { ...binding, userId: strangerId }, await claimBody(a, ca,
