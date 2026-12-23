@@ -24,6 +24,7 @@
  * Redis key than the one `tenant-b`'s same-named session reads from, full
  * stop — no reliance on id uniqueness for the isolation guarantee.
  */
+import { createHash } from "node:crypto";
 import { isDaemonChat, type SessionRecord } from "./relay.core";
 import { isPersisted, REGISTRY_CURSOR_LUA, REGISTRY_ENDED_TTL_SECONDS, sessionKey } from "./registry-store";
 import { redis } from "../../lib/redis";
@@ -203,6 +204,60 @@ export async function publishControlCommand(session: SessionRecord, cmd: Control
       "Relay command delivery could not be confirmed",
     );
     return false;
+  }
+}
+
+// ─── Relay commands v2: one server receipt per commandId ───────────────
+// The claim holds a hash of the command, never its text, for as long as the
+// command buffer lives: "pending:<hash>" while publishing, then "done:<hash>".
+const CLAIM_KEY = (tenantId: string, sessionId: string, commandId: string) =>
+  `relay:sess:cmds:id:${ns(tenantId, sessionId)}:${commandId}`;
+
+const commandHash = (cmd: ControlCommand) => createHash("sha256").update(JSON.stringify(
+  cmd.type === "steer" ? [cmd.type, cmd.message, cmd.turnId ?? null] : [cmd.type],
+)).digest("hex");
+
+export type CommandClaim = "new" | "duplicate" | "conflict" | "unconfirmed";
+
+async function readClaim(key: string, hash: string): Promise<CommandClaim> {
+  const stored = await redis.get(key);
+  if (stored === `done:${hash}`) return "duplicate";
+  return stored && !stored.endsWith(`:${hash}`) ? "conflict" : "unconfirmed";
+}
+
+/** Claim a commandId before publishing. A Redis failure is "unconfirmed": nothing may be published. */
+export async function claimCommand(session: SessionRecord, commandId: string, cmd: ControlCommand): Promise<CommandClaim> {
+  const { tenantId, sessionId } = session;
+  const key = CLAIM_KEY(tenantId, sessionId, commandId);
+  const hash = commandHash(cmd);
+  try {
+    if (await redis.set(key, `pending:${hash}`, "EX", TTL_SECONDS, "NX")) return "new";
+    return await readClaim(key, hash);
+  } catch (err) {
+    logger.warn({ sessionId, tenantId, err }, "Relay command claim failed");
+    return "unconfirmed";
+  }
+}
+
+/** What an earlier request made of this commandId, without claiming it (for a session that has since ended). */
+export async function findCommandClaim(session: SessionRecord, commandId: string, cmd: ControlCommand): Promise<CommandClaim> {
+  try {
+    return await readClaim(CLAIM_KEY(session.tenantId, session.sessionId, commandId), commandHash(cmd));
+  } catch (err) {
+    logger.warn({ sessionId: session.sessionId, tenantId: session.tenantId, err }, "Relay command claim lookup failed");
+    return "unconfirmed";
+  }
+}
+
+/** Confirm a published command, or release the claim so that a retry works. Never throws. */
+export async function settleCommandClaim(session: SessionRecord, commandId: string, cmd: ControlCommand, delivered: boolean): Promise<void> {
+  const { tenantId, sessionId } = session;
+  const key = CLAIM_KEY(tenantId, sessionId, commandId);
+  try {
+    if (delivered) await redis.set(key, `done:${commandHash(cmd)}`, "EX", TTL_SECONDS);
+    else await redis.del(key);
+  } catch (err) {
+    logger.warn({ sessionId, tenantId, err }, "Relay command claim could not be settled");
   }
 }
 

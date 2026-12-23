@@ -40,6 +40,10 @@ import {
   deliverableTo,
   parseIncludedEventTypes,
   ControlCommandSchema,
+  ControlCommandV2Schema,
+  SessionEventInputV2Schema,
+  relayCommandReceiptsEnabled,
+  type ControlCommand,
   type SessionEvent,
   type ControlCommandMessage,
 } from "./protocol";
@@ -71,6 +75,10 @@ import {
   relayCommandChannel,
   relayHostEnd,
   hasHostEnded,
+  claimCommand,
+  findCommandClaim,
+  settleCommandClaim,
+  type CommandClaim,
 } from "./bus";
 import {
   createRedisRegistryStore,
@@ -271,7 +279,7 @@ relayRouter.post("/sessions/:id/events", async (req, res, next) => {
   try {
     const sessionId = req.params.id as string;
     if (isSealedBody(req.body) && relaySealedEnvelopeEnabled()) return await postSealed(req, res, "events");
-    const parsed = SessionEventInputSchema.parse(req.body);
+    const parsed = (relayCommandReceiptsEnabled() ? SessionEventInputV2Schema : SessionEventInputSchema).parse(req.body);
 
     await hydrateSession(relayState, registry, req.auth!.tenantId, sessionId, warnRegistry);
     if (!canAccessSession(relayState, req.auth!.tenantId, req.auth!.userId, sessionId)) {
@@ -421,6 +429,15 @@ relayRouter.get("/sessions/:id/events/poll", async (req, res) => {
   res.json({ events, lastSeq, ended: record?.status === "ended" });
 });
 
+/** v2 answer for a commandId that is already claimed: only the confirmed, identical command succeeds. */
+function answerClaimed(res: any, claim: Exclude<CommandClaim, "new">, commandId: string): void {
+  if (claim === "conflict") throw new AppError(409, "This commandId was already used for another command");
+  if (claim === "unconfirmed") {
+    throw new AppError(503, "Command delivery could not be confirmed. Check the session before retrying.");
+  }
+  res.status(202).json({ success: true, commandId, duplicate: true });
+}
+
 // POST /relay/sessions/:id/commands — the companion sends a ControlCommand.
 // zod parse (malformed → 400) → authorizeCommand (owner/lifecycle/kind →
 // 404, no existence leak) → publish, CHECKING delivery (adversarial review
@@ -431,17 +448,33 @@ relayRouter.post("/sessions/:id/commands", async (req, res, next) => {
   try {
     const sessionId = req.params.id as string;
     if (isSealedBody(req.body) && relaySealedEnvelopeEnabled()) return await postSealed(req, res, "commands");
-    const parsed = ControlCommandSchema.parse(req.body);
+    let parsed: ControlCommand = ControlCommandSchema.parse(req.body);
 
     await hydrateSession(relayState, registry, req.auth!.tenantId, sessionId, warnRegistry);
+    const known = getSession(relayState, sessionId);
+    // v2 fields exist only for the owner's plaintext session with the switch on.
+    if (relayCommandReceiptsEnabled() && !known?.sealed &&
+        canAccessSession(relayState, req.auth!.tenantId, req.auth!.userId, sessionId)) {
+      parsed = ControlCommandV2Schema.parse(req.body);
+    }
+    const commandId = "commandId" in parsed ? parsed.commandId : undefined;
     const authz = authorizeCommand(relayState, req.auth!.tenantId, req.auth!.userId, sessionId, parsed);
     if (!authz.ok) {
+      // A retried Stop finds its session already ended: repeat the answer it was owed.
+      // commandId is only ever set for the owner's own session (above).
+      const claim = commandId ? await findCommandClaim(known!, commandId, parsed) : undefined;
+      if (claim === "duplicate" || claim === "conflict") return answerClaimed(res, claim, commandId!);
       throw new AppError(404, "Session not found or not steerable");
     }
 
     const record = getSession(relayState, sessionId)!;
     if (record.sealed && !SEALED_PLAINTEXT_COMMANDS.includes(parsed.type)) throw new AppError(409, "Sealed session: send this content sealed");
+    if (commandId) {
+      const claim = await claimCommand(record, commandId, parsed);
+      if (claim !== "new") return answerClaimed(res, claim, commandId);
+    }
     const delivered = await publishControlCommand(record, parsed);
+    if (commandId) await settleCommandClaim(record, commandId, parsed, delivered);
     if (!delivered) {
       throw new AppError(503, "Command delivery could not be confirmed. Check the session before retrying.");
     }
@@ -451,7 +484,7 @@ relayRouter.post("/sessions/:id/commands", async (req, res, next) => {
     }
     await persistSession(relayState, registry, record, warnRegistry);
 
-    res.status(202).json({ success: true });
+    res.status(202).json(commandId ? { success: true, commandId, duplicate: false } : { success: true });
   } catch (err) { next(err); }
 });
 

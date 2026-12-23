@@ -66,8 +66,10 @@ vi.mock("../../../lib/redis", async () => {
 
     const client: any = {
       get: async (key: string) => { registryOp(shared); expireIfNeeded(shared, key); return shared.strings.get(key) ?? null; },
-      set: async (key: string, value: string, mode: string, seconds: number) => {
+      set: async (key: string, value: string, mode: string, seconds: number, only?: "NX") => {
         registryOp(shared);
+        expireIfNeeded(shared, key);
+        if (only === "NX" && shared.strings.has(key)) return null;
         shared.strings.set(key, value);
         if (mode === "EX") shared.expires.set(key, shared.now + seconds); else shared.expires.delete(key);
         return "OK";
@@ -206,7 +208,8 @@ vi.mock("../../../lib/redis", async () => {
 
 import { relayRouter, relayState } from "../router";
 import { registerSession as coreRegisterSession, authorizeCommand, DEFAULT_MAX_SESSIONS_PER_TENANT } from "../relay.core";
-import { __relayTestControls } from "../../../lib/redis";
+import { __relayTestControls, redis } from "../../../lib/redis";
+import { getBufferedControlCommands } from "../bus";
 
 function getHandler(router: Router, method: string, path: string) {
   const layer = (router as any).stack.find(
@@ -1188,5 +1191,160 @@ describe("relay router — transport smoke (mocked Redis)", () => {
       await getEventsSSE(overflowReq, overflowRes);
       expect(overflowRes.statusCode).toBe(429);
     }, 20_000);
+  });
+});
+
+describe("relay commands v2 (RELAY_COMMAND_RECEIPTS)", () => {
+  const register = getHandler(relayRouter, "post", "/sessions");
+  const postEvent = getHandler(relayRouter, "post", "/sessions/:id/events");
+  const poll = getHandler(relayRouter, "get", "/sessions/:id/events/poll");
+  const stream = getHandler(relayRouter, "get", "/sessions/:id/events");
+  const postCommand = getHandler(relayRouter, "post", "/sessions/:id/commands");
+  const commandId = "cmd-0123456789abcdef";
+
+  beforeEach(() => {
+    relayState.sessions.clear();
+    __relayTestControls.setForceExecError(false);
+    __relayTestControls.setPublishFailure();
+    __relayTestControls.setRegistryFailure(false);
+    __relayTestControls.clearRegistry();
+    vi.stubEnv("RELAY_COMMAND_RECEIPTS", "true");
+  });
+  afterEach(() => { vi.unstubAllEnvs(); });
+
+  async function session(tenantId: string) {
+    const auth = { tenantId, userId: "u", role: "member" };
+    const { res } = await invoke(register, mockReq({ auth, body: { surface: "cli" } }));
+    const id = res.body.sessionId as string;
+    const send = (body: unknown, handler = postCommand) => invoke(handler, mockReq({ auth, params: { id }, body }));
+    const read = async (include?: string) => (await invoke(poll, mockReq({
+      auth, params: { id }, query: include ? { include } : {},
+    }))).res.body.events as Array<Record<string, unknown>>;
+    const published = async () => (await getBufferedControlCommands(id, tenantId)) as unknown as Array<Record<string, unknown>>;
+    return { id, auth, send, read, published };
+  }
+
+  it.each([undefined, "", "false", "1", "TRUE"])("switch %j drops the fields and answers as before", async (value) => {
+    vi.stubEnv("RELAY_COMMAND_RECEIPTS", value);
+    const s = await session("v2-off-" + String(value));
+    for (let i = 0; i < 2; i++) {
+      const { res } = await s.send({ type: "steer", message: "go", commandId, turnId: "turn-1" });
+      expect(res.statusCode).toBe(202);
+      expect(res.body).toEqual({ success: true });
+    }
+    expect((await s.send({ type: "steer", message: "go", commandId: "x" })).res.body).toEqual({ success: true });
+    const sent = await s.published();
+    expect(sent).toHaveLength(3);
+    expect(sent.every(c => !("commandId" in c) && !("turnId" in c))).toBe(true);
+  });
+
+  it("acknowledges a command once, repeats the answer for a retry and refuses other content", async () => {
+    const s = await session("v2-idem");
+    const body = { type: "steer", message: "go", commandId, turnId: "turn-1" };
+    const first = await s.send(body);
+    expect(first.res.statusCode).toBe(202);
+    expect(first.res.body).toEqual({ success: true, commandId, duplicate: false });
+    const retry = await s.send(body);
+    expect(retry.res.statusCode).toBe(202);
+    expect(retry.res.body).toEqual({ success: true, commandId, duplicate: true });
+    for (const other of [{ ...body, message: "stop" }, { ...body, turnId: "turn-2" }, { type: "kill", commandId }]) {
+      expect((await s.send(other)).nextErr?.statusCode).toBe(409);
+    }
+    expect(await s.published()).toHaveLength(1);
+    expect(await s.published()).toMatchObject([{ type: "steer", message: "go", commandId, turnId: "turn-1" }]);
+  });
+
+  it("keeps only a hash of the command, under tenant, session and commandId, for the buffer lifetime", async () => {
+    const s = await session("v2-claim");
+    await s.send({ type: "steer", message: "a private sentence", commandId });
+    const key = `relay:sess:cmds:id:v2-claim:${s.id}:${commandId}`;
+    expect(await redis.get(key)).toMatch(/^done:[0-9a-f]{64}$/);
+    expect(__relayTestControls.ttl(key)).toBe(3600);
+  });
+
+  it("releases the claim when the publish fails, so a retry is delivered", async () => {
+    const s = await session("v2-release");
+    const body = { type: "steer", message: "go", commandId };
+    __relayTestControls.setForceExecError(true);
+    expect((await s.send(body)).nextErr?.statusCode).toBe(503);
+    __relayTestControls.setForceExecError(false);
+    expect((await s.send(body)).res.body).toEqual({ success: true, commandId, duplicate: false });
+    expect(await s.published()).toHaveLength(1);
+  });
+
+  it("answers 503 while the first request is still publishing", async () => {
+    const s = await session("v2-race");
+    const body = { type: "steer", message: "go", commandId };
+    const resume = __relayTestControls.pauseNextExec();
+    const first = s.send(body);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    expect((await s.send(body)).nextErr?.statusCode).toBe(503);
+    resume();
+    expect((await first).res.body).toEqual({ success: true, commandId, duplicate: false });
+    expect(await s.published()).toHaveLength(1);
+  });
+
+  it("repeats the answer for a retried Stop although the first one ended the session", async () => {
+    const s = await session("v2-stop");
+    expect((await s.send({ type: "kill", commandId })).res.body).toEqual({ success: true, commandId, duplicate: false });
+    expect((await s.send({ type: "kill", commandId })).res.body).toEqual({ success: true, commandId, duplicate: true });
+    expect((await s.send({ type: "kill", commandId: "another-command" })).nextErr?.statusCode).toBe(404);
+    expect(await s.published()).toHaveLength(1);
+  });
+
+  it("leaves a command without commandId as before and still passes turnId on", async () => {
+    const s = await session("v2-noid");
+    expect((await s.send({ type: "steer", message: "go", turnId: "turn-1" })).res.body).toEqual({ success: true });
+    expect(await s.published()).toMatchObject([{ turnId: "turn-1" }]);
+  });
+
+  it.each([
+    { type: "steer", message: "go", commandId: "short" },
+    { type: "steer", message: "go", commandId: "has space here" },
+    { type: "steer", message: "go", turnId: "-leading" },
+    { type: "steer", message: "go", turnId: "t".repeat(129) },
+    { type: "kill", commandId: "x".repeat(65) },
+  ])("refuses a malformed id with 400: %j", async (body) => {
+    const s = await session("v2-bad");
+    const { nextErr } = await s.send(body);
+    expect(nextErr?.name).toBe("ZodError");
+    expect(await s.published()).toHaveLength(0);
+  });
+
+  it("carries turn and receipt events, ids only, to apps that opted in", async () => {
+    const s = await session("v2-events");
+    for (const body of [
+      { type: "turn", turnId: "turn-1", text: "dropped" },
+      { type: "command-receipt", commandId, outcome: "written", turnId: "turn-1", message: "dropped" },
+      { type: "command-receipt", commandId, outcome: "refused_stale_turn" },
+      { type: "turn", turnId: null },
+    ]) expect((await s.send(body, postEvent)).res.statusCode).toBe(202);
+    expect(await s.read()).toEqual([]);
+    const events = await s.read("turn,command-receipt");
+    expect(events.map(e => e.type)).toEqual(["turn", "command-receipt", "command-receipt", "turn"]);
+    expect(JSON.stringify(events)).not.toContain("dropped");
+    expect((await s.read("turn")).map(e => e.type)).toEqual(["turn", "turn"]);
+
+    const req = mockReq({ auth: s.auth, params: { id: s.id }, query: { include: "command-receipt" } });
+    const res = mockRes();
+    await stream(req, res);
+    req.__close();
+    expect(res.chunks.join("")).toContain('"outcome":"written"');
+    expect(res.chunks.join("")).not.toContain('"type":"turn"');
+
+    for (const body of [
+      { type: "command-receipt", commandId, outcome: "ran" },
+      { type: "command-receipt", commandId: "short", outcome: "written" },
+      { type: "turn" },
+    ]) expect((await s.send(body, postEvent)).nextErr?.name).toBe("ZodError");
+  });
+
+  it("refuses the new event types like any unknown type while the switch is off", async () => {
+    vi.stubEnv("RELAY_COMMAND_RECEIPTS", "false");
+    const s = await session("v2-events-off");
+    for (const body of [{ type: "turn", turnId: null }, { type: "command-receipt", commandId, outcome: "written" }]) {
+      expect((await s.send(body, postEvent)).nextErr?.name).toBe("ZodError");
+    }
+    expect(await s.read("turn,command-receipt")).toEqual([]);
   });
 });

@@ -296,6 +296,9 @@ const envShape = z.object({
   // ENT-06 d: connector costs are written to tenant_connector_spend only (modules/marketplace/connector-spend.md). Default OFF; turn
   // it on only when every process runs a release that reads that table.
   CONNECTOR_SPEND_TABLE: z.enum(["true", "false", ""]).optional(),
+  // MOB-07: relay commands v2 (modules/relay/relay-commands-v2.md). Default OFF; read from process.env per request,
+  // declared here so a mistyped value stops the boot.
+  RELAY_COMMAND_RECEIPTS: z.enum(["true", "false", ""]).optional(),
   // BRA-P1-03-N1: /tenant-repos allowlist routes. Default-off (404). Needs the v* migration first.
   TENANT_REPOS_ENABLED: z.string().optional().default("false").transform((v) => v === "true"),
   // BRA-P2-02e: POST /agents/:id/worktree/plan (dry-run preview, no persistence). Default-off: 404 while false.
