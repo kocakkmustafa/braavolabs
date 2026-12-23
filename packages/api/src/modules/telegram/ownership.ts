@@ -1,0 +1,33 @@
+import type { Prisma } from "@prisma/client";
+import { currentOwner } from "../../lib/run-loop-store";
+
+type Tx = Prisma.TransactionClient;
+
+// Lock order of every Telegram transaction of the runtime role: tenant, company, membership and
+// user, then link, update and consent. Deleting or closing an account goes the same way, so
+// neither can hold what the other already waits for. KEY SHARE lets ordinary updates through and
+// waits only for writers that lock the row FOR UPDATE.
+export async function holdTenant(tx: Tx, tenantId: string): Promise<boolean> {
+  return (await tx.$queryRaw<unknown[]>`SELECT 1 FROM tenants WHERE id = ${tenantId} FOR KEY SHARE`).length === 1;
+}
+
+/**
+ * Holds the tenant and the company through commit. Every way to add or promote an OWNER of an
+ * existing company first locks the company FOR UPDATE (company/members.ts, user/owner-transfer.ts),
+ * so a new OWNER row waits for the caller too, not only a change to the current one.
+ */
+export async function holdCompany(tx: Tx, tenantId: string, companyId: string): Promise<boolean> {
+  return await holdTenant(tx, tenantId) && (await tx.$queryRaw<unknown[]>`
+    SELECT 1 FROM companies WHERE id = ${companyId} AND tenant_id = ${tenantId} FOR KEY SHARE`).length === 1;
+}
+
+/** The company this user alone owns, when it is the only one they own; not locked. */
+export async function onlyOwnedCompany(tx: Tx, tenantId: string, userId: string): Promise<string | null> {
+  const owned = await tx.companyMember.findMany({ where: { tenantId, userId, role: "OWNER" }, select: { companyId: true }, take: 2 });
+  return owned.length === 1 ? owned[0].companyId : null;
+}
+
+/** True when `userId` is the sole OWNER, with everything above held through commit. */
+export async function holdOwner(tx: Tx, tenantId: string, companyId: string, userId: string): Promise<boolean> {
+  return await holdCompany(tx, tenantId, companyId) && await currentOwner(tx, tenantId, companyId) === userId;
+}

@@ -64,8 +64,8 @@ type AgentRow = { id: string; name: string; role: string };
 
 /**
  * Every agent the executor could pick for these steps (executor.ts: exact role
- * or name, then name without case, then loose). It takes the first match of an
- * unordered list, so all matches of the deciding tier count. `complete`
+ * or name, then name without case, then loose). It takes the first match by
+ * id; here all matches of the deciding tier count, which is never less. `complete`
  * is false when a step has no matching agent. Pure.
  */
 export function actingAgents(steps: unknown, agents: readonly AgentRow[]): { ids: string[]; complete: boolean } {
@@ -483,6 +483,26 @@ export async function checkMonth(tx: Tx, a: {
     return refuse(full.level, `the monthly spend limit of the ${full.level === "tenant" ? "account" : full.level} does not cover it; the action was not run`);
   } catch (err) {
     if (err instanceof AppError) return refuse(null, unread);
+    throw err;
+  }
+}
+
+/** Micro-USD. `limit` null = the agent has none, false = it cannot be proven; `used` null = the spend cannot be read. */
+export type AgentMonth = { limit: bigint | null | false; used: bigint | null };
+
+/**
+ * ONY-07: what one agent has spent or holds this UTC month, counted as `checkMonth` counts it, with or without a limit. A look
+ * only, for the person who decides about a card. A database error is thrown.
+ */
+export async function agentMonthIn(tx: Tx, at: { tenantId: string; companyId: string; projectId: string; agentId: string }): Promise<AgentMonth> {
+  const { tenantId, agentId } = at;
+  const limit = await authorizedAgentLimit(tx, { tenantId, agentId });
+  try {
+    // Against a limit of 0 the room left is exactly the use, negative.
+    const [{ room }] = await roomsOf(tx, at, [{ level: "agent", id: agentId, limit: 0n }], monthStart(new Date()), runUse);
+    return { limit, used: -room };
+  } catch (err) {
+    if (err instanceof AppError) return { limit, used: null };
     throw err;
   }
 }

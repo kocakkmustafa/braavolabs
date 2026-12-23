@@ -3,6 +3,7 @@ import type { Prisma } from "@prisma/client";
 import { tenantTx } from "../../lib/db";
 import { runWithTenant } from "../../lib/tenant-context";
 import { readWorkSession } from "../../lib/work-session";
+import { liveProposal } from "./proposal-run";
 
 type Actor = { tenantId: string; userId: string };
 type Attempt = Actor & { runId: string; stepId: string; attempt: Date; sessionId: string; revision: number };
@@ -33,6 +34,8 @@ export async function current(tx: Tx, a: Attempt, renew = false) {
       AND w.revision = ${membership.revision} AND NOT w.closed
       AND s.status = 'RUNNING' AND s.completed_at IS NULL
     FOR SHARE OF r,s,w`;
+  // BIL-02: an action an agent asked for ends with the step that asked for it.
+  if (!await liveProposal(tx, { tenantId, userId }, runId)) return false;
   return rows.length === 1 && rows[0].id === stepId && rows[0].started_at?.getTime() === attempt.getTime()
     ? membership.revision : false;
 }
@@ -55,6 +58,9 @@ export async function reserveIn(tx: Tx, a: Attempt, channel: Channel) {
   const { computerId, connectionId } = channel;
   {
     if (!await current(tx, a)) return null;
+    // BIL-02: a proposed action belongs to the one computer it was written for.
+    const proposal = await liveProposal(tx, a, a.runId);
+    if (!proposal || (proposal !== "other" && proposal.computerId !== null && proposal.computerId !== computerId)) return null;
     const [row] = await tx.$queryRaw<{ id: string }[]>`
       INSERT INTO execution_assignments
         (tenant_id,user_id,run_id,step_id,attempt,session_id,revision,computer_id,connection_id,expires_at)
