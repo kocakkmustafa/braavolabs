@@ -24,7 +24,7 @@ import { useTranslations as useLegacyTranslations } from "next-intl";
  * Mirrors the `bv-*` design-system conventions used by /runs/[id].
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { api } from "../../../lib/api";
@@ -125,6 +125,7 @@ export default function PipelineDetailPage() {
   const [running, setRunning] = useState(false);
   const [runErr, setRunErr] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
+  const inspectorRef = useRef<HTMLElement>(null);
   const [editName, setEditName] = useState("");
   const [editEnabled, setEditEnabled] = useState(true);
   const [editSchedule, setEditSchedule] = useState("");
@@ -195,6 +196,8 @@ export default function PipelineDetailPage() {
     setEditSchedule(pipeline.schedule ?? "");
     setSettingsErr(null);
     setEditing(true);
+    // The form opens in the inspector, which stands under the canvas on a narrow page.
+    inspectorRef.current?.scrollIntoView?.({ block: "nearest" });
   }
 
   async function handleSaveSettings() {
@@ -352,8 +355,9 @@ export default function PipelineDetailPage() {
   const triggerWord = t(`app.pipelineDetail.${TRIGGER_KEY[trigger] ?? "triggerManual"}`);
 
   return (
-    /* Full-viewport FORGE builder shell — 4-col grid (rail | palette | canvas | inspector)
-       collapses to 3-col at 1200 px (palette hides) and 1-col at 900 px (inspector hides). */
+    /* Full-viewport FORGE builder shell — 4-col grid (rail | palette | canvas | inspector).
+       Narrower than 1360 px of page the palette hides, than 900 px the parts stand under
+       each other (globals.css, .bv-builder). */
     <div
       className="bv-dash"
       style={{
@@ -366,25 +370,16 @@ export default function PipelineDetailPage() {
       }}
     >
       {/* ── Builder wrapper: full-bleed grid ── */}
-      <div
-        style={{
-          display: "grid",
-          gridTemplateColumns: "228px 196px 1fr 264px",
-          height: "100vh",
-          position: "relative",
-        }}
-      >
+      <div className="bv-builder">
         {/* ── Rail / Sidebar ── */}
         <nav
+          className="bv-builder-rail"
           style={{
             background: "var(--color-surface-container-low)",
             backdropFilter: "blur(20px)",
             borderInlineEnd: "1px solid var(--bv-glass-border)",
-            display: "flex",
-            flexDirection: "column",
             padding: "20px 14px",
             gap: 4,
-            overflowY: "auto",
           }}
         >
           {/* Back breadcrumb */}
@@ -448,14 +443,12 @@ export default function PipelineDetailPage() {
 
         {/* ── Palette — step types to drag in ── */}
         <aside
+          className="bv-builder-palette"
           style={{
             background: "var(--color-surface-container-low)",
             backdropFilter: "blur(14px)",
             borderInlineEnd: "1px solid var(--bv-glass-border)",
             padding: "18px 14px",
-            overflowY: "auto",
-            display: "flex",
-            flexDirection: "column",
           }}
         >
           <p
@@ -517,6 +510,7 @@ export default function PipelineDetailPage() {
 
         {/* ── Canvas column ── */}
         <div
+          className="bv-builder-canvas"
           style={{
             position: "relative",
             overflow: "hidden",
@@ -539,19 +533,7 @@ export default function PipelineDetailPage() {
           />
 
           {/* ── Toolbar ── */}
-          <div
-            style={{
-              position: "absolute",
-              top: 16,
-              left: 16,
-              right: 16,
-              zIndex: 20,
-              display: "flex",
-              alignItems: "center",
-              gap: 10,
-              flexWrap: "wrap",
-            }}
-          >
+          <div className="bv-builder-toolbar">
             {/* Canvas / List segmented toggle */}
             <div
               style={{
@@ -570,7 +552,7 @@ export default function PipelineDetailPage() {
                   style={{
                     border: "none",
                     background: stepView === v ? "rgba(59,130,246,0.18)" : "transparent",
-                    color: stepView === v ? "#fff" : "var(--color-outline)",
+                    color: stepView === v ? "var(--color-on-surface)" : "var(--color-outline)",
                     fontSize: 13,
                     padding: "7px 14px",
                     borderRadius: 7,
@@ -610,7 +592,7 @@ export default function PipelineDetailPage() {
               </span>
             ) : null}
 
-            <div style={{ marginInlineStart: "auto", display: "flex", alignItems: "center", gap: 8 }}>
+            <div className="bv-builder-actions">
               {/* Schedule / cron note */}
               {pipeline?.trigger?.toUpperCase() === "SCHEDULED" && pipeline.schedule && (
                 <span
@@ -679,11 +661,11 @@ export default function PipelineDetailPage() {
           {/* ── Main canvas / list area ── */}
           <div
             style={{
-              position: "absolute",
-              inset: 0,
+              position: "relative",
+              flex: "1 1 auto",
+              minHeight: 0,
               overflowY: "auto",
-              paddingTop: 68,
-              paddingBottom: 72,
+              paddingBottom: 136, // the last step scrolls clear of the zoom buttons and the minimap
               paddingInlineStart: 16,
               paddingInlineEnd: 16,
               zIndex: 1,
@@ -1081,12 +1063,13 @@ export default function PipelineDetailPage() {
 
         {/* ── Inspector panel (right) ── */}
         <aside
+          ref={inspectorRef}
+          className="bv-builder-inspector"
           style={{
             background: "var(--color-surface-container-low)",
             backdropFilter: "blur(14px)",
             borderInlineStart: "1px solid var(--bv-glass-border)",
             padding: "20px 18px",
-            overflowY: "auto",
             display: "flex",
             flexDirection: "column",
             gap: 18,
@@ -1600,12 +1583,13 @@ function CostEstimateChip({
         alignItems: "center",
         gap: 6,
         padding: "5px 10px",
-        borderRadius: 999,
+        borderRadius: 16,
         border: "1px solid rgba(59,130,246,0.25)",
         background: "rgba(59,130,246,0.07)",
         fontSize: 11.5,
         color: "var(--color-on-surface-variant)",
-        whiteSpace: "nowrap",
+        maxWidth: "100%",
+        minWidth: 0,
         cursor: "help",
       }}
     >

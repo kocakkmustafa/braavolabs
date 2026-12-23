@@ -1345,6 +1345,26 @@ html.light .bv-approval-item { background: rgba(15,23,42,0.02); }
 .bv-spark { width: 100%; height: 36px; display: block; }
 
 /* ───── Container-query responsive ladder ───── */
+/* ───── Pipeline editor: rail | palette | canvas | inspector ───── */
+.bv-builder { display: grid; grid-template-columns: 228px 196px minmax(0, 1fr) 264px; height: 100vh; position: relative; }
+.bv-builder-rail, .bv-builder-palette, .bv-builder-inspector { display: flex; flex-direction: column; min-width: 0; overflow-y: auto; }
+.bv-builder-canvas { min-width: 0; }
+.bv-builder-toolbar { position: relative; z-index: 20; flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 16px 16px 10px; }
+.bv-builder-actions { margin-inline-start: auto; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; }
+/* A button keeps its words whole; the row wraps instead. */
+.bv-builder .bv-btn { overflow-wrap: break-word; flex-shrink: 0; }
+@container bv-dash (max-width: 1360px) {
+  .bv-builder { grid-template-columns: 200px minmax(0, 1fr) 264px; }
+  .bv-builder-palette { display: none; }
+}
+@container bv-dash (max-width: 900px) {
+  .bv-builder { grid-template-columns: minmax(0, 1fr); height: auto; }
+  .bv-builder-rail { flex-direction: row; flex-wrap: wrap; align-items: center; }
+  .bv-builder-rail > a { margin-bottom: 0 !important; }
+  .bv-builder-canvas { min-height: 70vh; }
+  .bv-builder-actions { margin-inline-start: 0; justify-content: flex-start; }
+}
+
 @container bv-dash (max-width: 1100px) {
   .bv-metrics  { grid-template-columns: repeat(2, 1fr); }
   .bv-twocol   { grid-template-columns: 1fr; }
