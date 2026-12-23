@@ -52,7 +52,13 @@ export async function sendEnrollmentCode(actor: Actor, computerId: string, local
   const key = slot(actor, computerId);
   await bounded(redis.set(key + ":tries", "0", "PX", enrollmentCodeTtlMs));
   await bounded(redis.set(key, mac("code", key, code), "PX", enrollmentCodeTtlMs));
-  await sendConnectionCodeEmail({ to: user.email, code, computer: computerId.slice(-12), locale });
+  try {
+    await sendConnectionCodeEmail({ to: user.email, code, computer: computerId.slice(-12), locale });
+  } catch (err) {
+    // A mail that did not go out takes none of the five. (Not below zero if the hour ended meanwhile.)
+    if (await bounded(redis.decr(sends)) < 0) await bounded(redis.del(sends));
+    throw err;
+  }
   return "sent";
 }
 

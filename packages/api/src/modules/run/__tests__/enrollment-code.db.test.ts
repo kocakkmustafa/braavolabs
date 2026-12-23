@@ -144,6 +144,15 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("EK1-06 code at enrol
     expect((await (await computer(await person())).ask()).status).toBe(202);
   });
 
+  it("does not count a mail that could not be sent", async () => {
+    const c = await computer(await person());
+    sendEmail.mockRejectedValue(new Error("mail down"));
+    for (let i = 0; i < 6; i++) expect((await c.ask()).status).toBeGreaterThanOrEqual(500);
+    sendEmail.mockResolvedValue({ messageId: "test" });
+    for (let i = 0; i < 5; i++) expect((await c.ask()).status).toBe(202);
+    expect((await c.ask()).status).toBe(429);
+  });
+
   it("sends nothing to an unverified address or to somebody who may not enroll", async () => {
     for (const p of [await person("OWNER", false), await person("MEMBER")]) {
       expect((await (await computer(p)).ask()).status).toBe(409);
