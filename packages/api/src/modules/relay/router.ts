@@ -30,6 +30,7 @@ import { randomUUID } from "node:crypto";
 import { Router } from "express";
 import { authMiddleware } from "../../middleware/auth";
 import { AppError } from "../../middleware/error";
+import { rateLimit } from "../../middleware/rateLimit";
 import { logger } from "../../lib/logger";
 import { isAccountClosed } from "../../lib/account-closure";
 import { runWithTenant } from "../../lib/tenant-context";
@@ -210,7 +211,29 @@ relayRouter.get("/sessions", async (req, res, next) => {
 // the host wraps content keys. Commands are bounded like a plaintext steer.
 // A lost key frame is reported (503) so the host resends it. Flag OFF: the
 // body falls through to the plaintext schemas and fails exactly as before.
+//
+// Rate limits, per user (one member cannot lock the whole workspace): content
+// events are frequent but cheap (cached host liveness); key frames, commands
+// and the peer directory each read the pairing store.
+const bySealedUser = (req: any): string => `${req.auth!.tenantId}:${req.auth!.userId}`;
+export const SEALED_EVENTS_PER_MINUTE = 1_200;
+export const SEALED_LOOKUPS_PER_MINUTE = 180;
+const sealedEventLimit = rateLimit({
+  keyPrefix: "rl:relay:sealed-events", windowMs: 60_000, maxRequests: SEALED_EVENTS_PER_MINUTE, identify: bySealedUser,
+});
+const sealedLookupLimit = rateLimit({
+  keyPrefix: "rl:relay:sealed-lookups", windowMs: 60_000, maxRequests: SEALED_LOOKUPS_PER_MINUTE, identify: bySealedUser,
+});
+/** Run a limiter inside a handler: false when it has already answered. */
+async function within(limit: ReturnType<typeof rateLimit>, req: any, res: any): Promise<boolean> {
+  let passed = false;
+  await limit(req, res, () => { passed = true; });
+  return passed;
+}
+
 async function postSealed(req: any, res: any, direction: "events" | "commands"): Promise<void> {
+  const content = direction === "events" && req.body.type !== SEALED_KEY;
+  if (!await within(content ? sealedEventLimit : sealedLookupLimit, req, res)) return;
   const frame = SealedInputSchema.parse(req.body);
   if (direction === "commands" && (frame.type === SEALED_KEY ? frame.wraps.length > 0 : frame.ct.length > MAX_SEALED_COMMAND_CT_LEN)) {
     throw new AppError(400, "Unsupported relay frame");
@@ -253,6 +276,7 @@ function plaintextAllowedOnSealed(ev: { type: string; dialogText?: string; kind?
 relayRouter.get("/sessions/:id/sealed-peers", async (req, res, next) => {
   try {
     if (!relaySealedEnvelopeEnabled()) throw new AppError(404, "Not found");
+    if (!await within(sealedLookupLimit, req, res)) return;
     const sessionId = req.params.id as string;
     const { tenantId, userId } = req.auth!;
     await hydrateSession(relayState, registry, tenantId, sessionId, warnRegistry);

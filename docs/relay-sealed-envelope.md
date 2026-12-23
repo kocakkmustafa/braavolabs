@@ -1,6 +1,6 @@
 # Sealed relay frames (ONY-15)
 
-Status: increments 1 (frames) and 2 (sealed sessions), behind `RELAY_SEALED_ENVELOPE` (default OFF). Code: `packages/api/src/modules/relay/sealed.ts`, `sealed-session.ts`, `router.ts`.
+Status: increments 1 (frames), 2 (sealed sessions) and 3 (client contract: authenticated events, sealed approval dialog, join and rotation flow, rate limit), behind `RELAY_SEALED_ENVELOPE` (default OFF). Code: `packages/api/src/modules/relay/sealed.ts`, `sealed-session.ts`, `router.ts`.
 
 ## Goal
 Private content passes between a local session (desktop or CLI) and the owner's paired phones as ciphertext. The relay stores and forwards it but cannot decrypt it. The relay never holds a private key.
@@ -16,10 +16,10 @@ Private content passes between a local session (desktop or CLI) and the owner's 
   `wrapContext` is `braavo.relay.sealed.v1/wrap\n<epoch>\n<senderKeyId>\n<recipientKeyId>`.
 - **Command key:** each phone encrypts its commands to the host with a pairwise key, `HKDF-SHA256(X25519(phone, host), salt = sessionId, info = "braavo.relay.sealed.v1/commands\n<epoch>\n<phoneKeyId>\n<hostKeyId>")`. The host therefore knows which verified phone sent each command, and one phone cannot pose as another.
 - **Frame:** `AES-256-GCM(key, random 12-byte nonce, JSON(inner), aad = frameContext)`. Events use the epoch content key and commands use the sender's command key. `frameContext` is `braavo.relay.sealed.v1/frame\n<sessionId>\n<events|commands>\n<epoch>\n<kid>\n<ctr>`, where `kid` is the sender's key id.
-- **Inner value:** after decrypting, the receiver checks the inner value with the existing schemas. Only content may travel sealed: commands must be `steer`; events must not be `approval-request` or `status`. Approve, reject, kill, lifecycle and approval routing stay as cleartext frames, so the server keeps recording and enforcing them.
+- **Inner value:** after decrypting, the receiver checks the inner value with the existing schemas. Only content may travel sealed: commands must be `steer` or the sealed Yes `approve` (see "Sealed approval dialog"); events must not be `approval-request` or `status`, and may also be one of the two sealed-only events `approval-dialog` and `vouch`. Approve, reject, kill, lifecycle and approval routing stay as cleartext frames, so the server keeps recording and enforcing them.
 - **Replay and revocation on receipt:** `ctr` starts at 1 for each epoch and sender and must rise. A receiver rejects every frame from an epoch older than its own current epoch: the host's from the moment it rotates, the phone's once it has opened the newest key frame. A revoked phone therefore cannot keep writing with its old key, even before another phone writes. A command in flight across a rotation is lost and must be sent again in the new epoch; the relay's 202 confirms buffering, not end-to-end receipt. A sender that loses its counter (for example after an app restart) must not start again at 1: it re-announces and the host starts a new epoch.
 - **Trust:** a peer's agreement key is used only when its binding verifies against the device key trusted from pairing for that exact key id. A key frame the relay injects or alters fails this check.
-- **Residual (v1):** every phone of the epoch holds the content key. One of the owner's own paired phones could therefore forge a host event to another of the owner's phones. Events signed by the host are a later step.
+- **Who sent an event:** every phone of the epoch holds the content key, so opening a frame proves only that the sender is in the epoch. Events therefore carry a MAC per phone; see "Authenticated events".
 
 ## Wire frames
 - `{"type":"sealed","v":1,"suite":"X25519-HKDF-SHA256-A256GCM","epoch","kid","ctr","nonce","ct"}`, in both directions. A command's `ct` is limited to 22,000 characters.
@@ -45,12 +45,47 @@ The host starts a new epoch when a phone is revoked or paired, when the host res
 - **Peer directory:** `GET /relay/sessions/:id/sealed-peers` (owner only, flag on, sealed session; `Cache-Control: private, no-store`) answers `{sessionId, host: {kid, publicKey}, phones: [{kid, publicKey}]}`, public keys as uncompressed P-256 hex, phones newest first, at most 8. 409 once the host key is revoked. The host reads it at every epoch start and wraps for exactly these phones; the phone takes the host key from it.
 - **Still readable metadata:** surface, the approval `kind` and `actionId` (and the ids in `approve`/`reject`), lifecycle state, plus everything listed under "What the server still sees". Clients must keep secrets out of `kind` and `actionId`.
 - **Rollout:** the no-downgrade check needs every API instance to run this code (an older instance drops the `sealed` field when it reads the record). Turn the flag on only after the whole fleet runs it.
-- **Load:** each sealed command and each host key frame costs pairing-store reads (up to 8 wraps); the peer directory reads at most 32 candidate phones. There is no relay-specific rate limit yet; many stale candidates could push a live phone past the 32 read.
-- **Residual:** the phone learns the host key from the server, which could serve another key. A client must pin each kid's key on first use and refuse a change, and the owner can compare the computer's fingerprint shown on the computer with the one on the phone. Owner approval of a computer key from the phone (as for phones) is a later step.
+- **Load:** each sealed command and each host key frame costs pairing-store reads (up to 8 wraps); the peer directory reads at most 32 candidate phones. Per user and minute the relay takes 1,200 sealed content events, and 180 key frames, sealed commands and directory reads together; above that it answers 429 and stores nothing. Like the other limits, they do not apply while Redis is down (the relay cannot deliver then either). `kill`, `approve` and `reject` are not sealed frames and are not limited here. Many stale candidates could still push a live phone past the 32 read.
+- **Trust in the computer:** the phone learns the host key from the server, which could serve another key. So the phone does not use a computer key until the owner has approved it on the phone; see "Approving a computer".
 - **Vectors:** `hostIdentityHex` is the vector host key in the served form; `sealedKidExamples` holds valid and invalid kids. The reference has `identityKeyFromHex`. The v1 frame vectors keep their original key ids (`host-key-1`, `phone-key-1`): the crypto is the same for any kid, but on a sealed session the relay accepts only sealed kids, so clients must bind with those.
 
-## Not in this increment
-- Client wiring (CLI, desktop, mobile), including key pinning.
-- A sealed approval dialog bound to the cleartext `actionId`.
-- Host-signed events (a paired phone can forge a host event to a sibling phone).
+## Client contract (increment 3)
+
+The relay cannot check anything in this section: it holds no key. Every client must.
+
+### Authenticated events
+The plaintext of every sealed **event** frame is `{"p": "<JSON text of the inner event>", "m": {"<phone kid>": "<MAC>"}}` with one entry for each phone the host has accepted in this epoch.
+- `authKey = HKDF-SHA256(X25519(host, phone), salt = sessionId, info = "braavo.relay.sealed.v1/event-auth\n<epoch>\n<hostKid>\n<phoneKid>")`
+- `digest = SHA-256(frameContext + "\n" + p)`, with the frame's own `frameContext` (direction `events`)
+- `MAC = base64url(first 16 bytes of HMAC-SHA256(authKey, digest))`
+
+A phone shows an event only when its own MAC is right. A frame without one is not an error: it is kept aside (bounded), is never shown and never moves the counter. Otherwise a sibling phone could speak as the host, or block it by sending a high counter. Sealed commands do not use this envelope; their key is already pairwise.
+
+### Late joiners: `vouch`
+Events sent before a phone was accepted carry no MAC for it. After the host accepts a phone, it publishes the key frame again (same epoch, same content key, all wraps) and then the inner event `{"type":"vouch","frames":[{"ctr","digest"}]}` for at most the last 250 events, the relay's buffer length. The phone then shows the kept frames that match both `ctr` and `digest`, each once, oldest first.
+
+### Join and rotation
+1. The host registers the sealed session, reads `sealed-peers`, starts epoch N and publishes its key frame with **no** wraps.
+2. A phone opts in (`include=sealed`), reads the key frame, checks the host's binding against the computer key the owner approved, makes a fresh X25519 key for (session, N), binds it with its paired device key and posts its own key frame as a command.
+3. The host checks that binding against the phone key it holds for that kid, and publishes the key frame again with a wrap for every phone accepted in N, then the vouch.
+4. The host repeats its current key frame at least every 50 events or 20 minutes, because the relay keeps only the last 250. A repeated frame has the same epoch, sender and content key; wraps may be added.
+5. The host reads `sealed-peers` every 30 seconds, not only at an epoch start. The list can take a phone away, never let one in: a phone reads only after the owner allowed its fingerprint **on the computer** (kid and key are kept there; another key under an allowed kid is not let in). When the read answers 409 the host ends the session.
+6. An accepted phone that announces again in the same epoch with a **new** agreement key (the app was restarted and lost its counter) is accepted by step 3 without a new epoch: its command key is new, so its counter starts again. An agreement key the host has already replaced is ignored for good, so an old announcement cannot be replayed. After 32 such rejoins the next one waits for a new epoch.
+7. A new epoch starts when a phone leaves the list or is no longer allowed on the computer, when the host restarts, after 24 hours and after 1,000,000 events. A phone that is new to the owner does not need one. Epoch number = the higher of (last + 1) and (whole seconds since 2026-01-01 UTC), so a host that restarted and forgot its last number still starts higher.
+8. A phone that sees a host key frame with a higher epoch and a good binding forgets the old epoch and starts again at step 2. It ignores a lower epoch.
+
+### Sealed approval dialog
+The relay carries `approval-request` with the real `actionId` and `kind` and the fixed placeholder text. The text itself travels as the sealed inner event `{"type":"approval-dialog","actionId","kind","dialogText"}`. A phone offers **Approve** only when it holds an authenticated dialog whose `actionId` and `kind` both equal the readable ones; until then it offers only **Reject**. A second dialog with the same `actionId` and another text is refused, and Approve stays unavailable. `approve`, `reject` and `kill` stay readable, so the server records and enforces them as before.
+
+For a **Yes** the phone also sends the sealed command `{"type":"approve","actionId","dialog"}` with `dialog = base64url(SHA-256(UTF-8 dialogText))`. The host acts only when both have arrived, in any order: the sealed one proves which phone said yes to which text, the readable one proves that the server recorded it. A readable `approve` alone does nothing, and neither does a sealed one for another text. A readable `reject` or `kill` always counts: a forged one can only stop work. The host drops a readable `steer`.
+
+### Inner types
+Events: `agent-turn`, `output`, `audit`, `panel-snapshot`, `turn` and `command-receipt` as in the readable protocol, plus `approval-dialog` and `vouch`. Commands: `steer` (with the optional `commandId` and `turnId` of relay commands v2) and `approve` as above.
+
+### Approving a computer
+Before a phone announces a key to a computer it has not seen, the owner approves that computer on the phone. Both sides show the fingerprint of the computer's identity key, and the owner compares them. `fingerprint = the first 20 hex digits of SHA-256(lowercase public key hex, as ASCII), upper case, in groups of four`. The phone stores kid and key in its secure storage. A different key under an approved kid is refused, never asked about again silently; a new kid is a new computer and is asked. The server takes no part in this decision and cannot stand in for it: it is the party the check protects against.
+
+### What stays open
+- The relay (or anyone with the owner's login) can still drop or delay frames, so it can hold a Yes back, and it can stop work with a forged `reject` or `kill`. It cannot make a Yes.
+- The host authenticates to phones with a pairwise key, so a phone cannot prove to a third party what the host said.
 - Device (H) and live (L) evidence.
