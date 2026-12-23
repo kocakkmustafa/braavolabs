@@ -166,7 +166,10 @@ describe("processScheduledTick — global Stop or agent lock (ONY-05 b)", () => 
 describe("processScheduledTick — a task for a chosen computer (KOD-02)", () => {
   const steps = [{ name: "a", order: 0, config: { executionHost: "computer", input: { kind: "computer.remote-exec", command: "ls" } } }];
   it("creates no run and burns no quota while the switch is on; without it the tick is the one from before", async () => {
-    prismaMock.pipeline.findUnique.mockResolvedValue({ ...activePipeline, steps });
+    // Answers with the columns the tick asks for and no others: it must ask for the steps itself.
+    const row: Record<string, unknown> = { ...activePipeline, steps };
+    prismaMock.pipeline.findUnique.mockImplementation(async ({ select }: { select: object }) =>
+      Object.fromEntries(Object.keys(select).map(key => [key, row[key]])));
     claimQuotaMock.mockResolvedValue({ claimed: true, value: 1, limit: 100 });
     prismaMock.run.create.mockResolvedValue({ id: "run-1" });
     try {

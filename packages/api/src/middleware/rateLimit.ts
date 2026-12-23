@@ -59,7 +59,9 @@ export function rateLimit(options: RateLimitOptions) {
         keyPrefix === "rl:run:chat" ||
         // BRA-106: publish 5 MB indirme + gunzip yapar (CPU/bellek maliyeti); Redis çökünce
         // sınırsız açılmasın. Yan etki: Redis kesintisinde publish 503 verir (okuma uçları etkilenmez).
-        keyPrefix === "rl:skills:publish"
+        keyPrefix === "rl:skills:publish" ||
+        // GOZ-10: an evaluation spends the customer's own money; a Redis outage must not lift the limit.
+        keyPrefix === "rl:bench:evaluation"
       ) {
         res.status(503).json({ error: "Service temporarily unavailable" });
         return;

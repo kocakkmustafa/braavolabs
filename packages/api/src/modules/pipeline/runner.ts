@@ -1,4 +1,5 @@
 import { currentSchedulePolicy, lockSchedule, recordFailurePause } from "./schedule-policy";
+import { noteJobPlan, withJobPlan } from "../../lib/member-key-scope";
 import { closeLapsedAnchors, executionAnchorPrefix, nonExecutableRun, proposalPrefix } from "../run/anchor-run";
 import { closeLapsedProposals } from "../run/proposal-end";
 import { DelayedError, type Job } from "bullmq";
@@ -20,7 +21,7 @@ import { isWorkerEnabled, resolveRunWorkerConcurrency, resolveWorkerDrainTimeout
 import { executeStep, checkGovernance, planResume, type StepDef, type StepExecutionResult } from "./executor";
 import { pausedStepsCostSeed } from "./approval-resume";
 import { pinMilestonePlan } from "./milestone-evidence";
-import { checkScopeLatchForPipeline } from "../governance/scope-stop";
+import { checkScopeLatchForPipeline, STOPPABLE, stopGateEnabled } from "../governance/scope-stop";
 import { netOfCounted, readRunCostSeed, startOfPassUsd } from "./step-cost";
 import { publishRunEvent } from "../../lib/runEvents";
 import { isJobStateDualWriteEnabled } from "../run/transition";
@@ -183,7 +184,7 @@ function processRunTracked(policy?: ScheduledFailurePolicy) {
   return async (job: Job<RunJobData>, token?: string): Promise<void> => {
     try {
       // MAL-11: dispatch under team model policy only as the run's own owner.
-      await withRunOwnerActor(job.data.runId, job.data.tenantId, () => processRun(job, token));
+      await withRunOwnerActor(job.data.runId, job.data.tenantId, () => withJobPlan(() => processRun(job, token)));
       if (policy && job.data.tenantId) {
         const tenantId = job.data.tenantId;
         // A terminal redelivery can repair a missed pause. Reconciliation
@@ -314,6 +315,7 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
     return;
   }
 
+  noteJobPlan(run.pipeline.steps); // EKP-03: a member's key pays only for the plan its owner accepted
   const dispatchManager = async () => {
     const { processHierarchicalRun } = await import("./hierarchical-runner");
     await processHierarchicalRun({
@@ -575,6 +577,9 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
     memoryKey: stepDef.writeMemoryKey,
   });
 
+  // ONY-05: a step can still be at work in a run that is already over (a hard stop); that run keeps its own end and its own reason.
+  const keepOwnEnd = () => (stopGateEnabled() ? { onlyIfStatus: [...STOPPABLE] } : undefined);
+
   let globalStepIndex = 0;
 
   for (const orderIndex of sortedOrders) {
@@ -644,7 +649,7 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
           error: governance.reason,
           costUsd: totalCost,
           completedAt: new Date(),
-        }))
+        }, keepOwnEnd()))
       ) {
         return;
       }
@@ -934,7 +939,7 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
       // stop messages tend to fit; full step output stays in run_steps.error.
       error: failed ? (failureReason ?? "Run failed for an unspecified reason.").slice(0, 500) : null,
       completedAt: new Date(),
-    }))
+    }, keepOwnEnd()))
   ) {
     // Run was paused/cancelled/moved from outside: no completion side effects.
     return;
@@ -1375,6 +1380,7 @@ export async function processScheduledTick(
       trigger: true,
       schedule: true,
       companyId: true,
+      pipelineType: true, steps: true, // KOD-02: whether it is a task for a computer
       company: { select: { status: true, tenantId: true } },
     },
   });

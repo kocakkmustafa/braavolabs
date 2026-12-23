@@ -12,8 +12,8 @@ import type { Server } from "node:http";
 const m = vi.hoisted(() => ({
   enabled: true,
   enroll: vi.fn(), revoke: vi.fn(), claim: vi.fn(), report: vi.fn(), work: vi.fn(), settle: vi.fn(),
-  read: vi.fn(), abandon: vi.fn(), offers: vi.fn(), stallsOn: true, stalls: vi.fn(), verify: vi.fn(), grant: vi.fn(),
   targetOn: true, computers: vi.fn(), rename: vi.fn(),
+  read: vi.fn(), abandon: vi.fn(), offers: vi.fn(), stallsOn: true, stalls: vi.fn(), powerOn: true, power: vi.fn(), verify: vi.fn(), grant: vi.fn(),
 }));
 vi.mock("../../../middleware/auth", () => ({
   authMiddleware: (req: any, res: any, next: any) => {
@@ -33,6 +33,7 @@ vi.mock("../executor-dispatch", () => ({
 vi.mock("../execution-grant-request", () => ({ requestEffectGrant: m.grant, closeGrantAnchor: vi.fn() }));
 vi.mock("../computer-target", () => ({ computerTargetEnabled: () => m.targetOn, listComputers: m.computers, renameComputer: m.rename }));
 vi.mock("../executor-worker", () => ({ computerOffers: m.offers }));
+vi.mock("../executor-power", () => ({ powerEventsEnabled: () => m.enabled && m.powerOn, reportPower: m.power }));
 vi.mock("../executor-stall", () => ({ stallEventsEnabled: () => m.enabled && m.stallsOn, readStalls: m.stalls }));
 
 const T = "tenant-1", U = "user-1";
@@ -57,6 +58,8 @@ afterAll(() => new Promise<void>(r => server.close(() => r())));
 beforeEach(() => {
   m.enabled = true;
   m.stallsOn = true;
+  m.powerOn = true;
+  m.power.mockReset();
   for (const f of [m.enroll, m.revoke, m.claim, m.report, m.work, m.settle, m.read, m.abandon, m.offers, m.stalls, m.verify, m.grant]) f.mockReset();
 });
 
@@ -65,6 +68,17 @@ const call = (method: string, path: string, body?: unknown, headers: Record<stri
     ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
 
 describe("executor router", () => {
+  it("the power event: the actor from the token, 404 while its switch is off, one refusal", async () => {
+    const post = () => fetch(base + "/power", { method: "POST", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify({ event: "sleep", tenantId: "other" }) });
+    m.power.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    expect((await post()).status).toBe(200);
+    expect(m.power).toHaveBeenCalledWith({ tenantId: T, userId: U }, { event: "sleep", tenantId: "other" });
+    expect((await post()).status).toBe(409);
+    m.powerOn = false;
+    expect((await post()).status).toBe(404);
+    expect(m.power).toHaveBeenCalledTimes(2);
+  });
+
   it("is 404 while the contract is off, before authentication", async () => {
     m.enabled = false;
     expect((await call("POST", "/enroll", {}, {})).status).toBe(404);

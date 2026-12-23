@@ -299,7 +299,8 @@ export async function runApprovedPausedCalls(args: RunApprovedPausedCallsArgs): 
         await finish("FAILED", err instanceof Error ? err.message : String(err), undefined, idx);
       }
     } catch (err) {
-      if (err instanceof ResumeClaimError) throw err;
+      // Also the interrupt of a cancelled run (by name: agent/claude is not loaded here): it is no internal error.
+      if (err instanceof ResumeClaimError || (err instanceof Error && err.name === "HandoffInterrupt")) throw err;
       logger.warn({ runId, approvalId, err }, "approved call: replay of this approval broke — reporting it as not run (outcome unknown)");
       await finish("NOT_RUN", "its state could not be confirmed after an internal error", undefined, idx, undefined, true);
     }

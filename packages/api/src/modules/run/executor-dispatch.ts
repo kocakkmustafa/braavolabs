@@ -39,7 +39,7 @@ const conflict = (err: unknown) => {
 // without writing it. A revocation that commits first makes this return
 // null or fail with a serialization error. A revocation that starts later
 // waits for this transaction, then (read committed) ends what it created.
-async function lockedKey(tx: Tx, a: Actor, computerId: string, keyId: string) {
+export async function lockedKey(tx: Tx, a: Actor, computerId: string, keyId: string) {
   const [row] = await tx.$queryRaw<{ public_key: string }[]>`
     SELECT public_key FROM executor_credentials
     WHERE computer_id = ${computerId}::uuid AND key_id = ${keyId} AND tenant_id = ${a.tenantId}
