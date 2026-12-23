@@ -345,7 +345,7 @@ describe.skipIf(!hasTestDb)("executor worker integration", { timeout: 30_000 }, 
 
     it("engaged after the claim: nothing is dispatched", async () => {
       const runId = await newRun();
-      vi.stubEnv("EXECUTOR_POLL_MS", "1500");
+      vi.stubEnv("EXECUTOR_POLL_MS", "10000"); // the claim and the stop both land before the step looks again, also on a slow machine
       const running = step(runId, {});
       try {
         const { assignmentId } = await claim(runId);

@@ -43,6 +43,9 @@ Desktop, phone and CLI (`braavo stop-all`) list, engage and release. They show w
 ## Limits by design
 
 - One request that was already sent (a model answer, a tool call, an effect a computer already received) is not recalled; its cost and result are recorded and the work ends at its next check.
+- A run that waits for an approval and that the fan-out missed: a parallel step still at work ends at its next model turn and goes back to its place; the tool calls of the answer it already has still run. The approval stays open.
+- An effect released to a computer just before a stop, which the computer has not fetched yet: it is no longer handed out. The step then waits for its settlement time and ends as "unknown", like every effect without an answer.
+- Work that belongs to no run (model comparison, research, benchmarks started by a person) is not covered.
 - A stop engaged between the tick's check and the run insert lets that one run be created; the gate refuses it before its first step (or the fan-out cancels it).
 - If the report cannot be compared with earlier ones (database error), it is written and pushed without the comparison: a second push is preferred to none. If the audit row cannot be written there is no push.
 - Buttons a person presses on a connected automation (n8n, Make, Zapier, webhook) are that person's own act and are not refused by a stop; an agent's call to them is.

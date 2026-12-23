@@ -74,6 +74,9 @@ export interface AgentGovContext {
   claimStartedAt?: Date;
   /** Only approval resumes can be taken over on the same running row. */
   assertResumeClaim?: () => Promise<void>;
+  /** ONY-05: does a global Stop or an agent lock cover this run? Asked at a turn boundary of a flat step whose run waits
+   * for somebody else's approval (its own approval already ended the loop): such a step takes no further turn. */
+  scopeStopped?: () => Promise<boolean>;
   /**
    * Graduated autonomy (Feature D6) of the agent executing this step. Threaded
    * to executeTool() so the approval gate can relax NON-money pauses for more
@@ -778,7 +781,8 @@ async function checkTurnBoundaryInterrupt(
 
   const interrupted = openLedger !== null || (govContext.hierarchical || govContext.toolGuard
     ? runStatus !== "RUNNING"
-    : runStatus === "PAUSED" || runStatus === "CANCELLED");
+    : runStatus === "PAUSED" || runStatus === "CANCELLED" ||
+      (runStatus === "WAITING_APPROVAL" && await govContext.scopeStopped?.() === true));
   if (!interrupted) return;
 
   const checkpoint = buildCheckpoint();

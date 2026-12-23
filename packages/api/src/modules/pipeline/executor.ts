@@ -739,7 +739,7 @@ export async function executeStep(
       const { runStepOnComputer } = await import("../run/executor-worker");
       const outcome = run.ownerUserId
         ? await runStepOnComputer({ tenantId: run.pipeline.company.tenantId, userId: run.ownerUserId, runId,
-          stepId: runStep.id, attempt: claimStartedAt }, undefined, undefined, assertResumeClaim)
+          stepId: runStep.id, attempt: claimStartedAt }, undefined, undefined, scopeStop && assertResumeClaim)
         : { status: "disabled" as const };
       await costTail?.finish();
       if (outcome.status === "lost") return lostClaim();
@@ -928,6 +928,7 @@ export async function executeStep(
           // MAL-01: production authority for tenant-key routes (flag ON only). Platform keys stay OFF.
           ...(process.env.PROVIDER_SPEND_CAP === "true" ? { providerAuthority: tenantKeyProviderAuthority() } : {}),
           ...(assertResumeClaim ? { assertResumeClaim } : {}),
+          ...(scopeStop ? { scopeStopped: scopeStop.covers } : {}),
           onPaid,
           // Graduated autonomy (D6): the agent's own setting decides whether
           // non-money tool calls pause for approval. Money tools stay gated.

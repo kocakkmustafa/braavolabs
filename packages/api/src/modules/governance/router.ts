@@ -159,7 +159,7 @@ governanceRouter.get("/scope-stop", scopeStopGate, async (req, res, next) => {
     const personNames = new Map(people.map((p) => [p.id, p.name]));
     res.json({ latches: latches.map((l) => ({
       id: l.id, scope: l.resource, targetId: l.resourceId, reason: l.reason, engagedBy: l.actor, engagedAt: l.createdAt,
-      // For people: null when the account has no name (the clients then say so) or the target is the whole team.
+      // For people: null when the account has no name (the clients then show the id) or the target is the whole team.
       targetName: companyNames.get(l.resourceId) ?? agentNames.get(l.resourceId) ?? null,
       engagedByName: personNames.get(l.actor) ?? null,
     })) });

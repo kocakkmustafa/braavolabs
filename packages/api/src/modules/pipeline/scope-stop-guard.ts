@@ -28,7 +28,7 @@ export interface ScopeStopGuardOptions {
  * model turn, model dispatch and tool call). The first refusal is final for this delivery and is reported once, whatever
  * number of parallel calls meet it. A run the fan-out already cancelled is parked like every cancelled run, without a
  * second refusal. A run that waits (PAUSED, WAITING_APPROVAL) is left to the turn-boundary check, which keeps its
- * approval. A request that was already sent is not recalled: its cost and effect are recorded.
+ * approval (for a flat step it asks `covers` while the run waits). A request that was already sent is not recalled: its cost and effect are recorded.
  */
 export function createScopeStopGuard(runId: string, tenantId: string, opts: ScopeStopGuardOptions = {}) {
   let refused: string | null = null;
@@ -40,6 +40,11 @@ export function createScopeStopGuard(runId: string, tenantId: string, opts: Scop
   };
   return {
     refused: () => refused !== null,
+    /** Without a refusal of its own: only whether a stop covers the run now. */
+    covers: async (): Promise<boolean> => {
+      const { scopeStopRefusal } = await import("../governance/engine");
+      return refused !== null || await scopeStopRefusal(runId, tenantId) !== null;
+    },
     /** The delegation's governance check met the latch first and already reported it. */
     adopt: (reason: string) => refuse(reason, async () => {}),
     async check(): Promise<void> {

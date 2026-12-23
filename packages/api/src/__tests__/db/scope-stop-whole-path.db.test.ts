@@ -8,6 +8,7 @@
  *   S3  the same when the fan-out misses the run: it ends FAILED with the stop as its reason, pushed once
  *   S4  stop while a step rerun works: its run is over, so only the check inside the loop can end it
  *   S5  many refusals of one run at the same instant: every one is recorded, one is pushed
+ *   S6  the same as S3 while the run waits for the approval of another step: no further model call, the wait stays
  */
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -227,5 +228,24 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("ONY-05 the whole path of a stop,
     await latchOnly();
     await atOnce();
     expect(pushes(runId)).toBe(2);
+  }, LONG);
+
+  it("S6 a step at work in a run that waits for somebody else's approval takes no further turn; the run keeps waiting", async () => {
+    let id = "";
+    wire.during = async () => {
+      if (wire.calls > 1) return;
+      await db.run.update({ where: { id }, data: { status: "WAITING_APPROVAL" } });
+      await latchOnly();
+    };
+    const gate = Promise.withResolvers<void>();
+    const inner = wire.during;
+    wire.during = async () => { await gate.promise; await inner(); };
+    id = await startRun();
+    gate.resolve();
+    const over = await until(async () => { const r = await run(id); return r.status === "WAITING_APPROVAL" && r.steps[0]?.status === "PENDING" && r; }, "the parked step");
+    expect(over.error).toBeNull();
+    expect({ calls: wire.calls, ran }).toEqual({ calls: 1, ran: 1 });
+    expect(await refusals(id)).toEqual([]);
+    await db.run.update({ where: { id }, data: { status: "CANCELLED" } });
   }, LONG);
 });
