@@ -51,9 +51,9 @@ describe.skipIf(!hasTestDb)("idle conversation sweep", () => {
       // Room for a new one again.
       await expect(openConversation(actor)).resolves.toMatchObject({ id: expect.any(String) });
 
-      // The cron entry walks every tenant.
-      const result = await runConversationSweep({ now: Date.now() + 8 * DAY });
-      expect(result.errors).toBe(0);
+      // The cron entry walks the tenants (narrowed here: other test files share this database).
+      const result = await runConversationSweep({ now: Date.now() + 8 * DAY, tenantIds: [tenantId, other.tenantId] });
+      expect(result).toMatchObject({ tenants: 2, errors: 0 });
       expect(await db.conversation.count({ where: { tenantId: { in: [tenantId, other.tenantId] }, closedAt: null } })).toBe(0);
     } finally {
       await dropTenants(db, [tenantId, other.tenantId]);

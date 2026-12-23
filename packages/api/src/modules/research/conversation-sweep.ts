@@ -39,7 +39,8 @@ export async function closeIdleConversations(tenantId: string, opts: SweepOption
       seen += page.length;
       let progressed = 0;
       for (const { id } of page) {
-        // Re-checked in the write: a conversation used or closed meanwhile is left alone.
+        // Re-checked in the write: one closed or used before it is left alone. A call inserted while this
+        // write waits for its lock may still precede the close; that call stays recorded and counted.
         progressed += await tenantTx(async tx => {
           const done = await tx.conversation.updateMany({ where: { ...idle, id }, data: { closedAt: new Date() } });
           if (done.count !== 1) return 0;
@@ -56,11 +57,12 @@ export async function closeIdleConversations(tenantId: string, opts: SweepOption
 }
 
 /** Cron entry: every tenant, one tenant context at a time (conversations are tenant-scoped by RLS). */
-export function runConversationSweep(opts: SweepOptions = {}) {
+export function runConversationSweep(opts: SweepOptions & { tenantIds?: readonly string[] } = {}) {
   return runWithoutTenant("cron:conversation-sweep", async () => {
     const result = { tenants: 0, closed: 0, errors: 0 };
     for (let cursor: string | undefined; ;) {
       const page = await prisma.tenant.findMany({
+        ...(opts.tenantIds ? { where: { id: { in: [...opts.tenantIds] } } } : {}),
         select: { id: true }, orderBy: { id: "asc" }, take: TENANT_PAGE,
         ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
       });
@@ -82,12 +84,17 @@ export function runConversationSweep(opts: SweepOptions = {}) {
 }
 
 let timer: NodeJS.Timeout | null = null;
+let running = false;
 
 /** Off unless the conversation routes are on (conversations exist only then). */
 export function initConversationSweep(): void {
   if (timer || !conversationUsageEnabled()) return;
   timer = setInterval(() => {
-    runConversationSweep().catch(err => logger.error({ err }, "conversation sweep tick failed"));
+    if (running) return;
+    running = true;
+    runConversationSweep()
+      .catch(err => logger.error({ err }, "conversation sweep tick failed"))
+      .finally(() => { running = false; });
   }, CONVERSATION_SWEEP_INTERVAL_MS);
   timer.unref();
   logger.info("Conversation sweep initialized (1 h tick, 7 day idle window)");

@@ -225,22 +225,34 @@ const custom = () => seedTenantRows([{ provider: "CUSTOM", model: "my-model", ba
 afterEach(() => vi.unstubAllEnvs());
 
 describe("own endpoint calls in a run", () => {
-  it("records an answered send with its tokens and no amount", async () => {
+  it("records the send before it goes out, with no amount", async () => {
     vi.stubEnv("RUN_RECEIPT_USAGE", "true");
     custom();
-    chatCompletionMock.mockResolvedValue(answer());
+    let recordedAtSend = 0;
+    chatCompletionMock.mockImplementation(async () => { recordedAtSend = rows().length; return answer(); });
     await go();
+    expect(recordedAtSend).toBe(1);
     expect(rows()).toEqual([{ tenantId: TENANT, actor: "system", resource: "run", resourceId: "run-t7", action: "model.endpoint.call",
-      details: { runStepId: "rs-1", provider: "CUSTOM", model: "my-model", inputTokens: 40, outputTokens: 7 } }]);
+      details: { runStepId: "rs-1", provider: "CUSTOM", model: "my-model" } }]);
   });
 
-  it("records a failed send too: it may have reached the endpoint", async () => {
+  it("keeps the record of a send that failed", async () => {
     vi.stubEnv("RUN_RECEIPT_USAGE", "true");
     custom();
     chatCompletionMock.mockRejectedValue(new Error("socket hang up"));
     await expect(go()).rejects.toThrow();
     expect(rows().length).toBeGreaterThan(0);
-    expect(rows()[0].details).toMatchObject({ provider: "CUSTOM", inputTokens: null, outputTokens: null });
+  });
+
+  it("does not send when the record cannot be written", async () => {
+    vi.stubEnv("RUN_RECEIPT_USAGE", "true");
+    custom();
+    db.activityLogCreate.mockImplementation(async (a: { data: { action: string } }) => {
+      if (a.data.action === "model.endpoint.call") throw new Error("db down");
+      return {};
+    });
+    await expect(go()).rejects.toThrow();
+    expect(chatCompletionMock).not.toHaveBeenCalled();
   });
 
   it("writes nothing while the receipt view is OFF, or for a machine that cannot charge", async () => {

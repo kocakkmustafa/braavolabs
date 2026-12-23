@@ -57,7 +57,7 @@ export function classifyCoverage(
       continue;
     }
     if (!NO_PRICE.has(entry.action)) return null;
-    // One row per answered turn: a retried step that answered twice was used twice.
+    // One row per answered turn (own endpoints: per turn attempt), so a retried step counts twice.
     unpricedCalls++;
     const d = entry.details as Record<string, unknown> | null;
     if (count(d?.inputTokens) && count(d?.outputTokens)) {

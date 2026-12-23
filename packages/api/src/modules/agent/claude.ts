@@ -1132,9 +1132,8 @@ function recordUnknownCost(gov: { tenantId: string; runId: string; runStepId?: s
   } })));
 }
 
-/** EK1-04: one row per send to the tenant's own CUSTOM endpoint, never an amount (see OWN_ENDPOINT_ACTION). */
-function recordOwnEndpointCall(gov: { tenantId: string; runId: string; runStepId?: string },
-    call: { provider: string; model: string; inputTokens: number | null; outputTokens: number | null }) {
+/** EK1-04: one row per turn attempt on the tenant's own CUSTOM endpoint, never an amount (see OWN_ENDPOINT_ACTION). */
+function recordOwnEndpointCall(gov: { tenantId: string; runId: string; runStepId?: string }, call: { provider: string; model: string }) {
   return runWithTenant(gov.tenantId, () => tenantTx(tx => tx.activityLog.create({ data: {
     tenantId: gov.tenantId, actor: "system", resource: "run", resourceId: gov.runId, action: OWN_ENDPOINT_ACTION,
     details: { runStepId: gov.runStepId, ...call },
@@ -1368,10 +1367,8 @@ async function runProviderAgentLoopInner(
      * either dial funnel into the failover catch below. */
     let settled: { actual: bigint; overrun: boolean } | undefined;
     let unpriced = false;
-    let ownEndpoint: AgentGovContext | undefined;
     const attemptTurn = async (): Promise<ChatCompletionResult> => {
       unpriced = false;
-      ownEndpoint = undefined;
       // The active link can change between turns or after a provider failure.
       // Bind the effective effort to this attempt and recheck on transport retries.
       const effort = authorizeModel ? await authorizeModel(callConfig, config.reasoningEffort) : config.reasoningEffort;
@@ -1454,16 +1451,17 @@ async function runProviderAgentLoopInner(
         if (budgeted) throw new SpendBlocked("budget requires a governed run");
       }
       // EK1-04: no hold covers the tenant's own endpoint, so the run's receipt view is told about the send instead.
-      const sendConfig = callConfig;
-      const own = govContext && sendConfig.provider === "CUSTOM" && process.env.RUN_RECEIPT_USAGE === "true" ? govContext : undefined;
-      // A send that failed may still have reached the endpoint. Stops and refusals before the send are not sends.
-      const sendFailed = async (err: unknown) => {
-        if (!own || err instanceof HandoffInterrupt || err instanceof ResumeClaimError || err instanceof SpendBlocked) return;
-        await recordOwnEndpointCall(own, { provider: sendConfig.provider, model: sendConfig.model, inputTokens: null, outputTokens: null })
-          .catch(e => logger.warn({ err: e, runId: own.runId }, "own endpoint call record failed"));
-      };
+      // Written BEFORE the send: nothing is paid yet, so a send that cannot be recorded does not happen.
+      if (govContext && callConfig.provider === "CUSTOM" && process.env.RUN_RECEIPT_USAGE === "true") {
+        try {
+          await recordOwnEndpointCall(govContext, { provider: callConfig.provider, model: callConfig.model });
+        } catch (err) {
+          logger.warn({ err, runId: govContext.runId }, "own endpoint call record failed; not sent");
+          throw new SpendBlocked("unavailable");
+        }
+      }
       try {
-        const answered = await callProvider(
+        return await callProvider(
           callConfig,
           effectiveSystemPrompt,
           messages,
@@ -1474,8 +1472,6 @@ async function runProviderAgentLoopInner(
           ungoverned ? mintSingleSend() : undefined,
           toolTenant,
         );
-        ownEndpoint = own;
-        return answered;
       } catch (err) {
         if (err instanceof ToolsUnsupportedError && wantNativeTools) {
           // Graceful degradation (plan §2.1): prompt-embedded single shot.
@@ -1489,12 +1485,9 @@ async function runProviderAgentLoopInner(
             { provider: callConfig.provider, model: callConfig.model, detail: err.message },
             "Native tool-use unsupported — downgrading to prompt-embedded tools",
           );
-          const answered = await callProvider(callConfig, effectiveSystemPrompt, messages, maxTokens, undefined, effort, beforeModel,
-            ungoverned ? mintSingleSend() : undefined, toolTenant).catch(async (e) => { await sendFailed(e); throw e; });
-          ownEndpoint = own;
-          return answered;
+          return await callProvider(callConfig, effectiveSystemPrompt, messages, maxTokens, undefined, effort, beforeModel,
+            ungoverned ? mintSingleSend() : undefined, toolTenant);
         }
-        await sendFailed(err);
         throw err;
       }
     };
@@ -1583,10 +1576,6 @@ async function runProviderAgentLoopInner(
     if (govContext && unpriced) {
       // Unknown price on the customer's own key: record usage with an unknown cost (never zero).
       await recordUnknownCost(govContext, { provider: callConfig.provider, model: result.model || callConfig.model,
-        inputTokens: result.usageIncomplete ? null : result.inputTokens, outputTokens: result.usageIncomplete ? null : result.outputTokens });
-    }
-    if (ownEndpoint) {
-      await recordOwnEndpointCall(ownEndpoint, { provider: callConfig.provider, model: result.model || callConfig.model,
         inputTokens: result.usageIncomplete ? null : result.inputTokens, outputTokens: result.usageIncomplete ? null : result.outputTokens });
     }
     if (govContext && process.env.RUN_COST_ATTRIBUTION === "true") await observeTurn(govContext, callConfig, result, activeSource);
