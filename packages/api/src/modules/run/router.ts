@@ -57,7 +57,7 @@ import { loadRunActivity } from "./activity";
 import { afterCursorWhere, decodeCursor, encodeCursor, LIST_ORDER, parseLimit } from "./list-cursor";
 import { isEffect, publicStepInput, publicTranscript } from "./effect-input";
 import { deriveStepGraph } from "./step-graph";
-import { lockRunForSteering, refuseDuringSignedStep } from "./steering";
+import { lockRunForSteering, refuseDuringSignedStep, refuseHandoffOfReviewedStep } from "./steering";
 import { editChat, loadChat, postChat, CHAT_RATE_LIMIT } from "./chat";
 import { rowSummarySelect, withRowSummary } from "./row-summary";
 import { ownRunStep } from "./own-run-step";
@@ -751,6 +751,8 @@ runRouter.post("/:id/handoff", handoffLimiter, async (req, res, next) => {
     // For a non-RUNNING run there's no live loop: freezeFromTranscript copies
     // the frozen transcript straight from run_steps.transcript now.
     const wasRunning = run.status === "RUNNING";
+    const refuseReviewed = () => tenantTx(tx => refuseHandoffOfReviewedStep(tx, req.auth!.tenantId, run.id));
+    if (isOrderedReviewGateEnabled()) await refuseReviewed();
     const ledger = await createHandoff({
       runId: run.id,
       reason: "MANUAL",
@@ -762,6 +764,8 @@ runRouter.post("/:id/handoff", handoffLimiter, async (req, res, next) => {
 
     if (wasRunning) {
       try {
+        // The signatures may have been spent since the check above.
+        if (isOrderedReviewGateEnabled()) await refuseReviewed();
         await tenantTx(async (tx) => {
           const o = await transitionRun(tx, run.id, "PAUSED", { tenantId: req.auth!.tenantId, legacyUnchecked: true });
           assertTransitioned(o, { status: 409, message: "Run is no longer running; handoff not started" });

@@ -4,7 +4,7 @@ import { expect, it } from "vitest";
 import { bindEnvToTestDb, dropTenants, hasRuntimeRoleDb, hasTestDb, makeClient, seedTenant } from "../../../__tests__/db/db-harness";
 
 bindEnvToTestDb();
-import { recordOrderedReview, reviewHash } from "../ordered-review";
+import { loadReviewContent, recordOrderedReview, reviewHash } from "../ordered-review";
 import { orderedSigningFields } from "../ordered-review-signer";
 import { enrollPhoneKey, type Enrolled } from "./enroll-phone-key";
 import { runWithTenant } from "../../../lib/tenant-context";
@@ -51,7 +51,9 @@ it.skipIf(!hasTestDb)("serializes signed named decisions on a trusted cursor and
         ownerUserId: owner, status: "WAITING_APPROVAL", state: "NEEDS_APPROVAL", deadline, resumeCursor: cursor } });
       await db.activityLog.create({ data: { tenantId, actor: starter, action: "run.start",
         resource: "run", resourceId: run.id } });
-      return { runId: run.id, planVersion: 1, companyId, stepIndex: cursor, agentId: agent.id, actionHash: reviewHash(steps, agent),
+      const at = { runId: run.id, companyId, stepIndex: cursor, agentId: agent.id, attempt: 1 };
+      const { content } = await db.$transaction(tx => loadReviewContent(tx, tenantId, at));
+      return { ...at, planVersion: 1, actionHash: reviewHash(content),
         kind: "select", reviewers };
     }
     await expect(act(owner, await setup([owner]))).rejects.toThrow();
@@ -101,7 +103,7 @@ it.skipIf(!hasTestDb)("serializes signed named decisions on a trusted cursor and
     for (const actor of [other, second, owner]) await expect(act(actor, await sign(unsigned, k(actor)))).rejects.toThrow();
     await expect(act(first, vote, randomUUID())).rejects.toThrow();
     for (const delta of [{ stepIndex: 1 }, { position: 1 }, { planVersion: 2 }, { companyId: other },
-      { actionHash: "0".repeat(64) }, { agentId: other }, { challenge: randomUUID() }]) {
+      { actionHash: "0".repeat(64) }, { agentId: other }, { attempt: 2 }, { challenge: randomUUID() }]) {
       await expect(act(first, await sign({ ...unsigned, ...delta }, k(first)))).rejects.toThrow();
       await expect(act(first, { ...vote, ...delta })).rejects.toThrow();
     }

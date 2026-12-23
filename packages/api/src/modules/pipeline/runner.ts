@@ -19,6 +19,9 @@ import {
 import { isWorkerEnabled, resolveRunWorkerConcurrency, resolveWorkerDrainTimeoutMs } from "../../lib/worker-config";
 import { executeStep, checkGovernance, planResume, type StepDef, type StepExecutionResult } from "./executor";
 import { pausedStepsCostSeed } from "./approval-resume";
+import { isOrderedReviewGateEnabled } from "./ordered-review";
+import { runReviewedGroup } from "./ordered-review-group";
+import { hasOrderedReview } from "./ordered-review-signer";
 import { pinMilestonePlan } from "./milestone-evidence";
 import { checkScopeLatchForPipeline } from "../governance/scope-stop";
 import { netOfCounted, readRunCostSeed, startOfPassUsd } from "./step-cost";
@@ -510,6 +513,8 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
   const priorCompleted = await prisma.runStep.findMany({
     where: { runId, status: "COMPLETED", ...ownRunStep(tenantId) },
     select: { id: true, stepIndex: true, output: true, costUsd: true },
+    // The newest result of a step wins; an ordered review shows and signs the same one (ordered-review-content.ts).
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
   });
   const priorByIndex = new Map<number, { id: string; output: unknown; costUsd: number }>();
   for (const ps of priorCompleted) {
@@ -662,15 +667,16 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
       // which steps of the group are restored from the snapshot taken at this job's start (they ran nowhere in this job)
       const fromSnapshot = stepsAtOrder.map((_s, idx) => priorByIndex.has(globalStepIndex + idx));
       const budget = { spentUsd: totalCost, counted: seedCounted, activeSteps: fromSnapshot.filter((done) => !done).length };
-      const parallelResults = await Promise.allSettled(
-        stepsAtOrder.map((stepDef, idx) => {
-          const prior = priorByIndex.get(globalStepIndex + idx);
-          // Resume: a step already COMPLETED before the pause is restored, not re-run.
-          return prior
-            ? Promise.resolve(restoredResult(stepDef, prior))
-            : executeStep(runId, stepDef, globalStepIndex + idx, previousOutput, sharedMemory, { ...stepDelivery, budget });
-        }),
-      );
+      const start = (stepDef: StepDef, idx: number, memory = sharedMemory) => {
+        const prior = priorByIndex.get(globalStepIndex + idx);
+        // Resume: a step already COMPLETED before the pause is restored, not re-run.
+        return prior
+          ? Promise.resolve(restoredResult(stepDef, prior))
+          : executeStep(runId, stepDef, globalStepIndex + idx, previousOutput, memory, { ...stepDelivery, budget });
+      };
+      const parallelResults = isOrderedReviewGateEnabled() && stepsAtOrder.some(hasOrderedReview)
+        ? await runReviewedGroup(stepsAtOrder, start, new Map(sharedMemory))
+        : await Promise.allSettled(stepsAtOrder.map((stepDef, idx) => start(stepDef, idx)));
 
       globalStepIndex += stepsAtOrder.length;
 

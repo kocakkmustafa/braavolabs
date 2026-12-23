@@ -25,6 +25,7 @@ import { withSpan, toolCallCounter, stepDurationHistogram } from "../../lib/tele
 import { listConnectorToolsForTenant, selectAgentConnectorTools } from "../marketplace/dynamic-tools";
 import type { ToolDefinition } from "../agent/registry";
 import { requireToolNames, storedToolNames } from "./stored-tools";
+import { keepSignedConnectors, readMemory } from "./ordered-review-content";
 import { hasOrderedReview } from "./ordered-review-signer";
 import { requireStepApproval } from "./step-approval";
 import { requireMilestoneEvidence } from "./milestone-evidence";
@@ -503,8 +504,14 @@ export async function executeStep(
     agentRole,
     config: stepDef.config,
     agent,
+    ...(hasOrderedReview(stepDef) ? {
+      received: { input, memory: readMemory(stepDef, sharedMemory), companyName: run.pipeline.company.name, memberInput: isMemberInput(run, input) },
+      companyConfig: run.pipeline.company.config, delivery } : {}),
   });
   if (!gate.proceed) {
+    if (gate.reason === "step_running") {
+      return { stepId: "", status: "INTERRUPTED", lostOwnership: true, reasoning: gate.message, output: null, costUsd: 0, toolCallIds: [] };
+    }
     if (gate.reason === "run_not_running") {
       return { stepId: "", status: "INTERRUPTED", reasoning: gate.message, output: null, costUsd: 0, toolCallIds: [] };
     }
@@ -557,6 +564,10 @@ export async function executeStep(
       };
     }
     if (claim.kind === "resume") resumed = claim;
+  }
+  // EKP-08 w: these signatures were spent on a parked attempt. Without its checkpoint the step would start over unsigned.
+  if (gate.resumeOnly && !resumed) {
+    return { stepId: "", status: "FAILED", reasoning: "The signed step could not go on from where it stopped; start a new run", output: null, costUsd: 0, toolCallIds: [] };
   }
   const priorCostUsd = resumed?.priorCostUsd ?? 0;
   // a taken-over row is RUNNING: the runner's cost seed skipped it, so this call carries its earlier legs (teyit #391 Dizi-2)
@@ -800,6 +811,7 @@ export async function executeStep(
           tenantId: stepTenantId, companyId: run.pipeline.company.id, runId: run.id, runStepId: runStep.id, claimMs: claimStartedAt.getTime(),
         }, agent.id, connectorTools);
       }
+      if (gate.signed) connectorTools = await keepSignedConnectors(connectorTools, stepTenantId, gate.signed.connectors);
       if (connectorTools.length > 0) {
         extraTools = new Map(connectorTools.map((t) => [t.name, t]));
       }
@@ -962,6 +974,7 @@ export async function executeStep(
               overrideSource: "byok-default" as const }
           : {}),
         ...(resumed ? { resumeMessages: resumed.resumeMessages } : {}),
+        ...(gate.signed ? { signedModels: gate.signed.models } : {}),
         govContext: {
           tenantId: run.pipeline.company.tenantId,
           companyId: run.pipeline.company.id,
@@ -1276,7 +1289,8 @@ export async function executeStep(
     // error-swallowing (B6.2): opening a ledger must NEVER re-throw and un-do
     // the FAILED marking above (a throw would let BullMQ attempts:2 re-run the
     // step). The step stays FAILED regardless of the handoff outcome.
-    if (isHandoffTriggerEligible(err)) {
+    // A signed step never moves to a model its reviewers did not see (EKP-08 w).
+    if (isHandoffTriggerEligible(err) && !hasOrderedReview(stepDef)) {
       try {
         await maybeOpenAutoHandoff(runId, err);
       } catch (handoffErr) {

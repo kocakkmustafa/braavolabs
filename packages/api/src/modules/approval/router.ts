@@ -19,7 +19,8 @@ import { transitionRun, isJobStateDualWriteEnabled, currentJobState, type RunTra
 import { decideResume, isTerminal, toLegacyStatus, type JobState } from "../run/job-state";
 import { assertTransitioned, resumeToRunning, AlreadyRunningError, revertRunAfterEnqueueFailure } from "../run/resume";
 import { reopenClaimedHandoff } from "../run/handoff.service";
-import { refuseDuringSignedStep } from "../run/steering";
+import { isOrderedReviewGateEnabled } from "../pipeline/ordered-review";
+import { refuseDuringSignedStep, resultForAgent } from "../run/steering";
 import { z } from "zod";
 import { afterCursorWhere, decodeCursor, encodeCursor, LIST_ORDER, parseLimit } from "../run/list-cursor";
 import { toPublicCompany } from "../company/redact";
@@ -678,14 +679,11 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
           ? `External control ${action} failed: ${reason}`
           : `External control ${action} was not run: ${reason.replace(/\.+$/, "")}. This approval sent nothing to the platform.`;
       }
-      await prisma.steeringMessage.create({
-        data: {
-          runId: approval.runId,
-          kind: "INPUT",
-          content: resultText.slice(0, 4000),
-          createdBy: req.auth!.userId,
-        },
-      });
+      const message = { runId: approval.runId, kind: "INPUT" as const, content: resultText.slice(0, 4000), createdBy: req.auth!.userId };
+      if (isOrderedReviewGateEnabled()) {
+        await tenantTx(async tx => tx.steeringMessage.create({
+          data: { ...message, ...await resultForAgent(tx, req.auth!.tenantId, approval.runId, approval.id) } }));
+      } else await prisma.steeringMessage.create({ data: message });
     }
 
     // HANDOFF decision (E3/T5 — B4b/B4d), OUTSIDE the transaction (claim does

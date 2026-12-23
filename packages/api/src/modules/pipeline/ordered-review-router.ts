@@ -7,12 +7,15 @@ import { AppError } from "../../middleware/error";
 import { rateLimit } from "../../middleware/rateLimit";
 import { requirePermission } from "../../middleware/require-permission";
 import { hasOpenApproval } from "../approval/exact-action";
+import { endQuestions } from "../approval/open-gate";
 import type { JobState } from "../run/job-state";
 import { assertTransitioned, resumeToRunning, revertRunAfterEnqueueFailure } from "../run/resume";
 import { transitionRun } from "../run/transition";
-import { deny, lockReviewScope, OrderedReviewUnavailable, recordOrderedReview, requireIssuedInputs, reviewedAgent } from "./ordered-review";
+import { deny, lockReviewScope, OrderedReviewUnavailable, recordOrderedReview, requireIssuedInputs } from "./ordered-review";
+import { closeOpenWork, type ClosedApproval } from "./ordered-review-cleanup";
 import { currentReviewScope, isOrderedReviewGateEnabled, notifyReviewer } from "./ordered-review-gate";
 import { lockSignerKey, orderedSigningFields } from "./ordered-review-signer";
+import { listOrderedReviews, reviewCard, viewOrderedReview } from "./ordered-review-view";
 import { enqueueRun } from "./runner";
 
 // EKP-08 c: the named reviewer's side of an ordered review (docs/ordered-review.md).
@@ -41,11 +44,8 @@ export async function readOrderedReview({ tenantId, userId }: Actor, runId: stri
     const fields = (d: "APPROVED" | "REJECTED") => orderedSigningFields({ tenantId, userId, runId, stepIndex: scope.stepIndex,
       position: row.position, challenge: row.challenge, actionHash: scope.actionHash, expiresAt: s.deadline, decision: d }, signer);
     return {
-      runId, stepIndex: scope.stepIndex, position: row.position, reviewerCount: s.orderedApprovers.length,
+      ...await reviewCard(tx, tenantId, runId, row, s.content),
       challenge: row.challenge, expiresAt: s.deadline.toISOString(),
-      step: { name: s.step.name, agentRole: s.step.agentRole, config: s.step.config },
-      // Signed together with the plan: the definition the step will run with.
-      agent: reviewedAgent(s.agent),
       sign: { APPROVED: fields("APPROVED"), REJECTED: fields("REJECTED") },
     };
   });
@@ -55,9 +55,12 @@ export async function readOrderedReview({ tenantId, userId }: Actor, runId: stri
 export async function decideOrderedReview(actor: Actor, runId: string, raw: unknown) {
   const body = decision.parse(raw);
   const { tenantId } = actor;
+  let ended: ClosedApproval[] = [];
   const result = await tenantTx(async tx => {
     const { scope } = await currentReviewScope(tx, tenantId, runId, body.stepIndex);
     const { position, challenge, envelope } = body;
+    // A rejection ends the run: nothing else of it may still wait for an answer. A refused signature rolls this back.
+    if (body.decision === "REJECTED") ended = await closeOpenWork(tx, tenantId, runId, "ordered-review:rejected");
     const recorded = await recordOrderedReview(tx, actor,
       { ...scope, kind: "decide", position, challenge, envelope, decision: body.decision });
     if (!recorded.closed) {
@@ -74,6 +77,7 @@ export async function decideOrderedReview(actor: Actor, runId: string, raw: unkn
     const { from } = await resumeToRunning(tx, runId, tenantId, { rejectIfAlreadyRunning: true });
     return { closed: true, start: true, from };
   });
+  await endQuestions(tenantId, ended);
   if (result.next) notifyReviewer(result.next, runId);
   let resumed = false;
   if (result.start) {
@@ -99,6 +103,22 @@ orderedReviewRouter.use((_req, _res, next) => next(isOrderedReviewGateEnabled() 
 function refusal(err: unknown, status: number) {
   return err instanceof OrderedReviewUnavailable ? new AppError(status, "Ordered review unavailable") : err;
 }
+
+// GET /api/v1/pipelines/ordered-reviews: open reviews the caller is named in or answers for.
+orderedReviewRouter.get("/", limiter, async (req, res, next) => {
+  try {
+    const { tenantId, userId } = req.auth!;
+    res.json(await listOrderedReviews({ tenantId, userId }));
+  } catch (err) { next(err); }
+});
+
+// GET /api/v1/pipelines/ordered-reviews/:runId/view: to read without a key, nothing to sign in it.
+orderedReviewRouter.get("/:runId/view", limiter, async (req, res, next) => {
+  try {
+    const { tenantId, userId } = req.auth!;
+    res.json(await viewOrderedReview({ tenantId, userId }, req.params.runId as string));
+  } catch (err) { next(refusal(err, 404)); }
+});
 
 // GET /api/v1/pipelines/ordered-reviews/:runId?deviceId=&keyId=
 orderedReviewRouter.get("/:runId", limiter, requirePermission("approval:decide"), async (req, res, next) => {

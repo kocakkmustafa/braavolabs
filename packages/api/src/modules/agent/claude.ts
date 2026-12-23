@@ -1,6 +1,7 @@
 import { teamDispatch, TeamModelDenied } from "../../services/team-model-policy";
 import { memberKeyLink, memberKeysOn, memberSendConfig, refuseIfMemberBound } from "../../services/member-key-route";
 import { withMemberPayer } from "../../lib/member-key-scope";
+import { requireSignedModels, type SignedModels } from "../pipeline/ordered-review-content";
 import { observeTurn } from "../run/cost-attribution";
 import { resumedTurnBase, reservedProviderCall, SpendBlocked, type ProviderAuthority } from "../../lib/provider-reservation";
 import { customerBudgetSet, noChargeFailure, tenantBudgetSet, type DialingAuthority } from "../../lib/provider-authority";
@@ -1768,7 +1769,12 @@ export async function runAgentLoop(config: {
    * per run via listConnectorToolsForTenant(tenantId).
    */
   extraTools?: Map<string, ToolDefinition>;
+  /** EKP-08 w: the models the reviewers of this step signed. The loop runs on exactly these or not at all. */
+  signedModels?: SignedModels;
 }): Promise<AgentLoopResult> {
+  if (config.signedModels && (config.aiConfigOverride || env.LLM_PROVIDER === "local")) {
+    requireSignedModels(config.signedModels, config.aiConfigOverride ? { forced: true } : { localEngine: true });
+  }
   if (config.rejectToolCalls && !config.aiConfigOverride) {
     throw new Error("Forbidding tool calls requires aiConfigOverride");
   }
@@ -1843,11 +1849,13 @@ export async function runAgentLoop(config: {
   // failover now both live where the `await`s are explicit.
   if (config.tenantId) {
     const chain = await buildTenantProviderChain(config.tenantId);
+    if (config.signedModels) requireSignedModels(config.signedModels, { chain });
     if (memberGov) {
       if (memberGov.tenantId !== config.tenantId) throw new SpendBlocked("tenant mismatch");
       const member = await memberKeyLink(memberGov, chain[0]?.config, config.model);
       // One link, no failover chain: the owner's key or nothing.
       if (member) {
+        if (config.signedModels) requireSignedModels(config.signedModels, { chain, member: member.config });
         return await withMemberPayer({ runId: memberGov.runId, userId: member.userId }, () =>
           runProviderAgentLoop(config, member.config, { chain: [], source: "member-key", tenantId: config.tenantId }));
       }
