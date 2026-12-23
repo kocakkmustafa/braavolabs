@@ -92,6 +92,37 @@ describe.skipIf(!hasTestDb)("run_model_costs", () => {
     expect((await u.rows()).sort()).toEqual([[true, u.stepId, "m1", "0.000050"], [true, null, "m1", "0.000030"]].sort());
   });
 
+  // The lock order of claimEffect, the loop store and the manager's takeover: the run, then the step.
+  it("does not deadlock with a writer that locks the run and then the step", async () => {
+    const u = await unit();
+    let writing!: Promise<void>;
+    await db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM runs WHERE id = ${u.runId} FOR UPDATE`;
+      writing = u.leg([[0.00004, "m1"]]);
+      await vi.waitFor(async () => {
+        const [{ n }] = await db.$queryRaw<{ n: number }[]>`
+          SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`;
+        expect(n).toBeGreaterThan(0);
+      }, { timeout: 5000, interval: 20 });
+      // Free: the recorder waits for the run without holding the step.
+      await tx.$queryRaw`SELECT id FROM run_steps WHERE id = ${u.stepId} FOR UPDATE NOWAIT`;
+    }, { timeout: 10_000 });
+    await writing;
+    expect(await u.rows()).toEqual([[true, u.stepId, "m1", "0.000040"]]);
+  });
+
+  it("gives up a blocked write inside the step's exit wait and holds no lock afterwards", async () => {
+    const u = await unit();
+    await db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM runs WHERE id = ${u.runId} FOR UPDATE`;
+      const before = Date.now();
+      await u.leg([[0.00004, "m1"]]);
+      expect(Date.now() - before).toBeLessThan(3500);
+      await tx.$queryRaw`SELECT id FROM run_steps WHERE id = ${u.stepId} FOR UPDATE NOWAIT`;
+    }, { timeout: 10_000 });
+    expect(await u.rows()).toEqual([]);
+  });
+
   it("writes nothing with the switch off", async () => {
     vi.stubEnv("RUN_RECEIPT_USAGE", "false");
     const u = await unit();

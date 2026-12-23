@@ -24,10 +24,19 @@ read in the same repeatable-read transaction as the holds.
 receipts are still shown. A settled amount that never reached the recorded cost
 no longer hides an equal cost outside holds: the gaps are taken per step and,
 where `run_model_costs` has rows, per model, and never netted. One exception:
-run cost on no step, beside a step that records less than its receipts, is read
-as that step's own lost row write (the run total is written apart from it), so
-only the rest is outside; `match` still shows `differs` and `causes` counts it
-as unexplained.
+run cost on no step, beside a step that records less than its receipts, can be
+that step's own lost row write (the run total is written apart from it). It is
+read so only when the step's own `run_model_costs` rows equal its receipts and
+the amounts are the same; then nothing is outside, `match` still shows `differs`
+and `causes` counts it as unexplained. Without that proof `outsideMicroUsd` is
+`null` (not known), so the run is not covered. When more than the whole
+shortfall is left on the run, the rest is shown: at least that much is outside.
+
+A run whose agent was deleted later is still compared by step, so its coverage
+stays (`match` is then `conflict` and `causes` is `null`). Coverage is `null`
+outside / not covered when a receipt's step is gone, when the run has more than
+1000 steps, and when a deleted manager's own calls can no longer be told from
+other run-level cost.
 
 Retries: a retried step's earlier holds stay on the run. Only settled holds
 are summed; open ones are `pending`; cancelled ones are proven no-charge. An

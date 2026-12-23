@@ -41,12 +41,15 @@ const max = (a: bigint, b: bigint) => (a > b ? a : b);
 const abs = (v: bigint) => (v < 0n ? -v : v);
 
 /**
- * Pure part. Null unless the run was compared (finished, every hold closed, no
- * conflict, readable). `outside` is the recorded cost beyond receipts at the
- * finest level known, never netted between steps or models. One exception: run
- * cost that stands on no step, beside a step that records less than its
- * receipts, is that step's own lost row write (the run total is written apart
- * from it), so only the rest of it is outside.
+ * Pure part. Null unless the run was compared (finished, every hold closed,
+ * readable). `outside` is the recorded cost beyond receipts at the finest level
+ * known, never netted between steps or models. One exception: run cost on no
+ * step, beside a step that records less than its receipts, can be that step's
+ * own lost row write (the run total is written apart from it). It is read so
+ * only when the step's model rows equal its receipts; without that proof
+ * `outside` is null (not known) unless more than the whole shortfall is left.
+ * In a conflict (an agent was deleted) the cost is still compared by step, but
+ * no cause is given: causes name agents.
  */
 export function explainReceipts(
   match: RunMatch,
@@ -55,8 +58,11 @@ export function explainReceipts(
   run: { costUsd: unknown; pipeline: { pipelineType: string; managerAgentId: string | null } },
   record: { models: readonly ModelCost[] | null; entries: readonly Entry[] },
   scope: { tenantId: string; runId: string },
-): { causes: RunCauses; outside: bigint } | null {
-  if (match.status !== "matched" && match.status !== "differs") return null;
+): { causes: RunCauses | null; outside: bigint | null } | null {
+  if (match.status === "pending") return null;
+  const known = new Set(steps.map((s) => s.id));
+  // A receipt whose step is gone has nothing to stand against.
+  if (charges.some((c) => c.state === "settled" && !known.has(c.stepId))) return null;
   const settledByStep = new Map<string, bigint>();
   for (const c of charges) if (c.state === "settled" && c.actual !== null) {
     settledByStep.set(c.stepId, (settledByStep.get(c.stepId) ?? 0n) + c.actual);
@@ -65,22 +71,22 @@ export function explainReceipts(
   if (!compared) return null;
 
   // Ledger rows by step. A row that names no step of this run stays unplaced.
-  const known = new Set(steps.map((s) => s.id));
   const stepOf = (details: unknown) => {
     const id = (details as { runStepId?: unknown } | null)?.runStepId;
     return typeof id === "string" && known.has(id) ? id : null;
   };
   const toolRows = new Map<string | null, Entry[]>();
   const toolStep = new Map<string, string | null>();
-  const unpriced = new Map<string | null, { calls: number; models: Set<string> }>();
+  const unpriced = new Map<string | null, { calls: number; unnamed: boolean; models: Set<string> }>();
   for (const e of record.entries) {
     if (e.action === SPEND_ACTION.reserve) toolStep.set(e.id, stepOf(e.details));
     if (e.action !== UNPRICED_ACTION) continue;
     const at = stepOf(e.details);
-    const found = unpriced.get(at) ?? { calls: 0, models: new Set<string>() };
+    const found = unpriced.get(at) ?? { calls: 0, unnamed: false, models: new Set<string>() };
     const model = (e.details as { model?: unknown } | null)?.model;
     found.calls++;
     if (typeof model === "string") found.models.add(model);
+    else found.unnamed = true;
     unpriced.set(at, found);
   }
   for (const e of record.entries) {
@@ -117,6 +123,8 @@ export function explainReceipts(
   let fine = 0n;
   let loose = compared.unassigned; // run cost on no unit
   let short = 0n; // receipts beyond what their unit recorded
+  let proven = 0n; // the part of `short` whose unit has every receipt in its model rows
+  let unseen = false; // an unpriced call left no cost anywhere: nothing says what it cost
   let manager: RunCauses["manager"] = null;
   const explain = (gap: bigint) => { if (unexplained !== null) unexplained += gap; };
 
@@ -137,9 +145,13 @@ export function explainReceipts(
       tool += toolSum(id);
       calls += unpriced.get(id)?.calls ?? 0;
       for (const m of unpriced.get(id)?.models ?? []) open.add(m);
+      if (unpriced.get(id)?.unnamed) unseen = true;
     }
+    if ([...open].some((m) => !rows.has(m))) unseen = true;
     tools += tool;
-    short += max(0n, unit.paid - unit.cost);
+    const missing = max(0n, unit.paid - unit.cost);
+    short += missing;
+    if (rows.size === paid.size && [...paid].every(([model, amount]) => rows.get(model) === amount)) proven += missing;
     const own = [...rows.values()].reduce((n, v) => n + v, 0n);
     if (unit.manager && unit.agentId !== null) {
       manager = { agentId: unit.agentId, ownMicroUsd: rows.size ? own.toString() : null, runLevelMicroUsd: unit.cost.toString() };
@@ -201,15 +213,22 @@ export function explainReceipts(
   const stray = toolSum(null);
   tools += stray;
   if (unpriced.has(null)) { unpricedCost = null; unexplained = null; }
-  explain(abs(compared.unassigned - stray) + compared.stepsOverRun);
+  const adrift = abs(compared.unassigned - stray) + compared.stepsOverRun;
+  explain(adrift);
+  if (adrift > 0n && !modelsUnknown) modelsDiffer = true; // cost, or its absence, on no model
+  // A known gap stays "unexplained"; without one, a call of unknown cost is never "nothing to explain".
+  if (unseen && unexplained === 0n) { unpricedCost = null; unexplained = null; }
   if (!toolsReadable) unexplained = null;
 
   const status = unexplained === null ? "unknown"
     : unexplained > 0n ? "unexplained"
       : tools > 0n || unpricedCost !== 0n ? "expected" : "none";
+  const outside = loose === 0n || short === 0n ? fine + loose
+    : loose > short || (loose === short && proven === short) ? fine + loose - short
+      : null;
   return {
-    outside: fine + max(0n, loose - short),
-    causes: {
+    outside,
+    causes: match.status === "conflict" ? null : {
       version: "run-receipt-causes.v1",
       status,
       toolMicroUsd: toolsReadable ? tools.toString() : null,

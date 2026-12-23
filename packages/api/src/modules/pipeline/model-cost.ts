@@ -12,6 +12,9 @@ import { isManagerDispatchRow } from "./reserved-step-names";
 // See ../run/receipt-match.md.
 type Tx = Prisma.TransactionClient;
 const MODEL_ROW_CAP = 200;
+// A write holds the step's row lock, which the step's own last write needs: it never waits long for another lock,
+// and a slow database ends it soon after the exit's own bounded wait.
+const WRITE_LIMIT = { lockMs: 1000, maxWait: 5000, timeout: 5000 };
 
 export const modelCostsEnabled = () => process.env.RUN_RECEIPT_USAGE === "true";
 const readable = (model: string) => model.length > 0 && Array.from(model).length <= 256;
@@ -53,6 +56,14 @@ export function createModelCosts(o: {
   let pump: Promise<void> | null = null;
 
   const write = () => tenantTx(async (tx) => {
+    await tx.$executeRaw`SELECT set_config('lock_timeout', ${`${WRITE_LIMIT.lockMs}ms`}, true)`;
+    // Tenant, run, step: the order every other writer of a run uses. The insert's foreign keys need the
+    // first two anyway; taking them after the step would be a deadlock with a tool or manager claim.
+    await tx.$queryRaw`SELECT id FROM tenants WHERE id = ${o.tenantId} FOR KEY SHARE`;
+    await tx.$queryRaw`
+      SELECT r.id FROM runs r JOIN pipelines p ON p.id = r.pipeline_id JOIN companies c ON c.id = p.company_id
+      WHERE r.id = ${o.runId} AND c.tenant_id = ${o.tenantId}
+      FOR KEY SHARE OF r`;
     const own = await tx.$queryRaw<{ id: string }[]>`
       SELECT s.id FROM run_steps s
         JOIN runs r ON r.id = s.run_id
@@ -82,7 +93,7 @@ export function createModelCosts(o: {
         WHERE run_model_costs.cost_usd < excluded.cost_usd`;
     }
     return before;
-  });
+  }, { maxWait: WRITE_LIMIT.maxWait, timeout: WRITE_LIMIT.timeout });
 
   const run = async () => {
     // Each write carries the whole amount, so one more try covers a write that failed.

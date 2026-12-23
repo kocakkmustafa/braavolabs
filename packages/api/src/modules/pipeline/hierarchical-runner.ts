@@ -415,8 +415,10 @@ function ensureDelegateToolRegistered(): void {
           },
         });
       } catch (err) {
-        await workerModels.finish(); // GOZ-04: while the row is still this worker's claim
-        if (err instanceof ResumeClaimError && err.lost) throw err;
+        if (err instanceof ResumeClaimError && err.lost) {
+          await workerModels.finish();
+          throw err;
+        }
         if (!isTurnBoundaryInterrupt(err)) {
           // BRA-210: the crashed loop's completed turns were PAID. Count them on
           // the run counter (the next delegation's budget gate and the final write see them) and on the row (a resume's
@@ -425,6 +427,7 @@ function ensureDelegateToolRegistered(): void {
           const paidUsd = workerSpend.onFailure(err);
           ctx.totalCost.value += paidUsd;
           if (err && typeof err === "object") ctx.countedWorkerErrors.add(err);
+          await workerModels.finish(); // GOZ-04: after the budget counter, while the row is still this worker's claim
           // A crashed worker must not leave its step RUNNING: it would hide from the loop stop's FAILED chain.
           // A worker the global stop refused did not fail: PENDING keeps its checkpoint, and five refused workers do not
           // read as a failure loop once the stop is released.
@@ -457,6 +460,7 @@ function ensureDelegateToolRegistered(): void {
         // and the job budget can be spent twice.
         const paidUsd = workerSpend.onFailure(err);
         ctx.totalCost.value += paidUsd;
+        await workerModels.finish();
         ctx.runStop.status ??= (await stoppedFromOutside(ctx.runId, ctx.tenantId)) ?? "PAUSED";
         await prisma.runStep.update({
           where: workerKey,
@@ -475,9 +479,9 @@ function ensureDelegateToolRegistered(): void {
         });
         return { error: `Delegation interrupted: run is ${ctx.runStop.status}` };
       }
-      await workerModels.finish();
       workerSpend.onResult(workerResult);
       ctx.totalCost.value += workerResult.totalCostUsd ?? 0;
+      await workerModels.finish(); // GOZ-04: a parallel delegation's budget check already sees this cost
 
       // BRA-111: a gated tool call opened an approval and the run is WAITING_APPROVAL. That is a pause,
       // not a failure: the step is marked PENDING so it neither poisons the loop stop's FAILED chain nor looks

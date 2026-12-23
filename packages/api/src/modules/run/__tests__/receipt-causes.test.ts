@@ -72,6 +72,11 @@ describe("run receipt causes", () => {
     // A row that names another model explains nothing here.
     expect(explain({ ...base, entries: [unpriced("s1", "other")] }).result!.causes)
       .toMatchObject({ status: "unexplained", unexplainedMicroUsd: "20" });
+    // A call of unknown cost that left no cost at all: never "none".
+    const quiet = { ...base, steps: [step("s1", "a", "0.00004")], cost: "0.00004", models: [row("s1", "m1", "0.00004")] };
+    for (const e of [unpriced("s1", "other"), unpriced("s1")]) {
+      expect(explain({ ...quiet, entries: [e] }).result!.causes).toMatchObject({ status: "unknown", unpricedMicroUsd: null, unexplainedMicroUsd: null });
+    }
     // One that names no step could belong anywhere: unknown, never "expected".
     expect(explain({ ...base, entries: [unpriced(undefined, "new-model")] }).result!.causes)
       .toMatchObject({ status: "unknown", unpricedMicroUsd: null, unexplainedMicroUsd: null });
@@ -96,11 +101,18 @@ describe("run receipt causes", () => {
     expect(steps.result).toMatchObject({ outside: 40n, causes: { status: "unexplained" } });
   });
 
-  it("reads run cost on no step as the lost row write of a step that is short, and counts only the rest as outside", () => {
+  it("reads run cost on no step as a short step's lost row write only with proof, and never as covered without it", () => {
     const base = { charges: [paid("s1", "a", "m1", 40n)], steps: [step("s1", "a", null)], models: [row("s1", "m1", "0.00004")] };
     expect(explain({ ...base, cost: "0.00004" })).toMatchObject({ match: { status: "differs" }, result: { outside: 0n, causes: { status: "unexplained" } } });
     expect(explain({ ...base, cost: "0.00014" }).result).toMatchObject({ outside: 100n });
     expect(explain({ ...base, models: [], cost: "0.00014" }).result).toMatchObject({ outside: 100n });
+    // No model rows, other model rows, or less than the shortfall: it may be another cost. Not known, never zero.
+    for (const o of [{ models: [], cost: "0.00004" }, { models: [row("s1", "m2", "0.00004")], cost: "0.00004" }, { cost: "0.00003" }]) {
+      const { result } = explain({ ...base, ...o });
+      expect(result!.causes!.status, JSON.stringify(o)).toBe("unexplained");
+      expect(result!.outside === null || result!.outside > 0n, JSON.stringify(o)).toBe(true);
+    }
+    expect(explain({ ...base, cost: "0.00003" }).result!.outside).toBeNull();
     // The same for a worker of a manager whose own figure is known; not when it is unknown.
     const team = { charges: [paid("d", "mgr", "m1", 12n), paid("s1", "w", "m2", 30n)], cost: "0.000042", pipeline: hierarchical,
       steps: [step("d", "mgr", null, "manager:dispatch", 0), step("s1", "w", null)] };
@@ -138,13 +150,18 @@ describe("run receipt causes", () => {
     const base = { charges: [paid("s1", "a", "m1", 40n)], steps: [step("s1", "a", "0.00004")], cost: "0.00004", models: [row("s1", "m1", "0.00004")] };
     expect(explain({ ...base, entries: [tool("s1", -1)] }).result!.causes).toMatchObject({ status: "unknown", toolMicroUsd: null, unexplainedMicroUsd: null });
     expect(explain({ ...base, finished: false }).result).toBeNull();
-    expect(explain({ ...base, steps: [step("s1", "b", "0.00004")] }).result).toBeNull(); // conflict: another agent
+    // Conflict (the agent was deleted, or is another one): no cause, but the cost is still compared by step.
+    for (const agentId of [null, "b"]) {
+      expect(explain({ ...base, steps: [step("s1", agentId, "0.00004")] })).toEqual({ match: expect.objectContaining({ status: "conflict" }), result: { causes: null, outside: 0n } });
+      expect(explain({ ...base, steps: [step("s1", agentId, "0.00005")], cost: "0.00005" }).result).toEqual({ causes: null, outside: 10n });
+    }
+    expect(explain({ ...base, steps: [step("s2", "a", "0.00004")] }).result).toBeNull(); // the receipt's step is gone
   });
 
   it("counts steps recording more than the run, and run cost on no step", () => {
     const base = { charges: [paid("s1", "a", "m1", 40n)], steps: [step("s1", "a", "0.00004")], models: [row("s1", "m1", "0.00004")] };
-    expect(explain({ ...base, cost: "0.00003" }).result!.causes).toMatchObject({ status: "unexplained", unexplainedMicroUsd: "10" });
-    expect(explain({ ...base, cost: "0.00005" }).result).toMatchObject({ outside: 10n, causes: { status: "unexplained", unexplainedMicroUsd: "10" } });
+    expect(explain({ ...base, cost: "0.00003" }).result!.causes).toMatchObject({ status: "unexplained", unexplainedMicroUsd: "10", modelStatus: "differs" });
+    expect(explain({ ...base, cost: "0.00005" }).result).toMatchObject({ outside: 10n, causes: { status: "unexplained", unexplainedMicroUsd: "10", modelStatus: "differs" } });
     expect(explain({ ...base, cost: "0.00005", entries: [tool(undefined, 10)] }).result!.causes).toMatchObject({ status: "expected", toolMicroUsd: "10" });
   });
 });

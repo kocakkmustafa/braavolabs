@@ -25,7 +25,7 @@ import { runWithTenant, runWithoutTenant } from "./tenant-context";
 import { spendStore } from "./spend-store";
 import { resolveHold } from "../modules/spend-cap/reservation";
 import { HOLD_IDENTITY_MISMATCH } from "./provider-reservation";
-import { addSweptModelCost } from "../modules/pipeline/model-cost";
+import { addSweptModelCost, modelCostsEnabled } from "../modules/pipeline/model-cost";
 
 type Tx = Prisma.TransactionClient;
 
@@ -88,8 +88,10 @@ export async function settleTenantHolds(tenantId: string, opts: { now?: number; 
             const usd = new Prisma.Decimal(row.maximum.toString()).div(1_000_000);
             const own = { pipeline: { company: { tenantId } } };
             const step = await tx.runStep.findFirst({ where: { id: row.stepId, runId: row.runId, run: own }, select: { costUsd: true } });
-            const run = await tx.run.findFirst({ where: { id: row.runId, ...own }, select: { costUsd: true } });
+            const run = await tx.run.findFirst({ where: { id: row.runId, ...own }, select: { costUsd: true, status: true } });
             if (!step || !run) return false;
+            // A leg that is paying right now writes absolute figures over this amount: wait for a later tick.
+            if (modelCostsEnabled() && run.status === "RUNNING") return false;
             // Atomic increment (a concurrent cost write cannot drop it); a NULL cost is set instead (NULL + x is NULL).
             await tx.runStep.updateMany({ where: { id: row.stepId, runId: row.runId, run: own },
               data: { costUsd: step.costUsd === null ? usd : { increment: usd } } });
