@@ -31,7 +31,7 @@ import { guardAgentTools } from "../agent/tool-policy";
 import { z } from "zod";
 import { AppError } from "../../middleware/error";
 import { assertNoReservedStepNames } from "../pipeline/reserved-step-names";
-import { importedPlaybookConfig, isPlaybookConfig, readAnyPlaybookMarker } from "./playbook";
+import { importedPlaybookConfig, isPlaybookConfig, playbookCaptureEnabled, readAnyPlaybookMarker } from "./playbook";
 import type { JobBudget } from "../run/job-budget";
 import { afterCursorWhere, decodeCursor, encodeCursor, LIST_ORDER, parseLimit } from "../run/list-cursor";
 
@@ -262,6 +262,8 @@ export async function materialiseTemplate(
       assertNoReservedStepNames(p.steps); // BRA-111b: published/older snapshots too; throwing here aborts the install transaction
       const managerAgentId = p.managerAgentHandle ? handleToNewId.get(p.managerAgentHandle) ?? null : null;
       const { playbookCap } = p.config as { playbookCap?: JobBudget };
+      // Never installed without its limit, and never where nobody could see that it has one.
+      if (playbookCap && !playbookCaptureEnabled()) throw new AppError(409, "Playbooks are not available here", undefined, "playbooks_off");
       await tx.pipeline.create({
         data: {
           companyId: company.id,
@@ -274,7 +276,7 @@ export async function materialiseTemplate(
           managerAgentId,
           maxDelegationDepth: p.maxDelegationDepth,
           steps: p.steps as any,
-          config: (playbookCap ? importedPlaybookConfig(playbookCap, { ...p, managerAgentId }) : {}) as unknown as Prisma.InputJsonValue,
+          config: (playbookCap ? importedPlaybookConfig(playbookCap) : {}) as unknown as Prisma.InputJsonValue,
         },
       });
     }

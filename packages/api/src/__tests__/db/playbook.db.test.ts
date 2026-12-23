@@ -80,8 +80,10 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("captures a playbook only f
       }
     };
 
-    const agent = await db.agent.create({ data: { companyId, name: "Writer", role: "writer", systemPrompt: "synthetic", tools: ["read_file"] } });
-    const steps = [{ name: "Draft", order: 0, agentRole: "writer" }, { name: "Check", order: 1, agentRole: "writer" }];
+    const slug = "pb-" + randomUUID();
+    const tools = ["read_file", `mcp_${slug}_search`];
+    const agent = await db.agent.create({ data: { companyId, name: "Writer", role: "writer", systemPrompt: "synthetic", tools } });
+    const steps = [{ name: "Draft", order: 0, agentRole: "writer", config: { prompt: "Write the first draft." } }, { name: "Check", order: 1, agentRole: "writer" }];
     await db.pipeline.update({ where: { id: pipelineId }, data: { steps } });
     await new Promise((r) => setTimeout(r, 5));
 
@@ -104,7 +106,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("captures a playbook only f
       return run.id;
     };
 
-    const good = await makeRun();
+    let good = await makeRun();
     // Flag off: the capture route does not exist.
     expect((await capture(good)).status).toBe(404);
     // The list address is still a template lookup by slug, also for a caller without a session.
@@ -157,7 +159,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("captures a playbook only f
     // Successful, authorized run: captured by the owner.
     const created = await capture(good);
     expect(created.status).toBe(201);
-    const pb = await created.json() as { pipelineId: string; cap: Record<string, number>; capSource: Record<string, string> };
+    let pb = await created.json() as { pipelineId: string; cap: Record<string, number>; capSource: Record<string, string> };
     expect(pb.cap).toEqual({ maxUsd: 1, maxSteps: 5, warnRatio: 0.8 });
     expect(pb.capSource).toEqual({ maxUsd: "inherited", maxSteps: "inherited" });
     const row = await db.pipeline.findUniqueOrThrow({ where: { id: pb.pipelineId } });
@@ -201,7 +203,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("captures a playbook only f
     expect(await db.pipeline.findUniqueOrThrow({ where: { id: pb.pipelineId } })).toEqual(row);
 
     // Replay limit.
-    const replay = "/pipelines/" + pb.pipelineId + "/run";
+    let replay = "/pipelines/" + pb.pipelineId + "/run";
     const runsOf = () => db.run.count({ where: { pipelineId: pb.pipelineId } });
     const r1 = await post(replay, {});
     expect(r1.status).toBe(201);
@@ -255,15 +257,87 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("captures a playbook only f
     await new Promise((r) => setTimeout(r, 5));
 
     // The same for what an account may do through a connector tool of these agents.
-    const beforeGrant = await makeRun();
-    const connector = await db.connector.create({ data: { slug: "pb-" + randomUUID(), name: "Synthetic", vendor: "synthetic", description: "synthetic", mcpServerUrl: "https://mcp.example.invalid" } });
+    // First the connector itself: installed after the capture, so what the agents can reach is not what the run had.
+    const beforeInstall = await makeRun();
+    const connector = await db.connector.create({ data: { slug, name: "Synthetic", vendor: "synthetic", description: "synthetic", mcpServerUrl: "https://mcp.example.invalid" } });
     connectors.push(connector.id);
-    const install = await db.tenantConnector.create({ data: { tenantId, connectorId: connector.id, encryptedCredentials: "synthetic" } });
-    const target = { tenantId, accountId: owner, agentId: agent.id, installationId: install.id, toolName: "search" };
+    const install = await db.tenantConnector.create({ data: { tenantId, connectorId: connector.id, encryptedCredentials: "synthetic", scopes: ["search"] } });
+    await db.activityLog.create({ data: { tenantId, actor: admin, action: "marketplace.install", resource: "tenant_connector", resourceId: install.id, details: { slug } } });
+    await blockedAs("playbook_permissions_changed");
+    expect(await code(await capture(beforeInstall))).toEqual([409, "playbook_capture_permissions_changed"]);
+    await new Promise((r) => setTimeout(r, 5));
+    // A run made with the connector is saved, and from here on that playbook is looked at.
+    good = await makeRun();
+    const withConnector = await capture(good);
+    expect(withConnector.status).toBe(201);
+    pb = await withConnector.json() as typeof pb;
+    replay = "/pipelines/" + pb.pipelineId + "/run";
+    expect((await post(replay, {})).status).toBe(201);
+    expect(await gate()).toBeNull();
+    // Installed again in place with wider scopes or other credentials: the row keeps its id.
+    // A refresh that describes the named tool anew may change its approval class: refused. Another tool of the server does not count.
+    const other = { name: "other", description: "Other" };
+    for (const change of [{ scopes: ["search", "delete"] }, { accountRevision: randomUUID() }, { cachedToolsManifest: [{ name: "search", description: "List" }, other] }]) {
+      await db.tenantConnector.update({ where: { id: install.id }, data: change });
+      await blockedAs("playbook_permissions_changed");
+      await db.tenantConnector.update({ where: { id: install.id }, data: { scopes: install.scopes, accountRevision: install.accountRevision, cachedToolsManifest: [other] } });
+      expect(await gate()).toBeNull();
+    }
+    // The first use writes the audience of an older installation: the same server.
+    await db.tenantConnector.update({ where: { id: install.id }, data: { audience: "https://mcp.example.invalid" } });
+    expect(await gate()).toBeNull();
+    // The same host with another path is another server.
+    await db.connector.update({ where: { id: connector.id }, data: { mcpServerUrl: "https://mcp.example.invalid/admin" } });
+    await blockedAs("playbook_permissions_changed");
+    await db.connector.update({ where: { id: connector.id }, data: { mcpServerUrl: connector.mcpServerUrl } });
+    // A connection of the workspace: another account ends the replay, a test of it does not.
+    const beforeConnection = await makeRun();
+    const connection = await db.integration.create({ data: { companyId, provider: "OPENAI", credentials: randomUUID() } });
+    await blockedAs("playbook_permissions_changed");
+    expect(await code(await capture(beforeConnection))).toEqual([409, "playbook_capture_permissions_changed"]);
+    await db.integration.delete({ where: { id: connection.id } });
+    expect(await gate()).toBeNull();
+
+    const beforeGrant = await makeRun();
+    const target = { tenantId, accountId: owner, agentId: agent.id, installationId: install.id, toolName: `mcp_${slug}_search` };
+    // Another member's binding is that member's own authority: it ends nobody's playbook. The owner's does.
+    await db.mcpIssuerOperator.create({ data: { tenantId, id: "operator.alpha", provisionedBy: "dba.one" } });
+    const bind = async (accountId: string, restriction: string) => {
+      const row = { ...target, accountId, providerAccountRef: "a".repeat(64), sourceRevision: "b".repeat(64), baseline: "require-approval",
+        restriction, expiresAt: new Date(Date.now() + 60_000) };
+      const grantRef = "CHG-" + randomUUID().slice(0, 8).toUpperCase(), at = new Date();
+      const binding = await db.mcpBinding.create({ data: { ...row, grantedBy: "operator.alpha", grantRef, grantedAt: at } });
+      await db.mcpBindingGrant.create({ data: { ...row, bindingId: binding.id, action: "issue", operatorId: "operator.alpha", grantRef, recordedAt: at } });
+      return binding.id;
+    };
+    await bind(member, "require-approval");
+    expect(await gate()).toBeNull();
+    expect((await post(replay, {}, member)).status).toBe(201);
+    const ownBinding = await bind(owner, "require-approval");
+    await blockedAs("playbook_permissions_changed");
+    expect(await code(await capture(beforeGrant))).toEqual([409, "playbook_capture_permissions_changed"]);
+    // Issued again with the same limits after the save: the pin holds. With other limits it does not.
+    await new Promise((r) => setTimeout(r, 5));
+    good = await makeRun();
+    pb = await (await capture(good)).json() as typeof pb;
+    replay = "/pipelines/" + pb.pipelineId + "/run";
+    expect((await post(replay, {})).status).toBe(201);
+    await db.mcpBinding.delete({ where: { id: ownBinding } });
+    await blockedAs("playbook_permissions_changed");
+    const again = await bind(owner, "require-approval");
+    expect(await gate()).toBeNull();
+    await db.mcpBinding.delete({ where: { id: again } });
+    const denied = await bind(owner, "deny");
+    await blockedAs("playbook_permissions_changed");
+    await db.mcpBinding.delete({ where: { id: denied } });
+    await bind(owner, "require-approval");
+    expect(await gate()).toBeNull();
+    await new Promise((r) => setTimeout(r, 5));
+    const beforePreference = await makeRun();
     await db.mcpPreference.create({ data: { ...target, mode: "deny" } });
     await db.activityLog.create({ data: { tenantId, actor: owner, action: "marketplace.tool-preference", resource: "agent", resourceId: agent.id, details: {} } });
     await blockedAs("playbook_permissions_changed");
-    expect(await code(await capture(beforeGrant))).toEqual([409, "playbook_capture_permissions_changed"]);
+    expect(await code(await capture(beforePreference))).toEqual([409, "playbook_capture_permissions_changed"]);
     await db.mcpPreference.deleteMany({ where: { tenantId } });
     expect(await gate()).toBeNull();
     expect((await post(replay, {})).status).toBe(201);
@@ -273,11 +347,17 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("captures a playbook only f
     expect(exported.status).toBe(200);
     const { file } = await exported.json() as { file: string };
     expect(file).not.toContain(good);
+    // Where playbooks are off, a file with a limit is refused as a whole: never a job without its limit.
+    vi.stubEnv("PLAYBOOK_CAPTURE", "false");
+    const companies = await db.company.count({ where: { tenantId } });
+    expect(await code(await post("/templates/file/import", { file, confirm: true }, admin))).toEqual([409, "playbooks_off"]);
+    expect(await db.company.count({ where: { tenantId } })).toBe(companies);
+    vi.stubEnv("PLAYBOOK_CAPTURE", "true");
     const imported = await post("/templates/file/import", { file, confirm: true }, admin);
     expect(imported.status).toBe(201);
     const { companyId: copyId } = await imported.json() as { companyId: string };
     const copies = (await list("?companyId=" + copyId, admin)).items;
-    expect(copies).toHaveLength(4);
+    expect(copies).toHaveLength(6);
     expect(copies.every((c) => c.imported && c.sourceRunId === null && c.refusal === null)).toBe(true);
     expect(await db.pipeline.count({ where: { companyId: copyId, config: { equals: {} } } })).toBe(1); // the ordinary job
     const copy = copies.find((c) => JSON.stringify(c.cap) === JSON.stringify(pb.cap))!;
@@ -285,6 +365,11 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("captures a playbook only f
     expect((await post(copyRun, { budget: { maxUsd: 1.01 } }, admin)).status).toBe(409);
     expect((await post("/webhooks/templates/" + hook + "/install", { companyId: copyId, pipelineId: copy.id }, admin)).status).toBe(409);
     expect((await call("PATCH", "/pipelines/" + copy.id, { trigger: "WEBHOOK" }, admin)).status).toBe(409);
+    // A file carries no instructions, so they can be written again. The limit stays.
+    expect(file).not.toContain("first draft");
+    expect((await call("PATCH", "/pipelines/" + copy.id, { steps }, admin)).status).toBe(200);
+    expect(await db.pipeline.findUniqueOrThrow({ where: { id: copy.id } })).toMatchObject({ steps, trigger: "MANUAL" });
+    expect((await list("?companyId=" + copyId, admin)).items.find((c) => c.id === copy.id)).toMatchObject({ cap: pb.cap, refusal: null });
     expect((await get("/templates/playbooks/" + copy.id + "/provenance", admin)).status).toBe(404);
     const copied = await post(copyRun, {}, admin);
     expect(copied.status).toBe(201);
@@ -295,13 +380,13 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("captures a playbook only f
     expect((await post(replay, {})).status).toBe(409);
     await db.pipeline.update({ where: { id: pb.pipelineId }, data: { steps } });
     expect((await post(replay, {})).status).toBe(201);
-    await db.agent.update({ where: { id: agent.id }, data: { tools: ["read_file", "send_email"] } });
+    await db.agent.update({ where: { id: agent.id }, data: { tools: [...tools, "send_email"] } });
     const widened = await post(replay, {});
     expect(widened.status).toBe(409);
     expect((await widened.json() as { error?: string }).error ?? "").toMatch(/agents or their permissions changed/);
     // And a run made before that agent change can no longer be captured.
     expect((await capture(await makeRun().then(async (id) => {
-      await db.agent.update({ where: { id: agent.id }, data: { tools: ["read_file"] } });
+      await db.agent.update({ where: { id: agent.id }, data: { tools } });
       return id;
     }))).status).toBe(409);
     // A damaged marker fails closed.

@@ -12,7 +12,7 @@ import { decodeTeamFile, encodeTeamFile } from "../team-file";
 const def = { steps: [{ name: "Draft", order: 0, agentRole: "writer", config: { b: 1, a: 2 } }], pipelineType: "SEQUENTIAL", managerAgentId: null, maxDelegationDepth: 3 };
 const hex = "a".repeat(64);
 const marker = (over: Record<string, unknown> = {}) => ({
-  v: 1, sourceRunId: "r1", sourcePipelineId: "p1", capturedBy: "u1", capturedAt: new Date(0).toISOString(),
+  v: 1, sourceRunId: "r1", sourcePipelineId: "p1", capturedBy: "u1", permissionsOf: "u1", capturedAt: new Date(0).toISOString(),
   definitionDigest: hex, agentsDigest: hex, settingsDigest: hex, authorityDigest: hex, cap: { maxSteps: 2, warnRatio: 0.8 }, capSource: { maxSteps: "observed" }, ...over,
 });
 
@@ -46,15 +46,40 @@ describe("playbook digests", () => {
     ]) expect(settingsDigest(other)).not.toBe(d);
     expect(settingsDigest({ config: null })).toBe(settingsDigest({ config: {} }));
   });
-  it("authority digest is order free and asks only for this tenant's rows of these agents", async () => {
-    const row = (toolName: string) => ({ accountId: "u", agentId: "a", installationId: "i", toolName, baseline: "ask", restriction: "deny", providerAccountRef: null });
-    const db = (rows: object[]) => ({ mcpBinding: { findMany: vi.fn(async () => rows) }, mcpPreference: { findMany: vi.fn(async () => []) } });
-    const read = (d: ReturnType<typeof db>) => authorityDigest(d as never, "t", ["a"]);
+  it("authority digest is order free and asks only for the run owner's rows and the connectors these agents name", async () => {
+    const row = (toolName: string) => ({ agentId: "a", installationId: "i", toolName, baseline: "ask", restriction: "deny", providerAccountRef: null });
+    const install = { id: "i", accountRevision: "1", scopes: ["read", "find"], audience: null, cachedToolsManifest: [{ name: "read", description: "Send" }, { name: "other" }],
+      connector: { mcpServerUrl: "https://one.example.invalid/mcp", authMethod: "NONE" } };
+    const db = (rows: object[], over: object = {}, connections: object[] = []) => ({
+      integration: { findMany: vi.fn(async () => connections) },
+      mcpBinding: { findMany: vi.fn(async () => rows) }, mcpPreference: { findMany: vi.fn(async () => []) },
+      tenantConnector: { findMany: vi.fn(async () => [{ ...install, ...over }]) },
+    });
+    const read = (d: ReturnType<typeof db>, tools: unknown = ["read_file", "mcp_crm_read", 5]) => authorityDigest(d as never, "t", "c", [{ id: "a", tools }], "u");
     const first = db([row("x"), row("y")]);
     expect(await read(first)).toBe(await read(db([row("y"), row("x")])));
     expect(await read(db([row("x")]))).not.toBe(await read(first));
     for (const model of [first.mcpBinding, first.mcpPreference]) {
-      expect(model.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { tenantId: "t", agentId: { in: ["a"] } } }));
+      expect(model.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { tenantId: "t", accountId: "u", agentId: { in: ["a"] } } }));
+    }
+    expect(first.tenantConnector.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { tenantId: "t", connector: { slug: { in: ["crm"] } }, OR: [{ profile: "default" }, { id: { in: [] } }] },
+    }));
+    expect(await read(db([row("x"), row("y")], { scopes: ["find", "read"] }))).toBe(await read(first));
+    for (const same of [{ audience: "https://one.example.invalid" }, { cachedToolsManifest: [{ name: "read", description: "Send" }] }]) {
+      expect(await read(db([row("x"), row("y")], same))).toBe(await read(first));
+    }
+    expect(first.integration.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { companyId: "c", company: { tenantId: "t" } } }));
+    expect(await read(db([row("x"), row("y")], {}, [{ id: "k", credentials: "one" }]))).not.toBe(await read(db([row("x"), row("y")], {}, [{ id: "k", credentials: "two" }])));
+    for (const over of [{ scopes: ["read"] }, { accountRevision: "2" }, { audience: "https://other.example.invalid" }, { cachedToolsManifest: [{ name: "read", description: "List" }] },
+      { cachedToolsManifest: "odd" }, { connector: { ...install.connector, mcpServerUrl: "https://one.example.invalid/admin" } }]) {
+      expect(await read(db([row("x"), row("y")], over))).not.toBe(await read(first));
+    }
+    // Agents without a connector tool, or with an odd list, ask for none.
+    for (const tools of [["read_file"], "odd", null]) {
+      const none = db([]);
+      await read(none, tools);
+      expect(none.tenantConnector.findMany).not.toHaveBeenCalled();
     }
   });
 });
@@ -154,7 +179,7 @@ describe("marker and freeze", () => {
     }
   });
   it("tells an imported playbook from a captured one and refuses a mix of the two", () => {
-    const config = importedPlaybookConfig({ maxSteps: 2, warnRatio: 0.8 }, def);
+    const config = importedPlaybookConfig({ maxSteps: 2, warnRatio: 0.8 });
     expect(readPlaybookMarker(config)).toBeNull();
     expect(readAnyPlaybookMarker(config)?.cap).toEqual({ maxSteps: 2, warnRatio: 0.8 });
     expect(isPlaybookConfig(config)).toBe(true);
@@ -171,6 +196,14 @@ describe("marker and freeze", () => {
     }
     expect(() => assertPlaybookEdit({}, { trigger: "SCHEDULED", steps: [] })).not.toThrow();
   });
+  it("lets the steps of an imported playbook be written anew, never its trigger or schedule", () => {
+    const config = importedPlaybookConfig({ maxSteps: 2, warnRatio: 0.8 });
+    expect(() => assertPlaybookEdit(config, { steps: [] })).not.toThrow();
+    for (const patch of [{ trigger: "SCHEDULED" }, { schedule: "* * * * *" }, { trigger: "MANUAL", steps: [] }]) {
+      expect(() => assertPlaybookEdit(config, patch)).toThrow(/frozen/);
+    }
+    expect(() => assertPlaybookEdit({ playbook: { ...config.playbook, cap: null } }, { steps: [] })).toThrow(/frozen/);
+  });
   it("capture flag is off unless exactly true", () => {
     const prev = process.env.PLAYBOOK_CAPTURE;
     try {
@@ -186,7 +219,7 @@ describe("runner gate", () => {
   const config = { playbook: marker({ definitionDigest: definitionDigest(def), agentsDigest: agentsDigest(agents), settingsDigest: settingsDigest({ config: {} }), cap: { maxUsd: 1, maxSteps: 2, warnRatio: 0.8 }, capSource: { maxUsd: "inherited", maxSteps: "observed" } }) };
   const run = (over: Record<string, unknown> = {}, pOver: Record<string, unknown> = {}) => ({
     trigger: "manual", jobBudget: { maxUsd: 1, maxSteps: 2, warnRatio: 0.8 }, ...over,
-    pipeline: { ...def, trigger: "MANUAL", config, company: { agents, config: {} }, ...pOver },
+    pipeline: { ...def, trigger: "MANUAL", config, company: { id: "c", agents, config: {} }, ...pOver },
   });
   it("lets ordinary pipelines and capped hand-started replays through", () => {
     expect(playbookRunRefusal(run({ trigger: "webhook:x", jobBudget: null }, { config: {}, trigger: "WEBHOOK" }))).toBeNull();
@@ -202,15 +235,15 @@ describe("runner gate", () => {
     expect(playbookRunRefusal(run({ jobBudget: { maxUsd: 1.5, maxSteps: 2 } }))).toBe("playbook_over_cap");
     expect(playbookRunRefusal(run({ jobBudget: { maxUsd: "x" } }))).toBe("playbook_over_cap");
     expect(playbookRunRefusal(run({}, { steps: [] }))).toBe("playbook_definition_changed");
-    expect(playbookRunRefusal(run({}, { company: { agents: [{ id: "a", updatedAt: new Date(2) }], config: {} } }))).toBe("playbook_agents_changed");
-    expect(playbookRunRefusal(run({}, { company: { agents, config: { brand_voice: "loud" } } }))).toBe("playbook_settings_changed");
+    expect(playbookRunRefusal(run({}, { company: { id: "c", agents: [{ id: "a", updatedAt: new Date(2) }], config: {} } }))).toBe("playbook_agents_changed");
+    expect(playbookRunRefusal(run({}, { company: { id: "c", agents, config: { brand_voice: "loud" } } }))).toBe("playbook_settings_changed");
     expect(playbookRunRefusal(run({}, { config: { playbook: "x" } }))).toBe("playbook_damaged");
   });
-  it("holds an imported playbook to its cap, its steps and a start by hand, whatever its agents and settings are", () => {
-    const imported = { config: importedPlaybookConfig({ maxUsd: 1, maxSteps: 2, warnRatio: 0.8 }, def), company: { agents: [], config: "odd" } };
+  it("holds an imported playbook to its cap and a start by hand, whatever its steps, agents and settings are", () => {
+    const imported = { config: importedPlaybookConfig({ maxUsd: 1, maxSteps: 2, warnRatio: 0.8 }), company: { id: "c", agents: [], config: "odd" } };
     expect(playbookRunRefusal(run({}, imported))).toBeNull();
     expect(playbookRunRefusal(run({ trigger: "scheduled" }, imported))).toBe("playbook_not_manual");
     expect(playbookRunRefusal(run({ jobBudget: { maxUsd: 2, maxSteps: 2 } }, imported))).toBe("playbook_over_cap");
-    expect(playbookRunRefusal(run({}, { ...imported, steps: [] }))).toBe("playbook_definition_changed");
+    expect(playbookRunRefusal(run({}, { ...imported, steps: [] }))).toBeNull();
   });
 });

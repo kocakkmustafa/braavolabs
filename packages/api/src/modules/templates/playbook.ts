@@ -38,8 +38,8 @@
  * or whose stored budget is not within the cap (playbookRunRefusal), so a start path that
  * bypasses POST /run (scheduler, webhook) still cannot run it.
  *
- * A playbook that arrives in a team file or template (importedPlaybookConfig) keeps its cap, its frozen steps and the
- * MANUAL rule. It pins no agents or settings: those are set up afresh in the new workspace.
+ * A playbook that arrives in a team file or template (importedPlaybookConfig) keeps its cap and the MANUAL rule. It pins
+ * nothing else, its steps included: a file carries no instructions, so they are written afresh in the new workspace.
  */
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
@@ -75,6 +75,8 @@ const markerSchema = z.object({
   sourceRunId: z.string().min(1).max(200),
   sourcePipelineId: z.string().min(1).max(200),
   capturedBy: z.string().min(1).max(200),
+  /** Owner of the source run: whose connector permissions `authorityDigest` covers. */
+  permissionsOf: z.string().min(1).max(200),
   capturedAt: z.string().datetime(),
   definitionDigest: digest,
   agentsDigest: digest,
@@ -92,7 +94,6 @@ const importedSchema = z.object({
   v: z.literal(PLAYBOOK_VERSION),
   imported: z.literal(true),
   importedAt: z.string().datetime(),
-  definitionDigest: digest,
   cap: capSchema,
 }).strict();
 export type ImportedPlaybookMarker = z.infer<typeof importedSchema>;
@@ -113,10 +114,10 @@ export function definitionDigest(p: DefinitionFields): string {
   });
 }
 
-/** Why a playbook cannot be replayed. The code is stable for clients; the English text is for the API reader. */
 /** The extended client, typed like a transaction: the pins only read through it. */
 const db = prisma as unknown as Prisma.TransactionClient;
 
+/** Why a playbook cannot be replayed. The code is stable for clients; the English text is for the API reader. */
 const REFUSALS = {
   playbook_damaged: "This playbook is damaged and cannot be replayed. Capture it again from an approved run.",
   playbook_not_manual: "A playbook runs only when started by hand.",
@@ -146,9 +147,9 @@ export function readPlaybookMarker(config: unknown): PlaybookMarker | null {
 }
 
 /** The config an imported playbook is created with. `cap` was validated by portable-snapshot.ts. */
-export function importedPlaybookConfig(cap: JobBudget, def: DefinitionFields): { playbook: ImportedPlaybookMarker } {
+export function importedPlaybookConfig(cap: JobBudget): { playbook: ImportedPlaybookMarker } {
   return { playbook: importedSchema.parse({
-    v: PLAYBOOK_VERSION, imported: true, importedAt: new Date().toISOString(), definitionDigest: definitionDigest(def), cap,
+    v: PLAYBOOK_VERSION, imported: true, importedAt: new Date().toISOString(), cap,
   }) };
 }
 
@@ -164,8 +165,8 @@ function pinRefusal(marker: AnyMarker, now: Partial<WorkspacePins>): PlaybookRef
 /** Why this playbook cannot be replayed now, or null. Pure; `pins` is null when the workspace could not be read. */
 function replayRefusal(pipeline: DefinitionFields & { trigger: string }, marker: AnyMarker, pins: WorkspacePins | null): PlaybookRefusal | null {
   if (pipeline.trigger !== "MANUAL") return "playbook_not_manual";
-  if (definitionDigest(pipeline) !== marker.definitionDigest) return "playbook_definition_changed";
   if ("imported" in marker) return null;
+  if (definitionDigest(pipeline) !== marker.definitionDigest) return "playbook_definition_changed";
   return pins ? pinRefusal(marker, pins) : "playbook_agents_changed";
 }
 
@@ -222,7 +223,7 @@ export function replayBudget(cap: JobBudget, requested: JobBudget | null): JobBu
       continue;
     }
     if (asked !== undefined && asked > limit) {
-      throw new AppError(409, `The requested ${key} (${asked}) is above this playbook's replay limit (${limit}).`);
+      throw new AppError(409, `The requested ${key} (${asked}) is above this playbook's replay limit (${limit}).`, undefined, "playbook_over_cap");
     }
     out[key] = asked ?? limit;
   }
@@ -242,18 +243,23 @@ export async function playbookReplayBudget(
 ): Promise<JobBudget | null> {
   const marker = readAnyPlaybookMarker(pipeline.config);
   if (!marker) return requested;
-  const pins = "imported" in marker ? null : await runWithTenant(tenantId, () => workspacePins(db, tenantId, pipeline.companyId));
+  const pins = "imported" in marker ? null : await runWithTenant(tenantId, () => workspacePins(db, tenantId, pipeline.companyId, marker.permissionsOf));
   const reason = replayRefusal(pipeline, marker, pins);
   if (reason) throw refusal(reason);
   return replayBudget(marker.cap, requested);
 }
 
-/** PATCH / revision-restore freeze: a playbook's trigger, schedule and steps cannot be edited. */
+/**
+ * PATCH / revision-restore freeze: a playbook's trigger, schedule and steps cannot be edited. The steps of an imported one
+ * can: nobody ran them here yet, and its limit holds whatever they say. Saving its first good run freezes them.
+ */
 export function assertPlaybookEdit(config: unknown, patch: { trigger?: unknown; schedule?: unknown; steps?: unknown }): void {
   // A damaged marker still marks a playbook: stay frozen (fail closed).
   if (!isPlaybookConfig(config)) return;
-  if (patch.trigger !== undefined || patch.schedule !== undefined || patch.steps !== undefined) {
-    throw new AppError(409, "A playbook is frozen: its steps, trigger and schedule cannot be edited. Capture a new playbook instead.");
+  const raw = (config as Record<string, unknown>).playbook;
+  const stepsFrozen = !importedSchema.safeParse(raw).success;
+  if (patch.trigger !== undefined || patch.schedule !== undefined || (stepsFrozen && patch.steps !== undefined)) {
+    throw new AppError(409, "A playbook is frozen: its steps, trigger and schedule cannot be edited. Capture a new playbook instead.", undefined, "playbook_frozen");
   }
 }
 
@@ -272,6 +278,7 @@ export interface CapturedPlaybook {
 
 /** Why a run cannot be saved. Sent as `playbook_capture_<key>`, stable for clients. */
 const CAPTURE_REFUSALS = {
+  scope_mismatch: "Run scope does not match its workspace",
   archived: "The workspace is archived",
   is_playbook: "Save the original job's run, not a playbook replay",
   not_completed: "Only a successfully completed run can become a playbook",
@@ -332,7 +339,7 @@ export async function capturePlaybook(
     });
     if (!run || run.pipeline.company.tenantId !== actor.tenantId) throw new AppError(404, "Run not found");
     if (run.tenantId && run.tenantId !== actor.tenantId) throw new AppError(404, "Run not found");
-    if (run.workspaceId && run.workspaceId !== run.pipeline.companyId) throw new AppError(409, "Run scope does not match its workspace");
+    if (run.workspaceId && run.workspaceId !== run.pipeline.companyId) throw cannotCapture("scope_mismatch");
     if (!isAdminPlus(actor.role) && (run.ownerUserId === null || run.ownerUserId !== actor.userId)) {
       throw new AppError(403, "Only the run owner or an admin can save it as a playbook", undefined, "playbook_capture_not_owner");
     }
@@ -379,15 +386,15 @@ export async function capturePlaybook(
     if (run.pipeline.updatedAt > run.createdAt) {
       throw cannotCapture("job_changed");
     }
-    const agents = await tx.agent.findMany({ where: { companyId: run.pipeline.companyId, company: { tenantId: actor.tenantId } }, select: { id: true, updatedAt: true } });
+    const agents = await tx.agent.findMany({ where: { companyId: run.pipeline.companyId, company: { tenantId: actor.tenantId } }, select: { id: true, updatedAt: true, tools: true } });
     const present = new Set(agents.map((a) => a.id));
     if (agents.some((a) => a.updatedAt > run.createdAt) || run.steps.some((st) => st.agentId && !present.has(st.agentId))) {
       throw cannotCapture("agents_changed");
     }
     const { company } = run.pipeline;
     if (company.updatedAt > run.createdAt) throw cannotCapture("settings_changed");
-    const agentIds = agents.map((a) => a.id);
-    if (await authorityChangedSince(tx, actor.tenantId, agentIds, run.createdAt)) throw cannotCapture("permissions_changed");
+    const permissionsOf = run.ownerUserId;
+    if (await authorityChangedSince(tx, actor.tenantId, run.pipeline.companyId, agents, permissionsOf, run.createdAt)) throw cannotCapture("permissions_changed");
     const existing = await tx.pipeline.findFirst({
       where: { companyId: run.pipeline.companyId, company: { tenantId: actor.tenantId }, config: { path: ["playbook", "sourceRunId"], equals: run.id } },
       select: { id: true },
@@ -404,11 +411,12 @@ export async function capturePlaybook(
       sourceRunId: run.id,
       sourcePipelineId: run.pipeline.id,
       capturedBy: actor.userId,
+      permissionsOf,
       capturedAt: new Date().toISOString(),
       definitionDigest: definitionDigest(def),
       agentsDigest: agentsDigest(agents),
       settingsDigest: settingsDigest(company),
-      authorityDigest: await authorityDigest(tx, actor.tenantId, agentIds),
+      authorityDigest: await authorityDigest(tx, actor.tenantId, run.pipeline.companyId, agents, permissionsOf),
       cap,
       capSource,
     };
@@ -469,7 +477,7 @@ interface GatedRun {
   jobBudget: unknown;
   pipeline: DefinitionFields & {
     trigger: string; config: unknown;
-    company: PinnedSettings & { agents: ReadonlyArray<{ id: string; updatedAt: Date }> };
+    company: PinnedSettings & { id: string; agents: ReadonlyArray<{ id: string; updatedAt: Date; tools?: unknown }> };
   };
 }
 
@@ -482,7 +490,7 @@ export function playbookRunRefusal(run: GatedRun): PlaybookRefusal | null {
   try { marker = readAnyPlaybookMarker(run.pipeline.config); } catch { return "playbook_damaged"; }
   if (!marker) return null;
   if (run.trigger !== "manual" || run.pipeline.trigger !== "MANUAL") return "playbook_not_manual";
-  if (definitionDigest(run.pipeline) !== marker.definitionDigest) return "playbook_definition_changed";
+  if (!("imported" in marker) && definitionDigest(run.pipeline) !== marker.definitionDigest) return "playbook_definition_changed";
   const { company } = run.pipeline;
   const changed = pinRefusal(marker, { agentsDigest: agentsDigest(company.agents), settingsDigest: settingsDigest(company) });
   if (changed) return changed;
@@ -503,8 +511,8 @@ export async function playbookRunGate(run: GatedRun, tenantId: string): Promise<
   if (refused) return refused;
   const marker = readPlaybookMarker(run.pipeline.config);
   if (!marker) return null;
-  const ids = run.pipeline.company.agents.map((a) => a.id);
-  return pinRefusal(marker, { authorityDigest: await runWithTenant(tenantId, () => authorityDigest(db, tenantId, ids)) });
+  const { id: companyId, agents } = run.pipeline.company;
+  return pinRefusal(marker, { authorityDigest: await runWithTenant(tenantId, () => authorityDigest(db, tenantId, companyId, agents, marker.permissionsOf)) });
 }
 
 export const listPlaybooksSchema = z.object({
@@ -555,19 +563,22 @@ export async function listPlaybooks(
     },
   });
   const page = rows.slice(0, limit);
+  // The pins belong to one company and one run owner; rows that share both share one read.
   const pins = new Map<string, WorkspacePins | null>();
-  for (const id of new Set(page.map((p) => p.companyId))) pins.set(id, await workspacePins(db, actor.tenantId, id));
-  const items = page.map((p): PlaybookListItem => {
+  const items: PlaybookListItem[] = [];
+  for (const p of page) {
     let marker: AnyMarker | null = null;
     try { marker = readAnyPlaybookMarker(p.config); } catch { /* listed as damaged */ }
     const captured = marker && !("imported" in marker) ? marker : null;
-    return {
+    const key = captured ? `${p.companyId}|${captured.permissionsOf}` : "";
+    if (captured && !pins.has(key)) pins.set(key, await workspacePins(db, actor.tenantId, p.companyId, captured.permissionsOf));
+    items.push({
       id: p.id, companyId: p.companyId, name: p.name, description: p.description, createdAt: p.createdAt.toISOString(),
       stepCount: Array.isArray(p.steps) ? p.steps.length : 0,
       sourceRunId: captured?.sourceRunId ?? null, imported: !!marker && !captured,
       cap: marker?.cap ?? null, capSource: captured?.capSource ?? null,
-      refusal: marker ? replayRefusal(p, marker, pins.get(p.companyId) ?? null) : "playbook_damaged",
-    };
-  });
+      refusal: marker ? replayRefusal(p, marker, pins.get(key) ?? null) : "playbook_damaged",
+    });
+  }
   return { items, nextCursor: rows.length > limit ? encodeCursor(page[page.length - 1]) : null };
 }
