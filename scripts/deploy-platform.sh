@@ -380,23 +380,44 @@ look_check() { test "$look_mode" != 1 || printf 'deploy-platform: look check=%s\
 # Exit 0 only when the file is exactly `services:` > `api:` > `environment:` with one or more
 # variables (map `KEY: value`, block scalar `KEY: |` with lines indented 8+, or list `- KEY=value`),
 # plus blank and comment lines. Anything else (flow style, anchors, aliases, tags, quoted keys,
-# another service or key) fails closed. Nothing of the file is printed: a refusal prints one fixed word that
+# another service or key) fails closed. The same content as one line of JSON is accepted too (compose reads it as
+# YAML): {"services":{"api":{"environment":{"KEY":"value"}}}} with text values only, no other escape than
+# \" \\ \/ \n \r \t, nothing beside or behind it. Nothing of the file is printed: a refusal prints one fixed word that
 # names the broken rule (shape-cr, shape-json, shape-indent, shape-top, shape-service, shape-section, shape-key,
-# shape-value, shape-line, shape-empty). A look prints the word of every rule that is broken.
+# shape-value, shape-line, shape-empty; for a line of JSON shape-json-frame, shape-json-list, shape-json-pair,
+# shape-json-tail, shape-json-line). A look prints the word of every rule that is broken.
 override_shape_ok() {
   LC_ALL=C awk -v all="$look_mode" '
     function no(word) { if (!(word in said)) { said[word] = 1; print word }; bad = 1; if (all != 1) exit 1 }
+    function forbidden(key) { return key ~ /DATABASE_URL/ || key == "RUN_WORKER_ENABLED" || key ~ /^(NODE|LD)_/ }
+    function json(s,   key, next_char) {
+      if (!match(s, /^[ ]*[{][ ]*"services"[ ]*:[ ]*[{][ ]*"api"[ ]*:[ ]*[{][ ]*"environment"[ ]*:[ ]*/)) { no("shape-json-frame"); return }
+      s = substr(s, RLENGTH + 1)
+      if (substr(s, 1, 1) != "{") { no("shape-json-list"); return }
+      s = substr(s, 2)
+      while (match(s, /^[ ]*"[A-Z][A-Z0-9_]*"[ ]*:[ ]*"([^"\\\001-\037\177]|\\["\\\/nrt])*"[ ]*/)) {
+        key = substr(s, 1, RLENGTH); next_char = substr(s, RLENGTH + 1, 1); s = substr(s, RLENGTH + 2)
+        sub(/^[ ]*"/, "", key); sub(/".*/, "", key)
+        if (forbidden(key)) no("shape-key")
+        vars++
+        if (next_char == "}") { if (s !~ /^[ ]*[}][ ]*[}][ ]*[}][ ]*$/) no("shape-json-tail"); return }
+        if (next_char != ",") { no("shape-json-pair"); return }
+      }
+      no("shape-json-pair")
+    }
     BEGIN { state = 0; block = 0; bad = 0; vars = 0 }
     /\r/ { no("shape-cr"); sub(/\r$/, "") }
     block && (/^        / || /^[ ]*$/) { next }
     { block = 0 }
     /^[ ]*$/ || /^[ ]*#/ { next }
+    state == 4 { no("shape-json-line"); next }
+    state == 0 && /^[ ]*[{]/ { state = 4; json($0); next }
     state == 0 && $0 == "services:" { state = 1; next }
     state == 1 && $0 == "  api:" { state = 2; next }
     state == 2 && $0 == "    environment:" { state = 3; next }
     state == 3 && (/^      [A-Z][A-Z0-9_]*:$/ || /^      [A-Z][A-Z0-9_]*: /) {
       key = $0; sub(/^      /, "", key); sub(/:.*/, "", key)
-      if (key ~ /DATABASE_URL/ || key == "RUN_WORKER_ENABLED" || key ~ /^(NODE|LD)_/) no("shape-key")
+      if (forbidden(key)) no("shape-key")
       value = $0; sub(/^      [A-Z][A-Z0-9_]*:[ ]*/, "", value)
       if (value ~ /^[|>][-+]?$/) block = 1
       else if (value ~ /^[{[&*!%@`]/) no("shape-value")
@@ -404,17 +425,17 @@ override_shape_ok() {
     }
     state == 3 && /^      - [A-Z][A-Z0-9_]*=/ {
       key = $0; sub(/^      - /, "", key); sub(/=.*/, "", key)
-      if (key ~ /DATABASE_URL/ || key == "RUN_WORKER_ENABLED" || key ~ /^(NODE|LD)_/) no("shape-key")
+      if (forbidden(key)) no("shape-key")
       vars++; next
     }
-    state == 0 && /^[ ]*[{"]/ { no("shape-json"); next }
+    state == 0 && /^[ ]*"/ { no("shape-json"); next }
     state < 3 && /^[ \t]*(services|api|environment):[ \t]*$/ { no("shape-indent"); next }
     state == 0 { no("shape-top"); next }
     state == 1 { no("shape-service"); next }
     state == 2 || /^ ? ? ? ? ?[^ ]/ { no("shape-section"); next }
     { no("shape-line") }
     END {
-      if (!bad && (state != 3 || vars < 1)) { print "shape-empty"; bad = 1 }
+      if (!bad && (state < 3 || vars < 1)) { print "shape-empty"; bad = 1 }
       exit bad
     }
   ' "$1" 2>/dev/null
