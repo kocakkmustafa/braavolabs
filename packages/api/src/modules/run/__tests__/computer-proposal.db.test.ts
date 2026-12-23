@@ -220,6 +220,7 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
     for (const stop of stops.splice(0)) await stop();
     model.mockReset();
     vi.stubEnv("COMPUTER_ACTIONS", "true");
+    vi.stubEnv("GOVERNANCE_SCOPE_STOP", "false");
     // Whatever a failed case left behind must not keep the next one out.
     await db.run.updateMany({ where: { tenantId: seed.tenantId, status: "RUNNING" }, data: { status: "CANCELLED", completedAt: new Date() } });
   }, 60_000);
@@ -460,6 +461,34 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
     await ended;
     expect(results.map(x => x.status)).toEqual(["declined"]);
     expect(wrong).toEqual([404, 404, 404]);
+  }, 180_000);
+
+  it("a global Stop after the look was claimed: nobody is asked about the click until it is released", async () => {
+    vi.stubEnv("APPROVAL_FRAMES", "false");
+    await computer({ keepPicture: true });
+    const seen = person(() => "REJECTED");
+    const { runId, ended, results } = await agentAsks([actions.click]);
+    const [p] = await until(async () => { const rows = await proposals(runId); return rows.length ? rows : null; });
+    const beats = async (more: number) => {
+      const from = (await db.executionAssignment.findFirst({ where: { tenantId: seed.tenantId, runId: p.id } }))?.sequence ?? 0;
+      await until(() => db.executionAssignment.findFirst({ where: { tenantId: seed.tenantId, runId: p.id, sequence: { gt: Number(from) + more } } }));
+    };
+    await beats(1);
+    // Only the latch row, as if the fan-out had missed the run.
+    const { id } = await db.activityLog.create({ data: { tenantId: seed.tenantId, actor: account.userId, action: "governance.global_stop",
+      resource: "company", resourceId: seed.companyId } });
+    try {
+      vi.stubEnv("GOVERNANCE_SCOPE_STOP", "true");
+      vi.stubEnv("APPROVAL_FRAMES", "true");
+      await beats(3);
+      expect(seen).toEqual([]);
+      expect(await db.run.count({ where: { tenantId: seed.tenantId, idempotencyKey: { startsWith: "computer-click:" }, completedAt: null } })).toBe(0);
+    } finally {
+      await db.activityLog.delete({ where: { id, tenantId: seed.tenantId } });
+    }
+    await ended;
+    expect(results.map(x => x.status)).toEqual(["declined"]);
+    expect(seen).toHaveLength(1);
   }, 180_000);
 
   it("a no is a result: nothing is done, the same question is not asked again, the agent goes on", async () => {
