@@ -1,5 +1,7 @@
 import { memberActivity } from "../../lib/member-activity";
 import { toPublicRun } from "../run/public-run";
+import { publicPipeline } from "../pipeline/public-pipeline";
+import { proposalPrefix, publicRun } from "../run/anchor-run";
 import { memberCompany } from "../../lib/company-scope";
 import { downloadDecision } from "./audit-download";
 import { Router } from "express";
@@ -64,7 +66,8 @@ dashboardRouter.get("/usage", async (req, res, next) => {
 
     // BRA-121: one transaction instead of three.
     const { totalRuns, completedRuns, failedRuns } = await tenantTx(async (tx) => {
-      const base = { createdAt: { gte: periodStart }, pipeline: { company: memberCompany(req.auth!) } };
+      // One action on a computer (BIL-02) is no run of a pipeline.
+      const base = { createdAt: { gte: periodStart }, pipeline: { company: memberCompany(req.auth!) }, NOT: { id: { startsWith: proposalPrefix } } };
       return {
         totalRuns: await tx.run.count({ where: base }),
         completedRuns: await tx.run.count({ where: { ...base, status: "COMPLETED" } }),
@@ -104,7 +107,7 @@ dashboardRouter.get("/runs", async (req, res, next) => {
       total: await tx.run.count({ where: { pipeline: { company: memberCompany(req.auth!) } } }),
     }));
 
-    res.json({ runs: runs.map(run => toPublicRun(run)), total, limit, offset });
+    res.json({ runs: runs.map(r => ({ ...toPublicRun(publicRun(r)), pipeline: publicPipeline(r.pipeline) })), total, limit, offset });
   } catch (err) { next(err); }
 });
 

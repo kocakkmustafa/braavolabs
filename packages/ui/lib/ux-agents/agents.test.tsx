@@ -6,7 +6,7 @@ import AgentsPage from "../../components/agents/AgentsPage";
 import { api as client, ApiRequestError } from "../api";
 import { useAppStore } from "../store";
 import { UX_AGENTS_ENV, uxAgentsEnabled } from "./flag";
-import { classifyAgentFailure, confirmDraft, descriptionProblem, mayBeSaved, parseConfirmResponse, parseDraftResponse, requestDraft, toAgentRows } from "./agents";
+import { canSendAgain, classifyAgentFailure, confirmDraft, descriptionProblem, mayBeSaved, parseConfirmResponse, parseDraftResponse, requestDraft, toAgentRows } from "./agents";
 
 const UI = join(__dirname, "..", "..");
 const DRAFT = { name: "Satış Özetçisi", role: "analyst", systemPrompt: "Her sabah satış e-postalarını özetler.", tools: ["gmail"] };
@@ -86,6 +86,16 @@ describe("unclear confirm result", () => {
     });
 });
 
+describe("a refused draft (409: its key is used up)", () => {
+  it("is not sent a second time", async () => {
+    const d = deps({ confirm: vi.fn().mockRejectedValue(new ApiRequestError(409, "x")) });
+    const refused = await confirmDraft(d, await requestDraft(d, "Her sabah satış e-postalarını özetle"));
+    expect(refused).toMatchObject({ phase: "error", stage: "confirm", kind: "badDraft" });
+    expect(await confirmDraft(d, refused)).toBe(refused);
+    expect(d.confirm).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("droppedTools", () => {
   it("taslak yanıtında korunur; bozuk liste yanıtı reddedilir", () => {
     expect(parseDraftResponse(DRAFT_RES)?.droppedTools).toEqual(["slack_x"]);
@@ -111,6 +121,7 @@ describe("hata durumları açık metin", () => {
     expect(classifyAgentFailure(e(403))).toBe("forbidden");
     expect(classifyAgentFailure(e(404))).toBe("notFound");
     expect(classifyAgentFailure(e(429))).toBe("rateLimit");
+    expect(classifyAgentFailure(e(409))).toBe("badDraft");
     expect(classifyAgentFailure(e(504))).toBe("timeout");
     expect(classifyAgentFailure(e(400, "Configure an AI provider in Settings"))).toBe("noProvider");
     expect(classifyAgentFailure(e(400, "role must be snake_case"))).toBe("badDraft");
@@ -119,6 +130,8 @@ describe("hata durumları açık metin", () => {
     expect(classifyAgentFailure(undefined)).toBe("generic");
     for (const k of ["network", "timeout", "generic", "badResponse"] as const) expect(mayBeSaved(k), k).toBe(true);
     for (const k of ["session", "payment", "forbidden", "notFound", "rateLimit", "noProvider", "badDraft"] as const) expect(mayBeSaved(k), k).toBe(false);
+    for (const k of ["session", "payment", "forbidden", "notFound", "rateLimit", "noProvider"] as const) expect(canSendAgain(k), k).toBe(true);
+    for (const k of ["network", "timeout", "generic", "badResponse", "badDraft"] as const) expect(canSendAgain(k), k).toBe(false);
   });
   it("taslak hatası: error/draft, kayıt yok; 402 ve 429 ayrı", async () => {
     for (const [st, kind] of [[402, "payment"], [429, "rateLimit"]] as const) {
@@ -138,7 +151,7 @@ describe("hata durumları açık metin", () => {
 describe("AgentsPage: belirsiz hata, yükleniyor, meşgul", () => {
   const src = readFileSync(join(UI, "components/agents/AgentsPage.tsx"), "utf8");
   it("mayBeSaved iken 'Yeniden dene' yok, 'Listeyi yenile' var; liste yenilenir", () => {
-    expect(src).toMatch(/result && !mayBeSaved\(state\.kind\) &&[^\n]*create\(\)/);
+    expect(src).toMatch(/result && canSendAgain\(state\.kind\) &&[^\n]*create\(\)/);
     expect(src).toMatch(/mayBeSaved\(state\.kind\) && <div><button[^\n]*agents-refresh[^\n]*loadRows\(\)[^\n]*refreshList/);
     expect(src).toContain('data-testid="agents-already"');
   });
@@ -176,7 +189,7 @@ describe("api: uçlar var olan compose/draft ve compose/confirm", () => {
     expect(api).toMatch(/agents\/compose\/draft`[^)]*body: JSON\.stringify\(\{ description \}\)/);
     expect(api).not.toMatch(/agents\/compose`/); // the one-step route answers 410
   });
-  it("the whole path: the draft step sends no confirmation, the person's step sends exactly { confirmed: true, draft }", async () => {
+  it("the whole path: the draft step sends no confirmation, the person's step sends exactly { confirmed: true, draft } and the draft's key", async () => {
     const calls: { path: string; body: unknown }[] = [];
     vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) => {
       const path = new URL(String(url), "https://fixture.invalid").pathname, body = JSON.parse(String(init.body));
@@ -185,11 +198,11 @@ describe("api: uçlar var olan compose/draft ve compose/confirm", () => {
     }));
     useAppStore.getState().setAuth("synthetic", "tenant-a", "synthetic-refresh");
     try {
-      const d = { draft: (x: string) => client.composeAgentDraft("synthetic", "c1", x), confirm: (x: unknown) => client.composeAgentConfirm("synthetic", "c1", x) };
+      const d = { draft: (x: string) => client.composeAgentDraft("synthetic", "c1", x), confirm: (x: object) => client.composeAgentConfirm("synthetic", "c1", x) };
       const drafted = await requestDraft(d, "Her sabah satış e-postalarını özetle");
       expect(calls).toEqual([{ path: expect.stringMatching(/\/companies\/c1\/agents\/compose\/draft$/), body: { description: "Her sabah satış e-postalarını özetle" } }]);
       expect(await confirmDraft(d, drafted)).toMatchObject({ phase: "created" });
-      expect(calls.slice(1)).toEqual([{ path: expect.stringMatching(/\/companies\/c1\/agents\/compose\/confirm$/), body: { confirmed: true, draft: DRAFT } }]);
+      expect(calls.slice(1)).toEqual([{ path: expect.stringMatching(/\/companies\/c1\/agents\/compose\/confirm$/), body: { confirmed: true, draft: DRAFT, idempotencyKey: expect.stringMatching(/^.{8,128}$/) } }]);
     } finally { useAppStore.getState().clearAuth(); vi.unstubAllGlobals(); }
   });
 });

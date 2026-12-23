@@ -159,18 +159,40 @@ equivalent full commands, with R0's paths, are:
 
 ```bash
 R0=/opt/braavolabs/releases/<R0-sha>
-docker compose -p env --env-file /opt/braavolabs/app/.env \
-  -f $R0/input/ENV/compose.prod.yaml -f $R0/compose.digest-override.yaml \
+# <-f each further file of the API's label>: see "The third file" below; leave it out only when the label has two entries
+sudo docker compose -p env --env-file /opt/braavolabs/app/.env \
+  -f $R0/input/ENV/compose.prod.yaml -f $R0/compose.digest-override.yaml <-f each further file of the API's label> \
   up -d --no-deps api ui
-docker compose -p env --env-file /opt/braavolabs/app/.env \
-  -f $R0/input/ENV/compose.prod.yaml -f $R0/compose.digest-override.yaml \
+sudo docker compose -p env --env-file /opt/braavolabs/app/.env \
+  -f $R0/input/ENV/compose.prod.yaml -f $R0/compose.digest-override.yaml <-f each further file of the API's label> \
   --profile backup up -d --no-deps postgres-backup
 ```
 
-`--no-deps` keeps compose away from the database container. If the running API carries a
-host override (a third file in its `com.docker.compose.project.config_files` label), add it
-with a further `-f` to both commands. After the return stop `aicos-backup-offsite` when R0's
-compose file does not know it.
+`--no-deps` keeps compose away from the database container. After the return stop
+`aicos-backup-offsite` when R0's compose file does not know it.
+
+**The third file.** The running API can carry a host override: a third (or later) entry in
+its `com.docker.compose.project.config_files` label. The protected signing override is such a
+file. It lies in the root account's home (somewhere below `/root`, beside its key), not in a
+release directory and not below `/opt/braavolabs`. Take the exact path from the label, never
+from memory, and do it **before** the first `up`:
+
+```bash
+sudo docker inspect -f '{{ index .Config.Labels "com.docker.compose.project.config_files" }}' aicos-api
+```
+
+- Add every entry after the second with a further `-f`, in the same order, to **both**
+  commands. Without it the API starts without its signing setting, and no error says so.
+- Run both commands with `sudo`: only root can read a file below `/root`. Without it compose
+  stops with `permission denied` and changes nothing.
+- Do not open, print, copy or move the file, and do not change its rights to get past an error.
+- The deploy script does all this itself: it reads the label, accepts such a file only when it
+  and every folder up to `/root` belong to root with no right for group or others, and passes it
+  to every compose call, also on its own way back. A refusal prints
+  `host override refused check=<word>` and ends in exit 66 before any migration or container change. A word
+  that begins with `shape` means the file is not in the one form the script reads (`override_shape_ok`, the rest of the
+  word names the rule); `place` means it lies in another folder; `dollar` means a
+  bare `$`, which compose would answer with a warning that names a piece of the value.
 
 A plain `docker compose up` without `-p env` and both `-f` files opens the wrong
 project and can recreate or orphan containers. On production, `up` recreates the
@@ -203,7 +225,8 @@ record still describes R1:
   is **left running R0**. `rollback_application` (call at 902) is not reached (it
   only runs after the identity check passes). The same failure occurs if the
   containers were recreated with hand-made override paths (labels must equal
-  `<release>/input/ENV/compose.prod.yaml,<release>/compose.digest-override.yaml`).
+  `<release>/input/ENV/compose.prod.yaml,<release>/compose.digest-override.yaml`,
+  followed only by the host overrides of 3b).
 - Copying R0's record over `previous-good.json` alone does **not** fix it while
   the containers are still labelled for R1 or for hand-made files: the "clean
   previous release" case (221-227) needs the labels to point at the recorded

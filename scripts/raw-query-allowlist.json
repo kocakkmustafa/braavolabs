@@ -1,5 +1,35 @@
 [
   {
+    "file": "packages/api/src/modules/run/computer-proposal.ts",
+    "kind": "queryRaw",
+    "count": 3,
+    "reason": "BIL-02 tenant transaction (tenantTx) only. An advisory lock for one tenant and user, so that one action waits at a time; the unsettled effects of this owner's proposal runs, by a JSON path of the run input; and the one approved, unspent answer to a click question. The two reads filter tenant and user. Bound values only."
+  },
+  {
+    "file": "packages/api/src/modules/run/computer-scope.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "BIL-02 tenant transaction only. Locks one pipeline FOR UPDATE, through its company's tenant, while a person changes the apps an agent may use on their computer. Bound pipeline and tenant only."
+  },
+  {
+    "file": "packages/api/src/modules/run/proposal-end.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "BIL-02 caller's tenant transaction. Locks one proposal run FOR UPDATE before it is read how it ended, because a yes is spent under the same lock. Bound run and tenant only."
+  },
+  {
+    "file": "packages/api/src/modules/run/proposal-run.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "BIL-02 caller's tenant transaction. Reads a proposal run together with the run and step that asked for it, by JSON paths of its input; tenant and owner are bound and must be the same on both runs. Bound values only."
+  },
+  {
+    "file": "packages/api/src/modules/jobs/goal-budget-check.ts",
+    "kind": "queryRaw",
+    "count": 3,
+    "reason": "EK2-02 the three prefix reads of one daemon's usage reports and their audit rows, as a byte range (~>=~ / ~<~) that the text_pattern_ops prefix indexes serve under RLS; Prisma cannot write these operators. Caller's tenantTx (app.tenant_id bound) only; every query also filters tenant_id. Bound values only."
+  },
+  {
     "file": "packages/api/src/modules/spend-cap/alert-delivery.ts",
     "kind": "queryRaw",
     "count": 2,
@@ -104,8 +134,8 @@
   {
     "file": "packages/api/src/lib/paired-outbox.ts",
     "kind": "queryRaw",
-    "count": 5,
-    "reason": "Dedicated tenant-bound pairing transaction. Parameterized task attestation before INSERT and lock of its exact recipient and live dependencies. Read immutable review under lock and CAS the verified ES256 decision only."
+    "count": 6,
+    "reason": "Dedicated tenant-bound pairing transaction. Parameterized task attestation before INSERT and lock of its exact recipient and live dependencies. Read immutable review under lock and CAS the verified ES256 decision only. The sixth retires a delivery whose relay host was seen to end through the SECURITY DEFINER end_paired_delivery with bound values."
   },
   {
     "file": "packages/api/src/lib/member-activity.ts",
@@ -204,6 +234,12 @@
     "reason": "Under tenantTx, lock run and step FOR UPDATE for turn admission and BRA-232 tool completion. Both bind tenant, active company, run, step and attempt. The tool path pins agent and locks pipeline/company. A third query locks company OWNER memberships joined to same-tenant users FOR SHARE to revalidate the sole recipient."
   },
   {
+    "file": "packages/api/src/modules/governance/engine.ts",
+    "kind": "executeRaw",
+    "count": 1,
+    "reason": "ONY-05 refusal report under tenantTx: pg_advisory_xact_lock per run, so that refusals at one instant compare the earlier audit rows one after another and push once. Bound run id only. Prisma has no advisory locks."
+  },
+  {
     "file": "packages/api/src/modules/governance/tool-notice.ts",
     "kind": "queryRaw",
     "count": 1,
@@ -248,8 +284,8 @@
   {
     "file": "packages/api/src/modules/run/execution-grant.ts",
     "kind": "queryRaw",
-    "count": 1,
-    "reason": "Restricted tenant-bound pairing executor. Parameterized once-only execution grant consume (definer) rechecks the exact signed review, live assignment, connection and unsettled effect under lock before commit."
+    "count": 2,
+    "reason": "BIL-02: one SELECT reads the readable reviews of named grants (review_json is granted to the pairing role only), names the tenant and binds every value. Restricted tenant-bound pairing executor. Parameterized once-only execution grant consume (definer) rechecks the exact signed review, live assignment, connection and unsettled effect under lock before commit."
   },
   {
     "file": "packages/api/src/modules/run/effect-input.ts",
@@ -478,6 +514,18 @@
     "kind": "queryRaw",
     "count": 1,
     "reason": "Serialize pairing password verification and revocation with FOR UPDATE in a restricted authority transaction. Both tenant and user are bound in SQL after account resolution."
+  },
+  {
+    "file": "packages/api/src/lib/account-closure.ts",
+    "kind": "queryRaw",
+    "count": 2,
+    "reason": "LEGAL-A holdAccountOpen in the caller's tenantTx (app.tenant_id bound) only: the tenant row FOR KEY SHARE, then the person FOR SHARE, in the order a closing locks them, so an account cannot be closed between the check and the write. Bound tenant and user only."
+  },
+  {
+    "file": "packages/api/src/modules/user/account-closure.ts",
+    "kind": "queryRaw",
+    "count": 4,
+    "reason": "Row locks (`FOR UPDATE`) on the tenant and the person inside tenantTx, as DELETE /users/me takes them: closing, reopening, deletion and hand-over run one after another. Bound tenant and user only."
   },
   {
     "file": "packages/api/src/modules/user/owner-transfer.ts",

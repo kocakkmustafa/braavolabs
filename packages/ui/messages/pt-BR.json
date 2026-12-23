@@ -792,6 +792,30 @@
       "statusPending": "Pendente",
       "fixInEditor": "Corrigir no editor de pipelines"
     },
+    "computerScope": {
+      "title": "Ações no seu computador",
+      "note": "Informe os apps em que o agente de uma etapa pode pedir um clique, um texto, uma tecla ou uma rolagem no seu próprio computador. Isso não aprova nada: cada ação espera o seu sim no telefone.",
+      "reads": "O que você permite: esta etapa e seu agente como estão agora",
+      "agent": "Agente",
+      "model": "Modelo",
+      "tools": "Ferramentas",
+      "instructions": "Instruções",
+      "settings": "Todas as outras configurações",
+      "apps": "Apps (identificadores de pacote, separados por vírgulas)",
+      "window": "Somente a janela com exatamente este título (opcional)",
+      "computer": "Computador",
+      "choose": "Escolha um computador",
+      "gone": "Um computador que não está mais conectado",
+      "save": "Salvar",
+      "remove": "Remover",
+      "saved": "Salvo.",
+      "removed": "Removido. Esta etapa não pode mais pedir nada.",
+      "invalid": "Informe de 1 a 20 identificadores de pacote, por exemplo com.apple.Notes.",
+      "pick": "Escolha o computador que esta etapa pode usar.",
+      "stepChanged": "Parado: esta etapa, seu agente ou as configurações do agente mudaram desde que você permitiu. Leia a etapa e o agente e salve novamente para permitir.",
+      "changed": "Não foi salvo. Seus computadores ou as etapas mudaram. Recarregue a página e tente de novo.",
+      "failed": "Não foi salvo. Só um proprietário ou administrador com e-mail confirmado pode permitir isso."
+    },
     "pipelineDetail": {
       "loadFailed": "Falha ao carregar pipeline",
       "runFailed": "Falha ao iniciar execução",
@@ -1560,7 +1584,7 @@
         "saved": "Agente salvo.",
         "close": "Fechar",
         "tooShort": "A descrição do agente precisa ter pelo menos 10 caracteres: conte um pouco mais do que ele deve fazer.",
-        "maybeSaved": "Se a conexão caiu, o agente pode já ter sido salvo: confira a lista de agentes antes de tentar de novo."
+        "maybeSaved": "Não chegou uma resposta clara, então o agente pode já ter sido salvo. Confira primeiro a lista de agentes."
       }
     },
     "models": {
@@ -1810,7 +1834,7 @@
       "creating": "Criando…",
       "discard": "Descartar rascunho",
       "created": "foi criado.",
-      "maybeSaved": "Se a conexão caiu, o agente pode já estar salvo: confira a lista antes de tentar de novo.",
+      "maybeSaved": "Não chegou uma resposta clara, então o agente pode já ter sido salvo. Confira primeiro a lista de agentes.",
       "listTitle": "Agentes",
       "listError": "Não foi possível carregar a lista de agentes.",
       "empty": "Ainda não há agentes neste espaço de trabalho.",
@@ -2231,6 +2255,26 @@
       "invalidCredentials": "E-mail ou senha inválidos.",
       "rateLimited": "Muitas tentativas. Tente novamente mais tarde.",
       "unavailable": "O login está temporariamente indisponível. Tente novamente mais tarde."
+    },
+    "adultsOnly": "O Braavolabs é apenas para pessoas com 18 anos ou mais.",
+    "closed": {
+      "apple": "Sua conexão com Iniciar sessão com a Apple não foi removida automaticamente. Siga as instruções da Apple para deixar de usar Iniciar sessão com a Apple no Braavolabs. A exclusão da sua conta do Braavolabs já foi concluída. Assinaturas da loja devem ser canceladas separadamente.",
+      "appleLink": "Remover acesso da Apple",
+      "title": "Conta encerrada",
+      "body": "Esta conta foi encerrada porque o Braavolabs é apenas para pessoas com 18 anos ou mais. Você ainda pode baixar seus dados e excluir sua conta.",
+      "signInFirst": "Entre para baixar seus dados ou excluir sua conta.",
+      "download": "Baixar meus dados",
+      "downloading": "Preparando seus dados…",
+      "downloaded": "Seus dados foram baixados.",
+      "delete": "Excluir minha conta",
+      "deleteConfirm": "Excluir sua conta e seus dados para sempre? Isso não pode ser desfeito.",
+      "deleteYes": "Sim, excluir",
+      "cancel": "Cancelar",
+      "deleting": "Excluindo…",
+      "deleted": "Sua conta foi excluída.",
+      "failed": "Não funcionou. Tente novamente.",
+      "expired": "O tempo para esta etapa acabou. Entre novamente para continuar.",
+      "back": "Voltar para o login"
     }
   },
   "footer": {

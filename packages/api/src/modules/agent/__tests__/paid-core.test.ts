@@ -28,6 +28,8 @@ const toolCallCount = vi.hoisted(() => vi.fn());
 const txExec = vi.hoisted(() => vi.fn());
 const txQuery = vi.hoisted(() => vi.fn());
 const transaction = vi.hoisted(() => vi.fn());
+const stepFindFirst = vi.hoisted(() => vi.fn());
+const stepFindMany = vi.hoisted(() => vi.fn());
 const LIMITS = vi.hoisted(() => ({ paid_x: 3 }) as Record<string, number>);
 
 vi.mock("../../../lib/db", () => {
@@ -42,6 +44,7 @@ vi.mock("../../../lib/db", () => {
   return {
     prisma: {
       approval,
+      runStep: { findFirst: (...a: unknown[]) => stepFindFirst(...a), findMany: (...a: unknown[]) => stepFindMany(...a) },
       run: { findFirst: (...a: unknown[]) => runFindFirst(...a), updateMany: async () => ({ count: 1 }) },
       activityLog,
       toolCall: { create: (...a: unknown[]) => toolCallCreate(...a), count: (...a: unknown[]) => toolCallCount(...a) },
@@ -120,6 +123,8 @@ beforeEach(() => {
   activityLogCreate.mockImplementation(async (a: { data: { action: string } }) => { events.push(a.data.action); return { id: `row-${activityLogCreate.mock.calls.length}` }; });
   activityLogFindMany.mockResolvedValue([]);
   runFindFirst.mockResolvedValue({ status: "RUNNING" });
+  stepFindFirst.mockResolvedValue({ stepIndex: 0 });
+  stepFindMany.mockResolvedValue([{ id: "step-0" }, { id: "step-1" }]); // an earlier attempt of the same step, and its own row
   toolCallCreate.mockResolvedValue({ id: "tc-1" });
   toolCallCount.mockResolvedValue(0);
   txExec.mockResolvedValue(0);
@@ -369,6 +374,38 @@ describe("A6 · one PENDING card per (tenant, run, action digest) — paid branc
     await executeTool("paid_x", { q: "a" }, makeCtx());
     const w = approvalFindFirst.mock.calls.map((c) => c[0].where).find((x: { status?: string }) => x.status === "PENDING");
     expect(w).toMatchObject({ tenantId: TENANT, runId: "run-1", status: "PENDING", actionHash: hashOf({ q: "a" }) });
+  });
+  it("ONY-07: card, lock and grant belong to the step that asks (every row of it), all lookups tenant-scoped", async () => {
+    await executeTool("paid_x", { q: "a" }, makeCtx());
+    const named = [{ metadata: { path: ["paidAgentStep"], equals: "step-1" } }, { metadata: { path: ["paidAgentStep"], equals: "step-0" } }];
+    const pending = approvalFindFirst.mock.calls.map((c) => c[0].where).filter((w: { status?: string }) => w.status === "PENDING");
+    expect(pending).toHaveLength(2); // before the gates and again under the lock
+    for (const w of pending) expect(w.OR.slice(0, 2)).toEqual(named);
+    expect(approvalFindMany.mock.calls[0][0].where.OR.slice(0, 2)).toEqual(named);
+    expect(txExec.mock.calls.flat()).toContain(`${hashOf({ q: "a" })}:0`);
+    for (const m of [stepFindFirst, stepFindMany]) expect(m.mock.calls[0][0].where).toMatchObject({ runId: "run-1", run: { pipeline: { company: { tenantId: TENANT } } } });
+  });
+  it("ONY-07: a step that cannot be read: not run, no card, the call can be made again", async () => {
+    stepFindFirst.mockResolvedValue(null);
+    const r = await executeTool("paid_x", { q: "a" }, makeCtx());
+    expect(r).toMatchObject({ status: "FAILED", paidRefused: true });
+    expect(r.paidRefusedPermanent).toBeUndefined();
+    expect(approvalCreate).not.toHaveBeenCalled();
+    expect(handler).not.toHaveBeenCalled();
+  });
+  it("ONY-07: a run that waits opens a card only for a twin of an open card, and never runs", async () => {
+    runFindFirst.mockResolvedValue({ status: "WAITING_APPROVAL" });
+    const alone = await executeTool("paid_x", { q: "a" }, makeCtx());
+    expect(alone).toMatchObject({ status: "FAILED", paidRefused: true });
+    expect(approvalCreate).not.toHaveBeenCalled();
+    // the same action is pending for another step: found only without the step filter
+    approvalFindFirst.mockImplementation(async (a: { where: { status?: string; OR?: unknown } }) => (a.where.status === "PENDING" && !a.where.OR ? { id: "card-twin" } : null));
+    const twin = await executeTool("paid_x", { q: "a" }, makeCtx());
+    expect(twin).toMatchObject({ status: "PENDING_APPROVAL", approvalId: "card-1" });
+    // a paused run has no such exception
+    runFindFirst.mockResolvedValue({ status: "PAUSED" });
+    expect(await executeTool("paid_x", { q: "a" }, makeCtx())).toMatchObject({ status: "FAILED", paidRefused: true });
+    expect(handler).not.toHaveBeenCalled();
   });
   it("a DIFFERENT input never lands on the same card (the digest covers the whole input)", async () => {
     approvalFindFirst.mockImplementation(async (a: { where: { actionHash?: string; status?: string } }) => (a.where.status === "PENDING" && a.where.actionHash === hashOf({ q: "a" }) ? { id: "card-a" } : null));

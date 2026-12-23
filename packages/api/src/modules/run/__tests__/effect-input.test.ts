@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { canonicalAction, computeActionHash } from "../../approval/exact-action";
 import vectors from "./fixtures/dispatch-proof.v2.json";
 
@@ -10,7 +10,8 @@ vi.mock("../execution-assignment", () => ({
 }));
 vi.mock("../../../lib/paired-outbox", () => ({ issuePairedGrant: vi.fn() }));
 const { computerAction } = await import("../../agent/computer-step");
-const { effectInputRefused, effectInputSchema, effectReviewed, effectReviewedIn } = await import("../effect-input");
+const { effectInputRefused, effectInputSchema, effectReviewed, effectReviewedIn, grantShows } = await import("../effect-input");
+const { inputReview, readableTextBytes } = await import("../effect-review");
 const { canonical, dispatchStatement, dispatchVersion, stepDigest, verifyStatement } = await import("../executor-contract");
 
 type Work = (typeof vectors)["accepted"][number]["work"];
@@ -41,7 +42,7 @@ describe("dispatch proof v2 vectors", () => {
   });
 
   it("refuses every bad work, the old form included", async () => {
-    expect(vectors.refused).toHaveLength(27);
+    expect(vectors.refused).toHaveLength(29);
     for (const { name, work } of vectors.refused) expect(await executes(work), name).toBe(false);
   });
 });
@@ -70,6 +71,7 @@ const tx = { $queryRaw: asked, pairedApproval: { findFirst: spent } } as never;
 const transaction = ((work: (tx: never) => unknown) => work(tx)) as never;
 const reviewed = (input: unknown, computer = computerId) => effectReviewed(transaction, actor, computer, effectId, input);
 
+afterEach(() => vi.unstubAllEnvs());
 beforeEach(() => {
   asked.mockReset().mockResolvedValue([row()]);
   effects.mockReset().mockResolvedValue([{ id: effectId, assignmentId: "a1" }]);
@@ -81,25 +83,84 @@ describe("supervised effect input v2", () => {
     expect(effectInputRefused(step())).toBe(false);
     for (const other of [null, undefined, "x", 3, [], {}, { path: "notes.md" }, { kind: "shell" }, { task: "t", v: 1 }])
       expect(effectInputRefused(other)).toBe(false);
-    const typed = { op: "type", x: null, y: null, value: "hi", pngSha256: null };
-    const scrolled = { op: "scroll", value: "0,-120", pngSha256: null };
-    // Their form is part of the contract, but no phone can show them yet: a yes would cover a text nobody read.
+    const typed = { op: "type", x: null, y: null, value: "hi", pngSha256: null, approvalId: null, actionHash: null };
+    const scrolled = { op: "scroll", value: "0,-120", pngSha256: null, approvalId: null, actionHash: null };
+    // Shown in the execution grant: without grants a yes would cover a text nobody read.
     for (const formed of [step(typed), step(scrolled), step({ ...scrolled, value: "5000,-5000" }), step({ ...typed, value: "hi \ud83d\ude00" }),
       ...["cmd+s", "return", "cmd+ctrl+alt+shift+f8", "cmd+-", "\\", "cmd+]"].map(value => step({ ...typed, op: "key", value }))]) {
       expect(effectInputSchema.safeParse(formed).success, JSON.stringify(formed)).toBe(true);
       expect(effectInputRefused(formed), JSON.stringify(formed)).toBe(true);
+      for (const flag of ["false", "1", "TRUE"]) {
+        vi.stubEnv("EXECUTION_GRANTS", flag);
+        expect(effectInputRefused(formed), flag).toBe(true);
+      }
+      vi.stubEnv("EXECUTION_GRANTS", "true");
+      expect(effectInputRefused(formed), JSON.stringify(formed)).toBe(false);
+      vi.unstubAllEnvs();
     }
+    vi.stubEnv("EXECUTION_GRANTS", "true");
+    // Longer than one person can be shown: refused before the phone is asked, never cut.
+    expect(effectInputRefused(step({ ...typed, value: "a".repeat(readableTextBytes - 2) }))).toBe(false);
+    expect(effectInputRefused(step({ ...typed, value: "a".repeat(readableTextBytes - 1) }))).toBe(true);
+    expect(effectInputRefused(step({ ...typed, value: "\u0001".repeat(readableTextBytes / 6 + 1) }))).toBe(true);
     const { v: _v, ...unversioned } = step();
     const { pngSha256: _p, ...unpictured } = step();
     for (const bad of [unversioned, unpictured, step({ v: 1 }), step({ v: "2" }), step({ v: 3 }), step({ pngSha256: null }),
       step({ pngSha256: "C".repeat(64) }), step({ pngSha256: "c".repeat(63) }), step({ x: null }), step({ y: null }), step({ x: -1 }),
       step({ x: 1.5 }), step({ value: null }), step({ value: "0" }), step({ value: "07" }), step({ op: "drag" }), step({ app: "" }),
-      step({ approvalId: "" }), step({ actionHash: "a".repeat(64) }), step({ selector: "x" }), step({ ...typed, pngSha256: "c".repeat(64) }),
+      step({ approvalId: "" }), step({ approvalId: null }), step({ actionHash: null }), step({ ...typed, approvalId: "p16_1" }), step({ ...scrolled, actionHash: "v1:" + "a".repeat(64) }), step({ actionHash: "a".repeat(64) }), step({ selector: "x" }), step({ ...typed, pngSha256: "c".repeat(64) }),
       step({ ...typed, value: null }), step({ ...typed, value: "" }), step({ ...typed, value: "hi \ud83d" }), step({ approvalId: "\udc00" }), step({ ...typed, x: 1, y: 2 }), step({ ...scrolled, x: null }), step({ ...scrolled, y: null }),
       ...["down", "3", "1,2,3", "1.5,0", "01,0", "-0,1", " 1,0", "5001,0", "0,-5001", "10000,0", "1,0\n"].map(value => step({ ...scrolled, value })),
       ...["s+cmd", "shift+cmd+s", "Cmd+s", "cmd+", "cmd", "cmd+a+b", "ab", "cmd+space", "cmd+alt+escape", "cmd+alt+shift+q", "cmd+s\n"]
         .map(value => step({ ...typed, op: "key", value }))])
       expect([effectInputSchema.safeParse(bad).success, effectInputRefused(bad)], JSON.stringify(bad)).toEqual([false, true]);
+  });
+});
+
+describe("readable review in the grant", () => {
+  const target = { appName: "Notes", windowId: 7, windowTitle: "Shopping", field: { role: "text field", label: "Body" } };
+  const form = { approvalId: null, actionHash: null, pngSha256: null };
+  const typed = step({ ...form, op: "type", x: null, y: null, value: "rm -rf x\n\u200b" });
+  const pressed = step({ ...form, op: "key", x: null, y: null, value: "cmd+s" });
+  const scrolled = step({ ...form, op: "scroll", value: "0,-120" });
+  const review = (s: unknown, t: typeof target | object = target) => inputReview(effectInputSchema.parse(s), t as never);
+  beforeEach(() => vi.stubEnv("EXECUTION_GRANTS", "true"));
+
+  it("shows the app, the exact text and where it goes, and needs all of them", () => {
+    expect(review(typed)).toEqual({ kind: "computer.input.v1", app: "com.apple.Notes", op: "type", value: "rm -rf x\n\u200b", x: null, y: null, target });
+    expect(review(scrolled, { ...target, field: null })).toMatchObject({ op: "scroll", value: "0,-120", x: 3, y: 4 });
+    expect(review(pressed, { ...target, field: null })).not.toBeNull(); // the screen says that the field has no name
+    expect(review(typed, { ...target, field: null })).toBeNull();
+    expect(review(scrolled)).toBeNull();
+    expect(review(step())).toBeNull(); // a click has its picture
+    expect(review({ ...typed, value: "a".repeat(8_000) }, { ...target, windowTitle: "\u0001".repeat(500), field: { role: "r", label: "\u0001".repeat(500) } })).toBe("too_long");
+  });
+
+  it("lets a grant serve only the step it shows", () => {
+    for (const s of [typed, pressed]) expect(grantShows(s, review(s))).toBe(true);
+    expect(grantShows(scrolled, review(scrolled, { ...target, field: null }))).toBe(true);
+    const shown = review(typed)!;
+    for (const over of [{ value: "rm -rf x\n" }, { value: "rm -rf x\r\n\u200b" }, { app: "com.apple.Mail" }])
+      expect(grantShows({ ...typed, ...over }, shown), JSON.stringify(over)).toBe(false);
+    for (const [name, other] of Object.entries({ missing: undefined, "null": null, text: "x", "other kind": { ...shown, kind: "computer.input.v2" },
+      "a part too many": { ...shown, note: "x" }, "no target": { ...shown, target: undefined }, "other operation": review(pressed),
+      "no field": { ...shown, target: { ...target, field: null } } })) expect(grantShows(typed, other), name).toBe(false);
+    vi.stubEnv("EXECUTION_GRANTS", "false");
+    expect(grantShows(typed, shown)).toBe(false);
+  });
+
+  it("takes no such review for a click, another step or an unknown operation", () => {
+    const shown = review(typed);
+    expect([grantShows(step(), undefined), grantShows(step(), shown)]).toEqual([true, false]);
+    expect([grantShows({ path: "notes.md" }, undefined), grantShows({ path: "notes.md" }, shown)]).toEqual([true, false]);
+    for (const review of [undefined, shown]) expect(grantShows({ ...typed, op: "drag" }, review)).toBe(false);
+  });
+
+  it("asks no click approval for them", async () => {
+    asked.mockClear();
+    expect(await reviewed(typed)).toBe(true);
+    expect(asked).not.toHaveBeenCalled();
+    expect(await reviewed({ ...typed, op: "drag" })).toBe(false);
   });
 });
 
@@ -134,12 +195,16 @@ describe("click review", () => {
     expect(await reviewed(step({ actionHash: loose.actionHash }))).toBe(false);
   });
 
-  it("never passes a text, keys or a scroll: the phone cannot show them", async () => {
+  it("passes no text, keys or scroll that names a click approval, and none without grants", async () => {
     for (const input of [step({ op: "type", x: null, y: null, value: "a shell command\n", pngSha256: null }),
       step({ op: "key", x: null, y: null, value: "cmd+s", pngSha256: null }), step({ op: "scroll", value: "0,-120", pngSha256: null })]) {
       expect(await reviewed(input), JSON.stringify(input)).toBe(false);
       for (const hold of [false, true])
         expect(await effectReviewedIn(tx, actor, computerId, effectId, input, hold), JSON.stringify(input)).toBe(false);
+      expect(await reviewed({ ...input, approvalId: null, actionHash: null }), JSON.stringify(input)).toBe(false);
+      vi.stubEnv("EXECUTION_GRANTS", "true");
+      expect(await reviewed(input), JSON.stringify(input)).toBe(false);
+      vi.unstubAllEnvs();
     }
     expect(asked).not.toHaveBeenCalled();
   });

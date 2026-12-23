@@ -37,6 +37,7 @@ vi.mock("../../../lib/db", () => {
         updateMany: (...a: unknown[]) => approvalUpdateMany(...a),
         findFirst: (...a: unknown[]) => approvalFindFirst(...a),
       },
+      runStep: { findFirst: async () => ({ stepIndex: 0 }), findMany: async () => [{ id: "step-1" }] }, // ONY-07: a card belongs to its step
       run: { findFirst: (...a: unknown[]) => runFindFirst(...a), updateMany: async () => ({ count: 1 }) },
       activityLog,
       toolCall: { create: (...a: unknown[]) => toolCallCreate(...a), count: (...a: unknown[]) => toolCallCount(...a) },

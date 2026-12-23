@@ -1,10 +1,13 @@
 import { readWorkSession } from "../../lib/work-session";
 import type { Actor, AttemptBinding } from "./executor-contract";
 import {
-  dispatchEffect, executorContractEnabled, readDispatch, readSettlement, stepPrior,
+  dispatchEffect, executorContractEnabled, readDispatch, readSettlement, runStopped,
+  stepPrior,
 } from "./executor-dispatch";
 import { scoped } from "./execution-assignment";
 import { executionGrantsRequired, resultBound } from "./execution-gate";
+import { isProposal, liveProposal } from "./proposal-run";
+import { lookSchema } from "./look-input";
 import { effectInputRefused, effectInputSchema } from "./effect-input";
 
 // BRA-428 G21 worker side. A pipeline step whose definition says
@@ -84,8 +87,11 @@ async function attempt<T>(f: () => Promise<T>): Promise<T | undefined> {
   try { return await f(); } catch { return undefined; }
 }
 
-export async function runStepOnComputer(t: Target, opts = waits(), wait: (ms: number) => Promise<void> = sleep):
-Promise<ComputerOutcome> {
+// `stopped` throws once a global Stop or an agent lock covers the run (ONY-05).
+// It is asked only while nothing is dispatched: what a computer already holds
+// is waited for and recorded.
+export async function runStepOnComputer(t: Target, opts = waits(), wait: (ms: number) => Promise<void> = sleep,
+  stopped?: () => Promise<void>): Promise<ComputerOutcome> {
   if (!executorContractEnabled()) return { status: "disabled" };
   const claimBy = Date.now() + opts.claimMs;
   let effect: { effectId: string; effectHash: string; computerId: string } | null = null;
@@ -96,6 +102,7 @@ Promise<ComputerOutcome> {
     if (own === "lost") return { status: "lost" };
     if (own === "interrupted") return { status: first ? "not_running" : "interrupted" };
     first = false;
+    await stopped?.();
     if (own && await attempt(() => inputRefused(t))) return { status: "invalid" };
     const prior = own ? await attempt(() => stepPrior(t, t.runId, t.stepId)) : undefined;
     // An earlier attempt of this step already succeeded (perhaps late): adopt
@@ -151,6 +158,8 @@ Promise<ComputerOutcome> {
 // effect the app and the operation, never the text or the point. It is not
 // signed and binds nothing.
 export type Offer = Omit<AttemptBinding, "tenantId" | "userId"> & {
+  // op "look": an agent asked for a click, and the computer takes its picture first (POST .../click); no effect
+  // follows that step. A desktop from before it shows it as a step it cannot carry out.
   about: { task: string; step: string; effect: { app: string; op: string } | null } };
 export async function computerOffers(actor: Actor, runId?: string): Promise<Offer[]> {
   if (!executorContractEnabled()) return [];
@@ -162,18 +171,20 @@ export async function computerOffers(actor: Actor, runId?: string): Promise<Offe
   orderBy: { createdAt: "desc" }, take: 20 }));
   const out: Offer[] = [];
   for (const run of runs) {
+    if (run.steps.length && await runStopped(actor.tenantId, run.id)) continue;
     const defs = Array.isArray(run.pipeline?.steps)
       ? (run.pipeline.steps as { name?: string; order?: number; config?: Record<string, unknown> }[])
         .map((s, idx) => ({ ...s, order: s?.order ?? idx })).sort((x, y) => x.order - y.order)
       : [];
     for (const step of run.steps) {
       // Same order the runner executes in; the stored step name must match too.
+      // BIL-02: an action an agent asked for is written by the server, not in the pipeline.
       const def = defs[step.stepIndex];
-      if (!step.startedAt || !isComputerStep(def) || def.name !== step.name ||
-          defs.filter(d => d.name === step.name).length !== 1) continue;
+      if (!step.startedAt || (!isProposal(run.id) && (!isComputerStep(def) || def.name !== step.name ||
+          defs.filter(d => d.name === step.name).length !== 1))) continue;
       const binding = await scoped(actor.tenantId, async tx => {
         const session = await readWorkSession(tx, actor, run.id);
-        if (!session || session.closed) return null;
+        if (!session || session.closed || !await liveProposal(tx, actor, run.id)) return null;
         const taken = await tx.executionAssignment.findFirst({ where: { tenantId: actor.tenantId, stepId: step.id,
           attempt: step.startedAt! }, select: { id: true } }) ?? await tx.executionEffect.findFirst({ where: {
           tenantId: actor.tenantId, settledAt: null, assignment: { tenantId: actor.tenantId, runId: run.id,
@@ -184,8 +195,9 @@ export async function computerOffers(actor: Actor, runId?: string): Promise<Offe
       });
       if (!binding) continue;
       const effect = effectInputSchema.safeParse(step.input);
+      const look = isProposal(run.id) ? lookSchema.safeParse(step.input) : null;
       out.push({ ...binding, about: { task: run.pipeline?.name ?? "", step: step.name,
-        effect: effect.success ? { app: effect.data.app, op: effect.data.op } : null } });
+        effect: effect.success ? { app: effect.data.app, op: effect.data.op } : look?.success ? { app: look.data.app, op: "look" } : null } });
     }
   }
   return out;

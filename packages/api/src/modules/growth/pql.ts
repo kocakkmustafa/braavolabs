@@ -25,6 +25,7 @@
 
 import { prisma } from "../../lib/db";
 import { logger } from "../../lib/logger";
+import { proposalPrefix } from "../run/anchor-run";
 
 export interface PQLSignal {
   key: string;
@@ -59,7 +60,8 @@ export async function calculatePQLScore(tenantId: string): Promise<PQLScore> {
 
   // 2. 2+ successful runs
   const successfulRuns = await prisma.run.count({
-    where: { pipeline: { company: { tenantId } }, status: "COMPLETED" },
+    // One action on a computer (BIL-02) is no run of a pipeline.
+    where: { pipeline: { company: { tenantId } }, status: "COMPLETED", NOT: { id: { startsWith: proposalPrefix } } },
   });
   signals.push({
     key: "successful_runs",

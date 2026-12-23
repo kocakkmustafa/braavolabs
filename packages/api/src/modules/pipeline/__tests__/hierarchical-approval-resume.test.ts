@@ -185,7 +185,7 @@ const attempt = (
   return processHierarchicalRun({
     runId: "run-1", tenantId: T, jobId: "synthetic-job", ...delivery,
     pipeline: { id: "p", companyId: "co-1", managerAgentId: "mgr-1", maxDelegationDepth: 3, steps: [] } as never,
-    input: "go",
+    input: "go", origin: { trigger: "manual", ownerUserId: "u1", idempotencyKey: null },
   });
 };
 const managerRows = () => steps.filter((s) => s.name === "manager:dispatch");
