@@ -4,7 +4,7 @@ import { authMiddleware } from "../../middleware/auth";
 import { rateLimit } from "../../middleware/rateLimit";
 import { uuidSchema, type Actor } from "./executor-contract";
 import {
-  abandonEffect, claimAssignment, enrollExecutor, executorContractEnabled, readSettlement,
+  abandonEffect, claimAssignment, enrollExecutor, executorContractEnabled, readOpenEffects, readSettlement,
   reportAssignment, revokeExecutor, settleEffect,
 } from "./executor-dispatch";
 import { releaseAssignedWork } from "./execution-gate";
@@ -118,6 +118,14 @@ export function executorRouter() {
     if (!q.success) return refused(res);
     const out = await readStalls(actorOf(req), q.data.computerId);
     return out ? res.json(out) : refused(res);
+  }));
+
+  // EK2-04: the owner's unsettled effects of one run, to release one by its id and hash (abandon below).
+  r.get("/effects", wrap(async (req, res) => {
+    const q = z.strictObject({ runId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/) }).safeParse(req.query);
+    // null is a database conflict, not "nothing open": the caller asks again.
+    const effects = q.success ? await readOpenEffects(actorOf(req), q.data.runId) : null;
+    return effects ? res.json({ effects }) : refused(res);
   }));
 
   r.get("/effects/:effectId", wrap(async (req, res) => {

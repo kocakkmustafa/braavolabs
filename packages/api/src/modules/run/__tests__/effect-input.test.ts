@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { canonicalAction, computeActionHash } from "../../approval/exact-action";
@@ -173,7 +174,8 @@ describe("remote command", () => {
   beforeEach(() => vi.stubEnv("EXECUTION_GRANTS", "true"));
 
   it("takes the exact form only", () => {
-    for (const good of [ssh, docker, { ...docker, command: "docker run web ls" }, { ...ssh, target: "-p 2222 deploy@build.example", command: "ssh  -p 2222 deploy@build.example uptime" }])
+    for (const good of [ssh, docker, { ...docker, command: "docker run web ls", operations: ["docker run web ls"] },
+      { ...ssh, target: "-p 2222 deploy@build.example", command: "ssh  -p 2222 deploy@build.example uptime -p" }])
       expect(effectInputRefused(good), JSON.stringify(good)).toBe(false);
     for (const over of [{ remote: "podman" }, { target: "" }, { target: "root@build.example" }, { target: "a".repeat(301) }, { operations: [] }, { operations: "uptime" },
       { operations: Array(21).fill("x") }, { command: "" }, { command: "uptime" }, { command: "ssh deploy@build.example" }, { command: "ssh deploy@build.example2 id" },
@@ -183,6 +185,21 @@ describe("remote command", () => {
       { target: "deploy@build.example\u200b" }, { operations: ["uptime\u0000"] }]) expect(effectInputRefused({ ...ssh, ...over }), JSON.stringify(over)).toBe(true);
     expect(effectInputRefused({ ...docker, command: "docker rm web -f" })).toBe(true);
     expect(effectInputRefused({ ...docker, remote: "ssh" })).toBe(true);
+  });
+
+  // The CLI's gate runs the same file: what one side refuses, the other never asks a person for.
+  it("takes and refuses the same commands as the computer's own check", () => {
+    const examples = JSON.parse(readFileSync(new URL("./fixtures/remote-command.v1.json", import.meta.url), "utf8")) as { accepted: object[]; refused: Record<string, object> };
+    expect(examples.accepted.length).toBeGreaterThan(5);
+    for (const good of examples.accepted) expect(effectInputRefused(good), JSON.stringify(good)).toBe(false);
+    for (const [name, bad] of Object.entries(examples.refused)) expect(effectInputRefused(bad), name).toBe(true);
+  });
+
+  it("refuses the text of a remote command, as a model's step hands it on, and leaves other texts alone", async () => {
+    expect(effectInputRefused(JSON.stringify(ssh))).toBe(true);
+    expect(grantShows(JSON.stringify(ssh), undefined)).toBe(false);
+    expect(await reviewed(JSON.stringify(ssh))).toBe(false);
+    for (const text of ["", "uptime", "{", "about computer.remote-exec", JSON.stringify({ note: "computer.remote-exec" })]) expect(effectInputRefused(text), text).toBe(false);
   });
 
   it("is refused while no grant can show it", async () => {

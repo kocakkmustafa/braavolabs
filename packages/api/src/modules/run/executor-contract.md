@@ -68,6 +68,7 @@ per minute per user, shared by all of that user's computers.
 | `GET /assignments/:id/effect?computerId=&keyId=&connectionId=&issuedAtMs=&signature=` (`EXECUTION_GRANTS` on, MOB-04 b, c) | the signed `fetch` statement as query values (`issuedAtMs` a decimal string without leading zeros), exactly these five and no other parameter (anything else answers `204`) | As above, but only with a fresh `fetch` signature by the enrolled key of `computerId` for the `connectionId` the claim signed and this assignment; a bare, forged, stale or other connection's request gets `204` and consumes nothing. The reply stays `204` until the owner's phone-approved execution grant for this effect is consumed once for this computer and connection; the work then carries `grant:{approvalId, startBy, startWithinMs}`. A query without a valid lowercase `computerId` is 409 |
 | `POST /assignments/:id/grant` (MOB-04 c) | header `X-Braavo-Pairing-Handle` of the owner pairing session (side `owner`); body exactly `{relaySessionId, surface:"desktop"\|"cli", requestId, deviceId, keyId, challengeHash}`, and for a supervised `type`, `key` or `scroll` also `target:{appName, windowId, windowTitle, field:{role, label}\|null}` (`execution-grant.md`, "Readable review") | `201 {approvalId, effectId, phone:{deviceId, keyId}, review?}`: the run.executor.effect.v1 grant for this assignment's dispatched unknown effect was sent to the owner session's one verified phone. The handle is read only over HTTPS, with no query string in the URL and exactly one `Authorization: Bearer` header (`device-pairing/handle.ts`); otherwise the answer is a plain 409. The grant's approval anchor run is never executable (no resume, retry or redelivery). 404 while the executor contract is off and 401 without the access token, as every route; 409 for the execution grant flags off, no pairing executor, a missing or phone-side handle, a phone that does not match, zero or two phones, no dispatched unknown effect, a live grant already sent for this assignment, a used `requestId`, an inactive relay host or any other refusal. A supervised text, key or scroll without `target`: `409 {error:"update_required", message}`; from `surface:"cli"`: `409 {error:"desktop_required", message}` |
 | `POST /settlements` | signed `settle` body | `200` settlement readback |
+| `GET /effects?runId=` | none | `200 {effects:[readback]}`: the owner's unsettled effects of that run (EK2-04) |
 | `GET /effects/:effectId` | none | `200` readback, `404` |
 | `POST /effects/:effectId/abandon` | `{effectHash}` | `200 {status:"abandoned", ...}` |
 | `GET /stalls[?computerId=]` | none | `200 {observedAt, pollMs, truncated, stalls:[...]}`; the owner's stuck computer turns, 404 unless `COMPUTER_STALL_EVENTS` (BIL-01 p, `docs/computer-stall-events.md`) |
@@ -116,7 +117,11 @@ never a failure report and never permission to retry the same effect.
    computer; sign the exact offer values. One computer per attempt, never
    reassigned; a lost race is a 409.
 4. Report sequence 1 at once, then heartbeat. Stop heartbeating (or send
-   `end`) only after settling.
+   `end`) only after settling, or when this computer will never start the
+   effect (refused, no approval in time, stopped by its user). In that case it
+   sends `end`, reads the effect from `GET /effects?runId=` and abandons it as
+   its owner, so the step ends at once instead of blocking its run. Never after
+   the effect may have started.
 5. Poll the effect. Execute only the received `step` snapshot, at most once
    per `effectId` (persist the settled ids locally). Do not recompute
    `effectHash`; treat it as an opaque id to sign. With `EXECUTION_GRANTS`
@@ -262,16 +267,24 @@ One ssh or docker command that the owner's own computer runs. Exactly these keys
 | Field | Rule |
 |---|---|
 | `remote` | `ssh` or `docker` |
-| `target` | 1 to 300 characters. ssh: the accepted flags and `[user@]host`. docker: the container of an `exec`, the image of a `run` |
-| `operations` | 1 to 20 texts of 1 to 4000 characters: what is asked for, as the executor's own command check compares it with `command` |
-| `command` | 1 to 4000 characters, the whole command. It starts with `ssh <target> `, `docker exec <target> ` or `docker run <target> ` (runs of spaces count as one) |
+| `target` | 1 to 300 characters. ssh: the accepted flags (`-T -q -4 -6 -p <port> -l <user>`) and `[user@]host`. docker: the container of an `exec`, the image of a `run`. Exactly as the command names it |
+| `operations` | 1 to 20 texts of 1 to 4000 characters: what is asked for, as the executor's own command check compares it with `command`: one of them is the remote command (ssh) or the whole command (docker), without quotes |
+| `command` | 1 to 4000 characters, the whole command. `ssh <target> <command>`, `docker exec <target> <command>` or `docker run <target> <command>` |
+
+The words of a command are bare (`A-Z a-z 0-9 _ @ % + = : , . / -`) or plainly quoted
+(`'...'`, or `"..."` without `$`, a backtick or a backslash). No comment, operator, redirect,
+wildcard or substitution. docker: no word holds a space. ssh: the server's shell reads the
+words again without these quotes, so `ssh host rm "/a b"` would remove `/a` and `b`; a quote
+with a meaning may only enclose the whole remote command (`ssh host 'ls *.log'`), and then
+the phone shows exactly what that shell gets. The examples both repositories test are in
+`__tests__/fixtures/remote-command.v1.json`.
 
 Every text is printable ASCII (space to `~`): nothing hidden, reversed or line-ending
 can make a phone show another command than the one that runs. In any other form,
 and while `EXECUTION_GRANTS` is off, the worker fails the step at once and
 `dispatchEffect` creates no effect (`remote-input.ts`). A step gets this input as the
-input of its run (first step) or as the output of the step before it; its
-configuration has `executionHost: "computer"`.
+input of its run (first step) or as the output of the step before it, when that output is
+this object: the text of one, as a model writes it, is refused; its configuration has `executionHost: "computer"`.
 
 The phone reads the command in the execution grant (`execution-grant.md`,
 "Readable review of a command"). The computer checks the command again by its own,

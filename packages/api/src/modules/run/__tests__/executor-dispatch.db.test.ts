@@ -231,6 +231,10 @@ describe.skipIf(!hasTestDb)("executor contract", () => {
       // once the computer can no longer report it (revoked here). Recorded
       // once; a late settlement loses; readback is "abandoned", never success.
       const abandon = { effectHash: effect2.effectHash };
+      // EK2-04: the owner finds the effect to release by its run; nobody else does, and a settled one is not open.
+      expect((await x.readOpenEffects(actor, binding.runId))!.map(e => [e.status, e.effectId, e.effectHash])).toEqual([["unknown", effect2.effectId, effect2.effectHash]]);
+      expect(await x.readOpenEffects(stranger, binding.runId)).toEqual([]);
+      expect(await x.readOpenEffects(actor, "another-run")).toEqual([]);
       expect(await x.abandonEffect(stranger, effect2.effectId, abandon)).toBeNull();
       expect(await x.abandonEffect(actor, effect2.effectId, { effectHash: "c".repeat(64) })).toBeNull();
       expect(await x.abandonEffect(actor, effect2.effectId, { ...abandon, extra: 1 })).toBeNull();
@@ -238,6 +242,7 @@ describe.skipIf(!hasTestDb)("executor contract", () => {
       expect(gaveUp).toMatchObject({ status: "abandoned", effectId: effect2.effectId, effectHash: effect2.effectHash });
       expect(gaveUp).not.toHaveProperty("outcome");
       expect(await x.abandonEffect(actor, effect2.effectId, abandon)).toBeNull();
+      expect(await x.readOpenEffects(actor, binding.runId)).toEqual([]);
       expect(await x.readSettlement(actor, effect2.effectId)).toEqual(gaveUp);
       // Positive control: the step can be dispatched again on a live computer.
       const third = (await x.claimAssignment(actor, after, await claimBody(b, cb, after)))!;
