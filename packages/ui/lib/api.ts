@@ -5,6 +5,7 @@ import { parseApprovalDecision } from "./approvalDecision";
 import { parseCompanySummary } from "./company-summary/parse";
 import { parsePlanResponse, parseStartResponse, planRequestBody } from "./planCardParse";
 import { requestDeadline } from "./request-deadline";
+import { draftKey } from "./one-time-key";
 import { defaultLocale, localeFromCookieHeader } from "../i18n/locales";
 import {
   captureAuthSession, isAuthSessionCurrent, refreshAuthSession,
@@ -706,8 +707,9 @@ export const api = {
   // call composeAgentConfirm only from the button under the shown draft, never right after composeAgentDraft.
   composeAgentDraft: (token: string, companyId: string, description: string) =>
     apiFetch<unknown>(`/companies/${companyId}/agents/compose/draft`, { method: "POST", body: JSON.stringify({ description }), token }),
-  composeAgentConfirm: (token: string, companyId: string, draft: unknown) =>
-    apiFetch<unknown>(`/companies/${companyId}/agents/compose/confirm`, { method: "POST", body: JSON.stringify({ confirmed: true, draft }), token }),
+  // The key belongs to this one draft: whoever repeats the request (also the browser by itself) gets the same agent back.
+  composeAgentConfirm: (token: string, companyId: string, draft: object) =>
+    apiFetch<unknown>(`/companies/${companyId}/agents/compose/confirm`, { method: "POST", body: JSON.stringify({ confirmed: true, draft, idempotencyKey: draftKey(draft) }), token }),
 
   // Pipeline CRUD
   getPipeline: (token: string, id: string) =>

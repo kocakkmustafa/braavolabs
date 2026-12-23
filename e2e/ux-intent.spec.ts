@@ -223,7 +223,7 @@ for (const { vp, size, scheme } of COMBOS) {
       await expect(done).toContainText("Satış ajanı");
       await expect(page.getByTestId("intent-agent-dropped")).toContainText("Çıkarılan araç (1): slack.post");
       const compose = calls.filter((c) => c.path.includes("/agents/compose"));
-      expect(compose.slice(1)).toEqual([{ method: "POST", path: "/companies/c1/agents/compose/confirm", body: { confirmed: true, draft: AGENT_DRAFT } }]);
+      expect(compose.slice(1)).toEqual([{ method: "POST", path: "/companies/c1/agents/compose/confirm", body: { confirmed: true, draft: AGENT_DRAFT, idempotencyKey: expect.stringMatching(/^.{8,128}$/) } }]);
       await shot("06-ajan-sonuc");
     });
   });

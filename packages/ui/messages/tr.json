@@ -1560,7 +1560,7 @@
         "saved": "Ajan kaydedildi.",
         "close": "Kapat",
         "tooShort": "Ajan tarifi en az 10 karakter olmalı: ne yapacağını biraz daha anlat.",
-        "maybeSaved": "Bağlantı koptuysa ajan zaten kaydedilmiş olabilir: yeniden denemeden önce ajan listesine bak."
+        "maybeSaved": "Net bir yanıt gelmedi, ajan zaten kaydedilmiş olabilir. Önce ajan listesine bak."
       }
     },
     "models": {
@@ -1810,7 +1810,7 @@
       "creating": "Oluşturuluyor…",
       "discard": "Taslaktan vazgeç",
       "created": "oluşturuldu.",
-      "maybeSaved": "Bağlantı koptuysa ajan zaten kaydedilmiş olabilir: yeniden denemeden önce listeye bak.",
+      "maybeSaved": "Net bir yanıt gelmedi, ajan zaten kaydedilmiş olabilir. Önce ajan listesine bak.",
       "listTitle": "Ajanlar",
       "listError": "Ajan listesi yüklenemedi.",
       "empty": "Bu çalışma alanında henüz ajan yok.",

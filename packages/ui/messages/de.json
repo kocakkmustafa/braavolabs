@@ -1560,7 +1560,7 @@
         "saved": "Agent gespeichert.",
         "close": "Schließen",
         "tooShort": "Die Agentenbeschreibung braucht mindestens 10 Zeichen: sag etwas mehr dazu, was er tun soll.",
-        "maybeSaved": "Wenn die Verbindung abbrach, ist der Agent eventuell schon gespeichert: prüfe die Agentenliste, bevor du es erneut versuchst."
+        "maybeSaved": "Es kam keine eindeutige Antwort, der Agent ist eventuell schon gespeichert. Prüfe zuerst die Agentenliste."
       }
     },
     "models": {
@@ -1810,7 +1810,7 @@
       "creating": "Wird erstellt…",
       "discard": "Entwurf verwerfen",
       "created": "wurde erstellt.",
-      "maybeSaved": "Falls die Verbindung abbrach, ist der Agent evtl. schon gespeichert: prüfe die Liste vor einem neuen Versuch.",
+      "maybeSaved": "Es kam keine eindeutige Antwort, der Agent ist eventuell schon gespeichert. Prüfe zuerst die Agentenliste.",
       "listTitle": "Agenten",
       "listError": "Die Agentenliste konnte nicht geladen werden.",
       "empty": "In diesem Arbeitsbereich gibt es noch keine Agenten.",
