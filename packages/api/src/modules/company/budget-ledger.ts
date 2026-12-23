@@ -64,11 +64,13 @@ const CHUNK = 5_000;
 
 /**
  * Runs that reached a step and have no cost. Not counted: a `pca_` run (an action on a person's computer
- * calls no model) and a run whose calls have holds, because those are in the spend already.
+ * calls no model), a run whose calls have holds, because those are in the spend already, and a run still in
+ * its first step: a run's cost is written after each step, so it is as late as that of any later step.
  */
 async function unpricedRuns(tx: Prisma.TransactionClient, tenantId: string, start: Date): Promise<{ companyId: string; agents: Set<string | null> }[]> {
   const runs = await tx.run.findMany({ take: RUN_READ_CAP + 1, orderBy: { id: "asc" },
-    where: { createdAt: { gte: start }, costUsd: null, pipeline: { company: { tenantId } }, steps: { some: {} }, NOT: { id: { startsWith: proposalPrefix } } },
+    where: { createdAt: { gte: start }, costUsd: null, pipeline: { company: { tenantId } }, steps: { some: {} }, 
+      NOT: [{ id: { startsWith: proposalPrefix } }, { status: "RUNNING", steps: { every: { status: "RUNNING" } } }] },
     select: { id: true, pipeline: { select: { companyId: true } }, steps: { distinct: ["agentId"], select: { agentId: true } } } });
   if (runs.length > RUN_READ_CAP) throw new Error("Too many runs without a cost");
   const held = new Set<string>();

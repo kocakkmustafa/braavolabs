@@ -77,6 +77,8 @@ describe.skipIf(!hasTestDb)("KOD-04 budget ledger", () => {
     const heldStep = await db.runStep.create({ data: { runId: held, agentId, stepIndex: 0, name: "s", reasoning: "r", status: "RUNNING", startedAt: claimAt } });
     await db.spendHold.create({ data: { tenantId: a.tenantId, callId: randomUUID(), binding: "b", companyId: a.companyId, projectId: a.pipelineId,
       agentId, runId: held, stepId: heldStep.id, claimAt, model: "m", keySource: "tenant", payer: "tenant", maximum: 100_000n, state: "open" } });
+    const firstStep = await seedRun(db, a, "RUNNING"); // its cost is written when the step ends
+    await db.runStep.create({ data: { runId: firstStep, agentId, stepIndex: 0, name: "s", reasoning: "r", status: "RUNNING" } });
     const secondPipeline = await db.pipeline.create({ data: { companyId: second.id, name: "p2" } });
     const secondAgent = await db.agent.create({ data: { companyId: second.id, name: "coder", role: "coder", systemPrompt: "" } });
     const elsewhere = await db.run.create({ data: { pipelineId: secondPipeline.id, status: "FAILED" } });
@@ -105,6 +107,10 @@ describe.skipIf(!hasTestDb)("KOD-04 budget ledger", () => {
     expect((await call(admin, a.tenantId, "PATCH", `/agents/${agentId}/budget`, { monthlyBudgetUsd: 3 })).status).toBe(200);
     expect((await call(member, a.tenantId, "GET", `/agents/${agentId}/budget`)).body.ledger).toMatchObject({
       company: { limitUsd: 20 }, tenant: { limitUsd: 40 }, agent: { limitReadable: true, limitUsd: 3, spentUsd: "2.550000", unpricedRuns: 1 } });
+
+    // Once a step has ended without a cost the run counts, also while it goes on.
+    await db.runStep.updateMany({ where: { runId: firstStep }, data: { status: "COMPLETED" } });
+    expect((await call(member, a.tenantId, "GET", `/agents/${agentId}/budget`)).body.ledger).toMatchObject({ company: { unpricedRuns: 2 }, tenant: { unpricedRuns: 3 } });
 
     await report(second.id, null);
     expect((await call(member, a.tenantId, "GET", `/agents/${agentId}/budget`)).body.ledger.unknownCostCalls).toBe(1);

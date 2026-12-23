@@ -50,10 +50,11 @@ const switchedOn: RequestHandler = (_req, _res, next) => { try { enabled(); next
 deployHealthRouter.put("/:id/deploy-health/probes", authMiddleware, switchedOn, requirePermission("repo:manage"), async (req, res, next) => {
   try {
     const auth = req.auth!;
+    const id = String(req.params.id);
     const { probes } = ProbesSchema.parse(req.body ?? {});
     for (let attempt = 0; attempt < 3; attempt++) {
       const saved = await tenantTx(async (tx) => {
-        const company = await tx.company.findFirst({ where: { id: req.params.id, ...memberCompany(auth) }, select: { id: true, config: true, updatedAt: true } });
+        const company = await tx.company.findFirst({ where: { id, ...memberCompany(auth) }, select: { id: true, config: true, updatedAt: true } });
         if (!company) throw new AppError(404, "Company not found");
         if (company.config !== null && (typeof company.config !== "object" || Array.isArray(company.config))) throw new AppError(409, "The company settings cannot be read");
         const result = await tx.company.updateMany({ where: { id: company.id, updatedAt: company.updatedAt, ...memberCompany(auth) },
