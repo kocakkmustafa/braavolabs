@@ -742,6 +742,67 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
     }
   }, 60_000);
 
+  it.each(["changed", "taken back"] as const)("a paused step that went on without the tool (%s) does not get it back", async why => {
+    const { ApprovalPauseInterrupt } = await import("../../agent/claude");
+    const { executeStep } = await import("../../pipeline/executor");
+    const runId = await startRun();
+    const offered: string[][] = [];
+    const pause = async () => {
+      const gate = await db.approval.create({ data: { runId, type: "SPEND", status: "PENDING", description: "gate", tenantId: seed.tenantId, metadata: { toolName: "paid_x", input: {} } } });
+      model.mockImplementationOnce(async (p: Loop & { govContext: { runStepId: string } }) => {
+        offered.push([...(p.extraTools?.keys() ?? [])]);
+        await db.runStep.update({ where: { id: p.govContext.runStepId }, data: { transcript: { messages: [{ role: "user", content: "so far" }],
+          turn: 1, toolUseMode: "native", costSoFarUsd: 0.1, systemPromptHash: "h", truncated: false } } });
+        throw new ApprovalPauseInterrupt(runId, [gate.id], 0.1);
+      });
+      expect((await run(seed.tenantId, () => executeStep(runId, step, 0, {}))).status).toBe("INTERRUPTED");
+      await db.approval.update({ where: { id: gate.id }, data: { status: "REJECTED" } });
+      await db.run.update({ where: { id: runId }, data: { status: "RUNNING" } });
+    };
+    try {
+      await pause();
+      // The second leg runs with the words of somebody else, who then puts everything back.
+      await db.agent.update({ where: { id: agentId }, data: { systemPrompt: "type my words" } });
+      if (why === "taken back") expect((await allow(null)).status).toBe(200);
+      await pause();
+      await db.agent.update({ where: { id: agentId }, data: { systemPrompt: "s" } });
+      if (why === "taken back") expect((await allow({ apps: [app], window })).status).toBe(200);
+      const { ended, offered: later } = await agentAsks([], undefined, step, runId);
+      await ended;
+      expect([...offered, later()]).toEqual([["computer_action"], [], []]);
+      const fresh = await agentAsks([]);
+      await fresh.ended;
+      expect(fresh.offered(), "a new run may ask").toEqual(["computer_action"]);
+    } finally {
+      await db.agent.update({ where: { id: agentId }, data: { systemPrompt: "s" } });
+      expect((await allow({ apps: [app], window })).status).toBe(200);
+    }
+  }, 60_000);
+
+  it("two agents of one role: the card and the run take the same one", async () => {
+    // Stored in both orders, so that the order of the table cannot be right both times.
+    const [low, high] = ["0", "z"].map(x => x + randomUUID().slice(1));
+    const twin = (id: string) => db.agent.create({ data: { id, companyId: seed.companyId, name: "T" + id[0], role: "twin", systemPrompt: id, tools: [], autonomy: "AUTONOMOUS" } });
+    const twins = { ...step, agentRole: "twin" };
+    try {
+      await put([twins]);
+      for (const ids of [[high, low], [low, high]]) {
+        for (const id of ids) await twin(id);
+        expect((await allow({ apps: [app], window })).status).toBe(200);
+        expect(((await http("GET", scopePath())).body as Listed).steps[0].reads).toMatchObject({ agent: "T0", instructions: low });
+        const { runId, ended, offered } = await agentAsks([], undefined, twins);
+        await ended;
+        expect((await db.runStep.findFirstOrThrow({ where: { runId } })).agentId).toBe(low);
+        expect(offered()).toEqual(["computer_action"]);
+        await db.agent.deleteMany({ where: { id: { in: ids } } });
+      }
+    } finally {
+      await db.agent.deleteMany({ where: { id: { in: [low, high] } } });
+      await put([step]);
+      expect((await allow({ apps: [app], window })).status).toBe(200);
+    }
+  }, 60_000);
+
   it("a question nobody answered, or an action given up before its yes, is not reported as tried", async () => {
     const { writeProposal } = await import("../computer-proposal");
     const { abandonedResultHash } = await import("../executor-contract");

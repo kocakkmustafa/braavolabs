@@ -276,7 +276,8 @@ again; a run that starts meanwhile logs `computer_action.step_changed`. What ear
 tools hand to the step is data, fenced as foreign, and can change without this.
 Three more things end it for one run (`computer_action.not_offered`, or the answer `steered`):
 a handoff to another model; an attempt that does not run the stored definition, or a resumed one
-that did not begin with it (`computer_action.offered` records what a step began with); and text
+that did not begin with it or went on without the tool in between (the newest of `computer_action.offered`,
+`step_changed` and `not_offered` about that step counts); and text
 that somebody other than the owner wrote to the running step (steering, chat, an answer to its
 question). The tenant's own model provider is not part of the digest: only who may change the
 AI settings (`settings:ai-config`) can change it. No other answer of the API carries `computerScopes`
