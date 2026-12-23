@@ -706,12 +706,8 @@ export default function RunDetailPage() {
       {/* ── Docked steer composer (fixed bottom, live runs only) ── */}
       {isLive && (
         <div
+          className="fixed bottom-0 z-30 left-0 right-0 lg:left-[248px] lg:right-[342px]"
           style={{
-            position: "fixed",
-            left: 248,
-            right: 342,
-            bottom: 0,
-            zIndex: 30,
             padding: "16px 28px 22px",
             background: "linear-gradient(0deg,var(--color-background) 55%,transparent)",
             pointerEvents: "none",

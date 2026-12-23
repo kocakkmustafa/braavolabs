@@ -44,10 +44,11 @@ describe("execution gate (MOB-04 b)", () => {
 
   it("is off unless EXECUTION_GRANTS is literally true; off keeps the MOB-04 read", async () => {
     expect(gate.executionGrantsRequired()).toBe(false);
-    readAssignedWork.mockResolvedValue({ effectId: effect.effectId });
+    const work = { effectId: effect.effectId, step: { input: { note: "a plain step" } } };
+    readAssignedWork.mockResolvedValue(work);
     const actor = { tenantId, userId: "u1" };
     expect(await gate.releaseAssignedWork(actor, effect.assignmentId, { computerId: effect.computerId }, undefined))
-      .toEqual({ effectId: effect.effectId });
+      .toEqual(work);
     vi.stubEnv("EXECUTION_GRANTS", "1");
     expect(gate.executionGrantsRequired()).toBe(false);
     vi.stubEnv("EXECUTION_GRANTS", "true");

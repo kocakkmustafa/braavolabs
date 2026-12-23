@@ -8,7 +8,7 @@ import { pairedTaskSource } from "../approval/paired-approval";
 import { bindPairingRequest } from "../auth/pairing-sessions";
 import type { Scope } from "./contract";
 import { takePairingHandle } from "./handle";
-import { commitPairedStop, readPairedStop, stopAuditEnabled } from "./stop-claim";
+import { commitPairedStop, readPairedStop, rereadPairedStop, stopAuditEnabled } from "./stop-claim";
 
 // BRA-408, mounted at /api/v1/paired-stops/v1. Phone side only: the owner's
 // access token plus the phone's pairing handle. The body names a delivery this
@@ -17,6 +17,7 @@ import { commitPairedStop, readPairedStop, stopAuditEnabled } from "./stop-claim
 // must never wait for this. One generic 404 for OFF and for every refusal.
 const approvalId = z.string().regex(/^p16_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
 const reviewSchema = z.strictObject({ approvalId });
+const receiptSchema = z.strictObject({ approvalId, nonce: z.string().regex(/^[A-Za-z0-9_-]{32}$/) });
 const recordSchema = z.strictObject({
   approvalId, confirmed: z.literal(true), envelope: z.record(z.string(), z.unknown()),
 });
@@ -58,7 +59,12 @@ export function pairedStopRouter() {
   });
   route("/record", recordSchema, async (tx, phone, input) => {
     const stop = await commitPairedStop(tx, phone, input.approvalId, input.envelope);
-    return stop && { recorded: true, receipt: stop.receipt };
+    return stop && { recorded: true, receipt: stop.receipt, attempt: stop.attempt };
+  });
+  // The same answer again for the phone that lost it. Never a second record.
+  route("/receipt", receiptSchema, async (tx, phone, input) => {
+    const stop = await rereadPairedStop(tx, phone, input.approvalId, input.nonce);
+    return stop && { recorded: true, receipt: stop.receipt, attempt: stop.attempt };
   });
   return r;
 }

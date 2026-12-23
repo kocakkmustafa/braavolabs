@@ -233,6 +233,26 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
         app: "com.apple.Notes", op: "click", x: 1, y: 2, value: "1", pngSha256: "c".repeat(64) });
       expect((await ask(ownerA.secret, phoneA)).status).toBe(409);
       expect((await anchors()).length).toBe(opened);
+      // BIL-02 e: a text needs a desktop that says where it goes; a click and a plain step take no target.
+      const target = { appName: "Notes", windowId: 7, windowTitle: "Shopping", field: { role: "text field", label: "Body" } };
+      const typed = { kind: "computer.effect", v: 2, approvalId: null, actionHash: null, app: "com.apple.Notes", op: "type",
+        x: null, y: null, value: "private words", pngSha256: null };
+      await setInput(typed);
+      for (const over of [{}, { surface: "cli" }, { surface: "cli", target }]) {
+        const old = await ask(ownerA.secret, phoneA, over);
+        expect(old.status).toBe(409);
+        expect(await old.json()).toEqual("surface" in over
+          ? { error: "desktop_required", message: expect.stringContaining("Start it in the Braavolabs desktop app") }
+          : { error: "update_required", message: expect.stringContaining("Update Braavolabs on the computer") });
+      }
+      for (const bad of [{ ...target, field: null }, { ...target, windowId: 0 }, { ...target, windowTitle: "a".repeat(501) }, { ...target, note: "" }])
+        expect(await (await ask(ownerA.secret, phoneA, { target: bad })).json()).toEqual({ error: "refused" });
+      await setInput({ ...typed, value: "a".repeat(8_191) });
+      expect((await ask(ownerA.secret, phoneA, { target })).status).toBe(409);
+      await setInput({ path: "notes.md", text: "synthetic" });
+      expect((await ask(ownerA.secret, phoneA, { target })).status).toBe(409);
+      expect((await anchors()).length).toBe(opened);
+      expect(await db.approval.count({ where: { tenantId } })).toBe(0);
       await setInput({ path: "notes.md", text: "synthetic" });
 
       // The one phone of owner session A: sent, with sender and target record.

@@ -22,6 +22,8 @@
  *      reading the raw DB row and must never go through this module.
  */
 
+import { publicPipeline } from "../pipeline/public-pipeline";
+
 export const REDACTED = "***";
 
 /** Keys the UI / API clients may see. Mirrors USER_WRITABLE_CONFIG_KEYS in
@@ -112,6 +114,9 @@ export function toPublicCompany<T extends object>(company: T): T;
 export function toPublicCompany<T extends object>(company: T | null | undefined): T | null | undefined;
 export function toPublicCompany<T extends object>(company: T | null | undefined): T | null | undefined {
   if (!company) return company;
-  if (!("config" in company)) return company;
-  return { ...company, config: redactCompanyConfig((company as { config?: unknown }).config) };
+  const { pipelines } = company as { pipelines?: unknown };
+  // The pipelines that come with it: without what a person allows on their own computer (BIL-02).
+  const row = Array.isArray(pipelines) ? { ...company, pipelines: pipelines.map(publicPipeline) } : company;
+  if (!("config" in row)) return row;
+  return { ...row, config: redactCompanyConfig((row as { config?: unknown }).config) };
 }

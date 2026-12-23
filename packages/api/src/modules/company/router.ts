@@ -24,6 +24,7 @@ import { composeAgent, ComposedAgentSchema } from "../agent/composer";
 import { sanitizeComposedDraft } from "../agent/compose-draft";
 import { assertCompanyCapacity } from "./company-capacity";
 import { createAgentGuarded, precheckAgentCapacity } from "./agent-capacity";
+import { createComposedAgentOnce } from "./agent-compose-once";
 import { filterAgentTools, guardAgentTools } from "../agent/tool-policy";
 import { seedCreatorAsOwner } from "./owner-seed";
 import { companyMembersRouter } from "./members";
@@ -759,8 +760,18 @@ async function persistComposedAgent(
   req: { auth?: { tenantId: string; userId: string; role: string } },
   companyId: string,
   composed: { name: string; role: string; systemPrompt: string; tools: string[] },
-  details: Record<string, unknown>,
+  details: { source: string; droppedTools: string[] },
+  once?: { key: string; approved: typeof composed },
 ) {
+  if (once) {
+    const saved = await createComposedAgentOnce({
+      tenantId: req.auth!.tenantId, userId: req.auth!.userId, role: req.auth!.role, companyId, ...once,
+      agent: composed, details, // the tool policy (BRA-217) runs inside
+    });
+    // A repeat reports what the first arrival dropped, not what this one would have dropped.
+    const { droppedTools, policyDroppedTools } = saved.details as { droppedTools?: string[]; policyDroppedTools?: string[] };
+    return { agent: saved.agent, replayed: saved.replayed, droppedTools: [...(droppedTools ?? []), ...(policyDroppedTools ?? [])] };
+  }
   // BRA-217: the tools here were chosen by a model (compose) or sent back by the client (confirm): names this actor
   // may not assign are dropped (and reported as droppedTools), never persisted.
   const { accepted, dropped: policyDropped } = await filterAgentTools({
@@ -785,7 +796,7 @@ async function persistComposedAgent(
       details: { companyId, ...details, ...(policyDropped.length > 0 ? { policyDroppedTools: policyDropped } : {}) },
     },
   });
-  return { agent, policyDropped };
+  return { agent, replayed: false, droppedTools: [...details.droppedTools, ...policyDropped] };
 }
 
 async function findOwnCompany(req: { auth?: { tenantId: string } }, companyId: string) {
@@ -825,17 +836,23 @@ companyRouter.post("/:id/agents/compose/draft", agentComposeLimiter, async (req,
 // Approval travels with the exact editable payload. Reject ambiguous decisions
 // at either level instead of silently stripping a second decision field.
 const approval = z.object({ confirmed: z.literal(true) }).strict();
-const agentComposeConfirmSchema = approval.extend({ draft: z.lazy(() => ComposedAgentSchema.strict()) });
+const agentComposeConfirmSchema = approval.extend({
+  draft: z.lazy(() => ComposedAgentSchema.strict()),
+  // One key per draft: a repeated request (a browser may send a POST again after a lost connection) gets the first agent
+  // back with 200 and saves nothing. Optional: a client without a key is served as before.
+  idempotencyKey: z.string().min(8).max(128).optional(),
+});
 
 // Ajan kotası: BRA-UX-API-03k, AGENT_QUOTA_ENABLED bayrağı arkasında (varsayılan KAPALI; sayılar kurucudan, agent-capacity.ts).
 companyRouter.post("/:id/agents/compose/confirm", agentComposeConfirmLimiter, async (req, res, next) => {
   try {
     const companyId = req.params.id as string;
     const company = await findOwnCompany(req, companyId);
-    const { draft } = agentComposeConfirmSchema.parse(req.body);
+    const { draft, idempotencyKey } = agentComposeConfirmSchema.parse(req.body);
     const { agent: composed, droppedTools } = sanitizeComposedDraft(draft);
-    const { agent, policyDropped } = await persistComposedAgent(req, company.id, composed, { source: "draft", droppedTools });
-    res.status(201).json({ agent, droppedTools: [...droppedTools, ...policyDropped] });
+    const saved = await persistComposedAgent(req, company.id, composed, { source: "draft", droppedTools },
+      idempotencyKey === undefined ? undefined : { key: idempotencyKey, approved: draft });
+    res.status(saved.replayed ? 200 : 201).json({ agent: saved.agent, droppedTools: saved.droppedTools });
   } catch (err) { next(err); }
 });
 

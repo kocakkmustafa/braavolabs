@@ -1,5 +1,5 @@
 "use client";
-import { useLocalizedFailure } from "../../../lib/localized-error";
+import { LocalizedUiError, useLocalizedFailure } from "../../../lib/localized-error";
 
 import { useTranslations as useIconTranslations } from "next-intl";
 
@@ -23,7 +23,7 @@ import { useTranslations } from "next-intl";
 import ComparePanel from "../../../components/ComparePanel";
 import CompanySummaryCard from "../../../components/companies/CompanySummaryCard";
 import DraftPreview from "../../../components/agents/DraftPreview";
-import { classifyAgentFailure, mayBeSaved, parseConfirmResponse, parseDraftResponse, type DraftResult } from "../../../lib/ux-agents/agents";
+import { canSendAgain, classifyAgentFailure, mayBeSaved, parseConfirmResponse, parseDraftResponse, type DraftResult } from "../../../lib/ux-agents/agents";
 import PilotEntryCard from "../../../components/companies/PilotEntryCard";
 import { captureAuthSession, isAuthSessionCurrent, useAppStore } from "../../../lib/store";
 
@@ -200,6 +200,10 @@ export default function CompanyDetailPage() {
     }
   };
 
+  // A clear refusal keeps the server's reason; a lost or unreadable answer gets a translated sentence, never "Failed to fetch".
+  const composerFailure = (e: any): string => describeFailure(e,
+    e?.status === 409 ? t("app.agents.error.badDraft") : mayBeSaved(classifyAgentFailure(e)) ? t("app.agents.error.generic") : e?.message ?? t("app.companyDetail.composerFailed"));
+
   // Step 1 only drafts: nothing is saved until the person presses Create under the shown draft (handleCreateComposed).
   const handleCompose = async () => {
     const accessToken = useAppStore.getState().token;
@@ -211,11 +215,11 @@ export default function CompanyDetailPage() {
     try {
       const drafted = parseDraftResponse(await api.composeAgentDraft(accessToken, company.id, composerInput));
       if (!ownsRequest()) return;
-      if (!drafted) throw new Error(t("app.agents.error.badResponse"));
+      if (!drafted) throw new LocalizedUiError(t("app.agents.error.badResponse"));
       setComposerDraft(drafted);
     } catch (e: any) {
       if (!ownsRequest() || e instanceof SessionChangedError) return;
-      const msg = e?.message ?? t("app.companyDetail.composerFailed");
+      const msg = composerFailure(e);
       setComposerError(msg);
       toast(msg, "error", 6000);
     } finally {
@@ -237,7 +241,7 @@ export default function CompanyDetailPage() {
     try {
       const res = parseConfirmResponse(await api.composeAgentConfirm(accessToken, company.id, composerDraft.draft));
       if (!ownsRequest()) return;
-      if (!res) throw new Error(t("app.agents.error.badResponse"));
+      if (!res) throw new LocalizedUiError(t("app.agents.error.badResponse"));
       saved = true;
       setComposerDraft(null);
       setComposerResult({
@@ -253,10 +257,12 @@ export default function CompanyDetailPage() {
       toast(t("app.companyDetail.agentAdded", { name: res.name }), "success");
     } catch (e: any) {
       if (!ownsRequest() || e instanceof SessionChangedError) return;
-      const reason = e?.message ?? t("app.companyDetail.composerFailed");
-      const unsure = !saved && mayBeSaved(classifyAgentFailure(e));
+      const kind = classifyAgentFailure(e);
+      const unsure = !saved && mayBeSaved(kind);
       if (unsure) scope.unsureDraft = composerDraft;
-      const msg = unsure ? `${reason} ${t("app.agents.maybeSaved")}` : reason;
+      else if (!saved && !canSendAgain(kind)) setComposerDraft(null); // it can only be refused again: Create goes, "Draft" stays
+      // One instruction at a time: after an unclear answer "check the list", not also "try again".
+      const msg = unsure ? t("app.agents.maybeSaved") : saved ? t("app.agents.listError") : composerFailure(e);
       setComposerError(msg);
       toast(msg, "error", 6000);
       if (unsure) {
@@ -290,7 +296,7 @@ export default function CompanyDetailPage() {
       setComposerOpen(previous => ownsScope() ? false : previous);
     } catch (e: any) {
       if (!ownsRequest() || e instanceof SessionChangedError) return;
-      setComposerError(`${describeFailure(e)} ${t("app.agents.maybeSaved")}`);
+      setComposerError(`${t("app.agents.listError")} ${t("app.agents.maybeSaved")}`);
     } finally {
       if (ownsRequest()) {
         scope.composerRequest = undefined;
@@ -397,7 +403,8 @@ export default function CompanyDetailPage() {
       </div>
 
       {/* ── BRA-P0-11d: tek bakış kartı ── */}
-      <CompanySummaryCard companyId={companyId} />
+      {/* The key loads the card again when the number of agents changes (Create below). */}
+      <CompanySummaryCard key={`agents-${company.agents?.length ?? 0}`} companyId={companyId} />
 
       {/* ── BRA-P1-07-N3: pilot girişi (NEXT_PUBLIC_UX_PILOT kapalıyken çizilmez) ── */}
       <PilotEntryCard companyId={companyId} />
@@ -792,13 +799,15 @@ export default function CompanyDetailPage() {
           onClick={(e) => { if (e.target === e.currentTarget && !composerLoading) setComposerOpen(false); }}
           style={{
             position: "fixed", inset: 0, background: "rgba(0,0,0,0.75)", backdropFilter: "blur(8px)",
-            display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1000, padding: 24,
+            display: "flex", alignItems: "center", justifyContent: "center",
+            zIndex: 110, padding: 24, // over the page and the bell, under the command palette (200) and toasts (300)
           }}
         >
           <div
             className="bv-glass bv-rise"
             style={{
-              maxWidth: 600, width: "100%", maxHeight: "90vh", overflow: "auto",
+              maxWidth: 600, width: "100%", maxHeight: "min(90vh, 100%)", overflow: "auto",
+              background: "var(--color-surface)", // opaque: glass over the dark layer turns grey in the light theme
               padding: 24, borderRadius: 20, borderColor: "rgba(59,130,246,0.3)",
               boxShadow: "0 24px 60px rgba(0,0,0,0.5)",
             }}
@@ -830,7 +839,7 @@ export default function CompanyDetailPage() {
               disabled={composerLoading}
               style={{
                 width: "100%", boxSizing: "border-box",
-                background: "rgba(0,0,0,0.3)", border: "1px solid var(--color-outline-variant)",
+                background: "var(--color-surface-container-low)", border: "1px solid var(--color-outline-variant)",
                 borderRadius: 10, padding: 12, color: "var(--color-on-surface)", fontSize: 13,
                 fontFamily: "inherit", resize: "vertical", outline: "none",
               }}
@@ -848,7 +857,7 @@ export default function CompanyDetailPage() {
             <p className="bv-caption" style={{ marginTop: 8, marginBottom: 0 }}>{t("app.agents.draftNote")}</p>
             {composerDraft && (
               <div style={{ marginTop: 12 }}>
-                <DraftPreview result={composerDraft} />
+                <DraftPreview result={composerDraft} unsure={composerUnsure} />
               </div>
             )}
 

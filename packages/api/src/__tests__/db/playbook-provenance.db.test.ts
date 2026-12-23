@@ -173,6 +173,19 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("signs the provenance of an
     await db.jobReceipt.deleteMany({ where: { runId: noReceipt.run } });
     await refused(noReceipt.book, "no_receipt");
 
+    // More different tools than the limit: refused, never signed for a part of them.
+    const useTools = (step: string, from: number, to: number) => db.toolCall.createMany({ data: Array.from({ length: to - from }, (_, i) => (
+      { runStepId: step, toolName: `tool_${String(from + i).padStart(3, "0")}`, status: "COMPLETED" as const })) });
+    const many = await make({ creator: author });
+    await useTools(many.step, 0, 199); // 200 with web_search
+    const all = await provenance(many.book);
+    expect(all.status, JSON.stringify(all.body)).toBe(200);
+    const listed = JSON.parse(all.body.statement).permissionsUsed as string[];
+    expect(listed).toHaveLength(200);
+    expect(listed).toEqual([...listed].sort());
+    await useTools(many.step, 199, 200);
+    await refused(many.book, "too_large");
+
     // The same marker typed into another pipeline, or steps edited behind the guard.
     const { config } = await db.pipeline.findUniqueOrThrow({ where: { id: good.book } });
     const typed = await db.pipeline.create({ data: { companyId, name: "Typed", trigger: "MANUAL", steps, config: config as object } });
