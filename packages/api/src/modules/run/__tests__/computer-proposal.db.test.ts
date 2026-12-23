@@ -385,7 +385,18 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
     expect(seen.map(s => s.toolName)).toEqual(["computer.click.v1", ...Array(4).fill("run.executor.effect.v1")]);
     expect(seen[0].input).toMatchObject({ op: "click", bundleId: app, windowTitle: window, x: 3, y: 4, pngSha256: picture.pngSha256 });
     expect(seen[0].input).not.toHaveProperty("background");
-    // Decided: nobody gets the picture again, and a second one is not taken. That the bytes go too is in paired-decision-http.test.ts.
+    // Decided: nobody gets the picture again, and a second one is not taken. The decision route
+    // (paired-decision-http.test.ts) also removes the bytes; this phone decides past it, so they are still there.
+    const { dropFrame, frameKey } = await import("../../agent/approval-frame-store");
+    const { redis } = await import("../../../lib/redis");
+    const bytes = () => redis.exists(frameKey(seed.tenantId, clicked));
+    expect(await bytes()).toBe(1);
+    vi.stubEnv("APPROVAL_FRAMES", "false");
+    await dropFrame(seed.tenantId, clicked);
+    expect(await bytes()).toBe(1);
+    vi.stubEnv("APPROVAL_FRAMES", "true");
+    await dropFrame(seed.tenantId, clicked);
+    expect(await bytes()).toBe(0);
     expect([(await frame(clicked)).status, (await deposit(clicked)).status]).toEqual([404, 404]);
     expect(seen.slice(2).map(s => s.input.review?.value)).toEqual([actions.type.text, "cmd+s", "0,-120"]);
     const runs = await proposals(runId);
