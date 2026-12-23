@@ -25,6 +25,10 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("captures a playbook only f
   vi.stubGlobal("fetch", async () => { throw new Error("No outbound traffic"); });
   const { pipelineRouter } = await import("../../modules/pipeline/router");
   const { templatesRouter } = await import("../../modules/templates/templates.router");
+  const { webhookTemplateRouter } = await import("../../modules/webhook/router");
+  const { getWebhookTemplates } = await import("../../modules/webhook/templates");
+  const { authMiddleware } = await import("../../middleware/auth");
+  const { playbookRunGate } = await import("../../modules/templates/playbook");
   const { errorHandler } = await import("../../middleware/error");
   const { redis } = await import("../../lib/redis");
   const db = makeClient();
@@ -32,9 +36,10 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("captures a playbook only f
   app.use(express.json());
   app.use("/pipelines", pipelineRouter);
   app.use("/templates", templatesRouter);
+  app.use("/webhooks", authMiddleware, webhookTemplateRouter);
   app.use(errorHandler);
   const server = app.listen(0, "127.0.0.1");
-  const tenants: string[] = [];
+  const tenants: string[] = [], connectors: string[] = [];
   try {
     await once(server, "listening");
     const url = "http://127.0.0.1:" + (server.address() as AddressInfo).port;
@@ -56,6 +61,16 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("captures a playbook only f
         Authorization: "Bearer " + jwt.sign({ userId: actor, tenantId: roles[actor][0], role: roles[actor][1] }, key),
       },
     });
+    const get = (path: string, actor = owner) => http(url + path, { headers: {
+      Authorization: "Bearer " + jwt.sign({ userId: actor, tenantId: roles[actor][0], role: roles[actor][1] }, key),
+    } });
+    type Item = { id: string; companyId: string; sourceRunId: string | null; imported: boolean; stepCount: number; cap: object | null; refusal: string | null };
+    const list = async (query = "", actor = owner) => {
+      const r = await get("/templates/playbooks" + query, actor);
+      expect(r.status).toBe(200);
+      return await r.json() as { items: Item[]; nextCursor: string | null };
+    };
+    const code = async (r: Response) => [r.status, (await r.json() as { code?: string }).code];
     const post = (path: string, body: unknown, actor = owner) => call("POST", path, body, actor);
     // Other test files write to the same database, so the save can lose a serializable race; the answer says to try again.
     const capture = async (runId: string, actor = owner) => {
@@ -71,12 +86,13 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("captures a playbook only f
     await new Promise((r) => setTimeout(r, 5));
 
     type RunOpts = { status?: "COMPLETED" | "FAILED"; stepStatus?: "COMPLETED" | "FAILED"; approval?: "APPROVED" | "REJECTED" | "PENDING";
-      delivered?: boolean; ownerUserId?: string | null; costUsd?: number; jobBudget?: object | null };
+      legMs?: number | null; delivered?: boolean; ownerUserId?: string | null; costUsd?: number; jobBudget?: object | null };
     const makeRun = async (o: RunOpts = {}) => {
       const run = await db.run.create({ data: {
         pipelineId, tenantId, workspaceId: companyId, status: o.status ?? "COMPLETED", trigger: "manual",
         ownerUserId: o.ownerUserId === undefined ? owner : o.ownerUserId,
         costUsd: o.costUsd ?? 0.5,
+        ...(o.legMs == null ? {} : { startedAt: new Date(Date.now() - o.legMs), completedAt: new Date() }),
         ...(o.jobBudget === null ? {} : { jobBudget: o.jobBudget ?? { maxUsd: 1, maxSteps: 5, warnRatio: 0.8 } }),
         ...(o.delivered === false ? {} : { deliveryApprovedAt: new Date(), deliveryApprovedById: owner }),
       } });
@@ -91,6 +107,11 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("captures a playbook only f
     const good = await makeRun();
     // Flag off: the capture route does not exist.
     expect((await capture(good)).status).toBe(404);
+    // The list address is still a template lookup by slug, also for a caller without a session.
+    for (const r of [await get("/templates/playbooks"), await http(url + "/templates/playbooks")]) {
+      expect(r.status).toBe(404);
+      expect(await r.json()).toMatchObject({ error: "Template not found" });
+    }
     vi.stubEnv("PLAYBOOK_CAPTURE", "true");
 
     // Not authorized or not successful: refused, nothing created.
@@ -110,6 +131,9 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("captures a playbook only f
     expect(notManual.status).toBe(409);
     expect((await notManual.json() as { error?: string }).error ?? "").toMatch(/started by a person/);
     expect((await capture(await makeRun({ jobBudget: { maxUsd: "x" } }))).status).toBe(409); // malformed budget
+    const timed = { maxUsd: 1, timeoutMs: 60_000 };
+    expect(await code(await capture(await makeRun({ jobBudget: timed, legMs: 61_000 })))).toEqual([409, "playbook_capture_over_limits"]);
+    expect(await code(await capture(await makeRun({ jobBudget: timed })))).toEqual([409, "playbook_capture_over_limits"]); // times missing
     expect((await post("/templates/playbooks/from-run", { runId: good, extra: 1 })).status).toBe(400);
     expect(await db.pipeline.count({ where: { companyId } })).toBe(before);
 
@@ -147,6 +171,35 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("captures a playbook only f
     expect(noBudget.status).toBe(201);
     expect((await noBudget.json() as { cap: object }).cap).toEqual({ maxSteps: 2, maxUsd: 0.5, warnRatio: 0.8 });
 
+    const inTime = await capture(await makeRun({ jobBudget: timed, legMs: 59_000 }));
+    expect(inTime.status).toBe(201);
+    expect((await inTime.json() as { cap: object }).cap).toEqual({ maxUsd: 1, maxSteps: 2, timeoutMs: 60_000, warnRatio: 0.8 });
+
+    // The list: every playbook of the caller's workspaces and nothing else, in pages, newest first.
+    const all = await list();
+    expect(all.nextCursor).toBeNull();
+    expect(all.items).toHaveLength(4);
+    expect(all.items.every((i) => i.companyId === companyId && i.refusal === null && !i.imported && i.stepCount === 2)).toBe(true);
+    const paged: string[] = [];
+    for (let cursor: string | null = ""; cursor !== null;) {
+      const page: Awaited<ReturnType<typeof list>> = await list("?limit=3" + (cursor && "&cursor=" + cursor));
+      paged.push(...page.items.map((i) => i.id));
+      cursor = page.nextCursor;
+    }
+    expect(paged).toEqual(all.items.map((i) => i.id));
+    expect((await list("?runId=" + good)).items).toMatchObject([{ id: pb.pipelineId, sourceRunId: good, cap: pb.cap }]);
+    expect((await list("?runId=" + randomUUID())).items).toEqual([]);
+    expect((await list("?companyId=" + companyId)).items).toHaveLength(4);
+    expect((await list("?companyId=" + peer.companyId)).items).toEqual([]);
+    expect((await list("", stranger)).items).toEqual([]);
+    expect((await http(url + "/templates/playbooks")).status).toBe(401);
+    for (const bad of ["?limit=0", "?limit=101", "?cursor=x", "?other=1", "?limit=1&limit=2"]) expect((await get("/templates/playbooks" + bad)).status).toBe(400);
+
+    // A webhook template is refused up front and leaves the playbook as it was.
+    const hook = getWebhookTemplates()[0].id;
+    expect((await post("/webhooks/templates/" + hook + "/install", { companyId, pipelineId: pb.pipelineId })).status).toBe(409);
+    expect(await db.pipeline.findUniqueOrThrow({ where: { id: pb.pipelineId } })).toEqual(row);
+
     // Replay limit.
     const replay = "/pipelines/" + pb.pipelineId + "/run";
     const runsOf = () => db.run.count({ where: { pipelineId: pb.pipelineId } });
@@ -173,6 +226,70 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("captures a playbook only f
     expect((await call("PATCH", "/pipelines/" + pb.pipelineId, { name: "Renamed playbook" })).status).toBe(200);
     expect((await post(replay, {})).status).toBe(201);
 
+    // The workspace's settings changed: refused until they are back. Its webhook credentials do not count.
+    const gate = async () => {
+      const run = await db.run.findFirstOrThrow({ where: { pipelineId: pb.pipelineId, jobBudget: { path: ["maxUsd"], equals: 1 } },
+        include: { pipeline: { include: { company: { include: { agents: true } } } } } });
+      return playbookRunGate(run, tenantId);
+    };
+    const listed = async () => (await list("?runId=" + good)).items[0].refusal;
+    const setConfig = (config: object | string) => db.company.update({ where: { id: companyId }, data: { config } });
+    expect(await gate()).toBeNull();
+    const { config: original } = await db.company.findUniqueOrThrow({ where: { id: companyId } });
+    const blockedAs = async (reason: string) => {
+      expect(await code(await post(replay, {}))).toEqual([409, reason]);
+      expect(await code(await post("/pipelines/" + pb.pipelineId + "/cost-quote", {}))).toEqual([409, reason]);
+      expect(await gate()).toBe(reason);
+      expect(await listed()).toBe(reason);
+    };
+    for (const odd of [{ brand_voice: "loud" }, "text"]) {
+      await setConfig(odd);
+      await blockedAs("playbook_settings_changed");
+    }
+    await setConfig({ ...(original as object ?? {}), webhookSecret: randomUUID() });
+    expect((await post(replay, {})).status).toBe(201);
+    // A run made before the settings moved is no proof of them; one made after is.
+    const earlier = await makeRun();
+    await setConfig({ ...(original as object ?? {}) });
+    expect(await code(await capture(earlier))).toEqual([409, "playbook_capture_settings_changed"]);
+    await new Promise((r) => setTimeout(r, 5));
+
+    // The same for what an account may do through a connector tool of these agents.
+    const beforeGrant = await makeRun();
+    const connector = await db.connector.create({ data: { slug: "pb-" + randomUUID(), name: "Synthetic", vendor: "synthetic", description: "synthetic", mcpServerUrl: "https://mcp.example.invalid" } });
+    connectors.push(connector.id);
+    const install = await db.tenantConnector.create({ data: { tenantId, connectorId: connector.id } });
+    const target = { tenantId, accountId: owner, agentId: agent.id, installationId: install.id, toolName: "search" };
+    await db.mcpPreference.create({ data: { ...target, mode: "deny" } });
+    await db.activityLog.create({ data: { tenantId, actor: owner, action: "marketplace.tool-preference", resource: "agent", resourceId: agent.id, details: {} } });
+    await blockedAs("playbook_permissions_changed");
+    expect(await code(await capture(beforeGrant))).toEqual([409, "playbook_capture_permissions_changed"]);
+    await db.mcpPreference.deleteMany({ where: { tenantId } });
+    expect(await gate()).toBeNull();
+    expect((await post(replay, {})).status).toBe(201);
+
+    // The limit goes along in a team file: the copy is frozen, starts by hand only, and stays within the limit.
+    const exported = await post("/templates/file/export", { sourceCompanyId: companyId }, admin);
+    expect(exported.status).toBe(200);
+    const { file } = await exported.json() as { file: string };
+    expect(file).not.toContain(good);
+    const imported = await post("/templates/file/import", { file, confirm: true }, admin);
+    expect(imported.status).toBe(201);
+    const { companyId: copyId } = await imported.json() as { companyId: string };
+    const copies = (await list("?companyId=" + copyId, admin)).items;
+    expect(copies).toHaveLength(4);
+    expect(copies.every((c) => c.imported && c.sourceRunId === null && c.refusal === null)).toBe(true);
+    expect(await db.pipeline.count({ where: { companyId: copyId, config: { equals: {} } } })).toBe(1); // the ordinary job
+    const copy = copies.find((c) => JSON.stringify(c.cap) === JSON.stringify(pb.cap))!;
+    const copyRun = "/pipelines/" + copy.id + "/run";
+    expect((await post(copyRun, { budget: { maxUsd: 1.01 } }, admin)).status).toBe(409);
+    expect((await post("/webhooks/templates/" + hook + "/install", { companyId: copyId, pipelineId: copy.id }, admin)).status).toBe(409);
+    expect((await call("PATCH", "/pipelines/" + copy.id, { trigger: "WEBHOOK" }, admin)).status).toBe(409);
+    expect((await get("/templates/playbooks/" + copy.id + "/provenance", admin)).status).toBe(404);
+    const copied = await post(copyRun, {}, admin);
+    expect(copied.status).toBe(201);
+    expect((await db.run.findUniqueOrThrow({ where: { id: (await copied.json() as { id: string }).id } })).jobBudget).toEqual(pb.cap);
+
     // Steps changed behind the guard, or permissions widened: the replay refuses.
     await db.pipeline.update({ where: { id: pb.pipelineId }, data: { steps: [{ name: "Other", order: 0, agentRole: "writer" }] } });
     expect((await post(replay, {})).status).toBe(409);
@@ -191,6 +308,8 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("captures a playbook only f
     await db.pipeline.update({ where: { id: pb.pipelineId }, data: { config: { playbook: "damaged" } } });
     expect((await post(replay, {})).status).toBe(409);
     expect((await call("PATCH", "/pipelines/" + pb.pipelineId, { trigger: "WEBHOOK" })).status).toBe(409);
+    expect((await list()).items.find((i) => i.id === pb.pipelineId)).toMatchObject({ refusal: "playbook_damaged", cap: null });
+    expect((await post("/templates/file/export", { sourceCompanyId: companyId }, admin)).status).toBe(409); // no copy without its limit
 
     // Ordinary pipelines keep the legacy budget path unchanged.
     const legacy = await post("/pipelines/" + pipelineId + "/run", { budget: { maxUsd: 50 } });
@@ -206,6 +325,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("captures a playbook only f
   } finally {
     server.close();
     await dropTenants(db, tenants);
+    await db.connector.deleteMany({ where: { id: { in: connectors } } });
     await db.$disconnect();
     await redis.quit().catch(() => undefined);
   }

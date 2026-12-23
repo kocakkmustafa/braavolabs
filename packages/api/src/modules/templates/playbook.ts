@@ -16,38 +16,46 @@
  *   - every approval of the run is APPROVED (none PENDING, REJECTED or EXPIRED);
  *   - the run stayed within its own stored limits (strict check, as at a final step)
  *     and its stored budget parses (a malformed budget is refused, fail closed);
- *   - neither the pipeline nor any agent of the company changed after the run was
- *     created, so the definition and the permissions captured are the ones the run
- *     actually used;
+ *   - neither the pipeline, nor any agent, the settings or the agents' MCP permissions of
+ *     the company changed after the run was created, so the definition and the permissions
+ *     captured are the ones the run actually used;
  *   - the company is not ARCHIVED and no playbook was already captured from this run.
  *
  * Inheritance:
- *   - permissions: the playbook pins the company's agent set (ids + updatedAt). Any
- *     added, removed or edited agent (tools, autonomy, model, prompt) makes the replay
- *     refuse; capture again from a fresh approved run;
+ *   - permissions: the playbook pins the company's agent set (ids + updatedAt), its settings
+ *     and its agents' MCP bindings and preferences (playbook-pins.ts). Any change makes the
+ *     replay refuse; capture again from a fresh approved run;
  *   - cap: the run's job budget (and legacy budgetUsd as maxUsd, the lower wins). When
  *     the run had no step limit, maxSteps is the observed step count. No approval or
  *     spend grant is carried: a replay asks for its own approvals.
  *
  * Replay (playbookReplayBudget, called by POST /pipelines/:id/run before the quota
- * claim): the playbook marker must parse, the definition and agent digests must still
+ * claim): the playbook marker must parse, the definition and workspace digests must still
  * match, the trigger must be MANUAL, and the requested budget may only TIGHTEN the
  * cap: a dimension above the cap is refused (409), a missing one is filled from the
  * cap. PATCH and revision restore refuse trigger/schedule/steps edits (assertPlaybookEdit);
  * the runner refuses, at execution start, any playbook run that was not started by hand
  * or whose stored budget is not within the cap (playbookRunRefusal), so a start path that
- * bypasses POST /run (webhook template install, scheduler) still cannot run it.
+ * bypasses POST /run (scheduler, webhook) still cannot run it.
+ *
+ * A playbook that arrives in a team file or template (importedPlaybookConfig) keeps its cap, its frozen steps and the
+ * MANUAL rule. It pins no agents or settings: those are set up afresh in the new workspace.
  */
-import crypto from "node:crypto";
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { memberCompany } from "../../lib/company-scope";
 import { prisma, tenantTx } from "../../lib/db";
+import { runWithTenant } from "../../lib/tenant-context";
 import { ROLE_RANK, type AppRole } from "../../lib/rbac";
 import { AppError } from "../../middleware/error";
 import { isPermissionQuestion } from "../approval/open-gate";
+import { afterCursorWhere, decodeCursor, encodeCursor, LIST_ORDER, parseLimit } from "../run/list-cursor";
 import { runHasNothingToCheck } from "../run/machine-check";
 import { evaluateJobBudget, JobBudgetSchema, parseJobBudget, sumStepTokens, type JobBudget } from "../run/job-budget";
+import {
+  agentsDigest, authorityChangedSince, authorityDigest, digestOf, settingsDigest, SETTINGS_SELECT, workspacePins,
+  type PinnedSettings, type WorkspacePins,
+} from "./playbook-pins";
 
 export const PLAYBOOK_VERSION = 1 as const;
 
@@ -70,6 +78,8 @@ const markerSchema = z.object({
   capturedAt: z.string().datetime(),
   definitionDigest: digest,
   agentsDigest: digest,
+  settingsDigest: digest,
+  authorityDigest: digest,
   cap: capSchema,
   capSource: z.object(Object.fromEntries(CAP_KEYS.map((k) => [k, z.enum(["inherited", "observed"]).optional()])) as
     Record<CapKey, z.ZodOptional<z.ZodEnum<{ inherited: "inherited"; observed: "observed" }>>>).strict(),
@@ -77,19 +87,16 @@ const markerSchema = z.object({
 
 export type PlaybookMarker = z.infer<typeof markerSchema>;
 
-/** Stable JSON: object keys sorted at every depth, so jsonb read-back order never changes a digest. */
-export function canonicalJson(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
-  if (value && typeof value === "object") {
-    const entries = Object.keys(value as Record<string, unknown>).sort()
-      .filter((k) => (value as Record<string, unknown>)[k] !== undefined)
-      .map((k) => `${JSON.stringify(k)}:${canonicalJson((value as Record<string, unknown>)[k])}`);
-    return `{${entries.join(",")}}`;
-  }
-  return JSON.stringify(value ?? null);
-}
-
-const sha256 = (s: string) => crypto.createHash("sha256").update(s).digest("hex");
+/** A playbook that came in a team file or template: the cap travels, the source workspace's pins do not. */
+const importedSchema = z.object({
+  v: z.literal(PLAYBOOK_VERSION),
+  imported: z.literal(true),
+  importedAt: z.string().datetime(),
+  definitionDigest: digest,
+  cap: capSchema,
+}).strict();
+export type ImportedPlaybookMarker = z.infer<typeof importedSchema>;
+type AnyMarker = PlaybookMarker | ImportedPlaybookMarker;
 
 interface DefinitionFields {
   steps: unknown;
@@ -100,26 +107,63 @@ interface DefinitionFields {
 
 /** What runs: steps and topology. Name, description and enabled are presentation only. */
 export function definitionDigest(p: DefinitionFields): string {
-  return sha256(canonicalJson({
+  return digestOf({
     steps: p.steps ?? [], pipelineType: p.pipelineType,
     managerAgentId: p.managerAgentId ?? null, maxDelegationDepth: p.maxDelegationDepth,
-  }));
+  });
 }
 
-/** The company's agent set as the runner resolves roles from it. Any add, remove or edit changes it. */
-export function agentsDigest(agents: ReadonlyArray<{ id: string; updatedAt: Date }>): string {
-  const rows = [...agents].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
-    .map((a) => [a.id, a.updatedAt.toISOString()]);
-  return sha256(canonicalJson(rows));
-}
+/** Why a playbook cannot be replayed. The code is stable for clients; the English text is for the API reader. */
+const REFUSALS = {
+  playbook_damaged: "This playbook is damaged and cannot be replayed. Capture it again from an approved run.",
+  playbook_not_manual: "A playbook runs only when started by hand.",
+  playbook_definition_changed: "This playbook's steps changed after it was captured. Capture it again from an approved run.",
+  playbook_agents_changed: "The workspace's agents or their permissions changed after this playbook was captured. Capture it again from an approved run.",
+  playbook_settings_changed: "The workspace's settings changed after this playbook was captured. Capture it again from an approved run.",
+  playbook_permissions_changed: "What the workspace's agents may do through their connectors changed after this playbook was captured. Capture it again from an approved run.",
+  playbook_over_cap: "The run's limits are above this playbook's replay limit.",
+} as const;
+export type PlaybookRefusal = keyof typeof REFUSALS;
+const refusal = (code: PlaybookRefusal) => new AppError(409, REFUSALS[code], undefined, code);
 
-/** The playbook marker on a pipeline config, or null when the pipeline is not a playbook. A present but malformed marker throws. */
-export function readPlaybookMarker(config: unknown): PlaybookMarker | null {
-  if (!config || typeof config !== "object" || Array.isArray(config)) return null;
-  if (!Object.hasOwn(config, "playbook")) return null;
-  const parsed = markerSchema.safeParse((config as Record<string, unknown>).playbook);
-  if (!parsed.success) throw new AppError(409, "This playbook is damaged and cannot be replayed. Capture it again from an approved run.");
+/** The marker of any playbook, captured here or imported; null for an ordinary pipeline. A present but malformed marker throws. */
+export function readAnyPlaybookMarker(config: unknown): AnyMarker | null {
+  if (!isPlaybookConfig(config)) return null;
+  const raw = (config as Record<string, unknown>).playbook;
+  const isImported = !!raw && typeof raw === "object" && Object.hasOwn(raw, "imported");
+  const parsed = (isImported ? importedSchema : markerSchema).safeParse(raw);
+  if (!parsed.success) throw refusal("playbook_damaged");
   return parsed.data;
+}
+
+/** The marker of a playbook captured in this workspace; null for an ordinary pipeline and for an imported playbook, which has no source run here. */
+export function readPlaybookMarker(config: unknown): PlaybookMarker | null {
+  const marker = readAnyPlaybookMarker(config);
+  return marker && !("imported" in marker) ? marker : null;
+}
+
+/** The config an imported playbook is created with. `cap` was validated by portable-snapshot.ts. */
+export function importedPlaybookConfig(cap: JobBudget, def: DefinitionFields): { playbook: ImportedPlaybookMarker } {
+  return { playbook: importedSchema.parse({
+    v: PLAYBOOK_VERSION, imported: true, importedAt: new Date().toISOString(), definitionDigest: definitionDigest(def), cap,
+  }) };
+}
+
+/** First pin that no longer matches; an imported playbook has none. Pure. */
+function pinRefusal(marker: AnyMarker, now: Partial<WorkspacePins>): PlaybookRefusal | null {
+  if ("imported" in marker) return null;
+  if (now.agentsDigest !== undefined && now.agentsDigest !== marker.agentsDigest) return "playbook_agents_changed";
+  if (now.settingsDigest !== undefined && now.settingsDigest !== marker.settingsDigest) return "playbook_settings_changed";
+  if (now.authorityDigest !== undefined && now.authorityDigest !== marker.authorityDigest) return "playbook_permissions_changed";
+  return null;
+}
+
+/** Why this playbook cannot be replayed now, or null. Pure; `pins` is null when the workspace could not be read. */
+function replayRefusal(pipeline: DefinitionFields & { trigger: string }, marker: AnyMarker, pins: WorkspacePins | null): PlaybookRefusal | null {
+  if (pipeline.trigger !== "MANUAL") return "playbook_not_manual";
+  if (definitionDigest(pipeline) !== marker.definitionDigest) return "playbook_definition_changed";
+  if ("imported" in marker) return null;
+  return pins ? pinRefusal(marker, pins) : "playbook_agents_changed";
 }
 
 const isAdminPlus = (role: string | undefined): boolean =>
@@ -193,16 +237,11 @@ export async function playbookReplayBudget(
   requested: JobBudget | null,
   tenantId: string,
 ): Promise<JobBudget | null> {
-  const marker = readPlaybookMarker(pipeline.config);
+  const marker = readAnyPlaybookMarker(pipeline.config);
   if (!marker) return requested;
-  if (pipeline.trigger !== "MANUAL") throw new AppError(409, "A playbook runs only when started by hand.");
-  if (definitionDigest(pipeline) !== marker.definitionDigest) {
-    throw new AppError(409, "This playbook's steps changed after it was captured. Capture it again from an approved run.");
-  }
-  const agents = await prisma.agent.findMany({ where: { companyId: pipeline.companyId, company: { tenantId } }, select: { id: true, updatedAt: true } });
-  if (agentsDigest(agents) !== marker.agentsDigest) {
-    throw new AppError(409, "The workspace's agents or their permissions changed after this playbook was captured. Capture it again from an approved run.");
-  }
+  const pins = "imported" in marker ? null : await runWithTenant(tenantId, () => workspacePins(prisma, tenantId, pipeline.companyId));
+  const reason = replayRefusal(pipeline, marker, pins);
+  if (reason) throw refusal(reason);
   return replayBudget(marker.cap, requested);
 }
 
@@ -224,6 +263,39 @@ export interface CapturedPlaybook {
   capSource: PlaybookMarker["capSource"];
   definitionDigest: string;
   agentsDigest: string;
+  settingsDigest: string;
+  authorityDigest: string;
+}
+
+/** Why a run cannot be saved. Sent as `playbook_capture_<key>`, stable for clients. */
+const CAPTURE_REFUSALS = {
+  archived: "The workspace is archived",
+  is_playbook: "Save the original job's run, not a playbook replay",
+  not_completed: "Only a successfully completed run can become a playbook",
+  step_failed: "Every step of the run must have completed",
+  not_by_person: "Only a run started by a person can become a playbook",
+  approval_open: "Every approval in the run must have been approved",
+  delivery_not_approved: "Approve the run's delivery before saving it as a playbook",
+  budget_invalid: "The run's stored budget is invalid",
+  over_limits: "The run went over its own limits",
+  job_changed: "The job's steps changed after this run. Save a run made with the current steps.",
+  agents_changed: "The workspace's agents changed after this run. Save a run made with the current agents.",
+  settings_changed: "The workspace's settings changed after this run. Save a run made with the current settings.",
+  permissions_changed: "What the workspace's agents may do through their connectors changed after this run. Save a run made with the current permissions.",
+  already_saved: "This run was already saved as a playbook",
+  busy: "The run changed while saving. Try again.",
+} as const;
+const cannotCapture = (why: keyof typeof CAPTURE_REFUSALS) =>
+  new AppError(409, CAPTURE_REFUSALS[why], undefined, `playbook_capture_${why}`);
+
+/**
+ * How long the run's last leg took. `timeoutMs` bounds one leg (job-budget.ts) and the runner rewrites startedAt at every
+ * pickup, so this is the part that can be proved afterwards. Null when the times are missing or out of order.
+ */
+export function lastLegMs(run: { startedAt: Date | null; completedAt: Date | null }): number | null {
+  if (!run.startedAt || !run.completedAt) return null;
+  const ms = run.completedAt.getTime() - run.startedAt.getTime();
+  return ms >= 0 ? ms : null;
 }
 
 export const captureSchema = z.object({
@@ -243,14 +315,14 @@ export async function capturePlaybook(
         id: true, status: true, state: true, resultStatus: true, tenantId: true, workspaceId: true,
         ownerUserId: true, deliveryApprovedAt: true, deliveryApprovedById: true,
         jobBudget: true, budgetUsd: true, costUsd: true, retryCount: true, createdAt: true,
-        trigger: true,
+        trigger: true, startedAt: true, completedAt: true,
         steps: { select: { status: true, agentId: true, promptTokens: true, completionTokens: true } },
         approvals: { select: { status: true, type: true, metadata: true } },
         pipeline: {
           select: {
             id: true, name: true, description: true, companyId: true, steps: true, pipelineType: true,
             managerAgentId: true, maxDelegationDepth: true, updatedAt: true, config: true,
-            company: { select: { tenantId: true, status: true } },
+            company: { select: { tenantId: true, status: true, updatedAt: true, ...SETTINGS_SELECT } },
           },
         },
       },
@@ -259,58 +331,65 @@ export async function capturePlaybook(
     if (run.tenantId && run.tenantId !== actor.tenantId) throw new AppError(404, "Run not found");
     if (run.workspaceId && run.workspaceId !== run.pipeline.companyId) throw new AppError(409, "Run scope does not match its workspace");
     if (!isAdminPlus(actor.role) && (run.ownerUserId === null || run.ownerUserId !== actor.userId)) {
-      throw new AppError(403, "Only the run owner or an admin can save it as a playbook");
+      throw new AppError(403, "Only the run owner or an admin can save it as a playbook", undefined, "playbook_capture_not_owner");
     }
-    if (run.pipeline.company.status === "ARCHIVED") throw new AppError(409, "The workspace is archived");
-    if (isPlaybookConfig(run.pipeline.config)) {
-      throw new AppError(409, "Save the original job's run, not a playbook replay");
+    if (run.pipeline.company.status === "ARCHIVED") throw cannotCapture("archived");
+    // A replay of an imported playbook may be saved: its first good run is what proves it in this workspace.
+    if (readPlaybookMarker(run.pipeline.config)) {
+      throw cannotCapture("is_playbook");
     }
 
     // Successful.
     if (run.status !== "COMPLETED" || (run.state != null && run.state !== "COMPLETED") ||
         (run.resultStatus === "UNVERIFIED" && !(await runHasNothingToCheck(tx, run.id, actor.tenantId)))) {
-      throw new AppError(409, "Only a successfully completed run can become a playbook");
+      throw cannotCapture("not_completed");
     }
     if (!run.steps.length || run.steps.some((s) => s.status !== "COMPLETED")) {
-      throw new AppError(409, "Every step of the run must have completed");
+      throw cannotCapture("step_failed");
     }
     // Authorized: a human started it, every gated action was approved, a human approved the delivery.
     // trigger "manual" is written only by the manual start paths; an owner can be assigned later, so both are required.
-    if (!run.ownerUserId || run.trigger !== "manual") throw new AppError(409, "Only a run started by a person can become a playbook");
+    if (!run.ownerUserId || run.trigger !== "manual") throw cannotCapture("not_by_person");
     // A site permission question says nothing about the run (open-gate.ts).
     if (run.approvals.some((a) => a.status !== "APPROVED" && !isPermissionQuestion(a))) {
-      throw new AppError(409, "Every approval in the run must have been approved");
+      throw cannotCapture("approval_open");
     }
     if (!run.deliveryApprovedAt || !run.deliveryApprovedById) {
-      throw new AppError(409, "Approve the run's delivery before saving it as a playbook");
+      throw cannotCapture("delivery_not_approved");
     }
     // Within its own limits.
     const parsed = parseJobBudget(run.jobBudget);
-    if (!parsed.ok) throw new AppError(409, "The run's stored budget is invalid");
+    if (!parsed.ok) throw cannotCapture("budget_invalid");
     const usd = decimalToNumber(run.costUsd) ?? 0;
     const tokens = sumStepTokens(run.steps);
     if (parsed.budget) {
+      const elapsedMs = lastLegMs(run);
+      if (parsed.budget.timeoutMs !== undefined && elapsedMs === null) throw cannotCapture("over_limits");
       const verdict = evaluateJobBudget(parsed.budget,
-        { usd, tokens, steps: run.steps.length, elapsedMs: 0, retries: run.retryCount }, { strict: true });
-      if (verdict.action === "stop") throw new AppError(409, "The run went over its own limits");
+        { usd, tokens, steps: run.steps.length, elapsedMs: elapsedMs ?? 0, retries: run.retryCount }, { strict: true });
+      if (verdict.action === "stop") throw cannotCapture("over_limits");
     }
     const budgetUsd = decimalToNumber(run.budgetUsd);
-    if (budgetUsd !== null && usd > budgetUsd) throw new AppError(409, "The run went over its own limits");
+    if (budgetUsd !== null && usd > budgetUsd) throw cannotCapture("over_limits");
 
     // Frozen as run: definition and agents unchanged since the run was created.
     if (run.pipeline.updatedAt > run.createdAt) {
-      throw new AppError(409, "The job's steps changed after this run. Save a run made with the current steps.");
+      throw cannotCapture("job_changed");
     }
     const agents = await tx.agent.findMany({ where: { companyId: run.pipeline.companyId, company: { tenantId: actor.tenantId } }, select: { id: true, updatedAt: true } });
     const present = new Set(agents.map((a) => a.id));
     if (agents.some((a) => a.updatedAt > run.createdAt) || run.steps.some((st) => st.agentId && !present.has(st.agentId))) {
-      throw new AppError(409, "The workspace's agents changed after this run. Save a run made with the current agents.");
+      throw cannotCapture("agents_changed");
     }
+    const { company } = run.pipeline;
+    if (company.updatedAt > run.createdAt) throw cannotCapture("settings_changed");
+    const agentIds = agents.map((a) => a.id);
+    if (await authorityChangedSince(tx, actor.tenantId, agentIds, run.createdAt)) throw cannotCapture("permissions_changed");
     const existing = await tx.pipeline.findFirst({
       where: { companyId: run.pipeline.companyId, company: { tenantId: actor.tenantId }, config: { path: ["playbook", "sourceRunId"], equals: run.id } },
       select: { id: true },
     });
-    if (existing) throw new AppError(409, "This run was already saved as a playbook");
+    if (existing) throw cannotCapture("already_saved");
 
     const { cap, capSource } = inheritCap({ jobBudget: parsed.budget, budgetUsd, observedSteps: run.steps.length, observedUsd: usd });
     const def = {
@@ -325,6 +404,8 @@ export async function capturePlaybook(
       capturedAt: new Date().toISOString(),
       definitionDigest: definitionDigest(def),
       agentsDigest: agentsDigest(agents),
+      settingsDigest: settingsDigest(company),
+      authorityDigest: await authorityDigest(tx, actor.tenantId, agentIds),
       cap,
       capSource,
     };
@@ -358,6 +439,7 @@ export async function capturePlaybook(
           sourceRunId: run.id, sourcePipelineId: run.pipeline.id,
           deliveryApprovedById: run.deliveryApprovedById, approvals: run.approvals.length,
           definitionDigest: marker.definitionDigest, agentsDigest: marker.agentsDigest,
+          settingsDigest: marker.settingsDigest, authorityDigest: marker.authorityDigest,
           cap, capSource,
         } as Prisma.InputJsonValue,
       },
@@ -365,9 +447,10 @@ export async function capturePlaybook(
     return {
       pipelineId: created.id, companyId: run.pipeline.companyId, name, sourceRunId: run.id,
       cap, capSource, definitionDigest: marker.definitionDigest, agentsDigest: marker.agentsDigest,
+      settingsDigest: marker.settingsDigest, authorityDigest: marker.authorityDigest,
     };
   }, { isolationLevel: "Serializable" }).catch((err: unknown) => {
-    if ((err as { code?: string })?.code === "P2034") throw new AppError(409, "The run changed while saving. Try again.");
+    if ((err as { code?: string })?.code === "P2034") throw cannotCapture("busy");
     throw err;
   });
 }
@@ -378,22 +461,28 @@ export function isPlaybookConfig(config: unknown): boolean {
     Object.hasOwn(config, "playbook");
 }
 
-/**
- * Runner gate (execution start, every trigger path). Returns a refusal reason, or null when the run may execute.
- * Ordinary pipelines always pass. Pure apart from its arguments: the runner already loaded the company agents.
- */
-export function playbookRunRefusal(run: {
+interface GatedRun {
   trigger: string;
   jobBudget: unknown;
-  pipeline: DefinitionFields & { trigger: string; config: unknown; company: { agents: ReadonlyArray<{ id: string; updatedAt: Date }> } };
-}): string | null {
-  if (!isPlaybookConfig(run.pipeline.config)) return null;
-  let marker: PlaybookMarker | null;
-  try { marker = readPlaybookMarker(run.pipeline.config); } catch { return "playbook_damaged"; }
-  if (!marker) return "playbook_damaged";
+  pipeline: DefinitionFields & {
+    trigger: string; config: unknown;
+    company: PinnedSettings & { agents: ReadonlyArray<{ id: string; updatedAt: Date }> };
+  };
+}
+
+/**
+ * Runner gate (execution start, every trigger path), the part that needs no read: the runner already loaded the company
+ * and its agents. Returns a refusal reason, or null. Ordinary pipelines always pass.
+ */
+export function playbookRunRefusal(run: GatedRun): PlaybookRefusal | null {
+  let marker: AnyMarker | null;
+  try { marker = readAnyPlaybookMarker(run.pipeline.config); } catch { return "playbook_damaged"; }
+  if (!marker) return null;
   if (run.trigger !== "manual" || run.pipeline.trigger !== "MANUAL") return "playbook_not_manual";
   if (definitionDigest(run.pipeline) !== marker.definitionDigest) return "playbook_definition_changed";
-  if (agentsDigest(run.pipeline.company.agents) !== marker.agentsDigest) return "playbook_agents_changed";
+  const { company } = run.pipeline;
+  const changed = pinRefusal(marker, { agentsDigest: agentsDigest(company.agents), settingsDigest: settingsDigest(company) });
+  if (changed) return changed;
   const parsed = parseJobBudget(run.jobBudget);
   if (!parsed.ok || !parsed.budget) return "playbook_over_cap";
   for (const key of CAP_KEYS) {
@@ -403,4 +492,79 @@ export function playbookRunRefusal(run: {
     if (v === undefined || v > limit) return "playbook_over_cap";
   }
   return null;
+}
+
+/** The whole runner gate: playbookRunRefusal, then the agents' connector permissions as they are now. */
+export async function playbookRunGate(run: GatedRun, tenantId: string): Promise<PlaybookRefusal | null> {
+  const refused = playbookRunRefusal(run);
+  if (refused) return refused;
+  const marker = readPlaybookMarker(run.pipeline.config);
+  if (!marker) return null;
+  const ids = run.pipeline.company.agents.map((a) => a.id);
+  return pinRefusal(marker, { authorityDigest: await runWithTenant(tenantId, () => authorityDigest(prisma, tenantId, ids)) });
+}
+
+export const listPlaybooksSchema = z.object({
+  companyId: z.string().min(1).max(200).optional(),
+  /** Only the playbook saved from this run: tells a client whether the run is saved already. */
+  runId: z.string().min(1).max(200).optional(),
+  cursor: z.string().max(256).optional(),
+  limit: z.string().max(4).optional(),
+}).strict();
+
+export interface PlaybookListItem {
+  id: string;
+  companyId: string;
+  name: string;
+  description: string | null;
+  createdAt: string;
+  stepCount: number;
+  /** Null for an imported or damaged playbook. */
+  sourceRunId: string | null;
+  imported: boolean;
+  cap: JobBudget | null;
+  capSource: PlaybookMarker["capSource"] | null;
+  /** Null when it can be started now, else why not. */
+  refusal: PlaybookRefusal | null;
+}
+
+/** The playbooks of the caller's workspaces, newest first. A damaged or outdated one is listed too, with its reason. */
+export async function listPlaybooks(
+  actor: { tenantId: string; userId: string }, query: z.infer<typeof listPlaybooksSchema>,
+): Promise<{ items: PlaybookListItem[]; nextCursor: string | null }> {
+  const limit = parseLimit(query.limit, 50);
+  const after = query.cursor === undefined ? null : decodeCursor(query.cursor);
+  if (limit === null || (query.cursor !== undefined && !after)) throw new AppError(400, "Invalid page");
+  const rows = await prisma.pipeline.findMany({
+    where: {
+      company: memberCompany(actor),
+      ...(query.companyId ? { companyId: query.companyId } : {}),
+      AND: [
+        { config: { path: ["playbook"], not: Prisma.DbNull } },
+        ...(query.runId ? [{ config: { path: ["playbook", "sourceRunId"], equals: query.runId } }] : []),
+        ...(after ? [afterCursorWhere(after)] : []),
+      ],
+    },
+    orderBy: LIST_ORDER, take: limit + 1,
+    select: {
+      id: true, companyId: true, name: true, description: true, createdAt: true, trigger: true, config: true,
+      steps: true, pipelineType: true, managerAgentId: true, maxDelegationDepth: true,
+    },
+  });
+  const page = rows.slice(0, limit);
+  const pins = new Map<string, WorkspacePins | null>();
+  for (const id of new Set(page.map((p) => p.companyId))) pins.set(id, await workspacePins(prisma, actor.tenantId, id));
+  const items = page.map((p): PlaybookListItem => {
+    let marker: AnyMarker | null = null;
+    try { marker = readAnyPlaybookMarker(p.config); } catch { /* listed as damaged */ }
+    const captured = marker && !("imported" in marker) ? marker : null;
+    return {
+      id: p.id, companyId: p.companyId, name: p.name, description: p.description, createdAt: p.createdAt.toISOString(),
+      stepCount: Array.isArray(p.steps) ? p.steps.length : 0,
+      sourceRunId: captured?.sourceRunId ?? null, imported: !!marker && !captured,
+      cap: marker?.cap ?? null, capSource: captured?.capSource ?? null,
+      refusal: marker ? replayRefusal(p, marker, pins.get(p.companyId) ?? null) : "playbook_damaged",
+    };
+  });
+  return { items, nextCursor: rows.length > limit ? encodeCursor(page[page.length - 1]) : null };
 }

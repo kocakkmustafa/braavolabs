@@ -32,7 +32,7 @@ import { recoverCrashedRun } from "../run/crash-recovery";
 import { PENDING_MAX_AGE_MS } from "../run/pending-sweeper";
 import { jobStaleAfterMs } from "../run/job-bucket-query";
 import { parseJobBudget } from "../run/job-budget";
-import { playbookRunRefusal } from "../templates/playbook";
+import { playbookRunGate } from "../templates/playbook";
 import { incrementMeter, checkQuota, claimQuota } from "../billing/metering";
 import { admitDigest, digestAdmission, type DigestAdmission, type DigestSkipReason } from "../digest/digest-limit";
 import { lockCompanyDigests } from "../digest/digest-lock";
@@ -263,8 +263,8 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
   }
 
   // EK1-08: a playbook executes only as a hand-started replay within its inherited cap, whatever path enqueued it
-  // (a webhook template install or the scheduler never passes POST /pipelines/:id/run). Fail closed, before any step.
-  const playbookRefusal = playbookRunRefusal(run);
+  // (a webhook or the scheduler never passes POST /pipelines/:id/run). Fail closed, before any step.
+  const playbookRefusal = await playbookRunGate(run, tenantId);
   if (playbookRefusal) {
     const failed = await prisma.run.updateMany({
       where: { id: runId, status: { in: ["PENDING", "RUNNING"] }, pipeline: { company: { tenantId } } },

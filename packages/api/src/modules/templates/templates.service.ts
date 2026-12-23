@@ -31,6 +31,8 @@ import { guardAgentTools } from "../agent/tool-policy";
 import { z } from "zod";
 import { AppError } from "../../middleware/error";
 import { assertNoReservedStepNames } from "../pipeline/reserved-step-names";
+import { importedPlaybookConfig, isPlaybookConfig, readAnyPlaybookMarker } from "./playbook";
+import type { JobBudget } from "../run/job-budget";
 import { afterCursorWhere, decodeCursor, encodeCursor, LIST_ORDER, parseLimit } from "../run/list-cursor";
 
 // ── Snapshot shape ──────────────────────────────────────────
@@ -94,7 +96,7 @@ export async function exportCompanyToTemplate(
     prisma.pipeline.findMany({ where: { companyId: company.id },
       select: { name: true, description: true, trigger: true, schedule: true, pipelineType: true,
         ...(target === "file" ? { schedulePolicy: { select: { threshold: true } } } : {}),
-        managerAgentId: true, maxDelegationDepth: true, steps: true },
+        managerAgentId: true, maxDelegationDepth: true, steps: true, config: true },
     }),
   ]);
 
@@ -129,7 +131,8 @@ export async function exportCompanyToTemplate(
     managerAgentHandle: p.managerAgentId ? handleByOldId.get(p.managerAgentId) : undefined,
     maxDelegationDepth: p.maxDelegationDepth,
     steps: p.steps,
-    config: {},
+    // EK1-08: a playbook takes its replay limit along; every other setting stays here. A damaged one refuses the export.
+    config: isPlaybookConfig(p.config) ? { playbookCap: readAnyPlaybookMarker(p.config)!.cap } : {},
   }));
 
   const snapshot = portableSnapshot({
@@ -257,6 +260,8 @@ export async function materialiseTemplate(
 
     for (const p of snapshot.pipelines) {
       assertNoReservedStepNames(p.steps); // BRA-111b: published/older snapshots too; throwing here aborts the install transaction
+      const managerAgentId = p.managerAgentHandle ? handleToNewId.get(p.managerAgentHandle) ?? null : null;
+      const { playbookCap } = p.config as { playbookCap?: JobBudget };
       await tx.pipeline.create({
         data: {
           companyId: company.id,
@@ -266,10 +271,10 @@ export async function materialiseTemplate(
           trigger: p.trigger,
           schedule: p.schedule ?? null,
           pipelineType: p.pipelineType,
-          managerAgentId: p.managerAgentHandle ? handleToNewId.get(p.managerAgentHandle) ?? null : null,
+          managerAgentId,
           maxDelegationDepth: p.maxDelegationDepth,
           steps: p.steps as any,
-          config: p.config as any,
+          config: (playbookCap ? importedPlaybookConfig(playbookCap, { ...p, managerAgentId }) : {}) as unknown as Prisma.InputJsonValue,
         },
       });
     }
