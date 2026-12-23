@@ -1,4 +1,5 @@
 import { memberActivity } from "../../lib/member-activity";
+import { toPublicRun } from "../run/public-run";
 import { memberCompany } from "../../lib/company-scope";
 import { downloadDecision } from "./audit-download";
 import { Router } from "express";
@@ -103,7 +104,7 @@ dashboardRouter.get("/runs", async (req, res, next) => {
       total: await tx.run.count({ where: { pipeline: { company: memberCompany(req.auth!) } } }),
     }));
 
-    res.json({ runs, total, limit, offset });
+    res.json({ runs: runs.map(run => toPublicRun(run)), total, limit, offset });
   } catch (err) { next(err); }
 });
 

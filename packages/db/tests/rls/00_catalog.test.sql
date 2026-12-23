@@ -4,7 +4,7 @@
 \set ON_ERROR_STOP on
 BEGIN;
 \ir _helpers.sql
-SELECT plan(34);
+SELECT plan(39);
 
 SELECT has_function('public', 'current_tenant_id', ARRAY[]::text[], 'current_tenant_id() exists');
 
@@ -361,5 +361,80 @@ SELECT is(
   || E'CREATE INDEX activity_log_usage_report_prefix_idx ON public.activity_log USING btree (tenant_id, resource_id text_pattern_ops) WHERE (action = ''usage.report.record''::text) true\n'
   || 'CREATE INDEX usage_reports_tenant_call_prefix_idx ON public.usage_reports USING btree (tenant_id, call_id text_pattern_ops) WHERE (call_id IS NOT NULL) true',
   'schema batch 4 b: the three lookup indexes are present and valid');
+-- Schema batch 5.
+SELECT is(
+  (SELECT string_agg(tablename || ':' || policyname || ':' || cmd || ':' || qual, E'\n' ORDER BY tablename) FROM pg_policies
+    WHERE schemaname = 'public' AND tablename IN ('caller_model_grants', 'hosted_usage', 'run_cost_consents', 'run_model_costs', 'webhook_sender_grants'))
+   || E'\n' || (SELECT count(*)::text FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relrowsecurity
+      AND relname IN ('caller_model_grants', 'hosted_usage', 'run_cost_consents', 'run_model_costs', 'webhook_sender_grants')),
+  E'caller_model_grants:tenant_rls:ALL:(tenant_id = current_tenant_id())\n'
+  || E'hosted_usage:tenant_rls:ALL:(tenant_id = current_tenant_id())\n'
+  || E'run_cost_consents:tenant_rls:ALL:(tenant_id = current_tenant_id())\n'
+  || E'run_model_costs:tenant_rls:ALL:((current_tenant_id() IS NULL) OR (tenant_id = current_tenant_id()))\n'
+  || E'webhook_sender_grants:tenant_rls:ALL:(tenant_id = current_tenant_id())\n5',
+  'schema batch 5: every new table under the tenant policy; only model costs also in the system scope');
+SELECT is(
+  (SELECT string_agg(p.proname || ':' || p.prosecdef::text || ':' || coalesce(array_to_string(p.proconfig, ','), '-') || ':' ||
+            (p.proacl IS NOT NULL AND NOT EXISTS (SELECT 1 FROM aclexplode(p.proacl) a WHERE a.grantee = 0))::text, E'\n' ORDER BY p.proname COLLATE "C")
+     FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace
+      AND p.proname IN ('artifact_decision_audited', 'guard_artifact_draft', 'guard_artifact_review_insert', 'guard_assignment_target', 'guard_caller_model_grant', 'guard_executor_app', 'guard_external_workflow', 'guard_run_cost_consent', 'guard_run_member_payer', 'guard_run_model_cost', 'guard_run_target', 'guard_schedule_session', 'guard_spend_session_hold', 'guard_webhook_sender_grant', 'guard_work_session', 'link_work_session', 'lock_artifact_review', 'retain_spend_state')),
+  E'artifact_decision_audited:true:search_path=pg_catalog:true\n'
+  || E'guard_artifact_draft:false:search_path=pg_catalog:true\n'
+  || E'guard_artifact_review_insert:false:search_path=pg_catalog:true\n'
+  || E'guard_assignment_target:false:search_path=pg_catalog:true\n'
+  || E'guard_caller_model_grant:false:search_path=pg_catalog:true\n'
+  || E'guard_executor_app:false:search_path=pg_catalog:true\n'
+  || E'guard_external_workflow:false:search_path=pg_catalog:true\n'
+  || E'guard_run_cost_consent:false:search_path=pg_catalog:true\n'
+  || E'guard_run_member_payer:false:search_path=pg_catalog:true\n'
+  || E'guard_run_model_cost:false:search_path=pg_catalog:true\n'
+  || E'guard_run_target:false:search_path=pg_catalog:true\n'
+  || E'guard_schedule_session:false:search_path=pg_catalog:true\n'
+  || E'guard_spend_session_hold:false:search_path=pg_catalog:true\n'
+  || E'guard_webhook_sender_grant:false:search_path=pg_catalog:true\n'
+  || E'guard_work_session:false:search_path=pg_catalog:true\n'
+  || E'link_work_session:false:search_path=pg_catalog:true\n'
+  || E'lock_artifact_review:true:search_path=pg_catalog:true\n'
+  || E'retain_spend_state:false:search_path=pg_catalog:true',
+  'schema batch 5 functions: two pinned definers, guards invoker, none for PUBLIC; the replaced ones are closed too');
+SELECT is(
+  (SELECT string_agg(c.relname || '.' || t.tgname || '>' || t.tgfoid::regproc::text, E'\n' ORDER BY c.relname COLLATE "C", t.tgname COLLATE "C")
+     FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+    WHERE NOT t.tgisinternal AND t.tgenabled = 'O' AND (c.relname IN ('artifact_drafts', 'caller_model_grants', 'hosted_usage', 'run_cost_consents', 'run_model_costs', 'webhook_sender_grants')
+      OR t.tgname IN ('guard_artifact_review_insert', 'guard_schedule_session', 'guard_run_member_payer_insert', 'guard_run_member_payer_update', 'guard_run_target_insert', 'guard_run_target_update', 'guard_executor_app', 'guard_assignment_target'))),
+  E'artifact_drafts.guard_artifact_draft>guard_artifact_draft\n'
+  || E'artifact_reviews.guard_artifact_review_insert>guard_artifact_review_insert\n'
+  || E'caller_model_grants.guard_caller_model_grant>guard_caller_model_grant\n'
+  || E'caller_model_grants.retain_caller_model_grant>retain_ledger_row\n'
+  || E'execution_assignments.guard_assignment_target>guard_assignment_target\n'
+  || E'executor_credentials.guard_executor_app>guard_executor_app\n'
+  || E'run_cost_consents.guard_run_cost_consent>guard_run_cost_consent\n'
+  || E'run_cost_consents.retain_run_cost_consent>retain_ledger_row\n'
+  || E'run_model_costs.guard_run_model_cost>guard_run_model_cost\n'
+  || E'runs.guard_run_member_payer_insert>guard_run_member_payer\n'
+  || E'runs.guard_run_member_payer_update>guard_run_member_payer\n'
+  || E'runs.guard_run_target_insert>guard_run_target\n'
+  || E'runs.guard_run_target_update>guard_run_target\n'
+  || E'webhook_sender_grants.guard_webhook_sender_grant>guard_webhook_sender_grant\n'
+  || E'webhook_sender_grants.retain_webhook_sender_grant>retain_ledger_row\n'
+  || E'work_sessions.guard_schedule_session>guard_schedule_session',
+  'schema batch 5 tables carry their guard and retention triggers');
+SELECT is(
+  (SELECT string_agg(conname || ':' || convalidated::text, ',' ORDER BY conname COLLATE "C") FROM pg_constraint WHERE conname IN (
+    'agents_reasoning_effort_check', 'bench_runs_rubric_hash_check', 'executor_credentials_app_check', 'executor_credentials_name_check',
+    'external_runs_workflow_id_check', 'runs_member_payer_check', 'runs_owner_consent_check', 'spend_session_holds_code_user_check',
+    'spend_session_holds_session_kind_check', 'watch_credentials_phone_signature_check', 'work_sessions_schedule_pipeline_id_fkey'))
+   || E'\n' || (SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'spend_session_holds_session_kind_check'),
+  'agents_reasoning_effort_check:true,bench_runs_rubric_hash_check:true,executor_credentials_app_check:true,executor_credentials_name_check:true,'
+  || 'external_runs_workflow_id_check:true,runs_member_payer_check:true,runs_owner_consent_check:true,spend_session_holds_code_user_check:true,'
+  || E'spend_session_holds_session_kind_check:true,watch_credentials_phone_signature_check:true,work_sessions_schedule_pipeline_id_fkey:true\n'
+  || 'CHECK ((session_kind = ANY (ARRAY[''research''::text, ''compare''::text, ''cascade''::text, ''code''::text])))',
+  'schema batch 5: every constraint added to an old table is validated and the session kinds are four');
+SELECT is(
+  (SELECT string_agg(x.indexdef || ' ' || (i.indisvalid AND i.indisready)::text, E'\n' ORDER BY x.indexname COLLATE "C") FROM pg_indexes x JOIN pg_index i ON i.indexrelid = ('public.' || x.indexname)::regclass
+    WHERE x.indexname IN ('work_sessions_live_schedule', 'work_sessions_schedule_pipeline_id_idx')),
+  E'CREATE UNIQUE INDEX work_sessions_live_schedule ON public.work_sessions USING btree (schedule_pipeline_id) WHERE ((schedule_pipeline_id IS NOT NULL) AND (NOT closed)) true\n'
+  || 'CREATE INDEX work_sessions_schedule_pipeline_id_idx ON public.work_sessions USING btree (schedule_pipeline_id) WHERE (schedule_pipeline_id IS NOT NULL) true',
+  'schema batch 5: one open session per schedule and an index for the cascade, both valid');
 SELECT * FROM finish();
 ROLLBACK;
