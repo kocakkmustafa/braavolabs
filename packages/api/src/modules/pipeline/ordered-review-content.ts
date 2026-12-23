@@ -24,7 +24,8 @@ export type SignedModels = {
   /** Set only where a run may be paid with its owner's own keys: the providers those keys are for. */
   ownerKeys: string[] | null;
 };
-export type SignedConnector = { name: string; description: string; server: string; digest: string };
+export type SignedConnector = { name: string; description: string; server: string; parameters: unknown; digest: string };
+type Install = Prisma.TenantConnectorGetPayload<{ include: { connector: true } }>;
 
 export const digest = (value: unknown) => createHash("sha256").update(canonicalize(value ?? null)).digest("hex");
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -99,12 +100,16 @@ export async function loadModels(tx: Tx, tenantId: string, companyId: string, co
 }
 
 /** The connector tools an agent lists by name, with everything that decides what such a tool is and where it goes. */
-export async function loadConnectors(tx: Pick<Tx, "tenantConnector">, tenantId: string, toolNames: unknown): Promise<SignedConnector[]> {
+export async function loadConnectors(tx: { tenantConnector: { findMany: (args: Prisma.TenantConnectorFindManyArgs) => PromiseLike<unknown> } }, tenantId: string, toolNames: unknown): Promise<SignedConnector[]> {
   const listed = new Set(Array.isArray(toolNames) ? toolNames.filter(n => typeof n === "string" && n.startsWith("mcp_")) : []);
   if (listed.size === 0) return [];
+  const installs = await tx.tenantConnector.findMany({ where: { tenantId, isEnabled: true }, include: { connector: true }, orderBy: { id: "asc" } }) as Install[];
+  return connectorsOf(installs, listed);
+}
+
+async function connectorsOf(installs: readonly Install[], listed: ReadonlySet<unknown>): Promise<SignedConnector[]> {
   const { makeConnectorToolName } = await import("../marketplace/dynamic-tools");
   const { isToolInScope } = await import("../marketplace/connector-lifecycle");
-  const installs = await tx.tenantConnector.findMany({ where: { tenantId, isEnabled: true }, include: { connector: true }, orderBy: { id: "asc" } });
   return installs.flatMap(install => {
     const { connector } = install;
     const profile = install.profile && install.profile !== "default" ? install.id : undefined;
@@ -113,6 +118,7 @@ export async function loadConnectors(tx: Pick<Tx, "tenantConnector">, tenantId: 
       const name = makeConnectorToolName(connector.slug, tool.name, profile);
       if (!listed.has(name) || !isToolInScope(install.scopes, tool.name)) return [];
       return [{ name, description: tool.description ?? "", server: endpoint(connector.mcpServerUrl) ?? "unreadable",
+        parameters: tool.inputSchema ?? null,
         digest: digest({ tool, install: install.id, profile: install.profile, account: install.accountRevision, connector: connector.id,
           slug: connector.slug, title: connector.name, url: connector.mcpServerUrl }) }];
     });
@@ -121,26 +127,28 @@ export async function loadConnectors(tx: Pick<Tx, "tenantConnector">, tenantId: 
 
 /**
  * The connector tools of a signed step: only what is still exactly as it was signed. It is looked at again before every
- * call, so a connector that is edited or moved to another address while the step works is not reached. A tool that is
+ * call, and once more on the very row the call is sent with, so a connector that is edited or moved to another address
+ * while the step works is not reached. A tool that is
  * pinned to the run (MCP_RUN_AUTHORITY) keeps its own check of the source before every dispatch.
  */
 export async function keepSignedConnectors(tools: readonly ToolDefinition[], tenantId: string, signed: readonly SignedConnector[]): Promise<ToolDefinition[]> {
   if (tools.length === 0) return [];
   const { boundRunTool } = await import("../marketplace/tool-authority");
+  const { withInstallCheck } = await import("../marketplace/dynamic-tools");
   const { prisma } = await import("../../lib/db");
+  const matches = (now: readonly SignedConnector[], name: string) => {
+    const [was, is] = [signed, now].map(list => list.filter(c => c.name === name));
+    return was.length === 1 && is.length === 1 && was[0].digest === is[0].digest;
+  };
   const unchanged = async (names: string[]) => {
     const now = await runWithTenant(tenantId, () => loadConnectors(prisma, tenantId, names));
-    return new Set(names.filter(name => {
-      const [was, is] = [signed, now].map(list => list.filter(c => c.name === name));
-      return was.length === 1 && is.length === 1 && was[0].digest === is[0].digest;
-    }));
+    return new Set(names.filter(name => matches(now, name)));
   };
   const same = await unchanged(tools.map(t => t.name));
   return tools.filter(t => same.has(t.name)).map(tool => boundRunTool(tool) ? tool : { ...tool, handler: async (...args) => {
-    if (!(await unchanged([tool.name])).has(tool.name)) {
-      return { error: `Connector tool "${tool.name}" changed after the reviewers signed this step; the action was not run` };
-    }
-    return tool.handler(...args);
+    const refused = `Connector tool "${tool.name}" changed after the reviewers signed this step; the action was not run`;
+    if (!(await unchanged([tool.name])).has(tool.name)) return { error: refused };
+    return withInstallCheck(async install => matches(await connectorsOf([install], new Set([tool.name])), tool.name) ? null : refused, () => tool.handler(...args));
   } });
 }
 

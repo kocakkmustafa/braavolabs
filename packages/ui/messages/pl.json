@@ -1873,6 +1873,7 @@
       "progress": "Podpisy: {done} z {total}",
       "openUntil": "Otwarte do {time}",
       "outdated": "Coś się zmieniło po wydaniu tego przeglądu. Nie można go już podpisać; rozpocznij nowe uruchomienie.",
+      "changed": "To, co tu widać, zmieniło się po zakończeniu tego przeglądu. Nie jest to dokładnie to, co podpisano.",
       "stateWaiting": "Czeka na podpisy",
       "stateApproved": "Zatwierdzono",
       "stateRejected": "Odrzucono",

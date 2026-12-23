@@ -16,10 +16,13 @@ type Fetch<T> = (token: string, signal: AbortSignal) => Promise<T>;
 /** Loads on open, on "try again" and when the tab is shown again. An answer for another session is dropped. */
 function useReviewData<T>(read: Fetch<T>) {
   const { token, hydrated } = useAuthGuard();
-  const [load, setLoad] = useState<Load<T>>({ status: "loading" });
+  const [held, setHeld] = useState<{ token: string | null; load: Load<T> }>({ token: null, load: { status: "loading" } });
+  // What one session read is never drawn for the next one.
+  const load: Load<T> = held.token === token ? held.load : { status: "loading" };
   const pending = useRef<AbortController | null>(null);
   const reload = useCallback(() => {
     if (!hydrated || !token) return;
+    const setLoad = (next: Load<T>) => setHeld({ token, load: next });
     pending.current?.abort();
     const request = pending.current = new AbortController();
     const session = captureAuthSession();
@@ -35,7 +38,7 @@ function useReviewData<T>(read: Fetch<T>) {
     document.addEventListener("visibilitychange", seen);
     return () => { document.removeEventListener("visibilitychange", seen); pending.current?.abort(); };
   }, [reload]);
-  return { load, retry: () => { setLoad({ status: "loading" }); reload(); } };
+  return { load, retry: () => { setHeld({ token, load: { status: "loading" } }); reload(); } };
 }
 
 const muted = { color: "var(--color-on-surface-variant)", fontSize: 13, margin: 0 } as const;

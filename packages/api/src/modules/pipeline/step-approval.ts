@@ -96,6 +96,8 @@ export type StepGateResult =
   | { proceed: false; reason: "run_not_running"; message: string }
   /** EKP-08 w: another worker has the signed step: this one writes nothing. */
   | { proceed: false; reason: "step_running"; message: string }
+  /** EKP-08 w: the worker that had the signed step finished it while this one waited. */
+  | { proceed: false; reason: "step_completed"; stepId: string; output: unknown; costUsd: number }
   /** Kapı güvenle kurulamadı (koşu artık aktif değil / eylem bağlanamadı): adım ÇALIŞMAZ. */
   | { proceed: false; reason: "gate_unavailable"; message: string };
 

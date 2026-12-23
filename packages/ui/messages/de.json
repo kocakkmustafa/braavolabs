@@ -1873,6 +1873,7 @@
       "progress": "{done} von {total} unterschrieben",
       "openUntil": "Offen bis {time}",
       "outdated": "Nach dem Erstellen dieser Prüfung hat sich etwas geändert. Sie kann nicht mehr unterschrieben werden; starten Sie einen neuen Lauf.",
+      "changed": "Was hier steht, hat sich nach dem Ende dieser Prüfung geändert. Es ist nicht genau das, was unterschrieben wurde.",
       "stateWaiting": "Wartet auf Unterschriften",
       "stateApproved": "Genehmigt",
       "stateRejected": "Abgelehnt",

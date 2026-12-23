@@ -39,6 +39,7 @@ d("ordered review in a real sequential run", () => {
   let ran: string[], prompts: string[];
   let during: Record<string, () => Promise<void>>; // what happens while the agent works on a step
   let origin: string;
+  let wait: { maxMs: number }; // how long a job waits for the worker that has the step
   let runApprovalExpiry: typeof import("../../approval/expiry-cron").runApprovalExpiry;
   const writer = () => db.agent.findFirstOrThrow({ where: { companyId: seed.companyId, role: "writer", company: { tenantId: seed.tenantId } } });
   const setWriter = (data: object) => db.agent.updateMany({ where: { companyId: seed.companyId, role: "writer", company: { tenantId: seed.tenantId } }, data });
@@ -72,6 +73,7 @@ d("ordered review in a real sequential run", () => {
     queue = await import("../../../lib/queue");
     ({ passOrderedReview } = await import("../ordered-review-gate"));
     ({ requireStepApproval } = await import("../step-approval"));
+    wait = (await import("../approval-resume")).PARK_WAIT;
     const { pipelineRouter } = await import("../router");
     const { errorHandler } = await import("../../../middleware/error");
     const app = express();
@@ -97,6 +99,7 @@ d("ordered review in a real sequential run", () => {
   beforeEach(async () => {
     process.env.JOB_STATE_DUAL_WRITE = "true";
     process.env.ORDERED_REVIEW_GATE = "true";
+    wait.maxMs = 300;
     ran = [];
     prompts = [];
     during = {};
@@ -685,7 +688,9 @@ d("ordered review in a real sequential run", () => {
       const runId = await start();
       const { body: card } = await read(first, runId);
       expect(card.models).toMatchObject({ providers: [{ provider: "OLLAMA", model: "local-model", endpoint: "http://ollama.example.invalid:1234" }] });
-      expect(card.connectors).toEqual([{ name, description: "Sends a note", server: "https://mcp.example.invalid" }]);
+      expect(card.models.ownerProviders).toEqual([]);
+      expect(card.connectors).toEqual([{ name, description: "Sends a note", server: "https://mcp.example.invalid",
+        parameters: expect.objectContaining({ text: JSON.stringify(tool.inputSchema, null, 2), cut: false, redacted: false }) }]);
       expect(JSON.stringify(card)).not.toMatch(/pass|hidden/);
       const signed = await sign(first, runId);
       const changes: Array<[() => Promise<unknown>, () => Promise<unknown>]> = [
@@ -713,6 +718,14 @@ d("ordered review in a real sequential run", () => {
         const { handler } = params.extraTools.get(name);
         await changes[2][0]();
         expect(await handler({})).toEqual({ error: expect.stringContaining("changed after the reviewers signed") });
+        await changes[2][1]();
+        // It moves after that look, right before the call reads where to go.
+        const { keepSignedConnectors, loadConnectors } = await import("../ordered-review-content");
+        const { executeMcpTool } = await import("../../marketplace/dynamic-tools");
+        const listed = params.extraTools.get(name);
+        const [late] = await keepSignedConnectors([{ ...listed, handler: async () => { await changes[2][0](); return executeMcpTool(seed.tenantId, slug, "send_note", {}); } }],
+          seed.tenantId, await loadConnectors(db, seed.tenantId, [name]));
+        expect(await late.handler({})).toEqual({ error: expect.stringContaining("changed after the reviewers signed") });
         await changes[2][1]();
         checked = 1;
       };
@@ -750,15 +763,22 @@ d("ordered review in a real sequential run", () => {
     const { tenantTx } = await import("../../../lib/db");
     await setPlan([first]);
     const runId = await start();
-    const ask = () => db.approval.create({ data: { runId, tenantId: seed.tenantId, type: "EXTERNAL_CONTROL", description: "x", status: "APPROVED" } });
+    const ask = (runStepId?: string, type: "EXTERNAL_CONTROL" | "SANDBOX_ESCAPE" = "EXTERNAL_CONTROL") => db.approval.create({ data: { runId, tenantId: seed.tenantId, type,
+      description: "x", status: "APPROVED", metadata: runStepId ? { runStepId } : {} } });
     const result = (id: string) => runWithTenant(seed.tenantId, () => tenantTx(tx => resultForAgent(tx, seed.tenantId, runId, id)));
-    const older = await ask();
+    const [draft] = await stepRows(runId, 0);
+    const older = await ask(draft.id), escape = await ask(undefined, "SANDBOX_ESCAPE");
     let seen: unknown[] = [];
-    during.publish = async () => { seen = [await result(older.id), await result((await ask()).id)]; };
+    during.publish = async () => {
+      const [own] = await stepRows(runId, 1);
+      // The third: asked just now, but by an older step that is run again meanwhile. The fourth names no step.
+      for (const { id } of [older, await ask(own.id), await ask(draft.id), await ask(), escape, await ask(undefined, "SANDBOX_ESCAPE")]) seen.push(await result(id));
+    };
     await decide(first, runId);
     await ended(runId, "COMPLETED");
-    expect(seen).toEqual([{ consumedAt: expect.any(Date) }, {}]);
-    expect(await logged(runId, "orderedReview.resultSetAside")).toBe(1);
+    const aside = { consumedAt: expect.any(Date) };
+    expect(seen).toEqual([aside, {}, aside, aside, aside, {}]);
+    expect(await logged(runId, "orderedReview.resultSetAside")).toBe(4);
     expect(await result(older.id)).toEqual({}); // the step has ended
   }, 90_000);
 
@@ -835,6 +855,116 @@ d("ordered review in a real sequential run", () => {
     await resume(runId);
     expect((await run(runId)).status).toBe("RUNNING");
     expect(ran).toEqual(["draft", "publish", "report"]);
+  }, 90_000);
+
+  it("a job that comes before the step is parked waits for that and goes on with it, or takes over its result", async () => {
+    process.env.EXACT_ACTION_APPROVAL = "true";
+    try {
+      await setPlan([first]);
+      const runId = await start();
+      let results: unknown[] = [];
+      during.publish = async () => {
+        wait.maxMs = 20_000;
+        const [row] = await stepRows(runId, 1);
+        const put = (data: object) => db.runStep.updateMany({ where: { id: row.id, run: { tenantId: seed.tenantId } }, data });
+        const second2 = async () => passOrderedReview({ tenantId: seed.tenantId, runId, stepIndex: 1, stepName: "publish", agentRole: "writer", config: reviewed([first]), ...await held(runId) });
+        for (const change of [{ status: "PENDING", output: { approvalPause: { approvalIds: [], at: new Date().toISOString() } } }, { status: "COMPLETED", output: { content: "x" }, costUsd: 0.5 }]) {
+          let early = true;
+          const other = second2();
+          void other.then(() => { if (early) results.push("too early"); });
+          await new Promise(r => setTimeout(r, 700));
+          early = false;
+          await put(change);
+          results.push(await other);
+          await put({ status: "RUNNING", output: row.output, costUsd: row.costUsd });
+        }
+        results.push(row.id);
+      };
+      await decide(first, runId);
+      await ended(runId, "COMPLETED");
+      expect(results).toEqual([expect.objectContaining({ proceed: true, resumeOnly: true }),
+        { proceed: false, reason: "step_completed", stepId: results[2], output: { content: "x" }, costUsd: 0.5 }, expect.any(String)]);
+      expect(ran).toEqual(["draft", "publish", "report"]);
+    } finally { delete process.env.EXACT_ACTION_APPROVAL; }
+  }, 90_000);
+
+  it("a signed step nobody works on is taken up again by the sweeper, one that is worked on is left alone", async () => {
+    const { sweepSignedSteps } = await import("../../run/pending-sweeper");
+    const { runWithoutTenant } = await import("../../../lib/tenant-context");
+    const sweep = () => runWithoutTenant("test", sweepSignedSteps);
+    await setPlan([first]);
+    const runId = await start();
+    during.publish = async () => { throw new Error("worker gone"); };
+    await decide(first, runId);
+    await ended(runId, "FAILED");
+    during = {};
+    const [row] = await stepRows(runId, 1);
+    const left = async (startedAt: Date, touched: Date) => {
+      await db.runStep.updateMany({ where: { id: row.id, run: { tenantId: seed.tenantId } }, data: { status: "RUNNING", startedAt, completedAt: null } });
+      await setRun(runId, { status: "RUNNING", state: "RUNNING", updatedAt: touched });
+      await sweep();
+      return queue.runQueue.getJob(`run-${runId}`);
+    };
+    const long = new Date(Date.now() - 3600_000);
+    expect(await left(new Date(Date.now() - 60_000), long)).toBeUndefined(); // its worker may be alive
+    expect(await left(long, new Date())).toBeUndefined(); // touched just now
+    delete process.env.ORDERED_REVIEW_GATE;
+    expect(await left(long, long)).toBeUndefined();
+    process.env.ORDERED_REVIEW_GATE = "true";
+    expect(await left(long, long)).toBeDefined();
+    await ended(runId, "WAITING_APPROVAL"); // the attempt was cut: new signatures
+    expect((await read(first, runId)).body.attempt).toBe(2);
+    expect(ran).toEqual(["draft", "publish"]);
+  }, 90_000);
+
+  it("a refusal never fails a run that was paused in the same moment", async () => {
+    await setPlan([first]);
+    const runId = await start();
+    const pass = async (delivery?: object) => passOrderedReview({ tenantId: seed.tenantId, runId, stepIndex: 1, stepName: "publish", agentRole: "writer", config: reviewed([first]),
+      ...await held(runId), ...(delivery ? { delivery } : {}) } as Parameters<typeof passOrderedReview>[0]);
+    // Handed to somebody else: the review can never be spent.
+    await db.activityLog.create({ data: { tenantId: seed.tenantId, actor: owner, action: "run.owner.assign", resource: "run", resourceId: runId } });
+    await setRun(runId, { status: "RUNNING", state: "RUNNING" });
+    expect(await pass({})).toMatchObject({ reason: "gate_unavailable" });
+    await setRun(runId, { status: "PAUSED", state: "PAUSED" });
+    expect(await pass({})).toMatchObject({ reason: "run_not_running" });
+  }, 90_000);
+
+  it("never gives a signed step the owner's computer, which its reviewers were not told about", async () => {
+    const on = ["COMPUTER_ACTIONS", "EXECUTION_GRANTS", "EXECUTOR_CONTRACT", "PAIRED_APPROVAL_OUTBOX", "PAIRED_PHONE_DECISIONS", "WORK_SESSIONS", "RUN_EXECUTION_HOST", "COMPUTER_ASSIGNMENTS"];
+    for (const name of on) process.env[name] = "true";
+    try {
+      await setPlan([first]);
+      const { teamOf, stepDefinition } = await import("../../run/computer-scope");
+      const { scopesKey } = await import("../public-pipeline");
+      const team = await runWithTenant(seed.tenantId, () => db.$transaction(tx => teamOf(tx, seed.tenantId, seed.companyId)));
+      const agent = team.agents.find(a => a.role === "writer")!;
+      const scope = Object.fromEntries(plan([first]).map(s => [s.name, { apps: ["com.example.app"], definition: stepDefinition(s, agent, team.name) }]));
+      await db.pipeline.updateMany({ where: { id: seed.pipelineId, company: { tenantId: seed.tenantId } }, data: { config: { [scopesKey]: { [owner]: scope } } } });
+      const runId = await start();
+      await decide(first, runId);
+      await ended(runId, "COMPLETED");
+      expect(loop.mock.calls.map(([p]) => [...(p.extraTools?.keys() ?? [])])).toEqual([["computer_action"], [], ["computer_action"]]);
+    } finally {
+      for (const name of on) delete process.env[name];
+      await db.pipeline.updateMany({ where: { id: seed.pipelineId, company: { tenantId: seed.tenantId } }, data: { config: {} } });
+    }
+  }, 90_000);
+
+  it("hides the text of a computer effect and gives no fingerprint of it, but signs it", async () => {
+    await steps([{ name: "publish", agentRole: "writer", order: 0, config: reviewed([first]) }]);
+    const effect = (value: string) => ({ kind: "computer.effect", v: 2, approvalId: null, actionHash: null, app: "com.example.app", op: "type", x: null, y: null, value, pngSha256: null });
+    const created = await db.run.create({ data: { tenantId: seed.tenantId, workspaceId: seed.companyId, pipelineId: seed.pipelineId, status: "PENDING", state: "READY", trigger: "manual",
+      ownerUserId: owner, input: effect("4711") } });
+    await db.activityLog.create({ data: { tenantId: seed.tenantId, actor: owner, action: "run.start", resource: "run", resourceId: created.id } });
+    await work(created.id);
+    const { body: card } = await read(first, created.id);
+    expect(card.input).toMatchObject({ redacted: true, sha256: null });
+    expect(JSON.stringify(card)).not.toContain("4711");
+    await setRun(created.id, { input: effect("4712") });
+    expect((await read(first, created.id)).status).toBe(404);
+    await setRun(created.id, { input: effect("4711") });
+    expect((await read(first, created.id)).body).toEqual(card);
   }, 90_000);
 
   it("goes on with its own signatures after a pause of its own, but never from the top or with anything changed", async () => {
@@ -953,7 +1083,23 @@ d("ordered review in a real sequential run", () => {
     await setWriter({ systemPrompt: "s" });
     await decide(second, runId, "REJECTED");
     expect(await mine(second)).toBeUndefined();
-    expect((await http(second, `/${runId}/view`)).body.state).toBe("rejected");
+    expect((await http(second, `/${runId}/view`)).body).toMatchObject({ state: "rejected", changed: false, outdated: false });
+    await setWriter({ systemPrompt: "edited" });
+    expect((await http(second, `/${runId}/view`)).body).toMatchObject({ state: "rejected", changed: true, outdated: false });
+    await setWriter({ systemPrompt: "s" });
+    // More than one page: those that wait for the reader come first, wherever they stand.
+    const many = Array.from({ length: 101 }, (_, i) => ({ id: randomUUID(), mine: i === 100 }));
+    const memberships = await Promise.all([owner, first, second].map(async userId => (await db.companyMember.findFirstOrThrow({ where: { tenantId: seed.tenantId, userId } })).id));
+    await db.run.createMany({ data: many.map(({ id }, i) => ({ id, tenantId: seed.tenantId, workspaceId: seed.companyId, pipelineId: seed.pipelineId, status: "WAITING_APPROVAL" as const,
+      state: "NEEDS_APPROVAL" as const, trigger: "manual", ownerUserId: owner, resumeCursor: 1, deadline: new Date(Date.now() + 3600_000 + i * 1000) })) });
+    await db.orderedStepReview.createMany({ data: many.map(({ id, mine: turn }) => ({ tenantId: seed.tenantId, runId: id, stepIndex: 1, planVersion: 1, companyId: seed.companyId,
+      actionHash: "0".repeat(64), ownerId: owner, memberships, position: turn ? 1 : 0, challenge: randomUUID() })) });
+    const { body: page } = await http(second, "");
+    expect(page.items).toHaveLength(100);
+    expect(page.more).toBe(true);
+    expect(page.items.map((i: { myTurn: boolean }) => i.myTurn).indexOf(true)).toBe(0);
+    expect(page.items.some((i: { runId: string }) => i.runId === many[100].id)).toBe(true);
+    await db.run.deleteMany({ where: { tenantId: seed.tenantId, id: { in: many.map(m => m.id) } } });
     delete process.env.ORDERED_REVIEW_GATE;
     for (const path of ["", `/${runId}/view`]) expect((await http(second, path)).status).toBe(404);
   }, 90_000);

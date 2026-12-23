@@ -12,9 +12,9 @@ type Actor = { tenantId: string; userId: string };
 type Row = { stepIndex: number; memberships: string[]; position: number; closed: boolean; decisions: unknown };
 const LIST_MAX = 100;
 
-/** Longest text of one value on the card. The digest always covers the whole value. */
+/** Longest text of one value on the card. The digest covers the whole value; a hidden one has none, a short text could be guessed from it. */
 export const SHOWN_CHARS = 20_000;
-export type Shown = { text: string; length: number; cut: boolean; redacted: boolean; sha256: string };
+export type Shown = { text: string; length: number; cut: boolean; redacted: boolean; sha256: string | null };
 
 /** One value as a reviewer reads it: what the run view shows of it, with a clear mark when it is cut. */
 export function shown(value: unknown): Shown {
@@ -23,7 +23,7 @@ export function shown(value: unknown): Shown {
   // Never half of a surrogate pair at the cut.
   const end = /[\uD800-\uDBFF]/.test(text.charAt(SHOWN_CHARS - 1)) ? SHOWN_CHARS - 1 : SHOWN_CHARS;
   return { text: text.length > SHOWN_CHARS ? text.slice(0, end) : text, length: text.length, cut: text.length > SHOWN_CHARS,
-    redacted: open !== value, sha256: digest(value) };
+    redacted: open !== value, sha256: open === value ? digest(value) : null };
 }
 
 const stateOf = (row: Row) => {
@@ -57,9 +57,10 @@ export async function reviewCard(tx: Tx, tenantId: string, runId: string, row: R
     inputFrom: start > 0 ? groupOf(steps, start - 1).map(i => steps[i].name) : [],
     input: shown(received.input),
     memory: Object.entries(received.memory).map(([key, value]) => ({ key, ...shown(value) })),
-    models: { mode: models.mode, autoSelection: models.autoSelection, localEngine: models.localEngine, ownerPays: !!models.ownerKeys?.length,
+    models: { mode: models.mode, autoSelection: models.autoSelection, localEngine: models.localEngine, ownerProviders: models.ownerKeys ?? [],
       providers: models.providers.map(({ provider, model, endpoint }) => ({ provider, model, endpoint })) },
-    connectors: connectors.map(({ name, description, server }) => ({ name, description, server })),
+    // The model reads the parameters of a tool too, their descriptions included.
+    connectors: connectors.map(({ name, description, server, parameters }) => ({ name, description, server, parameters: shown(parameters) })),
     // What cut attempts of this step may already have done.
     earlierAttempts: cut.map(({ completedAt, toolCalls }) => ({ endedAt: completedAt?.toISOString() ?? null,
       tools: toolCalls.map(({ toolName, status }) => ({ name: toolName, status })) })),
@@ -85,6 +86,8 @@ export async function viewOrderedReview(actor: Actor, runId: string) {
     return { ...await reviewCard(tx, tenantId, runId, row, content), runStatus: run.status, state: stateOf(row),
       // Something changed since it was issued, so nobody can sign it any more.
       outdated: !row.closed && (lapsed || row.actionHash !== scope.actionHash),
+      // The review is over and what is shown here is not what it was about any more.
+      changed: row.closed && row.actionHash !== scope.actionHash,
       myTurn: !row.closed && run.status === "WAITING_APPROVAL" && mine.includes(row.memberships[row.position + 1]),
       expiresAt: row.closed ? null : run.deadline?.toISOString() ?? null };
   });
@@ -96,19 +99,26 @@ export async function listOrderedReviews(actor: Actor) {
   return tenantTx(async tx => {
     const mine = await memberIds(tx, actor);
     if (mine.length === 0) return { items: [], more: false };
-    const found = await tx.orderedStepReview.findMany({
+    // All of them, without their plans; the plans only of the ones that are shown.
+    const open = (await tx.orderedStepReview.findMany({
       where: { tenantId, closed: false, memberships: { hasSome: mine }, run: { tenantId, status: { in: ["WAITING_APPROVAL", "PAUSED"] } } },
-      select: { runId: true, stepIndex: true, position: true, memberships: true,
-        run: { select: { status: true, deadline: true, pipeline: { select: { name: true, steps: true, company: { select: { name: true } } } } } } },
-      orderBy: [{ run: { deadline: "asc" } }, { runId: "asc" }] });
-    const items = found.map(({ runId, stepIndex, position, memberships, run }) => {
-      const steps = Array.isArray(run.pipeline.steps) ? run.pipeline.steps : [];
+      select: { runId: true, stepIndex: true, position: true, memberships: true, run: { select: { status: true, deadline: true } } },
+      orderBy: [{ run: { deadline: "asc" } }, { runId: "asc" }] }))
+      .map(r => ({ ...r, myTurn: r.run.status === "WAITING_APPROVAL" && mine.includes(r.memberships[r.position + 1]) }))
+      .sort((a, b) => Number(b.myTurn) - Number(a.myTurn));
+    const page = open.slice(0, LIST_MAX);
+    const plans = new Map((await tx.run.findMany({ where: { tenantId, id: { in: page.map(r => r.runId) } },
+      select: { id: true, pipeline: { select: { name: true, steps: true, company: { select: { name: true } } } } } })).map(r => [r.id, r.pipeline]));
+    const items = page.flatMap(({ runId, stepIndex, position, memberships, run, myTurn }) => {
+      const pipeline = plans.get(runId);
+      if (!pipeline) return [];
+      const steps = Array.isArray(pipeline.steps) ? pipeline.steps : [];
       let stepName: string | null = null;
       try { stepName = planSteps(steps)[stepIndex]?.name ?? null; } catch { /* the plan was edited into something unreadable */ }
-      return { runId, stepIndex, position, reviewerCount: memberships.length - 1, stepName, pipelineName: run.pipeline.name,
-        companyName: run.pipeline.company.name, runStatus: run.status, expiresAt: run.deadline?.toISOString() ?? null,
-        myTurn: run.status === "WAITING_APPROVAL" && mine.includes(memberships[position + 1]), requester: mine.includes(memberships[0]) };
-    }).sort((a, b) => Number(b.myTurn) - Number(a.myTurn));
-    return { items: items.slice(0, LIST_MAX), more: items.length > LIST_MAX };
+      return { runId, stepIndex, position, reviewerCount: memberships.length - 1, stepName, pipelineName: pipeline.name,
+        companyName: pipeline.company.name, runStatus: run.status, expiresAt: run.deadline?.toISOString() ?? null,
+        myTurn, requester: mine.includes(memberships[0]) };
+    });
+    return { items, more: open.length > LIST_MAX };
   });
 }

@@ -1873,6 +1873,7 @@
       "progress": "{total} imzadan {done} tanesi atıldı",
       "openUntil": "Son tarih: {time}",
       "outdated": "Bu inceleme açıldıktan sonra bir şey değişti. Artık imzalanamaz; yeni bir çalıştırma başlatın.",
+      "changed": "Burada görünenler bu inceleme bittikten sonra değişti. İmzalanan içerikle tam olarak aynı değil.",
       "stateWaiting": "İmza bekliyor",
       "stateApproved": "Onaylandı",
       "stateRejected": "Reddedildi",

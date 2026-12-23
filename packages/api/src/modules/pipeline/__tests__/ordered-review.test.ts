@@ -1,7 +1,9 @@
+import { randomUUID } from "node:crypto";
 import { expect, it, vi } from "vitest";
 vi.mock("../../../lib/db", () => ({ prisma: {} }));
 vi.mock("../../../services/push", () => ({}));
 vi.mock("../../run/transition", () => ({}));
+import { planSteps, reviewHash, type ReviewContent } from "../ordered-review";
 import { buildStepAction, requireStepApproval, stepRequiresApproval } from "../step-approval";
 
 it("never routes named or malformed selections through generic or owner-only approval", async () => {
@@ -12,4 +14,37 @@ it("never routes named or malformed selections through generic or owner-only app
     expect(() => buildStepAction(input)).toThrow("Ordered review required");
     await expect(requireStepApproval(input)).resolves.toMatchObject({ proceed: false, reason: "gate_unavailable" });
   }
+});
+
+it("covers every part of what the step works with, and no digest in it can be recomputed from outside", () => {
+  const content: ReviewContent = {
+    plan: [{ name: "a", agentRole: "r", order: 0 }],
+    agent: { id: "g", name: "G", role: "r", systemPrompt: "s", tools: [], model: "m", maxTokens: 1, autonomy: "LOW", modelMode: null, modelModeConfig: null },
+    attempt: 1, received: { input: { text: "in" }, memory: { k: "v" }, companyName: "Acme", memberInput: false },
+    models: { mode: null, autoSelection: false, localEngine: false, ownerKeys: null, providers: [] },
+    connectors: [{ name: "mcp_a", description: "d", server: "https://a.example.invalid", parameters: null, digest: "1" }] };
+  const { received, models, agent } = content;
+  const other: Partial<ReviewContent>[] = [
+    { plan: [{ name: "b", agentRole: "r", order: 0 }] }, { agent: { ...agent, systemPrompt: "t" } }, { attempt: 2 },
+    { received: { ...received, input: { text: "in!" } } }, { received: { ...received, memory: { k: "w" } } }, { received: { ...received, memory: {} } },
+    { received: { ...received, companyName: "Other" } }, { received: { ...received, memberInput: true } },
+    { models: { ...models, autoSelection: true } }, { models: { ...models, ownerKeys: ["OPENAI"] } },
+    { connectors: [] }, { connectors: [{ ...content.connectors[0], digest: "2" }] }];
+  const hashes = [content, ...other.map(o => ({ ...content, ...o }))].map(reviewHash);
+  expect(new Set(hashes).size).toBe(hashes.length);
+  expect(reviewHash(structuredClone(content))).toBe(hashes[0]);
+
+  // The hidden text of a computer effect is short: whoever knows everything else must not be able to try it out.
+  const own = process.env.JWT_SECRET;
+  try {
+    process.env.JWT_SECRET = randomUUID();
+    expect(reviewHash(content)).not.toBe(hashes[0]);
+    delete process.env.JWT_SECRET;
+    expect(() => reviewHash(content)).toThrow("Ordered review unavailable");
+  } finally { process.env.JWT_SECRET = own; }
+});
+
+it("reads every plan the pipeline routes can save", () => {
+  const plan = [{ name: "n".repeat(300), agentRole: "r".repeat(300), order: 1.5 }, { name: "", agentRole: "r", order: 1 }];
+  expect(planSteps(plan).map(s => s.order)).toEqual([1, 1.5]);
 });

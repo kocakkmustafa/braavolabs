@@ -38,15 +38,21 @@ removed when the review is spent. Activity actions: `orderedReview.selected`, `.
 - what the step receives: its input (the run's input or the outputs of the steps right before it), the shared memory values
   it reads, and the company name;
 - the models that may answer: the company's model settings and its providers in failover order, with their addresses;
-- its connector tools: name, description, parameters and server of each;
+- its connector tools: name, description, parameters and server of each (all of them are on the card);
 - the number of the attempt.
+
+The input and memory values enter it through an HMAC with the server's `JWT_SECRET`, so nobody can test guesses of a hidden
+value against it. Rotating that secret therefore voids every open review.
 
 It is computed on the server; the signed envelope only carries it. A change to any of these voids the signatures: the review
 can no longer be signed or spent, and the run needs a new start. While the step works, the agent loop refuses a model outside
-the signed list and a connector tool that is no longer the signed one is not called.
+the signed list and a connector tool that is no longer the signed one is not called. A signed step is not offered the
+`computer_action` tool: it is no part of what was signed.
 
 The card shows the same values with the redaction of the run view. A text longer than 20,000 characters is cut and marked
-`cut`, a hidden value is marked `redacted`; `sha256` is always the digest of the whole value.
+`cut`; its `sha256` is the digest of the whole value. A hidden value is marked `redacted` and has no digest (`sha256` null).
+The card names the providers whose key is the owner's own. `changed` on a closed review means that the values shown now are
+not the ones that were signed.
 
 Not covered: what a tool does on the other side, and what a model answers.
 
@@ -64,11 +70,15 @@ a time, each with the input and the shared memory the group started with. Once o
 ## Pause, crash and a second attempt
 
 - A signed step that parks itself (a tool approval, a pause) goes on from its own checkpoint with the same signatures, if
-  nothing they cover has changed. If something has, or the checkpoint cannot be read, the step fails.
+  nothing they cover has changed. If something has, or the checkpoint cannot be read, the step fails. A `/pause` by a person
+  leaves such a checkpoint only with `RUN_TOOL_LOOP=true`; without it the resumed step needs new signatures.
 - A step that failed or whose worker died is never started again with spent signatures. The next resume issues a new review of
   the same step (`attempt` 2, 3, ...). Its card lists the tool calls of the earlier attempts, and grants left by them are
   used up. A worker counts as alive for 30 minutes after the step's last start.
-- While another worker holds the step, a second job (`/pause` then `/resume` with more slots) stands down and writes nothing.
+- While another worker holds the step, a second job (`/pause` then `/resume` with more slots) waits up to 30 seconds for it: it
+  takes over a finished result or goes on with a parked step, and otherwise stands down and writes nothing. A sweep every five
+  minutes re-enqueues a signed step that nobody works on.
+- A refusal in the moment in which the run is paused or stopped leaves the run in that state instead of failing it.
 
 ## Limits
 
@@ -84,7 +94,7 @@ a time, each with the input and the shared memory the group started with. Once o
   the step has completed, steer, chat and answers are refused with 409 `signed_step_running` and nothing is stored. They are
   refused, not held: the sender learns at once that nobody will read the message. Both sides take the run row lock, so no
   message falls between them. A result the server writes for the agent (an approved external control, a denied sandbox
-  escape) reaches the signed step only if that step asked for it.
+  escape) reaches the signed step only if that step asked for it; external control is matched by the id of the step.
 - A handoff cannot be opened while the step waits for signatures or runs (409); one that is open when the step is reached is
   cancelled before anyone signs. A step with named reviewers never runs on a handoff's provider, model or transcript.
 - With the flag ON `/steps/:id/rerun` keeps the config of every step of such a plan, so an ordinary step can be rerun in a

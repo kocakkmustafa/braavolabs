@@ -1873,6 +1873,7 @@
       "progress": "{done} signature(s) sur {total}",
       "openUntil": "Ouverte jusqu’au {time}",
       "outdated": "Quelque chose a changé après l’émission de cette revue. Elle ne peut plus être signée ; lancez une nouvelle exécution.",
+      "changed": "Ce qui est affiché ici a changé après la fin de cette revue. Ce n’est pas exactement ce qui a été signé.",
       "stateWaiting": "En attente de signatures",
       "stateApproved": "Approuvée",
       "stateRejected": "Refusée",

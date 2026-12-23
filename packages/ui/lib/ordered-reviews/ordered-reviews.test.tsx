@@ -26,14 +26,15 @@ const view = (over: object = {}) => ({
   runId: "run1", stepIndex: 1, position: 1, reviewerCount: 2, attempt: 2,
   step: { name: "publish", agentRole: "writer", config: { orderedApprovers: ["u1", "u2"] } },
   agent: { id: "a1", name: "Pen", role: "writer", systemPrompt: "Write <b>well</b>", tools: ["send_note"], model: null, maxTokens: 100 },
-  companyName: "Acme", inputFrom: ["draft"], input: { text: "abc", length: 25_000, cut: true, redacted: true, sha256: sha },
+  companyName: "Acme", inputFrom: ["draft"], input: { text: "abc", length: 25_000, cut: true, redacted: true, sha256: null },
   memory: [{ key: "facts", text: "the facts", length: 9, cut: false, redacted: false, sha256: sha }],
-  models: { mode: "CASCADE", autoSelection: true, localEngine: false, ownerPays: true, providers: [{ provider: "OLLAMA", model: "small", endpoint: "http://models.example.invalid" }] },
-  connectors: [{ name: "mcp_notes", description: "Sends a note", server: "https://mcp.example.invalid" }],
+  models: { mode: "CASCADE", autoSelection: true, localEngine: false, ownerProviders: ["ANTHROPIC"], providers: [{ provider: "OLLAMA", model: "small", endpoint: "http://models.example.invalid" }] },
+  connectors: [{ name: "mcp_notes", description: "Sends a note", server: "https://mcp.example.invalid",
+    parameters: { text: "note: what to send", length: 18, cut: false, redacted: false, sha256: sha } }],
   earlierAttempts: [{ endedAt: "2026-12-23T10:00:00.000Z", tools: [{ name: "send_email", status: "COMPLETED" }] }],
   requester: { userId: "u0", name: "Ada" },
   reviewers: [{ userId: "u1", name: "Bo", decision: "APPROVED", at: "2026-12-23T10:00:00.000Z" }, { userId: "u2", name: null, decision: null, at: null }],
-  runStatus: "WAITING_APPROVAL", state: "waiting", outdated: false, myTurn: true, expiresAt: "2026-12-24T10:00:00.000Z", ...over,
+  runStatus: "WAITING_APPROVAL", state: "waiting", outdated: false, changed: false, myTurn: true, expiresAt: "2026-12-24T10:00:00.000Z", ...over,
 });
 const row = { runId: "run 1", stepIndex: 1, position: 1, reviewerCount: 2, stepName: "publish", pipelineName: "News", companyName: "Acme",
   runStatus: "PAUSED", expiresAt: "2026-12-24T10:00:00.000Z", myTurn: true, requester: true };
@@ -69,7 +70,7 @@ describe("card", () => {
   it("shows all that is signed, says what is cut or hidden, and has nothing to press", () => {
     const html = card();
     for (const text of ["publish", "Acme", "Write &lt;b&gt;well&lt;/b&gt;", "send_note", "the facts", "facts", "OLLAMA · small · http://models.example.invalid", "CASCADE",
-      "mcp_notes · https://mcp.example.invalid · Sends a note", "send_email · COMPLETED", "From: draft", sha, "Only the first 3 of 25000 characters", "Some values are hidden",
+      "mcp_notes · https://mcp.example.invalid · Sends a note", "note: what to send", "ANTHROPIC", "send_email · COMPLETED", "From: draft", sha, "Only the first 3 of 25000 characters", "Some values are hidden",
       "1 of 2 signed", "Bo", "Approved: at 2026-12-23", "Unknown person", "Not signed yet", "Ada", "Open until at 2026-12-24", "orderedApprovers", "maxTokens: 100"]) expect(html).toContain(text);
     expect(html).toContain("It is your turn to sign. Signing needs the key on your phone.");
     expect(html).not.toMatch(/<(button|form|input|a)\b/);
@@ -77,6 +78,10 @@ describe("card", () => {
   it("never invites to sign an outdated, foreign or ended review", () => {
     expect(card({ outdated: true })).toContain("can no longer be signed");
     for (const over of [{ outdated: true }, { myTurn: false }, { state: "used", myTurn: false }]) expect(card(over)).not.toContain("ordered-review-turn");
+    expect(card()).not.toContain("changed after this review ended");
+    expect(card({ state: "used", myTurn: false, changed: true })).toContain("changed after this review ended");
+    // Hidden values have no fingerprint: only the memory value and the parameters do.
+    expect(card().split("Fingerprint").length).toBe(3);
     const plain = card({ attempt: 1, earlierAttempts: [], input: { text: "abc", length: 3, cut: false, redacted: false, sha256: sha }, inputFrom: [] });
     expect(plain).toContain("From the start of the run");
     for (const text of ["Only the first", "Some values", "interrupted"]) expect(plain).not.toContain(text);
@@ -94,7 +99,7 @@ describe("card", () => {
 describe("parsing", () => {
   it("refuses a card or list with a missing or odd part instead of showing it as whole", () => {
     for (const over of [{ input: { text: "abc", length: 3, cut: true, redacted: false, sha256: sha } }, { input: { text: "abc", length: 9, cut: false, redacted: false, sha256: sha } },
-      { input: undefined }, { memory: null }, { models: {} }, { connectors: [{ name: "x" }] }, { reviewers: [] }, { position: 3 }, { state: "odd" }, { inputFrom: [1] }, { expiresAt: "soon" }]) {
+      { input: undefined }, { memory: null }, { models: {} }, { connectors: [{ name: "x" }] }, { connectors: [{ name: "x", description: "d", server: "s" }] }, { input: { text: "abc", length: 3, cut: false, redacted: false, sha256: null } }, { reviewers: [] }, { position: 3 }, { state: "odd" }, { inputFrom: [1] }, { expiresAt: "soon" }]) {
       expect(() => parseReviewView(view(over)), JSON.stringify(over)).toThrow("Unexpected ordered review");
     }
     expect(parseReviewCard(view()).reviewers).toHaveLength(2);

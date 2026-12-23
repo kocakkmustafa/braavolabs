@@ -1873,6 +1873,7 @@
       "progress": "{done} firme su {total}",
       "openUntil": "Aperta fino a {time}",
       "outdated": "Qualcosa è cambiato dopo l’emissione di questa revisione. Non può più essere firmata; avvia una nuova esecuzione.",
+      "changed": "Ciò che è mostrato qui è cambiato dopo la fine di questa revisione. Non è esattamente ciò che è stato firmato.",
       "stateWaiting": "In attesa di firme",
       "stateApproved": "Approvata",
       "stateRejected": "Rifiutata",

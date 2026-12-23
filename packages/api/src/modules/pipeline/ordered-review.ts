@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomUUID } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { roleCan, type AppRole } from "../../lib/rbac";
@@ -25,7 +25,8 @@ const command = z.discriminatedUnion("kind", [
     challenge: z.string().uuid(), decision: z.enum(["APPROVED", "REJECTED"]),
     envelope: z.record(z.string(), z.unknown()) }),
 ]);
-const steps = z.array(z.object({ name: id, agentRole: id, config: z.unknown().optional(), order: z.number().int().optional() }).passthrough());
+// As wide as what the pipeline routes save: a plan that can be saved can be reviewed.
+const steps = z.array(z.object({ name: z.string(), agentRole: z.string(), config: z.unknown().optional(), order: z.number().optional() }).passthrough());
 export class OrderedReviewUnavailable extends Error {
   constructor() { super("Ordered review unavailable"); }
 }
@@ -59,9 +60,19 @@ export type ReviewContent = {
   received: Received; models: SignedModels; connectors: SignedConnector[];
 };
 
+/**
+ * A value inside the signed hash. Keyed with the server's own key: the card hides a private value (the text of a supervised
+ * computer effect), and with a plain digest a reviewer could find a short one by trying.
+ */
+function sealed(value: unknown): string {
+  const key = process.env.JWT_SECRET;
+  if (!key) deny();
+  return createHmac("sha256", key).update("ordered-review.value.v1\n").update(canonicalize(value ?? null)).digest("hex");
+}
+
 export function reviewHash({ plan, agent, attempt, received, models, connectors }: ReviewContent) {
   return createHash("sha256").update("ordered-review.v3\n").update(canonicalize({ plan, agent: reviewedAgent(agent), attempt,
-    received: { input: digest(received.input), memory: Object.fromEntries(Object.entries(received.memory).map(([k, v]) => [k, digest(v)])),
+    received: { input: sealed(received.input), memory: Object.fromEntries(Object.entries(received.memory).map(([k, v]) => [k, sealed(v)])),
       companyName: received.companyName, memberInput: received.memberInput },
     models, connectors })).digest("hex");
 }

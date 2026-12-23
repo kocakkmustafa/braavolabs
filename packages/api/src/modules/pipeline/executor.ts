@@ -508,7 +508,21 @@ export async function executeStep(
       received: { input, memory: readMemory(stepDef, sharedMemory), companyName: run.pipeline.company.name, memberInput: isMemberInput(run, input) },
       companyConfig: run.pipeline.company.config, delivery } : {}),
   });
+  // The finished row's own output and cost (its tool calls were counted by the worker that finished it): the runner restores it
+  // when THIS job carries the run (a parallel group whose finisher exits on a parked sibling), or stands down (`lateCompleted`).
+  const finishedElsewhere = (stepId: string, output: unknown, costUsd: number) => ({
+    stepId,
+    status: "COMPLETED" as const,
+    reasoning: "(completed by another worker while this one waited)",
+    output,
+    costUsd,
+    toolCallIds: [],
+    lateCompleted: true,
+    priorPortionUsd: costUsd,
+    ...(stepDef.writeMemoryKey ? { memoryKey: stepDef.writeMemoryKey } : {}),
+  });
   if (!gate.proceed) {
+    if (gate.reason === "step_completed") return finishedElsewhere(gate.stepId, gate.output, gate.costUsd);
     if (gate.reason === "step_running") {
       return { stepId: "", status: "INTERRUPTED", lostOwnership: true, reasoning: gate.message, output: null, costUsd: 0, toolCallIds: [] };
     }
@@ -549,19 +563,7 @@ export async function executeStep(
     }
     if (claim.kind === "completed") {
       logger.info({ runId, stepIndex, runStepId: claim.rowId }, "Step completed while this worker waited for its park — not run again; the runner decides who carries the run");
-      // The finished row's own output and cost (its tool calls were counted by the worker that finished it): the runner restores it
-      // when THIS job carries the run (a parallel group whose finisher exits on a parked sibling), or stands down (`lateCompleted`).
-      return {
-        stepId: claim.rowId,
-        status: "COMPLETED",
-        reasoning: "(completed by another worker while this one waited)",
-        output: claim.output,
-        costUsd: claim.costUsd,
-        toolCallIds: [],
-        lateCompleted: true,
-        priorPortionUsd: claim.costUsd,
-        ...(stepDef.writeMemoryKey ? { memoryKey: stepDef.writeMemoryKey } : {}),
-      };
+      return finishedElsewhere(claim.rowId, claim.output, claim.costUsd);
     }
     if (claim.kind === "resume") resumed = claim;
   }
@@ -824,7 +826,8 @@ export async function executeStep(
 
     // BIL-02: a step whose owner allowed it apps on a computer gets the one tool that asks for an action there. Request-scoped like
     // the connector tools, and read from the stored pipeline: neither the agent nor a caller's step definition can add it.
-    const mayAsk = process.env.COMPUTER_ACTIONS === "true" && Boolean(run.ownerUserId);
+    // Never in a signed step (EKP-08): the permission is no part of what its reviewers read, and the owner can widen it after them.
+    const mayAsk = process.env.COMPUTER_ACTIONS === "true" && Boolean(run.ownerUserId) && !gate.signed;
     const line = { tenantId: stepTenantId, actor: "system", resource: "run", resourceId: run.id };
     const details = { stepId: runStep.id, stepName: stepDef.name, pipelineId: run.pipelineId };
     // What a resumed step began with, and every leg that had to go on without the tool. Read with the switch off or

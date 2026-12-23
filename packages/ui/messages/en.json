@@ -1873,6 +1873,7 @@
       "progress": "{done} of {total} signed",
       "openUntil": "Open until {time}",
       "outdated": "Something changed after this review was issued. It can no longer be signed; start a new run.",
+      "changed": "What is shown here changed after this review ended. It is not exactly what was signed.",
       "stateWaiting": "Waiting for signatures",
       "stateApproved": "Approved",
       "stateRejected": "Rejected",

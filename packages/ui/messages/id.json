@@ -1873,6 +1873,7 @@
       "progress": "{done} dari {total} sudah ditandatangani",
       "openUntil": "Terbuka sampai {time}",
       "outdated": "Ada yang berubah setelah tinjauan ini diterbitkan. Tinjauan tidak dapat ditandatangani lagi; mulai proses baru.",
+      "changed": "Yang ditampilkan di sini berubah setelah tinjauan ini berakhir. Isinya tidak sama persis dengan yang ditandatangani.",
       "stateWaiting": "Menunggu tanda tangan",
       "stateApproved": "Disetujui",
       "stateRejected": "Ditolak",

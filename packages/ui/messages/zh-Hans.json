@@ -1873,6 +1873,7 @@
       "progress": "已签名 {done}/{total}",
       "openUntil": "有效期至 {time}",
       "outdated": "此审核发出后内容有变化，已无法签名；请开始新的运行。",
+      "changed": "此处显示的内容在审核结束后已变更，与所签名的内容不完全一致。",
       "stateWaiting": "等待签名",
       "stateApproved": "已批准",
       "stateRejected": "已拒绝",

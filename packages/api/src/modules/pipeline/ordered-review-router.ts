@@ -73,7 +73,7 @@ export async function decideOrderedReview(actor: Actor, runId: string, raw: unkn
       return { closed: true, start: false, from: "NEEDS_APPROVAL" as JobState };
     }
     // Another undecided approval still holds the run; its decision starts it.
-    if (await hasOpenApproval(tx, runId)) return { closed: true, start: false, from: "NEEDS_APPROVAL" as JobState };
+    if (await hasOpenApproval(tx, runId, tenantId)) return { closed: true, start: false, from: "NEEDS_APPROVAL" as JobState };
     const { from } = await resumeToRunning(tx, runId, tenantId, { rejectIfAlreadyRunning: true });
     return { closed: true, start: true, from };
   });

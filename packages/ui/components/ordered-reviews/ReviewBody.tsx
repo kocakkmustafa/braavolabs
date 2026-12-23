@@ -31,7 +31,7 @@ export default function ReviewBody({ review, t, format }: { review: ReviewView; 
       {shown.cut && <p role="note" style={{ margin: 0, fontSize: 13, fontWeight: 700 }}>{t("cut", { shown: format.number(shown.text.length), total: format.number(shown.length) })}</p>}
       {shown.redacted && <p role="note" style={{ margin: 0, fontSize: 13, fontWeight: 700 }}>{t("redacted")}</p>}
       <Text label={title} value={shown.text} />
-      <p style={{ ...muted, margin: 0, overflowWrap: "anywhere" }}>{t("fingerprint")}: <code dir="ltr">{shown.sha256}</code></p>
+      {shown.sha256 && <p style={{ ...muted, margin: 0, overflowWrap: "anywhere" }}>{t("fingerprint")}: <code dir="ltr">{shown.sha256}</code></p>}
     </Section>
   );
   const name = (p: { name: string | null }) => p.name ?? t("unknownPerson");
@@ -41,7 +41,7 @@ export default function ReviewBody({ review, t, format }: { review: ReviewView; 
     ...(models.localEngine ? [t("modelsLocal")] : []),
     ...models.providers.map(p => [p.provider, p.model, p.endpoint].filter(Boolean).join(" · ")),
     ...(models.autoSelection ? [t("modelsAuto")] : []),
-    ...(models.ownerPays ? [t("modelsOwner")] : []),
+    ...(models.ownerProviders.length ? [`${t("modelsOwner")} ${models.ownerProviders.join(", ")}`] : []),
   ];
   return (
     <div style={{ display: "grid", gap: 20, minWidth: 0 }}>
@@ -49,6 +49,7 @@ export default function ReviewBody({ review, t, format }: { review: ReviewView; 
         <p style={{ margin: 0, fontWeight: 700 }}>{t(review.outdated ? "outdated" : STATE_KEY[review.state])}</p>
         <p style={{ ...muted, margin: 0 }}>{t("progress", { done: signedCount(review.reviewers), total: review.reviewerCount })}
           {review.expiresAt && !review.outdated ? ` · ${t("openUntil", { time: format.time(review.expiresAt) })}` : ""}</p>
+        {review.changed && <p role="note" style={{ margin: 0, fontWeight: 700 }}>{t("changed")}</p>}
         {review.state === "waiting" && review.runStatus === "PAUSED" && <p style={{ margin: 0 }}>{t("paused")}</p>}
         {review.myTurn && !review.outdated && <p data-testid="ordered-review-turn" style={{ margin: 0, fontWeight: 700 }}>{t("yourTurn")} {t("signOnPhone")}</p>}
       </div>
@@ -75,6 +76,7 @@ export default function ReviewBody({ review, t, format }: { review: ReviewView; 
       </Section>
       <Section title={t("tools")}><Lines none={t("none")} items={tools} /></Section>
       <Section title={t("connectors")}><Lines none={t("none")} items={review.connectors.map(c => `${c.name} · ${c.server} · ${c.description}`)} /></Section>
+      {review.connectors.map((c, i) => <div key={i} style={{ minWidth: 0 }}>{value(`${t("connectors")}: ${c.name}`, c.parameters)}</div>)}
       <Section title={t("models")}><Lines none={t("modelsNone")} items={facts} /></Section>
       <Section title={t("settings")}><Text label={t("settings")} value={asText(step.config)} /></Section>
     </div>

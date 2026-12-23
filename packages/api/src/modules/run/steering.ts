@@ -45,10 +45,13 @@ export async function resultForAgent(tx: Prisma.TransactionClient, tenantId: str
   const open = await openSignedSteps(tx, tenantId, runId);
   if (open.length === 0) return {};
   const [approval, attempt] = await Promise.all([
-    tx.approval.findFirst({ where: { id: approvalId, tenantId, runId }, select: { createdAt: true } }),
-    tx.runStep.findFirst({ where: { runId, run: { tenantId }, stepIndex: { in: open } }, orderBy: { createdAt: "desc" }, select: { createdAt: true } }),
+    tx.approval.findFirst({ where: { id: approvalId, tenantId, runId }, select: { createdAt: true, type: true, metadata: true } }),
+    tx.runStep.findFirst({ where: { runId, run: { tenantId }, stepIndex: { in: open } }, orderBy: { createdAt: "desc" }, select: { id: true, createdAt: true } }),
   ]);
-  if (approval && attempt && approval.createdAt >= attempt.createdAt) return {};
+  // An external control names the step that asked: a rerun of an older step can ask while the signed one works. A denied
+  // sandbox escape is a fixed text of the server, so its time is enough.
+  const asked = (approval?.metadata as { runStepId?: unknown } | null | undefined)?.runStepId;
+  if (approval && attempt && (approval.type === "EXTERNAL_CONTROL" ? asked === attempt.id : approval.createdAt >= attempt.createdAt)) return {};
   await tx.activityLog.create({ data: { tenantId, actor: "system", resource: "run", resourceId: runId,
     action: "orderedReview.resultSetAside", details: { approvalId, stepIndex: open[0] } } });
   return { consumedAt: new Date() };

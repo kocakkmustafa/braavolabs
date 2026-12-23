@@ -1000,7 +1000,9 @@ export async function executeTool(
         // AJS-12: binding is a digest of the connection the target was verified on (never the credential).
         metadata: { toolName, ...(n8n ? { n8n } : {}), connectionId, action, targetId, binding: controlBinding(conn), riskLevel: meta.riskLevel, reversible: action === "PAUSE" || action === "RESUME",
           // OTO-03: STOP ends an in-flight execution; its decision needs a written reason.
-          ...(action === "STOP" ? { destructive: true } : {}) } as any,
+          ...(action === "STOP" ? { destructive: true } : {}),
+          // EKP-08: whose result this is, when a step signed by its reviewers is at work (run/steering.ts).
+          ...(process.env.ORDERED_REVIEW_GATE === "true" && context.runStepId ? { runStepId: context.runStepId } : {}) } as any,
         status: "PENDING",
       },
     });
