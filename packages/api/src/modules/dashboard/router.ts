@@ -4,6 +4,7 @@ import { downloadDecision } from "./audit-download";
 import { Router } from "express";
 import { authMiddleware } from "../../middleware/auth";
 import { prisma, tenantTx } from "../../lib/db";
+import { proposalPrefix } from "../run/anchor-run";
 
 export const dashboardRouter = Router();
 
@@ -63,7 +64,8 @@ dashboardRouter.get("/usage", async (req, res, next) => {
 
     // BRA-121: one transaction instead of three.
     const { totalRuns, completedRuns, failedRuns } = await tenantTx(async (tx) => {
-      const base = { createdAt: { gte: periodStart }, pipeline: { company: memberCompany(req.auth!) } };
+      // One action on a computer (BIL-02) is no run of a pipeline.
+      const base = { createdAt: { gte: periodStart }, pipeline: { company: memberCompany(req.auth!) }, NOT: { id: { startsWith: proposalPrefix } } };
       return {
         totalRuns: await tx.run.count({ where: base }),
         completedRuns: await tx.run.count({ where: { ...base, status: "COMPLETED" } }),
