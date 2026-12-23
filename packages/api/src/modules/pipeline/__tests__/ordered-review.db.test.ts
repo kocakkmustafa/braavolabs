@@ -171,6 +171,10 @@ it.skipIf(!hasTestDb)("serializes signed named decisions on a trusted cursor and
         expect(await act(first, reject)).toEqual({ closed: true });
         expect((await db.orderedStepReview.findFirstOrThrow({ where: { tenantId, runId: request.runId } })).decisions)
           .toMatchObject([{ userId: first, decision: "REJECTED" }]);
+        // Final: only a review whose signatures were spent can be issued a second time.
+        const again = { ...request, attempt: 2 };
+        const { content } = await db.$transaction(tx => loadReviewContent(tx, tenantId, again));
+        await expect(act(owner, { ...again, actionHash: reviewHash(content) })).rejects.toThrow("Ordered review unavailable");
       }
       if (scenario === "cancel") await db.run.updateMany({ where, data: { status: "CANCELLED", state: "CANCELLED" } });
       if (scenario === "expire") await db.run.updateMany({ where, data: { deadline: new Date(0) } });

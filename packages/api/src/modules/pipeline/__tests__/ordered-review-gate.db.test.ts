@@ -823,6 +823,7 @@ d("ordered review in a real sequential run", () => {
     await ended(runId, "FAILED");
     during = {};
     const grant = await db.approval.create({ data: { runId, tenantId: seed.tenantId, type: "SPEND", description: "x", status: "APPROVED" } });
+    const open = await db.approval.create({ data: { runId, tenantId: seed.tenantId, type: "SPEND", description: "y", status: "PENDING", expiresAt: new Date(Date.now() + 3600_000) } });
     const [crashed] = await stepRows(runId, 1);
     await db.runStep.updateMany({ where: { id: crashed.id, run: { tenantId: seed.tenantId } }, data: { status: "RUNNING", startedAt: new Date(Date.now() - 3600_000), completedAt: null } });
     await resume(runId);
@@ -830,6 +831,7 @@ d("ordered review in a real sequential run", () => {
     expect(await review(runId)).toMatchObject({ closed: false, position: 0, decisions: [] });
     expect((await stepRows(runId, 1)).map(r => r.status)).toEqual(["FAILED"]);
     expect((await db.approval.findFirstOrThrow({ where: { id: grant.id, tenantId: seed.tenantId } })).consumedAt).not.toBeNull();
+    expect((await db.approval.findFirstOrThrow({ where: { id: open.id, tenantId: seed.tenantId } })).status).not.toBe("PENDING");
     expect(ran).toEqual(["draft", "publish"]);
     expect((await http(first, `/${runId}/decide`, old)).status).toBe(409);
     const { body: card } = await read(first, runId);
@@ -901,6 +903,47 @@ d("ordered review in a real sequential run", () => {
     } finally { delete process.env.EXACT_ACTION_APPROVAL; }
   }, 90_000);
 
+  it("a run whose last signature was given but whose job was lost is started by the sweeper", async () => {
+    const { sweepSignedSteps } = await import("../../run/pending-sweeper");
+    const { runWithoutTenant } = await import("../../../lib/tenant-context");
+    await setPlan([first]);
+    const runId = await start();
+    await queue.runQueue.pause();
+    try {
+      await decide(first, runId);
+      for (const job of await queue.runQueue.getJobs(["waiting", "paused", "delayed", "prioritized"])) if (job.data.runId === runId) await job.remove();
+    } finally { await queue.runQueue.resume(); }
+    await setRun(runId, { updatedAt: new Date(Date.now() - 3600_000) });
+    expect(await run(runId)).toMatchObject({ status: "RUNNING" });
+    expect(ran).toEqual(["draft"]);
+    await runWithoutTenant("test", sweepSignedSteps);
+    await ended(runId, "COMPLETED");
+    expect(ran).toEqual(["draft", "publish", "report"]);
+  }, 90_000);
+
+  it("a signed step is not run again by hand, and never opens a handoff when its model fails", async () => {
+    const { maybeOpenAutoHandoff } = await import("../../run/handoff.trigger");
+    const { ProviderExhaustedError } = await import("../../../services/provider-chain");
+    const down = async () => { throw new ProviderExhaustedError("FAILOVER", 402, "OLLAMA", "m", new Error("x")); };
+    const opened = vi.mocked(maybeOpenAutoHandoff);
+    await setPlan([first]);
+    for (const [step, times] of [["report", 1], ["publish", 0]] as const) {
+      const runId = await start();
+      opened.mockClear();
+      during = { [step]: down };
+      await decide(first, runId);
+      await ended(runId, "FAILED");
+      expect(opened).toHaveBeenCalledTimes(times);
+      if (step === "publish") continue;
+      await setRun(runId, { status: "RUNNING", state: "RUNNING" });
+      await db.runStep.deleteMany({ where: { runId, stepIndex: 2, run: { tenantId: seed.tenantId } } });
+      const pass = async (delivery: object) => passOrderedReview({ tenantId: seed.tenantId, runId, stepIndex: 1, stepName: "publish", agentRole: "writer", config: reviewed([first]), ...await held(runId), delivery });
+      expect(await pass({})).toMatchObject({ reason: "step_completed" });
+      expect(await pass({ rerunOf: (await stepRows(runId, 1))[0].id })).toMatchObject({ reason: "gate_unavailable" });
+      await setRun(runId, { status: "CANCELLED", state: "CANCELLED" });
+    }
+  }, 90_000);
+
   it.each([["alone", 1], ["in a parallel group", 0]])("a second job of the run leaves a step finished by the first alone: %s", async (_name, order) => {
     await steps([{ name: "draft", agentRole: "writer", order: 0 }, { name: "publish", agentRole: "writer", order, config: reviewed([first]) },
       { name: "report", agentRole: "writer", order: 2 }]);
@@ -946,6 +989,9 @@ d("ordered review in a real sequential run", () => {
     const { abandonedReviews } = await import("../ordered-review-gate");
     const abandoned = (live: string[]) => runWithoutTenant("test", () => abandonedReviews(new Set(live)));
     expect(await abandoned([])).toContain(runId);
+    delete process.env.ORDERED_REVIEW_GATE;
+    expect(await abandoned([])).toEqual([]);
+    process.env.ORDERED_REVIEW_GATE = "true";
     expect(await abandoned([runId])).not.toContain(runId); // it has a job
     expect(await left(long, long)).toBeDefined();
     await ended(runId, "WAITING_APPROVAL"); // the attempt was cut: new signatures
@@ -1083,7 +1129,12 @@ d("ordered review in a real sequential run", () => {
     };
     const changed = (actor: string, action = "pipeline.update") => () => db.activityLog.create({ data: { tenantId: seed.tenantId, actor, action, resource: "pipeline", resourceId: seed.pipelineId } });
     for (const trigger of ["scheduled", "webhook:order"]) {
-      const runId = await unattended(trigger, async () => { await changed(owner)(); await changed("system", "pipeline.schedule.pause")(); });
+      const runId = await unattended(trigger, async () => {
+        await changed(owner)();
+        await changed("system", "pipeline.schedule.pause")();
+        // Whoever edits it after the start does not answer for this run.
+        await db.activityLog.create({ data: { tenantId: seed.tenantId, actor: second, action: "pipeline.update", resource: "pipeline", resourceId: seed.pipelineId, createdAt: new Date(Date.now() + 60_000) } });
+      });
       expect(await review(runId)).toMatchObject({ ownerId: owner });
       expect((await run(runId)).ownerUserId).toBeNull();
       await decide(first, runId);
@@ -1106,6 +1157,10 @@ d("ordered review in a real sequential run", () => {
     expect(await mine(first)).toMatchObject({ stepName: "publish", position: 0, reviewerCount: 2, myTurn: true, requester: false });
     expect(await mine(second)).toMatchObject({ myTurn: false, requester: false });
     expect(await mine(owner)).toMatchObject({ myTurn: false, requester: true });
+    expect(await mine(outsider)).toBeUndefined();
+    expect((await http(outsider, `/${runId}/view`)).status).toBe(404);
+    // Nor to somebody of the same company who is not named.
+    await db.companyMember.create({ data: { tenantId: seed.tenantId, companyId: seed.companyId, userId: outsider } });
     expect(await mine(outsider)).toBeUndefined();
     expect((await http(outsider, `/${runId}/view`)).status).toBe(404);
     const { body: view } = await http(second, `/${runId}/view`);

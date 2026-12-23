@@ -126,8 +126,8 @@ async function connectorsOf(installs: readonly Install[], listed: ReadonlySet<un
 }
 
 /**
- * The connector tools of a signed step: only what is still exactly as it was signed. It is looked at again before every
- * call, and once more on the very row the call is sent with, so a connector that is edited or moved to another address
+ * The connector tools of a signed step: only what is still exactly as it was signed. It is looked at again at every
+ * call, on the very row the call is sent with, so a connector that is edited or moved to another address
  * while the step works is not reached. A tool that is
  * pinned to the run (MCP_RUN_AUTHORITY) keeps its own check of the source before every dispatch.
  */
@@ -150,7 +150,6 @@ export async function keepSignedConnectors(tools: readonly ToolDefinition[], ten
   const same = await unchanged(tools.map(t => t.name));
   return tools.filter(t => same.has(t.name) && reads(t)).map(tool => boundRunTool(tool) ? tool : { ...tool, handler: async (...args) => {
     const refused = `Connector tool "${tool.name}" changed after the reviewers signed this step; the action was not run`;
-    if (!(await unchanged([tool.name])).has(tool.name)) return { status: "FAILED", error: refused };
     return withInstallCheck(async install => matches(await connectorsOf([install], new Set([tool.name])), tool.name) ? null : refused, () => tool.handler(...args));
   } });
 }

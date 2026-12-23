@@ -4,6 +4,8 @@ vi.mock("../../../lib/db", () => ({ prisma: {} }));
 vi.mock("../../../services/push", () => ({}));
 vi.mock("../../run/transition", () => ({}));
 import { planSteps, reviewHash, type ReviewContent } from "../ordered-review";
+import { requireSignedModels } from "../ordered-review-content";
+import { runReviewedGroup } from "../ordered-review-group";
 import { buildStepAction, requireStepApproval, stepRequiresApproval } from "../step-approval";
 
 it("never routes named or malformed selections through generic or owner-only approval", async () => {
@@ -47,4 +49,24 @@ it("covers every part of what the step works with, and no digest in it can be re
 it("reads every plan the pipeline routes can save", () => {
   const plan = [{ name: "n".repeat(300), agentRole: "r".repeat(300), order: 1.5 }, { name: "", agentRole: "r", order: 1 }];
   expect(planSteps(plan).map(s => s.order)).toEqual([1, 1.5]);
+});
+
+it("takes the key of the person who answers only for a provider that was signed", () => {
+  const signed = (ownerKeys: string[] | null) => ({ mode: null, autoSelection: false, localEngine: false, providers: [], ownerKeys });
+  const serve = (ownerKeys: string[] | null, provider: string) => () => requireSignedModels(signed(ownerKeys), { chain: [], member: { provider } });
+  expect(serve(["OPENAI"], "OPENAI")).not.toThrow();
+  for (const keys of [["OPENAI"], [], null]) expect(serve(keys, "ANTHROPIC")).toThrow("model settings changed");
+});
+
+it("starts no reviewed step of a group once another step of it has failed or stopped", async () => {
+  const group = [{ name: "a", agentRole: "r", order: 1, config: { orderedApprovers: ["u"] } }, { name: "b", agentRole: "r", order: 1 }] as Parameters<typeof runReviewedGroup>[0];
+  for (const status of ["FAILED", "INTERRUPTED", "COMPLETED"] as const) {
+    const started: string[] = [];
+    const results = await runReviewedGroup(group, async step => {
+      started.push(step.name);
+      return { stepId: step.name, status: step.name === "b" ? status : "COMPLETED", reasoning: "why", output: null, costUsd: 0, toolCallIds: [] };
+    }, new Map());
+    expect(started).toEqual(status === "COMPLETED" ? ["b", "a"] : ["b"]);
+    expect(results[0]).toMatchObject({ status: "fulfilled", value: { status } });
+  }
 });

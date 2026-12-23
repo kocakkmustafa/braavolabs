@@ -288,7 +288,7 @@ async function closeLapsed(tx: Tx, tenantId: string, runId: string, stepIndex: n
 }
 
 /**
- * Requeues signed steps that nobody works on: their worker died, or their run was resumed before that worker had parked
+ * Requeues signed steps that nobody works on: the job of the last signature was lost, their worker died, or their run was resumed before that worker had parked
  * them, and the job of the resume found the step taken and ended. `live`: the runs that have a job. From the
  * sweeper of waiting runs, every five minutes. The new job continues the step or asks for new signatures. Returns the run ids.
  */
@@ -308,8 +308,8 @@ export async function abandonedReviews(live: ReadonlySet<string>, now = Date.now
       const stepIndex = resumeCursor!;
       try {
         const left = await runWithTenant(tenantId, () => tenantTx(async tx => {
-          const row = await tx.orderedStepReview.findFirst({ where: { tenantId, runId, stepIndex, closed: true }, select: { decisions: true } });
-          if (!row || !isSpent(row.decisions)) return false;
+          const row = await tx.orderedStepReview.findFirst({ where: { tenantId, runId, stepIndex, closed: true }, select: { runId: true } });
+          if (!row) return false;
           const rows = await ownRows(tx, tenantId, runId, stepIndex);
           return !rows.some(r => r.status === "COMPLETED" || (r.status === "RUNNING" && now - (r.startedAt ?? r.createdAt).getTime() < LIVE_ATTEMPT_MS));
         }));

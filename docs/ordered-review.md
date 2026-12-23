@@ -78,7 +78,7 @@ a time, each with the input and the shared memory the group started with. Once o
   used up. A worker counts as alive for 30 minutes after the step's last start.
 - While another worker holds the step, a second job (`/pause` then `/resume` with more slots) waits up to 30 seconds for it: it
   takes over a finished result or goes on with a parked step, and otherwise stands down and writes nothing. A sweep every five
-  minutes re-enqueues a signed step that nobody works on; after the death of a worker that can take 35 minutes. If the step
+  minutes re-enqueues a signed step that nobody works on, also one whose last signature was given but whose job was lost; after the death of a worker that can take 35 minutes. If the step
   fails while the second job waits, no new signatures are asked for.
 - A refusal in the moment in which the run is paused or stopped leaves the run in that state instead of failing it.
 
