@@ -303,10 +303,10 @@ name: Ops Read-Only Server Probe
 #                 the backup container; #324 (df1e6392) added the health check: none is expected only until that release is
 #                 deployed, afterwards healthy or starting; unknown = no single container, inspect failed or any other word).
 #                 All other lines are unchanged. (BRA-355)
-#   deploy-look   The look before a live update. READ-ONLY. Eleven fixed rows, each ONLY "<row>=go-on" or "<row>=stop". No number,
+#   deploy-look   The look before a live update. READ-ONLY. Twelve fixed rows, each ONLY "<row>=go-on" or "<row>=stop". No number,
 #                 range, size, version, name or error text is printed: every limit is compared on the server, only the fixed word
 #                 leaves it, and the runner checks the whole answer again before it prints. A failed, empty, slow or unexpected
-#                 answer is stop; an answer that is not exactly the eleven rows (broken connection, a line too many or too few, any
+#                 answer is stop; an answer that is not exactly the twelve rows (broken connection, a line too many or too few, any
 #                 other text) turns ALL rows into stop. stderr is discarded on both sides, nothing goes to the job summary, one
 #                 stop makes the job red. go-on means:
 #                   access              every company has an OWNER member and every person of an account is a member of all its
@@ -330,6 +330,12 @@ name: Ops Read-Only Server Probe
 #                                       Not looked at: what the build puts into the ui image (NEXT_PUBLIC_AUTH_COOKIE_MODE,
 #                                       NEXT_PUBLIC_UX_PILOT)
 #                   postgres_version    PostgreSQL 16 or 18
+#                   api_override        the deploy script of this checkout accepts the compose files the running api and ui containers
+#                                       were started with, every further file of the API included (its place, owner, rights and form),
+#                                       and they render. It is the deploy's own check, run by the deploy script itself through its
+#                                       read-only entry --look-api-override; the reason of a stop is not printed. Start the look from
+#                                       the commit that will be deployed: the check of another commit may answer differently. Not
+#                                       looked at: the new release's own files, images and migrations
 # No write, restart or deploy command exists in this file. Secret values are
 # never printed (set +x; the key only lives in a 0600 temp file that is removed).
 on:
@@ -366,8 +372,8 @@ jobs:
     if: github.ref == 'refs/heads/main'
     environment: production
     steps:
-      - name: Checkout (rls-readout only, for migration checksums)
-        if: inputs.mode == 'rls-readout'
+      - name: Checkout (rls-readout for migration checksums, deploy-look for the deploy script)
+        if: inputs.mode == 'rls-readout' || inputs.mode == 'deploy-look'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -1509,12 +1515,15 @@ jobs:
             # reach the public log, so stderr (ssh, bash, tools) is discarded for the rest of this mode.
             exec 2>/dev/null
             look_rc=0
-            timeout -k 10 300 ssh "${ssh_args[@]}" -- "$DEPLOY_USER@$DEPLOY_HOST" 'bash -s' <<'REMOTE_LOOK' > "$raw_out" || look_rc=$?
+            # The deploy script of this checkout travels base64-encoded in front of the look, for the row api_override only.
+            {
+              printf "deploy_b64='%s'\n" "$(base64 < scripts/deploy-platform.sh | tr -d '\n')"
+              cat <<'REMOTE_LOOK'
           set +x; set -u; set -o pipefail
           exec 2>/dev/null
           export LC_ALL=C
           access=stop; size=stop; table_rows=stop; disk_and_dump=stop; transactions=stop; indexes=stop
-          role_absent=no; pairing_role=stop; default_privileges=stop; agents_tools=stop; switches=stop; postgres_version=stop
+          role_absent=no; pairing_role=stop; default_privileges=stop; agents_tools=stop; switches=stop; postgres_version=stop; api_override=stop
           app_root=/opt/braavolabs
           running="$(sudo -n timeout -k 5 20 docker ps --format '{{.Names}}' </dev/null)" || running=""
           # Prints the name of the one running container of a role; none or several is a failure.
@@ -1695,12 +1704,22 @@ jobs:
           look_env 82 "$names" api ui && switches=go-on
           # The API does not start with a pairing connection whose role does not exist; with the role, the first half is stop.
           test "$role_absent" = yes && look_env 1 PAIRING_DATABASE_URL api && pairing_role=go-on
+          # The deploy's own check of the running compose files, with every further file of the API: the function of the deploy script
+          # itself, started by its read-only entry --look-api-override. Nothing is stored on the server; the answer must be the one word.
+          look_override() {
+            local answer
+            test -n "$deploy_b64" || return 1
+            answer="$(printf '%s' "$deploy_b64" | base64 -d | sudo -n timeout -k 5 90 bash -s -- --look-api-override "$app_root")" || return 1
+            test "$answer" = go-on
+          }
+          look_override && api_override=go-on
           printf '%s\n' "access=$access" "size=$size" "table_rows=$table_rows" "disk_and_dump=$disk_and_dump" "transactions=$transactions" "indexes=$indexes" \
-            "pairing_role=$pairing_role" "default_privileges=$default_privileges" "agents_tools=$agents_tools" "switches=$switches" "postgres_version=$postgres_version"
+            "pairing_role=$pairing_role" "default_privileges=$default_privileges" "agents_tools=$agents_tools" "switches=$switches" "postgres_version=$postgres_version" "api_override=$api_override"
           REMOTE_LOOK
+            } | timeout -k 10 300 ssh "${ssh_args[@]}" -- "$DEPLOY_USER@$DEPLOY_HOST" 'bash -s' > "$raw_out" || look_rc=$?
             # The runner prints only text it wrote itself: a row is go-on only if that exact line came, and the whole answer must
-            # be byte for byte the eleven rows in this order. Anything else, or an ssh that did not end well in time: all stop.
-            labels="access size table_rows disk_and_dump transactions indexes pairing_role default_privileges agents_tools switches postgres_version"
+            # be byte for byte the twelve rows in this order. Anything else, or an ssh that did not end well in time: all stop.
+            labels="access size table_rows disk_and_dump transactions indexes pairing_role default_privileges agents_tools switches postgres_version api_override"
             : > "$probe_out"
             probe_rc=0
             for label in $labels; do

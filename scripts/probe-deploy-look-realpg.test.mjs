@@ -19,8 +19,8 @@ import { fileURLToPath } from "node:url";
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const workflow = readFileSync(join(ROOT, ".github/workflows/ops-readonly-probe.yml"), "utf8");
 const STEP = workflow.slice(workflow.indexOf("        run: |\n") + "        run: |\n".length).split("\n").map((l) => l.replace(/^ {10}/, "")).join("\n");
-const ROWS = ["access", "size", "table_rows", "disk_and_dump", "transactions", "indexes", "pairing_role", "default_privileges", "agents_tools", "switches", "postgres_version"];
-/** The complete public log: the eleven rows, go-on except the named ones. */
+const ROWS = ["access", "size", "table_rows", "disk_and_dump", "transactions", "indexes", "pairing_role", "default_privileges", "agents_tools", "switches", "postgres_version", "api_override"];
+/** The complete public log: the twelve rows, go-on except the named ones. */
 const log = (...stopped) => ROWS.map((r) => `${r}=${stopped.includes(r) ? "stop" : "go-on"}\n`).join("");
 const ALL_STOP = log(...ROWS);
 
@@ -79,6 +79,12 @@ function healthy() {
   writeFileSync(join(fx, "df-root"), String(50 * GIB_K));
   writeFileSync(join(fx, "df-app"), String(50 * GIB_K));
   dump();
+  deployScript('printf "go-on\\n"');
+}
+/** Puts a small stand-in for scripts/deploy-platform.sh into the checkout the step runs in. It answers only to the one read-only call. */
+function deployScript(body) {
+  mkdirSync(join(fx, "checkout/scripts"), { recursive: true });
+  writeFileSync(join(fx, "checkout/scripts/deploy-platform.sh"), `echo "deploy script LEAK" >&2\n[ "$#" = 2 ] && [ "$1" = --look-api-override ] && [ "$2" = /opt/braavolabs ] || exit 1\n${body}\n`);
 }
 /** Runs the shipped step. Returns the public log (stdout and stderr together), the exit code and the job summary. */
 function look({ step = STEP, env = {} } = {}) {
@@ -86,7 +92,7 @@ function look({ step = STEP, env = {} } = {}) {
   writeFileSync(join(run, "step.sh"), step);
   writeFileSync(join(run, "summary"), "");
   const r = spawnSync("bash", ["-c", 'exec bash --noprofile --norc -eo pipefail "$1" 2>&1', "x", join(run, "step.sh")], {
-    encoding: "utf8",
+    encoding: "utf8", cwd: join(fx, "checkout"),
     env: {
       PATH: `${shims}:${process.env.PATH}`, HOME: run, RUNNER_TEMP: run, GITHUB_STEP_SUMMARY: join(run, "summary"), PROBE_MODE: "deploy-look",
       DEPLOY_HOST: "host.example", DEPLOY_USER: "deployer", LIGHTSAIL_SSH_KEY: "made-up-key", LIGHTSAIL_KNOWN_HOSTS: "made-up-hosts", ...env,
@@ -187,7 +193,7 @@ const okVersion = () => (major === 16 || major === 18 ? STEP : swap("in (16, 18)
 
 // ---- the text of the mode (no database needed) ----
 const MODE = STEP.slice(STEP.indexOf('elif [[ "$PROBE_MODE" == deploy-look ]]; then'), STEP.indexOf("# backup-health: raw output"));
-const REMOTE = MODE.slice(MODE.indexOf("look_rc=$?\n") + "look_rc=$?\n".length, MODE.indexOf("\nREMOTE_LOOK\n"));
+const REMOTE = MODE.slice(MODE.indexOf("cat <<'REMOTE_LOOK'\n") + "cat <<'REMOTE_LOOK'\n".length,MODE.indexOf("\nREMOTE_LOOK\n"));
 const noComments = (text) => text.split("\n").filter((l) => !l.trim().startsWith("#")).join("\n");
 const STATEMENTS = [...REMOTE.matchAll(/^look_db <<'SQL' && (\w+)=(?:go-on|yes)\n([\s\S]*?)\nSQL$/gm)];
 
@@ -200,11 +206,12 @@ test("text: every statement is one select in its own read-only transaction and c
   }
 });
 
-test("text: root runs only six fixed reading commands; no file is written; one print on the server", () => {
+test("text: root runs only six fixed reading commands and the look of the deploy script; no file is written; one print on the server", () => {
   const code = noComments(REMOTE);
   const allowed = [
     "timeout -k 5 20 docker ps --format '{{.Names}}' </dev/null)", "timeout -k 5 20 docker exec -i \\", 'timeout -k 5 20 docker exec "$bk" sh -c \'n=$(ls -1 /backups/aicos_prod_*.sql.gz | sort -r | head -n 1); test -n "$n" && stat -c "%s %Y" "$n"\' </dev/null)',
     'timeout -k 5 20 df -Pk "$place" </dev/null |', 'timeout -k 5 20 cat "$app_root/app/.env" </dev/null |', 'timeout -k 5 20 docker inspect -f \'{{range .Config.Env}}{{json .}}{{"\\n"}}{{end}}\' "$box" </dev/null |',
+    'timeout -k 5 90 bash -s -- --look-api-override "$app_root")" || return 1',
   ];
   const calls = [...code.matchAll(/sudo -n (.*)/g)].map((m) => m[1]);
   assert.equal(calls.length, allowed.length);
@@ -219,10 +226,15 @@ test("text: root runs only six fixed reading commands; no file is written; one p
 test("text: the runner prints one file of fixed words, closes stderr, ends before the job summary and uses no input but the mode", () => {
   const runner = noComments(MODE.replace(REMOTE, ""));
   assert.match(runner, /^elif [^\n]*\n\s+exec 2>\/dev\/null\n/);
-  assert.equal((runner.match(/\bcat\b/g) ?? []).length, 1);
+  assert.equal((runner.match(/\bcat\b/g) ?? []).length, 2, "the look into ssh, the final list into the log");
+  const sent = runner.match(/\n\s+\{\n([\s\S]*?)\n\s*\} \| timeout -k 10 300 ssh [^\n]* 'bash -s' > "\$raw_out" \|\| look_rc=\$\?\n/);
+  assert.ok(sent, "what is sent goes only into ssh, and its answer only into the private file");
+  assert.deepEqual(sent[1].split("\n").map((l) => l.trim()).filter(Boolean), [
+    `printf "deploy_b64='%s'\\n" "$(base64 < scripts/deploy-platform.sh | tr -d '\\n')"`, "cat <<'REMOTE_LOOK'", "REMOTE_LOOK",
+  ]);
   assert.match(runner, /cat "\$probe_out"\n\s+exit "\$probe_rc"\n/);
   assert.doesNotMatch(runner, /GITHUB_|\btee\b|\becho\b/);
-  const prints = [...runner.matchAll(/printf (.*)/g)].map((m) => m[1]);
+  const prints = [...runner.replace(sent[0], () => "\n").matchAll(/printf (.*)/g)].map((m) => m[1]);
   assert.equal(prints.length, 3);
   for (const p of prints) assert.match(p, /^'%s=(go-on|stop)\\n' "\$label" >> "\$probe_out"/);
   assert.deepEqual([...new Set([...workflow.matchAll(/inputs\.(\w+)/g)].map((m) => m[1]))], ["mode"]);
@@ -334,7 +346,7 @@ test("text: the tables and columns it reads are those of the schema", () => {
 });
 
 // ---- the mode as shipped ----
-test("a healthy server: eleven rows go-on, exit 0, nothing else in the log or the summary", T, () => {
+test("a healthy server: twelve rows go-on, exit 0, nothing else in the log or the summary", T, () => {
   expectLook(log(), { step: okVersion() });
   const options = readFileSync(join(fx, "pgoptions"), "utf8").trim().split("\n");
   assert.equal(options.length, 9, "nine database rows, nine separate calls");
@@ -589,7 +601,7 @@ test("an empty or foreign answer of psql, docker or the database is stop and nev
   expectLook(log(...DB_ROWS), { step }, "no database");
 });
 
-test("the runner prints no text it did not write itself: any other answer makes all eleven rows stop", T, () => {
+test("the runner prints no text it did not write itself: any other answer makes all twelve rows stop", T, () => {
   const good = log();
   const raws = {
     "nothing": "", "one line break": "\n", "a line more": good + "LEAK=5\n", "a line before": "Welcome LEAK\n" + good, "a line less": good.replace("size=go-on\n", ""),
@@ -606,6 +618,33 @@ test("the runner prints no text it did not write itself: any other answer makes 
   expectLook(good, { env: { SSH_MODE: "raw", RAW_FILE: file } }, "control: the exact answer passes");
   writeFileSync(file, log("access", "switches"));
   expectLook(log("access", "switches"), { env: { SSH_MODE: "raw", RAW_FILE: file } }, "control: stops pass row by row");
+});
+
+test("api_override: only the one word of the deploy script is go-on; any other answer, a failure or the time limit is stop", T, () => {
+  const step = okVersion();
+  for (const [note, body] of Object.entries({
+    "stop": 'printf "stop\\n"', "nothing": ":", "a reason behind it": 'printf "go-on LEAK\\n"', "a line more": 'printf "go-on\\nLEAK\\n"', "a line before": 'printf "LEAK\\ngo-on\\n"',
+    "capitals": 'printf "GO-ON\\n"', "the right word, but failed": 'printf "go-on\\n"; exit 1', "a script that does not parse": 'printf "go-on\\n"; if',
+    "a workflow command": 'printf "::notice::LEAK\\n"',
+  })) {
+    deployScript(body);
+    expectLook(log("api_override"), { step }, note);
+  }
+  const script = join(fx, "checkout/scripts/deploy-platform.sh");
+  writeFileSync(script, "");
+  expectLook(log("api_override"), { step }, "an empty script");
+  rmSync(script);
+  expectLook(log("api_override"), { step }, "no script in the checkout");
+  healthy();
+  expectLook(log("api_override"), { step, env: { SLOW: "--look-api-override" } }, "limit of this row");
+  // The real script of this checkout, sent and started the same way. There is no /opt/braavolabs here, so its own answer is stop and
+  // only its row changes. Its go-on with a running release is shown in scripts/deploy-platform.test.mjs.
+  assert.equal(existsSync("/opt/braavolabs"), false, "this machine is not a server");
+  const real = file("scripts/deploy-platform.sh");
+  writeFileSync(script, real);
+  expectLook(log("api_override"), { step }, "the real script without a server");
+  const direct = spawnSync("bash", ["-s", "--", "--look-api-override", "/opt/braavolabs"], { input: real, encoding: "utf8" });
+  assert.deepEqual([direct.status, direct.stdout, direct.stderr], [0, "stop\n", ""], "a clean answer, not a failure");
 });
 
 test("the look writes nothing: a statement that tries to write is refused by the session", T, () => {
