@@ -33,11 +33,12 @@ monthly limits are read, `RUN_BUDGET_SOURCE`), `task_effect` (only with `RUN_TAS
 
 A paid card belongs to the step that asked (`metadata.paidAgentStep`), so the agent named here is the one that asked. Two parallel
 steps with the same tool and input get a card each, and each approval pays for one call. A retry of a step (new row, same step index)
-finds its earlier card. A connector's card is bound to the exact step row: a retry of such a step asks again, and a
+finds its earlier card. Under run authority (a pinned connector) the card is bound to the exact step row: a retry of such a step asks again, and a
 parallel step that asks once the run already waits is refused, because a connector's authority is only valid while the run is running.
 It never gets the other step's card.
 
 - With `RUN_TASK_EFFECTS` on, the second identical paid action of a run is refused once the first one was requested, also for a parallel
-  step. The advice says `task_effect` from that moment; while both cards still wait it cannot, because neither has run.
+  step. The advice says `task_effect` from that moment; it cannot say so before the last card of the
+  run is decided, because until then neither call was made. Approving both twins then makes one call and pays once.
 - The run goes on after the last decision. An approval can be used for a limited time after its own decision (`exact-action.ts`), so when the
   second card is decided much later, the first call ends as not run. Nothing is paid.
