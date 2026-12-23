@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { EffectInput } from "./effect-input";
+import { commandReviewKind, commandReviewSchema } from "./remote-input";
 
 // BRA-455 BIL-02: what a person reads before a computer types, presses keys or
 // scrolls (execution-grant.md, "Readable review"). It is part of the execution
@@ -42,6 +43,9 @@ export const inputReviewSchema = z.strictObject({
   target: targetSchema,
 });
 export type InputReview = z.infer<typeof inputReviewSchema>;
+/** What a grant can show: a text, keys or a scroll, or one remote command (EK2-04). */
+export const grantReviewSchema = z.union([inputReviewSchema, commandReviewSchema]);
+export type GrantReview = z.infer<typeof grantReviewSchema>;
 
 /** The review of one step and one target, or null when nobody could read it; "too_long"
  * when only its length is in the way: asking again gives the same answer. */
@@ -64,3 +68,11 @@ export function reviewShows(step: EffectInput, stored: unknown): boolean {
 /** A paired action with such a review: only a client that shows it may read or approve it. */
 export const needsReadableScreen = (action: { toolName?: unknown; input: unknown }): boolean =>
   action.toolName === grantTool && typeof action.input === "object" && action.input !== null && "review" in action.input;
+
+/** Whether a client that names what it shows (`X-Braavo-Shows`, a comma-separated list) can show
+ * the readable review of this action. */
+export function screenShows(header: string | undefined, action: { input: unknown }): boolean {
+  const kind = (action.input as { review?: { kind?: unknown } } | null)?.review?.kind;
+  const needed = kind === commandReviewKind ? commandReviewKind : readableReview;
+  return (header ?? "").split(",").some(name => name.trim() === needed);
+}

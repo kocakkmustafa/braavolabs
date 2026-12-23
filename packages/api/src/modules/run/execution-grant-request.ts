@@ -10,7 +10,8 @@ import { grantClockIn } from "../approval/grant-clock";
 import { executionGrantEnabled, liveApprovalFor, requestExecutionGrant } from "./execution-grant";
 import { readAssignedWork, readDispatch, readSettlement } from "./executor-dispatch";
 import { effectReviewed, readableStep } from "./effect-input";
-import { inputReview, targetSchema, type InputReview } from "./effect-review";
+import { inputReview, targetSchema, type GrantReview } from "./effect-review";
+import { commandReview, remoteStep } from "./remote-input";
 import { scoped } from "./execution-assignment";
 import { uuidSchema, type Actor } from "./executor-contract";
 import { executionAnchorPrefix } from "./anchor-run";
@@ -97,7 +98,7 @@ export async function verifiedOwner(req: Request, secret: string): Promise<Scope
 
 export type ExecutionGrantRequested = { approvalId: string; effectId: string; phone: { deviceId: string; keyId: string };
   // The same review the phone shows, for the screen of the computer that asked. Private text.
-  review?: InputReview };
+  review?: GrantReview };
 
 // POST /executor/v1/assignments/:assignmentId/grant. null: refused (one
 // generic answer for flags off, no pairing executor, bad handle, no
@@ -130,7 +131,9 @@ Promise<ExecutionGrantRequested | typeof hostTooOld | typeof desktopOnly | typeo
     if (step && body.surface !== "desktop") return desktopOnly;
     if (step && !body.target) return hostTooOld;
     if (!step && body.target) return null;
-    const review = step && body.target ? inputReview(step, body.target) : undefined;
+    // EK2-04: a command is the server's own words from end to end; the host adds nothing to it.
+    const command = remoteStep(work.step.input);
+    const review = command ? commandReview(command) : step && body.target ? inputReview(step, body.target) : undefined;
     // A proposed action may be bound to one window: nobody is asked for another.
     const proposal = await scoped(actor.tenantId, tx => liveProposal(tx, actor, effect.runId));
     if (!proposal || (proposal !== "other" && proposal.window !== null && step && body.target?.windowTitle !== proposal.window)) return null;
