@@ -14,7 +14,7 @@ import { beginSchema } from "../device-pairing/delegation-contract";
 import { createRedisRegistryStore, type RegistryRedis } from "../relay/registry-store";
 import { ACTION_HASH_VERSION, computeActionHash, isExactActionApprovalEnabled } from "./exact-action";
 import { grantClockIn } from "./grant-clock";
-import { needsReadableScreen, readableReview } from "../run/effect-review";
+import { needsReadableScreen, screenShows } from "../run/effect-review";
 
 const id = scopeSchema.shape.sessionId;
 const bindingSchema = z.strictObject({
@@ -141,7 +141,7 @@ const confirmation = z.strictObject({
 export const showsHeader = "X-Braavo-Shows";
 export const phoneTooOld = {
   error: "update_required",
-  message: "This request types, presses keys or scrolls on your computer. Update the Braavolabs app: this version cannot show you what would be done.",
+  message: "This request does something on your computer that this version cannot show. Update the Braavolabs app to read what would be done.",
 } as const;
 
 // Only the original phone can fetch the full review. Nothing here belongs
@@ -161,8 +161,8 @@ export async function phoneDecision(req: Request, operation: "review" | "decide"
   if (!actor || actor.userId !== req.auth.userId || actor.tenantId !== req.auth.tenantId) return null;
   const { readPairedReview, commitPairedDecision } = await import("../../lib/paired-outbox");
   const { phonePermissionTool } = await import("./phone-permission");
-  const shown = req.get(showsHeader) === readableReview;
   let permission: unknown;
+  let clicked = false;
   const outcome = await adapter.transaction(async tx => {
     const review = await readPairedReview(tx, actor, approvalId);
     if (!review) return null;
@@ -171,7 +171,9 @@ export async function phoneDecision(req: Request, operation: "review" | "decide"
         b.phoneSessionId !== actor.sessionId || !b.claimedAt || b.revokedAt ||
         action.type !== "SPEND" || action.tenantId !== actor.tenantId || action.runId !== b.runId ||
         computeActionHash(action) !== b.actionHash) return null;
-    if (!shown && choice?.decision !== "REJECTED" && needsReadableScreen(action)) return phoneTooOld;
+    const readable = needsReadableScreen(action);
+    const shown = readable && screenShows(req.get(showsHeader), action);
+    if (readable && !shown && choice?.decision !== "REJECTED") return phoneTooOld;
     const fields = { ...actor, sessionId: b.ownerSessionId, deviceId, keyId, runId: b.runId, approvalId, actionId: b.localActionId,
       actionHash: b.actionHash, nonce, expiresAtMs: b.expiresAt.getTime() };
     if (!signedApproval.signingInput({ ...fields, decision: "APPROVED" })) return null;
@@ -185,6 +187,7 @@ export async function phoneDecision(req: Request, operation: "review" | "decide"
     // Re-lock and verify the exact envelope against DB state in this same transaction.
     if (!await commitPairedDecision(tx, actor, approvalId, choice.decision, choice.envelope, ...(shown ? [true] : []))) return null;
     if (action.toolName === phonePermissionTool) permission = action.input;
+    clicked = action.toolName === "computer.click.v1";
     return { success: true, approvalId, actionHash: b.actionHash, decision: choice.decision };
   });
   // The signed decision is committed. Only now does the runtime role copy a site
@@ -194,6 +197,11 @@ export async function phoneDecision(req: Request, operation: "review" | "decide"
     const { copyPhoneVerdict } = await import("./site-permission-request");
     const applied = await copyPhoneVerdict({ tenantId: actor.tenantId, userId: actor.userId }, approvalId, permission).catch(() => null);
     if (!applied) logger.warn({ approvalId }, "phone site permission not applied");
+  }
+  // BIL-05: decided, so the picture is of no more use. The answer does not wait for it: without this it
+  // ends by its own time (60 s at most), and after a decision nobody can read it.
+  if (outcome && "decision" in outcome && clicked) {
+    void import("../agent/approval-frame-store").then(({ dropFrame }) => dropFrame(actor.tenantId, approvalId)).catch(() => undefined);
   }
   return outcome;
 }

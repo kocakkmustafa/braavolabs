@@ -25,6 +25,7 @@ import { AppError } from "../../middleware/error";
 import { requirePermission } from "../../middleware/require-permission";
 import { authMiddleware } from "../../middleware/auth";
 import { revokeKnowledgeMember } from "../memory/knowledge-selection-hooks";
+import { holdTenant } from "../telegram/ownership";
 
 const ROLES = ["OWNER", "MEMBER"] as const;
 const addSchema = z.object({ userId: z.string().min(1), role: z.enum(ROLES).default("MEMBER") }).strict();
@@ -43,6 +44,8 @@ function toPublic(m: any): PublicMember {
 }
 
 async function lockCompany(tx: any, companyId: string, tenantId: string, userId: string): Promise<void> {
+  // Tenant before company, as closing an account does: the rows written below need the tenant too.
+  await holdTenant(tx, tenantId);
   const rows = (await tx.$queryRaw`SELECT id FROM companies WHERE id = ${companyId} AND tenant_id = ${tenantId} FOR UPDATE`) as unknown[];
   if (!rows || rows.length === 0) throw new AppError(404, "Company not found");
   // A removal may have committed while this writer waited on the company lock.
