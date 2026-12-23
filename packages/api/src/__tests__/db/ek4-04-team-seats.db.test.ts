@@ -25,6 +25,7 @@ vi.mock("@ai-company-os/integrations", async (original) => ({
   ...await original<typeof import("@ai-company-os/integrations")>(),
   getSubscription: async () => stripe.subscription,
   updateSubscriptionSeats: async (_c: unknown, _s: string, itemId: string, quantity: number, more: boolean) => { stripe.updates.push({ itemId, quantity, more }); },
+  getInvoiceReason: async (_c: unknown, id: string) => id === "in_seats" ? "subscription_update" : "subscription_cycle",
   createCustomer: async () => "cus_checkout",
   createCheckoutSession: async (...args: unknown[]) => { stripe.checkout.push(args[5] as number); return "https://checkout.example.invalid"; },
 }));
@@ -110,6 +111,9 @@ describe.skipIf(!hasTestDb || !redisUrl)("EK4-04 Team seats, whole path (Postgre
     const { billingRouter, stripeWebhookRouter } = await import("../../modules/billing/router");
     const { iapRouter } = await import("../../modules/billing/iap/router");
     const { pipelineRouter } = await import("../../modules/pipeline/router");
+    const { companyRouter } = await import("../../modules/company/router");
+    const { onboardingRouter } = await import("../../modules/onboarding/router");
+    const { webhookTemplateRouter } = await import("../../modules/webhook/router");
     const { runRouter } = await import("../../modules/run/router");
     const { userRouter } = await import("../../modules/user/user.router");
     const { errorHandler } = await import("../../middleware/error");
@@ -120,6 +124,9 @@ describe.skipIf(!hasTestDb || !redisUrl)("EK4-04 Team seats, whole path (Postgre
     app.use("/billing", billingRouter);
     app.use("/pipelines", pipelineRouter);
     app.use("/runs", runRouter);
+    app.use("/companies", companyRouter);
+    app.use("/onboarding", onboardingRouter);
+    app.use("/hooks", webhookTemplateRouter);
     app.use("/users", userRouter);
     app.use(errorHandler);
     await new Promise<void>((done) => { server = app.listen(0, "127.0.0.1", () => done()); });
@@ -183,7 +190,10 @@ describe.skipIf(!hasTestDb || !redisUrl)("EK4-04 Team seats, whole path (Postgre
       current_period_end: Math.floor((Date.now() + 20 * DAY) / 1000), items: { data: [{ id: "si_team", quantity, price: { id: price } }] },
     };
     stripe.subscription = object;
-    const payload = JSON.stringify({ id: `evt_${randomUUID()}`, object: "event", type: "customer.subscription.updated", livemode: false,
+    await stripeEvent("customer.subscription.updated", secondsAgo, object);
+  }
+  async function stripeEvent(type: string, secondsAgo: number, object: object) {
+    const payload = JSON.stringify({ id: `evt_${randomUUID()}`, object: "event", type, livemode: false,
       created: Math.floor(Date.now() / 1000) - secondsAgo, data: { object } });
     const t = Math.floor(Date.now() / 1000);
     const v1 = createHmac("sha256", process.env.STRIPE_WEBHOOK_SECRET!).update(`${t}.${payload}`).digest("hex");
@@ -338,11 +348,37 @@ describe.skipIf(!hasTestDb || !redisUrl)("EK4-04 Team seats, whole path (Postgre
     expect([(await seats(old.owner)).capacity, await start(old.seed, old.c)]).toEqual([null, "may start"]);
     vi.stubEnv("TEAM_SINGLE_SEAT_SINCE", day(-2));
     expect((await seats((await buy()).owner)).capacity).toBe(null);
-    vi.stubEnv("TEAM_SINGLE_SEAT_SINCE", day(5));
+    // The store's chain began a day ago (another plan); Team began now.
+    vi.stubEnv("TEAM_SINGLE_SEAT_SINCE", day(0));
     const now = await buy();
     expect(await seats(now.a)).toMatchObject({ capacity: 1, hasSeat: false, canStart: false });
     expect([await start(now.seed, now.owner), await start(now.seed, now.a)]).toEqual(["may start", "403 SEAT_REQUIRED"]);
     expect(apple.requests).toEqual([]);
+    // The one seat is not lost with its buyer.
+    await db.user.update({ where: { id: now.a.id }, data: { role: "OWNER" } });
+    expect((await call(now.owner, "DELETE", "/users/me", { confirm: "DELETE" })).status).toBe(200);
+    expect([await start(now.seed, now.a), await start(now.seed, now.b)]).toEqual(["may start", "403 SEAT_REQUIRED"]);
+  });
+
+  it("Google Play: one seat from the set date on, without any seat row", async () => {
+    const { seed, owner, a } = await team();
+    await db.entitlementEvent.create({ data: { tenantId: seed.tenantId, source: "google", streamId: "google:x", sourceEventId: randomUUID(),
+      type: "renewal", planTier: "TEAM", sourceTimestamp: new Date(), expiresAt: new Date(Date.now() + 20 * DAY), autoRenew: true } });
+    expect((await seats(owner)).capacity).toBe(null);
+    vi.stubEnv("TEAM_SINGLE_SEAT_SINCE", new Date().toISOString().slice(0, 10));
+    expect((await seats(owner)).capacity).toBe(1);
+    expect([await start(seed, owner), await start(seed, a)]).toEqual(["may start", "403 SEAT_REQUIRED"]);
+  });
+
+  it("paying back added seats keeps the plan, paying back the plan ends it", async () => {
+    const { seed, owner } = await team();
+    await link(seed);
+    await stripeSays(seed, 4, 100);
+    const refund = (invoice: string) => stripeEvent("charge.refunded", 10, { id: `ch_${randomUUID()}`, customer: `cus_${seed.tenantId}`, amount: 500, amount_refunded: 500, invoice });
+    await refund("in_seats");
+    expect((await seats(owner)).state).toBe("team-active");
+    await refund("in_plan");
+    expect((await seats(owner)).state).toBe("not-team");
   });
 
   it("a seat given by another team's purchase buys no plan, also when it was accepted before", async () => {
@@ -367,6 +403,7 @@ describe.skipIf(!hasTestDb || !redisUrl)("EK4-04 Team seats, whole path (Postgre
     await stripeSays(seed, 1, 100);
     const run = (status: "PAUSED" | "FAILED") => db.run.create({ data: { pipelineId: seed.pipelineId, status } });
     const paused = await run("PAUSED");
+    const template = (await import("../../modules/webhook/templates")).WEBHOOK_TEMPLATES[0]!.id;
     const failed = await run("FAILED");
     const steps = [{ name: "one", agentRole: "writer", order: 0 }];
     const doors: [string, string, object][] = [
@@ -375,6 +412,11 @@ describe.skipIf(!hasTestDb || !redisUrl)("EK4-04 Team seats, whole path (Postgre
       ["POST", `/runs/${paused.id}/continue`, { provider: "OPENAI", model: "m" }],
       ["POST", "/pipelines/from-natural-language", { companyId: seed.companyId, description: "Write a short weekly report for me" }],
       ["POST", "/pipelines", { companyId: seed.companyId, name: "n", steps, trigger: "SCHEDULED", schedule: "0 9 * * *" }],
+      ["POST", `/hooks/templates/${template}/install`, { companyId: seed.companyId, pipelineId: seed.pipelineId }],
+      ["POST", "/companies/build", { description: "A small bakery that posts every day" }],
+      ["POST", "/companies/build/none/answer", { answer: "yes" }],
+      ["POST", "/companies/build/none/confirm", {}],
+      ["POST", "/onboarding/hero-company", { companyName: "Bakery" }],
       ["PATCH", `/pipelines/${seed.pipelineId}`, { trigger: "SCHEDULED", schedule: "0 9 * * *" }],
     ];
     for (const [method, path, body] of doors) {

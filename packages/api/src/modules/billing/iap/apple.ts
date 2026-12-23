@@ -223,6 +223,7 @@ export async function verifyOwnedAppleSubscription(
     typeof tx.expiresDate !== "number" || !(new Date(tx.expiresDate).getTime() > Date.now()) ||
     typeof tx.originalPurchaseDate !== "number" || !(new Date(tx.originalPurchaseDate).getTime() <= Date.now())
   ) return null;
+  if (teamSeatsEnabled() && tx.inAppOwnershipType === "ASSIGNED") return null; // EK4-04: somebody else's purchase
   return {
     originalTransactionId, status: "active", storeEnvironment: "production", bundleId: env.APPLE_BUNDLE_ID,
     startedAt: new Date(tx.originalPurchaseDate), expiresAt: new Date(tx.expiresDate),

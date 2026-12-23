@@ -115,6 +115,16 @@ export function grantingTeamStreams(tenantId: string, rows: readonly LedgerRow[]
     .map(({ source, streamId }) => ({ source, streamId }));
 }
 
+/**
+ * When this subscription first granted Team. Not the start of the store's chain: that one is older when somebody moved
+ * up from another plan.
+ */
+export function firstTeamAt(rows: readonly LedgerRow[], source: string, streamId: string): Date | null {
+  const times = rows.filter(r => r.source === source && r.streamId === streamId && r.planTier &&
+    normalizePlanForEntitlement(r.planTier) === "TEAM").map(r => r.sourceTimestamp.getTime());
+  return times.length ? new Date(Math.min(...times)) : null;
+}
+
 /** Pure: same inputs, same answer. Throws on malformed or foreign input. */
 export function matchSeatEntitlement(input: SeatEntitlementInput): SeatEntitlementMatch {
   const { tenantId, capacity, assigned, now } = input;

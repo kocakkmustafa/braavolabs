@@ -104,6 +104,11 @@ export async function getSubscription(
   }
 }
 
+/** Why Stripe wrote this invoice ("subscription_update" = a change in the middle of a period). Throws when unreadable. */
+export async function getInvoiceReason(config: StripeConfig, invoiceId: string): Promise<string | null> {
+  return (await getStripe(config).invoices.retrieve(invoiceId)).billing_reason;
+}
+
 /**
  * Set how many seats a Team subscription item has. The difference for the running period is prorated by Stripe's own
  * default; the caller has shown the new number to the person who pays. The signed webhook reports the result.

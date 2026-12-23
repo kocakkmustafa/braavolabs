@@ -64,7 +64,6 @@ import {
 import {
   iapCredentialDigest,
   iapCredentialReference,
-  iapLedgerStreamId,
   mapIapVerify,
   mapAppleNotify,
   mapGoogleNotify,
@@ -95,8 +94,7 @@ import {
 import { idDigest } from "../log-digest";
 import { runWithTenant } from "../../../lib/tenant-context";
 import { applyAppleUnclaim, observeAppleSeats, syncAppleSeats } from "../../team-seats/apple-seats";
-import { isSingleSeatPurchase, teamSeatsEnabled } from "../../team-seats/settings";
-import { recordCapacity } from "../../team-seats/store";
+import { teamSeatsEnabled } from "../../team-seats/settings";
 
 export const iapRouter = Router();
 
@@ -959,20 +957,13 @@ iapRouter.post("/verify", authMiddleware, iapVerifyRateLimit, async (req, res, n
       },
     });
 
-    if (teamSeatsEnabled() && catalogProduct.publicTier === "TEAM") {
+    if (teamSeatsEnabled() && provider === "apple" && catalogProduct.publicTier === "TEAM") {
       // The purchase is granted either way. Until the seats are counted nobody loses one; refresh counts again.
       try {
-        const eventId = `verify:${crypto.randomUUID()}`;
-        if (provider === "apple") {
-          if (await observeAppleSeats({ tenantId, verified, eventId })) await syncAppleSeats(tenantId);
-        } else if (isSingleSeatPurchase(verified.startedAt)) {
-          // Google Play sells no seat numbers.
-          await recordCapacity({
-            tenantId, source: "google", streamId: iapLedgerStreamId("google", verified.originalTransactionId), quantity: 1, at: new Date(), eventId,
-          });
-        }
+        const counted = await observeAppleSeats({ tenantId, verified, eventId: `verify:${crypto.randomUUID()}` });
+        if (counted) await syncAppleSeats(tenantId);
       } catch {
-        logger.warn({ provider, code: "TEAM_SEATS_UNAVAILABLE" }, "Bought seats could not be counted yet");
+        logger.warn({ provider: "apple", code: "APPLE_SEATS_UNAVAILABLE" }, "Bought seats could not be counted yet");
       }
     }
 

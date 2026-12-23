@@ -30,6 +30,7 @@ import {
   createCustomerPortalSession,
   getSubscription,
   constructWebhookEvent,
+  getInvoiceReason,
 } from "@ai-company-os/integrations";
 import type { StripeConfig } from "@ai-company-os/integrations";
 import { runWithTenant } from "../../lib/tenant-context";
@@ -680,8 +681,11 @@ stripeWebhookRouter.post(
               // still-active mobile stream is preserved automatically,
               // no manual "is there another active one" query needed.
               const fullyRefunded = charge.amount_refunded >= charge.amount;
+              // EK4-04: seats added within a period have an invoice of their own. Paying that back does not end the plan.
+              const onlyAChange = fullyRefunded && teamSeatsEnabled() && typeof charge.invoice === "string" &&
+                await getInvoiceReason(config, charge.invoice) === "subscription_update";
               let downgraded = false;
-              if (fullyRefunded && tenant.stripeSubscriptionId) {
+              if (fullyRefunded && !onlyAChange && tenant.stripeSubscriptionId) {
                 const resultingPlan = await recordEntitlementEvent({
                   tenantId: tenant.id,
                   ...mapStripeChargeRefunded(event, tenant.stripeSubscriptionId),

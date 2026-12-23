@@ -16,9 +16,9 @@ import { prisma, tenantTx } from "../../lib/db";
 import { roleCan } from "../../lib/rbac";
 import { lockTenantRow } from "../billing/entitlement-ledger.service";
 import type { EntitlementSource } from "../billing/entitlement-reducer";
-import { grantingTeamStreams, matchSeatEntitlement, type SeatEntitlementMatch } from "./entitlement-match";
+import { firstTeamAt, grantingTeamStreams, matchSeatEntitlement, type SeatEntitlementMatch } from "./entitlement-match";
 import { localTeamSeats } from "./local";
-import { seatPriceUsd, teamSeatsEnabled } from "./settings";
+import { isSingleSeatPurchase, seatPriceUsd, teamSeatsEnabled } from "./settings";
 
 export type Tx = Prisma.TransactionClient;
 export const REVISION_ACTION = "team_seats.revision";
@@ -31,6 +31,8 @@ export interface SeatStream {
   quantity: number | null;
   /** Apple only: the buyer, who always holds the first seat. */
   purchaserUserId: string | null;
+  /** An App Store group purchase: its first seat is the buyer's and nobody else's. */
+  group: boolean;
 }
 export interface SeatState {
   revision: number;
@@ -68,14 +70,14 @@ async function lastCapacity(tx: Tx, tenantId: string, source: string, streamId: 
     take: 20,
     select: { createdAt: true, details: true },
   });
-  let best: { quantity: number; purchaserUserId: string | null; at: number; recordedAt: number } | null = null;
+  let best: { quantity: number; purchaserUserId: string | null; group: boolean; at: number; recordedAt: number } | null = null;
   for (const row of rows) {
     const d = record(row.details);
     if (!Number.isSafeInteger(d.quantity)) continue;
     const at = row.createdAt.getTime();
     const recordedAt = Number(d.recordedAt) || 0;
     if (!best || at > best.at || (at === best.at && recordedAt > best.recordedAt)) {
-      best = { quantity: d.quantity as number, at, recordedAt,
+      best = { quantity: d.quantity as number, at, recordedAt, group: d.group === true,
         purchaserUserId: typeof d.purchaserUserId === "string" ? d.purchaserUserId : null };
     }
   }
@@ -103,7 +105,9 @@ export async function loadSeats(tx: Tx, tenantId: string, now = new Date()): Pro
   const streams: SeatStream[] = [];
   for (const { source, streamId } of grantingTeamStreams(tenantId, rows, now)) {
     const last = await lastCapacity(tx, tenantId, source, streamId);
-    streams.push({ source, streamId, quantity: last?.quantity ?? null, purchaserUserId: last?.purchaserUserId ?? null });
+    // Google Play sells no seat numbers and never tells one, so the rule for single purchases is applied here.
+    const single = source === "google" && isSingleSeatPurchase(firstTeamAt(rows, source, streamId));
+    streams.push({ source, streamId, quantity: last?.quantity ?? (single ? 1 : null), purchaserUserId: last?.purchaserUserId ?? null, group: last?.group ?? false });
   }
   // One subscription we cannot count makes the whole number unknown: nobody loses a seat for a gap in our records.
   const capacity = streams.length === 0 || streams.some(s => s.quantity === null) ? null
@@ -119,9 +123,9 @@ export async function loadSeats(tx: Tx, tenantId: string, now = new Date()): Pro
   };
 }
 
-/** Apple keeps the first seat for the buyer. Once the buyer has left, nobody can use that seat. */
+/** Apple keeps the first seat of a group purchase for the buyer. Once the buyer has left, nobody can use that seat. */
 const ownerless = (s: SeatStream, open: ReadonlySet<string>) =>
-  s.source === "apple" && !(s.purchaserUserId && open.has(s.purchaserUserId));
+  s.group && !(s.purchaserUserId && open.has(s.purchaserUserId));
 
 export const readSeats = (tenantId: string, now?: Date) => tenantTx(tx => loadSeats(tx, tenantId, now));
 
@@ -193,6 +197,7 @@ export async function recordCapacity(input: {
   eventId: string;
   /** Apple only: everybody who proved this purchase with a login, earliest first. */
   provenBy?: readonly string[];
+  group?: boolean;
 }): Promise<void> {
   const { tenantId, source, streamId, quantity, at, eventId } = input;
   if (!Number.isSafeInteger(quantity) || quantity < 0 || Number.isNaN(at.getTime())) throw new Error("Invalid seat quantity");
@@ -210,7 +215,7 @@ export async function recordCapacity(input: {
       data: [{
         id: `seatcap_${digest(tenantId, source, streamId, eventId)}`,
         tenantId, actor: source, action: CAPACITY_ACTION, resource: "tenant", resourceId: `${source}:${streamId}`,
-        details: { quantity, recordedAt: Date.now(), ...(purchaserUserId ? { purchaserUserId } : {}) },
+        details: { quantity, recordedAt: Date.now(), ...(input.group ? { group: true } : {}), ...(purchaserUserId ? { purchaserUserId } : {}) },
         createdAt: at,
       }],
       skipDuplicates: true,

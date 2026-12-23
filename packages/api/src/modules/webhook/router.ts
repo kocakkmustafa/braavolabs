@@ -1,3 +1,4 @@
+import { assertSeat } from "../team-seats/gate";
 import { Prisma } from "@prisma/client";
 import { memberCompany } from "../../lib/company-scope";
 import { Router, raw } from "express";
@@ -636,6 +637,7 @@ webhookTemplateRouter.post("/templates/:id/install", async (req, res, next) => {
       where: { id: pipelineId, companyId: company.id },
     });
     if (!pipeline) throw new AppError(404, "Pipeline not found for this company");
+    await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS): arms the pipeline
 
     // Generate a webhook secret for this installation
     const webhookSecret = crypto.randomBytes(32).toString("hex");

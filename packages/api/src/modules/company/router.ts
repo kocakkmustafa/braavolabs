@@ -1,3 +1,4 @@
+import { assertSeat } from "../team-seats/gate";
 import { teamDefaults } from "./team-defaults";
 import { Router } from "express";
 import { requirePermission } from "../../middleware/require-permission";
@@ -340,6 +341,7 @@ companyRouter.post("/:id/resume", async (req, res, next) => {
 // POST /api/v1/companies/build — start building from freeform text
 companyRouter.post("/build", buildStartLimiter, async (req, res, next) => {
   try {
+    await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS): this asks a model
     const body = z
       .object({
         description: z.string().min(10),
@@ -391,6 +393,7 @@ companyRouter.post("/build", buildStartLimiter, async (req, res, next) => {
 // POST /api/v1/companies/build/:sessionId/answer — answer clarification questions
 companyRouter.post("/build/:sessionId/answer", buildAnswerLimiter, async (req, res, next) => {
   try {
+    await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS)
     const { answer } = z
       .object({ answer: z.string().min(1) })
       .parse(req.body);
@@ -410,6 +413,7 @@ companyRouter.post("/build/:sessionId/answer", buildAnswerLimiter, async (req, r
 // POST /api/v1/companies/build/:sessionId/confirm — confirm and create the company
 companyRouter.post("/build/:sessionId/confirm", async (req, res, next) => {
   try {
+    await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS): may create a schedule
     const session = await confirmBuild(req.params.sessionId, req.auth!.tenantId, req.auth!.userId, { role: req.auth!.role });
 
     res.status(201).json({

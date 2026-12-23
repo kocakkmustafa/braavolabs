@@ -168,6 +168,7 @@ const SERVICE_RULES: readonly ServiceEgressRule[] = Object.freeze([
   svc("billing.stripe.customers", "billing", "https://api.stripe.com", "/v1/customers", ["GET", "POST"]),
   svc("billing.stripe.subscriptions", "billing", "https://api.stripe.com", "/v1/subscriptions", ["GET", "POST"]),
   svc("billing.stripe.subscription-items", "billing", "https://api.stripe.com", "/v1/subscription_items", ["GET", "POST"]),
+  svc("billing.stripe.invoices", "billing", "https://api.stripe.com", "/v1/invoices", ["GET"]),
   svc("billing.stripe.portal", "billing", "https://api.stripe.com", "/v1/billing_portal/sessions", ["POST"]),
   svc("billing.stripe.checkout", "billing", "https://api.stripe.com", "/v1/checkout/sessions", ["POST"]),
   svc("billing.google","billing", "https://androidpublisher.googleapis.com", "/androidpublisher/v3", ["GET", "POST"]),

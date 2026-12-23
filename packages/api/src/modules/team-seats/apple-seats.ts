@@ -18,6 +18,7 @@ import { signAppStoreJwt, type VerifiedReceipt } from "../billing/iap/apple";
 import { iapLedgerStreamId } from "../billing/entitlement-mapping";
 import { lockTenantRow } from "../billing/entitlement-ledger.service";
 import { isSingleSeatPurchase, teamSeatsEnabled } from "./settings";
+import { firstTeamAt } from "./entitlement-match";
 import { loadSeats, recordCapacity, writeRevision, type SeatState, type Tx } from "./store";
 
 const PRODUCTION = "https://api.storekit.apple.com";
@@ -55,7 +56,14 @@ export async function observeAppleSeats(input: {
   const group = verified.groupSeats;
   if (!teamSeatsEnabled() || group?.assignedByGroup) return false;
   if (verified.status !== "active" && verified.status !== "in_grace_period") return false;
-  if (!group && !isSingleSeatPurchase(verified.startedAt)) return false;
+  const streamId = iapLedgerStreamId("apple", verified.originalTransactionId);
+  if (!group) {
+    const rows = await prisma.entitlementEvent.findMany({
+      where: { tenantId, source: "apple", streamId },
+      select: { id: true, tenantId: true, source: true, streamId: true, sourceTimestamp: true, type: true, planTier: true, expiresAt: true, autoRenew: true },
+    });
+    if (!isSingleSeatPurchase(firstTeamAt(rows, "apple", streamId))) return false;
+  }
   if (group && group.management !== "DEVELOPER") {
     logger.warn({ code: "APPLE_GROUP_NOT_DEVELOPER_HOSTED" }, "Team purchase without developer-hosted invitations: seats not counted");
     return false;
@@ -73,8 +81,7 @@ export async function observeAppleSeats(input: {
     orderBy: { createdAt: "asc" }, distinct: ["actor"], select: { actor: true },
   }) : [];
   await recordCapacity({
-    tenantId, source: "apple", streamId: iapLedgerStreamId("apple", verified.originalTransactionId),
-    quantity: info.totalSeatCount, at, eventId, provenBy: proofs.map(p => p.actor),
+    tenantId, source: "apple", streamId, quantity: info.totalSeatCount, group: !!group, at, eventId, provenBy: proofs.map(p => p.actor),
   });
   return true;
 }
