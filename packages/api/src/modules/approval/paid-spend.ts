@@ -465,7 +465,9 @@ export type GateOutcome = { ok: true } | { ok: false; gate: PaidGate; error: str
  */
 export async function checkPaidCallGates(
   deps: SpendDeps,
-  a: { tenantId: string; runId: string; estimateMicros: number | null; spend: PaidSpend; rateLimited?: string | null },
+  a: { tenantId: string; runId: string; estimateMicros: number | null; spend: PaidSpend; rateLimited?: string | null;
+    /** ONY-07: only to open a card while the run waits for a parallel step. The reservation still needs exactly RUNNING. */
+    waitingOk?: boolean },
 ): Promise<GateOutcome> {
   let runStatus: string | null;
   try {
@@ -478,6 +480,7 @@ export async function checkPaidCallGates(
   } catch {
     runStatus = null;
   }
+  if (a.waitingOk && runStatus === "WAITING_APPROVAL") runStatus = "RUNNING";
   let recorded = { micros: 0, count: 0 };
   if (runStatus === "RUNNING") {
     try {

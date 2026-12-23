@@ -14,6 +14,7 @@ import { enqueueRun } from "../pipeline/runner";
 import { runControlAction } from "../external/control";
 import { boundTarget, companyScope } from "../external/webhook";
 import { isExactActionApprovalEnabled } from "./exact-action";
+import { readPendingAdvice } from "./pending-advisory";
 import { transitionRun, isJobStateDualWriteEnabled, currentJobState, type RunTransitionClient, type TransitionOutcome } from "../run/transition";
 import { decideResume, isTerminal, toLegacyStatus, type JobState } from "../run/job-state";
 import { assertTransitioned, resumeToRunning, AlreadyRunningError, revertRunAfterEnqueueFailure } from "../run/resume";
@@ -29,6 +30,7 @@ import { verifyDecisionClient } from "./decision-client";
 import { resumeAfterEscapeDenied } from "./escape-denied";
 import { hasGate } from "./open-gate";
 import { permissionQuestion, withdrawPhoneQuestion } from "./site-permission-request";
+import { readOrderedCard, requireOrderedCard } from "./ordered-card";
 import {
   type ApprovalArtifact,
   extractArtifactFromInput,
@@ -47,6 +49,20 @@ approvalRouter.get("/:id/recipient", async (req, res) => {
   const scope = await pairedApproval(req, { side: "phone", approvalId: req.params.id }).catch(() => null);
   if (!scope) return void res.status(404).json({ error: "Not found" });
   res.json(scope);
+});
+
+// ONY-07: what the server knows about a waiting card before a person decides (pending-advisory.ts). Information only: it is not
+// needed to decide and nothing in it is accepted by /decide. Off (404) unless PENDING_ADVISORY_READ is "true".
+approvalRouter.get("/:id/advice", (_req, _res, next) => {
+  next(process.env.PENDING_ADVISORY_READ === "true" ? undefined : new AppError(404, "Approval advice unavailable"));
+}, requirePermission("approval:decide"), async (req, res, next) => {
+  res.set("Cache-Control", "private, no-store");
+  try {
+    const { userId, tenantId } = req.auth!;
+    res.json(await readPendingAdvice({ tenantId, userId }, req.params.id));
+  } catch (err) {
+    next(err);
+  }
 });
 
 approvalRouter.post("/paired/receipt", async (req, res) => {
@@ -328,6 +344,12 @@ const decideSchema = z.object({
   note: z.string().max(4000).optional(),
 });
 
+// EK2-03: what the ordered rules say about a waiting connector card now (ORDERED_RULES_READ with MCP_AUTHORITY_READ, OFF = 404).
+approvalRouter.get("/:id/ordered", requirePermission("approval:decide"), async (req, res, next) => {
+  res.set("Cache-Control", "private, no-store");
+  try { res.json(await readOrderedCard(req.auth!, req.params.id)); } catch (err) { next(err); }
+});
+
 // POST /api/v1/approvals/:id/decide
 //
 // Race-safe: two admins clicking Approve simultaneously must NOT both
@@ -399,6 +421,8 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
         siteQuestion.authority.userId !== req.auth!.userId)) {
       throw new AppError(409, "Approve this on the device that was asked");
     }
+    // EK2-03 (ORDERED_RULES_READ): a connector card the rules refuse now is not approved; it can still be rejected.
+    if (decision === "APPROVED") await requireOrderedCard(actor.tenantId, approval);
 
     const result = await tenantTx(async (tx) => {
       // BRA-343: paid reservation measures the use window against PostgreSQL.

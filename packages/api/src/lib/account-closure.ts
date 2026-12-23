@@ -10,6 +10,7 @@
  * OFF unless ACCOUNT_CLOSURE === "true": no read happens and nothing changes. Do not switch it off again
  * while closed accounts exist: they would be open until it is on.
  */
+import type { Prisma } from "@prisma/client";
 import type { Response, RequestHandler } from "express";
 import { prisma } from "./db";
 import { accountClosureEnabled, activeClosures } from "./account-closure-ledger";
@@ -22,6 +23,20 @@ export const CLOSED_TOKEN_TYPE = "closed_account";
 export async function isAccountClosed(tenantId: string, userId: string): Promise<boolean> {
   if (!accountClosureEnabled()) return false;
   return (await activeClosures(prisma, tenantId, userId)).has(userId);
+}
+
+/**
+ * For a transaction that is about to give something to a person: true while the account is open, and it then stays
+ * open until this transaction ends, because a closing waits for the lock. The tenant row comes first, in the order
+ * the closing locks them: the caller's activity_log row needs it too, and the other way round both would wait for
+ * each other. False when the account is closed or gone. Switch off: true, without a lock or a read.
+ */
+export async function holdAccountOpen(tx: Prisma.TransactionClient, tenantId: string, userId: string): Promise<boolean> {
+  if (!accountClosureEnabled()) return true;
+  await tx.$queryRaw`SELECT id FROM tenants WHERE id = ${tenantId} FOR KEY SHARE`;
+  const rows = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM users WHERE id = ${userId} AND tenant_id = ${tenantId} FOR SHARE`;
+  // A statement of its own after the lock, so it sees a closing that committed while this one waited.
+  return rows.length === 1 && !(await activeClosures(tx, tenantId, userId)).has(userId);
 }
 
 /**
