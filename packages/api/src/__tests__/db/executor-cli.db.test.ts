@@ -210,7 +210,7 @@ it.each(cases)("%s", async (_name, remote, answer) => {
     // The step waits for a computer, as in production.
     const step = steps[remote];
     const { sessionId } = await db.$transaction((tx) => changeWorkSession(tx, account, companyId));
-    await db.pipeline.update({ where: { id: pipelineId, tenantId }, data: { steps: [{ name: "remote", order: 0, config: { executionHost: "computer" } }] } });
+    await db.pipeline.update({ where: { id: pipelineId, company: { tenantId } }, data: { steps: [{ name: "remote", order: 0, config: { executionHost: "computer" } }] } });
     const run = await db.$transaction(async (tx) => {
       await joinWorkSession(tx, account, companyId, sessionId);
       return tx.run.create({ data: { tenantId, workspaceId: companyId, ownerUserId: userId, pipelineId, trigger: "manual", status: "PENDING" } });
