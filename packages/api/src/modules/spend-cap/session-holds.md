@@ -33,11 +33,17 @@ Reasons: `budget` (no room), `unpriced` (no list price, a custom endpoint, or a
 "cloud" model behind Ollama or LM Studio), `unknown-cost` (a reported call of
 unknown cost is not settled yet), `company-needed` (no company named while a
 company has a budget), `budget-unreadable`, `halted` (the tenant's spending is
-stopped), `open-limit` (50 open holds of one person), `quota` (10,000 a day).
+stopped; without any budget the answer stays `not-required`), `open-limit` (50
+open holds of one person), `quota` (10,000 a day, of those 2,000 per MEMBER).
 
 ADMIN and above may name any company of the tenant; a MEMBER only one they
 belong to; other roles get 403. The same request again answers `reserved` and
 stays one hold.
+
+One MEMBER call holds at most 8,000,000 bytes and 2,000,000 output tokens, and
+settles at most 2,000,000 tokens per direction, as in a usage report; above that
+the answer is 400. Within these bounds a member's calls count in full. A hold
+cannot be edited: an administrator gives room back by raising the budget.
 
 ## Close
 
@@ -60,7 +66,12 @@ A client that also sends usage reports uses the same call id for both. Storing
 the report closes the hold in the same transaction, and from then on the report
 alone carries the cost. When the hold was already closed with an amount, that
 amount is taken off again (`session.hold.superseded`). A report that names
-another person, company, model or route than the hold is a `conflict`.
+another person, company, model or route than the hold is a `conflict`; a hold
+without a company fits a report of any company.
+
+A report without token counts (a cut call) that has a hold counts as the held
+amount: the report stays unknown, and a `usage.report.settle` row by `system`
+states the amount. Without a hold it still waits for an administrator.
 
 ## Who counts it
 

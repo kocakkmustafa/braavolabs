@@ -34,11 +34,12 @@ const CODE: Record<ReserveResult["status"] | CloseResult["status"], number> = {
   conflict: 409, invalid: 400, "unknown-scope": 404, "unknown-hold": 404,
 };
 
+const reachOf = (role: string) => (roleCan(role as AppRole, "billing:budget") ? "tenant" as const : "own" as const);
+
 sessionHoldRouter.post("/", async (req, res, next) => {
   try {
     const { tenantId, userId, role } = req.auth!;
-    const reach = roleCan(role as AppRole, "billing:budget") ? "tenant" as const : "own" as const;
-    const result = await tenantTx(tx => reserveSessionHold(tx, tenantId, { userId, reach }, req.body));
+    const result = await tenantTx(tx => reserveSessionHold(tx, tenantId, { userId, reach: reachOf(role) }, req.body));
     res.status(CODE[result.status]).json(result);
   } catch (err) {
     next(err);
@@ -47,8 +48,8 @@ sessionHoldRouter.post("/", async (req, res, next) => {
 
 sessionHoldRouter.post("/:callId/settle", async (req, res, next) => {
   try {
-    const { tenantId, userId } = req.auth!;
-    const result = await tenantTx(tx => settleSessionHold(tx, tenantId, userId, String(req.params.callId), req.body));
+    const { tenantId, userId, role } = req.auth!;
+    const result = await tenantTx(tx => settleSessionHold(tx, tenantId, { userId, reach: reachOf(role) },String(req.params.callId), req.body));
     res.status(CODE[result.status]).json(result);
   } catch (err) {
     next(err);

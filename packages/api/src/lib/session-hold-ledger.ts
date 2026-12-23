@@ -18,7 +18,7 @@ export const HOLD_ACTION = {
 /** The client chooses the call id, so it is never written bare: some timelines read by resourceId alone. */
 export const holdResourceId = (callId: string) => `${HOLD_RESOURCE}:${callId}`;
 
-const PAGE = 1_000;
+const PAGE = 10_000;
 
 /** Amounts of closed holds that a later report replaced, for holds closed since `start`. */
 async function superseded(tx: Tx, tenantId: string, companyId: string, start: Date) {
@@ -62,13 +62,14 @@ export async function sessionExposure(tx: Tx, tenantId: string, companyId: strin
 /**
  * The hold a new usage report belongs to: null when the call has none,
  * "conflict" when the report does not describe the held call (another person,
- * company, model or route). Call under the tenant's fence.
+ * company, model or route). A hold without a company fits a report of any: the
+ * client may learn the company only after the call. Call under the tenant's fence.
  */
 export async function holdOfReport(tx: Tx, tenantId: string, userId: string,
     report: { callId: string; route: string; model: string; companyId: string }): Promise<SpendSessionHold | null | "conflict"> {
   const hold = await tx.spendSessionHold.findUnique({ where: { tenantId_callId: { tenantId, callId: report.callId } } });
   if (!hold) return null;
-  return hold.userId === userId && hold.companyId === report.companyId && hold.model === report.model && report.route === "tenant-key"
+  return hold.userId === userId && (hold.companyId === null || hold.companyId === report.companyId) && hold.model === report.model && report.route === "tenant-key"
     ? hold : "conflict";
 }
 

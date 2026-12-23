@@ -15,7 +15,7 @@ import { LOCAL_PROVIDERS, type AIProviderType } from "../services/ai-client";
 import { settledMicros, worstCaseMicros } from "../modules/spend-cap/route-policy";
 import { validateBudgetInput } from "../modules/company/budget";
 import { platformExposure } from "../modules/jobs/goal-budget-check";
-import { clientUsage, takeFence, type Reporter } from "./usage-report-store";
+import { clientUsage, MEMBER_MAX_TOKENS, takeFence, type Reporter } from "./usage-report-store";
 import { HOLD_ACTION, HOLD_RESOURCE, holdResourceId } from "./session-hold-ledger";
 import { tenantTx } from "./db";
 import { runWithTenant } from "./tenant-context";
@@ -60,6 +60,10 @@ export type CloseResult =
 export const OPEN_HOLDS_PER_PERSON = 50;
 /** New holds per tenant in 24 hours. Rows are kept, so growth is bounded here. */
 export const DAILY_HOLD_QUOTA = 10_000;
+/** Of those, new holds one MEMBER may add, so one member cannot use up the tenant's quota. */
+export const MEMBER_DAILY_HOLD_QUOTA = 2_000;
+/** Input of one MEMBER call in bytes: MEMBER_MAX_TOKENS at four bytes a token. */
+export const MEMBER_MAX_BYTES = 8_000_000;
 const COMPANY_READ_CAP = 1_000;
 
 export function holdBinding(tenantId: string, userId: string, r: SessionHoldRequest): string {
@@ -110,6 +114,8 @@ export async function reserveSessionHold(tx: Tx, tenantId: string, person: Repor
   if (!parsed.success || !tenantId || !person.userId) return { status: "invalid" };
   const r = parsed.data;
   const { companyId } = r;
+  const member = person.reach !== "tenant";
+  if (member && (r.inputBytes > MEMBER_MAX_BYTES || r.maxOutputTokens > MEMBER_MAX_TOKENS)) return { status: "invalid" };
   if (!await tx.user.findFirst({ where: { id: person.userId, tenantId }, select: { id: true } })) return { status: "unknown-scope" };
   if (companyId && !await tx.company.findFirst({ where: { id: companyId, tenantId, status: "ACTIVE",
     ...(person.reach === "tenant" ? {} : { members: { some: { tenantId, userId: person.userId } } }) }, select: { id: true } })) {
@@ -138,7 +144,9 @@ export async function reserveSessionHold(tx: Tx, tenantId: string, person: Repor
   const fence = await tx.spendFence.findUnique({ where: { tenantId }, select: { halted: true } });
   if (!fence || fence.halted) return refused("halted");
   if (await tx.spendSessionHold.count({ where: { tenantId, userId: person.userId, state: "open" } }) >= OPEN_HOLDS_PER_PERSON) return refused("open-limit");
-  if (await tx.spendSessionHold.count({ where: { tenantId, createdAt: { gte: new Date(at.getTime() - 86_400_000) } } }) >= DAILY_HOLD_QUOTA) {
+  const createdAt = { gte: new Date(at.getTime() - 86_400_000) };
+  if (await tx.spendSessionHold.count({ where: { tenantId, createdAt } }) >= DAILY_HOLD_QUOTA ||
+      (member && await tx.spendSessionHold.count({ where: { tenantId, userId: person.userId, createdAt } }) >= MEMBER_DAILY_HOLD_QUOTA)) {
     return refused("quota");
   }
   const start = new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), 1));
@@ -176,10 +184,13 @@ async function close(tx: Tx, row: SpendSessionHold, at: Date, actor: string, act
 }
 
 /** What the call used, priced here. The same statement again is answered the same; anything else on a closed hold is a conflict. */
-export async function settleSessionHold(tx: Tx, tenantId: string, userId: string, callId: string, raw: unknown): Promise<CloseResult> {
+export async function settleSessionHold(tx: Tx, tenantId: string, person: Reporter, callId: string, raw: unknown): Promise<CloseResult> {
+  const { userId } = person;
   const parsed = SessionSettleSchema.safeParse(raw);
   if (!parsed.success || !tenantId || !userId || parsed.data.hold.callId !== callId) return { status: "invalid" };
   const { hold, inputTokens, outputTokens } = parsed.data;
+  // The same bound as a MEMBER's usage report: one statement cannot use up the tenant's month.
+  if (person.reach !== "tenant" && Math.max(inputTokens, outputTokens) > MEMBER_MAX_TOKENS) return { status: "invalid" };
   const { at, row } = await ownHold(tx, tenantId, userId, callId);
   if (!row) return { status: "unknown-hold" };
   if (row.binding !== holdBinding(tenantId, userId, hold)) return { status: "conflict" };

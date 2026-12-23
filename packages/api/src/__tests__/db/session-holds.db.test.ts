@@ -47,9 +47,9 @@ describe.skipIf(!hasTestDb)("session holds", () => {
     const s = await store();
     return inTenant(seed.tenantId, tx => s.reserveSessionHold(tx, seed.tenantId, { userId, reach }, body));
   };
-  const settle = async (seed: Seed, userId: string, hold: ReturnType<typeof ask>, inputTokens = 100, outputTokens = 50) => {
+  const settle = async (seed: Seed, userId: string, hold: ReturnType<typeof ask>, inputTokens = 100, outputTokens = 50, reach: Role = "own") => {
     const s = await store();
-    return inTenant(seed.tenantId, tx => s.settleSessionHold(tx, seed.tenantId, userId, hold.callId, { hold, inputTokens, outputTokens }));
+    return inTenant(seed.tenantId, tx => s.settleSessionHold(tx, seed.tenantId, { userId, reach },hold.callId, { hold, inputTokens, outputTokens }));
   };
   const cancel = async (seed: Seed, userId: string, hold: ReturnType<typeof ask>) => {
     const s = await store();
@@ -95,7 +95,7 @@ describe.skipIf(!hasTestDb)("session holds", () => {
 
   it("refuses without room, a price, a readable budget or a company to count against", async () => {
     const { seed, user } = await world({ tenant: 0.01 });
-    const big = { maxOutputTokens: 5_000_000 };
+    const big = { maxOutputTokens: 2_000_000 };
     expect(await reserve(seed, user, ask(seed, big))).toEqual({ status: "refused", reason: "budget" });
     expect(await reserve(seed, user, ask(seed, { model: "no-such-model" }))).toEqual({ status: "refused", reason: "unpriced" });
     expect(await reserve(seed, user, ask(seed, { provider: "CUSTOM" }))).toEqual({ status: "refused", reason: "unpriced" });
@@ -219,10 +219,50 @@ describe.skipIf(!hasTestDb)("session holds", () => {
     expect(await reserve(seed, user, third)).toEqual({ status: "conflict" });
   });
 
-  it("stops every further reservation while a reported call has no known cost", async () => {
+  it("bounds one MEMBER's calls like their usage reports, not an administrator's", async () => {
+    const { seed, user } = await world({ tenant: 100_000 });
+    expect(await reserve(seed, user, ask(seed, { inputBytes: 8_000_001 }))).toEqual({ status: "invalid" });
+    expect(await reserve(seed, user, ask(seed, { maxOutputTokens: 2_000_001 }))).toEqual({ status: "invalid" });
+    const hold = ask(seed);
+    await reserve(seed, user, hold);
+    expect(await settle(seed, user, hold, 2_000_001)).toEqual({ status: "invalid" });
+    expect((await rows(seed))[0].state).toBe("open");
+    expect((await settle(seed, user, hold, 2_000_001, 1, "tenant")).status).toBe("settled");
+    // The member's share of the day is used up; a colleague still reserves.
+    await db.spendSessionHold.createMany({ data: Array.from({ length: 1_999 }, () => ({ tenantId: seed.tenantId, callId: randomUUID(), userId: user,
+      binding: "b", sessionKind: "code" as const, sessionId: "s", model: MODEL, keySource: "tenant", payer: "tenant", maximum: 1n,
+      state: "open" as const })) });
+    await db.spendSessionHold.updateMany({ where: { tenantId: seed.tenantId, state: "open" }, data: { state: "cancelled", closedAt: new Date() } });
+    expect(await reserve(seed, user, ask(seed))).toEqual({ status: "refused", reason: "quota" });
+    expect((await reserve(seed, await person(seed), ask(seed))).status).toBe("reserved");
+  });
+
+  it("lets a report name the company that its reservation did not know", async () => {
+    const { seed, user } = await world({ tenant: 5 });
+    const cost = settledMicros(MODEL, 100, 50)!;
+    for (const closed of [false, true]) {
+      const hold = ask(seed, { companyId: undefined });
+      expect((await reserve(seed, user, hold)).status).toBe("reserved");
+      if (closed) await settle(seed, user, hold);
+      expect((await report(seed, user, hold)).status).toBe("recorded");
+    }
+    expect(await usage(seed)).toMatchObject({ tenant: 2n * cost, company: 2n * cost });
+  });
+
+  it("counts a cut call that was reserved as its reservation, and later calls go on", async () => {
     const { seed, user } = await world({ tenant: 5 });
     const hold = ask(seed);
     await reserve(seed, user, hold);
+    const cut = { inputTokens: null, outputTokens: null };
+    expect(await report(seed, user, hold, cut)).toEqual({ status: "recorded", costMicros: null });
+    expect(await report(seed, user, hold, cut)).toEqual({ status: "duplicate", costMicros: null });
+    expect(await usage(seed)).toMatchObject({ tenant: MAX, company: MAX, unknownCostCalls: 0 });
+    expect((await reserve(seed, user, ask(seed))).status).toBe("reserved");
+  });
+
+  it("stops every further reservation while a call without one has no known cost", async () => {
+    const { seed, user } = await world({ tenant: 5 });
+    const hold = ask(seed);
     expect(await report(seed, user, hold, { inputTokens: null, outputTokens: null })).toEqual({ status: "recorded", costMicros: null });
     expect(await reserve(seed, user, ask(seed))).toEqual({ status: "refused", reason: "unknown-cost" });
   });

@@ -238,7 +238,16 @@ export async function recordUsageReport(tx: Tx, tenantId: string, reporter: Repo
     skipDuplicates: true,
   });
   if (inserted.count === 1) {
-    if (held) await replaceHoldByReport(tx, held, at);
+    if (held) {
+      await replaceHoldByReport(tx, held, at);
+      // KOD-10: a cut call has no counts, but its reservation bounds it. The report stays unknown and counts as that amount,
+      // so one interrupted call does not stop the tenant's paid calls until an administrator states its cost.
+      const bound = held.state === "open" ? held.maximum : held.state === "settled" ? held.actual : null;
+      if (unknownCost && bound !== null && bound <= MAX_SETTLED_MICROS) {
+        await tx.activityLog.create({ data: { ...settlementsOf(tenantId), actor: "system", resourceId: resourceIdOf(report.callId), createdAt: at,
+          details: { binding, costMicros: bound.toString(), reason: "reservation of the call", companyId: report.scope.companyId, runId: report.scope.runId ?? null } } });
+      }
+    }
     // Who reported what (metadata only), in the same transaction as the row.
     await tx.activityLog.create({ data: { tenantId, actor: reporter.userId, action: REPORT_ACTION.record, resource: REPORT_RESOURCE,
       resourceId: resourceIdOf(report.callId), createdAt: at, details: { unknownCost, companyId: report.scope.companyId, runId: report.scope.runId ?? null,

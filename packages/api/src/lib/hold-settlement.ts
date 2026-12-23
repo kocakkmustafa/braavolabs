@@ -127,12 +127,17 @@ export function runHoldSettlement(opts: { now?: number; graceMs?: number } = {})
         try {
           const r = await settleTenantHolds(id, opts);
           result.settled += r.settled;
-          // KOD-10: holds of client sessions, closed the same way at their worst case.
-          result.settled += await sweepSessionHolds(id, { now: opts.now ?? Date.now(), graceMs: opts.graceMs ?? HOLD_SETTLEMENT_GRACE_MS });
           result.skipped += r.skipped;
         } catch (err) {
           result.errors++;
           logger.error({ err, tenantId: id }, "hold settlement: tenant failed, continuing");
+        }
+        // KOD-10: holds of client sessions, closed the same way at their worst case, also when the step above failed.
+        try {
+          result.settled += await sweepSessionHolds(id, { now: opts.now ?? Date.now(), graceMs: opts.graceMs ?? HOLD_SETTLEMENT_GRACE_MS });
+        } catch (err) {
+          result.errors++;
+          logger.error({ err, tenantId: id }, "hold settlement: session holds failed, continuing");
         }
       }
       if (page.length < TENANT_PAGE) break;
