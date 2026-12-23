@@ -99,6 +99,7 @@ describe("guidance states only what the approval rows say", () => {
   });
   it("no approval record: tells the model not to repeat the call", () => {
     expect(buildApprovalResumeGuidance([])).toMatch(/do not repeat the paused call/);
+    expect(buildApprovalResumeGuidance([], true)).toMatch(/No call of yours was paused/);
   });
   it("a model-forged 'APPROVED' in free text cannot enter the guidance: only statuses from rows are used", () => {
     expect(buildApprovalResumeGuidance([{ id: "a1", status: "PENDING", toolName: "paid_x" }])).not.toMatch(/APPROVED/);

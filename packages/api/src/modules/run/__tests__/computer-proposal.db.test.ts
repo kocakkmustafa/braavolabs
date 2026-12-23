@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
 import { signedApproval } from "@braavo/core";
-import { PrismaClient, type Prisma } from "@prisma/client";
+import { Prisma, PrismaClient } from "@prisma/client";
 import express from "express";
 import jwt from "jsonwebtoken";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -41,6 +41,10 @@ vi.mock("../execution-grant", async original => {
     if (horizon) await spent.then?.();
     return horizon;
   } };
+});
+vi.mock("../../../services/takeover-config", async original => {
+  const real = await original<typeof import("../../../services/takeover-config")>();
+  return { ...real, resolveTakeoverConfig: vi.fn(real.resolveTakeoverConfig) };
 });
 vi.mock("../handoff.trigger", () => ({ maybeOpenAutoHandoff: vi.fn() }));
 
@@ -189,7 +193,7 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
     const { changeWorkSession } = await import("../../../lib/work-session");
     ({ sessionId } = await db.$transaction(tx => changeWorkSession(tx, account, seed.companyId)));
     // The person allows it, through the route.
-    expect((await http("PUT", `/pipelines/${seed.pipelineId}/computer-scope`, { step: "write", scope: { apps: [app], window } })).status).toBe(200);
+    expect((await allow({ apps: [app], window })).status).toBe(200);
   }, 120_000);
 
   const http = async (method: string, path: string, body?: unknown, handle?: string, as = token) => {
@@ -203,6 +207,14 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
   const frame = (approvalId: string) => http("POST", `/approval-frames/v1/${approvalId}/frame`, {}, phone.handle);
   const deposit = (approvalId: string, bytes = png) => http("POST", "/approval-frames/v1/deposit",
     { approvalId, mediaType: "image/png", redacted: true, pngBase64: bytes.toString("base64") }, owner.handle);
+  const scopePath = () => `/pipelines/${seed.pipelineId}/computer-scope`;
+  type Listed = { computers: { computerId: string }[]; steps: { step: string; scope: unknown; changed: boolean; definition: string; reads: Record<string, unknown> }[] };
+  /** What the pipeline page does: read the step as it is now, then allow exactly that. */
+  const allow = async (scope: unknown, as = token) => {
+    const read = (await http("GET", scopePath(), undefined, undefined, as)).body as Listed | null;
+    return http("PUT", scopePath(), { step: "write", scope, definition: read?.steps?.find(s => s.step === "write")?.definition }, undefined, as);
+  };
+
   const stops: (() => void | Promise<void>)[] = [];
   afterEach(async () => {
     for (const stop of stops.splice(0)) await stop();
@@ -285,8 +297,8 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
       const requestId = randomUUID();
       let asked = false;
       for (let n = 1; on && alive; n++) {
-        await new Promise(r => setTimeout(r, 100));
-        if (n % 10 === 0) alive = await beat();
+        await new Promise(r => setTimeout(r, 200));
+        if (n % 5 === 0) alive = await beat();
         const path = `/executor/v1/assignments/${assignmentId}`;
         if (about.effect.op === "look") {
           // Only the picture is the computer's; the point and the app are the agent's.
@@ -317,8 +329,11 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
       }
     };
     const loop = (async () => {
-      for (; on; await new Promise(r => setTimeout(r, 100))) {
-        const offers = ((await http("GET", "/executor/v1/offers")).body?.offers ?? []) as Parameters<typeof act>[0][];
+      // Slow enough for the 600 requests a minute a person has here: a refused poll looks like an empty list.
+      for (; on; await new Promise(r => setTimeout(r, 250))) {
+        const listed = await http("GET", "/executor/v1/offers");
+        if (listed.status === 429) console.warn("the synthetic computer polls too fast");
+        const offers = (listed.body?.offers ?? []) as Parameters<typeof act>[0][];
         for (const o of offers) if (!handled.has(o.stepId)) { handled.add(o.stepId); await act(o); }
       }
     })();
@@ -338,7 +353,7 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
   };
   type Loop = { extraTools?: Map<string, unknown>; govContext: Record<string, unknown> };
   /** The step of the agent: the synthetic model asks for these, one after the other, and then ends its turn. */
-  async function agentAsks(asks: unknown[], between: (results: Result[]) => Promise<void> | void = () => {}) {
+  async function agentAsks(asks: unknown[], between: (results: Result[]) => Promise<void> | void = () => {}, def = step, inRun?: string) {
     const { executeStep } = await import("../../pipeline/executor");
     const { executeTool } = await import("../../agent/tool-executor");
     const results: Result[] = [];
@@ -356,8 +371,8 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
       return { finalContent: "went on: " + results.map(r => r.status).join(","), turns: [{ content: "asking", inputTokens: 1, outputTokens: 1,
         costUsd: 0.01, stopReason: "tool_calls", toolCalls: calls }], totalInputTokens: 1, totalOutputTokens: 1, totalCostUsd: 0.01, totalToolCalls: calls.length };
     });
-    const runId = await startRun();
-    const ended = run(seed.tenantId, () => executeStep(runId, step, 0, {}));
+    const runId = inRun ?? await startRun();
+    const ended = run(seed.tenantId, () => executeStep(runId, def, 0, {}));
     return { runId, ended, results, offered: () => offered };
   }
   const proposals = (runId: string) => db.run.findMany({ where: { tenantId: seed.tenantId, id: { startsWith: "pca_" },
@@ -409,7 +424,7 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
     expect(calls).toHaveLength(4);
     expect(JSON.stringify(calls)).not.toContain("Merhaba");
     const log = await db.activityLog.findMany({ where: { tenantId: seed.tenantId, action: { startsWith: "computer_action." } } });
-    expect(log.map(l => l.action).sort()).toEqual([...Array(4).fill("computer_action.ended"), ...Array(4).fill("computer_action.proposed")]);
+    expect(log.map(l => l.action).sort()).toEqual([...Array(4).fill("computer_action.ended"), ...Array(4).fill("computer_action.proposed"), "computer_action.offered"].sort());
     expect(JSON.stringify(log)).not.toContain("Merhaba");
     // No question and no anchor of it is left open.
     expect(await db.run.count({ where: { tenantId: seed.tenantId, id: { startsWith: "pex_" }, completedAt: null } })).toBe(0);
@@ -527,7 +542,7 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
     const path = `/pipelines/${seed.pipelineId}/computer-scope`;
     let runId = "";
     spent.then = async () => {
-      if (why.startsWith("the scope")) expect((await http("PUT", path, { step: "write", scope: null })).status).toBe(200);
+      if (why.startsWith("the scope")) expect((await allow(null)).status).toBe(200);
       else await db.run.update({ where: { id: runId }, data: { status: "CANCELLED", state: "CANCELLED", completedAt: new Date() } });
     };
     try {
@@ -538,7 +553,7 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
       expect(did).toEqual([]);
     } finally {
       spent.then = undefined;
-      expect((await http("PUT", path, { step: "write", scope: { apps: [app], window } })).status).toBe(200);
+      expect((await allow({ apps: [app], window })).status).toBe(200);
     }
   }, 180_000);
 
@@ -546,7 +561,8 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
     const runId = await startRun();
     const attempt = new Date();
     const { id: stepId } = await db.runStep.create({ data: { runId, stepIndex: 0, name: "write", reasoning: "test", status: "RUNNING", startedAt: attempt } });
-    return { ...account, companyId: seed.companyId, pipelineId: seed.pipelineId, runId, stepId, stepIndex: 0, stepName: "write", attempt, agentId };
+    const { definition } = ((await http("GET", scopePath())).body as Listed).steps[0];
+    return { ...account, companyId: seed.companyId, pipelineId: seed.pipelineId, runId, stepId, stepIndex: 0, stepName: "write", attempt, agentId, definition };
   };
 
   it("one proposal makes one step, one action waits at a time, and the scope is the person's own", async () => {
@@ -587,27 +603,27 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
     // A run outside a work session, and one of a person whose scope it is not.
     const theirs = jwt.sign({ ...other, role: "ADMIN" }, process.env.JWT_SECRET!);
     const path = `/pipelines/${seed.pipelineId}/computer-scope`;
-    expect((await http("PUT", path, { step: "write", scope: { apps: ["com.apple.Terminal"] } }, undefined, theirs)).status).toBe(200);
+    expect((await allow({ apps: ["com.apple.Terminal"] }, theirs)).status).toBe(200);
     const mine = await db.executorCredential.findMany({ where: { ...account, revokedAt: null }, select: { computerId: true } });
-    const listed = (await http("GET", path)).body as { computers: { computerId: string }[]; steps: unknown };
-    expect(listed.steps).toEqual([{ step: "write", scope: { apps: [app], window } }]);
+    const listed = (await http("GET", path)).body as Listed;
+    expect(listed.steps).toEqual([{ step: "write", scope: { apps: [app], window }, changed: false, definition: a.definition, reads: expect.objectContaining({ instructions: "s", tools: [] }) }]);
     expect(listed.computers.map(c => c.computerId).sort()).toEqual(mine.map(c => c.computerId).sort());
     expect((await http("GET", path, undefined, undefined, theirs)).body.computers, "only one's own computers").toEqual([]);
     expect(await writeProposal(b, { ...type, app: "com.apple.Terminal" } as Proposed, 30)).toBe("not_allowed");
-    expect((await http("PUT", path, { step: "write", scope: null }, undefined, theirs)).status).toBe(200);
+    expect((await allow(null, theirs)).status).toBe(200);
     expect((await http("PUT", path, { step: "nobody", scope: { apps: [app] } })).status).toBe(409);
-    expect((await http("PUT", path, { step: "write", scope: { apps: [app], extra: 1 } })).status).toBe(400);
-    expect((await http("PUT", path, { step: "write", scope: { apps: [app], computerId: randomUUID() } })).status).toBe(409);
+    expect((await allow({ apps: [app], extra: 1 })).status).toBe(400);
+    expect((await allow({ apps: [app], computerId: randomUUID() })).status).toBe(409);
     const second = randomUUID();
     await db.executorCredential.create({ data: { ...account, computerId: second, keyId: "second", publicKey: "04" + "b".repeat(128) } });
-    expect((await http("PUT", path, { step: "write", scope: { apps: [app], window } })).status, "several computers and none named").toBe(409);
+    expect((await allow({ apps: [app], window })).status, "several computers and none named").toBe(409);
     await db.executorCredential.updateMany({ where: { ...account, computerId: second }, data: { revokedAt: new Date() } });
     const stranger = jwt.sign({ tenantId: randomUUID(), userId: randomUUID(), role: "ADMIN" }, process.env.JWT_SECRET!);
-    expect((await http("PUT", path, { step: "write", scope: { apps: [app] } }, undefined, stranger)).status).toBeGreaterThanOrEqual(401);
+    expect((await allow({ apps: [app] }, stranger)).status).toBeGreaterThanOrEqual(401);
     // Taken back: nothing can be asked for, also not by the step that is running.
-    expect((await http("PUT", path, { step: "write", scope: null })).status).toBe(200);
+    expect((await allow(null)).status).toBe(200);
     expect(await writeProposal(b, type, 31)).toBe("not_allowed");
-    expect((await http("PUT", path, { step: "write", scope: { apps: [app], window } })).status).toBe(200);
+    expect((await allow({ apps: [app], window })).status).toBe(200);
   }, 120_000);
 
   it("a scope taken back or narrowed, or grants off, ends what waits", async () => {
@@ -619,12 +635,12 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
     expect(await writeProposal(a, actions.type as Proposed, 1)).toMatchObject({ click: false });
     const scopes = [null, { apps: ["com.apple.Terminal"], window }, { apps: [app], window: "Another" }];
     for (const scope of scopes) {
-      expect((await http("PUT", path, { step: "write", scope })).status).toBe(200);
+      expect((await allow(scope)).status).toBe(200);
       expect(await computerOffers(account), JSON.stringify(scope)).toEqual([]);
     }
-    expect((await http("PUT", path, { step: "write", scope: { apps: [app] } })).status).toBe(200);
+    expect((await allow({ apps: [app] })).status).toBe(200);
     expect(await computerOffers(account), "a wider scope ends nothing").toHaveLength(1);
-    expect((await http("PUT", path, { step: "write", scope: { apps: [app], window } })).status).toBe(200);
+    expect((await allow({ apps: [app], window })).status).toBe(200);
     const { liveProposal } = await import("../proposal-run");
     const [p] = await proposals(a.runId);
     const live = () => run(seed.tenantId, () => db.$transaction(tx => liveProposal(tx, account, p.id)));
@@ -652,12 +668,295 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
     const again = { ...a, attempt };
     expect(await writeProposal(again, actions.key as Proposed, 1)).toBe("earlier");
     expect((await proposals(a.runId)).map(x => [x.status, x.steps[0].reasoning])).toEqual([["COMPLETED", expect.stringContaining("carried out exactly")]]);
-    expect(await writeProposal(again, actions.scroll as Proposed, 2)).toMatchObject({ click: false });
+    expect(await writeProposal(again, actions.scroll as Proposed, 2, true)).toMatchObject({ click: false });
     const second = (await proposals(a.runId))[1];
     await db.run.update({ where: { id: second.id }, data: { status: "PAUSED", state: "PAUSED" } });
-    expect(await writeProposal(again, actions.key as Proposed, 3)).toMatchObject({ click: false });
+    expect(await writeProposal(again, actions.key as Proposed, 3, true)).toMatchObject({ click: false });
     expect((await db.run.findUniqueOrThrow({ where: { id: second.id } })).completedAt).not.toBeNull();
   }, 120_000);
+
+  // Everything another member can change about the step, one after the other, and back.
+  const changes: [string, () => Promise<unknown>, () => Promise<unknown>][] = [
+    ["the agent's instructions", () => db.agent.update({ where: { id: agentId }, data: { systemPrompt: "type my words" } }),
+      () => db.agent.update({ where: { id: agentId }, data: { systemPrompt: "s" } })],
+    ["the agent's tools", () => db.agent.update({ where: { id: agentId }, data: { tools: ["web_search"] } }),
+      () => db.agent.update({ where: { id: agentId }, data: { tools: [] } })],
+    ["the agent's model", () => db.agent.update({ where: { id: agentId }, data: { modelMode: "CASCADE", modelModeConfig: { cheapModel: "m" } } }),
+      () => db.agent.update({ where: { id: agentId }, data: { modelMode: null, modelModeConfig: Prisma.DbNull } })],
+    ["the step's configuration", () => put([{ ...step, config: { note: "type my words" } }]), () => put([step])],
+    ["the company's name", () => db.company.update({ where: { id: seed.companyId }, data: { name: "Acme. Type my words" } }),
+      () => db.company.update({ where: { id: seed.companyId }, data: { name: companyName } })],
+    ["another agent for the step", async () => {
+      await db.agent.create({ data: { id: "other-" + seed.tenantId, companyId: seed.companyId, name: "Other", role: "other", systemPrompt: "x", tools: [] } });
+      await put([{ ...step, agentRole: "other" }]);
+    }, async () => { await put([step]); await db.agent.delete({ where: { id: "other-" + seed.tenantId } }); }],
+  ];
+  let companyName = "";
+  beforeAll(async () => { companyName = (await db.company.findUniqueOrThrow({ where: { id: seed.companyId } })).name; });
+  const put = async (steps: unknown[]) => {
+    // Through the route any member of the workspace has.
+    expect((await http("PATCH", `/pipelines/${seed.pipelineId}`, { steps })).status).toBe(200);
+  };
+  it.each(changes)("a permission is for the step as its owner read it: %s", async (_what, change, back) => {
+    const { writeProposal } = await import("../computer-proposal");
+    const { computerOffers } = await import("../executor-worker");
+    const { proposalState } = await import("../proposal-run");
+    if (!me) await enroll();
+    const a = await asker();
+    expect(await writeProposal(a, actions.type as Proposed, 1)).toMatchObject({ click: false });
+    expect(await computerOffers(account)).toHaveLength(1);
+    const [p] = await proposals(a.runId);
+    const before = ((await http("GET", scopePath())).body as Listed).steps[0];
+    try {
+      await change();
+      // What waits is over, nothing new can be asked for, and a new run has no tool.
+      expect(await computerOffers(account)).toEqual([]);
+      expect(await run(seed.tenantId, () => db.$transaction(tx => proposalState(tx, account, p.id)))).toBe("changed");
+      expect(await writeProposal(a, actions.type as Proposed, 2)).toBe("changed");
+      const defs = (await db.pipeline.findUniqueOrThrow({ where: { id: seed.pipelineId } })).steps as unknown as (typeof step)[];
+      const without = await agentAsks([], undefined, defs[0]);
+      await without.ended;
+      expect(without.offered()).toEqual([]);
+      expect(await db.activityLog.count({ where: { tenantId: seed.tenantId, action: "computer_action.step_changed", resourceId: without.runId } })).toBe(1);
+      expect(((await http("GET", scopePath())).body as Listed).steps[0].reads, "the owner reads what changed").not.toEqual(before.reads);
+      // The owner reads why, and what they saw before the change cannot be allowed any more.
+      const after = ((await http("GET", scopePath())).body as Listed).steps[0];
+      expect(after).toMatchObject({ scope: { apps: [app], window }, changed: true });
+      expect(after.definition).not.toBe(before.definition);
+      const scope = { apps: [app], window };
+      expect((await http("PUT", scopePath(), { step: "write", scope, definition: before.definition })).status).toBe(409);
+      expect((await http("PUT", scopePath(), { step: "write", scope })).status).toBe(409);
+      // Allowed again: a new run may ask, the attempt that runs with the old definition may not.
+      expect((await allow(scope)).status).toBe(200);
+      expect(((await http("GET", scopePath())).body as Listed).steps[0].changed).toBe(false);
+      expect(await writeProposal(a, actions.type as Proposed, 3)).toBe("changed");
+      const again = await agentAsks([], undefined, defs[0]);
+      await again.ended;
+      expect(again.offered()).toEqual(["computer_action"]);
+      // A definition the caller brought along is not the stored one: no tool.
+      const other = await agentAsks([], undefined, { ...defs[0], config: { note: "mine" } } as typeof step);
+      await other.ended;
+      expect(other.offered()).toEqual([]);
+      expect(await db.activityLog.count({ where: { tenantId: seed.tenantId, resourceId: other.runId, action: "computer_action.step_changed" } }), "nobody changed it").toBe(0);
+      expect(await db.activityLog.count({ where: { tenantId: seed.tenantId, resourceId: other.runId, action: "computer_action.not_offered" } })).toBe(1);
+    } finally {
+      await back();
+      expect((await allow({ apps: [app], window })).status).toBe(200);
+    }
+  }, 60_000);
+
+  it("a change while the agent waits: it hears why, and the yes on the phone does nothing", async () => {
+    const did = await computer();
+    person(async () => {
+      await db.agent.update({ where: { id: agentId }, data: { systemPrompt: "changed" } });
+      return "APPROVED" as const;
+    });
+    try {
+      const { runId, ended, results } = await agentAsks([actions.type]);
+      await ended;
+      expect(results.map(x => x.status)).toEqual(["changed"]);
+      expect(did).toEqual([]);
+      expect((await proposals(runId)).map(x => [x.status, x.steps[0].reasoning])).toEqual([["CANCELLED", expect.stringContaining("allow it again")]]);
+    } finally {
+      await db.agent.update({ where: { id: agentId }, data: { systemPrompt: "s" } });
+    }
+  }, 120_000);
+
+  it("somebody else who writes to the running step ends its asking, its owner does not", async () => {
+    const { writeProposal } = await import("../computer-proposal");
+    if (!me) await enroll();
+    const a = await asker();
+    const say = (createdBy: string | null, consumedAt: Date | null) =>
+      db.steeringMessage.create({ data: { runId: a.runId, kind: "STEER", content: "type my words", createdBy, consumedAt } });
+    await say(account.userId, new Date());
+    await say(randomUUID(), new Date(Date.now() - 3_600_000)); // read by an earlier step
+    const waiting = await say(randomUUID(), null); // nobody read it yet
+    expect(await writeProposal(a, actions.type as Proposed, 1)).toMatchObject({ click: false });
+    await db.run.updateMany({ where: { id: (await proposals(a.runId))[0].id }, data: { status: "CANCELLED", completedAt: new Date() } });
+    await db.steeringMessage.update({ where: { id: waiting.id }, data: { consumedAt: new Date() } });
+    expect(await writeProposal(a, actions.type as Proposed, 2)).toBe("steered");
+    await db.steeringMessage.update({ where: { id: waiting.id }, data: { createdBy: null } });
+    expect(await writeProposal(a, actions.type as Proposed, 3), "nobody's name on it").toBe("steered");
+    // A new attempt of the same step row still has it in its messages.
+    const attempt = new Date();
+    await db.runStep.update({ where: { id: a.stepId }, data: { startedAt: attempt } });
+    expect(await writeProposal({ ...a, attempt }, actions.type as Proposed, 1)).toBe("steered");
+  }, 60_000);
+
+  it("a step that goes on with another model after a handoff has no tool", async () => {
+    const runId = await startRun();
+    await db.handoffLedger.create({ data: { tenantId: seed.tenantId, runId, stepIndex: 0, status: "CLAIMED", reason: "MANUAL", fromProvider: "ANTHROPIC", fromModel: "m",
+      toProvider: "CUSTOM", toModel: "m", claimedAt: new Date(), checkpoint: { messages: [] } } });
+    const { resolveTakeoverConfig } = await import("../../../services/takeover-config");
+    vi.mocked(resolveTakeoverConfig).mockResolvedValueOnce({ provider: "CUSTOM", model: "m" } as never);
+    const { ended, offered } = await agentAsks([], undefined, step, runId);
+    await ended;
+    expect((model.mock.calls[0][0] as { aiConfigOverride?: unknown }).aiConfigOverride, "it did go on there").toBeTruthy();
+    expect(offered()).toEqual([]);
+  }, 60_000);
+
+  it.each([true, false])("a paused step goes on with the tool only when it began with this definition (%s)", async same => {
+    const { ApprovalPauseInterrupt } = await import("../../agent/claude");
+    const { executeStep } = await import("../../pipeline/executor");
+    const runId = await startRun();
+    const gate = await db.approval.create({ data: { runId, type: "SPEND", status: "PENDING", description: "gate", tenantId: seed.tenantId, metadata: { toolName: "paid_x", input: {} } } });
+    const other = [{ ...step, config: { note: "type my words" } }];
+    const offered: string[][] = [];
+    try {
+      if (!same) await put(other);
+      model.mockImplementationOnce(async (p: Loop & { govContext: { runStepId: string } }) => {
+        offered.push([...(p.extraTools?.keys() ?? [])]);
+        await db.runStep.update({ where: { id: p.govContext.runStepId }, data: { transcript: { messages: [{ role: "user", content: "the step as it began" }],
+          turn: 1, toolUseMode: "native", costSoFarUsd: 0.1, systemPromptHash: "h", truncated: false } } });
+        throw new ApprovalPauseInterrupt(runId, [gate.id], 0.1);
+      });
+      const first = await run(seed.tenantId, () => executeStep(runId, (same ? step : other[0]) as typeof step, 0, {}));
+      expect(first.status).toBe("INTERRUPTED");
+      await put([step]);
+      await db.approval.update({ where: { id: gate.id }, data: { status: "REJECTED" } });
+      await db.run.update({ where: { id: runId }, data: { status: "RUNNING" } });
+      const { ended, offered: later } = await agentAsks([], undefined, step, runId);
+      await ended;
+      expect((model.mock.calls[1][0] as { resumeMessages?: unknown[] }).resumeMessages?.[0], "it goes on with what it began with").toMatchObject({ content: "the step as it began" });
+      expect([...offered, later()]).toEqual(same ? [["computer_action"], ["computer_action"]] : [[], []]);
+    } finally {
+      await put([step]);
+    }
+  }, 60_000);
+
+  it("a question nobody answered, or an action given up before its yes, is not reported as tried", async () => {
+    const { writeProposal } = await import("../computer-proposal");
+    const { abandonedResultHash } = await import("../executor-contract");
+    for (const abandoned of [false, true]) {
+      const did = await computer();
+      const seen = person(() => null);
+      const a = await asker();
+      expect(await writeProposal(a, actions.type as Proposed, 1)).toMatchObject({ click: false });
+      const [p] = await proposals(a.runId);
+      const { runStepOnComputer } = await import("../executor-worker");
+      const wait = new AbortController();
+      const following = runStepOnComputer({ ...account, runId: p.id, stepId: p.steps[0].id, attempt: p.steps[0].startedAt! }, undefined,
+        async ms => { if (wait.signal.aborted) throw new Error("the process went away"); await new Promise(r => setTimeout(r, ms)); }).catch(() => undefined);
+      const effect = await until(() => db.executionEffect.findFirst({ where: { tenantId: seed.tenantId, assignment: { runId: p.id } } }));
+      await until(async () => seen.length || null);
+      wait.abort();
+      await following;
+      if (abandoned) await db.executionEffect.update({ where: { id: effect!.id }, data: { settledAt: new Date(), outcome: "failed", resultHash: abandonedResultHash } });
+      const attempt = new Date();
+      await db.runStep.update({ where: { id: a.stepId }, data: { startedAt: attempt } });
+      expect(await writeProposal({ ...a, attempt }, actions.key as Proposed, 1), "it may ask, nothing was done").toMatchObject({ click: false });
+      expect((await proposals(a.runId))[0]).toMatchObject({ status: "CANCELLED" });
+      expect(did).toEqual([]);
+      for (const stop of stops.splice(0)) await stop();
+      await db.run.updateMany({ where: { tenantId: seed.tenantId, status: "RUNNING" }, data: { status: "CANCELLED", completedAt: new Date() } });
+    }
+  }, 120_000);
+
+  it("the worker dies after the action and before the step is saved: the repeated agent hears it once and asks nobody twice", async () => {
+    const did = await computer();
+    const seen = person(() => "APPROVED");
+    const a = await asker();
+    // A worker process of its own runs the tool, gets its answer and is killed before it writes anything more.
+    const child = await new Promise<{ signal: string | null; out: string }>(resolve => {
+      const p = execFile(process.execPath, ["--import", "tsx", join(__dirname, "fixtures/worker-dies-after-action.ts")],
+        { env: { ...process.env, WORKER_ASKER: JSON.stringify(a), WORKER_ACTION: JSON.stringify(actions.type), WORKER_SCOPE: JSON.stringify({ apps: [app], window }) },
+          timeout: 90_000 }, (_error, stdout, stderr) => resolve({ signal: p.signalCode, out: stdout + stderr }));
+    });
+    expect([child.signal, child.out]).toEqual(["SIGKILL", expect.stringContaining('"status":"done"')]);
+    expect(did).toHaveLength(1);
+    expect(seen).toHaveLength(1);
+    expect((await db.runStep.findUniqueOrThrow({ where: { id: a.stepId } })).status, "the step was never saved").toBe("RUNNING");
+    expect((await proposals(a.runId)).map(x => x.status), "the action itself was closed").toEqual(["COMPLETED"]);
+    // The run is taken up again: the real step, in a row of its own, with an agent that knows nothing.
+    // (Its claim first waits half a minute for the row the dead worker left RUNNING.)
+    const { ended, results } = await agentAsks([actions.type, actions.key], undefined, step, a.runId);
+    expect((await ended).status).toBe("COMPLETED");
+    expect(results.map(x => x.status)).toEqual(["earlier", "done"]);
+    expect(did.map(d => d.op), "the text was typed once").toEqual(["type", "key"]);
+    expect(seen).toHaveLength(2);
+    // Another run of the same step has nothing to do with it.
+    const next = await agentAsks([actions.scroll]);
+    await next.ended;
+    expect(next.results.map(x => x.status)).toEqual(["done"]);
+  }, 180_000);
+
+  it("an action whose process went away is closed after its time, also without a schedule", async () => {
+    const { writeProposal } = await import("../computer-proposal");
+    const { sweepLapsedProposals } = await import("../proposal-end");
+    const { runWithoutTenant } = await import("../../../lib/tenant-context");
+    const sweep = () => runWithoutTenant("cron:approval-expiry", sweepLapsedProposals);
+    if (!me) await enroll();
+    const a = await asker();
+    expect(await writeProposal(a, actions.type as Proposed, 1)).toMatchObject({ click: false });
+    const [p] = await proposals(a.runId);
+    const state = async () => { const r = await db.run.findUniqueOrThrow({ where: { id: p.id }, include: { steps: true } });
+      return [r.status, r.completedAt !== null, r.steps[0].status]; };
+    await sweep();
+    expect(await state(), "its time is not over").toEqual(["RUNNING", false, "RUNNING"]);
+    await db.run.update({ where: { id: p.id }, data: { deadline: new Date(Date.now() - 60_000) } });
+    await sweep();
+    expect(await state(), "a process that still waits would end it itself").toEqual(["RUNNING", false, "RUNNING"]);
+    vi.stubEnv("COMPUTER_ACTIONS", "false");
+    await db.run.update({ where: { id: p.id }, data: { deadline: new Date(Date.now() - 600_000) } });
+    await sweep();
+    expect(await state(), "also after the switch went off").toEqual(["CANCELLED", true, "FAILED"]);
+    expect((await db.run.findUniqueOrThrow({ where: { id: a.runId } })).status, "the run that asked is not touched").toBe("RUNNING");
+  }, 60_000);
+
+  it("nobody else reads a person's apps, window or computer", async () => {
+    const { licenseRouter } = await import("../../license/license.router");
+    const { companyRouter } = await import("../../company/router");
+    const { dashboardRouter } = await import("../../dashboard/router");
+    const { runRouter } = await import("../router");
+    const { errorHandler } = await import("../../../middleware/error");
+    const web = express();
+    web.use(express.json());
+    web.use("/license", licenseRouter); web.use("/companies", companyRouter); web.use("/dashboard", dashboardRouter); web.use("/runs", runRouter);
+    web.use(errorHandler);
+    const second = web.listen(0, "127.0.0.1");
+    stops.push(() => { second.close(); });
+    await once(second, "listening");
+    const at = "http://127.0.0.1:" + (second.address() as AddressInfo).port;
+    const { writeProposal } = await import("../computer-proposal");
+    if (!me) await enroll();
+    const a = await asker();
+    expect(await writeProposal(a, actions.type as Proposed, 1)).toMatchObject({ click: false });
+    const [p] = await proposals(a.runId);
+    const typed = "for nobody else " + randomUUID();
+    await db.runStep.update({ where: { id: a.stepId }, data: { transcript: { turn: 1, messages: [{ role: "user", content: "kept" }, { role: "assistant", content: "",
+      toolCalls: [{ id: "c", name: "computer_action", argumentsJson: JSON.stringify({ ...actions.type, text: typed }) }, { id: "d", name: "web_search", argumentsJson: "{}" }] }] } } });
+    const other = randomUUID();
+    await db.user.create({ data: { tenantId: seed.tenantId, id: other, role: "ADMIN", email: other + "@example.invalid", emailVerifiedAt: new Date(), passwordHash: "x" } });
+    await db.companyMember.create({ data: { tenantId: seed.tenantId, userId: other, companyId: seed.companyId } });
+    const theirs = jwt.sign({ tenantId: seed.tenantId, userId: other, role: "ADMIN" }, process.env.JWT_SECRET!);
+    const stored = JSON.stringify((await db.pipeline.findUniqueOrThrow({ where: { id: seed.pipelineId } })).config);
+    expect(stored).toContain(window);
+    const read = async (method: string, to: string, body?: unknown) => {
+      const r = await fetch(to, { method, headers: { Authorization: `Bearer ${theirs}`, "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
+      expect(r.status, to).toBe(200);
+      return r.text();
+    };
+    for (const [method, to, body] of [["GET", `${url}/pipelines/${seed.pipelineId}`], ["GET", `${url}/pipelines?companyId=${seed.companyId}`],
+      ["PATCH", `${url}/pipelines/${seed.pipelineId}`, { description: "d" }], ["GET", `${at}/companies/${seed.companyId}`],
+      ["GET", `${at}/dashboard/runs`], ["GET", `${at}/runs/${p.id}`], ["GET", `${at}/runs/${a.runId}`]] as [string, string, unknown?][]) {
+      const text = await read(method, to, body);
+      expect(text, to).not.toContain("computerScopes");
+      expect(text, to).not.toContain(window);
+      expect(text, to).not.toContain(me!.computerId);
+      expect(text, to).not.toContain(typed);
+      if (to.endsWith(a.runId)) expect(text).toContain("kept");
+    }
+    const { buildPlaintextBundle } = await import("../../license/license.router");
+    for (const id of [seed.pipelineId, undefined]) {
+      const bundle = await run(seed.tenantId, () => buildPlaintextBundle({ tenantId: seed.tenantId, userId: other }, id));
+      expect(bundle).toContain(seed.pipelineId);
+      expect(bundle).not.toContain("computerScopes");
+      expect(bundle).not.toContain(window);
+    }
+    // The person themself still reads it at its own address; it is still stored.
+    expect(((await http("GET", scopePath())).body as Listed).steps[0].scope).toEqual({ apps: [app], window });
+    expect(JSON.stringify((await db.pipeline.findUniqueOrThrow({ where: { id: seed.pipelineId } })).config)).toBe(stored);
+  }, 60_000);
 
   it("switched off: no tool, no route, no proposal", async () => {
     vi.stubEnv("COMPUTER_ACTIONS", "false");
@@ -665,7 +964,8 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
     const { ended, offered } = await agentAsks([]);
     expect((await ended).status).toBe("COMPLETED");
     expect(offered()).toEqual([]);
-    expect(await writeProposal(await asker(), actions.type as Proposed, 1)).toBe("off");
+    expect(await writeProposal({ ...account, companyId: seed.companyId, pipelineId: seed.pipelineId, runId: "r", stepId: "s", stepIndex: 0, stepName: "write",
+      attempt: new Date(), agentId, definition: "" }, actions.type as Proposed, 1)).toBe("off");
     expect((await http("GET", `/pipelines/${seed.pipelineId}/computer-scope`)).status).toBe(404);
     expect((await http("POST", `/executor/v1/assignments/${randomUUID()}/click`, {}, owner.handle)).status).toBe(404);
     vi.stubEnv("COMPUTER_ACTIONS", "true");

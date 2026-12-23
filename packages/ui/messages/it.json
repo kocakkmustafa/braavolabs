@@ -795,6 +795,12 @@
     "computerScope": {
       "title": "Azioni sul tuo computer",
       "note": "Indica le app in cui l’agente di un passaggio può chiedere un clic, un testo, un tasto o uno scorrimento sul tuo computer. Questo non approva nulla: ogni azione aspetta il tuo sì sul telefono.",
+      "reads": "Cosa consenti: questo passaggio e il suo agente come sono ora",
+      "agent": "Agente",
+      "model": "Modello",
+      "tools": "Strumenti",
+      "instructions": "Istruzioni",
+      "settings": "Tutte le altre impostazioni",
       "apps": "App (identificatori bundle, separati da virgole)",
       "window": "Solo la finestra con questo titolo esatto (facoltativo)",
       "computer": "Computer",
@@ -806,6 +812,7 @@
       "removed": "Rimosso. Questo passaggio non può più chiedere nulla.",
       "invalid": "Inserisci da 1 a 20 identificatori bundle, ad esempio com.apple.Notes.",
       "pick": "Scegli il computer che questo passaggio può usare.",
+      "stepChanged": "Fermato: questo passaggio, il suo agente o le impostazioni dell'agente sono cambiati da quando lo hai consentito. Leggi il passaggio e il suo agente, poi salva di nuovo per consentirlo.",
       "changed": "Non salvato. I tuoi computer o i passaggi sono cambiati. Ricarica la pagina e riprova.",
       "failed": "Non salvato. Può consentirlo solo un proprietario o un amministratore con l’e-mail confermata."
     },

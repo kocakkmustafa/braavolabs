@@ -11,15 +11,17 @@ import type { ToolDefinition } from "../agent/registry";
 import { grantClockIn } from "../approval/grant-clock";
 import { proposalPrefix } from "./anchor-run";
 import { effectInputRefused, effectInputSchema, effectInputVersion } from "./effect-input";
-import { bundleId, storedScope, type ComputerScope } from "./computer-scope";
+import { bundleId, permittedScope, teamOf, type ComputerScope } from "./computer-scope";
 import { scoped } from "./execution-assignment";
 import { assignmentConsent, executionGrantsRequired } from "./execution-gate";
 import { executionGrantEnabled } from "./execution-grant";
 import { closeGrantAnchor } from "./execution-grant-request";
+import { abandonedResultHash } from "./executor-contract";
 import { readDispatch } from "./executor-dispatch";
 import { runStepOnComputer, waits, type ComputerOutcome } from "./executor-worker";
 import { lookKind, lookSchema } from "./look-input";
-import { liveProposal, markerOf, type ProposalMarker } from "./proposal-run";
+import { answers, closeIn, leftBehind, type AnswerStatus } from "./proposal-end";
+import { liveProposal, markerOf, proposalState, type ProposalMarker } from "./proposal-run";
 
 // BRA-455 BIL-02: who writes the `computer.effect` steps. An agent asks with one tool,
 // `computer_action`; the server checks the scope a person gave this step and writes the
@@ -60,70 +62,64 @@ export function proposedInput(p: Proposed): Prisma.InputJsonObject | null {
   return input.success && !effectInputRefused(input.data) ? input.data : null;
 }
 
-// Fixed words. Nothing the screen shows, the phone says or the computer reports is repeated here.
-export const answers = {
-  done: "Done. The computer reports that it carried out exactly this action.",
-  failed: "The computer reports that it did not carry this out as it was approved. Check the current state before you ask for anything else.",
-  declined: "The person refused this action. Nothing was done. Do not ask for it again; go on without it.",
-  expired: "Nobody approved this action in time. Nothing was done.",
-  not_started: "The action was not started on the computer in time, or it was ended there. Nothing was done.",
-  stopped: "This work was stopped. Nothing was done.",
-  unknown: "It is not known whether this action was carried out. Do not repeat it. A person has to check it first.",
-  earlier: "An action this step asked for before it was started again was already carried out or tried on the computer. The new one was not asked for. Check the current state first, then ask only for what is still missing.",
-  busy: "Another action is already waiting for this person. Only one can wait at a time.",
-  invalid: "This action is not possible: the key combination, the text or the position is not allowed, or the text is too long to be read on a phone.",
-  not_allowed: "This step may not act in that app.",
-  no_computer: "No computer is set for this step, or its owner cannot approve actions on it.",
-  no_session: "This run is not part of a work session, so no computer can take its actions.",
-  off: "Actions on a computer are switched off.",
-} as const;
-export type AnswerStatus = keyof typeof answers;
-
 export type Asker = { tenantId: string; companyId: string; pipelineId: string; userId: string; runId: string; stepId: string;
-  stepIndex: number; stepName: string; attempt: Date; agentId: string };
+  stepIndex: number; stepName: string; attempt: Date; agentId: string;
+  /** The definition this attempt runs with (computer-scope.ts): the one its owner allowed. */
+  definition: string };
 type Written = { runId: string; stepId: string; attempt: Date; click: boolean };
 
 /** Reads committed rows after the lock, which a repeatable-read snapshot would not. */
 const locked = <T>(tenantId: string, work: (tx: Tx) => Promise<T>) =>
   runWithTenant(tenantId, () => tenantTx(work, { isolationLevel: "ReadCommitted" }));
 
-// The end of one action: its step and its run together, once. Only a proposal run of this owner.
-async function closeIn(tx: Tx, actor: { tenantId: string; userId: string }, runId: string, status: AnswerStatus) {
-  const now = await grantClockIn(tx);
-  const run = status === "done" ? "COMPLETED" as const : status === "failed" || status === "unknown" ? "FAILED" as const : "CANCELLED" as const;
-  const closed = await tx.run.updateMany({ where: { id: runId, tenantId: actor.tenantId, ownerUserId: actor.userId,
-    status: { in: ["RUNNING", "PAUSED"] }, completedAt: null }, data: { status: run, state: run, completedAt: now } });
-  await tx.runStep.updateMany({ where: { runId, status: "RUNNING", run: { tenantId: actor.tenantId, ownerUserId: actor.userId } },
-    data: { status: status === "done" ? "COMPLETED" : "FAILED", reasoning: answers[status], completedAt: now } });
-  if (closed.count) await tx.activityLog.create({ data: { tenantId: actor.tenantId, actor: "system", action: "computer_action.ended",
-    resource: "run", resourceId: runId, details: { result: status } } });
-  return closed.count === 1;
+/**
+ * Did an attempt of this step before this one get something done or tried? Its process can go
+ * away after the action and before the step is saved; the agent then starts from the beginning
+ * and would ask for the same action again.
+ */
+async function doneEarlier(tx: Tx, asker: Asker): Promise<boolean> {
+  const { tenantId, userId } = asker;
+  const closed = await tx.run.findMany({ where: { id: { startsWith: proposalPrefix }, tenantId, ownerUserId: userId, pipelineId: asker.pipelineId,
+    completedAt: { not: null }, input: { path: ["computerAction", "parentRunId"], equals: asker.runId } }, select: { id: true, input: true, status: true } });
+  const before = closed.flatMap(run => {
+    const marker = markerOf(run.input);
+    return marker && !(marker.parentStepId === asker.stepId && marker.parentAttemptMs === asker.attempt.getTime()) ? [{ ...run, marker }] : [];
+  });
+  if (!before.length) return false;
+  // A step that is started again has a row of its own; its name is unique in the pipeline (canAsk).
+  const same = new Set((await tx.runStep.findMany({ where: { id: { in: before.map(r => r.marker.parentStepId) }, runId: asker.runId, name: asker.stepName,
+    run: { tenantId, ownerUserId: userId } }, select: { id: true } })).map(s => s.id));
+  const mine = before.filter(r => same.has(r.marker.parentStepId));
+  if (mine.some(r => r.status === "COMPLETED" || r.status === "FAILED")) return true;
+  // Closed as "nothing was done" while the computer was at it.
+  return await tx.executionEffect.count({ where: { tenantId, settledAt: { not: null }, resultHash: { not: abandonedResultHash },
+    assignment: { tenantId, runId: { in: mine.map(r => r.id) } } } }) > 0;
 }
 
-/** How an action ended whose process went away while it waited: by what the computer settled, never by a guess. */
-async function leftBehind(tx: Tx, tenantId: string, runId: string): Promise<"done" | "failed" | "unknown" | "stopped"> {
-  const effect = await tx.executionEffect.findFirst({ where: { tenantId, assignment: { tenantId, runId } },
-    select: { settledAt: true, outcome: true } });
-  if (!effect) return "stopped";
-  return !effect.settledAt ? "unknown" : effect.outcome === "succeeded" ? "done" : "failed";
-}
-
-/** Writes the step of one proposal, or says why not. One transaction under one lock per owner. */
-export async function writeProposal(asker: Asker, proposed: Proposed, ordinal: number): Promise<Written | AnswerStatus> {
+/** Writes the step of one proposal, or says why not. One transaction under one lock per owner.
+ * `told`: this attempt already heard that an earlier one got something done. */
+export async function writeProposal(asker: Asker, proposed: Proposed, ordinal: number, told = false): Promise<Written | AnswerStatus> {
   if (!computerActionsEnabled()) return "off";
   const input = proposedInput(proposed);
   if (!input) return "invalid";
   const { tenantId, userId, companyId, pipelineId } = asker;
   const actor = { tenantId, userId };
-  return locked<Written | AnswerStatus>(tenantId, async tx => {
+  const over: string[] = [];
+  const written = await locked<Written | AnswerStatus>(tenantId, async tx => {
     await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`computer-action:${tenantId}:${userId}`}, 0))::text AS locked`;
     // The step that asks is still this attempt, of this owner, in this company and pipeline.
     const parent = await tx.runStep.findFirst({ where: { id: asker.stepId, runId: asker.runId, status: "RUNNING", startedAt: asker.attempt,
       run: { tenantId, ownerUserId: userId, pipelineId, workspaceId: companyId, status: "RUNNING", completedAt: null } },
-    select: { run: { select: { pipeline: { select: { steps: true, config: true } } } } } });
+    select: { createdAt: true, run: { select: { pipeline: { select: { steps: true, config: true } } } } } });
     if (!parent) return "stopped";
-    const scope = storedScope(parent.run.pipeline, userId, asker.stepIndex, asker.stepName);
+    const found = permittedScope(parent.run.pipeline, await teamOf(tx, tenantId, companyId), userId, asker.stepIndex, asker.stepName);
+    if (found && (found.changed || found.definition !== asker.definition)) return "changed";
+    const scope = found?.scope;
     if (!scope || !scope.apps.includes(proposed.app)) return "not_allowed";
+    // What somebody else wrote to the running step (steering, chat, an answer) stands in its prompt as an instruction.
+    // Read by this step: taken in since its row was made, whichever attempt; a minute more for two clocks.
+    if (await tx.steeringMessage.findFirst({ where: { runId: asker.runId, run: { tenantId }, consumedAt: { gte: new Date(parent.createdAt.getTime() - 60_000) },
+      OR: [{ createdBy: null }, { createdBy: { not: userId } }] }, select: { id: true } })) return "steered";
     // The person who will be asked: the owner of the run, who can approve and enrol.
     const owner = await tx.user.findFirst({ where: { id: userId, tenantId, emailVerifiedAt: { not: null }, role: { in: ["ADMIN", "OWNER"] } },
       select: { id: true } });
@@ -137,18 +133,16 @@ export async function writeProposal(asker: Asker, proposed: Proposed, ordinal: n
     // Actions of this owner that are over make room; a live one keeps the next one out.
     const open = await tx.run.findMany({ where: { id: { startsWith: proposalPrefix }, tenantId, ownerUserId: userId,
       status: { in: ["RUNNING", "PAUSED"] }, completedAt: null }, select: { id: true, input: true } });
-    let earlier = false;
     for (const other of open) {
       if (!await liveProposal(tx, actor, other.id)) {
-        const end = await leftBehind(tx, tenantId, other.id);
-        await closeIn(tx, actor, other.id, end);
-        earlier ||= end !== "stopped" && markerOf(other.input)?.parentRunId === asker.runId;
+        await closeIn(tx, actor, other.id, await leftBehind(tx, actor, other.id));
+        over.push(other.id);
         continue;
       }
       const theirs = markerOf(other.input)?.computerId ?? null;
       if (theirs === null || computerId === null || theirs === computerId) return "busy";
     }
-    if (earlier) return "earlier";
+    if (!told && await doneEarlier(tx, asker)) return "earlier";
     // The same proposal again (a repeated call of the same attempt) writes nothing.
     const idempotencyKey = `computer-action:${asker.stepId}:${asker.attempt.getTime()}:${ordinal}`;
     if (await tx.run.findFirst({ where: { tenantId, idempotencyKey }, select: { id: true } })) return "busy";
@@ -171,6 +165,9 @@ export async function writeProposal(asker: Asker, proposed: Proposed, ordinal: n
       resourceId: run.id, details: { parentRunId: asker.runId, parentStepId: asker.stepId, app: proposed.app, action: proposed.action } } });
     return { runId: run.id, stepId: step.id, attempt: now, click: proposed.action === "click" };
   });
+  // Their questions still stand on the phone, which shows one after the other: they would hold up the next.
+  for (const runId of over) await closeAnchors({ tenantId, userId, runId }).catch(() => undefined);
+  return written;
 }
 
 /** An action of this very run that was handed to the computer and never settled: nothing more is
@@ -203,7 +200,8 @@ const liveAssignment = (t: Target) => scoped(t.tenantId, async tx => {
 
 // Between two polls: is there still anything to wait for? Throws the answer when there is not.
 async function stillWaiting(t: Target) {
-  if (!await scoped(t.tenantId, tx => liveProposal(tx, t, t.runId))) throw new Over("stopped");
+  const state = await scoped(t.tenantId, tx => proposalState(tx, t, t.runId));
+  if (!state || state === "changed") throw new Over(state ?? "stopped");
   const a = await liveAssignment(t);
   if (!a) return;
   const consent = await assignmentConsent(t, a.id);
@@ -338,7 +336,7 @@ async function released(t: Target, status: AnswerStatus): Promise<AnswerStatus> 
 }
 
 /** The phone questions of this action are over with it: their runs hold nothing any more. */
-async function closeAnchors(t: Target) {
+async function closeAnchors(t: Pick<Target, "tenantId" | "userId" | "runId">) {
   const transaction = pairingAuthority();
   if (!transaction) return;
   const ids = await scoped(t.tenantId, tx => tx.executionAssignment.findMany({ where: { tenantId: t.tenantId, userId: t.userId, runId: t.runId },
@@ -359,6 +357,7 @@ export const computerActionTool = "computer_action";
 export function computerActionFor(asker: Asker, scope: ComputerScope, opts = waits()): ToolDefinition {
   let ordinal = 0;
   let waiting = false;
+  let told = false;
   const refused = new Set<string>();
   return ownTool({
     name: computerActionTool,
@@ -390,7 +389,8 @@ export function computerActionFor(asker: Asker, scope: ComputerScope, opts = wai
       try {
         if (!computerActionsEnabled()) return answer("off");
         if (await unknownBefore(asker)) return answer("unknown");
-        const written = await writeProposal(asker, proposed.data, ++ordinal);
+        const written = await writeProposal(asker, proposed.data, ++ordinal, told);
+        if (written === "earlier") told = true;
         if (typeof written === "string") return answer(written);
         const status = await follow(written, asker, opts);
         if (status === "declined") refused.add(same);

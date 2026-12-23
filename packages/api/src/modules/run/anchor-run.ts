@@ -25,13 +25,9 @@ export async function closeLapsedAnchors(tx: Prisma.TransactionClient, { tenantI
   });
 }
 
-/** The same for a computer action whose process went away while it waited (BIL-02). */
-export async function closeLapsedProposals(tx: Prisma.TransactionClient, { tenantId, pipelineId }: { tenantId: string; pipelineId: string }) {
-  const { grantClockIn } = await import("../approval/grant-clock");
-  const now = await grantClockIn(tx);
-  const run = { id: { startsWith: proposalPrefix }, tenantId, pipelineId, status: { in: ["RUNNING" as const, "PAUSED" as const] }, completedAt: null,
-    deadline: { lte: now } };
-  await tx.runStep.updateMany({ where: { status: "RUNNING", run }, data: { status: "FAILED", completedAt: now,
-    reasoning: "Its time passed while nobody waited for it any more." } });
-  await tx.run.updateMany({ where: run, data: { status: "CANCELLED", state: "CANCELLED", completedAt: now } });
+/** A run as its readers get it. The input of a computer action names the owner's computer and window: only who asked stays. */
+export function publicRun<T extends { id: string; input: unknown }>(run: T): T {
+  if (!run.id?.startsWith(proposalPrefix)) return run;
+  const { parentRunId, parentStepId } = (run.input as { computerAction?: Record<string, unknown> } | null)?.computerAction ?? {};
+  return { ...run, input: { computerAction: { parentRunId, parentStepId } } };
 }
