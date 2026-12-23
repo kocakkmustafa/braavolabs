@@ -14,6 +14,7 @@ import { api, apiFetch } from "../../../../../lib/api";
 import { streamRun } from "../../../../../lib/runStream";
 import { useAppStore } from "../../../../../lib/store";
 import BrandMotion from "../../../../../components/BrandMotion";
+import { RunCostConsentLine } from "../../../../../components/cost/CostConsentDialog";
 import { runMotion } from "../../../../../lib/brandMotion";
 import { useTranslations } from "next-intl";
 
@@ -47,6 +48,8 @@ interface RunDetail {
    * (since the 2026-04-28 fix); previously always null on FAILED runs. */
   error: string | null;
   costUsd: number;
+  /** MAL-02: the recorded approval of a cost limit; null or absent = none. */
+  costConsent?: unknown;
   createdAt: string;
   completedAt: string | null;
   steps: RunStep[];
@@ -260,6 +263,7 @@ export default function RunDetailPage() {
             <span className={statusPillCls}>{stateLabel(run.status)}</span>
             <span className="bv-caption" style={{ color: "var(--bv-text-faint)" }}>· {run.id}</span>
           </div>
+          <RunCostConsentLine value={run.costConsent} />
         </div>
 
         <div className="bv-page-head-actions">

@@ -29,6 +29,8 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { api } from "../../../lib/api";
 import { useAuthGuard } from "../../../lib/useAuthGuard";
+import { CostConsentStopped } from "../../../lib/run-cost/consent";
+import { useCostConsent } from "../../../components/cost/useCostConsent";
 import { timeAgo } from "../../../lib/timeAgo";
 import { useTranslations } from "next-intl";
 import dynamic from "next/dynamic";
@@ -151,6 +153,7 @@ export default function PipelineDetailPage() {
   const [revisions, setRevisions] = useState<PipelineRevision[]>([]);
   const [revisionsLoading, setRevisionsLoading] = useState(false);
   const [restoringId, setRestoringId] = useState<string | null>(null);
+  const costConsent = useCostConsent(pipelineId);
 
   useEffect(() => {
     if (!token || !pipelineId) return;
@@ -180,10 +183,13 @@ export default function PipelineDetailPage() {
     setRunning(true);
     setRunErr(null);
     try {
-      const run = await api.triggerRun(token, pipelineId);
+      const run = await costConsent.start(token, {
+        subject: { pipelineId },
+        send: (current, consent) => api.triggerRun(current, pipelineId, undefined, consent),
+      });
       if (run?.id) router.push(`/runs/${run.id}`);
     } catch (e) {
-      setRunErr(describeFailure(e, t("app.pipelineDetail.runFailed")));
+      if (!(e instanceof CostConsentStopped)) setRunErr(describeFailure(e, t("app.pipelineDetail.runFailed")));
       setRunning(false);
     }
   }
@@ -365,6 +371,7 @@ export default function PipelineDetailPage() {
           "radial-gradient(ellipse 80% 60% at 10% 20%, rgba(59,130,246,0.07) 0%, transparent 50%), radial-gradient(ellipse 60% 80% at 90% 80%, rgba(37,99,235,0.05) 0%, transparent 50%)",
       }}
     >
+      {costConsent.dialog}
       {/* ── Builder wrapper: full-bleed grid ── */}
       <div
         style={{

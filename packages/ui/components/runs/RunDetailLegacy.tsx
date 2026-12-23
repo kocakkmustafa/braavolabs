@@ -28,6 +28,7 @@ import { useAuthGuard } from "../../lib/useAuthGuard";
 import { timeAgo } from "../../lib/timeAgo";
 import { RunStepHeatmap } from "../RunStepHeatmap";
 import BrandMotion from "../BrandMotion";
+import { RunCostConsentLine } from "../cost/CostConsentDialog";
 import { runMotion } from "../../lib/brandMotion";
 import { useTranslations } from "next-intl";
 
@@ -39,6 +40,8 @@ interface RunDetail {
   costUsd?: number;
   budgetUsd?: number;
   error?: string | null;
+  /** MAL-02: the recorded approval of a cost limit; null or absent = none. */
+  costConsent?: unknown;
   pipeline?: { id?: string; name?: string; company?: { name?: string } };
   steps?: Array<{
     id: string;
@@ -216,6 +219,7 @@ export default function RunDetailPage() {
                   <span className="bv-divider-dot" aria-hidden />
                   <span className="bv-mono" style={{ color: "var(--color-outline)", fontSize: 11 }}>{run.id}</span>
                 </div>
+                <RunCostConsentLine value={run.costConsent} />
               </div>
 
               <div className="bv-page-head-actions">
