@@ -47,7 +47,10 @@
     "riskReason.spam": "Yanıtsız ileti sayısı: {count} · Alıcı: {target}",
     "riskReason.brand": "İçerik bir marka güvenliği kalıbıyla eşleşti: {pattern}",
     "riskReason.manual": "Bu çalıştırma için bir yönetişim durdurma kaydı bulundu.",
-    "riskReason.month": "Aylık harcama sınırı bu çalıştırma için yer bırakmıyor."
+    "riskReason.month": "Aylık harcama sınırı bu çalıştırma için yer bırakmıyor.",
+    "push.stallTitle": "Bir bilgisayar adımı takıldı",
+    "push.stallUnknown": "Son işlemin yapılıp yapılmadığı bilinmiyor. Adımı yeniden başlatmadan önce bilgisayara bakın.",
+    "push.stallWaiting": "Bilgisayar, hiçbir işlem yapılmadan yanıt vermeyi kesti. Görmek için çalışmayı açın."
   },
   "en": {
     "common.tagline": "Braavolabs — a workspace for models and agents.",
@@ -97,7 +100,10 @@
     "riskReason.spam": "Unanswered outreach messages: {count} · Recipient: {target}",
     "riskReason.brand": "Content matched a brand safety pattern: {pattern}",
     "riskReason.manual": "A governance stop record was found for this run.",
-    "riskReason.month": "The monthly spend limit leaves no room for this run."
+    "riskReason.month": "The monthly spend limit leaves no room for this run.",
+    "push.stallTitle": "A computer step is stuck",
+    "push.stallUnknown": "It is not known whether the last action was done. Look at the computer before you start the step again.",
+    "push.stallWaiting": "The computer stopped answering before anything was done. Open the run to see it."
   },
   "es-419": {
     "common.tagline": "Braavolabs — un espacio de trabajo para modelos y agentes.",
@@ -147,7 +153,10 @@
     "riskReason.spam": "Mensajes de contacto sin respuesta: {count} · Destinatario: {target}",
     "riskReason.brand": "El contenido coincidió con un patrón de seguridad de marca: {pattern}",
     "riskReason.manual": "Se encontró un registro de detención de gobernanza para esta ejecución.",
-    "riskReason.month": "El límite de gasto mensual no deja margen para esta ejecución."
+    "riskReason.month": "El límite de gasto mensual no deja margen para esta ejecución.",
+    "push.stallTitle": "Un paso en la computadora se atascó",
+    "push.stallUnknown": "No se sabe si la última acción se realizó. Revisa la computadora antes de iniciar el paso de nuevo.",
+    "push.stallWaiting": "La computadora dejó de responder antes de hacer algo. Abre la ejecución para verlo."
   },
   "pt-BR": {
     "common.tagline": "Braavolabs — um espaço de trabalho para modelos e agentes.",
@@ -197,7 +206,10 @@
     "riskReason.spam": "Mensagens de contato sem resposta: {count} · Destinatário: {target}",
     "riskReason.brand": "O conteúdo correspondeu a um padrão de segurança de marca: {pattern}",
     "riskReason.manual": "Foi encontrado um registro de parada de governança para esta execução.",
-    "riskReason.month": "O limite de gastos mensal não deixa margem para esta execução."
+    "riskReason.month": "O limite de gastos mensal não deixa margem para esta execução.",
+    "push.stallTitle": "Uma etapa no computador travou",
+    "push.stallUnknown": "Não se sabe se a última ação foi feita. Olhe o computador antes de iniciar a etapa de novo.",
+    "push.stallWaiting": "O computador parou de responder antes de fazer algo. Abra a execução para ver."
   },
   "de": {
     "common.tagline": "Braavolabs — ein Arbeitsbereich für Modelle und Agenten.",
@@ -247,7 +259,10 @@
     "riskReason.spam": "Unbeantwortete Kontaktnachrichten: {count} · Empfänger: {target}",
     "riskReason.brand": "Der Inhalt entspricht einem Markensicherheitsmuster: {pattern}",
     "riskReason.manual": "Für diesen Lauf wurde ein Governance-Stoppdatensatz gefunden.",
-    "riskReason.month": "Das monatliche Ausgabenlimit lässt keinen Spielraum für diesen Lauf."
+    "riskReason.month": "Das monatliche Ausgabenlimit lässt keinen Spielraum für diesen Lauf.",
+    "push.stallTitle": "Ein Schritt am Computer hängt fest",
+    "push.stallUnknown": "Es ist nicht bekannt, ob die letzte Aktion ausgeführt wurde. Sieh am Computer nach, bevor du den Schritt neu startest.",
+    "push.stallWaiting": "Der Computer antwortet nicht mehr. Es wurde noch nichts ausgeführt. Öffne den Lauf, um es zu sehen."
   },
   "fr": {
     "common.tagline": "Braavolabs — un espace de travail pour les modèles et les agents.",
@@ -297,7 +312,10 @@
     "riskReason.spam": "Messages de prise de contact sans réponse : {count} · Destinataire : {target}",
     "riskReason.brand": "Le contenu correspond à un motif de sécurité de marque : {pattern}",
     "riskReason.manual": "Un enregistrement d'arrêt de gouvernance a été trouvé pour cette exécution.",
-    "riskReason.month": "La limite de dépenses mensuelle ne laisse plus de marge pour cette exécution."
+    "riskReason.month": "La limite de dépenses mensuelle ne laisse plus de marge pour cette exécution.",
+    "push.stallTitle": "Une étape sur l’ordinateur est bloquée",
+    "push.stallUnknown": "On ne sait pas si la dernière action a été effectuée. Vérifiez l’ordinateur avant de relancer l’étape.",
+    "push.stallWaiting": "L’ordinateur a cessé de répondre avant toute action. Ouvrez l’exécution pour voir."
   },
   "ja": {
     "common.tagline": "Braavolabs — モデルとエージェントのためのワークスペース。",
@@ -347,7 +365,10 @@
     "riskReason.spam": "未回答の対外連絡メッセージ数：{count} · 宛先：{target}",
     "riskReason.brand": "コンテンツがブランド安全性のパターンに一致しました：{pattern}",
     "riskReason.manual": "この実行のガバナンス停止レコードが見つかりました。",
-    "riskReason.month": "月間支出上限に、この実行のための余裕がありません。"
+    "riskReason.month": "月間支出上限に、この実行のための余裕がありません。",
+    "push.stallTitle": "コンピューターのステップが止まっています",
+    "push.stallUnknown": "最後の操作が実行されたかどうか分かりません。ステップをやり直す前にコンピューターを確認してください。",
+    "push.stallWaiting": "何も実行されないうちにコンピューターが応答しなくなりました。実行を開いて確認してください。"
   },
   "ar": {
     "common.tagline": "Braavolabs — مساحة عمل للنماذج والوكلاء.",
@@ -397,7 +418,10 @@
     "riskReason.spam": "رسائل تواصل بلا رد: {count} · المستلم: {target}",
     "riskReason.brand": "طابق المحتوى نمطًا لسلامة العلامة التجارية: {pattern}",
     "riskReason.manual": "عُثر على سجلّ إيقاف حوكمة لهذه العملية.",
-    "riskReason.month": "لا يترك حدّ الإنفاق الشهري مجالًا لهذه العملية."
+    "riskReason.month": "لا يترك حدّ الإنفاق الشهري مجالًا لهذه العملية.",
+    "push.stallTitle": "توقفت خطوة على الكمبيوتر",
+    "push.stallUnknown": "لا يُعرف هل نُفّذ الإجراء الأخير أم لا. تحقق من الكمبيوتر قبل بدء الخطوة مرة أخرى.",
+    "push.stallWaiting": "توقف الكمبيوتر عن الاستجابة قبل تنفيذ أي شيء. افتح عملية التشغيل للاطلاع عليها."
   },
   "it": {
     "common.tagline": "Braavolabs — uno spazio di lavoro per modelli e agenti.",
@@ -447,7 +471,10 @@
     "riskReason.spam": "Messaggi di contatto senza risposta: {count} · Destinatario: {target}",
     "riskReason.brand": "Il contenuto corrisponde a uno schema di sicurezza del marchio: {pattern}",
     "riskReason.manual": "È stato trovato un record di arresto della governance per questa esecuzione.",
-    "riskReason.month": "Il limite di spesa mensile non lascia margine per questa esecuzione."
+    "riskReason.month": "Il limite di spesa mensile non lascia margine per questa esecuzione.",
+    "push.stallTitle": "Un passaggio sul computer è bloccato",
+    "push.stallUnknown": "Non si sa se l’ultima azione è stata eseguita. Controlla il computer prima di riavviare il passaggio.",
+    "push.stallWaiting": "Il computer ha smesso di rispondere prima di fare qualcosa. Apri l’esecuzione per vedere."
   },
   "ko": {
     "common.tagline": "Braavolabs — 모델과 에이전트를 위한 워크스페이스.",
@@ -497,7 +524,10 @@
     "riskReason.spam": "응답 없는 연락 메시지 수: {count} · 수신자: {target}",
     "riskReason.brand": "콘텐츠가 브랜드 안전 패턴과 일치했습니다: {pattern}",
     "riskReason.manual": "이 실행에 대한 거버넌스 중지 기록이 발견되었습니다.",
-    "riskReason.month": "월간 지출 한도에 이 실행을 위한 여유가 없습니다."
+    "riskReason.month": "월간 지출 한도에 이 실행을 위한 여유가 없습니다.",
+    "push.stallTitle": "컴퓨터 단계가 멈췄습니다",
+    "push.stallUnknown": "마지막 작업이 실행되었는지 알 수 없습니다. 단계를 다시 시작하기 전에 컴퓨터를 확인하세요.",
+    "push.stallWaiting": "아무 작업도 하기 전에 컴퓨터가 응답을 멈췄습니다. 실행을 열어 확인하세요."
   },
   "id": {
     "common.tagline": "Braavolabs — ruang kerja untuk model dan agen.",
@@ -547,7 +577,10 @@
     "riskReason.spam": "Pesan penjangkauan tanpa balasan: {count} · Penerima: {target}",
     "riskReason.brand": "Konten cocok dengan pola keamanan merek: {pattern}",
     "riskReason.manual": "Catatan penghentian tata kelola ditemukan untuk proses ini.",
-    "riskReason.month": "Batas pengeluaran bulanan tidak menyisakan ruang untuk proses ini."
+    "riskReason.month": "Batas pengeluaran bulanan tidak menyisakan ruang untuk proses ini.",
+    "push.stallTitle": "Langkah di komputer macet",
+    "push.stallUnknown": "Tidak diketahui apakah tindakan terakhir sudah dilakukan. Periksa komputer sebelum memulai langkah ini lagi.",
+    "push.stallWaiting": "Komputer berhenti merespons sebelum melakukan apa pun. Buka proses untuk melihatnya."
   },
   "pl": {
     "common.tagline": "Braavolabs — obszar roboczy dla modeli i agentów.",
@@ -597,7 +630,10 @@
     "riskReason.spam": "Wiadomości kontaktowe bez odpowiedzi: {count} · Odbiorca: {target}",
     "riskReason.brand": "Treść pasuje do wzorca bezpieczeństwa marki: {pattern}",
     "riskReason.manual": "Dla tego uruchomienia znaleziono zapis zatrzymania przez mechanizm nadzoru.",
-    "riskReason.month": "Miesięczny limit wydatków nie pozostawia miejsca na to uruchomienie."
+    "riskReason.month": "Miesięczny limit wydatków nie pozostawia miejsca na to uruchomienie.",
+    "push.stallTitle": "Krok na komputerze utknął",
+    "push.stallUnknown": "Nie wiadomo, czy ostatnia czynność została wykonana. Sprawdź komputer, zanim ponownie uruchomisz krok.",
+    "push.stallWaiting": "Komputer przestał odpowiadać, zanim cokolwiek zrobił. Otwórz uruchomienie, aby to zobaczyć."
   },
   "hi": {
     "common.tagline": "Braavolabs — मॉडल और एजेंट के लिए वर्कस्पेस।",
@@ -647,7 +683,10 @@
     "riskReason.spam": "बिना जवाब वाले संपर्क संदेश: {count} · प्राप्तकर्ता: {target}",
     "riskReason.brand": "कॉन्टेंट ब्रांड सुरक्षा पैटर्न से मेल खाता है: {pattern}",
     "riskReason.manual": "इस रन के लिए गवर्नेंस रोकने का रिकॉर्ड मिला है।",
-    "riskReason.month": "मासिक खर्च सीमा में इस रन के लिए जगह नहीं बची है।"
+    "riskReason.month": "मासिक खर्च सीमा में इस रन के लिए जगह नहीं बची है।",
+    "push.stallTitle": "कंप्यूटर का एक चरण अटक गया है",
+    "push.stallUnknown": "यह पता नहीं है कि आख़िरी कार्रवाई हुई या नहीं। चरण फिर से शुरू करने से पहले कंप्यूटर देखें।",
+    "push.stallWaiting": "कुछ भी होने से पहले कंप्यूटर ने जवाब देना बंद कर दिया। देखने के लिए रन खोलें।"
   },
   "zh-Hans": {
     "common.tagline": "Braavolabs — 面向模型和智能体的工作区。",
@@ -697,6 +736,9 @@
     "riskReason.spam": "未获回复的联系消息数：{count} · 收件人：{target}",
     "riskReason.brand": "内容匹配了品牌安全模式：{pattern}",
     "riskReason.manual": "找到了此运行的治理停止记录。",
-    "riskReason.month": "每月支出上限已没有余额供此次运行使用。"
+    "riskReason.month": "每月支出上限已没有余额供此次运行使用。",
+    "push.stallTitle": "电脑上的一个步骤卡住了",
+    "push.stallUnknown": "无法确定最后一次操作是否已执行。重新开始该步骤前，请先查看电脑。",
+    "push.stallWaiting": "电脑在执行任何操作之前就停止了响应。请打开该运行查看。"
   }
 }
