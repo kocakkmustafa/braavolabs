@@ -3,8 +3,9 @@
  *
  * A delivery with an identity of its own (the provider's event, a mail's Message-ID) gets run ids derived
  * from that identity. Whatever was lost on the way (the reply of the insert, the closing update, the Redis
- * marker), the next copy finds the run of the first one: it takes over a run that is still PENDING, starts a
- * new one only when the earlier try is closed as failed to start, and otherwise starts nothing.
+ * marker), the next copy finds the run of the first one. PENDING says both "queued" and "just being queued
+ * by another copy", so that copy touches nothing and is told to come again; it starts a new run only when the
+ * earlier try is closed as failed to start. A PENDING run nobody queued is the sweeper's to start.
  */
 import crypto from "crypto";
 import { Prisma } from "@prisma/client";
@@ -21,11 +22,11 @@ const MAX_TRIES = 50;
 
 export type RunSlot =
   | { state: "free"; id: string }
-  /** An earlier copy created it and nothing is known to have started it. */
+  /** Another copy created it; whether it is queued cannot be told from here. */
   | { state: "pending"; id: string }
   | { state: "started"; id: string };
 
-/** The run this delivery may create or take over now. */
+/** The run this delivery may create now, or the one that stands in its place. */
 export async function runSlot(identity: readonly string[], tenantId: string): Promise<RunSlot> {
   let id = "";
   for (let attempt = 0; attempt < MAX_TRIES; attempt++) {

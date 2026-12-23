@@ -81,7 +81,9 @@ export function multipartField(contentType: unknown, body: Buffer, field: string
 /** The message a relay signed with our own scheme: `{ "rawEmail": "<base64>" }`. */
 export function relayedMessage(body: unknown): Buffer | undefined {
   const raw = body !== null && typeof body === "object" ? (body as Record<string, unknown>).rawEmail : undefined;
-  return typeof raw === "string" && raw.length > 0 && /^[A-Za-z0-9+/\r\n]+={0,2}\s*$/.test(raw) ? Buffer.from(raw, "base64") : undefined;
+  if (typeof raw !== "string") return undefined;
+  const text = raw.replace(/[\r\n]/g, "");
+  return /^[A-Za-z0-9+/]+={0,2}$/.test(text) ? Buffer.from(text, "base64") : undefined;
 }
 
 // ─── Reading the message ────────────────────────────────────
@@ -110,6 +112,8 @@ function parseMessage(input: Buffer): Message | undefined {
 
 const ONCE = ["from", "to", "cc", "subject", "date", "message-id", "content-type", "content-transfer-encoding", "mime-version"];
 const MUST_BE_SIGNED = ["from", "to", "date", "message-id"];
+/** Anyone can send a mail: these headers are read by patterns before anything is proven, so they stay short. */
+const LONGEST: Record<string, number> = { from: 1_000, date: 100, "message-id": 1_000, to: 8_000, cc: 8_000 };
 
 const unquoted = (v: string) => v.replace(/"(?:\\.|[^"\\])*"/g, "");
 function addressOf(part: string): string | undefined {
@@ -245,6 +249,7 @@ export async function verifyMail(p: {
   const all = (name: string) => message.headers.filter((h) => h.name === name);
   if (ONCE.some((n) => all(n).length > 1) || MUST_BE_SIGNED.some((n) => all(n).length !== 1)) return no("email_malformed");
   const value = (name: string) => all(name)[0]?.value ?? "";
+  if (Object.entries(LONGEST).some(([name, most]) => value(name).length > most)) return no("email_malformed");
 
   const from = fromAddress(value("from"));
   const messageId = value("message-id");

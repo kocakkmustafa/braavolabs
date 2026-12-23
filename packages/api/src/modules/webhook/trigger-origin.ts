@@ -74,7 +74,8 @@ const asRecord = (v: unknown): Record<string, unknown> | undefined =>
   v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
 
 function isEmailSource(config: Record<string, unknown>): boolean {
-  if (config.webhookSource === "email") return true;
+  const label = typeof config.webhookSource === "string" ? config.webhookSource.trim().toLowerCase() : "";
+  if (label === "email" || label === "sendgrid") return true;
   const tpl = asRecord(config.webhookTemplate);
   if (!tpl) return false;
   // Either the catalog entry or the stored copy naming an email provider is enough: a tampered

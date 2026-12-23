@@ -62,6 +62,16 @@ describe("verifyMail", () => {
     expect(await reason(check(text, over))).toBe(expected);
   });
 
+  it("answers at once to headers and values made to be slow", async () => {
+    const long = 300_000;
+    const started = Date.now();
+    expect(await reason(check(MESSAGE.replace(/Date: .*/, `Date: a${" ".repeat(long)}b`)))).toBe("email_malformed");
+    expect(await reason(check(MESSAGE.replace(/From: .*/, `From: "${'\\"'.repeat(long)}`)))).toBe("email_malformed");
+    expect(await reason(check(MESSAGE.replace(/To: .*/, `To: "${'\\"'.repeat(long)}`)))).toBe("email_malformed");
+    expect(relayedMessage({ rawEmail: `A${"\n".repeat(long)}!` })).toBeUndefined();
+    expect(Date.now() - started).toBeLessThan(2_000);
+  });
+
   it("tells a missing DNS answer from a missing record", async () => {
     const fails = (code: string) => reason(check(MESSAGE, { resolveTxt: async () => { throw Object.assign(new Error(code), { code }); } }));
     expect(await fails("ENOTFOUND")).toBe("email_signature_invalid");

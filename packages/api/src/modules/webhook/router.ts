@@ -20,7 +20,7 @@ import {
 } from "./intake-source";
 import {
   SIGNATURE_HEADERS, credentialSlot,
-  describeProviderSignatures, hasProviderCredential, isStoredProvider, matchNative, namesEvent, parseNativeBody, parseProviderCredential,
+  describeProviderSignatures, hasProviderCredential, isStoredProvider, matchNative, namesEvent, onlyNamed, parseNativeBody, parseProviderCredential,
   readNativeSignature, refuseProvider, replayIdentity, roomForCredential, signedTimeMs, slackChallenge, withProviderCredential, withRevokedProviderCredential,
   type CredentialSlot, type NativeMatch, type ProviderRefusal, type SignatureProvider, type StoredProvider,
 } from "./provider-signature";
@@ -300,6 +300,7 @@ webhookRouter.post(
           res.json({ received: true, ignored: "event_mismatch", company: companySlug, event, triggeredRuns: [] });
           return;
         }
+        parsedBody = onlyNamed(nativeMatch.provider, event, req.headers, parsedBody) as Record<string, unknown>;
         const signedAt = signedTimeMs(native, parsedBody, Date.now());
         if (signedAt === null) {
           res.status(401).json({ error: "Webhook timestamp too old or invalid" });
@@ -406,6 +407,8 @@ webhookRouter.post(
       // Runs whose enqueue reported a failure but that a worker took (or may take) anyway.
       const taken: string[] = [];
       let enqueueFailed = false;
+      // OTO-09 w: another copy of this delivery holds the run and its outcome is not known yet.
+      let elsewhere = false;
       const refused: Array<{
         pipelineId: string;
         reason: TriggerRefusal | IntakeRefusal | ProviderRefusal | EmailRefusal | "intake_sender_not_allowed" | "credential_changed";
@@ -420,6 +423,11 @@ webhookRouter.post(
         // OTO-09 w: an inbound mail starts only mail pipelines, on the proof the message itself carries.
         let mail: VerifiedMail | undefined;
         if (inboundMail) {
+          // A grant starts only its own source's pipelines, also when what it carries is a genuine mail.
+          if (verifiedSource) {
+            refused.push({ pipelineId: pipeline.id, reason: "source_grant_not_for_pipeline" });
+            continue;
+          }
           if (!isMailPipeline(pipeline.config)) {
             refused.push({ pipelineId: pipeline.id, reason: "email_origin_unverified" });
             continue;
@@ -469,6 +477,11 @@ webhookRouter.post(
         // ENT-07 w / OTO-09 w: inside a proven source, only the people an admin allowed for this pipeline.
         const [intakeSource] = intakeSourcesOf(pipeline.config);
         if (senderGrantsEnabled() && !mail && intakeSource) {
+          // Without a proven source the name in the body is only the sender's word (SOURCE_INTAKE_AUTH off).
+          if (verifiedSource !== intakeSource) {
+            refused.push({ pipelineId: pipeline.id, reason: "intake_source_unverified" });
+            continue;
+          }
           const sender = senderOfPayload(intakeSource, parsedBody);
           if (!await senderMayStart({ tenantId: company.tenantId, pipelineId: pipeline.id, source: intakeSource, sender })) {
             refused.push({ pipelineId: pipeline.id, reason: "intake_sender_not_allowed" });
@@ -489,6 +502,10 @@ webhookRouter.post(
           taken.push(slot.id);
           startedAny = true;
           if (marker) await bounded(marker.done()).catch(() => undefined);
+          continue;
+        }
+        if (slot.state === "pending") {
+          elsewhere = true;
           continue;
         }
         // Atomic quota claim before enqueue (ISS-010). If the tenant has no
@@ -527,23 +544,19 @@ webhookRouter.post(
           // Owner from the signature-verified company (no extra query).
           tenantId: company.tenantId,
           workspaceId: company.id,
+          // Tells this copy's row from one another copy made under the same id.
+          ...(identity ? { createdAt: new Date(claimedAt) } : {}),
         };
         let inserting = false;
-        let created = slot.state === "pending";
+        let created = false;
         try {
           // OTO-09 b: the lasting marker is in place before anything can start; if it cannot be
           // written, this pipeline is not started.
           if (marker) await bounded(marker.starting());
           inserting = true;
-          let run = { id: runId };
-          if (!created) {
-            run = await prisma.run.create({ data: { ...data, status: "PENDING" } });
-            created = true;
-            await enqueueRun(run.id);
-          } else {
-            // Taken over from an earlier copy: the sweeper's job id, so the two never queue it twice.
-            await enqueueRun(run.id, { jobId: `run-${run.id}` });
-          }
+          const run = await prisma.run.create({ data: { ...data, status: "PENDING" } });
+          created = true;
+          await enqueueRun(run.id);
           runs.push(run.id);
           startedAny = true;
           // Best effort: left in "starting", another copy gets 503 instead of "duplicate", never a second run.
@@ -571,7 +584,7 @@ webhookRouter.post(
             const dual = isJobStateDualWriteEnabled();
             const failed = { status: "FAILED" as const, ...(dual ? { state: "FAILED" as const } : {}), error: "enqueue_failed" };
             const close = async () => (await prisma.run.updateMany({
-              where: { id: runId, status: "PENDING", tenantId: company.tenantId },
+              where: { id: runId, status: "PENDING", tenantId: company.tenantId, ...(identity ? { createdAt: data.createdAt } : {}) },
               data: failed,
             })).count === 1;
             try {
@@ -579,7 +592,10 @@ webhookRouter.post(
               // OTO-09 w: no row and no reply from the insert, which may still arrive. A closed row under the
               // same id waits for it and then keeps it out, so no PENDING run turns up later.
               if (!closed && !created) {
-                closed = await prisma.run.create({ data: { ...data, ...failed } }).then(() => true, (err) => isUniqueViolation(err) && close());
+                closed = await prisma.run.create({ data: { ...data, ...failed } }).then(() => true, (err: unknown) => {
+                  if (isUniqueViolation(err)) return close();
+                  throw err;
+                });
               }
               // Nothing was created: the claim goes back.
               refund = closed || !created;
@@ -599,15 +615,15 @@ webhookRouter.post(
               // Without a reply from the insert the run most likely does not exist (database down): the
               // delivery stays retryable, as before.
               refund = !created;
-              // Without an identity no later copy finds this run: close it once the database answers again,
-              // well before the sweeper would start it (10 minutes).
-              if (!created && !identity) closeLater(close, runId);
+              // Close it once the database answers again, well before the sweeper would start it (10 minutes).
+              if (!created) closeLater(close, runId);
               logger.error({ err: markErr, runId, created }, "Webhook: marking run FAILED after enqueue failure failed — if the run exists, the sweeper owns it");
             }
           }
           // Ay sınırı: releaseQuota geçerli ayı düşer; claim başka aydaysa iade atlanır.
           if (refund && sameUtcMonth(claimedAt, Date.now())) await releaseQuota(company.tenantId, "runs");
-          if (!refund || others) {
+          if (others) elsewhere = true;
+          else if (!refund) {
             taken.push(runId);
             startedAny = true;
             if (marker) await bounded(marker.done()).catch(() => undefined);
@@ -671,16 +687,21 @@ webhookRouter.post(
       // a failed enqueue the provider is told so (503); an exhausted quota or a refusal is final for
       // this attempt (200), and a redelivery after the fix is handled as new.
       const mailUnchecked = !startedAny && refused.some((x) => x.reason === "email_check_unavailable");
-      if (mailUnchecked && ownKey) await bounded(redis.del(ownKey)).catch(() => undefined);
+      const undecided = !startedAny && elsewhere;
+      if ((mailUnchecked || undecided) && ownKey) await bounded(redis.del(ownKey)).catch(() => undefined);
       if (marker && !startedAny) {
         await bounded(marker.drop()).catch(() => undefined);
         marker = null;
-        if (enqueueFailed && !mailUnchecked) {
+        if (enqueueFailed && !mailUnchecked && !undecided) {
           res.status(503).json({ error: "Webhook runs could not be started, retry later" });
           return;
         }
       }
 
+      if (undecided) {
+        res.status(503).json({ error: "Webhook delivery is already being processed, retry later" });
+        return;
+      }
       if (mailUnchecked) {
         res.status(503).json({ error: "The mail's sender could not be checked, retry later" });
         return;
@@ -695,6 +716,7 @@ webhookRouter.post(
     } catch (err) {
       // If this fails too the marker expires by itself (after 5 minutes, or 72 h 10 min if a run was tried).
       if (marker && !startedAny) await bounded(marker.drop()).catch(() => undefined);
+      if (gate && ownKey && !startedAny) await bounded(redis.del(ownKey)).catch(() => undefined);
       next(err);
     }
   },
@@ -1159,9 +1181,12 @@ webhookTemplateRouter.post(
       if (!sender) throw new AppError(400, "sender is not in the form this source uses");
       const { company, pipeline } = await hookPipeline(req);
       const { tenantId } = company;
-      const live = await prisma.webhookSenderGrant.count({ where: { tenantId, pipelineId: pipeline.id, revokedAt: null } });
-      if (live >= MAX_SENDERS) throw new AppError(409, "Too many senders for this pipeline");
       const id = await tenantTx(async (tx) => {
+        // One grant at a time per pipeline, so the count holds until the row is in.
+        await tx.$queryRaw`SELECT p.id FROM pipelines p JOIN companies c ON c.id = p.company_id
+          WHERE p.id = ${pipeline.id} AND c.tenant_id = ${tenantId} FOR UPDATE OF p`;
+        const live = await tx.webhookSenderGrant.count({ where: { tenantId, pipelineId: pipeline.id, revokedAt: null } });
+        if (live >= MAX_SENDERS) throw new AppError(409, "Too many senders for this pipeline");
         const row = await tx.webhookSenderGrant.create({ data: {
           tenantId, pipelineId: pipeline.id, senderHash: senderHash(tenantId, source, sender),
           senderSealed: sealSender(tenantId, pipeline.id, source, sender), grantedBy: req.auth!.userId,

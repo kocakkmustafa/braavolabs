@@ -153,7 +153,7 @@ function isGenericEvent(event: unknown): boolean {
 }
 
 /** Labels that say a pipeline is not fed by issues, chat or mail. */
-export const GENERIC_LABELS = ["none", "stripe", "shopify", "sendgrid", "typeform", "calendly", "mailchimp"] as const;
+export const GENERIC_LABELS = ["none", "stripe", "shopify", "typeform", "calendly", "mailchimp"] as const;
 export type TriggerSource = (typeof GENERIC_LABELS)[number] | IntakeSourceId | "email";
 export const isTriggerSource = (v: unknown): v is TriggerSource =>
   v === "email" || isIntakeSourceId(v) || (GENERIC_LABELS as readonly unknown[]).includes(v);
@@ -175,7 +175,14 @@ export function sourceUndeclared(pipelineConfig: unknown): boolean {
 
 /** The source whose issue or message this body plainly is, by the fields that provider always sends. */
 export function intakeShapeOf(body: unknown): IntakeSourceId | undefined {
-  const b = asRecord(Array.isArray(body) ? body[0] : body);
+  if (Array.isArray(body)) {
+    for (const item of body) {
+      const source = Array.isArray(item) ? undefined : intakeShapeOf(item);
+      if (source) return source;
+    }
+    return undefined;
+  }
+  const b = asRecord(body);
   if (!b) return undefined;
   const text = (v: unknown): v is string => typeof v === "string";
   const issue = asRecord(b.issue);

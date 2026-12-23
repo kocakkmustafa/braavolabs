@@ -7,7 +7,7 @@
  * proven by the source (issue and chat) or by the message itself (e-mail, email-origin.ts).
  *
  * WEBHOOK_SENDER_GRANTS (default OFF, only together with TRIGGER_ORIGIN_GATE): every issue and chat
- * pipeline then needs a live row for the sender, or for "*" = everyone this source verifies. That one
+ * pipeline then needs a delivery that proves its source (never the company secret) and a live row for the sender, or for "*" = everyone this source verifies. That one
  * rule has no hidden default: without a row nothing starts. E-mail always needs a row for the address
  * itself, whatever this switch says, and knows no "*".
  *
@@ -70,7 +70,13 @@ export function senderOfPayload(source: IntakeSourceId, body: unknown): string |
         return team && user ? `${team}:${user}` : undefined;
       }
       case "twilio": return at("From");
-      case "intercom": return at("data", "item", "source", "author", "id");
+      case "intercom": {
+        // `source` is who opened the conversation; in every later event the newest part names who acted.
+        if (/\.created$/.test(at("topic") ?? "")) return at("data", "item", "source", "author", "id");
+        const parts = asRecord(asRecord(asRecord(b.data)?.item)?.conversation_parts)?.conversation_parts;
+        const newest = Array.isArray(parts) ? asRecord(parts.at(-1)) : undefined;
+        return str(asRecord(newest?.author)?.id);
+      }
       case "hubspot": return undefined;
     }
   })();

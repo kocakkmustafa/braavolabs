@@ -41,6 +41,8 @@ export type CredentialView<C> = {
   ref(kind: CredentialKind, slot: string): CredentialRef | undefined;
   /** The config points to a row that could not be read: nothing is active there. */
   missing: boolean;
+  /** Whether a stored value cannot be opened (another ENCRYPTION_KEY). For the operator's report: it opens every one. */
+  unopened(): boolean;
 };
 type ReadRows = (where: { tenantId: string; companyId: string }) => Promise<WebhookCredential[]>;
 
@@ -78,7 +80,7 @@ function entryFromRow(company: Company, row: WebhookCredential | undefined): Rec
  */
 export async function credentialView<C extends Company>(company: C, read?: ReadRows): Promise<CredentialView<C>> {
   const pointed = KINDS.some((kind) => Object.values(entriesOfKind(company.config, kind)).some(isPointer));
-  if (!pointed && !webhookCredentialStoreEnabled()) return { company, ref: () => undefined, missing: false };
+  if (!pointed && !webhookCredentialStoreEnabled()) return { company, ref: () => undefined, missing: false, unopened: () => false };
   // The policy of this table shows nothing without a bound tenant, also on the system-scoped /hooks path.
   // `await` inside the callback: a Prisma query starts when it is awaited, outside it would be unbound.
   const where = { tenantId: company.tenantId, companyId: company.id };
@@ -94,6 +96,10 @@ export async function credentialView<C extends Company>(company: C, read?: ReadR
   return {
     company: { ...company, config },
     missing: KINDS.some((kind) => Object.entries(entriesOfKind(company.config, kind)).some(([slot, e]) => isPointer(e) && !rowOf(kind, slot))),
+    unopened: () => KINDS.some((kind) => Object.entries(entriesOfKind(company.config, kind)).some(([slot, e]) => {
+      const sealed = isPointer(e) ? rowOf(kind, slot)?.sealed : undefined;
+      return typeof sealed === "string" && openSealed(sealed, company.tenantId, credentialAad(company, kind, slot)) === undefined;
+    })),
     ref: (kind, slot) => {
       const row = isPointer(entriesOfKind(company.config, kind)[slot]) ? rowOf(kind, slot) : undefined;
       return row ? { id: row.id, tenantId: row.tenantId, epoch: row.epoch } : undefined;

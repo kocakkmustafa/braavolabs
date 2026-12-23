@@ -25,7 +25,7 @@ and the audit row says `emailAuthenticated: false`.
 A pipeline is email-sourced when any of these hold:
 - its installed template's catalog provider, or the provider stored on the pipeline, is SendGrid or Mailchimp;
 - its installed template is an email-capable channel: `intercom-conversation-started`, `hubspot-ticket-created`, `zapier-catch-hook`;
-- `config.webhookSource === "email"`.
+- `config.webhookSource` is `email` or `sendgrid`.
 
 Limit, stated plainly: the classification reads the pipeline's own config, which the
 tenant writes. A generic pipeline that relays mail without one of those markers is not
@@ -80,7 +80,7 @@ when, the whole original message came along and
 
 1. a DKIM signature (RFC 6376; rsa-sha256 or ed25519-sha256) of the From domain, or of a parent of it,
    holds, with the key read from DNS by us. From, To, Date, Message-ID and, if present, Cc and Subject
-   must be signed and occur once. `l=` and test keys (`t=y`) are refused. The relay's own "DKIM pass" is
+   must be signed and occur once, and be of ordinary length (To and Cc at most 8,000 characters). `l=` and test keys (`t=y`) are refused. The relay's own "DKIM pass" is
    never used;
 2. the signed To or Cc names the mailbox (a Bcc or a mail to a list address does not start anything);
 3. the signed Date is at most 72 hours old;
@@ -143,7 +143,8 @@ Each rule is taken from the provider's own page, read 2026-12-23:
 [Typeform](https://www.typeform.com/developers/webhooks/secure-your-webhooks/),
 [Calendly](https://developer.calendly.com/docs/webhooks/overview.md),
 [Mailchimp](https://mailchimp.com/developer/marketing/guides/sync-audience-data-webhooks/).
-Twilio and HubSpot v3 sign the URL: it must be `APP_URL` + the hook path as we show it. Not accepted:
+A HubSpot batch is cut down to the events of its URL. A Twilio status callback starts only the URL that names
+its status (`sms.delivered`), or one that names none. Twilio and HubSpot v3 sign the URL: it must be `APP_URL` + the hook path as we show it. Not accepted:
 Twilio's newer SHA-256 form and the bearer token of a Jira OAuth app webhook. Slack's `url_verification` is
 answered once its signature holds.
 
@@ -205,12 +206,12 @@ Limits, stated plainly:
   purpose: from outside, this case looks the same as a run that did start. To run such a delivery
   anyway, first check that no run of it exists, then delete its `wh:native:<company id>:...` key.
 - A run whose insert was committed although the reply was lost is marked FAILED before the delivery
-  is offered again (OTO-09 c). The run id is made from the delivery's own identity (OTO-09 w), so the next
-  copy finds an insert that arrived late or could not be closed and takes that run over; if the closing
-  update finds no row, a closed row takes the place and a late insert fails on it. With our own scheme a
-  delivery has no such identity: the closing update is repeated after 5, 30 and 120 seconds. What
-  remains: neither the insert nor any of these updates gets an answer and the process ends; then the
-  sweeper may start that one run once, although the sender was told it did not start.
+  is offered again (OTO-09 c). If the closing update finds no row, a closed row takes the place and a late
+  insert fails on it; if it gets no answer, it is repeated after 5, 30 and 120 seconds (OTO-09 w). The run id
+  is made from the delivery's own identity, so a further copy finds the run whatever was lost: still
+  PENDING, the copy gets 503 and touches nothing; closed as failed to start, it makes a new one; started,
+  nothing. What remains: neither the insert nor any of these updates gets an answer and the process ends;
+  then the sweeper may start that one run once, with its quota unit given back.
 - The replay bound for GitHub and Shopify depends on Redis keeping the marker; a flushed Redis
   reopens at most the 72-hour window.
 - Whether SendGrid signs a retry with a fresh time is not verified; if it does not, retries after

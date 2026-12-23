@@ -350,8 +350,23 @@ export function namesEvent(provider: SignatureProvider, event: string, headers: 
     case "calendly": return same(asRecord(body)?.event);
     case "mailchimp": return same(asRecord(body)?.type);
     // An inbound message names no event; the hook URL, which does, is part of what Twilio signs.
-    case "twilio": return /^[A-Z]{2}[a-f0-9]{32}$/i.test(String(asRecord(body)?.MessageSid));
+    // A status callback does say its status: it must be the one the URL names, if that names one.
+    case "twilio": {
+      const b = asRecord(body);
+      const named = canonicalEvent(event).split(/[._]/).at(-1)!;
+      return /^[A-Z]{2}[a-f0-9]{32}$/i.test(String(b?.MessageSid))
+        && (!TWILIO_STATUSES.has(named) || named === (b?.MessageStatus ?? "received"));
+    }
   }
+}
+
+const TWILIO_STATUSES: ReadonlySet<string> = new Set([
+  "accepted", "scheduled", "queued", "sending", "sent", "delivered", "undelivered", "failed", "read", "canceled", "receiving", "received",
+]);
+
+/** HubSpot sends the events of all its subscriptions to one URL, in one batch: only those of this URL go on. */
+export function onlyNamed(provider: SignatureProvider, event: string, headers: IncomingHttpHeaders, body: unknown): unknown {
+  return provider === "hubspot" && Array.isArray(body) ? body.filter((e) => namesEvent(provider, event, headers, [e])) : body;
 }
 
 const isoMs = (v: unknown): number | undefined => {
@@ -411,7 +426,7 @@ function ownIdentity(provider: SignatureProvider, event: string, body: unknown):
   switch (provider) {
     case "stripe": return typeof b?.id === "string" && b.id.startsWith("evt_") ? `id:${b.id}` : undefined;
     case "slack": return id(b?.event_id);
-    case "twilio": return id(b?.MessageSid, canonicalEvent(event));
+    case "twilio": return id(b?.MessageSid, canonicalEvent(event), b?.MessageStatus ?? null);
     case "intercom": return id(b?.id);
     case "typeform": return id(b?.event_id);
     case "calendly": return id(asRecord(b?.payload)?.uri, canonicalEvent(event));

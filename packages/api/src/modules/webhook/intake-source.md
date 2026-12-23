@@ -106,12 +106,14 @@ for this pipeline, or for everyone the source verifies if the admin allowed `*`.
 starts (`intake_sender_not_allowed`). So allow senders before turning it on.
 
 - Sender forms: GitHub the numeric account id, Jira the account id, Slack `T...:U...` (workspace and user),
-  Twilio the number (`+...`, `whatsapp:+...`), Intercom the id of the contact or admin. HubSpot names no
+  Twilio the number (`+...`, `whatsapp:+...`), Intercom the id of the contact or admin who wrote (of the newest part, or of the opener when it is created). HubSpot names no
   person in its events: only `*`.
 - `GET|POST /api/v1/webhooks/pipelines/:pipelineId/senders`, `POST .../senders/:grantId/revoke`
   (`integration:credentials-manage` and company membership; at most 500 live ones per pipeline).
 - The table keeps a keyed hash for the lookup and a sealed value for the list; a revoke destroys the
   sealed value. The audit rows name the grant, not the person.
+- The source must be proven by its grant or its provider's signature. A delivery signed with the company
+  secret is refused (`intake_source_unverified`), also while `SOURCE_INTAKE_AUTH` is off.
 - A grant-signed relay is trusted for the person it names in the body, as for the rest of the body.
 
 ## Undeclared sources (with the flag ON)

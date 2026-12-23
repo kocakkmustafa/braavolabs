@@ -156,7 +156,7 @@ export async function inventory(client: PrismaClient, sinceDays: number, now = n
     }
   }
 
-  // ENT-07 w: grants kept in webhook_credentials show their real state (no value is opened).
+  // ENT-07 w: grants kept in webhook_credentials show their real state. Values are opened to see whether they can be, never printed.
   const reports: CompanyReport[] = [];
   const unreadableCredentials: string[] = [];
   for (const c of companies) {
@@ -164,7 +164,7 @@ export async function inventory(client: PrismaClient, sinceDays: number, now = n
       await tx.$executeRaw`SELECT set_config('app.tenant_id', ${where.tenantId}, true)`;
       return tx.webhookCredential.findMany({ where });
     }));
-    if (view.missing) unreadableCredentials.push(c.id);
+    if (view.missing || view.unopened()) unreadableCredentials.push(c.id);
     reports.push(reportCompany(view.company, pipelinesByCompany.get(c.id) ?? [], events.get(c.id) ?? {}));
   }
   const orphanPipelines = [...pipelinesByCompany.keys()].filter((id) => !companies.some((c) => c.id === id)).length;
@@ -195,7 +195,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
     const head =
       `connection ${name} · companies scanned ${result.companiesScanned}` +
       (result.orphanPipelineCompanies ? ` · WARNING ${result.orphanPipelineCompanies} company ids of WEBHOOK pipelines not visible (row-level security? use the owner role)` : "") +
-      (result.unreadableCredentials.length ? ` · WARNING stored credentials not found, shown as not granted: ${result.unreadableCredentials.join(", ")}` : "") +
+      (result.unreadableCredentials.length ? ` · WARNING stored credentials missing or not readable with this ENCRYPTION_KEY, shown as not granted: ${result.unreadableCredentials.join(", ")}` : "") +
       "\n";
     return head + renderText(result.reports, result.summary, args.sinceDays);
   } finally {

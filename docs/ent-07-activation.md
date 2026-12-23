@@ -148,8 +148,8 @@ which source each company must grant.
    `X-Webhook-Source: <source>`; the same provider's other events (GitHub push, pull_request,
    deployment_status) stay on the company secret **without** the header, otherwise the generic
    pipelines stop (`source_grant_not_for_pipeline`). The Braavo HMAC scheme stays the same;
-   of the provider-native signatures only GitHub's is accepted, and only while
-   `TRIGGER_ORIGIN_GATE` is on (gap 3); the other sources need a relay either way.
+   the providers' own signatures (list in `trigger-origin.md`) are accepted only while
+   `TRIGGER_ORIGIN_GATE` is on; any other sender needs a relay.
    Ask every sender to confirm it does not send an `X-Webhook-Source` header today (the
    inventory cannot see headers; an unknown value would be refused once on).
    Readback while still off: a switched sender's deliveries write `webhook.<event>` activity rows
@@ -223,12 +223,12 @@ Choose by cause:
 1. Set the chosen flag(s) to `false` in `/opt/braavolabs/app/.env`; recreate only the API as
    above; `printenv` confirms.
 2. What reverts at once (ENT-07 off): `X-Webhook-Source` is ignored again; every delivery is
-   verified with the company `webhookSecret`; intake pipelines start on it again; the grant routes
-   answer 404; template install goes back to its earlier write path.
+   verified with the company `webhookSecret`; intake pipelines start on it again. The grant routes and
+   the one-transaction template install do not depend on the flag.
 3. **Senders that switched to a grant keep working** (ENT-07 b): with the flag off a delivery
    that names its source and is signed with its active grant is still accepted and still starts
-   only that source's intake pipelines. **Exception:** a sender that uses GitHub's own
-   `X-Hub-Signature-256` is accepted only while `TRIGGER_ORIGIN_GATE` is on; turning the gate off
+   only that source's intake pipelines. **Exception:** a sender that uses its provider's own
+   signature (GitHub, Slack, Jira, Stripe...) is accepted only while `TRIGGER_ORIGIN_GATE` is on; turning the gate off
    refuses all its deliveries (401) until it goes through a relay again. The company `webhookSecret` regains its earlier reach
    (it starts intake pipelines again). Keep it stable anyway (fact 4): a sender that never
    switched relies on it.

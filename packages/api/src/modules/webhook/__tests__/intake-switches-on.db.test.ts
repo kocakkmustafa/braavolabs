@@ -331,6 +331,33 @@ d("webhook intake with every switch on", () => {
     expect(JSON.stringify(await owner.activityLog.findMany({ where: { tenantId: a.tenantId, action: { startsWith: "webhook.sender" } } }))).not.toContain('"42"');
   });
 
+  it("the consent counts only on a proven source, and of the person who acted", async () => {
+    delete process.env.SOURCE_INTAKE_AUTH;
+    const slack = await hookPipeline({ webhookSource: "slack", webhookEvents: ["message"] });
+    await allow(slack, "slack", "T0000001:U0000001");
+    const said = { type: "event_callback", team_id: "T0000001", event: { type: "message", user: "U0000001" } };
+    expect((await relay("message", said, companySecret)).body.triggeredRuns).toEqual([]);
+    const { body: { secret } } = await api("POST", "/intake-sources/slack", {});
+    expect((await relay("message", said, secret, "slack")).body.triggeredRuns).toHaveLength(1);
+
+    const intercom = await hookPipeline({ webhookSource: "intercom", webhookEvents: ["conversation.user.replied"] });
+    await allow(intercom, "intercom", "contact-a");
+    const { body: { secret: other } } = await api("POST", "/intake-sources/intercom", {});
+    const reply = (id: string) => ({ topic: "conversation.user.replied", data: { item: { source: { author: { id: "contact-a" } }, conversation_parts: { conversation_parts: [{ author: { id } }] } } } });
+    expect((await relay("conversation.user.replied", reply("contact-b"), other, "intercom")).body.triggeredRuns).toEqual([]);
+    expect((await relay("conversation.user.replied", reply("contact-a"), other, "intercom")).body.triggeredRuns).toHaveLength(1);
+    expect(await reasons()).toEqual(expect.arrayContaining(["intake_source_unverified", "intake_sender_not_allowed"]));
+  });
+
+  it("the limit of senders holds for two grants at once", async () => {
+    const pipe = await hookPipeline({ webhookSource: "github", webhookEvents: ["issues"] });
+    await owner.webhookSenderGrant.createMany({ data: Array.from({ length: 499 }, (_, i) => ({
+      tenantId: a.tenantId, pipelineId: pipe, senderHash: crypto.createHash("sha256").update(`${pipe}${i}`).digest("hex"), senderSealed: "v4:synthetic", grantedBy: h.auth.userId,
+    })) });
+    const both = await Promise.all([allow(pipe, "github", "1"), allow(pipe, "github", "2")]);
+    expect(both.map((r) => r.status).sort()).toEqual([201, 409]);
+  });
+
   it("another tenant's pipeline can neither be read nor given a sender", async () => {
     const pipe = await hookPipeline({ webhookSource: "github", webhookEvents: ["issues"] });
     const mine = { ...h.auth };
@@ -363,18 +390,36 @@ d("webhook intake with every switch on", () => {
   });
   const quota = async () => Number((await owner.usageMeter.findFirst({ where: { tenantId: a.tenantId, metric: "runs" } }))?.value ?? 0);
 
-  it("insert and closing update both without a reply: the retry takes over the same run", async () => {
+  it("insert and closing update both without a reply: copies wait for that run's outcome, one unit is used", async () => {
     const pipe = await hookPipeline({ webhookEvents: ["push"] });
     const body = push();
     h.faults.push("insert_reply", "close_reply");
     expect((await github("push", body)).status).toBe(503);
     const [left] = await runsOf(pipe);
     expect(left.status).toBe("PENDING");
-    const retry = await github("push", body);
-    expect(retry.body.triggeredRuns).toEqual([left.id]);
-    expect(h.enqueueRun.mock.calls).toEqual([[left.id, { jobId: `run-${left.id}` }]]);
-    expect(await runsOf(pipe)).toHaveLength(1);
+    expect((await github("push", body)).status).toBe(503);
+    expect(h.enqueueRun).not.toHaveBeenCalled();
+    expect(await quota()).toBe(0);
+    // What the repeated closing update does; then the next copy starts it.
+    await owner.run.update({ where: { id: left.id }, data: { status: "FAILED", error: "enqueue_failed" } });
+    expect((await github("push", body)).body.triggeredRuns).toHaveLength(1);
+    expect((await runsOf(pipe)).map((r) => r.status)).toEqual(["FAILED", "PENDING"]);
     expect(await quota()).toBe(1);
+  });
+
+  it("two copies at once without a marker: one run, one unit, and a failed start is not reported as done", async () => {
+    const pipe = await hookPipeline({ webhookEvents: ["push"] });
+    const body = push();
+    let second: { status: number } | undefined;
+    // The second copy comes between the first one's insert and its enqueue, which then fails.
+    h.enqueueRun.mockImplementationOnce(async () => { await forgetMarkers(); second = await github("push", body); throw new Error("queue down"); });
+    expect((await github("push", body)).status).toBe(503);
+    expect(second?.status).toBe(503);
+    expect(await quota()).toBe(0);
+    await forgetMarkers();
+    expect((await github("push", body)).body.triggeredRuns).toHaveLength(1);
+    expect(await quota()).toBe(1);
+    expect((await runsOf(pipe)).map((r) => r.status)).toEqual(["FAILED", "PENDING"]);
   });
 
   it.each(["github", "own scheme"])("an insert that arrives after the closing update finds its place taken (%s)", async (scheme) => {
@@ -509,6 +554,33 @@ d("webhook intake with every switch on", () => {
     expect((await post(event, later.body, later.headers)).status).toBe(401);
   });
 
+  it("a mixed HubSpot batch is cut to the events of its URL; a Twilio status starts only its own URL, a SendGrid label nothing", async () => {
+    const value = made();
+    for (const p of ["hubspot", "twilio"]) await api("POST", `/provider-signatures/${p}`, { credential: value });
+    const deals = await hookPipeline(PROVIDERS.hubspot.config);
+    const at = String(Date.now());
+    const batch = JSON.stringify(["deal.propertyChange", "ticket.creation"].map((subscriptionType, i) => ({ eventId: i, subscriptionType, occurredAt: Date.now() })));
+    const url = (event: string) => `${appUrl}/hooks/${slug}/${event}`;
+    await post("deal.propertychange", batch, { ...json, "x-hubspot-request-timestamp": at, "x-hubspot-signature-v3": mac("sha256", value, `POST${url("deal.propertychange")}${batch}${at}`).digest("base64") });
+    const [run] = await runsOf(deals);
+    expect((run.input as any).payload.map((e: any) => e.subscriptionType)).toEqual(["deal.propertyChange"]);
+
+    const texts = await hookPipeline({ webhookSource: "twilio", webhookEvents: ["sms.delivered"] });
+    await allow(texts, "twilio");
+    const sid = `SM${made()}`;
+    const status = (MessageStatus: string) => {
+      const fields: Record<string, string> = { From: "+15550000001", MessageSid: sid, MessageStatus };
+      const data = url("sms.delivered") + Object.keys(fields).sort().map((k) => k + fields[k]).join("");
+      return post("sms.delivered", new URLSearchParams(fields).toString(), { ...form, "x-twilio-signature": mac("sha1", value, data).digest("base64") });
+    };
+    expect((await status("sent")).body).toMatchObject({ ignored: "event_mismatch" });
+    expect((await status("delivered")).body.triggeredRuns).toHaveLength(1);
+
+    await hookPipeline({ webhookSource: "sendgrid", webhookEvents: ["delivered"] });
+    expect((await relay("delivered", { id: 1 }, companySecret)).body.triggeredRuns).toEqual([]);
+    expect((await reasons()).at(-1)).toBe("email_origin_unverified");
+  });
+
   it("Jira's published example: this phrase over this text gives this signature", async () => {
     const { readNativeSignature, verifyNativeSignature } = await import("../provider-signature");
     const mac = "a4771c39fbe90f317c7824e83ddef3caae9cb3d976c214ace1f2937e133263c9";
@@ -577,8 +649,9 @@ d("webhook intake with every switch on", () => {
     const [run] = await runsOf(pipe);
     expect((run.input as any).payload.email).toMatchObject({ from: "ada@sender.test", signedBy: "sender.test", subject: "Please  look" });
     expect(JSON.stringify(run.input)).not.toMatch(/relay/i);
-    // The same mail in a new delivery: while the run waits it is the same run, afterwards nothing.
-    expect((await sendMail(raw)).body.triggeredRuns).toEqual([run.id]);
+    // The same mail in a new delivery: while the run waits nothing is touched, afterwards nothing starts.
+    expect((await sendMail(raw)).status).toBe(503);
+    expect(h.enqueueRun).toHaveBeenCalledTimes(1);
     await owner.run.update({ where: { id: run.id }, data: { status: "COMPLETED" } });
     expect((await sendMail(raw)).body.triggeredRuns).toEqual([]);
     expect(await runsOf(pipe)).toHaveLength(1);
@@ -609,6 +682,10 @@ d("webhook intake with every switch on", () => {
     ];
     for (const [raw] of cases) expect((await sendMail(raw)).body.triggeredRuns).toEqual([]);
     expect(await reasons()).toEqual(cases.map(([, reason]) => reason));
+    // A grant of another source never reaches a mail pipeline, whatever it carries.
+    const { body: { secret } } = await api("POST", "/intake-sources/slack", {});
+    expect((await relay("email.received", { rawEmail: Buffer.from(mail()).toString("base64") }, secret, "slack")).body.triggeredRuns).toEqual([]);
+    expect((await reasons()).at(-1)).toBe("source_grant_not_for_pipeline");
     expect((await relay("email.received", { from: "ada@sender.test", dkim: "pass" }, companySecret)).body.triggeredRuns).toEqual([]);
     expect((await reasons()).at(-1)).toBe("email_message_missing");
     expect(await runsOf(pipe)).toHaveLength(0);
