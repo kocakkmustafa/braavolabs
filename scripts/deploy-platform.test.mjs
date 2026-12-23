@@ -1291,11 +1291,11 @@ test("on the server the root account's home is /root, the owner is root, and onl
 test("a dollar sign in the root account's home is only a doubled one or a braced name", () =>
   withHarness((h) => {
     const verify = (value) => {
-      const path = rootOverride(h, undefined, signingBody(value));
+      const path = rootOverride(h, undefined, "# made for $5\n" + signingBody(value));
       return runHealth(h, {}, `app_root="${h.appRoot}"; verify_api_overrides "${path}" && printf ok`);
     };
-    for (const value of ["a$$b", "${OTHER_NAME}", "${OTHER_NAME:-}", "|\n        a$$b", "x\n# costs $5"]) assert.equal(verify(value).stdout, "ok", value);
-    for (const value of ["a$PART-x", "a$", "a$$$PART", "a${part}", "${NAME:?text}", "${A:-$B}", "|\n        a$PART", "|\n        # a$PART"]) {
+    for (const value of ["a$$b", "${OTHER_NAME}", "${OTHER_NAME:-}", "|\n        a$$b", '"a\\nb"']) assert.equal(verify(value).stdout, "ok", value);
+    for (const value of ["a$PART-x", "a$", "a$$$PART", "a${part}", "${NAME:?text}", "${A:-$B}", "|\n        a$PART", "|\n        # a$PART", "|\n       # a$PART", '"a\n      # b$PART\n      OTHER: c"', '"a\\x24PART"', '"a\\u0024PART"']) {
       const result = verify(value);
       assert.deepEqual([result.stdout, result.stderr.trim()], ["", "deploy-platform: host override refused check=dollar"], value);
     }

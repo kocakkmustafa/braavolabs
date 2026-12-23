@@ -189,7 +189,7 @@ sudo docker inspect -f '{{ index .Config.Labels "com.docker.compose.project.conf
 - The deploy script does all this itself: it reads the label, accepts such a file only when it
   and every folder up to `/root` belong to root with no right for group or others, and passes it
   to every compose call, also on its own way back. A refusal prints
-  `host override refused check=<word>` and ends in exit 66 before anything is changed. `shape`
+  `host override refused check=<word>` and ends in exit 66 before any migration or container change. `shape`
   means the file is not in the one form the script reads (`override_shape_ok`); `dollar` means a
   bare `$`, which compose would answer with a warning that names a piece of the value.
 
