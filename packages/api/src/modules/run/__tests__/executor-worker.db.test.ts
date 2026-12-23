@@ -326,7 +326,8 @@ describe.skipIf(!hasTestDb)("executor worker integration", { timeout: 30_000 }, 
     beforeEach(() => vi.stubEnv("GOVERNANCE_SCOPE_STOP", "true"));
     afterEach(async () => {
       vi.stubEnv("GOVERNANCE_SCOPE_STOP", "false");
-      await db.activityLog.deleteMany({ where: { tenantId: seed.tenantId, action: "governance.global_stop" } });
+      await db.activityLog.deleteMany({ where: { tenantId: seed.tenantId,
+        action: { in: ["governance.global_stop", "governance.global_resume"] } } });
     });
 
     it("engaged while a step waits for its computer: no offer, no claim, and the step ends with the reason", async () => {
@@ -370,16 +371,25 @@ describe.skipIf(!hasTestDb)("executor worker integration", { timeout: 30_000 }, 
     });
 
     it("another company's stop, a released one and the switch off change nothing", async () => {
+      const completes = async (resultHash: string) => {
+        const runId = await newRun();
+        const running = step(runId, {});
+        const { assignmentId } = await claim(runId);
+        const work = await until(() => x.readAssignedWork(actor, assignmentId, me.computerId));
+        await settle(work, "succeeded", resultHash);
+        expect(await running).toMatchObject({ status: "COMPLETED" });
+        expect(await refusals(runId)).toBe(0);
+      };
       await db.activityLog.create({ data: { tenantId: seed.tenantId, actor: userId, action: "governance.global_stop",
         resource: "company", resourceId: randomUUID(), details: {} } });
-      const runId = await newRun();
-      const running = step(runId, {});
-      const { assignmentId } = await claim(runId);
+      const { id } = await stop();
+      await db.activityLog.create({ data: { tenantId: seed.tenantId, actor: userId, action: "governance.global_resume",
+        resource: "company", resourceId: seed.companyId, details: { releases: [id] } } });
+      await completes("4".repeat(64));
+      // Off before the step begins: a check that began with the switch on may still see a stop written while it reads.
       vi.stubEnv("GOVERNANCE_SCOPE_STOP", "false");
       await stop();
-      const work = await until(() => x.readAssignedWork(actor, assignmentId, me.computerId));
-      await settle(work, "succeeded", "4".repeat(64));
-      expect(await running).toMatchObject({ status: "COMPLETED" });
+      await completes("5".repeat(64));
     });
   });
 });
