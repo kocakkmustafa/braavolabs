@@ -160,6 +160,26 @@ describe.skipIf(!hasTestDb)("KOD-04 budget ledger", () => {
     // The run is deleted, its money is not: nothing says whose it was, so it counts everywhere.
     await log(randomUUID(), "tool.spend", { estimatedMicros: 100_000 });
     expect(await lines(idle.id)).toMatchObject({ company: { spentUsd: "1.850000" }, tenant: { spentUsd: "1.850000" }, agent: { spentUsd: "0.100000" } });
+
+    // A hold of the month still names the company of a deleted run: its records count there and not in another one.
+    const gone = await seedRun(db, t, "RUNNING");
+    const claimAt = new Date();
+    const step = await db.runStep.create({ data: { runId: gone, agentId: worker.id, stepIndex: 0, name: "s", reasoning: "r", status: "RUNNING", startedAt: claimAt } });
+    const held = await db.spendHold.create({ data: { tenantId: t.tenantId, callId: randomUUID(), binding: "b", companyId: t.companyId, projectId: t.pipelineId,
+      agentId: worker.id, runId: gone, stepId: step.id, claimAt, model: "m", keySource: "tenant", payer: "tenant", maximum: M, state: "open" } });
+    await db.run.delete({ where: { id: gone } });
+    await log(gone, "model.cost.unknown", { inputTokens: 1, outputTokens: 1 });
+    await log(gone, "tool.spend", { estimatedMicros: 50_000 });
+    const second = await db.company.create({ data: { tenantId: t.tenantId, name: "second", slug: `kod04-${randomUUID()}` } });
+    const reader = await db.agent.create({ data: { companyId: second.id, name: "reader", role: "reader", systemPrompt: "" } });
+    await db.companyMember.create({ data: { tenantId: t.tenantId, userId: boss, companyId: second.id, role: "MEMBER" } });
+    const counted = async () => {
+      expect(await lines(idle.id)).toMatchObject({ company: { unpricedRuns: 4 }, agent: { unpricedRuns: 1 } });
+      expect(await lines(reader.id)).toMatchObject({ company: { spentUsd: "0.100000", unpricedRuns: 0 }, tenant: { unpricedRuns: 4 }, agent: { spentUsd: "0.100000", unpricedRuns: 0 } });
+    };
+    await counted();
+    await db.spendHold.update({ where: { tenantId_callId: { tenantId: t.tenantId, callId: held.callId } }, data: { state: "settled", actual: M / 10n, closedAt: new Date() } });
+    await counted();
   });
 
   it("names a stored limit it cannot trust instead of showing none", async () => {

@@ -128,9 +128,15 @@ async function recordedRuns(tx: Prisma.TransactionClient, tenantId: string, star
       select: { id: true, pipelineId: true, pipeline: { select: { companyId: true } }, steps: { distinct: ["agentId"], select: { agentId: true } } } }))
       alive.set(r.id, runEntry(r.pipeline.companyId, r.pipelineId, { agents: new Set(r.steps.map(s => s.agentId ?? "")) }));
   }
+  // Deleting a run deletes no money. A hold of the month names its company; which agents took part is not known any more.
+  for (const part of chunks(ids.filter(id => !alive.has(id)))) {
+    for (const h of await tx.spendHold.findMany({ distinct: ["runId"], select: { runId: true, companyId: true, projectId: true },
+      where: { tenantId, runId: { in: part }, OR: [{ state: "open" }, { state: "settled", closedAt: { gte: start } }] } }))
+      alive.set(h.runId, runEntry(h.companyId, h.projectId, { agents: new Set([""]) }));
+  }
   const found: RunLedger[] = [];
   for (const id of ids) {
-    // Deleting a run deletes no money: its paid tools count for every company and agent, because nothing names its own.
+    // Without one, its paid tools count for every company and agent. A call of unknown price alone is not seen, as in that check.
     const run = alive.get(id) ?? (paid.has(id) ? runEntry("", "", { orphan: true, agents: new Set([""]) }) : null);
     if (!run) continue;
     applyRecords(run, records.get(id) ?? [], { tenantId, runId: id });
