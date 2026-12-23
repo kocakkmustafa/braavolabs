@@ -1,4 +1,5 @@
 import { currentSchedulePolicy, lockSchedule, recordFailurePause } from "./schedule-policy";
+import { noteJobPlan, withJobPlan } from "../../lib/member-key-scope";
 import { closeLapsedAnchors, executionAnchorPrefix, nonExecutableRun, proposalPrefix } from "../run/anchor-run";
 import { closeLapsedProposals } from "../run/proposal-end";
 import { DelayedError, type Job } from "bullmq";
@@ -20,7 +21,7 @@ import { isWorkerEnabled, resolveRunWorkerConcurrency, resolveWorkerDrainTimeout
 import { executeStep, checkGovernance, planResume, type StepDef, type StepExecutionResult } from "./executor";
 import { pausedStepsCostSeed } from "./approval-resume";
 import { pinMilestonePlan } from "./milestone-evidence";
-import { checkScopeLatchForPipeline } from "../governance/scope-stop";
+import { checkScopeLatchForPipeline, STOPPABLE, stopGateEnabled } from "../governance/scope-stop";
 import { netOfCounted, readRunCostSeed, startOfPassUsd } from "./step-cost";
 import { publishRunEvent } from "../../lib/runEvents";
 import { isJobStateDualWriteEnabled } from "../run/transition";
@@ -36,6 +37,7 @@ import { playbookRunRefusal } from "../templates/playbook";
 import { incrementMeter, checkQuota, claimQuota } from "../billing/metering";
 import { admitDigest, digestAdmission, type DigestAdmission, type DigestSkipReason } from "../digest/digest-limit";
 import { lockCompanyDigests } from "../digest/digest-lock";
+import { onlyOnComputer, targetRunRefused } from "../run/computer-task";
 import { admitDigestRun } from "../digest/digest-run-budget";
 import { notifyDigestSkipped } from "../digest/digest-skip-notice";
 import {
@@ -182,7 +184,7 @@ function processRunTracked(policy?: ScheduledFailurePolicy) {
   return async (job: Job<RunJobData>, token?: string): Promise<void> => {
     try {
       // MAL-11: dispatch under team model policy only as the run's own owner.
-      await withRunOwnerActor(job.data.runId, job.data.tenantId, () => processRun(job, token));
+      await withRunOwnerActor(job.data.runId, job.data.tenantId, () => withJobPlan(() => processRun(job, token)));
       if (policy && job.data.tenantId) {
         const tenantId = job.data.tenantId;
         // A terminal redelivery can repair a missed pause. Reconciliation
@@ -297,6 +299,23 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
     return;
   }
 
+  // KOD-02: a run started for one computer never starts work on the server: its pipeline was changed since the launch.
+  if (targetRunRefused(run)) {
+    const error = "This run was started for a computer, and its workflow is no longer a computer task. Nothing was run.";
+    const failed = await prisma.run.updateMany({
+      where: { id: runId, status: { in: ["PENDING", "RUNNING"] }, pipeline: { company: { tenantId } } },
+      data: { status: "FAILED", ...(run.state ? { state: "FAILED" as const } : {}), error, completedAt: new Date() },
+    });
+    if (failed.count) {
+      await prisma.activityLog.create({ data: { tenantId, actor: "system", action: "run.failed", resource: "run", resourceId: runId,
+        details: { reason: "computer_task_changed" } } });
+      await publishRunEvent(runId, { type: "RUN_FAILED", error, costUsd: Number(run.costUsd ?? 0) });
+    }
+    logger.warn({ runId }, "Pipeline runner: run for a computer refused");
+    return;
+  }
+
+  noteJobPlan(run.pipeline.steps); // EKP-03: a member's key pays only for the plan its owner accepted
   const dispatchManager = async () => {
     const { processHierarchicalRun } = await import("./hierarchical-runner");
     await processHierarchicalRun({
@@ -558,6 +577,9 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
     memoryKey: stepDef.writeMemoryKey,
   });
 
+  // ONY-05: a step can still be at work in a run that is already over (a hard stop); that run keeps its own end and its own reason.
+  const keepOwnEnd = () => (stopGateEnabled() ? { onlyIfStatus: [...STOPPABLE] } : undefined);
+
   let globalStepIndex = 0;
 
   for (const orderIndex of sortedOrders) {
@@ -627,7 +649,7 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
           error: governance.reason,
           costUsd: totalCost,
           completedAt: new Date(),
-        }))
+        }, keepOwnEnd()))
       ) {
         return;
       }
@@ -917,7 +939,7 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
       // stop messages tend to fit; full step output stays in run_steps.error.
       error: failed ? (failureReason ?? "Run failed for an unspecified reason.").slice(0, 500) : null,
       completedAt: new Date(),
-    }))
+    }, keepOwnEnd()))
   ) {
     // Run was paused/cancelled/moved from outside: no completion side effects.
     return;
@@ -1222,6 +1244,7 @@ export type TickSkipReason =
   | "overlap"
   | "admission_lost"
   | "scope_stop"
+  | "computer_task"
   | DigestSkipReason;
 
 /**
@@ -1357,6 +1380,7 @@ export async function processScheduledTick(
       trigger: true,
       schedule: true,
       companyId: true,
+      pipelineType: true, steps: true, // KOD-02: whether it is a task for a computer
       company: { select: { status: true, tenantId: true } },
     },
   });
@@ -1491,6 +1515,12 @@ export async function processScheduledTick(
   }
 
   const scope = { tenantId: pipeline.company.tenantId, companyId: pipeline.companyId, pipelineId };
+  // KOD-02 (COMPUTER_TARGET, default OFF): a person chooses the computer of such a task; a schedule has nobody to ask.
+  if (await onlyOnComputer(pipeline)) {
+    logger.info({ pipelineId, slotMs }, "Scheduled tick skipped — a computer task is started by a person");
+    await logTickSkip(scope.tenantId, pipelineId, "computer_task", { slotMs });
+    return;
+  }
   // ONY-05 b (GOVERNANCE_SCOPE_STOP, default OFF): under a global Stop or a lock on an agent this pipeline can reach,
   // no run is created: it would only be refused, burn quota and count toward the scheduled-failure pause.
   const stop = await checkScopeLatchForPipeline(pipelineId, scope.tenantId);

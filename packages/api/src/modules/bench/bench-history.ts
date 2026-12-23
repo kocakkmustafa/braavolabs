@@ -4,7 +4,9 @@
  * Only runs whose recorded profile (provider, model, role, effort — the same
  * unanimous per-task evidence the public leaderboard uses) AND recorded judge
  * match are comparable. Rows without that evidence (older runs, mixed tasks)
- * are never matched, so unknown dimensions are never guessed. Reads only
+ * are never matched, so unknown dimensions are never guessed. The rubric
+ * fingerprint (bench-rubric.ts) must be equal too; rows from before it was
+ * recorded (null) compare only with each other. Reads only
  * COMPLETED rows; FAILED/SKIPPED audit rows stay out.
  */
 import { prisma } from "../../lib/db";
@@ -22,6 +24,8 @@ export interface BenchHistoryRun {
   costUsd: unknown;
   durationMs: number;
   ranAt?: Date;
+  /** Fingerprint of the questions and scoring rules; null on older rows. */
+  rubricHash?: string | null;
 }
 
 export interface BenchHistoryComparison {
@@ -47,8 +51,8 @@ function consistent(run: Pick<BenchHistoryRun, "provider" | "model" | "scoresByT
   return tasks.every((t) => shape(t) === first) && (tasks[0] as any)?.provider === run.provider && (tasks[0] as any)?.model === run.model;
 }
 
-/** Comparison key: recorded profile plus recorded judge; null when either is unattributable. */
-export function comparableKey(run: Pick<BenchHistoryRun, "provider" | "model" | "scoresByTask">, maxScorePerTask: number): string | null {
+/** Comparison key: recorded profile, judge, task set and rubric; null when either is unattributable. */
+export function comparableKey(run: Pick<BenchHistoryRun, "provider" | "model" | "scoresByTask" | "rubricHash">, maxScorePerTask: number): string | null {
   const judge = recordedJudge(run.scoresByTask);
   if (!judge || !consistent(run)) return null;
   const profile = recordedProfile(run.scoresByTask, maxScorePerTask);
@@ -57,7 +61,7 @@ export function comparableKey(run: Pick<BenchHistoryRun, "provider" | "model" | 
   if ((first?.role ?? null) !== profile.role || (first?.reasoningEffort ?? null) !== profile.reasoningEffort) return null;
   // The task set is part of the key: a suite whose tasks changed is a different test.
   const taskIds = (run.scoresByTask as any[]).map((t) => String(t?.taskId)).sort();
-  return JSON.stringify([profileKey({ ...run, ...profile }), judge, taskIds]);
+  return JSON.stringify([profileKey({ ...run, ...profile }), judge, taskIds, run.rubricHash ?? null]);
 }
 
 /** Pure part: pick the latest earlier comparable run and compute deltas. */
@@ -90,7 +94,7 @@ export async function loadHistory(suiteId: string, provider: string, model: stri
     where: { suiteId, provider: provider as never, model, status: BENCH_RUN_STATUS.COMPLETED },
     orderBy: { ranAt: "desc" },
     take: BENCH_HISTORY_WINDOW,
-    select: { id: true, provider: true, model: true, scoresByTask: true, scoreNormalised: true, costUsd: true, durationMs: true, ranAt: true },
+    select: { id: true, provider: true, model: true, scoresByTask: true, scoreNormalised: true, costUsd: true, durationMs: true, ranAt: true, rubricHash: true },
   });
 }
 

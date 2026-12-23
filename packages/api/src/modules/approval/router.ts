@@ -1,4 +1,5 @@
 import { claimN8nPermit, controlReview, matchesN8n, reviewFor, spendControlApproval } from "../external/n8n-approval";
+import { recordRunConsent } from "../../services/run-consent";
 import { memberCompany } from "../../lib/company-scope";
 import { logger as taskLogger } from "../../lib/logger";
 import { auditHandler } from "./audit-export";
@@ -20,6 +21,7 @@ import { decideResume, isTerminal, toLegacyStatus, type JobState } from "../run/
 import { assertTransitioned, resumeToRunning, AlreadyRunningError, revertRunAfterEnqueueFailure } from "../run/resume";
 import { reopenClaimedHandoff } from "../run/handoff.service";
 import { refuseDuringSignedStep } from "../run/steering";
+import { notTheirComputer } from "../run/computer-task";
 import { z } from "zod";
 import { afterCursorWhere, decodeCursor, encodeCursor, LIST_ORDER, parseLimit } from "../run/list-cursor";
 import { toPublicCompany } from "../company/redact";
@@ -533,6 +535,8 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
         // The parallel approval that resumed the run also queues its job (after its own control was sent): a second n8n
         // control never adds another. If that queueing fails the run goes back to WAITING_APPROVAL for a manual /resume.
         if (review && toLegacyStatus(from) === "RUNNING") enqueue = false;
+        // A decision on a waiting run is not a restart; the log below marks the same case.
+        if (enqueue) await recordRunConsent(tx, { tenantId, runId: approval.runId }, req.auth!.userId, isActiveRun(from));
       } else if (approval.type === "SANDBOX_ESCAPE") {
         // BRA-P2-02c: a denied escape rejects the APPROVAL, not the run (never
         // cancelled/failed). The agent is told via SteeringMessage(INPUT); the run is
@@ -726,6 +730,8 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
         if (!handoffId || !suggestedProvider) {
           throw new Error("handoff approval is missing handoffId/suggestedProvider metadata");
         }
+        // KOD-02: a takeover would bring the run back to its owner's computer.
+        if (notTheirComputer(approval.run, req.auth!.userId)) throw new Error("only its owner can start a run for a computer again");
         const claimed = await claimHandoff({
           handoffId,
           provider: suggestedProvider as any,
@@ -746,6 +752,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
               await tx.activityLog.create({ data: { tenantId, actor: req.auth!.userId, action: "approval.takeover_started",
                 resource: "approval", resourceId: approval.id, details: { runId: approval.runId, restartedInactiveRun: true } } });
             }
+            await recordRunConsent(tx, { tenantId, runId: approval.runId }, req.auth!.userId);
             return resumed;
           })).from;
         } catch (e) {

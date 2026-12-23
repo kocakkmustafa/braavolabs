@@ -175,6 +175,19 @@ describe("approval decide — HANDOFF branch (B4b/B4d)", () => {
     expect(res.body).toMatchObject({ success: true, decision: "APPROVED", claimFailed: true });
   });
 
+  it("APPROVE by somebody else never brings a run back to its owner's computer; the owner's own does (KOD-02)", async () => {
+    const run = { ...handoffApproval().run, targetComputerId: "c-1", ownerUserId: "user-2" };
+    approvalFindUnique.mockResolvedValue(handoffApproval({ run }));
+    const { res } = await invoke(decideHandler, { params: { id: "ap-1" }, body: { decision: "APPROVED" } });
+    expect(claimHandoffMock).not.toHaveBeenCalled();
+    expect(enqueueRunMock).not.toHaveBeenCalled();
+    expect(res.body).toMatchObject({ claimFailed: true });
+
+    approvalFindUnique.mockResolvedValue(handoffApproval({ run: { ...run, ownerUserId: "user-1" } }));
+    await invoke(decideHandler, { params: { id: "ap-1" }, body: { decision: "APPROVED" } });
+    expect(enqueueRunMock).toHaveBeenCalledWith("run-1");
+  });
+
   it("REJECT → run stays FAILED (NOT CANCELLED), ledger CANCELLED (B4d)", async () => {
     approvalFindUnique.mockResolvedValue(handoffApproval());
     const { res, nextErr } = await invoke(decideHandler, { params: { id: "ap-1" }, body: { decision: "REJECTED" } });
