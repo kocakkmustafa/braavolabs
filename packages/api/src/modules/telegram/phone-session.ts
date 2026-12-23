@@ -14,14 +14,20 @@ export const PHONE_CHECK_MS = 7_000;
 // session live it stays unrevoked until the caller's transaction ends. Only its
 // expiry can still pass. No session lock here: it would add nothing to that.
 export async function livePhoneSession(transaction: AuthorityTransaction, actor: Scope): Promise<boolean> {
-  if (currentTenantId() !== actor.tenantId) return false;
+  return await phoneSessionLeft(transaction, actor) > 0;
+}
+
+/** Milliseconds until the live phone session expires; 0 when it is not live. */
+export async function phoneSessionLeft(transaction: AuthorityTransaction, actor: Scope): Promise<number> {
+  if (currentTenantId() !== actor.tenantId) return 0;
   return transaction(async tx => {
     const now = await grantClockIn(tx);
-    return Boolean(await tx.pairingSession.findFirst({
+    const session = await tx.pairingSession.findFirst({
       where: { id: actor.sessionId, tenantId: actor.tenantId, userId: actor.userId, side: "phone",
         revokedAt: null, authenticatedAt: { lte: now }, expiresAt: { gt: now } },
-      select: { id: true },
-    }));
+      select: { expiresAt: true },
+    });
+    return session ? session.expiresAt.getTime() - now.getTime() : 0;
   });
 }
 
@@ -47,9 +53,12 @@ export function startWithLivePhone(
 ): TelegramJobAuthority["start"] {
   return async (maker, body) => {
     const began = Date.now();
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<false>(done => { timer = setTimeout(done, PHONE_CHECK_MS, false); });
     const live = maker.userId === phone.userId && maker.tenantId === phone.tenantId &&
-      await Promise.all([livePhoneSession(transaction, phone), linkStands(transaction, maker)])
-        .then(ok => ok.every(Boolean), () => false);
+      await Promise.race([late, Promise.all([livePhoneSession(transaction, phone), linkStands(transaction, maker)])
+        .then(ok => ok.every(Boolean), () => false)]);
+    clearTimeout(timer);
     return live && Date.now() - began <= PHONE_CHECK_MS ? start(phone, body) : 403;
   };
 }

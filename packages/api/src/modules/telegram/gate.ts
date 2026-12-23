@@ -34,7 +34,7 @@ export type GateOutcome = "status_pending" | "status_none" | "approved" | "rejec
 // Production adapter: telegramGateStore (gate-store.ts). Never construct from an
 // update body. peek reads, without a lock, which approval the event names. take
 // atomically consumes one independently authenticated event for the official bot,
-// resolves the unique current account link, and locks both through commit.
+// resolves the unique current account link, and locks both through commit, the user row before them.
 // Relinking requires a fresh binding ID. Missing/ambiguous => null. current
 // re-reads the same link through tx (no cache, no other connection), READ
 // COMMITTED, and locks it (FOR SHARE or stronger) through commit, and finds the
@@ -44,7 +44,7 @@ export type GateOutcome = "status_pending" | "status_none" | "approved" | "rejec
 export interface TelegramAuthority {
   transaction: AuthorityTransaction;
   peek(tx: Tx, updateId: string): Promise<{ approvalId: string; operation: string; userId: string; sessionId: string | null } | null>;
-  take(tx: Tx, updateId: string): Promise<{
+  take(tx: Tx, updateId: string, userId: string): Promise<{
     event: z.infer<typeof eventSchema>;
     owner: z.infer<typeof ownerSchema>;
   } | null>;
@@ -81,7 +81,7 @@ export async function telegramGate(source: TelegramAuthority, updateId: string, 
       // The approval, company and user rows first, then the event and its link:
       // deleting an account goes the same way.
       const review = actor && await readPairedReview(tx, actor, seen.approvalId);
-      const record = await source.take(tx, updateId);
+      const record = await source.take(tx, updateId, seen.userId);
       if (!record) return null;
       const e = eventSchema.parse(record.event);
       const link = ownerSchema.parse(record.owner);

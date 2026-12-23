@@ -12,6 +12,12 @@
     "reason": "AJS-03 push delivery transaction (tenantTx) only. Hold the recipient's user, membership and preference rows FOR SHARE SKIP LOCKED through the bounded push. Bound tenant, company and user only."
   },
   {
+    "file": "packages/api/src/modules/telegram/links.ts",
+    "kind": "executeRaw",
+    "count": 1,
+    "reason": "AJS-10 redeemLinkCode in its tenant transaction. Transaction-level advisory lock per bot and account, so two codes spent at once leave one link. Bound value only."
+  },
+  {
     "file": "packages/api/src/modules/telegram/ownership.ts",
     "kind": "queryRaw",
     "count": 2,
@@ -20,8 +26,8 @@
   {
     "file": "packages/api/src/modules/telegram/gate-store.ts",
     "kind": "queryRaw",
-    "count": 2,
-    "reason": "ENT-05 take and current in the caller's tenant transaction. Lock the unconsumed event FOR UPDATE and its live link FOR SHARE through commit. Bound tenant, bot, update and link only."
+    "count": 3,
+    "reason": "ENT-05 take and current in the caller's tenant transaction. Lock the account's user row FOR SHARE, then the unconsumed event FOR UPDATE and its live link FOR SHARE through commit. Bound tenant, user, bot, update and link only."
   },
   {
     "file": "packages/api/src/modules/telegram/job-store.ts",

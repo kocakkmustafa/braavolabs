@@ -18,7 +18,7 @@ import { telegramGate } from "./gate";
 import { telegramGateStore } from "./gate-store";
 import { botIdSchema, telegramJobStore } from "./job-store";
 import { createTelegramJob, type TelegramJobAuthority } from "./jobs";
-import { CODE_SECONDS, issueLinkCode, readLink, unlink } from "./links";
+import { issueLinkCode, readLink, unlink } from "./links";
 import { startWithLivePhone } from "./phone-session";
 import { telegramWebhook, type ChatRoute } from "./webhook";
 
@@ -59,6 +59,8 @@ const startThroughJobs = (auth: AuthPayload): TelegramJobAuthority["start"] => a
   }
 };
 
+/** Something failed: no refusal, and nothing is said about what was done. */
+const tryAgain = (res: Response) => { res.status(503).json({ error: "Try again" }); };
 const notFound = (res: Response) => { res.status(404).json({ error: "Not found" }); };
 const decideSchema = z.looseObject({ updateId: z.string() });
 
@@ -79,16 +81,16 @@ export function telegramRouter(channel: TelegramChannel | null = telegramChannel
   r.get("/link", (req, res) => {
     const pairing = pairingAuthority();
     if (!pairing || !req.auth) { notFound(res); return; }
-    readLink(botId, pairing, req.auth).then(link => { res.json({ link, bot: botName ?? null }); }, () => notFound(res));
+    readLink(botId, pairing, req.auth).then(link => { res.json({ link, bot: botName ?? null }); }, () => tryAgain(res));
   });
   r.delete("/link", (req, res) => {
     if (!req.auth) { notFound(res); return; }
     const { tenantId, userId } = req.auth;
-    unlink(botId, tenantId, { userId }).then(ended => { res.json({ ended }); }, () => { res.status(503).json({ error: "Try again" }); });
+    unlink(botId, tenantId, { userId }).then(ended => { res.json({ ended }); }, () => tryAgain(res));
   });
 
   // The owner's access token plus the phone's pairing handle, bound to the live
-  // phone session. One generic 404 for every refusal.
+  // phone session. One generic 404 for every refusal, 503 for a failure.
   type Op = (req: Request, pairing: AuthorityTransaction, actor: Scope) => Promise<{ status: number; body: unknown } | null>;
   const phone = (path: string, op: Op) => r.post(path, (req, res) => {
     (async () => {
@@ -100,14 +102,17 @@ export function telegramRouter(channel: TelegramChannel | null = telegramChannel
       const actor = verified.get(req);
       if (!actor || actor.userId !== req.auth.userId || actor.tenantId !== req.auth.tenantId) return null;
       return op(req, pairing, actor);
-    })().then(out => { if (out) res.status(out.status).json(out.body); else notFound(res); }, () => notFound(res));
+    })().then(out => { if (out) res.status(out.status).json(out.body); else notFound(res); },
+      error => { if (error instanceof ZodError) notFound(res); else tryAgain(res); });
   });
 
-  phone("/link", async (_req, _pairing, actor) => {
-    const code = await issueLinkCode(botId, actor);
+  phone("/link", async (_req, pairing, actor) => {
+    const issued = await issueLinkCode(botId, pairing, actor);
+    if (!issued) return null;
     // The person's own fact, told only to their live phone session.
-    if (!code) return { status: 409, body: { error: "one_company_required" } };
-    return { status: 201, body: { code, expiresInSeconds: CODE_SECONDS,
+    if (issued === "company") return { status: 409, body: { error: "one_company_required" } };
+    const { code, seconds } = issued;
+    return { status: 201, body: { code, expiresInSeconds: seconds,
       url: botName ? `https://t.me/${botName}?start=${code}` : null } };
   });
   phone("/pending", async (_req, pairing, actor) => ({ status: 200, body: await pendingTelegram(botId, pairing, actor) }));

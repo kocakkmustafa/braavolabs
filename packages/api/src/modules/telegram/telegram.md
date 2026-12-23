@@ -9,8 +9,9 @@ A chat only asks. Every job is confirmed, and every approval signed, in the phon
 ## Linking a chat
 
 1. `POST /link` from the live phone session (login plus pairing handle) of a person who
-   alone owns exactly one company. Answer: a code, good once and for 5 minutes. A new
-   code replaces the old one. Redis keeps only its hash.
+   alone owns exactly one company. Answer: a code, good once, for 5 minutes and not longer than that phone session
+   (`expiresInSeconds`). A new
+   code replaces the old one. Redis keeps only its hash. When the store fails, the code is given back for Telegram's next delivery.
 2. The person sends `/start <code>` to the bot from a private chat. The link is bound to
    the bot, the chat, the tenant, the user and the phone session that asked for the code.
 3. The link lasts 30 days (`LINK_MS`). It ends earlier with `/unlink`, `DELETE /link`, a new
@@ -59,8 +60,8 @@ update stays consumed in every case; a decision that is rolled back gives it bac
 ## Locks and time limits
 
 Every transaction locks tenant, company, membership and user first and then link, update
-and consent. Deleting an account goes the same way. The company lock also makes a new
-`OWNER` row wait, because each way to add one locks the company first.
+and consent. Deleting an account and changing the members of a company go the same way. The
+company lock also makes a new `OWNER` row wait, because each way to add one locks the company.
 
 Each lock wait is limited to 5 seconds; a wait that ends there consumes nothing. The whole
 creation, lock waits included, has 20 seconds from the start of its transaction, and starts
@@ -84,7 +85,8 @@ Requests to these paths are kept out of Sentry (`lib/sentry.ts`), as for Slack.
 
 The channel also needs the pairing executor (`PAIRING_DATABASE_URL`, runtime role
 `aicos_app`). Without it no link can be proven, so the phone routes answer 404 and the
-webhook stores and answers nothing. `/status <id>` and `/decide` need
+webhook stores and answers nothing. A phone route answers 404 for every refusal and 503
+when something failed; after a 503 from `/confirm` the job may have started. `/status <id>` and `/decide` need
 `PAIRED_PHONE_DECISIONS` and, once this API version is deployed,
 `packages/db/scripts/telegram-gate-grants.sql`, run as owner after the other pairing grants.
 

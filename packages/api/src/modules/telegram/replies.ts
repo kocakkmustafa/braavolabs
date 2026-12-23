@@ -5,7 +5,7 @@ import { resolveNotificationLocale, type NotificationLocale } from "../../lib/no
 export type ReplyKey =
   | "linked" | "chatTaken" | "unlinked" | "help" | "oneCompany" | "tooMany" | "stale"
   | "jobReceived" | "jobStarted" | "jobNotStarted" | "jobUnclear"
-  | "statusPending" | "statusNone" | "decisionReceived";
+  | "statusPending" | "statusNone" | "statusUnclear" | "decisionReceived";
 
 const COPY: Record<NotificationLocale, Record<ReplyKey, string>> = {
   en: {
@@ -22,6 +22,7 @@ const COPY: Record<NotificationLocale, Record<ReplyKey, string>> = {
     jobUnclear: "It is not certain that your last job started. Check in the app before you send it again.",
     statusPending: "This approval is waiting for your decision on the phone.",
     statusNone: "There is no open approval with this number.",
+    statusUnclear: "This cannot be checked right now. Look in the app.",
     decisionReceived: "Nothing is decided yet. Open Braavolabs on your phone, check the request and sign your decision there.",
   },
   tr: {
@@ -38,6 +39,7 @@ const COPY: Record<NotificationLocale, Record<ReplyKey, string>> = {
     jobUnclear: "Son işinin başlayıp başlamadığı kesin değil. Yeniden göndermeden önce uygulamadan bak.",
     statusPending: "Bu onay telefonda kararını bekliyor.",
     statusNone: "Bu numarayla açık bir onay yok.",
+    statusUnclear: "Bu şu an kontrol edilemiyor. Uygulamadan bak.",
     decisionReceived: "Henüz karar verilmedi. Telefonunda Braavolabs'ı aç, isteği kontrol et ve kararını orada imzala.",
   },
   "es-419": {
@@ -54,6 +56,7 @@ const COPY: Record<NotificationLocale, Record<ReplyKey, string>> = {
     jobUnclear: "No es seguro que tu último trabajo haya empezado. Compruébalo en la app antes de enviarlo de nuevo.",
     statusPending: "Esta aprobación espera tu decisión en el teléfono.",
     statusNone: "No hay ninguna aprobación abierta con este número.",
+    statusUnclear: "No se puede comprobar en este momento. Míralo en la app.",
     decisionReceived: "Todavía no se decidió nada. Abre Braavolabs en tu teléfono, revisa la solicitud y firma tu decisión allí.",
   },
   "pt-BR": {
@@ -70,6 +73,7 @@ const COPY: Record<NotificationLocale, Record<ReplyKey, string>> = {
     jobUnclear: "Não é certo que seu último trabalho tenha começado. Confira no app antes de enviar de novo.",
     statusPending: "Esta aprovação espera sua decisão no celular.",
     statusNone: "Não há aprovação aberta com este número.",
+    statusUnclear: "Não é possível verificar agora. Veja no app.",
     decisionReceived: "Nada foi decidido ainda. Abra o Braavolabs no celular, confira a solicitação e assine sua decisão lá.",
   },
   de: {
@@ -86,6 +90,7 @@ const COPY: Record<NotificationLocale, Record<ReplyKey, string>> = {
     jobUnclear: "Es ist nicht sicher, ob dein letzter Auftrag gestartet ist. Sieh in der App nach, bevor du ihn erneut sendest.",
     statusPending: "Diese Freigabe wartet am Telefon auf deine Entscheidung.",
     statusNone: "Es gibt keine offene Freigabe mit dieser Nummer.",
+    statusUnclear: "Das lässt sich gerade nicht prüfen. Sieh in der App nach.",
     decisionReceived: "Noch ist nichts entschieden. Öffne Braavolabs auf deinem Telefon, prüfe die Anfrage und unterschreibe deine Entscheidung dort.",
   },
   fr: {
@@ -102,6 +107,7 @@ const COPY: Record<NotificationLocale, Record<ReplyKey, string>> = {
     jobUnclear: "Il n'est pas certain que votre dernière tâche ait démarré. Vérifiez dans l'application avant de la renvoyer.",
     statusPending: "Cette approbation attend votre décision sur le téléphone.",
     statusNone: "Aucune approbation ouverte ne porte ce numéro.",
+    statusUnclear: "Impossible de vérifier pour le moment. Regardez dans l'app.",
     decisionReceived: "Rien n'est encore décidé. Ouvrez Braavolabs sur votre téléphone, vérifiez la demande et signez votre décision.",
   },
   ja: {
@@ -118,6 +124,7 @@ const COPY: Record<NotificationLocale, Record<ReplyKey, string>> = {
     jobUnclear: "直近の作業が開始されたか確実ではありません。もう一度送る前にアプリで確認してください。",
     statusPending: "この承認はスマートフォンでの判断を待っています。",
     statusNone: "この番号の未処理の承認はありません。",
+    statusUnclear: "現在は確認できません。アプリで確認してください。",
     decisionReceived: "まだ何も決定されていません。スマートフォンでBraavolabsを開き、内容を確認して署名してください。",
   },
   ar: {
@@ -134,6 +141,7 @@ const COPY: Record<NotificationLocale, Record<ReplyKey, string>> = {
     jobUnclear: "ليس مؤكدًا أن آخر مهمة لك قد بدأت. تحقق في التطبيق قبل إرسالها من جديد.",
     statusPending: "هذه الموافقة تنتظر قرارك على الهاتف.",
     statusNone: "لا توجد موافقة مفتوحة بهذا الرقم.",
+    statusUnclear: "يتعذر التحقق من ذلك الآن. راجع التطبيق.",
     decisionReceived: "لم يُتخذ أي قرار بعد. افتح Braavolabs على هاتفك، وراجع الطلب ووقّع قرارك هناك.",
   },
   it: {
@@ -150,6 +158,7 @@ const COPY: Record<NotificationLocale, Record<ReplyKey, string>> = {
     jobUnclear: "Non è certo che il tuo ultimo lavoro sia partito. Controlla nell'app prima di inviarlo di nuovo.",
     statusPending: "Questa approvazione attende la tua decisione sul telefono.",
     statusNone: "Non c'è nessuna approvazione aperta con questo numero.",
+    statusUnclear: "Non è possibile verificarlo ora. Controlla nell'app.",
     decisionReceived: "Non è ancora stato deciso nulla. Apri Braavolabs sul telefono, controlla la richiesta e firma lì la tua decisione.",
   },
   ko: {
@@ -166,6 +175,7 @@ const COPY: Record<NotificationLocale, Record<ReplyKey, string>> = {
     jobUnclear: "최근 작업이 시작되었는지 확실하지 않습니다. 다시 보내기 전에 앱에서 확인하세요.",
     statusPending: "이 승인은 휴대폰에서 결정을 기다리고 있습니다.",
     statusNone: "이 번호의 열린 승인이 없습니다.",
+    statusUnclear: "지금은 확인할 수 없습니다. 앱에서 확인하세요.",
     decisionReceived: "아직 결정되지 않았습니다. 휴대폰에서 Braavolabs를 열어 요청을 확인하고 결정에 서명하세요.",
   },
   id: {
@@ -182,6 +192,7 @@ const COPY: Record<NotificationLocale, Record<ReplyKey, string>> = {
     jobUnclear: "Belum pasti pekerjaan terakhirmu sudah dimulai. Periksa di aplikasi sebelum mengirimnya lagi.",
     statusPending: "Persetujuan ini menunggu keputusanmu di ponsel.",
     statusNone: "Tidak ada persetujuan terbuka dengan nomor ini.",
+    statusUnclear: "Ini tidak dapat diperiksa sekarang. Lihat di aplikasi.",
     decisionReceived: "Belum ada keputusan. Buka Braavolabs di ponselmu, periksa permintaannya, dan tanda tangani keputusanmu di sana.",
   },
   pl: {
@@ -198,6 +209,7 @@ const COPY: Record<NotificationLocale, Record<ReplyKey, string>> = {
     jobUnclear: "Nie ma pewności, czy Twoje ostatnie zadanie się zaczęło. Sprawdź w aplikacji, zanim wyślesz je ponownie.",
     statusPending: "Ta zgoda czeka na Twoją decyzję w telefonie.",
     statusNone: "Nie ma otwartej zgody o tym numerze.",
+    statusUnclear: "Nie można tego teraz sprawdzić. Sprawdź w aplikacji.",
     decisionReceived: "Nic nie zostało jeszcze postanowione. Otwórz Braavolabs w telefonie, sprawdź prośbę i podpisz tam swoją decyzję.",
   },
   hi: {
@@ -214,6 +226,7 @@ const COPY: Record<NotificationLocale, Record<ReplyKey, string>> = {
     jobUnclear: "यह पक्का नहीं है कि आपका पिछला काम शुरू हुआ। दोबारा भेजने से पहले ऐप में देखें।",
     statusPending: "यह अनुमोदन फ़ोन पर आपके निर्णय का इंतज़ार कर रहा है।",
     statusNone: "इस संख्या का कोई खुला अनुमोदन नहीं है।",
+    statusUnclear: "अभी इसकी जाँच नहीं हो सकती। ऐप में देखें।",
     decisionReceived: "अभी कुछ तय नहीं हुआ है। अपने फ़ोन पर Braavolabs खोलें, अनुरोध देखें और वहीं अपने निर्णय पर हस्ताक्षर करें।",
   },
   "zh-Hans": {
@@ -230,6 +243,7 @@ const COPY: Record<NotificationLocale, Record<ReplyKey, string>> = {
     jobUnclear: "无法确定你的上一项任务是否已开始。重新发送前请先在应用中查看。",
     statusPending: "此审批正在等待你在手机上做出决定。",
     statusNone: "没有使用此编号的待处理审批。",
+    statusUnclear: "目前无法检查。请在应用中查看。",
     decisionReceived: "尚未做出任何决定。请打开手机上的 Braavolabs，查看请求并在那里签署你的决定。",
   },
 };

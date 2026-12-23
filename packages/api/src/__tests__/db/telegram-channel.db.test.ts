@@ -5,7 +5,7 @@
  * connection in the owner run. Synthetic Telegram updates. "/t" answers jobs/start itself; "/on" is the
  * production mount with its switch on, whose jobs really start and stop at the queue.
  */
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";
 import type { PrismaClient } from "@prisma/client";
@@ -170,7 +170,7 @@ d("Telegram intake and phone confirmation (real Postgres)", () => {
     ctx.runWithTenant(s.tenantId, () => confirmJob(BOT, pairing, actorOf(s), confirmation(s, updateId)));
   const unlinked = () => seed(1, false);
   const codeOf = async (s: Seeded, handle = s.handle) => (await call(s, "/link", {}, handle, "/on")).body.code as string;
-  const links = (s: Seeded) => db.telegramLink.findMany({ where: { tenantId: s.tenantId }, orderBy: { createdAt: "asc" } });
+  const links = (s: Seeded) => db.telegramLink.findMany({ where: { tenantId: s.tenantId }, orderBy: { expiresAt: "asc" } });
   const signOut = (s: Seeded) => ctx.runWithTenant(s.tenantId, () => auth.retirePairingSessions(s.userId));
   const consents = (s: Seeded) => db.telegramJobConsent.findMany({ where: { tenantId: s.tenantId } });
   const outcome = async (s: Seeded, updateId: string) => (await db.telegramUpdate.findUniqueOrThrow({
@@ -474,8 +474,10 @@ d("Telegram intake and phone confirmation (real Postgres)", () => {
       const s = await unlinked();
       await db.agent.create({ data: { companyId: s.companyId, name: "Reader", role: "reader", systemPrompt: "Read" } });
       const issued = await call(s, "/link", {}, s.handle, "/on");
-      expect(issued).toEqual({ status: 201, body: { code: expect.stringMatching(/^[\w-]{43}$/), expiresInSeconds: 300,
+      expect(issued).toEqual({ status: 201, body: { code: expect.stringMatching(/^[\w-]{43}$/), expiresInSeconds: expect.any(Number),
         url: `https://t.me/synthetic_bot?start=${issued.body.code}` } });
+      expect(issued.body.expiresInSeconds).toBeGreaterThan(280);
+      expect(issued.body.expiresInSeconds).toBeLessThanOrEqual(300);
       expect(await links(s)).toEqual([]);
       expect(await answer(update(s.chatId, `/start ${issued.body.code}`, { date: Math.floor(Date.now() / 1000),
         from: { id: s.chatId, is_bot: false, language_code: "tr" } }))).toBe(reply("linked", "tr"));
@@ -511,7 +513,7 @@ d("Telegram intake and phone confirmation (real Postgres)", () => {
       for (const secret of [TEXT, String(s.chatId), String(issued.body.code)]) expect(JSON.stringify(log)).not.toContain(secret);
     });
 
-    it("the real start refuses a plan that is not the current one, and a company without room", async () => {
+    it("the real start refuses a plan that is not the current one", async () => {
       const s = await seed();
       await say(s.chatId, `/job ${TEXT}`);
       const [job] = (await call(s, "/pending", {}, s.handle, "/on")).body.jobs as { updateId: string }[];
@@ -534,7 +536,7 @@ d("Telegram intake and phone confirmation (real Postgres)", () => {
       const { redis } = await import("../../lib/redis");
       const late = await codeOf(s);
       const [key] = await redis.keys(`telegram:link:${BOT}:${sha(late)}`);
-      expect(await redis.ttl(key)).toBeGreaterThan(290);
+      expect(await redis.ttl(key)).toBeGreaterThan(280);
       expect(await redis.get(key)).not.toContain(late);
       await redis.del(key);
       expect(await say(s.chatId, `/start ${late}`)).toBeNull();
@@ -542,6 +544,36 @@ d("Telegram intake and phone confirmation (real Postgres)", () => {
       await signOut(s);
       expect(await say(s.chatId, `/start ${gone}`)).toBeNull();
       expect((await links(s)).length).toBe(1);
+    });
+
+    it("a code lives no longer than its phone session, and is still good after a failed store", async () => {
+      const s = await unlinked();
+      const { redis } = await import("../../lib/redis");
+      const { issueLinkCode, redeemLinkCode } = await import("../../modules/telegram/links");
+      // The database allows no change of an expiry: a session that has 40 seconds left is written as such.
+      const sessionId = randomBytes(32).toString("hex");
+      await db.pairingSession.create({ data: { id: sessionId, tenantId: s.tenantId, userId: s.userId, side: "phone",
+        authenticatedAt: new Date(Date.now() - 260_000), expiresAt: new Date(Date.now() + 40_000) } });
+      const issued = await ctx.runWithTenant(s.tenantId, () => issueLinkCode(BOT, pairing, { ...actorOf(s), sessionId }));
+      if (!issued || issued === "company") throw new Error("no code");
+      expect(issued.seconds).toBeLessThanOrEqual(40);
+      const key = `telegram:link:${BOT}:${sha(issued.code)}`;
+      expect(await redis.ttl(key)).toBeLessThanOrEqual(40);
+      const down = async () => { throw new Error("pairing database unavailable"); };
+      await expect(redeemLinkCode(BOT, down, issued.code, String(s.chatId), new Date())).rejects.toThrow("unavailable");
+      expect(await links(s)).toEqual([]);
+      expect(await redis.ttl(key)).toBeLessThanOrEqual(40);
+      expect(await say(s.chatId, `/start ${issued.code}`)).toBe(reply("linked", "en"));
+      expect(await links(s)).toMatchObject([{ phoneSessionId: sessionId }]);
+    });
+
+    it("a status that cannot be checked is not told as no approval", async () => {
+      const s = await seed();
+      const text = `/status p16_${randomUUID()}`;
+      vi.stubEnv("PAIRED_PHONE_DECISIONS", "false");
+      expect(await say(s.chatId, text)).toBe(reply("statusUnclear", "en"));
+      vi.stubEnv("PAIRED_PHONE_DECISIONS", "true");
+      expect(await say(s.chatId, text)).toBe(reply("statusNone", "en"));
     });
 
     it("only a live phone session of the sole owner of one company gets a code", async () => {

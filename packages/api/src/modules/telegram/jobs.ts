@@ -28,7 +28,7 @@ const record = z.strictObject({
 type Tx = Prisma.TransactionClient;
 /** From the start of the transaction to the last moment a jobs/start answer still counts. */
 export const START_WAIT_MS = 20_000;
-/** With less left nothing starts: start first reads the phone session, which can take 2 s to connect and 5 s to answer. */
+/** With less left nothing starts: start first reads the phone session, which is given up after 7 s (PHONE_CHECK_MS). */
 export const MIN_START_MS = 10_000;
 type Request = { message: string; workspaceId: string; planHash: string; idempotencyKey: string };
 

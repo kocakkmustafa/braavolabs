@@ -155,7 +155,10 @@ async function linkedCommand(
   if (command.operation !== "STATUS") return "decisionReceived";
   // The first delivery was answered or its request failed; the event is good once.
   if (refused) return null;
-  return await telegramGate(telegramGateStore({ botId, transaction: pairing }), updateId) ? "statusPending" : "statusNone";
+  if (await telegramGate(telegramGateStore({ botId, transaction: pairing }), updateId)) return "statusPending";
+  // The gate answers null for a failure too. Only its stored outcome says that no approval waits.
+  const event = await tenantTx(tx => tx.telegramUpdate.findFirst({ where: { tenantId, botId, updateId }, select: { outcome: true } }));
+  return event?.outcome === "status_none" ? "statusNone" : "statusUnclear";
 }
 
 async function lastJob(botId: string, tenantId: string, linkId: string): Promise<ReplyKey> {
