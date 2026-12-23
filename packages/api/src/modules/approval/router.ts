@@ -14,6 +14,7 @@ import { enqueueRun } from "../pipeline/runner";
 import { runControlAction } from "../external/control";
 import { boundTarget, companyScope } from "../external/webhook";
 import { isExactActionApprovalEnabled } from "./exact-action";
+import { readPendingAdvice } from "./pending-advisory";
 import { transitionRun, isJobStateDualWriteEnabled, currentJobState, type RunTransitionClient, type TransitionOutcome } from "../run/transition";
 import { decideResume, isTerminal, toLegacyStatus, type JobState } from "../run/job-state";
 import { assertTransitioned, resumeToRunning, AlreadyRunningError, revertRunAfterEnqueueFailure } from "../run/resume";
@@ -47,6 +48,20 @@ approvalRouter.get("/:id/recipient", async (req, res) => {
   const scope = await pairedApproval(req, { side: "phone", approvalId: req.params.id }).catch(() => null);
   if (!scope) return void res.status(404).json({ error: "Not found" });
   res.json(scope);
+});
+
+// ONY-07: what the server knows about a waiting card before a person decides (pending-advisory.ts). Information only: it is not
+// needed to decide and nothing in it is accepted by /decide. Off (404) unless PENDING_ADVISORY_READ is "true".
+approvalRouter.get("/:id/advice", (_req, _res, next) => {
+  next(process.env.PENDING_ADVISORY_READ === "true" ? undefined : new AppError(404, "Approval advice unavailable"));
+}, requirePermission("approval:decide"), async (req, res, next) => {
+  res.set("Cache-Control", "private, no-store");
+  try {
+    const { userId, tenantId } = req.auth!;
+    res.json(await readPendingAdvice({ tenantId, userId }, req.params.id));
+  } catch (err) {
+    next(err);
+  }
 });
 
 approvalRouter.post("/paired/receipt", async (req, res) => {

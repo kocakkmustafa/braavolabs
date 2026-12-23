@@ -1,4 +1,5 @@
 import { fenceForeignData, isMemberInput } from "./foreign-data";
+import { stepAgent } from "./step-agent";
 import { tenantKeyProviderAuthority } from "../../lib/provider-authority";
 import { createResumeGuard, ResumeClaimError } from "../agent/resume-claim";
 import { Prisma } from "@prisma/client";
@@ -453,24 +454,7 @@ export async function executeStep(
       `Step "${stepLabel}" has no agent assigned. Open the pipeline editor and pick an agent for this step.`,
     );
   }
-  // Matcher (E5/T1 hardening — adversarial A3/B6): try an EXACT role/name match
-  // FIRST. Imported pipelines synthesize agents with exact roles
-  // (imported_llm / imported_operator); the loose startsWith/includes branches
-  // below let a short pre-existing agent name (e.g. "op", "ai") in the shared
-  // "imported-automations" bucket poison a later import's step. Exact-first
-  // guarantees a synthesized role binds to ITS synthesized agent; the loose
-  // branches remain only as a fallback for legacy/native pipelines whose steps
-  // were authored before this contract.
-  const agents = run.pipeline.company.agents;
-  const roleLower = agentRole.toLowerCase();
-  const agent =
-    agents.find((a) => a.role === agentRole || a.name === agentRole) ??
-    agents.find((a) => a.name.toLowerCase() === roleLower) ??
-    agents.find(
-      (a) =>
-        a.role.toLowerCase().startsWith(roleLower) ||
-        roleLower.includes(a.name.toLowerCase()),
-    );
+  const agent = stepAgent(run.pipeline.company.agents, agentRole);
   if (!agent) {
     const available = run.pipeline.company.agents
       .map((a) => `${a.name} (${a.role.slice(0, 40)})`)
@@ -806,6 +790,40 @@ export async function executeStep(
         { tenantId: stepTenantId, err },
         "connector tool resolution failed (non-fatal — running with static tools only)",
       );
+    }
+
+    // BIL-02: a step whose owner allowed it apps on a computer gets the one tool that asks for an action there. Request-scoped like
+    // the connector tools, and read from the stored pipeline: neither the agent nor a caller's step definition can add it.
+    if (process.env.COMPUTER_ACTIONS === "true" && run.ownerUserId) {
+      const { computerActionFor, computerActionsEnabled, computerActionTool } = await import("../run/computer-proposal");
+      const { permittedScope, stepDefinition } = await import("../run/computer-scope");
+      const found = computerActionsEnabled()
+        ? permittedScope(run.pipeline, run.pipeline.company, run.ownerUserId, stepIndex, stepDef.name) : null;
+      if (found) {
+        // What runs here (this agent, this definition) must be what the owner read, not only what is stored by now.
+        const definition = stepDefinition(stepDef, agent, run.pipeline.company.name);
+        // A resumed step goes on with the messages it began with: only when it began with this very definition.
+        const began = { tenantId: stepTenantId, actor: "system", action: "computer_action.offered", resource: "run", resourceId: run.id };
+        const refused = found.changed
+          ? "This step, its agent or the agent's settings changed after the owner allowed it apps on their computer. It cannot ask for anything there until the owner allows it again."
+          : takeover ? "This step goes on with another model after a handoff. It cannot ask for anything on the owner's computer; start the run again for that."
+          : found.definition !== definition ? "This attempt does not run the step as it is stored (a single step that is run again, or a change meanwhile). It cannot ask for anything on the owner's computer; start the run again for that."
+          : resumed && !(await prisma.activityLog.findFirst({ where: { ...began, AND: [{ details: { path: ["stepId"], equals: runStep.id } },
+            { details: { path: ["definition"], equals: definition } }] }, select: { id: true } }))
+            ? "This step began before the owner allowed it as it is now. It cannot ask for anything on their computer; start the run again for that." : null;
+        if (!refused) {
+          // Without this record a resume could not tell what the step began with.
+          if (!resumed) await prisma.activityLog.create({ data: { ...began, details: { stepId: runStep.id, stepName: stepDef.name, pipelineId: run.pipelineId, definition } } })
+            .catch((err) => logger.warn({ runId, stepIndex, err }, "computer action: activity log failed (a resume of this step will have no tool)"));
+          extraTools = new Map(extraTools).set(computerActionTool, computerActionFor({ tenantId: stepTenantId, companyId: run.pipeline.company.id,
+            pipelineId: run.pipelineId, userId: run.ownerUserId, runId: run.id, stepId: runStep.id, stepIndex, stepName: stepDef.name,
+            attempt: claimStartedAt, agentId: agent.id, definition }, found.scope));
+        } else {
+          await prisma.activityLog.create({ data: { tenantId: stepTenantId, actor: "system", action: found.changed ? "computer_action.step_changed" : "computer_action.not_offered",
+            resource: "run", resourceId: run.id, details: { stepName: stepDef.name, pipelineId: run.pipelineId, message: refused } },
+          }).catch((err) => logger.warn({ runId, stepIndex, err }, "computer action: activity log failed (non-fatal)"));
+        }
+      }
     }
 
     // BRA-227 PR-2b-1 (R): a resumed step first lets the EXECUTOR run the calls a human APPROVED (once, through the governed

@@ -4,6 +4,7 @@ import type { AuthorityTransaction } from "../../lib/device-credential-store";
 import { runWithTenant } from "../../lib/tenant-context";
 import { canonicalAction, computeActionHash } from "../approval/exact-action";
 import { computerAction } from "../agent/computer-step";
+import { auditToolInput } from "../memory/capture-log";
 import { readable, reviewShows } from "./effect-review";
 import { scoped } from "./execution-assignment";
 import type { Actor } from "./executor-contract";
@@ -23,6 +24,10 @@ const combination = /^(cmd\+)?(ctrl\+)?(alt\+)?(shift\+)?([a-z0-9=\-[\]';\\,/.`]
 const forbidden = new Set(["cmd+space", "ctrl+space", "cmd+alt+escape", "cmd+ctrl+q", "cmd+shift+q", "cmd+alt+shift+q"]);
 // Half of a surrogate pair is no text: the desktop cannot read such an answer.
 const whole = (text: string) => !/\p{Surrogate}/u.test(text);
+// What a keyboard cannot type and no screen can show as itself: private use (macOS keeps
+// its arrow and function keys there), noncharacters, controls but tab and line ends. The
+// form itself allows them (dispatch proof vectors); such a step is never offered or dispatched.
+const untypable = /(?![\t\n\r])\p{Cc}|\p{Co}|\p{Noncharacter_Code_Point}/u;
 const coordinate = z.number().int().nonnegative().max(65_535);
 
 export const effectInputSchema = z.strictObject({
@@ -57,7 +62,7 @@ export const isEffect = (input: unknown) => typeof input === "object" && input !
 // without grants, or longer than a person can be shown, they are never
 // dispatched, released or signed.
 const reviewable = (step: EffectInput) => step.op === "click" ||
-  (process.env.EXECUTION_GRANTS === "true" && readable(step.value));
+  (process.env.EXECUTION_GRANTS === "true" && readable(step.value) && !(step.op === "type" && untypable.test(step.value)));
 
 /** A supervised text, key or scroll: its grant must carry the readable review. */
 export function readableStep(input: unknown): EffectInput | null {
@@ -81,6 +86,16 @@ export function publicStepInput(input: unknown): unknown {
   const { app, op } = input as { app?: unknown; op?: unknown };
   return { kind, app: typeof app === "string" ? app : null, op: typeof op === "string" ? op : null };
 }
+
+/** What a run's readers see of a step's saved messages: the calls of `computer_action` without their text. */
+export function publicTranscript(transcript: unknown): unknown {
+  const saved = transcript as { messages?: unknown } | null | undefined;
+  if (!Array.isArray(saved?.messages)) return transcript;
+  return { ...saved, messages: saved.messages.map((m: { toolCalls?: unknown } | null) => !Array.isArray(m?.toolCalls) ? m
+    : { ...m, toolCalls: m.toolCalls.map((c: { name?: unknown; argumentsJson?: unknown } | null) =>
+      c?.name === "computer_action" ? { ...c, argumentsJson: JSON.stringify(auditToolInput(c.name, parsed(c.argumentsJson))) } : c) }) };
+}
+const parsed = (json: unknown): unknown => { try { return JSON.parse(String(json)); } catch { return null; } };
 
 // A supervised effect in any form but version 2, or one nobody can review.
 // Other computer steps (remote commands, plain step inputs) are not this
