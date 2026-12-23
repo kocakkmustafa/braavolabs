@@ -792,6 +792,23 @@
       "statusPending": "Ausstehend",
       "fixInEditor": "Im Pipeline-Editor beheben"
     },
+    "computerScope": {
+      "title": "Aktionen auf Ihrem Computer",
+      "note": "Nennen Sie die Apps, in denen der Agent eines Schritts auf Ihrem eigenen Computer um einen Klick, einen Text, eine Taste oder ein Scrollen bitten darf. Damit ist nichts genehmigt: Jede Aktion wartet auf Ihr Ja auf dem Telefon.",
+      "apps": "Apps (Bundle-IDs, durch Kommas getrennt)",
+      "window": "Nur das Fenster mit genau diesem Titel (optional)",
+      "computer": "Computer",
+      "choose": "Computer auswählen",
+      "gone": "Ein Computer, der nicht mehr verbunden ist",
+      "save": "Speichern",
+      "remove": "Entfernen",
+      "saved": "Gespeichert.",
+      "removed": "Entfernt. Dieser Schritt kann nicht mehr fragen.",
+      "invalid": "Geben Sie 1 bis 20 Bundle-IDs ein, zum Beispiel com.apple.Notes.",
+      "pick": "Wählen Sie den Computer, den dieser Schritt nutzen darf.",
+      "changed": "Nicht gespeichert. Ihre Computer oder die Schritte haben sich geändert. Laden Sie die Seite neu und versuchen Sie es noch einmal.",
+      "failed": "Nicht gespeichert. Das kann nur ein Inhaber oder Admin mit bestätigter E-Mail-Adresse erlauben."
+    },
     "pipelineDetail": {
       "loadFailed": "Pipeline konnte nicht geladen werden",
       "runFailed": "Lauf konnte nicht gestartet werden",

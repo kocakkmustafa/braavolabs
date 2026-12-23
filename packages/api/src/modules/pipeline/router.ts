@@ -19,6 +19,7 @@ import { assertPlaybookEdit, playbookReplayBudget } from "../templates/playbook"
 import type { Prisma } from "@prisma/client";
 import { env } from "../../config/env";
 import { digestRouter } from "../digest/digest-router";
+import { computerScopeRouter } from "../run/computer-scope";
 import { assertDigestSchedule } from "../digest/digest-schedule";
 import { logger } from "../../lib/logger";
 import { getTenantAIConfig, chatCompletion, type AIProviderType, type ChatMessage } from "../../services/ai-client";
@@ -740,6 +741,7 @@ pipelineRouter.get("/:id", async (req, res, next) => {
 
 // PATCH /api/v1/pipelines/:id/digest — SOH-09 b: mark a digest and set its ceiling (ADMIN+, own auth marker).
 pipelineRouter.use(digestRouter);
+pipelineRouter.use(computerScopeRouter); // BIL-02: own auth, 404 while COMPUTER_ACTIONS is off
 
 // PATCH /api/v1/pipelines/:id/budget — AJS-03: the authorized source of the
 // optional project monthly budget (Pipeline.config.monthlyBudgetUsd). ADMIN+

@@ -792,6 +792,23 @@
       "statusPending": "Oczekuje",
       "fixInEditor": "Popraw w edytorze pipeline’u"
     },
+    "computerScope": {
+      "title": "Działania na Twoim komputerze",
+      "note": "Podaj aplikacje, w których agent danego kroku może poprosić o kliknięcie, tekst, klawisz lub przewinięcie na Twoim komputerze. To niczego nie zatwierdza: każde działanie czeka na Twoją zgodę w telefonie.",
+      "apps": "Aplikacje (identyfikatory pakietów, rozdzielone przecinkami)",
+      "window": "Tylko okno o dokładnie takim tytule (opcjonalnie)",
+      "computer": "Komputer",
+      "choose": "Wybierz komputer",
+      "gone": "Komputer, który nie jest już połączony",
+      "save": "Zapisz",
+      "remove": "Usuń",
+      "saved": "Zapisano.",
+      "removed": "Usunięto. Ten krok nie może już o nic prosić.",
+      "invalid": "Wpisz od 1 do 20 identyfikatorów pakietów, na przykład com.apple.Notes.",
+      "pick": "Wybierz komputer, którego może używać ten krok.",
+      "changed": "Nie zapisano. Twoje komputery lub kroki się zmieniły. Odśwież stronę i spróbuj ponownie.",
+      "failed": "Nie zapisano. Może na to zezwolić tylko właściciel lub administrator z potwierdzonym adresem e-mail."
+    },
     "pipelineDetail": {
       "loadFailed": "Nie udało się wczytać pipeline’u",
       "runFailed": "Nie udało się rozpocząć wykonania",

@@ -16,6 +16,7 @@ import { openBoundedQuestion } from "./question-limit";
 import { transitionRun } from "../run/transition";
 import { logger } from "../../lib/logger";
 import { auditToolInput } from "../memory/capture-log";
+import { isOwnTool } from "./own-tool";
 import { errorForLog } from "../../lib/error-log";
 import {
   getTool,
@@ -564,6 +565,8 @@ export async function executeTool(
   // They are per-tenant and MUST NOT be resolvable by any other request.
   const dynamicTool = context.extraTools?.get(toolName);
   const tool = dynamicTool ?? getTool(toolName);
+  // BIL-02: our own request-scoped tool has no remote server and asks its owner itself, once per action.
+  const connectorTool = dynamicTool !== undefined && !isOwnTool(dynamicTool);
   let meta = dynamicTool ? dynamicTool.meta : getToolMeta(toolName);
 
   if (!tool) {
@@ -580,7 +583,7 @@ export async function executeTool(
   let askScope: string | undefined;
   let runPin: Pin | undefined;
   let mcpGrantSpent = false;
-  if (process.env.MCP_RUN_AUTHORITY === "true" && (dynamicTool || toolName.startsWith("mcp_"))) {
+  if (process.env.MCP_RUN_AUTHORITY === "true" && (connectorTool || toolName.startsWith("mcp_"))) {
     try {
       const { boundRunTool, recheckRunTool } = await import("../marketplace/tool-authority");
       runPin = dynamicTool && boundRunTool(dynamicTool);
@@ -603,7 +606,7 @@ export async function executeTool(
       };
     }
   }
-  if ("mcpRestrictions" in context && (dynamicTool || toolName.startsWith("mcp_"))) {
+  if ("mcpRestrictions" in context && (connectorTool || toolName.startsWith("mcp_"))) {
     const decision = mcpRestriction(context.mcpRestrictions, context.tenantId, toolName, context.extraTools);
     const replay = context.replayApproved === true;
     const invalidReplay = (context.replayApproved !== undefined && typeof context.replayApproved !== "boolean") ||
@@ -1456,7 +1459,7 @@ export async function executeTool(
     let acknowledge: (() => Promise<unknown>) | undefined;
     // Internal delegation owns its own resume protocol. A dynamic override
     // never inherits a built-in read exemption merely by choosing its name.
-    const repeatable = !dynamicTool && [
+    const repeatable = isOwnTool(dynamicTool) || !dynamicTool && [
       "delegate", "get_github_pr_status", "get_github_branch_status", "list_webhook_targets",
       "fetch_metrics", "compare_performance", "recall_memory", "crm_search_contacts",
       "social_get_analytics", "knowledge_base_search",

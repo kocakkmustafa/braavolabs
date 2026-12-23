@@ -8,6 +8,7 @@ import { effectInputRefused, effectReviewed, grantShows } from "./effect-input";
 import { grantClockIn } from "../approval/grant-clock";
 import { closeGrantAnchor } from "./execution-grant-request";
 import { scoped } from "./execution-assignment";
+import { isProposal, liveProposal } from "./proposal-run";
 
 // BRA-428 MOB-04 b: the executor side of the MOB-02 execution grant. While
 // EXECUTION_GRANTS is "true" a dispatched effect reaches its computer only
@@ -92,6 +93,20 @@ async function consumedGrantFor(transaction: AuthorityTransaction, actor: Actor,
   return grants.find(g => consumed(g) && binds(g)) ?? null;
 }
 
+/** What the phone said about one assignment so far (BIL-02). "used": the grant was consumed
+ * and the work handed out, whatever became of it. Read by the pairing role; null: unreadable. */
+export async function assignmentConsent(actor: Actor, assignmentId: string,
+  transaction: AuthorityTransaction | undefined = pairingAuthority()): Promise<"open" | "used" | "declined" | "stopped" | "expired" | null> {
+  if (!transaction) return null;
+  const grants = await grantsFor(transaction, actor, assignmentId);
+  if (grants.some(consumed)) return "used";
+  const [last] = grants;
+  if (!last) return "open";
+  if (last.approval.status === "REJECTED") return "declined";
+  if (last.revokedAt) return "stopped";
+  return last.expiresAt <= await dbClock(actor.tenantId) ? "expired" : "open";
+}
+
 // The executor assignment lease (executor-contract.md: 15 s).
 const leaseMs = 15_000;
 const minDate = (...d: Date[]) => new Date(Math.min(...d.map(x => x.getTime())));
@@ -171,6 +186,9 @@ export async function releaseAssignedWork(actor: Actor, assignmentId: string, qu
       // The approval anchor run is needed WAITING_APPROVAL only up to this
       // commit; close it so it no longer holds the pipeline's scheduled ticks.
       await closeGrantAnchor(actor, g.runId).catch(() => undefined);
+      // The consumption locks the run of the action, not the run of the agent that asked: a Stop
+      // there, or a scope taken back, since the first look. The grant is spent, nothing is handed out.
+      if (isProposal(work.runId) && !await scoped(actor.tenantId, tx => liveProposal(tx, actor, work.runId))) return null;
       return serve(g.approvalId, horizon);
     }
   }

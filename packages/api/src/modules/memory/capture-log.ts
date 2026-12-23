@@ -8,6 +8,11 @@ export function auditToolInput(name: string, input: unknown) {
     case "generate_brand_voice":
     case "generate_icp":
       return { redacted: true };
+    case "computer_action": {
+      // The text may be private: only the phone that is asked and the computer that acts get it (BIL-02).
+      const { action, app } = (typeof input === "object" && input !== null ? input : {}) as { action?: unknown; app?: unknown };
+      return { redacted: true, ...(typeof action === "string" ? { action: action.slice(0, 20) } : {}), ...(typeof app === "string" ? { app: app.slice(0, 200) } : {}) };
+    }
     default:
       return input;
   }

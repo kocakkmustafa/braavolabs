@@ -82,6 +82,10 @@ itself: its input has one more part, `review`, built by the server
   second question on the phone.
 - Nothing is cut. A text over 8192 bytes (as JSON) or a review over 13312 is
   refused; such a text fails its step before anything is dispatched.
+  When only the names of the window or field make it too long, the host gets
+  `409 {error:"review_too_long", message}` and nothing is asked.
+- For a step an agent proposed with a window in its scope, a `target` with another
+  window title is refused (`executor-contract.md`, "Proposed by an agent").
 - `grantShows` compares the stored review with the step when the work is
   released, again inside the consuming transaction, and on every repeated read.
   A missing or unknown review, another text, app, point or kind of action:
