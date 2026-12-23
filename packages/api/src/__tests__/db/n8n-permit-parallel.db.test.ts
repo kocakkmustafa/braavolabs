@@ -14,7 +14,7 @@ import express from "express";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { randomUUID } from "node:crypto";
-import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant, type Seed } from "./db-harness";
+import { acquireRealQueueLock, bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant, type Seed } from "./db-harness";
 
 bindEnvToTestDb();
 const m = vi.hoisted(() => ({ enqueue: vi.fn(), beforeClaim: null as null | (() => Promise<void>), afterWrite: null as null | (() => Promise<void>), late: false, reads: 0 }));
@@ -421,6 +421,9 @@ d("n8n permits with parallel approvals (real Postgres)", () => {
     it("a job of this approval that already ran is not swallowed as a new one: the run keeps what that job left", async () => {
       const { runQueue } = await import("../../lib/queue");
       const { Worker } = await import("bullmq");
+      // This worker answers every job of the shared test queue: without the lock it swallows the jobs of a file that runs at the same time.
+      const release = await acquireRealQueueLock(process.env.REDIS_URL!);
+      onTestFinished(release);
       const a = await decided(() => new Promise(() => {}));
       // The late job arrives, works and parks the run at a gate that is no approval row.
       const job = await runQueue.add("execute-run", { runId: a.runId, tenantId: seed.tenantId }, { jobId: `approval-${a.id}` });
@@ -433,7 +436,7 @@ d("n8n permits with parallel approvals (real Postgres)", () => {
       expect(await sweep(grace)).toEqual({ ...none, closed: 1 });
       expect(m.enqueue).not.toHaveBeenCalled();
       expect(await status(a.runId)).toBe("WAITING_APPROVAL");
-    }, 60_000);
+    }, 300_000);
 
     it("two sweepers: the second waits its time after the first took the run; a refusal in the first is not a loss", async () => {
       const a = await decided(down);
