@@ -41,7 +41,7 @@ async function computer(owner: Person) {
   const publicKey = Buffer.from(await crypto.subtle.exportKey("raw", k.publicKey)).toString("hex");
   const sign = async (text: string) => Buffer.from(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, k.privateKey,
     new TextEncoder().encode(text))).toString("base64url");
-  const me = { computerId: c.computerIdFor(owner, publicKey), keyId: "desk" };
+  const me = { computerId: c.computerIdFor(owner, publicKey), keyId: "desk-" + publicKey.slice(-6) };
   const body = { ...me, publicKey, issuedAtMs: Date.now() };
   expect(await x.enrollExecutor(owner, { ...body, signature: await sign(c.statement.enroll(owner, body)) })).toEqual(me);
   return { ...me, connectionId: randomUUID(), sign };
