@@ -129,6 +129,7 @@ export function explainReceipts(
   let loose = compared.unassigned; // run cost on no unit
   let short = 0n; // receipts beyond what their unit recorded
   let proven = 0n; // the part of `short` whose unit has every receipt in its model rows
+  let blind = false; // the manager's own calls are not known per model
   let ghost = 0n; // cost of a model without receipts whose step row write was lost: it stands in `loose` too
   let doubt = 0n; // cost on no model that can be a short model's own lost row
   let lostOnStep = 0n; // the same lost step write, once as the step's gap
@@ -182,7 +183,10 @@ export function explainReceipts(
     if (!split) {
       modelsUnknown = true;
       if (agent) { agent.known = false; agent.other = null; }
-      fine += max(0n, unit.cost - unit.paid);
+      // As below: for the manager this is run cost on no unit, which can be a worker's own lost step write.
+      // Without its record it can as well be a call of its own, so an equal shortfall proves nothing.
+      if (unit.manager) { loose += max(0n, unit.cost - unit.paid); blind = true; }
+      else fine += max(0n, unit.cost - unit.paid);
       const rest = unit.cost - unit.paid - tool;
       if (calls === 0) {
         explain(abs(rest));
@@ -242,13 +246,14 @@ export function explainReceipts(
   // A known gap stays "unexplained"; without one, a call of unknown cost is never "nothing to explain".
   if (unseen && unexplained === 0n) { unpricedCost = null; unexplained = null; }
   if (!toolsReadable) unexplained = null;
+  if (unseen) modelsUnknown = true; // a call that no model's figure shows
 
   const status = unexplained === null ? "unknown"
     : unexplained > 0n ? "unexplained"
       : tools > 0n || unpricedCost !== 0n ? "expected" : "none";
   // Where the figures leave a choice the lower one is taken ("at least"), and null instead of a zero without proof.
   const rest = short === 0n || loose === 0n ? loose
-    : loose > short || (loose === short && proven === short) ? loose - short : null;
+    : loose > short || (loose === short && proven === short && !blind) ? loose - short : null;
   const least = rest === null ? null : fine + rest - min(rest, ghost);
   const outside = least === null || doubt === 0n ? least : least > doubt ? least - doubt : null;
   return {

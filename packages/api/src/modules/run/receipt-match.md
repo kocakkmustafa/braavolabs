@@ -61,7 +61,7 @@ a known price (`model.cost.unknown`) have their own ledger row with their step.
 |---|---|
 | `status` | `none` (nothing to explain), `expected` (all of it is paid tools or unpriced calls), `unexplained` (some of it stands on no row: a recording gap), `unknown` (it cannot be told apart; also when an unpriced call left no recorded cost at all, or answered without its usage, so nothing says what it cost) |
 | `toolMicroUsd` | paid tools, at their proven amount |
-| `unpricedMicroUsd` | the recorded estimate of calls without a price, as far as one was recorded; `null` when not known per model |
+| `unpricedMicroUsd` | the recorded estimate of calls without a price, as far as one was recorded (beside `unexplained` it can be `0` although such a call was made); `null` when not known per model |
 | `unexplainedMicroUsd` | what no row explains, summed per step, never netted between steps. One lost step write also stands on the run as cost on no step: one amount, not two |
 
 **Does each model match?** `run_model_costs` is a second record of what each

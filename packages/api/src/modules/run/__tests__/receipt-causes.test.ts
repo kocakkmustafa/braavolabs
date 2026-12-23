@@ -76,7 +76,7 @@ describe("run receipt causes", () => {
     const quiet = { ...base, steps: [step("s1", "a", "0.00004")], cost: "0.00004", models: [row("s1", "m1", "0.00004")] };
     // Also when its model has a priced call beside it, whose receipt is all that stands on the model.
     for (const e of [unpriced("s1", "other"), unpriced("s1"), unpriced("s1", "m1")]) {
-      expect(explain({ ...quiet, entries: [e] }).result!.causes).toMatchObject({ status: "unknown", unpricedMicroUsd: null, unexplainedMicroUsd: null });
+      expect(explain({ ...quiet, entries: [e] }).result!.causes).toMatchObject({ status: "unknown", modelStatus: "unknown", unpricedMicroUsd: null, unexplainedMicroUsd: null });
     }
     // The same model once with an estimate and once without its usage: the second one's cost is not known.
     expect(explain({ ...base, entries: [unpriced("s1", "new-model"), unpriced("s1", "new-model", null)] }).result!.causes)
@@ -121,7 +121,8 @@ describe("run receipt causes", () => {
     const team = { charges: [paid("d", "mgr", "m1", 12n), paid("s1", "w", "m2", 30n)], cost: "0.000042", pipeline: hierarchical,
       steps: [step("d", "mgr", null, "manager:dispatch", 0), step("s1", "w", null)] };
     expect(explain({ ...team, models: [row(null, "m1", "0.000012"), row("s1", "m2", "0.00003")] }).result).toMatchObject({ outside: 0n });
-    expect(explain({ ...team, models: [row("s1", "m2", "0.00003")] }).result).toMatchObject({ outside: 30n });
+    expect(explain({ ...team, models: [row("s1", "m2", "0.00003")] }).result).toMatchObject({ outside: null });
+    expect(explain({ ...team, cost: "0.00005", models: [row("s1", "m2", "0.00003")] }).result).toMatchObject({ outside: 8n });
   });
 
   it("counts one lost write once, as an amount and as cost outside the receipts", () => {

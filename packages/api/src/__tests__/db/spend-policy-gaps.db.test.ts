@@ -223,6 +223,16 @@ describe.skipIf(!hasTestDb)("MAL-01 remaining gaps (founder spending policy)", (
         await at(run, step);
         expect(await sweep(), `${run} ${step}`).toEqual({ settled: 0, skipped: 1 });
       }
+      // Just picked up again after a long pause: only the run itself began lately, or a new step row that has not started.
+      const old = new Date(Date.now() - 1_000), soon = new Date(Date.now() + 3_600_000);
+      await at("RUNNING", "FAILED", false);
+      const [step] = await f.db.runStep.findMany({ where: { runId: f.runId }, select: { id: true, createdAt: true } });
+      for (const [startedAt, createdAt] of [[soon, old], [old, soon]]) {
+        await f.db.run.update({ where: { id: f.runId }, data: { startedAt } });
+        await f.db.runStep.update({ where: { id: step.id }, data: { createdAt } });
+        expect(await sweep()).toEqual({ settled: 0, skipped: 1 });
+      }
+      await f.db.runStep.update({ where: { id: step.id }, data: { createdAt: step.createdAt } });
       expect((await f.holds())[0].state).toBe("open");
       await at(lastRun, lastStep, recent);
       expect(await sweep()).toEqual({ settled: 1, skipped: 0 });
