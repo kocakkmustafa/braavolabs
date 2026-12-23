@@ -51,7 +51,8 @@ worst case, and client reports.
   No deployment file mounts the review directory today, so nothing live changes.
 - A daemon that hides a call cannot be found out here. Reports carry no agent, so
   per-agent budgets and spend, and the daemon's dollar figures, stay its own word.
-- The daemon's reports are found by call id prefix, without an index for it yet.
+- The daemon's reports and their audit rows are found by call id prefix, read as a byte
+  range from the two prefix indexes, so the cost follows this daemon's reports, not the tenant's.
 - A goal call the provider refused unbilled is charged as an estimate by the daemon
   but never reported. If that is all the customer-key spend of the month, the answer
   is `reports-mismatch` until a billed call is reported.

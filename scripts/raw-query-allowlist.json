@@ -1,5 +1,11 @@
 [
   {
+    "file": "packages/api/src/modules/jobs/goal-budget-check.ts",
+    "kind": "queryRaw",
+    "count": 3,
+    "reason": "EK2-02 the three prefix reads of one daemon's usage reports and their audit rows, as a byte range (~>=~ / ~<~) that the text_pattern_ops prefix indexes serve under RLS; Prisma cannot write these operators. Caller's tenantTx (app.tenant_id bound) only; every query also filters tenant_id. Bound values only."
+  },
+  {
     "file": "packages/api/src/modules/spend-cap/alert-delivery.ts",
     "kind": "queryRaw",
     "count": 2,
