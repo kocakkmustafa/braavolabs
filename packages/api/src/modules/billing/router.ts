@@ -13,6 +13,7 @@ import { prisma } from "../../lib/db";
 import { env } from "../../config/env";
 import { logger } from "../../lib/logger";
 import { AppError } from "../../middleware/error";
+import { proposalPrefix } from "../run/anchor-run";
 import { Prisma } from "@prisma/client";
 import { computeSpendForecast } from "./forecast";
 import { computeTenantSavings } from "./savings.service";
@@ -149,6 +150,8 @@ authedRouter.get("/usage", async (req, res, next) => {
         where: {
           createdAt: { gte: periodStart },
           pipeline: { company: { tenantId } },
+          // One action on a computer (BIL-02) is no run of a pipeline.
+          NOT: { id: { startsWith: proposalPrefix } },
         },
       }),
       prisma.toolCall.count({

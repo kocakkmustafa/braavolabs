@@ -8,6 +8,7 @@ import { memberKeysOn } from "../../services/member-key-route";
 import { LIST_TAKE, capRows } from "../../lib/list-cap";
 import { AppError } from "../../middleware/error";
 import { toPublicCompany } from "../company/redact";
+import { publicPipeline } from "./public-pipeline";
 import { rateLimit } from "../../middleware/rateLimit";
 import { z } from "zod";
 import { enqueueRun, registerSchedule, removeSchedule } from "./runner";
@@ -19,6 +20,8 @@ import { assertPlaybookEdit, playbookReplayBudget } from "../templates/playbook"
 import type { Prisma } from "@prisma/client";
 import { env } from "../../config/env";
 import { digestRouter } from "../digest/digest-router";
+import { publicRun } from "../run/anchor-run";
+import { computerScopeRouter } from "../run/computer-scope";
 import { assertDigestSchedule } from "../digest/digest-schedule";
 import { logger } from "../../lib/logger";
 import { getTenantAIConfig, chatCompletion, type AIProviderType, type ChatMessage } from "../../services/ai-client";
@@ -321,7 +324,7 @@ pipelineRouter.get("/", async (req, res, next) => {
       }), { isolationLevel: "RepeatableRead" });
       res.set("Cache-Control", "private, no-store");
       res.json(capRows(res, rows).map(({ schedulePolicy, ...row }) => ({
-        ...row, ...scheduleFields({ ...row, schedulePolicy }, tenantId),
+        ...publicPipeline(row), ...scheduleFields({ ...row, schedulePolicy }, tenantId),
       })));
       return;
     }
@@ -330,7 +333,7 @@ pipelineRouter.get("/", async (req, res, next) => {
       orderBy: { createdAt: "desc" },
       take: LIST_TAKE,
     });
-    res.json(capRows(res, pipelines));
+    res.json(capRows(res, pipelines).map(publicPipeline));
   } catch (err) { next(err); }
 });
 
@@ -748,12 +751,13 @@ pipelineRouter.get("/:id", async (req, res, next) => {
     if (!pipeline || pipeline.company.tenantId !== req.auth!.tenantId) {
       throw new AppError(404, "Pipeline not found");
     }
-    res.json({ ...pipeline, company: toPublicCompany(pipeline.company) });
+    res.json({ ...publicPipeline(pipeline), runs: pipeline.runs?.map(publicRun), company: toPublicCompany(pipeline.company) });
   } catch (err) { next(err); }
 });
 
 // PATCH /api/v1/pipelines/:id/digest — SOH-09 b: mark a digest and set its ceiling (ADMIN+, own auth marker).
 pipelineRouter.use(digestRouter);
+pipelineRouter.use(computerScopeRouter); // BIL-02: own auth, 404 while COMPUTER_ACTIONS is off
 
 // PATCH /api/v1/pipelines/:id/budget — AJS-03: the authorized source of the
 // optional project monthly budget (Pipeline.config.monthlyBudgetUsd). ADMIN+
@@ -880,7 +884,7 @@ pipelineRouter.patch("/:id", async (req, res, next) => {
       },
     });
 
-    res.json(updated);
+    res.json(publicPipeline(updated));
   } catch (err) { next(err); }
 });
 
@@ -1019,7 +1023,7 @@ pipelineRouter.post("/:id/revisions/restore", async (req, res, next) => {
       return updated;
     });
 
-    res.json(restored);
+    res.json(publicPipeline(restored));
   } catch (err) { next(err); }
 });
 

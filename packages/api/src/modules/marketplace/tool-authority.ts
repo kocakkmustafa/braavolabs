@@ -1,4 +1,5 @@
-import { mandatoryFloor } from "../approval/scoped-policy";
+import { currentPolicyRevision, mandatoryFloor } from "../approval/scoped-policy";
+import { orderedRead, orderedRulesOn, orderedVerdict } from "../approval/ordered-verdict";
 import { randomUUID, createHash } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import { connectorManifestToolSchema } from "@ai-company-os/connector-sdk";
@@ -252,8 +253,11 @@ async function pinRunTool(scope: RunScope, toolName: string): Promise<{ ref: str
     throw unavailable();
   }
   const { runId, runStepId, tenantId, companyId } = scope;
+  // EK2-03 (ORDERED_RULES_READ): the tenant's policy epoch is read too, so an unrelated edit can overtake this read; it is then
+  // started again. Off: one attempt, as before.
+  const read = <T>(fn: (tx: Tx) => Promise<T>) => orderedRulesOn() ? orderedRead(fn) : tenantTx(fn, { isolationLevel: "RepeatableRead" });
   // The runner is a queue worker without a tenant: unbound, the policies of the bindings and of the spend show no row.
-  return runWithTenant(tenantId, () => tenantTx(async tx => {
+  return runWithTenant(tenantId, () => read(async tx => {
     const step = await tx.runStep.findFirst({
       where: {
         id: runStepId, runId, status: "RUNNING", startedAt: new Date(scope.claimMs),
@@ -273,11 +277,17 @@ async function pinRunTool(scope: RunScope, toolName: string): Promise<{ ref: str
     // OAuth refresh can rotate credentials during dispatch. No implicit rebind.
     if (!install || install.connector.authMethod === "OAUTH2") throw unavailable();
     const request = query.parse({ companyId, toolName, agentId: step.agentId, installationId: install.id });
-    const seen: { ref?: string; grant?: McpGrantProvenance } = {};
-    const snapshot = await restrictionSnapshot(tx, { ...request, tenantId, accountId }, (ref, grant) => Object.assign(seen, { ref, grant }));
-    const { ref, grant } = seen;
+    const seen: { ref?: string; grant?: McpGrantProvenance; detail?: RestrictionDetail } = {};
+    const target = { ...request, tenantId, accountId };
+    const snapshot = await restrictionSnapshot(tx, target, (ref, grant) => Object.assign(seen, { ref, grant }), detail => Object.assign(seen, { detail }));
+    const { ref, grant, detail } = seen;
     if (!ref || !grant) throw unavailable();
     if (snapshot.effective !== "require-approval") throw unavailable();
+    // EK2-03: offering the tool, asking for it and sending the approved call all come through here, so each one asks the ordered
+    // rules on the epoch of that moment. The epoch itself is not pinned: it moves with every agent of the tenant, while
+    // authorizationRevision moves with every input of this tool.
+    if (orderedRulesOn() && (!detail ||
+        orderedVerdict(target, snapshot, detail, await currentPolicyRevision(tx, tenantId)) !== "require-approval")) throw unavailable();
     // Build the exact descriptor from the same snapshot that authorized it.
     const remote = z.array(connectorManifestToolSchema).parse(install.cachedToolsManifest)
       .find(tool => tool.name === parsed.remoteName);
@@ -302,7 +312,7 @@ async function pinRunTool(scope: RunScope, toolName: string): Promise<{ ref: str
         handler: async () => { throw unavailable(); },
       },
     };
-  }, { isolationLevel: "RepeatableRead" }));
+  }));
 }
 
 export async function recheckRunTool(pin: RunToolPin): Promise<void> {

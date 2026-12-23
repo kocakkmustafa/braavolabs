@@ -1,3 +1,4 @@
+import type { ComputerScope, ComputerScopes } from "./computer-scope";
 import type { InboxBucket, JobCodeSummary, JobReceipt, ModelsOverview } from "@ai-company-os/core";
 import { parseRunsPage, parseApprovalGroupsPage } from "./inboxParse";
 import { parseCompareOptions, parseCompareSession, type CompareRequest } from "./compare";
@@ -495,6 +496,12 @@ export const api = {
   // Pre-run cost ESTIMATE (range, never exact) using the tenant's configured
   // provider/model. Labelled as an estimate in the UI; live `costUsd` on the
   // run is the source of truth.
+  // BRA-455: which apps on their own computer a person lets one step ask for. 404 while it is off.
+  getComputerScopes: (token: string, id: string) =>
+    apiFetch<ComputerScopes>(`/pipelines/${id}/computer-scope`, { token }),
+  setComputerScope: (token: string, id: string, step: string, scope: ComputerScope | null, definition: string) =>
+    apiFetch<{ step: string; scope: ComputerScope | null }>(`/pipelines/${id}/computer-scope`,
+      { method: "PUT", body: JSON.stringify({ step, scope, definition }), token }),
   pipelineCostEstimate: (token: string, id: string) =>
     apiFetch<{
       stepCount: number;
