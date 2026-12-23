@@ -1,48 +1,41 @@
 /**
- * ENT-10: continues a run whose queueing failed after its last approval.
+ * ENT-10: continues a run whose job was never queued after its last approval (the mark: resume-job.ts).
  *
- * The decision is final and committed before the job is queued. If the queue does not answer, the
- * decide handler puts the run back to WAITING_APPROVAL; no approval is open any more, so nobody would
- * be asked again and the run would wait until someone resumes it by hand. In the same transaction the
- * handler writes a mark (activity_log, RESUME_LOST, details.open). This sweeper reads the open marks and
- * does what the decision would have done: run to RUNNING, then one job.
+ * Two ways a run gets here:
+ *   WAITING_APPROVAL  the queue refused the job, and the decide handler put the run back. No approval is open
+ *                     any more, so nobody would be asked again.
+ *   RUNNING           the queue did not answer, or the process died after the decision was committed.
  *
- *  - Only a run that still waits and has no open approval is moved. A run that was stopped, paused,
- *    resumed or parked on a new approval meanwhile is left alone and its mark is closed.
- *  - One job: the change to RUNNING is made under the run's row lock after a fresh read, so of two
- *    processes only one goes on to queue.
- *  - The queue fails again: the run goes back to waiting and the mark stays open for the next tick.
- *  - A mark older than MAX_AGE is closed without a start: a job that begins days later would surprise
- *    its owner. The run can still be resumed by hand.
+ *  - A run that was stopped, paused or finished, or that waits for another approval, is left alone.
+ *  - A RUNNING run is touched only after GRACE (the handler may still be sending a control) and only when the
+ *    queue shows no job of it. If the queue cannot be read completely nothing is queued.
+ *  - One job: WAITING_APPROVAL to RUNNING happens under the run's row lock after a fresh read, and the job id is
+ *    fixed per approval. A process that dies after that step leaves a RUNNING run with an open mark: next tick.
+ *  - A decision older than MAX_AGE is not looked at: a job that begins days later would surprise its owner.
+ *    The run can still be resumed by hand.
  *  - Nothing is sent to a connected platform here; the control of the approval was handled before.
  */
 import { prisma, tenantTx } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import { runWithTenant, runWithoutTenant } from "../../lib/tenant-context";
 import { hasGate } from "../approval/open-gate";
-import { enqueueRun } from "../pipeline/runner";
 import type { JobState } from "./job-state";
 import { lockRun } from "./lock";
+import { scanLiveRunIds } from "./pending-sweeper";
+import { closeResume, enqueueResume, QueueTimeoutError, RESUME_OPEN, withinQueueTime } from "./resume-job";
 import { resumeToRunning, revertRunAfterEnqueueFailure } from "./resume";
 
-export const RESUME_LOST = "run.approval_resume_lost";
 export const RESUME_SWEEP_INTERVAL_MS = 60_000;
 export const RESUME_MAX_AGE_MS = 24 * 60 * 60_000;
+/** Longer than a control and the queueing after it can take. */
+export const RESUME_GRACE_MS = 2 * 60_000;
 export const RESUME_SWEEP_BATCH = 50;
+/** Decided approvals of live runs that are searched for an open mark in one tick. */
+const SCAN = 2_000;
 
 export interface ResumeSweepResult { resumed: number; closed: number; failed: number }
 
-type Mark = { id: string; tenantId: string; resourceId: string | null; details: unknown; createdAt: Date };
-
-/** `outcome` stays on the row for the audit trail. */
-async function closeMark(mark: Mark, outcome: string): Promise<void> {
-  await prisma.activityLog.updateMany({
-    where: { id: mark.id, tenantId: mark.tenantId, action: RESUME_LOST },
-    data: { details: { ...(mark.details as Record<string, string>), open: false, outcome } },
-  });
-}
-
-/** Moves the run to RUNNING, or returns null when it no longer waits for this resume. */
+/** Moves a waiting run to RUNNING, or returns null when it no longer waits for this resume. */
 async function take(runId: string, tenantId: string): Promise<JobState | null> {
   return tenantTx(async (tx) => {
     await lockRun(tx, runId, tenantId);
@@ -57,36 +50,62 @@ async function take(runId: string, tenantId: string): Promise<JobState | null> {
 export async function sweepLostResumes(opts: { now?: number; tenantId?: string } = {}): Promise<ResumeSweepResult> {
   const now = opts.now ?? Date.now();
   const result: ResumeSweepResult = { resumed: 0, closed: 0, failed: 0 };
-  const marks: Mark[] = await prisma.activityLog.findMany({
-    where: { action: RESUME_LOST, resource: "run", details: { path: ["open"], equals: true },
+  // From the live runs to the marks: activity_log has no index that finds an open mark by itself.
+  const decided = await prisma.approval.findMany({
+    where: { decidedAt: { gte: new Date(now - RESUME_MAX_AGE_MS) }, status: { in: ["APPROVED", "REJECTED"] }, type: { not: "HANDOFF" },
+      run: { status: { in: ["RUNNING", "WAITING_APPROVAL"] }, pipeline: { company: opts.tenantId ? { tenantId: opts.tenantId } : {} } } },
+    select: { id: true, runId: true, decidedAt: true, run: { select: { status: true, pipeline: { select: { company: { select: { tenantId: true } } } } } } },
+    orderBy: { decidedAt: "desc" }, take: SCAN,
+  });
+  if (!decided.length) return result;
+  if (decided.length === SCAN) logger.warn({ scan: SCAN }, "Approval resume sweeper: older decisions of live runs were not searched");
+  const byId = new Map(decided.map((a) => [a.id, a]));
+  const marks = await prisma.activityLog.findMany({
+    where: { resource: "approval", resourceId: { in: [...byId.keys()] }, details: { path: ["resume"], equals: RESUME_OPEN },
       ...(opts.tenantId ? { tenantId: opts.tenantId } : {}) },
-    select: { id: true, tenantId: true, resourceId: true, details: true, createdAt: true },
+    select: { tenantId: true, resourceId: true },
     // Newest first: marks that keep failing cannot hold back a run that was just approved.
     orderBy: { createdAt: "desc" }, take: RESUME_SWEEP_BATCH,
   });
-  for (const mark of marks) {
-    const { tenantId, resourceId: runId } = mark;
+
+  // Read once per tick and only when a RUNNING run needs it.
+  let live: Awaited<ReturnType<typeof scanLiveRunIds>> | undefined;
+  for (const { tenantId, resourceId } of marks) {
+    const approval = byId.get(resourceId ?? "");
+    if (!approval || approval.run.pipeline?.company.tenantId !== tenantId) continue;
+    const { id: approvalId, runId } = approval;
+    const close = async (outcome: string) => {
+      await tenantTx((tx) => closeResume(tx, approvalId, tenantId, outcome));
+      result.closed++;
+    };
     try {
       await runWithTenant(tenantId, async () => {
-        const expired = now - mark.createdAt.getTime() > RESUME_MAX_AGE_MS;
-        const from = runId && !expired ? await take(runId, tenantId) : null;
-        if (!runId || !from) {
-          await closeMark(mark, expired ? "too_old" : "not_waiting");
-          result.closed++;
-          return;
+        let from: JobState | null = null;
+        if (approval.run.status === "RUNNING") {
+          if (now - approval.decidedAt!.getTime() < RESUME_GRACE_MS) return;
+          live ??= await withinQueueTime(scanLiveRunIds());
+          if (live.ids.has(runId)) return close("queued");
+          if (!live.complete) return;
+          const still = await prisma.run.findFirst({ where: { id: runId, status: "RUNNING", pipeline: { company: { tenantId } } }, select: { id: true } });
+          if (!still) return;
+        } else {
+          from = await take(runId, tenantId);
+          if (!from) return close("not_waiting");
         }
         try {
-          await enqueueRun(runId);
+          await enqueueResume(runId, approvalId, tenantId);
+          live?.ids.add(runId);
         } catch (err) {
-          await tenantTx((tx) => revertRunAfterEnqueueFailure(tx, runId, tenantId, from));
+          // Refused: back to waiting. Silent: the job may still arrive, so the run stays RUNNING. The mark stays open.
+          if (from && !(err instanceof QueueTimeoutError)) await tenantTx((tx) => revertRunAfterEnqueueFailure(tx, runId, tenantId, from!));
           throw err;
         }
         result.resumed++;
-        await closeMark(mark, "resumed");
       });
     } catch (err) {
       result.failed++;
       logger.warn({ runId, err: (err as Error)?.name }, "Approval resume sweeper: run could not be continued, next tick tries again");
+      if (err instanceof QueueTimeoutError) break; // the queue is silent: do not wait for it once per run
     }
   }
   if (result.resumed || result.failed) logger.info(result, "Approval resume sweeper tick");

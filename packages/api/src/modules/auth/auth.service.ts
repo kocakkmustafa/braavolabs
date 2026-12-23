@@ -275,7 +275,8 @@ export function userIdFromRefreshToken(refreshToken: string): string | null {
   }
 }
 
-export async function revokeAllRefreshTokens(userId: string): Promise<void> {
+/** False when Redis could not end the sessions. Throws when the pairing sessions could not be ended. */
+export async function revokeAllRefreshTokens(userId: string): Promise<boolean> {
   // SCAN — never KEYS. `redis.keys()` walks the entire keyspace in one
   // blocking call; on a busy production Redis with hundreds of thousands
   // of session keys that's a multi-second pause that stalls BullMQ, the
@@ -292,16 +293,19 @@ export async function revokeAllRefreshTokens(userId: string): Promise<void> {
       collected.push(...batch);
     } while (cursor !== "0");
 
-    if (collected.length === 0) return;
+    if (collected.length === 0) return true;
     // Pipeline the deletes so we don't issue one round-trip per key on
     // a user who has accumulated a long-lived set of refresh tokens.
     const pipeline = redis.pipeline();
     for (const key of collected) pipeline.del(key);
-    await pipeline.exec();
+    const results = await pipeline.exec();
+    // A failed command is reported in its own result, not thrown.
+    return results !== null && results.every(([err]) => !err);
   } catch {
-    // Redis unavailable — silently continue. The token rotation path
+    // Redis unavailable — continue and say so in the result. The token rotation path
     // already fails closed when Redis is down, so the residual risk
     // window from an un-revoked token is bounded by its TTL.
+    return false;
   } finally {
     await retirePairingSessions(userId);
   }

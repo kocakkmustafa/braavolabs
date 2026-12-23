@@ -133,7 +133,7 @@ describe("readable review in the grant", () => {
     expect(review(typed, { ...target, field: null })).toBeNull();
     expect(review(scrolled)).toBeNull();
     expect(review(step())).toBeNull(); // a click has its picture
-    expect(review({ ...typed, value: "a".repeat(8_000) }, { ...target, windowTitle: "\u0001".repeat(500), field: { role: "r", label: "\u0001".repeat(500) } })).toBeNull();
+    expect(review({ ...typed, value: "a".repeat(8_000) }, { ...target, windowTitle: "\u0001".repeat(500), field: { role: "r", label: "\u0001".repeat(500) } })).toBe("too_long");
   });
 
   it("lets a grant serve only the step it shows", () => {

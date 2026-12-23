@@ -101,8 +101,9 @@ const liveRun = (inputs: string[]): Prisma.RunWhereInput => ({
  * the connection as it is now, the pinned authority (n8n, Make) and the effect key either all hold and
  * commit together or all roll back. A refusal therefore leaves the approval unspent and no key behind.
  *
- * The run row is locked before anything is read: a stop, pause, restart or new gate of the run is
- * committed before this (and counts) or waits until after it. Timeout is decided by the database clock,
+ * The approval row is locked first and then the run, the order of every decision, stop and delete; the
+ * other way round two of them could wait for each other. With both held, a stop, pause, restart or new
+ * gate of the run is committed before this (and counts) or waits until after it. Timeout is decided by the database clock,
  * never this host's clock, and read again as the last thing. The provider request follows the commit directly; from there a
  * stop can no longer hold it back.
  *
@@ -115,12 +116,13 @@ export async function spendControl(row: Row, actor: { userId: string; tenantId: 
   const { memberCompany } = await import("../../lib/company-scope");
   const { claimControlIn } = await import("../../lib/task-effects");
   const { grantClockIn } = await import("../approval/grant-clock");
-  const { lockRun } = await import("../run/lock");
+  const { lockApproval, lockRun } = await import("../run/lock");
   const { tenantId, userId } = actor;
   const meta = (row.metadata ?? {}) as Record<string, unknown>;
   const { action, targetId } = meta as Record<string, string>;
   const effect = await tenantTx(async tx => {
     const now = await grantClockIn(tx);
+    await lockApproval(tx, row.id, tenantId);
     await lockRun(tx, row.runId, tenantId);
     const where = { id: row.id, runId: row.runId, tenantId, status: "APPROVED" as const,
       type: "EXTERNAL_CONTROL" as const, decidedBy: userId };
@@ -143,8 +145,11 @@ export async function spendControl(row: Row, actor: { userId: string; tenantId: 
     if (review ? !await matchesN8n(row, actor, companyId, fresh, review, tx) : needsPinnedApproval(fresh.platform, action)) {
       throw new Error("Control changed");
     }
-    const claimed = process.env.RUN_TASK_EFFECTS === "true" || action === "RETRY"
-      ? await claimControlIn(tx, tenantId, row.runId, { connectionId: conn.id, action, targetId }) : undefined;
+    // A pinned control always holds a key until its outcome is clear: after an unknown one the same action is not
+    // sent again in this run, also not on a fresh approval. Without RUN_TASK_EFFECTS a clear success gives it back.
+    const once = process.env.RUN_TASK_EFFECTS === "true" || action === "RETRY";
+    const claimed = once || review
+      ? await claimControlIn(tx, tenantId, row.runId, { connectionId: conn.id, action, targetId }, !once) : undefined;
     const held = await tx.approval.findFirst({ where: { ...where, consumedAt: now }, select: { expiresAt: true } });
     if (!held) throw new Error("Control no longer available");
     if (held.expiresAt ? held.expiresAt <= await grantClockIn(tx) : review) throw new Error("Approval expired");
@@ -188,6 +193,27 @@ export async function staleControls(tx: Pick<Prisma.TransactionClient, "approval
     select: { id: true },
   });
   return rows.map(r => r.id);
+}
+
+/** Longer than one control request can take (externalFetch gives up after 12 seconds). */
+const IN_FLIGHT_MS = 30_000;
+
+/**
+ * For a stop, under its run lock: the approved controls whose request left just before and may still be on its way.
+ * The stop cannot call them back, so it says so instead of looking as if nothing had happened.
+ */
+export async function controlsJustSent(tx: Prisma.TransactionClient, runId: string, tenantId: string) {
+  const { grantClockIn } = await import("../approval/grant-clock");
+  const rows = await tx.approval.findMany({
+    where: { runId, type: "EXTERNAL_CONTROL", status: "APPROVED", consumedAt: { not: null }, run: { pipeline: { company: { tenantId } } } },
+    select: { id: true, metadata: true, consumedAt: true },
+  });
+  if (!rows.length) return [];
+  const since = (await grantClockIn(tx)).getTime() - IN_FLIGHT_MS;
+  return rows.filter(r => r.consumedAt!.getTime() >= since).map(r => {
+    const { action, targetId } = (r.metadata ?? {}) as Record<string, unknown>;
+    return { approvalId: r.id, action: String(action), targetId: String(targetId) };
+  });
 }
 
 const permits = new WeakMap<object, { conn: Connection; review: z.infer<typeof controlReview> }>();

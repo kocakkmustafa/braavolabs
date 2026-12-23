@@ -11,3 +11,12 @@ export async function lockRun(tx: Pick<Prisma.TransactionClient, "$queryRaw">, r
     SELECT r.id FROM runs r JOIN pipelines p ON p.id = r.pipeline_id JOIN companies c ON c.id = p.company_id
     WHERE r.id = ${runId} AND c.tenant_id = ${tenantId} FOR UPDATE OF r`;
 }
+
+/** Takes the approval's row lock, tenant-scoped. Always before `lockRun`, never after it. */
+export async function lockApproval(tx: Pick<Prisma.TransactionClient, "$queryRaw">, approvalId: string, tenantId: string): Promise<void> {
+  if (typeof (tx as { $queryRaw?: unknown }).$queryRaw !== "function") return;
+  await tx.$queryRaw`
+    SELECT a.id FROM approvals a JOIN runs r ON r.id = a.run_id
+    JOIN pipelines p ON p.id = r.pipeline_id JOIN companies c ON c.id = p.company_id
+    WHERE a.id = ${approvalId} AND c.tenant_id = ${tenantId} FOR UPDATE OF a`;
+}

@@ -40,7 +40,7 @@ import { lookup as dnsLookup } from "node:dns/promises";
 import { request as httpRequest, type IncomingMessage } from "node:http";
 import { request as httpsRequest, type RequestOptions } from "node:https";
 import { isIP, type LookupFunction } from "node:net";
-import { deniedBeforeSend, EGRESS_RULE_DENIED, egressRulesEnforced, guardedDestinationAllowed } from "./egress-rules";
+import { deniedBeforeSend, EGRESS_RULE_DENIED, failedAfterSend, egressRulesEnforced, guardedDestinationAllowed } from "./egress-rules";
 
 export interface SsrfGuardOptions {
   /**
@@ -613,7 +613,7 @@ export async function safeExternalFetch(
       maxResponseBytes,
       responseOverflow,
       options.freshSocket === true,
-    );
+    ).catch((err) => { throw redirects ? failedAfterSend(err) : err; });
     if (!REDIRECT_STATUSES.has(response.status)) return response;
 
     const location = response.headers.get("location");
@@ -634,7 +634,7 @@ export async function safeExternalFetch(
     }
     // Resolve and validate before checking origin so even a rejected redirect
     // target is never treated as an unexamined URL in logs or follow-up code.
-    const next = await resolveSafeTarget(nextUrl, guardOptions, requestInit.signal);
+    const next = await resolveSafeTarget(nextUrl, guardOptions, requestInit.signal).catch((err) => { throw failedAfterSend(err); });
     const crossOrigin = next.url.origin !== target.url.origin;
     if (crossOrigin && !publicRedirects) {
       throw new SsrfError("Cross-origin redirects are not allowed");

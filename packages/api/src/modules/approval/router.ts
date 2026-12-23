@@ -15,12 +15,13 @@ import { controlFailureOf, runControlAction } from "../external/control";
 import { needsPinnedApproval } from "../external/adapters/types";
 import { boundTarget, companyScope } from "../external/webhook";
 import { isExactActionApprovalEnabled } from "./exact-action";
+import { readPendingAdvice } from "./pending-advisory";
 import { transitionRun, isJobStateDualWriteEnabled, currentJobState, type RunTransitionClient, type TransitionOutcome } from "../run/transition";
 import { decideResume, isTerminal, toLegacyStatus, type JobState } from "../run/job-state";
 import { assertTransitioned, resumeToRunning, AlreadyRunningError, revertRunAfterEnqueueFailure } from "../run/resume";
 import { reopenClaimedHandoff } from "../run/handoff.service";
 import { lockRun } from "../run/lock";
-import { RESUME_LOST } from "../run/approval-resume-sweeper";
+import { closeResume, enqueueResume, QueueTimeoutError, RESUME_OPEN } from "../run/resume-job";
 import { refuseDuringSignedStep } from "../run/steering";
 import { z } from "zod";
 import { afterCursorWhere, decodeCursor, encodeCursor, LIST_ORDER, parseLimit } from "../run/list-cursor";
@@ -32,6 +33,7 @@ import { verifyDecisionClient } from "./decision-client";
 import { resumeAfterEscapeDenied } from "./escape-denied";
 import { hasGate } from "./open-gate";
 import { permissionQuestion, withdrawPhoneQuestion } from "./site-permission-request";
+import { readOrderedCard, requireOrderedCard } from "./ordered-card";
 import {
   type ApprovalArtifact,
   extractArtifactFromInput,
@@ -50,6 +52,20 @@ approvalRouter.get("/:id/recipient", async (req, res) => {
   const scope = await pairedApproval(req, { side: "phone", approvalId: req.params.id }).catch(() => null);
   if (!scope) return void res.status(404).json({ error: "Not found" });
   res.json(scope);
+});
+
+// ONY-07: what the server knows about a waiting card before a person decides (pending-advisory.ts). Information only: it is not
+// needed to decide and nothing in it is accepted by /decide. Off (404) unless PENDING_ADVISORY_READ is "true".
+approvalRouter.get("/:id/advice", (_req, _res, next) => {
+  next(process.env.PENDING_ADVISORY_READ === "true" ? undefined : new AppError(404, "Approval advice unavailable"));
+}, requirePermission("approval:decide"), async (req, res, next) => {
+  res.set("Cache-Control", "private, no-store");
+  try {
+    const { userId, tenantId } = req.auth!;
+    res.json(await readPendingAdvice({ tenantId, userId }, req.params.id));
+  } catch (err) {
+    next(err);
+  }
 });
 
 approvalRouter.post("/paired/receipt", async (req, res) => {
@@ -327,6 +343,12 @@ const decideSchema = z.object({
   note: z.string().max(4000).optional(),
 });
 
+// EK2-03: what the ordered rules say about a waiting connector card now (ORDERED_RULES_READ with MCP_AUTHORITY_READ, OFF = 404).
+approvalRouter.get("/:id/ordered", requirePermission("approval:decide"), async (req, res, next) => {
+  res.set("Cache-Control", "private, no-store");
+  try { res.json(await readOrderedCard(req.auth!, req.params.id)); } catch (err) { next(err); }
+});
+
 // POST /api/v1/approvals/:id/decide
 //
 // Race-safe: two admins clicking Approve simultaneously must NOT both
@@ -398,11 +420,10 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
         siteQuestion.authority.userId !== req.auth!.userId)) {
       throw new AppError(409, "Approve this on the device that was asked");
     }
+    // EK2-03 (ORDERED_RULES_READ): a connector card the rules refuse now is not approved; it can still be rejected.
+    if (decision === "APPROVED") await requireOrderedCard(actor.tenantId, approval);
 
     const result = await tenantTx(async (tx) => {
-      // ENT-10: two pinned controls of one run decided at the same moment go one after the other, before either is
-      // claimed: the second then finds the run already resumed by the first instead of losing a race for it (409).
-      if (review) await lockRun(tx, approval.runId, req.auth!.tenantId);
       // BRA-343: paid reservation measures the use window against PostgreSQL.
       // Take the same clock after acquiring the row, even if the rollout flag
       // changes between decision and consumption. Keep the tenant-scoped CAS.
@@ -424,6 +445,10 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
         SELECT clock_timestamp() AS now, deadline AS "expiresAt" FROM pending
       `;
       if (!locked) return { won: false as const, enqueue: false, from: "NEEDS_APPROVAL" as JobState };
+      // ENT-10: two pinned controls of one run decided at the same moment go one after the other, before either is
+      // claimed: the second then finds the run already resumed by the first instead of losing a race for it (409).
+      // Approval first, then run: the order of /stop and of every other path that takes both.
+      if (review) await lockRun(tx, approval.runId, req.auth!.tenantId);
       const { now: decidedAt, expiresAt } = locked;
       if (!(decidedAt instanceof Date) || !Number.isFinite(decidedAt.getTime()) ||
           !(expiresAt instanceof Date) || !Number.isFinite(expiresAt.getTime())) {
@@ -536,6 +561,8 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
             // ENT-10 d: read by the control spend (n8n-approval.ts).
             ...(restarted ? { restartedInactiveRun: true, staleControls: await staleControls(tx, tenantId, approval.runId) } : {}),
             ...(auditReason ? { reason: auditReason } : {}),
+            // ENT-10: committed with the decision, closed when the job is queued (run/resume-job.ts).
+            ...(enqueue ? { resume: RESUME_OPEN } : {}),
           },
         },
       });
@@ -646,7 +673,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
           ? `External control ${action} failed: ${reason}`
           : failure === "NOT_REACHED"
             ? `External control ${action} was not run: ${reason}. This approval sent nothing to the platform.`
-            : `External control ${action}: outcome unknown. ${reason}. It is not sent a second time.`;
+            : `External control ${action}: outcome unknown. ${reason}. It is not sent again by itself${effect ? ", and the same action is refused for the rest of this run" : ""}.`;
       }
       // The run must continue even if this message cannot be saved: without it the agent is told that the outcome is
       // unknown and that it must not repeat the call (pipeline/approval-resume.ts).
@@ -784,26 +811,26 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
     // CANCELLED — no enqueue needed.) HANDOFF handled its own enqueue above.
     if ((decision === "APPROVED" || approval.type === "SANDBOX_ESCAPE") && result.enqueue) {
       try {
-        await enqueueRun(approval.runId);
+        await enqueueResume(approval.runId, approval.id, req.auth!.tenantId);
       } catch (err) {
         // Enqueue failures are recoverable; surface them in the logs.
         const { logger } = await import("../../lib/logger");
         // 02c-3: a RUNNING run without a job cannot be resumed (/resume is a 400 on
         // RUNNING) — put it back where this decision found it, only while it is still
         // RUNNING (a /stop, completion or failure in the meantime is never undone).
-        const reverted = await tenantTx(async (tx) => {
+        // ENT-10: no answer in time is no failure: the job may still arrive. The run stays RUNNING, and the open mark
+        // lets approval-resume-sweeper.ts look for the job and queue it when there is none.
+        const late = err instanceof QueueTimeoutError;
+        const reverted = !late && await tenantTx(async (tx) => {
           const back = await revertRunAfterEnqueueFailure(tx, approval.runId, req.auth!.tenantId, result.from);
-          // ENT-10: a run that goes back to waiting has no open approval left, so nobody would be asked again.
-          // The mark lets approval-resume-sweeper.ts continue it once the queue answers.
-          if (back && result.from === "NEEDS_APPROVAL") {
-            await tx.activityLog.create({ data: { tenantId: req.auth!.tenantId, actor: "system", action: RESUME_LOST,
-              resource: "run", resourceId: approval.runId, details: { approvalId: approval.id, open: true } } });
-          }
+          // A run that goes back to waiting has no open approval left, so nobody would be asked again: its mark stays
+          // open. One that was paused or failed before is continued by hand, as before.
+          if (back && result.from !== "NEEDS_APPROVAL") await closeResume(tx, approval.id, req.auth!.tenantId, "put_back");
           return back;
         }).catch(() => false);
         logger.error(
-          { runId: approval.runId, reverted, err },
-          "Failed to re-enqueue run after approval — run put back; the resume sweeper continues a waiting run, any other needs /resume",
+          { runId: approval.runId, reverted, late, err },
+          "Run not re-enqueued after approval — the resume sweeper continues it once the queue answers; a run put back to paused or failed needs /resume",
         );
       }
     }

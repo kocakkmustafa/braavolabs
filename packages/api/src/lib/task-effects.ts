@@ -10,7 +10,6 @@ type Scope = { tenantId: string; companyId: string; runId: string; runStepId: st
 // logical step and scoped action survive. Never persist arguments or outputs.
 export async function claimEffect(scope: Scope, tool: string, input: unknown) {
   const { tenantId, companyId, runId, runStepId, claimStartedAt } = scope;
-  const action = canonicalize([tool, input]);
   const where = await toolScope(tenantId, () => tenantTx(async tx => {
     const [step] = await tx.$queryRaw<{ step_index: number }[]>`
       SELECT s.step_index FROM run_steps s JOIN runs r ON r.id = s.run_id
@@ -22,7 +21,7 @@ export async function claimEffect(scope: Scope, tool: string, input: unknown) {
              s.started_at = (${claimStartedAt ?? null}::timestamptz AT TIME ZONE 'UTC'))
       FOR UPDATE OF r,s FOR SHARE OF p,c`;
     if (!step) throw new Error("Task unavailable");
-    const effectKey = scope.hierarchical ? runEffectKey(tool, input) : createHash("sha256").update(JSON.stringify([step.step_index, action])).digest("hex");
+    const effectKey = scope.hierarchical ? runEffectKey(tool, input) : stepEffectKey(step.step_index, tool, input);
     const key = { tenantId, runId, effectKey };
     const inserted = await tx.taskEffect.createMany({ data: [key], skipDuplicates: true });
     if (inserted.count === 1) return key;
@@ -41,6 +40,11 @@ export function runEffectKey(tool: string, input: unknown) {
   return createHash("sha256").update(canonicalize(["run", tool, input])).digest("hex");
 }
 
+/** One action of one logical step. */
+export function stepEffectKey(stepIndex: number, tool: string, input: unknown) {
+  return createHash("sha256").update(JSON.stringify([stepIndex, canonicalize([tool, input])])).digest("hex");
+}
+
 /**
  * Claims an external control for good, inside the transaction that spends its approval
  * (n8n-approval.ts): if that rolls back, no key is left behind.
@@ -49,11 +53,13 @@ export function runEffectKey(tool: string, input: unknown) {
  * run (ENT-10): a second run cannot retry an execution that another run has already retried. The
  * lock on the mirrored execution puts two runs that ask at the same moment in order.
  *
- * `acknowledge` marks the request as done. `release` gives the key back, only for a request the
- * platform certainly did not take. Without either the key stays: the outcome is unknown.
+ * `acknowledge` marks the request as done; with `repeatable` it gives the key back, so that the same
+ * action may be asked for again after a clear success. `release` gives it back for a request the platform
+ * certainly did not take. Without either the key stays: the outcome is unknown, and a fresh approval does
+ * not send the same action a second time in this run.
  */
 export async function claimControlIn(tx: Prisma.TransactionClient, tenantId: string, runId: string,
-  input: { connectionId: string; action: string; targetId: string }) {
+  input: { connectionId: string; action: string; targetId: string }, repeatable = false) {
   const key = { tenantId, runId, effectKey: runEffectKey("external_control", input) };
   const run = await tx.run.findFirst({ where: { id: runId, pipeline: { company: { tenantId } } }, select: { id: true } });
   if (!run) throw new Error("Control unavailable");
@@ -67,9 +73,11 @@ export async function claimControlIn(tx: Prisma.TransactionClient, tenantId: str
   }
   const inserted = await tx.taskEffect.createMany({ data: [key], skipDuplicates: true });
   if (!inserted.count) throw new Error(REPEATED);
+  const release = () => tenantTx(inner => inner.taskEffect.deleteMany({ where: { ...key, completed: false } }));
   return {
-    acknowledge: () => tenantTx(inner => inner.taskEffect.updateMany({ where: key, data: { completed: true } })),
-    release: () => tenantTx(inner => inner.taskEffect.deleteMany({ where: { ...key, completed: false } })),
+    acknowledge: repeatable ? release
+      : () => tenantTx(inner => inner.taskEffect.updateMany({ where: key, data: { completed: true } })),
+    release,
   };
 }
 const REPEATED = "Control already requested. Check external state before retrying.";

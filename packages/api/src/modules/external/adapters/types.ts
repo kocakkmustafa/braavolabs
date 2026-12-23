@@ -6,7 +6,7 @@
  * RunStatus vocabulary. The poller upserts them into ExternalRun so the
  * dashboard shows native + external runs in one pane of glass.
  */
-import { deniedBeforeSend, isDeniedBeforeSend } from "../../../lib/egress-rules";
+import { deniedBeforeSend, isDeniedBeforeSend, isFailedAfterSend } from "../../../lib/egress-rules";
 import { assertSafeExternalUrl, safeExternalFetch } from "../../../lib/ssrf";
 
 export type NormalizedStatus = "PENDING" | "RUNNING" | "COMPLETED" | "FAILED" | "CANCELLED";
@@ -83,7 +83,7 @@ export class ProviderStatusError extends Error {
 
 /**
  * What a failed control request says about the action:
- *   REFUSED      the platform answered that it did not take the request;
+ *   REFUSED      the platform's own API answered that it did not take the request (never a webhook's answer);
  *   NOT_REACHED  no request left this host;
  *   UNKNOWN      everything else (time-out, lost connection, 5xx, an answer that
  *                cannot be read): the platform may have done it.
@@ -98,6 +98,7 @@ export function controlFailure(err: unknown): ControlFailure {
   if (err instanceof ProviderStatusError) {
     return err.status >= 400 && err.status < 500 && !WAITED.includes(err.status) ? "REFUSED" : "UNKNOWN";
   }
+  if (isFailedAfterSend(err)) return "UNKNOWN"; // a redirect was followed: the first request had arrived
   const code = (err as { code?: unknown } | null)?.code;
   return isDeniedBeforeSend(err) || (typeof code === "string" && NO_CONNECTION.includes(code)) ? "NOT_REACHED" : "UNKNOWN";
 }
