@@ -9,8 +9,13 @@ approval, and `RETRY` / `STOP` of one execution remain n8n only.
   administrator with access to the workspace, and only for the scenario of that connection.
 - The approval is valid for five minutes, for the starter only, and pins the connection version, the run, its step and
   the starter. A change to any of them, a stop or a restart refuses it before anything is sent.
-- The approval is spent in one transaction that holds the lock of the run. A stop committed before it prevents the
-  request. A stop committed after it cannot recall a request that is already leaving.
+- The approval is spent in one transaction that locks the approval and then the run (the same order as a decision and a
+  stop). A stop committed before it prevents the request. A stop committed after it cannot recall a request that is
+  already leaving: its answer and its `run.stop` activity row then hold `alreadySent` (approval, action, target; spent in
+  the last 30 seconds), and the web page says so. Other ways to stop a run (scope stop, risk stops) do not list it.
+- After an unknown outcome the same action on the same scenario is refused for the rest of that run, also with a fresh
+  approval; the fresh approval is not spent. After a clear answer it may be asked again. Another run can ask again, and
+  only a new decision of a person lets it through: look in Make before approving.
 - The direct route (`POST /external-connections/:id/control`) refuses `PAUSE` and `RESUME` with 403.
 - An approval requested before the switch was turned ON is refused; the agent has to ask again.
 
@@ -20,7 +25,17 @@ approval, and `RETRY` / `STOP` of one execution remain n8n only.
 | Make answers 200 and `scenario.isActive` is the requested state | executed | no |
 | Make answers with a 4xx other than 408 or 424 | failed | no; needs a new approval |
 | The request never reached Make (name or connection refused) | was not run | no; needs a new approval |
-| Time-out, dropped connection, 408, 424, 5xx, or a 200 without that state | outcome unknown; check Make first | no |
+| Time-out, dropped connection, 408, 424, 5xx, a failure after a redirect, or a 200 without that state | outcome unknown; check Make first | no; refused for the rest of the run |
+
+These words, the `outcome` in the audit row and the error codes are the same for every platform (n8n, Make, Zapier,
+generic) and do not depend on a switch: reading a time-out as "failed" was a fault. A webhook that answers anything but
+2xx is also "unknown", because the workflow behind it may have done part of its work.
+
+## If the queue is away after a decision
+The decision stands. The answer comes within about ten seconds; the run is continued by the approval resume sweeper
+(every minute, for decisions of the last 24 hours) with the same job id, so it is not continued twice. The mark is
+`details.resume` on the `approval.approved` / `approval.rejected` activity row: `open`, then `queued` or `not_waiting`.
+
 
 ## What Make documents
 - `POST /scenarios/{id}/start` activates the scenario, and also runs it when it is scheduled at regular intervals.

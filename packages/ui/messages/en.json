@@ -1290,6 +1290,7 @@
       "steerSend": "Send",
       "steerSent": "Message sent.",
       "actionOk": "Action sent.",
+      "stopAlreadySent": "Stopped. An approved action had already been sent to the connected platform; check the result there.",
       "actionFailed": "The action failed. Try again.",
       "actionForbidden": "You do not have permission for this action.",
       "conflict": {

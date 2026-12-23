@@ -1290,6 +1290,7 @@
       "steerSend": "Wyślij",
       "steerSent": "Wiadomość wysłana.",
       "actionOk": "Akcja wysłana.",
+      "stopAlreadySent": "Zatrzymano. Zatwierdzona akcja została jednak już wysłana do połączonej platformy; sprawdź tam wynik.",
       "actionFailed": "Akcja nie powiodła się. Spróbuj ponownie.",
       "actionForbidden": "Nie masz uprawnień do tej akcji.",
       "conflict": {
