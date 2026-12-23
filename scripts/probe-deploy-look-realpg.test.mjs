@@ -302,8 +302,8 @@ test("text: the .env filter answers the same in every awk of this machine (awk, 
   const filter = REMOTE.slice(REMOTE.indexOf('names="AGENT'), REMOTE.indexOf("# look_env COUNT")) + `\nall_off "$1" ${NAMES_LIST.length} "$names"\n`;
   const long = `JSON='{"key": "${"abc\\n".repeat(2000)}"}'`;
   const cases = [
-    ["file", "A=1\nRUN_TOOL_LOOP=false\nWATCH_DECISIONS=\"0\"\r\nRUN_BUDGET_SOURCE=''\n", 0], ["file", `${long}\nA=1\n`, 0], ["file", "ï»¿A=1\n", 0], ["file", "", 1],
-    ["file", "﻿RUN_TOOL_LOOP=true\n", 1], ["file", "RUN_BUDGET_SOURCE=0\n", 1], ["file", "A='x\ny'\n", 1], ["file", 'A="x\\\\"\n# " WATCH_DECISIONS=true\n', 1], ["file", "A= \"x\ny\"\n", 1],
+    ["file", "A=1\nRUN_TOOL_LOOP=false\nWATCH_DECISIONS=\"0\"\r\nRUN_BUDGET_SOURCE=''\n", 0], ["file", `${long}\nA=1\n`, 0], ["file", "\ufeffRUN_TOOL_LOOP=false\n", 0], ["file", "", 1],
+    ["file", "\ufeffRUN_TOOL_LOOP=true\n", 1], ["file", "RUN_BUDGET_SOURCE=0\n", 1], ["file", "A='x\ny'\n", 1], ["file", 'A="x\\\\"\n# " WATCH_DECISIONS=true\n', 1], ["file", "A=\u00a0\"x\ny\"\n", 1],
     ["box", '"RUN_TOOL_LOOP=0"\n"WATCH_DECISIONS="\n"PATH=/bin"\n', 0], ["box", '"RUN_TOOL_LOOP=true"\n', 1], ["box", '"SEPARATE_WORKER=0"\n', 1],
   ];
   const awks = ["awk", "mawk", "gawk"].filter((a) => which(a));
@@ -461,7 +461,7 @@ test("disk_and_dump: age, size and free disk at their edges; a missing dump, con
 test("switches: on, or anything but a plain off, in the .env file or in a container is stop", T, () => {
   const step = okVersion();
   const env = readFileSync(join(fx, "env"), "utf8");
-  for (const line of ["RUN_TOOL_LOOP=true", "CSP_NONCE_MODE=true", "SEPARATE_WORKER=true","NEXT_PUBLIC_UX_INBOX=1", "WATCH_DECISIONS=\"true\"", "export  WATCH_DECISIONS = true", "WATCH_DECISIONS: true", " WATCH_DECISIONS=true",
+  for (const line of ["RUN_TOOL_LOOP=true", "CSP_NONCE_MODE=true", "SEPARATE_WORKER=true","NEXT_PUBLIC_UX_INBOX=1", "WATCH_DECISIONS=\"true\"", "export  WATCH_DECISIONS = true", "WATCH_DECISIONS: true", "\u00a0WATCH_DECISIONS=true",
     "WATCH_DECISIONS=${OTHER}", "WATCH_DECISIONS=TRUE", "WATCH_DECISIONS=falsetrue", "WATCH_DECISIONS", "A=1; WATCH_DECISIONS=true", "WATCH_DECISIONS=false\nWATCH_DECISIONS=true",
     "CONNECTOR_SPEND_TABLE=true", "WATCH_DECISIONS=false 0"]) {
     writeFileSync(join(fx, "env"), `${env}${line}\n`);
@@ -471,7 +471,7 @@ test("switches: on, or anything but a plain off, in the .env file or in a contai
     writeFileSync(join(fx, "env"), `${env}${line}\n`);
     expectLook(log(), { step }, line);
   }
-  writeFileSync(join(fx, "env"), `﻿WATCH_DECISIONS=true\n${env}`);
+  writeFileSync(join(fx, "env"), `\ufeffWATCH_DECISIONS=true\n${env}`);
   expectLook(log("switches"), { step }, "behind a byte order mark");
   // Without a readable .env file or without exactly one api container the pairing address is not known either.
   for (const [note, change] of Object.entries({
@@ -512,7 +512,7 @@ test("switches: a quoted .env value that does not end on its own line is stop, w
   const step = okVersion();
   const env = readFileSync(join(fx, "env"), "utf8");
   // What the rule is for: here line three looks like a comment and ends the value of A, then the switch is on.
-  for (const text of ['WATCH_DECISIONS="false', "WATCH_DECISIONS=\"false'", 'A="x\n# " WATCH_DECISIONS=true', "A='x\ny'", 'export A = "x\ny"', 'A: "x\ny"', 'A="x\\"\ny"', 'A="x\\\\"\n# " WATCH_DECISIONS=true', 'A="x" B="y\nz"', 'A="', 'A= "x\ny"', 'A=\f"x\ny"', '#c\n A="x']) {
+  for (const text of ['WATCH_DECISIONS="false', "WATCH_DECISIONS=\"false'", 'A="x\n# " WATCH_DECISIONS=true', "A='x\ny'", 'export A = "x\ny"', 'A: "x\ny"', 'A="x\\"\ny"', 'A="x\\\\"\n# " WATCH_DECISIONS=true', 'A="x" B="y\nz"', 'A="', 'A=\u00a0"x\ny"', 'A=\f"x\ny"', '#c\n A="x']) {
     writeFileSync(join(fx, "env"), `${env}${text}\n`);
     expectLook(log("pairing_role", "switches"), { step }, JSON.stringify(text));
   }
