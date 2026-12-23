@@ -18,7 +18,7 @@ import { assertLocalClaudeAllowed } from "../../lib/egress-guard";
 import { getTool, requiresApprovalForAutonomy, type AgentAutonomyLevel, type ToolMeta } from "./registry";
 import { effectiveAutonomy } from "../company/team-defaults";
 import { disabledFeatureForTool, isDeployMergeCall, outboundFeatureDisabledError } from "../../lib/outbound-gates";
-import { guardUngovernedTenantScope, ungovernedPaidRefusal, withActingTenant } from "./tool-executor";
+import { guardUngovernedTenantScope, ungovernedPaidRefusal, withActingScope } from "./tool-executor";
 import { auditToolInput } from "../memory/capture-log";
 import type { AgentGovContext, AgentTurnResult, AgentLoopResult } from "./claude";
 
@@ -36,6 +36,8 @@ interface LocalCallbacks {
    * runner writes no tool_calls rows itself, while the sequential executor writes one per call of the result (logToolCalls).
    */
   audit?: { runId?: string; runStepId?: string; recordCalls: boolean };
+  /** AJS-12: the acting company of an ungoverned call; a governed one has it in `approval`. */
+  companyId?: string;
 }
 
 /** A record that cannot be written is logged; it never changes what the call itself did. */
@@ -375,7 +377,9 @@ async function executeLocalTurn(
       if (callbacks.assertResumeClaim) await callbacks.assertResumeClaim();
       try {
         const output = await registeredTool.handler(
-          registeredTool.meta?.injectTenantId && tenantId ? withActingTenant(call.input, tenantId) : call.input,
+          registeredTool.meta?.injectTenantId && tenantId
+            ? withActingScope(call.name, call.input, tenantId, callbacks.approval?.companyId ?? callbacks.companyId)
+            : call.input,
         );
         const durationMs = Date.now() - toolStart;
         await recordRun(call, { output, durationMs }, callbacks.audit);
