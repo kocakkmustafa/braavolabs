@@ -438,7 +438,7 @@ const server = app.listen(env.API_PORT, env.API_HOST, () => {
   // Initialize the external-automation poller (30s tick) — mirrors connected
   // n8n/Make/Zapier executions into ExternalRun for the unified dashboard.
   initExternalPoller();
-  initHealthAlerts(); // MOB-14: no-op unless EXTERNAL_AUTOMATION_HEALTH=true
+  initHealthAlerts(); // MOB-14: no-op unless EXTERNAL_AUTOMATION_ALERTS=true and EXTERNAL_AUTOMATION_HEALTH=true
 
   // BRA-532 (SOH-11): destroys selection state when KNOWLEDGE_SELECTION is turned off without traffic.
   stopKnowledgeSelectionSweep = startKnowledgeSelectionSweep();

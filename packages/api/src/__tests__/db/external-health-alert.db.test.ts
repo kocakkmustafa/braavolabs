@@ -46,8 +46,21 @@ it.skipIf(!hasTestDb)("MOB-14: one silence is said once, to the people who may s
     const fresh = await connect({ createdAt: at(60) }); // connected a minute ago: no success yet is normal
     const paused = await connect({ enabled: false });
     await run(paused, "old", 7200);
-    const back = await connect({ lastPolledAt: at(9000) }); // on again after a pause, not looked at yet
+    const back = await connect({ lastPolledAt: at(1800) }); // on again after a pause, not looked at yet
     await run(back, "old", 10_000);
+
+    // Paused from here on purpose; a refused pause of another one changes nothing for it.
+    const control = (resourceId: string, action: string, ok: boolean) => db.activityLog.create({ data: {
+      tenantId: seed.tenantId, actor: member, action, resource: "external_connection", resourceId, details: { ok } } });
+    const held = await connect();
+    await run(held, "old", 7200);
+    await control(held, "external.control.pause", true);
+    await control(late, "external.control.pause", false);
+    const archive = await db.company.create({
+      data: { id: randomUUID(), tenantId: seed.tenantId, name: "Old", slug: "old-" + seed.tenantId.slice(0, 8), status: "ARCHIVED" },
+    });
+    await db.companyMember.create({ data: { tenantId: seed.tenantId, companyId: archive.id, userId: member } });
+    await run(await connect({ companyId: archive.id }), "old", 7200);
 
     const sent: { userId: string; kind: string; payload: { body: string; title: string; data: unknown } }[] = [];
     const send = vi.fn(async (userId: string, kind: string, payload: any) => { sent.push({ userId, kind, payload }); });
@@ -81,6 +94,13 @@ it.skipIf(!hasTestDb)("MOB-14: one silence is said once, to the people who may s
     await sweepHealthAlerts(send);
     expect(sent.filter(s => everyone.includes(s.userId)).map(s => s.userId).sort()).toEqual([...everyone].sort());
     expect(await logged()).toHaveLength(3);
+
+    // Resumed from here, and still no success: now the silence counts.
+    sent.length = 0;
+    await control(held, "external.control.resume", true);
+    await sweepHealthAlerts(send);
+    expect((await logged()).at(-1)!.resourceId).toBe(held);
+    expect(await logged()).toHaveLength(4);
     expect(fetchSpy).not.toHaveBeenCalled();
   } finally {
     await dropTenants(db, tenants);
@@ -88,13 +108,16 @@ it.skipIf(!hasTestDb)("MOB-14: one silence is said once, to the people who may s
   }
 }, 60_000);
 
-it("the sweep starts only with the switch ON", async () => {
+it("the sweep starts only with both switches ON", async () => {
   const { initHealthAlerts, stopHealthAlerts } = await import("../../modules/external/health-alert");
   const every = vi.spyOn(globalThis, "setInterval");
   try {
     for (const value of ["", "false", "1", "TRUE"]) { vi.stubEnv("EXTERNAL_AUTOMATION_HEALTH", value); initHealthAlerts(); }
     expect(every).not.toHaveBeenCalled();
     vi.stubEnv("EXTERNAL_AUTOMATION_HEALTH", "true");
+    initHealthAlerts();
+    expect(every).not.toHaveBeenCalled();
+    vi.stubEnv("EXTERNAL_AUTOMATION_ALERTS", "true");
     initHealthAlerts();
     initHealthAlerts();
     expect(every).toHaveBeenCalledTimes(1);

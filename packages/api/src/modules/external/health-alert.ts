@@ -4,8 +4,10 @@
  * The verdict is the one of health.ts (a poll is no success). One silence is one alert: its key is the last success
  * the verdict rests on, and the activity row with that key is written before anything is sent, so two servers or a
  * restart cannot say it twice. A push that is lost is not repeated; the list on the phone shows the state anyway.
+ * A flow that was paused from here on purpose, and a company in the archive, are silent for a reason.
  *
- * Nothing here calls the provider or changes the connection. Behind EXTERNAL_AUTOMATION_HEALTH, OFF by default.
+ * Nothing here calls the provider or changes the connection. Behind EXTERNAL_AUTOMATION_ALERTS and
+ * EXTERNAL_AUTOMATION_HEALTH, both OFF by default: alerts go on after the phones have the list.
  */
 import { createHash } from "node:crypto";
 import type { Prisma } from "@prisma/client";
@@ -17,6 +19,7 @@ import { notifyUser } from "../../services/push";
 import { connectionHealth, healthEnabled, type ConnectionHealth } from "./health";
 
 export const HEALTH_ALERT_ACTION = "external.health.alert";
+export const alertsEnabled = () => process.env.EXTERNAL_AUTOMATION_ALERTS === "true" && healthEnabled();
 const SWEEP_MS = 5 * 60_000;
 const PAGE = 100;
 
@@ -27,11 +30,12 @@ const SELECT = {
 type Row = Prisma.ExternalConnectionGetPayload<{ select: typeof SELECT }>;
 
 /** Is this silence worth an alert now? A connection that is new, or was not looked at for as long as the threshold, is not. */
-export function alertDue(conn: Pick<Row, "createdAt" | "lastPolledAt">, health: ConnectionHealth, now: Date): boolean {
+export function alertDue(conn: Pick<Row, "createdAt" | "lastPolledAt" | "pollIntervalSec">, health: ConnectionHealth, now: Date): boolean {
   if (health.verdict === "OK") return false;
   const limit = health.threshold.seconds * 1000;
-  // Paused for days and switched on again: what happened meanwhile is only known after the next poll.
-  if (!conn.lastPolledAt || +now - +conn.lastPolledAt > limit) return false;
+  // Switched off for a while and on again: what happened meanwhile is only known after the next poll.
+  const seen = Math.min(limit, 2 * conn.pollIntervalSec * 1000 + SWEEP_MS);
+  if (!conn.lastPolledAt || +now - +conn.lastPolledAt > seen) return false;
   return health.verdict === "LATE" || +now - +conn.createdAt > limit;
 }
 
@@ -48,6 +52,14 @@ export async function alertConnection(conn: Row, now = new Date(), send: typeof 
     where: { id: conn.id, tenantId, companyId: conn.companyId, enabled: true }, select: { id: true },
   });
   if (!still) return false;
+  if (conn.companyId && await prisma.company.findFirst({
+    where: { id: conn.companyId, tenantId, status: "ARCHIVED" }, select: { id: true },
+  })) return false;
+  const control = await prisma.activityLog.findFirst({
+    where: { tenantId, resourceId: conn.id, action: { in: ["external.control.pause", "external.control.resume"] }, details: { path: ["ok"], equals: true } },
+    orderBy: { createdAt: "desc" }, select: { action: true, createdAt: true },
+  });
+  if (control?.action === "external.control.pause" && !(health.lastSuccess && +new Date(health.lastSuccess.at) > +control.createdAt)) return false;
   const { count } = await prisma.activityLog.createMany({ skipDuplicates: true, data: [{
     id: incident(conn, health), tenantId, actor: "system", action: HEALTH_ALERT_ACTION,
     resource: "external_connection", resourceId: conn.id,
@@ -59,14 +71,13 @@ export async function alertConnection(conn: Row, now = new Date(), send: typeof 
     where: { tenantId, ...(conn.companyId ? { companyMemberships: { some: { tenantId, companyId: conn.companyId } } } : {}) },
     select: { id: true },
   });
-  for (const { id } of people) {
-    await send(id, "risk", {
-      title: "An automation may have stopped",
-      body: "No success was seen in the expected time.",
-      localized: { title: "push.automationSilentTitle", body: "push.automationSilentBody" },
-      data: { kind: "risk", stopType: "automation_silent" },
-    });
-  }
+  // Together: the time in which a stopping server could leave someone out stays short.
+  await Promise.allSettled(people.map(({ id }) => send(id, "risk", {
+    title: "An automation may have stopped",
+    body: "No success was seen in the expected time.",
+    localized: { title: "push.automationSilentTitle", body: "push.automationSilentBody" },
+    data: { kind: "risk", stopType: "automation_silent" },
+  })));
   return true;
 }
 
@@ -93,7 +104,7 @@ export async function sweepHealthAlerts(send: typeof notifyUser = notifyUser): P
 let timer: NodeJS.Timeout | undefined;
 let active: Promise<void> | undefined;
 export function initHealthAlerts(): void {
-  if (timer || !healthEnabled()) return;
+  if (timer || !alertsEnabled()) return;
   stopping = false;
   timer = setInterval(() => {
     active ??= sweepHealthAlerts()
