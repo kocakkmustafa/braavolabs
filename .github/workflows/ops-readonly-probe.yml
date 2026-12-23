@@ -333,7 +333,8 @@ name: Ops Read-Only Server Probe
 #                   api_override        the deploy script of this checkout accepts the compose files the running api and ui containers
 #                                       were started with, every further file of the API included (its place, owner, rights and form),
 #                                       and with such a further file they render. It is the deploy's own check, run by the deploy script itself through its
-#                                       read-only entry --look-api-override; the reason of a stop is not printed. Start the look from
+#                                       read-only entry --look-api-override. A stop adds rows api_override_check, each with one word of a
+#                                       fixed list: every check that stops it (never a path or a value). Start the look from
 #                                       the commit that will be deployed: the check of another commit may answer differently. It is
 #                                       also stop when the record of the last good release, its images, the journal, the labels of
 #                                       postgres or redis, or the worker setting are not as the deploy needs them. Not looked at: the
@@ -1711,18 +1712,23 @@ jobs:
           # The deploy's own check of the running compose files, with every further file of the API: the function of the deploy script
           # itself, started by its read-only entry --look-api-override. Nothing is stored on the server; the answer must be the one word.
           look_override() {
-            local answer
+            local answer word
             test -n "$deploy_b64" || return 1
             answer="$(printf '%s' "$deploy_b64" | base64 -d | sudo -n timeout -k 5 90 bash -s -- --look-api-override "$app_root")" || return 1
-            test "$answer" = go-on
+            test "$answer" != go-on || return 0
+            [[ "$answer" =~ ^stop(\ [a-z]+(-[a-z]+)*)+$ ]] || return 1
+            for word in ${answer#stop }; do api_override_check="$api_override_check api_override_check=$word"; done
+            return 1
           }
+          api_override_check=""
           look_override && api_override=go-on
           printf '%s\n' "access=$access" "size=$size" "table_rows=$table_rows" "disk_and_dump=$disk_and_dump" "transactions=$transactions" "indexes=$indexes" \
-            "pairing_role=$pairing_role" "default_privileges=$default_privileges" "agents_tools=$agents_tools" "switches=$switches" "postgres_version=$postgres_version" "api_override=$api_override"
+            "pairing_role=$pairing_role" "default_privileges=$default_privileges" "agents_tools=$agents_tools" "switches=$switches" "postgres_version=$postgres_version" "api_override=$api_override" \
+            $api_override_check
           REMOTE_LOOK
             } | timeout -k 10 300 ssh "${ssh_args[@]}" -- "$DEPLOY_USER@$DEPLOY_HOST" 'bash -s' > "$raw_out" || look_rc=$?
             # The runner prints only text it wrote itself: a row is go-on only if that exact line came, and the whole answer must
-            # be byte for byte the twelve rows in this order. Anything else, or an ssh that did not end well in time: all stop.
+            # be byte for byte the twelve rows in this order (and behind a stopped api_override its words). Anything else, or an ssh that did not end well in time: all stop.
             labels="access size table_rows disk_and_dump transactions indexes pairing_role default_privileges agents_tools switches postgres_version api_override"
             : > "$probe_out"
             probe_rc=0
@@ -1730,6 +1736,13 @@ jobs:
               if grep -F -x -q -- "$label=go-on" "$raw_out"; then printf '%s=go-on\n' "$label" >> "$probe_out"
               else printf '%s=stop\n' "$label" >> "$probe_out"; probe_rc=1; fi
             done
+            # Only behind a stop of api_override: the checks that stop it, in rows of their own, each one word of this list, once.
+            checks=" app-root env-file worker-mode previous-good live-images identity ui-mismatch label realpath count place path duplicate file owner parent shape shape-cr shape-json shape-indent shape-top shape-service shape-section shape-key shape-value shape-line shape-empty database-url dollar render journal previous-images unknown "
+            if grep -F -x -q -- "api_override=stop" "$raw_out"; then
+              for check in $(sed -nE 's/^api_override_check=([a-z-]+)$/\1/p' "$raw_out"); do
+                case "$checks" in *" $check "*) checks="${checks/ $check / }"; printf 'api_override_check=%s\n' "$check" >> "$probe_out" ;; esac
+              done
+            fi
             if test "$look_rc" -ne 0 || ! cmp -s "$probe_out" "$raw_out"; then
               : > "$probe_out"
               for label in $labels; do printf '%s=stop\n' "$label" >> "$probe_out"; done
