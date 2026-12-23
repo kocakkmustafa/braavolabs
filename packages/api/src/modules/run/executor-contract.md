@@ -34,7 +34,7 @@ An executor is a desktop or CLI daemon ("computer") holding a P-256 key.
   answers `409 {"error":"code_required"}`, with a wrong, spent or expired one
   `409 {"error":"code_invalid"}`. `POST /enroll/code` `{computerId, publicKey}`
   mails 8 digits to the verified address (`202 {"expiresInSeconds":600}`, 404
-  while off, 429 after five an hour). A code belongs to one public key, works
+  while off, 429 after five sent mails an hour for one person, over all their computers). A code belongs to one public key, works
   once and ends after five tries; a new one replaces it. The key is not refused
   by these answers: send the same enrollment again with `code` and a new
   `issuedAtMs` and signature. `code` is not part of the signed text. It lives in

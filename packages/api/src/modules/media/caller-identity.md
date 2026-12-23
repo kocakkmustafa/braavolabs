@@ -131,7 +131,13 @@ without a body signs the hash of `null`.
 - The proof says which app asks. Which model answers follows from the agent and
   the workspace, so there is no grant per model here. Removing the installation
   shuts the app out at once.
-- Not listed: decisions on approvals (they have their own signatures), the
+- An owner or admin whose address is not verified cannot enroll an app yet and
+  gets 403 `EMAIL_VERIFICATION_REQUIRED` instead.
+- While the switch is on, a path with a doubled slash answers 404: the routers
+  would read it as another route than the gate does.
+- A proof covers a JSON body only. Any other content type beside it gets 403.
+- Grants can be changed without a proof: only an owner or admin may do so.
+- Not listed: decisions on approvals (saying no must never depend on a proof), the
   executor routes (signed themselves), memory search and writes (embeddings,
   no generated text), starts without a person (webhook, schedule).
 - Admitted requests are in `activity_log` as `caller.verified` with the route
