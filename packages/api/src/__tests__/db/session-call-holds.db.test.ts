@@ -117,13 +117,26 @@ describe.skipIf(!hasTestDb)("MAL-01 calls without a run under the cap", () => {
     const other = await world();
     expect(await w.chat()).toMatchObject({ status: 402, body: { code: "SPEND_STOPPED", details: { scope: "company" } } });
     expect(await w.chat({ companyId: undefined })).toMatchObject({ status: 409, body: { code: "SPEND_COMPANY_NEEDED" } });
-    expect((await w.chat({ companyId: other.companyId })).status).toBe(404);
+    expect(await w.chat({ companyId: other.companyId })).toMatchObject({ status: 404, body: { code: "SPEND_COMPANY_UNKNOWN" } });
     expect(dispatch).not.toHaveBeenCalled();
     expect(await w.holds()).toEqual([]);
     // With a tenant budget only, a chat without a company is held against the tenant.
     const t = await world({ tenant: 5 });
     expect((await t.chat({ companyId: undefined })).status).toBe(200);
     expect(await t.holds()).toMatchObject([{ companyId: null, state: "settled" }]);
+  }, 60_000);
+
+  it("keeps the paid first answer when the budget has no room for the second model", async () => {
+    const w = await world({ company: 0.05 });
+    const { encryptForTenant } = await import("../../lib/encryption");
+    // The dearer second model does not fit in what is left.
+    await db.userAIConfig.create({ data: { tenantId: w.tenantId, provider: "OPENAI", model: "gpt-4-turbo", isDefault: false, fallbackOrder: 1,
+      encryptedApiKey: encryptForTenant(randomUUID(), w.tenantId) } });
+    const answer = await w.chat({ secondOpinion: true });
+    expect(answer).toMatchObject({ status: 200, body: { answer: "This is a complete and careful answer to the question.", stoppedReason: "budget-cap" } });
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(await w.holds()).toMatchObject([{ state: "settled", actual: PRICE }]);
+    expect((await w.events("session.call.refused")).map(e => (e.details as { reason: string }).reason)).toEqual(["company"]);
   }, 60_000);
 
   it("changes nothing while the cap is off, not even for a company that does not exist", async () => {
@@ -175,6 +188,10 @@ describe.skipIf(!hasTestDb)("MAL-01 calls without a run under the cap", () => {
     expect(await run(reply({ status: 401 }))).toMatchObject({ state: "cancelled", actual: null });
     // The provider names the model that answered only while its answer is recorded (RUN_COST_ATTRIBUTION).
     vi.stubEnv("RUN_COST_ATTRIBUTION", "true");
+    for (const over of [{ model: "deepseek-chat-2027-01-01" }, { usage: { prompt_tokens: 30, completion_tokens: 0 } }]) {
+      const doubt = await run(reply(over));
+      expect(doubt).toMatchObject({ state: "settled", actual: doubt.maximum });
+    }
     // Another model answered. A dearer one counts at its own price, a cheaper one at the maximum.
     const cheap = await run(reply({ model: "gpt-4o-mini" }));
     expect(cheap).toMatchObject({ state: "settled", actual: cheap.maximum });
@@ -182,7 +199,7 @@ describe.skipIf(!hasTestDb)("MAL-01 calls without a run under the cap", () => {
     expect(dear.actual).toBe(settledMicros("claude-opus-5-5", 100_000, 1_000));
     expect((await w.events("budget.session.overrun"))).toHaveLength(1);
     expect((await db.spendFence.findUnique({ where: { tenantId: w.tenantId } }))?.halted).toBe(false);
-    expect(await w.events("session.hold.settled-worst-case")).toHaveLength(5);
+    expect(await w.events("session.hold.settled-worst-case")).toHaveLength(7);
   }, 60_000);
 
   it("counts a Gemini answer at its maximum: its thinking tokens are not reported", async () => {
@@ -251,8 +268,9 @@ describe.skipIf(!hasTestDb)("MAL-01 calls without a run under the cap", () => {
       { callId: "late", reason: "open-unknown", reportedBy: w.memberId, storedSince: false, model: "no-price-yet" }] });
     expect((await w.call("GET", "/spend/usage-reports/refused")).status).toBe(403);
     // Chat waits for the unknown costs.
-    expect((await w.chat()).status).toBeGreaterThanOrEqual(400);
+    expect(await w.chat()).toMatchObject({ status: 409, body: { code: "SPEND_COST_WAITING" } });
     expect(dispatch).not.toHaveBeenCalled();
+    expect((await w.events("session.call.refused")).map(e => [e.actor, (e.details as { reason: string }).reason])).toEqual([[w.memberId, "unknown-cost"]]);
 
     const entry = (callId: string, costMicros = "1000") => ({ callId, costMicros, reason: "read from the provider bill" });
     const many = (settlements: unknown[]) => w.call("POST", "/spend/usage-reports/settlements", { version: "usage-report-settlements.v1", settlements }, true);
@@ -267,6 +285,10 @@ describe.skipIf(!hasTestDb)("MAL-01 calls without a run under the cap", () => {
     expect((await usage(w)).company).toBe(20_000n);
     expect((await send("late")).status).toBe(201);
     expect((await refused()).body.reports).toMatchObject([{ callId: "huge", storedSince: false }, { callId: "late", storedSince: true }]);
+    // Other content under a refused call id: the refused report is still missing.
+    await send("huge", { inputTokens: 1 });
+    expect((await refused()).body.reports).toMatchObject([{ callId: "huge", storedSince: false }, { callId: "late", storedSince: true }]);
+    await many([entry("huge", "0")]);
     await many([entry("late")]);
     expect((await w.chat()).status).toBe(200);
 

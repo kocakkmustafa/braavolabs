@@ -60,6 +60,7 @@
 import { randomUUID } from "node:crypto";
 import { runAgentLoop } from "../agent/claude";
 import { AppError } from "../../middleware/error";
+import { isSpendBlocked } from "../spend-cap/spend-stop";
 import { listTenantProviderLinks, isCloudBlockedByLocalDefault, LOCAL_DEFAULT_CLOUD_BLOCKED_MESSAGE, type ProviderChainLink } from "../../services/provider-chain";
 import { resolveModelSelections, type ModelSelection } from "../../services/multi-model";
 import {
@@ -368,6 +369,7 @@ async function runCascadeWithLinks(
     confidenceThreshold: opts.confidenceThreshold,
     secondOpinion: opts.secondOpinion,
     budgetUsdCap: opts.budgetUsdCap,
+    ...(process.env.PROVIDER_SPEND_CAP === "true" ? { refused: isSpendBlocked } : {}),
   };
 
   const result = await runCascade(req, models, run, cascadeOpts);

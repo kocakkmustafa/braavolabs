@@ -215,3 +215,7 @@ function round6(n: number): number {
 export function reportedModel(value: unknown): string | undefined {
   return typeof value === "string" && Object.prototype.hasOwnProperty.call(MODEL_PRICES, value) ? value : undefined;
 }
+
+/** The provider named an answering model that is neither the requested one nor in the catalog. Its name is not passed on. */
+export const answeredUnlisted = (value: unknown, requested: string): boolean =>
+  typeof value === "string" && value !== "" && value !== requested && reportedModel(value) === undefined;

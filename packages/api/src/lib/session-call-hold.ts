@@ -47,6 +47,9 @@ type Call = Readonly<{ provider: AIProviderType; model: string; bound: CallBound
 export type SessionHold = Readonly<{ tenantId: string; session: CallSession; call: Call; callId: string | null; maximum: bigint }>;
 
 export const UNKNOWN_COST_ACTION = "session.call.cost-unknown";
+export const REFUSED_ACTION = "session.call.refused";
+/** Refusals written down per person and day; the call is refused all the same. */
+export const DAILY_REFUSED_ROWS = 200;
 /** Gemini bills thinking tokens the transport does not report: an amount from its counts would be low. */
 const PARTIAL_USAGE: ReadonlySet<string> = new Set(["GOOGLE"]);
 
@@ -96,12 +99,24 @@ async function admit(tx: Tx, tenantId: string, session: CallSession, call: Call,
   return maximum;
 }
 
+/** Why a call was not sent, without its content. Call under the fence that refused it. */
+async function traceRefusal(tx: Tx, tenantId: string, session: CallSession, call: Call, reason: string): Promise<void> {
+  const row = { tenantId, actor: session.userId ?? "system", action: REFUSED_ACTION, resource: HOLD_RESOURCE };
+  if (await tx.activityLog.count({ where: { ...row, createdAt: { gte: new Date(Date.now() - 86_400_000) } } }) >= DAILY_REFUSED_ROWS) return;
+  await tx.activityLog.create({ data: { ...row, resourceId: `${session.kind}:${session.id}`, details: { reason, companyId: session.companyId ?? null,
+    provider: call.provider, model: call.model } } });
+}
+
 /** Hold the worst case of one call. Throws SpendBlocked when it may not be sent; any failure here means not sent. */
 export async function holdSessionCall(tenantId: string, session: CallSession, call: Call): Promise<SessionHold> {
   const callId = session.callId ?? `sc_${randomUUID()}`;
   let admitted: bigint | null | string;
   try {
-    admitted = await inTenant(tenantId, tx => admit(tx, tenantId, session, call, callId));
+    admitted = await inTenant(tenantId, async tx => {
+      const answer = await admit(tx, tenantId, session, call, callId);
+      if (typeof answer === "string") await traceRefusal(tx, tenantId, session, call, answer);
+      return answer;
+    });
   } catch (err) {
     logger.warn({ err, tenantId, sessionKind: session.kind }, "session call hold failed; not sent");
     throw new SpendBlocked("unavailable");
@@ -136,14 +151,13 @@ async function recordUnknown(hold: SessionHold, tokens: { inputTokens: number | 
 /** The provider answered. */
 export async function settleSessionCall(hold: SessionHold, result: ChatCompletionResult): Promise<void> {
   const { call, maximum } = hold;
-  // A prompt is never empty: zero input means the provider reported nothing.
-  const counted = !result.usageIncomplete && result.inputTokens > 0 &&
-    [result.inputTokens, result.outputTokens].every(n => Number.isSafeInteger(n) && n >= 0);
+  // Neither a prompt nor an answer is empty: a zero means the provider reported nothing.
+  const counted = !result.usageIncomplete && [result.inputTokens, result.outputTokens].every(n => Number.isSafeInteger(n) && n > 0);
   if (hold.callId === null) {
     return recordUnknown(hold, counted ? { inputTokens: result.inputTokens, outputTokens: result.outputTokens } : { inputTokens: null, outputTokens: null });
   }
   const answered = [result.model, result.reportedModel].filter((m): m is string => typeof m === "string" && m !== "");
-  if (counted && answered.every(m => samePricedModel(call.model, m)) && !PARTIAL_USAGE.has(call.provider)) {
+  if (counted && !result.answeredUnlisted && answered.every(m => samePricedModel(call.model, m)) && !PARTIAL_USAGE.has(call.provider)) {
     const actual = settledMicros(call.model, result.inputTokens, result.outputTokens);
     if (actual !== null) return closeOnce(hold, HOLD_ACTION.settle, actual);
   }

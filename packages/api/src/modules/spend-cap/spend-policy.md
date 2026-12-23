@@ -315,7 +315,7 @@ report. Readers get `costSource: "corrected"`. An unreadable correction refuses
 metered calls instead of being skipped.
 
 `GET /api/v1/spend/usage-reports/refused?after=<id>` (ADMIN): reports a cap
-turned away (`usage.report.refuse` activity rows): call id, person, provider,
+turned away (`usage.report.refused` activity rows): call id, person, provider,
 model, tokens, `reason` (`tenant-daily`, `member-daily`, `open-unknown`,
 `token-cap`) and `storedSince`, true once the same call was accepted after all.
 One row per call and person, at most 200 per person in 24 hours. The refused

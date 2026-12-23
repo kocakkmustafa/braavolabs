@@ -171,14 +171,15 @@ async function keyRegistered(tx: Tx, tenantId: string, userId: string, r: Client
     membership: { tenantId, companyId: r.scope.companyId, userId } }, select: { provider: true } });
 }
 
-/** Write down once per call that a cap refused its report. Metadata only. Call under the fence. */
+/** Write down once per report (call id and content) that a cap refused it. Metadata only. Call under the fence. */
 async function traceRefusal(tx: Tx, tenantId: string, userId: string, r: ClientUsageReport, reason: RefusedReason, at: Date): Promise<boolean> {
-  const row = { tenantId, action: REPORT_ACTION.refused, resource: REPORT_RESOURCE };
-  if (await tx.activityLog.findFirst({ where: { ...row, resourceId: resourceIdOf(r.callId), actor: userId }, select: { id: true } })) return true;
+  const row = { tenantId, action: REPORT_ACTION.refused, resource: REPORT_RESOURCE }, binding = reportBinding(r);
+  if (await tx.activityLog.findFirst({ where: { ...row, resourceId: resourceIdOf(r.callId), actor: userId,
+    details: { path: ["binding"], equals: binding } }, select: { id: true } })) return true;
   if (await tx.activityLog.count({ where: { ...row, actor: userId, createdAt: { gte: new Date(at.getTime() - 86_400_000) } } }) >= DAILY_REFUSED_TRACES) {
     return false;
   }
-  await tx.activityLog.create({ data: { ...row, actor: userId, resourceId: resourceIdOf(r.callId), createdAt: at, details: { reason,
+  await tx.activityLog.create({ data: { ...row, actor: userId, resourceId: resourceIdOf(r.callId), createdAt: at, details: { reason, binding,
     companyId: r.scope.companyId, runId: r.scope.runId ?? null, route: r.route, provider: r.provider, model: r.model,
     inputTokens: r.inputTokens, outputTokens: r.outputTokens } } });
   return true;
@@ -496,7 +497,7 @@ export const listKnownReports = (tx: Tx, tenantId: string, after?: string) => li
 
 export type RefusedReport = Readonly<{ id: string; callId: string; reason: RefusedReason; refusedAt: string; reportedBy: string; companyId: string;
   runId: string | null; route: string; provider: string; model: string; inputTokens: number | null; outputTokens: number | null;
-  /** The client sent it again and it was stored: nothing is missing any more. */
+  /** The client sent the same report again and it was stored: nothing is missing any more. Other content under the call id does not count. */
   storedSince: boolean }>;
 
 /** Reports a cap refused, newest first: calls the ledger does not count unless they were stored since. */
@@ -508,15 +509,15 @@ export async function listRefusedReports(tx: Tx, tenantId: string, after?: strin
   const rows = await tx.activityLog.findMany({ where: { tenantId, action: REPORT_ACTION.refused, resource: REPORT_RESOURCE },
     orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: UNKNOWN_PAGE + 1, ...(after ? { cursor: { id: after }, skip: 1 } : {}) });
   const page = rows.slice(0, UNKNOWN_PAGE).map(r => ({ ...r, callId: callIdOf(r.resourceId)! }));
-  const stored = new Set((page.length === 0 ? [] : await tx.usageReport.findMany({
-    where: { tenantId, callId: { in: page.map(r => r.callId) } }, select: { callId: true } })).map(r => r.callId));
-  type Details = Omit<RefusedReport, "id" | "callId" | "refusedAt" | "reportedBy" | "storedSince">;
+  const stored = new Map((page.length === 0 ? [] : await tx.usageReport.findMany({
+    where: { tenantId, callId: { in: page.map(r => r.callId) } }, select: { callId: true, binding: true } })).map(r => [r.callId, r.binding]));
+  type Details = Omit<RefusedReport, "id" | "callId" | "refusedAt" | "reportedBy" | "storedSince"> & { binding: string };
   return {
     reports: page.map(r => {
       const d = r.details as unknown as Details;
       return { id: r.id, callId: r.callId, reason: d.reason, refusedAt: r.createdAt.toISOString(), reportedBy: r.actor, companyId: d.companyId,
         runId: d.runId, route: d.route, provider: d.provider, model: d.model, inputTokens: d.inputTokens, outputTokens: d.outputTokens,
-        storedSince: stored.has(r.callId) };
+        storedSince: stored.get(r.callId) === d.binding };
     }),
     next: rows.length > UNKNOWN_PAGE ? page[page.length - 1].id : null,
   };
