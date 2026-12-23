@@ -74,15 +74,17 @@ that stop the next deploy (exit 66).
   api and ui across releases and the next deploy stops with exit 66):
 
   ```bash
-  docker inspect -f '{{ index .Config.Labels "com.docker.compose.project.config_files" }}' aicos-api aicos-ui
-  # both lines must be identical: <R>/input/ENV/compose.prod.yaml,<R>/compose.digest-override.yaml
+  sudo docker inspect -f '{{ index .Config.Labels "com.docker.compose.project.config_files" }}' aicos-api aicos-ui
+  # both lines must begin with the same two files: <R>/input/ENV/compose.prod.yaml,<R>/compose.digest-override.yaml
+  # the api line may name further files (the protected signing override): each one needs its own -f, in the same
+  # order, or the api loses that setting without an error (`deploy-rollback.md` §3b, "The third file")
   R=/opt/braavolabs/releases/<sha from that label>
-  docker compose -p env --env-file /opt/braavolabs/app/.env \
-    -f $R/input/ENV/compose.prod.yaml -f $R/compose.digest-override.yaml \
+  sudo docker compose -p env --env-file /opt/braavolabs/app/.env \
+    -f $R/input/ENV/compose.prod.yaml -f $R/compose.digest-override.yaml <-f each further file of the api line> \
     up -d --no-deps api
   ```
 
-  If the two lines differ, stop: the host needs reconciling first (`deploy-rollback.md` §3c).
+  If the first two files differ, stop: the host needs reconciling first (`deploy-rollback.md` §3c).
 
 - Checking the effective values: `docker exec aicos-api printenv TRIGGER_ORIGIN_GATE SOURCE_INTAKE_AUTH`.
 - Checking the env file by key only (never print other lines):

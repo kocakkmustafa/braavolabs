@@ -39,7 +39,7 @@ computer, claim by attempt, report by sequence, settle by effect). `fetch`
 
 | op | Signed fields after tenant, user |
 |---|---|
-| `enroll` | computerId, keyId, publicKey, issuedAtMs |
+| `enroll` | computerId, keyId, publicKey, issuedAtMs, then `app` only when the body has it |
 | `claim` | computerId, keyId, connectionId, runId, stepId, attempt (ISO 8601 ms), sessionId, revision, issuedAtMs |
 | `report` | computerId, keyId, connectionId, assignmentId, sequence, event (`running` or `end`), issuedAtMs |
 | `settle` | computerId, keyId, connectionId, assignmentId, effectId, effectHash, outcome, resultHash, issuedAtMs |
@@ -59,11 +59,12 @@ per minute per user, shared by all of that user's computers.
 
 | Method and path | Body / query | Answer |
 |---|---|---|
-| `POST /enroll` | `{computerId, keyId, publicKey, issuedAtMs, signature}` | `201 {computerId, keyId}` |
+| `POST /enroll` | `{computerId, keyId, publicKey, issuedAtMs, app?, signature}`; `app` (EK1-06): `desktop` or `cli`, stored as signed. A server without EK1-06 refuses the field: deploy it before a client that sends it | `201 {computerId, keyId}` |
 | `DELETE /computers/:computerId` | none | `200 {status:"revoked"}`, `503` + `Retry-After: 1` on `conflict` (call again), else 409 |
 | `GET /offers[?runId=]` | none | `200 {offers:[{runId, stepId, attempt, sessionId, revision, about:{task, step, effect:{app, op}\|null}}]}`: the owner's running steps configured for a computer and not yet claimed, every value from server state. `about` is for the owner to read before starting the step: it is not signed, and never carries the text or the point. `effect` is null for a step that is no supervised effect |
 | `POST /claims` | `{runId, stepId, computerId, keyId, connectionId, issuedAtMs, signature}` | `201 {assignmentId}`. The verified binding is the server's current offer for that step; sign exactly the offer you read |
 | `POST /reports` | signed `report` body | `200 {ok:true}`. Sequence 1 acknowledges; then heartbeat `running` with sequence+1 about every 5 s. The lease is 15 s; a lapsed lease is never renewed and the attempt cannot be claimed again |
+| `POST /power` | signed `power` body `{v:1, assignmentId, event:"sleep"\|"wake", computerId, keyId, connectionId, issuedAtMs, signature}` | `200 {ok:true}`; 404 unless `COMPUTER_SLEEP_EVENTS` (MOB-05, "Sleep and wake" below) |
 | `GET /assignments/:id/effect?computerId=` (`EXECUTION_GRANTS` off) | none | `204` until the server dispatched; then `200` work (below) while the effect is unknown and the assignment live |
 | `GET /assignments/:id/effect?computerId=&keyId=&connectionId=&issuedAtMs=&signature=` (`EXECUTION_GRANTS` on, MOB-04 b, c) | the signed `fetch` statement as query values (`issuedAtMs` a decimal string without leading zeros), exactly these five and no other parameter (anything else answers `204`) | As above, but only with a fresh `fetch` signature by the enrolled key of `computerId` for the `connectionId` the claim signed and this assignment; a bare, forged, stale or other connection's request gets `204` and consumes nothing. The reply stays `204` until the owner's phone-approved execution grant for this effect is consumed once for this computer and connection; the work then carries `grant:{approvalId, startBy, startWithinMs}`. A query without a valid lowercase `computerId` is 409 |
 | `POST /assignments/:id/grant` (MOB-04 c) | header `X-Braavo-Pairing-Handle` of the owner pairing session (side `owner`); body exactly `{relaySessionId, surface:"desktop"\|"cli", requestId, deviceId, keyId, challengeHash}`, and for a supervised `type`, `key` or `scroll` also `target:{appName, windowId, windowTitle, field:{role, label}\|null}` (`execution-grant.md`, "Readable review") | `201 {approvalId, effectId, phone:{deviceId, keyId}, review?}`: the run.executor.effect.v1 grant for this assignment's dispatched unknown effect was sent to the owner session's one verified phone. The handle is read only over HTTPS, with no query string in the URL and exactly one `Authorization: Bearer` header (`device-pairing/handle.ts`); otherwise the answer is a plain 409. The grant's approval anchor run is never executable (no resume, retry or redelivery). 404 while the executor contract is off and 401 without the access token, as every route; 409 for the execution grant flags off, no pairing executor, a missing or phone-side handle, a phone that does not match, zero or two phones, no dispatched unknown effect, a live grant already sent for this assignment, a used `requestId`, an inactive relay host or any other refusal. A supervised text, key or scroll without `target`: `409 {error:"update_required", message}`; from `surface:"cli"`: `409 {error:"desktop_required", message}` |
@@ -106,6 +107,23 @@ Readback: `{status:"settled", outcome:"succeeded"|"failed", resultHash, settledA
 `{status:"unknown", ...}` or `{status:"abandoned", settledAt, ...}`. Only
 `settled` + `succeeded` is success. `unknown` and `abandoned` are never success,
 never a failure report and never permission to retry the same effect.
+
+## Sleep and wake (MOB-05)
+
+OFF unless `COMPUTER_SLEEP_EVENTS=true` on top of the contract. Signed text:
+`["braavo.executor",1,"ES256","power",tenantId,userId,computerId,keyId,connectionId,v,assignmentId,event,issuedAtMs]`,
+`v` = 1.
+
+- `sleep` is accepted only for the live, acknowledged assignment of that computer and connection. With no effect
+  dispatched it also ends the lease at once: the server dispatches nothing to a sleeping computer, and after waking
+  neither the lease nor an approval asked under it can be used. A dispatched effect stays unknown until it is settled.
+- `wake` is accepted only from the same computer and connection for an assignment that said `sleep`. It revives nothing.
+- A repeat of the same signed event changes nothing. Both are facts for display, never permission.
+- `GET /runs/:id` then answers `executionHost:"unknown"` with
+  `computerAsleep:{runId, stepId, startedAt, computer, since}` while the step of that assignment is the running one, until
+  the wake arrives, the computer is revoked or the same computer gets a new lease. `since` is the server's clock, `computer` the last
+  12 characters of the computer id. Never "working" meanwhile. A computer that could not say it (lid closed without a
+  network, battery empty) simply stays unknown.
 
 ## Daemon client duties (desktop and CLI)
 
@@ -220,7 +238,7 @@ Exactly these keys, all present:
 | `approvalId`, `actionHash` | click: the approval that showed its picture; `actionHash` is `v1:` + 64 lowercase hex. Everything else: null, because it is read and approved in the execution grant (`execution-grant.md`, "Readable review") |
 | `op` | `click`, `type`, `key` or `scroll` |
 | `x`, `y` | whole points in the window for `click` and `scroll`; null for `type` and `key` |
-| `value` | never empty, no half of a surrogate pair (it could not be hashed the same on both sides). `type`: the text. `key`: one combination, the modifiers it has in the order `cmd+ctrl+alt+shift+`, then one key; launcher, force quit, lock and log out are refused. `scroll`: `dx,dy`, whole numbers from -5000 to 5000. `click`: the decimal **preview revision** the picture was taken under. It is only meaningful in the control session that made it: a host starts each session at another number, so it is no small counter (up to 16 digits) |
+| `value` | never empty, no half of a surrogate pair (it could not be hashed the same on both sides). `type`: the text; one with a control character other than Tab, LF and CR, a private-use character or a noncharacter is never offered, dispatched or released. `key`: one combination, the modifiers it has in the order `cmd+ctrl+alt+shift+`, then one key; launcher, force quit, lock and log out are refused. `scroll`: `dx,dy`, whole numbers from -5000 to 5000. `click`: the decimal **preview revision** the picture was taken under. It is only meaningful in the control session that made it: a host starts each session at another number, so it is no small counter (up to 16 digits) |
 | `pngSha256` | click: SHA-256 (64 lowercase hex) of the redacted PNG the phone showed. Everything else: null |
 
 Version 1 had no `v` and no `pngSha256`. Any object with
@@ -251,6 +269,83 @@ Who makes the picture hash, and where it is checked:
 
 The review expires with its preview (at most 60 s after the capture), and the
 work must be released before that.
+
+## Proposed by an agent (`COMPUTER_ACTIONS`)
+
+This is who writes the supervised steps. Switch `COMPUTER_ACTIONS`, default off;
+it also needs `EXECUTION_GRANTS` and everything that needs. Either off: no tool, no
+proposal, and an open proposal cannot be claimed, dispatched or released.
+
+**Who allows it.** A person allows one step of a pipeline up to 20 apps, and if
+wanted one exact window title and one of their own enrolled computers:
+`GET/PUT /pipelines/:id/computer-scope` (`computer-scope.ts`, the card
+on the pipeline page). It is stored in the pipeline's `config` under the
+person's own id, never in `steps`, which imports, templates and other members
+write. It counts only for runs that person owns. Only an owner or admin with a
+verified e-mail can allow one; anybody can take their own back.
+The permission is for the step as that person read it: a digest of the step (name, agent
+role, `config`, parallel, memory keys), of its agent (id, name, role, instructions, tools,
+model and its mode, token limit, autonomy) and of the company's name (it stands in the prompt)
+is stored with it. `GET` gives the digest as `definition` and all it covers as `reads`, which the
+card shows; `PUT` must send it back (another one: 409). When anything of it changes, the
+permission counts for nothing: no tool, no new proposal, and what waits ends (`changed`).
+`GET` then says `changed: true` and the card tells the owner, who reads the step and saves
+again; a run that starts meanwhile logs `computer_action.step_changed`. What earlier steps and
+tools hand to the step is data, fenced as foreign, and can change without this.
+Three more things end it for one run (`computer_action.not_offered`, or the answer `steered`):
+a handoff to another model (for the attempt that goes on there); an attempt that does not run the stored definition, or a resumed one
+that did not begin with it or went on without the tool in between (`computer_action.offered` is the only
+line about that step; one `step_changed` or `not_offered` ends it for good); and text
+that somebody other than the owner wrote to the running step (steering, chat, an answer to its
+question). The tenant's own model provider is not part of the digest: only who may change the
+AI settings (`settings:ai-config`) can change it. No other answer of the API carries `computerScopes`
+(`public-pipeline.ts`), nor the window and computer of a proposal run (`publicRun`). A step whose
+name is not unique, or that runs on the computer itself, has no scope. A webhook
+template install writes `config` without the lock of this route and can bring back
+a scope that was removed at the same moment; every action still needs its own yes.
+
+**What the agent has.** One tool, `computer_action`, for that step only
+(`computer-proposal.ts`): one click, text, key or scroll in one app of the scope.
+It proposes and never approves. The answer is one of a fixed set of words
+(`answers`); a no, an expiry and a Stop are results, not errors, and nothing the
+screen, the phone or the computer says is repeated to the agent. The same refused
+question is not asked again in that attempt, and after three refusals none is.
+
+**What is written.** Each proposal is a run of its own (`pca_<uuid>`) with one
+step, because a grant is consumed only for the one running step of its run and the
+agent's own step is running already. The server writes the version 2 input; the
+marker in the run's input names the asking run, step and attempt, the computer
+and the window. `liveProposal` is asked at offer, claim, dispatch, grant and
+consumption, and once more after it: the asking step is still that attempt of a running
+run, its owner still allows this app, window and computer (a scope taken back or narrowed
+ends what waits), the
+proposal's 15 minutes are not over, the computer is the one named (a claim binds
+it when none was enrolled yet), and the window on the host's `target` is the
+allowed one. One action waits per computer. An action handed over and never
+settled stops further ones in that run until it is settled or abandoned. When the
+process that waited went away, the action ends by what the computer settled, and the
+step that was started again is told so once (`earlier`) before it can ask anew. The same
+holds when the action was closed and the process went away before it saved the agent's step:
+each new attempt of that step in that run hears once that something was done or tried. An
+action nobody waits for any more is closed after its deadline by the next tick of its
+pipeline or by the hourly sweep of the approval cron, whichever comes first.
+
+**A click takes two answers.** Nobody can approve a point without its picture, so
+a click is first a `computer.look` step: `{kind, app, x, y}`, no effect, never
+dispatched. Its offer has `op: "look"`. The computer that claimed it takes its
+preview and calls
+`POST /executor/v1/assignments/:id/click` with
+`{relaySessionId, requestId, deviceId, keyId, challengeHash, preview:{computerSessionId, windowId, windowTitle, background?, revision, pngSha256, pointsWidth, pointsHeight, ageMs}}`
+(owner access token plus pairing handle). The answer is
+`201 {approvalId, expiresAtMs, phone, click:{app,x,y}}`, or `409` for every reason. The server builds the
+`computer.click.v1` review from the agent's app and point; the host only says what
+its window and picture are, and with `background: true` that it would click without
+bringing the app to the front (left out: it brings it there). The window's title and that
+flag are in the signed review. The picture goes over `agent/approval-frame.md`: while
+`APPROVAL_FRAMES` is off nobody is asked (`409`). A phone app that does not name
+`computer.click.v1` in `X-Braavo-Shows` cannot read the review of a click or approve it (`execution-grant.md`). After the phone's yes the server ends the look and writes the
+click step, which that same computer must claim and which has its own
+execution grant. Both answers must come within the 60 seconds of the one preview.
 
 ## Worker integration
 
@@ -339,7 +434,6 @@ grant, MOB-05, OTO-06, EK2-04, BIL-02) bind their own grant to `effectId` and
 
 - CLI daemon client (not built here); the desktop client and verifier live in
   the desktop repo (BIL-02).
-- No production step producer writes `computer.effect` inputs yet.
 - Two asks for one assignment with different request ids at the same moment can
   send two grants to the phone. At most one can be consumed for the effect, so
   the cost is a second prompt, never a second run.

@@ -173,6 +173,9 @@ const envShape = z.object({
   // and get no system scope; they must be moved into `tenantTx` before the database-side flip
   // (static scan is a separate ticket). The policy side lives in PR #281.
   RLS_BIND_SYSTEM_SCOPE: z.string().optional().default("false").transform((v) => v === "true"),
+  // GOZ-10: a customer's own evaluations (/bench/evaluations) on their own key.
+  // Active only together with PROVIDER_SPEND_CAP; read from process.env per request.
+  BENCH_TENANT_EVAL: z.string().optional(),
   ENCRYPTION_KEY: z.string().min(32),
   // Sentry — leave unset in dev, set in prod. The SDK no-ops when missing.
   // Empty string tolerated (docker-compose default substitution).
@@ -290,6 +293,9 @@ const envShape = z.object({
   // AJS-03: push committed budget alerts to company admins (modules/spend-cap/scope-limits.md). Default OFF;
   // read from process.env at start, declared here so a mistyped value stops the boot.
   BUDGET_ALERT_DELIVERY: z.enum(["true", "false", ""]).optional(),
+  // BIL-02: an agent may ask for one action on its owner's computer (modules/run/executor-contract.md). Default OFF; also needs the
+  // execution grants with all their switches. Read from process.env per step, declared here so a mistyped value stops the boot.
+  COMPUTER_ACTIONS: z.enum(["true", "false", ""]).optional(),
   // MAL-11: which company may use which models, as JSON (services/team-model-policy.md). Unset = no policy. Any other value that does not
   // parse, also an empty one, refuses every model call; the boot goes on so that the rest of the API stays up. Read from process.env per call.
   TEAM_MODEL_POLICIES: z.string().optional(),

@@ -1,6 +1,9 @@
 import { memberActivity } from "../../lib/member-activity";
 import { toPublicRun } from "../run/public-run";
+import { publicPipeline } from "../pipeline/public-pipeline";
+import { proposalPrefix, publicRun } from "../run/anchor-run";
 import { memberCompany } from "../../lib/company-scope";
+import { monthStartUtc } from "../company/models-overview";
 import { downloadDecision } from "./audit-download";
 import { Router } from "express";
 import { authMiddleware } from "../../middleware/auth";
@@ -60,11 +63,12 @@ dashboardRouter.get("/usage", async (req, res, next) => {
     const tenantId = req.auth!.tenantId;
 
     const now = new Date();
-    const periodStart = new Date(now.getFullYear(), now.getMonth(), 1);
+    const periodStart = monthStartUtc(now);
 
     // BRA-121: one transaction instead of three.
     const { totalRuns, completedRuns, failedRuns } = await tenantTx(async (tx) => {
-      const base = { createdAt: { gte: periodStart }, pipeline: { company: memberCompany(req.auth!) } };
+      // One action on a computer (BIL-02) is no run of a pipeline.
+      const base = { createdAt: { gte: periodStart }, pipeline: { company: memberCompany(req.auth!) }, NOT: { id: { startsWith: proposalPrefix } } };
       return {
         totalRuns: await tx.run.count({ where: base }),
         completedRuns: await tx.run.count({ where: { ...base, status: "COMPLETED" } }),
@@ -104,7 +108,7 @@ dashboardRouter.get("/runs", async (req, res, next) => {
       total: await tx.run.count({ where: { pipeline: { company: memberCompany(req.auth!) } } }),
     }));
 
-    res.json({ runs: runs.map(run => toPublicRun(run)), total, limit, offset });
+    res.json({ runs: runs.map(r => ({ ...toPublicRun(publicRun(r)), pipeline: publicPipeline(r.pipeline) })), total, limit, offset });
   } catch (err) { next(err); }
 });
 
@@ -170,7 +174,7 @@ dashboardRouter.get("/agent-performance", async (req, res, next) => {
   try {
     const tenantId = req.auth!.tenantId;
     const now = new Date();
-    const periodStart = new Date(now.getFullYear(), now.getMonth(), 1);
+    const periodStart = monthStartUtc(now);
 
     // BRA-121: the five reads share ONE transaction (one BEGIN/set_config/COMMIT instead of five).
     const { agents, stepGroups, stepDurations, toolCallsByAgent, toolCallCountsByAgent } = await tenantTx(async (tx) => {
@@ -224,7 +228,7 @@ dashboardRouter.get("/agent-performance", async (req, res, next) => {
         JOIN companies co ON co.id = ag.company_id
         WHERE co.tenant_id = ${tenantId}
           AND rs.agent_id = ANY(${agentIds})
-          AND rs.created_at >= ${periodStart}
+          AND rs.created_at >= ${periodStart}::timestamptz AT TIME ZONE 'UTC'
         GROUP BY rs.agent_id
       `;
       return { agents, stepGroups, stepDurations, toolCallsByAgent, toolCallCountsByAgent };
@@ -306,7 +310,7 @@ dashboardRouter.get("/finance", async (req, res, next) => {
     const tenantId = req.auth!.tenantId;
 
     const now = new Date();
-    const periodStart = new Date(now.getFullYear(), now.getMonth(), 1);
+    const periodStart = monthStartUtc(now);
 
     // Summed in the database; the month's rows are never loaded.
     const agg = await prisma.run.aggregate({

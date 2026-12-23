@@ -9,8 +9,9 @@
  * Engaging it (1) appends an engage row, then (2) cancels every stoppable run in scope (fan-out, one
  * transaction per run, same approval -> run lock order as /runs/:id/stop), and (3) while it is engaged,
  * runGovernanceChecks refuses every run in scope before each order group and before each hierarchical
- * delegation (hierarchical loops also check before every model turn and tool call, step rerun and scheduled ticks before
- * they start), so a run started, resumed or approved after the fan-out halts before its next step.
+ * delegation, the loops themselves ask before every model turn and tool call (sequential, hierarchical and step rerun),
+ * scheduled ticks before they start and the computer executor before every claim, dispatch and release, so a run started,
+ * resumed or approved after the fan-out halts at its next check.
  *
  * State is an append-only ledger in activity_log (the same pattern as governance.hard_stop and the
  * paid-spend record): an engage row is active until a release row names its id. No ordering between
@@ -105,6 +106,8 @@ export async function readActiveLatches(db: LedgerReader, tenantId: string, keys
       ...(keys ? { OR: keys.map((k) => ({ resource: k.resource, resourceId: k.resourceId })) } : {}),
     },
     select: { id: true, action: true, resource: true, resourceId: true, actor: true, details: true, createdAt: true },
+    // Oldest first: a Stop pressed twice keeps naming the same latch, and the push goes out once per latch.
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
   });
   return activeFromLedger(rows);
 }

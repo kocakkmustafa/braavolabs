@@ -246,6 +246,9 @@ d("global Stop and agent locks on a real Postgres (BRA-230 / ONY-05)", () => {
     await runWithTenant(A.tenantId, () => r!.report());
     expect((await gate(run, A.tenantId)).allowed).toBe(false);
     expect(notifyTenantUsers).toHaveBeenCalledTimes(1);
+    // The push reaches the whole team, also people outside the company: no name of an agent in it.
+    expect(JSON.stringify(vi.mocked(notifyTenantUsers).mock.calls)).toContain("An agent lock is engaged");
+    expect(JSON.stringify(vi.mocked(notifyTenantUsers).mock.calls)).not.toContain("Writer");
     expect(await db.activityLog.count({ where: { tenantId: A.tenantId, resourceId: run, action: "governance.scope_stop" } })).toBe(3);
     expect(await refusal(other, B.tenantId)).toBeNull();
     expect((await tick(writerPipe)).allowed).toBe(false);

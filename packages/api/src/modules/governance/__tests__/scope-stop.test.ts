@@ -7,12 +7,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 type Row = { id: string; tenantId: string; action: string; resource: string; resourceId: string | null; actor: string; details: unknown; createdAt: Date };
 const store = vi.hoisted(() => ({ log: [] as Row[], agents: [] as Array<{ id: string; name: string; role: string; companyId: string; tenantId: string }> }));
 const fail = vi.hoisted(() => ({ read: false }));
+const read = vi.hoisted(() => ({ orderBy: undefined as unknown }));
 vi.mock("../../../lib/logger", () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock("../../../lib/db", () => ({
   tenantTx: vi.fn(),
   prisma: {
     activityLog: {
-      findMany: async (args: { where: { tenantId: string; action: { in: string[] }; OR?: Array<{ resource: string; resourceId: string }> } }) => {
+      findMany: async (args: { where: { tenantId: string; action: { in: string[] }; OR?: Array<{ resource: string; resourceId: string }> }; orderBy: unknown }) => {
+        read.orderBy = args.orderBy;
         if (fail.read) throw new Error("db down");
         const w = args.where;
         return store.log.filter((r) => r.tenantId === w.tenantId && w.action.in.includes(r.action)
@@ -104,6 +106,12 @@ describe("checkScopeLatch (governance gate)", () => {
     store.log = [row({ resource: "company", resourceId: "c1" })];
     expect((await checkScopeLatch(run(), "t1", "c1")).allowed).toBe(false);
     expect((await checkScopeLatch(run(), "t1", "c2")).allowed).toBe(true);
+  });
+  it("the ledger is read oldest first, so a second Stop does not change the latch that refuses", async () => {
+    const first = row({});
+    store.log = [first, row({})];
+    expect((await checkScopeLatch(run(), "t1", "c1")).latch?.id).toBe(first.id);
+    expect(read.orderBy).toEqual([{ createdAt: "asc" }, { id: "asc" }]);
   });
   it("released global stop allows again", async () => {
     const e = row({});

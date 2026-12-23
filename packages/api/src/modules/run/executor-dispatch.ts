@@ -3,12 +3,14 @@ import type { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { tenantTx } from "../../lib/db";
 import { runWithTenant } from "../../lib/tenant-context";
+import { stopGateEnabled } from "../governance/scope-stop";
 import {
   abandonedResultHash, abandonSchema, claimSchema, computerIdFor, effectHash, enrollSchema, fetchSchema, fresh, reportSchema,
   settleSchema, statement, uuidSchema, verifyStatement, dispatchProofTtlMs, dispatchStatement, dispatchVersion, stepDigest,
   type Actor, type AttemptBinding, type DispatchClaims,
 } from "./executor-contract";
 import { effectInputRefused } from "./effect-input";
+import { liveProposal } from "./proposal-run";
 import { current, enabled as assignmentsEnabled, reportIn, reserveIn, scoped } from "./execution-assignment";
 
 // BRA-428 G21 executor contract. Internal and unmounted: no route, no
@@ -37,13 +39,23 @@ const conflict = (err: unknown) => {
 // without writing it. A revocation that commits first makes this return
 // null or fail with a serialization error. A revocation that starts later
 // waits for this transaction, then (read committed) ends what it created.
-async function lockedKey(tx: Tx, a: Actor, computerId: string, keyId: string) {
+export async function lockedKey(tx: Tx, a: Actor, computerId: string, keyId: string) {
   const [row] = await tx.$queryRaw<{ public_key: string }[]>`
     SELECT public_key FROM executor_credentials
     WHERE computer_id = ${computerId}::uuid AND key_id = ${keyId} AND tenant_id = ${a.tenantId}
       AND user_id = ${a.userId} AND revoked_at IS NULL
     FOR SHARE`;
   return row?.public_key ?? null;
+}
+
+// ONY-05: a global Stop or an agent lock covers this run (or its state cannot
+// be read), so a computer gets nothing new of it: no claim, no dispatch, no
+// released effect, no question to the phone. What a computer already did is
+// still settled and reported. Always false while the switch is off.
+export async function runStopped(tenantId: string, runId: string): Promise<boolean> {
+  if (!stopGateEnabled()) return false;
+  const { scopeStopRefusal } = await import("../governance/engine");
+  return await runWithTenant(tenantId, () => scopeStopRefusal(runId, tenantId)) !== null;
 }
 
 // Same owner eligibility as device pairing: verified email, ADMIN or OWNER,
@@ -58,7 +70,7 @@ async function eligibleOwner(tx: Tx, a: Actor) {
 // Lost races and duplicates fail closed as null. A null is never success
 // and never permission to dispatch again; settle and report may be resent
 // safely because both are once-only in the database.
-function guarded<T>(tenantId: string, work: (tx: Tx) => Promise<T | null>) {
+export function guarded<T>(tenantId: string, work: (tx: Tx) => Promise<T | null>) {
   return scoped(tenantId, work).catch(err => {
     if (unique(err) || conflict(err)) return null;
     throw err;
@@ -79,6 +91,7 @@ export async function enrollExecutor(actor: Actor, body: unknown, now = Date.now
     if (!await eligibleOwner(tx, actor)) return null;
     await tx.executorCredential.create({ data: {
       computerId: b.computerId, keyId: b.keyId, publicKey: b.publicKey, tenantId: actor.tenantId, userId: actor.userId,
+      app: b.app ?? null,
     } });
     await audit(tx, actor, "enroll", b.computerId);
     return { computerId: b.computerId, keyId: b.keyId };
@@ -117,6 +130,7 @@ export async function claimAssignment(actor: Actor, attempt: AttemptBinding, bod
   const parsed = claimSchema.safeParse(body);
   if (!parsed.success || !fresh(parsed.data.issuedAtMs, now)) return null;
   const b = parsed.data;
+  if (await runStopped(actor.tenantId, attempt.runId)) return null;
   return guarded(actor.tenantId, async tx => {
     const key = await lockedKey(tx, actor, b.computerId, b.keyId);
     if (!key || !await verifyStatement(key, b.signature, statement.claim(attempt, b))) return null;
@@ -173,6 +187,13 @@ export async function stepPrior(actor: Actor, runId: string, stepId: string) {
   });
 }
 
+export async function assignmentStopped(actor: Actor, assignmentId: string): Promise<boolean> {
+  if (!stopGateEnabled()) return false;
+  const a = await scoped(actor.tenantId, tx => tx.executionAssignment.findFirst({ where: { id: assignmentId,
+    tenantId: actor.tenantId, userId: actor.userId }, select: { runId: true } }));
+  return a !== null && runStopped(actor.tenantId, a.runId);
+}
+
 // Exact effect dispatcher. Server side only, after the executor has
 // acknowledged the live assignment. One effect per assignment, and none
 // while an earlier attempt of the same step is still unsettled: unknown is
@@ -181,6 +202,7 @@ export async function stepPrior(actor: Actor, runId: string, stepId: string) {
 export async function dispatchEffect(actor: Actor, assignmentId: string) {
   if (!executorContractEnabled() || !uuidSchema.safeParse(assignmentId).success) return null;
   const { tenantId, userId } = actor;
+  if (await assignmentStopped(actor, assignmentId)) return null;
   return guarded(tenantId, async tx => {
     // Lock order matches revoke, report and the run/step triggers: key, then
     // run/step/session (current), then the assignment row last.
@@ -327,12 +349,13 @@ export async function signDispatch(actor: Actor, released: AssignedWork, grant: 
 export async function readAssignedWork(actor: Actor, assignmentId: string, computerId: string) {
   if (!executorContractEnabled() || !uuidSchema.safeParse(assignmentId).success ||
       !uuidSchema.safeParse(computerId).success) return null;
+  if (await assignmentStopped(actor, assignmentId)) return null;
   return guarded(actor.tenantId, async tx => {
     const live = await tx.executionAssignment.findFirst({ where: { id: assignmentId, tenantId: actor.tenantId,
       userId: actor.userId, computerId, ended: false }, select: { id: true } });
     if (!live) return null;
     const e = await readIn(tx, actor, { assignmentId });
-    if (!e || e.status !== "unknown") return null;
+    if (!e || e.status !== "unknown" || !await liveProposal(tx, actor, e.runId)) return null;
     const step = await tx.runStep.findFirst({ where: { id: e.stepId, runId: e.runId, status: "RUNNING",
       startedAt: new Date(e.attempt), run: { tenantId: actor.tenantId } },
     select: { stepIndex: true, name: true, input: true } });

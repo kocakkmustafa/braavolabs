@@ -9,8 +9,9 @@ import { memberCompany } from "../../lib/company-scope";
  * - Yetki: yeni ayrık eylem YOK (rbac.ts değişmez); mevcut ROLE_RANK ile ADMIN+ kontrolü.
  * - Her where kiracıya (Pipeline → Company → tenantId) bağlıdır; yabancı kiracı 404.
  */
+import { recordRunConsent } from "../../services/run-consent";
 import { prisma, tenantTx } from "../../lib/db";
-import { isAccountClosed } from "../../lib/account-closure";
+import { holdAccountOpen, isAccountClosed } from "../../lib/account-closure";
 import { AppError } from "../../middleware/error";
 import { ROLE_RANK, type AppRole } from "../../lib/rbac";
 
@@ -53,11 +54,14 @@ export async function assignRunOwner(
   }
 
   await tenantTx(async (tx) => {
+    // Again under a lock: a closing in the same moment is either seen here, or waits and then stops this run too.
+    if (ownerUserId !== null && !await holdAccountOpen(tx, actor.tenantId, ownerUserId)) throw new AppError(404, "User not found");
     const r = await tx.run.updateMany({
       where: { id: run.id, ...tenantScope(actor), ownerUserId: run.ownerUserId },
       data: { ownerUserId },
     });
     if (r.count === 0) throw new AppError(409, "Run changed concurrently");
+    await recordRunConsent(tx, { tenantId: actor.tenantId, runId: run.id }, actor.userId);
     await tx.activityLog.create({
       data: {
         tenantId: actor.tenantId,
