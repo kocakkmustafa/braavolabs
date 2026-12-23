@@ -36,7 +36,7 @@ import {
 import type { StripeConfig } from "@ai-company-os/integrations";
 import { runWithTenant } from "../../lib/tenant-context";
 import { teamSeatsEnabled } from "../team-seats/settings";
-import { openMemberCount, readSeats } from "../team-seats/store";
+import { openMemberCount, readSeats, teamPeriodPaidBack } from "../team-seats/store";
 import { isSeatChange, recordStripeSeats } from "../team-seats/stripe-seats";
 import { seatsRouter } from "../team-seats/router";
 
@@ -294,7 +294,7 @@ authedRouter.post("/checkout", requirePermission("billing:checkout"), async (req
     if (!tenant) throw new AppError(404, "Tenant not found");
 
     // EK4-04: a second subscription beside a running one would be paid twice.
-    if (plan === "TEAM" && teamSeatsEnabled() && (await readSeats(tenant.id)).pays) {
+    if (teamSeatsEnabled() && (await readSeats(tenant.id)).pays) {
       throw new AppError(409, "This workspace already pays for a plan. Change or end that plan where it was bought.", undefined, "PLAN_ALREADY_PAID");
     }
 
@@ -496,9 +496,11 @@ stripeWebhookRouter.post(
               );
             }
 
+            // EK4-04: a subscription that is over is not one the workspace still pays for.
+            const over = teamSeatsEnabled() && (status === "canceled" || status === "incomplete_expired");
             await prisma.tenant.update({
               where: { id: tenant.id },
-              data: { stripeSubscriptionId: subscription.id },
+              data: { stripeSubscriptionId: over ? null : subscription.id },
             });
 
             // Entitlement ledger — BR-P0-003. Appends this event and
@@ -506,10 +508,11 @@ stripeWebhookRouter.post(
             // history (all sources), not a blind write of `plan`. A
             // delayed/out-of-order delivery of this same webhook can no
             // longer overwrite a chronologically newer state.
-            await recordEntitlementEvent({
-              tenantId: tenant.id,
-              ...mapStripeSubscriptionUpdated(event, subscription, plan),
-            });
+            const update = mapStripeSubscriptionUpdated(event, subscription, plan);
+            // EK4-04: any later change of the subscription would give Team back for the period whose money went back.
+            const paidBack = teamSeatsEnabled() && plan === "TEAM" && update.type === "renewal" &&
+              await runWithTenant(tenant.id, () => teamPeriodPaidBack(tenant.id, update.streamId, update.expiresAt ?? null));
+            if (!paidBack) await recordEntitlementEvent({ tenantId: tenant.id, ...update });
             // EK4-04: the signed event also says how many seats were bought. A failure answers 500 and Stripe repeats
             // the event; both writes are idempotent.
             if (teamSeatsEnabled() && plan === "TEAM") {
@@ -691,13 +694,16 @@ stripeWebhookRouter.post(
               const fullyRefunded = charge.amount_refunded >= charge.amount;
               // EK4-04: seats added within a period have an invoice of their own. Paying that back does not end the plan,
               // and the seats count until their number is lowered: Stripe goes on billing them at the next renewal.
-              const onlyAChange = fullyRefunded && teamSeatsEnabled() && typeof charge.invoice === "string" &&
-                isSeatChange(await getInvoiceChange(config, charge.invoice));
+              const invoice = fullyRefunded && teamSeatsEnabled() && typeof charge.invoice === "string"
+                ? await getInvoiceChange(config, charge.invoice) : null;
+              const onlyAChange = invoice !== null && isSeatChange(invoice);
+              // The invoice names its subscription; the workspace's own field may already hold another one, or none.
+              const subscriptionId = invoice?.subscriptionId ?? tenant.stripeSubscriptionId;
               let downgraded = false;
-              if (fullyRefunded && !onlyAChange && tenant.stripeSubscriptionId) {
+              if (fullyRefunded && !onlyAChange && subscriptionId) {
                 const resultingPlan = await recordEntitlementEvent({
                   tenantId: tenant.id,
-                  ...mapStripeChargeRefunded(event, tenant.stripeSubscriptionId),
+                  ...mapStripeChargeRefunded(event, subscriptionId),
                 });
                 downgraded = resultingPlan === "MANUAL_REVIEW";
               }

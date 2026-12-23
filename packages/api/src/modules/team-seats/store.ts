@@ -16,7 +16,7 @@ import { prisma, tenantTx } from "../../lib/db";
 import { roleCan } from "../../lib/rbac";
 import { lockTenantRow } from "../billing/entitlement-ledger.service";
 import type { EntitlementSource } from "../billing/entitlement-reducer";
-import { grantingTeamStreams, matchSeatEntitlement, paysByLedger, teamSince, type SeatEntitlementMatch } from "./entitlement-match";
+import { grantingTeamStreams, matchSeatEntitlement, payingStreams, teamSince, type SeatEntitlementMatch } from "./entitlement-match";
 import { iapLedgerStreamId } from "../billing/entitlement-mapping";
 import { refusesTestTeam } from "../billing/test-purchases";
 import { localTeamSeats } from "./local";
@@ -45,7 +45,10 @@ export interface SeatState {
   /** Members whose seat cannot be taken away. */
   purchasers: string[];
   streams: SeatStream[];
-  /** Pays for a plan now. "unrecorded": our ledger has no row of it, so other answers of ours do not name it. */
+  /**
+   * Pays for a plan now. "unrecorded": our other answers do not name it, because the ledger has no row of it or because
+   * the money went back while the Stripe subscription still runs and bills again.
+   */
   pays: "recorded" | "unrecorded" | null;
   match: SeatEntitlementMatch;
 }
@@ -89,7 +92,7 @@ async function lastCapacity(tx: Tx, tenantId: string, source: string, streamId: 
 }
 
 export async function loadSeats(tx: Tx, tenantId: string, now = new Date()): Promise<SeatState> {
-  const tenant = await tx.tenant.findUnique({ where: { id: tenantId }, select: { plan: true, stripeSubscriptionId: true } });
+  const tenant = await tx.tenant.findUnique({ where: { id: tenantId }, select: { plan: true, legacyPlan: true, stripeSubscriptionId: true } });
   if (!tenant) throw new Error("Tenant not visible");
   const rows = await tx.entitlementEvent.findMany({
     where: { tenantId },
@@ -129,13 +132,17 @@ export async function loadSeats(tx: Tx, tenantId: string, now = new Date()): Pro
   const kept = (last ? last.assigned : [...buyers(streams), ...members.map(m => m.id)]).filter(id => open.has(id));
   const assigned = [...new Set([...purchasers, ...kept])];
   const known = (streamId: string) => rows.some(r => r.streamId === streamId);
-  const unrecorded = (rows.length === 0 && tenant.plan !== "FREE")
-    || (tenant.stripeSubscriptionId !== null && !known(tenant.stripeSubscriptionId))
-    || mobile.some(m => (m.status === "active" || m.status === "in_grace_period") && m.expiresAt > now && !known(m.streamId)
+  const paying = payingStreams(tenantId, rows, now);
+  // Workspaces that were free before the plans changed stand at MANUAL_REVIEW too; only legacyPlan tells them apart.
+  const free = tenant.plan === "FREE" || (tenant.plan === "MANUAL_REVIEW" && (tenant.legacyPlan ?? "FREE") === "FREE");
+  const unrecorded = (rows.length === 0 && !free)
+    || (tenant.stripeSubscriptionId !== null && !paying.includes(tenant.stripeSubscriptionId))
+    // In grace the paid period is already over.
+    || mobile.some(m => (m.status === "in_grace_period" || (m.status === "active" && m.expiresAt > now)) && !known(m.streamId)
       && !refusesTestTeam(tenantId, m.storeEnvironment));
   return {
     revision: last?.revision ?? 0, members, assigned, capacity, purchasers, streams,
-    pays: unrecorded ? "unrecorded" : paysByLedger(tenantId, rows, now) ? "recorded" : null,
+    pays: unrecorded ? "unrecorded" : paying.length ? "recorded" : null,
     match: matchSeatEntitlement({ tenantId, rows, persistedPlan: tenant.plan, capacity, assigned, now, seatPriceUsd: seatPriceUsd() }),
   };
 }
@@ -238,6 +245,15 @@ export async function recordCapacity(input: {
       skipDuplicates: true,
     });
   });
+}
+
+/** Did the money of this Stripe period, or of a longer one, go back? Then only a later period can give Team again. */
+export async function teamPeriodPaidBack(tenantId: string, streamId: string, periodEnd: Date | null): Promise<boolean> {
+  const rows = await tenantTx(tx => tx.entitlementEvent.findMany({
+    where: { tenantId, source: "stripe", streamId }, select: { type: true, expiresAt: true, sourceTimestamp: true },
+  }));
+  const refundedAt = Math.max(...rows.filter(r => r.type === "refund").map(r => r.sourceTimestamp.getTime()));
+  return rows.some(r => r.sourceTimestamp.getTime() <= refundedAt && r.expiresAt !== null && (periodEnd === null || r.expiresAt >= periodEnd));
 }
 
 /** Seats a new Team checkout asks for: open accounts only, at least one. */

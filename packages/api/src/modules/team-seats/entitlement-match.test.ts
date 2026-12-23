@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("../../lib/db", () => ({ tenantTx: vi.fn() }));
 import { runWithTenant, runWithoutTenant } from "../../lib/tenant-context";
-import { matchSeatEntitlement, readSeatEntitlement, type LedgerRow, grantingTeamStreams, paysByLedger, teamSince } from "./entitlement-match";
+import { matchSeatEntitlement, readSeatEntitlement, type LedgerRow, grantingTeamStreams, payingStreams, teamSince } from "./entitlement-match";
 import { countedRows, refusesTestTeam } from "../billing/test-purchases";
 
 const now = new Date("2027-01-15T00:00:00Z");
@@ -128,6 +128,7 @@ describe("Team seat, term and past entitlement match", () => {
   });
 
   it("knows whether a plan is being paid, whatever plan it is", () => {
+    const paysByLedger = (...args: Parameters<typeof payingStreams>) => payingStreams(...args).length > 0;
     expect(paysByLedger("t", [], now)).toBe(false);
     for (const planTier of ["TEAM", "INDIVIDUAL", "BUSINESS"]) expect(paysByLedger("t", [buy({ planTier })], now)).toBe(true);
     expect(paysByLedger("t", [buy()], at(16))).toBe(false);
@@ -147,6 +148,8 @@ describe("Team seat, term and past entitlement match", () => {
       expect(match([...test, buy({ streamId: "sub_2" })]).state).toBe("team-active");
       expect(match(old).state).toBe("team-active");
       expect(match([buy({ storeEnvironment: "production" })]).state).toBe("team-active");
+      // A tester who pays for real later keeps the real purchase.
+      expect(match([...test, buy({ source: "apple", streamId: "x", storeEnvironment: "production" })]).state).toBe("team-active");
       // One marked row marks the subscription; its other plan stays.
       expect(match([...old, ...test]).state).toBe("not-team");
       expect(match([buy({ planTier: "INDIVIDUAL", storeEnvironment: "sandbox" })]).tier).toBe("INDIVIDUAL");

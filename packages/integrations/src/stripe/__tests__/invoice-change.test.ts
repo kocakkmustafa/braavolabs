@@ -12,12 +12,12 @@ it("reads the reason and every line of an invoice, over all pages (EK4-04)", asy
     const body = pathname.endsWith("/lines")
       ? { object: "list", url: pathname, has_more: !searchParams.has("starting_after"),
         data: searchParams.has("starting_after") ? [{ ...line("l2", 4, 1000), price: null }] : [line("l1", 2, -500)] }
-      : { id: "in_1", object: "invoice", billing_reason: "subscription_update" };
+      : { id: "in_1", object: "invoice", billing_reason: "subscription_update", subscription: "sub_1" };
     return new Response(JSON.stringify(body), { status: 200 });
   });
   vi.spyOn(Stripe, "createNodeHttpClient").mockReturnValue(real);
   expect(await getInvoiceChange({ secretKey: randomUUID(), webhookSecret: "" }, "in_1")).toEqual({
-    reason: "subscription_update",
+    reason: "subscription_update", subscriptionId: "sub_1",
     lines: [{ priceId: "p", quantity: 2, amount: -500, proration: true }, { priceId: null, quantity: 4, amount: 1000, proration: true }],
   });
   expect(asked).toEqual(["/v1/invoices/in_1", "/v1/invoices/in_1/lines", "/v1/invoices/in_1/lines"]);

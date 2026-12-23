@@ -14,7 +14,7 @@ const teamPrices = () => [env.STRIPE_PRO_PRICE_ID, env.STRIPE_PRO_YEARLY_PRICE_I
  * decide: the old number credited and the new one charged, both for the rest of the period, on one Team price.
  * Whatever does not look exactly like that is not a seat change.
  */
-export function isSeatChange({ reason, lines }: InvoiceChange): boolean {
+export function isSeatChange({ reason, lines }: Pick<InvoiceChange, "reason" | "lines">): boolean {
   const price = lines[0]?.priceId;
   return reason === "subscription_update" && !!price && teamPrices().includes(price)
     && lines.every(l => l.proration && l.priceId === price && Number.isSafeInteger(l.quantity))

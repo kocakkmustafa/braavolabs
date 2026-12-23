@@ -277,7 +277,7 @@ export function mapStripeChargeRefunded(
  * end past the lapsed period end (Apple: `gracePeriodExpiresAt`); Google already reports the extended expiry
  * as `expiresAt`. Every other state keeps `expiresAt`.
  */
-function grantExpiry(verified: VerifiedReceipt): Date {
+export function grantExpiry(verified: VerifiedReceipt): Date {
   return verified.status === "in_grace_period" && verified.gracePeriodExpiresAt
     ? verified.gracePeriodExpiresAt
     : verified.expiresAt;

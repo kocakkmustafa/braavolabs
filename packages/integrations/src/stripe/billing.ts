@@ -107,18 +107,19 @@ export async function getSubscription(
 export interface InvoiceChange {
   /** "subscription_update" = a change in the middle of a period: other seats, another plan or another period. */
   reason: string | null;
+  subscriptionId: string | null;
   lines: { priceId: string | null; quantity: number | null; amount: number; proration: boolean }[];
 }
 
 /** Why Stripe wrote this invoice, with all of its lines. Throws when unreadable. */
 export async function getInvoiceChange(config: StripeConfig, invoiceId: string): Promise<InvoiceChange> {
   const { invoices } = getStripe(config);
-  const { billing_reason: reason } = await invoices.retrieve(invoiceId);
+  const { billing_reason: reason, subscription } = await invoices.retrieve(invoiceId);
   const lines: InvoiceChange["lines"] = [];
   for await (const l of invoices.listLineItems(invoiceId, { limit: 100 })) {
     lines.push({ priceId: l.price?.id ?? null, quantity: l.quantity, amount: l.amount, proration: l.proration });
   }
-  return { reason, lines };
+  return { reason, subscriptionId: typeof subscription === "string" ? subscription : subscription?.id ?? null, lines };
 }
 
 /**

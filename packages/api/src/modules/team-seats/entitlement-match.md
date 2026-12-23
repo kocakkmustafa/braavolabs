@@ -67,10 +67,15 @@ Off: the routes answer 404 and nothing below runs. On:
   ledger is folded (`billing/test-purchases.ts`). Excepted are the workspaces named in
   `TEAM_SEATS_REVIEW_TENANTS`. A row without a recorded environment keeps counting.
 - Nothing is sold beside a plan that is already paid: the web checkout answers
-  `PLAN_ALREADY_PAID`, and `unrecordedPlan` tells the phone about a plan the ledger has no row
-  of. Two checkouts opened at the same time are not prevented.
-- A full refund ends the plan, except when the invoice only changed the number of seats on one
-  Team price. Those seats count until the number is lowered: Stripe bills them at the renewal.
+  `PLAN_ALREADY_PAID`, and `unrecordedPlan` tells the phone about a plan our other answers do
+  not name: no ledger row, or money returned while the Stripe subscription still runs (end the
+  subscription first). Two checkouts opened at the same time are not prevented.
+- A full refund ends the plan of the subscription its invoice names, and later changes of that
+  subscription give Team back only for a later period. To move a refunded customer to another
+  Team price in the same period, end the subscription and sell a new one. The exception is
+  a refund of an invoice that only changed the number of seats on one Team price: the plan
+  stays, and those seats count until the number is lowered, because Stripe bills them at the
+  renewal.
 - More Stripe seats are invoiced at once and count when paid; fewer are credited on the next
   invoice. While a payment fails no seat can be added.
 - `gate.ts` refuses starting work without a working seat: runs, reruns, retries, resumed and

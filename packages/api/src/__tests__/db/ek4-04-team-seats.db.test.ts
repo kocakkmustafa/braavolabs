@@ -20,13 +20,13 @@ const stripe = vi.hoisted(() => ({
   subscription: null as null | Record<string, any>,
   updates: [] as { itemId: string; quantity: number; more: boolean }[],
   checkout: [] as number[],
-  invoices: {} as Record<string, { reason: string; lines: { priceId: string; quantity: number; amount: number; proration: boolean }[] }>,
+  invoices: {} as Record<string, { reason: string; subscriptionId?: string; lines: { priceId: string; quantity: number; amount: number; proration: boolean }[] }>,
 }));
 vi.mock("@ai-company-os/integrations", async (original) => ({
   ...await original<typeof import("@ai-company-os/integrations")>(),
   getSubscription: async () => stripe.subscription,
   updateSubscriptionSeats: async (_c: unknown, _s: string, itemId: string, quantity: number, more: boolean) => { stripe.updates.push({ itemId, quantity, more }); },
-  getInvoiceChange: async (_c: unknown, id: string) => stripe.invoices[id],
+  getInvoiceChange: async (_c: unknown, id: string) => ({ subscriptionId: stripe.subscription!.id, ...stripe.invoices[id] }),
   createCustomer: async () => "cus_checkout",
   createCheckoutSession: async (...args: unknown[]) => { stripe.checkout.push(args[5] as number); return "https://checkout.example.invalid"; },
 }));
@@ -88,6 +88,7 @@ describe.skipIf(!hasTestDb || !redisUrl)("EK4-04 Team seats, whole path (Postgre
   const db = hasTestDb ? makeClient() : (null as never);
   const tenants: string[] = [];
   const price = `price_${randomUUID()}`;
+  const periodEnd = Math.floor((Date.now() + 20 * DAY) / 1000);
   let server: Server;
   let base = "";
   let iapLedgerStreamId: typeof import("../../modules/billing/entitlement-mapping").iapLedgerStreamId;
@@ -101,6 +102,7 @@ describe.skipIf(!hasTestDb || !redisUrl)("EK4-04 Team seats, whole path (Postgre
     set("STRIPE_SECRET_KEY", randomUUID());
     set("STRIPE_WEBHOOK_SECRET", randomUUID());
     set("STRIPE_PRO_PRICE_ID", price);
+    set("STRIPE_CREATOR_PRICE_ID", `price_${randomUUID()}`);
     set("APPLE_ISSUER_ID", randomUUID());
     set("APPLE_KEY_ID", "K1");
     set("APPLE_BUNDLE_ID", "com.example.seats");
@@ -192,7 +194,7 @@ describe.skipIf(!hasTestDb || !redisUrl)("EK4-04 Team seats, whole path (Postgre
   async function stripeSays(seed: Seed, quantity: number, secondsAgo: number, status = "active") {
     const object = {
       id: `sub_${seed.tenantId}`, customer: `cus_${seed.tenantId}`, status, cancel_at_period_end: false,
-      current_period_end: Math.floor((Date.now() + 20 * DAY) / 1000), items: { data: [{ id: "si_team", quantity, price: { id: price } }] },
+      current_period_end: periodEnd, items: { data: [{ id: "si_team", quantity, price: { id: price } }] },
     };
     stripe.subscription = object;
     await stripeEvent("customer.subscription.updated", secondsAgo, object);
@@ -274,6 +276,7 @@ describe.skipIf(!hasTestDb || !redisUrl)("EK4-04 Team seats, whole path (Postgre
       expect((await change(owner, 4, ["assign", b])).body.code).toBe("SEATS_NOT_A_MEMBER");
       // Team runs: a second subscription is not sold beside it.
       expect(await call(owner, "POST", "/billing/checkout", { plan: "TEAM" })).toMatchObject({ status: 409, body: { code: "PLAN_ALREADY_PAID" } });
+      expect((await call(owner, "POST", "/billing/checkout", { plan: "INDIVIDUAL" })).status).toBe(409);
       expect(stripe.checkout).toEqual([]);
       await stripeEvent("customer.subscription.deleted", 10, stripe.subscription!);
       expect((await call(owner, "POST", "/billing/checkout", { plan: "TEAM" })).status).toBe(200);
@@ -410,8 +413,20 @@ describe.skipIf(!hasTestDb || !redisUrl)("EK4-04 Team seats, whole path (Postgre
     const refund = (invoice: string) => stripeEvent("charge.refunded", 10, { id: `ch_${randomUUID()}`, customer: `cus_${seed.tenantId}`, amount: 500, amount_refunded: 500, invoice });
     await refund("in_seats");
     expect(await seats(owner)).toMatchObject({ state: "team-active", capacity: 4 });
+    // An invoice of another subscription of this customer does not touch the running one.
+    stripe.invoices.in_other = { ...stripe.invoices.in_plan!, subscriptionId: "sub_other" };
+    await refund("in_other");
+    expect((await seats(owner)).state).toBe("team-active");
     await refund(paidBack);
     expect((await seats(owner)).state).toBe("not-team");
+    // The subscription still runs at Stripe: a change of it gives nothing back, and nothing is sold beside it.
+    await stripeSays(seed, 4, 5);
+    expect(await seats(owner)).toMatchObject({ state: "not-team", unrecordedPlan: true });
+    expect((await call(owner, "POST", "/billing/checkout", { plan: "TEAM" })).status).toBe(409);
+    // The next period is paid anew.
+    stripe.subscription!.current_period_end += 30 * 86_400;
+    await stripeEvent("customer.subscription.updated", 1, stripe.subscription!);
+    expect(await seats(owner)).toMatchObject({ state: "team-active", unrecordedPlan: false, teamPurchases: 1 });
   });
 
   it("a seat given by another team's purchase buys no plan, also when it was accepted before", async () => {
@@ -495,11 +510,18 @@ describe.skipIf(!hasTestDb || !redisUrl)("EK4-04 Team seats, whole path (Postgre
   it("nothing is sold beside a paid plan our ledger has no row of", async () => {
     const { seed, owner } = await team();
     const { tenantId } = seed;
-    const plan = (data: { plan?: "PRO" | "BUSINESS" | "FREE"; stripeSubscriptionId?: string | null }) => db.tenant.update({ where: { id: tenantId }, data });
+    const plan = (data: { plan?: "PRO" | "BUSINESS" | "FREE" | "MANUAL_REVIEW"; legacyPlan?: string | null; stripeSubscriptionId?: string | null }) => db.tenant.update({ where: { id: tenantId }, data });
     const sale = async () => [(await seats(owner)).unrecordedPlan, (await call(owner, "POST", "/billing/checkout", { plan: "TEAM" })).status];
     for (const name of ["PRO", "BUSINESS"] as const) {
       await plan({ plan: name });
       expect(await sale()).toEqual([true, 409]);
+    }
+    // The change of plans moved old free workspaces to the same value as old paid ones.
+    await plan({ plan: "MANUAL_REVIEW", legacyPlan: "ENTERPRISE" });
+    expect(await sale()).toEqual([true, 409]);
+    for (const legacyPlan of ["FREE", null]) {
+      await plan({ legacyPlan });
+      expect(await sale()).toEqual([false, 200]);
     }
     await plan({ plan: "FREE", stripeSubscriptionId: `sub_${randomUUID()}` });
     expect(await sale()).toEqual([true, 409]);
@@ -509,6 +531,8 @@ describe.skipIf(!hasTestDb || !redisUrl)("EK4-04 Team seats, whole path (Postgre
     expect(await sale()).toEqual([true, 409]);
     await db.mobileSubscription.update({ where: { id: mobile.id }, data: { expiresAt: new Date(Date.now() - DAY) } });
     expect(await sale()).toEqual([false, 200]);
+    await db.mobileSubscription.update({ where: { id: mobile.id }, data: { status: "in_grace_period" } });
+    expect(await sale()).toEqual([true, 409]);
   });
 
   it("a store's test purchase gives no Team, except in a named workspace", async () => {

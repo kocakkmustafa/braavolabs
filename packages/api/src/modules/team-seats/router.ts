@@ -57,6 +57,8 @@ function managerView(state: SeatState, userId: string) {
     ...view(state, userId),
     /** Pays for something GET /billing/iap/entitlement does not name: nothing may be sold beside it. */
     unrecordedPlan: state.pays === "unrecorded",
+    /** Subscriptions that give Team now. `capacity` is their sum, so with more than one it is no number of any purchase. */
+    teamPurchases: state.streams.length,
     /** The number POST /quantity changes; null = not bought through one Stripe subscription. */
     stripeQuantity: stripe.length === 1 ? stripe[0]!.quantity : null,
     members: state.members.map(m => ({

@@ -68,6 +68,7 @@ import {
   mapAppleNotify,
   mapGoogleNotify,
   presentEntitlement,
+  grantExpiry,
 } from "../entitlement-mapping";
 import {
   getIapProduct,
@@ -977,7 +978,8 @@ iapRouter.post("/verify", authMiddleware, iapVerifyRateLimit, async (req, res, n
       receiptTier,
       effectiveTier: effectiveTierFromPlan(projectedPlan),
       providerStatus,
-      expiresAt: verified.expiresAt,
+      // EK4-04: in grace the paid period is over, and the phone takes a past date for an unreadable answer.
+      expiresAt: teamSeatsEnabled() ? grantExpiry(verified) : verified.expiresAt,
     });
   } catch (err) {
     if (err instanceof AppError && err.message === GOOGLE_OBSERVATION_STALE) {

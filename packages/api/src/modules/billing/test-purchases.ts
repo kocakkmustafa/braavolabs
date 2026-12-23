@@ -20,7 +20,7 @@ export function countedRows<T extends Row>(tenantId: string, rows: readonly T[])
   const key = (r: Row) => `${r.source}\0${r.streamId}`;
   const tests = new Set(rows.filter(r => refusesTestTeam(tenantId, r.storeEnvironment)).map(key));
   if (!tests.size) return rows;
-  const left = rows.filter(r => !tests.has(key(r)) || !r.planTier || normalizePlanForEntitlement(r.planTier) !== "TEAM");
+  const left = rows.filter(r => !tests.has(key(r)) || r.storeEnvironment === "production" || !r.planTier || normalizePlanForEntitlement(r.planTier) !== "TEAM");
   // Cancellations alone say nothing about a plan.
   const named = new Set(left.filter(r => r.planTier).map(key));
   return left.filter(r => !tests.has(key(r)) || named.has(key(r)));

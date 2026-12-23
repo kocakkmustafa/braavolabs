@@ -118,10 +118,10 @@ export function grantingTeamStreams(tenantId: string, rows: readonly LedgerRow[]
     .map(({ source, streamId }) => ({ source, streamId }));
 }
 
-/** Does this workspace pay for a plan our ledger knows of, also one only support can place? */
-export function paysByLedger(tenantId: string, rows: readonly LedgerRow[], now: Date): boolean {
-  return foldRows(tenantId, rows).some(s => s.planTier !== null &&
-    (s.status === "in_grace_period" || (s.status === "active" && (!s.expiresAt || s.expiresAt > now))));
+/** The subscriptions that pay for a plan now, also for one only support can place. */
+export function payingStreams(tenantId: string, rows: readonly LedgerRow[], now: Date): string[] {
+  return foldRows(tenantId, rows).filter(s => s.planTier !== null &&
+    (s.status === "in_grace_period" || (s.status === "active" && (!s.expiresAt || s.expiresAt > now)))).map(s => s.streamId);
 }
 
 /**
