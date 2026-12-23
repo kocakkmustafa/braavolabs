@@ -22,7 +22,7 @@ answers the same `403 {"error":"denied"}`, `Cache-Control: private, no-store`, 1
 - `kind` is `PLAN` or `SPEC`; `text` is 1 to 32768 characters; `digest` is its SHA-256; text with signs that turn the writing direction is refused, because the phone never shows it; `draft.sessionId` is the computer's own
   work session and part of what is signed; `replaces` is null or the open review this one takes the place of.
 - **Run.** A review hangs on a run row `pdr_…` of the named workflow, which the person must be able to see in an active company. It is
-  an anchor: no worker, resume, retry or step gate touches it, it costs no quota, is left out of run counts and never holds the
+  an anchor: no worker, resume, retry or step gate touches it, it costs no quota, is left out of usage, report and summary counts (the plain run list shows it) and never holds the
   workflow's schedule back, and it closes with the review.
 - **Lifetime.** Five minutes, never past the end of either pairing session. The database clock decides.
 - **Text.** Stored only while it can be signed. It is erased by the decision (same transaction), an abort, a replacement, or at the

@@ -419,7 +419,7 @@ registerTool({
     since.setDate(since.getDate() - days);
 
     const [runCount, draftCount, stepCount] = await Promise.all([
-      prisma.run.count({ where: { pipeline: { companyId, company: { tenantId } }, createdAt: { gte: since } } }),
+      prisma.run.count({ where: { pipeline: { companyId, company: { tenantId } }, createdAt: { gte: since }, NOT: { id: { startsWith: draftAnchorPrefix } } } }),
       prisma.draft.count({ where: { companyId, company: { tenantId }, createdAt: { gte: since } } }),
       prisma.runStep.count({
         where: { run: { pipeline: { companyId, company: { tenantId } } }, createdAt: { gte: since } },
@@ -467,12 +467,13 @@ registerTool({
 
     const [currentRuns, previousRuns] = await Promise.all([
       prisma.run.count({
-        where: { pipeline: { companyId, company: { tenantId } }, createdAt: { gte: currentStart } },
+        where: { pipeline: { companyId, company: { tenantId } }, createdAt: { gte: currentStart }, NOT: { id: { startsWith: draftAnchorPrefix } } },
       }),
       prisma.run.count({
         where: {
           pipeline: { companyId, company: { tenantId } },
           createdAt: { gte: previousStart, lt: currentStart },
+          NOT: { id: { startsWith: draftAnchorPrefix } },
         },
       }),
     ]);

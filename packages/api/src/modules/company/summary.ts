@@ -9,6 +9,7 @@
  * Kiracı kapsamı: şirket router'da {id, tenantId} ile doğrulanır; tüm sayımlar ayrıca
  * pipeline.company.tenantId ile kısıtlanır.
  */
+import { draftAnchorPrefix } from "../run/anchor-run";
 import { INBOX_BUCKETS, type InboxBucket } from "@ai-company-os/core";
 import { prisma } from "../../lib/db";
 import { bucketWhere, jobStaleAfterMs } from "../run/job-bucket-query";
@@ -42,7 +43,7 @@ export async function buildCompanySummary(
     prisma.pipeline.count({ where: { companyId, company: { tenantId } } }),
     Promise.all(
       INBOX_BUCKETS.map((b) =>
-        prisma.run.count({ where: { AND: [runScope, bucketWhere(b, now, staleAfterMs)] } }),
+        prisma.run.count({ where: { AND: [runScope, bucketWhere(b, now, staleAfterMs), { NOT: { id: { startsWith: draftAnchorPrefix } } }] } }),
       ),
     ),
     prisma.approval.count({ where: { status: "PENDING", run: runScope } }),
