@@ -13,6 +13,7 @@ import { useEffect, useState, useRef } from "react";
 import { useTranslations } from "next-intl";
 import AppSubscribeBox, { appSubscribeCopy } from "../../components/plan/AppSubscribeBox";
 import PlanSummaryCard from "../../components/plan/PlanSummaryCard";
+import TeamSeatsPanel from "../../components/plan/TeamSeatsPanel";
 import { subscriptionLine, subscriptionLineText, guardPlanView, planUnavailable, type EntitlementView } from "../../lib/subscription-line";
 import { planLabelView, showAppSubscribeBox } from "../../lib/plan-gate";
 import { api } from "../../lib/api";
@@ -244,6 +245,8 @@ export default function BillingPage() {
               </div>
             </div>
           </div>
+
+          <TeamSeatsPanel token={token} />
 
           {/* ── Usage meters ── */}
           <div className="bv-glass mb-[18px]">

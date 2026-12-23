@@ -693,7 +693,32 @@
       "planCreatorName": "Individual",
       "planBusinessName": "额外控制功能 — 开发中",
       "planMonthlyNote": "/月",
-      "meterConnections": "已连接的自动化"
+      "meterConnections": "已连接的自动化",
+      "seats": {
+        "title": "团队席位",
+        "refresh": "重新统计",
+        "youHave": "你有一个席位。",
+        "youHaveNot": "你没有席位。你可以阅读所有内容，但不能启动工作。请向工作区管理员申请席位。",
+        "unknown": "尚不清楚购买了多少席位。在此之前，所有人都可以继续工作。",
+        "used": "已使用 {used} 个席位，共 {total} 个。",
+        "estimate": "每月约 {price}。",
+        "storeLater": "已保存。稍后会通知 App Store。",
+        "unread": "无法读取席位数量。请稍后再试。",
+        "quantityLater": "已提交。支付服务商确认后会显示新数量。",
+        "buyer": "订阅购买者",
+        "active": "有席位",
+        "suspended": "等待中：人数多于已购席位",
+        "none": "无席位",
+        "give": "分配席位",
+        "take": "收回席位",
+        "giveTo": "为 {name} 分配席位",
+        "takeFrom": "收回 {name} 的席位",
+        "quantity": "席位数量（现为 {count}）",
+        "change": "更改",
+        "ask": "将席位从 {from} 个改为 {to} 个？这会改变你的账单。",
+        "askYes": "是，更改",
+        "cancel": "取消"
+      }
     },
     "drafts": {
       "title": "草稿",

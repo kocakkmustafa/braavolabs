@@ -251,6 +251,18 @@ export async function apiFetchWithHeaders<T>(path: string, options: FetchOptions
 }
 
 // Typed API helpers
+export interface TeamSeats {
+  state: "team-active" | "team-ending" | "team-grace" | "team-legacy" | "not-team";
+  revision: number;
+  capacity: number | null;
+  hasSeat: boolean;
+  canAssign: boolean;
+  monthlyUsdEstimate: number | null;
+  /** The two below only for somebody who may manage seats. */
+  stripeQuantity?: number | null;
+  members?: { id: string; name: string | null; email: string; seat: "active" | "suspended" | "none"; purchaser: boolean }[];
+}
+
 export const api = {
   compareOptions: async (token: string, companyId: string, signal?: AbortSignal) =>
     parseCompareOptions(await apiFetch<unknown>(`/research/compare/options?companyId=${encodeURIComponent(companyId)}`, {token, signal}), companyId),
@@ -628,6 +640,14 @@ export const api = {
       body: JSON.stringify({ plan, billingCycle }),
       token,
     }),
+  // EK4-04 Team seats; 404 while the server has them switched off.
+  teamSeats: (token: string) => apiFetch<TeamSeats>("/billing/seats", { token }),
+  changeTeamSeats: (token: string, revision: number, changes: { action: "assign" | "revoke"; userId: string }[]) =>
+    apiFetch<TeamSeats & { store: "none" | "ok" | "pending" }>("/billing/seats", { method: "POST", token, body: JSON.stringify({ revision, changes }) }),
+  changeTeamSeatQuantity: (token: string, quantity: number, expectedQuantity: number) =>
+    apiFetch<{ changed: boolean; quantity: number }>("/billing/seats/quantity", { method: "POST", token, body: JSON.stringify({ quantity, expectedQuantity }) }),
+  refreshTeamSeats: (token: string) =>
+    apiFetch<TeamSeats & { unread: number }>("/billing/seats/refresh", { method: "POST", token }),
   billingPortal: (token: string) =>
     apiFetch<{ url: string }>("/billing/portal", { method: "POST", token }),
 

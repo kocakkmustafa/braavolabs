@@ -693,7 +693,32 @@
       "planCreatorName": "Individual",
       "planBusinessName": "Ek kontroller — geliştirme aşamasında",
       "planMonthlyNote": "/ay",
-      "meterConnections": "Bağlı otomasyonlar"
+      "meterConnections": "Bağlı otomasyonlar",
+      "seats": {
+        "title": "Ekip koltukları",
+        "refresh": "Yeniden say",
+        "youHave": "Bir koltuğun var.",
+        "youHaveNot": "Koltuğun yok. Her şeyi okuyabilirsin ama iş başlatamazsın. Çalışma alanı yöneticisinden koltuk iste.",
+        "unknown": "Satın alınan koltuk sayısı henüz bilinmiyor. O zamana kadar herkes çalışmaya devam eder.",
+        "used": "{total} koltuğun {used} tanesi kullanımda.",
+        "estimate": "Ayda yaklaşık {price}.",
+        "storeLater": "Kaydedildi. App Store'a daha sonra bildirilecek.",
+        "unread": "Koltuk sayısı okunamadı. Daha sonra yeniden dene.",
+        "quantityLater": "İstek gönderildi. Ödeme sağlayıcısı onaylayınca yeni sayı görünür.",
+        "buyer": "Aboneliği satın aldı",
+        "active": "Koltuğu var",
+        "suspended": "Bekliyor: satın alınan koltuktan fazla kişi var",
+        "none": "Koltuk yok",
+        "give": "Koltuk ver",
+        "take": "Koltuğu al",
+        "giveTo": "{name} kişisine koltuk ver",
+        "takeFrom": "{name} kişisinin koltuğunu al",
+        "quantity": "Koltuk sayısı (şu an {count})",
+        "change": "Değiştir",
+        "ask": "Koltuk sayısı {from} yerine {to} olsun mu? Bu, faturanı değiştirir.",
+        "askYes": "Evet, değiştir",
+        "cancel": "Vazgeç"
+      }
     },
     "drafts": {
       "title": "Taslaklar",

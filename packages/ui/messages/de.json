@@ -693,7 +693,32 @@
       "planCreatorName": "Individual",
       "planBusinessName": "Zusätzliche Kontrollen — in Entwicklung",
       "planMonthlyNote": "/Monat",
-      "meterConnections": "Verbundene Automatisierungen"
+      "meterConnections": "Verbundene Automatisierungen",
+      "seats": {
+        "title": "Team-Plätze",
+        "refresh": "Neu zählen",
+        "youHave": "Du hast einen Platz.",
+        "youHaveNot": "Du hast keinen Platz. Du kannst alles lesen, aber keine Arbeit starten. Bitte einen Admin des Arbeitsbereichs um einen Platz.",
+        "unknown": "Die Zahl der gekauften Plätze ist noch nicht bekannt. Bis dahin arbeiten alle weiter.",
+        "used": "{used} von {total} Plätzen belegt.",
+        "estimate": "Etwa {price} im Monat.",
+        "storeLater": "Gespeichert. Der App Store wird später informiert.",
+        "unread": "Die Zahl der Plätze konnte nicht gelesen werden. Versuche es später erneut.",
+        "quantityLater": "Angefordert. Die neue Zahl erscheint, sobald der Zahlungsanbieter sie bestätigt hat.",
+        "buyer": "Hat das Abo gekauft",
+        "active": "Hat einen Platz",
+        "suspended": "Wartet: mehr Personen als gekaufte Plätze",
+        "none": "Kein Platz",
+        "give": "Platz geben",
+        "take": "Platz entziehen",
+        "giveTo": "{name} einen Platz geben",
+        "takeFrom": "{name} den Platz entziehen",
+        "quantity": "Zahl der Plätze (jetzt {count})",
+        "change": "Ändern",
+        "ask": "Von {from} auf {to} Plätze ändern? Das ändert deine Rechnung.",
+        "askYes": "Ja, ändern",
+        "cancel": "Abbrechen"
+      }
     },
     "drafts": {
       "title": "Entwürfe",

@@ -693,7 +693,32 @@
       "planCreatorName": "Individual",
       "planBusinessName": "Contrôles supplémentaires — en développement",
       "planMonthlyNote": "/mois",
-      "meterConnections": "Automatisations connectées"
+      "meterConnections": "Automatisations connectées",
+      "seats": {
+        "title": "Places de l’équipe",
+        "refresh": "Recompter",
+        "youHave": "Vous avez une place.",
+        "youHaveNot": "Vous n’avez pas de place. Vous pouvez tout lire, mais pas lancer de travail. Demandez une place à un admin de l’espace.",
+        "unknown": "Le nombre de places achetées n’est pas encore connu. En attendant, tout le monde continue à travailler.",
+        "used": "{used} places utilisées sur {total}.",
+        "estimate": "Environ {price} par mois.",
+        "storeLater": "Enregistré. L’App Store sera informé plus tard.",
+        "unread": "Le nombre de places n’a pas pu être lu. Réessayez plus tard.",
+        "quantityLater": "Demande envoyée. Le nouveau nombre s’affichera après confirmation du prestataire de paiement.",
+        "buyer": "A acheté l’abonnement",
+        "active": "A une place",
+        "suspended": "En attente : plus de personnes que de places achetées",
+        "none": "Pas de place",
+        "give": "Donner une place",
+        "take": "Retirer la place",
+        "giveTo": "Donner une place à {name}",
+        "takeFrom": "Retirer la place de {name}",
+        "quantity": "Nombre de places (actuellement {count})",
+        "change": "Modifier",
+        "ask": "Passer de {from} à {to} places ? Cela modifie votre facture.",
+        "askYes": "Oui, modifier",
+        "cancel": "Annuler"
+      }
     },
     "drafts": {
       "title": "Brouillons",
