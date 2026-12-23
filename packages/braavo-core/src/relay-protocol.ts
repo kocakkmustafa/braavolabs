@@ -210,6 +210,8 @@ export const COMMAND_OUTCOMES = [
   // Why a line was not used: text blanked by redact(), codex settings not confirmed,
   // a turn that takes no message, an error answer of the program.
   "refused_redacted", "refused_settings", "refused_not_steerable", "refused_program",
+  // Told by the relay itself: the instruction waited too long for the computer and was not handed over.
+  "refused_expired",
 ] as const;
 
 export const TurnEventSchema = z.object({ type: z.literal(TURN), turnId: TurnId.nullable() });

@@ -24,12 +24,13 @@
  * Redis key than the one `tenant-b`'s same-named session reads from, full
  * stop — no reliance on id uniqueness for the isolation guarantee.
  */
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { isDaemonChat, type SessionRecord } from "./relay.core";
 import { isPersisted, REGISTRY_CURSOR_LUA, REGISTRY_ENDED_TTL_SECONDS, sessionKey } from "./registry-store";
 import { redis } from "../../lib/redis";
 import { logger } from "../../lib/logger";
 import {
+  COMMAND_RECEIPT,
   redactSessionEventInput,
   redactControlCommand,
   type SessionEvent,
@@ -115,6 +116,11 @@ const BUFFER_AND_PUBLISH = `
   ${REGISTRY_CURSOR_LUA}
   local buf, registry = KEYS[1], KEYS[2]
   local direction, seq = ARGV[4], cursor(tonumber(ARGV[5]))
+  -- A client that lost its connection sends an unanswered script again. The
+  -- same instruction must not enter the queue twice: repeat the first answer.
+  local once = direction == "commands" and ARGV[12]
+  local before = once and redis.call("GET", once)
+  if before then return tonumber(before) end
   local raw = redis.call("GET", registry)
   local terminal
   if raw then
@@ -137,6 +143,7 @@ const BUFFER_AND_PUBLISH = `
   local displaced
   local buffered = pcall(function()
     redis.call("EXPIRE", buf, ARGV[2])
+    if once then redis.call("SET", once, string.format("%.0f", seq), "EX", ARGV[2]) end
     if size > tonumber(ARGV[3]) then displaced = redis.call("LPOP", buf) end
   end)
   local ok = buffered and pcall(redis.call, "PUBLISH", ARGV[11], payload)
@@ -144,6 +151,7 @@ const BUFFER_AND_PUBLISH = `
   -- preserve their history and host-end marker even if live delivery fails.
   if not buffered or (not ok and direction == "commands") then
     redis.call("RPOP", buf)
+    if once then redis.call("DEL", once) end
     if displaced then redis.call("LPUSH", buf, displaced) end
     return 0
   end
@@ -172,7 +180,8 @@ async function publishFrame(session: SessionRecord, direction: "commands" | "eve
   const terminal = hostEnd || (direction === "commands" && redacted.type === "kill" && !isDaemonChat(session));
   const result = await redis.eval(BUFFER_AND_PUBLISH, keys.length, ...keys,
     payload, TTL_SECONDS, BUFFER_MAX, direction, proposed, tenantId, sessionId, userId,
-    isPersisted(session) ? "durable" : "local", terminal ? REGISTRY_ENDED_TTL_SECONDS : 0, channel(tenantId, sessionId));
+    isPersisted(session) ? "durable" : "local", terminal ? REGISTRY_ENDED_TTL_SECONDS : 0, channel(tenantId, sessionId),
+    `relay:sess:cmds:once:${randomUUID()}`);
   if (typeof result !== "number" || !Number.isSafeInteger(result) || Math.abs(result) < proposed) {
     throw new Error("Relay publish transaction failed");
   }
@@ -281,12 +290,49 @@ export async function publishSealedFrame(session: SessionRecord, direction: Seal
   }
 }
 
-/** Replay buffered commands with seq greater than `afterSeq` (0 = all). Never throws. */
+/** How long an instruction may wait for the computer (receipts switch ON). A Stop never expires. */
+export const INSTRUCTION_MAX_AGE_MS = 10 * 60_000;
+
+export function instructionExpired(cmd: ControlCommandMessage, now = Date.now()): boolean {
+  return cmd.type === "steer" && !!cmd.commandId && now - Date.parse(cmd.ts) > INSTRUCTION_MAX_AGE_MS;
+}
+
+const ANSWERED_KEY = (tenantId: string, sessionId: string, commandId: string) =>
+  `relay:sess:cmds:answered:${ns(tenantId, sessionId)}:${commandId}`;
+
+/** The computer answered this command itself: the relay never says anything else about it. Never throws. */
+export async function noteCommandAnswered(session: SessionRecord, commandId: string): Promise<void> {
+  const { tenantId, sessionId } = session;
+  try {
+    await redis.set(ANSWERED_KEY(tenantId, sessionId, commandId), "1", "EX", TTL_SECONDS);
+  } catch (err) {
+    logger.warn({ sessionId, tenantId, err }, "Relay command answer could not be noted");
+  }
+}
+
+/** Tell the companion, once, that an instruction expired before the computer could take it. Never throws. */
+export async function reportExpiredCommand(session: SessionRecord, commandId: string): Promise<void> {
+  const { tenantId, sessionId } = session;
+  try {
+    if (!await redis.set(ANSWERED_KEY(tenantId, sessionId, commandId), "1", "EX", TTL_SECONDS, "NX")) return;
+  } catch (err) {
+    logger.warn({ sessionId, tenantId, err }, "Relay command expiry could not be reported");
+    return;
+  }
+  await publishSessionEvent(session, { type: COMMAND_RECEIPT, commandId, outcome: "refused_expired" });
+}
+
+/** Read the queue: commands with seq greater than `afterSeq` (0 = all), in order. THROWS when it cannot be read. */
+export async function readControlCommands(sessionId: string, tenantId: string, afterSeq = 0): Promise<ControlCommandMessage[]> {
+  const raw = await redis.lrange(CMDS_BUFFER_KEY(tenantId, sessionId), 0, -1);
+  const cmds = raw.map((r) => JSON.parse(r) as ControlCommandMessage);
+  return afterSeq > 0 ? cmds.filter((c) => c.seq > afterSeq) : cmds;
+}
+
+/** The same without the error: a queue that cannot be read looks empty. Never throws. */
 export async function getBufferedControlCommands(sessionId: string, tenantId: string, afterSeq = 0): Promise<ControlCommandMessage[]> {
   try {
-    const raw = await redis.lrange(CMDS_BUFFER_KEY(tenantId, sessionId), 0, -1);
-    const cmds = raw.map((r) => JSON.parse(r) as ControlCommandMessage);
-    return afterSeq > 0 ? cmds.filter((c) => c.seq > afterSeq) : cmds;
+    return await readControlCommands(sessionId, tenantId, afterSeq);
   } catch (err) {
     logger.warn({ sessionId, tenantId, err }, "getBufferedControlCommands failed (non-fatal)");
     return [];

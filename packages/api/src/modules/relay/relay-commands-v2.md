@@ -24,12 +24,20 @@ Switches (only the exact value turns on): platform `RELAY_COMMAND_RECEIPTS=true`
 - Without `commandId`: as before (a `turnId` is still passed to the host).
 - Sealed sessions are unchanged.
 
+## Queue (SOH-04)
+
+The relay keeps the last 250 commands of a session for one hour after the newest one. The computer's command stream (`GET /relay/sessions/:id/commands`) hands them over in the order of their sequence numbers, each one once per connection; a computer that comes back names its last sequence (`Last-Event-ID`).
+
+- Redis connection lost and back: the stream subscribes again, then reads the queue from the last sequence it handed over. The same happens when a sequence is missing between two commands, and at the 25-second check when the stored sequence is ahead. If the queue cannot be read, the stream ends without `done` and the computer connects again.
+- A publish that Redis did not answer before the connection was lost is sent again by the client; the script then repeats its first answer and queues nothing twice.
+- Switch on, `steer` with `commandId`: after 10 minutes in the queue it is not handed over any more. The phone gets one receipt `refused_expired` from the relay, unless the computer already answered that command. The age is checked when a computer takes the queue; while none connects, nothing is reported. A Stop never expires.
+
 ## Events (computer to phone)
 
 Both need `include=turn,command-receipt` on poll and stream, and carry ids only, never text.
 
 - `{type:"turn", turnId}`: the computer's current turn; `null` when none is open.
-- `{type:"command-receipt", commandId, outcome, turnId?}`: `turnId` is the current turn after handling. `outcome`: `written` (the line was written to the program, not that it ran), `signalled` (the stop signal was sent, not that it ended), `refused_stale_turn`, `refused_not_running`, `refused_busy`, `refused_invalid` (not one plain line), `refused_redacted` (the relay blanked a part of the text, for example a long code), `refused_settings` (the program did not confirm the restricted settings), `refused_not_steerable` (the running turn takes no message), `refused_program` (the program answered with an error), `write_failed`.
+- `{type:"command-receipt", commandId, outcome, turnId?}`: `turnId` is the current turn after handling. `outcome`: `written` (the line was written to the program, not that it ran), `signalled` (the stop signal was sent, not that it ended), `refused_stale_turn`, `refused_not_running`, `refused_busy`, `refused_invalid` (not one plain line), `refused_redacted` (the relay blanked a part of the text, for example a long code), `refused_settings` (the program did not confirm the restricted settings), `refused_not_steerable` (the running turn takes no message), `refused_program` (the program answered with an error), `refused_expired` (told by the relay: not handed over within 10 minutes), `write_failed`.
 
 With the switch off the platform refuses both types like any unknown type (`400`). Sealed sessions refuse them.
 

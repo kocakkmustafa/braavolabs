@@ -35,6 +35,7 @@ import { isAccountClosed } from "../../lib/account-closure";
 import { runWithTenant } from "../../lib/tenant-context";
 import { redis } from "../../lib/redis";
 import {
+  COMMAND_RECEIPT,
   SessionRegistrationSchema,
   SessionEventInputSchema,
   deliverableTo,
@@ -70,7 +71,10 @@ import {
   getBufferedSessionEvents,
   relayEventChannel,
   publishControlCommand,
-  getBufferedControlCommands,
+  readControlCommands,
+  instructionExpired,
+  noteCommandAnswered,
+  reportExpiredCommand,
   publishSealedFrame,
   relayCommandChannel,
   relayHostEnd,
@@ -288,6 +292,7 @@ relayRouter.post("/sessions/:id/events", async (req, res, next) => {
 
     const record = getSession(relayState, sessionId)!;
     if (record.sealed && !plaintextAllowedOnSealed(parsed)) throw new AppError(409, "Sealed session: send this content sealed");
+    if (parsed.type === COMMAND_RECEIPT) await noteCommandAnswered(record, parsed.commandId);
     await publishSessionEvent(record, parsed);
 
     // Keep the mirror response independent of grant existence and delivery.
@@ -530,7 +535,7 @@ relayRouter.get("/sessions/:id/commands", async (req, res) => {
     closed = true;
     releaseSseSlot(tenantId);
     clearInterval(heartbeat);
-    sub.removeAllListeners("message");
+    for (const event of ["message", "close", "ready"]) sub.removeAllListeners(event);
     sub.unsubscribe(commands).catch(() => {});
     sub.unsubscribe(endSignal).catch(() => {});
     sub.quit().catch(() => {});
@@ -546,19 +551,43 @@ relayRouter.get("/sessions/:id/commands", async (req, res) => {
   const write = (cmd: ControlCommandMessage) => {
     if (closed) return;
     // ONY-15: a host that did not opt in never receives sealed commands.
-    if (isSealedBody(cmd) && !sealed) return;
+    if (isSealedBody(cmd) && !sealed) {
+      maxSeqWritten = Math.max(maxSeqWritten, cmd.seq);
+      return;
+    }
     if (cmd.type === "kill" && !daemonChat) record.status = "ended";
     if (cmd.seq <= maxSeqWritten) return;
     // A terminal Stop must still reach a reconnecting host. All other
     // instructions are obsolete after end, including a daemon's per-turn Stop.
     if (record.status === "ended" && (daemonChat || cmd.type !== "kill")) return;
     maxSeqWritten = cmd.seq;
+    // It waited too long: the person may have acted otherwise by now. Told, never carried out late.
+    if (relayCommandReceiptsEnabled() && !isSealedBody(cmd) && instructionExpired(cmd)) {
+      void reportExpiredCommand(record, (cmd as { commandId: string }).commandId);
+      return;
+    }
     res.write(`id: ${cmd.seq}\ndata: ${JSON.stringify(cmd)}\n\n`);
     if (cmd.type === "kill" && !daemonChat) finish();
   };
 
   const pending: ControlCommandMessage[] = [];
   let backlogFlushed = false;
+
+  // Pub/sub forgets what is published while this subscriber is not connected; the queue does not. Read it again
+  // from the last sequence handed over, in order, before anything newer is written. If it cannot be read, end the
+  // connection without `done`: the host comes back with its own cursor. Nothing is guessed.
+  let rereading: Promise<void> | null = null;
+  const reread = (): Promise<void> => rereading ??= (async () => {
+    backlogFlushed = false;
+    try {
+      for (const cmd of await readControlCommands(sessionId, tenantId, maxSeqWritten)) write(cmd);
+      backlogFlushed = true;
+      for (const cmd of pending.splice(0)) write(cmd);
+    } catch (err) {
+      logger.warn({ sessionId, tenantId, err }, "relay command queue could not be read again");
+      cleanup();
+    } finally { rereading = null; }
+  })();
   sub.on("message", (channel: string, msg: string) => {
     if (closed) return;
     try {
@@ -569,16 +598,37 @@ relayRouter.get("/sessions/:id/commands", async (req, res) => {
       }
       if (channel !== commands) return;
       const cmd = JSON.parse(msg) as ControlCommandMessage;
-      if (backlogFlushed) write(cmd);
-      else pending.push(cmd);
+      if (backlogFlushed && cmd.seq <= maxSeqWritten + 1) return write(cmd);
+      pending.push(cmd);
+      if (backlogFlushed) void reread(); // a sequence is missing in between
     } catch {
       /* ignore malformed */
     }
   });
+  let dropped = false;
+  let droppedBeforeFirstRead = false;
+  sub.on("close", () => { dropped = true; });
+  sub.on("ready", () => {
+    if (!dropped || closed) return;
+    dropped = false;
+    // Subscribed again first, then read: nothing can fall in between. An end may have been missed too.
+    void Promise.all([sub.subscribe(endSignal), sub.subscribe(commands)])
+      .then(async () => {
+        if (closed) return;
+        if (!backlogFlushed) { droppedBeforeFirstRead = true; return; }
+        if (await hasHostEnded(tenantId, sessionId)) {
+          record.status = "ended";
+          return finish();
+        }
+        await reread();
+        await check();
+      })
+      .catch(cleanup);
+  });
 
   // If pub/sub missed the terminal event, a persisted end still retires the stream.
   let checking = false;
-  const heartbeat = setInterval(async () => {
+  const check = async () => {
     if (closed || checking || !backlogFlushed) return;
     checking = true;
     try {
@@ -588,15 +638,18 @@ relayRouter.get("/sessions/:id/commands", async (req, res) => {
       if (getSession(relayState, sessionId) !== record) return finish();
       if (record.status === "ended") {
         if (!daemonChat) {
-          const missed = await getBufferedControlCommands(sessionId, tenantId, maxSeqWritten);
+          const missed = await readControlCommands(sessionId, tenantId, maxSeqWritten);
           const stop = missed.find(cmd => cmd.type === "kill");
           if (stop) write(stop);
         }
         return finish();
       }
+      if (record.sequence.commands > maxSeqWritten) await reread();
+      if (closed) return;
       res.write(`: keepalive ${Date.now()}\n\n`);
     } catch { cleanup(); } finally { checking = false; }
-  }, 25_000);
+  };
+  const heartbeat = setInterval(check, 25_000);
 
   req.on("close", cleanup);
 
@@ -604,7 +657,7 @@ relayRouter.get("/sessions/:id/commands", async (req, res) => {
     await Promise.all([sub.subscribe(endSignal), sub.subscribe(commands)]);
     if (closed) return;
     const [backlog, hostEnded] = await Promise.all([
-      getBufferedControlCommands(sessionId, tenantId),
+      readControlCommands(sessionId, tenantId),
       hasHostEnded(tenantId, sessionId),
     ]);
     // Catch an end persisted between the initial ownership check and subscription.
@@ -628,7 +681,8 @@ relayRouter.get("/sessions/:id/commands", async (req, res) => {
     for (const cmd of backlog) write(cmd);
     backlogFlushed = true;
     for (const cmd of pending.splice(0)) write(cmd);
-    if (record.status === "ended") finish();
+    if (record.status === "ended") return finish();
+    if (droppedBeforeFirstRead) await reread();
   } catch (err) {
     logger.warn({ sessionId, tenantId, err }, "relay command stream subscribe failed");
     cleanup();

@@ -43,6 +43,8 @@ vi.mock("../../../lib/redis", async () => {
     expires: Map<string, number>;
     publishFailure?: "abort" | "error";
     pauseExec?: Promise<void>;
+    failRead?: boolean;
+    connections: Set<Map<string, Set<() => void>>>;
   }
 
   function expireIfNeeded(shared: Shared, key: string) {
@@ -62,6 +64,8 @@ vi.mock("../../../lib/redis", async () => {
 
   function createClient(shared: Shared) {
     const messageHandlers: Array<(ch: string, msg: string) => void> = [];
+    const lifecycle = new Map<string, Set<() => void>>();
+    shared.connections.add(lifecycle);
     const localSubs = new Map<string, (msg: string) => void>();
 
     const client: any = {
@@ -94,6 +98,7 @@ vi.mock("../../../lib/redis", async () => {
         return 1;
       },
       lrange: async (key: string) => {
+        if (shared.failRead) throw new Error("simulated queue read failure");
         expireIfNeeded(shared, key);
         return shared.lists.get(key) ?? [];
       },
@@ -163,10 +168,12 @@ vi.mock("../../../lib/redis", async () => {
       quit: async () => {},
       on: (event: string, cb: any) => {
         if (event === "message") messageHandlers.push(cb);
+        else lifecycle.set(event, (lifecycle.get(event) ?? new Set()).add(cb));
         return client;
       },
       removeAllListeners: (event: string) => {
         if (event === "message") messageHandlers.length = 0;
+        else lifecycle.delete(event);
         return client;
       },
       duplicate: () => createClient(shared),
@@ -174,11 +181,24 @@ vi.mock("../../../lib/redis", async () => {
     return client;
   }
 
-  const shared: Shared = { lists: new Map(), counters: new Map(), strings: new Map(), sets: new Map(), failRegistry: false, channels: new Map(), forceExecError: false, now: 0, expires: new Map() };
+  const shared: Shared = { lists: new Map(), counters: new Map(), strings: new Map(), sets: new Map(), failRegistry: false, channels: new Map(), forceExecError: false, now: 0, expires: new Map(), connections: new Set() };
   return {
     redis: createClient(shared),
     __relayTestControls: {
       loseNextNotification: () => { shared.channels.clear(); },
+      /** Subscribers lose their connection: what is published now reaches none of them. */
+      dropConnections: () => {
+        shared.channels.clear();
+        for (const c of shared.connections) c.get("close")?.forEach(cb => cb());
+      },
+      restoreConnections: () => { for (const c of shared.connections) c.get("ready")?.forEach(cb => cb()); },
+      /** One channel stays silent until the returned function is called. */
+      mute: (channel: string) => {
+        const heard = shared.channels.get(channel);
+        shared.channels.delete(channel);
+        return () => { if (heard) shared.channels.set(channel, heard); };
+      },
+      setReadFailure: (v: boolean) => { shared.failRead = v; },
       setForceExecError: (v: boolean) => { shared.forceExecError = v; },
       setClock: (seconds: number) => { shared.now = seconds; },
       setPublishFailure: (failure?: Shared["publishFailure"]) => { shared.publishFailure = failure; },
@@ -1224,6 +1244,110 @@ describe("relay commands v2 (RELAY_COMMAND_RECEIPTS)", () => {
     const published = async () => (await getBufferedControlCommands(id, tenantId)) as unknown as Array<Record<string, unknown>>;
     return { id, auth, send, read, published };
   }
+
+  describe("instruction queue across a Redis reconnect (SOH-04)", () => {
+    const stream = getHandler(relayRouter, "get", "/sessions/:id/commands");
+    const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+    const open: Array<{ __close(): void }> = [];
+    afterEach(() => { open.splice(0).forEach(r => r.__close()); __relayTestControls.setReadFailure(false); vi.useRealTimers(); });
+    const host = async (s: Awaited<ReturnType<typeof session>>, lastEventId?: number) => {
+      const req = mockReq({ auth: s.auth, params: { id: s.id }, query: lastEventId ? { lastEventId: String(lastEventId) } : {} });
+      const res = mockRes();
+      open.push(req);
+      await stream(req, res);
+      const got = () => res.chunks.filter((c: string) => c.includes("data: {\"")).map((c: string) => JSON.parse(c.split("data: ")[1]!));
+      return { res, got, words: () => got().map((c: any) => c.message ?? c.type) };
+    };
+    const steer = (message: string, n?: number) => ({ type: "steer", message, ...(n ? { commandId: `cmd_0000000${n}` } : {}) });
+
+    it.each(["true", "false"])("hands over what was sent meanwhile, once and in order (receipts %s)", async receipts => {
+      vi.stubEnv("RELAY_COMMAND_RECEIPTS", receipts);
+      const s = await session("q-gap-" + receipts), h = await host(s);
+      await s.send(steer("one"));
+      __relayTestControls.dropConnections();
+      await s.send(steer("two"));
+      await s.send(steer("three"));
+      expect(h.words()).toEqual(["one"]);
+      __relayTestControls.restoreConnections();
+      await settle();
+      expect(h.words()).toEqual(["one", "two", "three"]);
+      await s.send(steer("four"));
+      __relayTestControls.dropConnections();
+      __relayTestControls.restoreConnections();
+      await settle();
+      expect(h.words()).toEqual(["one", "two", "three", "four"]);
+      expect(h.got().map((c: any) => c.seq)).toEqual([1, 2, 3, 4]);
+    });
+
+    it("a missing sequence is read from the queue before the newer command is written", async () => {
+      const s = await session("q-hole"), h = await host(s);
+      const channel = `relay:sess:cmds:q-hole:${s.id}`;
+      const deliver = __relayTestControls.mute(channel);
+      await s.send(steer("lost on the way"));
+      deliver();
+      await s.send(steer("newer"));
+      await settle();
+      expect(h.words()).toEqual(["lost on the way", "newer"]);
+    });
+
+    it("a Stop sent meanwhile arrives and ends the stream; the message before it is not carried out", async () => {
+      const s = await session("q-stop"), h = await host(s);
+      __relayTestControls.dropConnections();
+      await s.send(steer("too late"));
+      await s.send({ type: "kill" });
+      __relayTestControls.restoreConnections();
+      await settle();
+      expect(h.words()).toEqual(["kill"]);
+      expect(h.res.chunks.join("")).toContain("event: done");
+    });
+
+    it("a queue that cannot be read ends the connection without done, and the host resumes at its cursor", async () => {
+      const s = await session("q-unread"), h = await host(s);
+      await s.send(steer("one"));
+      __relayTestControls.dropConnections();
+      await s.send(steer("two"));
+      __relayTestControls.setReadFailure(true);
+      __relayTestControls.restoreConnections();
+      await settle();
+      expect(h.res.ended).toBe(true);
+      expect(h.res.chunks.join("")).not.toContain("event: done");
+      const failed = await host(s, 1); // not taken for an empty queue
+      expect(failed.res.ended).toBe(true);
+      expect(failed.res.chunks.join("")).not.toContain("event: done");
+      __relayTestControls.setReadFailure(false);
+      expect((await host(s, 1)).words()).toEqual(["two"]);
+    });
+
+    it("an instruction that waited more than 10 minutes is told as expired, once, and not handed over", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      const s = await session("q-old");
+      await s.send(steer("old", 1));
+      await s.send(steer("answered", 2));
+      await s.send({ type: "command-receipt", commandId: "cmd_00000002", outcome: "written" }, getHandler(relayRouter, "post", "/sessions/:id/events"));
+      vi.setSystemTime(Date.now() + 10 * 60_000);
+      expect((await host(s)).words()).toEqual(["old", "answered"]); // not yet
+      vi.setSystemTime(Date.now() + 1);
+      await s.send(steer("fresh", 3));
+      expect((await host(s)).words()).toEqual(["fresh"]);
+      expect((await host(s)).words()).toEqual(["fresh"]);
+      await settle();
+      expect((await s.read("turn,command-receipt")).map(e => [e.commandId, e.outcome])).toEqual([["cmd_00000002", "written"], ["cmd_00000001", "refused_expired"]]);
+    });
+
+    it("a Stop never expires, and with the switch off nothing does", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      const off = await session("q-old-off");
+      vi.stubEnv("RELAY_COMMAND_RECEIPTS", "false");
+      await off.send(steer("old", 1));
+      vi.setSystemTime(Date.now() + 30 * 60_000);
+      expect((await host(off)).words()).toEqual(["old"]);
+      vi.stubEnv("RELAY_COMMAND_RECEIPTS", "true");
+      const s = await session("q-old-stop");
+      await s.send({ type: "kill", commandId });
+      vi.setSystemTime(Date.now() + 30 * 60_000);
+      expect((await host(s)).words()).toEqual(["kill"]);
+    });
+  });
 
   it.each([undefined, "", "false", "1", "TRUE"])("switch %j drops the fields and answers as before", async (value) => {
     vi.stubEnv("RELAY_COMMAND_RECEIPTS", value);
