@@ -3,11 +3,11 @@ import { z } from "zod";
 import type { AuthorityTransaction } from "../../lib/device-credential-store";
 import { grantClockIn } from "../approval/grant-clock";
 import type { TelegramJobAuthority } from "./jobs";
+import { holdCompany } from "./ownership";
 
 // AJS-10: production `take` adapter over telegram_updates, telegram_job_consents
-// and telegram_links (schema batch #777). Only createTelegramJob calls it, and
-// that stays OFF outside tests. webhook.ts writes the updates and confirm.ts the
-// consents, both behind TELEGRAM_CHANNEL.
+// and telegram_links (schema batch #777). Only createTelegramJob calls it.
+// webhook.ts writes the updates and confirm.ts the consents, all behind TELEGRAM_CHANNEL.
 type Row = {
   tenant_id: string; bot_id: string; update_id: string; chat_type: string; issued_at: Date; message: string;
   operation: string; company_id: string; task_id: string; link_id: string; chat_id: string; sender_id: string;
@@ -36,7 +36,7 @@ export function telegramJobStore(options: {
   return {
     transaction: options.transaction,
     start: options.start,
-    // Locks the unconsumed update and its unrevoked consent FOR UPDATE and the
+    // Holds the tenant and the company first (ownership.ts), then locks the unconsumed update and its unrevoked consent FOR UPDATE and the
     // live link FOR SHARE (a revoke or relink waits for commit), then stamps
     // consumed_at on both once, in the caller's transaction. Anything missing,
     // consumed, revoked or not a private CREATE_JOB returns null untouched. A
@@ -44,6 +44,8 @@ export function telegramJobStore(options: {
     // the limit also covers the ownership locks taken after this.
     async take(tx: Prisma.TransactionClient, tenantId: string, updateId: string) {
       await limitLockWaits(tx);
+      const seen = await tx.telegramUpdate.findFirst({ where: { tenantId, botId, updateId, consumedAt: null }, select: { companyId: true } });
+      if (!seen || !await holdCompany(tx, tenantId, seen.companyId)) return null;
       const rows = await tx.$queryRaw<Row[]>`
         SELECT u.tenant_id, u.bot_id, u.update_id, u.chat_type, u.issued_at, u.message, u.operation,
                u.company_id, u.task_id, u.link_id, l.chat_id, l.sender_id, l.user_id,
