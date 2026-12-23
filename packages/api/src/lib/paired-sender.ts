@@ -1,3 +1,4 @@
+import { lockWake } from "./lock-wake";
 import type { AuthorityTransaction } from "./device-credential-store";
 import type { PairedApprovalSource } from "../modules/approval/paired-approval";
 import { configureDestinationChallenge, withPairedPushTarget } from "../modules/device-pairing/destination";
@@ -32,7 +33,7 @@ async function send(device: PushDevice, data: Challenge | { kind: "approval"; id
     const content = data.kind === "pairing-challenge"
       ? { data, _contentAvailable: true }
       : { data: buildDeepLink(data), channelId: "approvals", sound: "default",
-          title: notificationText(device.locale, "push.toolApprovalTitle") };
+          title: notificationText(device.locale, "push.toolApprovalTitle"), ...lockWake() };
     const response = await fetch("https://exp.host/--/api/v2/push/send", {
       method: "POST", redirect: "error", signal,
       headers: { "Content-Type": "application/json", Accept: "application/json" },

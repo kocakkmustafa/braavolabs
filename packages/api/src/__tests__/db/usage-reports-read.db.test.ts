@@ -102,15 +102,46 @@ describe.skipIf(!hasTestDb)("EK2-08 reads back what is stored", () => {
       const q = { companyId: a.companyId };
       expect(ids(await read(a.tenantId, own(me.userId), { ...q, source: SOURCE }))).toEqual([`${SOURCE}.1`]);
       expect(ids(await read(a.tenantId, own(me.userId), { ...q, callId: `${SOURCE}.1` }))).toEqual([`${SOURCE}.1`]);
-      for (const by of [{ source: SOURCE }, { callId: `${SOURCE}.1` }, { runId: mine }])
-        expect(ids(await read(a.tenantId, own(peer.userId), { ...q, ...by }))).toBe("unknown-scope");
-      // One foreign report under the same source hides the whole answer; the owner of a run sees all of its reports.
+      // Somebody else's reports and none give the same answer: by source, by call and by run.
+      const none = { status: "ok", reports: [], next: null };
+      for (const by of [{ source: SOURCE }, { source: "nobody-has-this-source" }, { callId: `${SOURCE}.1` }, { callId: "nobody-has-this-call" }])
+        expect(await read(a.tenantId, own(peer.userId), { ...q, ...by })).toEqual(none);
+      for (const runId of [mine, randomUUID()])
+        expect(await read(a.tenantId, own(peer.userId), { ...q, runId })).toEqual({ status: "unknown-scope" });
+      // A foreign report under the same source is not told either; the owner of a run sees all of its reports.
       await record(a, `${SOURCE}.2`, ADMIN, {}, { runId: mine });
-      expect(ids(await read(a.tenantId, own(me.userId), { ...q, source: SOURCE }))).toBe("unknown-scope");
+      expect(await read(a.tenantId, own(me.userId), { ...q, source: SOURCE })).toMatchObject({ next: null, reports: [{ callId: `${SOURCE}.1` }] });
+      expect(await read(a.tenantId, own(me.userId), { ...q, callId: `${SOURCE}.2` })).toEqual(none);
       expect(ids(await read(a.tenantId, own(me.userId), { ...q, runId: mine }))).toEqual([`${SOURCE}.1`, `${SOURCE}.2`]);
       await db.companyMember.delete({ where: { id: me.membershipId } });
       for (const by of [{ callId: `${SOURCE}.1` }, { runId: mine }])
         expect(ids(await read(a.tenantId, own(me.userId), { ...q, ...by }))).toBe("unknown-scope");
+    } finally { await dropTenants(db, [a.tenantId]); await db.$disconnect(); }
+  }, 30000);
+
+  it("pages a member's own reports across more than a page of somebody else's", async () => {
+    const db = makeClient();
+    const a = await seedTenant(db, "ek208-f");
+    try {
+      const me = await member(db, a);
+      const all = Array.from({ length: 460 }, (_, i) => `${SOURCE}.${String(i).padStart(4, "0")}`);
+      // 0 to 209 are foreign, 210 to 329 mine, after that every second one is mine.
+      const mine = all.filter((_, i) => i >= 210 && (i < 330 || i % 2 === 0));
+      await db.usageReport.createMany({ data: all.map(callId => ({ tenantId: a.tenantId, callId, binding: "x", companyId: a.companyId,
+        route: "tenant-key", provider: "DEEPSEEK", model: "deepseek-chat", costMicros: 1n, reportedAt: new Date() })) });
+      await db.activityLog.createMany({ data: all.map(callId => ({ tenantId: a.tenantId, actor: mine.includes(callId) ? me.userId : "peer",
+        action: "usage.report.record", resource: "usage-report", details: { companyId: a.companyId }, resourceId: `usage-report:${callId}` })) });
+      const seen: string[][] = [];
+      for (let after: string | undefined; ;) {
+        const page = await read(a.tenantId, own(me.userId), { companyId: a.companyId, source: SOURCE, ...(after ? { after } : {}) });
+        if (page.status !== "ok") throw new Error(page.status);
+        seen.push(page.reports.map(r => r.callId));
+        if (!page.next) break;
+        expect(page.next).toBe(page.reports.at(-1)!.callId); // never the id of a foreign report
+        after = page.next;
+      }
+      expect(seen.map(p => p.length)).toEqual([100, 85]);
+      expect(seen.flat()).toEqual(mine);
     } finally { await dropTenants(db, [a.tenantId]); await db.$disconnect(); }
   }, 30000);
 });

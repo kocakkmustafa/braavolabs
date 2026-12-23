@@ -933,7 +933,7 @@ export async function executeStep(
           resumed.resumeMessages = [...replay.messages, { role: "user" as const, content: buildApprovalResumeGuidance(views, resumed.approvalIds.length === 0) }];
         }
       } catch (err) {
-        if (err instanceof ResumeClaimError) throw err;
+        if (err instanceof ResumeClaimError || err instanceof HandoffInterrupt) throw err;
         logger.warn({ runId: run.id, runStepId: runStep.id, err }, "approved call replay failed — falling back to the model repeating the call");
       }
     }
