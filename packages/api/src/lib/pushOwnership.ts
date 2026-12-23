@@ -16,6 +16,11 @@ export const tokenDigest = (token: string) => crypto.createHash("sha256").update
 const changed = () => new AppError(409, "Device ownership changed");
 export const pushUpgradeRequired = () => new AppError(428, "Update the app and sign in to enable push notifications");
 
+// push_sessions.expires_at is `timestamp WITHOUT time zone` and holds UTC wall-clock time. A Date or
+// clock_timestamp() is an instant, which PostgreSQL would turn into such a value with the SESSION time zone:
+// every write and every comparison of that column says UTC, all of them together. One session that writes
+// and another that compares in different zones would keep ended push authority, or end it early.
+
 /** Only real authentication creates authority. Device requests/refresh never insert it. */
 export async function createPushSession(actor: PushActor, id: string, expiresAt: Date): Promise<boolean> {
   return tenantTx(async tx => {
@@ -24,7 +29,7 @@ export async function createPushSession(actor: PushActor, id: string, expiresAt:
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(1934884, 1)`;
     const rows = await tx.$queryRaw<Array<{ id: string }>>`
       INSERT INTO push_sessions (id, user_id, tenant_id, expires_at)
-      SELECT ${id}, id, tenant_id, ${expiresAt} FROM users
+      SELECT ${id}, id, tenant_id, ${expiresAt}::timestamptz AT TIME ZONE 'UTC' FROM users
       WHERE id = ${actor.userId} AND tenant_id = ${actor.tenantId}
       RETURNING id`;
     await collectExpiredPushAuthority(tx);
@@ -39,9 +44,9 @@ export async function renewPushSession(actor: PushActor, id: string, expiresAt: 
     // extended it in an uncommitted transaction. Serialize BEFORE the UPDATE.
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(1934884, 1)`;
     const rows = await tx.$queryRaw<Array<{ id: string }>>`
-      UPDATE push_sessions SET expires_at = GREATEST(expires_at, ${expiresAt})
+      UPDATE push_sessions SET expires_at = GREATEST(expires_at, ${expiresAt}::timestamptz AT TIME ZONE 'UTC')
       WHERE id = ${id} AND user_id = ${actor.userId} AND tenant_id = ${actor.tenantId}
-        AND expires_at > clock_timestamp()
+        AND expires_at > clock_timestamp() AT TIME ZONE 'UTC'
       RETURNING id`;
     await collectExpiredPushAuthority(tx);
     return rows.length === 1;
@@ -57,14 +62,14 @@ async function collectExpiredPushAuthority(tx: Tx): Promise<void> {
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(1934884, 1)`;
   await tx.$executeRaw`
     DELETE FROM push_sessions WHERE id IN (
-      SELECT id FROM push_sessions WHERE expires_at <= clock_timestamp()
+      SELECT id FROM push_sessions WHERE expires_at <= clock_timestamp() AT TIME ZONE 'UTC'
       ORDER BY expires_at LIMIT 100 FOR UPDATE SKIP LOCKED
     )`;
   await tx.$executeRaw`
     DELETE FROM push_token_fences WHERE token_hash IN (
       SELECT f.token_hash FROM push_token_fences f
       WHERE NOT EXISTS (SELECT 1 FROM push_sessions s
-        WHERE s.login_order <= f.login_order AND s.expires_at > clock_timestamp())
+        WHERE s.login_order <= f.login_order AND s.expires_at > clock_timestamp() AT TIME ZONE 'UTC')
       ORDER BY f.token_hash LIMIT 100 FOR UPDATE OF f SKIP LOCKED
     )`;
 }
@@ -75,7 +80,7 @@ async function lockSession(tx: Tx, actor: PushActor): Promise<Session> {
     SELECT s.id, s.login_order AS "loginOrder", s.revision, s.token_hash AS "tokenHash"
     FROM push_sessions s JOIN users u ON u.id = s.user_id AND u.tenant_id = s.tenant_id
     WHERE s.id = ${actor.pushSessionId} AND s.user_id = ${actor.userId}
-      AND s.tenant_id = ${actor.tenantId} AND s.expires_at > clock_timestamp()
+      AND s.tenant_id = ${actor.tenantId} AND s.expires_at > clock_timestamp() AT TIME ZONE 'UTC'
     FOR UPDATE OF s`;
   if (!rows[0]) throw changed();
   return rows[0];
@@ -95,7 +100,7 @@ async function stillLive(tx: Tx, actor: PushActor): Promise<void> {
   const rows = await tx.$queryRaw<Array<{ id: string }>>`
     SELECT id FROM push_sessions WHERE id = ${actor.pushSessionId}
       AND user_id = ${actor.userId} AND tenant_id = ${actor.tenantId}
-      AND expires_at > clock_timestamp()`;
+      AND expires_at > clock_timestamp() AT TIME ZONE 'UTC'`;
   if (!rows[0]) throw changed();
 }
 
@@ -193,7 +198,7 @@ export async function currentPushDevices(userId: string): Promise<PushDevice[]> 
     FROM devices d JOIN push_sessions s ON s.id = d.push_session_id AND s.user_id = d.user_id
     JOIN users u ON u.id = s.user_id AND u.tenant_id = s.tenant_id
     JOIN push_token_fences f ON f.token_hash = d.push_token_hash AND f.session_id = s.id
-    WHERE d.user_id = ${userId} AND s.expires_at > clock_timestamp()
+    WHERE d.user_id = ${userId} AND s.expires_at > clock_timestamp() AT TIME ZONE 'UTC'
       AND s.token_hash = d.push_token_hash AND s.revision = d.push_revision AND f.revision = d.push_revision`);
 }
 
@@ -219,7 +224,7 @@ export async function withCurrentPushDelivery(
         JOIN users u ON u.id = s.user_id AND u.tenant_id = s.tenant_id
         JOIN push_token_fences f ON f.token_hash = d.push_token_hash AND f.session_id = s.id
         WHERE d.id = ${d.id} AND d.user_id = ${d.userId} AND d.push_session_id = ${d.pushSessionId}
-          AND d.push_revision = ${d.pushRevision} AND s.expires_at > clock_timestamp()
+          AND d.push_revision = ${d.pushRevision} AND s.expires_at > clock_timestamp() AT TIME ZONE 'UTC'
           AND s.token_hash = d.push_token_hash AND s.revision = d.push_revision AND f.revision = d.push_revision`;
       if (rows[0]) live.push(d);
     }

@@ -24,11 +24,19 @@ export const signatureSchema = z.string().regex(/^[A-Za-z0-9_-]{86}$/);
 export const identitySchema = z.strictObject({ computerId: uuid, keyId: id, connectionId: uuid });
 const proof = { issuedAtMs: ms, signature: signatureSchema };
 
-export const enrollSchema = z.strictObject({ computerId: uuid, keyId: id, publicKey: publicKeySchema, ...proof });
+// EK1-06: which app enrolled. Optional, because older clients do not say it; signed when present.
+export const enrollSchema = z.strictObject({ computerId: uuid, keyId: id, publicKey: publicKeySchema,
+  app: z.enum(["desktop", "cli"]).optional(), ...proof });
 export const claimSchema = identitySchema.extend(proof);
 export const reportSchema = identitySchema.extend({
   assignmentId: uuid, sequence: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
   event: z.enum(["running", "end"]), ...proof,
+});
+// MOB-05: the computer of a live assignment says that it goes to sleep, or that it is awake again.
+// `v` is the version of this event alone; an unknown version is refused.
+export const powerVersion = 1;
+export const powerSchema = identitySchema.extend({
+  v: z.literal(powerVersion), assignmentId: uuid, event: z.enum(["sleep", "wake"]), ...proof,
 });
 // Reserved result hash recorded only by the owner abandon path. An executor
 // can never settle with it, so readback can tell an abandonment apart.
@@ -68,9 +76,9 @@ type Identity = z.infer<typeof identitySchema>;
 // Canonical signing inputs. Values that the server already knows (tenant,
 // user, attempt, effect hash) are taken from server state, never the body.
 export const statement = {
-  enroll: (a: Actor, b: { computerId: string; keyId: string; publicKey: string; issuedAtMs: number }) =>
+  enroll: (a: Actor, b: { computerId: string; keyId: string; publicKey: string; issuedAtMs: number; app?: string }) =>
     JSON.stringify([executorDomain, executorVersion, "ES256", "enroll", a.tenantId, a.userId,
-      b.computerId, b.keyId, b.publicKey, b.issuedAtMs]),
+      b.computerId, b.keyId, b.publicKey, b.issuedAtMs, ...(b.app === undefined ? [] : [b.app])]),
   claim: (a: AttemptBinding, b: Identity & { issuedAtMs: number }) =>
     JSON.stringify([executorDomain, executorVersion, "ES256", "claim", a.tenantId, a.userId,
       b.computerId, b.keyId, b.connectionId, a.runId, a.stepId, a.attempt.toISOString(),
@@ -83,6 +91,9 @@ export const statement = {
     JSON.stringify([executorDomain, executorVersion, "ES256", "settle", a.tenantId, a.userId,
       b.computerId, b.keyId, b.connectionId, b.assignmentId, b.effectId, b.effectHash,
       b.outcome, b.resultHash, b.issuedAtMs]),
+  power: (a: Actor, b: Identity & { v: number; assignmentId: string; event: string; issuedAtMs: number }) =>
+    JSON.stringify([executorDomain, executorVersion, "ES256", "power", a.tenantId, a.userId,
+      b.computerId, b.keyId, b.connectionId, b.v, b.assignmentId, b.event, b.issuedAtMs]),
   // MOB-04 c: reading the dispatched effect of one assignment (and so
   // consuming its execution grant) is signed by the enrolled computer key for
   // the connection that signed the claim. Fresh only; not once-only.
