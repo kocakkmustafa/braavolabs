@@ -40,6 +40,8 @@ export const phoneControlTool = "external_control.n8n.v1";
 export const phoneControlEnabled = () => isExactActionApprovalEnabled() && process.env.PAIRING_PASSWORD_SESSIONS === "true" &&
   process.env.PAIRED_APPROVAL_OUTBOX === "true" && process.env.PAIRED_PHONE_DECISIONS === "true";
 
+const SETTLE_ANSWER_MS = 5_000;
+
 const id = z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/);
 /** What the phone signs, besides the grant itself. The names and values are the ones the database function compares. */
 export const phoneControlInput = z.strictObject({
@@ -199,14 +201,23 @@ export async function settlePhoneControl(actor: Actor, action: ExactAction, verd
     if (!enqueue) await closeResume(tx, row.id, tenantId, "not_started");
     return { row, from, enqueue, role: user.role };
   });
-  try {
-    const moved = await move().catch(move);
-    if (!moved) return;
-    const { row, from, enqueue, role } = moved;
-    await sendApprovedControl({ approval: row, actor: { ...actor, role }, companyId: row.run.pipeline.companyId,
-      review: reviewFor(row, userId) ?? undefined, from });
-    if (enqueue) await queueApprovedRun(row.runId, row.id, tenantId, from);
-  } finally {
-    await closeGrantAnchor(actor, action.runId).catch(() => logger.warn({ runId: action.runId }, "phone control anchor not closed"));
-  }
+  const work = (async () => {
+    try {
+      const moved = await move().catch(move);
+      if (!moved) return;
+      const { row, from, enqueue, role } = moved;
+      await sendApprovedControl({ approval: row, actor: { ...actor, role }, companyId: row.run.pipeline.companyId,
+        review: reviewFor(row, userId) ?? undefined, from });
+      if (enqueue) await queueApprovedRun(row.runId, row.id, tenantId, from);
+    } finally {
+      await closeGrantAnchor(actor, action.runId).catch(() => logger.warn({ runId: action.runId }, "phone control anchor not closed"));
+    }
+  })();
+  // The phone gives up after 12 s and a slow n8n can take that long: the signature is already recorded, so the answer
+  // goes back in time and the rest ends on its own.
+  let timer: NodeJS.Timeout | undefined;
+  let late = false;
+  const wait = new Promise<void>(resolve => { timer = setTimeout(() => { late = true; resolve(); }, SETTLE_ANSWER_MS); });
+  work.catch(err => { if (late) logger.warn({ approvalId: input.approvalId, err: err instanceof Error ? err.name : "error" }, "phone control not settled"); });
+  await Promise.race([work, wait]).finally(() => clearTimeout(timer));
 }
