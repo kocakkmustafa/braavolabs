@@ -1,5 +1,11 @@
 [
   {
+    "file": "packages/api/src/lib/hold-settlement.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "GOZ-04 inside the spend store's tenant transaction. One row lock (FOR NO KEY UPDATE) on the hold's own run, joined to its company's tenant, before the worst-case amount is added; Prisma has no row lock. Bound values only."
+  },
+  {
     "file": "packages/api/src/modules/pipeline/model-cost.ts",
     "kind": "queryRaw",
     "count": 3,

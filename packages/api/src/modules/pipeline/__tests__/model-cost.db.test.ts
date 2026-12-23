@@ -98,10 +98,11 @@ describe.skipIf(!hasTestDb)("run_model_costs", () => {
     let writing!: Promise<void>;
     await db.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM runs WHERE id = ${u.runId} FOR UPDATE`;
+      const [{ pid }] = await tx.$queryRaw<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
       writing = u.leg([[0.00004, "m1"]]);
       await vi.waitFor(async () => {
         const [{ n }] = await db.$queryRaw<{ n: number }[]>`
-          SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`;
+          SELECT count(*)::int AS n FROM pg_stat_activity WHERE ${pid}::int = ANY(pg_blocking_pids(pid))`;
         expect(n).toBeGreaterThan(0);
       }, { timeout: 5000, interval: 20 });
       // Free: the recorder waits for the run without holding the step.

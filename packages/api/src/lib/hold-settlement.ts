@@ -87,11 +87,19 @@ export async function settleTenantHolds(tenantId: string, opts: { now?: number; 
             // The failed turn never wrote its cost, so add the settled amount there too, else it would vanish from budgets.
             const usd = new Prisma.Decimal(row.maximum.toString()).div(1_000_000);
             const own = { pipeline: { company: { tenantId } } };
+            // GOZ-04: a leg that is still paying writes absolute figures over this amount, and its per-model record
+            // with them: wait for a later tick. A pause or a stop changes the run at once while the turn goes on, so
+            // the steps count too. The run is locked first (the order of every run writer), so none starts in between.
+            if (modelCostsEnabled()) {
+              await tx.$queryRaw`
+                SELECT r.id FROM runs r JOIN pipelines p ON p.id = r.pipeline_id JOIN companies c ON c.id = p.company_id
+                WHERE r.id = ${row.runId} AND c.tenant_id = ${tenantId} FOR NO KEY UPDATE OF r`;
+              if (await tx.run.count({ where: { id: row.runId, ...own,
+                OR: [{ status: "RUNNING" }, { steps: { some: { status: "RUNNING" } } }] } })) return false;
+            }
             const step = await tx.runStep.findFirst({ where: { id: row.stepId, runId: row.runId, run: own }, select: { costUsd: true } });
-            const run = await tx.run.findFirst({ where: { id: row.runId, ...own }, select: { costUsd: true, status: true } });
+            const run = await tx.run.findFirst({ where: { id: row.runId, ...own }, select: { costUsd: true } });
             if (!step || !run) return false;
-            // A leg that is paying right now writes absolute figures over this amount: wait for a later tick.
-            if (modelCostsEnabled() && run.status === "RUNNING") return false;
             // Atomic increment (a concurrent cost write cannot drop it); a NULL cost is set instead (NULL + x is NULL).
             await tx.runStep.updateMany({ where: { id: row.stepId, runId: row.runId, run: own },
               data: { costUsd: step.costUsd === null ? usd : { increment: usd } } });

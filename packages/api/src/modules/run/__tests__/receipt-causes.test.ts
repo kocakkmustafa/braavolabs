@@ -13,8 +13,8 @@ const row = (stepId: string | null, model: string, costUsd: string): ModelCost =
 type Entry = { id: string; action: string; details: Record<string, unknown> };
 const tool = (stepId: string | undefined, micros: unknown): Entry =>
   ({ id: `e${n++}`, action: "tool.spend", details: { estimatedMicros: micros, ...(stepId ? { runStepId: stepId } : {}) } });
-const unpriced = (stepId: string | undefined, model?: string): Entry =>
-  ({ id: `e${n++}`, action: UNPRICED_ACTION, details: { ...(stepId ? { runStepId: stepId } : {}), ...(model ? { model } : {}) } });
+const unpriced = (stepId: string | undefined, model?: string, outputTokens: number | null = 5): Entry =>
+  ({ id: `e${n++}`, action: UNPRICED_ACTION, details: { inputTokens: 9, outputTokens, ...(stepId ? { runStepId: stepId } : {}), ...(model ? { model } : {}) } });
 const sequential = { pipelineType: "SEQUENTIAL", managerAgentId: null };
 const hierarchical = { pipelineType: "HIERARCHICAL", managerAgentId: "mgr" };
 
@@ -77,6 +77,9 @@ describe("run receipt causes", () => {
     for (const e of [unpriced("s1", "other"), unpriced("s1")]) {
       expect(explain({ ...quiet, entries: [e] }).result!.causes).toMatchObject({ status: "unknown", unpricedMicroUsd: null, unexplainedMicroUsd: null });
     }
+    // The same model once with an estimate and once without its usage: the second one's cost is not known.
+    expect(explain({ ...base, entries: [unpriced("s1", "new-model"), unpriced("s1", "new-model", null)] }).result!.causes)
+      .toMatchObject({ status: "unknown", unpricedMicroUsd: null, unexplainedMicroUsd: null });
     // One that names no step could belong anywhere: unknown, never "expected".
     expect(explain({ ...base, entries: [unpriced(undefined, "new-model")] }).result!.causes)
       .toMatchObject({ status: "unknown", unpricedMicroUsd: null, unexplainedMicroUsd: null });
@@ -118,6 +121,33 @@ describe("run receipt causes", () => {
       steps: [step("d", "mgr", null, "manager:dispatch", 0), step("s1", "w", null)] };
     expect(explain({ ...team, models: [row(null, "m1", "0.000012"), row("s1", "m2", "0.00003")] }).result).toMatchObject({ outside: 0n });
     expect(explain({ ...team, models: [row("s1", "m2", "0.00003")] }).result).toMatchObject({ outside: 30n });
+  });
+
+  it("counts one lost write once, as an amount and as cost outside the receipts", () => {
+    const base = { charges: [paid("s1", "a", "m1", 40n)], steps: [step("s1", "a", null)] };
+    // The step's row write was lost: 40 is missing there and stands on the run, one amount.
+    for (const models of [[row("s1", "m1", "0.00004")], []]) {
+      expect(explain({ ...base, models, cost: "0.00004" }).result!.causes, String(models.length)).toMatchObject({ status: "unexplained", unexplainedMicroUsd: "40" });
+    }
+    const team = { charges: [paid("d", "mgr", "m1", 12n), paid("s1", "w", "m2", 30n)], cost: "0.000042", pipeline: hierarchical,
+      steps: [step("d", "mgr", null, "manager:dispatch", 0), step("s1", "w", null)] };
+    expect(explain({ ...team, models: [row(null, "m1", "0.000012"), row("s1", "m2", "0.00003")] }).result!.causes)
+      .toMatchObject({ status: "unexplained", unexplainedMicroUsd: "30" });
+    // m2 cost 10 without a hold on that same step: 10 is outside, not 20. Unexplained: those 10 and one lost write of 50.
+    expect(explain({ ...base, models: [row("s1", "m1", "0.00004"), row("s1", "m2", "0.00001")], cost: "0.00005" }).result)
+      .toMatchObject({ outside: 10n, causes: { status: "unexplained", unexplainedMicroUsd: "60" } });
+    // Two different gaps stay two: 40 missing on the step, 100 more on the run.
+    expect(explain({ ...base, models: [row("s1", "m1", "0.00004")], cost: "0.00014" }).result!.causes).toMatchObject({ unexplainedMicroUsd: "140" });
+  });
+
+  it("does not call a partly lost model row outside cost, and does not read it as covered either", () => {
+    const base = { charges: [paid("s1", "a", "m1", 40n)], models: [row("s1", "m1", "0.000033")] };
+    expect(explain({ ...base, steps: [step("s1", "a", "0.00004")], cost: "0.00004" }))
+      .toMatchObject({ match: { status: "matched" }, result: { outside: null, causes: { status: "unexplained", unexplainedMicroUsd: "7", modelStatus: "differs" } } });
+    // What is beyond that doubt is still shown.
+    expect(explain({ ...base, steps: [step("s1", "a", "0.00005")], cost: "0.00005" }).result).toMatchObject({ outside: 10n });
+    // A paid tool on the step is not in doubt.
+    expect(explain({ ...base, steps: [step("s1", "a", "0.00054")], cost: "0.00054", entries: [tool("s1", 500)] }).result).toMatchObject({ outside: 500n });
   });
 
   it("gives the manager two figures: its own calls and the run-level cost", () => {

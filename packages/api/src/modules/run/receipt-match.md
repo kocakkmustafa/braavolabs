@@ -59,10 +59,10 @@ a known price (`model.cost.unknown`) have their own ledger row with their step.
 
 | Field | Meaning |
 |---|---|
-| `status` | `none` (nothing to explain), `expected` (all of it is paid tools or unpriced calls), `unexplained` (some of it stands on no row: a recording gap), `unknown` (it cannot be told apart; also when an unpriced call left no recorded cost at all, so nothing says what it cost) |
+| `status` | `none` (nothing to explain), `expected` (all of it is paid tools or unpriced calls), `unexplained` (some of it stands on no row: a recording gap), `unknown` (it cannot be told apart; also when an unpriced call left no recorded cost at all, or answered without its usage, so nothing says what it cost) |
 | `toolMicroUsd` | paid tools, at their proven amount |
-| `unpricedMicroUsd` | the recorded estimate of calls without a price; `null` when not known per model |
-| `unexplainedMicroUsd` | what no row explains, summed per step, never netted between steps |
+| `unpricedMicroUsd` | the recorded estimate of calls without a price, as far as one was recorded; `null` when not known per model |
+| `unexplainedMicroUsd` | what no row explains, summed per step, never netted between steps. One lost step write also stands on the run as cost on no step: one amount, not two |
 
 **Does each model match?** `run_model_costs` is a second record of what each
 unit (a step, or the manager with `step_id` NULL) paid per model. The agent loop
@@ -74,7 +74,7 @@ while `RUN_RECEIPT_USAGE` is on.
 
 | Field | Meaning |
 |---|---|
-| `modelStatus` | `matched`, `differs` (also when run cost stands on no step, or the steps record more than the run), or `unknown` (some cost was recorded without its model: a run from before the record, or a lost write of it). `unknown` is never shown as matched |
+| `modelStatus` | `matched`, `differs` (also when run cost stands on no step, or the steps record more than the run), or `unknown` (some cost was recorded without its model: a run from before the record, or all of a unit's rows lost). A partly lost row reads as `differs`. `unknown` is never shown as matched |
 | `agents[].models[]` | per model: `settledMicroUsd`, and `recordedMicroUsd`, `outsideMicroUsd`, `shortMicroUsd` (`null` when not known) |
 | `agents[].otherMicroUsd` | recorded cost on no model: paid tools |
 | `manager` | two figures: `ownMicroUsd` (the manager's own calls; `null` when not known) and `runLevelMicroUsd` (run cost its workers do not record). They differ when a worker's cost was lost on its row |
@@ -89,7 +89,10 @@ without a hold) is therefore visible, and coverage counts it as outside.
   run-level cost of exactly that amount would be hidden in coverage (`match`
   and `causes` still show the gap).
 - A step rerun while `RUN_BUDGET_SOURCE` is off adds its cost to the step but not
-  to the run (`addRerunCost`): `causes` says `unexplained`. The gap is real.
+  to the run (`addRerunCost`): `causes` says `unexplained`. The gap is real. The
+  same is left when that write fails or is skipped with the switch on. If other
+  run-only cost of the same amount stands beside it, the two cancel out in the
+  run's one total: every block then reads as if nothing were there.
 - A paid tool whose proven charge is below its reservation leaves the
   reservation on the step, so the difference reads as `unexplained`. Paid tools
   are refused while `PROVIDER_SPEND_CAP` is on, and holds exist only while it is

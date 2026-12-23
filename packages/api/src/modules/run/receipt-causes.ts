@@ -38,6 +38,7 @@ export type RunCauses = {
 
 const text = (v: bigint | null) => (v === null ? null : v.toString());
 const max = (a: bigint, b: bigint) => (a > b ? a : b);
+const min = (a: bigint, b: bigint) => (a < b ? a : b);
 const abs = (v: bigint) => (v < 0n ? -v : v);
 
 /**
@@ -48,6 +49,8 @@ const abs = (v: bigint) => (v < 0n ? -v : v);
  * own lost row write (the run total is written apart from it). It is read so
  * only when the step's model rows equal its receipts; without that proof
  * `outside` is null (not known) unless more than the whole shortfall is left.
+ * Cost on no model beside a model short of its receipts can be that model's own
+ * lost row: that part is not counted as outside, nor ever read as covered.
  * In a conflict (an agent was deleted) the cost is still compared by step, but
  * no cause is given: causes name agents.
  */
@@ -77,16 +80,18 @@ export function explainReceipts(
   };
   const toolRows = new Map<string | null, Entry[]>();
   const toolStep = new Map<string, string | null>();
-  const unpriced = new Map<string | null, { calls: number; unnamed: boolean; models: Set<string> }>();
+  const unpriced = new Map<string | null, { calls: number; unseen: boolean; models: Set<string> }>();
   for (const e of record.entries) {
     if (e.action === SPEND_ACTION.reserve) toolStep.set(e.id, stepOf(e.details));
     if (e.action !== UNPRICED_ACTION) continue;
     const at = stepOf(e.details);
-    const found = unpriced.get(at) ?? { calls: 0, unnamed: false, models: new Set<string>() };
+    const found = unpriced.get(at) ?? { calls: 0, unseen: false, models: new Set<string>() };
     const model = (e.details as { model?: unknown } | null)?.model;
     found.calls++;
+    const { inputTokens, outputTokens } = (e.details ?? {}) as { inputTokens?: unknown; outputTokens?: unknown };
     if (typeof model === "string") found.models.add(model);
-    else found.unnamed = true;
+    // Without its usage a call left no estimate, whatever else its model cost.
+    if (typeof model !== "string" || typeof inputTokens !== "number" || typeof outputTokens !== "number") found.unseen = true;
     unpriced.set(at, found);
   }
   for (const e of record.entries) {
@@ -124,6 +129,10 @@ export function explainReceipts(
   let loose = compared.unassigned; // run cost on no unit
   let short = 0n; // receipts beyond what their unit recorded
   let proven = 0n; // the part of `short` whose unit has every receipt in its model rows
+  let ghost = 0n; // cost of a model without receipts whose step row write was lost: it stands in `loose` too
+  let doubt = 0n; // cost on no model that can be a short model's own lost row
+  let lostOnStep = 0n; // the same lost step write, once as the step's gap
+  let lostOnRun = 0n; // and once as run cost on no step
   let unseen = false; // an unpriced call left no cost anywhere: nothing says what it cost
   let manager: RunCauses["manager"] = null;
   const explain = (gap: bigint) => { if (unexplained !== null) unexplained += gap; };
@@ -145,7 +154,7 @@ export function explainReceipts(
       tool += toolSum(id);
       calls += unpriced.get(id)?.calls ?? 0;
       for (const m of unpriced.get(id)?.models ?? []) open.add(m);
-      if (unpriced.get(id)?.unnamed) unseen = true;
+      if (unpriced.get(id)?.unseen) unseen = true;
     }
     if ([...open].some((m) => !rows.has(m))) unseen = true;
     tools += tool;
@@ -174,8 +183,11 @@ export function explainReceipts(
       if (agent) { agent.known = false; agent.other = null; }
       fine += max(0n, unit.cost - unit.paid);
       const rest = unit.cost - unit.paid - tool;
-      if (calls === 0) explain(abs(rest));
-      else if (rest < 0n) explain(-rest);
+      if (calls === 0) {
+        explain(abs(rest));
+        if (unit.manager) lostOnRun += max(0n, rest);
+        else lostOnStep += max(0n, -rest);
+      } else if (rest < 0n) explain(-rest);
       else { unpricedCost = null; unexplained = null; }
       continue;
     }
@@ -203,11 +215,16 @@ export function explainReceipts(
     // An unpriced call has a sub-micro estimate; each one can round by one micro.
     let gap = other - tool;
     if (abs(gap) <= BigInt(calls)) gap = 0n;
+    if (!unit.manager) ghost += max(0n, min(beyond, own - unit.cost));
+    doubt += min(max(0n, gap), under);
+    const before = max(over, under);
     if (gap > 0n) over += gap;
     else under -= gap;
     if (gap !== 0n) modelsDiffer = true;
     // The same missing write shows on both sides (a model short, cost without a model): one amount, not two.
     explain(max(over, under));
+    if (unit.manager && gap > 0n) lostOnRun += max(over, under) - before;
+    if (!unit.manager && gap < 0n) lostOnStep += max(over, under) - before;
   }
   // Run cost on no step and no manager; a tool or unpriced row without a step may belong to it.
   const stray = toolSum(null);
@@ -215,6 +232,8 @@ export function explainReceipts(
   if (unpriced.has(null)) { unpricedCost = null; unexplained = null; }
   const adrift = abs(compared.unassigned - stray) + compared.stepsOverRun;
   explain(adrift);
+  lostOnRun += max(0n, compared.unassigned - stray);
+  explain(-min(lostOnStep, lostOnRun)); // one lost write, one amount
   if (adrift > 0n && !modelsUnknown) modelsDiffer = true; // cost, or its absence, on no model
   // A known gap stays "unexplained"; without one, a call of unknown cost is never "nothing to explain".
   if (unseen && unexplained === 0n) { unpricedCost = null; unexplained = null; }
@@ -223,9 +242,11 @@ export function explainReceipts(
   const status = unexplained === null ? "unknown"
     : unexplained > 0n ? "unexplained"
       : tools > 0n || unpricedCost !== 0n ? "expected" : "none";
-  const outside = loose === 0n || short === 0n ? fine + loose
-    : loose > short || (loose === short && proven === short) ? fine + loose - short
-      : null;
+  // Where the figures leave a choice the lower one is taken ("at least"), and null instead of a zero without proof.
+  const rest = short === 0n || loose === 0n ? loose
+    : loose > short || (loose === short && proven === short) ? loose - short : null;
+  const least = rest === null ? null : fine + rest - min(rest, ghost);
+  const outside = least === null || doubt === 0n ? least : least > doubt ? least - doubt : null;
   return {
     outside,
     causes: match.status === "conflict" ? null : {

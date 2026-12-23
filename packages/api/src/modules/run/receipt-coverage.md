@@ -31,6 +31,13 @@ the amounts are the same; then nothing is outside, `match` still shows `differs`
 and `causes` counts it as unexplained. Without that proof `outsideMicroUsd` is
 `null` (not known), so the run is not covered. When more than the whole
 shortfall is left on the run, the rest is shown: at least that much is outside.
+Cost on no model beside a model short of its receipts can be that model's own
+lost `run_model_costs` write: only what is beyond it is shown as outside, and
+`null` when nothing is.
+
+`covered` says that no cost is known outside the receipts. It does not say that
+the recorded cost is complete: a receipt whose cost reached neither the step nor
+the run is covered, and `match` says `differs`.
 
 A run whose agent was deleted later is still compared by step, so its coverage
 stays (`match` is then `conflict` and `causes` is `null`). Coverage is `null`
