@@ -134,6 +134,15 @@ describe.skipIf(!hasTestDb)("EK2-02 reads by call id prefix", () => {
       const log = await plan(reportAuditSql(seed.tenantId, "u", `${PLAN_SOURCE}.`));
       expect(log).toContain("activity_log_usage_report_prefix_idx");
       expect(log).toMatch(/Index Cond: .*resource_id ~>=~ .*resource_id ~<~ /);
+      // A member's own page of reports (usage-report-store.ts) goes through the same index and never scans the reports.
+      const { ownCallIdsSql, REPORT_ACTION } = await import("../../lib/usage-report-store");
+      const page = ownCallIdsSql(seed.tenantId, seed.companyId, "u", PLAN_SOURCE);
+      expect(page.sql).toContain(`l.action = '${REPORT_ACTION.record}'`);
+      expect(await tx.$queryRaw(page)).toHaveLength(5);
+      const ownPage = await plan(page);
+      expect(ownPage).toContain("activity_log_usage_report_prefix_idx");
+      expect(ownPage).toMatch(/Index Cond: .*resource_id ~>=~ .*resource_id ~<~ /);
+      expect(ownPage).not.toContain("Seq Scan");
       // Control, the read before: under row-level security LIKE stays a filter over the tenant's rows.
       if (hasRuntimeRoleDb) {
         const old = await plan(Prisma.sql`SELECT count(*) FROM usage_reports WHERE tenant_id = ${seed.tenantId} AND call_id LIKE ${`${PLAN_SOURCE}.%`}`);

@@ -20,7 +20,7 @@
 // `usage.report.settle` activity row; the report itself never changes.
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import type { AIProvider, Prisma } from "@prisma/client";
+import { Prisma, type AIProvider } from "@prisma/client";
 import { LOCAL_PROVIDERS, type AIProviderType } from "../services/ai-client";
 import { settledMicros } from "../modules/spend-cap/route-policy";
 import { holdOfReport, replaceHoldByReport, sessionExposure } from "./session-hold-ledger";
@@ -369,6 +369,21 @@ export type ReadResult =
   | { status: "invalid" | "unknown-scope" };
 
 /**
+ * One page (and one more) of the call ids under `source` that this person reported for the company, in byte order.
+ * One read, however many reports of others lie between. The byte range is what activity_log_usage_report_prefix_idx
+ * serves under row-level security, and only a literal action proves its predicate (it is REPORT_ACTION.record; a
+ * test compares them). `source` holds [A-Za-z0-9:.-] only, and "/" is the character after ".". For tenantTx only.
+ */
+export const ownCallIdsSql = (tenantId: string, companyId: string, userId: string, source: string, after?: string) => Prisma.sql`
+  SELECT r.call_id AS "callId" FROM activity_log l
+    JOIN usage_reports r ON r.tenant_id = l.tenant_id AND r.call_id = substr(l.resource_id, ${REPORT_RESOURCE.length + 2}::int)
+  WHERE l.tenant_id = ${tenantId} AND l.actor = ${userId} AND l.action = 'usage.report.record' AND l.resource = ${REPORT_RESOURCE}
+    AND l.resource_id ~>=~ ${resourceIdOf(`${source}.`)} AND l.resource_id ~<~ ${resourceIdOf(`${source}/`)}
+    AND l.resource_id ~>~ ${resourceIdOf(after ?? "")}
+    AND r.tenant_id = ${tenantId} AND r.company_id = ${companyId}
+  ORDER BY l.resource_id USING ~<~ LIMIT ${READ_PAGE + 1}`;
+
+/**
  * EK2-08: the stored reports with the cost the ledger counts, so a client can
  * check its own record of a run. `own` reader (MEMBER): a current member of the
  * company, for a run they own or for reports they sent themselves; reports of
@@ -386,24 +401,20 @@ export async function readUsageReports(tx: Tx, tenantId: string, reader: Reporte
     if (runId && !await tx.run.findFirst({ where: { id: runId, ownerUserId: reader.userId, pipeline: { companyId, company: { tenantId } } },
       select: { id: true } })) return { status: "unknown-scope" };
   }
-  const readFrom = (from: string | undefined) => tx.usageReport.findMany({
-    where: { tenantId, companyId, ...(runId ? { runId } : {}),
-      AND: [callId ? { callId } : source ? { callId: { startsWith: `${source}.` } } : {}, from ? { callId: { gt: from } } : {}] },
-    orderBy: { callId: "asc" }, take: READ_PAGE + 1,
-  });
-  let rows = await readFrom(after);
-  if (own && !runId) {
+  let rows;
+  if (own && source) {
     // Somebody else's reports are left out without a word, so they look exactly like none.
-    let batch = rows;
-    rows = [];
-    for (;;) {
-      const logs = await tx.activityLog.findMany({ where: { tenantId, actor: reader.userId, action: REPORT_ACTION.record,
-        resource: REPORT_RESOURCE, resourceId: { in: batch.map(r => resourceIdOf(r.callId)) } }, select: { resourceId: true } });
-      const mine = new Set(logs.map(l => l.resourceId));
-      rows.push(...batch.filter(r => mine.has(resourceIdOf(r.callId))));
-      if (batch.length <= READ_PAGE || rows.length > READ_PAGE) break;
-      batch = await readFrom(batch[batch.length - 1].callId);
-    }
+    const mine = (await tx.$queryRaw<{ callId: string }[]>(ownCallIdsSql(tenantId, companyId, reader.userId, source, after))).map(r => r.callId);
+    const found = new Map((await tx.usageReport.findMany({ where: { tenantId, companyId, callId: { in: mine } } })).map(r => [r.callId, r]));
+    rows = mine.flatMap(c => found.get(c) ?? []);
+  } else {
+    if (own && callId && !await tx.activityLog.findFirst({ where: { tenantId, actor: reader.userId, action: REPORT_ACTION.record,
+      resource: REPORT_RESOURCE, resourceId: resourceIdOf(callId) }, select: { id: true } })) return { status: "ok", reports: [], next: null };
+    rows = await tx.usageReport.findMany({
+      where: { tenantId, companyId, ...(runId ? { runId } : {}),
+        AND: [callId ? { callId } : source ? { callId: { startsWith: `${source}.` } } : {}, after ? { callId: { gt: after } } : {}] },
+      orderBy: { callId: "asc" }, take: READ_PAGE + 1,
+    });
   }
   const page = rows.slice(0, READ_PAGE);
   const open = page.filter(r => r.route === "tenant-key" && r.costMicros === null);
