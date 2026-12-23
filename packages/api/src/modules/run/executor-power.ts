@@ -33,11 +33,11 @@ export async function reportPower(actor: Actor, body: unknown, now = Date.now())
     if (said.some(e => e.id === id)) return true;
     if (said.length >= MAX_EVENTS) return null;
     if (b.event === "sleep") {
-      if (a.ended || a.sequence < 1n || a.expiresAt <= await grantClockIn(tx)) return null;
+      const at = await grantClockIn(tx);
+      if (a.ended || a.sequence < 1n || a.expiresAt <= at) return null;
       // Nothing was dispatched: nothing will be. The lease is over now, not only when it runs out.
-      if (!a.effect && await tx.$executeRaw`
-        UPDATE execution_assignments SET expires_at = clock_timestamp()
-        WHERE tenant_id = ${tenantId} AND id = ${a.id}::uuid AND NOT ended AND expires_at > clock_timestamp()` !== 1) return null;
+      if (!a.effect && (await tx.executionAssignment.updateMany({ where: { id: a.id, tenantId, ended: false, expiresAt: { gt: at } },
+        data: { expiresAt: at } })).count !== 1) return null;
     } else if (!said.some(e => e.action === SLEEP)) return null;
     await tx.activityLog.create({ select: { id: true }, data: { id, tenantId, actor: userId, action: b.event === "sleep" ? SLEEP : WAKE,
       resource: RESOURCE, resourceId: a.id, details: { v: b.v, issuedAtMs: b.issuedAtMs } } });
