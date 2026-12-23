@@ -1327,8 +1327,8 @@ test("on the server the root account's home is /root, the owner is root, and onl
 
 test("the JSON form is accepted with spaces, several variables and the plain escapes, and says the same as JSON.parse", () =>
   withHarness((h) => {
-    for (const text of [jsonBody(), jsonBody() + "\n", ' { "services" : { "api" : { "environment" : { "A" : "b" , "C_1":"" } } } } ',
-      '{"services": {"api": {"environment": {"A": "q\\"q", "B": "s\\\\", "C": "t\\tn\\nr\\r\\/"}}}}', '{"services":{"api":{"environment":{"A":"}}}}","B":"\\\\\\"}{"}}}}']) {
+    for (const text of [jsonBody(), jsonBody("k".repeat(6000)), jsonBody() + "\n", ' { "services" : { "api" : { "environment" : { "A" : "b" , "C_1":"" } } } } ',
+      '{"services": {"api": {"environment": {"A": "q\\"q", "B": "s\\\\", "C": "t\\tn\\nr\\r"}}}}', '{"services":{"api":{"environment":{"A":"}}}}","B":"\\\\\\"}{"}}}}']) {
       const path = rootOverride(h, undefined, text);
       const result = runHealth(h, {}, `app_root="${h.appRoot}"; verify_api_overrides "${path}" && printf ok`);
       assert.deepEqual([result.stdout, result.stderr], ["ok", ""], text);
@@ -1441,10 +1441,13 @@ for (const [name, check, setup] of [
     ["in JSON with text behind", "json-tail", '{"services":{"api":{"environment":{"A":"b"}}}} x'], ["in JSON with a list", "json-list", '{"services":{"api":{"environment":["A=b"]}}}'],
     ["in JSON without a variable", "json-pair", '{"services":{"api":{"environment":{}}}}'], ["in JSON with a number", "json-pair", '{"services":{"api":{"environment":{"A":1}}}}'],
     ["in JSON with an object as value", "json-pair", '{"services":{"api":{"environment":{"A":{"B":"c"}}}}}'], ["in JSON with a name in small letters", "json-pair", '{"services":{"api":{"environment":{"a":"b"}}}}'],
-    ["in JSON with another escape", "json-pair", '{"services":{"api":{"environment":{"A":"\\u0041"}}}}'], ["in JSON with a tab in a value", "json-pair", '{"services":{"api":{"environment":{"A":"b\tc"}}}}'],
+    ["in JSON with another escape", "json-pair", '{"services":{"api":{"environment":{"A":"\\u0041"}}}}'], ["in JSON with an escape YAML does not know", "json-pair", '{"services":{"api":{"environment":{"A":"a\\/b"}}}}'], ["in JSON with a tab in a value", "json-pair", '{"services":{"api":{"environment":{"A":"b\tc"}}}}'],
     ["in JSON with a comma at the end", "json-pair", '{"services":{"api":{"environment":{"A":"b",}}}}'], ["in JSON over two lines", "json-line", '{"services":{"api":{"environment":{"A":"b"}}}}\n{}\n'],
     ["in JSON setting DATABASE_URL", "key", '{"services":{"api":{"environment":{"A":"b","DATABASE_URL":"x"}}}}'], ["in JSON setting NODE_OPTIONS", "key", '{"services":{"api":{"environment":{"NODE_OPTIONS":"x"}}}}'],
     ["in JSON taking the API off the queue", "key", '{"services":{"api":{"environment":{"RUN_WORKER_ENABLED":"false"}}}}'],
+    ...["\u0085", "\u2028", "\u2029"].flatMap((end) => [
+      [`in JSON with a comment that hides a line behind U+${end.codePointAt(0).toString(16)}`, "cr", `${jsonBody()}\n# a${end}---${end}{"services":{"postgres":{"image":"x"}}}\n`],
+      [`with a comment that hides a line behind U+${end.codePointAt(0).toString(16)}`, "cr", `# a${end}name: x\n${signingBody()}`]]),
     ["with quoted names", "json", '"services":\n  "api":\n'],
     ["indented by four", "indent", "services:\n    api:\n        environment:\n            A: b\n"], ["with line ends of Windows", "cr", SIGNING_OVERRIDE.replaceAll("\n", "\r\n")],
     ["with a name in small letters", "line", "services:\n  api:\n    environment:\n      small: b\n"], ["with a quoted variable name", "line", 'services:\n  api:\n    environment:\n      "A": b\n'],

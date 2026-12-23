@@ -382,7 +382,7 @@ look_check() { test "$look_mode" != 1 || printf 'deploy-platform: look check=%s\
 # plus blank and comment lines. Anything else (flow style, anchors, aliases, tags, quoted keys,
 # another service or key) fails closed. The same content as one line of JSON is accepted too (compose reads it as
 # YAML): {"services":{"api":{"environment":{"KEY":"value"}}}} with text values only, no other escape than
-# \" \\ \/ \n \r \t, nothing beside or behind it. Nothing of the file is printed: a refusal prints one fixed word that
+# \" \\ \n \r \t, nothing beside or behind it. Nothing of the file is printed: a refusal prints one fixed word that
 # names the broken rule (shape-cr, shape-json, shape-indent, shape-top, shape-service, shape-section, shape-key,
 # shape-value, shape-line, shape-empty; for a line of JSON shape-json-frame, shape-json-list, shape-json-pair,
 # shape-json-tail, shape-json-line). A look prints the word of every rule that is broken.
@@ -395,7 +395,7 @@ override_shape_ok() {
       s = substr(s, RLENGTH + 1)
       if (substr(s, 1, 1) != "{") { no("shape-json-list"); return }
       s = substr(s, 2)
-      while (match(s, /^[ ]*"[A-Z][A-Z0-9_]*"[ ]*:[ ]*"([^"\\\001-\037\177]|\\["\\\/nrt])*"[ ]*/)) {
+      while (match(s, /^[ ]*"[A-Z][A-Z0-9_]*"[ ]*:[ ]*"([^"\\\001-\037\177]|\\["\\nrt])*"[ ]*/)) {
         key = substr(s, 1, RLENGTH); next_char = substr(s, RLENGTH + 1, 1); s = substr(s, RLENGTH + 2)
         sub(/^[ ]*"/, "", key); sub(/".*/, "", key)
         if (forbidden(key)) no("shape-key")
@@ -406,6 +406,8 @@ override_shape_ok() {
       no("shape-json-pair")
     }
     BEGIN { state = 0; block = 0; bad = 0; vars = 0 }
+    # YAML also ends a line at U+0085, U+2028 and U+2029, awk does not: behind one a comment could hide more of the file.
+    index($0, "\302\205") || index($0, "\342\200\250") || index($0, "\342\200\251") { no("shape-cr") }
     /\r/ { no("shape-cr"); sub(/\r$/, "") }
     block && (/^        / || /^[ ]*$/) { next }
     { block = 0 }
