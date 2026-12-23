@@ -74,7 +74,7 @@ while `RUN_RECEIPT_USAGE` is on.
 
 | Field | Meaning |
 |---|---|
-| `modelStatus` | `matched`, `differs` (also when run cost stands on no step, or the steps record more than the run), or `unknown` (some cost was recorded without its model: a run from before the record, or all of a unit's rows lost). A partly lost row reads as `differs`. `unknown` is never shown as matched |
+| `modelStatus` | `matched`, `differs` (also when run cost stands on no step, or the steps record more than the run), or `unknown` (some cost was recorded without its model: a run from before the record, or all of a unit's rows lost; also a call that no model's figure shows). A partly lost row reads as `differs`. `unknown` is never shown as matched |
 | `agents[].models[]` | per model: `settledMicroUsd`, and `recordedMicroUsd`, `outsideMicroUsd`, `shortMicroUsd` (`null` when not known) |
 | `agents[].otherMicroUsd` | recorded cost on no model: paid tools |
 | `manager` | two figures: `ownMicroUsd` (the manager's own calls; `null` when not known) and `runLevelMicroUsd` (run cost its workers do not record). They differ when a worker's cost was lost on its row |
