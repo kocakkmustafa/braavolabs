@@ -6,10 +6,10 @@
 // server's ledgers (runs, steps, spend holds, usage reports), and the daemon's
 // own reports must add up to exactly what the server stored for them. Anything
 // different, unreadable or still of unknown cost refuses the review.
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { LOCAL_PROVIDERS, type AIProviderType } from "../../services/ai-client";
-import { clientUsage, REPORT_ACTION, REPORT_RESOURCE } from "../../lib/usage-report-store";
+import { clientUsage, REPORT_RESOURCE } from "../../lib/usage-report-store";
 import { validateBudgetInput } from "../company/budget";
 import { tenantTx } from "../../lib/db";
 
@@ -87,6 +87,53 @@ async function platformExposure(tx: Tx, tenantId: string, companyId: string | nu
 }
 
 /**
+ * The byte range that holds exactly the texts starting with `prefix`: from it (included) up to `end`
+ * (excluded). UTF-8 keeps the order of the code points, so `end` is the prefix with its last code
+ * point raised by one; the last code point there is carries over to the one before it. LIKE would
+ * read `%`, `_` and a backslash in the prefix as pattern signs; a range has none.
+ */
+export function prefixRange(prefix: string): { from: string; end: string } {
+  // Lone surrogates have no UTF-8 form, and Postgres text holds no NUL.
+  if (/[\p{Surrogate}\0]/u.test(prefix)) throw new Error("Prefix is not storable text");
+  const points = Array.from(prefix, c => c.codePointAt(0) ?? 0);
+  while (points.at(-1) === 0x10ffff) points.pop();
+  const last = points.pop();
+  if (last === undefined) throw new Error("Prefix has no upper bound");
+  // The surrogates between U+D7FF and U+E000 are no characters.
+  return { from: prefix, end: String.fromCodePoint(...points, last === 0xd7ff ? 0xe000 : last + 1) };
+}
+
+// The three reads by prefix. `~>=~` and `~<~` compare bytes in every collation and are leakproof, so
+// row-level security lets them into the text_pattern_ops indexes; LIKE (Prisma's startsWith) is not, and
+// read every row of the tenant. Prisma's gte/lt would compare in the database collation. For tenantTx only.
+/** Reports under a call id prefix, per company and route. Served by usage_reports_tenant_call_prefix_idx. */
+export const reportGroupsSql = (tenantId: string, prefix: string) => {
+  const { from, end } = prefixRange(prefix);
+  return Prisma.sql`SELECT company_id AS "companyId", route, count(*) AS calls, count(cost_micros) AS known,
+      coalesce(sum(cost_micros), 0)::text AS "costMicros"
+    FROM usage_reports WHERE tenant_id = ${tenantId} AND call_id ~>=~ ${from} AND call_id ~<~ ${end}
+    GROUP BY company_id, route`;
+};
+/** Reports under a call id prefix that one company received since `since`. */
+export const reportsSinceSql = (tenantId: string, companyId: string, since: Date, prefix: string) => {
+  const { from, end } = prefixRange(prefix);
+  return Prisma.sql`SELECT count(*) AS n FROM usage_reports
+    WHERE tenant_id = ${tenantId} AND company_id = ${companyId} AND received_at >= ${since}
+      AND call_id ~>=~ ${from} AND call_id ~<~ ${end}`;
+};
+/**
+ * Audit rows of one person's reports under a call id prefix. Served by activity_log_usage_report_prefix_idx,
+ * whose predicate only a literal action proves in every plan (it is REPORT_ACTION.record; a test compares them).
+ */
+export const reportAuditSql = (tenantId: string, userId: string, prefix: string) => {
+  const { from, end } = prefixRange(`${REPORT_RESOURCE}:${prefix}`);
+  return Prisma.sql`SELECT count(*) AS n FROM activity_log
+    WHERE tenant_id = ${tenantId} AND actor = ${userId} AND action = 'usage.report.record' AND resource = ${REPORT_RESOURCE}
+      AND resource_id ~>=~ ${from} AND resource_id ~<~ ${end}`;
+};
+type ReportGroup = { companyId: string; route: string; calls: bigint; known: bigint; costMicros: string };
+
+/**
  * Null when the server's own data supports the posture, else why not. Reads
  * only; call inside tenantTx. A read that fails is a refusal, never a pass.
  */
@@ -121,19 +168,21 @@ export async function budgetRefusal(tx: Tx, auth: { tenantId: string; userId: st
     const tenantLimit = micros(company.tenant.monthlyBudgetUsd);
 
     // Every report under this source: one company, one route, this person, the same count and the same cost.
-    const groups = await tx.usageReport.groupBy({ by: ["companyId", "route"], where: { tenantId, callId: { startsWith: `${source}.` } },
-      _count: { _all: true, costMicros: true }, _sum: { costMicros: true } });
+    const prefix = `${source}.`;
+    const groups = await tx.$queryRaw<ReportGroup[]>(reportGroupsSql(tenantId, prefix));
     if (groups.length > 1 || groups.some(g => g.companyId !== companyId || g.route !== "tenant-key")) return "reports-mismatch";
-    const calls = groups[0]?._count._all ?? 0;
-    const known = groups[0]?._count.costMicros ?? 0;
+    const calls = Number(groups[0]?.calls ?? 0);
+    const known = Number(groups[0]?.known ?? 0);
     if (calls !== reported.calls || calls - known !== reported.unknownCostCalls ||
-        (groups[0]?._sum.costMicros ?? 0n) !== BigInt(reported.costMicros)) return "reports-mismatch";
+        BigInt(groups[0]?.costMicros ?? 0) !== BigInt(reported.costMicros)) return "reports-mismatch";
     // The daemon metered customer-key work this month but reported nothing this month (an hour of room for its clock).
     const spent = claimed.spentUsd > 0 || participants.some(p => p.route === "tenant-key" && (p.spentUsd > 0 || p.unpricedCalls > 0));
-    if (spent && await tx.usageReport.count({ where: { tenantId, companyId, receivedAt: { gte: new Date(start.getTime() - 3_600_000) }, callId: { startsWith: `${source}.` } } }) === 0) return "reports-mismatch";
-    const mine = await tx.activityLog.count({ where: { tenantId, actor: userId, action: REPORT_ACTION.record, resource: REPORT_RESOURCE,
-      resourceId: { startsWith: `${REPORT_RESOURCE}:${source}.` } } });
-    if (mine !== calls) return "reports-mismatch";
+    if (spent) {
+      const [recent] = await tx.$queryRaw<{ n: bigint }[]>(reportsSinceSql(tenantId, companyId, new Date(start.getTime() - 3_600_000), prefix));
+      if (recent.n === 0n) return "reports-mismatch";
+    }
+    const [mine] = await tx.$queryRaw<{ n: bigint }[]>(reportAuditSql(tenantId, userId, prefix));
+    if (Number(mine.n) !== calls) return "reports-mismatch";
 
     // Budgets are judged on the server's total, which other people, devices and platform runs also feed.
     const client = await clientUsage(tx, tenantId, { companyId, projectId: "", agentId: "", runId: "" }, start);
