@@ -311,7 +311,7 @@ async function claimPausedStepRow(runId: string, stepIndex: number, tenantId: st
     const a = byId.get(id);
     return a ? [{ id: a.id, status: a.status, type: a.type, toolName: toolNameOfApproval(a.metadata) }] : [];
   });
-  const guidance = buildApprovalResumeGuidance(approvalViews);
+  const guidance = buildApprovalResumeGuidance(approvalViews, marker.approvalIds.length === 0);
   return {
     kind: "resume",
     rowId: row.id,
@@ -698,6 +698,8 @@ export async function executeStep(
   } : claimGuard;
   /** Parked by the stop while the run waits for another step's approval. */
   let stopParked = false;
+  /** Turns its checkpoint covers. Without one there is nothing to continue: the step starts fresh and repeats nothing. */
+  let parkedTurns = 0;
   const finishOwned = async (data: Prisma.RunStepUpdateInput): Promise<boolean> => {
     try {
       await prisma.runStep.update({ where: owned, data });
@@ -874,7 +876,7 @@ export async function executeStep(
         if (replay.outcomes.length > 0) {
           const exec = new Map(replay.outcomes.map((o) => [o.approvalId, { state: o.state, ...(o.error ? { error: o.error } : {}), ...(o.mayHaveRun ? { mayHaveRun: true } : {}), ...(o.resultKept === false ? { resultKept: false } : {}) }]));
           const views = resumed.approvalViews.map((v) => (exec.has(v.id) ? { ...v, execution: exec.get(v.id) } : v));
-          resumed.resumeMessages = [...replay.messages, { role: "user" as const, content: buildApprovalResumeGuidance(views) }];
+          resumed.resumeMessages = [...replay.messages, { role: "user" as const, content: buildApprovalResumeGuidance(views, resumed.approvalIds.length === 0) }];
         }
       } catch (err) {
         if (err instanceof ResumeClaimError) throw err;
@@ -931,7 +933,10 @@ export async function executeStep(
           ...(process.env.PROVIDER_SPEND_CAP === "true" ? { providerAuthority: tenantKeyProviderAuthority() } : {}),
           ...(assertResumeClaim ? { assertResumeClaim } : {}),
           // Only where the next pass can continue the parked step: started over, it could repeat what it already did.
-          ...(scopeStop && exactOn ? { scopeStopped: async () => (stopParked = await scopeStop.covers()) } : {}),
+          ...(scopeStop && exactOn && !takeover ? { scopeStopped: async (turns: number) => {
+            parkedTurns = turns;
+            return stopParked = await scopeStop.covers();
+          } } : {}),
           onPaid,
           // Graduated autonomy (D6): the agent's own setting decides whether
           // non-money tool calls pause for approval. Money tools stay gated.
@@ -1164,7 +1169,7 @@ export async function executeStep(
             error: null,
             startedAt: null,
             completedAt: null,
-            ...(((toolGuard && err.runStatus === "PAUSED") || stopParked) && !err.handoffLedgerId ? {output:buildApprovalPauseMarker([]) as unknown as Prisma.InputJsonValue} : {}),
+            ...(((toolGuard && err.runStatus === "PAUSED") || (stopParked && parkedTurns > 0)) && !err.handoffLedgerId ? {output:buildApprovalPauseMarker([]) as unknown as Prisma.InputJsonValue} : {}),
           })) return lostClaim();
         }
       } catch (updateErr) {

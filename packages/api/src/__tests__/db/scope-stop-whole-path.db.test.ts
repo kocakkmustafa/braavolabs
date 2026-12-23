@@ -26,12 +26,13 @@ if (TEST_REDIS_URL) process.env.REDIS_URL = TEST_REDIS_URL;
 
 const TOOL = "ony05_note";
 /** The provider: its first answer asks for the tool, every later one ends the step. `during` runs while an answer is on its way. */
-const wire = vi.hoisted(() => ({ calls: 0, during: undefined as undefined | (() => Promise<unknown>) }));
+const wire = vi.hoisted(() => ({ calls: 0, sent: "", during: undefined as undefined | (() => Promise<unknown>) }));
 vi.mock("../../lib/ssrf", async original => ({
   ...await original<typeof import("../../lib/ssrf")>(),
   safeExternalFetch: async (_url: string, init?: { body?: unknown }) => {
     const body = JSON.parse(String(init?.body)) as { model: string; messages: Array<{ role: string }> };
     wire.calls += 1;
+    wire.sent = JSON.stringify(body.messages);
     await wire.during?.();
     const asks = !body.messages.some(m => m.role === "tool");
     const message = asks
@@ -257,6 +258,8 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("ONY-05 the whole path of a stop,
     const done = await ended(id);
     expect(done).toMatchObject({ status: "COMPLETED", steps: [{ id: over.steps[0].id, status: "COMPLETED" }] });
     expect({ calls: wire.calls, ran }).toEqual({ calls: 2, ran: 1 }); // the tool is not run again
+    expect(wire.sent).toContain("interrupted between two turns");
+    expect(wire.sent).not.toContain("paused for human approval");
     expect(Number(done.steps[0].costUsd)).toBeGreaterThan(Number(over.steps[0].costUsd));
     vi.stubEnv("EXACT_ACTION_APPROVAL", "false");
   }, LONG);
