@@ -3,12 +3,13 @@
 // membership from the session (registerOwnMemberProviderKey), and the run path
 // derives the whole binding from the run record (useRunOwnerProviderKey). Both
 // stay behind MEMBER_PROVIDER_KEYS (OFF). Paid dispatch: member-key-route.ts.
+import { planHash } from "./run-consent";
 import type { Prisma } from "@prisma/client";
 import type { AuthPayload } from "../middleware/auth";
 import { z } from "zod";
 import { tenantTx } from "../lib/db";
 import { decryptForTenant, encryptForTenant } from "../lib/encryption";
-import { currentRunRequester } from "../lib/member-key-scope";
+import { currentJobPlan, currentRunRequester } from "../lib/member-key-scope";
 import { currentTenantId } from "../lib/tenant-context";
 
 const id = z.string().min(1).max(256).regex(/^\S+$/);
@@ -189,45 +190,55 @@ export function useRunOwnerProviderKey(
       const b = runBinding.parse({
         tenantId, userId: owner, companyId: run.workspaceId, membershipId: member.id, provider, runId,
       });
-      // A run started by its owner carries no assignment. When ownership was
-      // handed over (PATCH /runs/:id/owner), only the owner's own latest act
-      // binds their key: someone else cannot make a member pay by assignment.
+      // A run started by its owner carries no assignment. After that, only the
+      // owner's own latest act binds their key: someone else cannot make a
+      // member pay by assignment, retry, resume, continue or a restarting
+      // approval, and the owner's own such act afterwards is their consent.
       // Read only once the run row is held FOR SHARE: a reassignment updates
       // that row and writes its log in one transaction, so every committed
       // one is visible here and none can commit until this one ends.
+      const ownerConsents = async () => {
+        const now = await tx.run.findFirst({ where: { id: runId, tenantId }, select: { ownerConsentUserId: true, ownerConsentPlanHash: true,
+          memberPayerUserId: true, memberPayerProvider: true, pipeline: { select: { steps: true } } } });
+        // A queue job runs the steps it loaded, also after an edit: the owner must have accepted those.
+        const job = currentJobPlan();
+        if (!now || (job && job.steps === undefined)) return false;
+        return now.ownerConsentUserId === owner && now.ownerConsentPlanHash === planHash(job ? job.steps : now.pipeline.steps)
+          && (now.memberPayerUserId === null || (now.memberPayerUserId === owner && now.memberPayerProvider === provider));
+      };
+      // The history must say the same as the consent on the run.
       const ownerActedLast = async () => {
-        const assigned = await tx.activityLog.findFirst({
+        const newest = { orderBy: [{ createdAt: "desc" as const }, { id: "desc" as const }], take: 5 };
+        const assigned = await tx.activityLog.findMany({
           where: { tenantId, action: "run.owner.assign", resource: "run", resourceId: runId },
-          orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { actor: true, details: true, createdAt: true },
+          ...newest, select: { actor: true, details: true, createdAt: true },
         });
-        if (assigned && (assigned.actor !== owner ||
-          (assigned.details as { ownerUserId?: unknown } | null)?.ownerUserId !== owner)) return false;
-        // Retry, resume, continue (a claimed handoff) and an approval that restarts a stopped or paused run put it to
-        // work again: the newest one has to be the owner's. An ordinary approval of a waiting run is not a restart.
-        const logged = await tx.activityLog.findFirst({
+        if (assigned.length && (assigned[0].details as { ownerUserId?: unknown } | null)?.ownerUserId !== owner) return false;
+        // An ordinary approval of a waiting run is a decision, not a restart.
+        const logged = await tx.activityLog.findMany({
           where: { tenantId, OR: [
             { action: { in: ["run.retry", "run.resume"] }, resource: "run", resourceId: runId },
             { action: { in: ["approval.approved", "approval.takeover_started"] }, resource: "approval", AND: [
               { details: { path: ["runId"], equals: runId } }, { details: { path: ["restartedInactiveRun"], equals: true } }] },
           ] },
-          orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { actor: true, createdAt: true },
+          ...newest, select: { actor: true, createdAt: true },
         });
-        const claim = await tx.handoffLedger.findFirst({
+        const claims = await tx.handoffLedger.findMany({
           where: { tenantId, runId, claimedAt: { not: null } },
-          orderBy: [{ claimedAt: "desc" }, { id: "desc" }], select: { claimedBy: true, claimedAt: true },
+          orderBy: [{ claimedAt: "desc" }, { id: "desc" }], take: 5, select: { claimedBy: true, claimedAt: true },
         });
-        const claimed = claim?.claimedAt ? { actor: claim.claimedBy, createdAt: claim.claimedAt } : null;
-        const last = logged && claimed ? (claimed.createdAt >= logged.createdAt ? claimed : logged) : logged ?? claimed;
-        if (last && last.actor !== owner) return false;
+        const acts = [...assigned, ...logged, ...claims.map(c => ({ actor: c.claimedBy, createdAt: c.claimedAt! }))];
+        const last = Math.max(run.createdAt.getTime(), ...acts.map(a => a.createdAt.getTime()));
+        // Two people in the same millisecond: no order can be proven, so it is not the owner's.
+        if (acts.some(a => a.createdAt.getTime() === last && a.actor !== owner)) return false;
         // The runner reads the live steps: a plan someone else changed after the owner's last act is not the owner's plan.
-        const since = [assigned?.createdAt, last?.createdAt].reduce<Date>((a, d) => (d && d > a ? d : a), run.createdAt);
         return !(await tx.activityLog.findFirst({
           where: { tenantId, action: { in: ["pipeline.revision", "pipeline.revision.restore"] }, resource: "pipeline",
-            resourceId: run.pipelineId, actor: { not: owner }, createdAt: { gte: since } },
+            resourceId: run.pipelineId, actor: { not: owner }, createdAt: { gte: new Date(last) } },
           select: { id: true },
         }));
       };
-      await selectAndHandoff(tx, b, handoff, ownerActedLast);
+      await selectAndHandoff(tx, b, handoff, async () => await ownerConsents() && await ownerActedLast());
     });
   });
 }

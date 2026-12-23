@@ -1,5 +1,11 @@
 [
   {
+    "file": "packages/api/src/lib/usage-report-store.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "KOD-11 one page of the call ids a member reported under one source, as a byte range (~>=~ / ~<~) over their audit rows that activity_log_usage_report_prefix_idx serves under RLS; Prisma cannot write these operators. Caller's tenantTx (app.tenant_id bound) only; tenant_id is bound, with actor and company. Bound values only."
+  },
+  {
     "file": "packages/api/src/modules/run/computer-proposal.ts",
     "kind": "queryRaw",
     "count": 3,

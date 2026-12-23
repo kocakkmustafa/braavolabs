@@ -82,8 +82,22 @@ describe.skipIf(!hasTestDb)("conversation usage", () => {
       expect(rows.map(r => [r.callId, r.state, r.inputTokens])).toEqual([[a, "settled", 100n], [b, "settled", 50n], [c, "cancelled", null],
         [d, "settled", null], [e, "settled", 40n], [g, "cancelled", null]]);
 
-      // Local endpoints leave no record.
+      // Ollama and LM Studio cost nothing and leave no record.
       expect(await conversationRecorder(tenantId, id).open("OLLAMA", "llama3")).toBeNull();
+      expect(await conversationRecorder(tenantId, id).open("LMSTUDIO", "llama3")).toBeNull();
+      // The tenant's own CUSTOM endpoint may be a paid service: recorded, never
+      // priced (even under a model name we have a list price for), so no total.
+      const own = await openConversation(actor);
+      const ownRec = await bindConversation(actor, own.id);
+      const h = await ownRec.open("CUSTOM", MODEL);
+      expect(h).toMatch(/^cv_/);
+      await ownRec.settle(h!, { model: MODEL, inputTokens: 100, outputTokens: 20 });
+      await ownRec.failed(h!, new Error("socket hang up"));
+      expect(await db.conversationCall.findFirst({ where: { tenantId, callId: h! } }))
+        .toMatchObject({ provider: "CUSTOM", state: "open", actualMicros: null });
+      await closeConversation(actor, own.id);
+      expect(await readConversationUsage(actor, own.id))
+        .toMatchObject({ status: "unknown", reason: "call-open", openCalls: 1, totalMicroUsd: null });
       // Owner-only and tenant-only.
       const strangerActor = { tenantId, userId: stranger };
       expect(await readConversationUsage(strangerActor, id)).toBeNull();

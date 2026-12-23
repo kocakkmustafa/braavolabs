@@ -9,6 +9,7 @@ import { once } from "node:events";
 import type { AddressInfo } from "node:net";
 import express from "express";
 import { expect, it, vi } from "vitest";
+import { planHash } from "../../services/run-consent";
 import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant } from "./db-harness";
 
 bindEnvToTestDb();
@@ -108,15 +109,17 @@ it.skipIf(!hasTestDb || !redisUrl)("EKP-03: own key from the session, run-record
     const handed: string[] = [];
     const use = (provider: "OPENAI" | "GOOGLE" = "OPENAI", t = tenantId) => runWithTenant(t, () =>
       useRunOwnerProviderKey({ tenantId: t, runId, provider }, (p, key) => { handed.push(p + ":" + key); }));
+    const { steps } = await db.pipeline.findFirstOrThrow({ where: { id: seed.pipelineId, company: { tenantId } } });
+    const consent = { ownerConsentUserId: alice, ownerConsentPlanHash: planHash(steps) };
     const denied = (p: Promise<void>) => expect(p).rejects.toThrow(/^Member credential unavailable$/);
     await denied(use()); // no owner yet
-    await db.run.update({ where: { tenantId, id: runId }, data: { ownerUserId: alice } });
+    await db.run.update({ where: { tenantId, id: runId }, data: { ownerUserId: alice, ...consent } });
     await use();
     await denied(use("GOOGLE"));
     await denied(use("OPENAI", foreign.tenantId));
     await db.run.update({ where: { tenantId, id: runId }, data: { ownerUserId: bob } });
     await denied(use()); // Bob holds no key; Alice's is never a fallback.
-    await db.run.update({ where: { tenantId, id: runId }, data: { ownerUserId: alice } });
+    await db.run.update({ where: { tenantId, id: runId }, data: { ownerUserId: alice, ...consent } });
     await db.run.update({ where: { tenantId, id: runId }, data: { state: "PAUSED" } });
     await denied(use());
     await db.run.update({ where: { tenantId, id: runId }, data: { state: "RUNNING" } });
