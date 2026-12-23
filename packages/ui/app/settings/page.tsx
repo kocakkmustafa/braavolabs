@@ -19,6 +19,7 @@ import { useAuthGuard } from "../../lib/useAuthGuard";
 import { settingsTabFromSearch } from "../../lib/settingsTab";
 import { openBillingPortal } from "../../lib/billing-portal";
 import { useToast } from "../../components/Toast";
+import EgressRulesCard from "../../components/EgressRulesCard";
 
 interface BillingUsage {
   plan: string;
@@ -1006,6 +1007,7 @@ function SettingsContent() {
                 </div>
               </ForgeSection>
             )}
+            {active === "governance" && token && <EgressRulesCard token={token} />}
 
             {/* ── AI Provider ── */}
             {active === "ai_provider" && (

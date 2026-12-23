@@ -1,3 +1,4 @@
+import type { EgressApproval, EgressRule, EgressRulesView } from "./egress-rules";
 import type { InboxBucket, JobCodeSummary, JobReceipt, ModelsOverview } from "@ai-company-os/core";
 import { parseRunsPage, parseApprovalGroupsPage } from "./inboxParse";
 import { parseCompareOptions, parseCompareSession, type CompareRequest } from "./compare";
@@ -252,6 +253,11 @@ export async function apiFetchWithHeaders<T>(path: string, options: FetchOptions
 
 // Typed API helpers
 export const api = {
+  egressRules: (token: string) => apiFetch<EgressRulesView>("/egress-rules", { token }),
+  approveEgressRule: (token: string, body: EgressApproval) =>
+    apiFetch<{ rule: EgressRule }>("/egress-rules", { method: "POST", body: JSON.stringify(body), token }),
+  removeEgressRule: (token: string, id: string) =>
+    apiFetch<void>(`/egress-rules/${encodeURIComponent(id)}`, { method: "DELETE", token }),
   compareOptions: async (token: string, companyId: string, signal?: AbortSignal) =>
     parseCompareOptions(await apiFetch<unknown>(`/research/compare/options?companyId=${encodeURIComponent(companyId)}`, {token, signal}), companyId),
   startSelectedCompare: async (token: string, body: CompareRequest, signal?: AbortSignal) => {
