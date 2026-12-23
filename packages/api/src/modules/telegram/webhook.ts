@@ -164,7 +164,8 @@ async function linkedCommand(
     // The first answer may be lost, and the message may be long settled: say how it stands now.
     if (!await mayAnswer(botId, chatId)) return null;
     if (command.operation === "CREATE_JOB") return lastJob(botId, tenantId, link.id, updateId);
-    return await tenantTx(tx => tx.telegramUpdate.count({ where: { tenantId, botId, updateId, consumedAt: null } })) ? "decisionReceived" : null;
+    return await tenantTx(tx => tx.telegramUpdate.count({ where: { tenantId, botId, updateId, consumedAt: null,
+      issuedAt: { gt: new Date(Date.now() - CONFIRM_MS) } } })) ? "decisionReceived" : null;
   }
   // The first delivery was answered or its request failed; the event is good once.
   if (refused) return null;

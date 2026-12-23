@@ -120,14 +120,14 @@ export function telegramRouter(channel: TelegramChannel | null = telegramChannel
     const updateId = await confirmTelegramJob(botId, pairing, actor, req.body);
     if (!updateId) return null;
     // The consent is already stored, so from here the answer is about the job
-    // only. 422 is a certain refusal, 409 START_UNCONFIRMED: it may have started, or was not tried yet.
+    // only. 422 is a certain refusal, 409 START_UNCONFIRMED: a run may exist, or nothing was tried yet.
     const created = await createTelegramJob(telegramJobStore({
       botId, transaction: tenantTx, start: startWithLivePhone(pairing, actor, start(req.auth!)),
     }), updateId);
     if (created) return { status: 201, body: { status: "STARTED" } };
     const event = await tenantTx(tx => tx.telegramUpdate.findFirst({
       where: { tenantId: actor.tenantId, botId, updateId }, select: { outcome: true } }));
-    return event?.outcome === "start_refused" || event?.outcome === "authority_refused"
+    return event?.outcome === "start_refused"
       ? { status: 422, body: { status: "NOT_STARTED" } } : { status: 409, body: { status: "START_UNCONFIRMED" } };
   });
   // An approval the person asked to decide from the chat. The same signed envelope as

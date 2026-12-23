@@ -4,7 +4,7 @@ import { z } from "zod";
 import { tenantTx } from "../../lib/db";
 import type { AuthorityTransaction } from "../../lib/device-credential-store";
 import { redis } from "../../lib/redis";
-import { currentTenantId, runWithTenant } from "../../lib/tenant-context";
+import { currentTenantId, runWithoutTenant, runWithTenant } from "../../lib/tenant-context";
 import { grantClockIn } from "../approval/grant-clock";
 import { scopeSchema, type Scope } from "../device-pairing/contract";
 import { limitLockWaits } from "./job-store";
@@ -32,9 +32,11 @@ export async function soon<T>(answer: Promise<T>): Promise<T> {
     return await Promise.race([answer, new Promise<never>((_, no) => { timer = setTimeout(no, 2_000, new Error("Redis did not answer")); })]);
   } finally { clearTimeout(timer); }
 }
-/** Until the transaction ends, one link or unlink of the account at a time. Taken after the tenant lock. */
-const holdAccount = (tx: Prisma.TransactionClient, botId: string, userId: string) =>
-  tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`telegram-link:${botId}:${userId}`}, 0))`;
+/** Until the transaction ends, one at a time for this name. */
+const hold = (tx: Prisma.TransactionClient, name: string) => tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${name}, 0))`;
+/** One code, link or unlink of the account at a time. Order: tenant, account, chat. */
+const holdAccount = (tx: Prisma.TransactionClient, botId: string, userId: string) => hold(tx, `telegram-link:${botId}:${userId}`);
+const holdChat = (tx: Prisma.TransactionClient, botId: string, chatId: string) => hold(tx, `telegram-chat:${botId}:${chatId}`);
 
 /**
  * A code for the live phone session of a person who alone owns exactly one company, else "company".
@@ -104,6 +106,8 @@ export async function redeemLinkCode(
     // An unlink since the code was taken, or a newer code, wins.
     if (await soon(redis.get(newestKey(botId, userId))) !== hash(code)) return null;
     // So does an /unlink that this chat wrote after this message: Telegram may deliver them the other way round.
+    // An /unlink that comes now waits for this transaction and then finds the link.
+    await holdChat(tx, botId, chatId);
     if (Number(await soon(redis.get(unlinkedKey(botId, chatId)))) > updateId) return null;
     const now = await grantClockIn(tx);
     await tx.telegramLink.updateMany({
@@ -126,7 +130,13 @@ export async function redeemLinkCode(
 
 /** Remembers that the chat wrote /unlink, for a code message that is older and still comes (again). It is fresh for a minute only. */
 export async function noteUnlink(botId: string, chatId: string, updateId: number) {
-  await soon(redis.set(unlinkedKey(botId, chatId), updateId, "EX", 120));
+  const key = unlinkedKey(botId, chatId);
+  await runWithoutTenant("Telegram chat unlink", () => tenantTx(async tx => {
+    await limitLockWaits(tx);
+    await holdChat(tx, botId, chatId);
+    // A repeat of an earlier /unlink does not take back a later one.
+    await soon(redis.set(key, Math.max(updateId, Number(await soon(redis.get(key)))), "EX", 120));
+  }));
 }
 
 /** The person's own current link, or null. */

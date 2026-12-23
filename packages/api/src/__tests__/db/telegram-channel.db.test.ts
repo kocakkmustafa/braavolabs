@@ -657,10 +657,20 @@ d("Telegram intake and phone confirmation (real Postgres)", () => {
       };
       expect(await redeemLinkCode(BOT, during, code, String(s.chatId), new Date(), nextUpdate++)).toBeNull();
       expect(await links(s)).toEqual([]);
+      // The chat says /unlink while its code message is still being worked on: it waits, then ends the link.
+      let said: Promise<string | null> | undefined;
+      const meanwhile: AuthorityTransaction = async work => {
+        const live = await pairing(work);
+        said ??= new Promise(r => setTimeout(r, 30)).then(() => say(s.chatId, "/unlink"));
+        return live;
+      };
+      await redeemLinkCode(BOT, meanwhile, await codeOf(s), String(s.chatId), new Date(Math.floor(Date.now() / 1000) * 1000), nextUpdate++);
+      await said;
+      expect((await links(s)).filter(l => !l.revokedAt)).toEqual([]);
       const first = update(s.chatId, `/start ${await codeOf(s)}`, { date: Math.floor(Date.now() / 1000) });
       expect(await say(s.chatId, "/unlink")).toBeNull();
       expect(await answer(first)).toBeNull();
-      expect(await links(s)).toEqual([]);
+      expect((await links(s)).filter(l => !l.revokedAt)).toEqual([]);
       expect(await say(s.chatId, `/start ${await codeOf(s)}`)).toBe(reply("linked", "en"));
     });
 
