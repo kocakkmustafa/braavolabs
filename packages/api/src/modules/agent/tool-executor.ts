@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Prisma } from "@prisma/client";
+import { isDeniedBeforeSend } from "../../lib/egress-rules";
 import { effectiveAutonomy } from "../company/team-defaults";
 /**
  * Tool Executor — executes tool calls with approval gates,
@@ -433,6 +434,8 @@ async function settlePaidSpend(
   reservation: { spendId: string; estimateMicros: number; done: boolean },
   base: Exclude<SpendOutcome, "cancelled_in_flight">,
   output?: unknown,
+  /** The egress rules refused the request before anything was sent: nothing can be charged for it. */
+  notSent = false,
 ): Promise<void> {
   if (reservation.done || !context.runId) return;
   reservation.done = true;
@@ -447,7 +450,8 @@ async function settlePaidSpend(
     const outcome: SpendOutcome = status === "CANCELLED" ? "cancelled_in_flight" : base;
     await recordSpendResult(deps.db, { tenantId: context.tenantId, runId: context.runId, spendId: reservation.spendId, outcome });
     // A missing status cannot rule out a cancellation. Keep the reservation in that case.
-    const actual = status !== null && outcome === "completed" ? reportedCostUsd(output) : null;
+    const actual = status !== null && outcome === "completed" ? reportedCostUsd(output)
+      : status !== null && outcome === "failed" && notSent ? 0 : null;
     if (actual !== null) {
       await recordSpendAdjust(deps.db, { tenantId: context.tenantId, runId: context.runId, spendId: reservation.spendId, estimateMicros: reservation.estimateMicros, actualUsd: actual });
     }
@@ -1549,10 +1553,12 @@ export async function executeTool(
       if (ran.paidError) return { output: ran.output, status: "FAILED", durationMs, error: ran.paidError, ...(ran.paidBase === "unknown" ? { outcomeUnknown: true as const } : {}) };
       return { output: ran.output, status: "COMPLETED", durationMs };
     }
-    // a timeout leaves the provider side undecided ("unknown"); any other throw is "failed". The estimate stays recorded either way.
+    // a timeout leaves the provider side undecided ("unknown"); any other throw is "failed". The estimate stays recorded either way,
+    // unless the egress rules refused the request before it was sent (ONY-09).
+    const notSent = isDeniedBeforeSend(err);
     if (paidReservation) {
       const timedOut = err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
-      await settlePaidSpend(context, paidReservation, timedOut ? "unknown" : "failed");
+      await settlePaidSpend(context, paidReservation, timedOut ? "unknown" : "failed", undefined, notSent);
     }
 
     let failedCallId: string | undefined;
@@ -1581,7 +1587,7 @@ export async function executeTool(
 
     logger.error({ toolName, error }, "Tool execution failed");
     const timedOutPaid = paidReservation !== null && err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
-    return { output: null, status: "FAILED", durationMs, error, ...(uncertain || timedOutPaid ? { outcomeUnknown: true as const } : {}), ...(failedCallId ? { toolCallId: failedCallId } : {}) };
+    return { output: null, status: "FAILED", durationMs, error, ...((uncertain && !notSent) || timedOutPaid ? { outcomeUnknown: true as const } : {}), ...(failedCallId ? { toolCallId: failedCallId } : {}) };
   } finally {
     if (event && guard) {
       const {finishTool,toolScope} = await import("../../lib/run-loop-store");

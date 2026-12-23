@@ -16,6 +16,7 @@
 import { prisma } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import { AppError } from "../../middleware/error";
+import { carryDeniedBeforeSend } from "../../lib/egress-rules";
 import { decryptForTenant } from "../../lib/encryption";
 import type { MediaProvider, MediaGenerationKind, MediaGenerationStatus, Prisma } from "@prisma/client";
 import { IMAGE_PRICES, PRICING_CAPTURED_AT, type TtsProvider } from "../../lib/mediaPricing";
@@ -164,7 +165,7 @@ export async function generateImage(
       if (err instanceof Error && err.name === "AbortError") {
         throw new AppError(504, "fal.ai request timed out after 60s");
       }
-      throw new AppError(502, "fal.ai request failed");
+      throw carryDeniedBeforeSend(err, new AppError(502, "fal.ai request failed"));
     }
 
     if (!res.ok) {
@@ -246,7 +247,7 @@ async function synthesizeGoogleTts(apiKey: string, params: SynthesizeTtsParams, 
     if (err instanceof Error && err.name === "AbortError") {
       throw new AppError(504, "Google TTS request timed out after 30s");
     }
-    throw new AppError(502, "Google TTS request failed");
+    throw carryDeniedBeforeSend(err, new AppError(502, "Google TTS request failed"));
   }
 
   if (!res.ok) {
@@ -296,7 +297,7 @@ async function synthesizeElevenLabsTts(apiKey: string, params: SynthesizeTtsPara
     if (err instanceof Error && err.name === "AbortError") {
       throw new AppError(504, "ElevenLabs request timed out after 30s");
     }
-    throw new AppError(502, "ElevenLabs request failed");
+    throw carryDeniedBeforeSend(err, new AppError(502, "ElevenLabs request failed"));
   }
 
   if (!res.ok) {

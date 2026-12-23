@@ -18,6 +18,7 @@
 
 import { prisma } from "../../lib/db";
 import { redis } from "../../lib/redis";
+import { isDeniedBeforeSend } from "../../lib/egress-rules";
 import { AppError } from "../../middleware/error";
 import { logger } from "../../lib/logger";
 import {
@@ -52,7 +53,7 @@ const E164_RE = /^\+[1-9]\d{1,14}$/;
  * window rather than a fixed-bucket. Redis-backed so multiple API
  * replicas share the same counter.
  */
-async function consumeOutboundQuota(voiceAgentId: string, limitPerHour: number): Promise<void> {
+async function consumeOutboundQuota(voiceAgentId: string, limitPerHour: number): Promise<{ key: string; slot: string }> {
   const key = `voice:outbound:${voiceAgentId}`;
   const now = Date.now();
   const windowStart = now - 60 * 60 * 1000;
@@ -65,8 +66,10 @@ async function consumeOutboundQuota(voiceAgentId: string, limitPerHour: number):
         `Outbound call rate limit hit (${limitPerHour}/hour for this voice agent). Adjust the cap on Settings → Voice if this is legitimate burst dialing.`,
       );
     }
-    await redis.zadd(key, now, `${now}-${Math.random()}`);
+    const slot = `${now}-${Math.random()}`;
+    await redis.zadd(key, now, slot);
     await redis.expire(key, 60 * 60 + 60);
+    return { key, slot };
   } catch (err) {
     if (err instanceof AppError) throw err;
     // Redis outage — fail closed for outbound dialing to keep the
@@ -118,9 +121,7 @@ export async function placeOutboundCall(req: OutboundCallRequest): Promise<Outbo
   if (!agent.isActive) throw new AppError(409, "Voice agent is disabled");
 
   // Rate limit per-hour. NULL = no cap.
-  if (agent.outboundPerHour) {
-    await consumeOutboundQuota(agent.id, agent.outboundPerHour);
-  }
+  const quota = agent.outboundPerHour ? await consumeOutboundQuota(agent.id, agent.outboundPerHour) : null;
 
   const provider = await getProviderAdapter(agent.provider);
   const providerCall = await provider.placeOutboundCall({
@@ -128,6 +129,11 @@ export async function placeOutboundCall(req: OutboundCallRequest): Promise<Outbo
     calleeNumber: req.calleeNumber,
     prompt: req.prompt,
     disclosure: legal.voiceDisclosure,
+  }).catch(async (err: unknown) => {
+    // Refused by the egress rules before it was sent: no call was placed, so it
+    // does not use up the hour. If this fails the slot expires on its own.
+    if (quota && isDeniedBeforeSend(err)) await redis.zrem(quota.key, quota.slot).catch(() => undefined);
+    throw err;
   });
 
   const call = await prisma.voiceCall.create({

@@ -471,6 +471,22 @@ describe("POST /media/generate", () => {
     expect(JSON.stringify(recordGenerationMock.mock.calls[0][0])).not.toMatch(/sk-[a-z0-9-]+key/i);
   });
 
+  it("ONY-09: a generation the egress rules refused before sending is recorded at cost zero, any other failure at the estimate", async () => {
+    const { deniedBeforeSend } = await import("../../../lib/egress-rules");
+    const image = { kind: "image", model: "fal-ai/flux/schnell", prompt: "a cat", n: 1, width: 1024, height: 1024,
+      acknowledgedCostUsd: estimateImage("fal-ai/flux/schnell", 1, 1024, 1024).usd };
+    const tts = { kind: "tts", provider: "ELEVENLABS", text: "hello", voice: "v1", acknowledgedCostUsd: estimateTts("ELEVENLABS", 5, undefined).usd };
+    for (const [body, mock] of [[image, generateImageMock], [tts, synthesizeTtsMock]] as const) {
+      for (const [error, cost] of [[deniedBeforeSend(new Error("denied")), 0], [new Error("lost"), body.acknowledgedCostUsd]] as const) {
+        recordGenerationMock.mockClear();
+        mock.mockRejectedValueOnce(error);
+        const { nextErr } = await invoke(handler, { body }, allowed);
+        expect(nextErr?.statusCode).toBe(502);
+        expect(recordGenerationMock).toHaveBeenCalledWith(expect.objectContaining({ status: "FAILED", estimatedCostUsd: cost }));
+      }
+    }
+  });
+
   it("(n) n=5 on generate → zod validation error, service never called", async () => {
     const { nextErr } = await invoke(handler, {
       body: { kind: "image", model: "fal-ai/flux/schnell", prompt: "x", n: 5, acknowledgedCostUsd: 100 },
