@@ -1705,7 +1705,7 @@ jobs:
               sudo -n timeout -k 5 20 docker inspect -f '{{range .Config.Env}}{{json .}}{{"\n"}}{{end}}' "$box" </dev/null | all_off box "$want" "$list" || return 1
             done
           }
-          look_env 84 "$names" api ui && switches=go-on
+          look_env 85 "$names" api ui && switches=go-on
           # The API does not start with a pairing connection whose role does not exist; with the role, the first half is stop.
           test "$role_absent" = yes && look_env 1 PAIRING_DATABASE_URL api && pairing_role=go-on
           # The deploy's own check of the running compose files, with every further file of the API: the function of the deploy script

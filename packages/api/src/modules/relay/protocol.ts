@@ -204,6 +204,9 @@ export const COMMAND_RECEIPT = "command-receipt";
 export const COMMAND_OUTCOMES = [
   "written", "signalled", "refused_stale_turn", "refused_not_running",
   "refused_busy", "refused_invalid", "write_failed",
+  // Why a line was not used: text blanked by redact(), codex settings not confirmed,
+  // a turn that takes no message, an error answer of the program.
+  "refused_redacted", "refused_settings", "refused_not_steerable", "refused_program",
 ] as const;
 
 export const TurnEventSchema = z.object({ type: z.literal(TURN), turnId: TurnId.nullable() });

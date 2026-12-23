@@ -29,7 +29,7 @@ Switches (only the exact value turns on): platform `RELAY_COMMAND_RECEIPTS=true`
 Both need `include=turn,command-receipt` on poll and stream, and carry ids only, never text.
 
 - `{type:"turn", turnId}`: the computer's current turn; `null` when none is open.
-- `{type:"command-receipt", commandId, outcome, turnId?}`: `turnId` is the current turn after handling. `outcome`: `written` (the line was written to the program, not that it ran), `signalled` (the stop signal was sent, not that it ended), `refused_stale_turn`, `refused_not_running`, `refused_busy`, `refused_invalid`, `write_failed`.
+- `{type:"command-receipt", commandId, outcome, turnId?}`: `turnId` is the current turn after handling. `outcome`: `written` (the line was written to the program, not that it ran), `signalled` (the stop signal was sent, not that it ended), `refused_stale_turn`, `refused_not_running`, `refused_busy`, `refused_invalid` (not one plain line), `refused_redacted` (the relay blanked a part of the text, for example a long code), `refused_settings` (the program did not confirm the restricted settings), `refused_not_steerable` (the running turn takes no message), `refused_program` (the program answered with an error), `write_failed`.
 
 With the switch off the platform refuses both types like any unknown type (`400`). Sealed sessions refuse them.
 
@@ -47,5 +47,5 @@ With the switch off the platform refuses both types like any unknown type (`400`
 - After a steer that named a turn, the next steer waits for the receipt, a new `turn`, or 4 polls. A Stop never waits.
 - A late receipt never replaces the message of a newer command. A daemon chat sends no receipts, so its commands carry no ids.
 - `write_failed` is shown as "delivery could not be confirmed": the turn may have started.
-- Says only what it knows. An answer without `commandId` (server switch off) keeps the earlier text. No receipt stays "sent, not confirmed".
-- `refused_stale_turn` keeps the typed text so it can be sent again on purpose.
+- Says only what it knows. An answer without `commandId` (server switch off) keeps the earlier text. "Sent" means that the relay took it; after 8 polls without a receipt it says that the computer has not answered and may be offline or too old.
+- `refused_stale_turn`, `refused_redacted` and `refused_not_steerable` keep the typed text so it can be changed or sent again on purpose. A `written` receipt clears it, also when the HTTP answer was lost.
