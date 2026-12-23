@@ -2234,6 +2234,8 @@
     },
     "adultsOnly": "Braavolabs è riservato a chi ha almeno 18 anni.",
     "closed": {
+      "apple": "Il collegamento Accedi con Apple non è stato rimosso automaticamente. Segui le istruzioni di Apple per smettere di usare Accedi con Apple per Braavolabs. L’eliminazione del tuo account Braavolabs è già completa. Gli abbonamenti dello store vanno annullati separatamente.",
+      "appleLink": "Rimuovi l’accesso Apple",
       "title": "Account chiuso",
       "body": "Questo account è chiuso perché Braavolabs è riservato a chi ha almeno 18 anni. Puoi ancora scaricare i tuoi dati ed eliminare il tuo account.",
       "signInFirst": "Accedi per scaricare i tuoi dati o eliminare il tuo account.",

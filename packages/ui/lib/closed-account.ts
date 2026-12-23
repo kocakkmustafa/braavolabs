@@ -62,23 +62,44 @@ async function nextPart(pass: string, cursor: string): Promise<unknown> {
   }
 }
 
-/** Downloads every part, one file each. Throws unless the last part is reached. */
+type Lists = Record<string, unknown> & { subscription: { storeSubscriptions: unknown[] } };
+
+/** Adds the lists of a further part to the first one. */
+function append(whole: Lists, part: Lists) {
+  for (const [key, rows] of Object.entries(part)) {
+    const kept = whole[key];
+    if (Array.isArray(kept) && Array.isArray(rows)) whole[key] = kept.concat(rows);
+  }
+  whole.subscription.storeSubscriptions = whole.subscription.storeSubscriptions.concat(part.subscription.storeSubscriptions);
+}
+
+/**
+ * Downloads the data as ONE file, after the last part has arrived. A browser may hold back a second file without
+ * telling the page, and the person deletes the account next. Throws, and saves nothing, unless it is complete.
+ */
 export async function downloadClosedAccountData(pass: string): Promise<void> {
   const { userId, tenantId } = owner(pass);
   let progress: ExportProgress | null = null;
+  let whole: Lists | null = null;
   for (let page = 0; page < MAX_PARTS; page++) {
     const data: unknown = progress?.status === "more"
       ? await nextPart(pass, progress.cursor)
       : await request(pass, "/users/me/export?paged=1");
     const part = prepareExportPart(data, userId, tenantId, progress);
-    save(part.filename, part.payload);
-    if (!part.progress || part.progress.status === "complete") return;
-    if (part.progress.status !== "more") break;
+    const { exportLimits: _limits, ...rows } = part.payload as Record<string, unknown>;
+    if (whole) append(whole, rows as Lists);
+    else whole = rows as Lists;
+    if (part.progress?.status === "complete") return save(part.filename.replace(/-part-\d+/, ""), whole);
+    if (part.progress?.status !== "more") break;
     progress = part.progress;
   }
   throw new Error("Incomplete export");
 }
 
-export async function deleteClosedAccount(pass: string): Promise<void> {
-  await request(pass, "/users/me", { method: "DELETE", body: JSON.stringify({ confirm: "DELETE" }) });
+/** True: "Sign in with Apple" was not ended for the person; they do it in their Apple account. */
+export async function deleteClosedAccount(pass: string): Promise<boolean> {
+  const done = await request(pass, "/users/me", { method: "DELETE", body: JSON.stringify({ confirm: "DELETE" }) });
+  return (done as { appleAccessRemovalRequired?: unknown } | null)?.appleAccessRemovalRequired === true;
 }
+
+export const APPLE_ACCESS_REMOVAL_URL = "https://support.apple.com/102571";

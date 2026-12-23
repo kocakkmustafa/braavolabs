@@ -1,13 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const h = vi.hoisted(() => ({
+const h = vi.hoisted(() => ({ signing: crypto.randomUUID(),
   rows: [] as Array<{ id: string; action: string; resourceId: string; details: unknown }>,
   findMany: vi.fn(),
   count: vi.fn(),
   findFirst: vi.fn(),
 }));
 vi.mock("./db", () => ({ prisma: { activityLog: { findMany: h.findMany }, user: { count: h.count, findFirst: h.findFirst } } }));
-vi.mock("../config/env", () => ({ env: { JWT_SECRET: "unit-test-secret-of-32-characters!!" } }));
+vi.mock("../config/env", () => ({ env: { JWT_SECRET: h.signing } }));
 
 import jwt from "jsonwebtoken";
 import { NOTIFICATION_LOCALES } from "./notificationLocale";
@@ -87,7 +87,7 @@ describe("the sentence", () => {
 });
 
 describe("requests", () => {
-  const sign = (extra: object = {}) => jwt.sign({ userId: "u1", tenantId: "t1", role: "OWNER", ...extra }, "unit-test-secret-of-32-characters!!");
+  const sign = (extra: object = {}) => jwt.sign({ userId: "u1", tenantId: "t1", role: "OWNER", ...extra }, h.signing);
   async function ask(token: string, marked = false) {
     const res = response();
     const next = vi.fn();

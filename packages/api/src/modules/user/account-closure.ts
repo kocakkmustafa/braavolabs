@@ -19,6 +19,7 @@ import { activeClosures, CLOSED_ACTION, REOPENED_ACTION } from "../../lib/accoun
 import { AppError } from "../../middleware/error";
 import { endQuestions } from "../approval/open-gate";
 import { revokeAllRefreshTokens } from "../auth/auth.service";
+import { retirePairingSessions } from "../auth/pairing-sessions";
 import { cancelRunForScope, STOPPABLE } from "../governance/scope-stop";
 import { revokeKnowledgeMember } from "../memory/knowledge-selection-hooks";
 import { transferSoleOwnerships } from "./owner-transfer";
@@ -44,7 +45,7 @@ function assertContext({ tenantId }: Subject) {
 }
 
 /** A company of the person that no other open owner or admin could take over (the rule of owner-transfer.ts). */
-async function onlyOwnerOfACompany(db: Tx | typeof prisma, { userId, tenantId }: Subject, others: { id: string; role: keyof typeof RANK }[]) {
+async function onlyOwnerOfACompany(db: Tx, { userId, tenantId }: Subject, others: { id: string; role: keyof typeof RANK }[]) {
   if (others.some((m) => RANK[m.role] > 0)) return false;
   const open = others.map((m) => m.id);
   return await db.company.count({ where: {
@@ -52,7 +53,7 @@ async function onlyOwnerOfACompany(db: Tx | typeof prisma, { userId, tenantId }:
   } }) > 0;
 }
 
-async function standing(db: Tx | typeof prisma, { userId, tenantId }: Subject) {
+async function standing(db: Tx, { userId, tenantId }: Subject) {
   const [closed, members] = await Promise.all([
     activeClosures(db as never, tenantId),
     db.user.findMany({ where: { tenantId }, select: { id: true, role: true, email: true } }),
@@ -73,7 +74,7 @@ async function standing(db: Tx | typeof prisma, { userId, tenantId }: Subject) {
 export async function checkClosure(subject: Subject): Promise<ClosureCheck> {
   assertContext(subject);
   const { tenantId } = subject;
-  const s = await standing(prisma, subject);
+  const s = await standing(prisma as unknown as Tx, subject);
   const [tenant, store] = await Promise.all([
     prisma.tenant.findUnique({ where: { id: tenantId }, select: { stripeSubscriptionId: true } }),
     prisma.mobileSubscription.count({ where: { tenantId, status: { in: ["active", "in_grace_period", "paused"] } } }),
@@ -171,6 +172,8 @@ export async function closeAccount(
 
   await revokeAllRefreshTokens(userId);
   revokeKnowledgeMember({ tenantId, userId });
+  // They last 5 minutes and are refused without a session, so a failure here does not hold up the rest.
+  await retirePairingSessions(userId).catch((err: unknown) => logger.error({ err, closureId: done.id }, "account closure could not end pairing sessions"));
   const runs = await prisma.run.findMany({
     where: {
       status: { in: [...STOPPABLE] }, pipeline: { company: { tenantId } },

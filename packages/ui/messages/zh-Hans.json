@@ -2234,6 +2234,8 @@
     },
     "adultsOnly": "Braavolabs 仅面向年满 18 周岁的用户。",
     "closed": {
+      "apple": "您的“通过 Apple 登录”连接未被自动移除。请按照 Apple 的说明，停止为 Braavolabs 使用“通过 Apple 登录”。您的 Braavolabs 账户已删除完成，商店订阅仍需单独取消。",
+      "appleLink": "移除 Apple 访问权限",
       "title": "账户已关闭",
       "body": "此账户已关闭，因为 Braavolabs 仅面向年满 18 周岁的用户。你仍可以下载自己的数据并删除账户。",
       "signInFirst": "登录后即可下载你的数据或删除账户。",

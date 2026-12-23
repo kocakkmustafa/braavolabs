@@ -2234,6 +2234,8 @@
     },
     "adultsOnly": "Braavolabs는 만 18세 이상만 사용할 수 있습니다.",
     "closed": {
+      "apple": "Apple로 로그인 연결은 자동으로 해제되지 않았습니다. Apple 안내에 따라 Braavolabs에서 Apple로 로그인 사용을 중단하세요. Braavolabs 계정 삭제는 이미 완료되었습니다. 스토어 구독은 별도로 해지해야 합니다.",
+      "appleLink": "Apple 접근 해제",
       "title": "계정이 폐쇄됨",
       "body": "Braavolabs는 만 18세 이상만 사용할 수 있어 이 계정이 폐쇄되었습니다. 데이터를 다운로드하고 계정을 삭제하는 것은 계속 가능합니다.",
       "signInFirst": "데이터를 다운로드하거나 계정을 삭제하려면 로그인하세요.",

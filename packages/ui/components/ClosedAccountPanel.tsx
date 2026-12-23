@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { ApiRequestError } from "../lib/api";
-import { deleteClosedAccount, downloadClosedAccountData } from "../lib/closed-account";
+import { APPLE_ACCESS_REMOVAL_URL, deleteClosedAccount, downloadClosedAccountData } from "../lib/closed-account";
 
 type Step = "idle" | "downloading" | "downloaded" | "confirm" | "deleting" | "deleted" | "failed" | "expired";
 
@@ -14,6 +14,7 @@ type Step = "idle" | "downloading" | "downloaded" | "confirm" | "deleting" | "de
 export function ClosedAccountPanel({ pass, onBack }: { pass: string | null; onBack: () => void }) {
   const t = useTranslations("auth.closed");
   const [step, setStep] = useState<Step>("idle");
+  const [apple, setApple] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const busy = step === "downloading" || step === "deleting";
   const over = !pass || step === "deleted" || step === "expired";
@@ -59,12 +60,15 @@ export function ClosedAccountPanel({ pass, onBack }: { pass: string | null; onBa
           <div className="flex flex-wrap gap-3">
             <button type="button" autoFocus className="bv-btn bv-btn-ghost justify-center min-h-11" onClick={() => setStep("idle")}>{t("cancel")}</button>
             <button type="button" className="bv-btn bv-btn-danger justify-center min-h-11"
-              onClick={() => void run("deleting", deleteClosedAccount, "deleted")}>{t("deleteYes")}</button>
+              onClick={() => void run("deleting", async (p) => setApple(await deleteClosedAccount(p)), "deleted")}>{t("deleteYes")}</button>
           </div>
         </div>
       )}
 
-      <p role="status" aria-atomic="true" className="text-sm text-on-surface-variant mt-4 min-h-5">{status}</p>
+      <p role="status" aria-atomic="true" className="text-sm text-on-surface-variant mt-4 min-h-5">{status}{step === "deleted" && apple ? ` ${t("apple")}` : ""}</p>
+      {step === "deleted" && apple && (
+        <a href={APPLE_ACCESS_REMOVAL_URL} target="_blank" rel="noopener noreferrer" className="text-sm text-primary hover:underline mt-3 inline-block min-h-11">{t("appleLink")}</a>
+      )}
       {!busy && (
         <button type="button" className="text-sm text-primary hover:underline mt-3 min-h-11" onClick={onBack}>{t("back")}</button>
       )}

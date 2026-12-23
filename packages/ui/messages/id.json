@@ -2234,6 +2234,8 @@
     },
     "adultsOnly": "Braavolabs hanya untuk orang berusia 18 tahun ke atas.",
     "closed": {
+      "apple": "Koneksi Masuk dengan Apple Anda belum dihapus secara otomatis. Ikuti petunjuk Apple untuk berhenti menggunakan Masuk dengan Apple untuk Braavolabs. Penghapusan akun Braavolabs Anda sudah selesai. Langganan toko harus dibatalkan secara terpisah.",
+      "appleLink": "Hapus akses Apple",
       "title": "Akun ditutup",
       "body": "Akun ini ditutup karena Braavolabs hanya untuk orang berusia 18 tahun ke atas. Kamu masih dapat mengunduh datamu dan menghapus akunmu.",
       "signInFirst": "Masuk untuk mengunduh datamu atau menghapus akunmu.",

@@ -15,7 +15,7 @@
  *   5. aday yoksa şirket sahipsiz kalır ve `company.owner_orphaned` yazılır.
  * activity_log yalnız kimlik (id) taşır; e-posta/ad gibi ham veri yok.
  */
-import { accountClosureEnabled, activeClosures } from "../../lib/account-closure-ledger";
+import { closedUserIds } from "../../lib/account-closure-ledger";
 
 const MAX_CANDIDATES = 10;
 
@@ -35,7 +35,7 @@ export async function transferSoleOwnerships(
   await tx.$queryRaw`SELECT id FROM users WHERE id = ${userId} AND tenant_id = ${tenantId} FOR UPDATE`;
 
   // A closed account cannot look after a company, so it never takes one over.
-  const closed = accountClosureEnabled() ? [...(await activeClosures(tx, tenantId)).keys()] : [];
+  const closed = await closedUserIds(tx, tenantId);
 
   const owned = (await tx.companyMember.findMany({
     where: { tenantId, userId, role: "OWNER" },

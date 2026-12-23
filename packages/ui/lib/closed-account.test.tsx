@@ -67,15 +67,26 @@ describe("the rule in every language", () => {
 });
 
 describe("requests", () => {
-  it("downloads every part with the pass and without cookies", async () => {
-    fetchMock.mockResolvedValueOnce(json(part(1, "next"))).mockResolvedValueOnce(json(part(2, null)));
+  it("fetches every part with the pass and without cookies, and saves one whole file", async () => {
+    fetchMock.mockResolvedValueOnce(json({ ...part(1, "next"), activity: [{ id: "a" }] }))
+      .mockResolvedValueOnce(json({ ...part(2, null), activity: [{ id: "b" }], subscription: { storeSubscriptions: [{ id: "s" }] } }));
     await downloadClosedAccountData(PASS);
     expect(calls()).toEqual(["GET /users/me/export?paged=1", "POST /users/me/export/page"]);
     expect(fetchMock.mock.calls[1][1].body).toBe(JSON.stringify({ cursor: "next" }));
     for (const [, init] of fetchMock.mock.calls) {
       expect(init).toMatchObject({ credentials: "omit", cache: "no-store", headers: { Authorization: `Bearer ${PASS}` } });
     }
-    expect(click).toHaveBeenCalledTimes(2);
+    expect(click).toHaveBeenCalledTimes(1);
+    expect(link.download).toMatch(/^braavolabs-data-export-[^/]+Z\.json$/);
+    const saved = JSON.parse(await (vi.mocked(URL.createObjectURL).mock.calls[0][0] as Blob).text());
+    expect(saved).toMatchObject({ profile: { id: "u1" }, activity: [{ id: "a" }, { id: "b" }], subscription: { storeSubscriptions: [{ id: "s" }] } });
+    expect(saved).not.toHaveProperty("exportLimits");
+  });
+
+  it("saves nothing and says so when a later part fails", async () => {
+    fetchMock.mockResolvedValueOnce(json(part(1, "next"))).mockResolvedValueOnce(json({}, 500));
+    await expect(downloadClosedAccountData(PASS)).rejects.toThrow();
+    expect(click).not.toHaveBeenCalled();
   });
 
   it("a long history comes completely, not only its first 20 parts", async () => {
@@ -89,7 +100,8 @@ describe("requests", () => {
       const done = downloadClosedAccountData(PASS);
       await vi.advanceTimersByTimeAsync(3 * 61_000);
       await done;
-      expect(click).toHaveBeenCalledTimes(45);
+      expect(fetchMock).toHaveBeenCalledTimes(47);
+      expect(click).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();
     }
@@ -103,7 +115,10 @@ describe("requests", () => {
 
   it("deletes with the confirmation the server wants", async () => {
     fetchMock.mockResolvedValue(json({ success: true }));
-    await deleteClosedAccount(PASS);
+    expect(await deleteClosedAccount(PASS)).toBe(false);
+    fetchMock.mockResolvedValueOnce(json({ success: true, appleAccessRemovalRequired: true }));
+    expect(await deleteClosedAccount(PASS)).toBe(true);
+    fetchMock.mock.calls.pop();
     expect(calls()).toEqual(["DELETE /users/me"]);
     expect(fetchMock.mock.calls[0][1].body).toBe('{"confirm":"DELETE"}');
   });

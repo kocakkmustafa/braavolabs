@@ -2234,6 +2234,8 @@
     },
     "adultsOnly": "Braavolabs yalnızca 18 yaş ve üzeri kişiler içindir.",
     "closed": {
+      "apple": "Apple ile Giriş bağlantınız otomatik olarak kaldırılmadı. Braavolabs için Apple ile Giriş kullanımını durdurmak üzere Apple’ın yönergelerini izleyin. Braavolabs hesabınızın silinmesi tamamlandı. Mağaza abonelikleri ayrıca iptal edilmelidir.",
+      "appleLink": "Apple erişimini kaldırın",
       "title": "Hesap kapatıldı",
       "body": "Braavolabs yalnızca 18 yaş ve üzeri kişiler için olduğundan bu hesap kapatıldı. Verilerini indirebilir ve hesabını silebilirsin.",
       "signInFirst": "Verilerini indirmek ya da hesabını silmek için giriş yap.",

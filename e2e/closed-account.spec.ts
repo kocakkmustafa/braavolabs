@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { test, expect, type Page, type TestInfo } from "@playwright/test";
+import { test, expect, type Download, type Page, type TestInfo } from "@playwright/test";
 import { UI } from "./ports";
 
 /**
@@ -16,6 +16,7 @@ const EXPORT = {
   exportedAt: "2026-01-01T00:00:00Z", profile: { id: "user" }, tenant: { id: "tenant" },
   companyMemberships: [], approvalDecisions: [], ownedRuns: [], devices: [], activity: [],
   notificationPreferences: null, skillPublisher: null, subscription: { storeSubscriptions: [] },
+  exportLimits: { perList: 1000, truncatedLists: [] as string[], page: 1, nextCursor: null as string | null },
 };
 type Call = { method: string; path: string; bearer?: string; body: unknown };
 type Answer = { status: number; body: unknown };
@@ -110,6 +111,35 @@ for (const { locale, width } of [{ locale: "en", width: 1280 }, { locale: "de", 
     await expect(page.locator('input[type="password"]').first()).toBeVisible();
   });
 }
+
+test("a long export is one whole file, and deleting names what is left to do at Apple", async ({ page }, info) => {
+  const copy = auth("en").closed;
+  const activity = (from: number, count: number) => Array.from({ length: count }, (_, i) => ({ id: `row-${from + i}` }));
+  const parts = [activity(0, 1000), activity(1000, 1000), activity(2000, 500)].map((rows, i) => ({
+    ...EXPORT, activity: rows,
+    exportLimits: { perList: 1000, truncatedLists: i < 2 ? ["activity"] : [], page: i + 1, nextCursor: i < 2 ? `cursor-${i}` : null },
+  }));
+  let asked = 0;
+  await open(page, "/login", "en", (call) => call.path === "/auth/login" ? REFUSAL
+    : call.path.startsWith("/users/me/export") ? { status: 200, body: parts[asked++] }
+      : call.method === "DELETE" ? { status: 200, body: { success: true, appleAccessRemovalRequired: true } } : undefined);
+  await signIn(page);
+  const panel = page.getByTestId("closed-account");
+  const files: Download[] = [];
+  page.on("download", (file) => files.push(file));
+  await panel.getByRole("button", { name: copy.download }).click();
+  await expect(panel.getByRole("status")).toHaveText(copy.downloaded);
+  await expect.poll(() => files.length).toBe(1);
+  const saved = JSON.parse(readFileSync(await files[0].path(), "utf8"));
+  expect(new Set(saved.activity.map((row: { id: string }) => row.id)).size).toBe(2500);
+  expect(asked).toBe(3);
+
+  await panel.getByRole("button", { name: copy.delete, exact: true }).click();
+  await panel.getByRole("button", { name: copy.deleteYes }).click();
+  await expect(panel.getByRole("status")).toContainText(copy.apple);
+  await expect(panel.getByRole("link", { name: copy.appleLink })).toHaveAttribute("href", "https://support.apple.com/102571");
+  await shot(page, info, "deleted-apple");
+});
 
 test("an ended pass asks for a new sign-in, another failure can be tried again", async ({ page }) => {
   const copy = auth("en").closed;

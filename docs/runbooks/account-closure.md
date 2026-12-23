@@ -6,7 +6,7 @@ The routes exist only while `ACCOUNT_CLOSURE=true` (default off, same value on a
 
 ## Who decides
 
-A platform admin: an account with a verified e-mail address listed in `MARKETPLACE_ADMIN_EMAILS`. Nobody else can call the routes, not even the owner of the workspace. An admin cannot close an admin.
+A platform admin: an account with a verified e-mail address listed in `MARKETPLACE_ADMIN_EMAILS`. Nobody else can call the routes, not even the owner of the workspace. The list is set for the api in the host's `.env`; while it is empty, everybody is refused. The same list opens the marketplace administration, so name only people who may do both. An admin cannot close an admin.
 
 ## What is checked first
 
@@ -55,6 +55,7 @@ Do not switch `ACCOUNT_CLOSURE` off while closed accounts exist. They would be o
 
 ## Known limits
 
+- An outreach sequence whose next step fell due while the account was closed is paused and does not go on after an undo. The person starts a new one.
 - In a shared workspace, when every open account has been deleted later and only closed ones are left, the workspace stays until the closed person deletes the account or asks support to. Check `billing.stripe` then and end the subscription.
 - After a deletion nothing is kept, so nothing stops the same person from signing up again. If support learns of it, the same steps apply.
 - A question to several models at once that is already running finishes its one round.

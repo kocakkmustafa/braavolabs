@@ -140,6 +140,7 @@ const WORKER_FLAGS = [
 const COMPANIONS = {
   api: [
     "PAIRING_DATABASE_URL",
+    "MARKETPLACE_ADMIN_EMAILS", // without it ACCOUNT_CLOSURE refuses every administrator
     "RUN_MAX_TURNS",
     "RUN_MAX_AGENT_MESSAGES",
     "EXECUTOR_DISPATCH_KEY",

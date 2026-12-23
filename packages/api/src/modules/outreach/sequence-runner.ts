@@ -104,7 +104,11 @@ export async function processSequenceStep(job: Job<SequenceJobData>): Promise<vo
 
   // Nobody in the workspace has an open account any more: nothing goes out in its name.
   if (await closureOfWork(enrollment.sequence.company.tenantId)) {
-    logger.warn({ enrollmentId }, "Outreach step skipped — account closed");
+    await prisma.outreachEnrollment.updateMany({
+      where: { id: enrollmentId, status: "ACTIVE", sequence: { company: { tenantId: enrollment.sequence.company.tenantId } } },
+      data: { status: "PAUSED" },
+    });
+    logger.warn({ enrollmentId }, "Outreach sequence paused — account closed");
     return;
   }
 

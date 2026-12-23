@@ -11,7 +11,7 @@ import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenan
 
 bindEnvToTestDb();
 const redisUrl = process.env.TEST_REDIS_URL;
-const PASSWORD = "synthetic-Passw0rd!";
+const PASSWORD = randomUUID();
 
 type Person = { id: string; tenantId: string; email: string };
 type Session = { token: string; refreshToken: string };

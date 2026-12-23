@@ -2234,6 +2234,8 @@
     },
     "adultsOnly": "Braavolabs es solo para personas de 18 años o más.",
     "closed": {
+      "apple": "Tu conexión de «Iniciar sesión con Apple» no se ha eliminado automáticamente. Sigue las instrucciones de Apple para dejar de usar «Iniciar sesión con Apple» con Braavolabs. La eliminación de tu cuenta de Braavolabs ya se ha completado. Las suscripciones de la tienda deben cancelarse por separado.",
+      "appleLink": "Eliminar el acceso de Apple",
       "title": "Cuenta cerrada",
       "body": "Esta cuenta está cerrada porque Braavolabs es solo para personas de 18 años o más. Todavía puedes descargar tus datos y eliminar tu cuenta.",
       "signInFirst": "Inicia sesión para descargar tus datos o eliminar tu cuenta.",

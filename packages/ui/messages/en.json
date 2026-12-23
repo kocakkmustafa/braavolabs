@@ -2234,6 +2234,8 @@
     },
     "adultsOnly": "Braavolabs is only for people aged 18 and over.",
     "closed": {
+      "apple": "Your Sign in with Apple connection has not been removed automatically. Follow Apple’s instructions to stop using Sign in with Apple for Braavolabs. Your Braavolabs account deletion is already complete. Store subscriptions must be cancelled separately.",
+      "appleLink": "Remove Apple access",
       "title": "Account closed",
       "body": "This account is closed because Braavolabs is only for people aged 18 and over. You can still download your data and delete your account.",
       "signInFirst": "Sign in to download your data or delete your account.",
