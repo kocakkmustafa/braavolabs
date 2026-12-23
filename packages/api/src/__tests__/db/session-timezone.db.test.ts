@@ -160,18 +160,24 @@ for (const zone of zones) {
         expect(res.models.map((m) => Number(m.costThisMonthUsd))).toEqual([0.11]);
       });
 
-      it("agent performance starts its period and its tool count at the UTC month start", async () => {
+      it("agent performance, usage and finance start their period at the UTC month start", async () => {
         const { seed, userId } = await steps();
         vi.stubEnv("TZ", zone); // the server process in that zone too: the month is UTC, not the machine's
         vi.useFakeTimers({ toFake: ["Date"], now: NOW });
-        const layer = (dashboardRouter as any).stack.find((l: any) => l.route?.path === "/agent-performance" && l.route.methods.get);
-        const handler = layer.route.stack[layer.route.stack.length - 1].handle;
-        const body: any = await ctx.runWithTenant(seed.tenantId, () => new Promise((resolve, reject) => {
-          void handler({ auth: { tenantId: seed.tenantId, userId, role: "OWNER" }, query: {}, params: {} }, { json: resolve }, reject);
-        }));
-        expect(body.agents).toHaveLength(1);
+        const get = (path: string): Promise<any> => {
+          const layer = (dashboardRouter as any).stack.find((l: any) => l.route?.path === path && l.route.methods.get);
+          const handler = layer.route.stack[layer.route.stack.length - 1].handle;
+          return ctx.runWithTenant(seed.tenantId, () => new Promise((resolve, reject) => {
+            void handler({ auth: { tenantId: seed.tenantId, userId, role: "OWNER" }, query: {}, params: {} }, { json: resolve }, reject);
+          }));
+        };
+        const start = monthStart.toISOString();
+        const { agents } = await get("/agent-performance");
+        expect(agents).toHaveLength(1);
         // Steps 1, 2 and 3 are of this month (this page has no upper edge).
-        expect(body.agents[0]).toMatchObject({ totalRuns: 3, totalToolCalls: 3, period: { start: monthStart.toISOString() } });
+        expect(agents[0]).toMatchObject({ totalRuns: 3, totalToolCalls: 3, period: { start } });
+        expect((await get("/usage")).period.start).toBe(start);
+        expect((await get("/finance")).period.start).toBe(start);
       });
     });
   });
