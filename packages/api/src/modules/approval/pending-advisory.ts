@@ -234,7 +234,8 @@ export async function pendingBindingIn(tx: Tx, actor: { tenantId: string; userId
     ? await readBudget(tx, tenantId, card.run, card.amountUsd)
     : { state: "not_paid" as const, limitMicros: null, remainingMicros: null, estimateMicros: null, seedMicros: 0 };
   const refusedBy: Refusal[] = [];
-  if (policy === "deny") refusedBy.push("policy");
+  // A connector's card can only be spent as a single-use grant: with exact approval off the executor refuses the call.
+  if (policy === "deny" || (ask && !isExactActionApprovalEnabled())) refusedBy.push("policy");
   if (paid && (process.env.PROVIDER_SPEND_CAP === "true" || !isExactActionApprovalEnabled())) refusedBy.push("paid_calls_off");
   if (paid && agentState === "paid_off") refusedBy.push("agent_paid_off");
   if (budget.state === "call_cap") refusedBy.push("call_cap");
@@ -300,7 +301,7 @@ export async function runtimeRefusals(b: PendingBinding): Promise<Refusal[]> {
 }
 
 /** Checks of the replay that this read does not make. A connector's own limits (price, install cap, key) are checked when it is called. */
-export const UNCHECKED_AT_REPLAY = Object.freeze(["agent_tool_list"] as const);
+export const UNCHECKED_AT_REPLAY = Object.freeze(["agent_tool_list", "run_stops"] as const);
 export const UNCHECKED_CONNECTOR = Object.freeze([...UNCHECKED_AT_REPLAY, "connector_limits"] as const);
 
 // Revisions stay server-side (scoped-policy.ts: never in general approval responses); they are compared, not returned.

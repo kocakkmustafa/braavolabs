@@ -1,7 +1,7 @@
 // BRA-503 ONY-07. The #587 advisory only over a server-bound snapshot: gates
 // narrow the restriction, the reviewer never sees a refused call, any change
 // between reads discards the advice, and nothing returned is authority.
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const verdict = vi.hoisted(() => ({ fn: vi.fn() }));
 vi.mock("../ordered-verdict", () => ({ orderedVerdictIn: verdict.fn }));
 
@@ -72,7 +72,7 @@ describe("adviseOver", () => {
     expect(advice).toMatchObject({
       version: "pending-advisory.v1", authority: "none", approvalId: "ap1", restriction: "require-approval",
       agent: "limit_unset", budget: b.budget,
-      unchecked: ["agent_tool_list"], refusedBy: [], agentMonth: b.agentMonth,
+      unchecked: ["agent_tool_list", "run_stops"], refusedBy: [], agentMonth: b.agentMonth,
       advisory: { kind: "advisory", source: "local", flags: ["SPEND", "UNKNOWN_TRANSFER", "APPROVAL_REQUIRED"] },
     });
     // No field the decide route reads, nothing that looks like a grant.
@@ -80,7 +80,7 @@ describe("adviseOver", () => {
       "advisory", "agent", "agentMonth", "approvalId", "authority", "budget", "refusedBy", "restriction", "unchecked", "version",
     ]);
     const connector = await adviseOver(async () => binding({ toolName: "mcp_demo_read" }));
-    expect(connector?.unchecked).toEqual(["agent_tool_list", "connector_limits"]);
+    expect(connector?.unchecked).toEqual(["agent_tool_list", "run_stops", "connector_limits"]);
     // Revisions are compared server-side, never returned.
     expect(JSON.stringify(advice)).not.toMatch(/policyRevision|authorizationRevision|nonce|actionHash/);
   });
@@ -178,6 +178,17 @@ describe("pendingBindingIn, MCP ask card", () => {
   });
   const actor = { tenantId: "t1", userId: "u-viewer" };
   const call = (tx: ReturnType<typeof fakeTx>) => pendingBindingIn(tx as never, actor, "ap1");
+
+  // Such a card only exists with exact approval on (tool-executor.ts, cannotAsk).
+  beforeEach(() => { vi.stubEnv("EXACT_ACTION_APPROVAL", "true"); });
+  afterEach(() => { vi.unstubAllEnvs(); });
+
+  it("says that the call is refused once exact approval is off", async () => {
+    verdict.fn.mockResolvedValue({ authorizationRevision: "rev1", effect: "require-approval" });
+    expect((await call(fakeTx()))?.refusedBy).toEqual([]);
+    vi.stubEnv("EXACT_ACTION_APPROVAL", "false");
+    expect(await call(fakeTx())).toMatchObject({ refusedBy: ["policy"], snapshot: { facts: { restriction: "deny" } } });
+  });
 
   it("binds the ordered verdict for the pinned account, agent and installation", async () => {
     verdict.fn.mockResolvedValue({ authorizationRevision: "rev1", effect: "require-approval" });

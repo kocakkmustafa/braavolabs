@@ -71,7 +71,7 @@ describe.skipIf(!hasTestDb)("ONY-07 pending advisory binding", () => {
       expect(within).toMatchObject({
         authority: "none", approvalId: card.id, restriction: "require-approval", agent: "limit_unset",
         budget: { state: "within", limitMicros: "2000000", remainingMicros: "1500000", estimateMicros: "1000000" },
-        refusedBy: [], unchecked: ["agent_tool_list"], agentMonth: { state: "no_limit", limitMicros: null, usedMicros: "500000" },
+        refusedBy: [], unchecked: ["agent_tool_list", "run_stops"], agentMonth: { state: "no_limit", limitMicros: null, usedMicros: "500000" },
       });
       expect(within.advisory.flags).toEqual(["SPEND", "UNKNOWN_TRANSFER", "APPROVAL_REQUIRED"]);
 

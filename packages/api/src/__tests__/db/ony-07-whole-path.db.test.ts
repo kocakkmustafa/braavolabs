@@ -7,6 +7,7 @@
  *   P1  two parallel steps ask for the SAME paid call at the same moment: two cards, each names its own agent, the advice reads
  *       each agent's own month, and each approval pays for exactly one call
  *   P2  the same when the second step asks only after the first card already made the run wait
+ *   P4  with RUN_TASK_EFFECTS on, two approved twins still make one call: the second is refused, not paid
  *   P3  the advice says what would refuse the call now; it never decides, and it is closed for others and with the switch off
  */
 import { randomUUID } from "node:crypto";
@@ -207,7 +208,7 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("ONY-07 the whole path of the app
       expect(answer).toMatchObject({ status: 200, cache: "private, no-store" });
       expect(answer.body).toMatchObject({
         version: "pending-advisory.v1", authority: "none", approvalId: cards[role].id, restriction: "require-approval", refusedBy: [],
-        unchecked: ["agent_tool_list"], agent: "limit_set",
+        unchecked: ["agent_tool_list", "run_stops"], agent: "limit_set",
         budget: { state: "within", limitMicros: "5000000", estimateMicros: String(PRICE) },
         agentMonth: { state: "within", limitMicros: String(LIMITS[role] * 1_000_000), usedMicros: "0" },
       });
@@ -226,6 +227,24 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("ONY-07 the whole path of the app
     // each agent's month now holds what the run before paid for
     expect(Number((await advice(cards.beta.id)).body.agentMonth["usedMicros"])).toBeGreaterThanOrEqual(PRICE);
     await bothRunOnce(runId, cards);
+  }, LONG);
+
+  it("P4 with task effects on, both twins approved: one call, one payment, the other card is not spent", async () => {
+    vi.stubEnv("RUN_TASK_EFFECTS", "true");
+    try {
+      before = async () => undefined;
+      const runId = await start();
+      const cards = await twoCards(runId);
+      for (const role of ["alpha", "beta"] as const) expect((await advice(cards[role].id)).body).toMatchObject({ refusedBy: [] });
+      await decide(cards.alpha.id);
+      await decide(cards.beta.id);
+      await waitFor(async () => ["FAILED", "COMPLETED", "CANCELLED"].includes((await runOf(runId)).status), "the end of the run");
+      expect(provider).toHaveBeenCalledTimes(1);
+      expect((await cardsOf(runId)).filter(c => c.consumedAt)).toHaveLength(1);
+      expect(await db.activityLog.count({ where: { tenantId: seed.tenantId, resourceId: runId, action: "tool.spend" } })).toBe(1);
+    } finally {
+      vi.stubEnv("RUN_TASK_EFFECTS", "false");
+    }
   }, LONG);
 
   it("P3 a refusal is named before anyone decides; the read decides nothing and is closed to others", async () => {
