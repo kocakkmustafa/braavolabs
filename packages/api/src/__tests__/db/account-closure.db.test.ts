@@ -116,7 +116,7 @@ describe.skipIf(!hasTestDb || !redisUrl)("account closure over HTTP", () => {
 
     expect((await check(kid)).body)
       .toEqual({ alreadyClosed: false, otherMembers: 0, handoverRequired: false, billing: { stripe: false, store: false } });
-    expect(await close(kid)).toEqual({ status: 200, body: { closed: true, stoppedRuns: 1, unfinishedRuns: 0 } });
+    expect(await close(kid)).toEqual({ status: 200, body: { closed: true, stoppedRuns: 1, unfinishedRuns: 0, sessionsEnded: true } });
 
     expect(await runStatus(run)).toBe("CANCELLED");
     expect(await companyStatus(seed.companyId)).toBe("PAUSED");
@@ -153,7 +153,7 @@ describe.skipIf(!hasTestDb || !redisUrl)("account closure over HTTP", () => {
     expect((await call("GET", "/users/me", pass)).status).toBe(403);
     vi.stubEnv("ACCOUNT_CLOSURE", "true");
 
-    expect(await close(kid)).toEqual({ status: 200, body: { closed: false, stoppedRuns: 0, unfinishedRuns: 0 } });
+    expect(await close(kid)).toEqual({ status: 200, body: { closed: false, stoppedRuns: 0, unfinishedRuns: 0, sessionsEnded: true } });
     expect(await ledger(seed.tenantId)).toEqual(rows);
 
     const paged = await call("GET", "/users/me/export?paged=1", pass);
@@ -192,7 +192,7 @@ describe.skipIf(!hasTestDb || !redisUrl)("account closure over HTTP", () => {
     expect((await login(kid)).status).toBe(200);
     expect(await runStatus(kidRun)).toBe("RUNNING");
 
-    expect((await close(kid, { newOwnerEmail: colleague.email })).body).toEqual({ closed: true, stoppedRuns: 1, unfinishedRuns: 0 });
+    expect((await close(kid, { newOwnerEmail: colleague.email })).body).toEqual({ closed: true, stoppedRuns: 1, unfinishedRuns: 0, sessionsEnded: true });
     expect(await db.user.findMany({ where: { tenantId, role: "OWNER" }, select: { id: true } })).toEqual([{ id: colleague.id }]);
     expect(await db.companyMember.findMany({ where: { tenantId, role: "OWNER" }, select: { userId: true } })).toEqual([{ userId: colleague.id }]);
     expect(await runStatus(kidRun)).toBe("CANCELLED");
