@@ -1,4 +1,4 @@
-import { Router, type NextFunction, type Request, type Response } from "express";
+import express, { Router, type NextFunction, type Request, type Response } from "express";
 import { prisma, tenantTx } from "../../lib/db";
 import { authMiddleware } from "../../middleware/auth";
 import { rateLimit } from "../../middleware/rateLimit";
@@ -66,6 +66,20 @@ export function prismaSkillInstallDeps(): SkillInstallDeps {
           }
         : null;
     },
+  };
+}
+
+/**
+ * Body parser of POST /consume, mounted before the global one. The caller returns the signed revocation
+ * list: up to 5000 entries with reasons of 300 characters, about 6 MB at worst, more than the global 1 MB.
+ * Only a signed-in caller is read beyond that limit; with the switch off nothing is read here at all.
+ */
+export const CONSUME_BODY_LIMIT = "8mb";
+export function consumeBodyParser() {
+  const parse = express.json({ limit: CONSUME_BODY_LIMIT });
+  return (req: Request, res: Response, next: NextFunction) => {
+    if (!skillInstallEnabled() || req.method !== "POST") return next();
+    void authMiddleware(req, res, (err?: unknown) => (err ? next(err) : parse(req, res, next)));
   };
 }
 
