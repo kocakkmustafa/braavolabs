@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { budgetRefusal, goalBudgetRefusal } from "../goal-budget-check";
+import { REPORT_ACTION, REPORT_RESOURCE } from "../../../lib/usage-report-store";
+import { budgetRefusal, goalBudgetRefusal, prefixRange, reportAuditSql } from "../goal-budget-check";
 
 vi.mock("../../../lib/db", () => ({}));
 vi.mock("../../../config/env", () => ({ env: {} }));
@@ -51,6 +52,25 @@ it.each([{ budgetUsd: 1, spentUsd: 1, unpricedCalls: 0 }, { budgetUsd: 1, spentU
   "refuses a company line that does not hold: %j", async company => {
     expect(await budgetRefusal(down, auth, { ...good, company }, now)).toBe("budget-used");
   });
+
+describe("prefixRange", () => {
+  it.each([
+    [`${"a".repeat(32)}.`, `${"a".repeat(32)}/`], ["a%", "a&"], ["a_", "a`"], ["a\\", "a]"], ["é", "ê"], ["😀", "😁"],
+    ["a\u007f", "a\u0080"], ["a\ud7ff", "a\ue000"], ["a\uffff", "a\u{10000}"], ["a\u{10FFFF}", "b"], ["é\u{10FFFF}\u{10FFFF}", "ê"],
+  ])("ends %j before %j", (prefix, end) => {
+    expect(prefixRange(prefix)).toEqual({ from: prefix, end });
+    expect(Buffer.compare(Buffer.from(prefix), Buffer.from(end))).toBe(-1);
+  });
+  it.each(["", "\u{10FFFF}", "a\ud800", "\udc00a", "a\0"])("refuses %j, which has no range of storable text", prefix => {
+    expect(() => prefixRange(prefix)).toThrow();
+  });
+});
+
+it("reads the audit rows the report store writes: the literal action is the store's", () => {
+  const sql = reportAuditSql("t", "u", "p.");
+  expect(sql.sql).toContain(`action = '${REPORT_ACTION.record}'`);
+  expect(sql.values).toEqual(["t", "u", REPORT_RESOURCE, `${REPORT_RESOURCE}:p.`, `${REPORT_RESOURCE}:p/`]);
+});
 
 describe("goalBudgetRefusal (EK2-02 e)", () => {
   const conflict = Object.assign(new Error("could not serialize access"), { code: "P2034" });

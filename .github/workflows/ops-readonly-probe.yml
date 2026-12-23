@@ -303,10 +303,10 @@ name: Ops Read-Only Server Probe
 #                 the backup container; #324 (df1e6392) added the health check: none is expected only until that release is
 #                 deployed, afterwards healthy or starting; unknown = no single container, inspect failed or any other word).
 #                 All other lines are unchanged. (BRA-355)
-#   deploy-look   The look before a live update. READ-ONLY. Eleven fixed rows, each ONLY "<row>=go-on" or "<row>=stop". No number,
+#   deploy-look   The look before a live update. READ-ONLY. Twelve fixed rows, each ONLY "<row>=go-on" or "<row>=stop". No number,
 #                 range, size, version, name or error text is printed: every limit is compared on the server, only the fixed word
 #                 leaves it, and the runner checks the whole answer again before it prints. A failed, empty, slow or unexpected
-#                 answer is stop; an answer that is not exactly the eleven rows (broken connection, a line too many or too few, any
+#                 answer is stop; an answer that is not exactly the twelve rows (broken connection, a line too many or too few, any
 #                 other text) turns ALL rows into stop. stderr is discarded on both sides, nothing goes to the job summary, one
 #                 stop makes the job red. go-on means:
 #                   access              every company has an OWNER member and every person of an account is a member of all its
@@ -318,13 +318,27 @@ name: Ops Read-Only Server Probe
 #                   transactions        no other transaction of this database is open longer than 3 s and none is prepared (a moment,
 #                                       not a promise: one can still begin after the look)
 #                   indexes             no invalid index
-#                   pairing_role        the role aicos_pairing does not exist
+#                   pairing_role        the role aicos_pairing does not exist and PAIRING_DATABASE_URL is empty in the host .env file and
+#                                       in the running api container (the API does not start with the one but without the other)
 #                   default_privileges  new tables and sequences of aicos in schema public reach aicos_app
 #                   agents_tools        no recorded connector tool call (mcp_ name) of an agent whose tool list does not name the tool
-#                   switches            none of the 67 API and nine NEXT_PUBLIC_UX_ switches the update passes on for the first time,
-#                                       nor CSP_NONCE_MODE nor SEPARATE_WORKER, is on: every mention in the host .env file and in the environment of the running api and ui
-#                                       containers is empty, false or 0; any other text is stop
+#                   switches            none of the switches that compose or the deploy script reads now and the last live release did
+#                                       not is on: every mention in the host .env file and in the environment of the running api and
+#                                       ui containers is empty, false or, where the API accepts it, 0; any other text is stop, and so
+#                                       is any quoted value in the .env file that does not end on its own line; the list of administrators
+#                                       (MARKETPLACE_ADMIN_EMAILS) and the folder of goal reviews (GOAL_REVIEW_DIR) must be empty.
+#                                       Not looked at: what the build puts into the ui image (NEXT_PUBLIC_AUTH_COOKIE_MODE,
+#                                       NEXT_PUBLIC_UX_PILOT)
 #                   postgres_version    PostgreSQL 16 or 18
+#                   api_override        the deploy script of this checkout accepts the compose files the running api and ui containers
+#                                       were started with, every further file of the API included (its place, owner, rights and form),
+#                                       and with such a further file they render. It is the deploy's own check, run by the deploy script itself through its
+#                                       read-only entry --look-api-override. A stop adds rows api_override_check, each with one word of a
+#                                       fixed list: every check that stops it (never a path or a value). Start the look from
+#                                       the commit that will be deployed: the check of another commit may answer differently. It is
+#                                       also stop when the record of the last good release, its images, the journal, the labels of
+#                                       postgres or redis, or the worker setting are not as the deploy needs them. Not looked at: the
+#                                       new release's own files, images and migrations, the deploy lock, a separate worker container
 # No write, restart or deploy command exists in this file. Secret values are
 # never printed (set +x; the key only lives in a 0600 temp file that is removed).
 on:
@@ -361,8 +375,8 @@ jobs:
     if: github.ref == 'refs/heads/main'
     environment: production
     steps:
-      - name: Checkout (rls-readout only, for migration checksums)
-        if: inputs.mode == 'rls-readout'
+      - name: Checkout (rls-readout for migration checksums, deploy-look for the deploy script)
+        if: inputs.mode == 'rls-readout' || inputs.mode == 'deploy-look'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -1504,14 +1518,17 @@ jobs:
             # reach the public log, so stderr (ssh, bash, tools) is discarded for the rest of this mode.
             exec 2>/dev/null
             look_rc=0
-            timeout -k 10 300 ssh "${ssh_args[@]}" -- "$DEPLOY_USER@$DEPLOY_HOST" 'bash -s' <<'REMOTE_LOOK' > "$raw_out" || look_rc=$?
+            # The deploy script of this checkout travels base64-encoded in front of the look, for the row api_override only.
+            {
+              printf "deploy_b64='%s'\n" "$(base64 < scripts/deploy-platform.sh | tr -d '\n')"
+              cat <<'REMOTE_LOOK'
           set +x; set -u; set -o pipefail
           exec 2>/dev/null
           export LC_ALL=C
           access=stop; size=stop; table_rows=stop; disk_and_dump=stop; transactions=stop; indexes=stop
-          pairing_role=stop; default_privileges=stop; agents_tools=stop; switches=stop; postgres_version=stop
+          role_absent=no; pairing_role=stop; default_privileges=stop; agents_tools=stop; switches=stop; postgres_version=stop; api_override=stop
           app_root=/opt/braavolabs
-          running="$(sudo -n docker ps --format '{{.Names}}' </dev/null)" || running=""
+          running="$(sudo -n timeout -k 5 20 docker ps --format '{{.Names}}' </dev/null)" || running=""
           # Prints the name of the one running container of a role; none or several is a failure.
           pick() {
             local found
@@ -1566,7 +1583,7 @@ jobs:
           select case when not exists (select 1 from pg_index where not indisvalid) then 'go-on' else 'stop' end;
           commit;
           SQL
-          look_db <<'SQL' && pairing_role=go-on
+          look_db <<'SQL' && role_absent=yes
           begin read only;
           select case when not exists (select 1 from pg_roles where rolname = 'aicos_pairing') then 'go-on' else 'stop' end;
           commit;
@@ -1616,7 +1633,8 @@ jobs:
             done
           }
           look_disk && disk_and_dump=go-on
-          # The 67 API switches and nine screen switches the update passes on for the first time (a test ties the list to compose).
+          # The API and screen switches that compose passes on now and the last live release did not. A test compares this list with
+          # compose and with the deploy script in both directions: a new switch is added here, and the count in the look_env call below grows with it.
           names="AGENT_QUESTION_LIMIT AGENT_QUOTA_ENABLED APPROVAL_EXPIRY_NOTIFICATIONS APPROVAL_FRAMES AUTH_COOKIE_MODE BUDGET_ALERT_DELIVERY"
           names="$names CODING_COMPLETION_RECEIPTS COMPUTER_ASSIGNMENTS COMPUTER_STALL_EVENTS DEPLOY_HEALTH_CORRELATION DESKTOP_NOTIFICATION_ACTIVITY"
           names="$names EGRESS_RULES_ENFORCE EXACT_ACTION_APPROVAL EXECUTION_GRANTS EXECUTOR_CONTRACT EXTERNAL_AUTOMATION_HEALTH EXTERNAL_RETRY_STOP"
@@ -1630,54 +1648,101 @@ jobs:
           names="$names TEAM_APPROVAL_DEFAULTS TELEGRAM_CHANNEL TELEMETRY_OPT_IN TENANT_REPOS_ENABLED TRIGGER_ORIGIN_GATE WATCH_DECISIONS WORK_SESSIONS"
           names="$names NEXT_PUBLIC_UX_INTENT NEXT_PUBLIC_UX_JOBS NEXT_PUBLIC_UX_WORKSPACE NEXT_PUBLIC_UX_APPROVALS NEXT_PUBLIC_UX_MODELS"
           names="$names NEXT_PUBLIC_UX_COMPANY NEXT_PUBLIC_UX_AGENTS NEXT_PUBLIC_UX_CODE NEXT_PUBLIC_UX_INBOX"
-          # Two more that the update reads for the first time: the web security policy mode and the separate worker of the deploy script.
-          names="$names CSP_NONCE_MODE SEPARATE_WORKER"
-          # Every line that mentions a switch, wherever in the line, must be a plain "off" assignment of that switch. Any other
-          # shape (on, indirect, YAML form, another spelling) is refused, never interpreted; so is an empty input. Whole-line
-          # comments of the .env file are skipped. Nothing of the input is printed.
+          # The web security policy mode, the separate worker of the deploy script, the table of connector spending, the closing of
+          # accounts, the list of administrators (filled, it opens the administration to everybody named in it), and the folder of
+          # goal reviews (set, goal reviews are accepted).
+          names="$names CSP_NONCE_MODE SEPARATE_WORKER CONNECTOR_SPEND_TABLE ACCOUNT_CLOSURE MARKETPLACE_ADMIN_EMAILS GOAL_REVIEW_DIR BENCH_TENANT_EVAL AGENT_MODEL_AUTHORITY"
+          # Actions on a person's computer, and the advice about a waiting approval.
+          names="$names COMPUTER_ACTIONS PENDING_ADVISORY_READ"
+          # Of these, 0 is not "off": the API refuses it at its start, or (SEPARATE_WORKER) the deploy script does.
+          no_zero="PAIRING_PASSWORD_SESSIONS PAIRED_APPROVAL_OUTBOX RUN_BUDGET_SOURCE EGRESS_RULES_ENFORCE BUDGET_ALERT_DELIVERY CONNECTOR_SPEND_TABLE ACCOUNT_CLOSURE AGENT_MODEL_AUTHORITY COMPUTER_ACTIONS SEPARATE_WORKER"
+          # all_off file|box COUNT NAMES: every line that mentions one of the COUNT names, wherever in the line, must be a plain
+          # "off" assignment of that name; for the three names in the third split only empty is off. Any other shape (on, indirect, YAML form,
+          # another spelling) is refused, never interpreted; so is an empty input. Whole-line comments of the .env file are skipped,
+          # which is safe only because a quoted value that does not end on its own line, or has text behind it, is refused too,
+          # whatever its name: the lines after it would be read wrongly here. Nothing of the input is printed.
           all_off() {
-            awk -v kind="$1" -v list="$names" '
-              BEGIN { n = split(list, item, " "); for (i = 1; i <= n; i++) known[item[i]] = 1; bom = sprintf("%c%c%c", 239, 187, 191) }
+            awk -v kind="$1" -v want="$2" -v list="$3" -v strict="$no_zero" '
+              BEGIN {
+                n = split(list, item, " "); for (i = 1; i <= n; i++) known[item[i]] = " false 0 "
+                m = split(strict, item, " "); for (i = 1; i <= m; i++) if (item[i] in known) known[item[i]] = " false "
+                m = split("PAIRING_DATABASE_URL MARKETPLACE_ADMIN_EMAILS GOAL_REVIEW_DIR", item, " "); for (i = 1; i <= m; i++) if (item[i] in known) known[item[i]] = ""
+                bom = sprintf("%c%c%c", 239, 187, 191)
+              }
               {
                 line = $0
                 if (kind == "file") {
                   if (NR == 1 && substr(line, 1, 3) == bom) line = substr(line, 4)
                   sub(/\r$/, "", line)
                   if (line ~ /^[ \t]*#/) next
+                  value = line
+                  # Two backslashes before the quote: readers of .env files disagree whether it ends the value, so refused.
+                  if (sub(/^[^=:]*[=:][^!-~]*/, "", value) && value ~ /^["\047]/ && (index(value, "\\\\" substr(value, 1, 1)) ||
+                      (value !~ /^"([^"\\]|\\.)*"[ \t]*(#.*)?$/ && value !~ /^\047([^\047\\]|\\.)*\047[ \t]*(#.*)?$/))) bad = 1
                 }
                 words = line
                 gsub(/[^A-Za-z0-9_]+/, " ", words)
                 m = split(words, word, " ")
                 for (i = 1; i <= m; i++) {
                   if (!(word[i] in known)) continue
-                  if (kind == "file") ok = (line ~ ("^[ \t]*(export[ \t]+)?" word[i] "[ \t]*=[ \t]*(false|0|\"\"|\"false\"|\"0\"|\047\047|\047false\047|\0470\047)?[ \t]*$"))
-                  else ok = (line == "\"" word[i] "=\"" || line == "\"" word[i] "=false\"" || line == "\"" word[i] "=0\"")
-                  if (!ok) bad = 1
+                  rest = line
+                  if (kind == "file") {
+                    if (!sub("^[ \t]*(export[ \t]+)?" word[i] "[ \t]*=[ \t]*", "", rest)) bad = 1
+                    sub(/[ \t]+$/, "", rest)
+                    if (rest ~ /^"[^"]*"$/ || rest ~ /^\047[^\047]*\047$/) rest = substr(rest, 2, length(rest) - 2)
+                  } else if (!sub("^\"" word[i] "=", "", rest) || !sub(/"$/, "", rest)) bad = 1
+                  if (rest != "" && (rest ~ /[^a-z0-9]/ || !index(known[word[i]], " " rest " "))) bad = 1
                 }
               }
-              END { exit ((NR == 0 || n != 78 || bad) ? 1 : 0) }'
+              END { exit ((NR == 0 || n != want || bad) ? 1 : 0) }'
           }
-          look_switches() {
-            local role box
-            sudo -n timeout -k 5 20 cat "$app_root/app/.env" </dev/null | all_off file || return 1
-            for role in api ui; do
+          # look_env COUNT NAMES ROLE...: the names are off in the host .env file and in the running container of each role.
+          look_env() {
+            local want="$1" list="$2" role box
+            shift 2
+            sudo -n timeout -k 5 20 cat "$app_root/app/.env" </dev/null | all_off file "$want" "$list" || return 1
+            for role in "$@"; do
               box="$(pick "$role")" || return 1
-              sudo -n timeout -k 5 20 docker inspect -f '{{range .Config.Env}}{{json .}}{{"\n"}}{{end}}' "$box" </dev/null | all_off box || return 1
+              sudo -n timeout -k 5 20 docker inspect -f '{{range .Config.Env}}{{json .}}{{"\n"}}{{end}}' "$box" </dev/null | all_off box "$want" "$list" || return 1
             done
           }
-          look_switches && switches=go-on
+          look_env 86 "$names" api ui && switches=go-on
+          # The API does not start with a pairing connection whose role does not exist; with the role, the first half is stop.
+          test "$role_absent" = yes && look_env 1 PAIRING_DATABASE_URL api && pairing_role=go-on
+          # The deploy's own check of the running compose files, with every further file of the API: the function of the deploy script
+          # itself, started by its read-only entry --look-api-override. Nothing is stored on the server; the answer must be the one word.
+          look_override() {
+            local answer word
+            test -n "$deploy_b64" || return 1
+            answer="$(printf '%s' "$deploy_b64" | base64 -d | sudo -n timeout -k 5 90 bash -s -- --look-api-override "$app_root")" || return 1
+            test "$answer" != go-on || return 0
+            [[ "$answer" =~ ^stop(\ [a-z]+(-[a-z]+)*)+$ ]] || return 1
+            for word in ${answer#stop }; do api_override_check="$api_override_check api_override_check=$word"; done
+            return 1
+          }
+          api_override_check=""
+          look_override && api_override=go-on
           printf '%s\n' "access=$access" "size=$size" "table_rows=$table_rows" "disk_and_dump=$disk_and_dump" "transactions=$transactions" "indexes=$indexes" \
-            "pairing_role=$pairing_role" "default_privileges=$default_privileges" "agents_tools=$agents_tools" "switches=$switches" "postgres_version=$postgres_version"
+            "pairing_role=$pairing_role" "default_privileges=$default_privileges" "agents_tools=$agents_tools" "switches=$switches" "postgres_version=$postgres_version" "api_override=$api_override" \
+            $api_override_check
           REMOTE_LOOK
+            } | timeout -k 10 300 ssh "${ssh_args[@]}" -- "$DEPLOY_USER@$DEPLOY_HOST" 'bash -s' > "$raw_out" || look_rc=$?
             # The runner prints only text it wrote itself: a row is go-on only if that exact line came, and the whole answer must
-            # be byte for byte the eleven rows in this order. Anything else, or an ssh that did not end well in time: all stop.
-            labels="access size table_rows disk_and_dump transactions indexes pairing_role default_privileges agents_tools switches postgres_version"
+            # be byte for byte the twelve rows in this order (and behind a stopped api_override its words). Anything else, or an ssh that did not end well in time: all stop.
+            labels="access size table_rows disk_and_dump transactions indexes pairing_role default_privileges agents_tools switches postgres_version api_override"
             : > "$probe_out"
             probe_rc=0
             for label in $labels; do
               if grep -F -x -q -- "$label=go-on" "$raw_out"; then printf '%s=go-on\n' "$label" >> "$probe_out"
               else printf '%s=stop\n' "$label" >> "$probe_out"; probe_rc=1; fi
             done
+            # Only behind a stop of api_override: the checks that stop it, in rows of their own, each one word of this list, once.
+            checks=" app-root env-file worker-mode previous-good live-images identity ui-mismatch label realpath count place path duplicate file owner parent shape shape-cr shape-json shape-json-frame shape-json-list shape-json-pair shape-json-tail shape-json-line shape-indent shape-top shape-service shape-section shape-key shape-value shape-line shape-empty database-url dollar render journal previous-images unknown "
+            if grep -F -x -q -- "api_override=stop" "$raw_out"; then
+              for check in $(sed -nE 's/^api_override_check=([a-z-]+)$/\1/p' "$raw_out"); do
+                case "$checks" in *" $check "*) checks="${checks/ $check / }"; printf 'api_override_check=%s\n' "$check" >> "$probe_out" ;; esac
+              done
+            fi
             if test "$look_rc" -ne 0 || ! cmp -s "$probe_out" "$raw_out"; then
               : > "$probe_out"
               for label in $labels; do printf '%s=stop\n' "$label" >> "$probe_out"; done

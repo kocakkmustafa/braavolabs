@@ -17,6 +17,10 @@ const click = z
     computerSessionId: id,
     bundleId: z.string().regex(/^[A-Za-z0-9_.-]{1,255}$/),
     windowId: integer.max(0xffffffff),
+    // Read together with the picture. Optional only for reviews older than it: click-request.ts always sends it.
+    windowTitle: z.string().max(500).refine((title) => !/\p{Surrogate}/u.test(title)).optional(),
+    // BIL-07: the app is not brought to the front. Absent = it is.
+    background: z.literal(true).optional(),
     revision: integer,
     assignment: z.strictObject({
       computerId: z.string().uuid(), connectionId: z.string().uuid(), sessionId: z.string().uuid(),

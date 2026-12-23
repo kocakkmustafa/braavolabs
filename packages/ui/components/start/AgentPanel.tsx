@@ -4,7 +4,7 @@
  * kaydeder. Enter ya da çubuk ajanı kaydetmez: kayıt yalnız taslağın altındaki "Oluştur" düğmesiyle olur.
  */
 import Link from "next/link";
-import { descriptionProblem, mayBeSaved, type ComposerState } from "../../lib/ux-agents/agents";
+import { canSendAgain, descriptionProblem, mayBeSaved, type ComposerState } from "../../lib/ux-agents/agents";
 import DraftPreview from "../agents/DraftPreview";
 import type { T } from "../plan/PlanParts";
 import { btn, btnPrimary, glass, glassError, muted } from "./styles";
@@ -17,19 +17,19 @@ export function AgentPanel({ state, t, agentsHref, onDraft, onCreate, onCancel }
   if (state.phase === "error") {
     const confirming = state.stage === "confirm";
     const unsure = confirming && mayBeSaved(state.kind);
+    const newDraft = confirming && !canSendAgain(state.kind); // this draft can only be refused again
     return (
       <div style={{ display: "grid", gap: 8 }}>
         <div role="alert" style={{ ...glassError, display: "grid", gap: 8 }}>
-          <span>{t(`app.agents.error.${state.kind}`)}</span>
-          {unsure && <span style={muted} data-testid="intent-agent-maybe-saved">{t("app.intent.agent.maybeSaved")}</span>}
+          {unsure ? <span data-testid="intent-agent-maybe-saved">{t("app.intent.agent.maybeSaved")}</span> : <span>{t(`app.agents.error.${state.kind}`)}</span>}
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
             {unsure
               ? <Link href={agentsHref} style={{ ...btn, textDecoration: "none" }} data-testid="intent-agent-check">{t("app.agents.listTitle")}</Link>
-              : <button type="button" style={btn} onClick={confirming ? onCreate : onDraft}>{t("app.plan.retry")}</button>}
+              : <button type="button" style={btn} onClick={confirming && !newDraft ? onCreate : onDraft}>{t(newDraft ? "app.agents.draftButton" : "app.plan.retry")}</button>}
             <button type="button" style={btn} onClick={onCancel}>{t("app.plan.cancel")}</button>
           </div>
         </div>
-        {state.result && <DraftPreview result={state.result} />}
+        {state.result && <DraftPreview result={state.result} unsure={unsure} />}
       </div>
     );
   }

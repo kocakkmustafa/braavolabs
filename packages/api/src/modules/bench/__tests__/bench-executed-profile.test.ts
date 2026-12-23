@@ -44,6 +44,7 @@ vi.mock("../../../services/reasoning-effort", async (orig) => {
 });
 
 import { runBenchSuite, BenchCostCapError } from "../bench.service";
+import { rubricHash } from "../bench-rubric";
 
 const SUITE = {
   id: "suite-1",
@@ -183,6 +184,7 @@ describe("evaluation cost cap", () => {
 describe("history comparison in the run result", () => {
   const prior = (id: string, score: number, judgeModel = "judge-local", role?: string) => ({
     id, provider: "OLLAMA", model: "qwen2.5:7b", scoreNormalised: score, costUsd: "0.0000", durationMs: 10,
+    rubricHash: rubricHash(SUITE.tasks, SUITE.maxScorePerTask) as string | null,
     ranAt: new Date("2026-12-19T10:00:00Z"),
     scoresByTask: SUITE.tasks.map((t) => ({
       taskId: t.id, score: 5, provider: "OLLAMA", model: "qwen2.5:7b", judgeProvider: "LMSTUDIO", judgeModel,
@@ -195,6 +197,8 @@ describe("history comparison in the run result", () => {
       { ...prior("run-new", 0.7), ranAt: new Date() },
       prior("other-judge", 0.9, "judge-2"),
       prior("other-role", 0.9, "judge-local", "writer"),
+      { ...prior("other-rubric", 0.9), rubricHash: "0".repeat(64) },
+      { ...prior("unknown-rubric", 0.9), rubricHash: null },
       prior("run-old", 0.5),
     ]);
     const out = await runBenchSuite(LOCAL);

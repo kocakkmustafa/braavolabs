@@ -38,7 +38,7 @@ statement must require the exact contract, so one can never pass as another.
 - Nothing changed after the approval, and the playbook was captured after it.
 - Chat that reaches no agent (a message to a finished run, an edit of a message) counts neither as work nor as a change.
 - The receipt says COMPLETED (needs `JOB_STATE_DUAL_WRITE`), the evidence pack is whole, tests passed when there were any,
-  and at least one tool was used.
+  and at least one tool was used. A run with more than 200 different tools is refused with `too_large`, never judged by a part.
 
 ## Said, not refused
 
@@ -59,4 +59,5 @@ statement must require the exact contract, so one can never pass as another.
 
 Tests: `__tests__/playbook-provenance.test.ts` (rules; `run-provenance.vector.json` is the same file as in the CLI's tests),
 `src/__tests__/db/playbook-provenance.db.test.ts` (routes, tenants), `src/__tests__/db/reviewed-run-to-skill.db.test.ts` (the whole path
-with the real runner and both switches on).
+with the real runner and both switches on), `src/__tests__/db/run-tool-names.db.test.ts` (many calls: grouped and
+limited by the database).

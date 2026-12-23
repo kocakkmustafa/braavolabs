@@ -9,7 +9,10 @@ vi.mock("../../../lib/logger", () => ({logger: {info: vi.fn(), debug: vi.fn(), w
 vi.mock("../registry", () => ({getTool: (name: string) => name === "synthetic_tool" ? {
   name, description: "Synthetic tool", inputSchema: {type: "object"}, handler: m.handler,
   meta: {requiresApproval: m.requiresApproval},
-} : undefined}));
+} : name === "list_webhook_targets" ? {
+  name, description: "Targets", inputSchema: {type: "object"}, handler: m.handler, meta: {requiresApproval: false, injectTenantId: true},
+} : undefined, requiresApprovalForAutonomy: () => false}));
+vi.mock("../../company/team-defaults", () => ({effectiveAutonomy: async () => "BALANCED"}));
 import { runLocalAgentLoop } from "../claude-local";
 beforeEach(() => {
   vi.clearAllMocks(); m.reply = "Plain reply"; m.usage = {input_tokens: 1, output_tokens: 1}; m.requiresApproval = false; m.handler.mockResolvedValue({ok: true});
@@ -24,6 +27,15 @@ beforeEach(() => {
 });
 const block = (input: unknown) => "```tool_call\n" + JSON.stringify({tool: "synthetic_tool", input}) + "\n```";
 const run = (toolNames: string[] = []) => runLocalAgentLoop({systemPrompt: "Synthetic system", userMessage: "Synthetic question", toolNames, maxTurns: 1});
+it.each([
+  ["a governed run", {approval: {tenantId: "t1", companyId: "co-1", autonomy: "BALANCED" as const}}, "co-1"],
+  ["an ungoverned call with a company", {companyId: "co-2"}, "co-2"],
+  ["no company", {}, null],
+])("AJS-12: the webhook target list runs for the acting company: %s", async (_name, scope, companyId) => {
+  m.reply = "```tool_call\n" + JSON.stringify({tool: "list_webhook_targets", input: {}}) + "\n```";
+  await runLocalAgentLoop({systemPrompt: "s", userMessage: "u", toolNames: ["list_webhook_targets"], maxTurns: 1, tenantId: "t1", ...scope});
+  expect(m.handler).toHaveBeenCalledWith({tenantId: "t1", companyId});
+});
 describe("local platform tool dispatch boundary", () => {
   it.each([{input: {}}, {input: []}, {input: {companyId: "synthetic-company"}}])("rejects a fenced call with $input when no tools were requested", async ({input}) => {
     m.reply = block(input);

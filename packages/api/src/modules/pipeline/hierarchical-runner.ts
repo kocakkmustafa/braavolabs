@@ -16,6 +16,7 @@
 import { agentEffort } from "../../services/reasoning-effort";
 import { Prisma, type Pipeline } from "@prisma/client";
 import { prisma } from "../../lib/db";
+import { fenceForeignData, fenceManagerTask, isEmptyInput, startedByMember, type RunOrigin } from "./foreign-data";
 import { logger } from "../../lib/logger";
 import { writeLifecycle } from "../run/write-lifecycle";
 import { beatRun } from "../run/heartbeat";
@@ -44,7 +45,8 @@ import { delegationKey, loadDelegationResumePlan, startingCost, takeInterrupted,
 import { AsyncLocalStorage } from "node:async_hooks";
 import { ownRunStep } from "../run/own-run-step";
 import { createResumeGuard, ResumeClaimError } from "../agent/resume-claim";
-import { scopeStopEnabled } from "../governance/scope-stop";
+import { createScopeStopGuard, ScopeStopError, type ScopeStopGuard } from "./scope-stop-guard";
+import { stopGateEnabled } from "../governance/scope-stop";
 import { closeManagerDispatch, type ManagerOutcome } from "./manager-close";
 import { PARK_WAIT } from "./approval-resume";
 import { env } from "../../config/env";
@@ -81,56 +83,14 @@ interface DelegationContext {
   /** BRA-P0-04j: önceki denemenin COMPLETED delegasyonları (retry'da atlanır); ilk koşuda boş. */
   resume: DelegationResumePlan;
   continuedManager: boolean;
+  /** AJS-12: the run input came from outside, so what the manager writes may carry it. */
+  foreignText: boolean;
   /** Runs before every model turn and tool call of the manager and its workers. */
   assertManager?: () => Promise<void>;
   scopeStop?: ScopeStopGuard;
 }
 
 const DELEGATION_CTX = new AsyncLocalStorage<DelegationContext>();
-
-/** Not lost ownership: this runner still closes the run. As a ResumeClaimError it bypasses provider retry and failover. */
-class ScopeStopError extends ResumeClaimError {
-  constructor(reason: string) {
-    super(false);
-    this.message = reason;
-  }
-}
-
-/**
- * ONY-05 b: the global Stop / agent lock for a hierarchical run, checked where the loops already prove ownership (before
- * every model turn and every tool call, manager and workers). The first refusal is final for this delivery and is
- * reported once, whatever number of parallel calls meet it. A run that is no longer RUNNING (cancelled by the fan-out)
- * is left to the turn-boundary check, which parks it.
- */
-function createScopeStopGuard(runId: string, tenantId: string, stop: DelegationContext["budgetStop"]) {
-  let refused: string | null = null;
-  let reported: Promise<void> | undefined;
-  // The loop turns a refusal inside a delegation into an ordinary tool error. The run-level stop reason keeps a manager
-  // that answers anyway (or was on its last turn) from closing the run, or saving its answer, as a success.
-  const refuse = (reason: string, report: () => Promise<void>) => {
-    refused ??= reason;
-    reported ??= report().catch((err) => logger.error({ runId, err }, "scope stop refusal could not be recorded"));
-    if (stop.reason === null) Object.assign(stop, { reason, cause: "scope_stop" });
-  };
-  return {
-    refused: () => refused !== null,
-    /** The delegation's governance check met the latch first and already reported it. */
-    adopt: (reason: string) => refuse(reason, async () => {}),
-    async check(): Promise<void> {
-      if (refused === null) {
-        const { scopeStopRefusal } = await import("../governance/engine");
-        const refusal = await scopeStopRefusal(runId, tenantId);
-        if (!refusal || !["RUNNING", "UNKNOWN"].includes(refusal.runStatus)) {
-          return;
-        }
-        refuse(refusal.reason, () => refusal.report());
-      }
-      await reported;
-      throw new ScopeStopError(refused!);
-    },
-  };
-}
-type ScopeStopGuard = ReturnType<typeof createScopeStopGuard>;
 
 /** AJS-09 b: the milestone gate again before a delegation (plan edited, or the flag turned on, while the manager runs). */
 async function milestoneRefusalNow(runId: string, tenantId: string): Promise<string | null> {
@@ -430,7 +390,8 @@ function ensureDelegateToolRegistered(): void {
           : undefined;
         workerResult = await runAgentLoop({
           systemPrompt: worker.systemPrompt,
-          userMessage: args.task,
+          // AJS-12: only the message is fenced; the row and the reuse key keep args.task.
+          userMessage: ctx.foreignText ? fenceManagerTask(args.task) : args.task,
           ...(resumeMessages ? { resumeMessages: resumeMessages as never } : {}),
           toolNames: requireToolNames(storedToolNames(worker.tools)),
           model: worker.model ?? undefined,
@@ -596,6 +557,8 @@ export async function processHierarchicalRun(opts: {
   tenantId: string;
   pipeline: Pipeline;
   input: unknown;
+  /** AJS-12: the stored origin of the run; without it the input counts as foreign. */
+  origin?: RunOrigin;
   jobId?: string;
   attempt?: number;
   deferBusy?: () => Promise<never>;
@@ -684,7 +647,13 @@ export async function processHierarchicalRun(opts: {
     !!(await prisma.runStep.findFirst({ where: managerKey, select: { id: true } })),
   ) : undefined;
   const budgetStop: DelegationContext["budgetStop"] = { reason: null };
-  const scopeStop = scopeStopEnabled() ? createScopeStopGuard(runId, tenantId, budgetStop) : undefined;
+  const runStop: DelegationContext["runStop"] = { status: null };
+  // The loop turns a refusal inside a delegation into an ordinary tool error. The run-level stop reason keeps a manager
+  // that answers anyway (or was on its last turn) from closing the run, or saving its answer, as a success.
+  const scopeStop = stopGateEnabled() ? createScopeStopGuard(runId, tenantId, {
+    onRefuse: (reason) => { if (budgetStop.reason === null) Object.assign(budgetStop, { reason, cause: "scope_stop" }); },
+    onCancelled: () => { runStop.status ??= "CANCELLED"; },
+  }) : undefined;
   const guardTurn = scopeStop ? async () => {
     await assertManager?.();
     await scopeStop.check();
@@ -711,11 +680,12 @@ export async function processHierarchicalRun(opts: {
     totalCost: { value: startingCost(resume) },
     countedWorkerErrors: new WeakSet(),
     budgetStop,
-    runStop: { status: null },
+    runStop,
     companyId: pipeline.companyId,
     managerStepId,
     managerStartedAt: claimedAt,
     continuedManager: !!continued,
+    foreignText: !startedByMember(opts.origin) && !isEmptyInput(input),
     assertManager: guardTurn,
     scopeStop,
     budgetGate: { tail: Promise.resolve() },
@@ -767,7 +737,7 @@ export async function processHierarchicalRun(opts: {
           "─── TEAM CONTEXT ───",
           buildManagerContext(workers, pipeline.maxDelegationDepth),
         ].join("\n"),
-        userMessage: typeof input === "string" ? input : JSON.stringify(input ?? ""),
+        userMessage: managerMessage(input, opts.origin),
         ...(resumeMessages ? { resumeMessages } : {}),
         toolNames: [...new Set([...requireToolNames(storedToolNames(manager.tools)), "delegate"])],
         model: manager.model ?? undefined,
@@ -894,3 +864,12 @@ export async function processHierarchicalRun(opts: {
 // the registry without the runner needing to import the registry
 // directly (avoids a dependency cycle).
 export { getTool };
+
+/**
+ * AJS-12: the member's own order is the manager's task as it stands. Text from anywhere else (webhook, Telegram, an
+ * unknown origin) is material behind a fence, with one line of ours that says what to do with it.
+ */
+export function managerMessage(input: unknown, origin?: RunOrigin): string {
+  if (startedByMember(origin) || isEmptyInput(input)) return typeof input === "string" ? input : JSON.stringify(input ?? "");
+  return `Do your role's work on the material below.\n\n${fenceForeignData("Run input", input)}`;
+}

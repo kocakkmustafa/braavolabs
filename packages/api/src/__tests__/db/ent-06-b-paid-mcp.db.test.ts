@@ -241,13 +241,40 @@ describe.skipIf(!hasTestDb)("ENT-06 b paid tools on the pinned MCP path", () => 
   it("M4 the reviewer's advice reads a pinned paid card with its budget (ENT-06 e)", async () => {
     vi.stubEnv("PENDING_ADVISORY_READ", "true");
     const t = await setup();
+    await db.pipeline.updateMany({ where: { companyId: t.companyId }, data: { steps: [{ name: "Read", agentRole: "research", order: 0 }] } });
     const card = (await t.call()).approvalId!;
     const { readPendingAdvice } = await import("../../modules/approval/pending-advisory");
     const { ownerUserId } = await db.run.findUniqueOrThrow({ where: { id: t.runId } });
     const advice = () => t.inTenant(() => readPendingAdvice({ tenantId: t.tenantId, userId: ownerUserId! }, card));
-    expect(await advice()).toMatchObject({ authority: "none", restriction: "require-approval", budget: { state: "within", estimateMicros: String(CAP * 1_000_000) } });
+    expect(await advice()).toMatchObject({ authority: "none", restriction: "require-approval", refusedBy: [], unchecked: ["agent_tool_list", "run_stops", "connector_limits"], budget: { state: "within", estimateMicros: String(CAP * 1_000_000) } });
+    // with exact approval off the executor refuses this card's call, and the advice says so
+    vi.stubEnv("EXACT_ACTION_APPROVAL", "false");
+    expect(await advice()).toMatchObject({ restriction: "deny", refusedBy: ["policy", "paid_calls_off"] });
+    vi.stubEnv("EXACT_ACTION_APPROVAL", "true");
     await db.run.update({ where: { id: t.runId }, data: { budgetUsd: 3 } });
     expect(await advice()).toMatchObject({ restriction: "deny", budget: { state: "over" } });
+  });
+
+  it("M4 a parallel step that asks for the same priced connector call while the run waits never gets the other step's card (ONY-07)", async () => {
+    const t = await setup(50);
+    const first = await t.call();
+    expect(first.status).toBe("PENDING_APPROVAL");
+    expect((await db.run.findUniqueOrThrow({ where: { id: t.runId } })).status).toBe("WAITING_APPROVAL");
+    const { agentId } = await db.runStep.findUniqueOrThrow({ where: { id: t.runStepId } });
+    const step = await db.runStep.create({ data: { startedAt: t.startedAt, runId: t.runId, agentId, status: "RUNNING", name: "Read 2", stepIndex: 1, reasoning: "synthetic" } });
+    const scope = { runStepId: step.id };
+    const { bindRunTools } = await import("../../modules/marketplace/tool-authority");
+    const { listConnectorToolsForTenant } = await import("../../modules/marketplace/dynamic-tools");
+    // the step took its tools while the run was still running, then the first card parked the run
+    await db.run.update({ where: { id: t.runId }, data: { status: "RUNNING" } });
+    const [tool] = await t.inTenant(async () => bindRunTools({ tenantId: t.tenantId, companyId: t.companyId, claimMs: t.startedAt.getTime(), runId: t.runId, ...scope }, agentId!, await listConnectorToolsForTenant(t.tenantId)));
+    const over = { ...scope, extraTools: new Map([[t.toolName, tool]]) };
+    expect(tool).toBeTruthy();
+    await db.run.update({ where: { id: t.runId }, data: { status: "WAITING_APPROVAL" } });
+    // the run's authority is only valid while the run is RUNNING: refused, and never handed the other step's card
+    expect(await t.call(over)).toMatchObject({ status: "FAILED", error: "MCP authority unavailable" });
+    expect((await t.cards()).map(c => c.id)).toEqual([first.approvalId]);
+    expect(wire).not.toHaveBeenCalled();
   });
 
   it("M3 a price changed after the approval never runs the call and spends nothing", async () => {

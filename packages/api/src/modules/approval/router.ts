@@ -12,8 +12,9 @@ import { LIST_TAKE, capRows } from "../../lib/list-cap";
 import { AppError } from "../../middleware/error";
 import { enqueueRun } from "../pipeline/runner";
 import { runControlAction } from "../external/control";
-import { boundTarget } from "../external/webhook";
+import { boundTarget, companyScope } from "../external/webhook";
 import { isExactActionApprovalEnabled } from "./exact-action";
+import { readPendingAdvice } from "./pending-advisory";
 import { transitionRun, isJobStateDualWriteEnabled, currentJobState, type RunTransitionClient, type TransitionOutcome } from "../run/transition";
 import { decideResume, isTerminal, toLegacyStatus, type JobState } from "../run/job-state";
 import { assertTransitioned, resumeToRunning, AlreadyRunningError, revertRunAfterEnqueueFailure } from "../run/resume";
@@ -29,6 +30,7 @@ import { verifyDecisionClient } from "./decision-client";
 import { resumeAfterEscapeDenied } from "./escape-denied";
 import { hasGate } from "./open-gate";
 import { permissionQuestion, withdrawPhoneQuestion } from "./site-permission-request";
+import { readOrderedCard, requireOrderedCard } from "./ordered-card";
 import {
   type ApprovalArtifact,
   extractArtifactFromInput,
@@ -49,6 +51,20 @@ approvalRouter.get("/:id/recipient", async (req, res) => {
   res.json(scope);
 });
 
+// ONY-07: what the server knows about a waiting card before a person decides (pending-advisory.ts). Information only: it is not
+// needed to decide and nothing in it is accepted by /decide. Off (404) unless PENDING_ADVISORY_READ is "true".
+approvalRouter.get("/:id/advice", (_req, _res, next) => {
+  next(process.env.PENDING_ADVISORY_READ === "true" ? undefined : new AppError(404, "Approval advice unavailable"));
+}, requirePermission("approval:decide"), async (req, res, next) => {
+  res.set("Cache-Control", "private, no-store");
+  try {
+    const { userId, tenantId } = req.auth!;
+    res.json(await readPendingAdvice({ tenantId, userId }, req.params.id));
+  } catch (err) {
+    next(err);
+  }
+});
+
 approvalRouter.post("/paired/receipt", async (req, res) => {
   res.set("Cache-Control", "private, no-store");
   const receipt = await pairedAudit(req).catch(() => null);
@@ -62,6 +78,7 @@ for (const operation of ["review", "decide"] as const) {
     res.set("Cache-Control", "private, no-store");
     const result = await phoneDecision(req, operation).catch(() => null);
     if (!result) return void res.status(404).json({ error: "Not found" });
+    if ("error" in result) return void res.status(426).json(result);
     res.json(result);
   });
 }
@@ -327,6 +344,12 @@ const decideSchema = z.object({
   note: z.string().max(4000).optional(),
 });
 
+// EK2-03: what the ordered rules say about a waiting connector card now (ORDERED_RULES_READ with MCP_AUTHORITY_READ, OFF = 404).
+approvalRouter.get("/:id/ordered", requirePermission("approval:decide"), async (req, res, next) => {
+  res.set("Cache-Control", "private, no-store");
+  try { res.json(await readOrderedCard(req.auth!, req.params.id)); } catch (err) { next(err); }
+});
+
 // POST /api/v1/approvals/:id/decide
 //
 // Race-safe: two admins clicking Approve simultaneously must NOT both
@@ -398,6 +421,8 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
         siteQuestion.authority.userId !== req.auth!.userId)) {
       throw new AppError(409, "Approve this on the device that was asked");
     }
+    // EK2-03 (ORDERED_RULES_READ): a connector card the rules refuse now is not approved; it can still be rejected.
+    if (decision === "APPROVED") await requireOrderedCard(actor.tenantId, approval);
 
     const result = await tenantTx(async (tx) => {
       // BRA-343: paid reservation measures the use window against PostgreSQL.
@@ -605,7 +630,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
       let attempted = false;
       try {
         const readConn = () => prisma.externalConnection.findFirst({
-          where: { id: connectionId, tenantId: req.auth!.tenantId, OR: [{ companyId: null }, { companyId: approval.run.pipeline.company.id }] },
+          where: { id: connectionId, tenantId: req.auth!.tenantId, OR: companyScope(approval.run.pipeline.company.id) },
         });
         let conn = await readConn();
         if (!conn) throw new Error("connection not found");
@@ -631,6 +656,10 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
         // at most once. RETRY always takes it: each retry starts a new execution.
         let acknowledge: (() => Promise<unknown>) | undefined;
         const beforeSend = async () => {
+          // AJS-12: the last look, after the credential and destination checks and before anything is sent or claimed:
+          // a connection disabled, edited or re-keyed since the read above (even back to the same values) sends nothing.
+          const latest = await readConn();
+          if (!latest || !boundTarget(latest, meta)) throw new Error("control target changed");
           if (process.env.RUN_TASK_EFFECTS === "true" || action === "RETRY") {
             const { claimControl } = await import("../../lib/task-effects");
             acknowledge = await claimControl(req.auth!.tenantId, approval.runId, { connectionId, action, targetId });

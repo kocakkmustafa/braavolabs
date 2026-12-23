@@ -68,6 +68,7 @@ researchRouter.post("/", startLimiter, async (req, res, next) => {
       maxSources: body.maxSources,
       maxCostUsd: body.maxCostUsd,
       multiModel: body.multiModel,
+      startedByUserId: req.auth!.userId,
     }));
     res.status(201).json({ id: sessionId, status: "PENDING" });
   } catch (err) { next(err); }

@@ -14,7 +14,7 @@ OFF unless `GOVERNANCE_SCOPE_STOP=true`. Off, engage and list answer 404 and the
 
 - `POST /scope-stop` `{ scope: "tenant" }` or `{ scope: "company" | "agent", id, reason? }`: tenant ADMIN (`governance:hard-stop`); company and agent scopes also need company membership (else 404). Engages the latch first, then cancels every stoppable run in scope (RUNNING, PAUSED, WAITING_APPROVAL, PENDING), one transaction per run, approvals closed first (same lock order as single-run Stop). Answers `{ latchId, stopped, ended, failed }`; `success` is false when any run could not be cancelled (the latch stays engaged).
 - `POST /scope-stop/release` same body without `reason`: releases every engage row of that scope that is active now. Cancelled runs stay cancelled.
-- `GET /scope-stop`: active latches the caller may see (tenant latch, own companies, their agents).
+- `GET /scope-stop`: active latches the caller may see (tenant latch, own companies, their agents), each with the name of its target and of the person who engaged it (`targetName`, `engagedByName`; null when there is none).
 
 ## Enforcement
 
@@ -23,10 +23,12 @@ OFF unless `GOVERNANCE_SCOPE_STOP=true`. Off, engage and list answer 404 and the
 Outside `runGovernanceChecks` the same latch is checked by:
 
 - **Hierarchical loops** (`pipeline/hierarchical-runner.ts`): before the manager starts and before every model turn and tool call of the manager and its workers. The first refusal is final for that delivery: the run is FAILED with the stop as its reason, even if the manager still answers. A refused worker's step stays PENDING, so a saved checkpoint is kept and it does not count toward the loop stop (without a checkpoint a retry uses a new row and this one stays PENDING as the record). A run the fan-out already cancelled is parked by the normal turn-boundary check instead.
-- **Step rerun** (`POST /runs/steps/:id/rerun`): 409 `scope_stop_engaged` before anything is written; audited with the step and the user, not pushed (the caller has the answer).
+- **Work in flight of a sequential step** (`pipeline/executor.ts`): before every model turn, model dispatch and tool call. A run still RUNNING ends FAILED with the stop as its reason; a run the fan-out already cancelled is parked at that call instead of finishing its turn.
+- **Step rerun** (`POST /runs/steps/:id/rerun`): 409 `scope_stop_engaged` before anything is written, and the same check as above while it works, whatever state its run has (it is usually over, so no fan-out reaches it): the attempt ends FAILED and the step row gets its own state back. Audited with the step (and the user for the 409), not pushed (the caller has the answer).
+- **Computer executor** (`run/executor-dispatch.ts`, `run/executor-worker.ts`): no offer, no claim, no dispatch, no released effect and no question to the phone. The waiting step ends like a sequential step. Refused requests of a computer repeat, so they are not audited one by one; the step's own refusal is. What a computer already received is still settled and reported.
 - **Scheduled ticks** (`processScheduledTick`): no run is created and no quota is claimed, so a stop cannot trip the scheduled-failure pause. Logged as `pipeline.schedule.skip` with reason `scope_stop`; one row per refused tick (best effort, like every tick skip); the slot stays consumed (no catch-up after release).
 
-A failed read is retried once, then refused. Every refused run or rerun is audited; the push goes out once per run and latch, so a retry under the same latch stays silent. A refusal without a latch (unreadable ledger) always pushes.
+A failed read is retried once, then refused. Every refused run or rerun is audited; the push goes out once per run and latch, so a retry under the same latch stays silent. Refusals of one run at the same instant wait for each other (a transaction advisory lock around the comparison and the audit row), so they push once too. A refusal without a latch (unreadable ledger) always pushes.
 
 Agent reach is a superset of the executor matcher: exact role or name, case-insensitive name, loose prefix/contains, an executed step on the agent, the manager agent, and every HIERARCHICAL run of the agent's company (its manager may delegate to any agent).
 
@@ -34,12 +36,18 @@ Agent reach is a superset of the executor matcher: exact role or name, case-inse
 
 Append-only rows in `activity_log` (the pattern of `governance.hard_stop` and the paid-spend record). An engage row is active until a release row of the same scope and matching action names its id. No row ordering is used, so concurrent engage and release cannot race: a release releases exactly what it saw; an engage committed alongside stays active.
 
-## Not covered (remaining gap)
+## Clients
 
-- An external executor is not gated.
-- The work already in flight inside one step (or one model call or tool call of a hierarchical loop) finishes; the halt happens at the next check. A step rerun is checked once, before it starts: its run is usually FAILED, which the fan-out does not cancel, so a stop engaged during a rerun does not halt the remaining turns of that one step.
+Desktop, phone and CLI (`braavo stop-all`) list, engage and release. They show what the server answers: a refusal as it is, an unreadable state as unknown (never as running normally), nothing at all while the server answers 404.
+
+## Limits by design
+
+- One request that was already sent (a model answer, a tool call, an effect a computer already received) is not recalled; its cost and result are recorded and the work ends at its next check.
+- A run that waits for an approval and that the fan-out missed: a parallel step still at work ends at its next model turn, only with EXACT_ACTION_APPROVAL on, where it continues from its checkpoint after the release and the approval; the tool calls of the answer it already has still run. The approval stays open. With that switch off such a step works to its end, because it could only start over and repeat what it already did.
+- An effect released to a computer just before a stop, which the computer has not fetched yet: it is no longer handed out. The step then waits for its settlement time and ends as "unknown", like every effect without an answer.
+- Work that belongs to no run (model comparison, research, benchmarks started by a person) is not covered.
 - A stop engaged between the tick's check and the run insert lets that one run be created; the gate refuses it before its first step (or the fan-out cancels it).
-- The once-per-latch push rule reads `activity_log` without a lock: two deliveries, or a delegation and another tool call of the same turn, refused at the same instant could both report and push. The push follows the audit row, so if that write fails there is no push.
+- If the report cannot be compared with earlier ones (database error), it is written and pushed without the comparison: a second push is preferred to none. If the audit row cannot be written there is no push.
+- Buttons a person presses on a connected automation (n8n, Make, Zapier, webhook) are that person's own act and are not refused by a stop; an agent's call to them is.
 - A dedicated table with row locks would replace the activity-log ledger if retention ever prunes `activity_log`; no pruning exists today.
 - Tenant scope is a deliberate tenant-ADMIN emergency control: it cancels runs in every company, including ones the admin is not a member of, and returns their run ids.
-- Phone, desktop and CLI surfaces do not call these routes yet.

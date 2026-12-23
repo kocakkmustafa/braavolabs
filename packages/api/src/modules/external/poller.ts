@@ -11,6 +11,7 @@
  * can't stall polling for the rest.
  */
 import { prisma } from "../../lib/db";
+import { closureOfWork } from "../../lib/account-closure";
 import { logger } from "../../lib/logger";
 import { runWithoutTenant } from "../../lib/tenant-context";
 import { pollCredential } from "./webhook";
@@ -237,7 +238,8 @@ async function tickImpl(epoch: number): Promise<void> {
       scanned++;
       if (!c.lastPolledAt || now - c.lastPolledAt.getTime() >= c.pollIntervalSec * 1000) {
         polled++;
-        await pollConnection(c).catch((err) =>
+        // Nothing is polled for a workspace in which every account is closed.
+        await closureOfWork(c.tenantId).then((closed) => (closed ? undefined : pollConnection(c))).catch((err) =>
           logger.warn({ connectionId: c.id, err }, "pollConnection threw (isolated)"),
         );
       }

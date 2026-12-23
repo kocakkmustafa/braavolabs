@@ -17,7 +17,7 @@ import { env } from "../../config/env";
 import { logger } from "../../lib/logger";
 import { getTool, type ToolDefinition } from "./registry";
 import { controlInput } from "../external/webhook";
-import { executeTool, guardUngovernedTenantScope, ungovernedPaidRefusal, withActingTenant, type ToolExecResult } from "./tool-executor";
+import { executeTool, guardUngovernedTenantScope, ungovernedPaidRefusal, withActingScope, type ToolExecResult } from "./tool-executor";
 import { runLocalAgentLoop } from "./claude-local";
 import { approvalIdFromPauseError, approvalPauseText } from "./approval-pause";
 import { assertReasoningEffortSupported, supportedReasoningEfforts, UnsupportedReasoningEffortError, type ReasoningEffort } from "../../services/reasoning-effort";
@@ -74,6 +74,10 @@ export interface AgentGovContext {
   claimStartedAt?: Date;
   /** Only approval resumes can be taken over on the same running row. */
   assertResumeClaim?: () => Promise<void>;
+  /** ONY-05: does a global Stop or an agent lock cover this run? Asked at a turn boundary of a flat step whose run waits
+   * for another step's approval: such a step takes no further turn. Given only with stopOnApproval (a step's own approval
+   * then already ended the loop) and exact approvals (the parked step continues from its checkpoint). */
+  scopeStopped?: (completedTurns: number) => Promise<boolean>;
   /**
    * Graduated autonomy (Feature D6) of the agent executing this step. Threaded
    * to executeTool() so the approval gate can relax NON-money pauses for more
@@ -249,6 +253,10 @@ export interface AgentTurnResult {
   outputTokens: number;
   costUsd: number;
   stopReason: string;
+  /** Only when the provider named another model than the requested one. */
+  answeredModel?: string;
+  /** The provider reported no usable token counts; the counts above are not real zeros. */
+  usageIncomplete?: true;
 }
 
 export interface AgentLoopResult {
@@ -393,7 +401,7 @@ async function executeToolCalls(
   extraTools?: Map<string, ToolDefinition>,
   // SEC-BRA-06c: the model may call ONLY the tools it was offered (both paths since BRA-111);
   // on the ungoverned path secondary *Id fields are also validated against tenantId.
-  ungoverned?: { allowedNames: ReadonlySet<string>; tenantId?: string },
+  ungoverned?: { allowedNames: ReadonlySet<string>; tenantId?: string; companyId?: string },
 ): Promise<AgentTurnResult["toolCalls"]> {
   // BRA-111 P1: a hierarchical WORKER executes its calls one at a time, so a call queued behind
   // a gated one observes the shared approval stop even after a fast decision.
@@ -519,7 +527,7 @@ async function executeToolCalls(
     try {
       const output = await registeredTool.handler(
         registeredTool.meta?.injectTenantId && ungoverned?.tenantId
-          ? withActingTenant(input, ungoverned.tenantId)
+          ? withActingScope(call.name, input, ungoverned.tenantId, ungoverned.companyId)
           : input,
       );
       return {
@@ -778,7 +786,8 @@ async function checkTurnBoundaryInterrupt(
 
   const interrupted = openLedger !== null || (govContext.hierarchical || govContext.toolGuard
     ? runStatus !== "RUNNING"
-    : runStatus === "PAUSED" || runStatus === "CANCELLED");
+    : runStatus === "PAUSED" || runStatus === "CANCELLED" ||
+      (runStatus === "WAITING_APPROVAL" && await govContext.scopeStopped?.(buildCheckpoint().turn) === true));
   if (!interrupted) return;
 
   const checkpoint = buildCheckpoint();
@@ -1011,6 +1020,8 @@ export interface ProviderAgentLoopConfig {
   govContext?: AgentGovContext;
   /** Acting tenant for ungoverned tool-id scoping (SEC-BRA-06c). */
   tenantId?: string;
+  /** AJS-12: acting company of an ungoverned call; a governed one has it in govContext. */
+  companyId?: string;
   /**
    * MAL-01: credential source of an aiConfigOverride (the tenant link it came
    * from). Classifies the override's spend route exactly like a chain link;
@@ -1575,7 +1586,7 @@ async function runProviderAgentLoopInner(
       requestedCalls, turnBase + turn,
       toolGov,
       extraTools,
-      { allowedNames: new Set(effectiveToolNames), tenantId: toolTenant },
+      { allowedNames: new Set(effectiveToolNames), tenantId: toolTenant, companyId: config.companyId },
     );
 
     turns.push({
@@ -1585,6 +1596,9 @@ async function runProviderAgentLoopInner(
       outputTokens: result.outputTokens,
       costUsd,
       stopReason: toLegacyStopReason(result),
+      ...((result.reportedModel ?? result.model ?? callConfig.model) !== callConfig.model
+        ? { answeredModel: result.reportedModel ?? result.model } : {}),
+      ...(result.usageIncomplete ? { usageIncomplete: true as const } : {}),
     });
     totalCost += costUsd;
 
@@ -1728,6 +1742,8 @@ export async function runAgentLoop(config: {
   context?: MessageParam[];
   /** Tenant ID — used to load the tenant's configured AI provider */
   tenantId?: string;
+  /** AJS-12: acting company of an ungoverned call; a governed one has it in govContext. */
+  companyId?: string;
   /**
    * Full governance context. When provided, every tool call goes through
    * executeTool() — approval gate, tenant isolation, rate limiting, audit.
@@ -1811,6 +1827,7 @@ export async function runAgentLoop(config: {
       maxTurns: config.maxTurns,
       budgetUsd: config.budgetUsd,
       tenantId: config.tenantId,
+      companyId: config.companyId,
       // EKP-05: a governed run keeps its approval level (team floor included) on the local path.
       ...(gov ? { approval: { tenantId: gov.tenantId, companyId: gov.companyId, autonomy: gov.autonomy ?? "BALANCED" },
         audit: { runId: gov.runId, runStepId: gov.runStepId, recordCalls: !!gov.hierarchical } } : {}),

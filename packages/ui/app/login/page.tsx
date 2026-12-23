@@ -7,6 +7,8 @@ import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { apiFetch, api, ApiRequestError } from "../../lib/api";
 import { authErrorKey } from "../../lib/auth-errors";
+import { closedAccountPass } from "../../lib/closed-account";
+import { ClosedAccountPanel } from "../../components/ClosedAccountPanel";
 import { captureAuthSession, isAuthSessionCurrent, useAppStore } from "../../lib/store";
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -35,6 +37,7 @@ export default function LoginPage() {
     if (typeof window !== "undefined") {
       const params = new URLSearchParams(window.location.search);
       if (params.get("tab") === "register") setMode("register");
+      if (params.get("closed") === "1") setClosed({ pass: null });
     }
   }, []);
   const [email, setEmail] = useState("");
@@ -52,6 +55,8 @@ export default function LoginPage() {
   const [forgotEmail, setForgotEmail] = useState("");
   const [forgotStatus, setForgotStatus] = useState<"idle" | "invalid" | "loading" | "sent" | "error">("idle");
   const [forgotError, setForgotError] = useState<string | null>(null);
+  /** Set when the account is closed: the panel takes the place of the form. */
+  const [closed, setClosed] = useState<{ pass: string | null } | null>(null);
 
   useEffect(() => {
     // router.replace, NOT push — see comment block above for why.
@@ -158,6 +163,8 @@ export default function LoginPage() {
       }
     } catch (err) {
       if (!stillOwnsResult()) return;
+      const pass = closedAccountPass(err);
+      if (pass) { setPassword(""); setClosed({ pass }); return; }
       setError(t(authErrorKey(err, { credentials: mode === "login" })));
     } finally {
       if (stillOwnsResult()) setLoading(false);
@@ -289,15 +296,21 @@ export default function LoginPage() {
             </span>
           </a>
 
+          {closed ? <ClosedAccountPanel pass={closed.pass} onBack={() => {
+            setClosed(null);
+            window.history.replaceState({}, "", "/login");
+          }} /> : <>
           <h1
             className="bv-display"
             style={{ textTransform: "uppercase", marginBottom: 6 }}
           >
             {mode === "login" ? t("auth.login.welcome") : t("auth.register.welcome")}
           </h1>
-          <p className="bv-caption" style={{ marginBottom: 24, fontSize: 15 }}>
+          <p className="bv-caption" style={{ marginBottom: 8, fontSize: 15 }}>
             {mode === "login" ? t("auth.login.subtitle") : t("auth.register.subtitle")}
           </p>
+          {/* Stands in both tabs: signing in with a provider can create the account. It asks for nothing. */}
+          <p className="text-sm font-medium" style={{ marginBottom: 20, color: "var(--color-on-surface)" }}>{t("auth.adultsOnly")}</p>
 
           {/* Tab toggle */}
           <div
@@ -583,6 +596,7 @@ export default function LoginPage() {
               </button>
             </form>
           </details>
+          </>}
         </div>
       </div>
 

@@ -12,7 +12,7 @@ import { useLocale, useTranslations } from "next-intl";
 import { api } from "../../lib/api";
 import { useAuthGuard } from "../../lib/useAuthGuard";
 import { makeGuard, needsWorkspaceChoice, submitPlan, submitStart, workspaceForRequest, type PlanDeps, type PlanState } from "../../lib/planFlow";
-import { confirmDraft, mayBeSaved, requestDraft, type ComposeDeps } from "../../lib/ux-agents/agents";
+import { canSendAgain, confirmDraft, requestDraft, type ComposeDeps } from "../../lib/ux-agents/agents";
 import { PlanMessageBox, PlanSkeleton, type T } from "../plan/PlanParts";
 import { AgentPanel, type AgentState } from "./AgentPanel";
 import { IntentBar, type IntentFlow } from "./IntentBar";
@@ -92,7 +92,7 @@ export default function StartIntent() {
   /** 2. adım: gösterilen taslağı kaydeder; yalnız taslağın altındaki düğmeden çağrılır, çubuktan asla. */
   const createAgent = async () => {
     if (!token || (agent.phase !== "draft" && agent.phase !== "error") || !agent.result) return;
-    if (agent.phase === "error" && mayBeSaved(agent.kind)) return; // unclear result: the person checks the list, nothing is sent twice
+    if (agent.phase === "error" && !canSendAgain(agent.kind)) return; // unclear result or a refused draft: nothing is sent twice
     const companyId = draftedFor.current;
     if (!companies?.some((c) => c.id === companyId)) { reset(); return; }
     const my = seq.current.next();

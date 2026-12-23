@@ -473,7 +473,8 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("boots a dedicated tenant-s
     const won = raced.find(r => r.ok)!;
     expect(won.headers.get("cache-control")).toBe("private, no-store");
     const reply = await won.json() as { recorded: boolean; receipt: { receiptRef: string } };
-    expect(reply).toEqual({ recorded: true, receipt: expect.any(Object) }); // no chain internals
+    expect(reply).toEqual({ recorded: true, receipt: expect.any(Object), // no chain internals
+      attempt: { runId, nonce: stop.payload.nonce } });
     const stopRef = reply.receipt.receiptRef;
     const [stopLink] = await runWithTenant(tenantId, () => transaction(tx => tx.$queryRaw<{ value: unknown }[]>`
       SELECT public.read_paired_stop_link(${tenantId},${stopRef}::uuid,${userId}) AS value`));

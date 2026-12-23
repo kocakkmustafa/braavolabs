@@ -792,6 +792,30 @@
       "statusPending": "Beklemede",
       "fixInEditor": "Pipeline düzenleyicide düzelt"
     },
+    "computerScope": {
+      "title": "Bilgisayarınızda işlemler",
+      "note": "Bir adımın ajanının kendi bilgisayarınızda hangi uygulamalarda tıklama, metin, tuş ya da kaydırma isteyebileceğini yazın. Bu hiçbir şeyi onaylamaz: her işlem telefonunuzdaki onayınızı bekler.",
+      "reads": "İzin verdiğiniz şey: bu adımın ve ajanının şu anki hâli",
+      "agent": "Ajan",
+      "model": "Model",
+      "tools": "Araçlar",
+      "instructions": "Talimatlar",
+      "settings": "Diğer tüm ayarlar",
+      "apps": "Uygulamalar (paket kimlikleri, virgülle ayrılmış)",
+      "window": "Yalnızca başlığı tam olarak bu olan pencere (isteğe bağlı)",
+      "computer": "Bilgisayar",
+      "choose": "Bir bilgisayar seçin",
+      "gone": "Artık bağlı olmayan bir bilgisayar",
+      "save": "Kaydet",
+      "remove": "Kaldır",
+      "saved": "Kaydedildi.",
+      "removed": "Kaldırıldı. Bu adım artık istekte bulunamaz.",
+      "invalid": "1 ile 20 arasında paket kimliği girin, örneğin com.apple.Notes.",
+      "pick": "Bu adımın kullanabileceği bilgisayarı seçin.",
+      "stepChanged": "Durduruldu: siz izin verdikten sonra bu adım, ajanı ya da ajanın ayarları değişti. Adımı ve ajanını okuyun, izin vermek için yeniden kaydedin.",
+      "changed": "Kaydedilmedi. Bilgisayarlarınız ya da adımlar değişti. Sayfayı yenileyip tekrar deneyin.",
+      "failed": "Kaydedilmedi. Buna yalnızca e-postası doğrulanmış bir sahip ya da yönetici izin verebilir."
+    },
     "pipelineDetail": {
       "loadFailed": "Pipeline yüklenemedi",
       "runFailed": "Çalıştırma başlatılamadı",
@@ -1560,7 +1584,7 @@
         "saved": "Ajan kaydedildi.",
         "close": "Kapat",
         "tooShort": "Ajan tarifi en az 10 karakter olmalı: ne yapacağını biraz daha anlat.",
-        "maybeSaved": "Bağlantı koptuysa ajan zaten kaydedilmiş olabilir: yeniden denemeden önce ajan listesine bak."
+        "maybeSaved": "Net bir yanıt gelmedi, ajan zaten kaydedilmiş olabilir. Önce ajan listesine bak."
       }
     },
     "models": {
@@ -1810,7 +1834,7 @@
       "creating": "Oluşturuluyor…",
       "discard": "Taslaktan vazgeç",
       "created": "oluşturuldu.",
-      "maybeSaved": "Bağlantı koptuysa ajan zaten kaydedilmiş olabilir: yeniden denemeden önce listeye bak.",
+      "maybeSaved": "Net bir yanıt gelmedi, ajan zaten kaydedilmiş olabilir. Önce ajan listesine bak.",
       "listTitle": "Ajanlar",
       "listError": "Ajan listesi yüklenemedi.",
       "empty": "Bu çalışma alanında henüz ajan yok.",
@@ -2231,6 +2255,26 @@
       "invalidCredentials": "E-posta veya şifre hatalı.",
       "rateLimited": "Çok fazla deneme yapıldı. Lütfen daha sonra tekrar dene.",
       "unavailable": "Giriş geçici olarak kullanılamıyor. Lütfen daha sonra tekrar dene."
+    },
+    "adultsOnly": "Braavolabs yalnızca 18 yaş ve üzeri kişiler içindir.",
+    "closed": {
+      "apple": "Apple ile Giriş bağlantınız otomatik olarak kaldırılmadı. Braavolabs için Apple ile Giriş kullanımını durdurmak üzere Apple’ın yönergelerini izleyin. Braavolabs hesabınızın silinmesi tamamlandı. Mağaza abonelikleri ayrıca iptal edilmelidir.",
+      "appleLink": "Apple erişimini kaldırın",
+      "title": "Hesap kapatıldı",
+      "body": "Braavolabs yalnızca 18 yaş ve üzeri kişiler için olduğundan bu hesap kapatıldı. Verilerini indirebilir ve hesabını silebilirsin.",
+      "signInFirst": "Verilerini indirmek ya da hesabını silmek için giriş yap.",
+      "download": "Verilerimi indir",
+      "downloading": "Verilerin hazırlanıyor…",
+      "downloaded": "Verilerin indirildi.",
+      "delete": "Hesabımı sil",
+      "deleteConfirm": "Hesabın ve verilerin kalıcı olarak silinsin mi? Bu işlem geri alınamaz.",
+      "deleteYes": "Evet, sil",
+      "cancel": "Vazgeç",
+      "deleting": "Siliniyor…",
+      "deleted": "Hesabın silindi.",
+      "failed": "Bu işlem olmadı. Lütfen tekrar dene.",
+      "expired": "Bu adım için süren doldu. Devam etmek için yeniden giriş yap.",
+      "back": "Girişe dön"
     }
   },
   "footer": {

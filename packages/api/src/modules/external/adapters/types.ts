@@ -148,6 +148,31 @@ export async function assertPublicUrl(raw: string): Promise<URL> {
   throw new Error(`Unsupported protocol: ${url.protocol}`);
 }
 
+const MAKE_HOST = /^(?:[a-z0-9-]+\.)*make\.com$|^(?:[a-z0-9-]+\.)*make\.celonis\.com$/;
+
+/**
+ * AJS-12: the Make account key is sent to the connection's own base URL, so that URL must be a Make zone host
+ * (make.com, its regional subdomains, Make's Celonis zones). The loopback http escape stays what it already is: off
+ * unless the dev flag is on.
+ */
+export function isMakeHost(url: URL): boolean {
+  if (isAllowedLocalHttp(url)) return true;
+  return url.protocol === "https:" && (url.port === "" || url.port === "443") && !url.username && !url.password && MAKE_HOST.test(url.hostname.toLowerCase());
+}
+
+/** Host check first, before any DNS lookup of a name the tenant chose. */
+export async function assertMakeUrl(raw: string): Promise<URL> {
+  const url = new URL(raw);
+  // Plain http keeps its own refusal text (assertPublicUrl); an https name is checked before it is resolved.
+  if (url.protocol === "https:") assertMakeHost(url);
+  return assertMakeHost(await assertPublicUrl(raw));
+}
+
+export function assertMakeHost(url: URL): URL {
+  if (!isMakeHost(url)) throw new Error("Make baseUrl must be an https make.com address");
+  return url;
+}
+
 /** Outbound request to a tenant-supplied URL with the shared timeout. */
 export async function externalFetch(
   url: string | URL,
