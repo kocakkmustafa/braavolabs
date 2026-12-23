@@ -7,7 +7,7 @@
  * uses the same contract functions the HTTP route calls. No model is called.
  */
 import { randomUUID } from "node:crypto";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PrismaClient } from "@prisma/client";
 import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant, type Seed } from "../../../__tests__/db/db-harness";
 
@@ -316,5 +316,70 @@ describe.skipIf(!hasTestDb)("executor worker integration", { timeout: 30_000 }, 
     } finally {
       await db.pipeline.update({ where: { id: seed.pipelineId }, data: { steps: [STEP] as never } });
     }
+  });
+
+  // ONY-05. Only the latch row, as if the fan-out had missed the run: a run it cancelled is refused by its status already.
+  describe("a global Stop", () => {
+    const stop = () => db.activityLog.create({ data: { tenantId: seed.tenantId, actor: userId, action: "governance.global_stop",
+      resource: "company", resourceId: seed.companyId, details: {} } });
+    const refusals = (runId: string) => db.activityLog.count({ where: { tenantId: seed.tenantId, resourceId: runId, action: "governance.scope_stop" } });
+    beforeEach(() => vi.stubEnv("GOVERNANCE_SCOPE_STOP", "true"));
+    afterEach(async () => {
+      vi.stubEnv("GOVERNANCE_SCOPE_STOP", "false");
+      await db.activityLog.deleteMany({ where: { tenantId: seed.tenantId, action: "governance.global_stop" } });
+    });
+
+    it("engaged while a step waits for its computer: no offer, no claim, and the step ends with the reason", async () => {
+      const runId = await newRun();
+      const running = step(runId, {});
+      const { about: _about, ...attempt } = (await until(async () => (await w.computerOffers(actor, runId))[0]))!;
+      await stop();
+      expect(await w.computerOffers(actor, runId)).toEqual([]);
+      const binding = { ...actor, ...attempt };
+      const body = { ...me, issuedAtMs: Date.now() };
+      expect(await x.claimAssignment(actor, binding, { ...body, signature: await key.sign(c.statement.claim(binding, body)) })).toBeNull();
+      expect(await running).toMatchObject({ status: "FAILED", reasoning: expect.stringContaining("Global stop is engaged (company)") });
+      expect(await db.executionEffect.count({ where: { tenantId: seed.tenantId, assignment: { runId } } })).toBe(0);
+      expect(await refusals(runId)).toBe(1);
+    });
+
+    it("engaged after the claim: nothing is dispatched", async () => {
+      const runId = await newRun();
+      vi.stubEnv("EXECUTOR_POLL_MS", "1500");
+      const running = step(runId, {});
+      try {
+        const { assignmentId } = await claim(runId);
+        await stop();
+        expect(await x.dispatchEffect(actor, assignmentId)).toBeNull();
+        expect(await x.readDispatch(actor, assignmentId)).toBeNull();
+        expect(await running).toMatchObject({ status: "FAILED", reasoning: expect.stringContaining("Global stop is engaged (company)") });
+      } finally { vi.stubEnv("EXECUTOR_POLL_MS", "25"); }
+    });
+
+    it("engaged after the dispatch: the work is not handed out any more, but what a computer already did is settled", async () => {
+      const runId = await newRun();
+      const running = step(runId, {});
+      const { assignmentId } = await claim(runId);
+      const work = await until(() => x.readAssignedWork(actor, assignmentId, me.computerId));
+      await stop();
+      const { releaseAssignedWork } = await import("../execution-gate");
+      expect(await x.readAssignedWork(actor, assignmentId, me.computerId)).toBeNull();
+      expect(await releaseAssignedWork(actor, assignmentId, { computerId: me.computerId })).toBeNull();
+      expect(await settle(work, "succeeded", "3".repeat(64))).toMatchObject({ status: "settled", outcome: "succeeded" });
+      expect(await running).toMatchObject({ status: "COMPLETED" });
+    });
+
+    it("another company's stop, a released one and the switch off change nothing", async () => {
+      await db.activityLog.create({ data: { tenantId: seed.tenantId, actor: userId, action: "governance.global_stop",
+        resource: "company", resourceId: randomUUID(), details: {} } });
+      const runId = await newRun();
+      const running = step(runId, {});
+      const { assignmentId } = await claim(runId);
+      vi.stubEnv("GOVERNANCE_SCOPE_STOP", "false");
+      await stop();
+      const work = await until(() => x.readAssignedWork(actor, assignmentId, me.computerId));
+      await settle(work, "succeeded", "4".repeat(64));
+      expect(await running).toMatchObject({ status: "COMPLETED" });
+    });
   });
 });

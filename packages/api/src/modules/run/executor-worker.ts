@@ -1,7 +1,8 @@
 import { readWorkSession } from "../../lib/work-session";
 import type { Actor, AttemptBinding } from "./executor-contract";
 import {
-  dispatchEffect, executorContractEnabled, readDispatch, readSettlement, stepPrior,
+  dispatchEffect, executorContractEnabled, readDispatch, readSettlement, runStopped,
+  stepPrior,
 } from "./executor-dispatch";
 import { scoped } from "./execution-assignment";
 import { executionGrantsRequired, resultBound } from "./execution-gate";
@@ -84,8 +85,11 @@ async function attempt<T>(f: () => Promise<T>): Promise<T | undefined> {
   try { return await f(); } catch { return undefined; }
 }
 
-export async function runStepOnComputer(t: Target, opts = waits(), wait: (ms: number) => Promise<void> = sleep):
-Promise<ComputerOutcome> {
+// `stopped` throws once a global Stop or an agent lock covers the run (ONY-05).
+// It is asked only while nothing is dispatched: what a computer already holds
+// is waited for and recorded.
+export async function runStepOnComputer(t: Target, opts = waits(), wait: (ms: number) => Promise<void> = sleep,
+  stopped?: () => Promise<void>): Promise<ComputerOutcome> {
   if (!executorContractEnabled()) return { status: "disabled" };
   const claimBy = Date.now() + opts.claimMs;
   let effect: { effectId: string; effectHash: string; computerId: string } | null = null;
@@ -96,6 +100,7 @@ Promise<ComputerOutcome> {
     if (own === "lost") return { status: "lost" };
     if (own === "interrupted") return { status: first ? "not_running" : "interrupted" };
     first = false;
+    await stopped?.();
     if (own && await attempt(() => inputRefused(t))) return { status: "invalid" };
     const prior = own ? await attempt(() => stepPrior(t, t.runId, t.stepId)) : undefined;
     // An earlier attempt of this step already succeeded (perhaps late): adopt
@@ -162,6 +167,7 @@ export async function computerOffers(actor: Actor, runId?: string): Promise<Offe
   orderBy: { createdAt: "desc" }, take: 20 }));
   const out: Offer[] = [];
   for (const run of runs) {
+    if (run.steps.length && await runStopped(actor.tenantId, run.id)) continue;
     const defs = Array.isArray(run.pipeline?.steps)
       ? (run.pipeline.steps as { name?: string; order?: number; config?: Record<string, unknown> }[])
         .map((s, idx) => ({ ...s, order: s?.order ?? idx })).sort((x, y) => x.order - y.order)
