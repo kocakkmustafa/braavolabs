@@ -5,6 +5,7 @@ import { prisma, tenantTx } from "../../lib/db";
 import { AppError } from "../../middleware/error";
 import { memberCompany } from "../../lib/company-scope";
 import type { AgentAutonomy } from "@prisma/client";
+import { holdTenant } from "../telegram/ownership";
 
 const change = z.object({
   tenantId: z.string().min(1),
@@ -35,6 +36,8 @@ export const teamDefaults: RequestHandler = async (req, res, next) => {
       // tombstone revision prevents an old "initial" request from reapplying.
       // Serialize with members.ts first, then take a fresh snapshot and
       // hold both live role rows until the audit and update commit together.
+      // Tenant first, as in members.ts: the audit row below needs it.
+      await holdTenant(tx, tenantId);
       const companies = await tx.$queryRaw<{ id: string }[]>`
         SELECT id FROM companies WHERE tenant_id = ${tenantId} AND id = ${companyId} FOR UPDATE`;
       if (!companies.length) throw new AppError(404, "Company not found");
