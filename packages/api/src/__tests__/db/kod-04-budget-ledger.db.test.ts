@@ -116,6 +116,52 @@ describe.skipIf(!hasTestDb)("KOD-04 budget ledger", () => {
     expect((await call(member, a.tenantId, "GET", `/agents/${agentId}/budget`)).body.ledger.unknownCostCalls).toBe(1);
   });
 
+  it("adds paid tools and names runs with a guessed cost or unreadable records", async () => {
+    const t = await seedTenant(db, "kod04c");
+    tenants.push(t.tenantId);
+    const boss = await user(t.tenantId, t.companyId, "MEMBER");
+    const [worker, idle] = await Promise.all(["worker", "idle"].map(name =>
+      db.agent.create({ data: { companyId: t.companyId, name, role: name, systemPrompt: "" } })));
+    const lines = async (agent: string) => (await call(boss, t.tenantId, "GET", `/agents/${agent}/budget`)).body.ledger;
+    const run = async (costUsd: string | null) => {
+      const id = await seedRun(db, t, "COMPLETED");
+      await db.run.update({ where: { id }, data: { costUsd } });
+      await db.runStep.create({ data: { runId: id, agentId: worker.id, stepIndex: 0, name: "s", reasoning: "r", status: "COMPLETED", costUsd } });
+      return id;
+    };
+    const log = (runId: string, action: string, details: object, createdAt = new Date()) => db.activityLog.create({ data: {
+      tenantId: t.tenantId, actor: "system", resource: "run", resourceId: runId, action, details, createdAt } });
+    const lastMonth = new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), 1) - 1);
+
+    const first = await run("1.000000");
+    await log(first, "run.budget", { agentIds: [worker.id] });
+    await log(first, "tool.spend", { runId: first, estimatedMicros: 250_000 });
+    await log(first, "tool.spend", { runId: first, estimatedMicros: 7_000_000 }, lastMonth);
+    await log(first, "model.cost.unknown", { inputTokens: 1, outputTokens: 1 }, lastMonth);
+    // A correction without a valid proof lowers nothing.
+    await log(first, "tool.spend.adjust", { runId: first, spendId: "x", actualMicros: 0, proofV1: "0".repeat(64) });
+    const paid = { spentUsd: "1.250000", unpricedRuns: 0 };
+    expect(await lines(worker.id)).toMatchObject({ company: paid, tenant: paid, agent: paid });
+    expect((await lines(idle.id)).agent).toMatchObject({ spentUsd: "0.000000", unpricedRuns: 0 });
+
+    // The run has a cost, but it is a guess; two such calls are one run.
+    const guessed = await run("0.500000");
+    for (let i = 0; i < 2; i++) await log(guessed, "model.cost.unknown", { inputTokens: 1, outputTokens: 1 });
+    // A run without a cost and with such a call counts once.
+    await log(await run(null), "model.cost.unknown", { inputTokens: null, outputTokens: null });
+    const two = { spentUsd: "1.750000", unpricedRuns: 2 };
+    expect(await lines(worker.id)).toMatchObject({ company: two, tenant: two, agent: two });
+    expect((await lines(idle.id)).agent).toMatchObject({ unpricedRuns: 0 });
+
+    const broken = await run("0.000000");
+    await log(broken, "tool.spend", {});
+    expect(await lines(worker.id)).toMatchObject({ company: { spentUsd: "1.750000", unpricedRuns: 3 }, tenant: { unpricedRuns: 3 }, agent: { unpricedRuns: 3 } });
+
+    // The run is deleted, its money is not: nothing says whose it was, so it counts everywhere.
+    await log(randomUUID(), "tool.spend", { estimatedMicros: 100_000 });
+    expect(await lines(idle.id)).toMatchObject({ company: { spentUsd: "1.850000" }, tenant: { spentUsd: "1.850000" }, agent: { spentUsd: "0.100000" } });
+  });
+
   it("names a stored limit it cannot trust instead of showing none", async () => {
     await db.agent.update({ where: { id: agentId }, data: { monthlyBudgetUsd: "9.00" } }); // not by the setter
     expect((await call(member, a.tenantId, "GET", `/agents/${agentId}/budget`)).body.ledger.agent).toMatchObject({ limitReadable: false, limitUsd: null });
