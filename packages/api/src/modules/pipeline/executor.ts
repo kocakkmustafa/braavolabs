@@ -696,6 +696,8 @@ export async function executeStep(
     await claimGuard?.();
     await scopeStop.check();
   } : claimGuard;
+  /** Parked by the stop while the run waits for another step's approval. */
+  let stopParked = false;
   const finishOwned = async (data: Prisma.RunStepUpdateInput): Promise<boolean> => {
     try {
       await prisma.runStep.update({ where: owned, data });
@@ -928,7 +930,8 @@ export async function executeStep(
           // MAL-01: production authority for tenant-key routes (flag ON only). Platform keys stay OFF.
           ...(process.env.PROVIDER_SPEND_CAP === "true" ? { providerAuthority: tenantKeyProviderAuthority() } : {}),
           ...(assertResumeClaim ? { assertResumeClaim } : {}),
-          ...(scopeStop ? { scopeStopped: scopeStop.covers } : {}),
+          // Only where the next pass can continue the parked step: started over, it could repeat what it already did.
+          ...(scopeStop && exactOn ? { scopeStopped: async () => (stopParked = await scopeStop.covers()) } : {}),
           onPaid,
           // Graduated autonomy (D6): the agent's own setting decides whether
           // non-money tool calls pause for approval. Money tools stay gated.
@@ -1124,8 +1127,9 @@ export async function executeStep(
     }
 
     if (err instanceof HandoffInterrupt) {
-      const interruptNote =
-        "Interrupted at a turn boundary (pause/handoff) — resumable from the persisted checkpoint.";
+      const interruptNote = stopParked
+        ? "Interrupted at a turn boundary by the global Stop or an agent lock while the run waits for an approval — resumable from the persisted checkpoint."
+        : "Interrupted at a turn boundary (pause/handoff) — resumable from the persisted checkpoint.";
       // BRA-227 md.18 (11): a step that was RESUMED after an approval (the row carries the resume claim, not the pause marker) and is
       // cut at a turn boundary by /pause goes back to its approval-pause shape: marker restored, the spend of every leg so far on
       // the row. Without it the next pass finds no paused row, starts the step FRESH on a new row (a second approval request for an
@@ -1160,7 +1164,7 @@ export async function executeStep(
             error: null,
             startedAt: null,
             completedAt: null,
-            ...(toolGuard && err.runStatus === "PAUSED" && !err.handoffLedgerId ? {output:buildApprovalPauseMarker([]) as unknown as Prisma.InputJsonValue} : {}),
+            ...(((toolGuard && err.runStatus === "PAUSED") || stopParked) && !err.handoffLedgerId ? {output:buildApprovalPauseMarker([]) as unknown as Prisma.InputJsonValue} : {}),
           })) return lostClaim();
         }
       } catch (updateErr) {

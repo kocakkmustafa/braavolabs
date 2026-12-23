@@ -75,7 +75,8 @@ export interface AgentGovContext {
   /** Only approval resumes can be taken over on the same running row. */
   assertResumeClaim?: () => Promise<void>;
   /** ONY-05: does a global Stop or an agent lock cover this run? Asked at a turn boundary of a flat step whose run waits
-   * for somebody else's approval (its own approval already ended the loop): such a step takes no further turn. */
+   * for another step's approval: such a step takes no further turn. Given only with stopOnApproval (a step's own approval
+   * then already ended the loop) and exact approvals (the parked step continues from its checkpoint). */
   scopeStopped?: () => Promise<boolean>;
   /**
    * Graduated autonomy (Feature D6) of the agent executing this step. Threaded

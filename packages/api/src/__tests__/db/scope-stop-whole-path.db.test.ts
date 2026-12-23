@@ -230,7 +230,8 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("ONY-05 the whole path of a stop,
     expect(pushes(runId)).toBe(2);
   }, LONG);
 
-  it("S6 a step at work in a run that waits for somebody else's approval takes no further turn; the run keeps waiting", async () => {
+  it("S6 a step at work in a run that waits for somebody else's approval takes no further turn; after release and approval it goes on where it was", async () => {
+    vi.stubEnv("EXACT_ACTION_APPROVAL", "true");
     let id = "";
     wire.during = async () => {
       if (wire.calls > 1) return;
@@ -246,6 +247,17 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("ONY-05 the whole path of a stop,
     expect(over.error).toBeNull();
     expect({ calls: wire.calls, ran }).toEqual({ calls: 1, ran: 1 });
     expect(await refusals(id)).toEqual([]);
-    await db.run.update({ where: { id }, data: { status: "CANCELLED" } });
+    expect(over.steps[0].reasoning).toContain("global Stop");
+
+    await release();
+    await db.run.update({ where: { id }, data: { status: "RUNNING" } }); // what a decision does
+    const { enqueueRun } = await import("../../modules/pipeline/runner");
+    const { runWithTenant } = await import("../../lib/tenant-context");
+    await runWithTenant(seed.tenantId, () => enqueueRun(id));
+    const done = await ended(id);
+    expect(done).toMatchObject({ status: "COMPLETED", steps: [{ id: over.steps[0].id, status: "COMPLETED" }] });
+    expect({ calls: wire.calls, ran }).toEqual({ calls: 2, ran: 1 }); // the tool is not run again
+    expect(Number(done.steps[0].costUsd)).toBeGreaterThan(Number(over.steps[0].costUsd));
+    vi.stubEnv("EXACT_ACTION_APPROVAL", "false");
   }, LONG);
 });
