@@ -36,8 +36,9 @@ const definitionOf = (p: { schedule: string | null; steps: unknown }) => createH
   .update("braavo.schedule.v1\n" + canonicalJson(JSON.parse(JSON.stringify({ schedule: p.schedule, steps: p.steps ?? [] })))).digest("hex");
 
 /** Has the pipeline anything for this person's computer: a step that runs there, or one that may ask for an action there? */
-const usesComputer = (p: { steps: unknown; config: unknown }, userId: string) =>
-  (Array.isArray(p.steps) ? p.steps : []).some(s => object(object(s).config).executionHost === "computer") ||
+const computerStep = (p: { steps: unknown }) =>
+  (Array.isArray(p.steps) ? p.steps : []).some(s => object(object(s).config).executionHost === "computer");
+const usesComputer = (p: { steps: unknown; config: unknown }, userId: string) => computerStep(p) ||
   Object.keys(object(object(object(p.config)[scopesKey])[userId])).length > 0;
 
 const live = (tx: Tx, { tenantId, companyId, pipelineId }: Scope) => tx.workSession.findFirst({
@@ -73,15 +74,22 @@ async function mayOwn(tx: Tx, { tenantId, companyId }: Scope, userId: string): P
 
 /**
  * After a person created, changed or resumed a schedule. `saved` is the row as they saved it: when somebody
- * else changed it since, that person's own call decides. `keepOther`: leave a session of somebody else alone.
+ * else changed it since, that person's own call decides. What the person did:
+ *   save      set the schedule up or changed it: it is theirs from now on
+ *   keep      nothing about it changed (saved again, resumed while running): a session of somebody else stays
+ *   allow     let one step ask for actions on their computer. That is no yes to steps that run there: such a
+ *             schedule needs a save, and what they agreed to before stays as it was
+ *   withdraw  took such a permission back: may end their session, never opens one
  * Never fails the request: a session that no longer fits is found by its definition at the next tick.
  */
-export async function bindSchedule(actor: { tenantId: string; userId: string }, saved: Saved, keepOther = false): Promise<void> {
+export async function bindSchedule(actor: { tenantId: string; userId: string }, saved: Saved, act: "save" | "keep" | "allow" | "withdraw" = "save"): Promise<void> {
   if (!scheduleSessionsEnabled()) return;
   const { tenantId, userId } = actor;
   const scope = { tenantId, companyId: saved.companyId, pipelineId: saved.id };
   try {
     await runWithTenant(tenantId, () => tenantTx(async tx => {
+      // Before the company's row: the order in which the closing of an account locks them.
+      if (!await holdAccountOpen(tx, tenantId, userId)) return;
       await lockSchedule(tx, scope);
       const now = await tx.pipeline.findFirst({ where: { id: saved.id, companyId: saved.companyId, company: { tenantId } },
         select: { trigger: true, schedule: true, steps: true, config: true } });
@@ -89,10 +97,11 @@ export async function bindSchedule(actor: { tenantId: string; userId: string }, 
       if (!now || now.trigger !== saved.trigger || definitionOf(now) !== definition) return;
       const session = await live(tx, scope);
       const mine = session?.ownerId === userId;
-      if (session && !mine && keepOther) return;
+      if (session && !mine && act !== "save") return;
+      if (!session && (act === "withdraw" || (act === "allow" && computerStep(now)))) return;
       const wanted = now.trigger === "SCHEDULED" && now.schedule !== null && usesComputer(now, userId) && await mayOwn(tx, scope, userId);
       if (session && !(mine && wanted)) await close(tx, scope, session.id, userId, wanted ? "owner_changed" : "not_on_a_computer");
-      if (!wanted) return;
+      if (!wanted || (mine && act !== "save" && act !== "keep")) return;
       await record(tx, scope, session && mine ? session.id : (await open(tx, scope, userId)).id, userId, definition);
     }, { isolationLevel: "ReadCommitted" }));
   } catch (err) {
@@ -100,23 +109,32 @@ export async function bindSchedule(actor: { tenantId: string; userId: string }, 
   }
 }
 
-/** The newest run of each of these schedules that uses this person's own computer; no entry before its first run. */
+/** For each of these schedules that uses this person's computer: its newest run, when that run is theirs. */
 export async function ownScheduleRuns({ tenantId, userId }: { tenantId: string; userId: string }, pipelineIds: string[]): Promise<Map<string, string>> {
   return runWithTenant(tenantId, () => tenantTx(async tx => {
     const mine = await tx.workSession.findMany({ where: { tenantId, ownerId: userId, closed: false, schedulePipelineId: { in: pipelineIds } },
       select: { schedulePipelineId: true } });
-    const runs = await tx.run.findMany({ where: { tenantId, ownerUserId: userId, trigger: "scheduled", NOT: { id: { startsWith: proposalPrefix } },
-      pipelineId: { in: mine.flatMap(s => s.schedulePipelineId ?? []) } },
-    orderBy: [{ createdAt: "desc" }, { id: "desc" }], distinct: ["pipelineId"], select: { id: true, pipelineId: true } });
-    return new Map(runs.map(r => [r.pipelineId, r.id]));
+    const newest = new Map<string, string>();
+    for (const pipelineId of mine.flatMap(s => s.schedulePipelineId ?? [])) {
+      const run = await tx.run.findFirst({ where: { tenantId, pipelineId, trigger: "scheduled", NOT: { id: { startsWith: proposalPrefix } } },
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { id: true, ownerUserId: true } });
+      // A newer run without them: their older one would be read as the last one.
+      if (run?.ownerUserId === userId) newest.set(pipelineId, run.id);
+    }
+    return newest;
   }));
 }
 
-/** Has this schedule an open session? Asked once per tick, before the locks. */
-export async function hasScheduleSession(scope: Scope): Promise<boolean> {
-  if (!scheduleSessionsEnabled()) return false;
-  return runWithTenant(scope.tenantId, () => tenantTx(async tx => await live(tx, scope) !== null));
+/** Has this schedule an open session, and whose? Asked once per tick, before the locks. */
+export async function scheduleSession(scope: Scope): Promise<{ ownerId: string | null } | null> {
+  if (!scheduleSessionsEnabled()) return null;
+  return runWithTenant(scope.tenantId, () => tenantTx(tx => live(tx, scope)));
 }
+
+/** First thing in the tick's transaction: the closing of an account locks the workspace before the company. */
+export const holdScheduleOwner = async (tx: Tx, scope: Scope, { ownerId }: { ownerId: string | null }) => {
+  if (ownerId) await holdAccountOpen(tx, scope.tenantId, ownerId); // admitToSession acts on the answer
+};
 
 /**
  * Under the schedule's lock: the session a new scheduled run joins, or null. Null is a run without an owner, as

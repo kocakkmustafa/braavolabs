@@ -46,7 +46,8 @@ and its computer steps fail closed, as before.
 
 - **Who:** the person who last created the schedule, changed its steps, trigger or time, restored a revision or switched
   it on again. They must be a member of the company with an open account. Pausing ends nothing; whoever resumes lends their
-  own computer. A change of the name alone asks nobody.
+  own computer. A change of the name alone, or a save that changes nothing, takes a schedule from nobody. Allowing a step to
+  ask for actions (`computer-scope`) binds only a schedule without a step that runs on a computer; taking it back never binds.
 - **When:** only for a pipeline with a step that runs on a computer (`config.executionHost`), or one whose owner allowed a
   step to ask for actions there (`computer-scope`).
 - **What was agreed to:** a digest of the steps and the time, in `activity_log` (`schedule_session.bind`). At every tick,
@@ -57,7 +58,8 @@ and its computer steps fail closed, as before.
 - **Money:** the company pays for the model calls. The owner's own provider key is never used for a run of a schedule.
 - **Approvals of risky actions are unchanged:** an action an agent asks for inside a scheduled run is read and signed by
   its owner. It is a run of its own in the same session and counts neither as an attempt of the schedule nor for a digest.
-- `GET /pipelines/scheduled` gives that person, and nobody else, the newest such run as `computerRun`.
+- `GET /pipelines/scheduled` gives that person, and nobody else, the schedule's newest run as `computerRun`, when it is theirs.
+- **Also follows from the owner:** team rules for models apply to that person's role, and job alerts of the run go to them.
 
 Pipelines written by an import, a template or a script have no session until a person saves or resumes the schedule.
 
@@ -69,4 +71,6 @@ of this very step.
 
 ## Open
 
+- An action an agent asked for is settled on its own run (`pca_`). The run that asked shows no `executorSettlement` for it,
+  neither proven nor not proven; the question itself shows its result.
 - No device, live or usability evidence.

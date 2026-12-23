@@ -873,7 +873,8 @@ pipelineRouter.patch("/:id", async (req, res, next) => {
     }
     // OTO-06: who sets a schedule up (or switches it on again) is the one whose computer it may use.
     if (patchData.steps !== undefined || patchData.trigger !== undefined || patchData.schedule !== undefined || patchData.enabled === true) {
-      await bindSchedule(req.auth!, updated);
+      const changed = stepsChanged || updated.trigger !== pipeline.trigger || updated.schedule !== pipeline.schedule || (updated.enabled && !pipeline.enabled);
+      await bindSchedule(req.auth!, updated, changed ? "save" : "keep");
     }
 
     if (stepsChanged && !revisionInTx) await prisma.activityLog.create(revision);
@@ -1088,7 +1089,7 @@ async function setScheduleEnabled(
     if (!enable) {
       await removeSchedule(pipeline.id);
     } else {
-      await bindSchedule(req.auth!, pipeline, pipeline.enabled);
+      await bindSchedule(req.auth!, pipeline, pipeline.enabled ? "keep" : "save");
     }
 
     await prisma.activityLog.create({

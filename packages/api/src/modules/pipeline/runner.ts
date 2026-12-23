@@ -1,5 +1,5 @@
 import { currentSchedulePolicy, lockSchedule, recordFailurePause } from "./schedule-policy";
-import { admitToSession, hasScheduleSession, joinSession } from "./schedule-session";
+import { admitToSession, holdScheduleOwner, joinSession, scheduleSession } from "./schedule-session";
 import { noteJobPlan, withJobPlan } from "../../lib/member-key-scope";
 import { closeLapsedAnchors, executionAnchorPrefix, nonExecutableRun, proposalPrefix } from "../run/anchor-run";
 import { closeLapsedProposals } from "../run/proposal-end";
@@ -1527,10 +1527,11 @@ export async function processScheduledTick(
   };
   const underPolicy = policy === currentSchedulePolicy;
   // OTO-06: this schedule runs for a person, whose computer may take its computer steps.
-  const bound = await hasScheduleSession(scope);
+  const bound = await scheduleSession(scope);
   // Configured workers, and every digest, lock and recheck before admission. The quota claim
   // and run insert roll back together. Redis is never called under this lock.
   const admitLocked = () => tenantTx(async tx => {
+    if (bound) await holdScheduleOwner(tx, scope, bound);
     // SOH-09 b: digests of one company queue on one lock, taken before the pipeline's own.
     if (isDigest && !(await lockCompanyDigests(tx, scope))) {
       return { skip: { kind: "skip", reason: "digest_budget_unreadable", details: { cause: "digest_set_changed" } } satisfies DigestSkip };

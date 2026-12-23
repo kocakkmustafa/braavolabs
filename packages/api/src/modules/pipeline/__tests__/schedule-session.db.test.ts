@@ -152,6 +152,11 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("a schedule on a pers
       { id: string; computerRun: string | null }[]).find(p => p.id === pipelineId)?.computerRun;
     expect([await listed(ada), await listed(bo)]).toEqual([run.id, null]);
 
+    // A newer run without her computer: her older one is not offered as the last one.
+    const newer = await db.run.create({ data: { tenantId: seed.tenantId, workspaceId: seed.companyId, pipelineId, trigger: "scheduled", status: "CANCELLED" } });
+    expect(await listed(ada)).toBeNull();
+    await db.run.delete({ where: { id: newer.id } });
+
     // A later attempt that took the result over is proven too; one that names no effect of this step is not.
     const [step] = await db.runStep.findMany({ where: { runId: run.id } });
     await db.runStep.update({ where: { id: step.id }, data: { startedAt: new Date(step.startedAt!.getTime() + 5) } });
@@ -172,7 +177,7 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("a schedule on a pers
       const scope = { tenantId: seed.tenantId, companyId: seed.companyId, runId: run.id };
       expect(await memberKeyLink(scope, undefined)).toBeNull();
       const manual = await db.run.create({ data: { tenantId: seed.tenantId, workspaceId: seed.companyId, pipelineId, ownerUserId: ada.userId,
-        trigger: "manual", status: "COMPLETED" } });
+        trigger: "manual", status: "COMPLETED", ownerConsentUserId: ada.userId } });
       expect(await memberKeyLink({ ...scope, runId: manual.id }, undefined)).toMatchObject({ userId: ada.userId });
     } finally {
       vi.stubEnv("PROVIDER_SPEND_CAP", "");
@@ -185,6 +190,8 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("a schedule on a pers
     // A new name asks nobody anything; the owner's own edit keeps the session.
     await http(bo, "PATCH", "/pipelines/" + pipelineId, { name: "other name" });
     await http(ada, "PATCH", "/pipelines/" + pipelineId, { schedule: "0 10 * * *" });
+    // Neither does a save by somebody else that changes nothing.
+    expect((await http(bo, "PATCH", "/pipelines/" + pipelineId, { name: "daily", enabled: true, steps: [onComputer], schedule: "0 10 * * *" })).status).toBe(200);
     expect((await live(pipelineId)).map(s => s.id)).toEqual([first.id]);
     const run = (await tick(pipelineId))!;
     expect(run.ownerUserId).toBe(ada.userId);
@@ -211,6 +218,13 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("a schedule on a pers
     expect(run.ownerUserId).toBeNull();
     expect(await db.workSessionRun.count({ where: { runId: run.id } })).toBe(0);
     expect(await why(one.id)).toMatchObject({ reason: "definition_changed" });
+    // Allowing or taking back what one step may ask for is no yes to a step that runs on a computer; a save is.
+    const { bindSchedule } = await import("../schedule-session");
+    const saved = await db.pipeline.findUniqueOrThrow({ where: { id: changed } });
+    for (const act of ["allow", "withdraw"] as const) await bindSchedule({ tenantId: seed.tenantId, userId: bo.userId }, saved, act);
+    expect(await live(changed)).toEqual([]);
+    await bindSchedule({ tenantId: seed.tenantId, userId: ada.userId }, saved, "keep");
+    expect((await live(changed)).map(s => s.ownerId)).toEqual([ada.userId]);
 
     const cy = await person();
     const left = await schedule(cy);

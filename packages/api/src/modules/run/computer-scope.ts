@@ -161,7 +161,7 @@ computerScopeRouter.put("/:id/computer-scope", authMiddleware, async (req, res, 
       return row;
     }, { isolationLevel: "ReadCommitted" });
     // OTO-06: on a schedule this is what lets its runs ask on this person's computer.
-    await bindSchedule(auth, saved, true);
+    await bindSchedule(auth, saved, scope ? "allow" : "withdraw");
     res.json({ step, scope });
   } catch (err) { next(err); }
 });
