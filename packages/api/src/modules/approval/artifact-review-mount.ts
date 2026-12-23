@@ -5,8 +5,9 @@ import { signedApproval } from "@braavo/core";
 import { z } from "zod";
 import { artifactReview, auditReview, reviewTtlMs } from "../../lib/artifact-review";
 import { memberCompany } from "../../lib/company-scope";
-import { tenantTx } from "../../lib/db";
+import { prisma, tenantTx } from "../../lib/db";
 import { pairingAuthority, type AuthorityTransaction } from "../../lib/device-credential-store";
+import { logger } from "../../lib/logger";
 import { currentTenantId, runWithTenant } from "../../lib/tenant-context";
 import { authMiddleware } from "../../middleware/auth";
 import { rateLimit } from "../../middleware/rateLimit";
@@ -28,10 +29,14 @@ type Run = Parameters<ClearedDraftProducer>[1];
 export const artifactReviewEnabled = () => process.env.ARTIFACT_REVIEW === "true" && pairingAuthority() !== undefined;
 
 const uuid = z.string().uuid();
+/** Published drafts of one person in 24 hours, whatever became of them. Requests at the same moment may pass it by their number. */
+export const dailyDrafts = 200;
+// The phone shows no text with half pairs or signs that turn the writing direction: such a draft could never be signed.
+const unshowable = /[\uD800-\uDFFF\u0000\u202A-\u202E\u2066-\u2069]/u;
 const publishBody = z.strictObject({
   pipelineId: z.string().min(1).max(200), replaces: uuid.nullable(),
   draft: z.strictObject({ kind: z.enum(["PLAN", "SPEC"]), sessionId: z.string().regex(/^[A-Za-z0-9_:-]{1,200}$/), revision: uuid,
-    digest: z.string().regex(/^[0-9a-f]{64}$/), text: z.string().min(1).max(32768) }),
+    digest: z.string().regex(/^[0-9a-f]{64}$/), text: z.string().min(1).max(32768).refine(text => !unshowable.test(text)) }),
 });
 const abortBody = z.strictObject({ revision: uuid, approvalId: uuid.optional() });
 
@@ -52,17 +57,20 @@ const storedDraft: ClearedDraftProducer = async (tx, run) => {
   return row;
 };
 
+// Any member may pause a run; a paused anchor ends like an open one.
+const openAnchor: Prisma.RunWhereInput = { status: { in: ["WAITING_APPROVAL", "PAUSED"] }, completedAt: null };
+
 /** Closes the anchor. `freed`: nothing was published, so the same revision may be sent again. */
 const closeAnchor = ({ tenantId, userId }: Scope, runId: string, freed = false) => tenantTx(async tx => {
   if (!runId.startsWith(draftAnchorPrefix)) return;
   await tx.run.updateMany({
-    where: { id: runId, tenantId, ownerUserId: userId, status: "WAITING_APPROVAL", completedAt: null },
+    where: { id: runId, tenantId, ownerUserId: userId, ...openAnchor },
     data: { status: "CANCELLED", state: "CANCELLED", completedAt: await grantClockIn(tx), ...(freed ? { idempotencyKey: null } : {}) },
   });
 });
 
 /** Text nobody can sign any more, and its anchors: the review ran out and the CLI did not come back to end it. */
-async function sweep({ tenantId, userId }: Scope) {
+async function sweep({ tenantId, userId }: Pick<Scope, "tenantId" | "userId">) {
   await transaction(async tx => {
     const now = await grantClockIn(tx);
     await tx.artifactDraft.updateMany({ data: erase(),
@@ -71,13 +79,24 @@ async function sweep({ tenantId, userId }: Scope) {
   await tenantTx(async tx => {
     const now = await grantClockIn(tx);
     await tx.run.updateMany({ where: { id: { startsWith: draftAnchorPrefix }, tenantId, ownerUserId: userId,
-      status: "WAITING_APPROVAL", completedAt: null, deadline: { lte: now } },
+      ...openAnchor, deadline: { lte: now } },
     data: { status: "CANCELLED", state: "CANCELLED", completedAt: now } });
   });
 }
 
+/** Hourly, from the approval expiry cron: everyone who sent a draft in the last two days, or whose anchor is still open. */
+export async function sweepLeftDrafts() {
+  const people = await prisma.run.findMany({ distinct: ["tenantId", "ownerUserId"], select: { tenantId: true, ownerUserId: true },
+    where: { id: { startsWith: draftAnchorPrefix }, OR: [{ createdAt: { gte: new Date(Date.now() - 48 * 3_600_000) } }, openAnchor] } });
+  for (const { tenantId, ownerUserId: userId } of people) {
+    if (!tenantId || !userId) continue;
+    try { await runWithTenant(tenantId, () => sweep({ tenantId, userId })); }
+    catch { logger.error({ tenantId }, "Erasing left drafts failed"); }
+  }
+}
+
 function sweepLater(scope: Scope) {
-  // Best effort in this process; the person's next publish does the same after a restart.
+  // Best effort in this process; the hourly sweep and the person's next publish do the same after a restart.
   setTimeout(() => { void runWithTenant(scope.tenantId, () => sweep(scope)).catch(() => undefined); }, reviewTtlMs + 5_000).unref();
 }
 
@@ -105,7 +124,11 @@ async function publish(origin: Scope, body: unknown) {
   const { pipelineId, replaces, draft } = publishBody.parse(body);
   const { tenantId, userId, sessionId } = origin;
   await sweep(origin);
-  const phone = await transaction(tx => linked(tx, origin, { sessionId }));
+  const phone = await transaction(async tx => {
+    const since = new Date((await grantClockIn(tx)).getTime() - 24 * 3_600_000);
+    return await tx.artifactDraft.count({ where: { tenantId, userId, clearedAt: { gte: since } } }) < dailyDrafts
+      ? linked(tx, origin, { sessionId }) : null;
+  });
   if (!phone) return null;
   // A replacement stays on the run of the review it names; the lock compares person, session and phone again.
   const runId = replaces === null ? await anchorFor(origin, pipelineId, draft.revision)
@@ -114,6 +137,7 @@ async function publish(origin: Scope, body: unknown) {
   const run: Run = { tenantId, userId, runId, sessionId };
   const { sessionId: draftSessionId, text: clearedText, ...rest } = draft;
   let approvalId: string | null = null;
+  sweepLater(origin); // before the write: its answer may be lost
   try {
     approvalId = await artifactReview(transaction, signedApproval, {
       origin, phone: { tenantId, userId, sessionId: phone.phoneSession }, binding: { deviceId: phone.deviceId, keyId: phone.keyId }, runId,
@@ -127,7 +151,6 @@ async function publish(origin: Scope, body: unknown) {
   } finally {
     if (!approvalId && replaces === null) await closeAnchor(origin, runId, true).catch(() => undefined);
   }
-  if (approvalId) sweepLater(origin);
   return approvalId && { approvalId };
 }
 

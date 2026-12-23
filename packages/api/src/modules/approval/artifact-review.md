@@ -19,14 +19,16 @@ answers the same `403 {"error":"denied"}`, `Cache-Control: private, no-store`, 1
 | `/preview` | phone | `{approvalId}` | the complete text and the fields to sign |
 | `/decide` | phone | `{approvalId, confirmation}` | the receipt |
 
-- `kind` is `PLAN` or `SPEC`; `text` is 1 to 32768 characters; `digest` is its SHA-256; `draft.sessionId` is the computer's own
+- `kind` is `PLAN` or `SPEC`; `text` is 1 to 32768 characters; `digest` is its SHA-256; text with signs that turn the writing direction is refused, because the phone never shows it; `draft.sessionId` is the computer's own
   work session and part of what is signed; `replaces` is null or the open review this one takes the place of.
 - **Run.** A review hangs on a run row `pdr_…` of the named workflow, which the person must be able to see in an active company. It is
-  an anchor: no worker, resume, retry or step gate touches it, it costs no quota, and it closes with the review. A forgotten one holds
-  the workflow's schedule for at most its five minutes.
+  an anchor: no worker, resume, retry or step gate touches it, it costs no quota, is left out of run counts and never holds the
+  workflow's schedule back, and it closes with the review.
 - **Lifetime.** Five minutes, never past the end of either pairing session. The database clock decides.
 - **Text.** Stored only while it can be signed. It is erased by the decision (same transaction), an abort, a replacement, or at the
-  latest by a timer after the lifetime; after a restart by the person's next publish. The digest stays.
+  latest by a timer after the lifetime; when the process went away before that, by the person's next publish or the hourly sweep
+  (also with the switch off again, as long as the pairing executor is there). The digest stays. No trace or error report carries it.
+- **Limit.** 200 published drafts per person in 24 hours, replaced and withdrawn ones included.
 - **Order.** The live draft row orders an abort against a decision: either the decision committed first and stands, or it finds no
   draft and is refused. A revision is published once; when nothing was published it may be sent again.
 - **Outcome later.** The publishing session reads it with `approvalId` alone. A later sign-in of the same person on the computer adds

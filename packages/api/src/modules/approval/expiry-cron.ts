@@ -43,6 +43,7 @@ import { expiryNotificationsEnabled } from "./expiry-notifications";
 import { notifyTenantUsers, notifyUser } from "../../services/push";
 import { closeLapsedReviews, isOrderedReviewGateEnabled } from "../pipeline/ordered-review-gate";
 import { sweepLapsedProposals } from "../run/proposal-end";
+import { pairingAuthority } from "../../lib/device-credential-store";
 import { enqueueRun } from "../pipeline/runner";
 import { revertRunAfterEnqueueFailure } from "../run/resume";
 
@@ -62,6 +63,10 @@ export async function runApprovalExpiry(): Promise<void> {
     }
     // BIL-02: actions on a computer whose process went away while it waited.
     await sweepLapsedProposals().catch((err) => logger.error({ err }, "Closing lapsed computer actions failed"));
+    // KOD-07: the text of drafts whose process went away before its timer. Also with the switch off again.
+    if (pairingAuthority()) {
+      await import("./artifact-review-mount").then(m => m.sweepLeftDrafts()).catch((err) => logger.error({ err }, "Erasing left drafts failed"));
+    }
     return runApprovalExpiryImpl();
   });
 }

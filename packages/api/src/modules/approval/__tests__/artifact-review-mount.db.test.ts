@@ -8,7 +8,7 @@ import { PrismaClient } from "@prisma/client";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { signedApproval } from "@braavo/core";
 import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant } from "../../../__tests__/db/db-harness";
-import { currentTenantId, runWithTenant } from "../../../lib/tenant-context";
+import { currentTenantId, runWithTenant, runWithoutTenant } from "../../../lib/tenant-context";
 
 // KOD-07, the whole path over HTTP with ARTIFACT_REVIEW on: real sign-in, real pairing sessions from the password, real handles, the
 // restricted pairing executor and a real P-256 signature. Only the enrolled key is seeded: enrollment has its own whole-path test.
@@ -125,6 +125,7 @@ describe.skipIf(!hasTestDb || !pairingUrl || !process.env.TEST_REDIS_URL)("KOD-0
     return call("decide", { approvalId, confirmation: await sign(p, preview.body, decision) }, p, p.phone.handle);
   }
   const run = (p: Pair, d: { revision: string }) => db.artifactDraft.findUniqueOrThrow({ where: { revision: d.revision }, include: { run: true } });
+  const proofless = (revision: string) => ({ revision, kind: "PLAN", digest: sha(revision), draftSessionId: "cli", abortedAt: new Date(), clearedText: null });
   const proof = (d: ReturnType<typeof draft>) => ({ revision: d.revision, digest: d.digest, sessionId: d.sessionId });
 
   it("publishes, waits on the phone, is signed once and reads back, and starts nothing", async () => {
@@ -286,6 +287,38 @@ describe.skipIf(!hasTestDb || !pairingUrl || !process.env.TEST_REDIS_URL)("KOD-0
     expect(await call("preview", { approvalId: lost }, p, p.phone.handle)).toEqual(denied);
     const { approvalId } = (await publish(p, next)).body;
     expect(await run(p, old)).toMatchObject({ clearedText: null, run: { status: "CANCELLED" } });
+    expect((await call("pending", {}, p, p.phone.handle)).body.review.approvalId).toBe(approvalId);
+  });
+
+  it("the hourly sweep erases what a lost process left, a paused anchor too, with the switch off again", async () => {
+    const p = await paired(await person());
+    const left = draft("Left by a restart"), live = draft("Still open");
+    await publish(p, left);
+    const { runId } = await run(p, left);
+    await db.$transaction([db.$executeRawUnsafe("SET LOCAL session_replication_role = replica"),
+      db.$executeRaw`UPDATE artifact_drafts SET cleared_at = now() - interval '6 minutes' WHERE revision = ${left.revision}::uuid`,
+      db.run.update({ where: { id: runId }, data: { status: "PAUSED", deadline: new Date(Date.now() - 60_000) } })]);
+    const q = await paired(await person());
+    await publish(q, live);
+    vi.stubEnv("ARTIFACT_REVIEW", "false");
+    const { sweepLeftDrafts } = await import("../artifact-review-mount");
+    await runWithoutTenant("cron:approval-expiry", sweepLeftDrafts);
+    expect(await run(p, left)).toMatchObject({ clearedText: null, run: { status: "CANCELLED" } });
+    expect(await run(q, live)).toMatchObject({ clearedText: "Still open", run: { status: "WAITING_APPROVAL" } });
+  });
+
+  it("refuses text the phone cannot show, and more than a day's drafts, replaced ones counted", async () => {
+    const p = await paired(await person());
+    for (const text of ["turn \u202e around", "\u2066isolated\u2069", "nul \u0000"]) expect(await publish(p, draft(text))).toEqual(denied);
+    const first = draft("One");
+    const { approvalId } = (await publish(p, first)).body;
+    const { runId } = await run(p, first);
+    const { dailyDrafts } = await import("../artifact-review-mount");
+    await db.$transaction([db.$executeRawUnsafe("SET LOCAL session_replication_role = replica"),
+      db.artifactDraft.createMany({ data: Array.from({ length: dailyDrafts - 1 }, () => ({ ...proofless(randomUUID()), tenantId: p.tenantId, userId: p.userId,
+        runId, sessionId: p.owner.id })) })]);
+    expect(await publish(p, draft("Too many"), approvalId)).toEqual(denied);
+    expect(await publish(p, draft("Too many"))).toEqual(denied);
     expect((await call("pending", {}, p, p.phone.handle)).body.review.approvalId).toBe(approvalId);
   });
 

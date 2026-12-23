@@ -1,3 +1,4 @@
+import { draftAnchorPrefix } from "../run/anchor-run";
 import { z } from "zod";
 import { companyScope, webhookId } from "../external/webhook";
 import { retryStopEnabled } from "../external/adapters/types";
@@ -354,6 +355,7 @@ registerTool({
         where: {
           pipeline: { companyId },
           createdAt: { gte: since },
+          NOT: { id: { startsWith: draftAnchorPrefix } }, // a draft being read on the phone is no run
         },
       });
       const completed = await prisma.run.count({
