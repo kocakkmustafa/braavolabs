@@ -402,6 +402,17 @@ override_shape_ok() {
   ' "$1" 2>/dev/null
 }
 
+# Compose warns about a variable it cannot find by its name, so a bare `$` in the middle of a secret value
+# would put a piece of that value into the deploy log. In a file of the root account's home a `$` is therefore
+# only accepted as `$$` (a literal one), `${NAME}` or `${NAME:-default}`. Comment lines are not looked at.
+override_dollars_ok() {
+  LC_ALL=C awk '
+    /^[ ]*#/ && !/^        / { next }
+    { gsub(/\$\$/, ""); gsub(/\$\{[A-Z][A-Z0-9_]*(:-[^${}]*)?\}/, ""); if (index($0, "$")) { bad = 1; exit } }
+    END { exit bad ? 1 : 0 }
+  ' "$1" 2>/dev/null
+}
+
 # $1 (type $2: f or d) owned by uid $3 with no group/other permission bit at all; find never follows $1.
 override_root_only() {
   local found
@@ -463,6 +474,7 @@ verify_api_overrides() {
     override_shape_ok "$file" || { override_refused shape; return 1; }
     count="$(grep -c 'DATABASE_URL' "$file" 2>/dev/null || :)"
     test "$count" = 0 || { override_refused database-url; return 1; }
+    test "$base" != "$secret_root" || override_dollars_ok "$file" || { override_refused dollar; return 1; }
     api_override_args+=(-f "$file")
   done
 }

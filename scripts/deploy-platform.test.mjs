@@ -1080,10 +1080,10 @@ function rootOverride(h, name = "registry/signing.yaml", body = signingBody(), m
   chmodSync(path, mode);
   return path;
 }
-// The read-only look before a deploy: the same functions, one word.
+// The read-only look before a deploy: the same functions, one word. The script comes on stdin, as the deploy sends it.
 function runLook(h, overrides = {}, root = h.appRoot) {
-  return spawnSync("bash", [SCRIPT, "--look-api-override", root], {
-    cwd: ROOT, encoding: "utf8", env: remoteEnvironment(h, overrides),
+  return spawnSync("bash", ["-s", "--", "--look-api-override", root], {
+    cwd: ROOT, encoding: "utf8", env: remoteEnvironment(h, overrides), input: readFileSync(SCRIPT),
   });
 }
 function assertLook(h, overrides, word) {
@@ -1279,7 +1279,30 @@ test("the root account's home needs root-only rights on the file and on every fo
     assert.equal(runHealth(h, {}, `override_root_only "${dirname(path)}" d ${uid + 1}`).status, 1, "a folder of another owner");
   }));
 
+test("on the server the root account's home is /root, the owner is root, and only a test root may change either", () => {
+  const body = readFileSync(SCRIPT, "utf8").match(/\nverify_api_overrides\(\) \{\n([\s\S]*?)\n\}\n/)[1];
+  assert.match(body, / owner_uid=0 /);
+  assert.match(body, /^ {2}local secret_root=\/root base base_real$/m);
+  assert.equal(body.match(/owner_uid=/g).length, 2);
+  assert.equal(body.match(/secret_root=/g).length, 2);
+  assert.match(body, /\n {2}if test "\$\{DEPLOY_HERMETIC_TEST:-0\}" = 1 && test "\$app_root" != \/opt\/braavolabs; then\n {4}owner_uid=[^\n]*; secret_root=[^\n]*\n {2}fi\n/);
+});
+
+test("a dollar sign in the root account's home is only a doubled one or a braced name", () =>
+  withHarness((h) => {
+    const verify = (value) => {
+      const path = rootOverride(h, undefined, signingBody(value));
+      return runHealth(h, {}, `app_root="${h.appRoot}"; verify_api_overrides "${path}" && printf ok`);
+    };
+    for (const value of ["a$$b", "${OTHER_NAME}", "${OTHER_NAME:-}", "|\n        a$$b", "x\n# costs $5"]) assert.equal(verify(value).stdout, "ok", value);
+    for (const value of ["a$PART-x", "a$", "a$$$PART", "a${part}", "${NAME:?text}", "${A:-$B}", "|\n        a$PART", "|\n        # a$PART"]) {
+      const result = verify(value);
+      assert.deepEqual([result.stdout, result.stderr.trim()], ["", "deploy-platform: host override refused check=dollar"], value);
+    }
+  }));
+
 for (const [name, check, setup] of [
+  ["a root-home override with a bare dollar sign", "dollar", (h) => ({ FAKE_API_EXTRA_FILES: rootOverride(h, undefined, signingBody("a$PART-x")) })],
   ["a root-home override of another owner", "owner", (h) => ({ FAKE_API_EXTRA_FILES: rootOverride(h), DEPLOY_TEST_ROOT_UID: String(process.getuid() + 1) })],
   ["a root-home override its group may read", "owner", (h) => ({ FAKE_API_EXTRA_FILES: rootOverride(h, undefined, undefined, 0o640) })],
   ["a root home others may enter", "parent", (h) => {
