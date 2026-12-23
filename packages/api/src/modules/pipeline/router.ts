@@ -551,9 +551,9 @@ const startPipeline = (reviewOnly: boolean): import("express").RequestHandler =>
       workspaceId: pipeline.companyId,
       // BRA-P1-06-N2: varsayılan owner = koşuyu başlatan kullanıcı.
       ownerUserId: req.auth!.userId,
+      ...startConsent(req.auth!.userId, pipeline.steps),
       // AJS-12: the app says that this text came from outside (a shared draft); the run keeps that from its start on.
       ...foreignStart(req.body.input),
-      ...startConsent(req.auth!.userId, pipeline.steps),
       ...paired?.data,
       ...(jobBudget ? { jobBudget: jobBudget as Prisma.InputJsonValue } : {}),
     };
