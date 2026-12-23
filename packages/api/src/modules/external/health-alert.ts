@@ -1,0 +1,111 @@
+/**
+ * MOB-14: tells the people who can see a connected automation that it turned LATE or that it never succeeded.
+ *
+ * The verdict is the one of health.ts (a poll is no success). One silence is one alert: its key is the last success
+ * the verdict rests on, and the activity row with that key is written before anything is sent, so two servers or a
+ * restart cannot say it twice. A push that is lost is not repeated; the list on the phone shows the state anyway.
+ *
+ * Nothing here calls the provider or changes the connection. Behind EXTERNAL_AUTOMATION_HEALTH, OFF by default.
+ */
+import { createHash } from "node:crypto";
+import type { Prisma } from "@prisma/client";
+import { prisma } from "../../lib/db";
+import { closureOfWork } from "../../lib/account-closure";
+import { logger } from "../../lib/logger";
+import { runWithTenant, runWithoutTenant } from "../../lib/tenant-context";
+import { notifyUser } from "../../services/push";
+import { connectionHealth, healthEnabled, type ConnectionHealth } from "./health";
+
+export const HEALTH_ALERT_ACTION = "external.health.alert";
+const SWEEP_MS = 5 * 60_000;
+const PAGE = 100;
+
+const SELECT = {
+  id: true, tenantId: true, companyId: true, platform: true, enabled: true, status: true, pollIntervalSec: true,
+  lastPolledAt: true, lastError: true, lateAfterSec: true, createdAt: true,
+} satisfies Prisma.ExternalConnectionSelect;
+type Row = Prisma.ExternalConnectionGetPayload<{ select: typeof SELECT }>;
+
+/** Is this silence worth an alert now? A connection that is new, or was not looked at for as long as the threshold, is not. */
+export function alertDue(conn: Pick<Row, "createdAt" | "lastPolledAt">, health: ConnectionHealth, now: Date): boolean {
+  if (health.verdict === "OK") return false;
+  const limit = health.threshold.seconds * 1000;
+  // Paused for days and switched on again: what happened meanwhile is only known after the next poll.
+  if (!conn.lastPolledAt || +now - +conn.lastPolledAt > limit) return false;
+  return health.verdict === "LATE" || +now - +conn.createdAt > limit;
+}
+
+const incident = (conn: Row, health: ConnectionHealth) => "eha_" + createHash("sha256")
+  .update(JSON.stringify([conn.tenantId, conn.id, health.lastSuccess?.at ?? null])).digest("hex").slice(0, 40);
+
+/** True when this call was the one that said it. */
+export async function alertConnection(conn: Row, now = new Date(), send: typeof notifyUser = notifyUser): Promise<boolean> {
+  const { tenantId } = conn;
+  const health = await connectionHealth(conn, now);
+  if (!alertDue(conn, health, now)) return false;
+  // Switched off, moved to another company or deleted since the page was read: nothing is said.
+  const still = await prisma.externalConnection.findFirst({
+    where: { id: conn.id, tenantId, companyId: conn.companyId, enabled: true }, select: { id: true },
+  });
+  if (!still) return false;
+  const { count } = await prisma.activityLog.createMany({ skipDuplicates: true, data: [{
+    id: incident(conn, health), tenantId, actor: "system", action: HEALTH_ALERT_ACTION,
+    resource: "external_connection", resourceId: conn.id,
+    details: { verdict: health.verdict, lastSuccessAt: health.lastSuccess?.at ?? null, thresholdSec: health.threshold.seconds },
+  }] });
+  if (count !== 1) return false;
+  // The same people who may open the connection: everyone of the workspace, or the members of its company.
+  const people = await prisma.user.findMany({
+    where: { tenantId, ...(conn.companyId ? { companyMemberships: { some: { tenantId, companyId: conn.companyId } } } : {}) },
+    select: { id: true },
+  });
+  for (const { id } of people) {
+    await send(id, "risk", {
+      title: "An automation may have stopped",
+      body: "No success was seen in the expected time.",
+      localized: { title: "push.automationSilentTitle", body: "push.automationSilentBody" },
+      data: { kind: "risk", stopType: "automation_silent" },
+    });
+  }
+  return true;
+}
+
+let stopping = false;
+export async function sweepHealthAlerts(send: typeof notifyUser = notifyUser): Promise<void> {
+  await runWithoutTenant("cron:external-health-alerts", async () => {
+    let after = "";
+    while (!stopping) {
+      const rows = await prisma.externalConnection.findMany({
+        where: { enabled: true, id: { gt: after } }, orderBy: { id: "asc" }, take: PAGE, select: SELECT,
+      });
+      if (!rows.length) return;
+      after = rows[rows.length - 1]!.id;
+      for (const conn of rows) {
+        if (stopping) return;
+        await runWithTenant(conn.tenantId, async () => {
+          if (!await closureOfWork(conn.tenantId)) await alertConnection(conn, new Date(), send);
+        }).catch((err) => logger.warn({ connectionId: conn.id, err }, "Automation health alert failed (isolated)"));
+      }
+    }
+  });
+}
+
+let timer: NodeJS.Timeout | undefined;
+let active: Promise<void> | undefined;
+export function initHealthAlerts(): void {
+  if (timer || !healthEnabled()) return;
+  stopping = false;
+  timer = setInterval(() => {
+    active ??= sweepHealthAlerts()
+      .catch((err) => logger.warn({ err }, "Automation health alert sweep failed"))
+      .finally(() => { active = undefined; });
+  }, SWEEP_MS);
+  timer.unref();
+}
+
+export async function stopHealthAlerts(): Promise<void> {
+  stopping = true;
+  clearInterval(timer);
+  timer = undefined;
+  await active;
+}

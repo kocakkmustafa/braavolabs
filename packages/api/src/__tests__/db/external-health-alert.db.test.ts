@@ -1,0 +1,102 @@
+import { randomUUID } from "node:crypto";
+import { afterEach, expect, it, vi } from "vitest";
+import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant } from "./db-harness";
+
+bindEnvToTestDb();
+afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
+
+// MOB-14: the sweep that says an automation went silent, on real Postgres (as aicos_app with
+// TEST_RUNTIME_DATABASE_URL). Synthetic rows; no provider and no push service is reached.
+it.skipIf(!hasTestDb)("MOB-14: one silence is said once, to the people who may see the connection", async () => {
+  vi.stubEnv("EXTERNAL_HEALTH_LATE_AFTER_SEC", "3600");
+  const fetchSpy = vi.fn(async () => { throw new Error("No traffic"); });
+  vi.stubGlobal("fetch", fetchSpy);
+  const { sweepHealthAlerts, HEALTH_ALERT_ACTION } = await import("../../modules/external/health-alert");
+  const db = makeClient();
+  const tenants: string[] = [];
+  try {
+    const seed = await seedTenant(db, "mob14");
+    const other = await seedTenant(db, "mob14-other");
+    tenants.push(seed.tenantId, other.tenantId);
+    const user = async (tenantId: string) => {
+      const id = randomUUID();
+      await db.user.create({ data: { id, tenantId, role: "MEMBER", email: `${id}@example.invalid` } });
+      return id;
+    };
+    const [member, colleague, stranger] = [await user(seed.tenantId), await user(seed.tenantId), await user(other.tenantId)];
+    const company = await db.company.create({
+      data: { id: randomUUID(), tenantId: seed.tenantId, name: "Own", slug: "own-" + seed.tenantId.slice(0, 8), status: "ACTIVE" },
+    });
+    await db.companyMember.create({ data: { tenantId: seed.tenantId, companyId: company.id, userId: member } });
+    const at = (sec: number) => new Date(Date.now() - sec * 1000);
+    const connect = async (more: Record<string, unknown> = {}) => (await db.externalConnection.create({ data: {
+      tenantId: seed.tenantId, platform: "N8N", label: "private label", baseUrl: "https://n8n.example.com",
+      encryptedCredentials: "synthetic", status: "ACTIVE", lastPolledAt: at(10), createdAt: at(90_000), ...more,
+    } })).id;
+    const run = (connectionId: string, externalId: string, sec: number, status = "COMPLETED") => db.externalRun.create({ data: {
+      connectionId, externalId, status, startedAt: at(sec + 10), finishedAt: at(sec), finishedObservedAt: at(sec), raw: {},
+    } });
+
+    const late = await connect();
+    await run(late, "old", 7200);
+    await run(late, "failed", 60, "FAILED");
+    const never = await connect({ companyId: company.id });
+    const healthy = await connect();
+    await run(healthy, "new", 60);
+    const fresh = await connect({ createdAt: at(60) }); // connected a minute ago: no success yet is normal
+    const paused = await connect({ enabled: false });
+    await run(paused, "old", 7200);
+    const back = await connect({ lastPolledAt: at(9000) }); // on again after a pause, not looked at yet
+    await run(back, "old", 10_000);
+
+    const sent: { userId: string; kind: string; payload: { body: string; title: string; data: unknown } }[] = [];
+    const send = vi.fn(async (userId: string, kind: string, payload: any) => { sent.push({ userId, kind, payload }); });
+    // The database may hold connections of other test files: only this test's people count.
+    const mine = () => sent.filter(s => [member, colleague, stranger, seed.userId].includes(s.userId)).map(s => s.userId).sort();
+    const everyone = (await db.user.findMany({ where: { tenantId: seed.tenantId }, select: { id: true } })).map(u => u.id);
+    expect(everyone).toEqual(expect.arrayContaining([member, colleague]));
+
+    // Two servers at the same moment: still one alert for each silence.
+    await Promise.all([sweepHealthAlerts(send), sweepHealthAlerts(send)]);
+    const ours = sent.filter(s => everyone.includes(s.userId));
+    // The workspace connection goes to everyone, the company's one to its member only.
+    expect(ours.map(s => s.userId).sort()).toEqual([...everyone, member].sort());
+    expect(mine()).not.toContain(stranger);
+    expect(ours.every(s => s.kind === "risk")).toBe(true);
+    expect(ours[0]!.payload.data).toEqual({ kind: "risk", stopType: "automation_silent" });
+    expect(JSON.stringify(ours)).not.toContain("private label");
+    const logged = () => db.activityLog.findMany({
+      where: { tenantId: seed.tenantId, action: HEALTH_ALERT_ACTION }, orderBy: { createdAt: "asc" }, select: { resourceId: true, details: true },
+    });
+    expect((await logged()).map(l => l.resourceId).sort()).toEqual([late, never].sort());
+    expect((await logged()).find(l => l.resourceId === never)!.details).toMatchObject({ verdict: "NO_SUCCESS", lastSuccessAt: null });
+    expect([healthy, fresh, paused, back]).not.toContain((await logged())[0]!.resourceId);
+
+    sent.length = 0;
+    await sweepHealthAlerts(send);
+    expect(sent.filter(s => everyone.includes(s.userId))).toEqual([]);
+
+    // It worked again and went silent again: that is a new silence.
+    await run(late, "again", 5000);
+    await sweepHealthAlerts(send);
+    expect(sent.filter(s => everyone.includes(s.userId)).map(s => s.userId).sort()).toEqual([...everyone].sort());
+    expect(await logged()).toHaveLength(3);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  } finally {
+    await dropTenants(db, tenants);
+    await db.$disconnect();
+  }
+}, 60_000);
+
+it("the sweep starts only with the switch ON", async () => {
+  const { initHealthAlerts, stopHealthAlerts } = await import("../../modules/external/health-alert");
+  const every = vi.spyOn(globalThis, "setInterval");
+  try {
+    for (const value of ["", "false", "1", "TRUE"]) { vi.stubEnv("EXTERNAL_AUTOMATION_HEALTH", value); initHealthAlerts(); }
+    expect(every).not.toHaveBeenCalled();
+    vi.stubEnv("EXTERNAL_AUTOMATION_HEALTH", "true");
+    initHealthAlerts();
+    initHealthAlerts();
+    expect(every).toHaveBeenCalledTimes(1);
+  } finally { await stopHealthAlerts(); every.mockRestore(); }
+});

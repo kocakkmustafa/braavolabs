@@ -55,6 +55,7 @@ import { externalRouter } from "./modules/external/router";
 import { relayRouter } from "./modules/relay/router";
 import { usageReportRouter } from "./modules/spend-cap/usage-report-router"; // MAL-01 b
 import { initExternalPoller, stopExternalPoller } from "./modules/external/poller";
+import { initHealthAlerts, stopHealthAlerts } from "./modules/external/health-alert";
 import { governanceRouter } from "./modules/governance/router";
 import { onboardingRouter } from "./modules/onboarding/router";
 import { onboardingForgeRouter } from "./modules/onboarding-forge/router";
@@ -437,6 +438,7 @@ const server = app.listen(env.API_PORT, env.API_HOST, () => {
   // Initialize the external-automation poller (30s tick) — mirrors connected
   // n8n/Make/Zapier executions into ExternalRun for the unified dashboard.
   initExternalPoller();
+  initHealthAlerts(); // MOB-14: no-op unless EXTERNAL_AUTOMATION_HEALTH=true
 
   // BRA-532 (SOH-11): destroys selection state when KNOWLEDGE_SELECTION is turned off without traffic.
   stopKnowledgeSelectionSweep = startKnowledgeSelectionSweep();
@@ -504,6 +506,7 @@ process.on("SIGTERM", async () => {
   stopIapReverifySweeper();
   stopHoldSettlement();
   stopExternalPoller();
+  await stopHealthAlerts();
   stopKnowledgeSelectionSweep?.();
 
   // Drain BullMQ workers first: stop taking jobs and let in-flight runs finish
