@@ -121,6 +121,15 @@ it("a refused connection after a followed redirect is unknown: the first request
   expect(controlFailure(later)).toBe("UNKNOWN");
 });
 
+it("a name that no longer resolves was not reached; after a redirect it is unknown", async () => {
+  const { safeExternalFetch } = await vi.importActual<typeof import("../../../lib/ssrf")>("../../../lib/ssrf");
+  const { failedAfterSend } = await vi.importActual<typeof import("../../../lib/egress-rules")>("../../../lib/egress-rules");
+  const err = await safeExternalFetch("https://ent10.invalid/start", { method: "POST" }, {}).catch((e: unknown) => e);
+  expect(err).toMatchObject({ message: "Hostname does not resolve" });
+  expect(controlFailure(err)).toBe("NOT_REACHED");
+  expect(controlFailure(failedAfterSend(err))).toBe("UNKNOWN");
+});
+
 it.each([400, 404, 422, 500])("a webhook that answers %i may have done its work: unknown", async status => {
   const { genericAdapter } = await import("../adapters/generic");
   const { controlFailure } = await import("../adapters/types");

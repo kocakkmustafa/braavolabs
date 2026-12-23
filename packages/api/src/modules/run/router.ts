@@ -39,6 +39,7 @@ import { isOrderedReviewGateEnabled } from "../pipeline/ordered-review";
 import { hasOrderedReview } from "../pipeline/ordered-review-signer";
 import { transitionRun, isJobStateDualWriteEnabled, currentJobState } from "./transition";
 import { assertTransitioned, resumeToRunning, AlreadyRunningError, revertRunAfterEnqueueFailure } from "./resume";
+import { closeRunResumes } from "./resume-job";
 import { decideResume, toLegacyStatus, type JobState } from "./job-state";
 import { evaluateRetryBudget, retryLimit } from "./retry";
 import { stepAllowanceMicros } from "../pipeline/loop-budget";
@@ -553,6 +554,7 @@ runRouter.post("/:id/resume", async (req, res, next) => {
     try {
       await tenantTx(async (tx) => {
         startedFrom = (await resumeToRunning(tx, run.id, req.auth!.tenantId, { rejectIfAlreadyRunning: true, explicit:true })).from;
+        await closeRunResumes(tx, run.id, req.auth!.tenantId);
         await tx.activityLog.create({
           data: {
             tenantId: req.auth!.tenantId,
@@ -668,6 +670,7 @@ runRouter.post("/:id/retry", async (req, res, next) => {
           data: { retryCount: { increment: 1 }, heartbeatAt: new Date() },
         });
         if (acct.count !== 1) throw new RetryBudgetRace();
+        await closeRunResumes(tx, run.id, tenantId);
         // Yanıt/log/iade koşulu için artırılmış GÜNCEL değer (bayat okuma değil).
         const fresh = (await tx.run.findFirst({ where: { id: run.id, ...tenantScope }, select: { retryCount: true } })) as { retryCount: number | null } | null;
         retryCount = fresh?.retryCount ?? retryCount;
@@ -889,7 +892,11 @@ runRouter.post("/:id/continue", handoffLimiter, async (req, res, next) => {
     let alreadyRunning = false;
     let startedFrom: JobState = "PAUSED";
     try {
-      startedFrom = (await tenantTx((tx) => resumeToRunning(tx, run.id, req.auth!.tenantId, { rejectIfAlreadyRunning: dual }))).from;
+      startedFrom = (await tenantTx(async (tx) => {
+        const resumed = await resumeToRunning(tx, run.id, req.auth!.tenantId, { rejectIfAlreadyRunning: dual });
+        await closeRunResumes(tx, run.id, req.auth!.tenantId);
+        return resumed;
+      })).from;
     } catch (err) {
       if (err instanceof AlreadyRunningError) {
         alreadyRunning = true; // dual write on only: claimed as before, no second enqueue

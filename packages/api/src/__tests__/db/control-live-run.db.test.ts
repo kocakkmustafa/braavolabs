@@ -14,7 +14,7 @@ import { randomUUID } from "node:crypto";
 import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant, type Seed } from "./db-harness";
 
 bindEnvToTestDb();
-const m = vi.hoisted(() => ({ enqueue: vi.fn(), fetch: vi.fn(), beforeClaim: null as null | (() => Promise<void>), afterWrite: null as null | (() => Promise<void>) }));
+const m = vi.hoisted(() => ({ enqueue: vi.fn(), fetch: vi.fn(), beforeClaim: null as null | (() => Promise<void>), afterWrite: null as null | (() => Promise<void>), reads: 0 }));
 vi.mock("../../modules/pipeline/runner", () => ({ enqueueRun: m.enqueue, registerSchedule: vi.fn(), removeSchedule: vi.fn() }));
 vi.mock("../../services/push", () => ({ notifyTenantUsers: vi.fn().mockResolvedValue(undefined) }));
 vi.mock("../../lib/runEvents", () => ({ publishRunEvent: vi.fn().mockResolvedValue(undefined) }));
@@ -23,12 +23,23 @@ vi.mock("../../lib/ssrf", async original => ({
   assertPublicUrl: async (u: string) => new URL(u), assertSafeExternalUrl: async (u: string) => new URL(u), safeExternalFetch: m.fetch,
 }));
 // First clock read of the spend: before it locks the run. Last: after the consuming write, still in the transaction.
+// The spend takes this lock first: the hook lands a change between the decision and the claim.
+vi.mock("../../modules/run/lock", async importOriginal => {
+  const real = await importOriginal<typeof import("../../modules/run/lock")>();
+  return { ...real, lockApproval: async (...args: Parameters<typeof real.lockApproval>) => {
+    const hook = m.beforeClaim;
+    m.beforeClaim = null;
+    await hook?.();
+    m.reads = 0;
+    return real.lockApproval(...args);
+  } };
+});
 vi.mock("../../modules/approval/grant-clock", async original => {
   const real = await original<typeof import("../../modules/approval/grant-clock")>();
   return { ...real, grantClockIn: async (tx: never) => {
-    const hook = m.beforeClaim ?? m.afterWrite;
-    if (m.beforeClaim) m.beforeClaim = null;
-    else m.afterWrite = null;
+    // Second read of the spend: after the consuming write, still in the transaction.
+    const hook = ++m.reads === 2 ? m.afterWrite : null;
+    if (hook) m.afterWrite = null;
     await hook?.();
     return real.grantClockIn(tx);
   } };

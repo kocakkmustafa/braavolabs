@@ -342,7 +342,7 @@ async function resolveSafeTarget(
     addresses = await awaitWithAbort(dnsLookup(host, { all: true }), signal);
   } catch (error) {
     if (error instanceof Error && error.name === "AbortError") throw error;
-    throw new SsrfError("Hostname does not resolve");
+    throw Object.assign(new SsrfError("Hostname does not resolve"), { code: "ENOTFOUND" });
   }
   if (addresses.length === 0) throw new SsrfError("Hostname has no addresses");
 

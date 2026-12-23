@@ -17,18 +17,27 @@ import { randomUUID } from "node:crypto";
 import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant, type Seed } from "./db-harness";
 
 bindEnvToTestDb();
-const m = vi.hoisted(() => ({ enqueue: vi.fn(), beforeClaim: null as null | (() => Promise<void>), afterWrite: null as null | (() => Promise<void>), late: false }));
+const m = vi.hoisted(() => ({ enqueue: vi.fn(), beforeClaim: null as null | (() => Promise<void>), afterWrite: null as null | (() => Promise<void>), late: false, reads: 0 }));
 vi.mock("../../modules/pipeline/runner", () => ({ enqueueRun: m.enqueue, registerSchedule: vi.fn(), removeSchedule: vi.fn() }));
 vi.mock("../../services/push", () => ({ notifyTenantUsers: vi.fn().mockResolvedValue(undefined) }));
 vi.mock("../../lib/runEvents", () => ({ publishRunEvent: vi.fn().mockResolvedValue(undefined) }));
-// The claim reads this clock first, inside its transaction: the hook lands a change between the decision and the claim.
+// The spend takes this lock first: the hook lands a change between the decision and the claim.
+vi.mock("../../modules/run/lock", async importOriginal => {
+  const real = await importOriginal<typeof import("../../modules/run/lock")>();
+  return { ...real, lockApproval: async (...args: Parameters<typeof real.lockApproval>) => {
+    const hook = m.beforeClaim;
+    m.beforeClaim = null;
+    await hook?.();
+    m.reads = 0;
+    return real.lockApproval(...args);
+  } };
+});
 vi.mock("../../modules/approval/grant-clock", async importOriginal => {
   const real = await importOriginal<typeof import("../../modules/approval/grant-clock")>();
   return { ...real, grantClockIn: async (tx: never) => {
-    // First read: before the spend locks the run. Next read: after the consuming write, still in the transaction.
-    const hook = m.beforeClaim ?? m.afterWrite;
-    if (m.beforeClaim) m.beforeClaim = null;
-    else m.afterWrite = null;
+    // Second read of the spend: after the consuming write, still in the transaction.
+    const hook = ++m.reads === 2 ? m.afterWrite : null;
+    if (hook) m.afterWrite = null;
     await hook?.();
     const now = await real.grantClockIn(tx);
     if (!m.late) return now;
@@ -409,7 +418,53 @@ d("n8n permits with parallel approvals (real Postgres)", () => {
       expect(calls).toEqual(["wf-q/deactivate", "wf-q/deactivate"]);
     }, 120_000);
 
-    it("the sweeper dies between taking the run and queueing it: the next one goes on", async () => {
+    it("a job of this approval that already ran is not swallowed as a new one: the run keeps what that job left", async () => {
+      const { runQueue } = await import("../../lib/queue");
+      const { Worker } = await import("bullmq");
+      const a = await decided(() => new Promise(() => {}));
+      // The late job arrives, works and parks the run at a gate that is no approval row.
+      const job = await runQueue.add("execute-run", { runId: a.runId, tenantId: seed.tenantId }, { jobId: `approval-${a.id}` });
+      onTestFinished(async () => { await job.remove().catch(() => {}); });
+      const worker = new Worker(runQueue.name, async () => "parked", { connection: { url: process.env.REDIS_URL! } });
+      await vi.waitFor(async () => expect(await job.getState()).toBe("completed"), 10_000);
+      await worker.close();
+      await setRun(a.runId, "WAITING_APPROVAL", "NEEDS_APPROVAL");
+      m.enqueue.mockClear();
+      expect(await sweep(grace)).toEqual({ ...none, closed: 1 });
+      expect(m.enqueue).not.toHaveBeenCalled();
+      expect(await status(a.runId)).toBe("WAITING_APPROVAL");
+    }, 60_000);
+
+    it("two sweepers: the second waits its time after the first took the run; a refusal in the first is not a loss", async () => {
+      const a = await decided(down);
+      // An old decision, so only the first sweeper's own step can hold the second one back.
+      await db.approval.update({ where: { id: a.id }, data: { decidedAt: new Date(Date.now() - 10 * grace) } });
+      let taken!: () => void;
+      let refuse!: (err: Error) => void;
+      const atQueue = new Promise<void>(resolve => { taken = resolve; });
+      m.enqueue.mockReset().mockImplementationOnce(() => new Promise((_, reject) => { refuse = reject; taken(); })).mockResolvedValue(undefined);
+      const first = sweep();
+      await atQueue;
+      expect(await status(a.runId)).toBe("RUNNING");
+      expect(await sweep()).toEqual(none);
+      refuse(new Error("queue down"));
+      expect(await first).toEqual({ ...none, failed: 1 });
+      expect(await status(a.runId)).toBe("WAITING_APPROVAL");
+      expect(await sweep()).toEqual({ ...none, resumed: 1 });
+    }, 60_000);
+
+    it("a run that somebody else continued is not queued a second time", async () => {
+      const { closeRunResumes } = await import("../../modules/run/resume-job");
+      const a = await decided(down);
+      await setRun(a.runId, "RUNNING", "RUNNING");
+      await db.$transaction(tx => closeRunResumes(tx, a.runId, seed.tenantId));
+      expect(await mark(a.id)).toBe("continued_otherwise");
+      m.enqueue.mockClear();
+      expect(await sweep(grace)).toEqual(none);
+      expect(m.enqueue).not.toHaveBeenCalled();
+    }, 60_000);
+
+    it("the queue is silent when the sweeper has taken the run: a later tick goes on", async () => {
       const a = await decided(down);
       m.enqueue.mockReset().mockImplementationOnce(() => new Promise(() => {})).mockResolvedValue(undefined);
       expect(await sweep()).toEqual({ ...none, failed: 1 }); // the queue is silent now

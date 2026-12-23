@@ -1290,7 +1290,7 @@
       "steerSend": "发送",
       "steerSent": "消息已发送。",
       "actionOk": "操作已发送。",
-      "stopAlreadySent": "已停止。但一项已批准的操作此前已发送到所连接的平台，请在该平台查看结果。",
+      "stopAlreadySent": "已停止。一项已批准的操作可能已经发送到所连接的平台，请在该平台确认。",
       "actionFailed": "操作失败。请重试。",
       "actionForbidden": "你没有执行此操作的权限。",
       "conflict": {

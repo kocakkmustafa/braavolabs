@@ -7,22 +7,29 @@
  *   RUNNING           the queue did not answer, or the process died after the decision was committed.
  *
  *  - A run that was stopped, paused or finished, or that waits for another approval, is left alone.
- *  - A RUNNING run is touched only after GRACE (the handler may still be sending a control) and only when the
- *    queue shows no job of it. If the queue cannot be read completely nothing is queued.
- *  - One job: WAITING_APPROVAL to RUNNING happens under the run's row lock after a fresh read, and the job id is
- *    fixed per approval. A process that dies after that step leaves a RUNNING run with an open mark: next tick.
+ *  - A RUNNING run is touched only after GRACE, counted from the decision or from the sweeper's own step below
+ *    (somebody may still be at work), and only when the queue shows no job of it. If the queue cannot be read
+ *    completely nothing is queued.
+ *  - A job of this approval in the queue, also a finished one, means that it arrived: what the run does now is
+ *    that job's result (it may wait for a review), and BullMQ would swallow a second add with the same id.
+ *  - One job: WAITING_APPROVAL to RUNNING happens under the run's row lock while the mark is still open. The step
+ *    writes its time into the mark. A process that dies after it leaves a RUNNING run with an open mark: a later tick.
+ *  - Whoever else continues the run closes its marks in the same transaction (closeRunResumes).
  *  - A decision older than MAX_AGE is not looked at: a job that begins days later would surprise its owner.
  *    The run can still be resumed by hand.
- *  - Nothing is sent to a connected platform here; the control of the approval was handled before.
+ *  - Nothing is sent to a connected platform here. If the process died before an approved control was sent, it is
+ *    not sent any more; the agent gets no result for it and has to ask again.
  */
+import type { Prisma } from "@prisma/client";
 import { prisma, tenantTx } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import { runWithTenant, runWithoutTenant } from "../../lib/tenant-context";
 import { hasGate } from "../approval/open-gate";
+import { runQueue } from "../../lib/queue";
 import type { JobState } from "./job-state";
 import { lockRun } from "./lock";
 import { scanLiveRunIds } from "./pending-sweeper";
-import { closeResume, enqueueResume, QueueTimeoutError, RESUME_OPEN, withinQueueTime } from "./resume-job";
+import { closeResume, enqueueResume, QueueTimeoutError, RESUME_OPEN, resumeJobId, withinQueueTime } from "./resume-job";
 import { resumeToRunning, revertRunAfterEnqueueFailure } from "./resume";
 
 export const RESUME_SWEEP_INTERVAL_MS = 60_000;
@@ -30,23 +37,34 @@ export const RESUME_MAX_AGE_MS = 24 * 60 * 60_000;
 /** Longer than a control and the queueing after it can take. */
 export const RESUME_GRACE_MS = 2 * 60_000;
 export const RESUME_SWEEP_BATCH = 50;
+/** Reading the list of live jobs may take longer than one add. */
+const SCAN_ANSWER_MS = 10_000;
 /** Decided approvals of live runs that are searched for an open mark in one tick. */
 const SCAN = 2_000;
 
 export interface ResumeSweepResult { resumed: number; closed: number; failed: number }
 
+const openMark = (db: Pick<Prisma.TransactionClient, "activityLog">, approvalId: string, tenantId: string) =>
+  db.activityLog.findFirst({ where: { tenantId, resource: "approval", resourceId: approvalId, details: { path: ["resume"], equals: RESUME_OPEN } },
+    select: { id: true, details: true } });
+
 /**
  * Moves a waiting run to RUNNING. "gated": it waits for another approval, whose own decision continues it.
  * null: it no longer waits. The mark then stays open, because another process may be queueing the job just now.
  */
-async function take(runId: string, tenantId: string): Promise<JobState | "gated" | null> {
+async function take(runId: string, approvalId: string, tenantId: string, now: number): Promise<JobState | "gated" | null> {
   return tenantTx(async (tx) => {
     await lockRun(tx, runId, tenantId);
     const scope = { pipeline: { company: { tenantId } } };
     const run = await tx.run.findFirst({ where: { id: runId, ...scope }, select: { status: true } });
     if (run?.status !== "WAITING_APPROVAL") return null;
     if (await hasGate(tx, { runId, status: "PENDING", type: { not: "HANDOFF" }, run: scope })) return "gated";
-    return (await resumeToRunning(tx, runId, tenantId, { rejectIfAlreadyRunning: true })).from;
+    const mark = await openMark(tx, approvalId, tenantId);
+    if (!mark) return null;
+    const { from } = await resumeToRunning(tx, runId, tenantId, { rejectIfAlreadyRunning: true });
+    await tx.activityLog.updateMany({ where: { id: mark.id, tenantId },
+      data: { details: { ...(mark.details as Prisma.JsonObject), resumedAt: new Date(now).toISOString() } } });
+    return from;
   });
 }
 
@@ -66,14 +84,14 @@ export async function sweepLostResumes(opts: { now?: number; tenantId?: string }
   const marks = await prisma.activityLog.findMany({
     where: { resource: "approval", resourceId: { in: [...byId.keys()] }, details: { path: ["resume"], equals: RESUME_OPEN },
       ...(opts.tenantId ? { tenantId: opts.tenantId } : {}) },
-    select: { tenantId: true, resourceId: true },
+    select: { tenantId: true, resourceId: true, details: true },
     // Newest first: marks that keep failing cannot hold back a run that was just approved.
     orderBy: { createdAt: "desc" }, take: RESUME_SWEEP_BATCH,
   });
 
   // Read once per tick and only when a RUNNING run needs it.
   let live: Awaited<ReturnType<typeof scanLiveRunIds>> | undefined;
-  for (const { tenantId, resourceId } of marks) {
+  for (const { tenantId, resourceId, details } of marks) {
     const approval = byId.get(resourceId ?? "");
     if (!approval || approval.run.pipeline?.company.tenantId !== tenantId) continue;
     const { id: approvalId, runId } = approval;
@@ -85,14 +103,17 @@ export async function sweepLostResumes(opts: { now?: number; tenantId?: string }
       await runWithTenant(tenantId, async () => {
         let from: JobState | null = null;
         if (approval.run.status === "RUNNING") {
-          if (now - approval.decidedAt!.getTime() < RESUME_GRACE_MS) return;
-          live ??= await withinQueueTime(scanLiveRunIds());
+          const resumedAt = Date.parse(String((details as { resumedAt?: unknown } | null)?.resumedAt));
+          if (now - Math.max(approval.decidedAt!.getTime(), resumedAt || 0) < RESUME_GRACE_MS) return;
+          if (await withinQueueTime(runQueue.getJob(resumeJobId(approvalId)))) return close("queued");
+          live ??= await withinQueueTime(scanLiveRunIds(), SCAN_ANSWER_MS);
           if (live.ids.has(runId)) return close("queued");
           if (!live.complete) return;
           const still = await prisma.run.findFirst({ where: { id: runId, status: "RUNNING", pipeline: { company: { tenantId } } }, select: { id: true } });
-          if (!still) return;
+          if (!still || !(await tenantTx((tx) => openMark(tx, approvalId, tenantId)))) return;
         } else {
-          const taken = await take(runId, tenantId);
+          if (await withinQueueTime(runQueue.getJob(resumeJobId(approvalId)))) return close("queued");
+          const taken = await take(runId, approvalId, tenantId, now);
           if (taken === "gated") return close("not_waiting");
           if (!taken) return;
           from = taken;

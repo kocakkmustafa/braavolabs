@@ -48,7 +48,7 @@ export async function trySend(fn: () => Promise<unknown>): Promise<{ ok: true; v
   try { return { ok: true, value: await fn() }; } catch (err) { return { ok: false, err }; }
 }
 
-/** ENT-10: a stop names the approved controls whose request had already left (`alreadySent`); they are not recalled. */
+/** ENT-10: a stop names the approved controls it came too late for (`alreadySent`); a request that may have left is not recalled. */
 export function actionOkKey(answer: unknown): string {
   const sent = (answer as { alreadySent?: unknown } | null | undefined)?.alreadySent;
   return Array.isArray(sent) && sent.length > 0 ? "app.inbox.stopAlreadySent" : "app.inbox.actionOk";

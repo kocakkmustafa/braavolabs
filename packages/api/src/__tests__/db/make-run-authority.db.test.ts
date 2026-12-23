@@ -195,7 +195,7 @@ d("Make pause and resume with the pinned run authority (real Postgres)", () => {
       ["the opposite state", (_q: express.Request, res: express.Response) => void res.json({ scenario: { id: 42, isActive: true } }), "Make stop did not confirm the scenario state"],
       ["a gateway time-out", (_q: express.Request, res: express.Response) => void res.status(504).json({}), "Make stop returned 504"],
       ["a dropped connection", (req: express.Request) => void req.socket.destroy(), "socket hang up"],
-    ])("%s: the outcome is unknown, the run goes on, nothing is sent twice", async (_label, reply, text) => {
+    ])("%s: the outcome is unknown, the run goes on, one request was sent", async (_label, reply, text) => {
       answer = reply;
       const run = await startRun();
       const id = await request(run, await connect());
@@ -262,6 +262,22 @@ d("Make pause and resume with the pinned run authority (real Postgres)", () => {
       expect(log.details).toEqual({ alreadySent: [{ approvalId: id, action: "PAUSE", targetId: "42" }] });
     }, 120_000);
 
+    it("a stop while the platform is still answering names the control; the answer does not revive the run", async () => {
+      let arrived!: () => void;
+      let release!: () => void;
+      const atPlatform = new Promise<void>(resolve => { arrived = resolve; });
+      answer = (req, res) => { release = () => documented(req, res); arrived(); };
+      const run = await startRun();
+      const id = await request(run, await connect());
+      const deciding = decide(id);
+      await atPlatform;
+      expect(await (await api(`/runs/${run.runId}/stop`, {})).json()).toEqual({ success: true, status: "CANCELLED", alreadySent: [{ approvalId: id, action: "PAUSE", targetId: "42" }] });
+      release();
+      await deciding;
+      expect(await status(run.runId)).toBe("CANCELLED"); // a job queued for it is refused by the runner
+      expect(calls).toHaveLength(1);
+    }, 60_000);
+
     it("lock order: a decision waits for whoever holds the approval, without holding the run", async () => {
       const run = await startRun();
       const id = await request(run, await connect());
@@ -304,7 +320,7 @@ d("Make pause and resume with the pinned run authority (real Postgres)", () => {
     expect(calls).toEqual([]);
   });
 
-  it("any change after the request refuses it: connection, membership, role, stop, switch", async () => {
+  it("any change after the request refuses it: connection, role, stop, switch", async () => {
     const off = async (id: string, change: () => Promise<unknown>, restore: () => Promise<unknown> = async () => {}, refusal = 409) => {
       const { controlReview } = await card(id);
       await change();

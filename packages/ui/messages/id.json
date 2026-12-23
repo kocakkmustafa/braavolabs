@@ -1290,7 +1290,7 @@
       "steerSend": "Kirim",
       "steerSent": "Pesan terkirim.",
       "actionOk": "Tindakan terkirim.",
-      "stopAlreadySent": "Dihentikan. Namun satu tindakan yang disetujui sudah terkirim ke platform yang terhubung; periksa hasilnya di sana.",
+      "stopAlreadySent": "Dihentikan. Satu tindakan yang disetujui mungkin sudah terkirim ke platform yang terhubung; periksa di sana.",
       "actionFailed": "Tindakan gagal. Coba lagi.",
       "actionForbidden": "Anda tidak memiliki izin untuk tindakan ini.",
       "conflict": {

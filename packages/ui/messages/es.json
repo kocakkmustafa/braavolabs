@@ -1290,7 +1290,7 @@
       "steerSend": "Enviar",
       "steerSent": "Mensaje enviado.",
       "actionOk": "Acción enviada.",
-      "stopAlreadySent": "Detenido. Una acción aprobada ya se había enviado a la plataforma conectada; comprueba el resultado allí.",
+      "stopAlreadySent": "Detenido. Es posible que una acción aprobada ya se haya enviado a la plataforma conectada; compruébalo allí.",
       "actionFailed": "La acción falló. Inténtalo de nuevo.",
       "actionForbidden": "No tienes permiso para esta acción.",
       "conflict": {

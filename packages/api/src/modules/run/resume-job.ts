@@ -13,8 +13,13 @@ import { logger } from "../../lib/logger";
 import { enqueueRun } from "../pipeline/runner";
 
 export const RESUME_OPEN = "open";
-/** With Redis away BullMQ keeps an add in memory and never answers; nobody waits longer than this. */
-export const QUEUE_ANSWER_MS = 10_000;
+/**
+ * With Redis away BullMQ keeps an add in memory and never answers; nobody waits longer than this. Short, because
+ * a decision may already have waited 12 seconds for the platform and the desktop gives up after 15.
+ */
+export const QUEUE_ANSWER_MS = 2_500;
+
+export const resumeJobId = (approvalId: string) => `approval-${approvalId}`;
 
 export class QueueTimeoutError extends Error {
   constructor() {
@@ -23,11 +28,11 @@ export class QueueTimeoutError extends Error {
   }
 }
 
-export async function withinQueueTime<T>(work: Promise<T>): Promise<T> {
+export async function withinQueueTime<T>(work: Promise<T>, ms = QUEUE_ANSWER_MS): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
   try {
     return await Promise.race([work, new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new QueueTimeoutError()), QUEUE_ANSWER_MS);
+      timer = setTimeout(() => reject(new QueueTimeoutError()), ms);
     })]);
   } finally {
     clearTimeout(timer);
@@ -45,9 +50,25 @@ export async function closeResume(tx: Pick<Prisma.TransactionClient, "activityLo
     data: { details: { ...(mark.details as Prisma.JsonObject), resume: outcome } } });
 }
 
+/**
+ * Somebody else continues the run (resume, retry, takeover, a closed review) and queues a job of their own: the
+ * sweeper must not add a second one. Call in the transaction that starts the run.
+ */
+export async function closeRunResumes(tx: Pick<Prisma.TransactionClient, "activityLog" | "approval">, runId: string, tenantId: string) {
+  const decided = await tx.approval.findMany({
+    where: { runId, status: { in: ["APPROVED", "REJECTED"] }, run: { pipeline: { company: { tenantId } } } }, select: { id: true },
+  });
+  if (!decided.length) return;
+  const marks = await tx.activityLog.findMany({
+    where: { tenantId, resource: "approval", resourceId: { in: decided.map((a) => a.id) }, details: { path: ["resume"], equals: RESUME_OPEN } },
+    select: { resourceId: true },
+  });
+  for (const mark of marks) await closeResume(tx, mark.resourceId!, tenantId, "continued_otherwise");
+}
+
 /** Queues the one job of this approval and closes its mark. Throws QueueTimeoutError when the queue is silent. */
 export async function enqueueResume(runId: string, approvalId: string, tenantId: string): Promise<void> {
-  await withinQueueTime(enqueueRun(runId, { jobId: `approval-${approvalId}` }));
+  await withinQueueTime(enqueueRun(runId, { jobId: resumeJobId(approvalId) }));
   // The job is in the queue. A mark that stays open is closed by the sweeper, which finds the job first.
   await tenantTx((tx) => closeResume(tx, approvalId, tenantId, "queued")).catch((err) =>
     logger.warn({ runId, approvalId, err: (err as Error)?.name }, "Resume mark could not be closed"));

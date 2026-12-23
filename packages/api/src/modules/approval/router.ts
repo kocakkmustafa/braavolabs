@@ -21,7 +21,7 @@ import { decideResume, isTerminal, toLegacyStatus, type JobState } from "../run/
 import { assertTransitioned, resumeToRunning, AlreadyRunningError, revertRunAfterEnqueueFailure } from "../run/resume";
 import { reopenClaimedHandoff } from "../run/handoff.service";
 import { lockRun } from "../run/lock";
-import { closeResume, enqueueResume, QueueTimeoutError, RESUME_OPEN } from "../run/resume-job";
+import { closeResume, closeRunResumes, enqueueResume, QueueTimeoutError, RESUME_OPEN } from "../run/resume-job";
 import { refuseDuringSignedStep } from "../run/steering";
 import { z } from "zod";
 import { afterCursorWhere, decodeCursor, encodeCursor, LIST_ORDER, parseLimit } from "../run/list-cursor";
@@ -744,6 +744,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
         try {
           startedFrom = (await tenantTx(async (tx) => {
             const resumed = await resumeToRunning(tx, approval.runId, tenantId, { rejectIfAlreadyRunning: isJobStateDualWriteEnabled() });
+            await closeRunResumes(tx, approval.runId, tenantId);
             // ENT-10 d: same mark as an approval that restarts the run (read by n8n-approval.ts).
             if (!isActiveRun(resumed.from)) {
               await tx.activityLog.create({ data: { tenantId, actor: req.auth!.userId, action: "approval.takeover_started",

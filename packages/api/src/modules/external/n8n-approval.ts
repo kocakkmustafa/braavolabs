@@ -121,9 +121,10 @@ export async function spendControl(row: Row, actor: { userId: string; tenantId: 
   const meta = (row.metadata ?? {}) as Record<string, unknown>;
   const { action, targetId } = meta as Record<string, string>;
   const effect = await tenantTx(async tx => {
-    const now = await grantClockIn(tx);
     await lockApproval(tx, row.id, tenantId);
     await lockRun(tx, row.runId, tenantId);
+    // Read when both locks are held: a stop compares consumedAt with its own time (controlsJustSent).
+    const now = await grantClockIn(tx);
     const where = { id: row.id, runId: row.runId, tenantId, status: "APPROVED" as const,
       type: "EXTERNAL_CONTROL" as const, decidedBy: userId };
     const claim = await tx.approval.updateMany({
@@ -195,12 +196,13 @@ export async function staleControls(tx: Pick<Prisma.TransactionClient, "approval
   return rows.map(r => r.id);
 }
 
-/** Longer than one control request can take (externalFetch gives up after 12 seconds). */
-const IN_FLIGHT_MS = 30_000;
+/** Longer than one control request takes (12 seconds, and before it one more look-up of the name). */
+const IN_FLIGHT_MS = 60_000;
 
 /**
  * For a stop, under its run lock: the approved controls whose request left just before and may still be on its way.
- * The stop cannot call them back, so it says so instead of looking as if nothing had happened.
+ * The stop cannot call them back, so it says so instead of looking as if nothing had happened. How the request ended is
+ * not read here: it may still be running, may have been refused or may not have reached the platform.
  */
 export async function controlsJustSent(tx: Prisma.TransactionClient, runId: string, tenantId: string) {
   const { grantClockIn } = await import("../approval/grant-clock");
