@@ -30,7 +30,7 @@ import { logger } from "../../lib/logger";
 import { rateLimit } from "../../middleware/rateLimit";
 import { BundleError, buildBundle, bundleBytes, bundleDigest, frontmatter, LIMITS, NAME_RE, readTarGz, SEMVER_RE, selectFiles, type FileInfo } from "./bundle";
 import { scanBundle, worst, type Finding } from "./scan";
-import { activeRotation, servedSignature, signCanonical, signingConfigured } from "./signing";
+import { activeRotation, maySign, servedSignature, signCanonical, signingConfigured } from "./signing";
 
 export const skillsRegistryRouter = Router();
 
@@ -60,7 +60,6 @@ function requireSigning(): void {
 }
 
 /** Reads the key change, or answers a plain 503: a wrong one is an operator mistake that must not stay unnoticed. */
-const maySign = (): boolean => { try { requireSigning(); return true; } catch { return false; } };
 function rotationOr503<T>(read: () => T): T {
   try { return read(); } catch (err) {
     logger.error({ err }, "skill registry key change is misconfigured");

@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { recovery, type Terminal } from "../../../scripts/skill-registry-recovery";
 import { makeRecoveryCopy, newRecoveryCode, openRecoveryCopy } from "../recovery-copy";
-import { activeRotation, publicKeyB64, readRotation, servedSignature, signCanonical, signRotation, verifyCanonical } from "../signing";
+import { activeRotation, maySign, publicKeyB64, readRotation, servedSignature, signCanonical, signRotation, verifyCanonical } from "../signing";
 
 const make = () => generateKeyPairSync("ed25519").privateKey;
 const pem = (k: KeyObject) => k.export({ type: "pkcs8", format: "pem" }).toString();
@@ -28,8 +28,10 @@ describe("key change statement", () => {
   it("is used only when it leads to the key the server signs with", () => {
     expect(activeRotation({ SKILL_REGISTRY_PRIVATE_KEY: pem(old) } as NodeJS.ProcessEnv)).toBeNull();
     expect(activeRotation(envOf(next))?.statement).toEqual(change);
+    expect(maySign(envOf(next))).toBe(true);
     for (const env of [envOf(old), envOf(stranger), envOf(next, { ...change, signature: "x" }), envOf(next, null), { SKILL_REGISTRY_ROTATION: "%%" } as NodeJS.ProcessEnv]) {
       expect(() => activeRotation(env)).toThrow("SKILL_REGISTRY_ROTATION");
+      expect(maySign(env)).toBe(false); // also no signed statement about a run
     }
   });
 

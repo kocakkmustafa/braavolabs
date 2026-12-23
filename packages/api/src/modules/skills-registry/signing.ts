@@ -37,6 +37,11 @@ export function signingConfigured(env: NodeJS.ProcessEnv = process.env): boolean
   try { registryKey(env); return true; } catch { return false; }
 }
 
+/** True when the server may sign now: it has a key, and a configured key change leads to that key. */
+export function maySign(env: NodeJS.ProcessEnv = process.env): boolean {
+  try { registryKey(env); activeRotation(env); return true; } catch { return false; }
+}
+
 /** Base64 SPKI DER — the form the CLI embeds. */
 export const publicKeyB64 = (key: KeyObject) => createPublicKey(key).export({ type: "spki", format: "der" }).toString("base64");
 
