@@ -317,7 +317,8 @@ d("Telegram intake and phone confirmation (real Postgres)", () => {
       const s = await seed();
       const updateId = await waitingJob(s);
       start.mockResolvedValue(status);
-      expect(await call(s, "/confirm", confirmation(s, updateId))).toEqual({ status: 409, body: { status: "START_UNCONFIRMED" } });
+      expect(await call(s, "/confirm", confirmation(s, updateId))).toEqual(recorded === "start_refused"
+        ? { status: 422, body: { status: "NOT_STARTED" } } : { status: 409, body: { status: "START_UNCONFIRMED" } });
       expect(await outcome(s, updateId)).toBe(recorded);
       expect((await call(s, "/confirm", confirmation(s, updateId))).status).toBe(404);
       expect(start).toHaveBeenCalledTimes(1);
@@ -517,7 +518,7 @@ d("Telegram intake and phone confirmation (real Postgres)", () => {
       const s = await seed();
       await say(s.chatId, `/job ${TEXT}`);
       const [job] = (await call(s, "/pending", {}, s.handle, "/on")).body.jobs as { updateId: string }[];
-      expect(await call(s, "/confirm", confirmation(s, job.updateId), s.handle, "/on")).toEqual({ status: 409, body: { status: "START_UNCONFIRMED" } });
+      expect(await call(s, "/confirm", confirmation(s, job.updateId), s.handle, "/on")).toEqual({ status: 422, body: { status: "NOT_STARTED" } });
       expect(await outcome(s, job.updateId)).toBe("start_refused");
       expect(await say(s.chatId, "/status")).toBe(reply("jobNotStarted", "en"));
       expect(await db.run.count({ where: { tenantId: s.tenantId } })).toBe(0);
@@ -629,6 +630,40 @@ d("Telegram intake and phone confirmation (real Postgres)", () => {
       expect((await call(web, "/link", {}, "", "/on", "DELETE")).body).toEqual({ ended: false });
       expect(await say(web.chatId, "/status")).toBeNull();
       expect(await say(other.chatId, "/status")).toBe(reply("help", "en"));
+    });
+
+    it("an unlink also ends a code that was not used yet, from the phone and from the chat", async () => {
+      const s = await unlinked();
+      const early = await codeOf(s);
+      // No link yet: the code alone is ended.
+      expect((await call(s, "/link", {}, "", "/on", "DELETE")).body).toEqual({ ended: false });
+      expect(await say(s.chatId, `/start ${early}`)).toBeNull();
+      expect(await say(s.chatId, `/start ${await codeOf(s)}`)).toBe(reply("linked", "en"));
+      const next = await codeOf(s);
+      expect(await say(s.chatId, "/unlink")).toBe(reply("unlinked", "en"));
+      expect(await say(s.chatId, `/start ${next}`)).toBeNull();
+      expect((await links(s)).filter(l => !l.revokedAt)).toEqual([]);
+      expect(await say(s.chatId, `/start ${await codeOf(s)}`)).toBe(reply("linked", "en"));
+    });
+
+    it("a late repeat of a stored message gets its first answer and is stored once", async () => {
+      const s = await seed();
+      const u = update(s.chatId);
+      expect(await answer(u)).toBe(reply("jobReceived", "en"));
+      const old = { date: u.message.date - 90 };
+      expect(await answer({ ...u, message: { ...u.message, ...old } })).toBe(reply("jobReceived", "en"));
+      expect(await answer(update(s.chatId, undefined, old))).toBe(reply("stale", "en"));
+      expect(await stored(s)).toHaveLength(1);
+    });
+
+    it("answers help and the last job only so often in a minute, and still takes a job", async () => {
+      const s = await seed();
+      const other = await seed();
+      for (let i = 0; i < webhook.MAX_ANSWERS; i++) expect(await say(s.chatId, i % 2 ? "x" : "/status")).toBe(reply("help", "en"));
+      expect(await say(s.chatId, "x")).toBeNull();
+      expect(await say(s.chatId, "/status")).toBeNull();
+      expect(await say(other.chatId, "x")).toBe(reply("help", "en"));
+      expect(await say(s.chatId, `/job ${TEXT}`)).toBe(reply("jobReceived", "en"));
     });
 
     it("tells a linked chat why a message was not taken, and an unknown chat nothing", async () => {

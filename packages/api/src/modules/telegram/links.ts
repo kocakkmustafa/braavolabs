@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import type { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { tenantTx } from "../../lib/db";
 import type { AuthorityTransaction } from "../../lib/device-credential-store";
@@ -23,6 +24,9 @@ export const codeSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 const hash = (code: string) => createHash("sha256").update(code).digest("hex");
 const codeKey = (botId: string, code: string) => `telegram:link:${botId}:${hash(code)}`;
 const newestKey = (botId: string, userId: string) => `telegram:link-newest:${botId}:${userId}`;
+/** Until the transaction ends, one link or unlink of the account at a time. Taken after the tenant lock. */
+const holdAccount = (tx: Prisma.TransactionClient, botId: string, userId: string) =>
+  tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`telegram-link:${botId}:${userId}`}, 0))`;
 
 /**
  * A code for the live phone session of a person who alone owns exactly one company, else "company".
@@ -83,7 +87,9 @@ export async function redeemLinkCode(
     const companyId = await onlyOwnedCompany(tx, tenantId, userId);
     if (!companyId || !await holdOwner(tx, tenantId, companyId, userId) || !await livePhoneSession(pairing, actor)) return null;
     // One at a time per account: two codes spent at once must not leave two links.
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`telegram-link:${botId}:${userId}`}, 0))`;
+    await holdAccount(tx, botId, userId);
+    // An unlink since the code was taken, or a newer code, wins.
+    if (await redis.get(newestKey(botId, userId)) !== hash(code)) return null;
     const now = await grantClockIn(tx);
     await tx.telegramLink.updateMany({
       where: { tenantId, botId, revokedAt: null, OR: [{ userId }, { chatId }] }, data: { revokedAt: now } });
@@ -113,7 +119,11 @@ export async function readLink(botId: string, pairing: AuthorityTransaction, acc
     ? { linkedAt: link.verifiedAt, expiresAt: link.expiresAt } : null;
 }
 
-/** Ends the links the filter names inside the tenant; true when there was one. */
+/**
+ * Ends the links the filter names inside the tenant; true when there was one. A code that was given
+ * out before is dead too, also when the account had no link yet. If that cannot be done nothing is
+ * ended, and the caller may try again.
+ */
 export async function unlink(
   botId: string, tenantId: string, owner: { userId: string } | { chatId: string; verifiedAt: { lte: Date } },
 ): Promise<boolean> {
@@ -121,11 +131,13 @@ export async function unlink(
     await limitLockWaits(tx);
     if (!await holdTenant(tx, tenantId)) return false;
     const where = { tenantId, botId, revokedAt: null, ...owner };
-    const links = await tx.telegramLink.findMany({ where, select: { userId: true } });
-    if (!links.length) return false;
+    const userId = "userId" in owner ? owner.userId : (await tx.telegramLink.findFirst({ where, select: { userId: true } }))?.userId;
+    if (!userId) return false;
+    await holdAccount(tx, botId, userId);
+    await redis.del(newestKey(botId, userId));
     const ended = await tx.telegramLink.updateMany({ where, data: { revokedAt: await grantClockIn(tx) } });
     if (!ended.count) return false;
-    await tx.activityLog.create({ data: { tenantId, actor: links[0].userId, action: "telegram.unlinked", resource: "telegram_link" } });
+    await tx.activityLog.create({ data: { tenantId, actor: userId, action: "telegram.unlinked", resource: "telegram_link" } });
     return true;
   });
 }

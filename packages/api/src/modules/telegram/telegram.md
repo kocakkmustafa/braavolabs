@@ -15,7 +15,8 @@ A chat only asks. Every job is confirmed, and every approval signed, in the phon
 2. The person sends `/start <code>` to the bot from a private chat. The link is bound to
    the bot, the chat, the tenant, the user and the phone session that asked for the code.
 3. The link lasts 30 days (`LINK_MS`). It ends earlier with `/unlink`, `DELETE /link`, a new
-   link of the same account or chat, a sign-out, a new password or a closed account.
+   link of the same account or chat, a sign-out, a new password or a closed account. An unlink
+   also ends a code that was not used yet.
 
 A chat linked in another tenant keeps that link and is told to send `/unlink` first.
 `GET /link` shows a person their own link and never the chat number.
@@ -30,7 +31,7 @@ A chat linked in another tenant keeps that link and is told to send `/unlink` fi
 | `/approve <approval id>`, `/reject <approval id>` | stored once; waits 10 minutes for a signature on the phone |
 | `/unlink` | ends the link |
 
-Anything else from a linked chat gets the help text. A chat without a standing link gets
+Anything else from a linked chat gets the help text. Answers that store nothing stop after 20 in a minute (`MAX_ANSWERS`). A chat without a standing link gets
 no answer at all, whatever it sends. Replies are fixed sentences in 14 languages
 (`replies.ts`) and never repeat a message, a name, an id, a plan or a result.
 
@@ -39,7 +40,8 @@ no answer at all, whatever it sends. Replies are fixed sentences in 14 languages
 1. `POST /webhook`: the `X-Telegram-Bot-Api-Secret-Token` header must equal
    `TELEGRAM_WEBHOOK_SECRET` (401 otherwise). `(tenant_id, bot_id, update_id)` is unique,
    so a repeated delivery changes nothing. Every verified update answers 200; a failed
-   store answers 503, and Telegram delivers again. A message older than a minute is refused.
+   store answers 503, and Telegram delivers again. A message older than a minute
+   is refused, unless it is a repeat of one that is already stored.
 2. `POST /pending`: a live phone session of the same person lists `jobs` and `decisions`
    that wait. It need not be the session that made the link.
 3. `POST /confirm`: the phone sends back the message digest and the plan hash it showed.

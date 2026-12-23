@@ -3,6 +3,7 @@ import type { RequestHandler } from "express";
 import { z } from "zod";
 import { tenantTx } from "../../lib/db";
 import type { AuthorityTransaction } from "../../lib/device-credential-store";
+import { redis } from "../../lib/redis";
 import { runWithoutTenant, runWithTenant } from "../../lib/tenant-context";
 import { grantClockIn } from "../approval/grant-clock";
 import { telegramGate } from "./gate";
@@ -23,6 +24,8 @@ export const SECRET_HEADER = "x-telegram-bot-api-secret-token";
 export const FRESH_MS = 60_000;
 /** A message is stored only while its chat has fewer than this many from the last minute. Parallel deliveries can pass it slightly. */
 export const MAX_RECENT = 5;
+/** Answers without a stored row (help, last job, too late) that one linked chat gets in a minute; then silence. */
+export const MAX_ANSWERS = 20;
 
 const telegramNumber = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const absent = z.undefined().optional();
@@ -33,7 +36,7 @@ const updateSchema = z.object({
   message: z.object({
     date: telegramNumber,
     chat: z.object({ id: telegramNumber, type: z.literal("private") }),
-    from: z.object({ id: telegramNumber, is_bot: z.literal(false), language_code: z.unknown() }),
+    from: z.object({ id: telegramNumber, is_bot: z.literal(false), language_code: z.unknown().optional() }),
     text: z.string().max(4096),
     forward_origin: absent, forward_date: absent, via_bot: absent, sender_chat: absent,
   }),
@@ -125,10 +128,14 @@ async function linkedCommand(
   if (!found) return null;
   const { link } = found;
   const { userId } = link;
+  // Looked up before the age counts: a late repeat of a message that is stored is not "send it again".
+  const answerOnly = command.operation === "HELP" || command.operation === "LAST_JOB" || (!(Math.abs(found.age) < FRESH_MS) &&
+    !await tenantTx(tx => tx.telegramUpdate.count({ where: { tenantId, botId, updateId } })));
+  if (answerOnly && !await mayAnswer(botId, chatId)) return null;
   if (!await linkStands(pairing, { tenantId, userId, sessionId: link.phoneSessionId })) return null;
   if (command.operation === "HELP") return "help";
   if (command.operation === "LAST_JOB") return lastJob(botId, tenantId, link.id);
-  if (!(Math.abs(found.age) < FRESH_MS)) return "stale";
+  if (answerOnly) return "stale";
 
   const refused = await tenantTx(async (tx): Promise<ReplyKey | "repeated" | null> => {
     await limitLockWaits(tx);
@@ -159,6 +166,14 @@ async function linkedCommand(
   // The gate answers null for a failure too. Only its stored outcome says that no approval waits.
   const event = await tenantTx(tx => tx.telegramUpdate.findFirst({ where: { tenantId, botId, updateId }, select: { outcome: true } }));
   return event?.outcome === "status_none" ? "statusNone" : "statusUnclear";
+}
+
+async function mayAnswer(botId: string, chatId: string) {
+  const key = `telegram:answers:${botId}:${chatId}`;
+  // One step, so the counter always has its end.
+  const [error, count] = (await redis.multi().set(key, 0, "EX", 60, "NX").incr(key).exec())?.[1] ?? [];
+  if (error || typeof count !== "number") throw error ?? new Error("No answer count");
+  return count <= MAX_ANSWERS;
 }
 
 async function lastJob(botId: string, tenantId: string, linkId: string): Promise<ReplyKey> {

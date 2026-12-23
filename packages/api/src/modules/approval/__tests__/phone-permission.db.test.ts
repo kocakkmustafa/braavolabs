@@ -20,6 +20,8 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
   "copies a signed phone verdict onto one scoped approval and sends it through the common check",
   async () => {
     vi.stubEnv("REDIS_URL", process.env.TEST_REDIS_URL!);
+    // Read once when the server starts; the Telegram part below needs it for its chat lookup.
+    vi.stubEnv("RLS_BIND_SYSTEM_SCOPE", "true");
     for (const key of ["EXACT_ACTION_APPROVAL", "PAIRING_PASSWORD_SESSIONS", "PAIRED_APPROVAL_OUTBOX", "PAIRED_PHONE_DECISIONS",
       "RUN_EXECUTION_HOST", "COMPUTER_ASSIGNMENTS", "EXECUTOR_CONTRACT"])
       vi.stubEnv(key, "true");
@@ -309,7 +311,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       // The chat only asks; the enrolled phone key signs. Synthetic updates, no bot.
       const webhookValue = randomUUID();
       for (const [key, value] of [["TELEGRAM_CHANNEL", "true"], ["TELEGRAM_BOT_ID", "7005"],
-        ["TELEGRAM_WEBHOOK_SECRET", webhookValue], ["RLS_BIND_SYSTEM_SCOPE", "true"]]) vi.stubEnv(key, value);
+        ["TELEGRAM_WEBHOOK_SECRET", webhookValue]]) vi.stubEnv(key, value);
       app.use("/telegram/v1", (await import("../../telegram/router")).telegramRouter());
       const { telegramReply } = await import("../../telegram/replies");
       const chatId = 1 + Number.parseInt(randomUUID().slice(0, 8), 16);

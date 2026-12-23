@@ -39,7 +39,7 @@
     "file": "packages/api/src/modules/telegram/links.ts",
     "kind": "executeRaw",
     "count": 1,
-    "reason": "AJS-10 redeemLinkCode in its tenant transaction. Transaction-level advisory lock per bot and account, so two codes spent at once leave one link. Bound value only."
+    "reason": "AJS-10 redeemLinkCode and unlink in their tenant transaction. Transaction-level advisory lock per bot and account, so two codes spent at once leave one link and an unlink ends a code under way. Bound value only."
   },
   {
     "file": "packages/api/src/modules/telegram/ownership.ts",
