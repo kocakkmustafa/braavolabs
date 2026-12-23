@@ -66,6 +66,8 @@ function world(bytes = png()) {
     computerSessionId: "cs",
     bundleId: "org.example",
     windowId: 7,
+    windowTitle: "Shopping list",
+    background: true,
     revision: 3,
     pngSha256: sha256(bytes),
     pointsWidth: 16,
@@ -197,8 +199,10 @@ describe("approval frame (BIL-05)", () => {
       deviceId: "dev",
       keyId: "key",
       op: "click",
+      windowTitle: "Shopping list",
+      background: true,
     });
-    expect(Object.keys(got!.binding)).toHaveLength(35);
+    expect(Object.keys(got!.binding)).toHaveLength(37);
     expect(w.probes).toEqual([
       {
         tenantId: "tenant",

@@ -102,7 +102,17 @@ it("BIL-02: discloses a readable review only to an app that shows it, and takes 
   expect((await post("paired/decide", yes, handle, approvalId, shows("computer.input.v1"))).status).toBe(200);
   expect(mocks.commit).toHaveBeenLastCalledWith(tx, actor, approvalId, "APPROVED", body.envelope, true);
 });
-it("requires the gate, original phone and current permission", async () => {
+it("BIL-05: a click too: an app that cannot show its picture reads nothing and cannot say yes", async () => {
+  const click = { ...action, toolName: "computer.click.v1", amountUsd: null, input: { op: "click", windowTitle: "private title" } };
+  mocks.review.mockResolvedValue({ ...review, action: click, binding: { ...binding, actionHash: computeActionHash(click) } });
+  for (const [path, data] of [["paired/review", {}], ["paired/decide", { ...body, decision: "APPROVED" }]] as const) {
+    const response = await post(path, data);
+    expect(response.status).toBe(426);
+    expect(await response.text()).not.toContain("private title");
+  }
+  expect(mocks.commit).not.toHaveBeenCalled();
+});
+it("requires the gate, original phone and current permission",async () => {
   vi.stubEnv("PAIRED_PHONE_DECISIONS", "false");
   expect((await post("paired/decide", body)).status).toBe(404);
   vi.stubEnv("PAIRED_PHONE_DECISIONS", "true");

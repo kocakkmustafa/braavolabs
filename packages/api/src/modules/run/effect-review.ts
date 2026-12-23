@@ -29,6 +29,8 @@ export const targetSchema = z.strictObject({
   windowId: z.number().int().positive().max(0xffff_ffff),
   windowTitle: text(500),
   field: z.strictObject({ role: text(100).min(1), label: text(500) }).nullable(),
+  // BIL-07: the input reaches the app without bringing it to the front. Absent = it is brought there.
+  background: z.literal(true).optional(),
 });
 export type InputTarget = z.infer<typeof targetSchema>;
 
@@ -61,6 +63,7 @@ export function reviewShows(step: EffectInput, stored: unknown): boolean {
   return again !== null && again !== "too_long" && (["app", "op", "value", "x", "y"] as const).every(key => again[key] === parsed.data[key]);
 }
 
-/** A paired action with such a review: only a client that shows it may read or approve it. */
+/** A paired action with such a review, or a click, which is shown by its picture and window:
+ * only a client that shows it may read or approve it. */
 export const needsReadableScreen = (action: { toolName?: unknown; input: unknown }): boolean =>
-  action.toolName === grantTool && typeof action.input === "object" && action.input !== null && "review" in action.input;
+  action.toolName === "computer.click.v1" || action.toolName === grantTool && typeof action.input === "object" && action.input !== null && "review" in action.input;

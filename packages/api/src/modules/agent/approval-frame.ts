@@ -395,6 +395,8 @@ export function approvalFrames(deps: FrameDeps) {
         assignmentRevision: assignment.revision,
         revision: step.revision,
         windowId: step.windowId,
+        windowTitle: step.windowTitle ?? "",
+        background: step.background === true,
         capturedAtMs: step.capturedAtMs,
         expiresAtMs: step.expiresAtMs,
         grantExpiresAtMs: b.expiresAt.getTime(),

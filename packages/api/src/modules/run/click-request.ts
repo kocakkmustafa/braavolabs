@@ -3,6 +3,7 @@ import type { Request } from "express";
 import { z } from "zod";
 import { pairingAuthority } from "../../lib/device-credential-store";
 import { runWithTenant } from "../../lib/tenant-context";
+import { framesEnabled } from "../agent/approval-frame";
 import { computerAction } from "../agent/computer-step";
 import { computeActionHash } from "../approval/exact-action";
 import { grantClockIn } from "../approval/grant-clock";
@@ -19,7 +20,9 @@ import { liveProposal } from "./proposal-run";
 // picture it is on, so the proposal first waits as a look (`computer.look`, no effect, never
 // dispatched): the computer that claimed it takes its preview and names the picture here,
 // and the server builds the `computer.click.v1` review from the agent's app and point. The
-// host chooses neither; it only says what its window and its picture are. A yes to it is
+// host chooses neither; it only says what its window and its picture are, and whether it would
+// click without bringing the app to the front. All of it is in the signed review. The picture
+// itself goes over agent/approval-frame.md: without that transport nobody is asked. A yes to it is
 // still no click: the effect step written after it has its own execution grant.
 /** A picture is good for one minute (`computer.click.v1`). */
 const pictureMs = 60_000;
@@ -35,7 +38,8 @@ const request = z.strictObject({
   preview: z.strictObject({
     computerSessionId: id,
     windowId: z.number().int().positive().max(0xffff_ffff),
-    windowTitle: z.string().max(500),
+    windowTitle: z.string().max(500).refine(title => !/\p{Surrogate}/u.test(title)),
+    background: z.literal(true).optional(),
     revision: z.number().int().safe().positive(),
     pngSha256: z.string().regex(/^[0-9a-f]{64}$/),
     pointsWidth: points,
@@ -54,7 +58,7 @@ export async function requestClick(req: Request, assignmentId: string): Promise<
   const secret = takePairingHandle(req);
   const transaction = pairingAuthority();
   const parsed = request.safeParse(req.body);
-  if (process.env.COMPUTER_ACTIONS !== "true" || !executionGrantEnabled() || !transaction || !secret || !parsed.success ||
+  if (process.env.COMPUTER_ACTIONS !== "true" || !framesEnabled() || !executionGrantEnabled() || !transaction || !secret || !parsed.success ||
       !req.auth || !uuidSchema.safeParse(assignmentId).success) return null;
   const owner = await verifiedOwner(req, secret);
   if (!owner) return null;
@@ -92,7 +96,7 @@ export async function requestClick(req: Request, assignmentId: string): Promise<
         const localActionId = randomUUID();
         const action = computerAction(actor.tenantId, runId, { op: "click", relaySessionId: body.relaySessionId,
           localTaskId: assignmentId, localActionId, computerSessionId: preview.computerSessionId, bundleId: look.app,
-          windowId: preview.windowId, revision: preview.revision,
+          windowId: preview.windowId, windowTitle: preview.windowTitle, ...(preview.background ? { background: true } : {}), revision: preview.revision,
           assignment: { computerId: a.computerId, connectionId: a.connectionId, sessionId: a.sessionId, runId: a.runId,
             stepId: a.stepId, attemptMs: a.attempt.getTime(), revision: Number(a.revision) },
           pngSha256: preview.pngSha256, pointsWidth: preview.pointsWidth, pointsHeight: preview.pointsHeight, x: look.x, y: look.y,
