@@ -236,7 +236,7 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
 
   type Review = { toolName: string; input: Record<string, unknown> & { review?: { value: string } } };
   /** The phone: reads every question in its outbox once, and answers as the person decides. */
-  function person(decide: (review: Review, approvalId: string) => "APPROVED" | "REJECTED" | null | Promise<"APPROVED" | "REJECTED" | null>) {
+  function person(decide: (review: Review, approvalId: string) => "APPROVED" | "REJECTED" | null | Promise<"APPROVED" | "REJECTED" | null>, mayBeLate = false) {
     const seen: Review[] = [];
     const done = new Set<string>();
     let on = true;
@@ -255,7 +255,10 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
           const payload = { ...owner.scope, deviceId: review.deviceId, keyId: review.keyId, nonce: review.nonce, approvalId: row.approvalId,
             decision, runId: row.runId, actionHash: row.actionHash, actionId: row.localActionId, expiresAtMs: review.binding.expiresAt.getTime() };
           const envelope = { protocol: "braavo.signed-approval", version: 1, algorithm: "ES256", payload, signature: await sign(signedApproval.signingInput(payload)!) };
-          expect(await run(seed.tenantId, () => transaction(tx => commitPairedDecision(tx, phone.scope, row.approvalId, decision, envelope, true)))).toBe(true);
+          const taken = await run(seed.tenantId, () => transaction(tx => commitPairedDecision(tx, phone.scope, row.approvalId, decision, envelope, true)));
+          // Refused is right only for a question that was closed before the answer came.
+          if (!taken && mayBeLate) expect((await db.run.findUniqueOrThrow({ where: { id: row.runId } })).status).toBe("CANCELLED");
+          else expect(taken).toBe(true);
         }
       }
     })();
@@ -812,12 +815,14 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
     }
   }, 60_000);
 
-  it("a change while the agent waits: it hears why, and the yes on the phone does nothing", async () => {
+  it.each([false, true])("a change while the agent waits: it hears why, and the yes on the phone does nothing (yes after the question closed: %s)", async late => {
     const did = await computer();
-    person(async () => {
+    // The agent looks every 100 ms: it can close the question before the yes arrives, or after it.
+    person(async (_, approvalId) => {
       await db.agent.update({ where: { id: agentId }, data: { systemPrompt: "changed" } });
+      if (late) await until(() => db.approval.findFirst({ where: { id: approvalId, tenantId: seed.tenantId, run: { status: "CANCELLED" } } }));
       return "APPROVED" as const;
-    });
+    }, true);
     try {
       const { runId, ended, results } = await agentAsks([actions.type]);
       await ended;

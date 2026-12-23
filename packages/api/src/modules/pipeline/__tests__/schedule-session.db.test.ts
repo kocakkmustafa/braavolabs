@@ -33,7 +33,7 @@ const onServer = { name: "write", agentRole: "worker", order: 0 };
 type Person = { userId: string; headers: Record<string, string> };
 
 describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("a schedule on a person's computer", { timeout: 60_000 }, () => {
-  const db = makeClient();
+  let db: ReturnType<typeof makeClient>;
   let server: Server;
   let url: string;
   let seed: Awaited<ReturnType<typeof seedTenant>>;
@@ -73,6 +73,7 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("a schedule on a pers
     workers.get("pipeline-runs")!({ id: runId, data: { runId, tenantId: seed.tenantId }, opts: {}, attemptsMade: 0 }));
 
   beforeAll(async () => {
+    db = makeClient();
     vi.stubEnv("REDIS_URL", process.env.TEST_REDIS_URL!);
     for (const name of ["RUN_RECEIPT_USAGE", "RUN_EXECUTION_HOST", "COMPUTER_ASSIGNMENTS", "WORK_SESSIONS", "EXECUTOR_CONTRACT"]) vi.stubEnv(name, "true");
     vi.stubEnv("EXECUTOR_POLL_MS", "25");
