@@ -50,20 +50,43 @@ export async function closeResume(tx: Pick<Prisma.TransactionClient, "activityLo
     data: { details: { ...(mark.details as Prisma.JsonObject), resume: outcome } } });
 }
 
-/**
- * Somebody else continues the run (resume, retry, takeover, a closed review) and queues a job of their own: the
- * sweeper must not add a second one. Call in the transaction that starts the run.
- */
-export async function closeRunResumes(tx: Pick<Prisma.TransactionClient, "activityLog" | "approval">, runId: string, tenantId: string) {
+type MarkTx = Pick<Prisma.TransactionClient, "activityLog" | "approval">;
+
+/** The open marks of a run, found through its decided approvals. */
+async function runMarks(tx: MarkTx, runId: string, tenantId: string) {
   const decided = await tx.approval.findMany({
     where: { runId, status: { in: ["APPROVED", "REJECTED"] }, run: { pipeline: { company: { tenantId } } } }, select: { id: true },
   });
-  if (!decided.length) return;
-  const marks = await tx.activityLog.findMany({
+  if (!decided.length) return [];
+  return tx.activityLog.findMany({
     where: { tenantId, resource: "approval", resourceId: { in: decided.map((a) => a.id) }, details: { path: ["resume"], equals: RESUME_OPEN } },
-    select: { resourceId: true },
+    select: { id: true, details: true, resourceId: true },
   });
-  for (const mark of marks) await closeResume(tx, mark.resourceId!, tenantId, "continued_otherwise");
+}
+
+/** The run was started just now: the sweeper gives whoever did it RESUME_GRACE_MS to queue the job. */
+export const stampResume = (tx: Pick<MarkTx, "activityLog">, mark: { id: string; details: Prisma.JsonValue }, tenantId: string, now: number) =>
+  tx.activityLog.updateMany({ where: { id: mark.id, tenantId },
+    data: { details: { ...(mark.details as Prisma.JsonObject), resumedAt: new Date(now).toISOString() } } });
+
+/**
+ * Somebody else continues the run (resume, retry, takeover, a closed review) and queues a job of their own. Call in
+ * the transaction that starts the run. The marks stay open until that job is queued (closeRunResumes): if it is
+ * refused, or the process dies first, the sweeper still finds the run.
+ */
+export async function holdRunResumes(tx: MarkTx, runId: string, tenantId: string): Promise<void> {
+  for (const mark of await runMarks(tx, runId, tenantId)) await stampResume(tx, mark, tenantId, Date.now());
+}
+
+/** After the other starter's job is in the queue. Never throws: a mark that stays open is closed by the sweeper. */
+export async function closeRunResumes(runId: string, tenantId: string): Promise<void> {
+  try {
+    await tenantTx(async (tx) => {
+      for (const mark of await runMarks(tx, runId, tenantId)) await closeResume(tx, mark.resourceId!, tenantId, "continued_otherwise");
+    });
+  } catch (err) {
+    logger.warn({ runId, err: (err as Error)?.name }, "Resume marks could not be closed");
+  }
 }
 
 /** Queues the one job of this approval and closes its mark. Throws QueueTimeoutError when the queue is silent. */

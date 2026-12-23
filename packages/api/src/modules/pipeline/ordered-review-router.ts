@@ -9,7 +9,7 @@ import { requirePermission } from "../../middleware/require-permission";
 import { hasOpenApproval } from "../approval/exact-action";
 import type { JobState } from "../run/job-state";
 import { assertTransitioned, resumeToRunning, revertRunAfterEnqueueFailure } from "../run/resume";
-import { closeRunResumes } from "../run/resume-job";
+import { closeRunResumes, holdRunResumes } from "../run/resume-job";
 import { transitionRun } from "../run/transition";
 import { deny, lockReviewScope, OrderedReviewUnavailable, recordOrderedReview, requireIssuedInputs, reviewedAgent } from "./ordered-review";
 import { currentReviewScope, isOrderedReviewGateEnabled, notifyReviewer } from "./ordered-review-gate";
@@ -73,7 +73,7 @@ export async function decideOrderedReview(actor: Actor, runId: string, raw: unkn
     // Another undecided approval still holds the run; its decision starts it.
     if (await hasOpenApproval(tx, runId)) return { closed: true, start: false, from: "NEEDS_APPROVAL" as JobState };
     const { from } = await resumeToRunning(tx, runId, tenantId, { rejectIfAlreadyRunning: true });
-    await closeRunResumes(tx, runId, tenantId);
+    await holdRunResumes(tx, runId, tenantId);
     return { closed: true, start: true, from };
   });
   if (result.next) notifyReviewer(result.next, runId);
@@ -81,6 +81,7 @@ export async function decideOrderedReview(actor: Actor, runId: string, raw: unkn
   if (result.start) {
     try {
       await enqueueRun(runId);
+      await closeRunResumes(runId, tenantId);
       resumed = true;
     } catch (err) {
       // The signed decision stands; the run goes back to waiting and /runs/:id/resume starts it.

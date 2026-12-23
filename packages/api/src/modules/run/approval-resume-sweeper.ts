@@ -7,14 +7,14 @@
  *   RUNNING           the queue did not answer, or the process died after the decision was committed.
  *
  *  - A run that was stopped, paused or finished, or that waits for another approval, is left alone.
- *  - A RUNNING run is touched only after GRACE, counted from the decision or from the sweeper's own step below
+ *  - A RUNNING run is touched only after GRACE, counted from the decision or from the last start of the run
  *    (somebody may still be at work), and only when the queue shows no job of it. If the queue cannot be read
  *    completely nothing is queued.
  *  - A job of this approval in the queue, also a finished one, means that it arrived: what the run does now is
  *    that job's result (it may wait for a review), and BullMQ would swallow a second add with the same id.
  *  - One job: WAITING_APPROVAL to RUNNING happens under the run's row lock while the mark is still open. The step
  *    writes its time into the mark. A process that dies after it leaves a RUNNING run with an open mark: a later tick.
- *  - Whoever else continues the run closes its marks in the same transaction (closeRunResumes).
+ *  - Whoever else continues the run writes the time into its marks (holdRunResumes) and closes them once the job is queued.
  *  - A decision older than MAX_AGE is not looked at: a job that begins days later would surprise its owner.
  *    The run can still be resumed by hand.
  *  - Nothing is sent to a connected platform here. If the process died before an approved control was sent, it is
@@ -29,7 +29,7 @@ import { runQueue } from "../../lib/queue";
 import type { JobState } from "./job-state";
 import { lockRun } from "./lock";
 import { scanLiveRunIds } from "./pending-sweeper";
-import { closeResume, enqueueResume, QueueTimeoutError, RESUME_OPEN, resumeJobId, withinQueueTime } from "./resume-job";
+import { closeResume, enqueueResume, QueueTimeoutError, RESUME_OPEN, resumeJobId, stampResume, withinQueueTime } from "./resume-job";
 import { resumeToRunning, revertRunAfterEnqueueFailure } from "./resume";
 
 export const RESUME_SWEEP_INTERVAL_MS = 60_000;
@@ -62,8 +62,7 @@ async function take(runId: string, approvalId: string, tenantId: string, now: nu
     const mark = await openMark(tx, approvalId, tenantId);
     if (!mark) return null;
     const { from } = await resumeToRunning(tx, runId, tenantId, { rejectIfAlreadyRunning: true });
-    await tx.activityLog.updateMany({ where: { id: mark.id, tenantId },
-      data: { details: { ...(mark.details as Prisma.JsonObject), resumedAt: new Date(now).toISOString() } } });
+    await stampResume(tx, mark, tenantId, now);
     return from;
   });
 }

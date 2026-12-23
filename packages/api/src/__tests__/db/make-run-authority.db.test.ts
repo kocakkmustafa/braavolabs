@@ -278,6 +278,51 @@ d("Make pause and resume with the pinned run authority (real Postgres)", () => {
       expect(calls).toHaveLength(1);
     }, 60_000);
 
+    it("somebody presses resume while the queue is away: refused, the run is still found; accepted, it is not queued twice", async () => {
+      const { sweepLostResumes, RESUME_GRACE_MS } = await import("../../modules/run/approval-resume-sweeper");
+      const { runWithoutTenant } = await import("../../lib/tenant-context");
+      const sweep = (at = 0) => runWithoutTenant("cron:approval-resume-sweeper", () => sweepLostResumes({ tenantId: seed.tenantId, now: Date.now() + at }));
+      const down = () => Promise.reject(new Error("queue down"));
+      const mark = async (id: string) => (await db.activityLog.findFirstOrThrow({ where: { tenantId: seed.tenantId, resourceId: id, action: "approval.approved" } })).details as Record<string, unknown>;
+      const lost = async () => {
+        const run = await startRun();
+        const id = await request(run, await connect());
+        m.enqueue.mockReset().mockImplementation(down);
+        expect(await decide(id)).toBe(200);
+        expect(await status(run.runId)).toBe("WAITING_APPROVAL");
+        return { runId: run.runId, id };
+      };
+      const a = await lost();
+      expect((await api(`/runs/${a.runId}/resume`, {})).status).toBe(500);
+      expect(await mark(a.id)).toMatchObject({ resume: "open", resumedAt: expect.any(String) });
+      m.enqueue.mockReset().mockResolvedValue(undefined);
+      if (await status(a.runId) === "WAITING_APPROVAL") expect(await sweep()).toMatchObject({ resumed: 1 });
+      else throw new Error("the refused resume did not put the run back to waiting");
+      // The add of the resume is still under way: the sweeper waits. Then it is queued.
+      const b = await lost();
+      let queued!: () => void;
+      let atQueue!: () => void;
+      const reached = new Promise<void>(resolve => { atQueue = resolve; });
+      m.enqueue.mockReset().mockImplementationOnce(() => new Promise<void>(resolve => { queued = resolve; atQueue(); })).mockResolvedValue(undefined);
+      const resuming = api(`/runs/${b.runId}/resume`, {});
+      await reached;
+      await db.approval.update({ where: { id: b.id }, data: { decidedAt: new Date(Date.now() - 10 * RESUME_GRACE_MS) } });
+      expect(await sweep()).toMatchObject({ resumed: 0, closed: 0 });
+      queued();
+      expect((await resuming).status).toBe(200);
+      expect((await mark(b.id)).resume).toBe("continued_otherwise");
+      expect(await sweep(RESUME_GRACE_MS)).toMatchObject({ resumed: 0 });
+      expect(m.enqueue).toHaveBeenCalledTimes(1);
+      // The process died before its add: the sweeper takes over after the time.
+      const c = await lost();
+      m.enqueue.mockReset().mockResolvedValue(undefined);
+      const { holdRunResumes } = await import("../../modules/run/resume-job");
+      await setRun(c.runId, "RUNNING");
+      await db.$transaction(tx => holdRunResumes(tx, c.runId, seed.tenantId));
+      expect(await sweep(RESUME_GRACE_MS + 1_000)).toMatchObject({ resumed: 1 });
+      expect(m.enqueue.mock.calls).toEqual([[c.runId, { jobId: `approval-${c.id}` }]]);
+    }, 60_000);
+
     it("lock order: a decision waits for whoever holds the approval, without holding the run", async () => {
       const run = await startRun();
       const id = await request(run, await connect());

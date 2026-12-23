@@ -22,7 +22,6 @@ vi.mock("../../lib/ssrf", async original => ({
   ...(await original<typeof import("../../lib/ssrf")>()),
   assertPublicUrl: async (u: string) => new URL(u), assertSafeExternalUrl: async (u: string) => new URL(u), safeExternalFetch: m.fetch,
 }));
-// First clock read of the spend: before it locks the run. Last: after the consuming write, still in the transaction.
 // The spend takes this lock first: the hook lands a change between the decision and the claim.
 vi.mock("../../modules/run/lock", async importOriginal => {
   const real = await importOriginal<typeof import("../../modules/run/lock")>();

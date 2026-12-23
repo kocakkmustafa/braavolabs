@@ -453,17 +453,6 @@ d("n8n permits with parallel approvals (real Postgres)", () => {
       expect(await sweep()).toEqual({ ...none, resumed: 1 });
     }, 60_000);
 
-    it("a run that somebody else continued is not queued a second time", async () => {
-      const { closeRunResumes } = await import("../../modules/run/resume-job");
-      const a = await decided(down);
-      await setRun(a.runId, "RUNNING", "RUNNING");
-      await db.$transaction(tx => closeRunResumes(tx, a.runId, seed.tenantId));
-      expect(await mark(a.id)).toBe("continued_otherwise");
-      m.enqueue.mockClear();
-      expect(await sweep(grace)).toEqual(none);
-      expect(m.enqueue).not.toHaveBeenCalled();
-    }, 60_000);
-
     it("the queue is silent when the sweeper has taken the run: a later tick goes on", async () => {
       const a = await decided(down);
       m.enqueue.mockReset().mockImplementationOnce(() => new Promise(() => {})).mockResolvedValue(undefined);

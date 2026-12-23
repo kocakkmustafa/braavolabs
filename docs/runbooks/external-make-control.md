@@ -37,7 +37,8 @@ generic) and do not depend on a switch: reading a time-out as "failed" was a fau
 2xx is also "unknown", because the workflow behind it may have done part of its work.
 
 ## If the queue is away after a decision
-The decision stands and its answer does not wait for the queue longer than 2.5 seconds; the run is continued by the approval resume sweeper
+The decision stands and its answer does not wait for the queue longer than 2.5 seconds (if Make was silent for its 12
+seconds too, the desktop may reach its own limit of 15 and say "offline"; the decision is saved all the same); the run is continued by the approval resume sweeper
 (every minute, for decisions of the last 24 hours) with the same job id, so it is not continued twice. The mark is
 `details.resume` on the `approval.approved` / `approval.rejected` activity row: `open`, then `queued`,
 `not_waiting` (another approval holds the run) or `continued_otherwise` (resume, takeover or review came first). If the
