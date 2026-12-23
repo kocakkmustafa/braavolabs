@@ -47,8 +47,11 @@ DB clock is before min(frame, grant, click) expiry, and the execution
 assignment named by the click (`localTaskId`) is live at exactly the signed
 assignment revision, computer, connection, work session, run, step and
 attempt, with the host run in the grant's company and pipeline (tenant-role
-probe; writes nothing). A revoked or decided grant drops the frame on the
-next read; otherwise it expires by TTL (at most 60 s). The click's host run
+probe; writes nothing). The phone's decision removes the frame
+(`approval/paired-approval.ts`); a revoked grant drops it on the next read. After
+a sign-out of either side nobody can read it from that moment, and its bytes end
+by TTL (at most 60 s after the deposit). The same holds when the desktop app crashes:
+the assignment is no longer live once its lease ends (15 s). The click's host run
 must differ from the approval run.
 
 Response:
@@ -58,7 +61,7 @@ Response:
   "version": "approval-frame.v1",
   "serverNowMs": 0,
   "frame": { "mediaType": "image/png", "pngBase64": "…", "pngSha256": "…", "width": 16, "height": 10, "expiresAtMs": 0 },
-  "binding": { "…35 keys, exactly mobile lib/computerPreview.ts Binding…": "" },
+  "binding": { "…37 keys with windowTitle and background, exactly mobile lib/computerPreview.ts Binding…": "" },
   "scope": { "pairedSession": "verified", "assignment": "live" }
 }
 ```
@@ -70,9 +73,7 @@ under lock at spend.
 
 ## Not covered here
 
-- Desktop producer: redact, hash into the click `pngSha256`, deposit after the
-  grant is issued, revoke on Stop/handoff/new capture (desktop follow-up).
-- Mobile: fetch this route for paired computer approvals, verify the PNG hash
-  against `binding.pngSha256`, render it in place of the synthetic harness
-  card, and discard it at `frame.expiresAtMs` (mobile follow-up).
+- The desktop's side (redact, hash, deposit after the phone's claim, revoke on Stop,
+  handoff or a new capture) and the phone's side (check the hash, show, forget at
+  `frame.expiresAtMs`) live in their own repos.
 - Vector frames: not offered; PNG only.

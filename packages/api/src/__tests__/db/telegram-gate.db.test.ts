@@ -1,13 +1,14 @@
 /**
  * ENT-05 b (BRA-412) — the durable Telegram owner check of telegramGate on real Postgres
- * (TEST_DATABASE_URL, else skip). telegramGateStore runs in the decision transaction as the runtime
- * role (aicos_app when TEST_RUNTIME_DATABASE_URL is set) under tenant RLS; revokes and relinks come
- * from a second connection. The paired review and the signed decision are stand-ins (they need
- * aicos_pairing); the decision stand-in writes a real row, so a rollback is visible.
+ * (TEST_DATABASE_URL, else skip). telegramGateStore runs in the decision transaction as aicos_pairing
+ * under tenant RLS (as the owner role in the owner run); revokes and relinks come from a second
+ * connection. The paired review and the signed decision are stand-ins (the real ones run in
+ * phone-permission.db.test.ts); the decision stand-in writes a real row, so a rollback is visible.
  */
 import { randomUUID } from "node:crypto";
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type { AuthorityTransaction } from "../../lib/device-credential-store";
 import type { TelegramAuthority } from "../../modules/telegram/gate";
 import { LOCK_TIMEOUT_MS } from "../../modules/telegram/job-store";
 import { bindEnvToTestDb, dropTenants, hasRuntimeRoleDb, hasTestDb, makeClient } from "./db-harness";
@@ -27,6 +28,9 @@ d("telegramGate holds the durable channel link through commit (real Postgres)", 
   let store: typeof import("../../modules/telegram/gate-store");
   let lib: typeof import("../../lib/db");
   let ctx: typeof import("../../lib/tenant-context");
+  const phones = new Map<string, string>();
+  let pairing: AuthorityTransaction;
+  let disconnect: (() => Promise<void>) | undefined;
   let chat = 5_000_000 + Math.floor(Math.random() * 1_000_000_000);
 
   beforeAll(async () => {
@@ -36,16 +40,26 @@ d("telegramGate holds the durable channel link through commit (real Postgres)", 
     store = await import("../../modules/telegram/gate-store");
     lib = await import("../../lib/db");
     ctx = await import("../../lib/tenant-context");
+    pairing = lib.tenantTx as AuthorityTransaction;
+    if (hasRuntimeRoleDb) {
+      vi.stubEnv("PAIRING_PASSWORD_SESSIONS", "true");
+      vi.stubEnv("PAIRING_DATABASE_URL", process.env.TEST_PAIRING_DATABASE_URL!);
+      const { bootstrapPairing } = await import("../../lib/pairing-bootstrap");
+      const executor = (await bootstrapPairing())!;
+      pairing = executor.transaction;
+      disconnect = executor.disconnect;
+    }
   });
   afterAll(async () => {
     await dropTenants(db, tenants);
     await db.$disconnect();
+    await disconnect?.();
     await lib?.prisma.$disconnect();
   });
   beforeEach(() => { vi.stubEnv("PAIRED_PHONE_DECISIONS", "true"); });
   afterEach(() => { vi.unstubAllEnvs(); vi.resetAllMocks(); });
 
-  async function seed(operation: "STATUS" | "APPROVED" | "REJECTED" = "APPROVED") {
+  async function seed(operation: "STATUS" | "APPROVED" | "REJECTED" = "APPROVED", sessionMs = 200_000) {
     const tenantId = randomUUID();
     const userId = randomUUID();
     const sessionId = "phone-" + randomUUID();
@@ -53,9 +67,12 @@ d("telegramGate holds the durable channel link through commit (real Postgres)", 
     const chatId = String(chat++);
     const approvalId = "p16_" + randomUUID();
     tenants.push(tenantId);
+    phones.set(updateId, sessionId);
     await db.tenant.create({ data: { id: tenantId, name: "T-tgg", slug: `t-tgg-${tenantId.slice(0, 8)}`, plan: "INDIVIDUAL" } });
     await db.user.create({ data: { id: userId, tenantId, email: `${userId}@example.invalid`, role: "OWNER" } });
     const now = Date.now();
+    await db.pairingSession.create({ data: { id: sessionId, tenantId, userId, side: "phone",
+      authenticatedAt: new Date(now - 70_000), expiresAt: new Date(now + sessionMs) } });
     const linkData = { tenantId, botId: BOT, chatId, senderId: chatId, userId, phoneSessionId: sessionId,
       verifiedAt: new Date(now - 60_000), expiresAt: new Date(now + 600_000) };
     const link = await db.telegramLink.create({ data: linkData });
@@ -73,11 +90,13 @@ d("telegramGate holds the durable channel link through commit (real Postgres)", 
   /** The signed write, observable from another connection only after commit. */
   function signedWrite(s: Seeded, during: () => Promise<unknown> = async () => undefined) {
     paired.commit.mockImplementation(async (tx: Tx) => {
-      await tx.activityLog.create({ data: { tenantId: s.tenantId, actor: s.userId, action: "test.signed_decision", resource: "test" } });
+      await tx.activityLog.create({ data: { tenantId: s.tenantId, actor: s.userId, action: "test.signed_decision", resource: "test" }, select: { id: true } });
       await during();
       return true;
     });
   }
+  const outcome = async (s: Seeded) => (await db.telegramUpdate.findUniqueOrThrow({
+    where: { tenantId_botId_updateId: { tenantId: s.tenantId, botId: BOT, updateId: s.updateId } } })).outcome;
   const state = async (s: Seeded) => ({
     decided: await db.activityLog.count({ where: { tenantId: s.tenantId, action: "test.signed_decision" } }),
     consumed: Boolean((await db.telegramUpdate.findUniqueOrThrow({
@@ -86,10 +105,18 @@ d("telegramGate holds the durable channel link through commit (real Postgres)", 
   const revoke = (s: Seeded) => db.telegramLink.updateMany({
     where: { tenantId: s.tenantId, id: s.linkId, revokedAt: null }, data: { revokedAt: new Date() } });
   const relink = async (s: Seeded) => { await revoke(s); await db.telegramLink.create({ data: { ...s.linkData, verifiedAt: new Date() } }); };
-  const durable = () => store.telegramGateStore({ botId: BOT, transaction: lib.tenantTx as never });
+  /** The real store; only the approval's phone session comes from here, because the paired approval is a stand-in. */
+  const durable = (): TelegramAuthority => {
+    const real = store.telegramGateStore({ botId: BOT, transaction: pairing });
+    return { ...real, async peek(tx, updateId) {
+      const seen = await real.peek(tx, updateId);
+      return seen && { ...seen, sessionId: phones.get(updateId)! };
+    } };
+  };
   const run = (s: Seeded, source: TelegramAuthority, decision: "APPROVED" | "REJECTED" | null = "APPROVED") =>
     ctx.runWithTenant(s.tenantId, () => gate.telegramGate(source, s.updateId,
-      decision ? { confirmed: true, decision, envelope: {} } : undefined));
+      decision ? { actor: { tenantId: s.tenantId, userId: s.userId, sessionId: s.sessionId },
+        choice: { confirmed: true, decision, envelope: {} } } : undefined));
 
   /**
    * take without its own link lock, so that only current() stands between a revoke and the decision.
@@ -114,16 +141,29 @@ d("telegramGate holds the durable channel link through commit (real Postgres)", 
   it("commits one decision from the stored event and link; a replay finds nothing", async () => {
     const s = await seed();
     signedWrite(s);
-    expect(await run(s, durable())).toEqual({ status: "APPROVED" });
+    expect(await run(s, durable())).toMatchObject({ status: "APPROVED" });
     expect(await state(s)).toEqual({ decided: 1, consumed: true });
     expect(await run(s, durable())).toBeNull();
     expect(await state(s)).toEqual({ decided: 1, consumed: true });
+    expect(await outcome(s)).toBe("approved");
+  });
+
+  it("a sign-out of the session that made the link rolls the decision back; its mere expiry does not", async () => {
+    const s = await seed();
+    signedWrite(s, () => db.pairingSession.update({ where: { id: s.sessionId }, data: { revokedAt: new Date() } }));
+    expect(await run(s, durable())).toBeNull();
+    expect(await state(s)).toEqual({ decided: 0, consumed: false });
+    expect(await outcome(s)).toBeNull();
+    const late = await seed("APPROVED", -1_000);
+    signedWrite(late);
+    expect(await run(late, durable())).toMatchObject({ status: "APPROVED" });
   });
 
   it("answers a status request from the stored event without any decision", async () => {
     const s = await seed("STATUS");
-    expect(await run(s, durable(), null)).toEqual({ status: "PENDING" });
+    expect(await run(s, durable(), null)).toMatchObject({ status: "PENDING" });
     expect(paired.commit).not.toHaveBeenCalled();
+    expect(await outcome(s)).toBe("status_pending");
     expect(await state(s)).toEqual({ decided: 0, consumed: true });
   });
 
@@ -140,7 +180,7 @@ d("telegramGate holds the durable channel link through commit (real Postgres)", 
   it("the same unlocked take commits when nothing changed (control)", async () => {
     const s = await seed();
     signedWrite(s);
-    expect(await run(s, takeWithoutLinkLock(s))).toEqual({ status: "APPROVED" });
+    expect(await run(s, takeWithoutLinkLock(s))).toMatchObject({ status: "APPROVED" });
     expect(await state(s)).toEqual({ decided: 1, consumed: true });
   });
 
@@ -158,7 +198,7 @@ d("telegramGate holds the durable channel link through commit (real Postgres)", 
       expect(seen).toEqual([]);
       return owner;
     } };
-    expect(await run(s, source)).toEqual({ status: "APPROVED" });
+    expect(await run(s, source)).toMatchObject({ status: "APPROVED" });
     await revoked;
     expect(seen).toEqual([1]);
   });
@@ -172,7 +212,7 @@ d("telegramGate holds the durable channel link through commit (real Postgres)", 
       await new Promise(r => setTimeout(r, 400));
       expect(seen).toEqual([]);
     });
-    expect(await run(s, durable())).toEqual({ status: "APPROVED" });
+    expect(await run(s, durable())).toMatchObject({ status: "APPROVED" });
     await revoked;
     expect(seen).toEqual([1]);
   });
@@ -187,7 +227,8 @@ d("telegramGate holds the durable channel link through commit (real Postgres)", 
     const s = await seed();
     const other = await seed();
     expect(await ctx.runWithTenant(other.tenantId, () => gate.telegramGate(durable(), s.updateId,
-      { confirmed: true, decision: "APPROVED", envelope: {} }))).toBeNull();
+      { actor: { tenantId: other.tenantId, userId: other.userId, sessionId: other.sessionId },
+        choice: { confirmed: true, decision: "APPROVED", envelope: {} } }))).toBeNull();
     expect(await state(s)).toEqual({ decided: 0, consumed: false });
 
     const job = "g-" + randomUUID();
@@ -224,9 +265,9 @@ d("telegramGate holds the durable channel link through commit (real Postgres)", 
   (hasRuntimeRoleDb ? it : it.skip)("RLS hides another tenant's link from current()", async () => {
     const s = await seed();
     const other = await seed();
-    const visible = (tenantId: string) => ctx.runWithTenant(s.tenantId, () => lib.tenantTx(async tx => {
+    const visible = (tenantId: string) => ctx.runWithTenant(s.tenantId, () => pairing(async tx => {
       await tx.$executeRaw`SELECT set_config('app.tenant_id', ${tenantId}, true)`;
-      return durable().current(tx as never, s.linkId);
+      return durable().current(tx, s.linkId);
     }));
     expect(await visible(s.tenantId)).toMatchObject({ bindingId: s.linkId });
     expect(await visible(other.tenantId)).toBeNull();
