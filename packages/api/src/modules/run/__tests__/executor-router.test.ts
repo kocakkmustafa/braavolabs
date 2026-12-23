@@ -13,6 +13,7 @@ const m = vi.hoisted(() => ({
   enabled: true,
   enroll: vi.fn(), revoke: vi.fn(), claim: vi.fn(), report: vi.fn(), work: vi.fn(), settle: vi.fn(),
   read: vi.fn(), abandon: vi.fn(), offers: vi.fn(), stallsOn: true, stalls: vi.fn(), verify: vi.fn(), grant: vi.fn(),
+  targetOn: true, computers: vi.fn(), rename: vi.fn(),
 }));
 vi.mock("../../../middleware/auth", () => ({
   authMiddleware: (req: any, res: any, next: any) => {
@@ -30,6 +31,7 @@ vi.mock("../executor-dispatch", () => ({
   readAssignedWork: m.work, settleEffect: m.settle, readSettlement: m.read, abandonEffect: m.abandon, verifyFetch: m.verify,
 }));
 vi.mock("../execution-grant-request", () => ({ requestEffectGrant: m.grant, closeGrantAnchor: vi.fn() }));
+vi.mock("../computer-target", () => ({ computerTargetEnabled: () => m.targetOn, listComputers: m.computers, renameComputer: m.rename }));
 vi.mock("../executor-worker", () => ({ computerOffers: m.offers }));
 vi.mock("../executor-stall", () => ({ stallEventsEnabled: () => m.enabled && m.stallsOn, readStalls: m.stalls }));
 
