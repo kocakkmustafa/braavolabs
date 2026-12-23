@@ -258,7 +258,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("captures a playbook only f
     const beforeGrant = await makeRun();
     const connector = await db.connector.create({ data: { slug: "pb-" + randomUUID(), name: "Synthetic", vendor: "synthetic", description: "synthetic", mcpServerUrl: "https://mcp.example.invalid" } });
     connectors.push(connector.id);
-    const install = await db.tenantConnector.create({ data: { tenantId, connectorId: connector.id } });
+    const install = await db.tenantConnector.create({ data: { tenantId, connectorId: connector.id, encryptedCredentials: "synthetic" } });
     const target = { tenantId, accountId: owner, agentId: agent.id, installationId: install.id, toolName: "search" };
     await db.mcpPreference.create({ data: { ...target, mode: "deny" } });
     await db.activityLog.create({ data: { tenantId, actor: owner, action: "marketplace.tool-preference", resource: "agent", resourceId: agent.id, details: {} } });

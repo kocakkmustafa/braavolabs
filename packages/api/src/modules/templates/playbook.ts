@@ -114,6 +114,9 @@ export function definitionDigest(p: DefinitionFields): string {
 }
 
 /** Why a playbook cannot be replayed. The code is stable for clients; the English text is for the API reader. */
+/** The extended client, typed like a transaction: the pins only read through it. */
+const db = prisma as unknown as Prisma.TransactionClient;
+
 const REFUSALS = {
   playbook_damaged: "This playbook is damaged and cannot be replayed. Capture it again from an approved run.",
   playbook_not_manual: "A playbook runs only when started by hand.",
@@ -239,7 +242,7 @@ export async function playbookReplayBudget(
 ): Promise<JobBudget | null> {
   const marker = readAnyPlaybookMarker(pipeline.config);
   if (!marker) return requested;
-  const pins = "imported" in marker ? null : await runWithTenant(tenantId, () => workspacePins(prisma, tenantId, pipeline.companyId));
+  const pins = "imported" in marker ? null : await runWithTenant(tenantId, () => workspacePins(db, tenantId, pipeline.companyId));
   const reason = replayRefusal(pipeline, marker, pins);
   if (reason) throw refusal(reason);
   return replayBudget(marker.cap, requested);
@@ -501,7 +504,7 @@ export async function playbookRunGate(run: GatedRun, tenantId: string): Promise<
   const marker = readPlaybookMarker(run.pipeline.config);
   if (!marker) return null;
   const ids = run.pipeline.company.agents.map((a) => a.id);
-  return pinRefusal(marker, { authorityDigest: await runWithTenant(tenantId, () => authorityDigest(prisma, tenantId, ids)) });
+  return pinRefusal(marker, { authorityDigest: await runWithTenant(tenantId, () => authorityDigest(db, tenantId, ids)) });
 }
 
 export const listPlaybooksSchema = z.object({
@@ -553,7 +556,7 @@ export async function listPlaybooks(
   });
   const page = rows.slice(0, limit);
   const pins = new Map<string, WorkspacePins | null>();
-  for (const id of new Set(page.map((p) => p.companyId))) pins.set(id, await workspacePins(prisma, actor.tenantId, id));
+  for (const id of new Set(page.map((p) => p.companyId))) pins.set(id, await workspacePins(db, actor.tenantId, id));
   const items = page.map((p): PlaybookListItem => {
     let marker: AnyMarker | null = null;
     try { marker = readAnyPlaybookMarker(p.config); } catch { /* listed as damaged */ }
