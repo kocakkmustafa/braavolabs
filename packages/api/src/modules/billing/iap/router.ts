@@ -960,9 +960,7 @@ iapRouter.post("/verify", authMiddleware, iapVerifyRateLimit, async (req, res, n
     if (teamSeatsEnabled() && groupSeats && catalogProduct.publicTier === "TEAM") {
       // The purchase is granted either way. Until the seats are counted nobody loses one; refresh counts again.
       try {
-        const counted = await observeAppleSeats({
-          tenantId, verified, eventId: `verify:${crypto.randomUUID()}`, purchaserUserId: req.auth!.userId,
-        });
+        const counted = await observeAppleSeats({ tenantId, verified, eventId: `verify:${crypto.randomUUID()}` });
         if (counted) await syncAppleSeats(tenantId);
       } catch {
         logger.warn({ provider: "apple", code: "APPLE_SEATS_UNAVAILABLE" }, "Bought seats could not be counted yet");

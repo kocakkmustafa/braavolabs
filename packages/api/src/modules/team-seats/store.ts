@@ -191,7 +191,8 @@ export async function recordCapacity(input: {
   at: Date;
   /** The store's own delivery id, or one per read: a repeated delivery writes nothing. */
   eventId: string;
-  purchaserUserId?: string;
+  /** Apple only: everybody who proved this purchase with a login, earliest first. */
+  provenBy?: readonly string[];
 }): Promise<void> {
   const { tenantId, source, streamId, quantity, at, eventId } = input;
   if (!Number.isSafeInteger(quantity) || quantity < 0 || Number.isNaN(at.getTime())) throw new Error("Invalid seat quantity");
@@ -200,9 +201,10 @@ export async function recordCapacity(input: {
     let purchaserUserId: string | null = null;
     if (source === "apple") {
       const known = (await lastCapacity(tx, tenantId, source, streamId))?.purchaserUserId ?? null;
-      // The buyer stays the buyer; only when that account is gone does the person who proves the purchase now take over.
-      const stillHere = known !== null && await tx.user.count({ where: { id: known, tenantId } }) === 1;
-      purchaserUserId = stillHere ? known : input.purchaserUserId ?? known;
+      // The buyer stays the buyer; only when that account is gone does the next person who proved the purchase take over.
+      const candidates = [...(known ? [known] : []), ...(input.provenBy ?? [])];
+      const here = new Set((await tx.user.findMany({ where: { tenantId, id: { in: candidates } }, select: { id: true } })).map(u => u.id));
+      purchaserUserId = candidates.find(id => here.has(id)) ?? known;
     }
     await tx.activityLog.createMany({
       data: [{

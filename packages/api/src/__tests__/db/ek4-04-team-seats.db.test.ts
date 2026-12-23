@@ -1,0 +1,341 @@
+/**
+ * EK4-04: Team seats from the purchase to the refused run, with TEAM_SEATS on. Real routes, real login, real
+ * PostgreSQL and Redis; only the two stores are stood in: Stripe's signed event is signed here with a random secret,
+ * Apple's server is a small fake behind `fetch`, and Apple's certificate chain (tested in jws*.test.ts) is not built.
+ * Run it as the schema owner and again with TEST_RUNTIME_DATABASE_URL (aicos_app).
+ */
+import { createHmac, generateKeyPairSync, randomUUID } from "node:crypto";
+import type { Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import express from "express";
+import jwt from "jsonwebtoken";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant, type Seed } from "./db-harness";
+
+bindEnvToTestDb();
+const redisUrl = process.env.TEST_REDIS_URL;
+const DAY = 86_400_000;
+
+const stripe = vi.hoisted(() => ({
+  subscription: null as null | Record<string, any>,
+  updates: [] as { itemId: string; quantity: number }[],
+  checkout: [] as number[],
+}));
+vi.mock("@ai-company-os/integrations", async (original) => ({
+  ...await original<typeof import("@ai-company-os/integrations")>(),
+  getSubscription: async () => stripe.subscription,
+  updateSubscriptionSeats: async (_c: unknown, _s: string, itemId: string, quantity: number) => { stripe.updates.push({ itemId, quantity }); },
+  createCustomer: async () => "cus_checkout",
+  createCheckoutSession: async (...args: unknown[]) => { stripe.checkout.push(args[5] as number); return "https://checkout.example.invalid"; },
+}));
+vi.mock("../../modules/billing/iap/jws", async (original) => ({
+  ...await original<typeof import("../../modules/billing/iap/jws")>(),
+  verifyAppleJws: async (jws: string) => JSON.parse(Buffer.from(jws.split(".")[1]!, "base64url").toString()),
+}));
+
+/** The part of the App Store Server API this path uses. */
+const apple = {
+  chain: "", seats: 0, management: "DEVELOPER", down: false,
+  claims: new Map<string, string>(), requests: [] as string[],
+};
+const jws = (payload: object) => `e30.${Buffer.from(JSON.stringify(payload)).toString("base64url")}.${"A".repeat(86)}`;
+const appleTx = () => ({
+  originalTransactionId: apple.chain, bundleId: process.env.APPLE_BUNDLE_ID, productId: "com.braavolabs.team.monthly",
+  purchaseDate: Date.now() - DAY, originalPurchaseDate: Date.now() - DAY, expiresDate: Date.now() + 20 * DAY,
+  environment: "Production", inAppOwnershipType: "PURCHASED", quantity: apple.seats, multiSeatInfo: { invitationManagement: apple.management },
+});
+function appleServer(url: string, init?: RequestInit): Response {
+  const json = (body: object, status = 200) => new Response(JSON.stringify(body), { status });
+  if (url.includes("/inApps/v1/subscriptions/")) {
+    return json({ data: [{ subscriptionGroupIdentifier: "g", lastTransactions: [{ originalTransactionId: apple.chain, status: 1,
+      signedTransactionInfo: jws(appleTx()), signedRenewalInfo: jws({ autoRenewStatus: 1 }) }] }] });
+  }
+  if (apple.down) return json({ errorCode: 5000001 }, 500);
+  const [, claimId] = url.match(/\/seats\/([^/]+)$/) ?? [];
+  if (init?.method === "DELETE") {
+    const hit = [...apple.claims].find(([, id]) => id === claimId);
+    if (!hit) return json({ errorCode: 4040025 }, 404);
+    apple.claims.delete(hit[0]);
+    return json({});
+  }
+  if (init?.method === "POST") {
+    const { requestIdentifier } = JSON.parse(String(init.body)) as { requestIdentifier: string };
+    apple.requests.push(requestIdentifier);
+    if (!apple.claims.has(requestIdentifier)) {
+      if (apple.claims.size >= apple.seats - 1) return json({ errorCode: 4000251 }, 400);
+      apple.claims.set(requestIdentifier, randomUUID());
+    }
+    return json({ seatClaimId: apple.claims.get(requestIdentifier) });
+  }
+  return json({ totalSeatCount: apple.seats, availableSeatCount: apple.seats - 1 - apple.claims.size, assignedSeatClaimIds: [...apple.claims.values()] });
+}
+
+type Person = { id: string; tenantId: string; token: string };
+
+describe.skipIf(!hasTestDb || !redisUrl)("EK4-04 Team seats, whole path (Postgres)", () => {
+  const db = hasTestDb ? makeClient() : (null as never);
+  const tenants: string[] = [];
+  const price = `price_${randomUUID()}`;
+  let server: Server;
+  let base = "";
+  let closeAccount: typeof import("../../modules/user/account-closure").closeAccount;
+  let runWithTenant: typeof import("../../lib/tenant-context").runWithTenant;
+
+  beforeAll(async () => {
+    const set = (name: string, value: string) => vi.stubEnv(name, value);
+    set("REDIS_URL", redisUrl!);
+    set("JWT_SECRET", randomUUID());
+    set("STRIPE_SECRET_KEY", randomUUID());
+    set("STRIPE_WEBHOOK_SECRET", randomUUID());
+    set("STRIPE_PRO_PRICE_ID", price);
+    set("APPLE_ISSUER_ID", randomUUID());
+    set("APPLE_KEY_ID", "K1");
+    set("APPLE_BUNDLE_ID", "com.example.seats");
+    set("APPLE_PRIVATE_KEY", generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey.export({ type: "pkcs8", format: "pem" }).toString());
+    const real = globalThis.fetch;
+    vi.stubGlobal("fetch", (url: string | URL, init?: RequestInit) =>
+      String(url).startsWith("https://api.storekit") ? Promise.resolve(appleServer(String(url), init)) : real(url, init));
+
+    ({ closeAccount } = await import("../../modules/user/account-closure"));
+    ({ runWithTenant } = await import("../../lib/tenant-context"));
+    const { billingRouter, stripeWebhookRouter } = await import("../../modules/billing/router");
+    const { iapRouter } = await import("../../modules/billing/iap/router");
+    const { pipelineRouter } = await import("../../modules/pipeline/router");
+    const { userRouter } = await import("../../modules/user/user.router");
+    const { errorHandler } = await import("../../middleware/error");
+    const app = express();
+    app.use("/webhooks", stripeWebhookRouter);
+    app.use(express.json());
+    app.use("/billing/iap", iapRouter);
+    app.use("/billing", billingRouter);
+    app.use("/pipelines", pipelineRouter);
+    app.use("/users", userRouter);
+    app.use(errorHandler);
+    await new Promise<void>((done) => { server = app.listen(0, "127.0.0.1", () => done()); });
+    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  }, 120_000);
+  beforeEach(() => {
+    vi.stubEnv("TEAM_SEATS", "true");
+    vi.stubEnv("TEAM_SEAT_MONTHLY_USD", "");
+    Object.assign(stripe, { subscription: null, updates: [], checkout: [] });
+    Object.assign(apple, { chain: String(Math.floor(Math.random() * 1e15)), seats: 3, management: "DEVELOPER", down: false, claims: new Map(), requests: [] });
+  });
+  afterAll(async () => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+    server?.closeAllConnections();
+    if (server) await new Promise<void>((done) => server.close(() => done()));
+    (await import("../../lib/redis")).redis.disconnect();
+    await dropTenants(db, tenants);
+    await db.$disconnect();
+  });
+
+  /** A workspace whose members joined in the order owner, a, b, c. */
+  async function team() {
+    const seed = await seedTenant(db, "seats");
+    tenants.push(seed.tenantId);
+    const people: Person[] = [];
+    for (const [i, role] of (["OWNER", "MEMBER", "MEMBER", "MEMBER"] as const).entries()) {
+      const id = randomUUID();
+      await db.user.create({ data: { id, tenantId: seed.tenantId, role, email: `${id}@example.invalid`, emailVerifiedAt: new Date(), createdAt: new Date(Date.now() - DAY + i * 1000) } });
+      await db.companyMember.create({ data: { tenantId: seed.tenantId, companyId: seed.companyId, userId: id, role } });
+      people.push({ id, tenantId: seed.tenantId, token: jwt.sign({ userId: id, tenantId: seed.tenantId, role }, process.env.JWT_SECRET!, { expiresIn: "10m" }) });
+    }
+    const [owner, a, b, c] = people as [Person, Person, Person, Person];
+    return { seed, owner, a, b, c };
+  }
+  async function call(p: Person | null, method: string, path: string, body?: object) {
+    const res = await fetch(base + path, {
+      method, headers: { ...(p ? { authorization: `Bearer ${p.token}` } : {}), "content-type": "application/json" },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    return { status: res.status, body: await res.json() as Record<string, any> };
+  }
+  const seats = async (p: Person) => (await call(p, "GET", "/billing/seats")).body;
+  const change = (p: Person, revision: number, ...changes: [action: "assign" | "revoke", who: Person][]) =>
+    call(p, "POST", "/billing/seats", { revision, changes: changes.map(([action, who]) => ({ action, userId: who.id })) });
+  /** 403 SEAT_REQUIRED, or 422 of the empty test pipeline: that check comes right after the seat check. */
+  const start = async (seed: Seed, p: Person) => {
+    const { status, body } = await call(p, "POST", `/pipelines/${seed.pipelineId}/run`, {});
+    return status === 422 ? "may start" : `${status} ${body.code}`;
+  };
+  async function link(seed: Seed) {
+    const customer = `cus_${seed.tenantId}`;
+    await db.tenant.update({ where: { id: seed.tenantId }, data: { stripeCustomerId: customer } });
+    return customer;
+  }
+  /** Stripe's signed event: the subscription has this many seats, said this many seconds ago. */
+  async function stripeSays(seed: Seed, quantity: number, secondsAgo: number) {
+    const object = {
+      id: `sub_${seed.tenantId}`, customer: `cus_${seed.tenantId}`, status: "active", cancel_at_period_end: false,
+      current_period_end: Math.floor((Date.now() + 20 * DAY) / 1000), items: { data: [{ id: "si_team", quantity, price: { id: price } }] },
+    };
+    stripe.subscription = object;
+    const payload = JSON.stringify({ id: `evt_${randomUUID()}`, object: "event", type: "customer.subscription.updated", livemode: false,
+      created: Math.floor(Date.now() / 1000) - secondsAgo, data: { object } });
+    const t = Math.floor(Date.now() / 1000);
+    const v1 = createHmac("sha256", process.env.STRIPE_WEBHOOK_SECRET!).update(`${t}.${payload}`).digest("hex");
+    const res = await fetch(`${base}/webhooks/stripe`, { method: "POST", body: payload,
+      headers: { "content-type": "application/json", "stripe-signature": `t=${t},v1=${v1}` } });
+    expect(res.status).toBe(200);
+  }
+  const rows = (tenantId: string) => db.activityLog.count({ where: { tenantId, action: { startsWith: "team_seats." } } });
+
+  it("web purchase: the bought number decides who may start, a manager moves seats, more seats let everybody in", async () => {
+    const { seed, owner, a, b, c } = await team();
+    await link(seed);
+    // The plan is Team, but nobody told us a number yet: nobody is locked out.
+    await stripeSays(seed, 2, 500);
+    expect(await seats(owner)).toMatchObject({ state: "team-active", capacity: 2, stripeQuantity: 2, revision: 0, canAssign: false, monthlyUsdEstimate: null });
+    expect(await seats(b)).toEqual(expect.objectContaining({ hasSeat: false }));
+    expect((await seats(b)).members).toBeUndefined();
+    expect([await start(seed, owner), await start(seed, a), await start(seed, b)]).toEqual(["may start", "may start", "403 SEAT_REQUIRED"]);
+
+    expect((await change(b, 0, ["assign", b])).status).toBe(403);
+    expect((await change(owner, 0, ["revoke", a])).body).toMatchObject({ result: "applied", revision: 1 });
+    expect((await change(owner, 0, ["assign", c])).body.code).toBe("SEATS_STALE");
+    // Everybody without a revision had a seat on record: b moves up, and the second seat is b's.
+    expect([await start(seed, a), await start(seed, b), await start(seed, c)]).toEqual(["403 SEAT_REQUIRED", "may start", "403 SEAT_REQUIRED"]);
+    expect((await change(owner, 1, ["revoke", c], ["assign", a])).body.code).toBe("SEATS_FULL");
+
+    vi.stubEnv("TEAM_SEAT_MONTHLY_USD", "12.50");
+    expect((await seats(owner)).monthlyUsdEstimate).toBe(25);
+
+    expect((await call(owner, "POST", "/billing/seats/quantity", { quantity: 4, expectedQuantity: 9 })).body.code).toBe("SEATS_STALE");
+    expect((await call(a, "POST", "/billing/seats/quantity", { quantity: 4, expectedQuantity: 2 })).status).toBe(403);
+    expect((await call(owner, "POST", "/billing/seats/quantity", { quantity: 1, expectedQuantity: 2 })).body.code).toBe("SEATS_IN_USE");
+    expect(stripe.updates).toEqual([]);
+    expect((await call(owner, "POST", "/billing/seats/quantity", { quantity: 4, expectedQuantity: 2 })).status).toBe(202);
+    expect(stripe.updates).toEqual([{ itemId: "si_team", quantity: 4 }]);
+    expect((await seats(owner)).capacity).toBe(2); // only the signed event counts
+
+    await stripeSays(seed, 4, 100);
+    await stripeSays(seed, 1, 300); // delivered late: older than the answer we have
+    expect((await seats(owner)).capacity).toBe(4);
+    expect((await change(owner, 1, ["assign", a])).body).toMatchObject({ result: "applied", revision: 2 });
+    expect(await Promise.all([owner, a, b, c].map(p => start(seed, p)))).toEqual(Array(4).fill("may start"));
+  });
+
+  it("two managers change the same seats at once: exactly one wins", async () => {
+    const { seed, owner, a, b, c } = await team();
+    await link(seed);
+    await stripeSays(seed, 4, 100);
+    await db.user.update({ where: { id: a.id }, data: { role: "ADMIN" } });
+    a.token = jwt.sign({ userId: a.id, tenantId: a.tenantId, role: "ADMIN" }, process.env.JWT_SECRET!, { expiresIn: "10m" });
+    const answers = await Promise.all([change(owner, 0, ["revoke", b]), change(a, 0, ["revoke", c])]);
+    expect(answers.map(r => r.status).sort()).toEqual([200, 409]);
+    // Demoted in the meantime: the old session no longer changes seats.
+    await db.user.update({ where: { id: a.id }, data: { role: "MEMBER" } });
+    expect(await change(a, 1, ["revoke", owner])).toMatchObject({ status: 403 });
+  });
+
+  it("whoever leaves frees the seat, and a closed account buys none", async () => {
+    const { seed, owner, a, b, c } = await team();
+    await link(seed);
+    await stripeSays(seed, 2, 100);
+    expect((await change(owner, 0, ["revoke", b], ["revoke", c])).status).toBe(200);
+    expect((await call(a, "DELETE", "/users/me", { confirm: "DELETE" })).status).toBe(200);
+    expect(await seats(owner)).toMatchObject({ revision: 2, canAssign: true });
+    expect((await change(owner, 2, ["assign", b])).status).toBe(200);
+
+    vi.stubEnv("ACCOUNT_CLOSURE", "true");
+    try {
+      await runWithTenant(b.tenantId, () => closeAccount({ userId: b.id, tenantId: b.tenantId }, { reference: "SUP-1", adminId: "admin" }));
+      const state = await seats(owner);
+      expect(state.revision).toBe(4);
+      expect(state.members.map((m: { id: string }) => m.id)).toEqual([owner.id, c.id]);
+      expect((await change(owner, 4, ["assign", b])).body.code).toBe("SEATS_NOT_A_MEMBER");
+      expect((await call(owner, "POST", "/billing/checkout", { plan: "TEAM" })).status).toBe(200);
+      expect(stripe.checkout).toEqual([2]);
+    } finally { vi.stubEnv("ACCOUNT_CLOSURE", ""); }
+  });
+
+  it("App Store purchase: seats are counted at Apple, claimed for members and given back", async () => {
+    const { seed, owner, a, b, c } = await team();
+    const bought = await call(owner, "POST", "/billing/iap/verify", { provider: "apple", receipt: apple.chain, productId: "com.braavolabs.team.monthly" });
+    expect(bought.body).toMatchObject({ outcome: "granted", effectiveTier: "TEAM" });
+    // Three seats: the buyer and two members. The buyer is never claimed.
+    expect(await seats(owner)).toMatchObject({ capacity: 3, stripeQuantity: null });
+    expect(apple.claims.size).toBe(2);
+    expect([await start(seed, b), await start(seed, c)]).toEqual(["may start", "403 SEAT_REQUIRED"]);
+    expect((await change(owner, 0, ["revoke", owner])).body.code).toBe("SEATS_PURCHASER");
+
+    // Apple is down while a seat moves: our seats are right at once, Apple follows with the refresh.
+    apple.down = true;
+    expect((await change(owner, 0, ["revoke", a])).body).toMatchObject({ result: "applied", store: "pending" });
+    expect([await start(seed, a), await start(seed, c)]).toEqual(["403 SEAT_REQUIRED", "may start"]);
+    apple.down = false;
+    const before = apple.requests.length;
+    expect((await call(owner, "POST", "/billing/seats/refresh")).body).toMatchObject({ store: "ok", unread: 0 });
+    expect(apple.claims.size).toBe(2);
+    expect(apple.requests.length).toBe(before + 1);
+    expect((await call(owner, "POST", "/billing/seats/refresh")).body.store).toBe("none");
+
+    const notify = (body: object) => call(null, "POST", "/billing/iap/apple/notify", { signedPayload: jws({ notificationUUID: randomUUID(), signedDate: Date.now(), ...body }) });
+    const data = () => ({ bundleId: process.env.APPLE_BUNDLE_ID, environment: "Production", signedTransactionInfo: jws(appleTx()), signedRenewalInfo: jws({ autoRenewStatus: 1 }) });
+    // A seat is added in the App Store: the signed notification makes us count again, the free seat goes to a.
+    apple.seats = 4;
+    expect((await notify({ notificationType: "DID_CHANGE_RENEWAL_PREF", subtype: "INCREASE_QUANTITY", data: data() })).body).toEqual({ ok: true });
+    expect((await change(owner, 1, ["assign", a])).body).toMatchObject({ result: "applied", store: "ok" });
+    expect(apple.claims.size).toBe(3);
+
+    // The App Store takes one member's seat back.
+    const claim = (await db.activityLog.findMany({ where: { tenantId: seed.tenantId, action: "team_seats.claim" } }))
+      .map(r => r.details as Record<string, string>).find(d => d.userId === b.id && d.phase === "claimed")!;
+    for (const [id, seatClaimId] of apple.claims) if (seatClaimId === claim.seatClaimId) apple.claims.delete(id);
+    expect((await notify({ notificationType: "UNCLAIM_SEATS", unclaimInfo: { bundleId: process.env.APPLE_BUNDLE_ID, environment: "Production",
+      originalTransactionId: apple.chain, unclaimSeatIds: [claim.seatClaimId] } })).status).toBe(200);
+    expect([await start(seed, b), await start(seed, a), await start(seed, c)]).toEqual(["403 SEAT_REQUIRED", "may start", "may start"]);
+    expect(apple.claims.size).toBe(2);
+
+    // A smaller renewal: the last one on the list waits, and Apple's claim is released.
+    apple.seats = 2;
+    expect((await notify({ notificationType: "DID_RENEW", data: data() })).body).toEqual({ ok: true });
+    expect([await start(seed, owner), await start(seed, c), await start(seed, a)]).toEqual(["may start", "may start", "403 SEAT_REQUIRED"]);
+    expect(apple.claims.size).toBe(1);
+  });
+
+  it("a failed count at Apple makes the notification come again; a group Apple hosts locks nobody out", async () => {
+    const { seed, owner, c } = await team();
+    apple.management = "APPLE";
+    await call(owner, "POST", "/billing/iap/verify", { provider: "apple", receipt: apple.chain, productId: "com.braavolabs.team.monthly" });
+    expect(await seats(owner)).toMatchObject({ state: "team-active", capacity: null, canAssign: false });
+    expect(await start(seed, c)).toBe("may start");
+    expect((await change(owner, 0, ["revoke", c])).status).toBe(200);
+    expect((await change(owner, 1, ["assign", c])).body.code).toBe("SEATS_UNKNOWN");
+    apple.management = "DEVELOPER";
+    apple.down = true;
+    const again = () => call(null, "POST", "/billing/iap/apple/notify", { signedPayload: jws({ notificationType: "DID_RENEW", notificationUUID: "n-1", signedDate: Date.now(),
+      data: { bundleId: process.env.APPLE_BUNDLE_ID, environment: "Production", signedTransactionInfo: jws(appleTx()), signedRenewalInfo: jws({ autoRenewStatus: 1 }) } }) });
+    expect((await again()).status).toBe(503);
+    apple.down = false;
+    expect((await again()).status).toBe(200);
+    expect((await seats(owner)).capacity).toBe(3);
+  });
+
+  it("another workspace sees and changes nothing", async () => {
+    const mine = await team();
+    const other = await team();
+    await link(mine.seed);
+    await stripeSays(mine.seed, 1, 100);
+    expect(await seats(other.owner)).toMatchObject({ state: "not-team", capacity: null, revision: 0 });
+    expect((await change(mine.owner, 0, ["assign", other.a])).body.code).toBe("SEATS_NOT_A_MEMBER");
+    expect(await start(other.seed, other.c)).toBe("may start");
+  });
+
+  it("switched off: no route, no row, no check, and a purchase works as before", async () => {
+    vi.stubEnv("TEAM_SEATS", "");
+    const { seed, owner, a, c } = await team();
+    await link(seed);
+    await stripeSays(seed, 1, 100);
+    for (const [method, path] of [["GET", ""], ["POST", ""], ["POST", "/quantity"], ["POST", "/refresh"]] as const) {
+      expect((await call(owner, method, `/billing/seats${path}`, method === "POST" ? {} : undefined)).status).toBe(404);
+    }
+    expect((await call(owner, "POST", "/billing/iap/verify", { provider: "apple", receipt: apple.chain, productId: "com.braavolabs.team.monthly" })).body.outcome).toBe("granted");
+    expect(await start(seed, c)).toBe("may start");
+    expect((await call(a, "DELETE", "/users/me", { confirm: "DELETE" })).status).toBe(200);
+    expect((await call(owner, "POST", "/billing/checkout", { plan: "TEAM" })).status).toBe(200);
+    expect(stripe.checkout).toEqual([3]);
+    expect([await rows(seed.tenantId), apple.requests.length]).toEqual([0, 0]);
+  });
+});

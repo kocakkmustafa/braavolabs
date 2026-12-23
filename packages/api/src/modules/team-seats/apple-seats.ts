@@ -48,9 +48,9 @@ async function call(chain: Chain, method: "GET" | "POST" | "DELETE", path = "", 
  * whose invitations Apple hosts (its members are not ours to seat; capacity stays unknown) or while the switch is off.
  */
 export async function observeAppleSeats(input: {
-  tenantId: string; verified: VerifiedReceipt; eventId: string; purchaserUserId?: string;
+  tenantId: string; verified: VerifiedReceipt; eventId: string;
 }): Promise<boolean> {
-  const { tenantId, verified, eventId, purchaserUserId } = input;
+  const { tenantId, verified, eventId } = input;
   const group = verified.groupSeats;
   if (!teamSeatsEnabled() || !group || group.assignedByGroup) return false;
   if (verified.status !== "active" && verified.status !== "in_grace_period") return false;
@@ -61,9 +61,17 @@ export async function observeAppleSeats(input: {
   const at = new Date();
   const info = await call({ originalTransactionId: verified.originalTransactionId, sandbox: verified.storeEnvironment === "sandbox" }, "GET");
   if (!Number.isSafeInteger(info?.totalSeatCount) || info.totalSeatCount < 1) throw new AppError(502, "Apple returned no seat number");
+  // Known from the login that verified the purchase, also when that was before Team seats were switched on.
+  const subscription = await prisma.mobileSubscription.findFirst({
+    where: { tenantId, provider: "apple", originalTransactionId: verified.originalTransactionId }, select: { id: true },
+  });
+  const proofs = subscription ? await prisma.activityLog.findMany({
+    where: { tenantId, action: "billing.iap.verified", resourceId: subscription.id },
+    orderBy: { createdAt: "asc" }, distinct: ["actor"], select: { actor: true },
+  }) : [];
   await recordCapacity({
     tenantId, source: "apple", streamId: iapLedgerStreamId("apple", verified.originalTransactionId),
-    quantity: info.totalSeatCount, at, eventId, ...(purchaserUserId ? { purchaserUserId } : {}),
+    quantity: info.totalSeatCount, at, eventId, provenBy: proofs.map(p => p.actor),
   });
   return true;
 }
