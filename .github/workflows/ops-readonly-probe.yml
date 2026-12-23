@@ -1651,7 +1651,7 @@ jobs:
           # The web security policy mode, the separate worker of the deploy script, the table of connector spending, the closing of
           # accounts, the list of administrators (filled, it opens the administration to everybody named in it), and the folder of
           # goal reviews (set, goal reviews are accepted).
-          names="$names CSP_NONCE_MODE SEPARATE_WORKER CONNECTOR_SPEND_TABLE ACCOUNT_CLOSURE MARKETPLACE_ADMIN_EMAILS GOAL_REVIEW_DIR"
+          names="$names CSP_NONCE_MODE SEPARATE_WORKER CONNECTOR_SPEND_TABLE ACCOUNT_CLOSURE MARKETPLACE_ADMIN_EMAILS GOAL_REVIEW_DIR BENCH_TENANT_EVAL"
           # Actions on a person's computer, and the advice about a waiting approval.
           names="$names COMPUTER_ACTIONS PENDING_ADVISORY_READ"
           # Of these, 0 is not "off": the API refuses it at its start, or (SEPARATE_WORKER) the deploy script does.
@@ -1706,7 +1706,7 @@ jobs:
               sudo -n timeout -k 5 20 docker inspect -f '{{range .Config.Env}}{{json .}}{{"\n"}}{{end}}' "$box" </dev/null | all_off box "$want" "$list" || return 1
             done
           }
-          look_env 84 "$names" api ui && switches=go-on
+          look_env 85 "$names" api ui && switches=go-on
           # The API does not start with a pairing connection whose role does not exist; with the role, the first half is stop.
           test "$role_absent" = yes && look_env 1 PAIRING_DATABASE_URL api && pairing_role=go-on
           # The deploy's own check of the running compose files, with every further file of the API: the function of the deploy script

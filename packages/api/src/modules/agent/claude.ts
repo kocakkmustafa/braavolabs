@@ -2,6 +2,7 @@ import { teamDispatch, TeamModelDenied } from "../../services/team-model-policy"
 import { memberKeyLink, memberKeysOn, memberSendConfig, refuseIfMemberBound } from "../../services/member-key-route";
 import { withMemberPayer } from "../../lib/member-key-scope";
 import { observeTurn } from "../run/cost-attribution";
+import { OWN_ENDPOINT_ACTION } from "../run/receipt-coverage";
 import { resumedTurnBase, reservedProviderCall, SpendBlocked, type ProviderAuthority } from "../../lib/provider-reservation";
 import { customerBudgetSet, noChargeFailure, tenantBudgetSet, type DialingAuthority } from "../../lib/provider-authority";
 import { tenantTx } from "../../lib/db";
@@ -253,6 +254,10 @@ export interface AgentTurnResult {
   outputTokens: number;
   costUsd: number;
   stopReason: string;
+  /** Only when the provider named another model than the requested one. */
+  answeredModel?: string;
+  /** The provider reported no usable token counts; the counts above are not real zeros. */
+  usageIncomplete?: true;
 }
 
 export interface AgentLoopResult {
@@ -1136,6 +1141,14 @@ function recordUnknownCost(gov: { tenantId: string; runId: string; runStepId?: s
   } })));
 }
 
+/** EK1-04: one row per turn attempt on the tenant's own CUSTOM endpoint, never an amount (see OWN_ENDPOINT_ACTION). */
+function recordOwnEndpointCall(gov: { tenantId: string; runId: string; runStepId?: string }, call: { provider: string; model: string }) {
+  return runWithTenant(gov.tenantId, () => tenantTx(tx => tx.activityLog.create({ data: {
+    tenantId: gov.tenantId, actor: "system", resource: "run", resourceId: gov.runId, action: OWN_ENDPOINT_ACTION,
+    details: { runStepId: gov.runStepId, ...call },
+  } })));
+}
+
 async function runProviderAgentLoopInner(
   config: ProviderAgentLoopConfig,
   aiConfig: AIClientConfig,
@@ -1409,7 +1422,10 @@ async function runProviderAgentLoopInner(
             return await dial(token).catch(async (err) => {
               if (err instanceof SpendBlocked) throw err;
               // The request may have reached the provider: the member may have paid for it.
-              if (!noChargeFailure(err, token)) await recordUnknownCost(gov, { provider: sendConfig.provider, model: sendConfig.model, inputTokens: null, outputTokens: null }).catch(() => undefined);
+              if (!noChargeFailure(err, token)) await recordUnknownCost(gov, { provider: sendConfig.provider, model: sendConfig.model, inputTokens: null, outputTokens: null })
+                // The log is then the only trace of the possible charge. Ids only: neither error may carry provider data here.
+                .catch(() => logger.error({ tenantId: gov.tenantId, runId: gov.runId, runStepId: gov.runStepId, provider: sendConfig.provider },
+                  "Member key: a failed send of unknown cost could not be recorded"));
               throw new SpendBlocked("unavailable");
             });
           }
@@ -1445,6 +1461,16 @@ async function runProviderAgentLoopInner(
           ? await runWithTenant(toolTenant, () => tenantTx(tx => tenantBudgetSet(tx, toolTenant))).catch(() => true)
           : true;
         if (budgeted) throw new SpendBlocked("budget requires a governed run");
+      }
+      // EK1-04: no hold covers the tenant's own endpoint, so the run's receipt view is told about the send instead.
+      // Written BEFORE the send: nothing is paid yet, so a send that cannot be recorded does not happen.
+      if (govContext && callConfig.provider === "CUSTOM" && process.env.RUN_RECEIPT_USAGE === "true") {
+        try {
+          await recordOwnEndpointCall(govContext, { provider: callConfig.provider, model: callConfig.model });
+        } catch (err) {
+          logger.warn({ err, runId: govContext.runId }, "own endpoint call record failed; not sent");
+          throw new SpendBlocked("unavailable");
+        }
       }
       try {
         return await callProvider(
@@ -1588,6 +1614,9 @@ async function runProviderAgentLoopInner(
       outputTokens: result.outputTokens,
       costUsd,
       stopReason: toLegacyStopReason(result),
+      ...((result.reportedModel ?? result.model ?? callConfig.model) !== callConfig.model
+        ? { answeredModel: result.reportedModel ?? result.model } : {}),
+      ...(result.usageIncomplete ? { usageIncomplete: true as const } : {}),
     });
     totalCost += costUsd;
 

@@ -13,6 +13,7 @@ import { joinWorkSession } from "../../lib/work-session";
  * (`canStartCard`). Burada hiçbir onay/yetki kaydı üretilmez: kapı açıkken
  * koşu normal kuyruğa girer, onay satırını yürütücü ilgili adımdan ÖNCE açar.
  */
+import { startConsent } from "../../services/run-consent";
 import type { Prisma } from "@prisma/client";
 import { tenantTx } from "../../lib/db";
 import { JobBudgetSchema, type JobBudget } from "../run/job-budget";
@@ -133,6 +134,7 @@ export async function createPlannedRun(input: StartRunInput): Promise<StartedRun
         jobBudget: input.budget as Prisma.InputJsonValue,
         // BRA-P1-06-N2: başlatan kullanıcı varsayılan owner (verilmezse null).
         ownerUserId: input.ownerUserId ?? null,
+        ...startConsent(input.ownerUserId, steps),
       },
       select: { id: true, status: true },
     });

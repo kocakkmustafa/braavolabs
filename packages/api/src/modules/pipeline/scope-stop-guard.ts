@@ -57,7 +57,8 @@ export function createScopeStopGuard(runId: string, tenantId: string, opts: Scop
           const { HandoffInterrupt } = await import("../agent/claude");
           throw new HandoffInterrupt(runId, "CANCELLED", null, opts.paidUsd?.() ?? 0);
         }
-        if (!opts.rerun && !["RUNNING", "UNKNOWN"].includes(refusal.runStatus)) return;
+        // Every other state refuses, also a run that is already over: its step can still be at work, and no fan-out reaches it.
+        if (!opts.rerun && ["PAUSED", "WAITING_APPROVAL"].includes(refusal.runStatus)) return;
         refuse(refusal.reason, () => refusal.report({ push: !opts.rerun, details: opts.details }));
       }
       await reported;
