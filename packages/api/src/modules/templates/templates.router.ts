@@ -18,6 +18,7 @@ import { requirePermission } from "../../middleware/require-permission";
 import { authMiddleware } from "../../middleware/auth";
 import { systemScope } from "../../middleware/system-scope";
 import { prisma } from "../../lib/db";
+import { isPlatformAdmin } from "../../lib/platform-admin";
 import { AppError } from "../../middleware/error";
 import { guardAgentTools } from "../agent/tool-policy";
 import {
@@ -220,18 +221,15 @@ tenantRouter.post("/publish", authMiddleware, manageLibrary, async (req, res, ne
 
 // Admin approval gate, env-listed admin emails (same approach as the
 // connector marketplace).
-async function requireModerator(userId: string) {
-  const adminEmails = (process.env.MARKETPLACE_ADMIN_EMAILS ?? "")
-    .split(",").map((e) => e.trim().toLowerCase()).filter(Boolean);
-  const me = await prisma.user.findUnique({ where: { id: userId }, select: { email: true, emailVerifiedAt: true } });
-  if (!me?.emailVerifiedAt || !adminEmails.includes(me.email.toLowerCase())) {
+async function requireModerator(auth: { userId: string; tenantId: string }) {
+  if (!(await isPlatformAdmin(auth))) {
     throw new AppError(403, "Template moderation is restricted to platform admins");
   }
 }
 
 tenantRouter.get("/:slug/review", authMiddleware, async (req, res, next) => {
   try {
-    await requireModerator(req.auth!.userId);
+    await requireModerator(req.auth!);
     const pending = await prisma.companyTemplate.findUnique({
       where: {
         slug: req.params.slug, visibility: "PUBLIC", isApproved: false,
@@ -249,7 +247,7 @@ tenantRouter.get("/:slug/review", authMiddleware, async (req, res, next) => {
 
 tenantRouter.post("/:slug/approve", authMiddleware, async (req, res, next) => {
   try {
-    await requireModerator(req.auth!.userId);
+    await requireModerator(req.auth!);
     // Compare the reviewed revision, not just a reusable catalog slug.
     const reviewed = z.object({ id: z.string().min(1), updatedAt: z.string().datetime() }).parse(req.body);
     const where = {
