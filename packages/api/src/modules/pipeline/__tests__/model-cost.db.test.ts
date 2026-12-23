@@ -65,6 +65,24 @@ describe.skipIf(!hasTestDb)("run_model_costs", () => {
     expect((await u.rows())[0]).toEqual([true, u.stepId, "m1", "0.900000"]);
   });
 
+  it("does not add its own amount again when a write was committed but its answer was lost", async () => {
+    const { prisma } = await import("../../../lib/db");
+    const raw = (globalThis as unknown as { basePrisma?: typeof prisma }).basePrisma ?? prisma;
+    const holder = raw as unknown as { $transaction: (...a: unknown[]) => Promise<unknown> };
+    const original = holder.$transaction;
+    let lost = 0;
+    const u = await unit();
+    await u.leg([[0.00003, "m1"]]);
+    holder.$transaction = async (...a) => {
+      const answer = await original.apply(raw, a);
+      if (lost++ === 0) throw new Error("connection closed after the commit");
+      return answer;
+    };
+    try { await u.leg([[0.0001, "m1"]], { priorUsd: 0.00003 }); } finally { holder.$transaction = original; }
+    expect(lost).toBe(2);
+    expect(await u.rows()).toEqual([[true, u.stepId, "m1", "0.000130"]]);
+  });
+
   it("records nothing for a unit whose earlier cost has no model rows: a part must not look like the whole", async () => {
     const u = await unit();
     await u.leg([[0.00001, "m1"]], { priorUsd: 0.3 });

@@ -74,7 +74,8 @@ describe("run receipt causes", () => {
       .toMatchObject({ status: "unexplained", unexplainedMicroUsd: "20" });
     // A call of unknown cost that left no cost at all: never "none".
     const quiet = { ...base, steps: [step("s1", "a", "0.00004")], cost: "0.00004", models: [row("s1", "m1", "0.00004")] };
-    for (const e of [unpriced("s1", "other"), unpriced("s1")]) {
+    // Also when its model has a priced call beside it, whose receipt is all that stands on the model.
+    for (const e of [unpriced("s1", "other"), unpriced("s1"), unpriced("s1", "m1")]) {
       expect(explain({ ...quiet, entries: [e] }).result!.causes).toMatchObject({ status: "unknown", unpricedMicroUsd: null, unexplainedMicroUsd: null });
     }
     // The same model once with an estimate and once without its usage: the second one's cost is not known.
@@ -138,6 +139,11 @@ describe("run receipt causes", () => {
       .toMatchObject({ outside: 10n, causes: { status: "unexplained", unexplainedMicroUsd: "60" } });
     // Two different gaps stay two: 40 missing on the step, 100 more on the run.
     expect(explain({ ...base, models: [row("s1", "m1", "0.00004")], cost: "0.00014" }).result!.causes).toMatchObject({ unexplainedMicroUsd: "140" });
+  });
+
+  it("counts one lost step write once beside an unpriced call too", () => {
+    const { result } = explain({ charges: [paid("s1", "a", "m1", 40n)], steps: [step("s1", "a", null)], cost: "0.00004", entries: [unpriced("s1", "new")] });
+    expect(result!.causes).toMatchObject({ status: "unexplained", unexplainedMicroUsd: "40" });
   });
 
   it("does not call a partly lost model row outside cost, and does not read it as covered either", () => {

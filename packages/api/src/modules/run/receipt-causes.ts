@@ -156,7 +156,8 @@ export function explainReceipts(
       for (const m of unpriced.get(id)?.models ?? []) open.add(m);
       if (unpriced.get(id)?.unseen) unseen = true;
     }
-    if ([...open].some((m) => !rows.has(m))) unseen = true;
+    // Its estimate would stand on its model beyond that model's receipts.
+    if ([...open].some((m) => (rows.get(m) ?? 0n) <= (paid.get(m) ?? 0n))) unseen = true;
     tools += tool;
     const missing = max(0n, unit.paid - unit.cost);
     short += missing;
@@ -187,7 +188,10 @@ export function explainReceipts(
         explain(abs(rest));
         if (unit.manager) lostOnRun += max(0n, rest);
         else lostOnStep += max(0n, -rest);
-      } else if (rest < 0n) explain(-rest);
+      } else if (rest < 0n) {
+        explain(-rest);
+        if (!unit.manager) lostOnStep -= rest;
+      }
       else { unpricedCost = null; unexplained = null; }
       continue;
     }

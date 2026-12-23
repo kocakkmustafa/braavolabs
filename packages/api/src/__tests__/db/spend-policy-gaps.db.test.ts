@@ -203,7 +203,9 @@ describe.skipIf(!hasTestDb)("MAL-01 remaining gaps (founder spending policy)", (
     } finally { vi.unstubAllEnvs(); await f.dispose(); }
   }, 60000);
 
-  it("with the per-model record on, waits while the run or any of its steps is still paying", async () => {
+  // The last state: a turn that ended, a step row a crashed worker left behind, and a run nobody picked up again.
+  it.each([["PAUSED", "FAILED", true], ["COMPLETED", "RUNNING", false], ["RUNNING", "RUNNING", false]] as const)(
+  "with the per-model record on, waits while the run or any of its steps is still paying, then settles (%s, %s)", async (lastRun, lastStep, recent) => {
     vi.stubEnv("PROVIDER_SPEND_CAP", "true");
     vi.stubEnv("RUN_RECEIPT_USAGE", "true");
     const f = await setup();
@@ -212,16 +214,17 @@ describe.skipIf(!hasTestDb)("MAL-01 remaining gaps (founder spending policy)", (
       await expect(f.governedOverride({ source: "byok-default" })).rejects.toThrow();
       const { settleTenantHolds, HOLD_SETTLEMENT_GRACE_MS } = await import("../../lib/hold-settlement");
       const sweep = () => settleTenantHolds(f.tenantId, { now: Date.now() + HOLD_SETTLEMENT_GRACE_MS + 60_000 });
-      const at = (run: "RUNNING" | "PAUSED", step: "RUNNING" | "FAILED") => Promise.all([
+      // The sweep's clock is a day ahead: "recent" is a leg that began within the day before it.
+      const at = (run: "RUNNING" | "PAUSED" | "COMPLETED", step: "RUNNING" | "FAILED", began = true) => Promise.all([
         f.db.run.update({ where: { id: f.runId }, data: { status: run } }),
-        f.db.runStep.updateMany({ where: { runId: f.runId }, data: { status: step } })]);
+        f.db.runStep.updateMany({ where: { runId: f.runId }, data: { status: step, startedAt: new Date(Date.now() + (began ? 3_600_000 : -1_000)) } })]);
       // A paused run's current turn goes on, and a live manager writes the run while its worker's step has ended.
       for (const [run, step] of [["RUNNING", "RUNNING"], ["PAUSED", "RUNNING"], ["RUNNING", "FAILED"]] as const) {
         await at(run, step);
         expect(await sweep(), `${run} ${step}`).toEqual({ settled: 0, skipped: 1 });
       }
       expect((await f.holds())[0].state).toBe("open");
-      await at("PAUSED", "FAILED");
+      await at(lastRun, lastStep, recent);
       expect(await sweep()).toEqual({ settled: 1, skipped: 0 });
       const [hold] = await f.holds();
       const rows = await f.db.runModelCost.findMany({ where: { tenantId: f.tenantId, runId: f.runId } });

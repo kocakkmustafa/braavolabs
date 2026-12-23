@@ -82,6 +82,8 @@ export function createModelCosts(o: {
       });
       if (rows.length > MODEL_ROW_CAP || (rows.length === 0 && o.priorUsd > 0)) return "unknown" as const;
       before = new Map(rows.map((row) => [row.model, Number(row.costUsd)]));
+      // Kept at once: when this write commits but its answer is lost, the retry must not read our own amount as an earlier leg's.
+      base = before;
     }
     for (const [model, usd] of paid) {
       const total = (before.get(model) ?? 0) + usd;
@@ -92,7 +94,7 @@ export function createModelCosts(o: {
         ON CONFLICT (run_id, step_id, model) DO UPDATE SET cost_usd = excluded.cost_usd
         WHERE run_model_costs.cost_usd < excluded.cost_usd`;
     }
-    return before;
+    return "written" as const;
   }, { maxWait: WRITE_LIMIT.maxWait, timeout: WRITE_LIMIT.timeout });
 
   const run = async () => {
@@ -100,9 +102,7 @@ export function createModelCosts(o: {
     for (let failures = 0; dirty && !stopped && failures < 2;) {
       dirty = false;
       try {
-        const result = await write();
-        if (typeof result === "string") stopped = true;
-        else base = result;
+        if (await write() !== "written") stopped = true;
       } catch (err) {
         dirty = true;
         failures++;

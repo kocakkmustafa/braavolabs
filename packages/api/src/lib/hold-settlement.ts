@@ -90,12 +90,17 @@ export async function settleTenantHolds(tenantId: string, opts: { now?: number; 
             // GOZ-04: a leg that is still paying writes absolute figures over this amount, and its per-model record
             // with them: wait for a later tick. A pause or a stop changes the run at once while the turn goes on, so
             // the steps count too. The run is locked first (the order of every run writer), so none starts in between.
+            // Only what began within the grace can still be paying: a crashed worker leaves its step row RUNNING for
+            // good (the retry opens a new one), and that must not keep the worst case in the budgets for ever.
             if (modelCostsEnabled()) {
               await tx.$queryRaw`
                 SELECT r.id FROM runs r JOIN pipelines p ON p.id = r.pipeline_id JOIN companies c ON c.id = p.company_id
                 WHERE r.id = ${row.runId} AND c.tenant_id = ${tenantId} FOR NO KEY UPDATE OF r`;
-              if (await tx.run.count({ where: { id: row.runId, ...own,
-                OR: [{ status: "RUNNING" }, { steps: { some: { status: "RUNNING" } } }] } })) return false;
+              const fresh = { gt: new Date((opts.now ?? Date.now()) - graceMs) };
+              if (await tx.run.count({ where: { id: row.runId, ...own, OR: [
+                { status: "RUNNING", OR: [{ startedAt: fresh }, { steps: { some: { OR: [{ startedAt: fresh }, { createdAt: fresh }] } } }] },
+                { steps: { some: { status: "RUNNING", startedAt: fresh } } },
+              ] } })) return false;
             }
             const step = await tx.runStep.findFirst({ where: { id: row.stepId, runId: row.runId, run: own }, select: { costUsd: true } });
             const run = await tx.run.findFirst({ where: { id: row.runId, ...own }, select: { costUsd: true } });
