@@ -3563,7 +3563,8 @@
       "rateLimit": "Zu viele Anfragen. Warte, bevor du es erneut versuchst.",
       "timeout": "Das Zeitlimit der Anfrage wurde überschritten. Ihr Ausgang kann ungewiss sein; prüfe den aktuellen Zustand, bevor du eine Aktion erneut versuchst.",
       "generic": "Ein unerwarteter Fehler ist aufgetreten. Versuche es erneut oder kontaktiere den Support mit der angezeigten Referenz.",
-      "seat": "Du hast keinen Platz. Du kannst alles lesen, aber keine Arbeit starten. Bitte einen Admin des Arbeitsbereichs um einen Platz."
+      "seat": "Du hast keinen Platz. Du kannst alles lesen, aber keine Arbeit starten. Bitte einen Admin des Arbeitsbereichs um einen Platz.",
+      "planPaid": "Dieser Arbeitsbereich bezahlt bereits einen Tarif. Ändere oder beende ihn dort, wo er gekauft wurde."
     },
     "forecast": {
       "loadFailed": "Die Prognose konnte nicht geladen werden. Versuche es erneut.",

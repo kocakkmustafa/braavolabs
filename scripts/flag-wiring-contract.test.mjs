@@ -138,6 +138,7 @@ const WORKER_FLAGS = [
   "RUN_TOOL_LOOP",
   "SCHEDULE_FAILURE_POLICY",
   "TEAM_APPROVAL_DEFAULTS",
+  "TEAM_SEATS", // which purchases give Team is asked in the worker too (EK4-04)
   "WATCH_DECISIONS",
   "WORK_SESSIONS",
 ];
@@ -147,7 +148,8 @@ const COMPANIONS = {
     "PAIRING_DATABASE_URL",
     "MARKETPLACE_ADMIN_EMAILS", // without it ACCOUNT_CLOSURE refuses every administrator
     "TEAM_SEAT_MONTHLY_USD", // a price shown to seat managers, never charged; empty shows none
-    "TEAM_SINGLE_SEAT_SINCE", // a date; empty refuses nobody for a purchase without a seat number
+    "TEAM_SINGLE_SEAT_SINCE", // a date; with TEAM_SEATS on and this empty the server does not start
+    "TEAM_SEATS_REVIEW_TENANTS", // workspaces where a store's test purchase gives Team; empty: nowhere
     "RUN_MAX_TURNS",
     "RUN_MAX_AGENT_MESSAGES",
     "EXECUTOR_DISPATCH_KEY",
@@ -160,7 +162,7 @@ const COMPANIONS = {
     "SLACK_APP_ID",
     "SLACK_INSTALL_KEY",
   ],
-  worker: ["PAIRING_DATABASE_URL", "RUN_MAX_TURNS", "RUN_MAX_AGENT_MESSAGES"],
+  worker: ["PAIRING_DATABASE_URL", "TEAM_SINGLE_SEAT_SINCE", "TEAM_SEATS_REVIEW_TENANTS", "RUN_MAX_TURNS", "RUN_MAX_AGENT_MESSAGES"],
 };
 // Read in code but never passed by compose. An empty TEAM_MODEL_POLICIES refuses every model call;
 // the others need their own decision before they may reach production.

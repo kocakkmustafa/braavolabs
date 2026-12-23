@@ -1,6 +1,7 @@
 import { normalizePlanForEntitlement } from "@ai-company-os/core";
 import { tenantTx } from "../../lib/db";
 import { currentTenantContext } from "../../lib/tenant-context";
+import { countedRows } from "../billing/test-purchases";
 import {
   combineStreams,
   foldStream,
@@ -37,6 +38,8 @@ export interface LedgerRow {
   planTier: string | null;
   expiresAt: Date | null;
   autoRenew: boolean;
+  /** Where the store says the purchase was made; absent or null = not recorded. */
+  storeEnvironment?: string | null;
 }
 
 export interface SeatEntitlementInput {
@@ -96,7 +99,7 @@ function toEvent(tenantId: string, row: LedgerRow): EntitlementEvent {
 
 function foldRows(tenantId: string, rows: readonly LedgerRow[]): StreamState[] {
   const byStream = new Map<string, EntitlementEvent[]>();
-  for (const row of rows) {
+  for (const row of countedRows(tenantId, rows)) {
     const event = toEvent(tenantId, row);
     const key = `${event.source}\0${event.streamId}`;
     const list = byStream.get(key);
@@ -115,14 +118,24 @@ export function grantingTeamStreams(tenantId: string, rows: readonly LedgerRow[]
     .map(({ source, streamId }) => ({ source, streamId }));
 }
 
+/** Does this workspace pay for a plan our ledger knows of, also one only support can place? */
+export function paysByLedger(tenantId: string, rows: readonly LedgerRow[], now: Date): boolean {
+  return foldRows(tenantId, rows).some(s => s.planTier !== null &&
+    (s.status === "in_grace_period" || (s.status === "active" && (!s.expiresAt || s.expiresAt > now))));
+}
+
 /**
- * When this subscription first granted Team. Not the start of the store's chain: that one is older when somebody moved
- * up from another plan.
+ * Since when this subscription is Team; null = nobody can say. Our first Team row can be much younger than the purchase
+ * (a restore writes it "now"), so the store's own day of purchase decides. That day is the start of the whole chain,
+ * which is too early when somebody moved up from Individual: only then, proven by an earlier row, our row decides.
  */
-export function firstTeamAt(rows: readonly LedgerRow[], source: string, streamId: string): Date | null {
-  const times = rows.filter(r => r.source === source && r.streamId === streamId && r.planTier &&
-    normalizePlanForEntitlement(r.planTier) === "TEAM").map(r => r.sourceTimestamp.getTime());
-  return times.length ? new Date(Math.min(...times)) : null;
+export function teamSince(rows: readonly LedgerRow[], source: string, streamId: string, purchasedAt: Date | null): Date | null {
+  const planRows = rows.filter(r => r.source === source && r.streamId === streamId && r.planTier)
+    .map(r => ({ at: r.sourceTimestamp.getTime(), plan: normalizePlanForEntitlement(r.planTier) }));
+  const first = Math.min(...planRows.filter(r => r.plan === "TEAM").map(r => r.at));
+  if (!Number.isFinite(first)) return null;
+  if (planRows.some(r => r.plan === "INDIVIDUAL" && r.at < first)) return new Date(first);
+  return purchasedAt && !Number.isNaN(purchasedAt.getTime()) ? new Date(Math.min(first, purchasedAt.getTime())) : null;
 }
 
 /** Pure: same inputs, same answer. Throws on malformed or foreign input. */
@@ -143,7 +156,7 @@ export function matchSeatEntitlement(input: SeatEntitlementInput): SeatEntitleme
   let tier: SeatEntitlementMatch["tier"];
   let winner: StreamState | null = null;
   let legacyPlanMapped = false;
-  if (streams.length > 0) {
+  if (input.rows.length > 0) {
     // Ledger history is authoritative once it exists (same rule as getEffectivePlan).
     winner = combineStreams(streams, now);
     tier = resolveEntitlement(winner, now) as SeatEntitlementMatch["tier"];
@@ -204,7 +217,7 @@ export async function readSeatEntitlement(
       where: { tenantId },
       select: {
         id: true, tenantId: true, source: true, streamId: true, sourceTimestamp: true,
-        type: true, planTier: true, expiresAt: true, autoRenew: true,
+        type: true, planTier: true, expiresAt: true, autoRenew: true, storeEnvironment: true,
       },
     }),
   }));

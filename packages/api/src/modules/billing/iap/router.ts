@@ -95,6 +95,7 @@ import { idDigest } from "../log-digest";
 import { runWithTenant } from "../../../lib/tenant-context";
 import { applyAppleUnclaim, observeAppleSeats, syncAppleSeats } from "../../team-seats/apple-seats";
 import { teamSeatsEnabled } from "../../team-seats/settings";
+import { refusesTestTeam } from "../test-purchases";
 
 export const iapRouter = Router();
 
@@ -693,6 +694,10 @@ iapRouter.post("/verify", authMiddleware, iapVerifyRateLimit, async (req, res, n
     if (teamSeatsEnabled() && groupSeats?.assignedByGroup) {
       // EK4-04: this customer was given a seat by somebody else's purchase. It belongs to that team, not to a new one.
       throw new AppError(409, "This seat belongs to another team's subscription. Ask that team to add you.", undefined, "APPLE_SEAT_NOT_A_PURCHASE");
+    }
+
+    if (catalogProduct.publicTier === "TEAM" && isGrantingStatus(verified.status) && refusesTestTeam(tenantId, verified.storeEnvironment)) {
+      throw new AppError(422, "This is a test purchase of the store. It cost nothing and gives no Team plan here.", undefined, "TEAM_TEST_PURCHASE");
     }
 
     const rejectDifferentOwner = (): never => {

@@ -16,7 +16,9 @@ import { prisma, tenantTx } from "../../lib/db";
 import { roleCan } from "../../lib/rbac";
 import { lockTenantRow } from "../billing/entitlement-ledger.service";
 import type { EntitlementSource } from "../billing/entitlement-reducer";
-import { firstTeamAt, grantingTeamStreams, matchSeatEntitlement, type SeatEntitlementMatch } from "./entitlement-match";
+import { grantingTeamStreams, matchSeatEntitlement, paysByLedger, teamSince, type SeatEntitlementMatch } from "./entitlement-match";
+import { iapLedgerStreamId } from "../billing/entitlement-mapping";
+import { refusesTestTeam } from "../billing/test-purchases";
 import { localTeamSeats } from "./local";
 import { isSingleSeatPurchase, seatPriceUsd, teamSeatsEnabled } from "./settings";
 
@@ -43,6 +45,8 @@ export interface SeatState {
   /** Members whose seat cannot be taken away. */
   purchasers: string[];
   streams: SeatStream[];
+  /** Pays for a plan now. "unrecorded": our ledger has no row of it, so other answers of ours do not name it. */
+  pays: "recorded" | "unrecorded" | null;
   match: SeatEntitlementMatch;
 }
 export type SeatChange = { action: "assign" | "revoke"; userId: string };
@@ -85,15 +89,19 @@ async function lastCapacity(tx: Tx, tenantId: string, source: string, streamId: 
 }
 
 export async function loadSeats(tx: Tx, tenantId: string, now = new Date()): Promise<SeatState> {
-  const tenant = await tx.tenant.findUnique({ where: { id: tenantId }, select: { plan: true } });
+  const tenant = await tx.tenant.findUnique({ where: { id: tenantId }, select: { plan: true, stripeSubscriptionId: true } });
   if (!tenant) throw new Error("Tenant not visible");
   const rows = await tx.entitlementEvent.findMany({
     where: { tenantId },
     select: {
       id: true, tenantId: true, source: true, streamId: true, sourceTimestamp: true,
-      type: true, planTier: true, expiresAt: true, autoRenew: true,
+      type: true, planTier: true, expiresAt: true, autoRenew: true, storeEnvironment: true,
     },
   });
+  const mobile = (await tx.mobileSubscription.findMany({
+    where: { tenantId },
+    select: { provider: true, originalTransactionId: true, startedAt: true, expiresAt: true, status: true, storeEnvironment: true },
+  })).map(m => ({ ...m, streamId: iapLedgerStreamId(m.provider as EntitlementSource, m.originalTransactionId) }));
   const closed = new Set(await closedUserIds(tx, tenantId));
   const members = (await tx.user.findMany({
     where: { tenantId },
@@ -106,19 +114,28 @@ export async function loadSeats(tx: Tx, tenantId: string, now = new Date()): Pro
   for (const { source, streamId } of grantingTeamStreams(tenantId, rows, now)) {
     const last = await lastCapacity(tx, tenantId, source, streamId);
     // Google Play sells no seat numbers and never tells one, so the rule for single purchases is applied here.
-    const single = source === "google" && isSingleSeatPurchase(firstTeamAt(rows, source, streamId));
+    const single = source === "google" &&
+      isSingleSeatPurchase(teamSince(rows, source, streamId, mobile.find(m => m.streamId === streamId)?.startedAt ?? null));
     streams.push({ source, streamId, quantity: last?.quantity ?? (single ? 1 : null), purchaserUserId: last?.purchaserUserId ?? null, group: last?.group ?? false });
   }
   // One subscription we cannot count makes the whole number unknown: nobody loses a seat for a gap in our records.
   const capacity = streams.length === 0 || streams.some(s => s.quantity === null) ? null
     : streams.reduce((sum, s) => sum + Math.max(0, s.quantity! - (ownerless(s, open) ? 1 : 0)), 0);
-  const purchasers = [...new Set(streams.flatMap(s => s.purchaserUserId && open.has(s.purchaserUserId) ? [s.purchaserUserId] : []))];
+  const buyers = (of: SeatStream[]) => of.flatMap(s => s.purchaserUserId && open.has(s.purchaserUserId) ? [s.purchaserUserId] : []);
+  // Only Apple's group purchase ties its first seat to the buyer. An ordinary purchase starts with the buyer, who may pass it on.
+  const purchasers = [...new Set(buyers(streams.filter(s => s.group)))];
 
   const last = await lastRevision(tx, tenantId);
-  const kept = (last ? last.assigned : members.map(m => m.id)).filter(id => open.has(id));
+  const kept = (last ? last.assigned : [...buyers(streams), ...members.map(m => m.id)]).filter(id => open.has(id));
   const assigned = [...new Set([...purchasers, ...kept])];
+  const known = (streamId: string) => rows.some(r => r.streamId === streamId);
+  const unrecorded = (rows.length === 0 && tenant.plan !== "FREE")
+    || (tenant.stripeSubscriptionId !== null && !known(tenant.stripeSubscriptionId))
+    || mobile.some(m => (m.status === "active" || m.status === "in_grace_period") && m.expiresAt > now && !known(m.streamId)
+      && !refusesTestTeam(tenantId, m.storeEnvironment));
   return {
     revision: last?.revision ?? 0, members, assigned, capacity, purchasers, streams,
+    pays: unrecorded ? "unrecorded" : paysByLedger(tenantId, rows, now) ? "recorded" : null,
     match: matchSeatEntitlement({ tenantId, rows, persistedPlan: tenant.plan, capacity, assigned, now, seatPriceUsd: seatPriceUsd() }),
   };
 }

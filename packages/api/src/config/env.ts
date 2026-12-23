@@ -286,7 +286,10 @@ const envShape = z.object({
   // mistyped value stops the boot. The seat price has no default: unset shows no price.
   TEAM_SEATS: z.enum(["true", "false", ""]).optional(),
   TEAM_SEAT_MONTHLY_USD: z.string().trim().regex(/^(\d+(\.\d{1,2})?)?$/, "TEAM_SEAT_MONTHLY_USD must be an amount like 12 or 12.50").optional(),
+  // Needed as soon as TEAM_SEATS is on: checked below the schema.
   TEAM_SINGLE_SEAT_SINCE: z.union([z.literal(""), z.iso.date()]).optional(),
+  // Workspaces (ids, comma separated) where a free test purchase of a store gives Team: the App Review account.
+  TEAM_SEATS_REVIEW_TENANTS: z.string().trim().regex(/^([\w-]+(\s*,\s*[\w-]+)*)?$/, "TEAM_SEATS_REVIEW_TENANTS must be workspace ids separated by commas").optional(),
   // BRA-UX-API-03k: plan-wide agent quota. Default-off; plan numbers come from the founder (modules/company/agent-capacity.ts).
   AGENT_QUOTA_ENABLED: z.string().optional().default("false").transform((v) => v === "true"),
   // ENT-06 b: write runs.budget_usd at run admission from the audited project/agent monthly limits
@@ -410,6 +413,12 @@ if (parsed.NODE_ENV === "production") {
       `APP_URL must be set to an explicit https:// URL in production. Got: "${parsed.APP_URL}"`,
     );
   }
+}
+
+// EK4-04: without this date an ordinary Team purchase has no seat number and lets every member in, so Team seats do not
+// start without it.
+if (parsed.TEAM_SEATS === "true" && !parsed.TEAM_SINGLE_SEAT_SINCE) {
+  throw new Error("TEAM_SEATS=true needs TEAM_SINGLE_SEAT_SINCE: the day the sale of Team seats starts (YYYY-MM-DD).");
 }
 
 // Safety: JWT_SECRET should be cryptographically strong in production

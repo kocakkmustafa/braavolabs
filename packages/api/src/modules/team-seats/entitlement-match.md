@@ -41,7 +41,7 @@ restricted runtime role `aicos_app` (`__tests__/db/ek4-04-seat-match.db.test.ts`
 `team-legacy` also covers a tenant whose plan is literally `TEAM` without ledger history;
 `past.legacyPlanMapped` is true whenever the historical plan name was mapped (any tier).
 
-## Callers (switch `TEAM_SEATS`, off by default)
+## Callers (switch `TEAM_SEATS`, off by default; the same on API and worker)
 
 Off: the routes answer 404 and nothing below runs. On:
 
@@ -53,8 +53,24 @@ Off: the routes answer 404 and nothing below runs. On:
   at every provider notification and by "count again".
 - Membership: a member who leaves or closes the account gives the seat back in the same
   transaction; the App Store is told after the commit and again later if it did not answer.
-- A store purchase without a seat number counts as one seat when it began on or after
-  `TEAM_SINGLE_SEAT_SINCE`; otherwise its number stays unknown and nobody is refused.
+- A store purchase without a seat number counts as one seat when it became Team on or after
+  `TEAM_SINGLE_SEAT_SINCE`; otherwise its number stays unknown and nobody is refused. The
+  store's own day of purchase decides, because a restore records an old purchase late. That
+  day is the start of the store's whole chain; when an earlier row of ours shows Individual
+  on the same subscription, our first Team row decides instead. Not seen: an Individual time
+  our ledger has no row of, and an old Team buyer who ended it and came back; both keep an
+  unknown number. The server does not start with `TEAM_SEATS` on and the date empty.
+- The first seat stays with the buyer only in an App Store group purchase. The buyer of an
+  ordinary purchase starts with the seat and may pass it on.
+- A free test purchase of a store (TestFlight, App Review, licence tester) gives no Team plan:
+  a new one is refused with `TEAM_TEST_PURCHASE`, and recorded ones are left out wherever the
+  ledger is folded (`billing/test-purchases.ts`). Excepted are the workspaces named in
+  `TEAM_SEATS_REVIEW_TENANTS`. A row without a recorded environment keeps counting.
+- Nothing is sold beside a plan that is already paid: the web checkout answers
+  `PLAN_ALREADY_PAID`, and `unrecordedPlan` tells the phone about a plan the ledger has no row
+  of. Two checkouts opened at the same time are not prevented.
+- A full refund ends the plan, except when the invoice only changed the number of seats on one
+  Team price. Those seats count until the number is lowered: Stripe bills them at the renewal.
 - More Stripe seats are invoiced at once and count when paid; fewer are credited on the next
   invoice. While a payment fails no seat can be added.
 - `gate.ts` refuses starting work without a working seat: runs, reruns, retries, resumed and

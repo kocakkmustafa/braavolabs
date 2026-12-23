@@ -3563,7 +3563,8 @@
       "rateLimit": "Demasiadas solicitudes. Espera antes de volver a intentarlo.",
       "timeout": "Se agotó el tiempo de espera de la solicitud. Su resultado puede ser incierto; revisa el estado actual antes de reintentar una acción.",
       "generic": "Ocurrió un error inesperado. Vuelve a intentarlo o contacta a soporte con la referencia mostrada.",
-      "seat": "No tienes lugar. Puedes leer todo, pero no iniciar trabajos. Pide un lugar a un administrador del espacio."
+      "seat": "No tienes lugar. Puedes leer todo, pero no iniciar trabajos. Pide un lugar a un administrador del espacio.",
+      "planPaid": "Este espacio ya paga un plan. Cambia o cancela ese plan donde se compró."
     },
     "forecast": {
       "loadFailed": "No se pudo cargar el pronóstico. Vuelve a intentarlo.",

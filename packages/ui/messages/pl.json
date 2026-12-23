@@ -3563,7 +3563,8 @@
       "rateLimit": "Zbyt wiele żądań. Odczekaj przed ponowieniem.",
       "timeout": "Żądanie przekroczyło czas oczekiwania. Wynik może być niepewny; przed ponowieniem działania sprawdź bieżący stan.",
       "generic": "Wystąpił nieoczekiwany błąd. Spróbuj ponownie lub skontaktuj się z pomocą, podając wyświetlony identyfikator.",
-      "seat": "Nie masz miejsca. Możesz wszystko czytać, ale nie uruchamiać pracy. Poproś administratora obszaru o miejsce."
+      "seat": "Nie masz miejsca. Możesz wszystko czytać, ale nie uruchamiać pracy. Poproś administratora obszaru o miejsce.",
+      "planPaid": "Ten obszar opłaca już plan. Zmień go lub zakończ tam, gdzie został kupiony."
     },
     "forecast": {
       "loadFailed": "Nie udało się wczytać prognozy. Spróbuj ponownie.",

@@ -55,6 +55,8 @@ function managerView(state: SeatState, userId: string) {
   const stripe = state.streams.filter(s => s.source === "stripe");
   return {
     ...view(state, userId),
+    /** Pays for something GET /billing/iap/entitlement does not name: nothing may be sold beside it. */
+    unrecordedPlan: state.pays === "unrecorded",
     /** The number POST /quantity changes; null = not bought through one Stripe subscription. */
     stripeQuantity: stripe.length === 1 ? stripe[0]!.quantity : null,
     members: state.members.map(m => ({

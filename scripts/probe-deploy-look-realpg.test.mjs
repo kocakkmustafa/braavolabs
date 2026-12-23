@@ -266,6 +266,8 @@ const NOT_A_SWITCH = {
   TELEGRAM_BOT_ID: "used only with TELEGRAM_CHANNEL", TELEGRAM_WEBHOOK_SECRET: "used only with TELEGRAM_CHANNEL",
   SLACK_CLIENT_ID: "used only with SLACK_CUSTOMER_OAUTH", SLACK_CLIENT_SECRET: "used only with SLACK_CUSTOMER_OAUTH", SLACK_SIGNING_SECRET: "used only with SLACK_CUSTOMER_OAUTH",
   SLACK_APP_ID: "used only with SLACK_CUSTOMER_OAUTH", SLACK_INSTALL_KEY: "used only with SLACK_CUSTOMER_OAUTH",
+  TEAM_SEAT_MONTHLY_USD: "a price that is only shown, used only with TEAM_SEATS", TEAM_SINGLE_SEAT_SINCE: "a date, used only with TEAM_SEATS",
+  TEAM_SEATS_REVIEW_TENANTS: "workspace ids, used only with TEAM_SEATS",
   HEALTH_PROBE_KEY: "a key of a read-only health answer",
   BACKUP_OFFSITE_TEST_ALARM: "sends one test alarm of the off-site copier; changes nothing in the product",
   RUN_WORKER_DRAIN_TIMEOUT_MS: "a number, only read by the separate worker",

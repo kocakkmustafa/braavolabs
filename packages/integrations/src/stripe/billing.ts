@@ -104,9 +104,21 @@ export async function getSubscription(
   }
 }
 
-/** Why Stripe wrote this invoice ("subscription_update" = a change in the middle of a period). Throws when unreadable. */
-export async function getInvoiceReason(config: StripeConfig, invoiceId: string): Promise<string | null> {
-  return (await getStripe(config).invoices.retrieve(invoiceId)).billing_reason;
+export interface InvoiceChange {
+  /** "subscription_update" = a change in the middle of a period: other seats, another plan or another period. */
+  reason: string | null;
+  lines: { priceId: string | null; quantity: number | null; amount: number; proration: boolean }[];
+}
+
+/** Why Stripe wrote this invoice, with all of its lines. Throws when unreadable. */
+export async function getInvoiceChange(config: StripeConfig, invoiceId: string): Promise<InvoiceChange> {
+  const { invoices } = getStripe(config);
+  const { billing_reason: reason } = await invoices.retrieve(invoiceId);
+  const lines: InvoiceChange["lines"] = [];
+  for await (const l of invoices.listLineItems(invoiceId, { limit: 100 })) {
+    lines.push({ priceId: l.price?.id ?? null, quantity: l.quantity, amount: l.amount, proration: l.proration });
+  }
+  return { reason, lines };
 }
 
 /**

@@ -316,6 +316,7 @@ companyRouter.post("/:id/pause", async (req, res, next) => {
 // POST /api/v1/companies/:id/resume
 companyRouter.post("/:id/resume", async (req, res, next) => {
   try {
+    await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS): starts the schedules again
     const result = await prisma.company.updateMany({
       where: { id: req.params.id, tenantId: req.auth!.tenantId, status: "PAUSED" },
       data: { status: "ACTIVE" },

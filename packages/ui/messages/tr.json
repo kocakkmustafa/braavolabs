@@ -3563,7 +3563,8 @@
       "rateLimit": "Çok fazla istek gönderildi. Yeniden denemeden önce bekleyin.",
       "timeout": "İstek zaman aşımına uğradı. Sonucu belirsiz olabilir; bir işlemi yeniden denemeden önce güncel durumu kontrol edin.",
       "generic": "Beklenmeyen bir hata oluştu. Tekrar deneyin veya gösterilen referansla destek ekibine başvurun.",
-      "seat": "Koltuğun yok. Her şeyi okuyabilirsin ama iş başlatamazsın. Çalışma alanı yöneticisinden koltuk iste."
+      "seat": "Koltuğun yok. Her şeyi okuyabilirsin ama iş başlatamazsın. Çalışma alanı yöneticisinden koltuk iste.",
+      "planPaid": "Bu çalışma alanı zaten bir plan için ödeme yapıyor. O planı satın alındığı yerden değiştir ya da sonlandır."
     },
     "forecast": {
       "loadFailed": "Tahmin yüklenemedi. Tekrar deneyin.",

@@ -2,7 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("../../lib/db", () => ({ tenantTx: vi.fn() }));
 import { runWithTenant, runWithoutTenant } from "../../lib/tenant-context";
-import { matchSeatEntitlement, readSeatEntitlement, type LedgerRow, grantingTeamStreams } from "./entitlement-match";
+import { matchSeatEntitlement, readSeatEntitlement, type LedgerRow, grantingTeamStreams, paysByLedger, teamSince } from "./entitlement-match";
+import { countedRows, refusesTestTeam } from "../billing/test-purchases";
 
 const now = new Date("2027-01-15T00:00:00Z");
 const day = 86_400_000;
@@ -109,6 +110,51 @@ describe("Team seat, term and past entitlement match", () => {
     expect(match([], { persistedPlan: null })).toMatchObject({ state: "not-team", past: { legacyPlanMapped: false } });
     // Ledger history wins over the persisted plan once it exists.
     expect(match([buy({ planTier: "INDIVIDUAL" })], { persistedPlan: "TEAM" }).state).toBe("not-team");
+  });
+
+  it("dates Team by the store's day of purchase, and by our own row only after a proven Individual time", () => {
+    const since = (rows: LedgerRow[], bought: Date | null) => teamSince(rows, "stripe", "sub_1", bought);
+    const team = buy({ sourceTimestamp: at(-1) });
+    expect(since([team], at(-90))).toEqual(at(-90)); // an old purchase, restored yesterday
+    expect(since([team], at(0))).toEqual(at(-1));
+    expect(since([team], null)).toBeNull();
+    expect(since([team], new Date(NaN))).toBeNull();
+    expect(since([], at(-90))).toBeNull();
+    expect(since([buy({ planTier: "CREATOR", sourceTimestamp: at(-40) }), team], at(-90))).toEqual(at(-1));
+    // Later, elsewhere, or a plan nobody can place proves nothing.
+    expect(since([buy({ planTier: "INDIVIDUAL", sourceTimestamp: at(0) }), team], at(-90))).toEqual(at(-90));
+    expect(since([buy({ planTier: "INDIVIDUAL", sourceTimestamp: at(-40), streamId: "sub_2" }), team], at(-90))).toEqual(at(-90));
+    expect(since([buy({ planTier: "BUSINESS", sourceTimestamp: at(-40) }), team], at(-90))).toEqual(at(-90));
+  });
+
+  it("knows whether a plan is being paid, whatever plan it is", () => {
+    expect(paysByLedger("t", [], now)).toBe(false);
+    for (const planTier of ["TEAM", "INDIVIDUAL", "BUSINESS"]) expect(paysByLedger("t", [buy({ planTier })], now)).toBe(true);
+    expect(paysByLedger("t", [buy()], at(16))).toBe(false);
+    expect(paysByLedger("t", [buy(), row({ type: "refund" })], now)).toBe(false);
+  });
+
+  it("leaves a store's test purchase out of Team, except in the named workspaces and while the switch is off", () => {
+    const test = [buy({ source: "apple", streamId: "x", storeEnvironment: "sandbox" })];
+    const old = [buy({ source: "apple", streamId: "x", storeEnvironment: null })];
+    try {
+      vi.stubEnv("TEAM_SEATS", "");
+      expect(countedRows("t", test)).toBe(test);
+      expect(match(test).state).toBe("team-active");
+      vi.stubEnv("TEAM_SEATS", "true");
+      // Neither the rows nor the plan they once wrote count.
+      expect(match(test, { persistedPlan: "TEAM" })).toMatchObject({ state: "not-team", active: [] });
+      expect(match([...test, buy({ streamId: "sub_2" })]).state).toBe("team-active");
+      expect(match(old).state).toBe("team-active");
+      expect(match([buy({ storeEnvironment: "production" })]).state).toBe("team-active");
+      // One marked row marks the subscription; its other plan stays.
+      expect(match([...old, ...test]).state).toBe("not-team");
+      expect(match([buy({ planTier: "INDIVIDUAL", storeEnvironment: "sandbox" })]).tier).toBe("INDIVIDUAL");
+      expect(refusesTestTeam("t", "other")).toBe(true);
+      vi.stubEnv("TEAM_SEATS_REVIEW_TENANTS", "a, t");
+      expect(match(test).state).toBe("team-active");
+      expect(refusesTestTeam("tt", "sandbox")).toBe(true);
+    } finally { vi.unstubAllEnvs(); }
   });
 
   it("honors zero capacity", () => {

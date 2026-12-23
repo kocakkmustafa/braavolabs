@@ -3563,7 +3563,8 @@
       "rateLimit": "Trop de requêtes. Attendez avant de réessayer.",
       "timeout": "La requête a dépassé son délai. Son résultat peut être incertain ; vérifiez l'état actuel avant de réessayer une action.",
       "generic": "Une erreur inattendue s'est produite. Réessayez ou contactez l'assistance avec la référence affichée.",
-      "seat": "Vous n’avez pas de place. Vous pouvez tout lire, mais pas lancer de travail. Demandez une place à un admin de l’espace."
+      "seat": "Vous n’avez pas de place. Vous pouvez tout lire, mais pas lancer de travail. Demandez une place à un admin de l’espace.",
+      "planPaid": "Cet espace paie déjà une formule. Modifiez-la ou résiliez-la là où elle a été achetée."
     },
     "forecast": {
       "loadFailed": "La prévision n'a pas pu être chargée. Réessayez.",

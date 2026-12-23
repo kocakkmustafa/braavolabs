@@ -3563,7 +3563,8 @@
       "rateLimit": "Troppe richieste. Attendi prima di riprovare.",
       "timeout": "La richiesta è scaduta. L’esito potrebbe essere incerto; verifica lo stato attuale prima di riprovare un’azione.",
       "generic": "Si è verificato un errore imprevisto. Riprova o contatta l’assistenza con il riferimento mostrato.",
-      "seat": "Non hai un posto. Puoi leggere tutto, ma non avviare lavori. Chiedi un posto a un amministratore dello spazio."
+      "seat": "Non hai un posto. Puoi leggere tutto, ma non avviare lavori. Chiedi un posto a un amministratore dello spazio.",
+      "planPaid": "Questo spazio paga già un piano. Modificalo o disdicilo dove è stato acquistato."
     },
     "forecast": {
       "loadFailed": "Impossibile caricare la previsione. Riprova.",

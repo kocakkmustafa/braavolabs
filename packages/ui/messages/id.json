@@ -3563,7 +3563,8 @@
       "rateLimit": "Terlalu banyak permintaan. Tunggu sebelum mencoba lagi.",
       "timeout": "Waktu permintaan habis. Hasilnya mungkin belum pasti; periksa status saat ini sebelum mengulangi tindakan.",
       "generic": "Terjadi kesalahan tak terduga. Coba lagi atau hubungi dukungan dengan referensi yang ditampilkan.",
-      "seat": "Anda tidak punya kursi. Anda bisa membaca semuanya, tetapi tidak bisa memulai pekerjaan. Minta kursi kepada admin ruang kerja."
+      "seat": "Anda tidak punya kursi. Anda bisa membaca semuanya, tetapi tidak bisa memulai pekerjaan. Minta kursi kepada admin ruang kerja.",
+      "planPaid": "Ruang kerja ini sudah membayar sebuah paket. Ubah atau akhiri paket itu di tempat pembeliannya."
     },
     "forecast": {
       "loadFailed": "Prakiraan tidak dapat dimuat. Coba lagi.",

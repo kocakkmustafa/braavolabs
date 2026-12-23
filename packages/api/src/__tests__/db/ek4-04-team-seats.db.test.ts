@@ -4,7 +4,7 @@
  * Apple's server is a small fake behind `fetch`, and Apple's certificate chain (tested in jws*.test.ts) is not built.
  * Run it as the schema owner and again with TEST_RUNTIME_DATABASE_URL (aicos_app).
  */
-import { createHmac, generateKeyPairSync, randomUUID } from "node:crypto";
+import { createHmac, generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import express from "express";
@@ -20,12 +20,13 @@ const stripe = vi.hoisted(() => ({
   subscription: null as null | Record<string, any>,
   updates: [] as { itemId: string; quantity: number; more: boolean }[],
   checkout: [] as number[],
+  invoices: {} as Record<string, { reason: string; lines: { priceId: string; quantity: number; amount: number; proration: boolean }[] }>,
 }));
 vi.mock("@ai-company-os/integrations", async (original) => ({
   ...await original<typeof import("@ai-company-os/integrations")>(),
   getSubscription: async () => stripe.subscription,
   updateSubscriptionSeats: async (_c: unknown, _s: string, itemId: string, quantity: number, more: boolean) => { stripe.updates.push({ itemId, quantity, more }); },
-  getInvoiceReason: async (_c: unknown, id: string) => id === "in_seats" ? "subscription_update" : "subscription_cycle",
+  getInvoiceChange: async (_c: unknown, id: string) => stripe.invoices[id],
   createCustomer: async () => "cus_checkout",
   createCheckoutSession: async (...args: unknown[]) => { stripe.checkout.push(args[5] as number); return "https://checkout.example.invalid"; },
 }));
@@ -36,7 +37,7 @@ vi.mock("../../modules/billing/iap/jws", async (original) => ({
 
 /** The part of the App Store Server API this path uses. */
 const apple = {
-  chain: "", seats: 0, management: "DEVELOPER", ownership: "PURCHASED", down: false,
+  chain: "", boughtDaysAgo: 1, environment: "Production", seats: 0, management: "DEVELOPER", ownership: "PURCHASED", down: false,
   claims: new Map<string, string>(), requests: [] as string[],
   /** Holds the next claim until go(). */
   slow: null as Promise<void> | null, go: () => {}, waiting: 0,
@@ -44,8 +45,8 @@ const apple = {
 const jws = (payload: object) => `e30.${Buffer.from(JSON.stringify(payload)).toString("base64url")}.${"A".repeat(86)}`;
 const appleTx = () => ({
   originalTransactionId: apple.chain, bundleId: process.env.APPLE_BUNDLE_ID, productId: "com.braavolabs.team.monthly",
-  purchaseDate: Date.now() - DAY, originalPurchaseDate: Date.now() - DAY, expiresDate: Date.now() + 20 * DAY,
-  environment: "Production", inAppOwnershipType: apple.ownership,
+  purchaseDate: Date.now() - DAY, originalPurchaseDate: Date.now() - apple.boughtDaysAgo * DAY, expiresDate: Date.now() + 20 * DAY,
+  environment: apple.environment, inAppOwnershipType: apple.ownership,
   // No management = an ordinary purchase without a seat number.
   ...(apple.management ? { quantity: apple.seats, multiSeatInfo: { invitationManagement: apple.management } } : {}),
 });
@@ -80,6 +81,7 @@ function appleServer(url: string, init?: RequestInit): Response {
   return json({ totalSeatCount: apple.seats, availableSeatCount: apple.seats - 1 - apple.claims.size, assignedSeatClaimIds: [...apple.claims.values()] });
 }
 
+const googleId = () => `google:${randomBytes(32).toString("hex")}`;
 type Person = { id: string; tenantId: string; token: string };
 
 describe.skipIf(!hasTestDb || !redisUrl)("EK4-04 Team seats, whole path (Postgres)", () => {
@@ -88,6 +90,7 @@ describe.skipIf(!hasTestDb || !redisUrl)("EK4-04 Team seats, whole path (Postgre
   const price = `price_${randomUUID()}`;
   let server: Server;
   let base = "";
+  let iapLedgerStreamId: typeof import("../../modules/billing/entitlement-mapping").iapLedgerStreamId;
   let closeAccount: typeof import("../../modules/user/account-closure").closeAccount;
   let runWithTenant: typeof import("../../lib/tenant-context").runWithTenant;
 
@@ -106,6 +109,7 @@ describe.skipIf(!hasTestDb || !redisUrl)("EK4-04 Team seats, whole path (Postgre
     vi.stubGlobal("fetch", (url: string | URL, init?: RequestInit) =>
       String(url).startsWith("https://api.storekit") ? held(init).then(() => appleServer(String(url), init)) : real(url, init));
 
+    ({ iapLedgerStreamId } = await import("../../modules/billing/entitlement-mapping"));
     ({ closeAccount } = await import("../../modules/user/account-closure"));
     ({ runWithTenant } = await import("../../lib/tenant-context"));
     const { billingRouter, stripeWebhookRouter } = await import("../../modules/billing/router");
@@ -136,8 +140,9 @@ describe.skipIf(!hasTestDb || !redisUrl)("EK4-04 Team seats, whole path (Postgre
     vi.stubEnv("TEAM_SEATS", "true");
     vi.stubEnv("TEAM_SEAT_MONTHLY_USD", "");
     vi.stubEnv("TEAM_SINGLE_SEAT_SINCE", "");
+    vi.stubEnv("TEAM_SEATS_REVIEW_TENANTS", "");
     Object.assign(stripe, { subscription: null, updates: [], checkout: [] });
-    Object.assign(apple, { chain: String(Math.floor(Math.random() * 1e15)), seats: 3, management: "DEVELOPER", ownership: "PURCHASED", down: false, claims: new Map(), requests: [], slow: null, waiting: 0 });
+    Object.assign(apple, { chain: String(Math.floor(Math.random() * 1e15)), boughtDaysAgo: 1, environment: "Production", seats: 3, management: "DEVELOPER", ownership: "PURCHASED", down: false, claims: new Map(), requests: [], slow: null, waiting: 0 });
   });
   afterAll(async () => {
     vi.unstubAllEnvs();
@@ -267,6 +272,10 @@ describe.skipIf(!hasTestDb || !redisUrl)("EK4-04 Team seats, whole path (Postgre
       expect(state.revision).toBe(4);
       expect(state.members.map((m: { id: string }) => m.id)).toEqual([owner.id, c.id]);
       expect((await change(owner, 4, ["assign", b])).body.code).toBe("SEATS_NOT_A_MEMBER");
+      // Team runs: a second subscription is not sold beside it.
+      expect(await call(owner, "POST", "/billing/checkout", { plan: "TEAM" })).toMatchObject({ status: 409, body: { code: "PLAN_ALREADY_PAID" } });
+      expect(stripe.checkout).toEqual([]);
+      await stripeEvent("customer.subscription.deleted", 10, stripe.subscription!);
       expect((await call(owner, "POST", "/billing/checkout", { plan: "TEAM" })).status).toBe(200);
       expect(stripe.checkout).toEqual([2]);
     } finally { vi.stubEnv("ACCOUNT_CLOSURE", ""); }
@@ -337,20 +346,32 @@ describe.skipIf(!hasTestDb || !redisUrl)("EK4-04 Team seats, whole path (Postgre
 
   it("an ordinary purchase is one seat from the set date on, before it and without a date nobody is refused", async () => {
     apple.management = "";
-    const buy = async () => {
+    const buy = async (boughtDaysAgo: number, individualBefore = false) => {
       const t = await team();
-      apple.chain = String(Math.floor(Math.random() * 1e15));
+      Object.assign(apple, { boughtDaysAgo, chain: String(Math.floor(Math.random() * 1e15)) });
+      if (individualBefore) {
+        await db.entitlementEvent.create({ data: { tenantId: t.seed.tenantId, source: "apple", streamId: iapLedgerStreamId("apple", apple.chain), sourceEventId: randomUUID(),
+          type: "purchase", planTier: "INDIVIDUAL", sourceTimestamp: new Date(Date.now() - 5 * DAY), expiresAt: new Date(Date.now() + 20 * DAY), autoRenew: true } });
+      }
       await call(t.owner, "POST", "/billing/iap/verify", { provider: "apple", receipt: apple.chain, productId: "com.braavolabs.team.monthly" });
       return t;
     };
     const day = (ago: number) => new Date(Date.now() - ago * DAY).toISOString().slice(0, 10);
-    const old = await buy();
+    const old = await buy(0);
     expect([(await seats(old.owner)).capacity, await start(old.seed, old.c)]).toEqual([null, "may start"]);
     vi.stubEnv("TEAM_SINGLE_SEAT_SINCE", day(-2));
-    expect((await seats((await buy()).owner)).capacity).toBe(null);
-    // The store's chain began a day ago (another plan); Team began now.
+    expect((await seats((await buy(0)).owner)).capacity).toBe(null);
     vi.stubEnv("TEAM_SINGLE_SEAT_SINCE", day(0));
-    const now = await buy();
+    // Bought long ago, first recorded now by a restore: nobody loses the access they had.
+    const restored = await buy(90);
+    expect((await seats(restored.owner)).capacity).toBe(null);
+    expect(await Promise.all([restored.owner, restored.a, restored.b, restored.c].map(p => start(restored.seed, p)))).toEqual(Array(4).fill("may start"));
+    // The same old chain, but it was Individual before: Team began now. The buyer may pass the seat on.
+    const moved = await buy(90, true);
+    expect((await seats(moved.owner)).capacity).toBe(1);
+    expect((await change(moved.owner, 0, ["revoke", moved.owner])).body.result).toBe("applied");
+    expect([await start(moved.seed, moved.owner), await start(moved.seed, moved.a)]).toEqual(["403 SEAT_REQUIRED", "may start"]);
+    const now = await buy(0);
     expect(await seats(now.a)).toMatchObject({ capacity: 1, hasSeat: false, canStart: false });
     expect([await start(now.seed, now.owner), await start(now.seed, now.a)]).toEqual(["may start", "403 SEAT_REQUIRED"]);
     expect(apple.requests).toEqual([]);
@@ -362,22 +383,34 @@ describe.skipIf(!hasTestDb || !redisUrl)("EK4-04 Team seats, whole path (Postgre
 
   it("Google Play: one seat from the set date on, without any seat row", async () => {
     const { seed, owner, a } = await team();
-    await db.entitlementEvent.create({ data: { tenantId: seed.tenantId, source: "google", streamId: "google:x", sourceEventId: randomUUID(),
+    const chain = googleId();
+    const bought = (startedAt: Date) => ({ tenantId: seed.tenantId, provider: "google", productId: "team", originalTransactionId: chain, status: "active", planTier: "TEAM", startedAt, expiresAt: new Date(Date.now() + 20 * DAY) });
+    await db.mobileSubscription.create({ data: bought(new Date()) });
+    await db.entitlementEvent.create({ data: { tenantId: seed.tenantId, source: "google", streamId: iapLedgerStreamId("google", chain), sourceEventId: randomUUID(),
       type: "renewal", planTier: "TEAM", sourceTimestamp: new Date(), expiresAt: new Date(Date.now() + 20 * DAY), autoRenew: true } });
     expect((await seats(owner)).capacity).toBe(null);
     vi.stubEnv("TEAM_SINGLE_SEAT_SINCE", new Date().toISOString().slice(0, 10));
     expect((await seats(owner)).capacity).toBe(1);
     expect([await start(seed, owner), await start(seed, a)]).toEqual(["may start", "403 SEAT_REQUIRED"]);
+    await db.mobileSubscription.updateMany({ where: { tenantId: seed.tenantId }, data: { startedAt: new Date(Date.now() - 90 * DAY) } });
+    expect((await seats(owner)).capacity).toBe(null);
   });
 
-  it("paying back added seats keeps the plan, paying back the plan ends it", async () => {
+  it.each(["in_plan", "in_upgrade", "in_period"])("paying back added seats keeps the plan, paying back the plan ends it (%s)", async (paidBack) => {
     const { seed, owner } = await team();
     await link(seed);
     await stripeSays(seed, 4, 100);
+    const line = (priceId: string, quantity: number, amount: number, proration = true) => ({ priceId, quantity, amount, proration });
+    stripe.invoices = {
+      in_seats: { reason: "subscription_update", lines: [line(price, 2, -500), line(price, 4, 1000)] },
+      in_plan: { reason: "subscription_cycle", lines: [line(price, 4, 2000, false)] },
+      in_upgrade: { reason: "subscription_update", lines: [line("price_solo", 1, -500), line(price, 4, 1000)] },
+      in_period: { reason: "subscription_update", lines: [line("price_other_period", 4, -500), line(price, 4, 9000, false)] },
+    };
     const refund = (invoice: string) => stripeEvent("charge.refunded", 10, { id: `ch_${randomUUID()}`, customer: `cus_${seed.tenantId}`, amount: 500, amount_refunded: 500, invoice });
     await refund("in_seats");
-    expect((await seats(owner)).state).toBe("team-active");
-    await refund("in_plan");
+    expect(await seats(owner)).toMatchObject({ state: "team-active", capacity: 4 });
+    await refund(paidBack);
     expect((await seats(owner)).state).toBe("not-team");
   });
 
@@ -413,6 +446,7 @@ describe.skipIf(!hasTestDb || !redisUrl)("EK4-04 Team seats, whole path (Postgre
       ["POST", "/pipelines/from-natural-language", { companyId: seed.companyId, description: "Write a short weekly report for me" }],
       ["POST", "/pipelines", { companyId: seed.companyId, name: "n", steps, trigger: "SCHEDULED", schedule: "0 9 * * *" }],
       ["POST", `/hooks/templates/${template}/install`, { companyId: seed.companyId, pipelineId: seed.pipelineId }],
+      ["POST", `/companies/${seed.companyId}/resume`, {}],
       ["POST", "/companies/build", { description: "A small bakery that posts every day" }],
       ["POST", "/companies/build/none/answer", { answer: "yes" }],
       ["POST", "/companies/build/none/confirm", {}],
@@ -456,6 +490,50 @@ describe.skipIf(!hasTestDb || !redisUrl)("EK4-04 Team seats, whole path (Postgre
     await call(owner, "POST", "/billing/seats/refresh");
     expect(apple.claims.size).toBe(2);
     expect((await call(owner, "POST", "/billing/seats/refresh")).body.store).toBe("none");
+  });
+
+  it("nothing is sold beside a paid plan our ledger has no row of", async () => {
+    const { seed, owner } = await team();
+    const { tenantId } = seed;
+    const plan = (data: { plan?: "PRO" | "BUSINESS" | "FREE"; stripeSubscriptionId?: string | null }) => db.tenant.update({ where: { id: tenantId }, data });
+    const sale = async () => [(await seats(owner)).unrecordedPlan, (await call(owner, "POST", "/billing/checkout", { plan: "TEAM" })).status];
+    for (const name of ["PRO", "BUSINESS"] as const) {
+      await plan({ plan: name });
+      expect(await sale()).toEqual([true, 409]);
+    }
+    await plan({ plan: "FREE", stripeSubscriptionId: `sub_${randomUUID()}` });
+    expect(await sale()).toEqual([true, 409]);
+    await plan({ stripeSubscriptionId: null });
+    const mobile = await db.mobileSubscription.create({ data: { tenantId, provider: "google", productId: "p", originalTransactionId: googleId(), status: "active",
+      planTier: "INDIVIDUAL", startedAt: new Date(), expiresAt: new Date(Date.now() + DAY) } });
+    expect(await sale()).toEqual([true, 409]);
+    await db.mobileSubscription.update({ where: { id: mobile.id }, data: { expiresAt: new Date(Date.now() - DAY) } });
+    expect(await sale()).toEqual([false, 200]);
+  });
+
+  it("a store's test purchase gives no Team, except in a named workspace", async () => {
+    const { seed, owner, c } = await team();
+    apple.environment = "Sandbox";
+    const verify = (p: Person) => call(p, "POST", "/billing/iap/verify", { provider: "apple", receipt: apple.chain, productId: "com.braavolabs.team.monthly" });
+    expect(await verify(owner)).toMatchObject({ status: 422, body: { code: "TEAM_TEST_PURCHASE" } });
+    expect(await db.mobileSubscription.count({ where: { tenantId: seed.tenantId } })).toBe(0);
+    expect(await db.entitlementEvent.count({ where: { tenantId: seed.tenantId } })).toBe(0);
+
+    // Accepted while the switch was off: with it on, neither the rows nor a new notification give Team.
+    vi.stubEnv("TEAM_SEATS", "");
+    expect((await verify(owner)).body.outcome).toBe("granted");
+    vi.stubEnv("TEAM_SEATS", "true");
+    expect(await seats(owner)).toMatchObject({ state: "not-team", unrecordedPlan: false });
+    expect((await call(null, "POST", "/billing/iap/apple/notify", { signedPayload: jws({ notificationType: "DID_RENEW", notificationUUID: randomUUID(), signedDate: Date.now() + 1000,
+      data: { bundleId: process.env.APPLE_BUNDLE_ID, environment: "Sandbox", signedTransactionInfo: jws(appleTx()), signedRenewalInfo: jws({ autoRenewStatus: 1 }) } }) })).status).toBe(200);
+    expect((await seats(owner)).state).toBe("not-team");
+    expect([await rows(seed.tenantId), apple.requests.length]).toEqual([0, 0]);
+    expect((await call(owner, "GET", "/billing/iap/entitlement")).body.effectiveTier).not.toBe("TEAM");
+
+    vi.stubEnv("TEAM_SEATS_REVIEW_TENANTS", seed.tenantId);
+    expect((await verify(owner)).body).toMatchObject({ outcome: "granted", effectiveTier: "TEAM" });
+    expect(await seats(owner)).toMatchObject({ state: "team-active", capacity: 3 });
+    expect(await start(seed, c)).toBe("403 SEAT_REQUIRED");
   });
 
   it("another workspace sees and changes nothing", async () => {

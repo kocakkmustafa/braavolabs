@@ -31,13 +31,13 @@ import {
   createCustomerPortalSession,
   getSubscription,
   constructWebhookEvent,
-  getInvoiceReason,
+  getInvoiceChange,
 } from "@ai-company-os/integrations";
 import type { StripeConfig } from "@ai-company-os/integrations";
 import { runWithTenant } from "../../lib/tenant-context";
 import { teamSeatsEnabled } from "../team-seats/settings";
-import { openMemberCount } from "../team-seats/store";
-import { recordStripeSeats } from "../team-seats/stripe-seats";
+import { openMemberCount, readSeats } from "../team-seats/store";
+import { isSeatChange, recordStripeSeats } from "../team-seats/stripe-seats";
 import { seatsRouter } from "../team-seats/router";
 
 // A crashed handler must become retryable. A claim only excludes overlapping
@@ -292,6 +292,11 @@ authedRouter.post("/checkout", requirePermission("billing:checkout"), async (req
       include: { users: { take: 1 } },
     });
     if (!tenant) throw new AppError(404, "Tenant not found");
+
+    // EK4-04: a second subscription beside a running one would be paid twice.
+    if (plan === "TEAM" && teamSeatsEnabled() && (await readSeats(tenant.id)).pays) {
+      throw new AppError(409, "This workspace already pays for a plan. Change or end that plan where it was bought.", undefined, "PLAN_ALREADY_PAID");
+    }
 
     // The current schema has no inactive-membership marker, so tenant users
     // are the canonical local active-seat proxy for this migration. Never
@@ -684,9 +689,10 @@ stripeWebhookRouter.post(
               // still-active mobile stream is preserved automatically,
               // no manual "is there another active one" query needed.
               const fullyRefunded = charge.amount_refunded >= charge.amount;
-              // EK4-04: seats added within a period have an invoice of their own. Paying that back does not end the plan.
+              // EK4-04: seats added within a period have an invoice of their own. Paying that back does not end the plan,
+              // and the seats count until their number is lowered: Stripe goes on billing them at the next renewal.
               const onlyAChange = fullyRefunded && teamSeatsEnabled() && typeof charge.invoice === "string" &&
-                await getInvoiceReason(config, charge.invoice) === "subscription_update";
+                isSeatChange(await getInvoiceChange(config, charge.invoice));
               let downgraded = false;
               if (fullyRefunded && !onlyAChange && tenant.stripeSubscriptionId) {
                 const resultingPlan = await recordEntitlementEvent({
@@ -706,6 +712,7 @@ stripeWebhookRouter.post(
                     chargeId: charge.id,
                     amountRefunded: charge.amount_refunded,
                     fullyRefunded,
+                    ...(onlyAChange ? { seatChangeOnly: true } : {}),
                     downgradedToFree: downgraded,
                     stripeEventId: event.id,
                   },

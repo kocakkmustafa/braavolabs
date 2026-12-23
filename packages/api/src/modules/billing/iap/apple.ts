@@ -32,6 +32,8 @@ export interface VerifiedReceipt {
   originalTransactionId: string;
   status: "active" | "in_grace_period" | "expired" | "revoked" | "paused";
   startedAt: Date;
+  /** Old receipts only, where startedAt is the newest renewal: the day of the first purchase, null = not told. */
+  originalPurchaseAt?: Date | null;
   expiresAt: Date;
   /**
    * BRA-327: while the store retries a failed renewal (status "in_grace_period") it extends the right to this
@@ -335,6 +337,7 @@ export async function verifyAppleReceipt(
         original_transaction_id: string;
         product_id: string;
         purchase_date_ms: string;
+        original_purchase_date_ms?: string;
         expires_date_ms: string;
       }>;
       pending_renewal_info?: Array<{ auto_renew_status: string }>;
@@ -359,11 +362,13 @@ export async function verifyAppleReceipt(
   }
   const expiresAt = new Date(parseInt(latest.expires_date_ms, 10));
   const startedAt = new Date(parseInt(latest.purchase_date_ms, 10));
+  const original = new Date(Number(latest.original_purchase_date_ms || NaN));
   const autoRenew = body.pending_renewal_info?.[0]?.auto_renew_status === "1";
   return {
     originalTransactionId: latest.original_transaction_id,
     status: expiresAt.getTime() > Date.now() ? "active" : "expired",
     startedAt,
+    originalPurchaseAt: Number.isNaN(original.getTime()) ? null : original,
     expiresAt,
     autoRenew,
     // the legacy response carries no per-transaction environment here: the endpoint that answered (21007 -> sandbox)
