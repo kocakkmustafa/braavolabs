@@ -72,9 +72,10 @@ Conflicting evidence is `status: "mismatch"`. Neither ever carries an amount.
   change (requested in the coordinator notes, `EK1-04-schema-request.md`).
   A run's own job chat (`/runs/:id/chat`) replies are agent turns of that run
   and are inside its receipts and this total.
-- Totals-only matching per run: a settled amount never written to the run or
-  step cost, offset by an equal unheld cost that was written, would still
-  match. Per-call matching of recorded cost is not possible from stored rows.
+- A settled amount never written to the run or step cost, offset by an equal
+  unheld cost, no longer matches when the two are on different steps or
+  different models. On the same step and model, or on a run from before
+  `run_model_costs`, it can still match (`receipt-match.md`).
 - Clients (mobile, desktop, CLI) do not display `totals` yet.
 - Local-model calls leave no record by policy and are not part of any total.
 - No provider-side readback: the total is our settled receipts, matched with

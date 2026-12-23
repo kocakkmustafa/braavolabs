@@ -1,0 +1,138 @@
+import { describe, expect, it } from "vitest";
+import { explainReceipts, type ModelCharge, type ModelCost } from "../receipt-causes";
+import { matchReceipts, type Step } from "../receipt-match";
+import { UNPRICED_ACTION } from "../receipt-coverage";
+
+// GOZ-04 / MAL-03: what stands behind a gap between recorded cost and receipts.
+const scope = { tenantId: "t", runId: "r" };
+const step = (id: string, agentId: string | null, costUsd: unknown, name = "work", stepIndex = 1): Step => ({ id, agentId, name, stepIndex, costUsd });
+let n = 0;
+const paid = (stepId: string, agentId: string, model: string, actual: bigint): ModelCharge =>
+  ({ callId: `c${n++}`, stepId, agentId, model, state: "settled", actual });
+const row = (stepId: string | null, model: string, costUsd: string): ModelCost => ({ stepId, model, costUsd });
+type Entry = { id: string; action: string; details: Record<string, unknown> };
+const tool = (stepId: string | undefined, micros: unknown): Entry =>
+  ({ id: `e${n++}`, action: "tool.spend", details: { estimatedMicros: micros, ...(stepId ? { runStepId: stepId } : {}) } });
+const unpriced = (stepId: string | undefined, model?: string): Entry =>
+  ({ id: `e${n++}`, action: UNPRICED_ACTION, details: { ...(stepId ? { runStepId: stepId } : {}), ...(model ? { model } : {}) } });
+const sequential = { pipelineType: "SEQUENTIAL", managerAgentId: null };
+const hierarchical = { pipelineType: "HIERARCHICAL", managerAgentId: "mgr" };
+
+function explain(o: { charges?: ModelCharge[]; steps: Step[]; cost: string; models?: ModelCost[] | null; entries?: Entry[];
+  pipeline?: typeof hierarchical | typeof sequential; finished?: boolean }) {
+  const run = { costUsd: o.cost, pipeline: o.pipeline ?? sequential };
+  const charges = o.charges ?? [];
+  const match = matchReceipts(charges, o.steps, { ...run, finished: o.finished ?? true })!;
+  return { match, result: explainReceipts(match, charges, o.steps, run, { models: o.models === undefined ? [] : o.models, entries: o.entries ?? [] }, scope) };
+}
+
+describe("run receipt causes", () => {
+  it("explains nothing when every model of every step equals its receipts", () => {
+    const { match, result } = explain({
+      charges: [paid("s1", "a", "m1", 40n), paid("s1", "a", "m2", 7n), paid("s2", "a", "m1", 3n)],
+      steps: [step("s1", "a", "0.000047"), step("s2", "a", "0.000003")], cost: "0.00005",
+      models: [row("s1", "m1", "0.00004"), row("s1", "m2", "0.000007"), row("s2", "m1", "0.000003")],
+    });
+    expect(match.status).toBe("matched");
+    expect(result).toEqual({ outside: 0n, causes: {
+      version: "run-receipt-causes.v1", status: "none", toolMicroUsd: "0", unpricedMicroUsd: "0", unexplainedMicroUsd: "0",
+      modelStatus: "matched", manager: null,
+      agents: [{ agentId: "a", otherMicroUsd: "0", models: [
+        { model: "m1", settledMicroUsd: "43", recordedMicroUsd: "43", outsideMicroUsd: "0", shortMicroUsd: "0" },
+        { model: "m2", settledMicroUsd: "7", recordedMicroUsd: "7", outsideMicroUsd: "0", shortMicroUsd: "0" },
+      ] }],
+    } });
+  });
+
+  it("tells a paid tool apart from a recording error", () => {
+    const base = { charges: [paid("s1", "a", "m1", 40n)], models: [row("s1", "m1", "0.00004")] };
+    const known = explain({ ...base, steps: [step("s1", "a", "0.00054")], cost: "0.00054", entries: [tool("s1", 500)] });
+    expect(known.match.status).toBe("differs");
+    expect(known.result).toMatchObject({ outside: 500n, causes: { status: "expected", toolMicroUsd: "500", unexplainedMicroUsd: "0", modelStatus: "matched" } });
+    // The same gap without a tool row, or with one that covers a part of it, is not explained.
+    const without = explain({ ...base, steps: [step("s1", "a", "0.00054")], cost: "0.00054" });
+    expect(without.result!.causes).toMatchObject({ status: "unexplained", toolMicroUsd: "0", unexplainedMicroUsd: "500", modelStatus: "differs" });
+    const part = explain({ ...base, steps: [step("s1", "a", "0.00054")], cost: "0.00054", entries: [tool("s1", 450)] });
+    expect(part.result!.causes).toMatchObject({ status: "unexplained", toolMicroUsd: "450", unexplainedMicroUsd: "50" });
+    // A tool that was paid but whose cost never reached the step.
+    const lost = explain({ ...base, steps: [step("s1", "a", "0.00004")], cost: "0.00004", entries: [tool("s1", 500)] });
+    expect(lost.result!.causes).toMatchObject({ status: "unexplained", unexplainedMicroUsd: "500" });
+  });
+
+  it("explains a run of paid tools only, with no model called at all", () => {
+    const { result } = explain({ steps: [step("s1", "a", "0.0005")], cost: "0.0005", entries: [tool("s1", 500)] });
+    expect(result!.causes).toMatchObject({ status: "expected", modelStatus: "matched", unexplainedMicroUsd: "0" });
+  });
+
+  it("tells an unpriced call apart, by its step and model", () => {
+    const base = { charges: [paid("s1", "a", "m1", 40n)], steps: [step("s1", "a", "0.00006")], cost: "0.00006",
+      models: [row("s1", "m1", "0.00004"), row("s1", "new-model", "0.00002")] };
+    expect(explain({ ...base, entries: [unpriced("s1", "new-model")] }).result!.causes)
+      .toMatchObject({ status: "expected", unpricedMicroUsd: "20", unexplainedMicroUsd: "0" });
+    // A row that names another model explains nothing here.
+    expect(explain({ ...base, entries: [unpriced("s1", "other")] }).result!.causes)
+      .toMatchObject({ status: "unexplained", unexplainedMicroUsd: "20" });
+    // One that names no step could belong anywhere: unknown, never "expected".
+    expect(explain({ ...base, entries: [unpriced(undefined, "new-model")] }).result!.causes)
+      .toMatchObject({ status: "unknown", unpricedMicroUsd: null, unexplainedMicroUsd: null });
+  });
+
+  it("shows a lost write that an equal unheld cost hides in the totals", () => {
+    // m1 paid 40 and was never recorded; m2 cost 40 without a hold. Step, agent and run totals are equal.
+    const { match, result } = explain({
+      charges: [paid("s1", "a", "m1", 40n)], steps: [step("s1", "a", "0.00004")], cost: "0.00004", models: [row("s1", "m2", "0.00004")],
+    });
+    expect(match.status).toBe("matched");
+    expect(result).toMatchObject({ outside: 40n, causes: { status: "unexplained", unexplainedMicroUsd: "40", modelStatus: "differs" } });
+    expect(result!.causes.agents[0].models).toEqual([
+      { model: "m1", settledMicroUsd: "40", recordedMicroUsd: "0", outsideMicroUsd: "0", shortMicroUsd: "40" },
+      { model: "m2", settledMicroUsd: "0", recordedMicroUsd: "40", outsideMicroUsd: "40", shortMicroUsd: "0" },
+    ]);
+    // The same between two steps of one run.
+    const steps = explain({
+      charges: [paid("s1", "a", "m1", 40n)], steps: [step("s1", "a", "0"), step("s2", "a", "0.00004")], cost: "0.00004",
+      models: [row("s2", "m1", "0.00004")],
+    });
+    expect(steps.result).toMatchObject({ outside: 40n, causes: { status: "unexplained" } });
+  });
+
+  it("gives the manager two figures: its own calls and the run-level cost", () => {
+    const steps = [step("d", "mgr", null, "manager:dispatch", 0), step("s1", "w", "0.00003")];
+    const charges = [paid("d", "mgr", "m1", 12n), paid("s1", "w", "m2", 30n)];
+    const models = [row(null, "m1", "0.000012"), row("s1", "m2", "0.00003")];
+    const good = explain({ charges, steps, cost: "0.000042", models, pipeline: hierarchical });
+    expect(good.result!.causes).toMatchObject({ status: "none", modelStatus: "matched", manager: { agentId: "mgr", ownMicroUsd: "12", runLevelMicroUsd: "12" } });
+    // Run-only cost the manager did not record itself.
+    const extra = explain({ charges, steps, cost: "0.00005", models, pipeline: hierarchical });
+    expect(extra.result!.causes).toMatchObject({ status: "unexplained", unexplainedMicroUsd: "8", manager: { ownMicroUsd: "12", runLevelMicroUsd: "20" } });
+    // No rows for the manager: its own figure is unknown, never zero.
+    const old = explain({ charges, steps, cost: "0.000042", models: [models[1]], pipeline: hierarchical });
+    expect(old.result!.causes).toMatchObject({ modelStatus: "unknown", manager: { ownMicroUsd: null, runLevelMicroUsd: "12" } });
+  });
+
+  it("says unknown per model for a run from before the record, and keeps the step comparison", () => {
+    const base = { charges: [paid("s1", "a", "m1", 40n)], steps: [step("s1", "a", "0.00004")], cost: "0.00004" };
+    const { result } = explain(base);
+    expect(result!.causes).toMatchObject({ status: "none", modelStatus: "unknown" });
+    expect(result!.causes.agents[0]).toEqual({ agentId: "a", otherMicroUsd: null,
+      models: [{ model: "m1", settledMicroUsd: "40", recordedMicroUsd: null, outsideMicroUsd: null, shortMicroUsd: null }] });
+    // Over the read cap, or a figure that cannot be read, is the same: unknown.
+    for (const models of [null, [row("s1", "m1", "broken")]]) {
+      expect(explain({ ...base, models }).result!.causes.modelStatus).toBe("unknown");
+    }
+  });
+
+  it("does not guess with an unreadable tool charge, and compares nothing before the run finished", () => {
+    const base = { charges: [paid("s1", "a", "m1", 40n)], steps: [step("s1", "a", "0.00004")], cost: "0.00004", models: [row("s1", "m1", "0.00004")] };
+    expect(explain({ ...base, entries: [tool("s1", -1)] }).result!.causes).toMatchObject({ status: "unknown", toolMicroUsd: null, unexplainedMicroUsd: null });
+    expect(explain({ ...base, finished: false }).result).toBeNull();
+    expect(explain({ ...base, steps: [step("s1", "b", "0.00004")] }).result).toBeNull(); // conflict: another agent
+  });
+
+  it("counts steps recording more than the run, and run cost on no step", () => {
+    const base = { charges: [paid("s1", "a", "m1", 40n)], steps: [step("s1", "a", "0.00004")], models: [row("s1", "m1", "0.00004")] };
+    expect(explain({ ...base, cost: "0.00003" }).result!.causes).toMatchObject({ status: "unexplained", unexplainedMicroUsd: "10" });
+    expect(explain({ ...base, cost: "0.00005" }).result).toMatchObject({ outside: 10n, causes: { status: "unexplained", unexplainedMicroUsd: "10" } });
+    expect(explain({ ...base, cost: "0.00005", entries: [tool(undefined, 10)] }).result!.causes).toMatchObject({ status: "expected", toolMicroUsd: "10" });
+  });
+});

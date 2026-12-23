@@ -17,13 +17,15 @@ read in the same repeatable-read transaction as the holds.
 | `unpricedCalls` | answered tenant-key calls with no known price (`model.cost.unknown`, MAL-01). Counted as calls, never as cost |
 | `unpricedTokens` | their reported tokens; `null` if any call's usage was incomplete |
 | `toolCharges` | paid-tool reservations on the run |
-| `outsideMicroUsd` | recorded run/step cost beyond settled receipts, or paid-tool spend, whichever is higher (MAL-01 outside-ledger rule). `null` until the run is finished (COMPLETED, FAILED, CANCELLED), no step is still RUNNING (a stop leaves in-flight turns that can record cost later) and every hold is closed: an open hold may have a fail-expensive estimate inside the run cost, and a live run can record cost without a new receipt revision |
+| `outsideMicroUsd` | recorded run/step cost beyond settled receipts, or paid-tool spend, whichever is higher (MAL-01 outside-ledger rule), and never less than the gap found step by step and model by model (`receipt-match.md`, `causes`). `null` until the run is finished (COMPLETED, FAILED, CANCELLED), no step is still RUNNING (a stop leaves in-flight turns that can record cost later) and every hold is closed: an open hold may have a fail-expensive estimate inside the run cost, and a live run can record cost without a new receipt revision |
 | `covered` | true only for a finished run with nothing outside: no open hold, no unpriced call, no tool charge, outside = 0 |
 
 `null` coverage means it could not be read (read cap, malformed ledger); the
-receipts are still shown. Totals only: a settled amount that never reached the
-run cost could mask an equal cost outside holds; per-call matching of run cost
-is not possible from the stored rows.
+receipts are still shown. A settled amount that never reached the recorded cost
+no longer hides an equal cost outside holds: the gaps are taken per step and,
+where `run_model_costs` has rows, per model, and never netted. One consequence:
+run cost that stands on no step of a sequential run is outside, even when the
+run total equals the receipts.
 
 Retries: a retried step's earlier holds stay on the run. Only settled holds
 are summed; open ones are `pending`; cancelled ones are proven no-charge. An
@@ -31,13 +33,9 @@ unpriced call that answered twice was used twice and is counted twice (one
 ledger row per answered turn).
 
 The snapshot revision is unchanged (mobile and desktop check its formula).
-The streamed `run-receipts` frame is sent only when that revision rises, so
-an open stream usually keeps the coverage of a live run (`null` / `false`) and
-rarely shows the finished coverage; the run detail read is always fresh and
-is the place to read it. The counters (`unpricedCalls`, `toolCharges`) in an open stream can also lag for the same reason. Because outside and covered are reported only for a
-finished run with no running step, a stale frame can show `null` / `false`
-but not a false `covered: true` (except a late cost on a step that no longer
-reads RUNNING, which totals-only matching cannot see).
+The streamed `run-receipts` frame is sent when that revision rises, and again
+when the body changed at an unchanged revision, so an open stream shows the
+finished coverage before it ends. An older revision never replaces a newer one.
 
 ## Session: `workSessionUsage.coverage` (`work-session-coverage.v1`)
 
@@ -59,7 +57,6 @@ new coverage reaches an open stream.
 - Local-model calls (OLLAMA, LM Studio, custom) leave no record by policy; they
   cost us and the customer nothing on our ledger and are not listed.
 - Runs with no hold at all keep the `unknown` snapshot (unchanged #731 rule).
-- Clients (mobile, desktop, CLI) do not display the coverage block yet; their
-  v1 parsers ignore the extra key (revision formula unchanged).
+- The desktop, the CLI and the phone show coverage; a client that does not know the block ignores it.
 - A trusted provider-side readback (usage from the provider's own billing) is
   not used; coverage compares our receipts with our own recorded cost.

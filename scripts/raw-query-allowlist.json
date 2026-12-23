@@ -1,5 +1,17 @@
 [
   {
+    "file": "packages/api/src/modules/pipeline/model-cost.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "GOZ-04 tenant transaction (tenantTx) only. Locks the caller's own RUNNING step FOR SHARE, joined to its run and its company's tenant, before the cost per model is written under it. Bound values only."
+  },
+  {
+    "file": "packages/api/src/modules/pipeline/model-cost.ts",
+    "kind": "executeRaw",
+    "count": 2,
+    "reason": "GOZ-04 tenant transaction only. Two upserts of run_model_costs that Prisma cannot express: one raises a row and never lowers it, one adds a worst-case settlement. The tenant is bound on the insert, the step was checked against it in the same transaction, and row-level security applies. Bound values only."
+  },
+  {
     "file": "packages/api/src/modules/run/computer-proposal.ts",
     "kind": "queryRaw",
     "count": 3,
