@@ -10,6 +10,7 @@ There is no hand-written list. The catalog is the newest approved version of eve
 |---|---|
 | plain release number, publisher active, not revoked by version or by content | "name or version is not a plain release", "the publisher is suspended", "revoked" |
 | the registry's signature verifies and covers exactly this package | "the registry's signature is missing or does not verify", "the package is not what was signed" |
+| a person approved this version; automatic approvals stay out | "approved automatically; a person has not looked at this version" |
 | signed with the level OFFICIAL or VERIFIED | "signed for a publisher that is not verified" |
 | today's security scan does not refuse it | "today's security scan refuses it" |
 | `license:` in SKILL.md is Apache-2.0, BSD-2-Clause, BSD-3-Clause, CC-BY-4.0, CC0-1.0, ISC or MIT | "SKILL.md names no licence", "the licence is not on the list" |
@@ -17,7 +18,7 @@ There is no hand-written list. The catalog is the newest approved version of eve
 
 `sourceRef` is the commit the content was taken from. It is the publisher's own statement, checked by the person who approves; the registry does not fetch it.
 
-If the newest version fails, an older one does not take its place. More than 500 skills: 503, never a shortened list. The list is kept for five minutes; an approval, a revocation and a change of a publisher renew it at once on that server.
+If the newest version fails or was revoked, an older one does not take its place ("revoked"). More than 500 skills in the catalog, or more than 5000 to look through: 503 for the list and for the report, never a shortened one; a failure is kept for a minute. The list is kept for five minutes; an approval, a revocation and a change of a publisher renew it at once on that server.
 
 `GET /api/v1/skills/admin/catalog` (platform administrators, also with the switch off) shows both sides: `skills` and `excluded` with the reasons.
 

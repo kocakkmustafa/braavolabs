@@ -149,8 +149,9 @@ skillsRegistryRouter.get("/revocations", systemScope("route:skills-public"), asy
 });
 export const _resetRevocationCache = () => { revocationCache = null; catalogCache = null; };
 
-/** Signed catalog ceiling: past it the endpoint refuses instead of leaving skills out in silence. */
+/** Signed catalog ceiling: past it the endpoint refuses instead of leaving skills out in silence. Skills that stay out do not count. */
 export const MAX_CATALOG = 500;
+const MAX_CATALOG_READ = 5000;
 interface Catalog { skills: CatalogSkill[]; excluded: Array<{ name: string; version: string; reason: string }> }
 async function readCatalog(): Promise<Catalog> {
   requireSigning();
@@ -161,18 +162,18 @@ async function readCatalog(): Promise<Catalog> {
     const page = await prisma.skillPackage.findMany({
       where: { name: { gt: after }, trust: { in: ["OFFICIAL", "VERIFIED"] }, versions: { some: { state: "APPROVED" } } },
       orderBy: { name: "asc" }, take: 20,
-      select: { name: true, publisher: { select: { status: true } }, versions: { where: { state: "APPROVED" }, orderBy: { createdAt: "desc" }, take: 1, select: { version: true, bundle: true, sha256: true, signedManifest: true, signature: true } } },
+      select: { name: true, publisher: { select: { status: true } }, versions: { where: { state: { in: ["APPROVED", "REVOKED"] } }, orderBy: { createdAt: "desc" }, take: 1, select: { state: true, reviewedBy: true, version: true, bundle: true, sha256: true, signedManifest: true, signature: true } } },
     });
-    seen += page.length;
-    if (seen > MAX_CATALOG) {
-      logger.error({ limit: MAX_CATALOG }, "skill catalog exceeds the signed-list ceiling; refusing to sign a truncated one");
-      throw new AppError(503, "the catalog is temporarily unavailable");
-    }
     for (const { versions: [version], ...pkg } of page) {
       if (!version) continue; // pulled between the two reads
       const entry = rotationOr503(() => catalogEntry({ ...version, package: pkg }, revoked));
       if ("reason" in entry) catalog.excluded.push({ name: pkg.name, version: version.version, reason: entry.reason });
       else catalog.skills.push(entry);
+    }
+    seen += page.length;
+    if (catalog.skills.length > MAX_CATALOG || seen > MAX_CATALOG_READ) {
+      logger.error({ limit: MAX_CATALOG, seen }, "skill catalog exceeds the signed-list ceiling; refusing to sign a truncated one");
+      throw new AppError(503, "the catalog is temporarily unavailable");
     }
     if (page.length < 20) return catalog;
     after = page[page.length - 1]!.name;
@@ -190,7 +191,8 @@ skillsRegistryRouter.get("/catalog", systemScope("route:skills-public"), async (
         return { signedCatalog: text, signature };
       });
       const mine = catalogCache = { at: Date.now(), body };
-      body.catch(() => { if (catalogCache === mine) catalogCache = null; });
+      // A failure is kept for a minute, so repeated requests cannot make the server read everything each time.
+      body.catch(() => { mine.at = Date.now() - 4 * 60_000; });
     }
     res.json(await catalogCache.body);
   } catch (err) { next(err); }

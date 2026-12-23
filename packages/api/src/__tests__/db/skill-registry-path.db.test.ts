@@ -153,8 +153,9 @@ it.skipIf(!hasTestDb)("a skill goes from publishing to revocation, across a chan
       return (JSON.parse(signedCatalog).skills as Array<{ name: string; version: string }>).filter(s => s.name === name).map(s => s.version);
     };
     expect(await catalog()).toEqual([]);
+    expect((await api("POST", "/skills/publish", { name, version: "1.2.0", repo: "acme/skills", ref: "v1.2.0" })).body.state).toBe("NEEDS_REVIEW");
     expect((await api("POST", `/skills/publisher/${name}/verify`, {})).status).toBe(200);
-    expect((await api("POST", "/skills/publish", { name, version: "1.2.0", repo: "acme/skills", ref: "v1.2.0" })).body.state).toBe("APPROVED");
+    expect((await api("POST", `/skills/${name}/versions/1.2.0/approve`, {})).status).toBe(200);
     expect(await catalog()).toEqual(["1.2.0"]);
     if (cli) {
       const all = await cli.run("store", "--verify");
@@ -165,7 +166,7 @@ it.skipIf(!hasTestDb)("a skill goes from publishing to revocation, across a chan
     }
     expect((await api("POST", `/skills/${name}/versions/1.2.0/revoke`, { reason: "synthetic" })).status).toBe(200);
     expect(await catalog()).toEqual([]);
-    expect((await api("GET", "/skills/admin/catalog")).body.excluded).toContainEqual({ name, version: "1.1.0", reason: "signed for a publisher that is not verified" });
+    expect((await api("GET", "/skills/admin/catalog")).body.excluded).toContainEqual({ name, version: "1.2.0", reason: "revoked" });
     if (cli) expect((await cli.run("store", name)).code).not.toBe(0);
 
     // The new version is revoked: refused at install, switched off where it is installed.
