@@ -7,6 +7,12 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
 
 ## [Unreleased]
 
+- **Idle chat conversations close; own endpoints are no longer invisible** (EK1-04, BRA-393).
+  A conversation not used for 7 days is closed by an hourly sweep, so a client that never
+  closes cannot fill the 50-open limit. A call to the tenant's own CUSTOM endpoint is now
+  recorded without a price, so a chat or session total that contains one reads as unknown
+  instead of leaving it out. Behind `WORK_SESSIONS` and `RUN_RECEIPT_USAGE` (both OFF).
+
 - **Signed provenance of a reviewed run** (MAL-12, BRA-502).
   `GET /marketplace/templates/playbooks/:id/provenance` states from the platform's own
   records that the run behind a playbook succeeded and was approved by someone who

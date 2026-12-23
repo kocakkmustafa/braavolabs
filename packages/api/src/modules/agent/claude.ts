@@ -4,6 +4,7 @@ import { withMemberPayer } from "../../lib/member-key-scope";
 import { observeTurn } from "../run/cost-attribution";
 import { OWN_ENDPOINT_ACTION } from "../run/receipt-coverage";
 import { resumedTurnBase, reservedProviderCall, SpendBlocked, type ProviderAuthority } from "../../lib/provider-reservation";
+import { failSessionCall, holdSessionCall, settleSessionCall, type CallSession } from "../../lib/session-call-hold";
 import { customerBudgetSet, noChargeFailure, tenantBudgetSet, type DialingAuthority } from "../../lib/provider-authority";
 import { tenantTx } from "../../lib/db";
 import { runWithTenant } from "../../lib/tenant-context";
@@ -1023,6 +1024,8 @@ export interface ProviderAgentLoopConfig {
   tenantId?: string;
   /** AJS-12: acting company of an ungoverned call; a governed one has it in govContext. */
   companyId?: string;
+  /** MAL-01: what a call without a run belongs to, so it can be held against the budgets under the cap. */
+  callSession?: CallSession;
   /**
    * MAL-01: credential source of an aiConfigOverride (the tenant link it came
    * from). Classifies the override's spend route exactly like a chain link;
@@ -1355,6 +1358,7 @@ async function runProviderAgentLoopInner(
     await switchToNextProvider("circuit breaker open (3 failures / 5min)", 0);
   }
 
+  let sessionCallIdUsed = false;
   // BRA-UX-API-05b: chat steers consumed so far and not yet answered (carried across tool turns until the tool-free final turn).
   const pendingReplySteers: DrainedSteer[] = [];
   for (let turn = 0; turn < effectiveMaxTurns && totalCost < budgetUsd; turn++) {
@@ -1453,13 +1457,13 @@ async function runProviderAgentLoopInner(
         }
       }
       // MAL-01: outside a governed run (research, compare, cascade) under the cap flag a cloud call needs
-      // the customer's own key and goes out as one wire request. There is no run to hold against, so it
-      // proceeds only while no customer budget applies (run-less holds need a schema change).
+      // the customer's own key and goes out as one wire request. A named session is held against the
+      // budgets (lib/session-call-hold.ts); any other call proceeds only while no customer budget applies.
       const ungoverned = !govContext && capped && !LOCAL_PROVIDERS.has(callConfig.provider);
       if (ungoverned) {
         const free = routeOf(activeSource, callConfig.provider);
         if (free !== "tenant-key") throw new SpendBlocked(free === "subscription" ? "unbounded" : "platform-off");
-        const budgeted = toolTenant
+        const budgeted = config.callSession ? !toolTenant : toolTenant
           ? await runWithTenant(toolTenant, () => tenantTx(tx => tenantBudgetSet(tx, toolTenant))).catch(() => true)
           : true;
         if (budgeted) throw new SpendBlocked("budget requires a governed run");
@@ -1474,18 +1478,28 @@ async function runProviderAgentLoopInner(
           throw new SpendBlocked("unavailable");
         }
       }
+      const send = async (tools: typeof toolDefs | undefined) => {
+        const token = ungoverned ? mintSingleSend() : undefined;
+        const dial = () => callProvider(callConfig, effectiveSystemPrompt, messages, maxTokens, tools, effort, beforeModel, token, toolTenant);
+        const session = config.callSession;
+        if (!token || !session || !toolTenant) return dial();
+        // The ledger's own id names the first send only; another send is another paid call.
+        const hold = await holdSessionCall(toolTenant, sessionCallIdUsed ? { ...session, callId: undefined } : session, {
+          provider: callConfig.provider, model: callConfig.model,
+          bound: measureCall({ system: effectiveSystemPrompt, messages, tools, maxOutputTokens: maxTokens }) });
+        sessionCallIdUsed = true;
+        let answer: ChatCompletionResult;
+        try {
+          answer = await dial();
+        } catch (err) {
+          await failSessionCall(hold, err, token);
+          throw err;
+        }
+        await settleSessionCall(hold, answer);
+        return answer;
+      };
       try {
-        return await callProvider(
-          callConfig,
-          effectiveSystemPrompt,
-          messages,
-          maxTokens,
-          wantNativeTools ? toolDefs : undefined,
-          effort,
-          beforeModel,
-          ungoverned ? mintSingleSend() : undefined,
-          toolTenant,
-        );
+        return await send(wantNativeTools ? toolDefs : undefined);
       } catch (err) {
         if (err instanceof ToolsUnsupportedError && wantNativeTools) {
           // Graceful degradation (plan §2.1): prompt-embedded single shot.
@@ -1499,8 +1513,7 @@ async function runProviderAgentLoopInner(
             { provider: callConfig.provider, model: callConfig.model, detail: err.message },
             "Native tool-use unsupported — downgrading to prompt-embedded tools",
           );
-          return await callProvider(callConfig, effectiveSystemPrompt, messages, maxTokens, undefined, effort, beforeModel,
-            ungoverned ? mintSingleSend() : undefined, toolTenant);
+          return await send(undefined);
         }
         throw err;
       }
@@ -1764,6 +1777,8 @@ export async function runAgentLoop(config: {
   tenantId?: string;
   /** AJS-12: acting company of an ungoverned call; a governed one has it in govContext. */
   companyId?: string;
+  /** MAL-01: what a call without a run belongs to, so it can be held against the budgets under the cap. */
+  callSession?: CallSession;
   /**
    * Full governance context. When provided, every tool call goes through
    * executeTool() — approval gate, tenant isolation, rate limiting, audit.
