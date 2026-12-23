@@ -90,7 +90,7 @@ describe("index.ts mount order", () => {
     // 63 → 64: BRA-408 AJS-08 b signed phone Stop `/paired-stops/v1` (404 while PAIRED_PHONE_STOP is off).
     // 64 → 65: AJS-10 c Telegram channel `/telegram/v1` (404 while TELEGRAM_CHANNEL is off).
     // 65 → 66: support closes an account, `/ops/account-closures` (404 while ACCOUNT_CLOSURE is off).
-    expect(mounts().length).toBe(66);
+    expect(mounts().length).toBe(67);
   });
 
   it("mounts /bench/compare before the public /bench router (BRA-P1-05-N1)", () => {

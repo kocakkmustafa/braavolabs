@@ -7,11 +7,14 @@ import type { Prisma } from "@prisma/client";
 
 export const executionAnchorPrefix = "pex_";
 export const proposalPrefix = "pca_";
-export const nonExecutableRun = (runId: string) => runId.startsWith("pr16_") || runId.startsWith(executionAnchorPrefix) ||
+/** KOD-07: holds a plan or spec from the CLI while the phone reads and signs it. Nothing ever runs from it. */
+export const draftAnchorPrefix = "pdr_";
+export const questionAnchor = (runId: string) => runId.startsWith(executionAnchorPrefix) || runId.startsWith(draftAnchorPrefix);
+export const nonExecutableRun = (runId: string) => runId.startsWith("pr16_") || questionAnchor(runId) ||
   runId.startsWith(proposalPrefix);
 
 /**
- * Closes this pipeline's `pex_` anchors whose deadline passed. Nobody can sign for
+ * Closes this pipeline's `pex_` and `pdr_` anchors whose deadline passed. Nobody can sign for
  * one any more: the computer that asked went away before its question ended. Without
  * this it would hold the pipeline's scheduled ticks until the hourly approval expiry.
  */
@@ -19,7 +22,7 @@ export async function closeLapsedAnchors(tx: Prisma.TransactionClient, { tenantI
   const { grantClockIn } = await import("../approval/grant-clock");
   const now = await grantClockIn(tx);
   await tx.run.updateMany({
-    where: { id: { startsWith: executionAnchorPrefix }, tenantId, pipelineId, status: "WAITING_APPROVAL", completedAt: null,
+    where: { OR: [{ id: { startsWith: executionAnchorPrefix } }, { id: { startsWith: draftAnchorPrefix } }], tenantId, pipelineId, status: "WAITING_APPROVAL", completedAt: null,
       deadline: { lte: now } },
     data: { status: "CANCELLED", state: "CANCELLED", completedAt: now },
   });

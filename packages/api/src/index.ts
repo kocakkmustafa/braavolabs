@@ -107,6 +107,7 @@ import "./modules/agent/registry";
 import { capturePairingHandle } from "./modules/device-pairing/handle";
 import { watchDecisionRouter } from "./modules/device-pairing/watch-router";
 import { pairedStopRouter } from "./modules/device-pairing/stop-router";
+import { artifactReviewMount } from "./modules/approval/artifact-review-mount";
 import { configurePairedApprovals } from "./modules/approval/paired-approval";
 import { configurePairedSender } from "./lib/paired-sender";
 import { bootstrapPairing } from "./lib/pairing-bootstrap";
@@ -322,6 +323,8 @@ api.use("/site-permissions/v1", sitePermissionRouter());
 api.use("/watch-decisions/v1", watchDecisionRouter());
 // BRA-408 AJS-08 b: signed phone Stop record (never stops the run itself). 404 while PAIRED_PHONE_STOP is off.
 api.use("/paired-stops/v1", pairedStopRouter());
+// BRA-434 KOD-07: a plan or spec from the CLI, read and signed on the phone. Starts nothing. 404 while ARTIFACT_REVIEW is off.
+api.use("/artifact-review/v1", artifactReviewMount());
 api.use("/approval-frames/v1", approvalFrameRouter()); // BIL-05: 404 unless APPROVAL_FRAMES (OFF)
 // BRA-532 (SOH-11): trusted document selection bridge, 404 while KNOWLEDGE_SELECTION is off.
 api.use("/memory", knowledgeSelectionHttpRouter());

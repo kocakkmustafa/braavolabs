@@ -8,6 +8,7 @@ import * as protocol from "../../../../braavo-core/src/device-pairing";
 import { enrollmentInput, type Scope } from "../../modules/device-pairing/contract";
 import { pairingService } from "../../modules/device-pairing/service";
 import { runWithTenant } from "../../lib/tenant-context";
+import { PrismaClient } from "@prisma/client";
 import { bindEnvToTestDb, dropTenants, hasRuntimeRoleDb, hasTestDb, makeClient } from "./db-harness";
 
 bindEnvToTestDb();
@@ -270,8 +271,14 @@ describe.skipIf(!hasTestDb)("G05 shared credential storage", () => {
     }
   }), 15000);
 
-  it("KOD-07 only commits the cleared reviewed revision once, with its enrolled phone", () => runWithTenant(tenantId, async () => {
+  it.skipIf(!process.env.TEST_PAIRING_DATABASE_URL)("KOD-07 only commits the cleared reviewed revision once, with its enrolled phone", () => runWithTenant(tenantId, async () => {
     const { artifactReview } = await import("../../lib/artifact-review");
+    // The authority definer answers only the restricted pairing executor.
+    const pairing = new PrismaClient({ datasources: { db: { url: process.env.TEST_PAIRING_DATABASE_URL! } } });
+    const executor = <T,>(work: (tx: any) => Promise<T>) => pairing.$transaction(async tx => {
+      await tx.$executeRaw`SELECT set_config('app.tenant_id', ${tenantId}, true)`;
+      return work(tx);
+    });
     const signed = await import("../../../../braavo-core/src/signed-approval");
     const { seedTenant, seedRun } = await import("./db-harness");
     const f = await delegation();
@@ -285,7 +292,7 @@ describe.skipIf(!hasTestDb)("G05 shared credential storage", () => {
       digest: createHash("sha256").update(text).digest("hex") });
     let current = draft("PLAN", "First complete plan.");
     const context = { origin: f.scope, phone: f.phone, binding: f.binding, runId, currentClearedDraft: async () => current };
-    const service = artifactReview(fn => db.$transaction(fn), signed, context);
+    const service = artifactReview(executor, signed, context);
     const sign = async (preview: NonNullable<Awaited<ReturnType<typeof service.preview>>>, decision: "APPROVED" | "REJECTED") => {
       const payload = { ...preview.signing, decision };
       const bytes = new TextEncoder().encode(signed.signingInput(payload)!);
@@ -298,7 +305,7 @@ describe.skipIf(!hasTestDb)("G05 shared credential storage", () => {
       const local = await db.pipeline.findFirstOrThrow({ where: { company: { tenantId } } });
       const ownRun = await db.run.create({ data: { tenantId, pipelineId: local.id, status: "WAITING_APPROVAL", ownerUserId: userId } });
       const options = { ...context, runId: ownRun.id };
-      const api = artifactReview(fn => db.$transaction(fn), signed, options);
+      const api = artifactReview(executor, signed, options);
       expect(await api.publish(null)).toBeNull();
       await db.user.update({ where: { id: userId }, data: { role: "ADMIN", emailVerifiedAt: new Date() } });
       vi.stubEnv("ARTIFACT_REVIEW", "false");
@@ -309,7 +316,7 @@ describe.skipIf(!hasTestDb)("G05 shared credential storage", () => {
       await secondDevice.receipt("APPROVE");
       expect((await secondDevice.decide("APPROVE")).status).toBe(200);
       expect((await secondDevice.enroll()).status).toBe(200);
-      const foreign = artifactReview(fn => db.$transaction(fn), signed, {
+      const foreign = artifactReview(executor, signed, {
         ...options, origin: secondDevice.scope, phone: secondDevice.phone, binding: secondDevice.binding,
       });
       expect(await foreign.cancel(first)).toBeNull();
@@ -329,7 +336,7 @@ describe.skipIf(!hasTestDb)("G05 shared credential storage", () => {
       const valid = await sign(spec, "APPROVED");
       await expect(api.decide(second, "APPROVED", old, acknowledge(spec))).rejects.toThrow("denied");
       await expect(api.decide(second, "REJECTED", valid, acknowledge(spec))).rejects.toThrow("denied");
-      const broken = artifactReview(fn => db.$transaction(tx => fn(new Proxy(tx, {
+      const broken = artifactReview(fn => executor(tx => fn(new Proxy(tx, {
         get(target, property) {
           if (property === "activityLog") return { create: async () => { throw new Error("audit"); } };
           return Reflect.get(target, property);
@@ -339,7 +346,7 @@ describe.skipIf(!hasTestDb)("G05 shared credential storage", () => {
       expect(await api.decide(second, "APPROVED", valid, acknowledge(plan))).toBeNull();
       const { artifactReviewRouter } = await import("../../modules/approval/artifact-review-router");
       const verified = new WeakMap<Request, typeof options>();
-      const router = artifactReviewRouter(fn => db.$transaction(fn), signed, verified);
+      const router = artifactReviewRouter(executor, signed, verified);
       const invoke = async (op: string, body: unknown, trusted = true) => {
         const handler = router.stack.find((l: any) => l.route?.path === "/" + op)!.route!.stack.at(-1)!.handle;
         const req = { auth: { userId, tenantId }, body } as Request;
@@ -410,6 +417,7 @@ describe.skipIf(!hasTestDb)("G05 shared credential storage", () => {
       vi.unstubAllEnvs();
       await db.user.update({ where: { id: userId }, data: { role: "MEMBER", emailVerifiedAt: null } });
       await dropTenants(db, [seed.tenantId]);
+      await pairing.$disconnect();
     }
   }), 15000);
 

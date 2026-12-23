@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { Request } from "express";
+import { PrismaClient } from "@prisma/client";
 import { vi, afterAll, beforeAll, describe, expect, it } from "vitest";
-import { runWithTenant } from "../../../lib/tenant-context";
+import { currentTenantId, runWithTenant } from "../../../lib/tenant-context";
 import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant } from "../../../__tests__/db/db-harness";
 import type { Scope } from "../../device-pairing/contract";
 
@@ -23,9 +24,12 @@ vi.mock("../../auth/pairing-sessions", () => ({
 }));
 
 bindEnvToTestDb();
+const pairingUrl = process.env.TEST_PAIRING_DATABASE_URL;
 
-describe.skipIf(!hasTestDb)("KOD-07 artifact review transport and committed readback", () => {
+// The authority definers answer only the restricted pairing executor, so the reviews run on that login.
+describe.skipIf(!hasTestDb || !pairingUrl)("KOD-07 artifact review transport and committed readback", () => {
   let db: ReturnType<typeof makeClient>;
+  const pairing = new PrismaClient({ datasources: { db: { url: pairingUrl ?? "postgresql://unused" } } });
   let tenantId: string;
   let other: string;
   let userId: string;
@@ -42,7 +46,7 @@ describe.skipIf(!hasTestDb)("KOD-07 artifact review transport and committed read
   afterAll(async () => {
     vi.unstubAllEnvs();
     await dropTenants(db, [tenantId, other]);
-    await db.$disconnect();
+    await Promise.all([db.$disconnect(), pairing.$disconnect()]);
   });
 
   async function paired() {
@@ -80,7 +84,10 @@ describe.skipIf(!hasTestDb)("KOD-07 artifact review transport and committed read
       digest: createHash("sha256").update(text).digest("hex") });
     let current: unknown = draft("PLAN", "Complete plan for the phone.");
     const calls: unknown[] = [];
-    const transaction = <T>(fn: (tx: any) => Promise<T>) => db.$transaction(fn);
+    const transaction = <T>(fn: (tx: any) => Promise<T>) => pairing.$transaction(async tx => {
+      await tx.$executeRaw`SELECT set_config('app.tenant_id', ${currentTenantId()!}, true)`;
+      return fn(tx);
+    });
     const transport = artifactReviewTransport(transaction, async (tx, scope) => {
       expect(typeof tx.$queryRaw).toBe("function");
       calls.push(scope);

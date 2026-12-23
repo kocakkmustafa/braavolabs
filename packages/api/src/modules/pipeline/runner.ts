@@ -1,5 +1,5 @@
 import { currentSchedulePolicy, lockSchedule, recordFailurePause } from "./schedule-policy";
-import { closeLapsedAnchors, executionAnchorPrefix, nonExecutableRun, proposalPrefix } from "../run/anchor-run";
+import { closeLapsedAnchors, nonExecutableRun, proposalPrefix, questionAnchor } from "../run/anchor-run";
 import { closeLapsedProposals } from "../run/proposal-end";
 import { DelayedError, type Job } from "bullmq";
 import type { Prisma } from "@prisma/client";
@@ -1447,7 +1447,7 @@ export async function processScheduledTick(
   });
   let waitingRun = await findWaiting();
   // An anchor of a phone question is no run of the user: past its deadline it holds nothing.
-  if (waitingRun?.id.startsWith(executionAnchorPrefix)) {
+  if (waitingRun && questionAnchor(waitingRun.id)) {
     const { tenantId } = pipeline.company;
     await runWithTenant(tenantId, () => tenantTx(tx => closeLapsedAnchors(tx, { tenantId, pipelineId: pipeline.id })));
     waitingRun = await findWaiting();
