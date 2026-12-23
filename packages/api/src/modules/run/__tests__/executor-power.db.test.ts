@@ -153,6 +153,8 @@ describe.skipIf(!hasTestDb)("computer sleep events", () => {
       // The run ended: nothing is said about the computer.
       expect(await power(await signed(three.assignmentId, "sleep"))).toBe(200);
       expect((await phone(three.runId)).asleep).toBeTruthy();
+      await db.executorCredential.updateMany({ where: { tenantId, computerId: me.computerId }, data: { revokedAt: new Date() } });
+      expect((await phone(three.runId)).asleep).toBeUndefined(); // revoked, not asleep
       await db.run.update({ where: { id: three.runId }, data: { status: "FAILED", completedAt: new Date() } });
       expect((await phone(three.runId)).asleep).toBeUndefined();
 

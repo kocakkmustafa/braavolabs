@@ -60,7 +60,9 @@ export async function asleepComputer(actor: Actor, run: Snapshot) {
       const a = await tx.executionAssignment.findFirst({
         where: { tenantId, userId, runId: run.id, stepId: step.id, attempt }, select: { id: true, computerId: true },
       });
-      if (!a) return null;
+      // A revoked computer is not asleep: its wake could never be heard.
+      if (!a || !await tx.executorCredential.findFirst({ where: { computerId: a.computerId, tenantId, userId, revokedAt: null },
+        select: { computerId: true } })) return null;
       const said = await tx.activityLog.findMany({ where: { tenantId, resource: RESOURCE, resourceId: a.id, action: { in: [SLEEP, WAKE] } },
         select: { action: true, createdAt: true, details: true }, take: MAX_EVENTS });
       // The computer's own order: a sleep that arrives after its wake is old news.

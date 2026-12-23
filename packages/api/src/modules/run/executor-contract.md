@@ -121,7 +121,7 @@ OFF unless `COMPUTER_SLEEP_EVENTS=true` on top of the contract. Signed text:
 - A repeat of the same signed event changes nothing. Both are facts for display, never permission.
 - `GET /runs/:id` then answers `executionHost:"unknown"` with
   `computerAsleep:{runId, stepId, startedAt, computer, since}` while the step of that assignment is the running one, until
-  the wake arrives or the same computer gets a new lease. `since` is the server's clock, `computer` the last
+  the wake arrives, the computer is revoked or the same computer gets a new lease. `since` is the server's clock, `computer` the last
   12 characters of the computer id. Never "working" meanwhile. A computer that could not say it (lid closed without a
   network, battery empty) simply stays unknown.
 
