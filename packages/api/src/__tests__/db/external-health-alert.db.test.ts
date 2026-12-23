@@ -33,8 +33,8 @@ it.skipIf(!hasTestDb)("MOB-14: one silence is said once, to the people who may s
       tenantId: seed.tenantId, platform: "N8N", label: "private label", baseUrl: "https://n8n.example.com",
       encryptedCredentials: "synthetic", status: "ACTIVE", lastPolledAt: at(10), createdAt: at(90_000), ...more,
     } })).id;
-    const run = (connectionId: string, externalId: string, sec: number, status = "COMPLETED") => db.externalRun.create({ data: {
-      connectionId, externalId, status, startedAt: at(sec + 10), finishedAt: at(sec), finishedObservedAt: at(sec), raw: {},
+    const run = (connectionId: string, externalId: string, sec: number, status = "COMPLETED", flow?: string) => db.externalRun.create({ data: {
+      connectionId, externalId, status, startedAt: at(sec + 10), finishedAt: at(sec), finishedObservedAt: at(sec), raw: flow ? { workflowId: flow } : {},
     } });
 
     const late = await connect();
@@ -50,10 +50,19 @@ it.skipIf(!hasTestDb)("MOB-14: one silence is said once, to the people who may s
     await run(back, "old", 10_000);
 
     // Paused from here on purpose; a refused pause of another one changes nothing for it.
-    const control = (resourceId: string, action: string, ok: boolean) => db.activityLog.create({ data: {
-      tenantId: seed.tenantId, actor: member, action, resource: "external_connection", resourceId, details: { ok } } });
+    const control = (resourceId: string, action: string, ok: boolean, targetId = "flow-a", createdAt = new Date()) => db.activityLog.create({ data: {
+      tenantId: seed.tenantId, actor: member, action, resource: "external_connection", resourceId, createdAt, details: { ok, targetId } } });
     const held = await connect();
-    await run(held, "old", 7200);
+    await run(held, "old", 7200, "COMPLETED", "flow-a");
+    // Its last run was under way when the pause came and ended after it: still a pause on purpose.
+    const under = await connect();
+    await run(under, "last", 7200, "COMPLETED", "flow-a");
+    await control(under, "external.control.pause", true, "flow-a", at(7205));
+    // Two flows behind one connection: pausing one does not explain that the other stopped.
+    const two = await connect();
+    await run(two, "a", 7100, "COMPLETED", "flow-a");
+    await run(two, "b", 7200, "COMPLETED", "flow-b");
+    await control(two, "external.control.pause", true, "flow-a");
     await control(held, "external.control.pause", true);
     await control(late, "external.control.pause", false);
     const archive = await db.company.create({
@@ -72,8 +81,8 @@ it.skipIf(!hasTestDb)("MOB-14: one silence is said once, to the people who may s
     // Two servers at the same moment: still one alert for each silence.
     await Promise.all([sweepHealthAlerts(send), sweepHealthAlerts(send)]);
     const ours = sent.filter(s => everyone.includes(s.userId));
-    // The workspace connection goes to everyone, the company's one to its member only.
-    expect(ours.map(s => s.userId).sort()).toEqual([...everyone, member].sort());
+    // The two workspace connections go to everyone, the company's one to its member only.
+    expect(ours.map(s => s.userId).sort()).toEqual([...everyone, ...everyone, member].sort());
     expect(mine()).not.toContain(stranger);
     expect(ours.every(s => s.kind === "risk")).toBe(true);
     expect(ours[0]!.payload.data).toEqual({ kind: "risk", stopType: "automation_silent" });
@@ -81,9 +90,9 @@ it.skipIf(!hasTestDb)("MOB-14: one silence is said once, to the people who may s
     const logged = () => db.activityLog.findMany({
       where: { tenantId: seed.tenantId, action: HEALTH_ALERT_ACTION }, orderBy: { createdAt: "asc" }, select: { resourceId: true, details: true },
     });
-    expect((await logged()).map(l => l.resourceId).sort()).toEqual([late, never].sort());
+    expect((await logged()).map(l => l.resourceId).sort()).toEqual([late, never, two].sort());
     expect((await logged()).find(l => l.resourceId === never)!.details).toMatchObject({ verdict: "NO_SUCCESS", lastSuccessAt: null });
-    expect([healthy, fresh, paused, back]).not.toContain((await logged())[0]!.resourceId);
+    expect([healthy, fresh, paused, back, under]).not.toContain((await logged())[0]!.resourceId);
 
     sent.length = 0;
     await sweepHealthAlerts(send);
@@ -93,14 +102,14 @@ it.skipIf(!hasTestDb)("MOB-14: one silence is said once, to the people who may s
     await run(late, "again", 5000);
     await sweepHealthAlerts(send);
     expect(sent.filter(s => everyone.includes(s.userId)).map(s => s.userId).sort()).toEqual([...everyone].sort());
-    expect(await logged()).toHaveLength(3);
+    expect(await logged()).toHaveLength(4);
 
     // Resumed from here, and still no success: now the silence counts.
     sent.length = 0;
     await control(held, "external.control.resume", true);
     await sweepHealthAlerts(send);
     expect((await logged()).at(-1)!.resourceId).toBe(held);
-    expect(await logged()).toHaveLength(4);
+    expect(await logged()).toHaveLength(5);
     expect(fetchSpy).not.toHaveBeenCalled();
   } finally {
     await dropTenants(db, tenants);
