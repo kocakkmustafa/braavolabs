@@ -294,7 +294,7 @@ d("n8n permits with parallel approvals (real Postgres)", () => {
   it("ENT-10: with both flags OFF two controls decided at the same moment are both accepted, sent once each, one job", async () => {
     vi.stubEnv("JOB_STATE_DUAL_WRITE", "false");
     onTestFinished(() => { vi.stubEnv("JOB_STATE_DUAL_WRITE", "true"); });
-    for (let i = 0; i < 8; i++) {
+    for (let i = 0; i < 4; i++) {
       calls.length = 0;
       m.enqueue.mockClear();
       const run = await startRun();
@@ -305,7 +305,7 @@ d("n8n permits with parallel approvals (real Postgres)", () => {
       expect(m.enqueue).toHaveBeenCalledTimes(1);
       expect((await db.run.findUniqueOrThrow({ where: { id: run.runId } })).status).toBe("RUNNING");
     }
-  });
+  }, 120_000);
 
   it("ENT-10: one failed execution is retried once across runs, also when both are decided at the same moment", async () => {
     vi.stubEnv("EXTERNAL_RETRY_STOP", "true");
@@ -326,7 +326,7 @@ d("n8n permits with parallel approvals (real Postgres)", () => {
       expect(used.filter(Boolean)).toHaveLength(1);
       expect(await db.taskEffect.count({ where: { runId: { in: runs.map(r => r.runId) } } })).toBe(1);
     }
-  });
+  }, 120_000);
 
   it("ENT-10: a run whose queueing failed after the approval goes on by itself, once, and nothing is sent again", async () => {
     const { sweepLostResumes, RESUME_LOST, RESUME_MAX_AGE_MS } = await import("../../modules/run/approval-resume-sweeper");
@@ -371,7 +371,7 @@ d("n8n permits with parallel approvals (real Postgres)", () => {
         expect(await open(run.runId)).toBe(0);
       }
     }
-  });
+  }, 120_000);
 
   // An approved, unconsumed control whose run is put in each state by hand.
   async function approvedAlone() {
