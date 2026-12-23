@@ -8,6 +8,7 @@ import { currentTenantId } from "../../lib/tenant-context";
 import { grantClockIn } from "../approval/grant-clock";
 import { phonePermissionTool } from "../approval/phone-permission";
 import { scopeSchema, type Scope } from "../device-pairing/contract";
+import { clickTool, needsReadableScreen, screenShows } from "../run/effect-review";
 import { CONFIRM_MS } from "./jobs";
 
 const id = scopeSchema.shape.userId;
@@ -60,8 +61,8 @@ const sameOwner = (a: Owner, b: Owner) => a.bindingId === b.bindingId && a.botId
   scopeSchema.keyof().options.every(key => a.phone[key] === b.phone[key]) &&
   a.verifiedAt.getTime() === b.verifiedAt.getTime() && a.expiresAt.getTime() === b.expiresAt.getTime();
 
-/** The authenticated phone session that signs now, its choice, and whether it shows readable reviews (BIL-02). */
-export type PhoneChoice = { actor: Scope; choice: unknown; shown?: boolean };
+/** The authenticated phone session that signs now, its choice, and what it says it shows (`X-Braavo-Shows`; BIL-02, EK2-04). */
+export type PhoneChoice = { actor: Scope; choice: unknown; shows?: string };
 
 // The chat only asks: without `phone` the answer is at most that an approval
 // waits, with it the phone's own signature decides. The approval must be bound to
@@ -72,7 +73,7 @@ export async function telegramGate(source: TelegramAuthority, updateId: string, 
     if (process.env.PAIRED_PHONE_DECISIONS !== "true" || !id.safeParse(updateId).success) return null;
     const signed = phone && choiceSchema.parse(structuredClone(phone.choice));
     const signer = phone && scopeSchema.parse(phone.actor);
-    let permission: unknown;
+    let permission: unknown, clicked = false;
     const answer = await source.transaction(async tx => {
       const seen = await source.peek(tx, updateId);
       const tenantId = currentTenantId();
@@ -118,7 +119,7 @@ export async function telegramGate(source: TelegramAuthority, updateId: string, 
         action: { toolName: action.toolName, amountUsd: action.amountUsd, input: action.input } };
       if (Buffer.byteLength(JSON.stringify(preview)) > 16384) return refuse();
       if (signed && !await commitPairedDecision(tx, actor, e.approvalId, signed.decision, signed.envelope,
-        phone?.shown === true)) return refuse();
+        needsReadableScreen(action) && screenShows(phone?.shows, action))) return refuse();
       // The channel owner must still hold the same link at the end. Recipient
       // role, membership and sessions were rechecked by the grant lock above.
       const still = ownerSchema.safeParse(await source.current(tx, link.bindingId));
@@ -127,6 +128,7 @@ export async function telegramGate(source: TelegramAuthority, updateId: string, 
       if (!await fresh(b.expiresAt)) throw new Error("Expired");
       await source.settle(tx, updateId, !signed ? "status_pending" : signed.decision === "APPROVED" ? "approved" : "rejected");
       if (signed && action.toolName === phonePermissionTool) permission = action.input;
+      clicked = signed !== undefined && action.toolName === clickTool;
       return { status: signed?.decision ?? "PENDING", approvalId: e.approvalId, actionHash: b.actionHash } as const;
     });
     // As in phoneDecision: the signed decision is committed, only now is a site permission copied (ONY-06 d).
@@ -135,6 +137,10 @@ export async function telegramGate(source: TelegramAuthority, updateId: string, 
       const applied = await copyPhoneVerdict({ tenantId: signer.tenantId, userId: signer.userId }, answer.approvalId, permission)
         .catch(() => null);
       if (!applied) logger.warn({ approvalId: answer.approvalId }, "phone site permission not applied");
+    }
+    // BIL-05, as in phoneDecision: decided, so the picture is of no more use. The answer does not wait for it.
+    if (answer && signer && clicked) {
+      void import("../agent/approval-frame-store").then(({ dropFrame }) => dropFrame(signer.tenantId, answer.approvalId)).catch(() => undefined);
     }
     return answer;
   } catch {

@@ -13,7 +13,7 @@ import { commandReviewKind, commandReviewSchema } from "./remote-input";
 // The text may be private. It belongs in the review answer to the one phone and
 // in the answer to the desktop that asked, never in a log, push, list or audit.
 export const readableReview = "computer.input.v1";
-const clickTool = "computer.click.v1";
+export const clickTool = "computer.click.v1";
 const grantTool = "run.executor.effect.v1";
 /** JSON bytes of a text one person can still read, and of the whole review
  * (the phone's review answer is limited to 16384 bytes). */

@@ -4,6 +4,8 @@ import { runWithTenant } from "../../lib/tenant-context";
 import { canonicalAction, computeActionHash } from "../approval/exact-action";
 import { telegramGate, type TelegramAuthority } from "./gate";
 
+const drop = vi.hoisted(() => vi.fn(async () => undefined));
+vi.mock("../agent/approval-frame-store", () => ({ dropFrame: drop }));
 vi.mock("../../lib/redis", () => ({ redis: { get: async () => null } }));
 vi.mock("../relay/bus", () => ({ relayHostEnd: () => "end" }));
 vi.mock("../relay/registry-store", () => ({ createRedisRegistryStore: () => ({
@@ -24,8 +26,8 @@ const phone = { tenantId: "t", userId: "u", sessionId: "phone" };
 const ids = { botId: "5", senderId: "6", chatId: "6", bindingId: "link" };
 const details = { nonce: "a".repeat(32), deviceId: "device", keyId: "key" };
 
-async function fixture(operation: "STATUS" | "APPROVED" | "REJECTED" = "STATUS", input: unknown = null) {
-  const action = { ...original, input };
+async function fixture(operation: "STATUS" | "APPROVED" | "REJECTED" = "STATUS", input: unknown = null, toolName = "test") {
+  const action = { ...original, input, toolName };
   const key = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
   const publicKey = Buffer.from(await crypto.subtle.exportKey("raw", key.publicKey)).toString("hex");
   const event = { ...ids, updateId: "one", approvalId, chatType: "private" as const, issuedAt: new Date(now), operation };
@@ -82,8 +84,8 @@ async function fixture(operation: "STATUS" | "APPROVED" | "REJECTED" = "STATUS",
     return { confirmed: true, decision, envelope: { protocol: "braavo.signed-approval", version: 1,
       algorithm: "ES256", payload, signature: Buffer.from(bytes).toString("base64url") } };
   }
-  return { event, owner, tx, sign, source, state, outcomes, run: (choice?: unknown, actor = phone) =>
-    runWithTenant("t", () => telegramGate(source, "one", choice === undefined ? undefined : { actor, choice })) };
+  return { event, owner, tx, sign, source, state, outcomes, run: (choice?: unknown, actor = phone, shows?: string) =>
+    runWithTenant("t", () => telegramGate(source, "one", choice === undefined ? undefined : { actor, choice, shows })) };
 }
 
 it("returns only pending status once", async () => {
@@ -132,6 +134,27 @@ it.each(["message", "missing", "unconfirmed", "nonce", "opposite", "expired", "i
     expect(await f.run(choice)).toBeNull();
     expect(f.tx.committed).toBe(false);
   });
+
+it.each([
+  ["computer.input.v1", "run.executor.effect.v1"], ["computer.command.v1", "run.executor.effect.v1"], ["computer.click.v1", "computer.click.v1"],
+])("a yes to %s counts only from a phone that names it, also in a list", async (kind, toolName) => {
+  drop.mockClear();
+  const click = kind === toolName, input = click ? { op: "click" } : { op: "execute", review: { kind } };
+  const other = kind === "computer.input.v1" ? "computer.command.v1" : "computer.input.v1";
+  for (const shows of [undefined, "", other, kind + "0"]) {
+    const f = await fixture("APPROVED", input, toolName);
+    expect(await f.run(await f.sign("APPROVED"), phone, shows), String(shows)).toBeNull();
+    expect(f.tx.committed).toBe(false);
+  }
+  const no = await fixture("REJECTED", input, toolName);
+  expect(await no.run(await no.sign("REJECTED"))).toMatchObject({ status: "REJECTED" });
+  for (const shows of [kind, other + ", " + kind]) {
+    const f = await fixture("APPROVED", input, toolName);
+    expect(await f.run(await f.sign("APPROVED"), phone, shows), shows).toMatchObject({ status: "APPROVED" });
+  }
+  // A decided click drops its picture, whichever way it was decided.
+  await vi.waitFor(() => expect(drop.mock.calls).toEqual(click ? Array(3).fill(["t", approvalId]) : []));
+});
 
 it("rejects signed decisions beyond the phone review byte limit", async () => {
   const f = await fixture("APPROVED", "界".repeat(5500));
