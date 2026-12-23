@@ -76,6 +76,7 @@ Conflicting evidence is `status: "mismatch"`. Neither ever carries an amount.
   step cost, offset by an equal unheld cost that was written, would still
   match. Per-call matching of recorded cost is not possible from stored rows.
 - Clients (mobile, desktop, CLI) do not display `totals` yet.
-- Local-model calls leave no record by policy and are not part of any total.
+- Ollama and LM Studio calls leave no record and cost nothing. A run that used
+  the tenant's own CUSTOM endpoint is `not-covered` (receipt-coverage.md).
 - No provider-side readback: the total is our settled receipts, matched with
   our own ledger, not the provider's billing.

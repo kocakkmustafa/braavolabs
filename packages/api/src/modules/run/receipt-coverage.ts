@@ -6,6 +6,12 @@ import { SPEND_ACTION, SPEND_READ_CAP, sumRecordedSpend } from "../approval/paid
 // Settled-only: an open hold is pending, never an amount; an unpriced call is
 // counted as a call with its reported tokens, never as a cost.
 export const UNPRICED_ACTION = "model.cost.unknown";
+/**
+ * EK1-04: a send to the tenant's own CUSTOM endpoint, which may be a paid service at a price we do not know. Counted here like an
+ * unpriced call; a separate action because budgets must not read it (own endpoints are exempt, founder policy 2026-12-20).
+ */
+export const OWN_ENDPOINT_ACTION = "model.endpoint.call";
+const NO_PRICE: ReadonlySet<string> = new Set([UNPRICED_ACTION, OWN_ENDPOINT_ACTION]);
 const COVERAGE_READ_CAP = 1000;
 export const SESSION_COVERAGE_RUN_CAP = 50;
 const TERMINAL = new Set(["COMPLETED", "FAILED", "CANCELLED"]);
@@ -50,7 +56,7 @@ export function classifyCoverage(
       tools.push(entry);
       continue;
     }
-    if (entry.action !== UNPRICED_ACTION) return null;
+    if (!NO_PRICE.has(entry.action)) return null;
     // One row per answered turn: a retried step that answered twice was used twice.
     unpricedCalls++;
     const d = entry.details as Record<string, unknown> | null;
@@ -95,11 +101,11 @@ export function classifyCoverage(
 export async function readRunCoverage(tx: Tx, tenantId: string, runId: string, held: Held): Promise<RunCoverage | null> {
   const entries = await tx.activityLog.findMany({
     where: { tenantId, actor: "system", resource: "run", resourceId: runId,
-      action: { in: [UNPRICED_ACTION, SPEND_ACTION.reserve, SPEND_ACTION.adjust] } },
+      action: { in: [...NO_PRICE, SPEND_ACTION.reserve, SPEND_ACTION.adjust] } },
     select: { id: true, action: true, details: true }, orderBy: { id: "asc" }, take: COVERAGE_READ_CAP + 1,
   });
   if (entries.length > COVERAGE_READ_CAP ||
-      entries.filter(e => e.action !== UNPRICED_ACTION).length >= SPEND_READ_CAP) return null;
+      entries.filter(e => !NO_PRICE.has(e.action)).length >= SPEND_READ_CAP) return null;
   const run = await tx.run.findFirst({ where: { id: runId, pipeline: { company: { tenantId } } }, select: { costUsd: true, status: true } });
   if (!run) return null;
   const steps = await tx.runStep.aggregate({ where: { runId, run: { pipeline: { company: { tenantId } } } }, _sum: { costUsd: true } });
