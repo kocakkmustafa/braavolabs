@@ -252,9 +252,11 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       await setInput({ path: "notes.md", text: "synthetic" });
       expect((await ask(ownerA.secret, phoneA, { target })).status).toBe(409);
       // EK2-04: the terminal asks for a remote command only, never for a text or a list the phone cannot name.
-      expect((await ask(ownerA.secret, phoneA, { surface: "cli" })).status).toBe(409);
-      await setInput(["ssh deploy@build.example uptime"]);
-      expect((await ask(ownerA.secret, phoneA, { surface: "cli" })).status).toBe(409);
+      for (const other of [{ path: "notes.md", text: "synthetic" }, ["ssh deploy@build.example uptime"]]) {
+        await setInput(other);
+        const answer = await ask(ownerA.secret, phoneA, { surface: "cli" });
+        expect([answer.status, await answer.json()]).toEqual([409, { error: "not_a_remote_command", message: expect.any(String) }]);
+      }
       expect((await anchors()).length).toBe(opened);
       expect(await db.approval.count({ where: { tenantId } })).toBe(0);
       await setInput({ path: "notes.md", text: "synthetic" });

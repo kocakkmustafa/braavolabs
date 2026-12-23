@@ -95,7 +95,8 @@ itself: its input has one more part, `review`, built by the server
   `426 {error:"update_required", message}`: no text is disclosed and no yes is
   taken (a no always is). A host that sends no `target` gets `409` with the same `error`; the terminal
   (`surface: "cli"`) has no screen for it and gets `409 {error:"desktop_required", message}`. From the terminal only a
-  remote command in its exact form is asked for (EK2-04); any other step is a plain 409.
+  remote command in its exact form is asked for (EK2-04); any other step is
+  `409 {error:"not_a_remote_command", message}`.
   A decision that comes any other way (`commitPairedDecision` without `shown`)
   cannot approve it either.
 - **The text may be private.** It is in the grant's stored review, in the answer
