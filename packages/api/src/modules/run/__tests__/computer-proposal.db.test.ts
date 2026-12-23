@@ -742,7 +742,7 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
     }
   }, 60_000);
 
-  it.each(["changed", "taken back", "switched off"] as const)("a paused step that went on without the tool (%s) does not get it back", async why => {
+  it.each(["changed", "taken back", "switched off", "no owner", "log unreadable"] as const)("a paused step that went on without the tool (%s) does not get it back", async why => {
     const { ApprovalPauseInterrupt } = await import("../../agent/claude");
     const { executeStep } = await import("../../pipeline/executor");
     const runId = await startRun();
@@ -765,10 +765,18 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
       await db.agent.update({ where: { id: agentId }, data: { systemPrompt: "type my words" } });
       if (why === "taken back") expect((await allow(null)).status).toBe(200);
       if (why === "switched off") vi.stubEnv("COMPUTER_ACTIONS", "false");
+      const { ownerUserId } = await db.run.findUniqueOrThrow({ where: { id: runId } });
+      if (why === "no owner") await db.run.update({ where: { id: runId }, data: { ownerUserId: null } });
+      if (why === "log unreadable") {
+        expect((await allow(null)).status).toBe(200);
+        const { prisma } = await import("../../../lib/db");
+        vi.spyOn(prisma.activityLog, "findMany").mockRejectedValueOnce(new Error("no answer"));
+      }
       await pause();
       vi.stubEnv("COMPUTER_ACTIONS", "true");
+      await db.run.update({ where: { id: runId }, data: { ownerUserId } });
       await db.agent.update({ where: { id: agentId }, data: { systemPrompt: "s" } });
-      if (why === "taken back") expect((await allow({ apps: [app], window })).status).toBe(200);
+      if (why === "taken back" || why === "log unreadable") expect((await allow({ apps: [app], window })).status).toBe(200);
       const { ended, offered: later } = await agentAsks([], undefined, step, runId);
       await ended;
       expect([...offered, later()]).toEqual([["computer_action"], [], []]);

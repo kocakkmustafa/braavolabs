@@ -275,7 +275,7 @@ permission counts for nothing: no tool, no new proposal, and what waits ends (`c
 again; a run that starts meanwhile logs `computer_action.step_changed`. What earlier steps and
 tools hand to the step is data, fenced as foreign, and can change without this.
 Three more things end it for one run (`computer_action.not_offered`, or the answer `steered`):
-a handoff to another model; an attempt that does not run the stored definition, or a resumed one
+a handoff to another model (for the attempt that goes on there); an attempt that does not run the stored definition, or a resumed one
 that did not begin with it or went on without the tool in between (`computer_action.offered` is the only
 line about that step; one `step_changed` or `not_offered` ends it for good); and text
 that somebody other than the owner wrote to the running step (steering, chat, an answer to its
