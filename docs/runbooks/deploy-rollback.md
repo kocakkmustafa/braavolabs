@@ -189,8 +189,9 @@ sudo docker inspect -f '{{ index .Config.Labels "com.docker.compose.project.conf
 - The deploy script does all this itself: it reads the label, accepts such a file only when it
   and every folder up to `/root` belong to root with no right for group or others, and passes it
   to every compose call, also on its own way back. A refusal prints
-  `host override refused check=<word>` and ends in exit 66 before any migration or container change. `shape`
-  means the file is not in the one form the script reads (`override_shape_ok`); `dollar` means a
+  `host override refused check=<word>` and ends in exit 66 before any migration or container change. A word
+  that begins with `shape` means the file is not in the one form the script reads (`override_shape_ok`, the rest of the
+  word names the rule); `place` means it lies in another folder; `dollar` means a
   bare `$`, which compose would answer with a warning that names a piece of the value.
 
 A plain `docker compose up` without `-p env` and both `-f` files opens the wrong
