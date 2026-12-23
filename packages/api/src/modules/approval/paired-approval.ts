@@ -12,7 +12,7 @@ import { bindPairingRequest } from "../auth/pairing-sessions";
 import { scopeSchema, type Scope } from "../device-pairing/contract";
 import { beginSchema } from "../device-pairing/delegation-contract";
 import { createRedisRegistryStore, type RegistryRedis } from "../relay/registry-store";
-import { ACTION_HASH_VERSION, computeActionHash, isExactActionApprovalEnabled } from "./exact-action";
+import { ACTION_HASH_VERSION, computeActionHash, isExactActionApprovalEnabled, type ExactAction } from "./exact-action";
 import { grantClockIn } from "./grant-clock";
 import { needsReadableScreen, screenShows } from "../run/effect-review";
 
@@ -161,7 +161,9 @@ export async function phoneDecision(req: Request, operation: "review" | "decide"
   if (!actor || actor.userId !== req.auth.userId || actor.tenantId !== req.auth.tenantId) return null;
   const { readPairedReview, commitPairedDecision } = await import("../../lib/paired-outbox");
   const { phonePermissionTool } = await import("./phone-permission");
+  const { phoneControlTool, settlePhoneControl } = await import("./phone-control");
   let permission: unknown;
+  const decided: { control?: ExactAction } = {};
   let clicked = false;
   const outcome = await adapter.transaction(async tx => {
     const review = await readPairedReview(tx, actor, approvalId);
@@ -187,6 +189,7 @@ export async function phoneDecision(req: Request, operation: "review" | "decide"
     // Re-lock and verify the exact envelope against DB state in this same transaction.
     if (!await commitPairedDecision(tx, actor, approvalId, choice.decision, choice.envelope, ...(shown ? [true] : []))) return null;
     if (action.toolName === phonePermissionTool) permission = action.input;
+    if (action.toolName === phoneControlTool) decided.control = action;
     clicked = action.toolName === "computer.click.v1";
     return { success: true, approvalId, actionHash: b.actionHash, decision: choice.decision };
   });
@@ -197,6 +200,11 @@ export async function phoneDecision(req: Request, operation: "review" | "decide"
     const { copyPhoneVerdict } = await import("./site-permission-request");
     const applied = await copyPhoneVerdict({ tenantId: actor.tenantId, userId: actor.userId }, approvalId, permission).catch(() => null);
     if (!applied) logger.warn({ approvalId }, "phone site permission not applied");
+  }
+  // OTO-02: the control is decided with the signature. Now the run goes on and the order is sent, as in the decide route.
+  if (outcome && decided.control && choice) {
+    await settlePhoneControl({ tenantId: actor.tenantId, userId: actor.userId }, decided.control, choice.decision)
+      .catch((err: Error) => logger.error({ approvalId, err: err?.name }, "phone control not carried out"));
   }
   // BIL-05: decided, so the picture is of no more use. The answer does not wait for it: without this it
   // ends by its own time (60 s at most), and after a decision nobody can read it.

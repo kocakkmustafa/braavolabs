@@ -1,0 +1,330 @@
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import type { AddressInfo } from "node:net";
+import { PrismaClient } from "@prisma/client";
+import { signedApproval } from "@braavo/core";
+import express from "express";
+import jwt from "jsonwebtoken";
+import { expect, it, vi } from "vitest";
+import * as protocol from "../../../../../braavo-core/src/device-pairing";
+import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant } from "../../../__tests__/db/db-harness";
+import type { AuthorityTransaction } from "../../../lib/device-credential-store";
+import { enrollmentInput } from "../../device-pairing/contract";
+import { fingerprint, possessionInput } from "../../device-pairing/delegation-contract";
+
+const enqueue = vi.hoisted(() => vi.fn());
+vi.mock("../../pipeline/runner", async original => ({ ...await original<typeof import("../../pipeline/runner")>(), enqueueRun: enqueue }));
+
+bindEnvToTestDb();
+
+// OTO-02 (BRA-508), the whole path with every switch ON: a phone enrolled through the pairing routes asks for a waiting
+// n8n control, reviews and signs it, and a loopback n8n gets the order once. Real authority, pairing role, runtime role.
+it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.TEST_REDIS_URL)(
+  "carries a control signed on the paired phone to n8n once, and nothing after its expiry",
+  async () => {
+    vi.stubEnv("REDIS_URL", process.env.TEST_REDIS_URL!);
+    for (const key of ["EXACT_ACTION_APPROVAL", "PAIRING_PASSWORD_SESSIONS", "PAIRED_APPROVAL_OUTBOX", "PAIRED_PHONE_DECISIONS",
+      "MCP_RUN_AUTHORITY", "N8N_RUN_AUTHORITY", "EXTERNAL_RETRY_STOP", "EXTERNAL_ALLOW_INSECURE_HTTP"]) vi.stubEnv(key, "true");
+    vi.stubEnv("JOB_STATE_DUAL_WRITE", "false");
+    const db = makeClient();
+    const pairing = new PrismaClient({ datasourceUrl: process.env.TEST_PAIRING_DATABASE_URL });
+    const { tenantId, companyId, pipelineId } = await seedTenant(db, "oto02-phone");
+    const { redis } = await import("../../../lib/redis");
+    const { prisma } = await import("../../../lib/db");
+    const { runWithTenant } = await import("../../../lib/tenant-context");
+    const { errorHandler } = await import("../../../middleware/error");
+    const { hashPassword } = await import("../../auth/password-hash");
+    const auth = await import("../../auth/pairing-sessions");
+    const { authRouter } = await import("../../auth/auth.router");
+    const { pairingRouter } = await import("../../device-pairing/router");
+    const { capturePairingHandle } = await import("../../device-pairing/handle");
+    const { approvalRouter } = await import("../router");
+    const app = express();
+    app.set("trust proxy", "loopback");
+    app.use(capturePairingHandle);
+    app.use(express.json());
+    const calls: string[] = [];
+    app.post("/api/v1/workflows/:id/:verb", (req, res) => { calls.push(`${req.params.id}/${req.params.verb}`); res.json({ id: req.params.id }); });
+    app.use("/auth", authRouter);
+    app.use("/device-pairing/v1", pairingRouter(protocol, (action) => db.$transaction(action)));
+    app.use("/approvals", approvalRouter);
+    app.use("/runs", (await import("../../run/router")).runRouter);
+    app.use(errorHandler);
+    const clientIp = `2001:db8::${tenantId.slice(0, 8).replace(/(.{4})/, "$1:")}`;
+    const server = app.listen(0, "127.0.0.1");
+    try {
+      await once(server, "listening");
+      const base = "http://127.0.0.1:" + (server.address() as AddressInfo).port;
+      const userId = randomUUID();
+      const peer = randomUUID();
+      const account = { tenantId, userId };
+      const password = randomUUID();
+      for (const user of [userId, peer]) {
+        await db.user.create({ data: { tenantId, id: user, role: "ADMIN", email: user + "@example.invalid",
+          emailVerifiedAt: new Date(), passwordHash: await hashPassword(password, 4) } });
+        await db.companyMember.create({ data: { tenantId, companyId, userId: user } });
+      }
+      const request = (path: string, handle: string, body: unknown) =>
+        fetch(base + path, { method: "POST", body: JSON.stringify(body), headers: {
+          "X-Forwarded-For": clientIp, "Content-Type": "application/json", "X-Forwarded-Proto": "https",
+          ...(handle ? { "X-Braavo-Pairing-Handle": handle } : {}),
+          Authorization: "Bearer " + jwt.sign({ tenantId, userId, role: "ADMIN" }, process.env.JWT_SECRET!) } });
+
+      auth.configurePairingSessions((action) => db.$transaction(action));
+      const pair = await (async () => {
+        async function session(side: "phone" | "owner") {
+          const response = await request("/auth/pairing-session", "", { side, password });
+          expect(response.status).toBe(201);
+          const { handle: secret } = (await response.json()) as { handle: string };
+          const { id: sessionId } = await db.pairingSession.findFirstOrThrow({ where: { ...account, side }, select: { id: true } });
+          return { secret, scope: { ...account, sessionId } };
+        }
+        const owner = await session("owner");
+        const phone = await session("phone");
+        const post = (path: string, handle: string, body: unknown) => request("/device-pairing/v1/" + path, handle, body);
+        const { qrText } = (await (await post("issue", owner.secret, {})).json()) as { qrText: string };
+        const { challengeHash } = (await protocol.parsePairingQr(qrText))!;
+        const key = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+        const publicKey = Buffer.from(await crypto.subtle.exportKey("raw", key.publicKey)).toString("hex");
+        const sign = async (message: string) => Buffer.from(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" },
+          key.privateKey, new TextEncoder().encode(message))).toString("base64url");
+        const binding = { deviceId: randomUUID(), keyId: randomUUID() };
+        const { intentId } = (await (await post("delegation/begin", phone.secret, { ...binding, publicKey, qrText })).json()) as { intentId: string };
+        expect((await post("delegation/prove", phone.secret, { intentId,
+          signature: await sign(possessionInput(intentId, challengeHash, { ...binding, publicKey })) })).status).toBe(200);
+        expect((await post("delegation/review", owner.secret, { challengeHash })).status).toBe(200);
+        expect((await post("delegation/decide", owner.secret,
+          { intentId, decision: "APPROVE", fingerprint: fingerprint(publicKey), password })).status).toBe(200);
+        expect((await post("enroll", phone.secret, { ...binding, confirmed: true, qrText,
+          signature: await sign(enrollmentInput(owner.scope, challengeHash, binding)) })).status).toBe(200);
+        return { ownerHandle: owner.secret, handle: phone.secret, phoneScope: phone.scope, sign };
+      })();
+
+      const { createRedisRegistryStore } = await import("../../relay/registry-store");
+      const { commitPairedDecision, pairedOutbox } = await import("../../../lib/paired-outbox");
+      const { configureCredentialExecutor } = await import("../../../lib/device-credential-store");
+      const { configurePairedApprovals } = await import("../paired-approval");
+      const { settlePhoneControl } = await import("../phone-control");
+      const { computeActionHash } = await import("../exact-action");
+      const { pinN8n } = await import("../../external/n8n-approval");
+      const { controlBinding } = await import("../../external/webhook");
+      const { encrypt } = await import("../../../lib/encryption");
+      const { credentialsAad } = await import("../../external/poller");
+      const { sweepLostResumes, RESUME_GRACE_MS } = await import("../../run/approval-resume-sweeper");
+      const transaction: AuthorityTransaction = (work) =>
+        pairing.$transaction(async (tx) => {
+          await tx.$queryRaw`SELECT set_config('app.tenant_id', ${tenantId}, true)`;
+          return work(tx);
+        }, { timeout: 20_000 });
+      configureCredentialExecutor(transaction);
+      configurePairedApprovals(pairedOutbox(transaction));
+
+      const agent = await db.agent.create({ data: { companyId, name: "Ops", role: "ops", systemPrompt: "t", tools: [] } });
+      const connId = randomUUID();
+      await db.externalConnection.create({ data: { id: connId, tenantId, companyId, platform: "N8N", label: "synthetic",
+        baseUrl: base, encryptedCredentials: encrypt("synthetic", credentialsAad(tenantId, connId)) } });
+
+      // A manual run of `owner` that waits for the agent's pinned control request.
+      const waiting = async (action = "PAUSE", owner = userId) => {
+        const runId = randomUUID();
+        await db.$transaction(async tx => {
+          await tx.$queryRaw`SELECT set_config('app.mcp_initiator', ${owner}, true)`;
+          await tx.run.create({ data: { id: runId, pipelineId, tenantId, workspaceId: companyId, status: "PENDING", ownerUserId: owner, trigger: "manual" } });
+        });
+        const step = await db.runStep.create({ data: { runId, agentId: agent.id, stepIndex: 0, name: "s", status: "RUNNING", reasoning: "t" } });
+        await db.run.update({ where: { id: runId }, data: { status: "WAITING_APPROVAL", state: "NEEDS_APPROVAL" } });
+        const conn = await db.externalConnection.findUniqueOrThrow({ where: { id: connId } });
+        const id = randomUUID();
+        const targetId = "wf-" + id.slice(0, 8);
+        const n8n = action === "TRIGGER" ? null : await runWithTenant(tenantId, () => pinN8n(conn, { approvalId: id, tenantId, companyId,
+          runId, runStepId: step.id, connectionId: connId, action, targetId }));
+        if (action === "PAUSE" || action === "RESUME") expect(n8n).not.toBeNull();
+        await db.approval.create({ data: { id, runId, tenantId, type: "EXTERNAL_CONTROL", description: "control",
+          metadata: { toolName: "external_control", connectionId: connId, action, targetId, binding: controlBinding(conn), ...(n8n ? { n8n } : {}) } as never,
+          expiresAt: new Date(Date.now() + 5 * 60_000) } });
+        return { id, runId, targetId, stepId: step.id, n8n };
+      };
+      const open = async (id: string, handle = pair.handle) => {
+        const response = await request(`/approvals/${id}/paired/control`, handle, {});
+        return response.status === 200 ? (await response.json() as { approvalId: string }).approvalId : response.status;
+      };
+      const review = async (id: string) => {
+        const response = await request(`/approvals/${id}/paired/review`, pair.handle, {});
+        expect(response.status).toBe(200);
+        return await response.json() as { fields: Record<string, unknown>; action: { input: Record<string, unknown> } };
+      };
+      const signed = async (id: string, decision: "APPROVED" | "REJECTED") => {
+        const { fields } = await review(id);
+        const payload = { ...fields, decision };
+        return { confirmed: true, decision, envelope: { protocol: "braavo.signed-approval", version: 1, algorithm: "ES256", payload,
+          signature: await pair.sign(signedApproval.signingInput(payload)!) } };
+      };
+      const decide = async (id: string, body: unknown) => (await request(`/approvals/${id}/paired/decide`, pair.handle, body)).status;
+      const approval = (id: string) => db.approval.findUniqueOrThrow({ where: { id } });
+      const run = (id: string) => db.run.findUniqueOrThrow({ where: { id } });
+      const mark = async (id: string) => (await db.activityLog.findFirst({ where: { tenantId, resource: "approval", resourceId: id,
+        action: { in: ["approval.approved", "approval.rejected"] } } }))?.details as Record<string, unknown> | undefined;
+      const told = async (runId: string) => (await db.steeringMessage.findMany({ where: { runId } })).map(m => m.content);
+      const anchors = () => db.run.count({ where: { tenantId, id: { startsWith: "pex_" }, status: "WAITING_APPROVAL" } });
+      const reset = () => { calls.length = 0; enqueue.mockReset().mockResolvedValue(undefined); };
+      reset();
+
+      // Refused before anything exists: no live computer, a switch off, the owner's handle, another person's run,
+      // actions the signed path does not carry. The ordinary card stays as it was.
+      const first = await waiting();
+      expect(await open(first.id)).toBe(404);
+      const registry = createRedisRegistryStore(redis as never);
+      const relaySessionId = randomUUID();
+      const session = { ...account, sessionId: relaySessionId, surface: "desktop" as const, status: "active" as const,
+        createdAt: new Date().toISOString(), sequence: { events: 0, commands: 0 } };
+      await registry.save({ ...session, sessionId: randomUUID(), userId: peer }, "create");
+      expect(await open(first.id)).toBe(404);
+      await registry.save(session, "create");
+      for (const key of ["PAIRED_PHONE_DECISIONS", "PAIRED_APPROVAL_OUTBOX", "EXACT_ACTION_APPROVAL"]) {
+        vi.stubEnv(key, "false");
+        expect(await open(first.id)).toBe(404);
+        vi.stubEnv(key, "true");
+      }
+      expect(await open(first.id, pair.ownerHandle)).toBe(404);
+      expect(await open(first.id, "")).toBe(404);
+      expect(await open((await waiting("PAUSE", peer)).id)).toBe(404);
+      for (const action of ["TRIGGER", "RETRY", "STOP"]) expect(await open((await waiting(action)).id)).toBe(404);
+      expect(await db.pairedApproval.count({ where: { tenantId } })).toBe(0);
+      expect(await anchors()).toBe(0);
+      expect(await approval(first.id)).toMatchObject({ status: "PENDING" });
+
+      // The phone reviews exactly the stored request; asked twice it is the same grant.
+      const grant = await open(first.id) as string;
+      expect(grant).toMatch(/^p16_/);
+      expect(await open(first.id)).toBe(grant);
+      expect((await approval(grant)).expiresAt!.getTime()).toBeLessThanOrEqual((await approval(first.id)).expiresAt!.getTime());
+      const shown = await review(grant);
+      expect(shown.action).toEqual({ toolName: "external_control.n8n.v1", amountUsd: null, input: {
+        approvalId: first.id, runId: first.runId, connectionId: connId, action: "PAUSE", targetId: first.targetId,
+        binding: ((await approval(first.id)).metadata as Record<string, unknown>).binding, runStepId: first.stepId, revision: first.n8n!.revision,
+        localTaskId: first.id, relaySessionId, localActionId: shown.fields.actionId } });
+
+      // Signed once: decided, sent once, the run continues, its job is queued once.
+      const yes = await signed(grant, "APPROVED");
+      expect(await decide(grant, { ...yes, envelope: { ...yes.envelope, signature: await pair.sign("other") } })).toBe(404);
+      expect(await approval(first.id)).toMatchObject({ status: "PENDING" });
+      expect(await decide(grant, yes)).toBe(200);
+      expect(calls).toEqual([`${first.targetId}/deactivate`]);
+      expect(await approval(first.id)).toMatchObject({ status: "APPROVED", decidedBy: userId, consumedAt: expect.any(Date) });
+      expect(await approval(grant)).toMatchObject({ status: "APPROVED", consumedAt: expect.any(Date) });
+      expect(await run(first.runId)).toMatchObject({ status: "RUNNING" });
+      expect(enqueue.mock.calls).toEqual([[first.runId, { jobId: "approval-" + first.id }]]);
+      expect(await mark(first.id)).toMatchObject({ runId: first.runId, channel: "phone", phoneApprovalId: grant, resume: "queued" });
+      expect(await told(first.runId)).toEqual([expect.stringContaining("External control PAUSE executed")]);
+      expect((await run((await approval(grant)).runId)).status).toBe("CANCELLED");
+      // The same signed answer again, and a new question about it: nothing.
+      expect(await decide(grant, yes)).toBe(404);
+      expect(await open(first.id)).toBe(404);
+      expect(calls).toHaveLength(1);
+
+      // The same with the run state machine on, and a resume.
+      vi.stubEnv("JOB_STATE_DUAL_WRITE", "true");
+      reset();
+      const second = await waiting("RESUME");
+      const secondGrant = await open(second.id) as string;
+      expect(await decide(secondGrant, await signed(secondGrant, "APPROVED"))).toBe(200);
+      expect(calls).toEqual([`${second.targetId}/activate`]);
+      expect(await run(second.runId)).toMatchObject({ status: "RUNNING", state: "RUNNING" });
+      expect(enqueue).toHaveBeenCalledTimes(1);
+
+      // Another question of the run is still open: the order goes out, the run keeps waiting for that one.
+      reset();
+      const gated = await waiting();
+      const gate = await db.approval.create({ data: { runId: gated.runId, tenantId, type: "SPEND", description: "other" } });
+      const gatedGrant = await open(gated.id) as string;
+      expect(await decide(gatedGrant, await signed(gatedGrant, "APPROVED"))).toBe(200);
+      expect(calls).toHaveLength(1);
+      expect(await run(gated.runId)).toMatchObject({ status: "WAITING_APPROVAL" });
+      expect(enqueue).not.toHaveBeenCalled();
+      expect((await mark(gated.id))?.resume).toBe("not_started");
+      await db.approval.delete({ where: { id: gate.id } });
+      vi.stubEnv("JOB_STATE_DUAL_WRITE", "false");
+
+      // A no: the run is cancelled, nothing is sent.
+      reset();
+      const refused = await waiting();
+      const refusedGrant = await open(refused.id) as string;
+      expect(await decide(refusedGrant, await signed(refusedGrant, "REJECTED"))).toBe(200);
+      expect(await approval(refused.id)).toMatchObject({ status: "REJECTED", decidedBy: userId, consumedAt: null });
+      expect((await run(refused.runId)).status).toBe("CANCELLED");
+      expect(await mark(refused.id)).not.toHaveProperty("resume");
+
+      // Signed, but the control lapsed before it arrived: the signature is not kept either.
+      const late = await waiting();
+      const lateGrant = await open(late.id) as string;
+      const lateYes = await signed(lateGrant, "APPROVED");
+      await db.approval.update({ where: { id: late.id }, data: { expiresAt: new Date(Date.now() - 1000) } });
+      expect(await decide(lateGrant, lateYes)).toBe(404);
+      expect(await approval(late.id)).toMatchObject({ status: "PENDING", decidedBy: null });
+      expect(await approval(lateGrant)).toMatchObject({ status: "PENDING", decidedBy: null });
+      expect(await mark(late.id)).toBeUndefined();
+      expect(await open(late.id)).toBe(404);
+      expect((await run(late.runId)).status).toBe("WAITING_APPROVAL");
+
+      // Answered elsewhere in the meantime: that answer stands.
+      const elsewhere = await waiting();
+      const elsewhereGrant = await open(elsewhere.id) as string;
+      const elsewhereYes = await signed(elsewhereGrant, "APPROVED");
+      expect((await request(`/approvals/${elsewhere.id}/decide`, "", { decision: "REJECTED" })).status).toBe(200);
+      expect(await decide(elsewhereGrant, elsewhereYes)).toBe(404);
+      expect(await approval(elsewhere.id)).toMatchObject({ status: "REJECTED" });
+      expect((await run(elsewhere.runId)).status).toBe("CANCELLED");
+
+      // The connection was edited after the review: the decision stands, the spend refuses it, the agent is told.
+      const edited = await waiting();
+      const editedGrant = await open(edited.id) as string;
+      const editedYes = await signed(editedGrant, "APPROVED");
+      await db.externalConnection.update({ where: { id: connId }, data: { label: "renamed" } });
+      expect(await decide(editedGrant, editedYes)).toBe(200);
+      expect(await approval(edited.id)).toMatchObject({ status: "APPROVED", consumedAt: null });
+      expect(await told(edited.runId)).toEqual([expect.stringContaining("was not run")]);
+      expect((await run(edited.runId)).status).toBe("RUNNING");
+      expect(calls).toEqual([]);
+
+      // The process dies between the signature and the rest: the sweeper continues the run, nothing is sent.
+      // Stopped in that gap: it stays stopped, nothing is sent.
+      const commitOnly = async (id: string) => {
+        const body = await signed(id, "APPROVED");
+        await runWithTenant(tenantId, () => transaction(async tx =>
+          expect(await commitPairedDecision(tx, pair.phoneScope, id, "APPROVED", body.envelope)).toBe(true)));
+        const { runId, actionHash } = await approval(id);
+        const [row] = await db.$queryRaw<{ review: string }[]>`SELECT review_json AS review FROM paired_approvals WHERE approval_id = ${id}`;
+        const action = JSON.parse(row.review);
+        expect(computeActionHash(action)).toBe(actionHash);
+        return { action, runId };
+      };
+      reset();
+      const died = await waiting();
+      await commitOnly(await open(died.id) as string);
+      expect((await mark(died.id))?.resume).toBe("open");
+      await runWithTenant(tenantId, () => sweepLostResumes({ tenantId, now: Date.now() + RESUME_GRACE_MS + 1000 }));
+      expect((await run(died.runId)).status).toBe("RUNNING");
+      expect(enqueue).toHaveBeenCalledTimes(1);
+
+      reset();
+      const stopped = await waiting();
+      const { action: stoppedAction, runId: stoppedAnchor } = await commitOnly(await open(stopped.id) as string);
+      await db.run.update({ where: { id: stopped.runId }, data: { status: "CANCELLED", state: "CANCELLED", completedAt: new Date() } });
+      await runWithTenant(tenantId, () => settlePhoneControl(account, stoppedAction, "APPROVED"));
+      expect((await run(stopped.runId)).status).toBe("CANCELLED");
+      expect(enqueue).not.toHaveBeenCalled();
+      expect((await mark(stopped.id))?.resume).toBe("not_started");
+      expect(await told(stopped.runId)).toEqual([expect.stringContaining("was not run")]);
+      expect((await run(stoppedAnchor)).status).toBe("CANCELLED");
+      expect(calls).toEqual([]);
+    } finally {
+      server.close();
+      await db.approval.deleteMany({ where: { tenantId } });
+      await dropTenants(db, [tenantId]);
+      await Promise.all([pairing.$disconnect(), db.$disconnect(), prisma.$disconnect()]);
+      redis.disconnect();
+      vi.unstubAllEnvs();
+    }
+  },
+  240000,
+);
