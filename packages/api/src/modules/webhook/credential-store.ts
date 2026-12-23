@@ -80,8 +80,9 @@ export async function credentialView<C extends Company>(company: C, read?: ReadR
   const pointed = KINDS.some((kind) => Object.values(entriesOfKind(company.config, kind)).some(isPointer));
   if (!pointed && !webhookCredentialStoreEnabled()) return { company, ref: () => undefined, missing: false };
   // The policy of this table shows nothing without a bound tenant, also on the system-scoped /hooks path.
+  // `await` inside the callback: a Prisma query starts when it is awaited, outside it would be unbound.
   const where = { tenantId: company.tenantId, companyId: company.id };
-  const rows = await (read ? read(where) : runWithTenant(company.tenantId, () => prisma.webhookCredential.findMany({ where })));
+  const rows = await (read ? read(where) : runWithTenant(company.tenantId, async () => await prisma.webhookCredential.findMany({ where })));
   const rowOf = (kind: CredentialKind, slot: string) => rows.find((r) => r.kind === kind && r.slot === slot);
   const config: Record<string, unknown> = { ...(asRecord(company.config) ?? {}) };
   for (const kind of KINDS) {
@@ -102,7 +103,7 @@ export async function credentialView<C extends Company>(company: C, read?: ReadR
 
 /** False once the value was rotated or revoked after `ref` was read. */
 export async function credentialIsCurrent(ref: CredentialRef): Promise<boolean> {
-  const row = await runWithTenant(ref.tenantId, () => prisma.webhookCredential.findFirst({
+  const row = await runWithTenant(ref.tenantId, async () => await prisma.webhookCredential.findFirst({
     where: { id: ref.id, tenantId: ref.tenantId, epoch: ref.epoch, revokedAt: null }, select: { id: true },
   }));
   return row !== null;

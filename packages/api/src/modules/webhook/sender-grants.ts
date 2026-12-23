@@ -100,7 +100,7 @@ export function openSender(row: { tenantId: string; pipelineId: string; senderSe
 export async function senderMayStart(p: { tenantId: string; pipelineId: string; source: SenderSource; sender: string | undefined }): Promise<boolean> {
   const senders = [p.sender, p.source === "email" ? undefined : ANY_SENDER].filter((s): s is string => s !== undefined);
   if (senders.length === 0) return false;
-  const row = await runWithTenant(p.tenantId, () => prisma.webhookSenderGrant.findFirst({
+  const row = await runWithTenant(p.tenantId, async () => await prisma.webhookSenderGrant.findFirst({
     where: {
       tenantId: p.tenantId, pipelineId: p.pipelineId, revokedAt: null,
       senderHash: { in: senders.map((s) => senderHash(p.tenantId, p.source, s)) },

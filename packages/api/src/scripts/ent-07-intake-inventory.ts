@@ -8,7 +8,8 @@
  *
  * Read only, always: there is no write mode. Without --execute nothing connects. With --execute
  * the client opens a session with `default_transaction_read_only=on`, so even a bug here cannot
- * write; the code itself only runs findMany/groupBy.
+ * write; the code itself only runs findMany/groupBy (and binds the tenant for webhook_credentials,
+ * whose policy shows nothing without it).
  *
  * Connection: INVENTORY_DATABASE_URL, else MIGRATE_DATABASE_URL (schema owner), else DATABASE_URL.
  * Only the variable NAME is printed, never the value. As the restricted `aicos_app` role it sees
@@ -157,13 +158,17 @@ export async function inventory(client: PrismaClient, sinceDays: number, now = n
 
   // ENT-07 w: grants kept in webhook_credentials show their real state (no value is opened).
   const reports: CompanyReport[] = [];
+  const unreadableCredentials: string[] = [];
   for (const c of companies) {
-    const view = await credentialView(c, (where) => client.webhookCredential.findMany({ where }));
-    if (view.missing) throw new InventoryError("webhook_credentials is not readable for this role: run the inventory as the schema owner");
+    const view = await credentialView(c, (where) => client.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT set_config('app.tenant_id', ${where.tenantId}, true)`;
+      return tx.webhookCredential.findMany({ where });
+    }));
+    if (view.missing) unreadableCredentials.push(c.id);
     reports.push(reportCompany(view.company, pipelinesByCompany.get(c.id) ?? [], events.get(c.id) ?? {}));
   }
   const orphanPipelines = [...pipelinesByCompany.keys()].filter((id) => !companies.some((c) => c.id === id)).length;
-  return { reports, summary: summarize(reports), companiesScanned: scanned, orphanPipelineCompanies: orphanPipelines };
+  return { reports, summary: summarize(reports), companiesScanned: scanned, orphanPipelineCompanies: orphanPipelines, unreadableCredentials };
 }
 
 export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env): Promise<string> {
@@ -190,6 +195,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
     const head =
       `connection ${name} · companies scanned ${result.companiesScanned}` +
       (result.orphanPipelineCompanies ? ` · WARNING ${result.orphanPipelineCompanies} company ids of WEBHOOK pipelines not visible (row-level security? use the owner role)` : "") +
+      (result.unreadableCredentials.length ? ` · WARNING stored credentials not found, shown as not granted: ${result.unreadableCredentials.join(", ")}` : "") +
       "\n";
     return head + renderText(result.reports, result.summary, args.sinceDays);
   } finally {
