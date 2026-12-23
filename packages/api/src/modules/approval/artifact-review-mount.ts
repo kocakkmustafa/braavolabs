@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { Router, type Request, type Response } from "express";
 import type { Prisma } from "@prisma/client";
 import { signedApproval } from "@braavo/core";
@@ -36,7 +36,8 @@ const unshowable = /[\uD800-\uDFFF\u0000\u202A-\u202E\u2066-\u2069]/u;
 const publishBody = z.strictObject({
   pipelineId: z.string().min(1).max(200), replaces: uuid.nullable(),
   draft: z.strictObject({ kind: z.enum(["PLAN", "SPEC"]), sessionId: z.string().regex(/^[A-Za-z0-9_:-]{1,200}$/), revision: uuid,
-    digest: z.string().regex(/^[0-9a-f]{64}$/), text: z.string().min(1).max(32768).refine(text => !unshowable.test(text)) }),
+    digest: z.string().regex(/^[0-9a-f]{64}$/), text: z.string().min(1).max(32768).refine(text => !!text.trim() && !unshowable.test(text)) })
+    .refine(({ digest, text }) => digest === createHash("sha256").update(text, "utf8").digest("hex")), // before a run is made for it
 });
 const abortBody = z.strictObject({ revision: uuid, approvalId: uuid.optional() });
 
@@ -71,17 +72,25 @@ const closeAnchor = ({ tenantId, userId }: Scope, runId: string, freed = false) 
 
 /** Text nobody can sign any more, and its anchors: the review ran out and the CLI did not come back to end it. */
 async function sweep({ tenantId, userId }: Pick<Scope, "tenantId" | "userId">) {
-  await transaction(async tx => {
-    const now = await grantClockIn(tx);
-    await tx.artifactDraft.updateMany({ data: erase(),
-      where: { tenantId, userId, abortedAt: null, clearedAt: { lte: new Date(now.getTime() - reviewTtlMs) } } });
-  });
-  await tenantTx(async tx => {
-    const now = await grantClockIn(tx);
-    await tx.run.updateMany({ where: { id: { startsWith: draftAnchorPrefix }, tenantId, ownerUserId: userId,
-      ...openAnchor, deadline: { lte: now } },
-    data: { status: "CANCELLED", state: "CANCELLED", completedAt: now } });
-  });
+  try {
+    await transaction(async tx => {
+      const now = await grantClockIn(tx);
+      await tx.artifactDraft.updateMany({ data: erase(),
+        where: { tenantId, userId, abortedAt: null, clearedAt: { lte: new Date(now.getTime() - reviewTtlMs) } } });
+      // Closed, so that the computer reads "nobody signed" and not "unknown" for ever.
+      for (const row of await tx.artifactReview.findMany({ where: { tenantId, userId, closedAt: null, expiresAt: { lte: now } } })) {
+        const { count } = await tx.artifactReview.updateMany({ where: { id: row.id, tenantId, closedAt: null }, data: { decision: "INVALIDATED", closedAt: now } });
+        if (count) await auditReview(tx, row, "expired");
+      }
+    });
+  } finally {
+    await tenantTx(async tx => {
+      const now = await grantClockIn(tx);
+      await tx.run.updateMany({ where: { id: { startsWith: draftAnchorPrefix }, tenantId, ownerUserId: userId,
+        ...openAnchor, deadline: { lte: now } },
+      data: { status: "CANCELLED", state: "CANCELLED", completedAt: now } });
+    });
+  }
 }
 
 /** Hourly, from the approval expiry cron: everyone who sent a draft in the last two days, or whose anchor is still open. */
@@ -91,7 +100,7 @@ export async function sweepLeftDrafts() {
   for (const { tenantId, ownerUserId: userId } of people) {
     if (!tenantId || !userId) continue;
     try { await runWithTenant(tenantId, () => sweep({ tenantId, userId })); }
-    catch { logger.error({ tenantId }, "Erasing left drafts failed"); }
+    catch (err) { logger.error({ tenantId, err }, "Erasing left drafts failed"); }
   }
 }
 
@@ -114,6 +123,9 @@ async function anchorFor({ tenantId, userId }: Scope, pipelineId: string, revisi
       where: { id: pipelineId, company: { ...memberCompany({ tenantId, userId }), status: "ACTIVE" } } });
     if (!pipeline) return null;
     const now = await grantClockIn(tx);
+    // Runs of refused drafts count too: they stay in the table.
+    if (await tx.run.count({ where: { id: { startsWith: draftAnchorPrefix }, tenantId, ownerUserId: userId,
+      createdAt: { gte: new Date(now.getTime() - 24 * 3_600_000) } } }) >= dailyDrafts) return null;
     return (await tx.run.create({ select: { id: true }, data: { id: draftAnchorPrefix + randomUUID(), tenantId, workspaceId: pipeline.companyId,
       pipelineId, ownerUserId: userId, trigger: "manual", status: "WAITING_APPROVAL", state: "NEEDS_APPROVAL", input: {},
       deadline: new Date(now.getTime() + reviewTtlMs), idempotencyKey: "artifact-draft:" + userId + ":" + revision } })).id;
@@ -164,6 +176,8 @@ async function abort(origin: Scope, body: unknown) {
     const draft = await tx.artifactDraft.findFirst({ where: mine, select: { runId: true } });
     if (!draft || (approvalId && !await tx.artifactReview.count({ where: { id: approvalId, tenantId, userId, revision } }))) return null;
     await tx.artifactDraft.updateMany({ where: { ...mine, abortedAt: null }, data: erase() });
+    // Too late: the answer stands, and "withdrawn" would be untrue.
+    if (await tx.artifactReview.count({ where: { tenantId, userId, revision, decision: { in: ["APPROVED", "REJECTED"] } } })) return null;
     const open = await tx.artifactReview.findFirst({ where: { tenantId, userId, runId: draft.runId, revision, closedAt: null } });
     if (open) {
       await tx.artifactReview.update({ where: { id: open.id, tenantId }, data: { decision: "INVALIDATED", closedAt: new Date() } });

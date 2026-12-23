@@ -225,7 +225,7 @@ describe.skipIf(!hasTestDb || !pairingUrl || !process.env.TEST_REDIS_URL)("KOD-0
     const confirmation = await sign(p, preview, "APPROVED");
     const [signed, aborted] = await Promise.all([call("decide", { approvalId, confirmation }, p, p.phone.handle),
       call("abort", { revision: d.revision, approvalId }, p, p.owner.handle)]);
-    expect(aborted.status).toBe(200);
+    expect([signed.status, aborted.status].sort()).toEqual([200, 403]);
     const outcome = (await call("outcome", { approvalId }, p, p.owner.handle)).body;
     expect(outcome.decision).toBe(signed.status === 200 ? "APPROVED" : "INVALIDATED");
     expect(await run(p, d)).toMatchObject({ clearedText: null, run: { status: "CANCELLED" } });
@@ -297,13 +297,17 @@ describe.skipIf(!hasTestDb || !pairingUrl || !process.env.TEST_REDIS_URL)("KOD-0
     const { runId } = await run(p, left);
     await db.$transaction([db.$executeRawUnsafe("SET LOCAL session_replication_role = replica"),
       db.$executeRaw`UPDATE artifact_drafts SET cleared_at = now() - interval '6 minutes' WHERE revision = ${left.revision}::uuid`,
+      db.$executeRaw`UPDATE artifact_reviews SET expires_at = now() - interval '1 minute' WHERE revision = ${left.revision}`,
       db.run.update({ where: { id: runId }, data: { status: "PAUSED", deadline: new Date(Date.now() - 60_000) } })]);
+    const { id: approvalId } = await db.artifactReview.findUniqueOrThrow({ where: { revision: left.revision } });
     const q = await paired(await person());
     await publish(q, live);
     vi.stubEnv("ARTIFACT_REVIEW", "false");
     const { sweepLeftDrafts } = await import("../artifact-review-mount");
     await runWithoutTenant("cron:approval-expiry", sweepLeftDrafts);
     expect(await run(p, left)).toMatchObject({ clearedText: null, run: { status: "CANCELLED" } });
+    vi.stubEnv("ARTIFACT_REVIEW", "true");
+    expect((await call("outcome", { approvalId }, p, p.owner.handle)).body).toMatchObject({ decision: "INVALIDATED", committed: false });
     expect(await run(q, live)).toMatchObject({ clearedText: "Still open", run: { status: "WAITING_APPROVAL" } });
   });
 
@@ -314,6 +318,10 @@ describe.skipIf(!hasTestDb || !pairingUrl || !process.env.TEST_REDIS_URL)("KOD-0
     const { approvalId } = (await publish(p, first)).body;
     const { runId } = await run(p, first);
     const { dailyDrafts } = await import("../artifact-review-mount");
+    // A body that cannot be stored makes no run.
+    expect(await publish(p, { ...draft("Wrong"), digest: sha("other") })).toEqual(denied);
+    expect(await publish(p, draft(" \n "))).toEqual(denied);
+    expect(await db.run.count({ where: { ownerUserId: p.userId } })).toBe(1);
     await db.$transaction([db.$executeRawUnsafe("SET LOCAL session_replication_role = replica"),
       db.artifactDraft.createMany({ data: Array.from({ length: dailyDrafts - 1 }, () => ({ ...proofless(randomUUID()), tenantId: p.tenantId, userId: p.userId,
         runId, sessionId: p.owner.id })) })]);
