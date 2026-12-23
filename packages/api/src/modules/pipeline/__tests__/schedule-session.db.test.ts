@@ -167,6 +167,7 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("a schedule on a pers
 
   it("the owner's own provider key never pays for the schedule", async () => {
     const { encryptForTenant } = await import("../../../lib/encryption");
+    const { planHash } = await import("../../../services/run-consent");
     const { memberKeyLink } = await import("../../../services/member-key-route");
     vi.stubEnv("PROVIDER_SPEND_CAP", "true");
     try {
@@ -177,7 +178,7 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("a schedule on a pers
       const scope = { tenantId: seed.tenantId, companyId: seed.companyId, runId: run.id };
       expect(await memberKeyLink(scope, undefined)).toBeNull();
       const manual = await db.run.create({ data: { tenantId: seed.tenantId, workspaceId: seed.companyId, pipelineId, ownerUserId: ada.userId,
-        trigger: "manual", status: "COMPLETED", ownerConsentUserId: ada.userId } });
+        trigger: "manual", status: "COMPLETED", ownerConsentUserId: ada.userId, ownerConsentPlanHash: planHash([onComputer]) } });
       expect(await memberKeyLink({ ...scope, runId: manual.id }, undefined)).toMatchObject({ userId: ada.userId });
     } finally {
       vi.stubEnv("PROVIDER_SPEND_CAP", "");

@@ -2,7 +2,7 @@ import { memberCompany } from "../../lib/company-scope";
 import { carryPlanConsent, startConsent } from "../../services/run-consent";
 import { joinWorkSession, sessionRequest } from "../../lib/work-session";
 import { lockSchedule, checkScheduleEdit, configureSchedule, policyEnabled, scheduleFields } from "./schedule-policy";
-import { bindSchedule, ownScheduleRuns, scheduleSessionsEnabled } from "./schedule-session";
+import { bindSchedule, definitionOf, ownScheduleRuns, scheduleSessionsEnabled } from "./schedule-session";
 import { Router } from "express";
 import { authMiddleware } from "../../middleware/auth";
 import { prisma, tenantTx } from "../../lib/db";
@@ -873,7 +873,8 @@ pipelineRouter.patch("/:id", async (req, res, next) => {
     }
     // OTO-06: who sets a schedule up (or switches it on again) is the one whose computer it may use.
     if (patchData.steps !== undefined || patchData.trigger !== undefined || patchData.schedule !== undefined || patchData.enabled === true) {
-      const changed = stepsChanged || updated.trigger !== pipeline.trigger || updated.schedule !== pipeline.schedule || (updated.enabled && !pipeline.enabled);
+      // By content: the database returns the keys of a step in its own order, which `stepsChanged` reads as a change.
+      const changed = definitionOf(updated) !== definitionOf(pipeline) || updated.trigger !== pipeline.trigger || (updated.enabled && !pipeline.enabled);
       await bindSchedule(req.auth!, updated, changed ? "save" : "keep");
     }
 

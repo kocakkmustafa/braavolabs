@@ -32,7 +32,7 @@ const object = (value: unknown): Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 
 /** What the owner agreed to: the steps and when they run. Through JSON once: a key without a value is no key. */
-const definitionOf = (p: { schedule: string | null; steps: unknown }) => createHash("sha256")
+export const definitionOf = (p: { schedule: string | null; steps: unknown }) => createHash("sha256")
   .update("braavo.schedule.v1\n" + canonicalJson(JSON.parse(JSON.stringify({ schedule: p.schedule, steps: p.steps ?? [] })))).digest("hex");
 
 /** Has the pipeline anything for this person's computer: a step that runs there, or one that may ask for an action there? */
