@@ -70,7 +70,7 @@ export async function eligibleOwner(tx: Tx, a: Actor) {
 // Lost races and duplicates fail closed as null. A null is never success
 // and never permission to dispatch again; settle and report may be resent
 // safely because both are once-only in the database.
-function guarded<T>(tenantId: string, work: (tx: Tx) => Promise<T | null>) {
+export function guarded<T>(tenantId: string, work: (tx: Tx) => Promise<T | null>) {
   return scoped(tenantId, work).catch(err => {
     if (unique(err) || conflict(err)) return null;
     throw err;

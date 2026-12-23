@@ -17,7 +17,8 @@ import * as cron from "node-cron";
 import { claimQuota } from "../billing/metering";
 import { parseJobBudget } from "../run/job-budget";
 import { toPublicRun } from "../run/public-run";
-import { computerTargetEnabled, computerTaskField, holdTarget, launchTarget } from "../run/computer-target";
+import { computerTargetEnabled, computerTaskField, holdTarget, launchTarget, sameWork } from "../run/computer-target";
+import { onlyOnComputer } from "../run/computer-task";
 import { assertPlaybookEdit, playbookReplayBudget } from "../templates/playbook";
 import type { Prisma } from "@prisma/client";
 import { env } from "../../config/env";
@@ -504,6 +505,9 @@ const startPipeline = (reviewOnly: boolean, onComputer = false): import("express
 
     // KOD-02: a target sent to another route is refused, never dropped: the run would go to any computer or none.
     if (!onComputer && req.body?.targetComputerId !== undefined) throw new AppError(409, "Use run-on-computer");
+    if (!onComputer && await onlyOnComputer(pipeline)) {
+      throw new AppError(409, "This task runs on a computer. Start it with run-on-computer and choose the computer.", undefined, "COMPUTER_REQUIRED");
+    }
     const target = onComputer ? launchTarget(req.body, pipeline) : null;
 
     // ── Optional job budget (BRA-P0-02c-1, ADR-0002) ─────────────────────
@@ -575,7 +579,10 @@ const startPipeline = (reviewOnly: boolean, onComputer = false): import("express
       if (tx && (sessionId || source || target)) {
         await lockSchedule(tx, { tenantId: req.auth!.tenantId, pipelineId, companyId: pipeline.companyId });
       }
-      if (tx && target) await holdTarget(tx, req.auth!, target.computerId);
+      if (tx && target) {
+        await sameWork(tx, req.auth!, pipeline, target);
+        await holdTarget(tx, req.auth!, target.computerId);
+      }
       // A computer takes work only from an open work session of its owner. The phone has none, so the launch opens one.
       const joined = sessionId ?? (tx && target ? (await changeWorkSession(tx, req.auth!, pipeline.companyId)).sessionId : undefined);
       if (tx && joined) await joinWorkSession(tx, req.auth!, pipeline.companyId, joined);

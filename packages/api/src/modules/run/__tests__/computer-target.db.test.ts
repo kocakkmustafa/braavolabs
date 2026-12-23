@@ -59,6 +59,7 @@ describe.skipIf(!hasTestDb)("a run for one named computer", { timeout: 60_000 },
   let theirs: Computer;
   let server: Server;
   let base: string;
+  let workHash: string;
 
   const person = async (s: Seed, role: "OWNER" | "ADMIN" | "MEMBER" = "OWNER", emailVerifiedAt: Date | null = new Date()) => {
     const userId = randomUUID();
@@ -73,7 +74,7 @@ describe.skipIf(!hasTestDb)("a run for one named computer", { timeout: 60_000 },
     return { status: response.status, cache: response.headers.get("cache-control"), body: (text.startsWith("{") ? JSON.parse(text) : {}) as Json };
   };
   const launch = (computerId: unknown, who = owner, more: Json = {}) =>
-    call(who, "POST", `/pipelines/${seed.pipelineId}/run-on-computer`, { targetComputerId: computerId, ...more });
+    call(who, "POST", `/pipelines/${seed.pipelineId}/run-on-computer`, { targetComputerId: computerId, workHash, ...more });
   const setSteps = (steps: unknown[], more = {}) => db.pipeline.update({ where: { id: seed.pipelineId }, data: { steps: steps as never, ...more } });
   const counts = async () => ({ runs: await db.run.count({ where: { tenantId: seed.tenantId } }),
     sessions: await db.workSession.count({ where: { tenantId: seed.tenantId } }),
@@ -127,6 +128,7 @@ describe.skipIf(!hasTestDb)("a run for one named computer", { timeout: 60_000 },
     enqueued.mockClear();
     loop.mockReset();
     await setSteps([STEP], { pipelineType: "SEQUENTIAL" });
+    workHash = (await call(owner, "GET", `/pipelines/${seed.pipelineId}`)).body.computerWork?.hash;
   });
 
   it("lists a person's own live computers and lets only that person name them", async () => {
@@ -176,6 +178,58 @@ describe.skipIf(!hasTestDb)("a run for one named computer", { timeout: 60_000 },
     expect(await db.executionAssignment.count({ where: { runId } })).toBe(0);
     expect(await claim(mine, runId)).toMatchObject({ status: 201 });
     expect(await db.executionAssignment.findMany({ where: { runId }, select: { computerId: true } })).toEqual([{ computerId: mine.computerId }]);
+  });
+
+  it("starts only the work the person read, also when it changes while the launch waits", async () => {
+    const at = await counts();
+    const changed = { ...STEP, config: { executionHost: "computer", input: { ...input, command: "rm -r x" } } };
+    for (const more of [{ workHash: undefined }, { workHash: "0".repeat(64) }]) {
+      const answer = await launch(mine.computerId, owner, more);
+      expect([answer.status, answer.body.code]).toEqual([409, "COMPUTER_TASK_CHANGED"]);
+    }
+    // The launch has read the old work and waits for the row that a colleague is changing.
+    let waiting!: ReturnType<typeof launch>;
+    await db.$transaction(async tx => {
+      await tx.pipeline.update({ where: { id: seed.pipelineId }, data: { steps: [changed] as never } });
+      waiting = launch(mine.computerId);
+      await vi.waitFor(async () => {
+        const [{ n }] = await db.$queryRaw<{ n: number }[]>`SELECT count(*)::int AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%FOR NO KEY UPDATE OF p%'`;
+        expect(n).toBeGreaterThan(0);
+      }, { timeout: 20_000, interval: 50 });
+    }, { timeout: 30_000 });
+    const answer = await waiting;
+    expect([answer.status, answer.body.code]).toEqual([409, "COMPUTER_TASK_CHANGED"]);
+    expect(await counts()).toEqual(at);
+    expect(enqueued).not.toHaveBeenCalled();
+  });
+
+  it("has no other way to start such a task, and only its owner starts it again", async () => {
+    vi.stubEnv("JOB_STATE_DUAL_WRITE", "true");
+    const at = await counts();
+    const { changeWorkSession } = await import("../../../lib/work-session");
+    for (const body of [{}, { input: { kind: "computer.remote-exec", command: "rm" } }]) {
+      const answer = await call(owner, "POST", `/pipelines/${seed.pipelineId}/run`, body);
+      expect([answer.status, answer.body.code]).toEqual([409, "COMPUTER_REQUIRED"]);
+    }
+    expect(await counts()).toEqual(at);
+    const { sessionId } = await db.$transaction(tx => changeWorkSession(tx, owner, seed.companyId));
+    expect((await call(owner, "POST", `/pipelines/${seed.pipelineId}/run`, { workSessionId: sessionId })).status).toBe(409);
+
+    const { body } = await launch(mine.computerId);
+    await db.run.update({ where: { id: body.id }, data: { status: "FAILED", state: "FAILED" } });
+    const refused = await call(colleague, "POST", `/runs/${body.id}/retry`);
+    expect([refused.status, refused.body.code]).toEqual([409, "RUN_HAS_COMPUTER"]);
+    expect((await call(owner, "POST", `/runs/${body.id}/retry`)).status).toBe(200);
+    await db.run.update({ where: { id: body.id }, data: { status: "PAUSED", state: "PAUSED" } });
+    expect((await call(colleague, "POST", `/runs/${body.id}/resume`)).body.code).toBe("RUN_HAS_COMPUTER");
+    expect((await call(owner, "POST", `/runs/${body.id}/resume`)).status).toBe(200);
+    vi.stubEnv("JOB_STATE_DUAL_WRITE", "");
+  });
+
+  it("two names at the same moment end as an answer, never as a fault", async () => {
+    const answers = await Promise.all(["A1", "B2", "C3", "D4"].map(name => call(owner, "PATCH", `/executor/v1/computers/${second.computerId}`, { name })));
+    for (const { status } of answers) expect([200, 409]).toContain(status);
+    expect(answers.some(a => a.status === 200)).toBe(true);
   });
 
   it("joins the session the caller names instead of opening one", async () => {

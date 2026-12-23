@@ -36,7 +36,7 @@ import { playbookRunRefusal } from "../templates/playbook";
 import { incrementMeter, checkQuota, claimQuota } from "../billing/metering";
 import { admitDigest, digestAdmission, type DigestAdmission, type DigestSkipReason } from "../digest/digest-limit";
 import { lockCompanyDigests } from "../digest/digest-lock";
-import { targetRunRefused } from "../run/computer-task";
+import { onlyOnComputer, targetRunRefused } from "../run/computer-task";
 import { admitDigestRun } from "../digest/digest-run-budget";
 import { notifyDigestSkipped } from "../digest/digest-skip-notice";
 import {
@@ -1239,6 +1239,7 @@ export type TickSkipReason =
   | "overlap"
   | "admission_lost"
   | "scope_stop"
+  | "computer_task"
   | DigestSkipReason;
 
 /**
@@ -1508,6 +1509,12 @@ export async function processScheduledTick(
   }
 
   const scope = { tenantId: pipeline.company.tenantId, companyId: pipeline.companyId, pipelineId };
+  // KOD-02 (COMPUTER_TARGET, default OFF): a person chooses the computer of such a task; a schedule has nobody to ask.
+  if (await onlyOnComputer(pipeline)) {
+    logger.info({ pipelineId, slotMs }, "Scheduled tick skipped — a computer task is started by a person");
+    await logTickSkip(scope.tenantId, pipelineId, "computer_task", { slotMs });
+    return;
+  }
   // ONY-05 b (GOVERNANCE_SCOPE_STOP, default OFF): under a global Stop or a lock on an agent this pipeline can reach,
   // no run is created: it would only be refused, burn quota and count toward the scheduled-failure pause.
   const stop = await checkScopeLatchForPipeline(pipelineId, scope.tenantId);

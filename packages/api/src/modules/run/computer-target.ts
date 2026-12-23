@@ -5,8 +5,8 @@ import { AppError } from "../../middleware/error";
 import { scoped } from "./execution-assignment";
 import { executionGrantsRequired } from "./execution-gate";
 import { uuidSchema, type Actor } from "./executor-contract";
-import { computerTaskInput, type Pipe } from "./computer-task";
-import { audit, eligibleOwner, executorContractEnabled } from "./executor-dispatch";
+import { computerTaskInput, computerWork, type Pipe } from "./computer-task";
+import { audit, eligibleOwner, executorContractEnabled, guarded } from "./executor-dispatch";
 
 // BRA-447 KOD-02 / BRA-442 MOB-06: a run started for one named computer of its
 // owner (computer-target.md). This file adds no authority: what the computer
@@ -17,27 +17,38 @@ import { audit, eligibleOwner, executorContractEnabled } from "./executor-dispat
 export const computerTargetEnabled = () => process.env.COMPUTER_TARGET === "true" && executorContractEnabled() &&
   sessionsEnabled() && executionGrantsRequired();
 
-/** `computerTask: true` tells the phone to ask for a computer. No field while the switch is off. */
+/** `computerTask: true` tells the phone to ask for a computer; `computerWork` is what will run there. No field while the switch is off. */
 export const computerTaskField = (pipeline: Pipe) =>
-  computerTargetEnabled() ? { computerTask: computerTaskInput(pipeline) !== null } : {};
+  computerTargetEnabled() ? { computerTask: computerTaskInput(pipeline) !== null, computerWork: computerWork(pipeline) } : {};
 
 /** The chosen computer, for the owner of the run only. No field otherwise. */
 export const targetField = (actor: Actor, run: { targetComputerId?: string | null; ownerUserId?: string | null }) =>
   computerTargetEnabled() && run.targetComputerId && run.ownerUserId === actor.userId
     ? { targetComputerId: run.targetComputerId } : {};
 
-export type LaunchTarget = { computerId: string; input: Prisma.InputJsonObject };
+export type LaunchTarget = { computerId: string; input: Prisma.InputJsonObject; workHash: string };
+
+const changed = () => new AppError(409, "The work of this task was changed. Read it again before starting it.", undefined, "COMPUTER_TASK_CHANGED");
 
 /** What can be told before a quota unit or a transaction is taken. */
 export function launchTarget(body: unknown, pipeline: Pipe & { company: { status: string } }): LaunchTarget {
-  const { targetComputerId, input: sent } = (body ?? {}) as { targetComputerId?: unknown; input?: unknown };
+  const { targetComputerId, input: sent, workHash } = (body ?? {}) as { targetComputerId?: unknown; input?: unknown; workHash?: unknown };
   const id = uuidSchema.safeParse(targetComputerId);
   if (!id.success) throw new AppError(400, "Choose the computer for this task.", undefined, "COMPUTER_REQUIRED");
   if (sent !== undefined) throw new AppError(400, "A computer task takes no input: its work is stored in the pipeline.", undefined, "COMPUTER_TASK_INPUT");
   const input = computerTaskInput(pipeline);
   if (!input) throw new AppError(409, "This pipeline is not a computer task.", undefined, "COMPUTER_TASK_REQUIRED");
   if (pipeline.company.status !== "ACTIVE") throw new AppError(409, "The company is not active.", undefined, "COMPANY_NOT_ACTIVE");
-  return { computerId: id.data, input };
+  const { hash } = computerWork(pipeline)!;
+  if (workHash !== hash) throw changed();
+  return { computerId: id.data, input, workHash: hash };
+}
+
+/** Inside the launch transaction, with the pipeline row locked: the work is still the one the person read. */
+export async function sameWork(tx: Prisma.TransactionClient, actor: Actor, pipeline: { id: string; companyId: string }, target: LaunchTarget) {
+  const now = await tx.pipeline.findFirst({ select: { pipelineType: true, steps: true },
+    where: { id: pipeline.id, companyId: pipeline.companyId, company: { tenantId: actor.tenantId, status: "ACTIVE" } } });
+  if (computerWork(now)?.hash !== target.workHash) throw changed();
 }
 
 /** Inside the launch transaction, right before the insert: the computer cannot be revoked until it commits. */
@@ -74,7 +85,8 @@ const nameBody = z.strictObject({ name: z.string().trim().min(1).refine(n => [..
 export async function renameComputer(actor: Actor, computerId: string, body: unknown) {
   const parsed = nameBody.safeParse(body);
   if (!parsed.success || !uuidSchema.safeParse(computerId).success) return null;
-  return scoped(actor.tenantId, async tx => {
+  // A second rename or a revoke at the same moment: the answer is "refused", not a fault.
+  return guarded(actor.tenantId, async tx => {
     if (!await eligibleOwner(tx, actor)) return null;
     const where = { computerId, tenantId: actor.tenantId, userId: actor.userId, revokedAt: null };
     const done = await tx.executorCredential.updateMany({ where, data: { name: parsed.data.name } });

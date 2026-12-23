@@ -163,6 +163,25 @@ describe("processScheduledTick — global Stop or agent lock (ONY-05 b)", () => 
   });
 });
 
+describe("processScheduledTick — a task for a chosen computer (KOD-02)", () => {
+  const steps = [{ name: "a", order: 0, config: { executionHost: "computer", input: { kind: "computer.remote-exec", command: "ls" } } }];
+  it("creates no run and burns no quota while the switch is on; without it the tick is the one from before", async () => {
+    prismaMock.pipeline.findUnique.mockResolvedValue({ ...activePipeline, steps });
+    claimQuotaMock.mockResolvedValue({ claimed: true, value: 1, limit: 100 });
+    prismaMock.run.create.mockResolvedValue({ id: "run-1" });
+    try {
+      for (const name of ["WORK_SESSIONS", "RUN_EXECUTION_HOST", "COMPUTER_ASSIGNMENTS", "EXECUTOR_CONTRACT", "EXECUTION_GRANTS", "COMPUTER_TARGET"]) vi.stubEnv(name, "true");
+      await processScheduledTick(makeJob());
+      expect(claimQuotaMock).not.toHaveBeenCalled();
+      expect(prismaMock.run.create).not.toHaveBeenCalled();
+      expect(prismaMock.activityLog.create.mock.calls.at(-1)![0].data).toMatchObject({ details: { reason: "computer_task" } });
+    } finally { vi.unstubAllEnvs(); }
+    redisMock.set.mockResolvedValue("OK");
+    await processScheduledTick(makeJob());
+    expect(prismaMock.run.create).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("processScheduledTick — happy path", () => {
   it("creates exactly one run, enqueues it, and stamps lastRunAt", async () => {
     prismaMock.pipeline.findUnique.mockResolvedValue(activePipeline);

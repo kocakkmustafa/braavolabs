@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { computerTaskInput, targetRunRefused } from "../computer-task";
+import { computerTaskInput, computerWork, onlyOnComputer, targetRunRefused } from "../computer-task";
 import { computerTargetEnabled, computerTaskField, launchTarget, targetField } from "../computer-target";
 
 // KOD-02: what a computer task is, and the switch. The routes and the database: computer-target.db.test.ts.
@@ -10,6 +10,7 @@ afterEach(() => vi.unstubAllEnvs());
 const input = { kind: "computer.remote-exec", command: "ls" };
 const step = (config: unknown, more = {}) => ({ name: "a", agentRole: "w", order: 0, config, ...more });
 const task = { pipelineType: "SEQUENTIAL", steps: [step({ executionHost: "computer", input })], company: { status: "ACTIVE" } };
+const workHash = computerWork(task)!.hash;
 const id = "2b9a2c1e-1111-8222-8333-444455556666";
 const code = (work: () => unknown) => { try { work(); } catch (err) { return (err as { code?: string }).code; } return "none"; };
 
@@ -47,8 +48,8 @@ describe("the switch", () => {
     const run = { targetComputerId: id, ownerUserId: "u" };
     expect([computerTaskField(task), targetField(actor, run)]).toEqual([{}, {}]);
     on();
-    expect(computerTaskField(task)).toEqual({ computerTask: true });
-    expect(computerTaskField({ steps: [] })).toEqual({ computerTask: false });
+    expect(computerTaskField(task)).toEqual({ computerTask: true, computerWork: computerWork(task) });
+    expect(computerTaskField({ steps: [] })).toEqual({ computerTask: false, computerWork: null });
     expect(targetField(actor, run)).toEqual({ targetComputerId: id });
     expect(targetField({ ...actor, userId: "v" }, run)).toEqual({});
     expect(targetField(actor, { ...run, targetComputerId: null })).toEqual({});
@@ -56,11 +57,41 @@ describe("the switch", () => {
 });
 
 it("a launch names one computer, sends no work of its own and needs a computer task of an active company", () => {
-  expect(launchTarget({ targetComputerId: id }, task)).toEqual({ computerId: id, input });
+  expect(launchTarget({ targetComputerId: id, workHash }, task)).toEqual({ computerId: id, input, workHash });
   for (const bad of [undefined, {}, { targetComputerId: null }, { targetComputerId: id.toUpperCase() }, { targetComputerId: [id] }]) {
     expect(code(() => launchTarget(bad, task))).toBe("COMPUTER_REQUIRED");
   }
   expect(code(() => launchTarget({ targetComputerId: id, input: {} }, task))).toBe("COMPUTER_TASK_INPUT");
   expect(code(() => launchTarget({ targetComputerId: id }, { ...task, steps: [step({})] }))).toBe("COMPUTER_TASK_REQUIRED");
   expect(code(() => launchTarget({ targetComputerId: id }, { ...task, company: { status: "DRAFT" } }))).toBe("COMPANY_NOT_ACTIVE");
+});
+
+describe("the work the person reads", () => {
+  const work = (value: unknown) => computerWork({ ...task, steps: [step({ executionHost: "computer", input: value })] })!;
+  it("is whole, and shows what a screen would hide", () => {
+    const hidden = { kind: "computer.remote-exec", command: "echo \u202etxt\u200b\n\u{e0041}", note: "Çalış" };
+    const { text } = work(hidden);
+    expect(text).toContain("echo \\u202etxt\\u200b\\n\\udb40\\udc41");
+    expect(text).toContain("Çalış");
+    expect(JSON.parse(text)).toEqual(hidden);
+    expect(text).not.toMatch(/[\p{Cf}]/u);
+  });
+  it("has another hash as soon as anything in it differs", () => {
+    const hashes = [input, { ...input, command: "ls " }, { ...input, cwd: "/" }, { kind: "computer.remote-exec", command: "\u202e" },
+      { kind: "computer.remote-exec", command: "\\u202e" }].map(value => work(value).hash);
+    expect(new Set(hashes).size).toBe(hashes.length);
+    expect(hashes[0]).toMatch(/^[0-9a-f]{64}$/);
+    for (const bad of [undefined, null, "", hashes[1], [workHash], workHash.toUpperCase()]) {
+      expect(code(() => launchTarget({ targetComputerId: id, workHash: bad }, task))).toBe("COMPUTER_TASK_CHANGED");
+    }
+  });
+});
+
+it("only the switch and a real computer task close the other ways to start it", async () => {
+  expect(await onlyOnComputer(task)).toBe(false);
+  on();
+  expect(await onlyOnComputer(task)).toBe(true);
+  expect(await onlyOnComputer({ ...task, steps: [step({ executionHost: "computer" })] })).toBe(false);
+  vi.stubEnv("WORK_SESSIONS", "false");
+  expect(await onlyOnComputer(task)).toBe(false);
 });

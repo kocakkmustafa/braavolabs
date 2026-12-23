@@ -290,9 +290,10 @@ it.skipIf(!ready || (real && !desktop)).each(cases.filter(([, op]) => !real || o
       const [listed] = (await ask("GET", "/executor/v1/computers")).computers;
       expect(listed).toMatchObject({ computerId: computer.computerId, name: null, revoked: false });
       expect((await ask("PATCH", `/executor/v1/computers/${listed.computerId}`, { name: "Desk" })).name).toBe("Desk");
-      expect((await ask("GET", `/pipelines/${pipelineId}`)).computerTask).toBe(true);
+      const { computerTask, computerWork } = await ask("GET", `/pipelines/${pipelineId}`);
+      expect([computerTask, JSON.parse(computerWork.text)]).toEqual([true, command]);
       const { id, targetComputerId } = await ask("POST", `/pipelines/${pipelineId}/run-on-computer`,
-        { targetComputerId: listed.computerId, budget: { maxUsd: 1 } });
+        { targetComputerId: listed.computerId, workHash: computerWork.hash, budget: { maxUsd: 1 } });
       expect(targetComputerId).toBe(computer.computerId);
       return vi.waitFor(async () => {
         const run = await ask("GET", `/runs/${id}`);
