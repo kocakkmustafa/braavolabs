@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { Prisma } from "@prisma/client";
 import { proposalPrefix } from "./anchor-run";
-import { storedScope } from "./computer-scope";
+import { teamOf, permittedScope } from "./computer-scope";
 
 // BRA-455 BIL-02: a `pca_` run holds the one action an agent asked for on its owner's
 // computer (computer-proposal.ts). The marker below is written by the server only, and no
@@ -34,11 +34,19 @@ export const markerOf = (input: unknown): ProposalMarker | null => {
  */
 export async function liveProposal(tx: Tx, actor: { tenantId: string; userId: string }, runId: string):
 Promise<ProposalMarker | "other" | null> {
+  const state = await proposalState(tx, actor, runId);
+  return state === "changed" ? null : state;
+}
+
+/** The same, and "changed" when only this ended it: the step is no longer the one its owner allowed. */
+export async function proposalState(tx: Tx, actor: { tenantId: string; userId: string }, runId: string):
+Promise<ProposalMarker | "other" | "changed" | null> {
   if (!isProposal(runId)) return "other";
   // Without grants a click would be handed out with only the yes to its picture.
   if (process.env.COMPUTER_ACTIONS !== "true" || process.env.EXECUTION_GRANTS !== "true") return null;
-  const [row] = await tx.$queryRaw<{ input: unknown; steps: unknown; config: unknown; stepIndex: number; name: string; app: string | null }[]>`
-    SELECT r.input, l.steps, l.config, s.step_index AS "stepIndex", s.name,
+  const [row] = await tx.$queryRaw<{ input: unknown; steps: unknown; config: unknown; companyId: string; stepIndex: number; name: string;
+    app: string | null }[]>`
+    SELECT r.input, l.steps, l.config, l.company_id AS "companyId", s.step_index AS "stepIndex", s.name,
       (SELECT c.input->>'app' FROM run_steps c WHERE c.run_id = r.id ORDER BY c.step_index DESC LIMIT 1) AS app
     FROM runs r
     JOIN pipelines l ON l.id = r.pipeline_id
@@ -54,7 +62,9 @@ Promise<ProposalMarker | "other" | null> {
   const marker = row ? markerOf(row.input) : null;
   if (!row || !marker) return null;
   // A scope taken back or narrowed ends what waits under it.
-  const scope = storedScope(row, actor.userId, row.stepIndex, row.name);
+  const found = permittedScope(row, await teamOf(tx, actor.tenantId, row.companyId), actor.userId, row.stepIndex, row.name);
+  if (found?.changed) return "changed";
+  const scope = found?.scope;
   return scope && row.app !== null && scope.apps.includes(row.app) &&
     (scope.window === undefined || scope.window === marker.window) &&
     (scope.computerId === undefined || scope.computerId === marker.computerId) ? marker : null;

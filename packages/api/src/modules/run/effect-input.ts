@@ -4,6 +4,7 @@ import type { AuthorityTransaction } from "../../lib/device-credential-store";
 import { runWithTenant } from "../../lib/tenant-context";
 import { canonicalAction, computeActionHash } from "../approval/exact-action";
 import { computerAction } from "../agent/computer-step";
+import { auditToolInput } from "../memory/capture-log";
 import { readable, reviewShows } from "./effect-review";
 import { scoped } from "./execution-assignment";
 import type { Actor } from "./executor-contract";
@@ -88,6 +89,16 @@ export function publicStepInput(input: unknown): unknown {
   const { app, op } = input as { app?: unknown; op?: unknown };
   return { kind, app: typeof app === "string" ? app : null, op: typeof op === "string" ? op : null };
 }
+
+/** What a run's readers see of a step's saved messages: the calls of `computer_action` without their text. */
+export function publicTranscript(transcript: unknown): unknown {
+  const saved = transcript as { messages?: unknown } | null | undefined;
+  if (!Array.isArray(saved?.messages)) return transcript;
+  return { ...saved, messages: saved.messages.map((m: { toolCalls?: unknown } | null) => !Array.isArray(m?.toolCalls) ? m
+    : { ...m, toolCalls: m.toolCalls.map((c: { name?: unknown; argumentsJson?: unknown } | null) =>
+      c?.name === "computer_action" ? { ...c, argumentsJson: JSON.stringify(auditToolInput(c.name, parsed(c.argumentsJson))) } : c) }) };
+}
+const parsed = (json: unknown): unknown => { try { return JSON.parse(String(json)); } catch { return null; } };
 
 // A supervised effect in any form but version 2, a remote command in any form but
 // the contract's (EK2-04), or one nobody can review. Plain step inputs are not

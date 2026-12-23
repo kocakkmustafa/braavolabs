@@ -29,6 +29,7 @@ vi.mock("../../../lib/db", () => {
     },
     // 02c-3: the cancel is a transitionRun (findFirst + updateMany CAS); adapted onto the same spy.
     run: {
+      findMany: async () => [], // BIL-02: no lapsed computer actions
       findFirst: async () => ({ status: "WAITING_APPROVAL" }),
       updateMany: async (a: { where: { id: string }; data: unknown }) => { if (failRunId === a.where.id) throw new Error("boom"); runUpdate({ where: { id: a.where.id }, data: a.data }); return { count: 1 }; },
     },

@@ -204,10 +204,15 @@ describe.skipIf(!hasTestDb)("ONY-07 pending advisory binding", () => {
       for (const data of [
         { status: "APPROVED" as const }, { consumedAt: new Date() }, { expiresAt: new Date(Date.now() - 1000) }, { nonce: null },
       ]) {
-        const saved = await db.approval.findUniqueOrThrow({ where: { id: card.id }, select: { status: true, consumedAt: true, expiresAt: true, nonce: true } });
+        const { metadata, ...saved } = await db.approval.findUniqueOrThrow({
+          where: { id: card.id }, select: { status: true, consumedAt: true, expiresAt: true, nonce: true, decidedAt: true, metadata: true },
+        });
         await db.approval.update({ where: { id: card.id }, data });
         await expect(read()).rejects.toMatchObject({ statusCode: 404 });
-        await db.approval.update({ where: { id: card.id }, data: saved });
+        // Test files share one database and run in parallel: while the card is expired, another file's expiry sweep may
+        // close it and cancel its run. Put back all it writes, the card first (its row lock waits for that transaction).
+        await db.approval.update({ where: { id: card.id }, data: { ...saved, metadata: metadata as never } });
+        await db.run.update({ where: { id: runId }, data: { status: "WAITING_APPROVAL", completedAt: null } });
       }
       expect((await read()).approvalId).toBe(card.id);
       // The read wrote nothing to the card.
