@@ -169,7 +169,7 @@ const BUFFER_AND_PUBLISH = `
 `;
 
 async function publishFrame(session: SessionRecord, direction: "commands" | "events",
-  redacted: ControlCommand | SessionEventInput | SealedInput, hostEnd = false): Promise<void> {
+  redacted: ControlCommand | SessionEventInput | SealedInput, hostEnd = false, once?: string): Promise<void> {
   const { tenantId, sessionId, userId } = session;
   const proposed = nextSequence(session, direction);
   const payload = JSON.stringify({ ...redacted, sessionId, ts: new Date().toISOString() });
@@ -181,8 +181,8 @@ async function publishFrame(session: SessionRecord, direction: "commands" | "eve
   const result = await redis.eval(BUFFER_AND_PUBLISH, keys.length, ...keys,
     payload, TTL_SECONDS, BUFFER_MAX, direction, proposed, tenantId, sessionId, userId,
     isPersisted(session) ? "durable" : "local", terminal ? REGISTRY_ENDED_TTL_SECONDS : 0, channel(tenantId, sessionId),
-    `relay:sess:cmds:once:${randomUUID()}`);
-  if (typeof result !== "number" || !Number.isSafeInteger(result) || Math.abs(result) < proposed) {
+    `relay:sess:cmds:once:${once ?? randomUUID()}`);
+  if (typeof result !== "number" || !Number.isSafeInteger(result) || Math.abs(result) < (once ? 1 : proposed)) {
     throw new Error("Relay publish transaction failed");
   }
   // A confirmed command must never be retried just because the terminal
@@ -205,7 +205,11 @@ async function publishFrame(session: SessionRecord, direction: "commands" | "eve
 export async function publishControlCommand(session: SessionRecord, cmd: ControlCommand): Promise<boolean> {
   const { sessionId, tenantId } = session;
   try {
-    await publishFrame(session, "commands", redactControlCommand(cmd));
+    // The same instruction again after its claim lapsed (an API died before settling it) is still one entry.
+    // A Stop is always published again.
+    const once = cmd.type === "steer" && cmd.commandId
+      ? `${ns(tenantId, sessionId)}:${cmd.commandId}:${commandHash(cmd)}` : undefined;
+    await publishFrame(session, "commands", redactControlCommand(cmd), false, once);
     return true;
   } catch (err) {
     logger.warn(
@@ -313,8 +317,10 @@ export async function noteCommandAnswered(session: SessionRecord, commandId: str
 /** Tell the companion, once, that an instruction expired before the computer could take it. Never throws. */
 export async function reportExpiredCommand(session: SessionRecord, commandId: string): Promise<void> {
   const { tenantId, sessionId } = session;
+  const key = ANSWERED_KEY(tenantId, sessionId, commandId), mine = randomUUID();
   try {
-    if (!await redis.set(ANSWERED_KEY(tenantId, sessionId, commandId), "1", "EX", TTL_SECONDS, "NX")) return;
+    // Sent again after a lost connection, NX finds its own first write: that is still this call's answer.
+    if (!await redis.set(key, mine, "EX", TTL_SECONDS, "NX") && await redis.get(key) !== mine) return;
   } catch (err) {
     logger.warn({ sessionId, tenantId, err }, "Relay command expiry could not be reported");
     return;

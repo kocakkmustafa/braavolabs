@@ -1,5 +1,6 @@
 /** The instruction queue on a disposable Redis: a script sent again, and a real loss of the subscriber's connection (SOH-04). */
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import type { Router } from "express";
 import { expect, it, vi } from "vitest";
 import { createRedisRegistryStore } from "../registry-store";
@@ -13,7 +14,7 @@ const url = process.env.REDIS_TEST_URL;
 it.skipIf(!url)("a script that is sent again adds nothing; a cut subscriber gets what was sent meanwhile, once and in order", async () => {
   vi.stubEnv("REDIS_URL", url);
   const { redis } = await import("../../../lib/redis");
-  const { publishControlCommand, readControlCommands } = await import("../bus");
+  const { getBufferedSessionEvents, publishControlCommand, readControlCommands, reportExpiredCommand } = await import("../bus");
   const { relayRouter, relayState } = await import("../router");
   const store = createRedisRegistryStore(redis);
   const tenantId = randomUUID(), userId = randomUUID();
@@ -25,7 +26,7 @@ it.skipIf(!url)("a script that is sent again adds nothing; a cut subscriber gets
     await store.save(result.record, "create");
     return result.record;
   };
-  const run = vi.spyOn(redis, "eval");
+  const run = vi.spyOn(redis, "eval"), subscribers = vi.spyOn(redis, "duplicate");
   let close = () => {};
   try {
     // ioredis repeats a script whose answer was lost with the connection.
@@ -37,6 +38,19 @@ it.skipIf(!url)("a script that is sent again adds nothing; a cut subscriber gets
     expect(await again()).toBe(2); // the Stop ended the session; its repeated script still says "delivered"
     expect((await readControlCommands(one.sessionId, tenantId)).map(c => [c.seq, c.type])).toEqual([[1, "steer"], [2, "kill"]]);
 
+    // The phone tries again after the API died before it settled the claim: still one entry. Other words are another one.
+    const three = await session();
+    const steer = { type: "steer", message: "go", commandId: randomUUID() } as const;
+    for (const message of ["go", "go", "other"]) expect(await publishControlCommand(three, { ...steer, message })).toBe(true);
+    expect((await readControlCommands(three.sessionId, tenantId)).map((c: any) => c.message)).toEqual(["go", "other"]);
+    // The first answer to SET NX is lost and the client sends it again: the expiry is still told, and only once.
+    const set = redis.set.bind(redis) as (...a: unknown[]) => Promise<unknown>;
+    const lost = vi.spyOn(redis, "set").mockImplementationOnce((async (...a: unknown[]) => { await set(...a); return set(...a); }) as never);
+    await reportExpiredCommand(three, steer.commandId);
+    lost.mockRestore();
+    await reportExpiredCommand(three, steer.commandId);
+    expect((await getBufferedSessionEvents(three.sessionId, tenantId)).map((e: any) => e.outcome)).toEqual(["refused_expired"]);
+
     const two = await session();
     const layer = (relayRouter as Router).stack.find(l => l.route?.path === "/sessions/:id/commands" && (l.route as any).methods.get)!;
     const chunks: string[] = [];
@@ -47,7 +61,11 @@ it.skipIf(!url)("a script that is sent again adds nothing; a cut subscriber gets
     await publishControlCommand(two, { type: "steer", message: "before" });
     await vi.waitFor(() => expect(got()).toEqual(["before"]));
     for (let round = 1; round <= 3; round++) {
-      expect(Number(await redis.call("CLIENT", "KILL", "TYPE", "pubsub"))).toBeGreaterThan(0);
+      const sub = subscribers.mock.results.at(-1)!.value as typeof redis; // only this stream's connection: the server is shared
+      await vi.waitFor(() => expect(sub.status).toBe("ready"));
+      const closed = once(sub, "close");
+      sub.stream.destroy();
+      await closed;
       await publishControlCommand(two, { type: "steer", message: `gap ${round}a` });
       await publishControlCommand(two, { type: "steer", message: `gap ${round}b` });
       await vi.waitFor(() => expect(got().at(-1)).toBe(`gap ${round}b`), { timeout: 10_000 });
@@ -56,8 +74,9 @@ it.skipIf(!url)("a script that is sent again adds nothing; a cut subscriber gets
   } finally {
     close();
     run.mockRestore();
+    subscribers.mockRestore();
     for (const s of made) {
-      await redis.del(`relay:sess:cmds:buf:${tenantId}:${s.sessionId}`);
+      await redis.del(`relay:sess:cmds:buf:${tenantId}:${s.sessionId}`, `relay:sess:events:buf:${tenantId}:${s.sessionId}`);
       await store.remove(tenantId, s.sessionId);
     }
     redis.disconnect();

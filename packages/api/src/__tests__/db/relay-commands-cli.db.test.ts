@@ -64,6 +64,7 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL || !cli || process.pla
     const { redis } = await import("../../lib/redis");
     const { prisma } = await import("../../lib/db");
 
+    const subscribers = vi.spyOn(redis, "duplicate");
     const app = express();
     app.use(express.json({ limit: "1mb" }));
     app.use("/api/v1/relay", relayRouter); // the mount of src/index.ts
@@ -131,8 +132,12 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL || !cli || process.pla
       expect((await send("cmd_00000004", { type: "steer", message: "for the old turn", turnId: launch })).status).toBe(202);
       await until(async () => expect((await outcomes()).at(-1)).toEqual(["cmd_00000004", "refused_stale_turn"]));
 
-      // Every subscriber loses its Redis connection. What is sent before it is back is not lost, not doubled, not reordered.
-      expect(Number(await redis.call("CLIENT", "KILL", "TYPE", "pubsub"))).toBeGreaterThan(0);
+      // The computer's stream loses its Redis connection. What is sent before it is back is not lost, not doubled, not reordered.
+      expect(subscribers).toHaveBeenCalledTimes(1);
+      const sub = subscribers.mock.results[0]!.value as typeof redis;
+      const closed = once(sub, "close");
+      sub.stream.destroy();
+      await closed;
       for (const n of [5, 6]) expect((await send(`cmd_0000000${n}`, { type: "steer", message: `sent in the gap ${n}` })).status).toBe(202);
       await until(async () => expect((await outcomes()).slice(3)).toEqual([["cmd_00000005", "written"], ["cmd_00000006", "written"]]));
       expect(carriedOut()).toEqual([
@@ -153,6 +158,7 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL || !cli || process.pla
       await dropTenants(db, tenants);
       await db.$disconnect();
       await prisma.$disconnect();
+      subscribers.mockRestore();
       redis.disconnect();
       rmSync(folder, { recursive: true, force: true });
       vi.unstubAllEnvs();

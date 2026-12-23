@@ -576,11 +576,18 @@ relayRouter.get("/sessions/:id/commands", async (req, res) => {
   // Pub/sub forgets what is published while this subscriber is not connected; the queue does not. Read it again
   // from the last sequence handed over, in order, before anything newer is written. If it cannot be read, end the
   // connection without `done`: the host comes back with its own cursor. Nothing is guessed.
+  // `stale`: the subscriber lost or regained its connection since the read began, so messages may be missing between
+  // the queue as read and `pending`. Everything in `pending` is in the queue too: drop it and read once more.
+  let stale = false;
   let rereading: Promise<void> | null = null;
   const reread = (): Promise<void> => rereading ??= (async () => {
     backlogFlushed = false;
     try {
-      for (const cmd of await readControlCommands(sessionId, tenantId, maxSeqWritten)) write(cmd);
+      do {
+        stale = false;
+        pending.length = 0;
+        for (const cmd of await readControlCommands(sessionId, tenantId, maxSeqWritten)) write(cmd);
+      } while (stale && !closed);
       backlogFlushed = true;
       for (const cmd of pending.splice(0)) write(cmd);
     } catch (err) {
@@ -606,16 +613,17 @@ relayRouter.get("/sessions/:id/commands", async (req, res) => {
     }
   });
   let dropped = false;
-  let droppedBeforeFirstRead = false;
-  sub.on("close", () => { dropped = true; });
+  sub.on("close", () => { dropped = stale = true; });
   sub.on("ready", () => {
     if (!dropped || closed) return;
     dropped = false;
+    stale = true;
     // Subscribed again first, then read: nothing can fall in between. An end may have been missed too.
     void Promise.all([sub.subscribe(endSignal), sub.subscribe(commands)])
       .then(async () => {
         if (closed) return;
-        if (!backlogFlushed) { droppedBeforeFirstRead = true; return; }
+        stale = true;
+        if (!backlogFlushed) return; // the read under way sees `stale` and reads once more
         if (await hasHostEnded(tenantId, sessionId)) {
           record.status = "ended";
           return finish();
@@ -679,10 +687,13 @@ relayRouter.get("/sessions/:id/commands", async (req, res) => {
       }
     }
     for (const cmd of backlog) write(cmd);
-    backlogFlushed = true;
-    for (const cmd of pending.splice(0)) write(cmd);
-    if (record.status === "ended") return finish();
-    if (droppedBeforeFirstRead) await reread();
+    if (stale) await reread();
+    else {
+      backlogFlushed = true;
+      for (const cmd of pending.splice(0)) write(cmd);
+    }
+    // It ended while the queue was being read: the Stop may be missing in what was read. check() looks for it.
+    if (record.status === "ended") await check();
   } catch (err) {
     logger.warn({ sessionId, tenantId, err }, "relay command stream subscribe failed");
     cleanup();

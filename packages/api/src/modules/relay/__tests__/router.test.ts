@@ -44,6 +44,7 @@ vi.mock("../../../lib/redis", async () => {
     publishFailure?: "abort" | "error";
     pauseExec?: Promise<void>;
     failRead?: boolean;
+    duringRead?: () => Promise<void>;
     connections: Set<Map<string, Set<() => void>>>;
   }
 
@@ -100,7 +101,11 @@ vi.mock("../../../lib/redis", async () => {
       lrange: async (key: string) => {
         if (shared.failRead) throw new Error("simulated queue read failure");
         expireIfNeeded(shared, key);
-        return shared.lists.get(key) ?? [];
+        const answer = shared.lists.get(key) ?? [];
+        const during = shared.duringRead;
+        shared.duringRead = undefined;
+        await during?.();
+        return answer;
       },
       eval: async (_script: string, keys: number, key: string, ...args: (string | number)[]) => {
         expireIfNeeded(shared, key);
@@ -198,6 +203,8 @@ vi.mock("../../../lib/redis", async () => {
         shared.channels.delete(channel);
         return () => { if (heard) shared.channels.set(channel, heard); };
       },
+      /** Runs once, after the next queue read was answered and before the reader has the answer. */
+      duringNextRead: (run: () => Promise<void>) => { shared.duringRead = run; },
       setReadFailure: (v: boolean) => { shared.failRead = v; },
       setForceExecError: (v: boolean) => { shared.forceExecError = v; },
       setClock: (seconds: number) => { shared.now = seconds; },
@@ -1297,6 +1304,33 @@ describe("relay commands v2 (RELAY_COMMAND_RECEIPTS)", () => {
       await s.send({ type: "kill" });
       __relayTestControls.restoreConnections();
       await settle();
+      expect(h.words()).toEqual(["kill"]);
+      expect(h.res.chunks.join("")).toContain("event: done");
+    });
+
+    it.each(["first read", "read after a reconnect"])("loses nothing when the connection drops and returns during the %s", async when => {
+      const s = await session("q-during-" + when);
+      const h = when === "first read" ? undefined : await host(s);
+      await s.send(steer("one"));
+      __relayTestControls.duringNextRead(async () => {
+        __relayTestControls.dropConnections();
+        await s.send(steer("two"));
+        __relayTestControls.restoreConnections();
+        await s.send(steer("three"));
+      });
+      if (h) { __relayTestControls.dropConnections(); __relayTestControls.restoreConnections(); }
+      const { words } = h ?? await host(s);
+      await settle();
+      expect(words()).toEqual(["one", "two", "three"]);
+    });
+
+    it.each([true, false])("a Stop sent during the first read is handed over although its message was missed (dropped: %s)", async dropped => {
+      const s = await session("q-stop-first-" + dropped);
+      __relayTestControls.duringNextRead(async () => {
+        if (dropped) __relayTestControls.dropConnections(); else __relayTestControls.loseNextNotification();
+        await s.send({ type: "kill" });
+      });
+      const h = await host(s);
       expect(h.words()).toEqual(["kill"]);
       expect(h.res.chunks.join("")).toContain("event: done");
     });

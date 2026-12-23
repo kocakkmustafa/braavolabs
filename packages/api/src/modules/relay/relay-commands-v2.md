@@ -1,6 +1,6 @@
 # Relay commands v2 (MOB-07)
 
-A phone command says which computer turn it was meant for and can be told what happened to it. Everything is additive and OFF by default; with a side switched off, that side behaves as before.
+A phone command says which computer turn it was meant for and can be told what happened to it. Everything is additive and OFF by default; with a side switched off, that side behaves as before. The queue rules below hold with the switch off too, except for the expiry.
 
 Switches (only the exact value turns on): platform `RELAY_COMMAND_RECEIPTS=true`, CLI env `BRAAVO_RELAY_RECEIPTS=1`, mobile build flag `EXPO_PUBLIC_RELAY_RECEIPTS=1`.
 
@@ -26,11 +26,11 @@ Switches (only the exact value turns on): platform `RELAY_COMMAND_RECEIPTS=true`
 
 ## Queue (SOH-04)
 
-The relay keeps the last 250 commands of a session for one hour after the newest one. The computer's command stream (`GET /relay/sessions/:id/commands`) hands them over in the order of their sequence numbers, each one once per connection; a computer that comes back names its last sequence (`Last-Event-ID`).
+The relay keeps the last 250 commands of a session for one hour after the newest one. The computer's command stream (`GET /relay/sessions/:id/commands`) hands them over in the order of their sequence numbers, each one once per connection; a computer that comes back names its last sequence (`Last-Event-ID`). When a computer connects and finds the Stop that ended the session, it gets only that Stop; instructions before it are not handed over and nothing is reported about them.
 
 - Redis connection lost and back: the stream subscribes again, then reads the queue from the last sequence it handed over. The same happens when a sequence is missing between two commands, and at the 25-second check when the stored sequence is ahead. If the queue cannot be read, the stream ends without `done` and the computer connects again.
-- A publish that Redis did not answer before the connection was lost is sent again by the client; the script then repeats its first answer and queues nothing twice.
-- Switch on, `steer` with `commandId`: after 10 minutes in the queue it is not handed over any more. The phone gets one receipt `refused_expired` from the relay, unless the computer already answered that command. The age is checked when a computer takes the queue; while none connects, nothing is reported. A Stop never expires.
+- A publish that Redis did not answer before the connection was lost is sent again by the client; the script then repeats its first answer and queues nothing twice. The same holds for a `steer` that the phone sends again with the same `commandId` and content; a Stop is always published again.
+- Switch on, `steer` with `commandId`: after 10 minutes in the queue it is not handed over any more. The phone gets at most one receipt `refused_expired` from the relay, unless the computer already answered that command. The age is checked when a computer takes the queue; while none connects, nothing is reported. A Stop never expires.
 
 ## Events (computer to phone)
 
