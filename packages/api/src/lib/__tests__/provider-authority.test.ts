@@ -14,7 +14,7 @@ const period = new Date(Date.UTC(2026, 11, 1));
 const startedAt = new Date("2026-12-20T10:00:00Z");
 
 function fakeTx(over: { step?: unknown; credential?: unknown; runCost?: number; stepCost?: number; posted?: bigint;
-    tools?: unknown[]; pipelineConfig?: unknown } = {}) {
+    tools?: unknown[]; pipelineConfig?: unknown; sessionOpen?: bigint } = {}) {
   const calls: string[] = [];
   const tx = {
     runStep: {
@@ -31,6 +31,9 @@ function fakeTx(over: { step?: unknown; credential?: unknown; runCost?: number; 
     run: { aggregate: vi.fn(async () => ({ _sum: { costUsd: over.runCost ?? null } })), findMany: vi.fn(async () => [{ id: "r1" }]) },
     // MAL-01 b: no client usage reports in these cases (covered by usage-reports.db.test.ts).
     usageReport: { aggregate: vi.fn(async () => ({ _sum: { costMicros: null } })), count: vi.fn(async () => 0) },
+    // KOD-10: reservations of client sessions (storage: session-holds.db.test.ts).
+    spendSessionHold: { aggregate: vi.fn(async (q: { where: { state: string } }) =>
+      ({ _sum: { maximum: q.where.state === "open" ? over.sessionOpen ?? null : null, actual: null } })) },
   };
   return { tx: tx as unknown as Prisma.TransactionClient, calls, raw: tx };
 }
@@ -82,6 +85,12 @@ describe("tenant-key ProviderAuthority", () => {
     expect(a!.outside!.tenant.spent).toBe(400_000n);
     expect(a!.outside!.agent.spent).toBe(100_000n);
     expect(a!.outside!.project.limit).toBe(25_000_000n);
+  });
+
+  it("counts what client sessions have reserved against the tenant and the company, not the project or run", async () => {
+    const a = await tenantKeyProviderAuthority().approved(fakeTx({ sessionOpen: 7_000n }).tx, attempt(), period);
+    const spent = Object.fromEntries(Object.entries(a!.outside!).map(([scope, v]) => [scope, v.spent]));
+    expect(spent).toMatchObject({ tenant: 7_000n, company: 7_000n, project: 0n, agent: 0n, run: 0n });
   });
 
   it("sends once through the turn's dialer, then settles from reported usage", async () => {
