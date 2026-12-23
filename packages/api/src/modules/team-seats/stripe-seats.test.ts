@@ -3,9 +3,9 @@ import { describe, expect, it, vi } from "vitest";
 const env = vi.hoisted(() => ({ STRIPE_PRO_PRICE_ID: "month", STRIPE_PRO_YEARLY_PRICE_ID: "year" }));
 vi.mock("../../config/env", () => ({ env }));
 vi.mock("./store", () => ({}));
-import { isSeatChange } from "./stripe-seats";
+import { isSeatChange, paysOnlyPast, stripePeriodStart } from "./stripe-seats";
 
-const line = (priceId: string | null, quantity: number | null, amount: number, proration = true) => ({ priceId, quantity, amount, proration });
+const line = (priceId: string | null, quantity: number | null, amount: number, proration = true) => ({ priceId, quantity, amount, proration, periodEnd: null });
 const change = (...lines: ReturnType<typeof line>[]) => isSeatChange({ reason: "subscription_update", lines });
 
 describe("EK4-04: is an invoice only a change of the number of seats?", () => {
@@ -30,5 +30,21 @@ describe("EK4-04: is an invoice only a change of the number of seats?", () => {
     expect(isSeatChange({ reason: "subscription_cycle", lines })).toBe(false);
     env.STRIPE_PRO_PRICE_ID = "";
     expect(isSeatChange({ reason: "subscription_update", lines: lines.map(l => ({ ...l, priceId: "" })) })).toBe(false);
+  });
+});
+
+describe("EK4-04: which period an invoice paid for, and when the running one began", () => {
+  const until = (...ends: (number | null)[]) => paysOnlyPast({ lines: ends.map(periodEnd => ({ ...line("month", 2, 500, false), periodEnd })) }, 1000);
+  it("only time that was over when the money went back", () => {
+    expect([until(999), until(1000), until(500, 999)]).toEqual([true, true, true]);
+    // Still running, unknown, or nothing to read: the refund ends the plan.
+    expect([until(1001), until(500, 1001), until(null), until(500, null), until(0), until(NaN), until()]).toEqual(Array(7).fill(false));
+  });
+  it("reads the start from the subscription or its Team item, and says when it cannot", () => {
+    const team = (current_period_start?: unknown) => ({ id: "sub", items: { data: [{ id: "x", current_period_start: 7 }, { id: "i", price: { id: "year" }, current_period_start }] } });
+    expect(stripePeriodStart({ ...team(20), current_period_start: 10 })).toEqual(new Date(10_000));
+    expect(stripePeriodStart(team(20))).toEqual(new Date(20_000));
+    for (const odd of [undefined, null, "20", NaN, 0, -1, 1.5]) expect(stripePeriodStart(team(odd))).toBeNull();
+    expect(stripePeriodStart({ id: "sub" })).toBeNull();
   });
 });

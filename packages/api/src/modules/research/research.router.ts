@@ -19,6 +19,7 @@ import { z } from "zod";
 import { authMiddleware } from "../../middleware/auth";
 import { rateLimit } from "../../middleware/rateLimit";
 import { prisma } from "../../lib/db";
+import { assertSeat } from "../team-seats/gate";
 import { AppError } from "../../middleware/error";
 import { startCompare, startResearch } from "./research.service";
 import { RESEARCH_LIMITS } from "./research-limits";
@@ -53,6 +54,7 @@ const startSchema = z.object({
 
 researchRouter.post("/", startLimiter, async (req, res, next) => {
   try {
+    await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS): this asks a model
     const body = startSchema.parse(req.body);
     const company = await prisma.company.findFirst({
       where: { id: body.companyId, ...memberCompany(req.auth!) },
@@ -116,6 +118,7 @@ researchRouter.get("/compare/options", async (req, res, next) => {
 
 researchRouter.post(["/compare", "/compare/selected"], compareLimiter, async (req, res, next) => {
   try {
+    await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS): this asks a model
     const body = compareSchema.parse(req.body);
     if (req.path === "/compare/selected" && body.selections === undefined) throw new AppError(400, "Explicit model selections required");
     const company = await prisma.company.findFirst({
@@ -170,6 +173,7 @@ async function conversationCalls(auth: { tenantId: string; userId: string }, con
 
 researchRouter.post("/cascade", cascadeLimiter, async (req, res, next) => {
   try {
+    await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS): this asks a model
     const body: z.infer<typeof cascadeSchema> & { conversationId?: string } =
       (conversationUsageEnabled() ? cascadeSchema.extend(conversationField) : cascadeSchema).parse(req.body);
     const calls = await conversationCalls(req.auth!, body.conversationId);
@@ -204,6 +208,7 @@ const selectedCascadeSchema = cascadeSchema.extend({
 
 researchRouter.post("/cascade/selected", cascadeLimiter, async (req, res, next) => {
   try {
+    await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS): this asks a model
     const body: z.infer<typeof selectedCascadeSchema> & { conversationId?: string } =
       (conversationUsageEnabled() ? selectedCascadeSchema.extend(conversationField) : selectedCascadeSchema).parse(req.body);
     const calls = await conversationCalls(req.auth!, body.conversationId);

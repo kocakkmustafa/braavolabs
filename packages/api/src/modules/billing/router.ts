@@ -36,8 +36,8 @@ import {
 import type { StripeConfig } from "@ai-company-os/integrations";
 import { runWithTenant } from "../../lib/tenant-context";
 import { teamSeatsEnabled } from "../team-seats/settings";
-import { openMemberCount, readSeats, teamPeriodPaidBack } from "../team-seats/store";
-import { isSeatChange, recordStripeSeats } from "../team-seats/stripe-seats";
+import { openMemberCount, readSeats, renewalsSince, TAKEN_BACK, teamPeriodPaidBack } from "../team-seats/store";
+import { isSeatChange, paysOnlyPast, stripePeriodStart, recordStripeSeats } from "../team-seats/stripe-seats";
 import { seatsRouter } from "../team-seats/router";
 
 // A crashed handler must become retryable. A claim only excludes overlapping
@@ -119,6 +119,18 @@ function getStripeConfig(): StripeConfig {
 }
 
 export const billingRouter = Router();
+
+/**
+ * EK4-04: ends this stored Team renewal, because the money of its period went back. Dated right after it, so a later
+ * period still wins. Safe to repeat.
+ */
+function takeBackRenewal(tenantId: string, streamId: string, renewal: { sourceEventId: string; sourceTimestamp: Date }) {
+  return recordEntitlementEvent({
+    tenantId, source: "stripe", streamId, sourceEventId: `${renewal.sourceEventId}${TAKEN_BACK}`,
+    sourceTimestamp: new Date(renewal.sourceTimestamp.getTime() + 1),
+    type: "refund", planTier: null, expiresAt: null, autoRenew: false,
+  });
+}
 
 // ─── Authenticated endpoints ─────────────────────────────
 
@@ -510,9 +522,17 @@ stripeWebhookRouter.post(
             // longer overwrite a chronologically newer state.
             const update = mapStripeSubscriptionUpdated(event, subscription, plan);
             // EK4-04: any later change of the subscription would give Team back for the period whose money went back.
-            const paidBack = teamSeatsEnabled() && plan === "TEAM" && update.type === "renewal" &&
-              await runWithTenant(tenant.id, () => teamPeriodPaidBack(tenant.id, update.streamId, new Date(subscription.current_period_start * 1000)));
-            if (!paidBack) await recordEntitlementEvent({ tenantId: tenant.id, ...update });
+            const paidBack = async () => teamSeatsEnabled() && plan === "TEAM" && update.type === "renewal" &&
+              await runWithTenant(tenant.id, () => teamPeriodPaidBack(tenant.id, update.streamId, stripePeriodStart(subscription)));
+            const before = await paidBack();
+            if (!before) await recordEntitlementEvent({ tenantId: tenant.id, ...update });
+            // The refund may arrive while this event is written, or between two deliveries of it. Each side writes first
+            // and looks for the other one afterwards, so at least one of them sees both.
+            if (before || await paidBack()) {
+              const stored = (await runWithTenant(tenant.id, () => renewalsSince(tenant.id, update.streamId, update.sourceTimestamp)))
+                .find(r => r.sourceEventId === event.id);
+              if (stored) await takeBackRenewal(tenant.id, update.streamId, stored);
+            }
             // EK4-04: the signed event also says how many seats were bought. A failure answers 500 and Stripe repeats
             // the event; both writes are idempotent.
             if (teamSeatsEnabled() && plan === "TEAM") {
@@ -697,15 +717,31 @@ stripeWebhookRouter.post(
               const invoice = fullyRefunded && teamSeatsEnabled() && typeof charge.invoice === "string"
                 ? await getInvoiceChange(config, charge.invoice) : null;
               const onlyAChange = invoice !== null && isSeatChange(invoice);
+              // Money for an earlier period does not end the one that is running: that one was paid with its own invoice.
+              const onlyPast = invoice !== null && paysOnlyPast(invoice, event.created);
               // The invoice names its subscription; the workspace's own field may already hold another one, or none.
               const subscriptionId = invoice?.subscriptionId ?? tenant.stripeSubscriptionId;
               let downgraded = false;
-              if (fullyRefunded && !onlyAChange && subscriptionId) {
+              if (fullyRefunded && !onlyAChange && !onlyPast && subscriptionId) {
                 const resultingPlan = await recordEntitlementEvent({
                   tenantId: tenant.id,
                   ...mapStripeChargeRefunded(event, subscriptionId),
                 });
                 downgraded = resultingPlan === "MANUAL_REVIEW";
+                // EK4-04: a change made after the refund can arrive before it, and would win by its later time.
+                const refundedAt = new Date(event.created * 1000);
+                // Read before Stripe is asked: a renewal stored later has seen this refund and decides for itself.
+                const [newest] = teamSeatsEnabled()
+                  ? await runWithTenant(tenant.id, () => renewalsSince(tenant.id, subscriptionId, refundedAt)) : [];
+                if (newest) {
+                  const current = await getSubscription(config, subscriptionId);
+                  // Answers 500, and Stripe repeats the event.
+                  if (!current) throw new Error("Refunded subscription is unreadable");
+                  const start = stripePeriodStart(current);
+                  if (start === null || start < refundedAt) {
+                    downgraded = await takeBackRenewal(tenant.id, subscriptionId, newest) === "MANUAL_REVIEW";
+                  }
+                }
               }
               await prisma.activityLog.create({
                 data: {
@@ -719,6 +755,7 @@ stripeWebhookRouter.post(
                     amountRefunded: charge.amount_refunded,
                     fullyRefunded,
                     ...(onlyAChange ? { seatChangeOnly: true } : {}),
+                    ...(onlyPast ? { pastPeriodOnly: true } : {}),
                     downgradedToFree: downgraded,
                     stripeEventId: event.id,
                   },

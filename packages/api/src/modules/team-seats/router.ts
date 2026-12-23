@@ -14,6 +14,7 @@ import { env } from "../../config/env";
 import { prisma } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import { roleCan } from "../../lib/rbac";
+import { authMiddleware } from "../../middleware/auth";
 import { AppError } from "../../middleware/error";
 import { rateLimit } from "../../middleware/rateLimit";
 import { requirePermission } from "../../middleware/require-permission";
@@ -26,6 +27,9 @@ import { changeSeats, readSeats, type ChangeResult, type SeatState } from "./sto
 import { recordStripeSeats, stripeSeatItem } from "./stripe-seats";
 
 export const seatsRouter = Router();
+
+// The billing router asks for the login already. Asked here too, so that this router is safe wherever it is mounted.
+seatsRouter.use(authMiddleware);
 
 seatsRouter.use((_req, _res, next) => next(teamSeatsEnabled() ? undefined : new AppError(404, "Not found")));
 

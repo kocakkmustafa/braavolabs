@@ -71,7 +71,13 @@ Off: the routes answer 404 and nothing below runs. On:
   not name: no ledger row, or money returned while the Stripe subscription still runs (end the
   subscription first). Two checkouts opened at the same time are not prevented.
 - A full refund ends the plan of the subscription its invoice names, and later changes of that
-  subscription give Team back only for a period that began after the refund. To move a refunded customer to another
+  subscription give Team back only for a period that began after the refund; an event that does not say when its
+  period began gives nothing back. A refund of an invoice whose lines all paid for time that was already over leaves the
+  running period alone: that one has its own invoice. While that
+  invoice is unpaid, Stripe's own events (failed payment, end) decide. A change that arrives before the refund of its
+  period is ended when the refund arrives. The invoice's own end decides what "over" means: after a switch from month to
+  year within a month, a full refund of that month's invoice before its end ends the plan too. Newer Stripe event versions do not name the invoice of a refund; then every
+  full refund ends the plan. To move a refunded customer to another
   Team price in the same period, end the subscription and sell a new one. The exception is
   a refund of an invoice that only changed the number of seats on one Team price: the plan
   stays, and those seats count until the number is lowered, because Stripe bills them at the
@@ -79,8 +85,11 @@ Off: the routes answer 404 and nothing below runs. On:
 - More Stripe seats are invoiced at once and count when paid; fewer are credited on the next
   invoice. While a payment fails no seat can be added.
 - `gate.ts` refuses starting work without a working seat: runs, reruns, retries, resumed and
-  continued runs, jobs, the pipeline builder, and setting up work that starts by itself.
-  Reading, stopping, pausing and deciding approvals stay open.
+  continued runs, jobs, the pipeline builder, and setting up work that starts by itself. So does every request that asks a
+  model or a paid service on its own: research, comparison and chat (`/research`, `/cascade`), media generation, an
+  outgoing call, the explanation of a failed run, and drafting or editing an agent in words.
+  Planning a job (`/jobs/plan`) too. Reading, stopping, pausing and deciding approvals stay open, and so do words sent to
+  a run that already works, searching and storing memory (one embedding each), and the short test of a model key.
 - `/billing/seats` is the API of the panel on the billing page.
 
 Prices, products and the sale itself are settings outside this code.

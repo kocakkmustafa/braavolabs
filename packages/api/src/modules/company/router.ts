@@ -819,6 +819,7 @@ async function findOwnCompany(req: { auth?: { tenantId: string } }, companyId: s
 // düzenler ve POST …/agents/compose/confirm ile oluşturur (draftId/migration yok).
 companyRouter.post("/:id/agents/compose/draft", agentComposeLimiter, async (req, res, next) => {
   try {
+    await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS): this asks a model
     const companyId = req.params.id as string;
     await findOwnCompany(req, companyId);
     const { description } = agentComposeSchema.parse(req.body);
@@ -931,6 +932,7 @@ const nlEditApplySchema = approval.extend({
 // POST /api/v1/companies/:companyId/agents/:agentId/nl-edit — Preview NL edit
 companyRouter.post("/:companyId/agents/:agentId/nl-edit", async (req, res, next) => {
   try {
+    await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS): this asks a model
     const company = await prisma.company.findFirst({
       where: { id: req.params.companyId, tenantId: req.auth!.tenantId },
     });

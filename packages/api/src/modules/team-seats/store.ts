@@ -247,13 +247,27 @@ export async function recordCapacity(input: {
   });
 }
 
-/** Did money of this Stripe subscription go back after this period began? Then only the next period can give Team again. */
-export async function teamPeriodPaidBack(tenantId: string, streamId: string, periodStart: Date): Promise<boolean> {
+/**
+ * Did money of this Stripe subscription go back after this period began? Then only the next period can give Team again.
+ * `periodStart` null: the event did not say when the period began, so after a refund nothing proves that it is a new one.
+ */
+export async function teamPeriodPaidBack(tenantId: string, streamId: string, periodStart: Date | null): Promise<boolean> {
   const refund = await tenantTx(tx => tx.entitlementEvent.findFirst({
-    where: { tenantId, source: "stripe", streamId, type: "refund" }, orderBy: { sourceTimestamp: "desc" }, select: { sourceTimestamp: true },
+    where: { tenantId, source: "stripe", streamId, type: "refund", NOT: { sourceEventId: { endsWith: TAKEN_BACK } } },
+    orderBy: { sourceTimestamp: "desc" }, select: { sourceTimestamp: true },
   }));
-  return refund !== null && periodStart < refund.sourceTimestamp;
+  return refund !== null && !(periodStart !== null && periodStart >= refund.sourceTimestamp);
 }
+
+/** Our own refund row that ends a renewal stored before its refund arrived. Its time is the renewal's, not the refund's. */
+export const TAKEN_BACK = ":taken-back";
+
+/** Team renewals of this subscription that Stripe dated in the second of the refund or later, the newest first. */
+export const renewalsSince = (tenantId: string, streamId: string, refundedAt: Date) =>
+  tenantTx(tx => tx.entitlementEvent.findMany({
+    where: { tenantId, source: "stripe", streamId, type: "renewal", planTier: "TEAM", sourceTimestamp: { gte: refundedAt } },
+    orderBy: { sourceTimestamp: "desc" }, select: { sourceEventId: true, sourceTimestamp: true },
+  }));
 
 /** Seats a new Team checkout asks for: open accounts only, at least one. */
 export async function openMemberCount(tenantId: string): Promise<number> {

@@ -20,6 +20,7 @@ import { z } from "zod";
 import { authMiddleware } from "../../middleware/auth";
 import { AppError } from "../../middleware/error";
 import { prisma } from "../../lib/db";
+import { assertSeat } from "../team-seats/gate";
 import { logger } from "../../lib/logger";
 import { encryptForTenant, decryptForTenant } from "../../lib/encryption";
 import { IMAGE_PRICES, TTS_PRICES, PRICING_CAPTURED_AT, estimateImage, estimateTts, type TtsProvider } from "../../lib/mediaPricing";
@@ -175,6 +176,7 @@ mediaRouter.post("/preview", async (req, res, next) => {
 // EK1-06: model access only for a verified calling installation (caller-identity.md).
 mediaRouter.post("/generate", requireVerifiedCaller(mediaGenerateOperation), async (req, res, next) => {
   try {
+    await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS): this asks a model
     if ((req.body as { kind?: unknown } | null | undefined)?.kind === "video") {
       throw new AppError(400, VIDEO_NOT_AVAILABLE_MESSAGE);
     }

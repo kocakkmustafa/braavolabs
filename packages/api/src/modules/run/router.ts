@@ -268,6 +268,7 @@ runRouter.get("/:id", async (req, res, next) => {
 // interpretation of the error string, not a guarantee.
 runRouter.post("/:id/explain", explainLimiter, async (req, res, next) => {
   try {
+    await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS): this asks a model
     const runIdParam = req.params.id as string;
     // Tenant-scope via relation traversal (same lightweight pattern as the
     // /steer route). Kept include-free on purpose: a second rich-`include`

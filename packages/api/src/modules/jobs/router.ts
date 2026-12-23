@@ -119,6 +119,7 @@ jobsRouter.post("/plan", planLimiter, async (req, res, next) => {
       return;
     }
 
+    await assertSeat(tenantId, req.auth!.userId); // EK4-04: the plan may ask a model
     const cost = await resolveCostBasis(tenantId);
 
     const askLlm = async (): Promise<string> => {

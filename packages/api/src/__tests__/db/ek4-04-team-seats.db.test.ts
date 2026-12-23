@@ -20,7 +20,7 @@ const stripe = vi.hoisted(() => ({
   subscription: null as null | Record<string, any>,
   updates: [] as { itemId: string; quantity: number; more: boolean }[],
   checkout: [] as number[],
-  invoices: {} as Record<string, { reason: string; subscriptionId?: string; lines: { priceId: string; quantity: number; amount: number; proration: boolean }[] }>,
+  invoices: {} as Record<string, { reason: string; subscriptionId?: string; lines: { priceId: string; quantity: number; amount: number; proration: boolean; periodEnd: number }[] }>,
 }));
 vi.mock("@ai-company-os/integrations", async (original) => ({
   ...await original<typeof import("@ai-company-os/integrations")>(),
@@ -121,6 +121,9 @@ describe.skipIf(!hasTestDb || !redisUrl)("EK4-04 Team seats, whole path (Postgre
     const { onboardingRouter } = await import("../../modules/onboarding/router");
     const { webhookTemplateRouter } = await import("../../modules/webhook/router");
     const { runRouter } = await import("../../modules/run/router");
+    const { researchRouter } = await import("../../modules/research/research.router");
+    const { mediaRouter } = await import("../../modules/media/media.router");
+    const { voiceRouter } = await import("../../modules/voice/voice.router");
     const { userRouter } = await import("../../modules/user/user.router");
     const { errorHandler } = await import("../../middleware/error");
     const app = express();
@@ -130,6 +133,10 @@ describe.skipIf(!hasTestDb || !redisUrl)("EK4-04 Team seats, whole path (Postgre
     app.use("/billing", billingRouter);
     app.use("/pipelines", pipelineRouter);
     app.use("/runs", runRouter);
+    app.use("/research", researchRouter);
+    app.use("/media", mediaRouter);
+    app.use("/voice", voiceRouter);
+    app.use("/jobs", (await import("../../modules/jobs/router")).jobsRouter);
     app.use("/companies", companyRouter);
     app.use("/onboarding", onboardingRouter);
     app.use("/hooks", webhookTemplateRouter);
@@ -403,7 +410,7 @@ describe.skipIf(!hasTestDb || !redisUrl)("EK4-04 Team seats, whole path (Postgre
     const { seed, owner } = await team();
     await link(seed);
     await stripeSays(seed, 4, 100);
-    const line = (priceId: string, quantity: number, amount: number, proration = true) => ({ priceId, quantity, amount, proration });
+    const line = (priceId: string, quantity: number, amount: number, proration = true) => ({ priceId, quantity, amount, proration, periodEnd });
     stripe.invoices = {
       in_seats: { reason: "subscription_update", lines: [line(price, 2, -500), line(price, 4, 1000)] },
       in_plan: { reason: "subscription_cycle", lines: [line(price, 4, 2000, false)] },
@@ -417,17 +424,54 @@ describe.skipIf(!hasTestDb || !redisUrl)("EK4-04 Team seats, whole path (Postgre
     stripe.invoices.in_other = { ...stripe.invoices.in_plan!, subscriptionId: "sub_other" };
     await refund("in_other");
     expect((await seats(owner)).state).toBe("team-active");
+    // The month before went back while this one is paid: its own invoice pays for this one. One unread line, and the plan ends.
+    const past = { ...line(price, 4, 2000, false), periodEnd: periodEnd - 30 * 86_400 };
+    stripe.invoices.in_past = { reason: "subscription_cycle", lines: [past] };
+    await refund("in_past");
+    expect(await seats(owner)).toMatchObject({ state: "team-active", capacity: 4, unrecordedPlan: false });
+    await stripeSays(seed, 4, 50);
+    expect((await seats(owner)).state).toBe("team-active");
     await refund(paidBack);
     expect((await seats(owner)).state).toBe("not-team");
     // The subscription still runs at Stripe: a change of it gives nothing back, and nothing is sold beside it.
     await stripeSays(seed, 4, 5);
     expect(await seats(owner)).toMatchObject({ state: "not-team", unrecordedPlan: true });
     expect((await call(owner, "POST", "/billing/checkout", { plan: "TEAM" })).status).toBe(409);
+    // An event that does not say when its period began proves no new one.
+    for (const start of [undefined, null, "soon"]) {
+      await stripeEvent("customer.subscription.updated", 4, { ...stripe.subscription!, current_period_start: start });
+      expect((await seats(owner)).state).toBe("not-team");
+    }
     // A period that begins after the refund is paid anew, also when it ends earlier (from a year to a month).
     stripe.subscription!.current_period_start = Math.floor(Date.now() / 1000);
     stripe.subscription!.current_period_end -= 5 * 86_400;
     await stripeEvent("customer.subscription.updated", 1, stripe.subscription!);
     expect(await seats(owner)).toMatchObject({ state: "team-active", unrecordedPlan: false, teamPurchases: 1 });
+  });
+
+  it("a change that arrives before the refund of its period does not keep Team, one of a new period does", async () => {
+    stripe.invoices = { in_plan: { reason: "subscription_cycle", lines: [{ priceId: price, quantity: 4, amount: 2000, proration: false, periodEnd }] } };
+    const refund = (seed: Seed) => stripeEvent("charge.refunded", 100, { id: `ch_${randomUUID()}`, customer: `cus_${seed.tenantId}`, amount: 2000, amount_refunded: 2000, invoice: "in_plan" });
+    const newPeriod = async (secondsAgo: number) => {
+      stripe.subscription!.current_period_start = Math.floor(Date.now() / 1000) - secondsAgo;
+      await stripeEvent("customer.subscription.updated", secondsAgo, stripe.subscription!);
+    };
+    const late = await team();
+    await link(late.seed);
+    for (const secondsAgo of [500, 90, 60]) await stripeSays(late.seed, 4, secondsAgo);
+    expect((await seats(late.owner)).state).toBe("team-active");
+    await refund(late.seed);
+    expect((await seats(late.owner)).state).toBe("not-team");
+    // The next period is paid anew.
+    await newPeriod(50);
+    expect((await seats(late.owner)).state).toBe("team-active");
+
+    const anew = await team();
+    await link(anew.seed);
+    await stripeSays(anew.seed, 4, 500);
+    await newPeriod(60);
+    await refund(anew.seed);
+    expect((await seats(anew.owner)).state).toBe("team-active");
   });
 
   it("a seat given by another team's purchase buys no plan, also when it was accepted before", async () => {
@@ -468,6 +512,18 @@ describe.skipIf(!hasTestDb || !redisUrl)("EK4-04 Team seats, whole path (Postgre
       ["POST", "/companies/build/none/confirm", {}],
       ["POST", "/onboarding/hero-company", { companyName: "Bakery" }],
       ["PATCH", `/pipelines/${seed.pipelineId}`, { trigger: "SCHEDULED", schedule: "0 9 * * *" }],
+      // Requests that ask a model or a paid service on their own.
+      ["POST", "/research", { companyId: seed.companyId, query: "What do bakeries post?" }],
+      ["POST", "/research/compare", { companyId: seed.companyId, query: "What do bakeries post?" }],
+      ["POST", "/research/compare/selected", {}],
+      ["POST", "/research/cascade", { prompt: "Hello" }],
+      ["POST", "/research/cascade/selected", {}],
+      ["POST", "/jobs/plan", { message: "Write a short post about our bread" }],
+      ["POST", "/media/generate", { kind: "image" }],
+      ["POST", "/voice/agents/none/dial", {}],
+      ["POST", `/runs/${failed.id}/explain`, {}],
+      ["POST", `/companies/${seed.companyId}/agents/compose/draft`, { description: "Writes posts" }],
+      ["POST", `/companies/${seed.companyId}/agents/none/nl-edit`, { instruction: "Be brief" }],
     ];
     for (const [method, path, body] of doors) {
       const got = await call(c, method, path, body);
