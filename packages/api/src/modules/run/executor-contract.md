@@ -39,7 +39,7 @@ computer, claim by attempt, report by sequence, settle by effect). `fetch`
 
 | op | Signed fields after tenant, user |
 |---|---|
-| `enroll` | computerId, keyId, publicKey, issuedAtMs |
+| `enroll` | computerId, keyId, publicKey, issuedAtMs, then `app` only when the body has it |
 | `claim` | computerId, keyId, connectionId, runId, stepId, attempt (ISO 8601 ms), sessionId, revision, issuedAtMs |
 | `report` | computerId, keyId, connectionId, assignmentId, sequence, event (`running` or `end`), issuedAtMs |
 | `settle` | computerId, keyId, connectionId, assignmentId, effectId, effectHash, outcome, resultHash, issuedAtMs |
@@ -59,7 +59,7 @@ per minute per user, shared by all of that user's computers.
 
 | Method and path | Body / query | Answer |
 |---|---|---|
-| `POST /enroll` | `{computerId, keyId, publicKey, issuedAtMs, signature}` | `201 {computerId, keyId}` |
+| `POST /enroll` | `{computerId, keyId, publicKey, issuedAtMs, app?, signature}`; `app` (EK1-06): `desktop` or `cli`, stored as signed. A server without EK1-06 refuses the field: deploy it before a client that sends it | `201 {computerId, keyId}` |
 | `DELETE /computers/:computerId` | none | `200 {status:"revoked"}`, `503` + `Retry-After: 1` on `conflict` (call again), else 409 |
 | `GET /computers`, `PATCH /computers/:computerId` (`COMPUTER_TARGET`, KOD-02) | see `computer-target.md` | the owner's own computers and their names; 404 while the switch is off |
 | `GET /offers[?runId=]` | none | `200 {offers:[{runId, stepId, attempt, sessionId, revision, about:{task, step, effect:{app, op}\|null}}]}`: the owner's running steps configured for a computer and not yet claimed, every value from server state. `about` is for the owner to read before starting the step: it is not signed, and never carries the text or the point. `effect` is null for a step that is no supervised effect |
