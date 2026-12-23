@@ -9,11 +9,11 @@ import { useLocalizedFailure } from "../../lib/localized-error";
  * EK4-04: who has a Team seat. Shows nothing while the server has Team seats switched off (404) or the plan is not
  * Team. A member sees the own seat, a seat manager the list; every change names the revision that was on screen.
  */
-export default function TeamSeatsPanel({ token }: { token: string }) {
+export default function TeamSeatsPanel({ token, initial = null }: { token: string; initial?: TeamSeats | null }) {
   const t = useTranslations("app.billing.seats");
   const locale = useLocale();
   const describeFailure = useLocalizedFailure();
-  const [seats, setSeats] = useState<TeamSeats | null>(null);
+  const [seats, setSeats] = useState<TeamSeats | null>(initial);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<{ text: string; failed: boolean } | null>(null);
   const [wanted, setWanted] = useState("");

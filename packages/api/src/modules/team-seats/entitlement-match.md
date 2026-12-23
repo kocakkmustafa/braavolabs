@@ -5,8 +5,8 @@ ledger, its historical plan and its current seat holders, which seats work now, 
 are suspended, and may a manager add seats?
 
 It builds on what is merged: the Codex local seat roster (`local.ts`, #718) and the
-entitlement reducer (`billing/entitlement-reducer.ts`). It changes no store product,
-price, plan or subscription, writes no row, has no route and no flag.
+entitlement reducer (`billing/entitlement-reducer.ts`). The file itself
+writes no row; who calls it is described under "Callers".
 
 ## Rules
 
@@ -27,8 +27,9 @@ price, plan or subscription, writes no row, has no route and no flag.
 - Capacity is supplied by the caller (trusted roster or billing contract) and is never
   inferred from price or a client purchase claim. Seats over capacity are suspended,
   earliest assignment kept.
-- `monthlyUsdEstimate` multiplies active seats by the existing catalog figure; it is a
-  display estimate, not a charge.
+- Capacity not known yet (`null`): nobody is suspended and no seat can be added.
+- `monthlyUsdEstimate` multiplies active seats by `TEAM_SEAT_MONTHLY_USD`; without that
+  setting there is no estimate. It is a display figure, not a charge.
 
 ## Database read
 
@@ -40,10 +41,19 @@ restricted runtime role `aicos_app` (`__tests__/db/ek4-04-seat-match.db.test.ts`
 `team-legacy` also covers a tenant whose plan is literally `TEAM` without ledger history;
 `past.legacyPlanMapped` is true whenever the historical plan name was mapped (any tier).
 
-## Open
+## Callers (switch `TEAM_SEATS`, off by default)
 
-- No caller yet: membership refresh, persistent seat revisions, the seat-capacity
-  source (Stripe quantity or store product) and billing contracts must be agreed
-  before wiring (same gap as #718).
-- Store support, product IDs, sale and live evidence stay founder decisions (pricing HOLD).
-- Live evidence under the production `aicos_app` cutover waits for EKP-01 BRA-174.
+Off: the routes answer 404 and nothing below runs. On:
+
+- `store.ts` keeps revisions and counted capacities as append-only `activity_log` rows.
+  Before the first revision every open member holds a seat in the order of joining. A
+  change names the revision it was made on; an older one is refused.
+- Capacity comes from the provider: the quantity of the Stripe Team item (`stripe-seats.ts`)
+  or the seat count of the App Store group purchase (`apple-seats.ts`), counted at purchase,
+  at every provider notification and by "count again".
+- Membership: a member who leaves or closes the account gives the seat back in the same
+  transaction; the App Store is told after the commit and again later if it did not answer.
+- `gate.ts` refuses starting work without a working seat; reading stays open.
+- `/billing/seats` is the API of the panel on the billing page.
+
+Prices, products and the sale itself are settings outside this code.
