@@ -307,7 +307,8 @@ tenant-key reports whose cost is known, newest first, 100 per page, with
 replaces the cost that counts for a report of known cost (priced, settled or
 corrected before). `expectedCostMicros` is the amount the administrator saw: when
 another amount counts by now, the answer is 409 `conflict` with the current
-`costMicros`, so two administrators never overwrite each other. 201 `corrected`,
+`costMicros`, so an administrator never replaces an amount they did not see (it
+compares the amount, not the revision). 201 `corrected`,
 200 `duplicate`, 409 `cost-unknown` (settle it instead), 404 `unknown-report`.
 The report row is immutable; every correction is a `usage.report.correct`
 activity row and the newest one counts, in the month and the scopes of the
@@ -317,8 +318,8 @@ metered calls instead of being skipped.
 `GET /api/v1/spend/usage-reports/refused?after=<id>` (ADMIN): reports a cap
 turned away (`usage.report.refused` activity rows): call id, person, provider,
 model, tokens, `reason` (`tenant-daily`, `member-daily`, `open-unknown`,
-`token-cap`) and `storedSince`, true once the same call was accepted after all.
-One row per call and person, at most 200 per person in 24 hours. The refused
+`token-cap`) and `storedSince`, true once the same report was accepted after all
+(other content under the call id does not count). One row per report and person, at most 200 per person in 24 hours. The refused
 client gets the same `reason` and `traced` (false when that limit is reached).
 A trace is never counted as spend: it is an unverified claim.
 

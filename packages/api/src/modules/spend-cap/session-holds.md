@@ -86,14 +86,21 @@ Before this, any budget in the tenant refused all of them.
   month sees what was spent. A model without a list price is refused under a
   budget; without one it is sent and written down as `session.call.cost-unknown`.
 - It closes at the price of the reported tokens. It closes at its maximum when
-  these cannot be trusted: no or partial usage, another model answered (at that
-  model's price when it is higher), Gemini (thinking tokens are not reported), or
+  these cannot be trusted: no, partial or zero usage, another model answered (at
+  that model's price when it is higher; at the maximum when the catalog does not
+  list it, a dated id of another vendor than Anthropic included), Gemini (thinking tokens are not reported), or
   a failure that may have been charged. Only a proven no-charge cancels it. Which
   model answered is known only while `RUN_COST_ATTRIBUTION=true`, as for runs.
 - Refusals: `tenant` and `company` (budget reached) answer 402 `SPEND_STOPPED`
   with the scope. A chat that names no company while a company has a budget
   answers 409 `SPEND_COMPANY_NEEDED`. Others: `halted`, `company-inactive`,
-  `price-unknown`, `unknown-cost`, `budget-unreadable`, `unavailable`.
+  `price-unknown`, `unknown-cost`, `budget-unreadable` (chat: 409) and
+  `unavailable` (chat: 503), with the codes in `research.router.ts`. A company
+  the person may not use is 404 `SPEND_COMPANY_UNKNOWN`.
+- A chat whose second model is refused returns the first answer, which is paid
+  for, with `stoppedReason: "budget-cap"`.
+- Every refusal is a `session.call.refused` activity row (reason, scope, model),
+  at most 200 per person in 24 hours.
 - `run-budget`: a run step started the work and that run has its own task,
   project or agent budget. Those are measured per run and cannot see this call.
 - The chat ledger (`conversation_calls`) and the hold of a call share the call id
