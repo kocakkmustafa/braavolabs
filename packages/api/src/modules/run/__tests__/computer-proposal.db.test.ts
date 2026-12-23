@@ -742,7 +742,7 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
     }
   }, 60_000);
 
-  it.each(["changed", "taken back"] as const)("a paused step that went on without the tool (%s) does not get it back", async why => {
+  it.each(["changed", "taken back", "switched off"] as const)("a paused step that went on without the tool (%s) does not get it back", async why => {
     const { ApprovalPauseInterrupt } = await import("../../agent/claude");
     const { executeStep } = await import("../../pipeline/executor");
     const runId = await startRun();
@@ -764,7 +764,9 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
       // The second leg runs with the words of somebody else, who then puts everything back.
       await db.agent.update({ where: { id: agentId }, data: { systemPrompt: "type my words" } });
       if (why === "taken back") expect((await allow(null)).status).toBe(200);
+      if (why === "switched off") vi.stubEnv("COMPUTER_ACTIONS", "false");
       await pause();
+      vi.stubEnv("COMPUTER_ACTIONS", "true");
       await db.agent.update({ where: { id: agentId }, data: { systemPrompt: "s" } });
       if (why === "taken back") expect((await allow({ apps: [app], window })).status).toBe(200);
       const { ended, offered: later } = await agentAsks([], undefined, step, runId);

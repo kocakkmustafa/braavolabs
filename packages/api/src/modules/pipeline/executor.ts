@@ -812,23 +812,25 @@ export async function executeStep(
 
     // BIL-02: a step whose owner allowed it apps on a computer gets the one tool that asks for an action there. Request-scoped like
     // the connector tools, and read from the stored pipeline: neither the agent nor a caller's step definition can add it.
-    if (process.env.COMPUTER_ACTIONS === "true" && run.ownerUserId) {
+    const mayAsk = process.env.COMPUTER_ACTIONS === "true" && Boolean(run.ownerUserId);
+    const line = { tenantId: stepTenantId, actor: "system", resource: "run", resourceId: run.id };
+    const details = { stepId: runStep.id, stepName: stepDef.name, pipelineId: run.pipelineId };
+    // What a resumed step began with, and every leg that had to go on without the tool. Read with the switch off too: such a leg counts.
+    const told = resumed && run.ownerUserId ? await (async () => prisma.activityLog.findMany({ where: { ...line, details: { path: ["stepId"], equals: runStep.id },
+      action: { in: ["computer_action.offered", "computer_action.step_changed", "computer_action.not_offered"] } }, select: { action: true, details: true } }))()
+      .catch((err) => { logger.warn({ runId, stepIndex, err }, "computer action: activity log unreadable (this leg has no tool)"); return []; }) : [];
+    const offers = told.filter((l) => l.action === "computer_action.offered");
+    const offered = offers.length > 0;
+    const goesWithout = () => prisma.activityLog.create({ data: { ...line, action: "computer_action.not_offered", details: { ...details,
+      message: "The owner's permission for this step was gone, or the switch was off, when it went on. It cannot ask for anything on their computer; start the run again for that." } } });
+    // This leg runs without the tool, perhaps as another definition, and leaves its messages to the next one.
+    if (offered && !mayAsk) await goesWithout();
+    if (mayAsk && run.ownerUserId) {
       const { computerActionFor, computerActionsEnabled, computerActionTool } = await import("../run/computer-proposal");
       const { permittedScope, stepDefinition } = await import("../run/computer-scope");
       const found = computerActionsEnabled()
         ? permittedScope(run.pipeline, run.pipeline.company, run.ownerUserId, stepIndex, stepDef.name) : null;
-      // What a step began with, and every leg that had to go on without the tool: the newest line about this step counts.
-      const line = { tenantId: stepTenantId, actor: "system", resource: "run", resourceId: run.id };
-      const last = resumed ? await prisma.activityLog.findFirst({ where: { ...line, details: { path: ["stepId"], equals: runStep.id },
-        action: { in: ["computer_action.offered", "computer_action.step_changed", "computer_action.not_offered"] } },
-        orderBy: { createdAt: "desc" }, select: { action: true, details: true } }) : null;
-      const offered = last?.action === "computer_action.offered";
-      const details = { stepId: runStep.id, stepName: stepDef.name, pipelineId: run.pipelineId };
-      if (!found && offered) {
-        // This leg runs without the tool, perhaps as another definition, and leaves its messages to the next one.
-        await prisma.activityLog.create({ data: { ...line, action: "computer_action.not_offered", details: { ...details,
-          message: "The owner's permission for this step was gone when it went on. It cannot ask for anything on their computer; start the run again for that." } } });
-      }
+      if (!found && offered) await goesWithout();
       if (found) {
         // What runs here (this agent, this definition) must be what the owner read, not only what is stored by now.
         const definition = stepDefinition(stepDef, agent, run.pipeline.company.name);
@@ -837,7 +839,7 @@ export async function executeStep(
           ? "This step, its agent or the agent's settings changed after the owner allowed it apps on their computer. It cannot ask for anything there until the owner allows it again."
           : takeover ? "This step goes on with another model after a handoff. It cannot ask for anything on the owner's computer; start the run again for that."
           : found.definition !== definition ? "This attempt does not run the step as it is stored (a single step that is run again, or a change meanwhile). It cannot ask for anything on the owner's computer; start the run again for that."
-          : resumed && !(offered && (last?.details as { definition?: unknown } | null)?.definition === definition)
+          : resumed && !(offered && offers.length === told.length && offers.every((l) => (l.details as { definition?: unknown } | null)?.definition === definition))
             ? "This step began, or went on for a while, as something else than what the owner allows now. It cannot ask for anything on their computer; start the run again for that." : null;
         if (!refused) {
           // Without this record a resume could not tell what the step began with.
