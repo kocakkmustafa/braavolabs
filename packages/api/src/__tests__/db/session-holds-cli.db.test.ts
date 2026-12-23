@@ -4,8 +4,7 @@
  * database store (owner, and the restricted aicos_app role). The provider is scripted inside the CLI process: nothing real
  * is reached and nothing is spent. Provider keys are random and live in a throwaway home, never in an OS credential store.
  *
- * CI checks the CLI out at a pinned commit. A checkout from before the client half has no src/daemon/spend-holds.ts: the
- * file then skips until the pin moves. Without any checkout the required run fails, as in code-completion-cli.db.test.ts.
+ * Same CLI pin and skip rule as code-completion-cli.db.test.ts.
  */
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -24,7 +23,6 @@ const cli = process.env.BRAAVO_CLI_DIR;
 if (dbTestsRequired && !cli) {
   throw new Error("BRAAVO_CLI_DIR is unset while CI=true/REQUIRE_DB_TESTS=1: the CLI-to-platform test must run in CI, not skip.");
 }
-const hasClient = Boolean(cli) && existsSync(join(cli!, "src/daemon/spend-holds.ts"));
 
 bindEnvToTestDb();
 
@@ -52,7 +50,7 @@ globalThis.fetch = async (url, init = {}) => {
 };
 `;
 
-describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL || !hasClient)("KOD-10/KOD-11: CLI calls reserved on the platform", () => {
+describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL || !cli)("KOD-10/KOD-11: CLI calls reserved on the platform", () => {
   it("reserves coder, reviewer and goal calls, counts each once, and keeps a second client inside the budget", async () => {
     const signing = randomUUID();
     vi.stubEnv("JWT_SECRET", signing);
