@@ -9,6 +9,7 @@ import {
   type Actor, type AttemptBinding, type DispatchClaims,
 } from "./executor-contract";
 import { effectInputRefused } from "./effect-input";
+import { liveProposal } from "./proposal-run";
 import { current, enabled as assignmentsEnabled, reportIn, reserveIn, scoped } from "./execution-assignment";
 
 // BRA-428 G21 executor contract. Internal and unmounted: no route, no
@@ -332,7 +333,7 @@ export async function readAssignedWork(actor: Actor, assignmentId: string, compu
       userId: actor.userId, computerId, ended: false }, select: { id: true } });
     if (!live) return null;
     const e = await readIn(tx, actor, { assignmentId });
-    if (!e || e.status !== "unknown") return null;
+    if (!e || e.status !== "unknown" || !await liveProposal(tx, actor, e.runId)) return null;
     const step = await tx.runStep.findFirst({ where: { id: e.stepId, runId: e.runId, status: "RUNNING",
       startedAt: new Date(e.attempt), run: { tenantId: actor.tenantId } },
     select: { stepIndex: true, name: true, input: true } });

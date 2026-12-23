@@ -1,5 +1,5 @@
 import { currentSchedulePolicy, lockSchedule, recordFailurePause } from "./schedule-policy";
-import { closeLapsedAnchors, executionAnchorPrefix, nonExecutableRun } from "../run/anchor-run";
+import { closeLapsedAnchors, closeLapsedProposals, executionAnchorPrefix, nonExecutableRun, proposalPrefix } from "../run/anchor-run";
 import { DelayedError, type Job } from "bullmq";
 import type { Prisma } from "@prisma/client";
 import * as cron from "node-cron";
@@ -1462,7 +1462,7 @@ export async function processScheduledTick(
     });
     return;
   }
-  const activeRun = await prisma.run.findFirst({
+  const findActive = () => prisma.run.findFirst({
     where: {
       pipelineId: pipeline.id,
       tenantId: pipeline.company.tenantId,
@@ -1470,6 +1470,12 @@ export async function processScheduledTick(
     },
     select: { id: true, status: true },
   });
+  let activeRun = await findActive();
+  if (activeRun?.id.startsWith(proposalPrefix)) {
+    const { tenantId } = pipeline.company;
+    await runWithTenant(tenantId, () => tenantTx(tx => closeLapsedProposals(tx, { tenantId, pipelineId: pipeline.id })));
+    activeRun = await findActive();
+  }
   if (activeRun) {
     logger.info(
       { pipelineId, activeRunId: activeRun.id, status: activeRun.status, slotMs },

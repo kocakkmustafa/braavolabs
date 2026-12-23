@@ -7,13 +7,14 @@ import { bindPairingRequest } from "../auth/pairing-sessions";
 import { takePairingHandle } from "../device-pairing/handle";
 import { scopeSchema, type Scope } from "../device-pairing/contract";
 import { grantClockIn } from "../approval/grant-clock";
-import { executionGrantEnabled, requestExecutionGrant } from "./execution-grant";
+import { executionGrantEnabled, liveApprovalFor, requestExecutionGrant } from "./execution-grant";
 import { readAssignedWork, readDispatch, readSettlement } from "./executor-dispatch";
 import { effectReviewed, readableStep } from "./effect-input";
 import { inputReview, targetSchema, type InputReview } from "./effect-review";
 import { scoped } from "./execution-assignment";
 import { uuidSchema, type Actor } from "./executor-contract";
 import { executionAnchorPrefix } from "./anchor-run";
+import { liveProposal } from "./proposal-run";
 
 // BRA-428 MOB-04 c / BRA-235 MOB-02 c: the production caller of
 // requestExecutionGrant. While EXECUTION_GRANTS is on, a dispatched executor
@@ -56,6 +57,12 @@ export const desktopOnly = {
   message: "This step types, presses keys or scrolls. Start it in the Braavolabs desktop app: the terminal cannot show you what would be done.",
 } as const;
 
+/** What the person would have to read does not fit: asking again gives the same answer. */
+export const reviewTooLong = {
+  error: "review_too_long",
+  message: "The names of the window and the field, with what would be typed, are too long to show. Nothing was done.",
+} as const;
+
 const closed = { status: "CANCELLED" as const, state: "CANCELLED" as const };
 
 // Closes one approval anchor of this owner that is still waiting (after its
@@ -71,13 +78,21 @@ export async function closeGrantAnchor(actor: Actor, runId: string, freeRequestI
 // Anchors of this owner whose deadline passed (a grant never decided, or
 // decided and never consumed) are closed before a new one is opened, so they
 // do not keep holding their pipeline's scheduled ticks.
-async function closeExpiredAnchors(actor: Actor) {
+export async function closeExpiredAnchors(actor: Actor) {
   await scoped(actor.tenantId, async tx => {
     const now = await grantClockIn(tx);
     await tx.run.updateMany({ where: { id: { startsWith: anchorPrefix }, tenantId: actor.tenantId,
       ownerUserId: actor.userId, status: "WAITING_APPROVAL", completedAt: null, deadline: { lte: now } },
     data: { ...closed, completedAt: now } });
   });
+}
+
+// The owner, proven twice: the access token and the live owner pairing session.
+export async function verifiedOwner(req: Request, secret: string): Promise<Scope | null> {
+  const verified = new WeakMap<Request, Scope>();
+  if (!await bindPairingRequest(verified, req, "owner", secret)) return null;
+  const owner = verified.get(req);
+  return owner && owner.tenantId === req.auth?.tenantId && owner.userId === req.auth.userId ? owner : null;
 }
 
 export type ExecutionGrantRequested = { approvalId: string; effectId: string; phone: { deviceId: string; keyId: string };
@@ -89,16 +104,14 @@ export type ExecutionGrantRequested = { approvalId: string; effectId: string; ph
 // dispatched unknown effect, no or two phones, a live grant already sent for
 // this assignment, a used requestId, or an inactive host).
 export async function requestEffectGrant(req: Request, assignmentId: string):
-Promise<ExecutionGrantRequested | typeof hostTooOld | typeof desktopOnly | null> {
+Promise<ExecutionGrantRequested | typeof hostTooOld | typeof desktopOnly | typeof reviewTooLong | null> {
   const secret = takePairingHandle(req);
   const transaction = pairingAuthority();
   const parsed = request.safeParse(req.body);
   if (!executionGrantEnabled() || !transaction || !secret || !parsed.success || !req.auth ||
       !uuidSchema.safeParse(assignmentId).success) return null;
-  const verified = new WeakMap<Request, Scope>();
-  if (!await bindPairingRequest(verified, req, "owner", secret)) return null;
-  const owner = verified.get(req);
-  if (!owner || owner.tenantId !== req.auth.tenantId || owner.userId !== req.auth.userId) return null;
+  const owner = await verifiedOwner(req, secret);
+  if (!owner) return null;
   const actor = { tenantId: owner.tenantId, userId: owner.userId };
   const body = parsed.data;
   return runWithTenant(actor.tenantId, async () => {
@@ -118,16 +131,17 @@ Promise<ExecutionGrantRequested | typeof hostTooOld | typeof desktopOnly | null>
     if (step && !body.target) return hostTooOld;
     if (!step && body.target) return null;
     const review = step && body.target ? inputReview(step, body.target) : undefined;
+    // A proposed action may be bound to one window: nobody is asked for another.
+    const proposal = await scoped(actor.tenantId, tx => liveProposal(tx, actor, effect.runId));
+    if (!proposal || (proposal !== "other" && proposal.window !== null && step && body.target?.windowTitle !== proposal.window)) return null;
+    if (review === "too_long") return reviewTooLong;
     if (review === null) return null;
     await closeExpiredAnchors(actor);
     // Cheap refusals before any run row is written: a live grant already
     // sent for this assignment (read by the pairing role, the only role that
     // sees paired_approvals) or a used requestId. requestExecutionGrant and
     // the unique idempotency key recheck both under their own locks.
-    const live = await transaction(async tx => tx.pairedApproval.findFirst({ where: { tenantId: actor.tenantId,
-      localTaskId: assignmentId, revokedAt: null, approval: { tenantId: actor.tenantId, status: { not: "REJECTED" } },
-      OR: [{ expiresAt: { gt: await grantClockIn(tx) } }, { approval: { consumedAt: { not: null } } }] },
-    select: { approvalId: true } })).catch(() => null);
+    const live = await transaction(tx => liveApprovalFor(tx, actor.tenantId, assignmentId)).catch(() => null);
     const idempotencyKey = "executor-grant:" + actor.userId + ":" + body.requestId;
     if (live || await scoped(actor.tenantId, tx => tx.run.findFirst({ where: { tenantId: actor.tenantId, idempotencyKey },
       select: { id: true } }))) return null;

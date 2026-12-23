@@ -808,6 +808,19 @@ export async function executeStep(
       );
     }
 
+    // BIL-02: a step whose owner allowed it apps on a computer gets the one tool that asks for an action there. Request-scoped like
+    // the connector tools, and read from the stored pipeline: neither the agent nor a caller's step definition can add it.
+    if (process.env.COMPUTER_ACTIONS === "true" && run.ownerUserId) {
+      const { computerActionFor, computerActionsEnabled, computerActionTool } = await import("../run/computer-proposal");
+      const { storedScope } = await import("../run/computer-scope");
+      const scope = computerActionsEnabled() ? storedScope(run.pipeline, run.ownerUserId, stepIndex, stepDef.name) : null;
+      if (scope) {
+        extraTools = new Map(extraTools).set(computerActionTool, computerActionFor({ tenantId: stepTenantId, companyId: run.pipeline.company.id,
+          pipelineId: run.pipelineId, userId: run.ownerUserId, runId: run.id, stepId: runStep.id, stepIndex, stepName: stepDef.name,
+          attempt: claimStartedAt, agentId: agent.id }, scope));
+      }
+    }
+
     // BRA-227 PR-2b-1 (R): a resumed step first lets the EXECUTOR run the calls a human APPROVED (once, through the governed
     // executeTool), writes each result into the checkpoint in place of the pause text, and only then asks the model, which is
     // told what happened. Never throws: on any failure the step falls back to milestone M (the guidance built at the claim).
