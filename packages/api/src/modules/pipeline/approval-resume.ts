@@ -169,7 +169,7 @@ export function buildApprovalResumeGuidance(approvals: readonly PausedApprovalVi
         if (a.type === "EXTERNAL_CONTROL") {
           // An approved control can still be refused before dispatch (permit expired, connection changed) or fail:
           // the row alone does not say, only the decide handler's message does.
-          return `- ${who}: APPROVED. The platform handles this action itself; a separate message says whether it was executed, failed or was not run. Until that message arrives the outcome is unknown: do NOT assume it ran and do NOT call it again.`;
+          return `- ${who}: APPROVED. The platform handles this action itself; a separate message says whether it was executed, failed or was not run, or that its outcome is unknown. Until that message arrives the outcome is unknown: do NOT assume it ran and do NOT call it again.`;
         }
         return `- ${who}: APPROVED, but this kind of approval is not repeated by a second call; do NOT call it again.`;
       case "REJECTED":

@@ -12,17 +12,22 @@ describe.skipIf(!hasTestDb)("BRA-513 durable task dispatch", () => {
     const { tenantId, companyId } = seed;
     try {
       const { executeTool } = await import("../../modules/agent/tool-executor");
-      const { claimEffect, claimControl } = await import("../../lib/task-effects");
+      const { claimEffect, claimControlIn } = await import("../../lib/task-effects");
+      const { tenantTx } = await import("../../lib/db");
       const runId = await seedRun(db, seed, "RUNNING");
       const step = (stepIndex: number) => db.runStep.create({
         data: { runId, name: "test", stepIndex, reasoning: "test", status: "RUNNING", startedAt: new Date() },
       });
       const first = await step(0);
       await runWithTenant(tenantId, async () => {
-        const control = () => claimControl(tenantId, runId, { connectionId: "id", action: "TRIGGER", targetId: "target" });
-        const ack = await control();
+        const control = () => tenantTx(tx => claimControlIn(tx, tenantId, runId, { connectionId: "id", action: "TRIGGER", targetId: "target" }));
+        // Given back only while it is open: a request the platform certainly did not take.
+        const refused = await control();
         await expect(control()).rejects.toThrow(/already requested/);
-        await ack();
+        await refused.release();
+        const sent = await control();
+        await sent.acknowledge();
+        await sent.release();
         await expect(control()).rejects.toThrow(/already requested/);
       });
       const handler = vi.fn(async () => {

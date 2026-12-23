@@ -1,6 +1,7 @@
 import {
   assertPublicUrl,
   externalFetch,
+  ProviderStatusError,
   type ControlResult,
   type ExternalAdapter,
   type ExternalConnConfig,
@@ -145,7 +146,7 @@ export const genericAdapter: ExternalAdapter = {
       },
       body: JSON.stringify({ source: "braavolabs", triggeredAt: new Date().toISOString() }),
     });
-    if (!res.ok) throw new Error(`Trigger webhook returned ${res.status}`);
+    if (!res.ok) throw new ProviderStatusError(`Trigger webhook returned ${res.status}`, res.status);
     return { ok: true, detail: "Webhook triggered" };
   },
 };

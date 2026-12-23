@@ -74,7 +74,8 @@ it.each(["GENERIC", "ZAPIER"])("binds, discovers, approves and dispatches only t
   expect(String(m.fetch.mock.calls[0][0])).toBe(url);
   expect(m.fetch.mock.calls[0][1].headers).toEqual({ "Content-Type": "application/json" });
   m.fetch.mockRejectedValueOnce(new Error(url));
-  await expect(runControlAction(args)).rejects.toThrow("TRIGGER failed: Webhook unavailable");
+  await expect(runControlAction(args)).rejects.toMatchObject({
+    message: "No clear answer from the platform for TRIGGER (Webhook unavailable). It may have run; check the platform before trying again" });
   for (const change of [{ enabled: false }, { tenantId: "other" }, { id: "other" }]) {
     await expect(runControlAction({ ...args, conn: { ...row, ...change } })).rejects.toThrow("Invalid control target");
   }

@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // ENT-10 d: what runControlAction reports is what happened at the platform, never what happened to the audit row.
 const m = vi.hoisted(() => ({ audit: vi.fn(), fetch: vi.fn(), decrypt: vi.fn(), log: vi.fn(), safe: vi.fn() }));
@@ -8,7 +8,9 @@ vi.mock("../../../lib/logger", () => ({ logger: { error: m.log, warn: vi.fn(), i
 vi.mock("../../../lib/ssrf", async original => ({
   ...(await original<typeof import("../../../lib/ssrf")>()), assertSafeExternalUrl: m.safe, safeExternalFetch: m.fetch,
 }));
-import { runControlAction } from "../control";
+import { controlFailureOf, runControlAction } from "../control";
+import { makeAdapter } from "../adapters/make";
+import { controlFailure } from "../adapters/types";
 
 const conn = { id: "conn", tenantId: "tenant", platform: "MAKE", enabled: true,
   baseUrl: "https://eu1.make.com/scenarios/42/logs", encryptedCredentials: "cipher" };
@@ -74,6 +76,58 @@ it("a lost success audit row is not a provider failure: the action is reported a
 it("a provider failure stays the provider's failure when its audit row is lost too", async () => {
   m.fetch.mockResolvedValue(new Response("{}", { status: 500 }));
   m.audit.mockRejectedValue(new Error("db down"));
-  await expect(act()).rejects.toMatchObject({ statusCode: 502, message: expect.stringMatching(/^TRIGGER failed: (?!db down)/) });
+  await expect(act()).rejects.toMatchObject({ statusCode: 502, message: expect.stringMatching(/^No clear answer from the platform for TRIGGER \(Make run returned 500\)/) });
   expect(m.audit).toHaveBeenCalledTimes(1);
+});
+
+// ENT-10: what a failed request says about the action. Only a clear refusal by the platform is "failed".
+it.each([
+  ["400", new Response("{}", { status: 400 }), "REFUSED"], ["401", new Response("{}", { status: 401 }), "REFUSED"],
+  ["404", new Response("{}", { status: 404 }), "REFUSED"], ["429", new Response("{}", { status: 429 }), "REFUSED"],
+  ["408", new Response("{}", { status: 408 }), "UNKNOWN"], ["424", new Response("{}", { status: 424 }), "UNKNOWN"],
+  ["500", new Response("{}", { status: 500 }), "UNKNOWN"], ["504", new Response("{}", { status: 504 }), "UNKNOWN"],
+  ["an odd redirect", new Response(null, { status: 304 }), "UNKNOWN"],
+  ["a time-out", new DOMException("This operation was aborted", "AbortError"), "UNKNOWN"],
+  ["a lost connection", Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }), "UNKNOWN"],
+  ["a closed port", Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }), "NOT_REACHED"],
+])("%s is reported as %3$s and sent once", async (_label, answer, outcome) => {
+  if (answer instanceof Response) m.fetch.mockResolvedValue(answer);
+  else m.fetch.mockRejectedValue(answer);
+  const err = await act().catch((e: unknown) => e);
+  expect(controlFailureOf(err)).toBe(outcome);
+  expect((err as Error).message).toMatch(outcome === "UNKNOWN" ? /^No clear answer .* It may have run; check the platform/ : /^TRIGGER failed: /);
+  expect(m.fetch).toHaveBeenCalledTimes(1);
+  expect(m.audit.mock.calls[0][0].data.details).toMatchObject({ ok: false, outcome });
+});
+
+describe("MAKE_RUN_AUTHORITY", () => {
+  afterEach(() => { vi.unstubAllEnvs(); });
+
+  it.each(["PAUSE", "RESUME"])("OFF: %s stays a direct control without a permit", async type => {
+    expect(await act({ type, beforeSend: undefined })).toMatchObject({ ok: true });
+    expect(m.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["PAUSE", "RESUME"])("ON: %s without an approval, or with one that gives no permit, sends nothing", async type => {
+    vi.stubEnv("MAKE_RUN_AUTHORITY", "true");
+    await expect(act({ type, beforeSend: undefined })).rejects.toMatchObject({ statusCode: 403 });
+    expect(m.decrypt).not.toHaveBeenCalled();
+    beforeSend.mockResolvedValue({});
+    await expect(act({ type })).rejects.toMatchObject({ statusCode: 403 });
+    expect(m.fetch).not.toHaveBeenCalled();
+  });
+
+  it("ON: TRIGGER keeps its own bound approval", async () => {
+    vi.stubEnv("MAKE_RUN_AUTHORITY", "true");
+    expect(await act()).toMatchObject({ ok: true });
+  });
+
+  it.each([[{ scenario: { id: 42, isActive: false } }, true], [{ scenario: { id: 42, isActive: true } }, false], [{}, false], ["not json", false]])(
+    "ON: a stop answered with %j counts as done: %s", async (body, done) => {
+      vi.stubEnv("MAKE_RUN_AUTHORITY", "true");
+      m.fetch.mockResolvedValue(new Response(typeof body === "string" ? body : JSON.stringify(body), { status: 200 }));
+      const sent = makeAdapter.setActive!({ baseUrl: conn.baseUrl, apiKey: "synthetic" }, "42", false);
+      if (done) await expect(sent).resolves.toMatchObject({ ok: true });
+      else expect(controlFailure(await sent.catch((e: unknown) => e))).toBe("UNKNOWN");
+    });
 });

@@ -6,8 +6,8 @@ import { effectiveAutonomy } from "../company/team-defaults";
  * rate limiting, tenant isolation, and audit logging.
  */
 
-import { pinN8n } from "../external/n8n-approval";
-import { retryStopEnabled } from "../external/adapters/types";
+import { pinN8n, REVIEW_WINDOW_MS } from "../external/n8n-approval";
+import { needsPinnedApproval, retryStopEnabled } from "../external/adapters/types";
 import { allowedTarget, companyScope, controlBinding, controlInput, usesWebhook } from "../external/webhook";
 import { prisma, tenantTx } from "../../lib/db";
 import { runWithTenant } from "../../lib/tenant-context";
@@ -958,14 +958,16 @@ export async function executeTool(
       return { output: null, status: "FAILED", durationMs: Date.now() - start, error: `${conn.platform} does not support ${action}` };
     }
     const approvalId = randomUUID();
-    const n8n = conn.platform === "N8N" ? await pinN8n(conn, {
+    // ENT-10: n8n always, Make pause/resume with MAKE_RUN_AUTHORITY ON.
+    const pinned = needsPinnedApproval(conn.platform, action);
+    const n8n = pinned ? await pinN8n(conn, {
       tenantId: context.tenantId, companyId: context.companyId ?? "", runId: context.runId,
       approvalId, runStepId: context.runStepId ?? "", connectionId, action, targetId,
     }) : null;
-    if (conn.platform === "N8N" && !n8n) {
-      return { output: null, status: "FAILED", durationMs: Date.now() - start, error: "No current n8n run authority" };
+    if (pinned && !n8n) {
+      return { output: null, status: "FAILED", durationMs: Date.now() - start, error: `No current ${conn.platform === "MAKE" ? "Make" : "n8n"} run authority` };
     }
-    const description = n8n ? `${action} N8N · ${connectionId} · ${targetId} · ${context.runId}` : usesWebhook(conn.platform)
+    const description = n8n ? `${action} ${conn.platform} · ${connectionId} · ${targetId} · ${context.runId}` : usesWebhook(conn.platform)
       ? `${action} ${conn.platform} webhook ${targetId}`
       : `${action} ${conn.platform} automation "${conn.label}"`;
     const approval = await prisma.approval.create({
@@ -973,12 +975,13 @@ export async function executeTool(
         runId: context.runId,
         tenantId: context.tenantId, // SEC-BRA-05
         // OTO-02: the n8n window starts and ends on the database clock.
-        ...(n8n ? { id: approvalId, expiresAt: new Date((await grantClock()).getTime() + 5 * 60_000) } : {}),
+        ...(n8n ? { id: approvalId, expiresAt: new Date((await grantClock()).getTime() + REVIEW_WINDOW_MS) } : {}),
         type: "EXTERNAL_CONTROL",
         description: description.slice(0, 2000),
         // BRA-UX-API-01c: riskLevel registry meta'sından; TRIGGER geri alınamaz, PAUSE/RESUME birbirinin tersi.
         // AJS-12: binding is a digest of the connection the target was verified on (never the credential).
-        metadata: { toolName, ...(n8n ? { n8n } : {}), connectionId, action, targetId, binding: controlBinding(conn), riskLevel: meta.riskLevel, reversible: action === "PAUSE" || action === "RESUME",
+        metadata: { toolName, ...(n8n ? { n8n } : {}), connectionId, action, targetId, binding: controlBinding(conn), riskLevel: meta.riskLevel, // Starting a Make scenario with a schedule also runs it once (Make API docs): that run cannot be taken back.
+          reversible: action === "PAUSE" || (action === "RESUME" && !(n8n && conn.platform === "MAKE")),
           // OTO-03: STOP ends an in-flight execution; its decision needs a written reason.
           ...(action === "STOP" ? { destructive: true } : {}) } as any,
         status: "PENDING",
