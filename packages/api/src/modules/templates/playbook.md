@@ -113,4 +113,5 @@ cost the run was observed to have.
 ## Not covered
 
 - A micro-app's export manifest has its own format and carries no playbook cap.
+- An approved action on an outside automation platform is sent when it is approved, before the gate of the next pickup.
 - The signed statement about a playbook's run (MAL-12) is in `playbook-provenance.md`.
