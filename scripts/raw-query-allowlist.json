@@ -1,5 +1,11 @@
 [
   {
+    "file": "packages/api/src/lib/usage-report-store.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "KOD-11 one page of the call ids a member reported under one source, as a byte range (~>=~ / ~<~) over their audit rows that activity_log_usage_report_prefix_idx serves under RLS; Prisma cannot write these operators. Caller's tenantTx (app.tenant_id bound) only; tenant_id is bound, with actor and company. Bound values only."
+  },
+  {
     "file": "packages/api/src/modules/run/computer-proposal.ts",
     "kind": "queryRaw",
     "count": 3,
@@ -36,10 +42,22 @@
     "reason": "AJS-03 push delivery transaction (tenantTx) only. Hold the recipient's user, membership and preference rows FOR SHARE SKIP LOCKED through the bounded push. Bound tenant, company and user only."
   },
   {
-    "file": "packages/api/src/modules/telegram/gate-store.ts",
+    "file": "packages/api/src/modules/telegram/links.ts",
+    "kind": "executeRaw",
+    "count": 1,
+    "reason": "AJS-10 redeemLinkCode and unlink in their tenant transaction. Transaction-level advisory lock per bot and account, so two codes spent at once leave one link and an unlink ends a code under way. Bound value only."
+  },
+  {
+    "file": "packages/api/src/modules/telegram/ownership.ts",
     "kind": "queryRaw",
     "count": 2,
-    "reason": "ENT-05 take and current in the caller's tenant transaction. Lock the unconsumed event FOR UPDATE and its live link FOR SHARE through commit. Bound tenant, bot, update and link only."
+    "reason": "AJS-10/ENT-05 holdTenant and holdCompany in the caller's tenant transaction. Lock the tenant and company rows FOR KEY SHARE through commit, so a new OWNER or an account deletion waits. Bound tenant and company only."
+  },
+  {
+    "file": "packages/api/src/modules/telegram/gate-store.ts",
+    "kind": "queryRaw",
+    "count": 3,
+    "reason": "ENT-05 hold, take and current in the caller's tenant transaction. Lock the account's user row FOR SHARE, then the unconsumed event FOR UPDATE and its live link FOR SHARE through commit. Bound tenant, user, bot, update and link only."
   },
   {
     "file": "packages/api/src/modules/telegram/job-store.ts",
@@ -616,5 +634,11 @@
     "kind": "queryRaw",
     "count": 1,
     "reason": "MOB-12: spend one Watch grant through the consume_watch_grant definer in the tenant-bound pairing executor transaction after ES256 verification. Parameterized grant, tenant, Watch key, decision and signature."
+  },
+  {
+    "file": "packages/api/src/modules/media/caller-grants.ts",
+    "kind": "queryRaw",
+    "count": 2,
+    "reason": "EK1-06 caller's tenant transaction (tenantTx). Row locks Prisma cannot take: the person's own user row FOR SHARE together with the check of verified e-mail and role, so that a demotion waits or wins, and the same row FOR NO KEY UPDATE while a grant is made, so that two requests cannot both take the last place and a second phone key cannot be enrolled in between. Bound user and tenant only."
   }
 ]

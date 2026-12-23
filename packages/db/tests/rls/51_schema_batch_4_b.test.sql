@@ -77,15 +77,15 @@ SELECT is(pg_temp.n('rls-ta', $q$insert into tenant_connectors (id, tenant_id, c
 SELECT is(pg_temp.n('rls-tb', $q$insert into tenant_connectors (id, tenant_id, connector_id, encrypted_credentials, updated_at) values ('rls-i-b','rls-tb','rls-k','x',now())$q$), '1', 'connector spend: a second tenant');
 CREATE FUNCTION pg_temp.spent() RETURNS text LANGUAGE sql AS $f$
   SELECT pg_temp.q('rls-ta', 'legacy', $q$select string_agg(installation_id || '=' || spend_usd, ',') from tenant_connector_spend$q$) $f$;
-SELECT is(pg_temp.spent(), 'rls-i-a=2.50', 'connector spend: every install gets its row, a tenant sees its own only');
+SELECT is(pg_temp.spent(), 'rls-i-a=2.500000', 'connector spend: every install gets its row, a tenant sees its own only');
 SELECT is(pg_temp.n('rls-ta', $q$update tenant_connectors set spend_usd = spend_usd + 1.25 where id = 'rls-i-a'$q$), '1', 'connector spend: old code still writes the old column');
-SELECT is(pg_temp.spent(), 'rls-i-a=3.75', 'connector spend: and the difference is carried over');
+SELECT is(pg_temp.spent(), 'rls-i-a=3.750000', 'connector spend: and the difference is carried over');
 CREATE TEMP TABLE install_before AS SELECT xmin::text AS x, ctid::text AS c FROM tenant_connectors WHERE id = 'rls-i-a';
 SELECT is(pg_temp.n('rls-ta', $q$update tenant_connector_spend set spend_usd = spend_usd + 1 where installation_id = 'rls-i-a'$q$), '1', 'connector spend: new code writes the new table');
 SELECT is((SELECT count(*)::int FROM tenant_connectors t, install_before b WHERE t.id = 'rls-i-a' AND t.ctid::text = b.c), 1,
   'connector spend: without a new version of the install row (the authority hash input)');
 SELECT is(pg_temp.n('rls-ta', $q$update tenant_connectors set spend_usd = spend_usd + 0.25 where id = 'rls-i-a'$q$), '1', 'connector spend: old code again');
-SELECT is(pg_temp.spent(), 'rls-i-a=5.00', 'connector spend: both ways of writing add up');
+SELECT is(pg_temp.spent(), 'rls-i-a=5.000000', 'connector spend: both ways of writing add up');
 SELECT is(pg_temp.n('rls-ta', $q$update tenant_connector_spend set installation_id = 'rls-i-b'$q$), 'ERR:P0001', 'connector spend: a row cannot move to another install');
 SELECT is(pg_temp.n('rls-ta', $q$delete from tenant_connector_spend$q$), 'ERR:P0001', 'connector spend: a cap cannot be started over by deleting the row');
 SELECT is(pg_temp.n('rls-ta', $q$insert into tenant_connector_spend (installation_id, tenant_id) values ('rls-i-b','rls-ta')$q$), 'ERR:P0001', 'connector spend: no row for another tenant''s install');

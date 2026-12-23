@@ -74,3 +74,4 @@ Do not switch `ACCOUNT_CLOSURE` off while closed accounts exist. They would be o
 - In a shared workspace, when every open account has been deleted later and only closed ones are left, the workspace stays until the closed person deletes the account or asks support to. Check `billing.stripe` then and end the subscription.
 - After a deletion nothing is kept, so nothing stops the same person from signing up again. If support learns of it, the same steps apply.
 - A question to several models at once that is already running finishes its one round.
+- Reservations of the person's own command line calls that were open at the closure can no longer be settled by them. They count at their highest cost, and the sweep books them so after a day; in a shared workspace this can take from the month's budget.

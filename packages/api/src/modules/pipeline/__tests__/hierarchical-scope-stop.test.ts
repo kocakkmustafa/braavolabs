@@ -111,6 +111,23 @@ describe("ONY-05 b: global Stop on hierarchical turns", () => {
     expect(finals()).toEqual([expect.objectContaining({ status: "FAILED" })]);
   });
 
+  it.each([["FAILED", 1], ["COMPLETED", 1], ["PENDING", 1], ["RUNNING", 1], ["PAUSED", 2], ["WAITING_APPROVAL", 2]])(
+    "engaged while the run stands on %s: %i call(s) of the loop pass the check", async (status, passed) => {
+      let calls = 0;
+      loop.mockImplementation(async (c: LoopCfg) => {
+        await c.govContext.assertResumeClaim!();
+        calls++;
+        db.status = status;
+        engage();
+        await c.govContext.assertResumeClaim!();
+        calls++;
+        return done;
+      });
+      await start();
+      expect(calls).toBe(passed);
+      expect(refusals()).toHaveLength(passed === 1 ? 1 : 0);
+    });
+
   it("engaged inside a worker loop: the worker's next call is refused, no further work, still one push", async () => {
     let workerCalls = 0;
     loop.mockImplementation(async (c: LoopCfg) => {

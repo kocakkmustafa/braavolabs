@@ -15,6 +15,7 @@ import { AppError } from "../../middleware/error";
 import { getGovernanceConfig, getRiskSummary } from "./engine";
 import { DEFAULT_GOVERNANCE_CONFIG, RISK_STOP_DESCRIPTIONS } from "@ai-company-os/core";
 import { z } from "zod";
+import { EVALUATION_SUITE_PREFIX } from "../bench/bench-run-status";
 import { engageScopeStop, readActiveLatches, releaseScopeStop, resolveScope, scopeStopEnabled, type StopScope } from "./scope-stop";
 
 export const governanceRouter = Router();
@@ -173,7 +174,8 @@ governanceRouter.get("/eval-results", async (req, res, next) => {
     const limit = Math.min(Number(req.query.limit) || 50, 100);
 
     const results = await prisma.evalResult.findMany({
-      where: { company: memberCompany(req.auth!) },
+      // Customer evaluations carry costs and are for administrators: /bench/evaluations.
+      where: { company: memberCompany(req.auth!), NOT: { suite: { startsWith: EVALUATION_SUITE_PREFIX } } },
       orderBy: { createdAt: "desc" },
       take: limit,
       include: { company: { select: { name: true } } },

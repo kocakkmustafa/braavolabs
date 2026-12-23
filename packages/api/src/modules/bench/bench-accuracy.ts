@@ -13,6 +13,7 @@
  */
 import { runBenchSuite, type RunBenchOptions, type RunBenchResult } from "./bench.service";
 import { profileKey, type BenchSelection } from "./bench-profile";
+import { BENCH_ERROR_CODE, type BenchErrorCode } from "./bench-run-status";
 import { MAX_CANDIDATES } from "../../services/multi-model";
 
 export type AccuracyStatus = "ok" | "error" | "skipped" | "budget_skipped";
@@ -72,6 +73,15 @@ const asKnownProvider = (p: string): RunBenchOptions["provider"] | null =>
 
 const nonEmpty = (v: unknown): v is string => typeof v === "string" && v.trim().length > 0;
 
+/** Why a candidate did not run: constant text per code, never the runner's own reason. */
+const NOT_CONFIGURED = "provider not configured";
+const SKIP_TEXT: Partial<Record<BenchErrorCode, string>> = {
+  [BENCH_ERROR_CODE.NO_CANDIDATE_KEY]: NOT_CONFIGURED,
+  [BENCH_ERROR_CODE.NO_JUDGE_KEY]: "judge provider not configured",
+  [BENCH_ERROR_CODE.PLATFORM_SPEND_OFF]: "refused: paid runs on platform keys are off",
+  [BENCH_ERROR_CODE.UNSUPPORTED_EFFORT]: "reasoning effort not supported for this model",
+};
+
 /** Single-line and bounded; the runner's raw message may embed provider bodies. */
 function safeError(e: unknown): string {
   const raw = e instanceof Error ? e.message : String(e);
@@ -124,7 +134,7 @@ export async function runAccuracyBench(opts: AccuracyBenchOptions): Promise<Accu
     }
     const provider = asKnownProvider(c.provider);
     if (!provider) {
-      records.push({ ...base, status: "skipped", error: "provider not configured" });
+      records.push({ ...base, status: "skipped", error: NOT_CONFIGURED });
       continue;
     }
     const started = now();
@@ -133,7 +143,7 @@ export async function runAccuracyBench(opts: AccuracyBenchOptions): Promise<Accu
       const r = opts.simulation ? await opts.simulation.run({ ...request, ...dimensions }) : await runner(request);
       const durationMs = Math.max(0, now() - started);
       if (r.skipped) {
-        records.push({ ...base, status: "skipped", durationMs, error: "provider not configured" });
+        records.push({ ...base, status: "skipped", durationMs, error: (r.errorCode && SKIP_TEXT[r.errorCode]) || NOT_CONFIGURED });
       } else {
         const costKnown = Number.isFinite(r.cost) && r.cost >= 0;
         if (opts.simulation) {

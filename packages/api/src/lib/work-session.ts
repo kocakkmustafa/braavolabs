@@ -55,7 +55,7 @@ export async function joinWorkSession(tx: Tx, actor: Actor, companyId: string, i
   const [row] = await tx.$queryRaw<{ closed: boolean }[]>`
     SELECT closed FROM work_sessions WHERE id = ${id}::uuid
       AND tenant_id = ${actor.tenantId} AND company_id = ${companyId}
-      AND owner_id = ${actor.userId} FOR UPDATE`;
+      AND owner_id = ${actor.userId} AND schedule_pipeline_id IS NULL FOR UPDATE`;
   if (!row) throw unavailable();
   if (row.closed) throw new AppError(409, "Work session closed");
   await tx.$queryRaw`SELECT set_config('app.work_session', ${id}, true)`;

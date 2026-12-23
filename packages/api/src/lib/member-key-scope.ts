@@ -27,6 +27,17 @@ export function assertMemberPayerConfig(config: object): void {
   if (payer.getStore() && !released.has(config)) throw new Error("Provider spend blocked: member-key-only");
 }
 
+/** The plan one queue job runs: it loads the steps once and works from that copy to its end. */
+const jobPlan = new AsyncLocalStorage<{ steps?: unknown }>();
+export const withJobPlan = <T>(work: () => T): T => jobPlan.run({}, work);
+/** Called once by the runner, with the steps it has just loaded. */
+export function noteJobPlan(steps: unknown): void {
+  const job = jobPlan.getStore();
+  if (job) job.steps = steps ?? [];
+}
+/** undefined outside a queue job; `steps` is undefined while the job has loaded none. */
+export const currentJobPlan = (): { steps?: unknown } | undefined => jobPlan.getStore();
+
 /** The authenticated person whose request acts on the run directly (a step rerun). */
 export function withRunRequester<T>(userId: string, work: () => T): T {
   return requester.run(userId, work);

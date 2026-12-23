@@ -77,7 +77,7 @@ export const n8nAdapter: ExternalAdapter = {
       status: mapStatus(e),
       startedAt: e.startedAt ?? undefined,
       finishedAt: e.stoppedAt ?? e.finishedAt ?? undefined,
-      raw: { id: e.id, finished: e.finished, mode: e.mode, status: e.status, retryOf: e.retryOf },
+      raw: { id: e.id, finished: e.finished, mode: e.mode, status: e.status, retryOf: e.retryOf, workflowId: e.workflowId == null ? undefined : String(e.workflowId) },
     }));
 
     const maxId = list.reduce(
