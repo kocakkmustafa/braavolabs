@@ -99,7 +99,7 @@ describe.skipIf(!hasTestDb)("MAL-02 run cost quote and consent (PG)", () => {
         },
       });
       // Another tenant's risky providers must not leak into A's quote.
-      await db.userAIConfig.create({ data: { tenantId: b.tenantId, provider: "GOOGLE", model: "gemini-x", isDefault: true } });
+      await db.userAIConfig.create({ data: { tenantId: b.tenantId, provider: "CUSTOM", model: "x", isDefault: true } });
       await db.memberProviderKey.create({
         data: { tenantId: b.tenantId, membershipId: b.membershipId, provider: "DEEPSEEK", ciphertext: "v4:synthetic-not-a-key" },
       });
@@ -114,11 +114,11 @@ describe.skipIf(!hasTestDb)("MAL-02 run cost quote and consent (PG)", () => {
       expect((qb.res.body as { quote: unknown }).quote).toMatchObject({
         status: "unverified",
         upperBoundUsd: null,
-        unverifiedReasons: ["provider-deepseek-output-may-exceed-max-tokens", "provider-google-thinking-tokens-uncounted"],
+        unverifiedReasons: ["provider-custom-endpoint-unmetered", "provider-deepseek-output-may-exceed-max-tokens"],
       });
       // A member key in A for a risky provider changes A's quote.
       await db.memberProviderKey.create({
-        data: { tenantId: a.tenantId, membershipId: a.membershipId, provider: "GOOGLE", ciphertext: "v4:synthetic-not-a-key" },
+        data: { tenantId: a.tenantId, membershipId: a.membershipId, provider: "DEEPSEEK", ciphertext: "v4:synthetic-not-a-key" },
       });
       const q2 = await call("/:id/cost-quote", a.tenantId, a.userId, a.pipelineId, { budget: { maxUsd: 2 } });
       expect((q2.res.body as { quote: unknown }).quote).toMatchObject({ status: "unverified", upperBoundUsd: null });
@@ -156,6 +156,9 @@ describe.skipIf(!hasTestDb)("MAL-02 run cost quote and consent (PG)", () => {
       expect(ok.res.statusCode).toBe(201);
       const run = await db.run.findFirstOrThrow({ where: { tenantId: a.tenantId }, select: { id: true, jobBudget: true } });
       expect(run.jobBudget).toMatchObject({ maxUsd: 3 });
+      expect(await db.runCostConsent.findMany({ where: { tenantId: a.tenantId } })).toMatchObject([
+        { runId: run.id, userId: a.userId, quoteId: quote.quoteId, status: "verified" },
+      ]);
       const log = await db.activityLog.findFirstOrThrow({ where: { tenantId: a.tenantId, action: "run.start", resourceId: run.id } });
       expect((log.details as { costConsent?: unknown }).costConsent).toEqual({
         quoteId: quote.quoteId,

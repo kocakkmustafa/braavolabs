@@ -19,6 +19,8 @@ import { JobBudgetSchema, type JobBudget } from "../run/job-budget";
 import type { PlanCard } from "./plan";
 import { isStepApprovalGateEnabled, stepRequiresApproval } from "../pipeline/step-approval";
 import { assertNoReservedStepNames } from "../pipeline/reserved-step-names";
+import type { RunCostQuote } from "../spend-cap/run-cost-quote";
+import { storeRunCostConsent } from "../spend-cap/run-cost-consent";
 
 /** Karttan gelmeyen boyutlar için güvenli varsayılan tavanlar. */
 export const DEFAULT_MAX_USD = 1;
@@ -70,6 +72,8 @@ export interface StartRunInput {
   idempotencyKey: string;
   /** USD tavanı dahil (resolveStartBudget çıktısı). */
   budget: JobBudget;
+  /** MAL-02: the quote ownerUserId approved; stored with the run. */
+  approvedCost?: RunCostQuote | null;
 }
 
 export interface StartedRun {
@@ -136,6 +140,10 @@ export async function createPlannedRun(input: StartRunInput): Promise<StartedRun
       },
       select: { id: true, status: true },
     });
+    if (input.approvedCost) {
+      if (!input.ownerUserId) throw new Error("Missing cost consent owner");
+      await storeRunCostConsent(tx, { tenantId: input.tenantId, userId: input.ownerUserId }, run.id, input.approvedCost);
+    }
     if (source && budget) {
       await source.recordRunBudget(tx, { tenantId: input.tenantId, runId: run.id, actor: input.ownerUserId ?? null }, budget);
     }

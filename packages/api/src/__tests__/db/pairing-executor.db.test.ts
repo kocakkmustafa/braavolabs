@@ -261,6 +261,24 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("boots a dedicated tenant-s
     for (const field of Object.keys(pin)) {
       expect((await start(undefined, { pairedStep: { ...pairedStep, [field]: "0".repeat(64) } })).status).toBe(409);
     }
+    // MAL-02: with the consent switch on, the review needs the approved quote beside the pairing request.
+    vi.stubEnv("RUN_COST_CONSENT", "true");
+    const unapproved = await start();
+    expect(unapproved.status).toBe(409);
+    const costQuote = ((await unapproved.json()) as { code: string; details: { quote: { quoteId: string; upperBoundUsd: string | null } } });
+    expect(costQuote.code).toBe("cost-consent-required");
+    const { quoteId, upperBoundUsd } = costQuote.details.quote;
+    const costConsent = { quoteId, upperBoundUsd };
+    expect((await start(undefined, { pairedStep, costConsent, input: { runId } })).status).toBe(409);
+    const consented = { pairedStep: { ...pairedStep, requestId: randomUUID() }, costConsent };
+    const consentedStart = await start(undefined, consented);
+    expect(consentedStart.status).toBe(201);
+    const approvedRun = (await consentedStart.json() as { runId: string }).runId;
+    expect(await db.runCostConsent.findUnique({ where: { runId: approvedRun } })).toMatchObject({ tenantId, userId, quoteId, status: "unbounded" });
+    expect((await request("/runs/" + approvedRun + "/stop", "", {})).status).toBe(200);
+    messages.splice(0);
+    vi.stubEnv("RUN_COST_CONSENT", "false");
+    expect((await start(undefined, consented)).status).toBe(409); // switch off: an unknown field, as before
     const started = await start();
     expect(started.status).toBe(201);
     const task = await started.json() as { approvalId: string; runId: string; reviewOnly: boolean };

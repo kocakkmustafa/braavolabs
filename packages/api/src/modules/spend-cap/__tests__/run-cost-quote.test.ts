@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   checkRunCostConsent,
   formatMicrosUsd,
+  QUOTE_WINDOW_MS,
   providerBoundRisks,
   quoteRunCost,
   runCostConsentEnabled,
@@ -9,7 +10,8 @@ import {
 } from "../run-cost-quote";
 
 const at = new Date("2026-12-21T00:00:00.000Z");
-const base = { tenantId: "t1", userId: "u1", pipelineId: "p1", pipelineUpdatedAt: at, spendCapOn: true, providerRisks: [] as string[] };
+const now = Date.parse("2026-12-21T12:02:00.000Z");
+const base = { now, tenantId: "t1", userId: "u1", pipelineId: "p1", pipelineUpdatedAt: at, spendCapOn: true, providerRisks: [] as string[] };
 const budget = (maxUsd?: number) => ({ maxUsd, warnRatio: 0.8 });
 
 describe("quoteRunCost (MAL-02)", () => {
@@ -59,7 +61,26 @@ describe("quoteRunCost (MAL-02)", () => {
     expect(quoteRunCost({ ...base, jobBudget: budget(1) }).quoteId).toBe(q);
   });
 
+  it("the same facts keep their id inside one window, get a new one in the next, and say until when they count", () => {
+    const at = (ms: number) => quoteRunCost({ ...base, now: ms, jobBudget: budget(1) });
+    const start = Math.floor(now / QUOTE_WINDOW_MS) * QUOTE_WINDOW_MS;
+    expect(at(start).quoteId).toBe(at(start + QUOTE_WINDOW_MS - 1).quoteId);
+    expect(at(start + QUOTE_WINDOW_MS).quoteId).not.toBe(at(start).quoteId);
+    expect(at(start).validUntil).toBe(new Date(start + 2 * QUOTE_WINDOW_MS).toISOString());
+    expect(at(start + QUOTE_WINDOW_MS - 1).validUntil).toBe(at(start).validUntil);
+  });
+
+  it("a plan card is quoted by its hash, has no pipeline yet and never shares an id with a pipeline", () => {
+    const { pipelineId: _p, pipelineUpdatedAt: _u, ...person } = base;
+    const plan = quoteRunCost({ ...person, planHash: "v1:a", jobBudget: budget(1) });
+    expect(plan).toMatchObject({ pipelineId: null, planHash: "v1:a", status: "verified", upperBoundUsd: "1.000000" });
+    expect(quoteRunCost({ ...person, planHash: "v1:b", jobBudget: budget(1) }).quoteId).not.toBe(plan.quoteId);
+    expect(quoteRunCost({ ...base, jobBudget: budget(1) })).not.toHaveProperty("planHash");
+    expect(() => quoteRunCost({ ...person, planHash: "", jobBudget: null })).toThrow(RunCostQuoteError);
+  });
+
   it("refuses malformed input instead of quoting", () => {
+    expect(() => quoteRunCost({ ...base, now: Number.NaN, jobBudget: null })).toThrow(RunCostQuoteError);
     expect(() => quoteRunCost({ ...base, jobBudget: budget(-1) })).toThrow(RunCostQuoteError);
     expect(() => quoteRunCost({ ...base, jobBudget: budget(Number.NaN) })).toThrow(RunCostQuoteError);
     expect(() => quoteRunCost({ ...base, jobBudget: budget(1e12) })).toThrow(RunCostQuoteError);
@@ -119,8 +140,8 @@ describe("checkRunCostConsent (MAL-02)", () => {
 
 describe("provider risks (MAL-02, review fix)", () => {
   it("a provider that can under-report or out-run the hold makes the budget unverified, with reasons", () => {
-    const risks = providerBoundRisks([{ provider: "ANTHROPIC" }, { provider: "GOOGLE" }, { provider: "CUSTOM", baseUrl: "https://x" }]);
-    expect(risks).toEqual(["provider-custom-endpoint-unmetered", "provider-google-thinking-tokens-uncounted"]);
+    const risks = providerBoundRisks([{ provider: "ANTHROPIC" }, { provider: "DEEPSEEK" }, { provider: "CUSTOM", baseUrl: "https://x" }]);
+    expect(risks).toEqual(["provider-custom-endpoint-unmetered", "provider-deepseek-output-may-exceed-max-tokens"]);
     const q = quoteRunCost({ ...base, jobBudget: budget(2), providerRisks: risks });
     expect(q).toMatchObject({ status: "unverified", upperBoundUsd: null, taskBudgetUsd: "2.000000", enforcedBy: null });
     expect(q.unverifiedReasons).toEqual(risks);
@@ -136,8 +157,10 @@ describe("provider risks (MAL-02, review fix)", () => {
         { provider: "LMSTUDIO" },
         { provider: "OPENAI", baseUrl: " " },
         { provider: "ANTHROPIC", baseUrl: null },
+        { provider: "GOOGLE", baseUrl: null }, // thinking tokens are counted (ai-client.ts)
       ]),
     ).toEqual([]);
+    expect(providerBoundRisks([{ provider: "GOOGLE", baseUrl: "https://proxy.example" }])).toEqual(["provider-proxy-base-url"]);
   });
 
   it("a local endpoint pointed at a public host is a risk; loopback and private networks are not", () => {

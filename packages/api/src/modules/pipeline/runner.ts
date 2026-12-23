@@ -33,6 +33,8 @@ import { PENDING_MAX_AGE_MS } from "../run/pending-sweeper";
 import { jobStaleAfterMs } from "../run/job-bucket-query";
 import { parseJobBudget } from "../run/job-budget";
 import { playbookRunRefusal } from "../templates/playbook";
+import { runCostConsentEnabled } from "../spend-cap/run-cost-quote";
+import { costConsentRefusal } from "../spend-cap/run-cost-consent";
 import { incrementMeter, checkQuota, claimQuota } from "../billing/metering";
 import { admitDigest, digestAdmission, type DigestAdmission, type DigestSkipReason } from "../digest/digest-limit";
 import { lockCompanyDigests } from "../digest/digest-lock";
@@ -276,6 +278,23 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
       await publishRunEvent(runId, { type: "RUN_FAILED", error: `Playbook replay refused (${playbookRefusal}).`, costUsd: Number(run.costUsd ?? 0) });
     }
     logger.warn({ runId, reason: playbookRefusal }, "Pipeline runner: playbook replay refused");
+    return;
+  }
+
+  // MAL-02: a person approved a verified cost limit; if nothing enforces it any more, no step may spend under that approval.
+  const costRefusal = runCostConsentEnabled() ? await costConsentRefusal(tenantId, runId) : null;
+  if (costRefusal) {
+    const error = "The approved cost limit can no longer be guaranteed, so nothing more was spent. Start the run again to see the current limit.";
+    const failed = await prisma.run.updateMany({
+      where: { id: runId, status: { in: ["PENDING", "RUNNING"] }, pipeline: { company: { tenantId } } },
+      data: { status: "FAILED", ...(run.state ? { state: "FAILED" as const } : {}), error, completedAt: new Date() },
+    });
+    if (failed.count) {
+      await prisma.activityLog.create({ data: { tenantId, actor: "system", action: "run.failed", resource: "run", resourceId: runId,
+        details: { reason: costRefusal } } });
+      await publishRunEvent(runId, { type: "RUN_FAILED", error, costUsd: Number(run.costUsd ?? 0) });
+    }
+    logger.warn({ runId, reason: costRefusal }, "Pipeline runner: approved cost limit not enforced, refused");
     return;
   }
 

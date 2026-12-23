@@ -6,6 +6,8 @@ import { sessionChanges } from "../spend-cap/work-session";
 import { readWorkSessionUsage } from "./work-session-usage";
 import { readReceiptUsage } from "./receipt-usage";
 import { costLabels } from "./cost-attribution";
+import { runCostConsentEnabled } from "../spend-cap/run-cost-quote";
+import { costConsentRefusal, readRunCostConsent } from "../spend-cap/run-cost-consent";
 import { executionHost } from "./execution-host";
 import { runWithTenant } from "../../lib/tenant-context";
 import { isAccountClosed } from "../../lib/account-closure";
@@ -250,11 +252,13 @@ runRouter.get("/:id", async (req, res, next) => {
         : await computerLocation(req.auth!, run, session.workSessionUsage)) ?? { executionHost: "unknown" };
     }
     const settlement = await executorSettlement(req.auth!, run);
-    if (host.executionHost || settlement || labels || receipts || "workSessionUsage" in session) res.set("Cache-Control", "private, no-store");
+    if (host.executionHost || settlement || labels || receipts || "workSessionUsage" in session || runCostConsentEnabled()) res.set("Cache-Control", "private, no-store");
     // MAL-04 p: companyId for a run-level raise entry; spendStop (null unless the run FAILED on a reached limit).
     const companyId = run.pipeline.companyId;
     const spendStop = runSpendStop(run, companyId);
-    res.json({ ...toPublicRun(publicRun(run)), ...session, ...(receipts ? { receiptUsage: receipts } : {}), ...host, ...settlement, ...labels?.(run.id), steps, approvals: run.approvals.map(withoutPermissionRecord), pipeline: { ...publicPipeline(run.pipeline), company: toPublicCompany(run.pipeline.company) }, companyId, spendStop });
+    // MAL-02: the cost limit a person approved before the start; null = no recorded consent.
+    const consent = runCostConsentEnabled() ? { costConsent: await readRunCostConsent(req.auth!.tenantId, run.id) } : {};
+    res.json({ ...toPublicRun(publicRun(run)), ...consent, ...session, ...(receipts ? { receiptUsage: receipts } : {}), ...host, ...settlement, ...labels?.(run.id), steps, approvals: run.approvals.map(withoutPermissionRecord), pipeline: { ...publicPipeline(run.pipeline), company: toPublicCompany(run.pipeline.company) }, companyId, spendStop });
   } catch (err) { next(err); }
 });
 
@@ -1419,6 +1423,11 @@ runRouter.post("/steps/:id/rerun", async (req, res, next) => {
     if (stopped) {
       await stopped.report({ push: false, details: { source: "step_rerun", stepId: step.id, userId: req.auth!.userId } });
       throw new AppError(409, `${stopped.reason}; step rerun refused (scope_stop_engaged)`);
+    }
+
+    // MAL-02: the runner's check of the approved cost limit, for the same reason and before anything is written.
+    if (runCostConsentEnabled() && await costConsentRefusal(req.auth!.tenantId, step.runId)) {
+      throw new AppError(409, "The approved cost limit can no longer be guaranteed; start the run again to see the current limit (cost-limit-not-enforced)");
     }
 
     // Import and execute the step
