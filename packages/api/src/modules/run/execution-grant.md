@@ -69,12 +69,14 @@ A click is shown by its picture. A supervised `type`, `key` or `scroll` step
 itself: its input has one more part, `review`, built by the server
 (`effect-review.ts`):
 
-`{kind:"computer.input.v1", app, op, value, x, y, target:{appName, windowId, windowTitle, field:{role, label}|null}}`
+`{kind:"computer.input.v1", app, op, value, x, y, target:{appName, windowId, windowTitle, field:{role, label}|null, background?}}`
 
 - `app`, `op`, `value`, `x`, `y` are the server's step, unchanged. `target` is
   read from the system by the native code of the desktop that asks
   (`target` in the body of the grant request): the window the input would go
   to and the focused field. A text needs a field; a scroll has none.
+  `background: true` says that the input reaches the app without bringing it to
+  the front; left out, the app is brought there.
 - **Why in the grant and not in an approval of its own.** The effect, attempt
   and computer exist when the grant is asked for, so one signed hash covers the
   words and all of them. The grant is claimed once, in the consuming
@@ -90,8 +92,11 @@ itself: its input has one more part, `review`, built by the server
   released, again inside the consuming transaction, and on every repeated read.
   A missing or unknown review, another text, app, point or kind of action:
   nothing is released and nothing is spent. A review for any other step is refused too.
-- **Clients that cannot show it.** The phone sends `X-Braavo-Shows: computer.input.v1`
-  with `paired/review` and `paired/decide`. Without it the answer is
+- **Clients that cannot show it.** This holds for a click (`computer.click.v1`) too,
+  which is shown by its picture and window title. The phone names what it shows in
+  `X-Braavo-Shows`, a comma-separated list, with `paired/review` and `paired/decide`:
+  `computer.input.v1` for a text, keys or a scroll, `computer.click.v1` for a click. An app names the
+  click only when it can show its picture. Without the name the answer is
   `426 {error:"update_required", message}`: no text is disclosed and no yes is
   taken (a no always is). A host that sends no `target` gets `409` with the same `error`; the terminal
   (`surface: "cli"`) has no screen for it and gets `409 {error:"desktop_required", message}`.
