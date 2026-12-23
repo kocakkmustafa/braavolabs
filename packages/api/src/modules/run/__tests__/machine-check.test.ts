@@ -41,9 +41,10 @@ describe("nothingToCheck", () => {
   it.each(cases)("refuses: %s", (_name, change) => expect(nothingToCheck({ ...facts, ...change })).toBe(false));
 
   it.each([["steps", 501, 1, false], ["tool names", 1, 501, false], ["neither", 500, 500, true]])("refuses a run with too many %s to read", async (_name, steps, calls, expected) => {
-    const read = (rows: number, row: unknown) => ({ findMany: async ({ take }: { take: number }) => Array.from({ length: Math.min(rows, take) }, () => row) });
+    const read = (rows: number, row: unknown) => async ({ take }: { take: number }) => Array.from({ length: Math.min(rows, take) }, () => row);
     const tx = {
-      runStep: read(steps, { output: { provider: "ANTHROPIC" }, agent: { tools: [] } }), toolCall: read(calls, { toolName: "crm_search_contacts" }),
+      runStep: { findMany: read(steps, { output: { provider: "ANTHROPIC" }, agent: { tools: [] } }) },
+      toolCall: { groupBy: read(calls, { toolName: "crm_search_contacts" }) },
       jobReceipt: { findFirst: async () => ({ evidence: [] }) },
     };
     expect(await runHasNothingToCheck(tx as never, "run-1", "tenant-1")).toBe(expected);
