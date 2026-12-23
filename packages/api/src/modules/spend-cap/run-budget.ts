@@ -487,6 +487,26 @@ export async function checkMonth(tx: Tx, a: {
   }
 }
 
+/** Micro-USD. `limit` null = the agent has none, false = it cannot be proven; `used` null = the spend cannot be read. */
+export type AgentMonth = { limit: bigint | null | false; used: bigint | null };
+
+/**
+ * ONY-07: what one agent has spent or holds this UTC month, counted as `checkMonth` counts it, with or without a limit. A look
+ * only, for the person who decides about a card. A database error is thrown.
+ */
+export async function agentMonthIn(tx: Tx, at: { tenantId: string; companyId: string; projectId: string; agentId: string }): Promise<AgentMonth> {
+  const { tenantId, agentId } = at;
+  const limit = await authorizedAgentLimit(tx, { tenantId, agentId });
+  try {
+    // Against a limit of 0 the room left is exactly the use, negative.
+    const [{ room }] = await roomsOf(tx, at, [{ level: "agent", id: agentId, limit: 0n }], monthStart(new Date()), runUse);
+    return { limit, used: -room };
+  } catch (err) {
+    if (err instanceof AppError) return { limit, used: null };
+    throw err;
+  }
+}
+
 /** Is the monthly re-read on? The provider spend cap already checks every model call against these limits, and refuses paid tools. */
 export function monthCheckEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.RUN_BUDGET_SOURCE === "true" && env.PROVIDER_SPEND_CAP !== "true";
