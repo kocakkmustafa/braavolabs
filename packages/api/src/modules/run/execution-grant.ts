@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { Prisma } from "@prisma/client";
-import { issuePairedGrant, pairedOutbox, type TaskAttestation } from "../../lib/paired-outbox";
+import { issuePairedGrant, type TaskAttestation } from "../../lib/paired-outbox";
+import { pairedSender } from "../../lib/paired-sender";
 import type { AuthorityTransaction } from "../../lib/device-credential-store";
 import { currentTenantId } from "../../lib/tenant-context";
 import { prisma } from "../../lib/db";
@@ -8,7 +9,8 @@ import { logger } from "../../lib/logger";
 import { canonicalAction, computeActionHash, type ExactAction } from "../approval/exact-action";
 import { grantClockIn } from "../approval/grant-clock";
 import { scopeSchema, type Scope } from "../device-pairing/contract";
-import { effectReviewedIn } from "./effect-input";
+import { effectReviewedIn, grantShows } from "./effect-input";
+import { inputReviewSchema, type InputReview } from "./effect-review";
 import { executorContractEnabled, readAssignedWork, readSettlement } from "./executor-dispatch";
 import { uuidSchema } from "./executor-contract";
 
@@ -45,6 +47,9 @@ export const executionInput = z.strictObject({
   localTaskId: uuidSchema,
   localActionId: id,
   effect: effectSchema,
+  // BIL-02: what the person reads before the computer types, presses keys or
+  // scrolls. Its content is matched with the server's step at every use (grantShows).
+  review: inputReviewSchema.optional(),
 }).refine(i => i.localTaskId === i.effect.assignmentId);
 export type ExecutionInput = z.infer<typeof executionInput>;
 export type Effect = z.infer<typeof effectSchema>;
@@ -93,6 +98,8 @@ export interface ExecutionGrantRequest {
   effectId: string;
   // The phone the owner expects, compared with the one enrolled phone.
   phone: { deviceId: string; keyId: string; challengeHash: string };
+  // Built by the server from the step it dispatched and the desktop's target.
+  review?: InputReview;
   // Trusted task source under the pairing transaction: a server-created
   // WAITING_APPROVAL approval run (never the executing run, never pr16_),
   // the live desktop or CLI relay host and fresh local ids. Never a relay
@@ -127,6 +134,54 @@ async function onePhone(tx: Tx, owner: Scope, expected: ExecutionGrantRequest["p
   return p;
 }
 
+// An approval for this assignment that a phone may still answer, or that was used.
+export async function liveApprovalFor(tx: Tx, tenantId: string, assignmentId: string) {
+  const at = await grantClockIn(tx);
+  return tx.pairedApproval.findFirst({ where: { tenantId, localTaskId: assignmentId, revokedAt: null,
+    approval: { tenantId, status: { not: "REJECTED" } },
+    OR: [{ expiresAt: { gt: at } }, { approval: { consumedAt: { not: null } } }] },
+    select: { approvalId: true } });
+}
+
+type Phone = NonNullable<Awaited<ReturnType<typeof onePhone>>>;
+// One approval, issued, claimed and queued for the one verified phone in one
+// transaction, or nothing at all. `build` runs inside it, under its locks.
+type Sent = { approvalId: string; original: Original; target: ExecutionGrantRecord["target"] };
+export async function sendToPhone<T>(transaction: AuthorityTransaction, owner: Scope, expected: ExecutionGrantRequest["phone"],
+  build: (tx: Tx, phone: Phone) => Promise<{ original: Original; action: ExactAction; description: string } | null>,
+  result: (sent: Sent) => T): Promise<T | null> {
+  // Claimed inside the source's own transaction: the phone is woken after that commit.
+  const source = pairedSender(transaction);
+  const { tenantId } = owner;
+  try {
+    return await source.transaction(async tx => {
+      const box: { bound?: { original: Original; phone: Phone } } = {};
+      const approvalId = await issuePairedGrant(work => work(tx), async inner => {
+        const phone = await onePhone(inner, owner, expected);
+        const built = phone && await build(inner, phone);
+        if (!phone || !built) return null;
+        box.bound = { original: built.original, phone };
+        return built;
+      });
+      const issued = box.bound;
+      if (!approvalId || !issued) throw new Error("unavailable");
+      // Claim under the same locks and enqueue to that one phone, or roll back.
+      const row = await source.lock(tx, owner, { side: "owner", relaySessionId: issued.original.relaySessionId,
+        localActionId: issued.original.localActionId });
+      const again = await onePhone(tx, owner, expected);
+      if (!row || row.approvalId !== approvalId || !again || again.publicKey !== issued.phone.publicKey ||
+          again.phoneSession !== issued.phone.phoneSession ||
+          !await source.claimAndEnqueue(tx, row, { kind: "approval", id: approvalId })) throw new Error("unavailable");
+      const queued = await tx.pairedOutbox.findFirst({ where: { approvalId, tenantId }, select: { deviceId: true, keyId: true } });
+      if (!queued || queued.deviceId !== again.deviceId || queued.keyId !== again.keyId) throw new Error("unavailable");
+      return result({ approvalId, original: issued.original,
+        target: { phoneSessionId: again.phoneSession, deviceId: queued.deviceId, keyId: queued.keyId, publicKey: again.publicKey } });
+    });
+  } catch {
+    return null;
+  }
+}
+
 export async function requestExecutionGrant(transaction: AuthorityTransaction, request: ExecutionGrantRequest):
   Promise<ExecutionGrantRecord | null> {
   if (!executionGrantEnabled()) return unavailable();
@@ -144,59 +199,33 @@ export async function requestExecutionGrant(transaction: AuthorityTransaction, r
     select: { workspaceId: true, pipelineId: true } });
   if (!executing) return unavailable();
 
-  const source = pairedOutbox(transaction);
-  let record: ExecutionGrantRecord;
-  try {
-    record = await transaction(async tx => {
-      const box: { bound?: { original: Original; phone: NonNullable<Awaited<ReturnType<typeof onePhone>>> } } = {};
-      const approvalId = await issuePairedGrant(work => work(tx), async inner => {
-        const task = await request.attest(inner);
-        const phone = await onePhone(inner, owner.data, request.phone);
-        if (!task || !phone || (task.surface !== "desktop" && task.surface !== "cli") ||
-            task.runId.startsWith("pr16_") || task.runId === effect.runId ||
-            task.companyId !== executing.workspaceId || task.pipelineId !== executing.pipelineId) return null;
-        // One live grant per assignment (and so per effect): an earlier grant
-        // must be revoked, rejected or expired (MOB-04 c: an undecided grant
-        // whose phone never answered must not block the assignment for good)
-        // before another is sent. A consumed grant always blocks.
-        const at = await grantClockIn(inner);
-        if (await inner.pairedApproval.findFirst({ where: { tenantId, localTaskId: effect.assignmentId, revokedAt: null,
-          approval: { tenantId, status: { not: "REJECTED" } },
-          OR: [{ expiresAt: { gt: at } }, { approval: { consumedAt: { not: null } } }] },
-          select: { approvalId: true } })) return null;
-        const input = { op: "execute", relaySessionId: task.relaySessionId, localTaskId: effect.assignmentId,
-          localActionId: task.localActionId, effect };
-        const action = executionAction(tenantId, task.runId, input);
-        const original: Original = {
-          tenantId, recipientUserId: userId, ownerSessionId: sessionId, phoneSessionId: phone.phoneSession,
-          publicKey: phone.publicKey, relaySessionId: task.relaySessionId, surface: task.surface,
-          companyId: task.companyId, pipelineId: task.pipelineId, runId: task.runId,
-          localTaskId: effect.assignmentId, localActionId: task.localActionId, actionHash: computeActionHash(action),
-        };
-        box.bound = { original, phone };
-        return { original, action, description: "Executor effect execution" };
-      });
-      const issued = box.bound;
-      if (!approvalId || !issued) throw new Error("unavailable");
-      // Claim under the same locks and enqueue to that one phone, or roll back.
-      const row = await source.lock(tx, owner.data, { side: "owner", relaySessionId: issued.original.relaySessionId,
-        localActionId: issued.original.localActionId });
-      const again = await onePhone(tx, owner.data, request.phone);
-      if (!row || row.approvalId !== approvalId || !again || again.publicKey !== issued.phone.publicKey ||
-          again.phoneSession !== issued.phone.phoneSession ||
-          !await source.claimAndEnqueue(tx, row, { kind: "approval", id: approvalId })) throw new Error("unavailable");
-      const queued = await tx.pairedOutbox.findFirst({ where: { approvalId, tenantId }, select: { deviceId: true, keyId: true } });
-      if (!queued || queued.deviceId !== again.deviceId || queued.keyId !== again.keyId) throw new Error("unavailable");
-      return {
-        approvalId, actionHash: issued.original.actionHash, effect,
-        sender: { userId, ownerSessionId: sessionId, relaySessionId: issued.original.relaySessionId,
-          surface: issued.original.surface as "desktop" | "cli" },
-        target: { phoneSessionId: again.phoneSession, deviceId: queued.deviceId, keyId: queued.keyId, publicKey: again.publicKey },
-      };
-    });
-  } catch {
-    return unavailable();
-  }
+  const record = await sendToPhone(transaction, owner.data, request.phone, async (inner, phone) => {
+    const task = await request.attest(inner);
+    if (!task || (task.surface !== "desktop" && task.surface !== "cli") ||
+        task.runId.startsWith("pr16_") || task.runId === effect.runId ||
+        task.companyId !== executing.workspaceId || task.pipelineId !== executing.pipelineId) return null;
+    // One live grant per assignment (and so per effect): an earlier grant
+    // must be revoked, rejected or expired (MOB-04 c: an undecided grant
+    // whose phone never answered must not block the assignment for good)
+    // before another is sent. A consumed grant always blocks.
+    if (await liveApprovalFor(inner, tenantId, effect.assignmentId)) return null;
+    const input = { op: "execute", relaySessionId: task.relaySessionId, localTaskId: effect.assignmentId,
+      localActionId: task.localActionId, effect, ...(request.review ? { review: request.review } : {}) };
+    const action = executionAction(tenantId, task.runId, input);
+    const original: Original = {
+      tenantId, recipientUserId: userId, ownerSessionId: sessionId, phoneSessionId: phone.phoneSession,
+      publicKey: phone.publicKey, relaySessionId: task.relaySessionId, surface: task.surface,
+      companyId: task.companyId, pipelineId: task.pipelineId, runId: task.runId,
+      localTaskId: effect.assignmentId, localActionId: task.localActionId, actionHash: computeActionHash(action),
+    };
+    return { original, action, description: "Executor effect execution" };
+  }, ({ approvalId, original, target }): ExecutionGrantRecord => ({
+    approvalId, actionHash: original.actionHash, effect,
+    sender: { userId, ownerSessionId: sessionId, relaySessionId: original.relaySessionId,
+      surface: original.surface as "desktop" | "cli" },
+    target,
+  }));
+  if (!record) return unavailable();
   // The grant is committed and on its way to the phone from here on. A failed
   // log entry must not turn that into "refused": the caller would close the
   // approval's run and the host would ask, and the phone prompt, a second time.
@@ -208,6 +237,25 @@ export async function requestExecutionGrant(transaction: AuthorityTransaction, r
     logger.error({ err, approvalId: record.approvalId, effectId: effect.effectId },
       "[execution-grant] grant sent, but its activity log entry failed"));
   return record;
+}
+
+// The readable reviews inside stored grants, by approval id (none: no entry).
+// Pairing role only. Private text: never log it. A row that cannot be read
+// gives null, which no step matches.
+export async function grantReviews(tx: Tx, tenantId: string, approvalIds: string[]): Promise<Map<string, unknown>> {
+  const out = new Map<string, unknown>();
+  if (!approvalIds.length) return out;
+  const rows = await tx.$queryRaw<{ id: string; review: string | null }[]>`
+    SELECT approval_id AS id, review_json AS review FROM paired_approvals
+    WHERE tenant_id = ${tenantId} AND approval_id = ANY(${approvalIds})`;
+  for (const row of rows) {
+    let review: unknown = null;
+    try {
+      review = (JSON.parse(row.review ?? "") as { input?: { review?: unknown } }).input?.review;
+    } catch { /* null */ }
+    if (review !== undefined) out.set(row.id, review);
+  }
+  return out;
 }
 
 export interface ExecutionConsumeRequest {
@@ -249,8 +297,11 @@ export async function consumeExecutionGrant(transaction: AuthorityTransaction, r
         recipientUserId: userId, localTaskId: effect.assignmentId, revokedAt: null },
         select: { runId: true, relaySessionId: true, localActionId: true, actionHash: true } });
       if (!grant) return null;
+      const shown = (await grantReviews(tx, tenantId, [request.approvalId])).get(request.approvalId);
+      // BIL-02: the grant the person signed must show exactly what this step does.
+      if (!grantShows(work.step.input, shown)) return null;
       const action = executionAction(tenantId, grant.runId, { op: "execute", relaySessionId: grant.relaySessionId,
-        localTaskId: effect.assignmentId, localActionId: grant.localActionId, effect });
+        localTaskId: effect.assignmentId, localActionId: grant.localActionId, effect, ...(shown === undefined ? {} : { review: shown }) });
       const review = canonicalAction(action);
       if (!executionGrantAuthorizes(review, { tenantId, approvalRunId: grant.runId, actionHash: grant.actionHash, readback }))
         return null;

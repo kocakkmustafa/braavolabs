@@ -27,6 +27,7 @@ import { prisma } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import { env } from "../../config/env";
 import { toPublicCompany } from "../company/redact";
+import { publicPipeline } from "../pipeline/public-pipeline";
 import {
   bindMachine,
   encryptForMachine,
@@ -273,7 +274,7 @@ licenseRouter.get("/status", async (req, res, next) => {
 
 /** Build the plaintext JSON bundle that gets encrypted. Returns null
  * when no exportable rows exist. */
-async function buildPlaintextBundle(
+export async function buildPlaintextBundle(
   actor: { tenantId: string; userId: string },
   pipelineId?: string,
 ): Promise<string | null> {
@@ -297,7 +298,7 @@ async function buildPlaintextBundle(
           id: pipeline.id,
           name: pipeline.name,
           steps: pipeline.steps,
-          config: pipeline.config,
+          config: publicPipeline(pipeline).config,
         },
         company: {
           id: pipeline.company.id,

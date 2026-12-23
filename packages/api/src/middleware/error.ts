@@ -1,5 +1,6 @@
 import type { Request, Response, NextFunction } from "express";
 import { ZodError } from "zod";
+import { ACCOUNT_CLOSED, accountClosedMessageFor } from "../lib/account-closure-copy";
 import { logger } from "../lib/logger";
 import { SPEND_STOPPED, SPEND_STOPPED_STATUS, spendStopScopeOfError } from "../modules/spend-cap/spend-stop";
 
@@ -55,7 +56,8 @@ export function errorHandler(
 ) {
   if (err instanceof AppError) {
     res.status(err.statusCode).json({
-      error: err.message,
+      // The one refusal every client shows as it is: in the language of the request.
+      error: err.code === ACCOUNT_CLOSED ? accountClosedMessageFor(req.headers["accept-language"]) : err.message,
       details: err.details,
       ...(err.code ? { code: err.code } : {}),
     });

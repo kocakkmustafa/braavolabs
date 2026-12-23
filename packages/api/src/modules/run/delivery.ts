@@ -11,6 +11,7 @@ import { memberCompany } from "../../lib/company-scope";
  */
 import { recordRunConsent } from "../../services/run-consent";
 import { prisma, tenantTx } from "../../lib/db";
+import { holdAccountOpen, isAccountClosed } from "../../lib/account-closure";
 import { AppError } from "../../middleware/error";
 import { ROLE_RANK, type AppRole } from "../../lib/rbac";
 
@@ -48,10 +49,13 @@ export async function assignRunOwner(
         companyMemberships: { some: { tenantId: actor.tenantId, companyId: run.pipeline.companyId } } },
       select: { id: true },
     });
-    if (!user) throw new AppError(404, "User not found");
+    // A closed account can look after nothing; the answer does not say that it is closed.
+    if (!user || await isAccountClosed(actor.tenantId, user.id)) throw new AppError(404, "User not found");
   }
 
   await tenantTx(async (tx) => {
+    // Again under a lock: a closing in the same moment is either seen here, or waits and then stops this run too.
+    if (ownerUserId !== null && !await holdAccountOpen(tx, actor.tenantId, ownerUserId)) throw new AppError(404, "User not found");
     const r = await tx.run.updateMany({
       where: { id: run.id, ...tenantScope(actor), ownerUserId: run.ownerUserId },
       data: { ownerUserId },

@@ -20,20 +20,26 @@ import { fingerprint, possessionInput } from "../../device-pairing/delegation-co
 
 bindEnvToTestDb();
 
-// BRA-455 BIL-02: the whole path of one supervised click with every switch ON.
+// BRA-455 BIL-02: the whole path of one supervised click, text, key or scroll with every switch ON.
 // The other side talks to the real executor router over HTTP and is one of two:
 // always a small executor written here from executor-contract.md, and, where
 // DESKTOP_TEST_BINARY names the compiled Rust test program of the desktop repo
 // (`cargo test --lib --no-run`), the real desktop client: its ignored test
 // `with_the_real_platform` is started here. The phone is synthetic but signs
 // really; the dispatch key exists for this test only; the screen is a
-// synthetic picture and the click a counter. Nobody but the computer claims,
+// synthetic picture and the input a counter. Nobody but the computer claims,
 // fetches, settles or closes anything.
 const desktop = process.env.DESKTOP_TEST_BINARY;
 const ready = hasTestDb && process.env.TEST_PAIRING_DATABASE_URL && process.env.TEST_REDIS_URL;
 
 type Given = { url: string; token: string; ip: string; handle: string; tenantId: string; userId: string; kid: string;
-  publicKey: string; samePicture: boolean; phone: Record<string, string> };
+  publicKey: string; op: Op; samePicture: boolean; phone: Record<string, string> };
+type Op = "click" | "type" | "key" | "scroll";
+// Line end, tab and a character nobody sees: the phone must get every one of them.
+const values = { type: "Merhaba dünya\r\n\t\u200bson", key: "cmd+s", scroll: "0,-120" };
+// Where the input goes. The Rust side of the test reads the same from its synthetic screen.
+const targetOf = (op: Op) => ({ appName: "Notes", windowId: 3, windowTitle: "Shopping list",
+  field: op === "scroll" ? null : { role: "text area", label: "Note" } });
 
 // The contract's executor duties, one after the other, with no reference to
 // server code but the statements to sign and verify.
@@ -71,7 +77,7 @@ async function contractExecutor(folder: string) {
   const approved = "c".repeat(64);
   tell("computer.json", { computerId: me.computerId, pngSha256: approved, revision: 281_474_976_710_001 });
   const offer = await poll(async () => (await call("GET", "/offers")).body?.offers[0]);
-  expect(offer.about.effect).toEqual({ app: "com.apple.Notes", op: "click" });
+  expect(offer.about.effect).toEqual({ app: "com.apple.Notes", op: g.op });
 
   const host = { ...me, connectionId: randomUUID() };
   const { about: _about, attempt, ...rest } = offer;
@@ -87,7 +93,14 @@ async function contractExecutor(folder: string) {
   try {
     // One request id, repeated until the server has dispatched the effect.
     const request = { surface: "desktop", requestId: randomUUID(), ...g.phone };
-    await poll(async () => (await call("POST", `/assignments/${assignmentId}/grant`, request, g.handle)).status === 201);
+    const ask = (more = {}) => call("POST", `/assignments/${assignmentId}/grant`, { ...request, ...more }, g.handle);
+    if (g.op === "click") await poll(async () => (await ask()).status === 201);
+    else {
+      // A host that cannot show the text is told so, and nobody is asked.
+      expect((await poll(async () => { const r = await ask(); return r.body?.error === "update_required" && r; })).status).toBe(409);
+      const sent = await poll(async () => { const r = await ask({ target: targetOf(g.op) }); return r.status === 201 && r.body; });
+      expect(sent.review).toMatchObject({ op: g.op, value: values[g.op], target: targetOf(g.op) });
+    }
     const work = await poll(async () => {
       const { issuedAtMs, ...query } = await signed(host, b => statement.fetch(actor, { ...b, assignmentId }));
       const r = await call("GET", `/assignments/${assignmentId}/effect?` + new URLSearchParams({ ...query, issuedAtMs: String(issuedAtMs) }));
@@ -99,7 +112,8 @@ async function contractExecutor(folder: string) {
     expect(await verifyStatement(g.publicKey, proof.signature, dispatchStatement(actor, { ...work, ...proof,
       grantApprovalId: grant.approvalId, startWithinMs: grant.startWithinMs })), canonical(step)).toBe(true);
     const input = effectInputSchema.parse(step.input);
-    const clicks = input.pngSha256 === (g.samePicture ? approved : "d".repeat(64)) ? 1 : 0;
+    // The picture, or for the others the place, must still be the approved one.
+    const clicks = (g.op === "click" ? input.pngSha256 === (g.samePicture ? approved : "d".repeat(64)) : g.samePicture) ? 1 : 0;
     const settled = await call("POST", "/settlements", await signed({ ...host, effectId: work.effectId as string,
       outcome: clicks ? "succeeded" : "failed", resultHash: "a".repeat(64) },
     b => statement.settle(actor, { ...b, assignmentId, effectHash: work.effectHash })));
@@ -111,11 +125,15 @@ async function contractExecutor(folder: string) {
 }
 
 const cases = [
-  ["clicks once what the phone saw", true, "applied", "succeeded", 1],
-  ["does not click when the computer has another picture", false, "failed", "failed", 0],
+  ["clicks once what the phone saw", "click", true, "applied", "succeeded", 1],
+  ["does not click when the computer has another picture", "click", false, "failed", "failed", 0],
+  ["types once what the person read", "type", true, "applied", "succeeded", 1],
+  ["does not type when another window is in front", "type", false, "failed", "failed", 0],
+  ["presses the keys the person read", "key", true, "applied", "succeeded", 1],
+  ["scrolls where the person read", "scroll", true, "applied", "succeeded", 1],
 ] as const;
 describe.each([["an executor written from the contract", false], ["the real desktop client", true]] as const)("%s", (_side, real) => {
-it.skipIf(!ready || (real && !desktop)).each(cases)("%s", async (_name, samePicture, outcome, status, clicks) => {
+it.skipIf(!ready || (real && !desktop)).each(cases)("%s", async (_name, op, samePicture, outcome, status, clicks) => {
   vi.resetModules(); // the pairing authority is set once per server process
   vi.stubEnv("REDIS_URL", process.env.TEST_REDIS_URL!);
   for (const key of ["EXACT_ACTION_APPROVAL", "PAIRING_PASSWORD_SESSIONS", "PAIRED_APPROVAL_OUTBOX", "PAIRED_PHONE_DECISIONS",
@@ -206,23 +224,27 @@ it.skipIf(!ready || (real && !desktop)).each(cases)("%s", async (_name, samePict
       status: "active", createdAt: new Date().toISOString(), sequence: { events: 0, commands: 0 } }, "create");
 
     // What the phone does with a review it was sent: show it, sign yes.
-    const approve = async (approvalId: string, tool: string) => {
+    const approve = async (approvalId: string, tool: string, shown?: unknown) => {
       const review = (await asTenant((tx) => readPairedReview(tx, phone.scope, approvalId)))!;
       expect(review.action.toolName).toBe(tool);
+      expect((review.action.input as { review?: unknown }).review).toEqual(shown);
       const row = await db.pairedApproval.findUniqueOrThrow({ where: { approvalId } });
       const payload = { ...owner.scope, deviceId: review.deviceId, keyId: review.keyId, nonce: review.nonce, approvalId,
         decision: "APPROVED", runId: row.runId, actionHash: row.actionHash, actionId: row.localActionId,
         expiresAtMs: review.binding.expiresAt.getTime() };
       const envelope = { protocol: "braavo.signed-approval", version: 1, algorithm: "ES256", payload,
         signature: await sign(signedApproval.signingInput(payload)!) };
-      expect(await asTenant((tx) => commitPairedDecision(tx, phone.scope, approvalId, "APPROVED", envelope))).toBe(true);
+      const decide = (screen?: boolean) => asTenant((tx) => commitPairedDecision(tx, phone.scope, approvalId, "APPROVED", envelope, screen));
+      const needs = shown !== undefined || tool === "computer.click.v1";
+      if (needs) expect(await decide()).toBe(false); // the yes of a phone that cannot show it
+      expect(await decide(needs)).toBe(true);
     };
 
     // The desktop starts, enrolls itself and says which computer it is and
     // which picture the phone is shown.
     const raw = Buffer.from(await crypto.subtle.exportKey("raw", dispatchKey.publicKey)).toString("hex");
     writeFileSync(join(folder, "given.json"), JSON.stringify({ url, token, ip, handle: owner.handle, ...account, kid: "whole-path",
-      publicKey: raw, samePicture, phone: { relaySessionId, ...device, challengeHash } }));
+      publicKey: raw, op, samePicture, phone: { relaySessionId, ...device, challengeHash } }));
     let ended: { code: unknown; log: string } | undefined;
     if (!real) contractExecutor(folder).then(() => { ended = { code: 0, log: "1 passed" }; },
       (error: Error) => { ended = { code: 1, log: String(error.stack) }; });
@@ -237,32 +259,38 @@ it.skipIf(!ready || (real && !desktop)).each(cases)("%s", async (_name, samePict
     };
     const computer = await told<{ computerId: string; pngSha256: string; revision: number }>("computer.json");
 
-    // The phone approves that exact click, and only then the step is written.
-    const clickRun = randomUUID();
     const data = { tenantId, workspaceId: companyId, ownerUserId: userId, pipelineId };
-    await db.run.create({ data: { ...data, id: clickRun, status: "WAITING_APPROVAL", state: "NEEDS_APPROVAL",
-      deadline: new Date(Date.now() + 120_000) } });
     const { sessionId } = await db.$transaction((tx) => changeWorkSession(tx, account, companyId));
-    const at = Date.now();
-    const action = computerAction(tenantId, clickRun, { op: "click", relaySessionId, localTaskId: "look", localActionId: "act-click",
-      computerSessionId: "control-1", bundleId: "com.apple.Notes", windowId: 3, revision: computer.revision,
-      assignment: { computerId: computer.computerId, connectionId: randomUUID(), sessionId, runId: clickRun, stepId: "look",
-        attemptMs: at, revision: 1 },
-      pngSha256: computer.pngSha256, pointsWidth: 64, pointsHeight: 48, x: 3, y: 4, capturedAtMs: at, expiresAtMs: at + 60_000 });
-    const actionHash = computeActionHash(action);
-    const approvalId = await asTenant(async (tx) => {
-      const id = await issuePairedGrant((work) => work(tx), async () => ({ action, description: "Supervised computer click",
-        original: { tenantId, runId: clickRun, companyId, pipelineId, recipientUserId: userId, surface: "desktop", relaySessionId,
-          localTaskId: "look", localActionId: "act-click", publicKey, ownerSessionId: owner.scope.sessionId,
-          phoneSessionId: phone.scope.sessionId, actionHash } }));
-      const row = await pairedOutbox(transaction).lock(tx, owner.scope, { side: "owner", relaySessionId, localActionId: "act-click" });
-      expect(await pairedOutbox(transaction).claimAndEnqueue(tx, row!, { kind: "approval", id: id! })).toBe(true);
-      return id!;
-    });
-    await approve(approvalId, "computer.click.v1");
-
-    const input = { kind: "computer.effect", v: 2, approvalId, actionHash, app: "com.apple.Notes", op: "click",
-      x: 3, y: 4, value: String(computer.revision), pngSha256: computer.pngSha256 };
+    // The phone approves that exact click, and only then the step is written.
+    const approvedClick = async () => {
+      const clickRun = randomUUID();
+      await db.run.create({ data: { ...data, id: clickRun, status: "WAITING_APPROVAL", state: "NEEDS_APPROVAL",
+        deadline: new Date(Date.now() + 120_000) } });
+      const at = Date.now();
+      const action = computerAction(tenantId, clickRun, { op: "click", relaySessionId, localTaskId: "look", localActionId: "act-click",
+        computerSessionId: "control-1", bundleId: "com.apple.Notes", windowId: 3, revision: computer.revision,
+        assignment: { computerId: computer.computerId, connectionId: randomUUID(), sessionId, runId: clickRun, stepId: "look",
+          attemptMs: at, revision: 1 },
+        pngSha256: computer.pngSha256, pointsWidth: 64, pointsHeight: 48, x: 3, y: 4, capturedAtMs: at, expiresAtMs: at + 60_000 });
+      const actionHash = computeActionHash(action);
+      const approvalId = await asTenant(async (tx) => {
+        const id = await issuePairedGrant((work) => work(tx), async () => ({ action, description: "Supervised computer click",
+          original: { tenantId, runId: clickRun, companyId, pipelineId, recipientUserId: userId, surface: "desktop", relaySessionId,
+            localTaskId: "look", localActionId: "act-click", publicKey, ownerSessionId: owner.scope.sessionId,
+            phoneSessionId: phone.scope.sessionId, actionHash } }));
+        const row = await pairedOutbox(transaction).lock(tx, owner.scope, { side: "owner", relaySessionId, localActionId: "act-click" });
+        expect(await pairedOutbox(transaction).claimAndEnqueue(tx, row!, { kind: "approval", id: id! })).toBe(true);
+        return id!;
+      });
+      await approve(approvalId, "computer.click.v1");
+      // The desktop clicks only for the question it asked; here this test asked it.
+      writeFileSync(join(folder, "approval"), approvalId);
+      return { approvalId, actionHash, x: 3, y: 4, value: String(computer.revision), pngSha256: computer.pngSha256 };
+    };
+    // Everything else is read in the execution grant: the step names no other approval.
+    const point = op === "scroll" ? { x: 3, y: 4 } : { x: null, y: null };
+    const input = { kind: "computer.effect", v: 2, app: "com.apple.Notes", op,
+      ...(op === "click" ? await approvedClick() : { approvalId: null, actionHash: null, ...point, value: values[op], pngSha256: null }) };
     await db.pipeline.update({ where: { id: pipelineId }, data: { steps: [{ name: "write", order: 0, config: { executionHost: "computer" } }] } });
     const run = await db.$transaction(async (tx) => {
       await joinWorkSession(tx, account, companyId, sessionId);
@@ -283,7 +311,8 @@ it.skipIf(!ready || (real && !desktop)).each(cases)("%s", async (_name, samePict
     }, { timeout: 45_000, interval: 100 });
     expect((await db.approval.findUniqueOrThrow({ where: { id: grant } })).consumedAt).toBeNull();
     expect(await db.executionEffect.count({ where: { tenantId, settledAt: { not: null } } })).toBe(0);
-    await approve(grant, "run.executor.effect.v1");
+    await approve(grant, "run.executor.effect.v1", op === "click" ? undefined : { kind: "computer.input.v1", app: "com.apple.Notes", op,
+      value: values[op], ...point, target: targetOf(op) });
 
     expect(await told("ended.json")).toEqual({ outcome, confirmed: true, clicks, forgotten: true });
     expect(await worked).toMatchObject({ status, computerId: computer.computerId });

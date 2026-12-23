@@ -37,12 +37,14 @@ const API_FLAGS = [
   "EGRESS_RULES_ENFORCE",
   "PAIRED_APPROVAL_OUTBOX",
   "PAIRING_PASSWORD_SESSIONS",
+  "ACCOUNT_CLOSURE",
   "AGENT_QUESTION_LIMIT",
   "AGENT_QUOTA_ENABLED",
   "APPROVAL_EXPIRY_NOTIFICATIONS",
   "APPROVAL_FRAMES",
   "BUDGET_ALERT_DELIVERY",
   "CODING_COMPLETION_RECEIPTS",
+  "COMPUTER_ACTIONS",
   "COMPUTER_ASSIGNMENTS",
   "COMPUTER_STALL_EVENTS",
   "CONNECTOR_SPEND_TABLE",
@@ -69,6 +71,7 @@ const API_FLAGS = [
   "N8N_RUN_AUTHORITY",
   "NOTIFICATION_TEST_SEND",
   "ORDERED_RULES_READ",
+  "PENDING_ADVISORY_READ",
   "PAIRED_PHONE_DECISIONS",
   "PAIRED_PHONE_STOP",
   "PAIRED_PIPELINE_TASKS",
@@ -102,8 +105,10 @@ const WORKER_FLAGS = [
   "EGRESS_RULES_ENFORCE",
   "PAIRED_APPROVAL_OUTBOX",
   "PAIRING_PASSWORD_SESSIONS",
+  "ACCOUNT_CLOSURE",
   "AGENT_QUESTION_LIMIT",
   "AGENT_QUOTA_ENABLED",
+  "COMPUTER_ACTIONS",
   "COMPUTER_ASSIGNMENTS",
   "CONNECTOR_SPEND_TABLE",
   "DESKTOP_NOTIFICATION_ACTIVITY",
@@ -119,6 +124,7 @@ const WORKER_FLAGS = [
   "MILESTONE_EVIDENCE_GATE",
   "N8N_RUN_AUTHORITY",
   "NOTIFICATION_TEST_SEND",
+  "ORDERED_RULES_READ", // the run path asks the ordered rules in the worker (EK2-03)
   "PAIRED_PHONE_DECISIONS",
   "PAIRED_PHONE_STOP",
   "PLAYBOOK_CAPTURE",
@@ -138,11 +144,13 @@ const WORKER_FLAGS = [
 const COMPANIONS = {
   api: [
     "PAIRING_DATABASE_URL",
+    "MARKETPLACE_ADMIN_EMAILS", // without it ACCOUNT_CLOSURE refuses every administrator
     "RUN_MAX_TURNS",
     "RUN_MAX_AGENT_MESSAGES",
     "EXECUTOR_DISPATCH_KEY",
     "EXECUTOR_DISPATCH_KID",
     "TELEGRAM_BOT_ID",
+    "TELEGRAM_BOT_USERNAME", // optional: without it the phone shows the code but not the bot
     "TELEGRAM_WEBHOOK_SECRET",
     "SLACK_CLIENT_ID",
     "SLACK_CLIENT_SECRET",
@@ -162,10 +170,9 @@ const NOT_PASSED = [
   "DEPLOY_MERGE_TOOLS_ENABLED",
   "WORKTREE_PLAN_ENABLED",
   "EXTERNAL_ALLOW_INSECURE_HTTP",
-  // No route mounts the code of these three yet; whoever mounts it moves the name into API_FLAGS.
+  // No route mounts the code of these two yet; whoever mounts it moves the name into API_FLAGS.
   "ARTIFACT_REVIEW",
   "GUEST_APPROVAL",
-  "PENDING_ADVISORY_READ",
 ];
 
 function walk(dir, out = []) {
@@ -320,6 +327,14 @@ for (const [service, names] of Object.entries(COMPANIONS)) {
     });
   }
 }
+
+test("the goal review directory is mounted read-only into the api alone, and is no directory by default", () => {
+  const mount = "      - ${GOAL_REVIEW_DIR:-/dev/null}:/run/braavolabs/goal-verification:ro";
+  assert.deepEqual(compose.split("\n").filter(l => l.includes("/run/braavolabs/goal-verification")), [mount]);
+  const api = compose.split("\n  api:\n")[1].split("\n  ui:\n")[0];
+  assert.ok(api.includes(`\n    volumes:\n${mount}\n`));
+  assert.ok(read("packages/api/src/modules/jobs/goal-verification.ts").includes("`/run/braavolabs/goal-verification/${key}.json`"));
+});
 
 test("names that must not reach the containers through compose stay out", () => {
   for (const name of NOT_PASSED) {

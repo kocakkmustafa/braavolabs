@@ -266,6 +266,15 @@ under the tenant's spend fence, so the quota is exact and an admission never
 reads between a check and its insert. Every new row writes a `usage.report.record`
 activity row naming the reporter.
 
+`GET /api/v1/spend/usage-reports?companyId=<id>&(runId=<id>|source=<prefix>|callId=<id>)[&after=<callId>]`
+(EK2-08): the stored reports of a run, of everything whose call id starts with
+`<source>.` (16 to 160 characters, no `_`), or of one call, ordered by call id,
+100 per page: route, provider, model, tokens, and `costMicros` as the ledger
+counts it (`costSource` `priced` or `settled`; both null = unknown). ADMIN: any
+company of the tenant. MEMBER: a company they belong to, and only a run they own
+or reports they sent; otherwise 404 `unknown-scope` for the whole answer. No
+stored row is an empty list, not an error.
+
 `GET /api/v1/spend/usage-reports/unknown-cost?after=<callId>` (ADMIN): the
 tenant-key reports of unknown cost, newest first, 100 per page, with
 `reportedBy` and `settledCostMicros`.

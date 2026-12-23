@@ -792,6 +792,30 @@
       "statusPending": "Oczekuje",
       "fixInEditor": "Popraw w edytorze pipeline’u"
     },
+    "computerScope": {
+      "title": "Działania na Twoim komputerze",
+      "note": "Podaj aplikacje, w których agent danego kroku może poprosić o kliknięcie, tekst, klawisz lub przewinięcie na Twoim komputerze. To niczego nie zatwierdza: każde działanie czeka na Twoją zgodę w telefonie.",
+      "reads": "Na co zezwalasz: ten krok i jego agent w obecnej postaci",
+      "agent": "Agent",
+      "model": "Model",
+      "tools": "Narzędzia",
+      "instructions": "Instrukcje",
+      "settings": "Wszystkie pozostałe ustawienia",
+      "apps": "Aplikacje (identyfikatory pakietów, rozdzielone przecinkami)",
+      "window": "Tylko okno o dokładnie takim tytule (opcjonalnie)",
+      "computer": "Komputer",
+      "choose": "Wybierz komputer",
+      "gone": "Komputer, który nie jest już połączony",
+      "save": "Zapisz",
+      "remove": "Usuń",
+      "saved": "Zapisano.",
+      "removed": "Usunięto. Ten krok nie może już o nic prosić.",
+      "invalid": "Wpisz od 1 do 20 identyfikatorów pakietów, na przykład com.apple.Notes.",
+      "pick": "Wybierz komputer, którego może używać ten krok.",
+      "stepChanged": "Zatrzymano: ten krok, jego agent lub ustawienia agenta zmieniły się od czasu udzielenia zgody. Przeczytaj krok i jego agenta, a potem zapisz ponownie, aby zezwolić.",
+      "changed": "Nie zapisano. Twoje komputery lub kroki się zmieniły. Odśwież stronę i spróbuj ponownie.",
+      "failed": "Nie zapisano. Może na to zezwolić tylko właściciel lub administrator z potwierdzonym adresem e-mail."
+    },
     "pipelineDetail": {
       "loadFailed": "Nie udało się wczytać pipeline’u",
       "runFailed": "Nie udało się rozpocząć wykonania",
@@ -1560,7 +1584,7 @@
         "saved": "Agent zapisany.",
         "close": "Zamknij",
         "tooShort": "Opis agenta musi mieć co najmniej 10 znaków: napisz nieco więcej o tym, co ma robić.",
-        "maybeSaved": "Jeśli połączenie zostało przerwane, agent mógł już zostać zapisany: sprawdź listę agentów przed ponowną próbą."
+        "maybeSaved": "Nie nadeszła jednoznaczna odpowiedź, więc agent mógł już zostać zapisany. Najpierw sprawdź listę agentów."
       }
     },
     "models": {
@@ -1810,7 +1834,7 @@
       "creating": "Tworzenie…",
       "discard": "Odrzuć szkic",
       "created": "został utworzony.",
-      "maybeSaved": "Jeśli połączenie zerwało się, agent mógł już zostać zapisany: sprawdź listę przed ponowną próbą.",
+      "maybeSaved": "Nie nadeszła jednoznaczna odpowiedź, więc agent mógł już zostać zapisany. Najpierw sprawdź listę agentów.",
       "listTitle": "Agenci",
       "listError": "Nie udało się wczytać listy agentów.",
       "empty": "W tej przestrzeni roboczej nie ma jeszcze agentów.",
@@ -2231,6 +2255,26 @@
       "invalidCredentials": "Nieprawidłowy adres e-mail lub hasło.",
       "rateLimited": "Zbyt wiele prób. Spróbuj ponownie później.",
       "unavailable": "Logowanie jest chwilowo niedostępne. Spróbuj ponownie później."
+    },
+    "adultsOnly": "Braavolabs jest tylko dla osób, które ukończyły 18 lat.",
+    "closed": {
+      "apple": "Połączenie Zaloguj się przez Apple nie zostało usunięte automatycznie. Postępuj zgodnie z instrukcjami Apple, aby przestać używać tej metody dla Braavolabs. Usunięcie konta Braavolabs zostało już zakończone. Subskrypcje sklepu trzeba anulować osobno.",
+      "appleLink": "Usuń dostęp Apple",
+      "title": "Konto zamknięte",
+      "body": "To konto jest zamknięte, ponieważ Braavolabs jest tylko dla osób, które ukończyły 18 lat. Nadal możesz pobrać swoje dane i usunąć konto.",
+      "signInFirst": "Zaloguj się, aby pobrać swoje dane lub usunąć konto.",
+      "download": "Pobierz moje dane",
+      "downloading": "Przygotowywanie danych…",
+      "downloaded": "Twoje dane zostały pobrane.",
+      "delete": "Usuń moje konto",
+      "deleteConfirm": "Usunąć na zawsze konto i dane? Tej operacji nie można cofnąć.",
+      "deleteYes": "Tak, usuń",
+      "cancel": "Anuluj",
+      "deleting": "Usuwanie…",
+      "deleted": "Twoje konto zostało usunięte.",
+      "failed": "Nie udało się. Spróbuj ponownie.",
+      "expired": "Czas na ten krok minął. Zaloguj się ponownie, aby kontynuować.",
+      "back": "Wróć do logowania"
     }
   },
   "footer": {

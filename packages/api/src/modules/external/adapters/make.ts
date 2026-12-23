@@ -1,5 +1,5 @@
 import {
-  assertPublicUrl,
+  assertMakeUrl,
   externalFetch,
   type ControlResult,
   type ExternalAdapter,
@@ -18,7 +18,7 @@ import { mapGenericStatus, toIso, pickArray } from "./generic";
  * Control endpoints live alongside /logs on the same zone host.
  */
 async function parseMakeBase(baseUrl: string): Promise<{ apiBase: URL; scenarioId: string }> {
-  const url = await assertPublicUrl(baseUrl);
+  const url = await assertMakeUrl(baseUrl);
   const m = url.pathname.match(/\/scenarios\/(\d+)/);
   if (!m) throw new Error("Make baseUrl must contain /scenarios/{id} (paste the scenario logs URL)");
   return { apiBase: new URL(`${url.origin}/api/v2/`), scenarioId: m[1] };
@@ -58,7 +58,7 @@ export const makeAdapter: ExternalAdapter = {
   // scenario. Stopping a single in-flight execution isn't exposed.
   capabilities: { discover: true, trigger: true, pauseResume: true, stopExecution: false },
   async fetchExecutions(cfg: ExternalConnConfig): Promise<FetchResult> {
-    const base = await assertPublicUrl(cfg.baseUrl);
+    const base = await assertMakeUrl(cfg.baseUrl);
     let target = base.toString();
     if (!/\/logs\/?(?:$|\?)/.test(target)) {
       target = target.replace(/\/$/, "") + "/logs";

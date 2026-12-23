@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { retryStopEnabled } from "./adapters/types";
+import { isMakeHost, retryStopEnabled } from "./adapters/types";
 
 // Existing credentials are versioned base64 ciphertexts. Keep the two
 // ciphertexts independent so polling never has to decrypt a webhook.
@@ -29,7 +29,14 @@ type Binding = {
   encryptedCredentials: string;
   baseUrl?: string;
   companyId?: string | null;
+  // ENT-10: moves on every configuration change (also disable and re-enable), never on a poll.
+  configVersion?: bigint | number | string | null;
 };
+
+/** The connections the acting company may use: tenant-wide ones and its own. Without a company, tenant-wide only. */
+export function companyScope(companyId?: string | null) {
+  return companyId ? [{ companyId: null }, { companyId }] : [{ companyId: null }];
+}
 
 export function webhookAad(conn: Binding) {
   return [conn.tenantId, "external_webhook", conn.id, conn.platform].join("|");
@@ -56,7 +63,10 @@ export function allowedTarget(conn: Binding, action: string, target: string) {
 
 function makeScenario(baseUrl: string | undefined) {
   try {
-    return baseUrl ? new URL(baseUrl).pathname.match(/\/scenarios\/(\d+)/)?.[1] ?? null : null;
+    if (!baseUrl) return null;
+    const url = new URL(baseUrl);
+    // A connection stored with a non-Make host (before the allow-list) names no scenario any more.
+    return isMakeHost(url) ? url.pathname.match(/\/scenarios\/(\d+)/)?.[1] ?? null : null;
   } catch {
     return null;
   }
@@ -66,10 +76,12 @@ function makeScenario(baseUrl: string | undefined) {
 // the credential: the ciphertext and base URL are hashed with the row identity, so
 // a connection edited, moved or re-keyed after the request no longer matches and
 // the approved call is refused instead of reaching the new destination. Poll
-// bookkeeping (updatedAt, cursor, lastError) is not bound.
+// bookkeeping (updatedAt, cursor, lastError) is not bound; configVersion and enabled are.
 export function controlBinding(conn: Binding) {
-  const digest = createHash("sha256").update(JSON.stringify(["control-binding.v1", conn.tenantId, conn.id,
-    conn.platform, conn.companyId ?? null, conn.baseUrl ?? "", conn.encryptedCredentials])).digest("hex").slice(0, 32);
+  const digest = createHash("sha256").update(JSON.stringify(["control-binding.v2", conn.tenantId, conn.id,
+    conn.platform, conn.companyId ?? null, conn.baseUrl ?? "", conn.encryptedCredentials,
+    // A disable and re-enable (or any other edit) draws a new version, so it is noticed although the rest is equal again.
+    conn.configVersion == null ? "" : String(conn.configVersion), conn.enabled === false])).digest("hex").slice(0, 32);
   // Same shape as webhookId: stays clear of the approval renderer's secret-hex filter.
   return `cb_${digest.slice(0, 16)}_${digest.slice(16)}`;
 }

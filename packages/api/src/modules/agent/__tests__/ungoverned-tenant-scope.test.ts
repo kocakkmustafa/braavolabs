@@ -10,13 +10,14 @@ vi.mock("../../../lib/logger", () => ({ logger: { debug: vi.fn(), info: vi.fn(),
 
 const db = vi.hoisted(() => ({
   dealFindFirst: vi.fn(), dealUpdate: vi.fn(),
-  contactFindFirst: vi.fn(), contactUpdate: vi.fn(),
+  contactFindFirst: vi.fn(), contactUpdate: vi.fn(), connFindMany: vi.fn(),
 }));
 vi.mock("../../../lib/db", () => ({
   prisma: new Proxy(
     {
       deal: { findFirst: db.dealFindFirst, updateMany: db.dealUpdate },
       contact: { findFirst: db.contactFindFirst, updateMany: db.contactUpdate },
+      externalConnection: { findMany: db.connFindMany },
     },
     { get: (t: any, k: string) => t[k] ?? new Proxy({}, { get: () => vi.fn() }) },
   ),
@@ -101,6 +102,18 @@ describe("crm_update_contact on the ungoverned path", () => {
     expect(tc.error).toMatch(/tenant-scoped pipeline run/);
     expect(db.contactUpdate).not.toHaveBeenCalled();
   });
+});
+
+it.each([
+  ["co-1", [{ companyId: null }, { companyId: "co-1" }]],
+  [undefined, [{ companyId: null }]],
+])("AJS-12: the webhook target list of an ungoverned loop is scoped to the acting company (%s)", async (companyId, scope) => {
+  db.connFindMany.mockResolvedValue([]);
+  chat.mockReset().mockResolvedValue(toolTurn("list_webhook_targets", {}));
+  await runProviderAgentLoop(
+    { systemPrompt: "s", userMessage: "u", toolNames: ["list_webhook_targets"], maxTurns: 1, companyId } as any, CFG, { tenantId: T });
+  expect(db.connFindMany.mock.calls[0][0].where).toMatchObject({ tenantId: T });
+  expect(db.connFindMany.mock.calls[0][0].where.OR).toEqual(scope);
 });
 
 describe("handler-level boundary (direct call)", () => {

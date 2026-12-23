@@ -31,6 +31,8 @@ import { Router } from "express";
 import { authMiddleware } from "../../middleware/auth";
 import { AppError } from "../../middleware/error";
 import { logger } from "../../lib/logger";
+import { isAccountClosed } from "../../lib/account-closure";
+import { runWithTenant } from "../../lib/tenant-context";
 import { redis } from "../../lib/redis";
 import {
   SessionRegistrationSchema,
@@ -78,6 +80,10 @@ import {
   persistSession,
   type RegistryRedis,
 } from "./registry-store";
+
+/** A stream is authorised once, at its start: an account closed since then ends it at the next heartbeat. */
+const accountEnded = ({ tenantId, userId }: { tenantId: string; userId: string }) =>
+  runWithTenant(tenantId, () => isAccountClosed(tenantId, userId));
 
 export const relayRouter = Router();
 relayRouter.use(capturePairingHandle);
@@ -366,6 +372,7 @@ relayRouter.get("/sessions/:id/events", async (req, res) => {
   const heartbeat = setInterval(() => {
     if (closed) return;
     try { res.write(`: keepalive ${Date.now()}\n\n`); } catch { cleanup(); }
+    void accountEnded(req.auth!).then((ended) => { if (ended) cleanup(); }, cleanup);
   }, 25_000);
 
   req.on("close", cleanup);
@@ -539,6 +546,7 @@ relayRouter.get("/sessions/:id/commands", async (req, res) => {
     try {
       await hydrateSession(relayState, registry, tenantId, sessionId, warnRegistry);
       if (closed) return;
+      if (await accountEnded(req.auth!)) return finish();
       if (getSession(relayState, sessionId) !== record) return finish();
       if (record.status === "ended") {
         if (!daemonChat) {

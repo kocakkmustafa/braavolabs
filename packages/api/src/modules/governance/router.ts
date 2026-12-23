@@ -148,14 +148,21 @@ governanceRouter.post("/scope-stop/release", requirePermission("governance:hard-
 governanceRouter.get("/scope-stop", scopeStopGate, async (req, res, next) => {
   try {
     const actor = req.auth!;
-    const companies = await prisma.company.findMany({ where: memberCompany(actor), select: { id: true, agents: { select: { id: true } } } });
-    const companyIds = new Set(companies.map((c) => c.id));
-    const agentIds = new Set(companies.flatMap((c) => c.agents.map((a) => a.id)));
+    const companies = await prisma.company.findMany({ where: memberCompany(actor), select: { id: true, name: true, agents: { select: { id: true, name: true } } } });
+    const companyNames = new Map(companies.map((c) => [c.id, c.name]));
+    const agentNames = new Map(companies.flatMap((c) => c.agents.map((a) => [a.id, a.name] as const)));
     const latches = (await readActiveLatches(prisma, actor.tenantId)).filter((l) =>
       (l.resource === "tenant" && l.resourceId === actor.tenantId) ||
-      (l.resource === "company" && companyIds.has(l.resourceId)) ||
-      (l.resource === "agent" && agentIds.has(l.resourceId)));
-    res.json({ latches: latches.map((l) => ({ id: l.id, scope: l.resource, targetId: l.resourceId, reason: l.reason, engagedBy: l.actor, engagedAt: l.createdAt })) });
+      (l.resource === "company" && companyNames.has(l.resourceId)) ||
+      (l.resource === "agent" && agentNames.has(l.resourceId)));
+    const people = await prisma.user.findMany({ where: { tenantId: actor.tenantId, id: { in: latches.map((l) => l.actor) } }, select: { id: true, name: true } });
+    const personNames = new Map(people.map((p) => [p.id, p.name]));
+    res.json({ latches: latches.map((l) => ({
+      id: l.id, scope: l.resource, targetId: l.resourceId, reason: l.reason, engagedBy: l.actor, engagedAt: l.createdAt,
+      // For people: null when the account has no name (the clients then show the id) or the target is the whole team.
+      targetName: companyNames.get(l.resourceId) ?? agentNames.get(l.resourceId) ?? null,
+      engagedByName: personNames.get(l.actor) ?? null,
+    })) });
   } catch (err) { next(err); }
 });
 

@@ -9,6 +9,7 @@ import { readReceiptUsage } from "./receipt-usage";
 import { costLabels } from "./cost-attribution";
 import { executionHost } from "./execution-host";
 import { runWithTenant } from "../../lib/tenant-context";
+import { isAccountClosed } from "../../lib/account-closure";
 import { memberCompany } from "../../lib/company-scope";
 import { Router } from "express";
 import { authMiddleware } from "../../middleware/auth";
@@ -49,10 +50,13 @@ import { buildCodeSummary, buildReceiptSummaries } from "./code-summary";
 import { loadCodeSummaryCalls, loadEvidencePack } from "./load-evidence-pack";
 import { env } from "../../config/env";
 import { toPublicCompany } from "../company/redact";
+import { publicPipeline } from "../pipeline/public-pipeline";
+import { publicRun } from "./anchor-run";
 import { INBOX_BUCKETS, jobBucket, type InboxBucket, type RunEvent } from "@ai-company-os/core";
 import { bucketWhere, isInboxBucket, jobStaleAfterMs } from "./job-bucket-query";
 import { loadRunActivity } from "./activity";
 import { afterCursorWhere, decodeCursor, encodeCursor, LIST_ORDER, parseLimit } from "./list-cursor";
+import { isEffect, publicStepInput, publicTranscript } from "./effect-input";
 import { deriveStepGraph } from "./step-graph";
 import { lockRunForSteering, refuseDuringSignedStep } from "./steering";
 import { editChat, loadChat, postChat, CHAT_RATE_LIMIT } from "./chat";
@@ -234,7 +238,7 @@ runRouter.get("/:id", async (req, res, next) => {
     // BRA-SEC-01: tenant check above used the raw row; strip company secrets from the response.
     // BRA-P2-04: adımlara order/group/dependsOn/parentStepId ek alanları (saf türetme, migration yok).
     const graph = deriveStepGraph(run.steps, run.pipeline);
-    const steps = run.steps.map((s) => ({ ...s, ...graph.get(s.id) }));
+    const steps = run.steps.map((s) => ({ ...s, ...graph.get(s.id), input: publicStepInput(s.input), transcript: publicTranscript(s.transcript) }));
     let host = executionHost(req.auth!.tenantId, run);
     const labels = await costLabels(req.auth!.tenantId, [run.id]);
     const receipts = process.env.RUN_RECEIPT_USAGE === "true"
@@ -251,7 +255,7 @@ runRouter.get("/:id", async (req, res, next) => {
     // MAL-04 p: companyId for a run-level raise entry; spendStop (null unless the run FAILED on a reached limit).
     const companyId = run.pipeline.companyId;
     const spendStop = runSpendStop(run, companyId);
-    res.json({ ...toPublicRun(run), ...session, ...(receipts ? { receiptUsage: receipts } : {}), ...host, ...settlement, ...labels?.(run.id), steps, approvals: run.approvals.map(withoutPermissionRecord), pipeline: { ...run.pipeline, company: toPublicCompany(run.pipeline.company) }, companyId, spendStop });
+    res.json({ ...toPublicRun(publicRun(run)), ...session, ...(receipts ? { receiptUsage: receipts } : {}), ...host, ...settlement, ...labels?.(run.id), steps, approvals: run.approvals.map(withoutPermissionRecord), pipeline: { ...publicPipeline(run.pipeline), company: toPublicCompany(run.pipeline.company) }, companyId, spendStop });
   } catch (err) { next(err); }
 });
 
@@ -1199,7 +1203,8 @@ runRouter.get("/:id/stream", async (req, res) => {
       const allowed = await runWithTenant(actor.tenantId, async () => await prisma.run.findFirst({
         where: { id: runId, pipeline: { company: memberCompany(actor) } }, select: { id: true },
       }));
-      if (allowed) return !closed;
+      const ended = await runWithTenant(actor.tenantId, () => isAccountClosed(actor.tenantId, actor.userId));
+      if (allowed && !ended) return !closed;
     } catch { /* revoke the stream on an unavailable membership check */ }
     // Clear the client projection without flushing queued private frames.
     if (!closed && includeSession) {
@@ -1381,6 +1386,10 @@ runRouter.post("/steps/:id/rerun", async (req, res, next) => {
     }
     if (step.status !== "FAILED" && step.status !== "ROLLED_BACK") {
       throw new AppError(400, "Only FAILED or ROLLED_BACK steps can be rerun");
+    }
+    // BIL-02: a rerun asks a model, and nobody approved that this text goes to one.
+    if (isEffect(step.input)) {
+      throw new AppError(409, "A step on a computer is not rerun by itself; start the run again (computer_step_rerun_refused)");
     }
 
     // MAL-11 w: this row goes back to FAILED or ROLLED_BACK after a rerun, so a second click must not run finished work again.

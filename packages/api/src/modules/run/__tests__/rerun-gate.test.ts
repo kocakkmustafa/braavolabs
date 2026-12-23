@@ -117,6 +117,18 @@ describe("rerun × global Stop (ONY-05 b)", () => {
   });
 });
 
+describe("rerun × a step on a computer (BIL-02 e)", () => {
+  it("is refused before any write, so that its text never reaches a model", async () => {
+    seed("Gönder", 0, [SAFE], "FAILED");
+    m.stepFindUnique.mockResolvedValue({ ...await m.stepFindUnique(), input: { kind: "computer.effect", v: 2, op: "type", value: "private words" } });
+    const { err } = await rerun();
+    expect([err?.statusCode, err?.message]).toEqual([409, expect.stringMatching(/computer_step_rerun_refused/)]);
+    expect(err.message).not.toContain("private words");
+    expect(m.stepUpdateMany).not.toHaveBeenCalled();
+    expect(m.executeStep).not.toHaveBeenCalled();
+  });
+});
+
 describe("rerun × another rerun in between (MAL-11 w)", () => {
   it("an attempt made after the first reads: 409, the row goes back, nothing runs, the handoff stays", async () => {
     seed("Gönder", 0, [SAFE], "FAILED");

@@ -9,7 +9,7 @@ import { useLocale, useTranslations } from "next-intl";
 import { api } from "../../lib/api";
 import { useAuthGuard } from "../../lib/useAuthGuard";
 import { useAppStore } from "../../lib/store";
-import { confirmDraft, descriptionProblem, mayBeSaved, requestDraft, toAgentRows, type AgentRow, type ComposeDeps, type ComposerState } from "../../lib/ux-agents/agents";
+import { canSendAgain, confirmDraft, descriptionProblem, mayBeSaved, requestDraft, toAgentRows, type AgentRow, type ComposeDeps, type ComposerState } from "../../lib/ux-agents/agents";
 import { btn, btnPrimary, flat, glass, glassError, muted } from "../start/styles";
 
 type Company = { id: string; name: string };
@@ -121,9 +121,8 @@ export default function AgentsPage() {
 
           {state.phase === "error" && (
             <div role="alert" data-testid="agents-error" style={{ ...glassError, display: "grid", gap: 8 }}>
-              <span>{at(`error.${state.kind}`)}</span>
-              {state.stage === "confirm" && mayBeSaved(state.kind) && <span style={muted} data-testid="agents-maybe-saved">{at("maybeSaved")}</span>}
-              {state.stage === "confirm" && result && !mayBeSaved(state.kind) && <div><button type="button" style={btn} onClick={() => void create()}>{at("retry")}</button></div>}
+              {state.stage === "confirm" && mayBeSaved(state.kind) ? <span data-testid="agents-maybe-saved">{at("maybeSaved")}</span> : <span>{at(`error.${state.kind}`)}</span>}
+              {state.stage === "confirm" && result && canSendAgain(state.kind) && <div><button type="button" style={btn} onClick={() => void create()}>{at("retry")}</button></div>}
               {state.stage === "confirm" && result && mayBeSaved(state.kind) && <div><button type="button" data-testid="agents-refresh" style={btn} onClick={() => { setRefreshed(true); loadRows(); }}>{at("refreshList")}</button></div>}
               {refreshed && result && rows?.some((a) => a.name === result.draft.name && a.role === result.draft.role) && <div role="status" data-testid="agents-already" style={muted}><strong>{result.draft.name}</strong> {at("created")}</div>}
             </div>
@@ -131,7 +130,7 @@ export default function AgentsPage() {
 
           {result && (
             <article data-testid="agents-draft-preview" aria-label={at("previewTitle")} style={{ ...flat, display: "grid", gap: 8 }}>
-              <h3 style={{ margin: 0, fontSize: 16 }}>{at("previewTitle")} <span style={muted}>({at("notSaved")})</span></h3>
+              <h3 style={{ margin: 0, fontSize: 16 }}>{at("previewTitle")}{!(state.phase === "error" && mayBeSaved(state.kind)) && <> <span style={muted}>({at("notSaved")})</span></>}</h3>
               <div><strong>{at("name")}{at("labelSep")}</strong>{result.draft.name}</div>
               <div><strong>{at("role")}{at("labelSep")}</strong>{ltr(result.draft.role)}</div>
               <div><strong>{at("tools")}{at("labelSep")}</strong>{result.draft.tools.length ? result.draft.tools.map((x, i) => <span key={`${x}-${i}`}>{i > 0 && at("listSep")}{ltr(x)}</span>) : at("none")}</div>
