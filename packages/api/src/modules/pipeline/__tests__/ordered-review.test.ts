@@ -25,7 +25,7 @@ it("covers every part of what the step works with, and no digest in it can be re
     agent: { id: "g", name: "G", role: "r", systemPrompt: "s", tools: [], model: "m", maxTokens: 1, autonomy: "LOW", modelMode: null, modelModeConfig: null },
     attempt: 1, received: { input: { text: "in" }, memory: { k: "v" }, companyName: "Acme", memberInput: false },
     models: { mode: null, autoSelection: false, localEngine: false, ownerKeys: null, providers: [] },
-    connectors: [{ name: "mcp_a", title: "A", description: "d", server: "https://a.example.invalid", parameters: null, digest: "1" }] };
+    connectors: [{ name: "mcp_a", title: "A", profile: null, description: "d", server: "https://a.example.invalid", parameters: null, digest: "1" }] };
   const { received, models, agent } = content;
   const other: Partial<ReviewContent>[] = [
     { plan: [{ name: "b", agentRole: "r", order: 0 }] }, { agent: { ...agent, systemPrompt: "t" } }, { attempt: 2 },

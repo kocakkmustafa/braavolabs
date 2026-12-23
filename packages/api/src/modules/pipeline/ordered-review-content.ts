@@ -24,7 +24,10 @@ export type SignedModels = {
   /** Set only where a run may be paid with its owner's own keys: the providers those keys are for. */
   ownerKeys: string[] | null;
 };
-export type SignedConnector = { name: string; title: string; description: string; server: string; parameters: unknown; digest: string };
+export type SignedConnector = { name: string; title: string; profile: string | null; description: string; server: string; parameters: unknown; digest: string };
+
+/** What the model reads in front of a connector tool's description: the connector and, for an extra account, its profile. */
+export const connectorTitle = ({ title, profile }: Pick<SignedConnector, "title" | "profile">) => profile === null ? title : `${title} / ${profile}`;
 type Install = Prisma.TenantConnectorGetPayload<{ include: { connector: true } }>;
 
 export const digest = (value: unknown) => createHash("sha256").update(canonicalize(value ?? null)).digest("hex");
@@ -117,7 +120,7 @@ async function connectorsOf(installs: readonly Install[], listed: ReadonlySet<un
     return manifest.flatMap(tool => {
       const name = makeConnectorToolName(connector.slug, tool.name, profile);
       if (!listed.has(name) || !isToolInScope(install.scopes, tool.name)) return [];
-      return [{ name, title: connector.name, description: tool.description ?? "", server: endpoint(connector.mcpServerUrl) ?? "unreadable",
+      return [{ name, title: connector.name, profile: profile ? install.profile : null, description: tool.description ?? "", server: endpoint(connector.mcpServerUrl) ?? "unreadable",
         parameters: tool.inputSchema ?? null,
         digest: digest({ tool, install: install.id, profile: install.profile, account: install.accountRevision, connector: connector.id,
           slug: connector.slug, title: connector.name, url: connector.mcpServerUrl }) }];

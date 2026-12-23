@@ -75,7 +75,7 @@ export default function ReviewBody({ review, t, format }: { review: ReviewView; 
         <Lines none={t("none")} items={agentFacts(agent)} />
       </Section>
       <Section title={t("tools")}><Lines none={t("none")} items={tools} /></Section>
-      <Section title={t("connectors")}><Lines none={t("none")} items={review.connectors.map(c => `${c.name} · ${c.server} · ${c.description}`)} /></Section>
+      <Section title={t("connectors")}><Lines none={t("none")} items={review.connectors.map(c => `${c.name} · ${c.server} · ${c.title} · ${c.description}`)} /></Section>
       {review.connectors.map((c, i) => <div key={i} style={{ minWidth: 0 }}>{value(`${t("connectors")}: ${c.name}`, c.parameters)}</div>)}
       <Section title={t("models")}><Lines none={t("modelsNone")} items={facts} /></Section>
       <Section title={t("settings")}><Text label={t("settings")} value={asText(step.config)} /></Section>

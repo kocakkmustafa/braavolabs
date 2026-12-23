@@ -29,7 +29,7 @@ const view = (over: object = {}) => ({
   companyName: "Acme", inputFrom: ["draft"], input: { text: "abc", length: 25_000, cut: true, redacted: true, sha256: null },
   memory: [{ key: "facts", text: "the facts", length: 9, cut: false, redacted: false, sha256: sha }],
   models: { mode: "CASCADE", autoSelection: true, localEngine: false, ownerProviders: ["ANTHROPIC"], providers: [{ provider: "OLLAMA", model: "small", endpoint: "http://models.example.invalid" }] },
-  connectors: [{ name: "mcp_notes", description: "Sends a note", server: "https://mcp.example.invalid",
+  connectors: [{ name: "mcp_notes", title: "Notes / sales", description: "Sends a note", server: "https://mcp.example.invalid",
     parameters: { text: "note: what to send", length: 18, cut: false, redacted: false, sha256: sha } }],
   earlierAttempts: [{ endedAt: "2026-12-23T10:00:00.000Z", tools: [{ name: "send_email", status: "COMPLETED" }] }],
   requester: { userId: "u0", name: "Ada" },
@@ -70,7 +70,7 @@ describe("card", () => {
   it("shows all that is signed, says what is cut or hidden, and has nothing to press", () => {
     const html = card();
     for (const text of ["publish", "Acme", "Write &lt;b&gt;well&lt;/b&gt;", "send_note", "the facts", "facts", "OLLAMA · small · http://models.example.invalid", "CASCADE",
-      "mcp_notes · https://mcp.example.invalid · Sends a note", "note: what to send", "ANTHROPIC", "send_email · COMPLETED", "From: draft", sha, "Only the first 3 of 25000 characters", "Some values are hidden",
+      "mcp_notes · https://mcp.example.invalid · Notes / sales · Sends a note", "note: what to send", "ANTHROPIC", "send_email · COMPLETED", "From: draft", sha, "Only the first 3 of 25000 characters", "Some values are hidden",
       "1 of 2 signed", "Bo", "Approved: at 2026-12-23", "Unknown person", "Not signed yet", "Ada", "Open until at 2026-12-24", "orderedApprovers", "maxTokens: 100"]) expect(html).toContain(text);
     expect(html).toContain("It is your turn to sign. Signing needs the key on your phone.");
     expect(html).not.toMatch(/<(button|form|input|a)\b/);
@@ -106,7 +106,7 @@ describe("parsing", () => {
 
   it("refuses a card or list with a missing or odd part instead of showing it as whole", () => {
     for (const over of [{ input: { text: "abc", length: 3, cut: true, redacted: false, sha256: sha } }, { input: { text: "abc", length: 9, cut: false, redacted: false, sha256: sha } },
-      { input: undefined }, { memory: null }, { models: {} }, { connectors: [{ name: "x" }] }, { connectors: [{ name: "x", description: "d", server: "s" }] }, { input: { text: "abc", length: 3, cut: false, redacted: false, sha256: null } }, { reviewers: [] }, { position: 3 }, { state: "odd" }, { inputFrom: [1] }, { expiresAt: "soon" }]) {
+      { input: undefined }, { memory: null }, { models: {} }, { connectors: [{ name: "x" }] }, { connectors: [{ name: "x", title: "t", description: "d", server: "s" }] }, { input: { text: "abc", length: 3, cut: false, redacted: false, sha256: null } }, { reviewers: [] }, { position: 3 }, { state: "odd" }, { inputFrom: [1] }, { expiresAt: "soon" }]) {
       expect(() => parseReviewView(view(over)), JSON.stringify(over)).toThrow("Unexpected ordered review");
     }
     expect(parseReviewCard(view()).reviewers).toHaveLength(2);

@@ -38,7 +38,7 @@ removed when the review is spent. Activity actions: `orderedReview.selected`, `.
 - what the step receives: its input (the run's input or the outputs of the steps right before it), the shared memory values
   it reads, and the company name;
 - the models that may answer: the company's model settings and its providers in failover order, with their addresses;
-- its connector tools: name, description, parameters and server of each (all of them are on the card);
+- its connector tools: name, title, description, parameters and server of each (all of them are on the card);
 - the number of the attempt.
 
 The input and memory values enter it through an HMAC with the server's `JWT_SECRET`, so nobody can test guesses of a hidden

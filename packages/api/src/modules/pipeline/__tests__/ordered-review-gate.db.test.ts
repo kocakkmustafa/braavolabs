@@ -362,7 +362,10 @@ d("ordered review in a real sequential run", () => {
     await setRole(first, "MEMBER");
     expect(await passes()).toBe(false);
     await setRole(first, "ADMIN");
-    expect((await Promise.all([passes(), passes()])).filter(Boolean)).toHaveLength(1);
+    // Two jobs of the run at once: one has the step, the other leaves it alone and fails nothing.
+    const both = await Promise.all([passOrderedReview(input), passOrderedReview(input)]);
+    expect(both.filter(r => r.proceed)).toHaveLength(1);
+    expect(both.find(r => !r.proceed)).toMatchObject({ reason: "step_running" });
   }, 90_000);
 
   it("keeps a run deadline that was already set", async () => {
@@ -690,7 +693,7 @@ d("ordered review in a real sequential run", () => {
       const { body: card } = await read(first, runId);
       expect(card.models).toMatchObject({ providers: [{ provider: "OLLAMA", model: "local-model", endpoint: "http://ollama.example.invalid:1234" }] });
       expect(card.models.ownerProviders).toEqual([]);
-      expect(card.connectors).toEqual([{ name, description: "Sends a note", server: "https://mcp.example.invalid",
+      expect(card.connectors).toEqual([{ name, title: "Notes", description: "Sends a note", server: "https://mcp.example.invalid",
         parameters: expect.objectContaining({ text: JSON.stringify(tool.inputSchema, null, 2), cut: false, redacted: false }) }]);
       expect(JSON.stringify(card)).not.toMatch(/pass|hidden/);
       const signed = await sign(first, runId);
@@ -721,8 +724,8 @@ d("ordered review in a real sequential run", () => {
         expect(await handler({})).toEqual({ status: "FAILED", error: expect.stringContaining("changed after the reviewers signed") });
         await changes[2][1]();
         // It moves after that look, right before the call reads where to go.
-        const { keepSignedConnectors, loadConnectors } = await import("../ordered-review-content");
-        const { executeMcpTool } = await import("../../marketplace/dynamic-tools");
+        const { connectorTitle, keepSignedConnectors, loadConnectors } = await import("../ordered-review-content");
+        const { executeMcpTool, makeConnectorToolName } = await import("../../marketplace/dynamic-tools");
         const listed = params.extraTools.get(name);
         const [late] = await keepSignedConnectors([{ ...listed, handler: async () => { await changes[2][0](); return executeMcpTool(seed.tenantId, slug, "send_note", {}); } }],
           seed.tenantId, await loadConnectors(db, seed.tenantId, [name]));
@@ -733,6 +736,15 @@ d("ordered review in a real sequential run", () => {
         }
         expect(await late.handler({})).toEqual({ status: "FAILED", error: expect.stringContaining("changed after the reviewers signed") });
         await changes[2][1]();
+        // The tool of an extra account: the model reads the name of that account, so the reviewers do too.
+        const profile = (value: string) => db.tenantConnector.updateMany({ where: { id: install.id, tenantId: seed.tenantId }, data: { profile: value } });
+        await profile("sales");
+        try {
+          const [extra] = await loadConnectors(db, seed.tenantId, [makeConnectorToolName(slug, "send_note", install.id)]);
+          expect(connectorTitle(extra)).toBe("Notes / sales");
+        } finally {
+          await profile("default");
+        }
         checked = 1;
       };
       expect((await http(first, `/${runId}/decide`, signed)).status).toBe(200);

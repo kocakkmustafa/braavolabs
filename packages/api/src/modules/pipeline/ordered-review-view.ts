@@ -2,7 +2,7 @@ import type { Prisma } from "@prisma/client";
 import { tenantTx } from "../../lib/db";
 import { publicStepInput } from "../run/effect-input";
 import { deny, isSpent, planSteps, reviewedAgent, type ReviewContent } from "./ordered-review";
-import { digest, groupOf } from "./ordered-review-content";
+import { connectorTitle, digest, groupOf } from "./ordered-review-content";
 import { currentReviewScope } from "./ordered-review-gate";
 
 // EKP-08 w: what people see of an ordered review (docs/ordered-review.md). Only the named reviewers and the person who
@@ -59,8 +59,8 @@ export async function reviewCard(tx: Tx, tenantId: string, runId: string, row: R
     memory: Object.entries(received.memory).map(([key, value]) => ({ key, ...shown(value) })),
     models: { mode: models.mode, autoSelection: models.autoSelection, localEngine: models.localEngine, ownerProviders: models.ownerKeys ?? [],
       providers: models.providers.map(({ provider, model, endpoint }) => ({ provider, model, endpoint })) },
-    // The model reads the parameters of a tool too, their descriptions included.
-    connectors: connectors.map(({ name, description, server, parameters }) => ({ name, description, server, parameters: shown(parameters) })),
+    // The model reads the title and the parameters of a tool too, their descriptions included.
+    connectors: connectors.map(({ name, title, profile, description, server, parameters }) => ({ name, title: connectorTitle({ title, profile }), description, server, parameters: shown(parameters) })),
     // What cut attempts of this step may already have done.
     earlierAttempts: cut.map(({ completedAt, toolCalls }) => ({ endedAt: completedAt?.toISOString() ?? null,
       tools: toolCalls.map(({ toolName, status }) => ({ name: toolName, status })) })),

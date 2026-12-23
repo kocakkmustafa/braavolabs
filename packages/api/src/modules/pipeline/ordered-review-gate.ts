@@ -109,7 +109,12 @@ async function settle(tx: Tx, input: StepGateInput): Promise<Outcome> {
     // Spent, rejected or lapsed, or signed while another approval holds the run: only a running run can spend it.
     if (run.status !== "RUNNING") return { kind: "stopped", status: run.status };
     if (!isSpent(row.decisions)) {
-      const signed = await consumeOrderedReview(tx, tenantId, scope, executing);
+      const signed = await consumeOrderedReview(tx, tenantId, scope, executing).catch(async err => {
+        // Another job of this run spent it while this one waited for the lock: that job has the step, nothing is wrong with the run.
+        if (!(err instanceof OrderedReviewUnavailable)) throw err;
+        const now = await tx.orderedStepReview.findFirst({ where: { tenantId, runId, stepIndex }, select: { decisions: true } });
+        throw now && isSpent(now.decisions) ? new AttemptMoved() : err;
+      });
       await releaseIssuedDeadline(tx, tenantId, runId, stepIndex, run.deadline);
       await setAsideQueuedSteering(tx, tenantId, runId, stepIndex);
       return { kind: "consumed", signed, closed };

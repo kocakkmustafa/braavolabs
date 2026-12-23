@@ -17,7 +17,7 @@ export interface ReviewCard {
   companyName: string; inputFrom: string[]; input: Shown; memory: Array<Shown & { key: string }>;
   models: { mode: string | null; autoSelection: boolean; localEngine: boolean; ownerProviders: string[];
     providers: Array<{ provider: string; model: string; endpoint: string | null }> };
-  connectors: Array<{ name: string; description: string; server: string; parameters: Shown }>;
+  connectors: Array<{ name: string; title: string; description: string; server: string; parameters: Shown }>;
   earlierAttempts: Array<{ endedAt: string | null; tools: Array<{ name: string; status: string }> }>;
   requester: Person;
   reviewers: Array<Person & { decision: "APPROVED" | "REJECTED" | null; at: string | null }>;
@@ -72,7 +72,7 @@ export function parseReviewCard(raw: unknown): ReviewCard {
     memory: list(o, "memory", m => ({ key: str(m, "key"), ...shown(m, "memory") })),
     models: { mode: maybe(models, "mode"), autoSelection: flag(models, "autoSelection"), localEngine: flag(models, "localEngine"), ownerProviders: texts(models, "ownerProviders"),
       providers: list(models, "providers", p => ({ provider: str(p, "provider"), model: str(p, "model"), endpoint: maybe(p, "endpoint") })) },
-    connectors: list(o, "connectors", c => ({ name: str(c, "name"), description: str(c, "description"), server: str(c, "server"), parameters: shown(c.parameters, "parameters") })),
+    connectors: list(o, "connectors", c => ({ name: str(c, "name"), title: str(c, "title"), description: str(c, "description"), server: str(c, "server"), parameters: shown(c.parameters, "parameters") })),
     earlierAttempts: list(o, "earlierAttempts", a => ({ endedAt: time(a, "endedAt"),
       tools: list(a, "tools", t => ({ name: str(t, "name"), status: str(t, "status") })) })),
     requester: person(obj(o.requester, "requester")),
