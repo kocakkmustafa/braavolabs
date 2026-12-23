@@ -63,25 +63,37 @@ selected body rejects it, both exactly as before), so nothing changes. Synthetic
 - An unknown price leaves the row open for the same reason. Settlement errors
   are logged and never fail the response (a failure there would invite a
   client retry, a second real call).
-- Local endpoints (Ollama, LM Studio, custom) leave no record, as in the run
-  totals. A CUSTOM endpoint can be a paid remote API: those calls are not in the
-  total (known gap, same as runs).
+- Ollama and LM Studio run on the tenant's own machine and leave no record.
+- A CUSTOM endpoint can be a paid remote API at a price we do not know: its
+  call is recorded and stays open, whatever the model is called, so the total of
+  that conversation stays unknown, never an amount without it.
+
+## Idle conversations
+
+A client that never closes leaves a row that counts against the 50-open cap. An
+hourly sweep (`conversation-sweep.ts`, only while both flags are ON) closes an
+open conversation that was opened, and last asked a model, more than 7 days
+ago, and writes `conversation.close` with actor `system`. It never writes a
+call: a call left open keeps the total unknown. A client that still holds such
+an id gets the normal 409 before any provider call and opens a new one.
 
 ## Not covered (remaining)
 
 - No #731 ledger posting: chat calls are ungoverned (no run, no hold), so the
   conversation total is the call table itself, not matched against a second
-  record. Run-less holds (MAL-01 request 2) would add that; not this item.
+  record. Run-less holds (`spend_session_holds`, the MAL-01 task) add that.
 - A row left open (unknown price, missing usage, or a failure that is not a
   proven pre-send refusal, e.g. a team-policy denial or an unsupported effort,
   which may also come on a transport retry after a send) keeps the conversation
-  `call-open` until an operator closes it; there is no sweep.
+  `call-open` until an operator closes it; the sweep closes conversations,
+  never calls.
 - With the spend cap OFF one attempt can be several wire requests (transport
   retries on 429/5xx); only the answered request's tokens are settled. Failed
   requests are normally not billed; with the cap ON there is exactly one.
 - The total covers only requests that carried the `conversationId`; it is a
   conversation record, not a cap or billing source.
-- Clients (mobile, desktop, CLI) do not open conversations or show the usage yet.
+- The CLI does not open conversations (mobile and desktop do, behind their
+  own flags, both OFF).
 - No provider-side readback: amounts are our list price over reported tokens
   (founder test with a real key).
 - Research and compare sessions (`/research`, `/research/compare`) are not

@@ -1,4 +1,5 @@
 import { controlReview, matchesN8n, REVIEW_WINDOW_MS, reviewFor, spendControl, staleControls } from "../external/n8n-approval";
+import { recordRunConsent } from "../../services/run-consent";
 import { memberCompany } from "../../lib/company-scope";
 import { logger as taskLogger } from "../../lib/logger";
 import { auditHandler } from "./audit-export";
@@ -537,6 +538,8 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
         // The parallel approval that resumed the run also queues its job (after its own control was sent): a second n8n
         // control never adds another. If that queueing fails the run goes back to WAITING_APPROVAL for a manual /resume.
         if (review && toLegacyStatus(from) === "RUNNING") enqueue = false;
+        // A decision on a waiting run is not a restart; the log below marks the same case.
+        if (enqueue) await recordRunConsent(tx, { tenantId, runId: approval.runId }, req.auth!.userId, isActiveRun(from));
       } else if (approval.type === "SANDBOX_ESCAPE") {
         // BRA-P2-02c: a denied escape rejects the APPROVAL, not the run (never
         // cancelled/failed). The agent is told via SteeringMessage(INPUT); the run is
@@ -751,6 +754,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
                 resource: "approval", resourceId: approval.id, details: { runId: approval.runId, restartedInactiveRun: true,
                   staleControls: await staleControls(tx, tenantId, approval.runId) } } });
             }
+            await recordRunConsent(tx, { tenantId, runId: approval.runId }, req.auth!.userId);
             return resumed;
           })).from;
         } catch (e) {

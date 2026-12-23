@@ -1,6 +1,8 @@
 import { computerLocation } from "./execution-assignment";
 import { controlsJustSent } from "../external/n8n-approval";
+import { recordRunConsent } from "../../services/run-consent";
 import { executorSettlement, scheduledHostEnabled, verifiedHost } from "./scheduled-host";
+import { asleepComputer } from "./executor-power";
 import { withoutPermissionRecord } from "../approval/scoped-policy";
 import { sessionsEnabled } from "../../lib/work-session";
 import { sessionChanges } from "../spend-cap/work-session";
@@ -251,6 +253,7 @@ runRouter.get("/:id", async (req, res, next) => {
       host = (scheduledHostEnabled() ? await verifiedHost(req.auth!, run, session.workSessionUsage)
         : await computerLocation(req.auth!, run, session.workSessionUsage)) ?? { executionHost: "unknown" };
     }
+    if (host.executionHost && host.executionHost !== "server") host = { ...host, ...await asleepComputer(req.auth!, run) };
     const settlement = await executorSettlement(req.auth!, run);
     if (host.executionHost || settlement || labels || receipts || "workSessionUsage" in session) res.set("Cache-Control", "private, no-store");
     // MAL-04 p: companyId for a run-level raise entry; spendStop (null unless the run FAILED on a reached limit).
@@ -556,6 +559,7 @@ runRouter.post("/:id/resume", async (req, res, next) => {
       await tenantTx(async (tx) => {
         startedFrom = (await resumeToRunning(tx, run.id, req.auth!.tenantId, { rejectIfAlreadyRunning: true, explicit:true })).from;
         await holdRunResumes(tx, run.id, req.auth!.tenantId);
+        await recordRunConsent(tx, { tenantId: req.auth!.tenantId, runId: run.id }, req.auth!.userId);
         await tx.activityLog.create({
           data: {
             tenantId: req.auth!.tenantId,
@@ -676,6 +680,7 @@ runRouter.post("/:id/retry", async (req, res, next) => {
         // Yanıt/log/iade koşulu için artırılmış GÜNCEL değer (bayat okuma değil).
         const fresh = (await tx.run.findFirst({ where: { id: run.id, ...tenantScope }, select: { retryCount: true } })) as { retryCount: number | null } | null;
         retryCount = fresh?.retryCount ?? retryCount;
+        await recordRunConsent(tx, { tenantId, runId: run.id }, req.auth!.userId);
         await tx.activityLog.create({
           data: {
             tenantId,
@@ -898,6 +903,7 @@ runRouter.post("/:id/continue", handoffLimiter, async (req, res, next) => {
       startedFrom = (await tenantTx(async (tx) => {
         const resumed = await resumeToRunning(tx, run.id, req.auth!.tenantId, { rejectIfAlreadyRunning: dual });
         await holdRunResumes(tx, run.id, req.auth!.tenantId);
+        await recordRunConsent(tx, { tenantId: req.auth!.tenantId, runId: run.id }, req.auth!.userId);
         return resumed;
       })).from;
     } catch (err) {
