@@ -27,6 +27,8 @@ vi.mock("../../../lib/device-credential-store", () => ({
   } : undefined,
 }));
 const contractOn = vi.hoisted(() => ({ value: true }));
+const granted = vi.hoisted(() => vi.fn());
+vi.mock("../caller-grants", () => ({ hasCallerGrant: granted }));
 vi.mock("../../run/executor-dispatch", () => ({ executorContractEnabled: () => contractOn.value }));
 const redisSet = vi.hoisted(() => vi.fn());
 vi.mock("../../../lib/redis", () => ({ redis: { set: (...a: unknown[]) => redisSet(...a) } }));
@@ -103,6 +105,7 @@ beforeEach(() => {
   contractOn.value = true;
   pairing.on = true;
   pairing.calls = 0;
+  granted.mockResolvedValue(true);
   redisSet.mockResolvedValue("OK");
 });
 afterEach(() => { delete process.env.MEDIA_CALLER_IDENTITY; });
@@ -123,6 +126,15 @@ describe("EK1-06 verified caller identity", () => {
       where: { tenantId: TENANT, userId: USER, computerId: COMPUTER, keyId: "k1", revokedAt: null },
     }));
     expect(await generates(req)).toBe(true);
+  });
+
+  it("a verified installation without a grant for exactly this target may not generate", async () => {
+    granted.mockResolvedValue(false);
+    const req = request(await header());
+    expect(await run(req)).toBeUndefined();
+    expect(await generates(req)).toBe(false);
+    expect(granted).toHaveBeenCalledWith(expect.objectContaining({ tenantId: TENANT, userId: USER, applicationId: "executor:" + COMPUTER }),
+      { operation: "media.generate", ...target });
   });
 
   it("verified paired phone installation may generate; only enrolled, unrevoked keys count", async () => {
