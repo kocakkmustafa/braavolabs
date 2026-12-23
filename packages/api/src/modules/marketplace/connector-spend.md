@@ -103,5 +103,6 @@ deploy the old release; run the script once more. The copy changes the install r
   binding lives on until it expires, the cap is reached or the install really changes.
 - Pinned path: a binding lives five minutes at most (check on `mcp_binding_grants`). A card that is approved after that cannot run and
   spends nothing; the agent must ask again under a new binding.
-- Amounts are kept with two decimals: a reported cost below 0.005 USD is rounded to 0 and never reaches the cap. It needs a wider
-  column (requested for schema batch 5).
+- The table keeps six decimals (migration `20261223002100`), the old column two. Costs below one cent add up only with
+  `CONNECTOR_SPEND_TABLE` on; with it off a reported cost below 0.005 USD is still rounded to 0 and never reaches the cap. The way
+  back copies the total rounded to whole cents.

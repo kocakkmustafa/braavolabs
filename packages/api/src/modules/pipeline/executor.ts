@@ -436,7 +436,8 @@ export async function executeStep(
       pipeline: {
         include: {
           company: {
-            include: { agents: true },
+            // In the order of teamOf (run/computer-scope.ts): of two agents a step's role fits, both take the same one.
+            include: { agents: { orderBy: { id: "asc" } } },
           },
         },
       },
@@ -811,34 +812,54 @@ export async function executeStep(
 
     // BIL-02: a step whose owner allowed it apps on a computer gets the one tool that asks for an action there. Request-scoped like
     // the connector tools, and read from the stored pipeline: neither the agent nor a caller's step definition can add it.
-    if (process.env.COMPUTER_ACTIONS === "true" && run.ownerUserId) {
+    const mayAsk = process.env.COMPUTER_ACTIONS === "true" && Boolean(run.ownerUserId);
+    const line = { tenantId: stepTenantId, actor: "system", resource: "run", resourceId: run.id };
+    const details = { stepId: runStep.id, stepName: stepDef.name, pipelineId: run.pipelineId };
+    // What a resumed step began with, and every leg that had to go on without the tool. Read with the switch off or
+    // without an owner too: such a leg counts. A log that cannot be read (null) may hold an offer.
+    const told = resumed ? await (async () => prisma.activityLog.findMany({ where: { ...line, details: { path: ["stepId"], equals: runStep.id },
+      action: { in: ["computer_action.offered", "computer_action.step_changed", "computer_action.not_offered"] } }, select: { action: true, details: true } }))()
+      .catch((err) => { logger.warn({ runId, stepIndex, err }, "computer action: activity log unreadable (this step has no tool from now on)"); return null; }) : [];
+    const offers = told?.filter((l) => l.action === "computer_action.offered") ?? [];
+    const offered = !told || offers.length > 0;
+    const goesWithout = async () => prisma.activityLog.create({ data: { ...line, action: "computer_action.not_offered", details: { ...details,
+      message: "When this step went on, the owner's permission was gone, the switch was off, the run had no owner, or the log could not be read. It cannot ask for anything on their computer; start the run again for that." } } });
+    // This leg runs without the tool, perhaps as another definition, and leaves its messages to the next one.
+    if (offered && !mayAsk) await goesWithout().catch((err) => {
+      // With the switch off and no known offer, a log that is down must not stop a step that never had the tool.
+      if (offers.length > 0 || process.env.COMPUTER_ACTIONS === "true") throw err;
+      logger.warn({ runId, stepIndex, err }, "computer action: activity log failed (non-fatal)");
+    });
+    if (mayAsk && run.ownerUserId) {
       const { computerActionFor, computerActionsEnabled, computerActionTool } = await import("../run/computer-proposal");
       const { permittedScope, stepDefinition } = await import("../run/computer-scope");
       const found = computerActionsEnabled()
         ? permittedScope(run.pipeline, run.pipeline.company, run.ownerUserId, stepIndex, stepDef.name) : null;
+      if (!found && offered) await goesWithout();
       if (found) {
         // What runs here (this agent, this definition) must be what the owner read, not only what is stored by now.
         const definition = stepDefinition(stepDef, agent, run.pipeline.company.name);
         // A resumed step goes on with the messages it began with: only when it began with this very definition.
-        const began = { tenantId: stepTenantId, actor: "system", action: "computer_action.offered", resource: "run", resourceId: run.id };
         const refused = found.changed
           ? "This step, its agent or the agent's settings changed after the owner allowed it apps on their computer. It cannot ask for anything there until the owner allows it again."
           : takeover ? "This step goes on with another model after a handoff. It cannot ask for anything on the owner's computer; start the run again for that."
           : found.definition !== definition ? "This attempt does not run the step as it is stored (a single step that is run again, or a change meanwhile). It cannot ask for anything on the owner's computer; start the run again for that."
-          : resumed && !(await prisma.activityLog.findFirst({ where: { ...began, AND: [{ details: { path: ["stepId"], equals: runStep.id } },
-            { details: { path: ["definition"], equals: definition } }] }, select: { id: true } }))
-            ? "This step began before the owner allowed it as it is now. It cannot ask for anything on their computer; start the run again for that." : null;
+          : resumed && !(told && offers.length > 0 && offers.length === told.length && offers.every((l) => (l.details as { definition?: unknown } | null)?.definition === definition))
+            ? "This step began, or went on for a while, as something else than what the owner allows now. It cannot ask for anything on their computer; start the run again for that." : null;
         if (!refused) {
           // Without this record a resume could not tell what the step began with.
-          if (!resumed) await prisma.activityLog.create({ data: { ...began, details: { stepId: runStep.id, stepName: stepDef.name, pipelineId: run.pipelineId, definition } } })
+          if (!resumed) await prisma.activityLog.create({ data: { ...line, action: "computer_action.offered", details: { ...details, definition } } })
             .catch((err) => logger.warn({ runId, stepIndex, err }, "computer action: activity log failed (a resume of this step will have no tool)"));
           extraTools = new Map(extraTools).set(computerActionTool, computerActionFor({ tenantId: stepTenantId, companyId: run.pipeline.company.id,
             pipelineId: run.pipelineId, userId: run.ownerUserId, runId: run.id, stepId: runStep.id, stepIndex, stepName: stepDef.name,
             attempt: claimStartedAt, agentId: agent.id, definition }, found.scope));
         } else {
-          await prisma.activityLog.create({ data: { tenantId: stepTenantId, actor: "system", action: found.changed ? "computer_action.step_changed" : "computer_action.not_offered",
-            resource: "run", resourceId: run.id, details: { stepName: stepDef.name, pipelineId: run.pipelineId, message: refused } },
-          }).catch((err) => logger.warn({ runId, stepIndex, err }, "computer action: activity log failed (non-fatal)"));
+          await prisma.activityLog.create({ data: { ...line, action: found.changed ? "computer_action.step_changed" : "computer_action.not_offered",
+            details: { ...details, message: refused } } }).catch((err) => {
+            // Unwritten, a later leg would get the tool back: then this one does not run.
+            if (offered) throw err;
+            logger.warn({ runId, stepIndex, err }, "computer action: activity log failed (non-fatal)");
+          });
         }
       }
     }

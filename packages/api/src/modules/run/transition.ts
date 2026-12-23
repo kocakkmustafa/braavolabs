@@ -98,6 +98,13 @@ export const RESERVED_RUN_COLUMNS = [
   // BRA-P1-06-N2: teslim onayı yalnız delivery.ts yazar (extra ile yazılamaz).
   "deliveryApprovedById",
   "deliveryApprovedAt",
+  // Written once before the run starts, by the code that checked the person's
+  // own consent; a status change never touches them.
+  "ownerConsentUserId",
+  "ownerConsentPlanHash",
+  "memberPayerUserId",
+  "memberPayerProvider",
+  "targetComputerId",
 ] as const;
 type ReservedRunColumn = (typeof RESERVED_RUN_COLUMNS)[number];
 

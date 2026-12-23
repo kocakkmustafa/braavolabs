@@ -309,7 +309,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
                 algorithm: "ES256",
                 payload,
                 signature,
-              }),
+              }, true),
             ),
           ).toBe(true);
           if (mode === "stop") controller.abort();
