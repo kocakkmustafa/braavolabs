@@ -634,5 +634,11 @@
     "kind": "queryRaw",
     "count": 1,
     "reason": "MOB-12: spend one Watch grant through the consume_watch_grant definer in the tenant-bound pairing executor transaction after ES256 verification. Parameterized grant, tenant, Watch key, decision and signature."
+  },
+  {
+    "file": "packages/api/src/modules/media/caller-grants.ts",
+    "kind": "queryRaw",
+    "count": 2,
+    "reason": "EK1-06 caller's tenant transaction (tenantTx). Row locks Prisma cannot take: the person's own user row FOR SHARE together with the check of verified e-mail and role, so that a demotion waits or wins, and the same row FOR NO KEY UPDATE while a grant is made, so that two requests cannot both take the last place and a second phone key cannot be enrolled in between. Bound user and tenant only."
   }
 ]
