@@ -1,4 +1,5 @@
 import { computerLocation } from "./execution-assignment";
+import { controlsJustSent } from "../external/n8n-approval";
 import { executorSettlement, scheduledHostEnabled, verifiedHost } from "./scheduled-host";
 import { withoutPermissionRecord } from "../approval/scoped-policy";
 import { sessionsEnabled } from "../../lib/work-session";
@@ -38,6 +39,7 @@ import { isOrderedReviewGateEnabled } from "../pipeline/ordered-review";
 import { hasOrderedReview } from "../pipeline/ordered-review-signer";
 import { transitionRun, isJobStateDualWriteEnabled, currentJobState } from "./transition";
 import { assertTransitioned, resumeToRunning, AlreadyRunningError, revertRunAfterEnqueueFailure } from "./resume";
+import { closeRunResumes, holdRunResumes } from "./resume-job";
 import { decideResume, toLegacyStatus, type JobState } from "./job-state";
 import { evaluateRetryBudget, retryLimit } from "./retry";
 import { stepAllowanceMicros } from "../pipeline/loop-budget";
@@ -401,6 +403,7 @@ runRouter.post("/:id/stop", async (req, res, next) => {
     }
 
     const ended: Array<{ type: string; metadata: unknown }> = [];
+    let alreadySent: Array<{ approvalId: string; action: string; targetId: string }> = [];
     await tenantTx(async (tx) => {
       // BRA-227 PR-1a: a stopped run must not keep an undecided approval. Left PENDING, a later "approve" used to
       // be able to move the CANCELLED run back to RUNNING and enqueue it (flag OFF). The gate is closed with the
@@ -474,6 +477,7 @@ runRouter.post("/:id/stop", async (req, res, next) => {
         });
       }
       if (!o.ok || o.noop) return;
+      alreadySent = await controlsJustSent(tx, run.id, req.auth!.tenantId);
       await tx.activityLog.create({
         data: {
           tenantId: req.auth!.tenantId,
@@ -481,12 +485,14 @@ runRouter.post("/:id/stop", async (req, res, next) => {
           action: "run.stop",
           resource: "run",
           resourceId: run.id,
+          ...(alreadySent.length ? { details: { alreadySent } } : {}),
         },
       });
     });
     await endQuestions(req.auth!.tenantId, ended);
 
-    res.json({ success: true, status: "CANCELLED" });
+    // Only then: the answer of every other stop is unchanged.
+    res.json({ success: true, status: "CANCELLED", ...(alreadySent.length ? { alreadySent } : {}) });
   } catch (err) { next(err); }
 });
 
@@ -549,6 +555,7 @@ runRouter.post("/:id/resume", async (req, res, next) => {
     try {
       await tenantTx(async (tx) => {
         startedFrom = (await resumeToRunning(tx, run.id, req.auth!.tenantId, { rejectIfAlreadyRunning: true, explicit:true })).from;
+        await holdRunResumes(tx, run.id, req.auth!.tenantId);
         await tx.activityLog.create({
           data: {
             tenantId: req.auth!.tenantId,
@@ -572,6 +579,7 @@ runRouter.post("/:id/resume", async (req, res, next) => {
     // is still RUNNING (never revives a run /stop, completion or failure moved on).
     try {
       await enqueueRun(run.id);
+      await closeRunResumes(run.id, req.auth!.tenantId);
     } catch (err) {
       await tenantTx((tx) => revertRunAfterEnqueueFailure(tx, run.id, req.auth!.tenantId, startedFrom)).catch(() => undefined);
       throw err;
@@ -664,6 +672,7 @@ runRouter.post("/:id/retry", async (req, res, next) => {
           data: { retryCount: { increment: 1 }, heartbeatAt: new Date() },
         });
         if (acct.count !== 1) throw new RetryBudgetRace();
+        await holdRunResumes(tx, run.id, tenantId);
         // Yanıt/log/iade koşulu için artırılmış GÜNCEL değer (bayat okuma değil).
         const fresh = (await tx.run.findFirst({ where: { id: run.id, ...tenantScope }, select: { retryCount: true } })) as { retryCount: number | null } | null;
         retryCount = fresh?.retryCount ?? retryCount;
@@ -688,6 +697,7 @@ runRouter.post("/:id/retry", async (req, res, next) => {
     // the run back (only while it is still RUNNING) and refunds the retry.
     try {
       await enqueueRun(run.id);
+      await closeRunResumes(run.id, req.auth!.tenantId);
     } catch (err) {
       // Geri alma + iade TEK tx'te; iade yalnız retryCount hâlâ bizim artırdığımız değerdeyse (CAS).
       await tenantTx(async (tx) => {
@@ -885,7 +895,11 @@ runRouter.post("/:id/continue", handoffLimiter, async (req, res, next) => {
     let alreadyRunning = false;
     let startedFrom: JobState = "PAUSED";
     try {
-      startedFrom = (await tenantTx((tx) => resumeToRunning(tx, run.id, req.auth!.tenantId, { rejectIfAlreadyRunning: dual }))).from;
+      startedFrom = (await tenantTx(async (tx) => {
+        const resumed = await resumeToRunning(tx, run.id, req.auth!.tenantId, { rejectIfAlreadyRunning: dual });
+        await holdRunResumes(tx, run.id, req.auth!.tenantId);
+        return resumed;
+      })).from;
     } catch (err) {
       if (err instanceof AlreadyRunningError) {
         alreadyRunning = true; // dual write on only: claimed as before, no second enqueue
@@ -937,6 +951,7 @@ runRouter.post("/:id/continue", handoffLimiter, async (req, res, next) => {
     if (!alreadyRunning) {
       try {
         await enqueueRun(run.id);
+        await closeRunResumes(run.id, req.auth!.tenantId);
       } catch (err) {
         // 02c-3: the run was committed RUNNING and the ledger CLAIMED; without a job
         // neither can be recovered by /resume or /continue. Put the run back to where

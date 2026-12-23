@@ -9,8 +9,9 @@ import type { AddressInfo } from "node:net";
 const m = vi.hoisted(() => ({
   authority: vi.fn(), connection: vi.fn(), claim: vi.fn(), lookup: vi.fn(), list: vi.fn(),
   create: vi.fn(), effect: vi.fn(), audit: vi.fn(), steer: vi.fn(), run: vi.fn(), enqueue: vi.fn(),
+  snapshot: (() => () => {}) as () => () => void,
 }));
-vi.mock("../n8n-authority", () => ({ currentN8nAuthority: m.authority }));
+vi.mock("../n8n-authority", () => ({ currentN8nAuthority: m.authority, authorityIn: (_tx: unknown, scope: unknown) => m.authority(scope) }));
 vi.mock("../../../lib/db", () => {
   const db = {
     $queryRaw: async () => [{ now: new Date(), expiresAt: new Date(Date.now() + 60_000) }],
@@ -18,11 +19,16 @@ vi.mock("../../../lib/db", () => {
     company: { findMany: async () => [{ id: "company" }] },
     externalConnection: { findFirst: m.connection },
     approval: { create: m.create, findUnique: m.lookup, findFirst: m.lookup, findMany: m.list, updateMany: m.claim },
-    activityLog: { create: m.audit, findFirst: async () => null }, steeringMessage: { create: m.steer },
-    taskEffect: { createMany: m.effect, updateMany: async () => ({ count: 1 }) },
+    activityLog: { create: m.audit, findMany: async () => [] }, steeringMessage: { create: m.steer },
+    taskEffect: { createMany: m.effect, updateMany: async () => ({ count: 1 }), findFirst: async () => null },
     run: { findMany: async () => [], findFirst: m.run, updateMany: async () => ({ count: 1 }) },
   };
-  return { prisma: db, tenantTx: (fn: (tx: unknown) => unknown) => fn(db) };
+  // A refused transaction takes the approval's use back, like the database does.
+  const tenantTx = async (fn: (tx: unknown) => unknown) => {
+    const undo = m.snapshot();
+    try { return await fn(db); } catch (err) { undo(); throw err; }
+  };
+  return { prisma: db, tenantTx };
 });
 vi.mock("../../pipeline/runner", () => ({ enqueueRun: m.enqueue }));
 vi.mock("../../../services/push", () => ({ notifyTenantUsers: async () => {} }));
@@ -46,6 +52,10 @@ const calls: string[] = [];
 let server: http.Server;
 let base: string;
 let row: any;
+m.snapshot = () => {
+  const consumedAt = row?.consumedAt;
+  return () => { if (row) row.consumedAt = consumedAt; };
+};
 beforeAll(async () => {
   vi.stubEnv("EXTERNAL_ALLOW_INSECURE_HTTP", "true");
   const app = express();
@@ -109,7 +119,9 @@ it("stays OFF: no RETRY/STOP request, capability or dispatch without the flag", 
   expect(controlInput("external_control", { connectionId: "conn", action: "RETRY", targetId: "41" }))
     .toEqual({ connectionId: "conn", action: "RETRY", targetId: "41" });
   vi.stubEnv("EXTERNAL_RETRY_STOP", "false");
-  await expect(runControlAction({ permit: {}, conn, actor: "owner", type: "RETRY", targetId: "41" })).rejects.toThrow(/Fresh approval/);
+  const beforeSend = vi.fn(async () => ({}));
+  await expect(runControlAction({ beforeSend, conn, actor: "owner", type: "RETRY", targetId: "41" })).rejects.toThrow(/Fresh approval/);
+  expect(beforeSend).not.toHaveBeenCalled();
   expect(calls).toEqual([]);
 });
 
@@ -157,7 +169,8 @@ it("dispatch refuses RETRY with the flag OFF even if an earlier check passed", a
   m.run.mockResolvedValue({ status: "WAITING_APPROVAL" });
   vi.stubEnv("EXTERNAL_RETRY_STOP", "false");
   expect((await decide()).status).toBe(200);
-  expect(row.consumedAt).toBeInstanceOf(Date);
+  // Refused before the spend: the approval is not used up (ENT-10).
+  expect(row).toMatchObject({ status: "APPROVED", consumedAt: null });
   expect(calls).toEqual([]);
   expect(m.steer.mock.calls[0][0].data.content).toMatch(/RETRY was not run: Fresh approval required\. This approval sent nothing/);
   expect(m.effect).not.toHaveBeenCalled();
@@ -169,7 +182,7 @@ it("no direct route, no other platform, no unbound issuer", async () => {
   expect((await request("/external-connections/conn/control", { type: "STOP", targetId: "41" })).status).toBe(403);
   // Other platforms: RETRY needs an n8n permit; STOP keeps its earlier capability refusal.
   for (const platform of ["MAKE", "GENERIC"]) {
-    await expect(runControlAction({ permit: {}, conn: { ...conn, platform }, actor: "owner", type: "RETRY", targetId: "41" })).rejects.toThrow(/Fresh approval/);
+    await expect(runControlAction({ beforeSend: async () => ({}), conn: { ...conn, platform }, actor: "owner", type: "RETRY", targetId: "41" })).rejects.toThrow(/Fresh approval/);
   }
   await expect(runControlAction({ conn: { ...conn, platform: "MAKE" }, actor: "owner", type: "STOP", targetId: "41" })).rejects.toThrow(/does not support STOP/);
   m.connection.mockResolvedValue({ ...conn, platform: "MAKE" });

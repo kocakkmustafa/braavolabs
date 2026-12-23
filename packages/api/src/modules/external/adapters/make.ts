@@ -1,6 +1,8 @@
 import {
   assertMakeUrl,
   externalFetch,
+  ProviderStatusError,
+  runAuthorityEnabled,
   type ControlResult,
   type ExternalAdapter,
   type ExternalConnConfig,
@@ -111,7 +113,7 @@ export const makeAdapter: ExternalAdapter = {
     const { apiBase, scenarioId } = await parseMakeBase(cfg.baseUrl);
     const id = targetId || scenarioId;
     const res = await makeFetch(new URL(`scenarios/${id}/run`, apiBase), cfg.apiKey, { method: "POST" });
-    if (!res.ok) throw new Error(`Make run returned ${res.status}`);
+    if (!res.ok) throw new ProviderStatusError(`Make run returned ${res.status}`, res.status);
     return { ok: true, detail: "Scenario run triggered", raw: { scenarioId: id } };
   },
 
@@ -120,7 +122,13 @@ export const makeAdapter: ExternalAdapter = {
     const id = targetId || scenarioId;
     const verb = active ? "start" : "stop";
     const res = await makeFetch(new URL(`scenarios/${id}/${verb}`, apiBase), cfg.apiKey, { method: "POST" });
-    if (!res.ok) throw new Error(`Make ${verb} returned ${res.status}`);
+    if (!res.ok) throw new ProviderStatusError(`Make ${verb} returned ${res.status}`, res.status);
+    // ENT-10: Make documents the answer as { scenario: { id, isActive } }. Under the pinned authority only that
+    // answer counts as done; anything else stays an unknown outcome (docs/runbooks/external-make-control.md).
+    if (runAuthorityEnabled("MAKE")) {
+      const body: any = await res.json().catch(() => null);
+      if (body?.scenario?.isActive !== active) throw new Error(`Make ${verb} did not confirm the scenario state`);
+    }
     return { ok: true, detail: `Scenario ${active ? "resumed" : "paused"}`, raw: { scenarioId: id, active } };
   },
 };

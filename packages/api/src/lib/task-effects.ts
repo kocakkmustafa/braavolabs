@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { Prisma } from "@prisma/client";
 import { canonicalize } from "../modules/approval/exact-action";
 import { tenantTx } from "./db";
 import { toolScope } from "./run-loop-store";
@@ -44,13 +45,39 @@ export function stepEffectKey(stepIndex: number, tool: string, input: unknown) {
   return createHash("sha256").update(JSON.stringify([stepIndex, canonicalize([tool, input])])).digest("hex");
 }
 
-export function claimControl(tenantId: string, runId: string, input: unknown) {
+/**
+ * Claims an external control for good, inside the transaction that spends its approval
+ * (n8n-approval.ts): if that rolls back, no key is left behind.
+ *
+ * RETRY starts a new execution each time, so its key counts for the whole tenant, not only for this
+ * run (ENT-10): a second run cannot retry an execution that another run has already retried. The
+ * lock on the mirrored execution puts two runs that ask at the same moment in order.
+ *
+ * `acknowledge` marks the request as done; with `repeatable` it gives the key back, so that the same
+ * action may be asked for again after a clear success. `release` gives it back for a request the platform
+ * certainly did not take. Without either the key stays: the outcome is unknown, and a fresh approval does
+ * not send the same action a second time in this run.
+ */
+export async function claimControlIn(tx: Prisma.TransactionClient, tenantId: string, runId: string,
+  input: { connectionId: string; action: string; targetId: string }, repeatable = false) {
   const key = { tenantId, runId, effectKey: runEffectKey("external_control", input) };
-  return tenantTx(async tx => {
-    const run = await tx.run.findFirst({ where: { id: runId, pipeline: { company: { tenantId } } }, select: { id: true } });
-    if (!run) throw new Error("Control unavailable");
-    const inserted = await tx.taskEffect.createMany({ data: [key], skipDuplicates: true });
-    if (!inserted.count) throw new Error("Control already requested. Check external state before retrying.");
-    return () => tenantTx(inner => inner.taskEffect.updateMany({ where: key, data: { completed: true } }));
-  });
+  const run = await tx.run.findFirst({ where: { id: runId, pipeline: { company: { tenantId } } }, select: { id: true } });
+  if (!run) throw new Error("Control unavailable");
+  if (input.action === "RETRY") {
+    const locked = await tx.$queryRaw<{ id: string }[]>`
+      SELECT e.id FROM external_runs e JOIN external_connections c ON c.id = e.connection_id
+      WHERE c.id = ${input.connectionId} AND c.tenant_id = ${tenantId} AND e.external_id = ${input.targetId}
+      FOR UPDATE OF e`;
+    if (!locked.length) throw new Error("Control unavailable");
+    if (await tx.taskEffect.findFirst({ where: { tenantId, effectKey: key.effectKey }, select: { runId: true } })) throw new Error(REPEATED);
+  }
+  const inserted = await tx.taskEffect.createMany({ data: [key], skipDuplicates: true });
+  if (!inserted.count) throw new Error(REPEATED);
+  const release = () => tenantTx(inner => inner.taskEffect.deleteMany({ where: { ...key, completed: false } }));
+  return {
+    acknowledge: repeatable ? release
+      : () => tenantTx(inner => inner.taskEffect.updateMany({ where: key, data: { completed: true } })),
+    release,
+  };
 }
+const REPEATED = "Control already requested. Check external state before retrying.";

@@ -3,7 +3,12 @@ import { deriveApprovalDetails } from "../approval/details";
 import { openInputGateIds } from "../approval/open-gate";
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { currentN8nAuthority, type ControlScope } from "./n8n-authority";
+import { authorityIn, currentN8nAuthority, type ControlScope } from "./n8n-authority";
+import { needsPinnedApproval } from "./adapters/types";
+import { boundTarget, companyScope } from "./webhook";
+
+/** A pinned review can be decided and used for this long after the request, on the database clock (OTO-02). */
+export const REVIEW_WINDOW_MS = 5 * 60_000;
 
 const id = z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/);
 export const controlReview = z.object({
@@ -15,23 +20,28 @@ type Connection = {
   baseUrl: string; encryptedCredentials: string;
 };
 
-export async function pinN8n(conn: Connection, scope: ControlScope) {
+/**
+ * The pin of a control that needs a fresh run approval (needsPinnedApproval): n8n, and Make pause/resume with
+ * MAKE_RUN_AUTHORITY ON. The approval's metadata keeps the key `n8n` for both, so one mechanism reads it.
+ * `tx`: check inside this transaction instead of a snapshot of its own.
+ */
+export async function pinN8n(conn: Connection, scope: ControlScope, tx?: Prisma.TransactionClient) {
   const { approvalId, tenantId, companyId, runId, runStepId, connectionId, action, targetId } = scope;
-  if (conn.platform !== "N8N" || !conn.enabled || conn.id !== connectionId ||
+  if (!needsPinnedApproval(conn.platform, action) || !conn.enabled || conn.id !== connectionId ||
       conn.tenantId !== tenantId || (conn.companyId !== null && conn.companyId !== companyId) ||
       ![approvalId, tenantId, companyId, runId, runStepId, connectionId, targetId].every(x => id.safeParse(x).success) ||
       // RETRY/STOP pass only when currentN8nAuthority binds the execution (OTO-03 flag ON).
       !["PAUSE", "RESUME", "RETRY", "STOP"].includes(action)) return null;
   const visible = deriveApprovalDetails("EXTERNAL_CONTROL", { action, connectionId, targetId }).dataTransferStructured;
   if (visible?.kind !== "external_control" || visible.connectionId !== connectionId || visible.targetId !== targetId) return null;
-  const grant = await currentN8nAuthority(scope);
+  const grant = await (tx ? authorityIn(tx, scope) : currentN8nAuthority(scope));
   if (!grant?.revision || !id.safeParse(grant.userId).success) return null;
   // The grant binds the connection's config_version (ENT-10 b): any real
   // configuration change, incl. disable/re-enable ABA, burns the review; a
   // poll's bookkeeping (last_polled_at, status, cursor, last_error, updated_at)
   // does not. The dispatch-relevant fields of the row in hand are bound too.
   const revision = createHash("sha256").update(JSON.stringify([
-    "external-n8n-v2", approvalId, tenantId, companyId, runId, runStepId, connectionId, action, targetId,
+    conn.platform === "N8N" ? "external-n8n-v2" : "external-make-v1", approvalId, tenantId, companyId, runId, runStepId, connectionId, action, targetId,
     conn.companyId, conn.baseUrl, conn.encryptedCredentials,
     grant.userId, grant.revision,
   ])).digest("hex");
@@ -51,19 +61,19 @@ export function reviewFor(row: Row, userId: string) {
 }
 
 export async function matchesN8n(row: Row, actor: { userId: string; tenantId: string },
-  companyId: string, conn: Connection, submitted: z.infer<typeof controlReview> | undefined) {
+  companyId: string, conn: Connection, submitted: z.infer<typeof controlReview> | undefined, tx?: Prisma.TransactionClient) {
   const review = reviewFor(row, actor.userId);
   if (!review || !submitted || JSON.stringify(review) !== JSON.stringify(submitted)) return false;
   const { runId, connectionId, targetId, action } = review;
   const { runStepId } = (row.metadata as { n8n: { runStepId: string } }).n8n;
   const current = await pinN8n(conn, {
     approvalId: row.id, tenantId: actor.tenantId, companyId, runId, runStepId, connectionId, action, targetId,
-  });
+  }, tx);
   return current?.userId === actor.userId && current.revision === review.revision;
 }
 
 // The approval transition and the provider effect are separate. Burn the
-// latter before I/O, including on provider timeout. Never retry an old row.
+// latter before I/O; it stays burnt on a provider timeout. Never retry an old row.
 //
 // ENT-10 c/d, every platform: the run must be live in one of exactly two states, read together
 // with the consuming write in one statement:
@@ -86,83 +96,129 @@ const liveRun = (inputs: string[]): Prisma.RunWhereInput => ({
   ],
 });
 /**
- * ENT-10 d: spend an approved control exactly once, only while its run is live.
- * The only step between a decision and the provider call for every platform;
- * n8n adds its own pin around it. Every refusal leaves the approval unconsumed.
+ * ENT-10: spend an approved control exactly once, only while its run is live. The last step before the
+ * provider call for every platform, and one transaction: the single use, the live run, the restart mark,
+ * the connection as it is now, the pinned authority (n8n, Make) and the effect key either all hold and
+ * commit together or all roll back. A refusal therefore leaves the approval unspent and no key behind.
  *
- * Timeout is decided by the database clock, never this host's clock. Clock and
- * run are re-read after the write: a decision that expired, or a run that was
- * stopped, paused or finished during the consuming write rolls the claim back.
- * The provider request itself still follows the commit (bounded by its timeout).
+ * The approval row is locked first and then the run, the order of every decision, stop and delete; the
+ * other way round two of them could wait for each other. With both held, a stop, pause, restart or new
+ * gate of the run is committed before this (and counts) or waits until after it. Timeout is decided by the database clock,
+ * never this host's clock, and read again as the last thing. The provider request follows the commit directly; from there a
+ * stop can no longer hold it back.
+ *
+ * `conn` is the connection whose credential and destination were already checked; the stored binding
+ * proves that the row read here is still the same one.
  */
-async function spendDecision(row: { id: string; runId: string }, actor: { userId: string; tenantId: string },
-  companyId: string, only: Prisma.ApprovalWhereInput, dated: boolean) {
+export async function spendControl(row: Row, actor: { userId: string; tenantId: string }, companyId: string,
+  conn: Connection, review?: z.infer<typeof controlReview>) {
   const { tenantTx } = await import("../../lib/db");
   const { memberCompany } = await import("../../lib/company-scope");
+  const { claimControlIn } = await import("../../lib/task-effects");
   const { grantClockIn } = await import("../approval/grant-clock");
-  await tenantTx(async tx => {
+  const { lockApproval, lockRun } = await import("../run/lock");
+  const { tenantId, userId } = actor;
+  const meta = (row.metadata ?? {}) as Record<string, unknown>;
+  const { action, targetId } = meta as Record<string, string>;
+  const effect = await tenantTx(async tx => {
+    await lockApproval(tx, row.id, tenantId);
+    await lockRun(tx, row.runId, tenantId);
+    // Read when both locks are held: a stop compares consumedAt with its own time (controlsJustSent).
     const now = await grantClockIn(tx);
-    const where = { id: row.id, runId: row.runId, tenantId: actor.tenantId, status: "APPROVED" as const,
-      type: "EXTERNAL_CONTROL" as const, decidedBy: actor.userId };
-    const openInputs = () => openInputGateIds(tx, actor.tenantId, row.runId);
-    const claim = async () => tx.approval.updateMany({
+    const where = { id: row.id, runId: row.runId, tenantId, status: "APPROVED" as const,
+      type: "EXTERNAL_CONTROL" as const, decidedBy: userId };
+    const claim = await tx.approval.updateMany({
       where: {
-        ...where, ...only, consumedAt: null,
-        ...(dated ? { expiresAt: { gt: now } } : { OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] }),
-        run: { AND: [liveRun(await openInputs()), { pipeline: { company: { ...memberCompany(actor), id: companyId } } }] },
+        ...where, consumedAt: null,
+        // Make TRIGGER, Zapier and generic controls have no deadline of their own.
+        ...(review
+          ? { user: { tenantId, role: { in: ["ADMIN", "OWNER"] } }, metadata: { equals: row.metadata as Prisma.InputJsonObject }, expiresAt: { gt: now } }
+          : { OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] }),
+        run: { AND: [liveRun(await openInputGateIds(tx, tenantId, row.runId)), { pipeline: { company: { ...memberCompany(actor), id: companyId } } }] },
       },
       data: { consumedAt: now },
     });
-    // The gates are read again at each check. A question that opened between the
-    // read and the claim is seen by the second try; nothing was written before it.
-    if ((await claim()).count !== 1 && (await claim()).count !== 1) throw new Error("Control no longer available");
-    const after = await grantClockIn(tx);
-    const stillLive = async () => tx.approval.findFirst({
-      where: { ...where, consumedAt: now, run: liveRun(await openInputs()) }, select: { expiresAt: true, createdAt: true },
-    });
-    // Once more here too: a question may open between the read and this check.
-    const held = await stillLive() ?? await stillLive();
+    if (claim.count !== 1) throw new Error("Control no longer available");
+    if (await restartedSince(tx, tenantId, row)) throw new Error("The run was stopped or paused after this was requested");
+    // A connection that was disabled, edited or re-keyed (even back to the same values) is not used.
+    const fresh = await tx.externalConnection.findFirst({ where: { id: conn.id, tenantId, OR: companyScope(companyId) } });
+    if (!fresh || !boundTarget(fresh, meta) || !boundTarget(conn, meta)) throw new Error("control target changed");
+    if (review ? !await matchesN8n(row, actor, companyId, fresh, review, tx) : needsPinnedApproval(fresh.platform, action)) {
+      throw new Error("Control changed");
+    }
+    // A pinned control always holds a key until its outcome is clear: after an unknown one the same action is not
+    // sent again in this run, also not on a fresh approval. Without RUN_TASK_EFFECTS a clear success gives it back.
+    const once = process.env.RUN_TASK_EFFECTS === "true" || action === "RETRY";
+    const claimed = once || review
+      ? await claimControlIn(tx, tenantId, row.runId, { connectionId: conn.id, action, targetId }, !once) : undefined;
+    const held = await tx.approval.findFirst({ where: { ...where, consumedAt: now }, select: { expiresAt: true } });
     if (!held) throw new Error("Control no longer available");
-    if (held.expiresAt ? held.expiresAt <= after : dated) throw new Error("Approval expired");
-    // With JOB_STATE_DUAL_WRITE off, approving anything on a paused or failed
-    // run restarts it; an approved takeover does so in both modes. That is no consent to the controls that were requested
-    // before the stop: the decision left a mark, and they stay unsent.
-    const siblings = await tx.approval.findMany({
-      where: { runId: row.runId, id: { not: row.id }, status: "APPROVED", run: { pipeline: { company: { tenantId: actor.tenantId } } } },
-      select: { id: true },
-    });
-    const restarted = siblings.length > 0 && await tx.activityLog.findFirst({
-      where: { tenantId: actor.tenantId, resource: "approval", resourceId: { in: siblings.map(s => s.id) },
-        createdAt: { gte: held.createdAt }, details: { path: ["restartedInactiveRun"], equals: true } },
-      select: { id: true },
-    });
-    if (restarted) throw new Error("The run was stopped or paused after this was requested");
+    if (held.expiresAt ? held.expiresAt <= await grantClockIn(tx) : review) throw new Error("Approval expired");
+    return claimed;
+  });
+  const permit = review ? {} : undefined;
+  if (permit && review) permits.set(permit, { conn, review });
+  return { permit, effect };
+}
+
+/**
+ * With JOB_STATE_DUAL_WRITE off, approving anything on a paused or failed run restarts it; an approved
+ * takeover does so in both modes. That is no consent to the controls that were requested before the stop.
+ * The restart names them in its mark (staleControls), so no clock has to put the two in order. A mark
+ * written before the list existed is compared by time, as it was.
+ */
+async function restartedSince(tx: Prisma.TransactionClient, tenantId: string, row: Row) {
+  const siblings = await tx.approval.findMany({
+    where: { runId: row.runId, id: { not: row.id }, status: "APPROVED", run: { pipeline: { company: { tenantId } } } },
+    select: { id: true },
+  });
+  if (!siblings.length) return false;
+  const marks = await tx.activityLog.findMany({
+    where: { tenantId, resource: "approval", resourceId: { in: siblings.map(s => s.id) },
+      details: { path: ["restartedInactiveRun"], equals: true } },
+    select: { details: true, createdAt: true },
+  });
+  if (!marks.length) return false;
+  const requested = await tx.approval.findFirst({ where: { id: row.id, tenantId }, select: { createdAt: true } });
+  return marks.some(mark => {
+    const stale = (mark.details as Record<string, unknown>).staleControls;
+    return Array.isArray(stale) ? stale.includes(row.id) : !requested || mark.createdAt >= requested.createdAt;
   });
 }
 
-/** Make, Zapier and generic controls: no pin and no deadline of their own, the same single live-run spend. */
-export const spendControlApproval = (row: { id: string; runId: string }, actor: { userId: string; tenantId: string }, companyId: string) =>
-  spendDecision(row, actor, companyId, {}, false);
+/** For the mark of a restart: the controls of the run that were requested before it and are not spent. Hold the run lock. */
+export async function staleControls(tx: Pick<Prisma.TransactionClient, "approval">, tenantId: string, runId: string) {
+  const rows = await tx.approval.findMany({
+    where: { runId, type: "EXTERNAL_CONTROL", consumedAt: null, status: { in: ["PENDING", "APPROVED"] },
+      run: { pipeline: { company: { tenantId } } } },
+    select: { id: true },
+  });
+  return rows.map(r => r.id);
+}
+
+/** Longer than one control request takes (12 seconds, and before it one more look-up of the name). */
+const IN_FLIGHT_MS = 60_000;
+
+/**
+ * For a stop, under its run lock: the approved controls whose request left just before and may still be on its way.
+ * The stop cannot call them back, so it says so instead of looking as if nothing had happened. How the request ended is
+ * not read here: it may still be running, may have been refused or may not have reached the platform.
+ */
+export async function controlsJustSent(tx: Prisma.TransactionClient, runId: string, tenantId: string) {
+  const { grantClockIn } = await import("../approval/grant-clock");
+  const rows = await tx.approval.findMany({
+    where: { runId, type: "EXTERNAL_CONTROL", status: "APPROVED", consumedAt: { not: null }, run: { pipeline: { company: { tenantId } } } },
+    select: { id: true, metadata: true, consumedAt: true },
+  });
+  if (!rows.some(r => r.consumedAt)) return [];
+  const since = (await grantClockIn(tx)).getTime() - IN_FLIGHT_MS;
+  return rows.filter(r => r.consumedAt && r.consumedAt.getTime() >= since).map(r => {
+    const { action, targetId } = (r.metadata ?? {}) as Record<string, unknown>;
+    return { approvalId: r.id, action: String(action), targetId: String(targetId) };
+  });
+}
 
 const permits = new WeakMap<object, { conn: Connection; review: z.infer<typeof controlReview> }>();
-export async function claimN8nPermit(row: Row, actor: { userId: string; tenantId: string },
-  companyId: string, conn: Connection, review: z.infer<typeof controlReview>) {
-  const { prisma } = await import("../../lib/db");
-  if (!await matchesN8n(row, actor, companyId, conn, review)) throw new Error("Control changed");
-  await spendDecision(row, actor, companyId, {
-    user: { tenantId: actor.tenantId, role: { in: ["ADMIN", "OWNER"] } },
-    metadata: { equals: row.metadata as Prisma.InputJsonObject },
-  }, true);
-  // Never use the pre-claim connection snapshot after an async spend.
-  // A changed row burns this decision without dispatch.
-  const fresh = await prisma.externalConnection.findFirst({
-    where: { id: conn.id, tenantId: actor.tenantId, OR: [{ companyId: null }, { companyId }] },
-  });
-  if (!fresh || !await matchesN8n(row, actor, companyId, fresh, review)) throw new Error("Control changed");
-  const permit = {};
-  permits.set(permit, { conn, review });
-  return permit;
-}
 
 export function spendN8nPermit(permit: object | undefined, conn: object, actor: string, type: string, targetId: string) {
   if (!permit) return false;

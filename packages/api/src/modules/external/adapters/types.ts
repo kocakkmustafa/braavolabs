@@ -6,6 +6,7 @@
  * RunStatus vocabulary. The poller upserts them into ExternalRun so the
  * dashboard shows native + external runs in one pane of glass.
  */
+import { deniedBeforeSend, isDeniedBeforeSend, isFailedAfterSend } from "../../../lib/egress-rules";
 import { assertSafeExternalUrl, safeExternalFetch } from "../../../lib/ssrf";
 
 export type NormalizedStatus = "PENDING" | "RUNNING" | "COMPLETED" | "FAILED" | "CANCELLED";
@@ -50,6 +51,56 @@ export type ExternalActionType = "TRIGGER" | "PAUSE" | "RESUME" | "STOP" | "RETR
 /** OTO-03 rollout flag for RETRY and STOP: the literal "true" only, read at call time. */
 export function retryStopEnabled(): boolean {
   return process.env.EXTERNAL_RETRY_STOP === "true";
+}
+
+/**
+ * ENT-10: the switch under which a run may hold the pinned control authority for a platform
+ * (n8n-authority.ts). Own switch per platform, the literal "true" only, read at call time.
+ */
+export function runAuthorityEnabled(platform: string): boolean {
+  if (platform === "N8N") return process.env.N8N_RUN_AUTHORITY === "true";
+  if (platform === "MAKE") return process.env.MAKE_RUN_AUTHORITY === "true";
+  return false;
+}
+
+/**
+ * Controls that need a fresh pinned run approval and are never direct: every n8n control, and with
+ * MAKE_RUN_AUTHORITY ON the pause and resume of a Make scenario. A Make TRIGGER keeps its own
+ * bound approval; without the switch Make works as before.
+ */
+export function needsPinnedApproval(platform: string, action: string): boolean {
+  return platform === "N8N" ||
+    (platform === "MAKE" && (action === "PAUSE" || action === "RESUME") && runAuthorityEnabled(platform));
+}
+
+/** The platform answered with a status that is not a success. The status decides what is known about the action. */
+export class ProviderStatusError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+    this.name = "ProviderStatusError";
+  }
+}
+
+/**
+ * What a failed control request says about the action:
+ *   REFUSED      the platform's own API answered that it did not take the request (never a webhook's answer);
+ *   NOT_REACHED  no request left this host;
+ *   UNKNOWN      everything else (time-out, lost connection, 5xx, an answer that
+ *                cannot be read): the platform may have done it.
+ */
+export type ControlFailure = "REFUSED" | "NOT_REACHED" | "UNKNOWN";
+
+// 408 and 424: the platform gave up waiting, not a refusal (Make documents 424 as "Connection action timed out").
+const WAITED = [408, 424];
+const NO_CONNECTION = ["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "EHOSTUNREACH", "ENETUNREACH"];
+
+export function controlFailure(err: unknown): ControlFailure {
+  if (err instanceof ProviderStatusError) {
+    return err.status >= 400 && err.status < 500 && !WAITED.includes(err.status) ? "REFUSED" : "UNKNOWN";
+  }
+  if (isFailedAfterSend(err)) return "UNKNOWN"; // a redirect was followed: the first request had arrived
+  const code = (err as { code?: unknown } | null)?.code;
+  return isDeniedBeforeSend(err) || (typeof code === "string" && NO_CONNECTION.includes(code)) ? "NOT_REACHED" : "UNKNOWN";
 }
 
 export interface ExternalCapabilities {
@@ -181,7 +232,7 @@ export async function externalFetch(
 ): Promise<Response> {
   const target = url instanceof URL ? url : new URL(url);
   // Re-check the scheme at request time too (an adapter must not reach the socket with plain http, even if a caller skipped assertPublicUrl).
-  if (target.protocol === "http:" && !isAllowedLocalHttp(target)) throw new Error(HTTP_NOT_ALLOWED_MESSAGE);
+  if (target.protocol === "http:" && !isAllowedLocalHttp(target)) throw deniedBeforeSend(new Error(HTTP_NOT_ALLOWED_MESSAGE));
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {

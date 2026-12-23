@@ -1,6 +1,7 @@
 import {
   assertPublicUrl,
   externalFetch,
+  ProviderStatusError,
   retryStopEnabled,
   type ControlResult,
   type ExternalAdapter,
@@ -100,7 +101,7 @@ export const n8nAdapter: ExternalAdapter = {
     const verb = active ? "activate" : "deactivate";
     const u = await n8nUrl(cfg.baseUrl, `api/v1/workflows/${encodeURIComponent(targetId)}/${verb}`);
     const res = await n8nFetch(u, cfg.apiKey, { method: "POST" });
-    if (!res.ok) throw new Error(`n8n ${verb} returned ${res.status}`);
+    if (!res.ok) throw new ProviderStatusError(`n8n ${verb} returned ${res.status}`, res.status);
     return { ok: true, detail: `Workflow ${active ? "resumed" : "paused"}`, raw: { workflowId: targetId, active } };
   },
 
@@ -108,7 +109,7 @@ export const n8nAdapter: ExternalAdapter = {
     if (!retryStopEnabled()) throw new Error("Retry is not enabled");
     const u = await n8nUrl(cfg.baseUrl, `api/v1/executions/${encodeURIComponent(targetId)}/retry`);
     const res = await n8nFetch(u, cfg.apiKey, { method: "POST" });
-    if (!res.ok) throw new Error(`n8n retry returned ${res.status}`);
+    if (!res.ok) throw new ProviderStatusError(`n8n retry returned ${res.status}`, res.status);
     return { ok: true, detail: "Execution retried", raw: { executionId: targetId } };
   },
 
@@ -116,7 +117,7 @@ export const n8nAdapter: ExternalAdapter = {
     if (!retryStopEnabled()) throw new Error("Stop is not enabled");
     const u = await n8nUrl(cfg.baseUrl, `api/v1/executions/${encodeURIComponent(targetId)}/stop`);
     const res = await n8nFetch(u, cfg.apiKey, { method: "POST" });
-    if (!res.ok) throw new Error(`n8n stop returned ${res.status}`);
+    if (!res.ok) throw new ProviderStatusError(`n8n stop returned ${res.status}`, res.status);
     return { ok: true, detail: "Execution stopped", raw: { executionId: targetId } };
   },
 };

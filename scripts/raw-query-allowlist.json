@@ -236,8 +236,8 @@
   {
     "file": "packages/api/src/lib/task-effects.ts",
     "kind": "queryRaw",
-    "count": 1,
-    "reason": "BRA-513 tenantTx binds tenant, active company, run, running step and optional attempt. FOR UPDATE locks run and step through claim insertion, FOR SHARE pins pipeline and company. Tagged parameters only."
+    "count": 2,
+    "reason": "BRA-513 tenantTx binds tenant, active company, run, running step and optional attempt. FOR UPDATE locks run and step through claim insertion, FOR SHARE pins pipeline and company. Tagged parameters only. ENT-10: the control claim locks one mirrored execution (external_runs joined to its connection, bound tenant id) inside the spend's tenantTx, so a retry is claimed once across runs."
   },
   {
     "file": "packages/api/src/lib/run-loop-store.ts",
@@ -338,8 +338,8 @@
   {
     "file": "packages/api/src/modules/approval/router.ts",
     "kind": "queryRaw",
-    "count": 5,
-    "reason": "Inside the decision handler's tenantTx, a materialized FOR UPDATE read locks a pending approval by bound id, run, tenant and action hash before reading expiry and the database clock. Two run row locks and their presence guards use the same tenantTx via DecideTx and bound run ids."
+    "count": 1,
+    "reason": "Inside the decision handler's tenantTx, a materialized FOR UPDATE read locks a pending approval by bound id, run, tenant and action hash before reading expiry and the database clock. The run row locks moved to modules/run/lock.ts."
   },
   {
     "file": "packages/api/src/modules/automation-importer/router.ts",
@@ -454,6 +454,12 @@
     "kind": "transaction",
     "count": 1,
     "reason": "`db` is injected (test seam); the caller (run/router.ts) passes tenantTxDb, so this is tenantTx; pinned by the injected-db census test."
+  },
+  {
+    "file": "packages/api/src/modules/run/lock.ts",
+    "kind": "queryRaw",
+    "count": 4,
+    "reason": "ENT-10: the one approval row lock and the one run row lock (FOR UPDATE), each with its presence check. Bound id and tenant id through pipeline and company; every caller passes its own tenantTx transaction (approval/router.ts, external/n8n-approval.ts, run/approval-resume-sweeper.ts)."
   },
   {
     "file": "packages/api/src/modules/run/receipt.ts",
