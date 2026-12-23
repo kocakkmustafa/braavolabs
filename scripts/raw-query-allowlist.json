@@ -234,6 +234,12 @@
     "reason": "Under tenantTx, lock run and step FOR UPDATE for turn admission and BRA-232 tool completion. Both bind tenant, active company, run, step and attempt. The tool path pins agent and locks pipeline/company. A third query locks company OWNER memberships joined to same-tenant users FOR SHARE to revalidate the sole recipient."
   },
   {
+    "file": "packages/api/src/modules/governance/engine.ts",
+    "kind": "executeRaw",
+    "count": 1,
+    "reason": "ONY-05 refusal report under tenantTx: pg_advisory_xact_lock per run, so that refusals at one instant compare the earlier audit rows one after another and push once. Bound run id only. Prisma has no advisory locks."
+  },
+  {
     "file": "packages/api/src/modules/governance/tool-notice.ts",
     "kind": "queryRaw",
     "count": 1,
