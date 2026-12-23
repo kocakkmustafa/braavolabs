@@ -136,14 +136,20 @@ recent one, tenant by tenant, and tells the owner's phone about each stuck step:
   just on its way raises nothing (30 to 60 s after it began);
 - once per step, whatever its kind changes to; a second time only when the
   action was handed out in between, because then its result is unknown;
-- never a stall that began more than an hour ago (restart, switch turned on);
+- never a stall that began more than an hour ago (restart, switch turned on, an
+  old step whose computer was taken away);
+- with `EXECUTION_GRANTS`, by what the phone said: nothing after a refusal, a
+  stop or an expired question, and "nothing was done" while the approval was not
+  used. The list above still has such an effect until its owner gives it up,
+  because it blocks its step;
 - to the owner of the run only, under the preference for things that need
   attention (`risks`), in the language of the device. The text names no app,
   window or action. The link opens the run (`kind: "run"`); for an action an
   agent asked for, the run that asked.
 
 At most once: the marker in Redis is written before the push. Without Redis
-nothing is sent and the next round tries again. The notice is information; the
+nothing is sent and the next round tries again; a marker that lands late names
+the process that wrote it, which then sends. The notice is information; the
 screen keeps showing the stall until it is gone.
 
 ## Lapsed leases

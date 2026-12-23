@@ -15,6 +15,13 @@ import { runWithTenant } from "../../../lib/tenant-context";
 
 vi.mock("../../../lib/redis", () => ({ redis: {} }));
 vi.mock("../../../middleware/rateLimit", () => ({ rateLimit: () => (_q: unknown, _s: unknown, next: () => void) => next() }));
+// What the phone said, only where a case names it.
+const phone = vi.hoisted(() => ({ said: undefined as string | null | undefined }));
+vi.mock("../execution-gate", async original => {
+  const real = await original<typeof import("../execution-gate")>();
+  return { ...real, executionGrantsRequired: () => phone.said !== undefined || real.executionGrantsRequired(),
+    assignmentConsent: async (...a: Parameters<typeof real.assignmentConsent>) => (phone.said !== undefined ? phone.said : real.assignmentConsent(...a)) };
+});
 bindEnvToTestDb();
 
 const EXPO = "https://exp.host/--/api/v2/push/send";
@@ -32,7 +39,8 @@ function markers() {
     held.set(key, value);
     return "OK";
   });
-  return { held, set, store: { set } as never };
+  const get = vi.fn(async (key: string) => held.get(key) ?? null);
+  return { held, set, get, store: { set, get } as never };
 }
 
 describe.skipIf(!hasTestDb)("a stuck computer step reaches its owner", () => {
@@ -63,6 +71,8 @@ describe.skipIf(!hasTestDb)("a stuck computer step reaches its owner", () => {
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/executor/v1`;
   }, 60_000);
   afterEach(async () => {
+    phone.said = undefined;
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
     server?.close();
@@ -203,7 +213,7 @@ describe.skipIf(!hasTestDb)("a stuck computer step reaches its owner", () => {
     const fresh = await taken(false);
     await fresh.silentFor(20_000);
     const { sweepStalls } = await import("../executor-stall-notice");
-    const down = { set: vi.fn(async () => { throw new Error("no store"); }) } as never;
+    const down = { set: vi.fn(async () => { throw new Error("no store"); }), get: vi.fn(async () => { throw new Error("no store"); }) } as never;
     await sweepStalls(down); await sweepStalls(down);
     expect(push).not.toHaveBeenCalled();
     await round(m);
@@ -214,6 +224,54 @@ describe.skipIf(!hasTestDb)("a stuck computer step reaches its owner", () => {
     const third = await taken(false);
     await third.silentFor(20_000);
     await round(m); await round(m);
+    expect(push).not.toHaveBeenCalled();
+  }, 60_000);
+
+  it("announces it when the marker was written only after the wait for the store was over, and once", async () => {
+    const s = await taken(true);
+    await s.silentFor(20_000);
+    const m = markers();
+    const late = m.set.getMockImplementation()!;
+    m.set.mockImplementationOnce((...a) => new Promise(done => { setTimeout(() => done(late(...a)), 700); }));
+    m.get.mockResolvedValueOnce(null);
+    await round(m); await round(m);
+    expect(push).not.toHaveBeenCalled();
+    await new Promise(r => setTimeout(r, 300));
+    expect(m.held.size).toBe(1);
+    await round(m); await round(m);
+    expect(sent()).toHaveLength(1);
+    // A step that another process announced stays quiet here.
+    const theirs = await taken(true);
+    await theirs.silentFor(20_000);
+    m.held.set(`computer-stall:told:${theirs.assignmentId}:unknown`, randomUUID());
+    await round(m); await round(m);
+    expect(sent()).toHaveLength(1);
+  }, 60_000);
+
+  it.each([["used", "bilinmiyor"], [null, "bilinmiyor"], ["open", "hiçbir işlem yapılmadan"], ["declined", null], ["stopped", null], ["expired", null]] as const)(
+    "with the phone's approval %s it says what is really known", async (consent, words) => {
+    const s = await taken(true);
+    await s.silentFor(20_000);
+    phone.said = consent;
+    const m = markers();
+    await round(m); await round(m); await round(m);
+    expect(sent().map(x => x.body)).toEqual(words ? [expect.stringContaining(words)] : []);
+  }, 60_000);
+
+  it("does not bring up old steps again when their computer is taken away", async () => {
+    const s = await taken(true);
+    await s.silentFor(3 * 60 * 60_000);
+    await db.$executeRaw`UPDATE execution_assignments SET ended = true WHERE id = ${s.assignmentId}::uuid`;
+    await db.$executeRaw`UPDATE execution_effects SET dispatched_at = clock_timestamp() - interval '40 minutes' WHERE assignment_id = ${s.assignmentId}::uuid`;
+    const { announceStalls } = await import("../executor-stall-notice");
+    const stalls = await import("../executor-stall");
+    const { tenantId } = seed;
+    const [found] = (await runWithTenant(tenantId, () => stalls.readStalls({ tenantId, userId })))!.stalls;
+    const m = markers();
+    const old = vi.spyOn(stalls, "readStalls").mockResolvedValue({ observedAt: "", pollMs: 1, truncated: false,
+      stalls: [{ ...found, since: new Date().toISOString(), attempt: new Date(Date.now() - 3 * 60 * 60_000).toISOString() }] });
+    await runWithTenant(tenantId, () => announceStalls(tenantId, new Date(), new Set([found.id]), m.store));
+    expect(old).toHaveBeenCalled();
     expect(push).not.toHaveBeenCalled();
   }, 60_000);
 

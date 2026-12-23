@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { Redis } from "ioredis";
 import { prisma, tenantTx } from "../../lib/db";
 import { logger } from "../../lib/logger";
@@ -5,6 +6,7 @@ import { runWithoutTenant, runWithTenant } from "../../lib/tenant-context";
 import { notifyUser } from "../../services/push";
 import { grantClock } from "../approval/grant-clock";
 import { bounded } from "../device/bounded";
+import { assignmentConsent, executionGrantsRequired } from "./execution-gate";
 import { isProposal, markerOf } from "./proposal-run";
 import { readStalls, stallEventsEnabled, turnOverdueMs, type StallEvent } from "./executor-stall";
 
@@ -17,7 +19,7 @@ export const STALL_NOTICE_WINDOW_MS = 60 * 60_000;
 // Longer than the window, so one stall can never be announced a second time.
 const TOLD_TTL_S = 3 * 60 * 60;
 
-type Store = Pick<Redis, "set">;
+type Store = Pick<Redis, "set" | "get">;
 type Send = typeof notifyUser;
 
 /**
@@ -66,32 +68,62 @@ async function runToOpen(tenantId: string, userId: string, runId: string): Promi
 
 // One step can change its kind (silent, then handed back). The person hears of it once, and a
 // second time only when something was handed out in between, because then the result is unknown.
-const told = (s: StallEvent) => `computer-stall:told:${s.assignmentId}:${s.effectId ? "unknown" : "waiting"}`;
+const told = (s: StallEvent, unknown: boolean) => `computer-stall:told:${s.assignmentId}:${unknown ? "unknown" : "waiting"}`;
+
+// A marker that was written after we stopped waiting for the answer is still ours to act on: it
+// names this process, and `sent` says that this process has not announced it yet.
+const ME = randomUUID();
+const sent = new Map<string, number>();
+async function mayTell(store: Store, key: string): Promise<boolean> {
+  if (sent.has(key)) return false;
+  const mine = await bounded(store.set(key, ME, "EX", TOLD_TTL_S, "NX"), null) === "OK"
+    || await bounded(store.get(key), null) === ME;
+  if (mine) sent.set(key, Date.now());
+  return mine;
+}
+
+/**
+ * Whether the result of this step is unknown. With EXECUTION_GRANTS the effect is written before the
+ * phone is asked: until the approval was used, nothing was handed out. null: the phone refused,
+ * stopped it or let it expire, so the owner knows already and nothing is stuck.
+ */
+async function resultUnknown(actor: { tenantId: string; userId: string }, s: StallEvent): Promise<boolean | null> {
+  if (!s.effectId) return false;
+  if (!executionGrantsRequired()) return true;
+  const consent = await assignmentConsent(actor, s.assignmentId);
+  if (consent === "open") return false;
+  return consent === "used" || consent === null ? true : null;
+}
 
 /**
  * One round for one tenant. `before` holds the stall ids of the last round: only what is still
  * stuck a round later is announced, so a settlement that is just on its way raises nothing.
  * Returns the ids of this round. At most once: the marker is written before the push.
  */
-export async function announceStalls(tenantId: string, now: Date, before: ReadonlySet<string>, store: Store, send: Send = notifyUser): Promise<string[]> {
+export async function announceStalls(tenantId: string, now: Date, before: ReadonlySet<string>, store: Store, send: Send = notifyUser,
+  go: () => boolean = () => true): Promise<string[]> {
   const seen: string[] = [];
   const from = now.getTime() - STALL_NOTICE_WINDOW_MS;
   for (const userId of await ownersWithStalls(tenantId, now)) {
     const answer = await readStalls({ tenantId, userId });
+    if (answer?.truncated) logger.warn({ tenantId, userId }, "More stuck computer steps than one round announces");
     for (const stall of answer?.stalls ?? []) {
+      if (!go()) return seen;
       seen.push(stall.id);
-      if (!before.has(stall.id) || Date.parse(stall.since) < from) continue;
+      // Taking a computer away makes its old steps new again (`since` is then that moment); the attempt tells.
+      if (!before.has(stall.id) || Date.parse(stall.since) < from || Date.parse(stall.attempt) < from - 2 * turnOverdueMs()) continue;
+      const unknown = await resultUnknown({ tenantId, userId }, stall);
+      if (unknown === null) continue;
       const id = await runToOpen(tenantId, userId, stall.runId);
       if (!id) continue;
       // Without an answer from the store nobody knows whether it was announced: the next round asks again.
-      const first = await bounded(store.set(told(stall), "1", "EX", TOLD_TTL_S, "NX"), null);
-      if (first !== "OK") continue;
+      if (!await mayTell(store, told(stall, unknown))) continue;
       // The preference for things that need attention, on unless the person turned it off.
       await send(userId, "risk", {
         title: "A computer step is stuck",
-        body: stall.effectId ? "It is not known whether the last action was done. Look at the computer first."
+        body: unknown ? "It is not known whether the last action was done. Look at the computer first."
           : "The computer stopped answering before anything was done.",
-        localized: { title: "push.stallTitle", body: stall.effectId ? "push.stallUnknown" : "push.stallWaiting" },
+        localized: { title: "push.stallTitle", body: unknown ? "push.stallUnknown" : "push.stallWaiting" },
         data: { kind: "run", id },
       });
     }
@@ -115,12 +147,13 @@ export async function sweepStalls(store: Store, send: Send = notifyUser, go: () 
   if (!stallEventsEnabled()) return;
   return runWithoutTenant("cron:computer-stalls", async () => {
     const now = await grantClock();
+    for (const [key, at] of sent) if (at < Date.now() - TOLD_TTL_S * 1000) sent.delete(key);
     const seen: string[] = [];
     for (const tenantId of await tenantsAtWork(now)) {
       if (!go()) return;
       await runWithTenant(tenantId, async () => {
         await endLapsedLeases(tenantId, now).catch(err => logger.warn({ err, tenantId }, "Ending lapsed computer leases failed"));
-        seen.push(...await announceStalls(tenantId, now, last, store, send));
+        seen.push(...await announceStalls(tenantId, now, last, store, send, go));
       }).catch(err => logger.warn({ err, tenantId }, "Computer stall notice failed"));
     }
     last = new Set(seen);
