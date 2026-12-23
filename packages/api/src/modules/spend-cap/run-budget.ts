@@ -64,8 +64,8 @@ type AgentRow = { id: string; name: string; role: string };
 
 /**
  * Every agent the executor could pick for these steps (executor.ts: exact role
- * or name, then name without case, then loose). It takes the first match of an
- * unordered list, so all matches of the deciding tier count. `complete`
+ * or name, then name without case, then loose). It takes the first match by
+ * id; here all matches of the deciding tier count, which is never less. `complete`
  * is false when a step has no matching agent. Pure.
  */
 export function actingAgents(steps: unknown, agents: readonly AgentRow[]): { ids: string[]; complete: boolean } {
