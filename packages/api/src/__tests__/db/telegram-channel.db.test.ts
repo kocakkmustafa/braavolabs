@@ -561,7 +561,7 @@ d("Telegram intake and phone confirmation (real Postgres)", () => {
       const key = `telegram:link:${BOT}:${sha(issued.code)}`;
       expect(await redis.ttl(key)).toBeLessThanOrEqual(40);
       const down = async () => { throw new Error("pairing database unavailable"); };
-      await expect(redeemLinkCode(BOT, down, issued.code, String(s.chatId), new Date())).rejects.toThrow("unavailable");
+      await expect(redeemLinkCode(BOT, down, issued.code, String(s.chatId), new Date(), nextUpdate++)).rejects.toThrow("unavailable");
       expect(await links(s)).toEqual([]);
       expect(await redis.ttl(key)).toBeLessThanOrEqual(40);
       expect(await say(s.chatId, `/start ${issued.code}`)).toBe(reply("linked", "en"));
@@ -646,13 +646,48 @@ d("Telegram intake and phone confirmation (real Postgres)", () => {
       expect(await say(s.chatId, `/start ${await codeOf(s)}`)).toBe(reply("linked", "en"));
     });
 
+    it("an unlink wins over a code that is being spent, and over an older code message that comes later", async () => {
+      const s = await unlinked();
+      const { redeemLinkCode, unlink } = await import("../../modules/telegram/links");
+      const code = await codeOf(s);
+      // The person ends the link on the phone after the code was taken and before the link is written.
+      const during: AuthorityTransaction = async work => {
+        await ctx.runWithTenant(s.tenantId, () => unlink(BOT, s.tenantId, { userId: s.userId }));
+        return pairing(work);
+      };
+      expect(await redeemLinkCode(BOT, during, code, String(s.chatId), new Date(), nextUpdate++)).toBeNull();
+      expect(await links(s)).toEqual([]);
+      const first = update(s.chatId, `/start ${await codeOf(s)}`, { date: Math.floor(Date.now() / 1000) });
+      expect(await say(s.chatId, "/unlink")).toBeNull();
+      expect(await answer(first)).toBeNull();
+      expect(await links(s)).toEqual([]);
+      expect(await say(s.chatId, `/start ${await codeOf(s)}`)).toBe(reply("linked", "en"));
+    });
+
+    it("a refused second try does not deny the run of the first one", async () => {
+      const s = await seed();
+      const updateId = await waitingJob(s);
+      const pipeline = await db.pipeline.create({ data: { companyId: s.companyId, name: "P", trigger: "MANUAL", steps: [] } });
+      await db.run.create({ data: { tenantId: s.tenantId, pipelineId: pipeline.id,
+        idempotencyKey: "telegram:" + sha(JSON.stringify([BOT, updateId])) } });
+      start.mockResolvedValue(409);
+      expect(await call(s, "/confirm", confirmation(s, updateId))).toEqual({ status: 409, body: { status: "START_UNCONFIRMED" } });
+      expect(await outcome(s, updateId)).toBe("start_replayed");
+      expect(await say(s.chatId, "/status")).toBe(reply("jobStarted", "en"));
+    });
+
     it("a late repeat of a stored message gets its first answer and is stored once", async () => {
       const s = await seed();
       const u = update(s.chatId);
       expect(await answer(u)).toBe(reply("jobReceived", "en"));
       const old = { date: u.message.date - 90 };
-      expect(await answer({ ...u, message: { ...u.message, ...old } })).toBe(reply("jobReceived", "en"));
+      const late = { ...u, message: { ...u.message, ...old } };
+      expect(await answer(late)).toBe(reply("jobReceived", "en"));
       expect(await answer(update(s.chatId, undefined, old))).toBe(reply("stale", "en"));
+      // Once the job is settled, a repeat says so and not that it waits.
+      start.mockResolvedValue(409);
+      expect((await call(s, "/confirm", confirmation(s, String(u.update_id)))).status).toBe(422);
+      expect(await answer(late)).toBe(reply("jobNotStarted", "en"));
       expect(await stored(s)).toHaveLength(1);
     });
 

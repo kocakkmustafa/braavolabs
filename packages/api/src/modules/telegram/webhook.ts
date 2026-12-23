@@ -10,7 +10,7 @@ import { telegramGate } from "./gate";
 import { telegramGateStore } from "./gate-store";
 import { limitLockWaits } from "./job-store";
 import { CONFIRM_MS } from "./jobs";
-import { codeSchema, redeemLinkCode, unlink } from "./links";
+import { codeSchema, noteUnlink, redeemLinkCode, soon, unlink } from "./links";
 import { onlyOwnedCompany } from "./ownership";
 import { linkStands } from "./phone-session";
 import { telegramReply, type ReplyKey } from "./replies";
@@ -24,7 +24,7 @@ export const SECRET_HEADER = "x-telegram-bot-api-secret-token";
 export const FRESH_MS = 60_000;
 /** A message is stored only while its chat has fewer than this many from the last minute. Parallel deliveries can pass it slightly. */
 export const MAX_RECENT = 5;
-/** Answers without a stored row (help, last job, too late) that one linked chat gets in a minute; then silence. */
+/** Answers without a stored row (help, last job, too late, refused) that one linked chat gets in a minute; then silence. */
 export const MAX_ANSWERS = 20;
 
 const telegramNumber = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
@@ -98,8 +98,9 @@ export async function handleTelegramUpdate(
   const command = parseCommand(m.text);
   const answer = async (): Promise<ReplyKey | null> => {
     if (command.operation === "LINK") {
-      return Math.abs(Date.now() - issuedAt.getTime()) < FRESH_MS ? redeemLinkCode(botId, pairing, command.code, chatId, issuedAt) : null;
+      return Math.abs(Date.now() - issuedAt.getTime()) < FRESH_MS ? redeemLinkCode(botId, pairing, command.code, chatId, issuedAt, update_id) : null;
     }
+    if (command.operation === "UNLINK") await noteUnlink(botId, chatId, update_id);
     const tenantId = await route(botId, chatId);
     if (!tenantId) return null;
     return runWithTenant(tenantId, async () => {
@@ -157,9 +158,14 @@ async function linkedCommand(
       resource: "telegram_update", resourceId: updateId, details: { operation: command.operation } } });
     return null;
   });
-  if (refused && refused !== "repeated") return refused;
-  if (command.operation === "CREATE_JOB") return "jobReceived";
-  if (command.operation !== "STATUS") return "decisionReceived";
+  if (refused && refused !== "repeated") return await mayAnswer(botId, chatId) ? refused : null;
+  if (command.operation !== "STATUS") {
+    if (!refused) return command.operation === "CREATE_JOB" ? "jobReceived" : "decisionReceived";
+    // The first answer may be lost, and the message may be long settled: say how it stands now.
+    if (!await mayAnswer(botId, chatId)) return null;
+    if (command.operation === "CREATE_JOB") return lastJob(botId, tenantId, link.id, updateId);
+    return await tenantTx(tx => tx.telegramUpdate.count({ where: { tenantId, botId, updateId, consumedAt: null } })) ? "decisionReceived" : null;
+  }
   // The first delivery was answered or its request failed; the event is good once.
   if (refused) return null;
   if (await telegramGate(telegramGateStore({ botId, transaction: pairing }), updateId)) return "statusPending";
@@ -171,14 +177,15 @@ async function linkedCommand(
 async function mayAnswer(botId: string, chatId: string) {
   const key = `telegram:answers:${botId}:${chatId}`;
   // One step, so the counter always has its end.
-  const [error, count] = (await redis.multi().set(key, 0, "EX", 60, "NX").incr(key).exec())?.[1] ?? [];
+  const [error, count] = (await soon(redis.multi().set(key, 0, "EX", 60, "NX").incr(key).exec()))?.[1] ?? [];
   if (error || typeof count !== "number") throw error ?? new Error("No answer count");
   return count <= MAX_ANSWERS;
 }
 
-async function lastJob(botId: string, tenantId: string, linkId: string): Promise<ReplyKey> {
+/** How the last job of the link stands, or the one of the given message. */
+async function lastJob(botId: string, tenantId: string, linkId: string, updateId?: string): Promise<ReplyKey> {
   return tenantTx(async tx => {
-    const job = await tx.telegramUpdate.findFirst({ where: { tenantId, botId, linkId, operation: "CREATE_JOB" },
+    const job = await tx.telegramUpdate.findFirst({ where: { tenantId, botId, linkId, updateId, operation: "CREATE_JOB" },
       orderBy: { receivedAt: "desc" }, select: { issuedAt: true, consumedAt: true, outcome: true } });
     if (!job) return "help";
     if (!job.consumedAt) {

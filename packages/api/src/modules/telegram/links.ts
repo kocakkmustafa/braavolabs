@@ -24,6 +24,14 @@ export const codeSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 const hash = (code: string) => createHash("sha256").update(code).digest("hex");
 const codeKey = (botId: string, code: string) => `telegram:link:${botId}:${hash(code)}`;
 const newestKey = (botId: string, userId: string) => `telegram:link-newest:${botId}:${userId}`;
+const unlinkedKey = (botId: string, chatId: string) => `telegram:unlinked:${botId}:${chatId}`;
+/** The shared client waits for a lost Redis. A webhook or a transaction with locks must not: it fails, and may be asked again. */
+export async function soon<T>(answer: Promise<T>): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([answer, new Promise<never>((_, no) => { timer = setTimeout(no, 2_000, new Error("Redis did not answer")); })]);
+  } finally { clearTimeout(timer); }
+}
 /** Until the transaction ends, one link or unlink of the account at a time. Taken after the tenant lock. */
 const holdAccount = (tx: Prisma.TransactionClient, botId: string, userId: string) =>
   tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`telegram-link:${botId}:${userId}`}, 0))`;
@@ -45,8 +53,13 @@ export async function issueLinkCode(
   const seconds = Math.min(CODE_SECONDS, Math.floor(await phoneSessionLeft(pairing, actor) / 1000));
   if (seconds < 1) return null;
   const code = randomBytes(32).toString("base64url");
-  await redis.set(codeKey(botId, code), JSON.stringify(actor), "EX", seconds);
-  await redis.set(newestKey(botId, actor.userId), hash(code), "EX", CODE_SECONDS);
+  // Under the lock, so that a code given out earlier is not being spent at this moment.
+  await tenantTx(async tx => {
+    await limitLockWaits(tx);
+    await holdAccount(tx, botId, actor.userId);
+    await soon(redis.set(codeKey(botId, code), JSON.stringify(actor), "EX", seconds));
+    await soon(redis.set(newestKey(botId, actor.userId), hash(code), "EX", CODE_SECONDS));
+  });
   return { code, seconds };
 }
 
@@ -56,16 +69,16 @@ export async function issueLinkCode(
  */
 async function takeCode(botId: string, code: string): Promise<{ actor: Scope; giveBack: () => Promise<unknown> } | null> {
   const key = codeKey(botId, code);
-  const until = Date.now() + await redis.pttl(key);
-  const stored = await redis.get(key);
+  const until = Date.now() + await soon(redis.pttl(key));
+  const stored = await soon(redis.get(key));
   if (!stored) return null;
   const actor = scopeSchema.safeParse(JSON.parse(stored));
-  if (!actor.success || await redis.get(newestKey(botId, actor.data.userId)) !== hash(code)) return null;
+  if (!actor.success || await soon(redis.get(newestKey(botId, actor.data.userId))) !== hash(code)) return null;
   // Spent here, by one caller only. What can fail above leaves the code as it is.
-  if (await redis.getdel(key) !== stored) return null;
+  if (await soon(redis.getdel(key)) !== stored) return null;
   return { actor: actor.data, giveBack: async () => {
     const left = until - Date.now();
-    if (left > 0) await redis.set(key, stored, "PX", left, "NX");
+    if (left > 0) await soon(redis.set(key, stored, "PX", left, "NX"));
   } };
 }
 
@@ -76,7 +89,7 @@ class ChatTaken extends Error {}
  * same tenant. A chat that is linked in another tenant keeps that link: its owner sends /unlink first.
  */
 export async function redeemLinkCode(
-  botId: string, pairing: AuthorityTransaction, code: string, chatId: string, sentAt: Date,
+  botId: string, pairing: AuthorityTransaction, code: string, chatId: string, sentAt: Date, updateId: number,
 ): Promise<"linked" | "chatTaken" | null> {
   const taken = await takeCode(botId, code);
   if (!taken) return null;
@@ -89,7 +102,9 @@ export async function redeemLinkCode(
     // One at a time per account: two codes spent at once must not leave two links.
     await holdAccount(tx, botId, userId);
     // An unlink since the code was taken, or a newer code, wins.
-    if (await redis.get(newestKey(botId, userId)) !== hash(code)) return null;
+    if (await soon(redis.get(newestKey(botId, userId))) !== hash(code)) return null;
+    // So does an /unlink that this chat wrote after this message: Telegram may deliver them the other way round.
+    if (Number(await soon(redis.get(unlinkedKey(botId, chatId)))) > updateId) return null;
     const now = await grantClockIn(tx);
     await tx.telegramLink.updateMany({
       where: { tenantId, botId, revokedAt: null, OR: [{ userId }, { chatId }] }, data: { revokedAt: now } });
@@ -107,6 +122,11 @@ export async function redeemLinkCode(
     await giveBack().catch(() => {});
     throw error;
   });
+}
+
+/** Remembers that the chat wrote /unlink, for a code message that is older and still comes (again). It is fresh for a minute only. */
+export async function noteUnlink(botId: string, chatId: string, updateId: number) {
+  await soon(redis.set(unlinkedKey(botId, chatId), updateId, "EX", 120));
 }
 
 /** The person's own current link, or null. */
@@ -134,8 +154,8 @@ export async function unlink(
     const userId = "userId" in owner ? owner.userId : (await tx.telegramLink.findFirst({ where, select: { userId: true } }))?.userId;
     if (!userId) return false;
     await holdAccount(tx, botId, userId);
-    await redis.del(newestKey(botId, userId));
-    const ended = await tx.telegramLink.updateMany({ where, data: { revokedAt: await grantClockIn(tx) } });
+    await soon(redis.del(newestKey(botId, userId)));
+    const ended = await tx.telegramLink.updateMany({ where: { ...where, userId }, data: { revokedAt: await grantClockIn(tx) } });
     if (!ended.count) return false;
     await tx.activityLog.create({ data: { tenantId, actor: userId, action: "telegram.unlinked", resource: "telegram_link" } });
     return true;

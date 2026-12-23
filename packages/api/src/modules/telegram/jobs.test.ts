@@ -83,6 +83,7 @@ function fixture() {
   const clock = { now: () => new Date() };
   const lockArgs: unknown[][] = [];
   const tx = {
+    run: { findFirst: vi.fn(async () => null) },
     $queryRaw: vi.fn(async (sql: TemplateStringsArray, ...values: unknown[]) => {
       const text = sql.join("?");
       if (text.includes("clock_timestamp()")) return [{ now: clock.now() }];

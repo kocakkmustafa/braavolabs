@@ -16,7 +16,8 @@ A chat only asks. Every job is confirmed, and every approval signed, in the phon
    the bot, the chat, the tenant, the user and the phone session that asked for the code.
 3. The link lasts 30 days (`LINK_MS`). It ends earlier with `/unlink`, `DELETE /link`, a new
    link of the same account or chat, a sign-out, a new password or a closed account. An unlink
-   also ends a code that was not used yet.
+   also ends a code that was not used yet: from the phone always, from a chat when that chat is linked.
+   A code message that the chat wrote before its `/unlink` links nothing any more.
 
 A chat linked in another tenant keeps that link and is told to send `/unlink` first.
 `GET /link` shows a person their own link and never the chat number.
@@ -48,6 +49,7 @@ no answer at all, whatever it sends. Replies are fixed sentences in 14 languages
    The single consent is written while the owner's membership, user row and live phone
    session are held. Repeating the same confirmation before the consent is consumed
    returns the same consent, so a start that never ran can be asked for again.
+   201 `STARTED`; 422 `NOT_STARTED`: refused, and no run exists; 409 `START_UNCONFIRMED`: a run may exist, or nothing was tried yet.
 4. `createTelegramJob` consumes the update and the consent once, checks the phone session
    again, calls `startJob` (the code of `POST /jobs/start`: same plan check, company check,
    quota and budget) and writes `outcome` in the same transaction.
@@ -88,7 +90,8 @@ Requests to these paths are kept out of Sentry (`lib/sentry.ts`), as for Slack.
 The channel also needs the pairing executor (`PAIRING_DATABASE_URL`, runtime role
 `aicos_app`) and `PAIRING_PASSWORD_SESSIONS=true`. Without it no link can be proven, so the phone routes answer 404 (503 when only the
 password sessions are off) and the
-webhook stores and answers nothing. A phone route answers 404 for every refusal and 503
+webhook stores and answers nothing. Except for the 422 and 409 of `/confirm` and the 409 of `/link`,
+a phone route answers 404 for every refusal and 503
 when something failed; after a 503 from `/confirm` the job may have started. `/status <id>` and `/decide` need
 `PAIRED_PHONE_DECISIONS` and, once this API version is deployed,
 `packages/db/scripts/telegram-gate-grants.sql`, run as owner after the other pairing grants.

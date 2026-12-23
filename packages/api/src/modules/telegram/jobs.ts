@@ -134,7 +134,11 @@ async function attempt(
     }), late]);
     // 5xx may follow a created run (a failed enqueue leaves one behind).
     if (status === null || status >= 500) return "start_ambiguous";
-    return status === 201 ? "started" : status === 200 ? "start_replayed" : "start_refused";
+    if (status === 201) return "started";
+    // A refusal is about this try only. An earlier one may have made the run and then lost its own
+    // commit, and jobs/start can refuse (a changed plan) before it looks for that run.
+    return status === 200 || await tx.run.findFirst({ where: { tenantId, idempotencyKey: "telegram:" + key }, select: { id: true } })
+      ? "start_replayed" : "start_refused";
   } catch {
     // Ambiguous outcome: keep the consumed evidence; the idempotency key absorbs any retry.
     return "start_ambiguous";
