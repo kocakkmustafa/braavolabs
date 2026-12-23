@@ -64,6 +64,7 @@ per minute per user, shared by all of that user's computers.
 | `GET /offers[?runId=]` | none | `200 {offers:[{runId, stepId, attempt, sessionId, revision, about:{task, step, effect:{app, op}\|null}}]}`: the owner's running steps configured for a computer and not yet claimed, every value from server state. `about` is for the owner to read before starting the step: it is not signed, and never carries the text or the point. `effect` is null for a step that is no supervised effect |
 | `POST /claims` | `{runId, stepId, computerId, keyId, connectionId, issuedAtMs, signature}` | `201 {assignmentId}`. The verified binding is the server's current offer for that step; sign exactly the offer you read |
 | `POST /reports` | signed `report` body | `200 {ok:true}`. Sequence 1 acknowledges; then heartbeat `running` with sequence+1 about every 5 s. The lease is 15 s; a lapsed lease is never renewed and the attempt cannot be claimed again |
+| `POST /power` | signed `power` body `{v:1, assignmentId, event:"sleep"\|"wake", computerId, keyId, connectionId, issuedAtMs, signature}` | `200 {ok:true}`; 404 unless `COMPUTER_SLEEP_EVENTS` (MOB-05, "Sleep and wake" below) |
 | `GET /assignments/:id/effect?computerId=` (`EXECUTION_GRANTS` off) | none | `204` until the server dispatched; then `200` work (below) while the effect is unknown and the assignment live |
 | `GET /assignments/:id/effect?computerId=&keyId=&connectionId=&issuedAtMs=&signature=` (`EXECUTION_GRANTS` on, MOB-04 b, c) | the signed `fetch` statement as query values (`issuedAtMs` a decimal string without leading zeros), exactly these five and no other parameter (anything else answers `204`) | As above, but only with a fresh `fetch` signature by the enrolled key of `computerId` for the `connectionId` the claim signed and this assignment; a bare, forged, stale or other connection's request gets `204` and consumes nothing. The reply stays `204` until the owner's phone-approved execution grant for this effect is consumed once for this computer and connection; the work then carries `grant:{approvalId, startBy, startWithinMs}`. A query without a valid lowercase `computerId` is 409 |
 | `POST /assignments/:id/grant` (MOB-04 c) | header `X-Braavo-Pairing-Handle` of the owner pairing session (side `owner`); body exactly `{relaySessionId, surface:"desktop"\|"cli", requestId, deviceId, keyId, challengeHash}`, and for a supervised `type`, `key` or `scroll` also `target:{appName, windowId, windowTitle, field:{role, label}\|null}` (`execution-grant.md`, "Readable review") | `201 {approvalId, effectId, phone:{deviceId, keyId}, review?}`: the run.executor.effect.v1 grant for this assignment's dispatched unknown effect was sent to the owner session's one verified phone. The handle is read only over HTTPS, with no query string in the URL and exactly one `Authorization: Bearer` header (`device-pairing/handle.ts`); otherwise the answer is a plain 409. The grant's approval anchor run is never executable (no resume, retry or redelivery). 404 while the executor contract is off and 401 without the access token, as every route; 409 for the execution grant flags off, no pairing executor, a missing or phone-side handle, a phone that does not match, zero or two phones, no dispatched unknown effect, a live grant already sent for this assignment, a used `requestId`, an inactive relay host or any other refusal. A supervised text, key or scroll without `target`: `409 {error:"update_required", message}`; from `surface:"cli"`: `409 {error:"desktop_required", message}` |
@@ -106,6 +107,23 @@ Readback: `{status:"settled", outcome:"succeeded"|"failed", resultHash, settledA
 `{status:"unknown", ...}` or `{status:"abandoned", settledAt, ...}`. Only
 `settled` + `succeeded` is success. `unknown` and `abandoned` are never success,
 never a failure report and never permission to retry the same effect.
+
+## Sleep and wake (MOB-05)
+
+OFF unless `COMPUTER_SLEEP_EVENTS=true` on top of the contract. Signed text:
+`["braavo.executor",1,"ES256","power",tenantId,userId,computerId,keyId,connectionId,v,assignmentId,event,issuedAtMs]`,
+`v` = 1.
+
+- `sleep` is accepted only for the live, acknowledged assignment of that computer and connection. With no effect
+  dispatched it also ends the lease at once: the server dispatches nothing to a sleeping computer, and after waking
+  neither the lease nor an approval asked under it can be used. A dispatched effect stays unknown until it is settled.
+- `wake` is accepted only from the same computer and connection for an assignment that said `sleep`. It revives nothing.
+- A repeat of the same signed event changes nothing. Both are facts for display, never permission.
+- `GET /runs/:id` then answers `executionHost:"unknown"` with
+  `computerAsleep:{runId, stepId, startedAt, computer, since}` while the step of that assignment is the running one, until
+  the wake arrives or the same computer gets a new lease. `since` is the server's clock, `computer` the last
+  12 characters of the computer id. Never "working" meanwhile. A computer that could not say it (lid closed without a
+  network, battery empty) simply stays unknown.
 
 ## Daemon client duties (desktop and CLI)
 

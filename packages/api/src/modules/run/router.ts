@@ -1,5 +1,6 @@
 import { computerLocation } from "./execution-assignment";
 import { executorSettlement, scheduledHostEnabled, verifiedHost } from "./scheduled-host";
+import { asleepComputer } from "./executor-power";
 import { withoutPermissionRecord } from "../approval/scoped-policy";
 import { sessionsEnabled } from "../../lib/work-session";
 import { sessionChanges } from "../spend-cap/work-session";
@@ -249,6 +250,7 @@ runRouter.get("/:id", async (req, res, next) => {
       host = (scheduledHostEnabled() ? await verifiedHost(req.auth!, run, session.workSessionUsage)
         : await computerLocation(req.auth!, run, session.workSessionUsage)) ?? { executionHost: "unknown" };
     }
+    if (host.executionHost && host.executionHost !== "server") host = await asleepComputer(req.auth!, run) ?? host;
     const settlement = await executorSettlement(req.auth!, run);
     if (host.executionHost || settlement || labels || receipts || "workSessionUsage" in session) res.set("Cache-Control", "private, no-store");
     // MAL-04 p: companyId for a run-level raise entry; spendStop (null unless the run FAILED on a reached limit).
