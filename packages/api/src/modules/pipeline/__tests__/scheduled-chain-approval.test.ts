@@ -22,10 +22,12 @@ const h = vi.hoisted(() => ({
 }));
 
 function match(row: Row, where: Row): boolean {
-  // Minimal Prisma-where subset: equality, OR, { in }, { gte } (BRA-P2-06 overlap guard).
+  // Minimal Prisma-where subset: equality, OR, NOT, { startsWith }, { in }, { gte } (BRA-P2-06 overlap guard).
   return Object.entries(where).every(([k, v]) => {
     if (k === "OR") return (v as Row[]).some((w) => match(row, w));
+    if (k === "NOT") return !match(row, v as Row);
     if (v && typeof v === "object" && !(v instanceof Date)) {
+      if ("startsWith" in v) return String(row[k]).startsWith((v as any).startsWith);
       if ("in" in v) return (v as any).in.includes(row[k]);
       if ("gte" in v) return row[k] instanceof Date && row[k] >= (v as any).gte;
     }

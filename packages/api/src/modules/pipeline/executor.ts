@@ -47,6 +47,7 @@ import {
 } from "./approval-resume";
 import { runApprovedPausedCalls } from "./approved-calls";
 import { createStepCostTail, writeStepCostFloor } from "./step-cost";
+import { createModelCosts, type ModelCosts } from "./model-cost";
 import type { ComputerOutcome } from "../run/executor-worker";
 
 /**
@@ -570,14 +571,16 @@ export async function executeStep(
   // reported by the loop through govContext.onPaid. Used ONLY by the failure and cut exits; the success and park paths keep the
   // loop's own totals (no double counting). A figure that is not a finite number > 0 is ignored: a total never goes down.
   let liveUsd = 0;
-  const onPaid = (deltaUsd: number) => {
+  const onPaid = (deltaUsd: number, model?: string) => {
     if (typeof deltaUsd === "number" && Number.isFinite(deltaUsd) && deltaUsd > 0) {
       liveUsd += deltaUsd;
+      modelCosts?.add(deltaUsd, model);
       // BRA-335 PR-2: record what this step has paid so far on its row now (raise-only; never awaited here: the turn does not wait)
       costTail?.schedule();
     }
   };
   let costTail: ReturnType<typeof createStepCostTail> | undefined;
+  let modelCosts: ModelCosts | undefined;
   // BRA-335 PR-2 r2 (V1): the row figure an approval park, a re-park or a superseded close writes: the exit's own figure (earlier legs + the
   // replayed paid call + the cost the INTERRUPT carries, which is the last loop's only) but never BELOW the live base. A CASCADE step whose
   // cheap attempt paid before the strong attempt parked would otherwise pull the row down and lose the cheap attempt. What the exit RETURNS
@@ -699,7 +702,10 @@ export async function executeStep(
   const flushExitCost = () => writeStepCostFloor(
     runStep.id, run.pipeline.company.tenantId, priorCostUsd + replayUsd() + liveUsd, { startedAt: claimStartedAt },
   );
-  costTail = createStepCostTail({ runStepId: runStep.id, tenantId: run.pipeline.company.tenantId, floorUsd: () => priorCostUsd + replayUsd() + liveUsd, claimStartedAt });
+  // GOZ-04: the same paid turns per model; written and drained with the step's own live cost.
+  modelCosts = createModelCosts({ tenantId: run.pipeline.company.tenantId, runId, stepId: runStep.id,
+    claim: { id: runStep.id, startedAt: claimStartedAt }, priorUsd: priorCostUsd });
+  costTail = createStepCostTail({ runStepId: runStep.id, tenantId: run.pipeline.company.tenantId, floorUsd: () => priorCostUsd + replayUsd() + liveUsd, claimStartedAt, modelCosts });
 
   await publishRunEvent(runId, {
     type: "STEP_STARTED",
@@ -763,6 +769,9 @@ export async function executeStep(
         memoryKey: stepDef.writeMemoryKey,
       };
     }
+
+    // KOD-02: a run started for one computer never does a step here, whatever its pipeline says by now.
+    if (run.targetComputerId) throw new Error("This run was started for a computer; the step was not run on the server.");
 
     // Inject shared memory context from previous steps
     const memoryContext: Record<string, unknown> = {};
@@ -918,7 +927,7 @@ export async function executeStep(
           resumed.resumeMessages = [...replay.messages, { role: "user" as const, content: buildApprovalResumeGuidance(views, resumed.approvalIds.length === 0) }];
         }
       } catch (err) {
-        if (err instanceof ResumeClaimError) throw err;
+        if (err instanceof ResumeClaimError || err instanceof HandoffInterrupt) throw err;
         logger.warn({ runId: run.id, runStepId: runStep.id, err }, "approved call replay failed — falling back to the model repeating the call");
       }
     }

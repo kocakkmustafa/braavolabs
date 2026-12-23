@@ -265,7 +265,9 @@ function announceGovernanceStop(
     ? Math.round((result.details.threshold / result.details.budget) * 100) / 100 : config.costAnomalyThreshold);
   notifyTenantUsers(tenantId, "risk", {
     title: `Risk halted a run · ${stopType}`,
-    body: result.reason ?? "A safety stop fired",
+    // The whole team gets it, also people outside the company: an agent lock is said without the agent's name.
+    body: (result.details?.scopeStop as { resource?: string } | null | undefined)?.resource === "agent"
+      ? "An agent lock is engaged" : result.reason ?? "A safety stop fired",
     data: { kind: "risk", id: runId, stopType },
     localized: {
       title: "push.riskTitle",

@@ -60,16 +60,18 @@ const holds = (l: { budgetUsd: number | null; spentUsd: number; unpricedCalls: n
  * Spend plus open holds of the month outside client reports, for the tenant or
  * one company. Same rule as the provider authority: run and step costs overlap
  * settled holds of the same runs (the larger counts), a hold settled this month
- * for an older run is added, open holds count at their worst case.
+ * for an older run is added, open holds count at their worst case. With an
+ * agent, only its own steps and holds (a run's cost names no agent).
  */
-async function platformExposure(tx: Tx, tenantId: string, companyId: string | null, start: Date): Promise<bigint> {
+export async function platformExposure(tx: Tx, tenantId: string, companyId: string | null, start: Date, agentId?: string): Promise<bigint> {
   const scope = companyId === null ? {} : { companyId };
+  const agent = agentId === undefined ? {} : { agentId };
   const run = { createdAt: { gte: start }, pipeline: { ...scope, company: { tenantId } } };
-  const runs = micros((await tx.run.aggregate({ where: run, _sum: { costUsd: true } }))._sum.costUsd) ?? 0n;
-  const steps = micros((await tx.runStep.aggregate({ where: { run }, _sum: { costUsd: true } }))._sum.costUsd) ?? 0n;
-  const open = (await tx.spendHold.aggregate({ where: { tenantId, ...scope, state: "open" }, _sum: { maximum: true } }))._sum.maximum ?? 0n;
+  const runs = agentId !== undefined ? 0n : micros((await tx.run.aggregate({ where: run, _sum: { costUsd: true } }))._sum.costUsd) ?? 0n;
+  const steps = micros((await tx.runStep.aggregate({ where: { run, ...agent }, _sum: { costUsd: true } }))._sum.costUsd) ?? 0n;
+  const open = (await tx.spendHold.aggregate({ where: { tenantId, ...scope, ...agent, state: "open" }, _sum: { maximum: true } }))._sum.maximum ?? 0n;
   const settled = await tx.spendHold.groupBy({ by: ["runId"], orderBy: { runId: "asc" }, take: RUN_READ_CAP + 1,
-    where: { tenantId, ...scope, state: "settled", closedAt: { gte: start } }, _sum: { actual: true } });
+    where: { tenantId, ...scope, ...agent, state: "settled", closedAt: { gte: start } }, _sum: { actual: true } });
   if (settled.length > RUN_READ_CAP) throw new Error("Too many settled runs");
   let current = 0n;
   let older = 0n;
@@ -114,11 +116,11 @@ export const reportGroupsSql = (tenantId: string, prefix: string) => {
     FROM usage_reports WHERE tenant_id = ${tenantId} AND call_id ~>=~ ${from} AND call_id ~<~ ${end}
     GROUP BY company_id, route`;
 };
-/** Reports under a call id prefix that one company received since `since`. */
+/** Reports under a call id prefix that one company received since `since`. The zone is written out, so no session setting can move the start. */
 export const reportsSinceSql = (tenantId: string, companyId: string, since: Date, prefix: string) => {
   const { from, end } = prefixRange(prefix);
   return Prisma.sql`SELECT count(*) AS n FROM usage_reports
-    WHERE tenant_id = ${tenantId} AND company_id = ${companyId} AND received_at >= ${since}
+    WHERE tenant_id = ${tenantId} AND company_id = ${companyId} AND received_at >= ${since.toISOString()}::timestamptz
       AND call_id ~>=~ ${from} AND call_id ~<~ ${end}`;
 };
 /**

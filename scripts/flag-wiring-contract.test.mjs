@@ -42,6 +42,7 @@ const API_FLAGS = [
   "AGENT_QUOTA_ENABLED",
   "APPROVAL_EXPIRY_NOTIFICATIONS",
   "APPROVAL_FRAMES",
+  "BENCH_TENANT_EVAL",
   "BUDGET_ALERT_DELIVERY",
   "CODING_COMPLETION_RECEIPTS",
   "COMPUTER_ACTIONS",
@@ -49,6 +50,7 @@ const API_FLAGS = [
   "COMPUTER_STALL_EVENTS",
   "CONNECTOR_SPEND_TABLE",
   "DEPLOY_HEALTH_CORRELATION",
+  "DEPLOY_HEALTH_PROBE",
   "DESKTOP_NOTIFICATION_ACTIVITY",
   "EXECUTION_GRANTS",
   "EXECUTOR_CONTRACT",
@@ -94,6 +96,8 @@ const API_FLAGS = [
   "TELEGRAM_CHANNEL",
   "TENANT_REPOS_ENABLED",
   "WATCH_DECISIONS",
+  "COMPUTER_TARGET",
+  "ARTIFACT_REVIEW",
   "WORK_SESSIONS",
 ];
 // Flags the optional run worker reads as well: same name, same value as the api.
@@ -138,6 +142,7 @@ const WORKER_FLAGS = [
   "SCHEDULE_FAILURE_POLICY",
   "TEAM_APPROVAL_DEFAULTS",
   "WATCH_DECISIONS",
+  "COMPUTER_TARGET",
   "WORK_SESSIONS",
 ];
 // Values a flag needs, not flags: passed through empty, so an unset host .env configures nothing.
@@ -170,8 +175,7 @@ const NOT_PASSED = [
   "DEPLOY_MERGE_TOOLS_ENABLED",
   "WORKTREE_PLAN_ENABLED",
   "EXTERNAL_ALLOW_INSECURE_HTTP",
-  // No route mounts the code of these two yet; whoever mounts it moves the name into API_FLAGS.
-  "ARTIFACT_REVIEW",
+  // No route mounts its code yet; whoever mounts it moves the name into API_FLAGS.
   "GUEST_APPROVAL",
 ];
 

@@ -31,7 +31,7 @@ vi.mock("../../../lib/queue", () => ({
 
 function matches(where: Record<string, any>): boolean {
   for (const k of ["status", "state", "retryCount"]) {
-    if (k in where && where[k] !== h.row[k]) return false;
+    if (k in where && (Array.isArray(where[k]?.in) ? !where[k].in.includes(h.row[k]) : where[k] !== h.row[k])) return false;
   }
   return where.id === h.row.id;
 }
@@ -508,5 +508,18 @@ describe("BRA-209: a busy manager delays its own delivery", () => {
     await expect(h.processor!(current)).rejects.toThrow("lock token");
     expect(current.updateData).not.toHaveBeenCalled();
     expect(current.moveToDelayed).not.toHaveBeenCalled();
+  });
+});
+
+describe("KOD-02: a run started for one computer whose pipeline has work for the server by now", () => {
+  it.each(["SEQUENTIAL", "HIERARCHICAL"])("%s: fails before any step, model or manager", async (pipelineType) => {
+    setRow({ status: "PENDING", pipelineType, targetComputerId: "2b9a2c1e-1111-8222-8333-444455556666" });
+    await run();
+    expect(h.row.status).toBe("FAILED");
+    expect(h.row.error).toMatch(/no longer a computer task/);
+    expect(h.executeStep).not.toHaveBeenCalled();
+    expect(h.manager).not.toHaveBeenCalled();
+    expect(h.events).toEqual(["RUN_FAILED"]);
+    expect(h.activity).toEqual(["run.failed"]);
   });
 });

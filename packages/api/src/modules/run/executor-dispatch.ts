@@ -23,7 +23,7 @@ import { current, enabled as assignmentsEnabled, reportIn, reserveIn, scoped } f
 type Tx = Prisma.TransactionClient;
 export const executorContractEnabled = () => assignmentsEnabled() && process.env.EXECUTOR_CONTRACT === "true";
 
-const audit = (tx: Tx, a: Actor, action: string, ref: string) => tx.activityLog.create({ select: { id: true }, data: {
+export const audit = (tx: Tx, a: Actor, action: string, ref: string) => tx.activityLog.create({ select: { id: true }, data: {
   tenantId: a.tenantId, actor: a.userId, action: "executor." + action, resource: "executor",
   resourceId: createHash("sha256").update("braavo.audit.executor.v1:" + ref).digest("hex"),
 } });
@@ -39,7 +39,7 @@ const conflict = (err: unknown) => {
 // without writing it. A revocation that commits first makes this return
 // null or fail with a serialization error. A revocation that starts later
 // waits for this transaction, then (read committed) ends what it created.
-async function lockedKey(tx: Tx, a: Actor, computerId: string, keyId: string) {
+export async function lockedKey(tx: Tx, a: Actor, computerId: string, keyId: string) {
   const [row] = await tx.$queryRaw<{ public_key: string }[]>`
     SELECT public_key FROM executor_credentials
     WHERE computer_id = ${computerId}::uuid AND key_id = ${keyId} AND tenant_id = ${a.tenantId}
@@ -60,7 +60,7 @@ export async function runStopped(tenantId: string, runId: string): Promise<boole
 
 // Same owner eligibility as device pairing: verified email, ADMIN or OWNER,
 // share-locked for the rest of the transaction.
-async function eligibleOwner(tx: Tx, a: Actor) {
+export async function eligibleOwner(tx: Tx, a: Actor) {
   const [owner] = await tx.$queryRaw<{ id: string }[]>`
     SELECT id FROM users WHERE id = ${a.userId} AND tenant_id = ${a.tenantId}
       AND email_verified_at IS NOT NULL AND role IN ('ADMIN','OWNER') FOR SHARE`;
@@ -70,7 +70,7 @@ async function eligibleOwner(tx: Tx, a: Actor) {
 // Lost races and duplicates fail closed as null. A null is never success
 // and never permission to dispatch again; settle and report may be resent
 // safely because both are once-only in the database.
-function guarded<T>(tenantId: string, work: (tx: Tx) => Promise<T | null>) {
+export function guarded<T>(tenantId: string, work: (tx: Tx) => Promise<T | null>) {
   return scoped(tenantId, work).catch(err => {
     if (unique(err) || conflict(err)) return null;
     throw err;
@@ -91,6 +91,7 @@ export async function enrollExecutor(actor: Actor, body: unknown, now = Date.now
     if (!await eligibleOwner(tx, actor)) return null;
     await tx.executorCredential.create({ data: {
       computerId: b.computerId, keyId: b.keyId, publicKey: b.publicKey, tenantId: actor.tenantId, userId: actor.userId,
+      app: b.app ?? null,
     } });
     await audit(tx, actor, "enroll", b.computerId);
     return { computerId: b.computerId, keyId: b.keyId };

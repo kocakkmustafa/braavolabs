@@ -24,7 +24,7 @@ import { useTranslations as useLegacyTranslations } from "next-intl";
  * Mirrors the `bv-*` design-system conventions used by /runs/[id].
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { api } from "../../../lib/api";
@@ -125,6 +125,8 @@ export default function PipelineDetailPage() {
   const [running, setRunning] = useState(false);
   const [runErr, setRunErr] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
+  const inspectorRef = useRef<HTMLElement>(null);
+  const editNameRef = useRef<HTMLInputElement>(null);
   const [editName, setEditName] = useState("");
   const [editEnabled, setEditEnabled] = useState(true);
   const [editSchedule, setEditSchedule] = useState("");
@@ -151,6 +153,13 @@ export default function PipelineDetailPage() {
   const [revisions, setRevisions] = useState<PipelineRevision[]>([]);
   const [revisionsLoading, setRevisionsLoading] = useState(false);
   const [restoringId, setRestoringId] = useState<string | null>(null);
+
+  // The form opens in the inspector, which stands under the canvas on a narrow page.
+  useEffect(() => {
+    if (!editing) return;
+    editNameRef.current?.focus({ preventScroll: true });
+    inspectorRef.current?.scrollIntoView?.({ block: "nearest" });
+  }, [editing]);
 
   useEffect(() => {
     if (!token || !pipelineId) return;
@@ -352,8 +361,9 @@ export default function PipelineDetailPage() {
   const triggerWord = t(`app.pipelineDetail.${TRIGGER_KEY[trigger] ?? "triggerManual"}`);
 
   return (
-    /* Full-viewport FORGE builder shell — 4-col grid (rail | palette | canvas | inspector)
-       collapses to 3-col at 1200 px (palette hides) and 1-col at 900 px (inspector hides). */
+    /* Full-viewport FORGE builder shell — 4-col grid (rail | palette | canvas | inspector).
+       Narrower than 1360 px of page the palette hides, than 900 px the parts stand under
+       each other (globals.css, .bv-builder). */
     <div
       className="bv-dash"
       style={{
@@ -366,25 +376,16 @@ export default function PipelineDetailPage() {
       }}
     >
       {/* ── Builder wrapper: full-bleed grid ── */}
-      <div
-        style={{
-          display: "grid",
-          gridTemplateColumns: "228px 196px 1fr 264px",
-          height: "100vh",
-          position: "relative",
-        }}
-      >
+      <div className="bv-builder">
         {/* ── Rail / Sidebar ── */}
         <nav
+          className="bv-builder-rail"
           style={{
             background: "var(--color-surface-container-low)",
             backdropFilter: "blur(20px)",
             borderInlineEnd: "1px solid var(--bv-glass-border)",
-            display: "flex",
-            flexDirection: "column",
             padding: "20px 14px",
             gap: 4,
-            overflowY: "auto",
           }}
         >
           {/* Back breadcrumb */}
@@ -448,14 +449,12 @@ export default function PipelineDetailPage() {
 
         {/* ── Palette — step types to drag in ── */}
         <aside
+          className="bv-builder-palette"
           style={{
             background: "var(--color-surface-container-low)",
             backdropFilter: "blur(14px)",
             borderInlineEnd: "1px solid var(--bv-glass-border)",
             padding: "18px 14px",
-            overflowY: "auto",
-            display: "flex",
-            flexDirection: "column",
           }}
         >
           <p
@@ -517,6 +516,7 @@ export default function PipelineDetailPage() {
 
         {/* ── Canvas column ── */}
         <div
+          className="bv-builder-canvas"
           style={{
             position: "relative",
             overflow: "hidden",
@@ -539,19 +539,7 @@ export default function PipelineDetailPage() {
           />
 
           {/* ── Toolbar ── */}
-          <div
-            style={{
-              position: "absolute",
-              top: 16,
-              left: 16,
-              right: 16,
-              zIndex: 20,
-              display: "flex",
-              alignItems: "center",
-              gap: 10,
-              flexWrap: "wrap",
-            }}
-          >
+          <div className="bv-builder-toolbar">
             {/* Canvas / List segmented toggle */}
             <div
               style={{
@@ -570,7 +558,7 @@ export default function PipelineDetailPage() {
                   style={{
                     border: "none",
                     background: stepView === v ? "rgba(59,130,246,0.18)" : "transparent",
-                    color: stepView === v ? "#fff" : "var(--color-outline)",
+                    color: stepView === v ? "var(--color-on-surface)" : "var(--color-outline)",
                     fontSize: 13,
                     padding: "7px 14px",
                     borderRadius: 7,
@@ -604,13 +592,15 @@ export default function PipelineDetailPage() {
                   letterSpacing: "0.02em",
                   marginInlineStart: 6,
                   color: "var(--color-on-surface)",
+                  minWidth: 0,
+                  overflowWrap: "anywhere",
                 }}
               >
                 {pipeline.name}
               </span>
             ) : null}
 
-            <div style={{ marginInlineStart: "auto", display: "flex", alignItems: "center", gap: 8 }}>
+            <div className="bv-builder-actions">
               {/* Schedule / cron note */}
               {pipeline?.trigger?.toUpperCase() === "SCHEDULED" && pipeline.schedule && (
                 <span
@@ -676,14 +666,30 @@ export default function PipelineDetailPage() {
             </div>
           </div>
 
+          {/* Run error: beside the button that failed, also where the inspector stands under the canvas */}
+          {runErr && (
+            <div
+              role="alert"
+              style={{
+                margin: "0 16px 10px",
+                padding: "10px 12px",
+                borderRadius: 10,
+                background: "rgba(255,77,77,0.08)",
+                border: "1px solid rgba(255,77,77,0.2)",
+              }}
+            >
+              <p style={{ margin: 0, color: "var(--color-error)", fontSize: 12 }}>{runErr}</p>
+            </div>
+          )}
+
           {/* ── Main canvas / list area ── */}
           <div
             style={{
-              position: "absolute",
-              inset: 0,
+              position: "relative",
+              flex: "1 1 auto",
+              minHeight: 0,
               overflowY: "auto",
-              paddingTop: 68,
-              paddingBottom: 72,
+              paddingBottom: 136, // the last step scrolls clear of the zoom buttons and the minimap
               paddingInlineStart: 16,
               paddingInlineEnd: 16,
               zIndex: 1,
@@ -726,6 +732,7 @@ export default function PipelineDetailPage() {
                       key={i}
                       style={{
                         display: "flex",
+                        flexWrap: "wrap",
                         alignItems: "center",
                         gap: 8,
                         padding: 10,
@@ -760,7 +767,7 @@ export default function PipelineDetailPage() {
                         onChange={(e) => setStepField(i, "name", e.target.value)}
                         placeholder={t("app.pipelineDetail.stepNamePlaceholder")}
                         style={{
-                          flex: 1,
+                          flex: "1 1 140px",
                           minWidth: 0,
                           background: "rgba(255,255,255,0.04)",
                           border: "1px solid rgba(255,255,255,0.08)",
@@ -775,6 +782,7 @@ export default function PipelineDetailPage() {
                         value={s.agentRole}
                         onChange={(e) => setStepField(i, "agentRole", e.target.value)}
                         style={{
+                          maxWidth: "100%",
                           background: "rgba(255,255,255,0.04)",
                           border: "1px solid rgba(255,255,255,0.08)",
                           borderRadius: 8,
@@ -1081,12 +1089,13 @@ export default function PipelineDetailPage() {
 
         {/* ── Inspector panel (right) ── */}
         <aside
+          ref={inspectorRef}
+          className="bv-builder-inspector"
           style={{
             background: "var(--color-surface-container-low)",
             backdropFilter: "blur(14px)",
             borderInlineStart: "1px solid var(--bv-glass-border)",
             padding: "20px 18px",
-            overflowY: "auto",
             display: "flex",
             flexDirection: "column",
             gap: 18,
@@ -1192,6 +1201,8 @@ export default function PipelineDetailPage() {
                   <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
                     <label className="bv-caption">{t("app.pipelineDetail.nameLabel")}</label>
                     <input
+                      ref={editNameRef}
+                      aria-label={t("app.pipelineDetail.nameLabel")}
                       value={editName}
                       onChange={(e) => setEditName(e.target.value)}
                       style={{
@@ -1265,20 +1276,6 @@ export default function PipelineDetailPage() {
                 <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                   <p className="bv-micro">{uiText("mc0068fffc436")}</p>
                   <p style={{ fontSize: 13, color: "var(--color-outline)", margin: 0 }}>{uiText("m73f2d28a8195")}</p>
-                </div>
-              )}
-
-              {/* Run error banner */}
-              {runErr && (
-                <div
-                  style={{
-                    padding: "10px 12px",
-                    borderRadius: 10,
-                    background: "rgba(255,77,77,0.08)",
-                    border: "1px solid rgba(255,77,77,0.2)",
-                  }}
-                >
-                  <p style={{ margin: 0, color: "var(--color-error)", fontSize: 12 }}>{runErr}</p>
                 </div>
               )}
 
@@ -1600,19 +1597,20 @@ function CostEstimateChip({
         alignItems: "center",
         gap: 6,
         padding: "5px 10px",
-        borderRadius: 999,
+        borderRadius: 16,
         border: "1px solid rgba(59,130,246,0.25)",
         background: "rgba(59,130,246,0.07)",
         fontSize: 11.5,
         color: "var(--color-on-surface-variant)",
-        whiteSpace: "nowrap",
+        maxWidth: "100%",
+        minWidth: 0,
         cursor: "help",
       }}
     >
       <span className="material-symbols-outlined" style={{ fontSize: 14, color: "var(--color-primary)" }}>
         payments
       </span>
-      <span className="bv-mono">{text}</span>
+      <span className="bv-mono" style={{ minWidth: 0, overflowWrap: "anywhere" }}>{text}</span>
       {showBadge && (
         <span
           className="bv-mono"

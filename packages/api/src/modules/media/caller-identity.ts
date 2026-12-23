@@ -6,6 +6,7 @@ import { redis } from "../../lib/redis";
 import { AppError } from "../../middleware/error";
 import { canonical, fresh, signatureSchema, uuidSchema, verifyStatement } from "../run/executor-contract";
 import { executorContractEnabled } from "../run/executor-dispatch";
+import { hasCallerGrant } from "./caller-grants";
 import { bindMediaAuthority } from "./media-access";
 
 // EK1-06 verified caller identity. Design: caller-identity.md.
@@ -126,6 +127,7 @@ export interface VerifiedCaller {
   tenantId: string;
   userId: string;
   applicationId: string;
+  operation: string;
   claim: CallerClaim;
 }
 
@@ -147,18 +149,16 @@ export async function verifyCaller(req: Request, operation: string, now = Date.n
   const { signature, ...signed } = claim;
   if (!await verifyStatement(publicKey, signature, callerStatement(actor, operation, signed, bodyHash))) return null;
   if (!await firstUse(actor, claim)) return null;
-  return { tenantId, userId, applicationId: claim.kind + ":" + claim.credentialId, claim };
+  return { tenantId, userId, applicationId: claim.kind + ":" + claim.credentialId, operation, claim };
 }
 
-// Server model policy for a verified installation. Per-application revocable
-// grants are not stored yet (caller-identity.md, Open); until then a live,
-// verified installation of either kind may use the server catalog targets the
-// route already validated. Liveness is checked again at use time so a
-// revocation between authentication and dispatch still refuses.
+// Server model policy for a verified installation: exactly this target must be
+// granted to it (caller-grants.ts), and the installation is checked again at use
+// time, so a revocation of either between authentication and dispatch refuses.
 export type CallerModelPolicy = (caller: VerifiedCaller,
   target: Readonly<{ provider: string; model: string; voice?: string }>) => Promise<boolean>;
-export const defaultCallerModelPolicy: CallerModelPolicy = async (caller) =>
-  (await liveCallerKey(caller, caller.claim)) !== null;
+export const defaultCallerModelPolicy: CallerModelPolicy = async (caller, target) =>
+  await hasCallerGrant(caller, { operation: caller.operation, ...target }) && (await liveCallerKey(caller, caller.claim)) !== null;
 
 // Express middleware for one model-access route. Without the flag nothing is
 // bound and requireMediaAccess denies, exactly as before EK1-06.
