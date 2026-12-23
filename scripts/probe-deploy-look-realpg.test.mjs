@@ -243,7 +243,7 @@ LICENSE_MACHINE_CHANGES_PER_MONTH LICENSE_TTL_DAYS LINKEDIN_CLIENT_ID LINKEDIN_C
 POSTGRES_PASSWORD REDIS_PASSWORD REVENUECAT_WEBHOOK_SECRET RUNTIME_DATABASE_URL SENDGRID_API_KEY SENDGRID_FROM_EMAIL SENTRY_DSN SENTRY_RELEASE SENTRY_TRACES_SAMPLE_RATE STRIPE_BUSINESS_PRICE_ID
 STRIPE_BUSINESS_YEARLY_PRICE_ID STRIPE_CREATOR_PRICE_ID STRIPE_CREATOR_YEARLY_PRICE_ID STRIPE_ENTERPRISE_PRICE_ID STRIPE_PRO_PRICE_ID STRIPE_PRO_YEARLY_PRICE_ID STRIPE_SECRET_KEY
 STRIPE_WEBHOOK_SECRET TENANT_CONTEXT_FAIL_CLOSED TIKTOK_CLIENT_KEY TIKTOK_CLIENT_SECRET TRUST_PROXY_HOPS UI_PORT UI_SENTRY_DSN YANDEX_VERIFICATION`.trim().split(/\s+/);
-/** Newly passed names that could be a switch by their default (empty, 0, 1, true ...) and are none. Each needs a reason. */
+/** Every other newly passed name, whatever its default is. Each needs a reason why it is no switch. */
 const NOT_A_SWITCH = {
   PAIRING_DATABASE_URL: "an address; the row pairing_role looks at it",
   RUN_MAX_TURNS: "a number", RUN_MAX_AGENT_MESSAGES: "a number", RUN_WORKER_CONCURRENCY: "a number, only read by the separate worker",
@@ -254,16 +254,18 @@ const NOT_A_SWITCH = {
   HEALTH_PROBE_KEY: "a key of a read-only health answer",
   BACKUP_OFFSITE_TEST_ALARM: "sends one test alarm of the off-site copier; changes nothing in the product",
   RUN_WORKER_DRAIN_TIMEOUT_MS: "a number, only read by the separate worker",
+  OTEL_WORKER_SERVICE_NAME: "a name in the traces, only read by the separate worker",
+  BACKUP_OFFSITE_INTERVAL: "the seconds between two rounds of the off-site copier",
+  MARKETPLACE_ADMIN_EMAILS: "a list of e-mail addresses",
 };
 const NAMES_LIST = [...REMOTE.matchAll(/^names="(?:\$names )?([A-Z0-9_ ]+)"$/gm)].flatMap((m) => m[1].split(" "));
 /** Every name a compose file takes from the .env file, with its default (undefined: none). $${X} belongs to a shell in a container. */
 const passed = (compose) => [...compose.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n").matchAll(/(?<!\$)\$(?:\{([A-Z0-9_]+)(?::?-([^{}$]*)|:?\?)?|([A-Z][A-Z0-9_]*))/g)].map((m) => ({ name: m[1] ?? m[3], off: m[2] }));
-const couldBeSwitch = (p) => p.off === undefined || /^(|0|1|true|false|on|off|yes|no|enabled|disabled|shadow|dry.?run|log|warn|strict|enforce)$/i.test(p.off);
 /** What is wrong with the list: new switches it misses, and names in it that are no new switch. */
 function listFaults(list, compose, deploy) {
   const now = passed(compose);
   const read = [...deploy.matchAll(/"\$\(env_file_value ([A-Z0-9_]+)\)"/g)].map((m) => m[1]);
-  const fresh = [...now.filter(couldBeSwitch).map((p) => p.name), ...read].filter((n) => !LIVE_NAMES.includes(n));
+  const fresh = [...now.map((p) => p.name), ...read].filter((n) => !LIVE_NAMES.includes(n));
   return {
     missing: [...new Set(fresh)].filter((n) => !list.includes(n) && !Object.hasOwn(NOT_A_SWITCH, n)),
     extra: list.filter((n) => LIVE_NAMES.includes(n) || Object.hasOwn(NOT_A_SWITCH, n) || !(read.includes(n) || (now.some((p) => p.name === n) && now.filter((p) => p.name === n).every((p) => p.off === "false" || p.off === "0")))),
@@ -274,20 +276,21 @@ const file = (path) => readFileSync(join(ROOT, path), "utf8");
 
 test("text: every on/off switch that compose or the deploy script reads now and the last live release did not is in the list, and nothing else", () => {
   const compose = file("ENV/compose.prod.yaml"), deploy = file("scripts/deploy-platform.sh");
-  assert.deepEqual(listFaults(NAMES_LIST, compose, deploy), { missing: [], extra: [], stale: [] }, "a new switch goes into `names` of the mode deploy-look (and its count), a new value into NOT_A_SWITCH with a reason");
+  assert.deepEqual(listFaults(NAMES_LIST, compose, deploy), { missing: [], extra: [], stale: [] }, "missing: a new switch goes into `names` of the mode deploy-look (and its count), any other new name into NOT_A_SWITCH with a reason. extra: a name in `names` must be new and have the default false or 0; a switch that is off by another word needs its own rule in the look first");
   assert.equal(new Set(NAMES_LIST).size, NAMES_LIST.length);
   assert.ok(REMOTE.includes(`\nlook_env ${NAMES_LIST.length} "$names" api ui && switches=go-on\n`), `the count in the workflow must be ${NAMES_LIST.length}`);
   // The check itself: it sees a forgotten switch in every form, and a name that is no longer passed.
   for (const n of ["CONNECTOR_SPEND_TABLE", "SEPARATE_WORKER", "NEXT_PUBLIC_UX_INBOX"]) assert.deepEqual(listFaults(NAMES_LIST.filter((x) => x !== n), compose, deploy).missing, [n]);
-  for (const form of ["${BRAND_NEW:-false}", "${BRAND_NEW:-true}", "${BRAND_NEW-0}", "${BRAND_NEW:-}", "${BRAND_NEW}", "$BRAND_NEW", "${BRAND_NEW:-shadow}", '"${BRAND_NEW:-1}"']) {
+  for (const form of ["${BRAND_NEW:-false}", "${BRAND_NEW:-true}", "${BRAND_NEW-0}", "${BRAND_NEW:-}", "${BRAND_NEW}", "$BRAND_NEW", "${BRAND_NEW:-shadow}", '"${BRAND_NEW:-1}"',
+    "${BRAND_NEW:-observe}", "${BRAND_NEW:-legacy}", "${BRAND_NEW:-audit}", "${BRAND_NEW-none}", "${BRAND_NEW:-any other word}", "${BRAND_NEW:-60}", "${BRAND_NEW:-${API_PORT:-observe}}", "${BRAND_NEW:?needed}"]) {
     assert.deepEqual(listFaults(NAMES_LIST, `${compose}\n      OTHER_NAME: ${form}\n`, deploy).missing, ["BRAND_NEW"], form);
   }
   assert.deepEqual(listFaults([...NAMES_LIST, "GONE_SWITCH", "BYPASS_BILLING"], compose, deploy).extra, ["GONE_SWITCH", "BYPASS_BILLING"]);
 });
 
-test("text: LIVE_NAMES is what the compose file of the last live release passes (compared when that commit is in the clone)", (t) => {
+test("text: LIVE_NAMES is what the compose file of the last live release passes", () => {
   const r = spawnSync("git", ["show", `${LIVE}:ENV/compose.prod.yaml`], { cwd: ROOT, encoding: "utf8" });
-  if (r.status !== 0) return t.diagnostic("the live commit is not in this clone: not compared");
+  assert.equal(r.status, 0, `the live commit ${LIVE} is not in this clone, so nothing can be compared: the CI job needs fetch-depth: 0`);
   assert.deepEqual([...LIVE_NAMES].sort(), [...new Set(passed(r.stdout).map((p) => p.name))].sort());
 });
 
@@ -498,7 +501,7 @@ test("switches: 0 is stop where the API or the deploy script refuses it, empty a
   const step = okVersion();
   const env = readFileSync(join(fx, "env"), "utf8");
   const strict = REMOTE.match(/^no_zero="([A-Z0-9_ ]+)"$/m)[1].split(" ");
-  assert.equal(strict.length, 7);
+  assert.equal(strict.length, 8);
   for (const n of strict) for (const line of [`${n}=0`, `${n}="0"`]) {
     writeFileSync(join(fx, "env"), `${env}${line}\n`);
     expectLook(log("switches"), { step }, line);
