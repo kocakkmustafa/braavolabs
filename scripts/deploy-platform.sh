@@ -368,37 +368,78 @@ container_label() {
 # same as in scripts/app-role-cutover-remote.sh (HOST_SECRET_ROOT): the file and every folder from its own
 # up to /root itself must be owned by root and have no group/other permission bit at all (0600/0700 style).
 # This script runs as root (sudo bash), so it and docker compose can read the file there.
-override_refused() { printf 'deploy-platform: host override refused check=%s\n' "$1" >&2; return 1; }
+# Set here, so nothing from outside can turn it on: only the entry --look-api-override does, in a process that never
+# deploys. There a refusal is noted and the checks go on, so that one look names every reason; the entry answers
+# go-on only when none was noted. A deploy always ends at the first refusal.
+look_mode=0
+look_refused=0
+override_refused() { look_refused=1; printf 'deploy-platform: host override refused check=%s\n' "$1" >&2; test "$look_mode" = 1; }
+# Names the step a look has reached; a deploy prints nothing here.
+look_check() { test "$look_mode" != 1 || printf 'deploy-platform: look check=%s\n' "$1" >&2; }
 
 # Exit 0 only when the file is exactly `services:` > `api:` > `environment:` with one or more
 # variables (map `KEY: value`, block scalar `KEY: |` with lines indented 8+, or list `- KEY=value`),
 # plus blank and comment lines. Anything else (flow style, anchors, aliases, tags, quoted keys,
-# another service or key) fails closed. Nothing of the file is printed.
+# another service or key) fails closed. The same content as one line of JSON is accepted too (compose reads it as
+# YAML): {"services":{"api":{"environment":{"KEY":"value"}}}} with text values only, no other escape than
+# \" \\ \n \r \t, nothing beside or behind it. Nothing of the file is printed: a refusal prints one fixed word that
+# names the broken rule (shape-cr, shape-json, shape-indent, shape-top, shape-service, shape-section, shape-key,
+# shape-value, shape-line, shape-empty; for a line of JSON shape-json-frame, shape-json-list, shape-json-pair,
+# shape-json-tail, shape-json-line). A look prints the word of every rule that is broken.
 override_shape_ok() {
-  LC_ALL=C awk '
+  LC_ALL=C awk -v all="$look_mode" '
+    function no(word) { if (!(word in said)) { said[word] = 1; print word }; bad = 1; if (all != 1) exit 1 }
+    function forbidden(key) { return key ~ /DATABASE_URL/ || key == "RUN_WORKER_ENABLED" || key ~ /^(NODE|LD)_/ }
+    function json(s,   key, next_char) {
+      if (!match(s, /^[ ]*[{][ ]*"services"[ ]*:[ ]*[{][ ]*"api"[ ]*:[ ]*[{][ ]*"environment"[ ]*:[ ]*/)) { no("shape-json-frame"); return }
+      s = substr(s, RLENGTH + 1)
+      if (substr(s, 1, 1) != "{") { no("shape-json-list"); return }
+      s = substr(s, 2)
+      while (match(s, /^[ ]*"[A-Z][A-Z0-9_]*"[ ]*:[ ]*"([^"\\\001-\037\177]|\\["\\nrt])*"[ ]*/)) {
+        key = substr(s, 1, RLENGTH); next_char = substr(s, RLENGTH + 1, 1); s = substr(s, RLENGTH + 2)
+        sub(/^[ ]*"/, "", key); sub(/".*/, "", key)
+        if (forbidden(key)) no("shape-key")
+        vars++
+        if (next_char == "}") { if (s !~ /^[ ]*[}][ ]*[}][ ]*[}][ ]*$/) no("shape-json-tail"); return }
+        if (next_char != ",") { no("shape-json-pair"); return }
+      }
+      no("shape-json-pair")
+    }
     BEGIN { state = 0; block = 0; bad = 0; vars = 0 }
-    /\r/ { bad = 1; exit }
+    # YAML also ends a line at U+0085, U+2028 and U+2029, awk does not: behind one a comment could hide more of the file.
+    index($0, "\302\205") || index($0, "\342\200\250") || index($0, "\342\200\251") { no("shape-cr") }
+    /\r/ { no("shape-cr"); sub(/\r$/, "") }
     block && (/^        / || /^[ ]*$/) { next }
     { block = 0 }
     /^[ ]*$/ || /^[ ]*#/ { next }
+    state == 4 { no("shape-json-line"); next }
+    state == 0 && /^[ ]*[{]/ { state = 4; json($0); next }
     state == 0 && $0 == "services:" { state = 1; next }
     state == 1 && $0 == "  api:" { state = 2; next }
     state == 2 && $0 == "    environment:" { state = 3; next }
     state == 3 && (/^      [A-Z][A-Z0-9_]*:$/ || /^      [A-Z][A-Z0-9_]*: /) {
       key = $0; sub(/^      /, "", key); sub(/:.*/, "", key)
-      if (key ~ /DATABASE_URL/ || key == "RUN_WORKER_ENABLED" || key ~ /^(NODE|LD)_/) { bad = 1; exit }
+      if (forbidden(key)) no("shape-key")
       value = $0; sub(/^      [A-Z][A-Z0-9_]*:[ ]*/, "", value)
       if (value ~ /^[|>][-+]?$/) block = 1
-      else if (value ~ /^[{[&*!%@`]/) { bad = 1; exit }
+      else if (value ~ /^[{[&*!%@`]/) no("shape-value")
       vars++; next
     }
     state == 3 && /^      - [A-Z][A-Z0-9_]*=/ {
       key = $0; sub(/^      - /, "", key); sub(/=.*/, "", key)
-      if (key ~ /DATABASE_URL/ || key == "RUN_WORKER_ENABLED" || key ~ /^(NODE|LD)_/) { bad = 1; exit }
+      if (forbidden(key)) no("shape-key")
       vars++; next
     }
-    { bad = 1; exit }
-    END { exit (bad || state != 3 || vars < 1) ? 1 : 0 }
+    state == 0 && /^[ ]*"/ { no("shape-json"); next }
+    state < 3 && /^[ \t]*(services|api|environment):[ \t]*$/ { no("shape-indent"); next }
+    state == 0 { no("shape-top"); next }
+    state == 1 { no("shape-service"); next }
+    state == 2 || /^ ? ? ? ? ?[^ ]/ { no("shape-section"); next }
+    { no("shape-line") }
+    END {
+      if (!bad && (state < 3 || vars < 1)) { print "shape-empty"; bad = 1 }
+      exit bad
+    }
   ' "$1" 2>/dev/null
 }
 
@@ -425,7 +466,7 @@ override_root_only() {
 }
 
 verify_api_overrides() {
-  local extras="$1" file dir seen=',' root_real file_real owner_uid=0 found count
+  local extras="$1" file dir seen=',' root_real file_real owner_uid=0 found count word words
   local secret_root=/root base base_real
   api_override_files=(); api_override_args=()
   test -n "$extras" || return 0
@@ -438,46 +479,48 @@ verify_api_overrides() {
   case "$extras" in ,*|*,|*,,*) override_refused label; return 1 ;; esac
   root_real="$(realpath -- "$app_root" 2>/dev/null)" || { override_refused realpath; return 1; }
   IFS=',' read -r -a api_override_files <<< "$extras"
-  test "${#api_override_files[@]}" -ge 1 && test "${#api_override_files[@]}" -le 6 || { override_refused count; return 1; }
+  test "${#api_override_files[@]}" -ge 1 && test "${#api_override_files[@]}" -le 6 || override_refused count || return 1
   for file in "${api_override_files[@]}"; do
     case "$file" in
       "$app_root"/*) base="$app_root" ;;
       "$secret_root"/*) base="$secret_root" ;;
-      *) override_refused path; return 1 ;;
+      *) override_refused place || return 1; continue ;;
     esac
-    case "$file" in *//*|*/./*|*/../*|*/.|*/..) override_refused path; return 1 ;; esac
-    case "$file" in "$app_root"/releases/*|"$app_root"/incoming/*) override_refused path; return 1 ;; esac
-    [[ "${file#"$base"/}" =~ ^[A-Za-z0-9._/-]+\.ya?ml$ ]] || { override_refused path; return 1; }
-    case "$seen" in *",$file,"*) override_refused duplicate; return 1 ;; esac
+    case "$file" in *//*|*/./*|*/../*|*/.|*/..) override_refused path || return 1; continue ;; esac
+    case "$file" in "$app_root"/releases/*|"$app_root"/incoming/*) override_refused path || return 1 ;; esac
+    [[ "${file#"$base"/}" =~ ^[A-Za-z0-9._/-]+\.ya?ml$ ]] || override_refused path || return 1
+    case "$seen" in *",$file,"*) override_refused duplicate || return 1 ;; esac
     seen="$seen$file,"
-    test -f "$file" && test ! -L "$file" || { override_refused file; return 1; }
+    test -f "$file" && test ! -L "$file" || { override_refused file || return 1; continue; }
     dir="${file%/*}"
     if test "$base" = "$secret_root"; then
-      override_root_only "$file" f "$owner_uid" || { override_refused owner; return 1; }
+      override_root_only "$file" f "$owner_uid" || override_refused owner || return 1
       # Every folder from the file's own up to and including the secret root.
       while :; do
-        override_root_only "$dir" d "$owner_uid" || { override_refused parent; return 1; }
+        override_root_only "$dir" d "$owner_uid" || override_refused parent || return 1
         test "$dir" != "$secret_root" || break
         dir="${dir%/*}"
       done
       base_real="$(realpath -- "$secret_root" 2>/dev/null)" || { override_refused realpath; return 1; }
     else
       found="$(find "$file" -maxdepth 0 -type f -user "$owner_uid" ! -perm -020 ! -perm -002 -print 2>/dev/null)" || found=''
-      test "$found" = "$file" || { override_refused owner; return 1; }
+      test "$found" = "$file" || override_refused owner || return 1
       # Every folder between $app_root and the file: nobody but root may swap the file after this check.
       while test "$dir" != "$app_root"; do
         found="$(find "$dir" -maxdepth 0 -type d -user "$owner_uid" ! -perm -020 ! -perm -002 -print 2>/dev/null)" || found=''
-        test "$found" = "$dir" && test ! -L "$dir" || { override_refused parent; return 1; }
+        test "$found" = "$dir" && test ! -L "$dir" || override_refused parent || return 1
         dir="${dir%/*}"
       done
       base_real="$root_real"
     fi
-    file_real="$(realpath -- "$file" 2>/dev/null)" || { override_refused realpath; return 1; }
-    test "$file_real" = "$base_real${file#"$base"}" || { override_refused realpath; return 1; }
-    override_shape_ok "$file" || { override_refused shape; return 1; }
+    file_real="$(realpath -- "$file" 2>/dev/null)" || file_real=''
+    test "$file_real" = "$base_real${file#"$base"}" || override_refused realpath || return 1
+    words="$(override_shape_ok "$file")" || {
+      for word in ${words:-shape}; do override_refused "$word" || return 1; done
+    }
     count="$(grep -c 'DATABASE_URL' "$file" 2>/dev/null || :)"
-    test "$count" = 0 || { override_refused database-url; return 1; }
-    test "$base" != "$secret_root" || override_dollars_ok "$file" || { override_refused dollar; return 1; }
+    test "$count" = 0 || override_refused database-url || return 1
+    test "$base" != "$secret_root" || override_dollars_ok "$file" || override_refused dollar || return 1
     api_override_args+=(-f "$file")
   done
 }
@@ -541,7 +584,8 @@ verify_compose_identity() {
   test -n "$identity_release" || return 1
   # The UI never has overrides of its own: none, or exactly the API's (a compose up of api and ui
   # labels both with the same file list).
-  test -z "$ui_extras" || test "$ui_extras" = "$api_extras" || { override_refused ui-mismatch; return 1; }
+  test -z "$ui_extras" || test "$ui_extras" = "$api_extras" || override_refused ui-mismatch || return 1
+  look_check identity
   releases_real="$(realpath -- "$app_root/releases")" || return 1
   identity_real="$(realpath -- "$identity_root")" || return 1
   test "$identity_real" = "$releases_real/$identity_release" || return 1
@@ -549,12 +593,14 @@ verify_compose_identity() {
   test "$(realpath -- "$identity_root/compose.digest-override.yaml")" = "$identity_real/compose.digest-override.yaml" || return 1
   test "$(realpath -- "$identity_root/input/ENV")" = "$identity_real/input/ENV" || return 1
   verify_api_overrides "$api_extras" || return 1
-  if test -n "$api_extras"; then
+  # Only accepted files are rendered: compose follows what a file names, so a look that noted a refusal stops short of it.
+  if test -n "$api_extras" && test "$look_refused" = 0; then
     # The live files must still render together (quietly: compose warnings and errors name files).
     timeout -k 10 60 docker compose -p "$COMPOSE_PROJECT" --env-file "$env_file" \
       -f "$identity_root/input/ENV/compose.prod.yaml" -f "$identity_root/compose.digest-override.yaml" \
-      "${api_override_args[@]}" config -q >/dev/null 2>&1 || { override_refused render; return 1; }
+      ${api_override_args[@]+"${api_override_args[@]}"} config -q >/dev/null 2>&1 || override_refused render || return 1
   fi
+  look_check journal
 
   journal="$identity_root/release.json"
   test -f "$journal" && test ! -L "$journal" || return 1
@@ -1740,23 +1786,34 @@ remote_main() {
 # root: `sudo bash -s -- --look-api-override /opt/braavolabs`. It calls the same functions as remote_main, in
 # the same order, up to and including verify_compose_identity (with every check of a host override and the
 # render), and changes nothing: no lock file, no release folder, no journal, no pull, no container. Prints
-# exactly one word, go-on or stop; the reason is not printed. Not covered: what depends on the candidate
+# exactly one line: go-on, or stop and the fixed words of the checks that stop it (never a path, a value or a
+# message of docker): every refusal of a host override, then the step at which the look itself could not go on.
+# Not covered: what depends on the candidate
 # itself (its inputs, images, migrations), the deploy lock and the labels of a separate worker container.
 # It answers for a new commit; for the retry of a release that stopped halfway through its commit it says stop.
 look_api_override() {
+  look_mode=1
   app_root="$1"
+  look_check app-root
   test "$app_root" = /opt/braavolabs || test "${DEPLOY_HERMETIC_TEST:-0}" = 1 || return 1
   release_commit=''; api_ref=''; ui_ref=''
   env_file="$app_root/app/.env"; previous_good="$app_root/releases/previous-good.json"
   api_override_files=(); api_override_args=()
+  look_check env-file
   test -f "$env_file" || return 1
+  look_check worker-mode
   resolve_worker_mode || return 1
+  look_check previous-good
   load_previous_good "$previous_good" || return 1
+  look_check live-images
   active_api="$(resolve_running_ref aicos-api ghcr.io/kocakkmustafa/braavolabs/api)" || return 1
   active_ui="$(resolve_running_ref aicos-ui ghcr.io/kocakkmustafa/braavolabs/ui)" || return 1
   is_digest_ref "$active_api" && is_digest_ref "$active_ui" || return 1
+  look_check identity
   verify_compose_identity || return 1
-  test "$active_api" = "$previous_api" && test "$active_ui" = "$previous_ui"
+  look_check previous-images
+  test "$active_api" = "$previous_api" && test "$active_ui" = "$previous_ui" || return 1
+  test "$look_refused" = 0 || return 3
 }
 
 file_mode() {
@@ -1958,6 +2015,14 @@ resolve_previous_main() {
 
 if test "${1:-}" = --remote; then shift; remote_main "$@"
 elif test "${1:-}" = --look-api-override; then
-  if (look_api_override "${2:-}") >/dev/null 2>&1; then printf 'go-on\n'; else printf 'stop\n'; fi
+  look_rc=0
+  look_said="$( (look_api_override "${2:-}") 2>&1 >/dev/null)" || look_rc=$?
+  # Only the named checks are used. The last step named counts when the look ended there (3: it came to its end with a
+  # refusal noted); everything else stays here.
+  look_words="$(printf '%s\n' "$look_said" | awk -v rc="$look_rc" '
+    /^deploy-platform: host override refused check=[a-z]+(-[a-z]+)*$/ { sub(/.*=/, ""); step = ""; if (!($0 in seen)) { seen[$0] = 1; out = out " " $0 }; next }
+    /^deploy-platform: look check=[a-z]+(-[a-z]+)*$/ { sub(/.*=/, ""); step = $0 }
+    END { if (rc != 0 && rc != 3 && step != "") out = out " " step; print out }')"
+  if test "$look_rc" = 0 && test -z "$look_words"; then printf 'go-on\n'; else printf 'stop%s\n' "${look_words:- unknown}"; fi
 elif test "${1:-}" = --resolve-previous; then resolve_previous_main
 else local_main "$@"; fi
