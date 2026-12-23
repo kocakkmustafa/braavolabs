@@ -1,0 +1,30 @@
+# The curated skill catalog (EK3-03, ENT-02)
+
+`GET /api/v1/skills/catalog` answers a list signed with the registry key: `{version, kind: "skill-catalog", issuedAt, count, skills}`. It is off (404) until `SKILL_STORE=true`. The same key also signs manifests, the revocation list and statements about runs; the fields `kind` and `skills` keep these texts apart.
+
+## What is in it
+
+There is no hand-written list. The catalog is the newest approved version of every skill of an official or verified publisher, if it passes the same checks as all others at the time of the request:
+
+| Check | Otherwise it stays out as |
+|---|---|
+| plain release number, publisher active, not revoked by version or by content | "name or version is not a plain release", "the publisher is suspended", "revoked" |
+| the registry's signature verifies and covers exactly this package | "the registry's signature is missing or does not verify", "the package is not what was signed" |
+| signed with the level OFFICIAL or VERIFIED | "signed for a publisher that is not verified" |
+| today's security scan does not refuse it | "today's security scan refuses it" |
+| `license:` in SKILL.md is Apache-2.0, BSD-2-Clause, BSD-3-Clause, CC-BY-4.0, CC0-1.0, ISC or MIT | "SKILL.md names no licence", "the licence is not on the list" |
+| `catalog.json` in the package is exactly `{"access":"free","sourceRef":"<40 hex>","sourceRepo":"<owner>/<repo>"}` | "catalog.json does not name the source repository and commit" |
+
+`sourceRef` is the commit the content was taken from. It is the publisher's own statement, checked by the person who approves; the registry does not fetch it.
+
+If the newest version fails, an older one does not take its place. More than 500 skills: 503, never a shortened list. The list is kept for five minutes; an approval, a revocation and a change of a publisher renew it at once on that server.
+
+`GET /api/v1/skills/admin/catalog` (platform administrators, also with the switch off) shows both sides: `skills` and `excluded` with the reasons.
+
+## Today
+
+No skill has been released and signed yet: the registry has no key before the founder's key steps (`skill-registry-key-change.md`), and no package is delivered with the product. So the catalog is empty, and an empty signed list is what the address would answer.
+
+## The command line
+
+`braavo skills store`, with `BRAAVO_SKILL_STORE=1` and a build with a registry key: `docs/skill-catalog.md` in its repository.

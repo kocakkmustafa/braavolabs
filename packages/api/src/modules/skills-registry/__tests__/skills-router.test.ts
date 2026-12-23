@@ -22,8 +22,8 @@ vi.mock("../../../lib/db", () => ({
   },
 }));
 
-import { MAX_REVOCATIONS, _resetRevocationCache, publishLimiter, setSourceFetcher, skillsRegistryRouter } from "../skills.router";
-import { frontmatter } from "../bundle";
+import { MAX_CATALOG, MAX_REVOCATIONS, _resetRevocationCache, manifestFor, publishLimiter, setSourceFetcher, skillsRegistryRouter } from "../skills.router";
+import { buildBundle, bundleBytes, bundleDigest, frontmatter } from "../bundle";
 import { verifyCanonical, publicKeyB64, signCanonical, signRotation } from "../signing";
 import { makeTarGz, SKILL_MD } from "./tar-fixture";
 
@@ -249,5 +249,85 @@ describe("key change", () => {
     for (const name of ["key-rotation", "revocations"]) {
       expect((await call("post", "/publish", { body: { ...publishBody, name } })).err).toMatchObject({ statusCode: 422 });
     }
+  });
+});
+
+describe("catalog", () => {
+  const COMMIT = "c0".repeat(20);
+  const source = (over: object = {}) => JSON.stringify({ access: "free", sourceRef: COMMIT, sourceRepo: "acme/skills", ...over });
+  const stored = (name: string, o: { license?: string; declared?: string | null; trust?: "VERIFIED" | "COMMUNITY"; status?: string; version?: string; body?: string; tamper?: boolean; unsigned?: boolean } = {}) => {
+    const version = o.version ?? "1.0.0";
+    const bundle = buildBundle(new Map([
+      ["SKILL.md", Buffer.from(`---\nname: ${name}\ndescription: Example.\n${o.license === "" ? "" : `license: ${o.license ?? "MIT"}\n`}---\n\n${o.body ?? "Body."}\n`)],
+      ...(o.declared === null ? [] : [["catalog.json", Buffer.from(o.declared ?? source())] as [string, Buffer]]),
+    ]));
+    const { sha256, files } = bundleDigest(bundle);
+    const signed = manifestFor({ name, version, sha256, publisher: "acme", trust: o.trust ?? "VERIFIED", approvedAt: "2026-12-01T10:00:00.000Z", files });
+    return {
+      name, publisher: { status: o.status ?? "ACTIVE" },
+      versions: [{ version, sha256, bundle: bundleBytes(bundle) + (o.tamper ? " " : ""), signedManifest: signed.text, signature: o.unsigned ? null : signed.signature }],
+    };
+  };
+  const admin = () => { process.env.MARKETPLACE_ADMIN_EMAILS = "admin@example.com"; db.user.findUnique.mockResolvedValue({ email: "admin@example.com", emailVerifiedAt: new Date() }); };
+  beforeEach(() => { vi.stubEnv("SKILL_STORE", "true"); db.skillRevocation.findMany.mockResolvedValue([]); });
+  afterEach(() => { vi.unstubAllEnvs(); });
+
+  it("does not exist while the switch is off", async () => {
+    vi.stubEnv("SKILL_STORE", "false");
+    expect((await call("get", "/catalog", {})).err?.statusCode).toBe(404);
+    expect(db.skillPackage.findMany).not.toHaveBeenCalled();
+  });
+
+  it("signs a list of the skills that pass, in a shape no other signed text has", async () => {
+    db.skillPackage.findMany.mockResolvedValue([stored("alpha"), stored("beta", { license: "" })]);
+    const { res } = await call("get", "/catalog", {});
+    expect(verifyCanonical(res.body.signedCatalog, res.body.signature, PUB)).toBe(true);
+    const text = JSON.parse(res.body.signedCatalog);
+    expect(text).toMatchObject({ version: 1, kind: "skill-catalog", count: 1 });
+    expect(text).not.toHaveProperty("entries");
+    expect(text.skills).toEqual([{ name: "alpha", publisher: "acme", version: "1.0.0", sha256: expect.any(String), sourceRepo: "acme/skills", sourceRef: COMMIT, access: "free", license: "MIT" }]);
+    await call("get", "/catalog", {});
+    expect(db.skillPackage.findMany).toHaveBeenCalledTimes(1); // kept for five minutes
+  });
+
+  it("tells the administrators what stays out and why, also with the switch off", async () => {
+    admin(); vi.stubEnv("SKILL_STORE", "");
+    const revoked = stored("revoked");
+    db.skillRevocation.findMany.mockResolvedValue([{ name: "revoked", version: "9.9.9", sha256: revoked.versions[0]!.sha256, reason: "synthetic", createdAt: new Date() }]);
+    db.skillPackage.findMany.mockResolvedValue([
+      stored("a-good"), stored("b-license", { license: "Proprietary" }), stored("c-nosource", { declared: null }), stored("d-tag", { declared: source({ sourceRef: "v1" }) }),
+      stored("e-extra", { declared: source({ note: 1 }) }), stored("f-suspended", { status: "SUSPENDED" }), stored("g-community", { trust: "COMMUNITY" }),
+      stored("h-unsigned", { unsigned: true }), stored("i-changed", { tamper: true }), stored("j-beta", { version: "1.0.0-beta" }), revoked,
+    ]);
+    const { res } = await call("get", "/admin/catalog", {});
+    expect(res.body.skills.map((s: any) => s.name)).toEqual(["a-good"]);
+    expect(Object.fromEntries(res.body.excluded.map((e: any) => [e.name, e.reason]))).toEqual({
+      "b-license": "the licence is not on the list",
+      "c-nosource": "catalog.json does not name the source repository and commit",
+      "d-tag": "catalog.json does not name the source repository and commit",
+      "e-extra": "catalog.json does not name the source repository and commit",
+      "f-suspended": "the publisher is suspended",
+      "g-community": "signed for a publisher that is not verified",
+      "h-unsigned": "the registry's signature is missing or does not verify",
+      "i-changed": "the package is not what was signed",
+      "j-beta": "name or version is not a plain release",
+      revoked: "revoked",
+    });
+    db.user.findUnique.mockResolvedValue({ email: "someone@example.com", emailVerifiedAt: new Date() });
+    expect((await call("get", "/admin/catalog", {})).err?.statusCode).toBe(403);
+  });
+
+  it("refuses instead of leaving skills out when there are too many, and tries again next time", async () => {
+    const page = (n: number) => Array.from({ length: 20 }, (_, i) => stored(`s-${n}-${i}`));
+    let n = 0;
+    db.skillPackage.findMany.mockImplementation(async () => page(n++));
+    expect((await call("get", "/catalog", {})).err?.statusCode).toBe(503);
+    expect(n).toBe(MAX_CATALOG / 20 + 1);
+    db.skillPackage.findMany.mockReset().mockResolvedValue([]);
+    expect((await call("get", "/catalog", {})).err).toBeUndefined();
+  });
+
+  it("keeps its address free", async () => {
+    expect((await call("post", "/publish", { body: { ...publishBody, name: "catalog" } })).err?.statusCode).toBe(422);
   });
 });

@@ -44,7 +44,7 @@ globalThis.fetch = async (url, init) => { const u = new URL(url); if (u.origin !
   return {
     skill: (name: string) => join(home, ".braavo", "skills", name),
     run: (...args: string[]) => new Promise<{ code: number; out: string }>(done => {
-      execFile(process.execPath, ["--require", preload, join(dist, "braavo.js"), "skills", ...args], { cwd: home, timeout: 60_000, env: { PATH: process.env.PATH, HOME: home, BRAAVO_NO_KEYCHAIN: "1", LANG: "C", LOCAL_API: api } },
+      execFile(process.execPath, ["--require", preload, join(dist, "braavo.js"), "skills", ...args], { cwd: home, timeout: 60_000, env: { PATH: process.env.PATH, HOME: home, BRAAVO_NO_KEYCHAIN: "1", BRAAVO_SKILL_STORE: "1", LANG: "C", LOCAL_API: api } },
         (err, stdout, stderr) => done({ code: err ? Number(err.code ?? 1) : 0, out: stdout + stderr }));
     }),
   };
@@ -57,6 +57,7 @@ it.skipIf(!hasTestDb)("a skill goes from publishing to revocation, across a chan
   const email = `${id}@example.invalid`;
   vi.stubEnv("JWT_SECRET", secret);
   vi.stubEnv("SKILL_INSTALL_AUTHORITY", "true");
+  vi.stubEnv("SKILL_STORE", "true");
   vi.stubEnv("MARKETPLACE_ADMIN_EMAILS", email);
   vi.resetModules();
   const db = makeClient();
@@ -74,7 +75,8 @@ it.skipIf(!hasTestDb)("a skill goes from publishing to revocation, across a chan
     const { errorHandler } = await import("../../middleware/error");
     setSourceFetcher(async (_repo, ref) => makeTarGz([
       { path: "skills/.braavo-publisher", content: name },
-      { path: "skills/SKILL.md", content: `---\nname: ${name}\ndescription: Weekly report.\npermissions: files.read\n---\n\nSummarise the week (${ref}).\n` },
+      { path: "skills/SKILL.md", content: `---\nname: ${name}\ndescription: Weekly report.\nlicense: MIT\npermissions: files.read\n---\n\nSummarise the week (${ref}).\n` },
+      { path: "skills/catalog.json", content: JSON.stringify({ access: "free", sourceRef: "c0".repeat(20), sourceRepo: "acme/skills" }) },
     ]));
     const app = express();
     app.use(express.json({ limit: "1mb" }));
@@ -143,6 +145,28 @@ it.skipIf(!hasTestDb)("a skill goes from publishing to revocation, across a chan
       expect(readFileSync(join(cli.skill(name), "SKILL.md"), "utf8")).toContain("(v1.1.0)");
       expect(JSON.parse(readFileSync(join(dirname(cli.skill(name)), ".key-rotation.json"), "utf8"))).toEqual(change);
     }
+
+    // The curated catalog: only what a verified publisher released enters, and a revoked version leaves it.
+    const catalog = async () => {
+      const { signedCatalog, signature } = (await api("GET", "/skills/catalog")).body;
+      expect(verifyCanonical(signedCatalog, signature, nextKey)).toBe(true);
+      return (JSON.parse(signedCatalog).skills as Array<{ name: string; version: string }>).filter(s => s.name === name).map(s => s.version);
+    };
+    expect(await catalog()).toEqual([]);
+    expect((await api("POST", `/skills/publisher/${name}/verify`, {})).status).toBe(200);
+    expect((await api("POST", "/skills/publish", { name, version: "1.2.0", repo: "acme/skills", ref: "v1.2.0" })).body.state).toBe("APPROVED");
+    expect(await catalog()).toEqual(["1.2.0"]);
+    if (cli) {
+      const all = await cli.run("store", "--verify");
+      expect(all.out).toContain(`${name}@1.2.0`);
+      expect(all.out).toContain(`acme/skills@${"c0".repeat(20)}`);
+      expect(all.code).toBe(0);
+      expect(JSON.parse((await cli.run("store", name, "--json")).out)).toMatchObject({ ok: true, samples: [{ name, version: "1.2.0", trust: "VERIFIED", sourceRepo: "acme/skills" }] });
+    }
+    expect((await api("POST", `/skills/${name}/versions/1.2.0/revoke`, { reason: "synthetic" })).status).toBe(200);
+    expect(await catalog()).toEqual([]);
+    expect((await api("GET", "/skills/admin/catalog")).body.excluded).toContainEqual({ name, version: "1.1.0", reason: "signed for a publisher that is not verified" });
+    if (cli) expect((await cli.run("store", name)).code).not.toBe(0);
 
     // The new version is revoked: refused at install, switched off where it is installed.
     expect((await api("POST", `/skills/${name}/versions/1.1.0/revoke`, { reason: "synthetic" })).body).toEqual({ state: "REVOKED" });

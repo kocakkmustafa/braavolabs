@@ -4,6 +4,7 @@
  * Public:
  *   GET  /skills?q=&trust=                        approved packages (latest approved version)
  *   GET  /skills/revocations                      signed revocation list
+ *   GET  /skills/catalog                          signed curated catalog (404 while SKILL_STORE is off)
  *   GET  /skills/key-rotation                     signed change of the registry key (404 when none)
  *   GET  /skills/:name                            detail: SKILL.md, files, versions, trust, reports
  *   GET  /skills/:name/versions/:version          bundle + signed manifest (APPROVED only)
@@ -13,6 +14,7 @@
  *   POST /skills/:name/report                     { version?, severity, reason, details? }
  * Admin (MARKETPLACE_ADMIN_EMAILS, same moderators as connectors):
  *   GET  /skills/admin/queue
+ *   GET  /skills/admin/catalog                    what is in the catalog and what stays out, with the reason
  *   POST /skills/:name/versions/:version/approve | reject | revoke
  *   POST /skills/publisher/:handle/verify | suspend
  *
@@ -30,6 +32,7 @@ import { AppError } from "../../middleware/error";
 import { logger } from "../../lib/logger";
 import { rateLimit } from "../../middleware/rateLimit";
 import { BundleError, buildBundle, bundleBytes, bundleDigest, frontmatter, LIMITS, NAME_RE, readTarGz, SEMVER_RE, selectFiles, type FileInfo } from "./bundle";
+import { catalogEntry, skillStoreEnabled, type CatalogSkill } from "./catalog";
 import { scanBundle, worst, type Finding } from "./scan";
 import { activeRotation, maySign, servedSignature, signCanonical, signingConfigured } from "./signing";
 
@@ -144,7 +147,54 @@ skillsRegistryRouter.get("/revocations", systemScope("route:skills-public"), asy
     res.json(await currentRevocations());
   } catch (err) { next(err); }
 });
-export const _resetRevocationCache = () => { revocationCache = null; };
+export const _resetRevocationCache = () => { revocationCache = null; catalogCache = null; };
+
+/** Signed catalog ceiling: past it the endpoint refuses instead of leaving skills out in silence. */
+export const MAX_CATALOG = 500;
+interface Catalog { skills: CatalogSkill[]; excluded: Array<{ name: string; version: string; reason: string }> }
+async function readCatalog(): Promise<Catalog> {
+  requireSigning();
+  const revoked = (await currentRevocations()).entries;
+  const catalog: Catalog = { skills: [], excluded: [] };
+  // In small pages: a package holds up to 256 KB.
+  for (let after = "", seen = 0; ;) {
+    const page = await prisma.skillPackage.findMany({
+      where: { name: { gt: after }, trust: { in: ["OFFICIAL", "VERIFIED"] }, versions: { some: { state: "APPROVED" } } },
+      orderBy: { name: "asc" }, take: 20,
+      select: { name: true, publisher: { select: { status: true } }, versions: { where: { state: "APPROVED" }, orderBy: { createdAt: "desc" }, take: 1, select: { version: true, bundle: true, sha256: true, signedManifest: true, signature: true } } },
+    });
+    seen += page.length;
+    if (seen > MAX_CATALOG) {
+      logger.error({ limit: MAX_CATALOG }, "skill catalog exceeds the signed-list ceiling; refusing to sign a truncated one");
+      throw new AppError(503, "the catalog is temporarily unavailable");
+    }
+    for (const { versions: [version], ...pkg } of page) {
+      if (!version) continue; // pulled between the two reads
+      const entry = rotationOr503(() => catalogEntry({ ...version, package: pkg }, revoked));
+      if ("reason" in entry) catalog.excluded.push({ name: pkg.name, version: version.version, reason: entry.reason });
+      else catalog.skills.push(entry);
+    }
+    if (page.length < 20) return catalog;
+    after = page[page.length - 1]!.name;
+  }
+}
+/** `kind` and `skills` keep this text from ever being read as a revocation list or a manifest, which the same key signs. */
+let catalogCache: { at: number; body: Promise<{ signedCatalog: string; signature: string }> } | null = null;
+skillsRegistryRouter.get("/catalog", systemScope("route:skills-public"), async (_req, res, next) => {
+  try {
+    if (!skillStoreEnabled()) throw new AppError(404, "not found");
+    requireSigning();
+    if (!catalogCache || Date.now() - catalogCache.at > 5 * 60_000) {
+      const body = readCatalog().then(({ skills }) => {
+        const { text, signature } = signCanonical({ version: 1, kind: "skill-catalog", issuedAt: new Date().toISOString(), count: skills.length, skills });
+        return { signedCatalog: text, signature };
+      });
+      const mine = catalogCache = { at: Date.now(), body };
+      body.catch(() => { if (catalogCache === mine) catalogCache = null; });
+    }
+    res.json(await catalogCache.body);
+  } catch (err) { next(err); }
+});
 
 // Before "/:name". Public like the revocation list: clients need it to keep trusting the registry.
 skillsRegistryRouter.get("/key-rotation", (_req, res, next) => {
@@ -210,7 +260,7 @@ authed.post("/publish", publishLimiter, async (req, res, next) => {
   try {
     const body = publishSchema.parse(req.body);
     // These names are fixed addresses of the registry itself, so a skill with such a name could never be read.
-    if (["revocations", "key-rotation"].includes(body.name)) throw new AppError(422, "this name is reserved");
+    if (["revocations", "key-rotation", "catalog"].includes(body.name)) throw new AppError(422, "this name is reserved");
     const publisher = await prisma.skillPublisher.findUnique({ where: { userId: req.auth!.userId } });
     if (!publisher) throw new AppError(403, "register a publisher handle first (POST /skills/publisher)");
     if (publisher.status !== "ACTIVE") throw new AppError(403, "this publisher is suspended");
@@ -253,6 +303,7 @@ authed.post("/publish", publishLimiter, async (req, res, next) => {
         },
       });
     });
+    if (state === "APPROVED") catalogCache = null;
     await audit(req, "skill.publish", version.id, { name: body.name, version: body.version, state, findings: findings.filter(f => f.level !== "info").length });
     res.status(201).json({ name: body.name, version: body.version, state, sha256: digest.sha256, findings });
   } catch (err) { next(err); }
@@ -292,6 +343,13 @@ authed.get("/admin/queue", async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
+authed.get("/admin/catalog", async (req, res, next) => {
+  try {
+    await assertAdmin(req.auth!);
+    res.json(await readCatalog());
+  } catch (err) { next(err); }
+});
+
 async function versionFor(name: string, version: string) {
   const v = await prisma.skillVersion.findFirst({ where: { version, package: { name } }, include: { package: { include: { publisher: true } } } });
   if (!v) throw new AppError(404, "skill version not found");
@@ -312,6 +370,7 @@ authed.post("/:name/versions/:version/approve", async (req, res, next) => {
       prisma.skillPackage.update({ where: { id: v.packageId }, data: { trust: trustOf(publisher) } }),
       prisma.skillReport.updateMany({ where: { versionId: v.id, status: "OPEN" }, data: { status: "DISMISSED" } }),
     ]); } catch (err) { if (isStale(err)) throw new AppError(409, "version changed state; reload and retry"); throw err; }
+    catalogCache = null;
     await audit(req, "skill.approve", v.id, { name: v.package.name, version: v.version });
     res.json({ state: "APPROVED" });
   } catch (err) { next(err); }
@@ -354,6 +413,7 @@ authed.post("/publisher/:handle/:action", async (req, res, next) => {
     if (action !== "verify" && action !== "suspend") throw new AppError(404, "not found");
     const p = await prisma.skillPublisher.update({ where: { handle: req.params.handle }, data: action === "verify" ? { verified: true } : { status: "SUSPENDED" } }).catch(() => null);
     if (!p) throw new AppError(404, "publisher not found");
+    catalogCache = null;
     await audit(req, `skill.publisher.${action}`, p.id, { handle: p.handle });
     res.json({ publisher: { handle: p.handle, verified: p.verified, status: p.status } });
   } catch (err) { next(err); }
