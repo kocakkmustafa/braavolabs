@@ -6,7 +6,7 @@
 BEGIN;
 \ir _helpers.sql
 \ir _fixtures.sql
-SELECT plan(24);
+SELECT plan(25);
 -- One data-changing statement as the runtime role; answers the number of rows.
 CREATE FUNCTION pg_temp.n(tenant text, sql text) RETURNS text LANGUAGE sql AS $f$
   SELECT pg_temp.q(tenant, 'legacy', 'with x as (' || sql || ' returning 1) select count(*)::text from x') $f$;
@@ -30,7 +30,15 @@ SELECT is((SELECT string_agg(pg_temp.o(pg_temp.phone('02', d)), ',') FROM unnest
   'ERR:P0001,ERR:P0001,ERR:P0001,ERR:P0001', 'not for a foreign, unconfirmed, revoked or unknown phone');
 SELECT is(pg_temp.o(pg_temp.phone('02', 'a', NULL, 'rls-u-b')), 'ERR:P0001', 'not for a person of another tenant');
 SELECT is(pg_temp.o(pg_temp.phone('02', 'a', NULL, 'rls-u-a', '2020-01-01')), 'ERR:P0001', 'not born revoked');
-SELECT is(pg_temp.o(pg_temp.phone('02', 'a', 'login-01')), 'ERR:23505', 'one live key per login');
+-- Runs a statement, reads, and takes the statement back.
+CREATE FUNCTION pg_temp.after(sql text, look text) RETURNS text LANGUAGE plpgsql AS $f$
+DECLARE seen text;
+BEGIN EXECUTE sql; EXECUTE look INTO seen; RAISE EXCEPTION USING ERRCODE = 'ZZ001', MESSAGE = seen;
+EXCEPTION WHEN SQLSTATE 'ZZ001' THEN RETURN SQLERRM; END $f$;
+SELECT is(pg_temp.after(pg_temp.phone('02', 'a', 'login-01'), $q$SELECT string_agg(right(installation_id::text, 2) || (revoked_at IS NULL)::text, ',' ORDER BY installation_id)
+    || ':' || (SELECT string_agg(right(resource_id, 2) || (details ->> 'reason'), ',') FROM activity_log WHERE action = 'phone_installation.revoked') FROM phone_installations$q$),
+  '01false,02true:01replaced', 'one live key per login: a new one ends the one before, on record');
+SELECT is(pg_temp.after(pg_temp.phone('02'), 'SELECT count(*)::text FROM phone_installations WHERE revoked_at IS NULL'), '2', 'another login keeps its own');
 SELECT is(pg_temp.o(pg_temp.phone('02', 'a', '')), 'ERR:23514', 'a login is named');
 SELECT is(pg_temp.o(pg_temp.phone('aa')), 'ERR:23514', 'the paired key is not its own lasting key');
 SELECT is((SELECT (enrolled_at > now() - interval '1 minute')::text FROM phone_installations), 'true', 'the date is database time');

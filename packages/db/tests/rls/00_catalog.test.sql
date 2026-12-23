@@ -448,9 +448,9 @@ SELECT is(
      FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname IN ('end_phone_installations', 'guard_phone_installation'))
    || E'\n' || (SELECT string_agg(t.tgname || '>' || t.tgfoid::regproc::text, ',' ORDER BY t.tgname COLLATE "C") FROM pg_trigger t
      WHERE NOT t.tgisinternal AND t.tgenabled = 'O' AND (t.tgrelid = 'public.phone_installations'::regclass OR t.tgname = 'end_phone_installations')),
-  E'end_phone_installations:true:search_path=pg_catalog:true\nguard_phone_installation:false:search_path=pg_catalog:true\n'
+  E'end_phone_installations:true:search_path=pg_catalog:true\nguard_phone_installation:true:search_path=pg_catalog:true\n'
   || 'end_phone_installations>end_phone_installations,guard_phone_installation>guard_phone_installation,retain_phone_installation>retain_ledger_row',
-  'phone key: guard, retention and the end with the paired phone; one pinned definer, none for PUBLIC');
+  'phone key: guard, retention and the end with the paired phone; both pinned definers, none for PUBLIC');
 SELECT is(
   (SELECT convalidated::text || ':' || pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'caller_model_grants_application_id_check')
    || E'\n' || (SELECT indexdef FROM pg_indexes WHERE schemaname = 'public' AND indexname = 'phone_installations_live'),

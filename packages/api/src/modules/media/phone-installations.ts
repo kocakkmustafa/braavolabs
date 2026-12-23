@@ -33,9 +33,9 @@ export const phoneStatement = (a: Actor, b: Omit<Enrollment, "approval" | "signa
   JSON.stringify([phoneDomain, phoneVersion, "ES256", a.tenantId, a.userId, b.deviceId, b.deviceKeyId,
     b.installationId, b.keyId, b.publicKey, b.issuedAtMs]);
 
-const audit = (tx: Prisma.TransactionClient, a: Actor, action: string, id: string, details: Record<string, string> = {}) =>
+const audit = (tx: Prisma.TransactionClient, a: Actor, action: string, id: string) =>
   tx.activityLog.create({ select: { id: true }, data: {
-    tenantId: a.tenantId, actor: a.userId, action: "phone_installation." + action, resource: "phone_installation", resourceId: id, details } });
+    tenantId: a.tenantId, actor: a.userId, action: "phone_installation." + action, resource: "phone_installation", resourceId: id, details: {} } });
 
 // Null for every reason to refuse. The key is bound to the login it was made
 // in; an installation of the same login is replaced. Once only: the id follows
@@ -53,13 +53,7 @@ export async function enrollPhone(auth: AuthPayload, body: unknown, now = Date.n
   return authority(async tx => {
     const deviceKey = await livePairedKey(tx, actor, { deviceId: b.deviceId, keyId: b.deviceKeyId });
     if (!deviceKey || deviceKey === b.publicKey || !await verifyStatement(deviceKey, b.approval, text)) return null;
-    const live = { ...actor, pushSession, revokedAt: null };
-    const old = await tx.phoneInstallation.findFirst({ where: live, select: { installationId: true } });
-    if (old) {
-      await tx.phoneInstallation.updateMany({ where: { ...live, ...old }, data: { revokedAt: new Date() } });
-      await audit(tx, actor, "revoked", old.installationId, { reason: "replaced" });
-    }
-    // The database checks the paired key again, under a lock.
+    // The database checks the paired key again, under a lock, and ends an earlier key of this login.
     await tx.phoneInstallation.create({ select: { installationId: true }, data: { ...actor, pushSession, deviceKey,
       installationId: b.installationId, keyId: b.keyId, publicKey: b.publicKey } });
     await audit(tx, actor, "enrolled", b.installationId);

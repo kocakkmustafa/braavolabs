@@ -40,16 +40,31 @@ ALTER TABLE phone_installations ENABLE ROW LEVEL SECURITY;
 CREATE POLICY tenant_rls ON phone_installations USING (tenant_id = current_tenant_id())
   WITH CHECK (tenant_id = current_tenant_id() AND (revoked_at IS NOT NULL OR current_user = 'aicos_pairing'));
 
-CREATE FUNCTION guard_phone_installation() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+-- Definer: it takes its locks in the order of an account closure (workspace, person, paired phone,
+-- installation), which needs rights the pairing executor does not have. Every row it reads or
+-- changes is bound to the workspace and person of the new row; the policy then checks that row.
+CREATE FUNCTION guard_phone_installation() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
 BEGIN
+  IF TG_RELID <> 'public.phone_installations'::regclass THEN RAISE EXCEPTION 'invalid phone installation'; END IF;
   IF TG_OP = 'INSERT' THEN
-    PERFORM 1 FROM public.users u WHERE u.id = NEW.user_id AND u.tenant_id = NEW.tenant_id;
+    PERFORM 1 FROM public.tenants t WHERE t.id = NEW.tenant_id FOR KEY SHARE;
+    PERFORM 1 FROM public.users u WHERE u.id = NEW.user_id AND u.tenant_id = NEW.tenant_id FOR KEY SHARE;
     IF NOT FOUND OR NEW.revoked_at IS NOT NULL THEN RAISE EXCEPTION 'invalid phone installation'; END IF;
     -- Locked, so that a revocation of the paired phone is seen here or sees this row.
     PERFORM 1 FROM public.device_credentials d
       WHERE d.public_key = NEW.device_key AND d.tenant_id = NEW.tenant_id AND d.user_id = NEW.user_id
         AND d.enrolled_at IS NOT NULL AND d.revoked_at IS NULL FOR SHARE;
     IF NOT FOUND THEN RAISE EXCEPTION 'invalid phone installation'; END IF;
+    -- A new key of a login replaces the one before.
+    WITH ended AS (
+      UPDATE public.phone_installations SET revoked_at = clock_timestamp()
+        WHERE tenant_id = NEW.tenant_id AND user_id = NEW.user_id AND push_session = NEW.push_session AND revoked_at IS NULL
+        RETURNING installation_id
+    )
+    INSERT INTO public.activity_log (id, tenant_id, actor, action, resource, resource_id, details)
+      SELECT gen_random_uuid()::text, NEW.tenant_id, NEW.user_id, 'phone_installation.revoked', 'phone_installation',
+        installation_id::text, '{"reason":"replaced"}' FROM ended;
     NEW.enrolled_at := clock_timestamp();
     RETURN NEW;
   END IF;
@@ -131,8 +146,4 @@ BEGIN
   RETURN NEW;
 END;
 $$;
-COMMIT;
--- Reads the table without stopping writes, so in a transaction of its own.
-BEGIN;
-ALTER TABLE caller_model_grants VALIDATE CONSTRAINT caller_model_grants_application_id_check;
 COMMIT;

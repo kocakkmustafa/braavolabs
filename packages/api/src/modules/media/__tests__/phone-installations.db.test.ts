@@ -351,6 +351,42 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("EK1-06 the lasting k
     expect(await db.phoneInstallation.count({ where: { tenantId, userId: me.id, revokedAt: null } })).toBe(0);
   });
 
+  it("waits for an account closure and for a revocation without a deadlock", async () => {
+    const waiting = (like: string) => vi.waitFor(async () => {
+      const [{ n }] = await db.$queryRaw<{ n: number }[]>`SELECT count(*)::int AS n FROM pg_stat_activity
+        WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE ${like}`;
+      expect(n).toBe(1);
+    }, { timeout: 10_000, interval: 50 });
+    const me = await person();
+    const phone = await pair(me);
+    await enrolled(me, phone);
+    // Closure: workspace and person first, then the phone. The enrollment holds nothing it needs.
+    const { body } = await enrollment(me, phone);
+    let answer!: ReturnType<typeof post>;
+    await db.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM tenants WHERE id = ${tenantId} FOR UPDATE`;
+      await tx.$queryRaw`SELECT id FROM users WHERE id = ${me.id} FOR UPDATE`;
+      answer = post(me, body);
+      await waiting("%phone_installations%");
+      await tx.deviceCredential.updateMany({ where: { tenantId, publicKey: phone.key.publicKey }, data: { revokedAt: new Date() } });
+    }, { timeout: 20_000 });
+    expect(await answer).toEqual(refusal);
+    expect(await db.phoneInstallation.count({ where: { tenantId, userId: me.id, revokedAt: null } })).toBe(0);
+
+    // A revocation that comes while a key is being replaced ends the new one too.
+    const next = await pair(me);
+    await enrolled(me, next);
+    let revoked!: Promise<unknown>;
+    await as("aicos_pairing", tenantId, async tx => {
+      await tx.phoneInstallation.create({ data: { installationId: randomUUID(), tenantId, userId: me.id, keyId: randomUUID(),
+        publicKey: (await newKey()).publicKey, deviceKey: next.key.publicKey, pushSession: me.login } });
+      revoked = db.deviceCredential.updateMany({ where: { tenantId, publicKey: next.key.publicKey }, data: { revokedAt: new Date() } }).then(r => r);
+      await waiting("%device_credentials%");
+    });
+    await revoked;
+    expect(await db.phoneInstallation.count({ where: { tenantId, userId: me.id, revokedAt: null } })).toBe(0);
+  });
+
   it("stops with the role or the verified address", async () => {
     const me = await person();
     const mine = await enrolled(me, await pair(me));
@@ -434,13 +470,16 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("EK1-06 the lasting k
       expect(await as(role, tenantId, tx => tx.phoneInstallation.count({ where }))).toBe(1);
       expect(await as(role, otherTenant, tx => tx.phoneInstallation.count())).toBe(0);
       expect(await as(role, "", tx => tx.phoneInstallation.count())).toBe(0);
-      expect((await as(role, otherTenant, tx => tx.phoneInstallation.updateMany({ where, data: { revokedAt: new Date() } }))).count).toBe(0);
     }
+    const revoke = (role: "aicos_app" | "aicos_pairing", tenant: string) =>
+      as(role, tenant, tx => tx.phoneInstallation.updateMany({ where, data: { revokedAt: new Date() } }));
+    expect((await revoke("aicos_app", otherTenant)).count).toBe(0);
+    await expect(revoke("aicos_pairing", tenantId)).rejects.toThrow("permission denied");
     const fresh = async () => ({ installationId: randomUUID(), tenantId, userId: me.id, keyId: randomUUID(), publicKey: (await newKey()).publicKey,
       deviceKey: phone.key.publicKey, pushSession: randomUUID() });
     const one = await fresh();
     await expect(as("aicos_app", tenantId, tx => tx.phoneInstallation.create({ data: one }))).rejects.toThrow("row-level security");
-    await expect(as("aicos_pairing", otherTenant, tx => tx.phoneInstallation.create({ data: one }))).rejects.toThrow("invalid phone installation");
+    await expect(as("aicos_pairing", otherTenant, tx => tx.phoneInstallation.create({ data: one }))).rejects.toThrow("row-level security");
     await expect(as("aicos_pairing", tenantId, tx => tx.phoneInstallation.deleteMany({ where }))).rejects.toThrow("permission denied");
     await as("aicos_pairing", tenantId, tx => tx.phoneInstallation.create({ data: one }));
   });

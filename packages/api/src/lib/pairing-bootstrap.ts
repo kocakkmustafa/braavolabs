@@ -43,7 +43,8 @@ export async function bootstrapPairing() {
             OR (c.relname IN ('telegram_links','telegram_updates') AND has_any_column_privilege(c.oid,'INSERT'))
             OR (c.relname IN ('runs','pipelines','companies','company_members','paired_outbox')
               AND has_any_column_privilege(c.oid,'INSERT,UPDATE'))
-            OR (c.relname = 'approvals' AND has_any_column_privilege(c.oid,'UPDATE'))
+            -- EK1-06: the lasting key of a phone is only added here; its guard ends the one before.
+            OR (c.relname IN ('approvals','phone_installations') AND has_any_column_privilege(c.oid,'UPDATE'))
             OR (c.relname = 'paired_approvals' AND has_any_column_privilege(c.oid,'INSERT'))
             OR (c.relname = 'watch_decisions' AND has_any_column_privilege(c.oid,'INSERT,UPDATE'))))
         -- MOB-12: Watch keys and grants change only by a one-way revocation;
@@ -56,10 +57,6 @@ export async function bootstrapPairing() {
         AND NOT EXISTS (SELECT FROM pg_attribute WHERE attnum > 0 AND NOT attisdropped
           AND ((attrelid = to_regclass('public.telegram_links') AND attname <> 'revoked_at')
             OR (attrelid = to_regclass('public.telegram_updates') AND attname NOT IN ('consumed_at','outcome')))
-          AND has_column_privilege(attrelid,attnum,'UPDATE'))
-        -- EK1-06: the lasting key of a phone changes only by a one-way revocation.
-        AND NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid = to_regclass('public.phone_installations')
-          AND attnum > 0 AND NOT attisdropped AND attname <> 'revoked_at'
           AND has_column_privilege(attrelid,attnum,'UPDATE'))
         -- KOD-07: a draft is only aborted, a review starts open and is only previewed or closed, a subject never changes.
         AND NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid = to_regclass('public.artifact_reviews')
