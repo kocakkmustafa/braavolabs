@@ -132,7 +132,8 @@ export interface AgentGovContext {
    * answered, before that turn's tools run) and of every paid tool charge. The sequential executor adds them up so a step that
    * FAILS or is CUT still reports what it already paid. A callback that throws never breaks the loop (see `notifyPaidDelta`).
    */
-  onPaid?: (deltaUsd: number) => void;
+  /** GOZ-04: `model` names a model turn exactly as its spend hold does; absent for tool charges and the local CLI. */
+  onPaid?: (deltaUsd: number, model?: string) => void;
   /** BRA-209: one token pair per model response, before tool execution. Tool charges have no token usage. */
   onUsage?: (inputTokens: number | null, outputTokens: number | null) => void;
 }
@@ -141,13 +142,14 @@ export interface AgentGovContext {
  * BRA-335 PR-1 (M1): report one paid amount to `govContext.onPaid`. A delta that is not a finite number >= 0 counts as 0 (and a
  * warning is logged): a bad figure must never REDUCE a total. A callback that throws is swallowed and logged: the loop goes on.
  */
-export function notifyPaidDelta(cb: ((deltaUsd: number) => void) | undefined, delta: unknown, ctx: { runStepId?: string } = {}): void {
+export function notifyPaidDelta(cb: ((deltaUsd: number, model?: string) => void) | undefined, delta: unknown, ctx: { runStepId?: string } = {}, model?: string): void {
   if (typeof cb !== "function") return;
   let d = 0;
   if (typeof delta === "number" && Number.isFinite(delta) && delta >= 0) d = delta;
   else logger.warn({ runStepId: ctx.runStepId }, "onPaid: the paid amount is not a finite number >= 0; counted as 0");
   try {
-    cb(d);
+    if (model === undefined) cb(d);
+    else cb(d, model);
   } catch (err) {
     logger.warn({ runStepId: ctx.runStepId, err }, "onPaid callback threw (ignored; the loop goes on)");
   }
@@ -1594,7 +1596,9 @@ async function runProviderAgentLoopInner(
     // (tool executor DB writes, forbidden-tools check): a loop that dies later in the turn still carries it.
     ledger.usd = totalCost + costUsd;
     // BRA-335 PR-1: tell the executor now (before the tools run), so a step that fails or is cut later still reports this turn
-    notifyPaidDelta(govContext?.onPaid, costUsd, { runStepId: govContext?.runStepId });
+    // GOZ-04: an unpriced call has no hold; it is named as in its `model.cost.unknown` row.
+    notifyPaidDelta(govContext?.onPaid, costUsd, { runStepId: govContext?.runStepId },
+      unpriced ? result.model || callConfig.model : callConfig.model);
     if (result.usageIncomplete) notifyUsage(govContext, null, null);
     else notifyUsage(govContext, result.inputTokens, result.outputTokens);
 

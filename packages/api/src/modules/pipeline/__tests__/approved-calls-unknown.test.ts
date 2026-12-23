@@ -132,6 +132,15 @@ describe("R1 reader: the resume note for an UNKNOWN approval never says to call 
   });
 });
 
+it("ONY-05: the interrupt of a cancelled run ends the replay as such: nothing runs, nothing is recorded as an internal error", async () => {
+  const cancelled = Object.assign(new Error("cancelled"), { name: "HandoffInterrupt" });
+  const check = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValue(cancelled);
+  await expect(run(check)).rejects.toBe(cancelled);
+  expect(h.dispatch).not.toHaveBeenCalled();
+  expect(h.updateMany).not.toHaveBeenCalled();
+  expect(h.checkpoint).not.toHaveBeenCalled();
+});
+
 it("BRA-316: losing the claim during replay preflight must not run or record a tool", async () => {
   const lost = new ResumeClaimError(true);
   const check = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValue(lost);

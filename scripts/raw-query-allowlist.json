@@ -1,5 +1,29 @@
 [
   {
+    "file": "packages/api/src/lib/hold-settlement.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "GOZ-04 inside the spend store's tenant transaction. One row lock (FOR NO KEY UPDATE) on the hold's own run, joined to its company's tenant, before the worst-case amount is added; Prisma has no row lock. Bound values only."
+  },
+  {
+    "file": "packages/api/src/modules/pipeline/model-cost.ts",
+    "kind": "queryRaw",
+    "count": 3,
+    "reason": "GOZ-04 tenant transaction (tenantTx) only. Three row locks in the order every run writer uses: the bound tenant and its own run FOR KEY SHARE, then the caller's own RUNNING step FOR SHARE, joined to its run and its company's tenant, before the cost per model is written under it. Bound values only."
+  },
+  {
+    "file": "packages/api/src/modules/pipeline/model-cost.ts",
+    "kind": "executeRaw",
+    "count": 3,
+    "reason": "GOZ-04 tenant transaction only. One transaction-local lock_timeout, and two upserts of run_model_costs that Prisma cannot express: one raises a row and never lowers it, one adds a worst-case settlement. The tenant is bound on the insert, the step was checked against it in the same transaction, and row-level security applies. Bound values only."
+  },
+  {
+    "file": "packages/api/src/modules/run/computer-target.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "KOD-02 launch transaction (tenantTx) only. Locks the caller's own live computer FOR SHARE so that it cannot be revoked before the run is written. Tenant, user and computer are bound. Bound values only."
+  },
+  {
     "file": "packages/api/src/lib/usage-report-store.ts",
     "kind": "queryRaw",
     "count": 1,
@@ -628,5 +652,11 @@
     "kind": "queryRaw",
     "count": 1,
     "reason": "MOB-12: spend one Watch grant through the consume_watch_grant definer in the tenant-bound pairing executor transaction after ES256 verification. Parameterized grant, tenant, Watch key, decision and signature."
+  },
+  {
+    "file": "packages/api/src/modules/media/caller-grants.ts",
+    "kind": "queryRaw",
+    "count": 2,
+    "reason": "EK1-06 caller's tenant transaction (tenantTx). Row locks Prisma cannot take: the person's own user row FOR SHARE together with the check of verified e-mail and role, so that a demotion waits or wins, and the same row FOR NO KEY UPDATE while a grant is made, so that two requests cannot both take the last place and a second phone key cannot be enrolled in between. Bound user and tenant only."
   }
 ]
