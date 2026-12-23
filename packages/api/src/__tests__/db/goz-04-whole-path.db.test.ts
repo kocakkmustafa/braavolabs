@@ -179,14 +179,14 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("GOZ-04 / MAL-03 the whole path o
     const model = "unlisted-model";
     const config = await db.userAIConfig.findFirstOrThrow({ where: { tenantId: seed.tenantId } });
     await db.userAIConfig.update({ where: { id: config.id }, data: { model } });
-    await db.agent.update({ where: { id: agents.large }, data: { model: null } });
+    await db.agent.update({ where: { id: agents.large }, data: { model: "claude-other-provider" } }); // not this provider's: the stored default is used
     try {
       const runId = await start();
       await finish(runId);
       expect(wire.models).toEqual([SMALL, model]);
       expect((await detail(runId)).receiptUsage).toMatchObject({
         coverage: { heldCalls: 1, unpricedCalls: 1, covered: false },
-        causes: { status: "expected", unexplainedMicroUsd: "0", toolMicroUsd: "0", modelStatus: expect.stringMatching(/^(differs|matched)$/) },
+        causes: { status: "expected", unexplainedMicroUsd: "0", toolMicroUsd: "0", modelStatus: "differs" },
       });
     } finally {
       await db.userAIConfig.update({ where: { id: config.id }, data: { model: SMALL } });
