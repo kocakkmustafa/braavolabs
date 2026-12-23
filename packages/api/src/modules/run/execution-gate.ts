@@ -1,10 +1,10 @@
 import { pairingAuthority, type AuthorityTransaction } from "../../lib/device-credential-store";
 import { runWithTenant } from "../../lib/tenant-context";
 import { computeActionHash } from "../approval/exact-action";
-import { consumeExecutionGrant, executionAction, type Effect } from "./execution-grant";
+import { consumeExecutionGrant, executionAction, grantReviews, type Effect } from "./execution-grant";
 import { uuidSchema, type Actor } from "./executor-contract";
 import { readAssignedWork, readSettlement, signDispatch, verifyFetch } from "./executor-dispatch";
-import { effectReviewed } from "./effect-input";
+import { effectInputRefused, effectReviewed, grantShows } from "./effect-input";
 import { grantClockIn } from "../approval/grant-clock";
 import { closeGrantAnchor } from "./execution-grant-request";
 import { scoped } from "./execution-assignment";
@@ -44,31 +44,39 @@ const effectOf = (r: Bound): Effect => ({ effectId: r.effectId, effectHash: r.ef
 type Grant = {
   approvalId: string; runId: string; relaySessionId: string; localActionId: string; actionHash: string;
   expiresAt: Date; revokedAt: Date | null; approval: { status: string; consumedAt: Date | null };
+  // BIL-02: the readable review the grant carries, if any. Private text.
+  review?: unknown;
 };
 
 // The owner's grants for one assignment, read by the pairing role (the only
 // role that sees paired_approvals). At most a handful: one live grant per
 // assignment is enforced at issue.
 function grantsFor(transaction: AuthorityTransaction, actor: Actor, assignmentId: string): Promise<Grant[]> {
-  return runWithTenant(actor.tenantId, () => transaction(tx => tx.pairedApproval.findMany({
+  return runWithTenant(actor.tenantId, () => transaction(async tx => {
+    const rows = await tx.pairedApproval.findMany({
     where: { tenantId: actor.tenantId, recipientUserId: actor.userId, localTaskId: assignmentId },
     select: { approvalId: true, runId: true, relaySessionId: true, localActionId: true, actionHash: true,
       expiresAt: true, revokedAt: true, approval: { select: { status: true, consumedAt: true } } },
     // Newest first: old rejected or expired grants never hide a new one.
     orderBy: { approval: { createdAt: "desc" } }, take: 16,
-  })));
+    });
+    const reviews = await grantReviews(tx, actor.tenantId, rows.map(row => row.approvalId));
+    return rows.map(row => ({ ...row, review: reviews.get(row.approvalId) }));
+  }));
 }
 
 // The grant's stored action hash equals the execution review rebuilt from
 // this exact server effect: tool, tenant, approval run, relay session, local
 // ids and every effect field (id, hash, assignment, computer, run, step,
-// attempt, work session). Any other effect gives other bytes.
+// attempt, work session), with the readable review it was issued with. Any
+// other effect gives other bytes.
 export function grantBindsEffect(tenantId: string, grant: Pick<Grant, "runId" | "relaySessionId" | "localActionId" |
-  "actionHash">, effect: Bound): boolean {
+  "actionHash" | "review">, effect: Bound): boolean {
   try {
     const e = effectOf(effect);
     return computeActionHash(executionAction(tenantId, grant.runId, { op: "execute", relaySessionId: grant.relaySessionId,
-      localTaskId: e.assignmentId, localActionId: grant.localActionId, effect: e })) === grant.actionHash;
+      localTaskId: e.assignmentId, localActionId: grant.localActionId, effect: e,
+      ...(grant.review === undefined ? {} : { review: grant.review }) })) === grant.actionHash;
   } catch {
     return false;
   }
@@ -78,9 +86,10 @@ export function grantBindsEffect(tenantId: string, grant: Pick<Grant, "runId" | 
 // definer, together with the effect-keyed consumption row.
 const consumed = (g: Grant) => g.approval.status === "APPROVED" && g.approval.consumedAt !== null;
 
-async function consumedGrantFor(transaction: AuthorityTransaction, actor: Actor, effect: Bound) {
+async function consumedGrantFor(transaction: AuthorityTransaction, actor: Actor, effect: Bound,
+  binds = (g: Grant) => grantBindsEffect(actor.tenantId, g, effect)) {
   const grants = await grantsFor(transaction, actor, effect.assignmentId);
-  return grants.find(g => consumed(g) && grantBindsEffect(actor.tenantId, g, effect)) ?? null;
+  return grants.find(g => consumed(g) && binds(g)) ?? null;
 }
 
 // The executor assignment lease (executor-contract.md: 15 s).
@@ -112,7 +121,11 @@ const dbClock = (tenantId: string) => scoped(tenantId, grantClockIn);
 export async function releaseAssignedWork(actor: Actor, assignmentId: string, query: Record<string, unknown>,
   transaction: AuthorityTransaction | undefined = pairingAuthority(),
   clock: () => Promise<Date> = () => dbClock(actor.tenantId)): Promise<ReleasedWork | null> {
-  if (!executionGrantsRequired()) return readAssignedWork(actor, assignmentId, String(query.computerId ?? ""));
+  if (!executionGrantsRequired()) {
+    const open = await readAssignedWork(actor, assignmentId, String(query.computerId ?? ""));
+    // Without grants nobody was shown a text, keys or a scroll: never handed out.
+    return open && effectInputRefused(open.step.input) ? null : open;
+  }
   if (!transaction) return null;
   const channel = await verifyFetch(actor, assignmentId, query);
   if (!channel) return null;
@@ -126,6 +139,8 @@ export async function releaseAssignedWork(actor: Actor, assignmentId: string, qu
   // BIL-02: a click whose point or picture is not the one the phone approved
   // is never released, and its execution grant is not spent on it.
   if (!await effectReviewed(transaction, actor, computerId, work.effectId, work.step.input)) return null;
+  // BIL-02: and a text, keys or a scroll only under a grant that shows exactly them.
+  const binds = (g: Grant) => grantBindsEffect(actor.tenantId, g, work) && grantShows(work.step.input, g.review);
   const serve = async (approvalId: string, startBy: Date): Promise<ReleasedWork | null> => {
     const within = startBy.getTime() - (await clock()).getTime();
     if (within <= 0) return null;
@@ -144,13 +159,12 @@ export async function releaseAssignedWork(actor: Actor, assignmentId: string, qu
     : null;
 
   const grants = await grantsFor(transaction, actor, assignmentId);
-  const done = grants.find(g => consumed(g) && grantBindsEffect(actor.tenantId, g, work));
+  const done = grants.find(g => consumed(g) && binds(g));
   if (done) return reread(done);
   for (const g of grants) {
     // A revoked or rejected grant can never be consumed: close its anchor.
     if (g.revokedAt || g.approval.status === "REJECTED") await closeGrantAnchor(actor, g.runId).catch(() => undefined);
-    if (g.revokedAt || g.approval.status !== "APPROVED" || g.approval.consumedAt ||
-        !grantBindsEffect(actor.tenantId, g, work)) continue;
+    if (g.revokedAt || g.approval.status !== "APPROVED" || g.approval.consumedAt || !binds(g)) continue;
     const horizon = await runWithTenant(actor.tenantId, () => consumeExecutionGrant(transaction, {
       owner: actor, approvalId: g.approvalId, effectId: work.effectId, computerId, connectionId }));
     if (horizon) {
@@ -162,7 +176,7 @@ export async function releaseAssignedWork(actor: Actor, assignmentId: string, qu
   }
   // A concurrent read (another grant for the same effect) may have consumed
   // first: the effect's one consumption then covers this connection too.
-  return reread(await consumedGrantFor(transaction, actor, work));
+  return reread(await consumedGrantFor(transaction, actor, work, binds));
 }
 
 // settleEffect: the computer may record a result only for an effect that is

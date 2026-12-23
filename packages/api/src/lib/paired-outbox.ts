@@ -7,6 +7,7 @@ import { currentTenantId } from "./tenant-context";
 import { buildApprovalStamp, canonicalAction, computeActionHash, isExactActionApprovalEnabled, type ExactAction } from "../modules/approval/exact-action";
 import type { PairedApprovalBinding, PairedApprovalSource } from "../modules/approval/paired-approval";
 import { grantClockIn } from "../modules/approval/grant-clock";
+import { needsReadableScreen } from "../modules/run/effect-review";
 import { createRedisRegistryStore, type RegistryRedis } from "../modules/relay/registry-store";
 
 type Tx = Prisma.TransactionClient;
@@ -18,15 +19,36 @@ function enabled() {
     process.env.PAIRING_PASSWORD_SESSIONS === "true" && isExactActionApprovalEnabled();
 }
 
-async function hostActive(host: Host) {
+// "ended" only for a host really seen to end: this exact session of this user
+// and surface, with the host's own end marker or an ended registry record (a
+// delivered kill). Anything else that is not active (no record, another user or
+// surface, an unknown marker) is "unavailable" and never counts as a host end.
+async function hostState(host: Host): Promise<"active" | "ended" | "unavailable"> {
   const { redis } = await import("./redis");
   const { relayHostEnd } = await import("../modules/relay/bus");
   const { tenantId, relaySessionId } = host;
   const registry = createRedisRegistryStore(redis as unknown as RegistryRedis);
   const session = await registry.load(tenantId, relaySessionId);
-  return session?.status === "active" && session.tenantId === tenantId &&
-    session.sessionId === relaySessionId && session.userId === host.recipientUserId &&
-    session.surface === host.surface && await redis.get(relayHostEnd(tenantId, relaySessionId)) === null;
+  if (!session || session.tenantId !== tenantId || session.sessionId !== relaySessionId ||
+      session.userId !== host.recipientUserId || session.surface !== host.surface) return "unavailable";
+  const marker = await redis.get(relayHostEnd(tenantId, relaySessionId));
+  if (session.status === "ended" || marker === "ended") return "ended";
+  return session.status === "active" && marker === null ? "active" : "unavailable";
+}
+
+const hostActive = async (host: Host) => await hostState(host) === "active";
+
+// Retires a delivery whose host is not active. Final for every decision. Only a
+// host end leaves the mark that lets a signed Stop be recorded for 120 s more.
+async function hostGone(tx: Tx, b: Host & { approvalId: string }): Promise<boolean> {
+  const state = await hostState(b);
+  if (state === "active") return false;
+  if (state === "ended")
+    await tx.$queryRaw`SELECT public.end_paired_delivery(${b.approvalId},${b.tenantId},${b.recipientUserId})`;
+  // No row is left to change after a marked end; without one this is permanent.
+  await tx.pairedApproval.updateMany({ where: { approvalId: b.approvalId, tenantId: b.tenantId, revokedAt: null },
+    data: { revokedAt: new Date() } });
+  return true;
 }
 
 // Only an independent execution authority may supply this callback. Never
@@ -85,10 +107,7 @@ async function lockGrant(tx: Tx, approvalId: string, tenantId: string, userId: s
     omit: { hostEndedAt: true } });
   if (!row || (row.surface !== "cli" && row.surface !== "desktop")) return null;
   const binding: PairedApprovalBinding = { ...row, surface: row.surface, revokedAt: null };
-  if (!await hostActive(binding)) {
-    await tx.pairedApproval.updateMany({ where: { approvalId, tenantId, revokedAt: null }, data: { revokedAt: new Date() } });
-    return null;
-  }
+  if (await hostGone(tx, binding)) return null;
   return binding.expiresAt > await grantClockIn(tx) ? binding : null;
 }
 
@@ -171,9 +190,11 @@ export async function readPairedReview(tx: Tx, actor: Scope, approvalId: string)
 // Caller supplies only authenticated phone scope and a choice to compare.
 // Rebuild every signed field from the locked original even after preflight.
 export async function commitPairedDecision(tx: Tx, actor: Scope, approvalId: string,
-  decision: "APPROVED" | "REJECTED", envelope: unknown) {
+  decision: "APPROVED" | "REJECTED", envelope: unknown, shown = false) {
   const review = await readPairedReview(tx, actor, approvalId);
   if (!review) return false;
+  // BIL-02: a yes to a readable review counts only from a client that says it shows one.
+  if (decision === "APPROVED" && !shown && needsReadableScreen(review.action)) return false;
   const { binding: b, nonce, deviceId, keyId } = review;
   const key = await crypto.subtle.importKey("raw", new Uint8Array(Buffer.from(b.publicKey, "hex")),
     { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
@@ -182,12 +203,8 @@ export async function commitPairedDecision(tx: Tx, actor: Scope, approvalId: str
     nonce, expiresAtMs: b.expiresAt.getTime(), decision };
   const verified = await signedApproval.verifySignature(envelope, expected, key, (await grantClockIn(tx)).getTime());
   if (!verified) return false;
-  if (!await hostActive(b)) {
-    // A host end observed during verification must survive marker expiry.
-    await tx.pairedApproval.updateMany({ where: { approvalId, tenantId: b.tenantId, revokedAt: null },
-      data: { revokedAt: new Date() } });
-    return false;
-  }
+  // A host end observed during verification must survive marker expiry.
+  if (await hostGone(tx, b)) return false;
   const [result] = await tx.$queryRaw<{ committed: boolean }[]>`
     SELECT public.commit_signed_paired_decision(${approvalId},${b.tenantId},${b.recipientUserId},${verified.sessionId},${b.phoneSessionId},
       ${b.publicKey},${verified.deviceId},${verified.keyId},${b.localActionId},${b.actionHash},${nonce},${BigInt(verified.expiresAtMs)},${verified.decision}) AS committed`;

@@ -52,6 +52,7 @@ import { INBOX_BUCKETS, jobBucket, type InboxBucket, type RunEvent } from "@ai-c
 import { bucketWhere, isInboxBucket, jobStaleAfterMs } from "./job-bucket-query";
 import { loadRunActivity } from "./activity";
 import { afterCursorWhere, decodeCursor, encodeCursor, LIST_ORDER, parseLimit } from "./list-cursor";
+import { isEffect, publicStepInput } from "./effect-input";
 import { deriveStepGraph } from "./step-graph";
 import { lockRunForSteering, refuseDuringSignedStep } from "./steering";
 import { editChat, loadChat, postChat, CHAT_RATE_LIMIT } from "./chat";
@@ -233,7 +234,7 @@ runRouter.get("/:id", async (req, res, next) => {
     // BRA-SEC-01: tenant check above used the raw row; strip company secrets from the response.
     // BRA-P2-04: adımlara order/group/dependsOn/parentStepId ek alanları (saf türetme, migration yok).
     const graph = deriveStepGraph(run.steps, run.pipeline);
-    const steps = run.steps.map((s) => ({ ...s, ...graph.get(s.id) }));
+    const steps = run.steps.map((s) => ({ ...s, ...graph.get(s.id), input: publicStepInput(s.input) }));
     let host = executionHost(req.auth!.tenantId, run);
     const labels = await costLabels(req.auth!.tenantId, [run.id]);
     const receipts = process.env.RUN_RECEIPT_USAGE === "true"
@@ -1374,6 +1375,10 @@ runRouter.post("/steps/:id/rerun", async (req, res, next) => {
     }
     if (step.status !== "FAILED" && step.status !== "ROLLED_BACK") {
       throw new AppError(400, "Only FAILED or ROLLED_BACK steps can be rerun");
+    }
+    // BIL-02: a rerun asks a model, and nobody approved that this text goes to one.
+    if (isEffect(step.input)) {
+      throw new AppError(409, "A step on a computer is not rerun by itself; start the run again (computer_step_rerun_refused)");
     }
 
     // MAL-11 w: this row goes back to FAILED or ROLLED_BACK after a rerun, so a second click must not run finished work again.

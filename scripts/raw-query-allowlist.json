@@ -104,8 +104,8 @@
   {
     "file": "packages/api/src/lib/paired-outbox.ts",
     "kind": "queryRaw",
-    "count": 5,
-    "reason": "Dedicated tenant-bound pairing transaction. Parameterized task attestation before INSERT and lock of its exact recipient and live dependencies. Read immutable review under lock and CAS the verified ES256 decision only."
+    "count": 6,
+    "reason": "Dedicated tenant-bound pairing transaction. Parameterized task attestation before INSERT and lock of its exact recipient and live dependencies. Read immutable review under lock and CAS the verified ES256 decision only. The sixth retires a delivery whose relay host was seen to end through the SECURITY DEFINER end_paired_delivery with bound values."
   },
   {
     "file": "packages/api/src/lib/member-activity.ts",
@@ -248,8 +248,8 @@
   {
     "file": "packages/api/src/modules/run/execution-grant.ts",
     "kind": "queryRaw",
-    "count": 1,
-    "reason": "Restricted tenant-bound pairing executor. Parameterized once-only execution grant consume (definer) rechecks the exact signed review, live assignment, connection and unsettled effect under lock before commit."
+    "count": 2,
+    "reason": "BIL-02: one SELECT reads the readable reviews of named grants (review_json is granted to the pairing role only), names the tenant and binds every value. Restricted tenant-bound pairing executor. Parameterized once-only execution grant consume (definer) rechecks the exact signed review, live assignment, connection and unsettled effect under lock before commit."
   },
   {
     "file": "packages/api/src/modules/run/effect-input.ts",
