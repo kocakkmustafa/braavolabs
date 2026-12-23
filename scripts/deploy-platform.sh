@@ -404,10 +404,13 @@ override_shape_ok() {
 
 # Compose warns about a variable it cannot find by its name, so a bare `$` in the middle of a secret value
 # would put a piece of that value into the deploy log. In a file of the root account's home a `$` is therefore
-# only accepted as `$$` (a literal one), `${NAME}` or `${NAME:-default}`. Comment lines are not looked at.
+# only accepted as `$$` (a literal one), `${NAME}` or `${NAME:-default}`, and an escape that could hide one
+# (\x, \u, \U) not at all. Only comments above `environment:` are skipped: below it a `#` line can be value text.
 override_dollars_ok() {
   LC_ALL=C awk '
-    /^[ ]*#/ && !/^        / { next }
+    $0 == "    environment:" { values = 1 }
+    !values && /^[ ]*#/ { next }
+    /\\[xuU]/ { bad = 1; exit }
     { gsub(/\$\$/, ""); gsub(/\$\{[A-Z][A-Z0-9_]*(:-[^${}]*)?\}/, ""); if (index($0, "$")) { bad = 1; exit } }
     END { exit bad ? 1 : 0 }
   ' "$1" 2>/dev/null
@@ -1738,7 +1741,8 @@ remote_main() {
 # the same order, up to and including verify_compose_identity (with every check of a host override and the
 # render), and changes nothing: no lock file, no release folder, no journal, no pull, no container. Prints
 # exactly one word, go-on or stop; the reason is not printed. Not covered: what depends on the candidate
-# itself (its inputs, images, migrations) and the deploy lock.
+# itself (its inputs, images, migrations), the deploy lock and the labels of a separate worker container.
+# It answers for a new commit; for the retry of a release that stopped halfway through its commit it says stop.
 look_api_override() {
   app_root="$1"
   test "$app_root" = /opt/braavolabs || test "${DEPLOY_HERMETIC_TEST:-0}" = 1 || return 1
