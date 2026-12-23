@@ -36,6 +36,7 @@ vi.mock("../../../lib/db", () => ({
     activityLog: { create: (...a: unknown[]) => activityLogCreate(...a) },
   },
   tenantTx: async (fn: (tx: unknown) => unknown) => fn({
+    $queryRaw: async () => [{}], // holdTenant
     company: { findFirst: (...a: unknown[]) => companyFindFirst(...a), updateMany: (...a: unknown[]) => companyUpdateMany(...a) },
     pipeline: { findFirst: (...a: unknown[]) => pipelineFindFirst(...a), updateMany: (...a: unknown[]) => pipelineUpdate(...a) },
     activityLog: { create: (...a: unknown[]) => txActivityLogCreate(...a) },

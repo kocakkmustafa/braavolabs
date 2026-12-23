@@ -41,6 +41,7 @@ import { systemScope } from "../../middleware/system-scope";
 import { AppError } from "../../middleware/error";
 import { env } from "../../config/env";
 import { redis } from "../../lib/redis";
+import { holdTenant } from "../telegram/ownership";
 
 const webhookParamsSchema = z.object({
   companySlug: z.string().min(1).max(100).regex(/^[a-z0-9-]+$/),
@@ -796,6 +797,8 @@ webhookTemplateRouter.post("/templates/:id/install", async (req, res, next) => {
     // either row since it was read makes the whole install start again; a 409 leaves everything as it was.
     const conflict = new AppError(409, "Company changed concurrently, retry");
     const install = () => tenantTx(async (tx) => {
+      // Tenant before company and pipeline, as closing an account does: the record below needs the tenant too.
+      await holdTenant(tx, company.tenantId);
       const fresh = await tx.company.findFirst({
         where: { id: company.id, tenantId: company.tenantId }, select: { config: true, updatedAt: true },
       });
@@ -957,6 +960,7 @@ async function changeCredential(
   const conflict = new AppError(409, "Company changed concurrently, retry");
   try {
     await tenantTx(async (tx) => {
+      await holdTenant(tx, company.tenantId); // before the company, as in the install above
       if (!await change(tx)) throw conflict;
       await tx.activityLog.create({
         data: {
@@ -1141,6 +1145,7 @@ webhookTemplateRouter.put(
       if (source === "email" && config.webhookTemplate !== undefined) throw new AppError(409, "A pipeline with an installed template cannot take mail");
       if (source === "email" && (events.length !== 1 || events[0] !== EMAIL_EVENT)) throw new AppError(400, `The only event of the source email is ${EMAIL_EVENT}`);
       await tenantTx(async (tx) => {
+        await holdTenant(tx, company.tenantId);
         const written = await tx.pipeline.updateMany({
           where: { id: pipeline.id, companyId: company.id, company: { tenantId: company.tenantId }, updatedAt: pipeline.updatedAt },
           data: { config: { ...config, webhookEvents: events, webhookSource: source, ...(address ? { webhookMailbox: address } : {}) } as Prisma.InputJsonValue },
@@ -1187,6 +1192,7 @@ webhookTemplateRouter.post(
       const { company, pipeline } = await hookPipeline(req);
       const { tenantId } = company;
       const id = await tenantTx(async (tx) => {
+        await holdTenant(tx, tenantId);
         // One grant at a time per pipeline, so the count holds until the row is in.
         await tx.$queryRaw`SELECT p.id FROM pipelines p JOIN companies c ON c.id = p.company_id
           WHERE p.id = ${pipeline.id} AND c.tenant_id = ${tenantId} FOR UPDATE OF p`;
@@ -1217,6 +1223,7 @@ webhookTemplateRouter.post(
       if (!grantId.success) throw new AppError(404, "No active consent with this id");
       const { company, pipeline } = await hookPipeline(req);
       await tenantTx(async (tx) => {
+        await holdTenant(tx, company.tenantId);
         const written = await tx.webhookSenderGrant.updateMany({
           where: { id: grantId.data, tenantId: company.tenantId, pipelineId: pipeline.id, revokedAt: null },
           data: { senderSealed: null, revokedBy: req.auth!.userId },

@@ -24,6 +24,7 @@ import {
 } from "../modules/webhook/credential-store";
 import { activeSourceSecret, isIntakeSourceId } from "../modules/webhook/intake-source";
 import { openSealed } from "../modules/webhook/sealed-value";
+import { holdTenant } from "../modules/telegram/ownership";
 
 const KINDS: readonly CredentialKind[] = ["intake_source", "provider_signature"];
 const BATCH = 200;
@@ -53,6 +54,7 @@ class NotMoved extends Error {}
 async function move(company: Company, kind: CredentialKind, slot: string, entry: Entry): Promise<boolean> {
   try {
     await runWithTenant(company.tenantId, () => tenantTx(async (tx) => {
+      await holdTenant(tx, company.tenantId); // before the company, as every writer of it does
       if (!await storeCredential(tx, company, kind, slot, entry.value, entry.actor, { sealed: entry.sealed })) throw new NotMoved();
       const row = await tx.webhookCredential.findFirst({
         where: { tenantId: company.tenantId, companyId: company.id, kind, slot, revokedAt: null }, select: { sealed: true },

@@ -25,6 +25,7 @@ vi.mock("../../../lib/db", () => ({
     activityLog: { create: m.activityLogCreate },
   },
   tenantTx: async (fn: (tx: unknown) => unknown) => fn({
+    $queryRaw: async () => [{}], // holdTenant
     company: { findFirst: m.companyFindFirst, updateMany: m.txCompanyUpdateMany },
     pipeline: { findFirst: m.pipelineFindFirst, updateMany: m.pipelineUpdate }, activityLog: { create: m.txActivityLogCreate },
   }),

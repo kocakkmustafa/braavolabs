@@ -285,6 +285,28 @@ d("webhook intake with every switch on", () => {
     expect(await owner.activityLog.count({ where: { tenantId: a.tenantId, action: "webhook.template.install" } })).toBe(ok.length);
   });
 
+  it("while an account is being closed, a webhook change waits for the tenant and holds neither company nor pipeline", async () => {
+    const pipe = await hookPipeline({});
+    for (const change of [
+      () => api("POST", "/intake-sources/github", {}),
+      () => api("POST", "/templates/github-push/install", { pipelineId: pipe }),
+      () => allow(pipe, "github"), // the install just made it a github pipeline
+    ]) {
+      let answer: Promise<{ status: number }> | undefined;
+      await owner.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT 1 FROM tenants WHERE id = ${a.tenantId} FOR UPDATE`;
+        const [{ pid }] = await tx.$queryRaw<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
+        answer = change();
+        await vi.waitFor(async () => expect(await owner.$queryRaw<unknown[]>`
+          SELECT 1 FROM pg_stat_activity WHERE ${pid}::int = ANY(pg_blocking_pids(pid))`).toHaveLength(1), { timeout: 10_000 });
+        // Closing an account goes on to these two; before, the waiting change held them: a deadlock.
+        await tx.$queryRaw`SELECT 1 FROM companies WHERE id = ${a.companyId} FOR UPDATE NOWAIT`;
+        await tx.$queryRaw`SELECT 1 FROM pipelines WHERE id = ${pipe} FOR UPDATE NOWAIT`;
+      }, { timeout: 20_000 });
+      expect((await answer!).status).toBe(201);
+    }
+  });
+
   // ── ENT-07 (4)
   it("a relay with event names of its own is refused until an admin says what feeds it", async () => {
     const pipe = await hookPipeline({ webhookEvents: ["helpdesk.new_entry"] });
