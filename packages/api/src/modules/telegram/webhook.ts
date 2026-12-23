@@ -193,7 +193,8 @@ async function lastJob(botId: string, tenantId: string, linkId: string, updateId
       return (await grantClockIn(tx)).getTime() - job.issuedAt.getTime() < CONFIRM_MS ? "jobReceived" : "jobNotStarted";
     }
     if (job.outcome === "started" || job.outcome === "start_replayed") return "jobStarted";
-    return job.outcome === "start_refused" || job.outcome === "authority_refused" ? "jobNotStarted" : "jobUnclear";
+    // authority_refused says nothing about an earlier try, as in /confirm.
+    return job.outcome === "start_refused" ? "jobNotStarted" : "jobUnclear";
   });
 }
 

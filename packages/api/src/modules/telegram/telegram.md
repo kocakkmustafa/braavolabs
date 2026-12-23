@@ -97,4 +97,5 @@ when something failed; after a 503 from `/confirm` the job may have started. `/s
 `packages/db/scripts/telegram-gate-grants.sql`, run as owner after the other pairing grants.
 
 When the webhook is registered, keep Telegram's `max_connections` low: anyone can write to
-a bot, and every well-formed command costs one short lookup.
+a bot, and every well-formed command costs one short lookup,
+an `/unlink` also a short lock and two Redis calls.
