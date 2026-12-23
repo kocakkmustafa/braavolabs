@@ -20,9 +20,10 @@
 // `usage.report.settle` activity row; the report itself never changes.
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import type { AIProvider, Prisma } from "@prisma/client";
+import { Prisma, type AIProvider } from "@prisma/client";
 import { LOCAL_PROVIDERS, type AIProviderType } from "../services/ai-client";
 import { settledMicros } from "../modules/spend-cap/route-policy";
+import { holdOfReport, replaceHoldByReport, sessionExposure } from "./session-hold-ledger";
 
 type Tx = Prisma.TransactionClient;
 
@@ -77,7 +78,7 @@ export type Reporter = Readonly<{ userId: string; reach: "tenant" | "own" }>;
  * bare one could name a company and show up there.
  */
 export const REPORT_RESOURCE = "usage-report";
-export const REPORT_ACTION = { record: "usage.report.record", settle: "usage.report.settle" } as const;
+export const REPORT_ACTION = { record: "usage.report.record", settle: "usage.report.settle", bound: "usage.report.bound" } as const;
 const resourceIdOf = (callId: string) => `${REPORT_RESOURCE}:${callId}`;
 const callIdOf = (resourceId: string | null) =>
   resourceId?.startsWith(`${REPORT_RESOURCE}:`) ? resourceId.slice(REPORT_RESOURCE.length + 1) : null;
@@ -87,7 +88,7 @@ const callIdOf = (resourceId: string | null) =>
  * settlement takes (lib/spend-store.ts), held until this transaction ends.
  * Returns the database clock at the moment the lock was held.
  */
-async function takeFence(tx: Tx, tenantId: string): Promise<Date> {
+export async function takeFence(tx: Tx, tenantId: string): Promise<Date> {
   await tx.spendFence.createMany({ data: [{ tenantId }], skipDuplicates: true });
   const fence = await tx.spendFence.update({ where: { tenantId }, data: { targetRun: null, revision: { increment: 1 } },
     select: { observedAt: true } });
@@ -173,9 +174,9 @@ async function tooManyOpenUnknown(tx: Tx, tenantId: string, userId: string, at: 
       select: { id: true, resourceId: true }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: OPEN_READ,
       ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
     });
-    const settled = rows.length === 0 ? 0 : await tx.activityLog.count({
-      where: { ...settlementsOf(tenantId), resourceId: { in: rows.map(r => r.resourceId!) } } });
-    open += rows.length - settled;
+    const settled = rows.length === 0 ? [] : await tx.activityLog.findMany({ select: { resourceId: true },
+      where: { ...countedOf(tenantId), resourceId: { in: rows.map(r => r.resourceId!) } } });
+    open += rows.length - new Set(settled.map(s => s.resourceId)).size;
     if (open >= MEMBER_OPEN_UNKNOWN) return true;
     if (rows.length < OPEN_READ) return false;
     cursor = rows[rows.length - 1].id;
@@ -220,6 +221,10 @@ export async function recordUsageReport(tx: Tx, tenantId: string, reporter: Repo
     (member && unknownCost && await tooManyOpenUnknown(tx, tenantId, reporter.userId, at));
   // The same report may have been stored while this one waited for the fence.
   if (full) return await stored() ?? { status: "quota" };
+  // KOD-10: a call that reserved first. Its report must describe the same call, and then carries the cost alone.
+  const held = await holdOfReport(tx, tenantId, reporter.userId, { callId: report.callId, route: report.route, model: report.model,
+    companyId: report.scope.companyId });
+  if (held === "conflict") return await stored() ?? { status: "conflict" };
   // ON CONFLICT DO NOTHING: a duplicate key never aborts the surrounding transaction.
   const inserted = await tx.usageReport.createMany({
     data: [{
@@ -233,6 +238,21 @@ export async function recordUsageReport(tx: Tx, tenantId: string, reporter: Repo
     skipDuplicates: true,
   });
   if (inserted.count === 1) {
+    if (held) {
+      await replaceHoldByReport(tx, held, at);
+      // KOD-10: a cut call has no counts, but its reservation bounds it. The report stays unknown to every reader and counts
+      // as that amount in the budgets, so one interrupted call does not stop the tenant's paid calls. An administrator's
+      // statement takes its place.
+      const bound = held.state === "open" ? held.maximum : held.state === "settled" ? held.actual : null;
+      if (unknownCost && bound !== null && bound <= MAX_SETTLED_MICROS) {
+        // Dated like the report itself: at a month's edge both belong to the same month.
+        const { receivedAt } = await tx.usageReport.findUniqueOrThrow({
+          where: { tenantId_callId: { tenantId, callId: report.callId } }, select: { receivedAt: true } });
+        await tx.activityLog.create({ data: { tenantId, actor: "system", action: REPORT_ACTION.bound, resource: REPORT_RESOURCE,
+          resourceId: resourceIdOf(report.callId), createdAt: receivedAt,
+          details: { binding, costMicros: bound.toString(), companyId: report.scope.companyId, runId: report.scope.runId ?? null } } });
+      }
+    }
     // Who reported what (metadata only), in the same transaction as the row.
     await tx.activityLog.create({ data: { tenantId, actor: reporter.userId, action: REPORT_ACTION.record, resource: REPORT_RESOURCE,
       resourceId: resourceIdOf(report.callId), createdAt: at, details: { unknownCost, companyId: report.scope.companyId, runId: report.scope.runId ?? null,
@@ -268,6 +288,8 @@ function readSettlement(row: { resourceId: string | null; details: unknown }): S
 }
 
 const settlementsOf = (tenantId: string) => ({ tenantId, action: REPORT_ACTION.settle, resource: REPORT_RESOURCE });
+/** What gives an unknown-cost report an amount in the budgets: a person's statement, or the reservation of the call. */
+const countedOf = (tenantId: string) => ({ tenantId, action: { in: [REPORT_ACTION.settle, REPORT_ACTION.bound] }, resource: REPORT_RESOURCE });
 
 /**
  * An administrator states the real cost of ONE tenant-key report whose cost is
@@ -347,10 +369,24 @@ export type ReadResult =
   | { status: "invalid" | "unknown-scope" };
 
 /**
+ * One page (and one more) of the call ids under `source` that this person reported for the company, in byte order.
+ * One read of the audit rows alone: a join to usage_reports could not use its key under row-level security. The byte range is what activity_log_usage_report_prefix_idx
+ * serves under row-level security, and only a literal action proves its predicate (it is REPORT_ACTION.record; a
+ * test compares them). `source` holds [A-Za-z0-9:.-] only, and "/" is the character after ".". For tenantTx only.
+ */
+export const ownCallIdsSql = (tenantId: string, companyId: string, userId: string, source: string, after?: string) => Prisma.sql`
+  SELECT substr(l.resource_id, ${REPORT_RESOURCE.length + 2}::int) AS "callId" FROM activity_log l
+  WHERE l.tenant_id = ${tenantId} AND l.actor = ${userId} AND l.action = 'usage.report.record' AND l.resource = ${REPORT_RESOURCE}
+    AND l.resource_id ~>=~ ${resourceIdOf(`${source}.`)} AND l.resource_id ~<~ ${resourceIdOf(`${source}/`)}
+    AND l.resource_id ~>~ ${resourceIdOf(after ?? "")}
+    AND l.details->>'companyId' = ${companyId}
+  ORDER BY l.resource_id USING ~<~ LIMIT ${READ_PAGE + 1}`;
+
+/**
  * EK2-08: the stored reports with the cost the ledger counts, so a client can
  * check its own record of a run. `own` reader (MEMBER): a current member of the
- * company, for a run they own or for reports they sent themselves; one report of
- * somebody else in the answer makes the whole answer `unknown-scope`.
+ * company, for a run they own or for reports they sent themselves; reports of
+ * somebody else are left out, so they cannot be told from none.
  */
 export async function readUsageReports(tx: Tx, tenantId: string, reader: Reporter, raw: unknown): Promise<ReadResult> {
   const parsed = UsageReportQuerySchema.safeParse(raw);
@@ -364,15 +400,20 @@ export async function readUsageReports(tx: Tx, tenantId: string, reader: Reporte
     if (runId && !await tx.run.findFirst({ where: { id: runId, ownerUserId: reader.userId, pipeline: { companyId, company: { tenantId } } },
       select: { id: true } })) return { status: "unknown-scope" };
   }
-  const rows = await tx.usageReport.findMany({
-    where: { tenantId, companyId, ...(runId ? { runId } : {}),
-      AND: [callId ? { callId } : source ? { callId: { startsWith: `${source}.` } } : {}, after ? { callId: { gt: after } } : {}] },
-    orderBy: { callId: "asc" }, take: READ_PAGE + 1,
-  });
-  if (own && !runId) {
-    const mine = await tx.activityLog.count({ where: { tenantId, actor: reader.userId, action: REPORT_ACTION.record,
-      resource: REPORT_RESOURCE, resourceId: { in: rows.map(r => resourceIdOf(r.callId)) } } });
-    if (mine !== rows.length) return { status: "unknown-scope" };
+  let rows;
+  if (own && source) {
+    // Somebody else's reports are left out without a word, so they look exactly like none.
+    const mine = (await tx.$queryRaw<{ callId: string }[]>(ownCallIdsSql(tenantId, companyId, reader.userId, source, after))).map(r => r.callId);
+    const found = new Map((await tx.usageReport.findMany({ where: { tenantId, companyId, callId: { in: mine } } })).map(r => [r.callId, r]));
+    rows = mine.flatMap(c => found.get(c) ?? []);
+  } else {
+    if (own && callId && !await tx.activityLog.findFirst({ where: { tenantId, actor: reader.userId, action: REPORT_ACTION.record,
+      resource: REPORT_RESOURCE, resourceId: resourceIdOf(callId) }, select: { id: true } })) return { status: "ok", reports: [], next: null };
+    rows = await tx.usageReport.findMany({
+      where: { tenantId, companyId, ...(runId ? { runId } : {}),
+        AND: [callId ? { callId } : source ? { callId: { startsWith: `${source}.` } } : {}, after ? { callId: { gt: after } } : {}] },
+      orderBy: { callId: "asc" }, take: READ_PAGE + 1,
+    });
   }
   const page = rows.slice(0, READ_PAGE);
   const open = page.filter(r => r.route === "tenant-key" && r.costMicros === null);
@@ -398,17 +439,22 @@ export async function readUsageReports(tx: Tx, tenantId: string, reader: Reporte
 
 const SETTLEMENT_READ = 1_000;
 
-/** Settled unknown-cost reports that count for this call: received since `start`, or on this run. */
+/** Unknown-cost reports with a statement or a reservation that count for this call: received since `start`, or on this run. */
 async function settledReports(tx: Tx, tenantId: string, ids: { companyId: string; runId: string }, start: Date) {
   const found: { cost: bigint; inPeriod: boolean; onRun: boolean; companyId: string; projectId: string | null; agentId: string | null }[] = [];
   for (let cursor: string | undefined; ;) {
     // A settlement is written after its report, with the same database clock, so one of this period's reports is itself in the period.
     const logs = await tx.activityLog.findMany({
-      where: { ...settlementsOf(tenantId), OR: [{ createdAt: { gte: start } }, { details: { path: ["runId"], equals: ids.runId } }] },
-      select: { id: true, resourceId: true, details: true }, orderBy: { id: "asc" }, take: SETTLEMENT_READ,
+      where: { ...countedOf(tenantId), OR: [{ createdAt: { gte: start } }, { details: { path: ["runId"], equals: ids.runId } }] },
+      select: { id: true, action: true, resourceId: true, details: true }, orderBy: { id: "asc" }, take: SETTLEMENT_READ,
       ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
     });
-    const byCall = new Map(logs.map(l => { const v = readSettlement(l); return [v.callId, v] as const; }));
+    // A statement replaces the reservation, on whichever page it stands: it is found by itself, so the bound row is dropped.
+    const bounds = logs.filter(l => l.action === REPORT_ACTION.bound).map(l => l.resourceId!);
+    const stated = new Set(bounds.length === 0 ? [] : (await tx.activityLog.findMany({
+      where: { ...settlementsOf(tenantId), resourceId: { in: bounds } }, select: { resourceId: true } })).map(l => l.resourceId));
+    const byCall = new Map(logs.filter(l => l.action === REPORT_ACTION.settle || !stated.has(l.resourceId))
+      .map(l => { const v = readSettlement(l); return [v.callId, v] as const; }));
     const rows = byCall.size === 0 ? [] : await tx.usageReport.findMany({
       where: { tenantId, route: "tenant-key", costMicros: null, callId: { in: [...byCall.keys()] } },
       select: { callId: true, binding: true, companyId: true, projectId: true, agentId: true, runId: true, receivedAt: true },
@@ -426,7 +472,10 @@ async function settledReports(tx: Tx, tenantId: string, ids: { companyId: string
 }
 
 export type ClientUsage = Readonly<{
-  /** Known cost (priced here, or settled by an administrator) of tenant-key reports received since the period start, per scope. */
+  /**
+   * Known cost (priced here, or settled by an administrator) of tenant-key reports received since the period start, per scope.
+   * `tenant` and `company` also hold the calls of client sessions that reserved (session-hold-ledger.ts): open ones at their worst case.
+   */
   tenant: bigint; company: bigint; project: bigint; agent: bigint; run: bigint;
   /** Tenant-key reports of unknown, unsettled cost (never counted as zero): anywhere in the tenant this period, or on this run. */
   unknownCostCalls: number;
@@ -449,10 +498,11 @@ export async function clientUsage(tx: Tx, tenantId: string,
   });
   const settled = unknown === 0 ? [] : await settledReports(tx, tenantId, ids, start);
   const add = (counts: (r: (typeof settled)[number]) => boolean) => settled.reduce((total, r) => counts(r) ? total + r.cost : total, 0n);
+  const sessions = await sessionExposure(tx, tenantId, ids.companyId, start);
   const inCompany = (r: (typeof settled)[number]) => r.inPeriod && r.companyId === ids.companyId;
   return {
-    tenant: await sum(period) + add(r => r.inPeriod),
-    company: await sum({ ...period, companyId: ids.companyId }) + add(inCompany),
+    tenant: await sum(period) + add(r => r.inPeriod) + sessions.tenant,
+    company: await sum({ ...period, companyId: ids.companyId }) + add(inCompany) + sessions.company,
     project: await sum({ ...period, companyId: ids.companyId, projectId: ids.projectId }) + add(r => inCompany(r) && r.projectId === ids.projectId),
     agent: await sum({ ...period, companyId: ids.companyId, agentId: ids.agentId }) + add(r => inCompany(r) && r.agentId === ids.agentId),
     run: await sum({ companyId: ids.companyId, runId: ids.runId }) + add(r => r.onRun),

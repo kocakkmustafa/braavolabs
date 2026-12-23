@@ -119,7 +119,7 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL || !cli)("EK2-08: a co
       expect(await compare(dark, a)).toMatchObject({ reasons: ["no-record", null], accounting: { source: "caller-supplied", sameTask: null } });
 
       // Another task and an unpriced model: identity proven, cost unknown until an administrator states it.
-      const c = await run("Write the docs", [{ model: "deepseek-v9-preview", usage: [10, 5] }, { model: chat }]);
+      const c = await run("Write the docs", [{ model: "deepseek-v9-preview", usage: [10, 5] }, { model: "deepseek-v9-preview", usage: [20, 5] }]);
       expect(await compare(a, c)).toMatchObject({ reasons: [null, null], accounting: { source: "platform", sameTask: false, sameModels: false,
         costDeltaMicroUsd: null, right: { calls: 2, unknownCostCalls: 2, costMicroUsd: null } } });
       for (const { callId } of (await rows()).filter(r => r.callId.startsWith(`r1.${c.id}.`))) {
@@ -129,6 +129,10 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL || !cli)("EK2-08: a co
         expect(settled.status).toBe(201);
       }
       expect(await compare(a, c)).toMatchObject({ reasons: [null, null], accounting: { right: { unknownCostCalls: 0, costMicroUsd: "154" } } });
+      // An answer without final counts may have been cut: reported, but never proven.
+      const open = await run("Write the docs", [{ model: chat }]);
+      expect(open.sent).toEqual({ reported: 1, notReported: 0 });
+      expect(await compare(a, open)).toMatchObject({ reasons: [null, "not-finished"], accounting: { source: "caller-supplied" } });
 
       // Another account, also of the same tenant, proves nothing; nor does a signed-out computer.
       for (const other of [await signIn(tenantId, companyId), await signIn(foreign.tenantId, foreign.companyId), { ...owner, token: "" }]) {

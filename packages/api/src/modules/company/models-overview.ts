@@ -119,8 +119,8 @@ export async function buildModelsOverview(
       JOIN companies c ON c.id = a.company_id
       WHERE a.company_id = ${companyId}
         AND c.tenant_id = ${tenantId}
-        AND rs.created_at >= ${from}
-        AND rs.created_at <= ${now}
+        AND rs.created_at >= ${from}::timestamptz AT TIME ZONE 'UTC'
+        AND rs.created_at <= ${now}::timestamptz AT TIME ZONE 'UTC'
       GROUP BY rs.agent_id`),
   ]);
 
