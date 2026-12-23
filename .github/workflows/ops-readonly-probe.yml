@@ -318,12 +318,14 @@ name: Ops Read-Only Server Probe
 #                   transactions        no other transaction of this database is open longer than 3 s and none is prepared (a moment,
 #                                       not a promise: one can still begin after the look)
 #                   indexes             no invalid index
-#                   pairing_role        the role aicos_pairing does not exist
+#                   pairing_role        the role aicos_pairing does not exist and PAIRING_DATABASE_URL is empty in the host .env file and
+#                                       in the running api container (the API does not start with the one but without the other)
 #                   default_privileges  new tables and sequences of aicos in schema public reach aicos_app
 #                   agents_tools        no recorded connector tool call (mcp_ name) of an agent whose tool list does not name the tool
-#                   switches            none of the 67 API and nine NEXT_PUBLIC_UX_ switches the update passes on for the first time,
-#                                       nor CSP_NONCE_MODE nor SEPARATE_WORKER, is on: every mention in the host .env file and in the environment of the running api and ui
-#                                       containers is empty, false or 0; any other text is stop
+#                   switches            none of the switches that compose or the deploy script reads now and the last live release did
+#                                       not is on: every mention in the host .env file and in the environment of the running api and
+#                                       ui containers is empty, false or, where the API accepts it, 0; any other text is stop, and so
+#                                       is any quoted value in the .env file that does not end on its own line
 #                   postgres_version    PostgreSQL 16 or 18
 # No write, restart or deploy command exists in this file. Secret values are
 # never printed (set +x; the key only lives in a 0600 temp file that is removed).
@@ -1509,9 +1511,9 @@ jobs:
           exec 2>/dev/null
           export LC_ALL=C
           access=stop; size=stop; table_rows=stop; disk_and_dump=stop; transactions=stop; indexes=stop
-          pairing_role=stop; default_privileges=stop; agents_tools=stop; switches=stop; postgres_version=stop
+          role_absent=no; pairing_role=stop; default_privileges=stop; agents_tools=stop; switches=stop; postgres_version=stop
           app_root=/opt/braavolabs
-          running="$(sudo -n docker ps --format '{{.Names}}' </dev/null)" || running=""
+          running="$(sudo -n timeout -k 5 20 docker ps --format '{{.Names}}' </dev/null)" || running=""
           # Prints the name of the one running container of a role; none or several is a failure.
           pick() {
             local found
@@ -1566,7 +1568,7 @@ jobs:
           select case when not exists (select 1 from pg_index where not indisvalid) then 'go-on' else 'stop' end;
           commit;
           SQL
-          look_db <<'SQL' && pairing_role=go-on
+          look_db <<'SQL' && role_absent=yes
           begin read only;
           select case when not exists (select 1 from pg_roles where rolname = 'aicos_pairing') then 'go-on' else 'stop' end;
           commit;
@@ -1616,7 +1618,8 @@ jobs:
             done
           }
           look_disk && disk_and_dump=go-on
-          # The 67 API switches and nine screen switches the update passes on for the first time (a test ties the list to compose).
+          # The API and screen switches that compose passes on now and the last live release did not. A test compares this list with
+          # compose and with the deploy script in both directions: a new switch is added here, and the count in all_off grows with it.
           names="AGENT_QUESTION_LIMIT AGENT_QUOTA_ENABLED APPROVAL_EXPIRY_NOTIFICATIONS APPROVAL_FRAMES AUTH_COOKIE_MODE BUDGET_ALERT_DELIVERY"
           names="$names CODING_COMPLETION_RECEIPTS COMPUTER_ASSIGNMENTS COMPUTER_STALL_EVENTS DEPLOY_HEALTH_CORRELATION DESKTOP_NOTIFICATION_ACTIVITY"
           names="$names EGRESS_RULES_ENFORCE EXACT_ACTION_APPROVAL EXECUTION_GRANTS EXECUTOR_CONTRACT EXTERNAL_AUTOMATION_HEALTH EXTERNAL_RETRY_STOP"
@@ -1631,41 +1634,61 @@ jobs:
           names="$names NEXT_PUBLIC_UX_INTENT NEXT_PUBLIC_UX_JOBS NEXT_PUBLIC_UX_WORKSPACE NEXT_PUBLIC_UX_APPROVALS NEXT_PUBLIC_UX_MODELS"
           names="$names NEXT_PUBLIC_UX_COMPANY NEXT_PUBLIC_UX_AGENTS NEXT_PUBLIC_UX_CODE NEXT_PUBLIC_UX_INBOX"
           # Two more that the update reads for the first time: the web security policy mode and the separate worker of the deploy script.
-          names="$names CSP_NONCE_MODE SEPARATE_WORKER"
-          # Every line that mentions a switch, wherever in the line, must be a plain "off" assignment of that switch. Any other
-          # shape (on, indirect, YAML form, another spelling) is refused, never interpreted; so is an empty input. Whole-line
-          # comments of the .env file are skipped. Nothing of the input is printed.
+          names="$names CSP_NONCE_MODE SEPARATE_WORKER CONNECTOR_SPEND_TABLE"
+          # Of these, 0 is not "off": the API refuses it at its start, or (SEPARATE_WORKER) the deploy script does.
+          no_zero="PAIRING_PASSWORD_SESSIONS PAIRED_APPROVAL_OUTBOX RUN_BUDGET_SOURCE EGRESS_RULES_ENFORCE BUDGET_ALERT_DELIVERY CONNECTOR_SPEND_TABLE SEPARATE_WORKER"
+          # all_off file|box COUNT NAMES: every line that mentions one of the COUNT names, wherever in the line, must be a plain
+          # "off" assignment of that name; for PAIRING_DATABASE_URL only empty is off. Any other shape (on, indirect, YAML form,
+          # another spelling) is refused, never interpreted; so is an empty input. Whole-line comments of the .env file are skipped,
+          # which is safe only because a quoted value that does not end on its own line, or has text behind it, is refused too,
+          # whatever its name: the lines after it would be read wrongly here. Nothing of the input is printed.
           all_off() {
-            awk -v kind="$1" -v list="$names" '
-              BEGIN { n = split(list, item, " "); for (i = 1; i <= n; i++) known[item[i]] = 1; bom = sprintf("%c%c%c", 239, 187, 191) }
+            awk -v kind="$1" -v want="$2" -v list="$3" -v strict="$no_zero" '
+              BEGIN {
+                n = split(list, item, " "); for (i = 1; i <= n; i++) known[item[i]] = " false 0 "
+                m = split(strict, item, " "); for (i = 1; i <= m; i++) if (item[i] in known) known[item[i]] = " false "
+                if ("PAIRING_DATABASE_URL" in known) known["PAIRING_DATABASE_URL"] = ""
+                bom = sprintf("%c%c%c", 239, 187, 191)
+              }
               {
                 line = $0
                 if (kind == "file") {
                   if (NR == 1 && substr(line, 1, 3) == bom) line = substr(line, 4)
                   sub(/\r$/, "", line)
                   if (line ~ /^[ \t]*#/) next
+                  value = line
+                  if (sub(/^[^=:]*[=:][^!-~]*/, "", value) && value ~ /^["\047]/ &&
+                      value !~ /^"([^"\\]|\\.)*"[ \t]*(#.*)?$/ && value !~ /^\047([^\047\\]|\\.)*\047[ \t]*(#.*)?$/) bad = 1
                 }
                 words = line
                 gsub(/[^A-Za-z0-9_]+/, " ", words)
                 m = split(words, word, " ")
                 for (i = 1; i <= m; i++) {
                   if (!(word[i] in known)) continue
-                  if (kind == "file") ok = (line ~ ("^[ \t]*(export[ \t]+)?" word[i] "[ \t]*=[ \t]*(false|0|\"\"|\"false\"|\"0\"|\047\047|\047false\047|\0470\047)?[ \t]*$"))
-                  else ok = (line == "\"" word[i] "=\"" || line == "\"" word[i] "=false\"" || line == "\"" word[i] "=0\"")
-                  if (!ok) bad = 1
+                  rest = line
+                  if (kind == "file") {
+                    if (!sub("^[ \t]*(export[ \t]+)?" word[i] "[ \t]*=[ \t]*", "", rest)) bad = 1
+                    sub(/[ \t]+$/, "", rest)
+                    if (rest ~ /^"[^"]*"$/ || rest ~ /^\047[^\047]*\047$/) rest = substr(rest, 2, length(rest) - 2)
+                  } else if (!sub("^\"" word[i] "=", "", rest) || !sub(/"$/, "", rest)) bad = 1
+                  if (rest != "" && (rest ~ /[^a-z0-9]/ || !index(known[word[i]], " " rest " "))) bad = 1
                 }
               }
-              END { exit ((NR == 0 || n != 78 || bad) ? 1 : 0) }'
+              END { exit ((NR == 0 || n != want || bad) ? 1 : 0) }'
           }
-          look_switches() {
-            local role box
-            sudo -n timeout -k 5 20 cat "$app_root/app/.env" </dev/null | all_off file || return 1
-            for role in api ui; do
+          # look_env COUNT NAMES ROLE...: the names are off in the host .env file and in the running container of each role.
+          look_env() {
+            local want="$1" list="$2" role box
+            shift 2
+            sudo -n timeout -k 5 20 cat "$app_root/app/.env" </dev/null | all_off file "$want" "$list" || return 1
+            for role in "$@"; do
               box="$(pick "$role")" || return 1
-              sudo -n timeout -k 5 20 docker inspect -f '{{range .Config.Env}}{{json .}}{{"\n"}}{{end}}' "$box" </dev/null | all_off box || return 1
+              sudo -n timeout -k 5 20 docker inspect -f '{{range .Config.Env}}{{json .}}{{"\n"}}{{end}}' "$box" </dev/null | all_off box "$want" "$list" || return 1
             done
           }
-          look_switches && switches=go-on
+          look_env 79 "$names" api ui && switches=go-on
+          # The API does not start with a pairing connection whose role does not exist; with the role, the first half is stop.
+          test "$role_absent" = yes && look_env 1 PAIRING_DATABASE_URL api && pairing_role=go-on
           printf '%s\n' "access=$access" "size=$size" "table_rows=$table_rows" "disk_and_dump=$disk_and_dump" "transactions=$transactions" "indexes=$indexes" \
             "pairing_role=$pairing_role" "default_privileges=$default_privileges" "agents_tools=$agents_tools" "switches=$switches" "postgres_version=$postgres_version"
           REMOTE_LOOK

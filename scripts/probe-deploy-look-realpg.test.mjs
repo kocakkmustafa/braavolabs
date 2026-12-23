@@ -189,10 +189,10 @@ const okVersion = () => (major === 16 || major === 18 ? STEP : swap("in (16, 18)
 const MODE = STEP.slice(STEP.indexOf('elif [[ "$PROBE_MODE" == deploy-look ]]; then'), STEP.indexOf("# backup-health: raw output"));
 const REMOTE = MODE.slice(MODE.indexOf("look_rc=$?\n") + "look_rc=$?\n".length, MODE.indexOf("\nREMOTE_LOOK\n"));
 const noComments = (text) => text.split("\n").filter((l) => !l.trim().startsWith("#")).join("\n");
-const STATEMENTS = [...REMOTE.matchAll(/^look_db <<'SQL' && (\w+)=go-on\n([\s\S]*?)\nSQL$/gm)];
+const STATEMENTS = [...REMOTE.matchAll(/^look_db <<'SQL' && (\w+)=(?:go-on|yes)\n([\s\S]*?)\nSQL$/gm)];
 
 test("text: every statement is one select in its own read-only transaction and can only answer go-on or stop", () => {
-  assert.deepEqual(STATEMENTS.map((m) => m[1]), ["transactions", "access", "size", "table_rows", "indexes", "pairing_role", "default_privileges", "agents_tools", "postgres_version"]);
+  assert.deepEqual(STATEMENTS.map((m) => m[1]), ["transactions", "access", "size", "table_rows", "indexes", "role_absent", "default_privileges", "agents_tools", "postgres_version"]);
   assert.equal(REMOTE.split("<<'SQL'").length - 1, STATEMENTS.length);
   for (const [, row, text] of STATEMENTS) {
     assert.match(text, /^begin read only;\n(select case|with given as \()[^;]*then 'go-on' else 'stop' end;\ncommit;$/, row);
@@ -203,7 +203,7 @@ test("text: every statement is one select in its own read-only transaction and c
 test("text: root runs only six fixed reading commands; no file is written; one print on the server", () => {
   const code = noComments(REMOTE);
   const allowed = [
-    "docker ps --format '{{.Names}}' </dev/null)", "timeout -k 5 20 docker exec -i \\", 'timeout -k 5 20 docker exec "$bk" sh -c \'n=$(ls -1 /backups/aicos_prod_*.sql.gz | sort -r | head -n 1); test -n "$n" && stat -c "%s %Y" "$n"\' </dev/null)',
+    "timeout -k 5 20 docker ps --format '{{.Names}}' </dev/null)", "timeout -k 5 20 docker exec -i \\", 'timeout -k 5 20 docker exec "$bk" sh -c \'n=$(ls -1 /backups/aicos_prod_*.sql.gz | sort -r | head -n 1); test -n "$n" && stat -c "%s %Y" "$n"\' </dev/null)',
     'timeout -k 5 20 df -Pk "$place" </dev/null |', 'timeout -k 5 20 cat "$app_root/app/.env" </dev/null |', 'timeout -k 5 20 docker inspect -f \'{{range .Config.Env}}{{json .}}{{"\\n"}}{{end}}\' "$box" </dev/null |',
   ];
   const calls = [...code.matchAll(/sudo -n (.*)/g)].map((m) => m[1]);
@@ -228,17 +228,74 @@ test("text: the runner prints one file of fixed words, closes stderr, ends befor
   assert.deepEqual([...new Set([...workflow.matchAll(/inputs\.(\w+)/g)].map((m) => m[1]))], ["mode"]);
 });
 
-test("text: the switch list is 67 API switches and nine screen switches passed on by compose with the default off, and two more", () => {
-  const all = [...REMOTE.matchAll(/^names="(?:\$names )?([A-Z0-9_ ]+)"$/gm)].flatMap((m) => m[1].split(" "));
-  assert.equal(all.length, 78);
-  assert.equal(new Set(all).size, 78);
-  assert.deepEqual(all.slice(-2), ["CSP_NONCE_MODE", "SEPARATE_WORKER"]);
-  assert.match(readFileSync(join(ROOT, "scripts/deploy-platform.sh"), "utf8"), /env_file_value SEPARATE_WORKER/);
-  const names = all.filter((n) => n !== "SEPARATE_WORKER");
-  assert.equal(names.filter((n) => n.startsWith("NEXT_PUBLIC_UX_")).length, 9);
-  const compose = readFileSync(join(ROOT, "ENV/compose.prod.yaml"), "utf8");
-  const off = new Set([...compose.matchAll(/^\s+([A-Z0-9_]+): \$\{\1:-(?:false|0)\}/gm)].map((m) => m[1]));
-  for (const n of names) assert.ok(off.has(n), n);
+// ---- the switch list against compose, the deploy script and the last live release ----
+/** The last live release. When a newer one is live: put its commit here and the names its compose file passes into LIVE_NAMES; its
+ *  own switches then leave `names` in the workflow (one that was turned on there on purpose would otherwise be stop for ever). */
+const LIVE = "2f79a920eff70eef74f43bf5cf3592e4e4234ad8";
+const LIVE_NAMES = `
+ALLOWED_ORIGINS ANTHROPIC_API_KEY API_PORT APP_URL APPLE_ASN_ACCEPTED_ENVIRONMENTS APPLE_BUNDLE_ID APPLE_ISSUER_ID APPLE_KEY_ID APPLE_PRIVATE_KEY APPLE_SHARED_SECRET APPLE_SIWA_BUNDLE_ID
+APPLE_WEB_REDIRECT_URI APPLE_WEB_SERVICE_ID AWS_ACCESS_KEY_ID AWS_DEFAULT_REGION AWS_SECRET_ACCESS_KEY BACKUP_KEEP_MIN BACKUP_RETENTION_DAYS BACKUP_S3_BUCKET BACKUP_S3_PREFIX BACKUP_S3_REGION
+BING_SITE_VERIFICATION BYPASS_BILLING CLAUDE_MODEL ENCRYPTION_KEY GITHUB_CLIENT_ID GITHUB_CLIENT_SECRET GITHUB_MOBILE_CLIENT_ID GITHUB_MOBILE_CLIENT_SECRET GITHUB_REDIRECT_URI
+GOOGLE_ANDROID_CLIENT_ID GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET GOOGLE_IOS_CLIENT_ID GOOGLE_PLAY_PACKAGE_NAME GOOGLE_PLAY_SERVICE_ACCOUNT_JSON GOOGLE_PUBSUB_AUDIENCE GOOGLE_PUBSUB_SA_EMAIL
+GOOGLE_PURCHASE_LINEAGE_ENABLED GOOGLE_REDIRECT_URI GOOGLE_SITE_VERIFICATION GROQ_API_KEY GROQ_TRIAL_MODEL IAP_DELIVERY_MAX_ATTEMPTS IAP_DELIVERY_RELIABILITY_ENABLED IAP_REVERIFY_BATCH
+IAP_REVERIFY_DRY_RUN IAP_REVERIFY_ENABLED IAP_REVERIFY_INTERVAL_MIN IAP_REVERIFY_SHADOW IMAGE_TAG JWT_EXPIRES_IN JWT_REFRESH_EXPIRES_IN JWT_SECRET LICENSE_JWT_SECRET
+LICENSE_MACHINE_CHANGES_PER_MONTH LICENSE_TTL_DAYS LINKEDIN_CLIENT_ID LINKEDIN_CLIENT_SECRET LLM_PROVIDER LOG_LEVEL NEXT_PUBLIC_SENTRY_DSN OTEL_EXPORTER_OTLP_ENDPOINT OTEL_SERVICE_NAME
+POSTGRES_PASSWORD REDIS_PASSWORD REVENUECAT_WEBHOOK_SECRET RUNTIME_DATABASE_URL SENDGRID_API_KEY SENDGRID_FROM_EMAIL SENTRY_DSN SENTRY_RELEASE SENTRY_TRACES_SAMPLE_RATE STRIPE_BUSINESS_PRICE_ID
+STRIPE_BUSINESS_YEARLY_PRICE_ID STRIPE_CREATOR_PRICE_ID STRIPE_CREATOR_YEARLY_PRICE_ID STRIPE_ENTERPRISE_PRICE_ID STRIPE_PRO_PRICE_ID STRIPE_PRO_YEARLY_PRICE_ID STRIPE_SECRET_KEY
+STRIPE_WEBHOOK_SECRET TENANT_CONTEXT_FAIL_CLOSED TIKTOK_CLIENT_KEY TIKTOK_CLIENT_SECRET TRUST_PROXY_HOPS UI_PORT UI_SENTRY_DSN YANDEX_VERIFICATION`.trim().split(/\s+/);
+/** Newly passed names that could be a switch by their default (empty, 0, 1, true ...) and are none. Each needs a reason. */
+const NOT_A_SWITCH = {
+  PAIRING_DATABASE_URL: "an address; the row pairing_role looks at it",
+  RUN_MAX_TURNS: "a number", RUN_MAX_AGENT_MESSAGES: "a number", RUN_WORKER_CONCURRENCY: "a number, only read by the separate worker",
+  EXECUTOR_DISPATCH_KEY: "a key, used only with EXECUTOR_CONTRACT", EXECUTOR_DISPATCH_KID: "the name of that key",
+  TELEGRAM_BOT_ID: "used only with TELEGRAM_CHANNEL", TELEGRAM_WEBHOOK_SECRET: "used only with TELEGRAM_CHANNEL",
+  SLACK_CLIENT_ID: "used only with SLACK_CUSTOMER_OAUTH", SLACK_CLIENT_SECRET: "used only with SLACK_CUSTOMER_OAUTH", SLACK_SIGNING_SECRET: "used only with SLACK_CUSTOMER_OAUTH",
+  SLACK_APP_ID: "used only with SLACK_CUSTOMER_OAUTH", SLACK_INSTALL_KEY: "used only with SLACK_CUSTOMER_OAUTH",
+  HEALTH_PROBE_KEY: "a key of a read-only health answer",
+  BACKUP_OFFSITE_TEST_ALARM: "sends one test alarm of the off-site copier; changes nothing in the product",
+  RUN_WORKER_DRAIN_TIMEOUT_MS: "a number, only read by the separate worker",
+};
+const NAMES_LIST = [...REMOTE.matchAll(/^names="(?:\$names )?([A-Z0-9_ ]+)"$/gm)].flatMap((m) => m[1].split(" "));
+/** Every name a compose file takes from the .env file, with its default (undefined: none). $${X} belongs to a shell in a container. */
+const passed = (compose) => [...compose.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n").matchAll(/(?<!\$)\$\{([A-Z0-9_]+)(?::?-([^{}$]*)|:?\?)?/g)].map((m) => ({ name: m[1], off: m[2] }));
+const couldBeSwitch = (p) => p.off === undefined || /^(|0|1|true|false|on|off|yes|no|enabled|disabled)$/i.test(p.off);
+/** What is wrong with the list: new switches it misses, and names in it that are no new switch. */
+function listFaults(list, compose, deploy) {
+  const now = passed(compose);
+  const read = [...deploy.matchAll(/"\$\(env_file_value ([A-Z0-9_]+)\)"/g)].map((m) => m[1]);
+  const fresh = [...now.filter(couldBeSwitch).map((p) => p.name), ...read].filter((n) => !LIVE_NAMES.includes(n));
+  return {
+    missing: [...new Set(fresh)].filter((n) => !list.includes(n) && !Object.hasOwn(NOT_A_SWITCH, n)),
+    extra: list.filter((n) => LIVE_NAMES.includes(n) || Object.hasOwn(NOT_A_SWITCH, n) || !(read.includes(n) || (now.some((p) => p.name === n) && now.filter((p) => p.name === n).every((p) => p.off === "false" || p.off === "0")))),
+    stale: Object.keys(NOT_A_SWITCH).filter((n) => !fresh.includes(n)),
+  };
+}
+const file = (path) => readFileSync(join(ROOT, path), "utf8");
+
+test("text: every on/off switch that compose or the deploy script reads now and the last live release did not is in the list, and nothing else", () => {
+  const compose = file("ENV/compose.prod.yaml"), deploy = file("scripts/deploy-platform.sh");
+  assert.deepEqual(listFaults(NAMES_LIST, compose, deploy), { missing: [], extra: [], stale: [] }, "a new switch goes into `names` of the mode deploy-look (and its count), a new value into NOT_A_SWITCH with a reason");
+  assert.equal(new Set(NAMES_LIST).size, NAMES_LIST.length);
+  assert.ok(REMOTE.includes(`\nlook_env ${NAMES_LIST.length} "$names" api ui && switches=go-on\n`), `the count in the workflow must be ${NAMES_LIST.length}`);
+  // The check itself: it sees a forgotten switch in every form, and a name that is no longer passed.
+  for (const n of ["CONNECTOR_SPEND_TABLE", "SEPARATE_WORKER", "NEXT_PUBLIC_UX_INBOX"]) assert.deepEqual(listFaults(NAMES_LIST.filter((x) => x !== n), compose, deploy).missing, [n]);
+  for (const form of ["${BRAND_NEW:-false}", "${BRAND_NEW:-true}", "${BRAND_NEW-0}", "${BRAND_NEW:-}", "${BRAND_NEW}", '"${BRAND_NEW:-1}"']) {
+    assert.deepEqual(listFaults(NAMES_LIST, `${compose}\n      OTHER_NAME: ${form}\n`, deploy).missing, ["BRAND_NEW"], form);
+  }
+  assert.deepEqual(listFaults([...NAMES_LIST, "GONE_SWITCH", "BYPASS_BILLING"], compose, deploy).extra, ["GONE_SWITCH", "BYPASS_BILLING"]);
+});
+
+test("text: LIVE_NAMES is what the compose file of the last live release passes (compared when that commit is in the clone)", (t) => {
+  const r = spawnSync("git", ["show", `${LIVE}:ENV/compose.prod.yaml`], { cwd: ROOT, encoding: "utf8" });
+  if (r.status !== 0) return t.diagnostic("the live commit is not in this clone: not compared");
+  assert.deepEqual([...LIVE_NAMES].sort(), [...new Set(passed(r.stdout).map((p) => p.name))].sort());
+});
+
+test("text: 0 counts as off only where the API and the deploy script accept it", () => {
+  const strict = REMOTE.match(/^no_zero="([A-Z0-9_ ]+)"$/m)[1].split(" ");
+  const refused = [...file("packages/api/src/config/env.ts").matchAll(/^\s+([A-Z0-9_]+): z\.enum\(\[([^\]]*)\]\)/gm)].filter((m) => !m[2].includes('"0"')).map((m) => m[1]);
+  assert.deepEqual([...strict].sort(), [...NAMES_LIST.filter((n) => refused.includes(n)), "SEPARATE_WORKER"].sort());
+  assert.match(file("scripts/deploy-platform.sh"), /value="\$\(env_file_value SEPARATE_WORKER\)"\n\s+case "\$value" in\n\s+''\|false\) return 0 ;;/);
 });
 
 test("text: the tables and columns it reads are those of the schema", () => {
@@ -388,7 +445,8 @@ test("switches: on, or anything but a plain off, in the .env file or in a contai
   const step = okVersion();
   const env = readFileSync(join(fx, "env"), "utf8");
   for (const line of ["RUN_TOOL_LOOP=true", "CSP_NONCE_MODE=true", "SEPARATE_WORKER=true","NEXT_PUBLIC_UX_INBOX=1", "WATCH_DECISIONS=\"true\"", "export  WATCH_DECISIONS = true", "WATCH_DECISIONS: true", " WATCH_DECISIONS=true",
-    "WATCH_DECISIONS=${OTHER}", "WATCH_DECISIONS=TRUE", "WATCH_DECISIONS=falsetrue", "WATCH_DECISIONS", "A=1; WATCH_DECISIONS=true", "WATCH_DECISIONS=false\nWATCH_DECISIONS=true"]) {
+    "WATCH_DECISIONS=${OTHER}", "WATCH_DECISIONS=TRUE", "WATCH_DECISIONS=falsetrue", "WATCH_DECISIONS", "A=1; WATCH_DECISIONS=true", "WATCH_DECISIONS=false\nWATCH_DECISIONS=true",
+    "CONNECTOR_SPEND_TABLE=true", "WATCH_DECISIONS=false 0", "WATCH_DECISIONS=\"false", "WATCH_DECISIONS=\"false'"]) {
     writeFileSync(join(fx, "env"), `${env}${line}\n`);
     expectLook(log("switches"), { step }, line);
   }
@@ -398,18 +456,66 @@ test("switches: on, or anything but a plain off, in the .env file or in a contai
   }
   writeFileSync(join(fx, "env"), `﻿WATCH_DECISIONS=true\n${env}`);
   expectLook(log("switches"), { step }, "behind a byte order mark");
+  // Without a readable .env file or without exactly one api container the pairing address is not known either.
   for (const [note, change] of Object.entries({
     "empty .env": () => writeFileSync(join(fx, "env"), ""),
     "no .env": () => rmSync(join(fx, "env")),
+    "two api containers": () => writeFileSync(join(fx, "names"), NAMES + "new-api-1\n"),
+  })) {
+    healthy(); change();
+    expectLook(log("pairing_role", "switches"), { step }, note);
+  }
+  for (const [note, change] of Object.entries({
     "on in the api container": () => writeFileSync(join(fx, "aicos-api"), box("AUTH_COOKIE_MODE=true")),
     "on in the ui container": () => writeFileSync(join(fx, "aicos-ui"), box("NEXT_PUBLIC_UX_INTENT=1")),
     "a value with a line break": () => writeFileSync(join(fx, "aicos-api"), box("AUTH_COOKIE_MODE=false\n")),
     "no answer about the ui container": () => rmSync(join(fx, "aicos-ui")),
-    "two api containers": () => writeFileSync(join(fx, "names"), NAMES + "new-api-1\n"),
+    "0 in the api container for a switch that does not know 0": () => writeFileSync(join(fx, "aicos-api"), box("RUN_BUDGET_SOURCE=0")),
   })) {
     healthy(); change();
     expectLook(log("switches"), { step }, note);
   }
+});
+
+test("switches: 0 is stop where the API or the deploy script refuses it, empty and false are go-on", T, () => {
+  const step = okVersion();
+  const env = readFileSync(join(fx, "env"), "utf8");
+  const strict = REMOTE.match(/^no_zero="([A-Z0-9_ ]+)"$/m)[1].split(" ");
+  assert.equal(strict.length, 7);
+  for (const n of strict) for (const line of [`${n}=0`, `${n}="0"`]) {
+    writeFileSync(join(fx, "env"), `${env}${line}\n`);
+    expectLook(log("switches"), { step }, line);
+  }
+  writeFileSync(join(fx, "env"), env + strict.map((n) => `${n}=false\n${n}=\n${n}="false"\nexport ${n} = ''\n`).join(""));
+  writeFileSync(join(fx, "aicos-api"), box(...strict.map((n) => `${n}=false`), `${strict[0]}=`));
+  expectLook(log(), { step }, "empty and false");
+});
+
+test("switches: a quoted .env value that does not end on its own line is stop, whatever its name; one-line values are not", T, () => {
+  const step = okVersion();
+  const env = readFileSync(join(fx, "env"), "utf8");
+  // What the rule is for: here line three looks like a comment and ends the value of A, then the switch is on.
+  for (const text of ['A="x\n# " WATCH_DECISIONS=true', "A='x\ny'", 'export A = "x\ny"', 'A: "x\ny"', 'A="x\\"\ny"', 'A="x" B="y\nz"', 'A="', 'A= "x\ny"', 'A=\f"x\ny"', '#c\n A="x']) {
+    writeFileSync(join(fx, "env"), `${env}${text}\n`);
+    expectLook(log("pairing_role", "switches"), { step }, JSON.stringify(text));
+  }
+  const fine = ['A="x y"', "A='x'", 'KEY="-----BEGIN KEY-----\\nabc=\\n-----END KEY-----\\n"', "JSON='{\"a\": \"b\\n\", \"c\": 1}'", 'JSON="{\\"a\\": 1}"', 'A="x" # a note with "quotes', "A=it's", 'A=5" wide', 'A="ends in a backslash\\\\"', 'A="it\'s"', "A="];
+  writeFileSync(join(fx, "env"), `${env}${fine.join("\n")}\n`);
+  expectLook(log(), { step }, "values on one line");
+});
+
+test("pairing_role: a pairing address that is set while the role does not exist is stop", T, () => {
+  const step = okVersion();
+  const env = readFileSync(join(fx, "env"), "utf8");
+  for (const line of ["PAIRING_DATABASE_URL=postgresql://aicos_pairing:LEAK@h/db", "PAIRING_DATABASE_URL=false", "PAIRING_DATABASE_URL=0", 'export PAIRING_DATABASE_URL="postgres://LEAK"', "PAIRING_DATABASE_URL: x"]) {
+    writeFileSync(join(fx, "env"), `${env}${line}\n`);
+    expectLook(log("pairing_role"), { step }, line);
+  }
+  writeFileSync(join(fx, "env"), `${env}# PAIRING_DATABASE_URL=postgres://x\nPAIRING_DATABASE_URL=\nPAIRING_DATABASE_URL=""\n`);
+  writeFileSync(join(fx, "aicos-api"), box("PAIRING_DATABASE_URL="));
+  expectLook(log(), { step }, "empty");
+  writeFileSync(join(fx, "aicos-api"), box("PAIRING_DATABASE_URL=postgres://LEAK"));
+  expectLook(log("pairing_role"), { step }, "in the api container");
 });
 
 const DB_ROWS = ["access", "size", "table_rows", "transactions", "indexes", "pairing_role", "default_privileges", "agents_tools", "postgres_version"];
@@ -420,6 +526,7 @@ test("time limits: a statement over its limit and a command over its limit are s
   sql("drop view external_runs; create table external_runs (id bigint); alter table external_runs owner to aicos");
   expectLook(log(...DB_ROWS), { step: okVersion(), env: { SLOW: "psql" } }, "docker exec limit");
   expectLook(log("disk_and_dump"), { step: okVersion(), env: { SLOW: "df -Pk" } }, "df limit");
+  expectLook(log(...DB_ROWS, "disk_and_dump", "switches"), { step: okVersion(), env: { SLOW: "docker ps" } }, "container list limit");
   expectLook(ALL_STOP, { step: okVersion(), env: { SLOW: "ssh -p" } }, "limit of the whole look");
 });
 
