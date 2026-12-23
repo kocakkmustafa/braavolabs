@@ -29,6 +29,7 @@ import {
   createCheckoutSession,
   createCustomerPortalSession,
   getSubscription,
+  isStripeEgressRefusal,
   constructWebhookEvent,
 } from "@ai-company-os/integrations";
 import type { StripeConfig } from "@ai-company-os/integrations";
@@ -238,7 +239,11 @@ authedRouter.get("/subscription", async (req, res, next) => {
       try {
         const config = getStripeConfig();
         subscription = await getSubscription(config, tenant.stripeSubscriptionId);
-      } catch {
+      } catch (err) {
+        // The outbound rules refused the read: "no subscription" would be false.
+        if (isStripeEgressRefusal(err)) {
+          throw new AppError(503, "Subscription status is unavailable: outbound destination rules refused the request to Stripe.", undefined, "STRIPE_EGRESS_DENIED");
+        }
         // Stripe not configured or subscription not found
       }
     }
