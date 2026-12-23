@@ -63,6 +63,6 @@ Read from the public pages only; no Make account was used.
 - Whether `isActive` can still show the old state directly after the call. If it does, the result is "unknown", never "executed".
 
 ## Turning it on and back
-1. The switch must be passed to the api and the worker with the same value. `ENV/compose.prod.yaml` does not carry it yet.
+1. The switch must be passed to the api and the worker with the same value. `ENV/compose.prod.yaml` passes it to both, default OFF.
 2. Try it on one test scenario: pause, look in Make, resume, look in Make. Then a stop of the run before the approval.
 3. Back: unset it. Open pinned approvals are then refused and expire; nothing has to be migrated.
