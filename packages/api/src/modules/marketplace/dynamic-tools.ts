@@ -295,7 +295,9 @@ async function capUnpricedSpend(
     const ctx = getToolCallContext();
     // Unreadable, or this call's cost could not be written: its own cost, never above the real total.
     const spentAfter = connectorSpentUsd(await readConnectorSpend(tenantId, [installId]).catch(() => new Map()), installId);
-    const cap = Number.isFinite(spentAfter) && spentAfter >= costUsd ? String(spentAfter) : costUsd.toFixed(2);
+    const total = Number.isFinite(spentAfter) && spentAfter >= costUsd ? spentAfter : costUsd;
+    // The cap column has whole cents, the total six decimals: rounded down, or the database would round it above the total.
+    const cap = String(Math.floor(Number((total * 100).toPrecision(12))) / 100);
     await tenantTx(async (tx) => {
       await tx.tenantConnector.updateMany({ where: { id: installId, tenantId, spendCapUsd: null }, data: { spendCapUsd: cap } });
       await tx.activityLog.create({

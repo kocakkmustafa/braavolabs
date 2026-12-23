@@ -25,6 +25,7 @@ vi.mock("../../../services/multi-model", () => ({ MAX_CANDIDATES: 3 }));
 
 import { benchRouter } from "../bench.router";
 import { benchCompareRouter } from "../bench-compare.router";
+import { rubricHash } from "../bench-rubric";
 import { errorHandler } from "../../../middleware/error";
 import { BENCH_COMPARE_SUITE_SLUGS } from "../bench-compare";
 
@@ -98,6 +99,22 @@ describe("mount order: compare router does not shadow the public bench router", 
 });
 
 // BRA-P1-05-N2: FAILED/SKIPPED rows (score 0) must never reach public reads.
+describe("the public ranking prefers today's rubric (GOZ-10)", () => {
+  const tasks = [{ id: "a", prompt: "p", rubric: "r" }];
+  const row = (id: string, model: string, score: number, rubric: string | null) => ({ id, provider: "OPENAI", model, scoresByTask: [],
+    scoreNormalised: score, costUsd: 0, durationMs: 1, ranAt: new Date("2026-12-20T10:00:00Z"), rubricHash: rubric });
+  const board = async () => ((await (await fetch(base + "/")).json()) as any[])[0].leaderboard;
+  it("keeps older runs until one of today's rubric exists, then ranks only those", async () => {
+    m.suites.mockResolvedValue([{ id: "s1", slug: "pub", name: "Pub", description: "d", maxScorePerTask: 10, tasks }]);
+    m.runs.mockResolvedValue([row("o1", "a", 0.5, null), row("o2", "b", 0.95, "0".repeat(64))]);
+    expect((await board()).map((r: any) => r.id)).toEqual(["o2", "o1"]);
+    m.runs.mockResolvedValue([row("n1", "a", 0.1, rubricHash(tasks, 10)), row("o2", "b", 0.95, null)]);
+    const now = await board();
+    expect(now.map((r: any) => r.id)).toEqual(["n1"]);
+    expect(now[0]).not.toHaveProperty("rubricHash");
+  });
+});
+
 describe("public reads exclude non-COMPLETED BenchRun rows", () => {
   const rows = [
     { id: "ok", provider: "OPENAI", model: "m-ok", scoreNormalised: 0.8, costUsd: 1, durationMs: 5, ranAt: new Date("2026-01-02"), status: "COMPLETED" },

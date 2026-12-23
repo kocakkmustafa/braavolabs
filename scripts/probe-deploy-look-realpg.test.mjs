@@ -263,7 +263,7 @@ const NOT_A_SWITCH = {
   PAIRING_DATABASE_URL: "an address; the row pairing_role looks at it",
   RUN_MAX_TURNS: "a number", RUN_MAX_AGENT_MESSAGES: "a number", RUN_WORKER_CONCURRENCY: "a number, only read by the separate worker",
   EXECUTOR_DISPATCH_KEY: "a key, used only with EXECUTOR_CONTRACT", EXECUTOR_DISPATCH_KID: "the name of that key",
-  TELEGRAM_BOT_ID: "used only with TELEGRAM_CHANNEL", TELEGRAM_WEBHOOK_SECRET: "used only with TELEGRAM_CHANNEL",
+  TELEGRAM_BOT_ID: "used only with TELEGRAM_CHANNEL", TELEGRAM_BOT_USERNAME: "the public name of the bot, used only with TELEGRAM_CHANNEL", TELEGRAM_WEBHOOK_SECRET: "used only with TELEGRAM_CHANNEL",
   SLACK_CLIENT_ID: "used only with SLACK_CUSTOMER_OAUTH", SLACK_CLIENT_SECRET: "used only with SLACK_CUSTOMER_OAUTH", SLACK_SIGNING_SECRET: "used only with SLACK_CUSTOMER_OAUTH",
   SLACK_APP_ID: "used only with SLACK_CUSTOMER_OAUTH", SLACK_INSTALL_KEY: "used only with SLACK_CUSTOMER_OAUTH",
   HEALTH_PROBE_KEY: "a key of a read-only health answer",
