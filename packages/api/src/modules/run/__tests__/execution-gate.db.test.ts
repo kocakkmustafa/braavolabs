@@ -220,7 +220,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
         const envelope = { protocol: "braavo.signed-approval", version: 1, algorithm: "ES256", payload,
           signature: await p.sign(signedApproval.signingInput(payload)!) };
         expect(await runWithTenant(tenantId, () => transaction((tx) =>
-          commitPairedDecision(tx, p.phone, g.approvalId, "APPROVED", envelope)))).toBe(true);
+          commitPairedDecision(tx, p.phone, g.approvalId, "APPROVED", envelope, true)))).toBe(true);
       };
       const hide = (approvalId: string, revoked: boolean) => db.$transaction(async (tx) => {
         await tx.$executeRaw`SET LOCAL session_replication_role = replica`;

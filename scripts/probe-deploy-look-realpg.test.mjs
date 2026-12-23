@@ -235,8 +235,11 @@ test("text: the runner prints one file of fixed words, closes stderr, ends befor
   assert.match(runner, /cat "\$probe_out"\n\s+exit "\$probe_rc"\n/);
   assert.doesNotMatch(runner, /GITHUB_|\btee\b|\becho\b/);
   const prints = [...runner.replace(sent[0], () => "\n").matchAll(/printf (.*)/g)].map((m) => m[1]);
-  assert.equal(prints.length, 3);
-  for (const p of prints) assert.match(p, /^'%s=(go-on|stop)\\n' "\$label" >> "\$probe_out"/);
+  assert.equal(prints.length, 4);
+  const word = prints.filter((p) => p.includes("$check"));
+  assert.equal(word.length, 1);
+  assert.match(word[0], /^'api_override_check=%s\\n' "\$check" >> "\$probe_out" ;; esac$/);
+  for (const p of prints.filter((p) => !word.includes(p))) assert.match(p, /^'%s=(go-on|stop)\\n' "\$label" >> "\$probe_out"/);
   assert.deepEqual([...new Set([...workflow.matchAll(/inputs\.(\w+)/g)].map((m) => m[1]))], ["mode"]);
 });
 
@@ -260,7 +263,7 @@ const NOT_A_SWITCH = {
   PAIRING_DATABASE_URL: "an address; the row pairing_role looks at it",
   RUN_MAX_TURNS: "a number", RUN_MAX_AGENT_MESSAGES: "a number", RUN_WORKER_CONCURRENCY: "a number, only read by the separate worker",
   EXECUTOR_DISPATCH_KEY: "a key, used only with EXECUTOR_CONTRACT", EXECUTOR_DISPATCH_KID: "the name of that key",
-  TELEGRAM_BOT_ID: "used only with TELEGRAM_CHANNEL", TELEGRAM_WEBHOOK_SECRET: "used only with TELEGRAM_CHANNEL",
+  TELEGRAM_BOT_ID: "used only with TELEGRAM_CHANNEL", TELEGRAM_BOT_USERNAME: "the public name of the bot, used only with TELEGRAM_CHANNEL", TELEGRAM_WEBHOOK_SECRET: "used only with TELEGRAM_CHANNEL",
   SLACK_CLIENT_ID: "used only with SLACK_CUSTOMER_OAUTH", SLACK_CLIENT_SECRET: "used only with SLACK_CUSTOMER_OAUTH", SLACK_SIGNING_SECRET: "used only with SLACK_CUSTOMER_OAUTH",
   SLACK_APP_ID: "used only with SLACK_CUSTOMER_OAUTH", SLACK_INSTALL_KEY: "used only with SLACK_CUSTOMER_OAUTH",
   HEALTH_PROBE_KEY: "a key of a read-only health answer",
@@ -616,6 +619,21 @@ test("the runner prints no text it did not write itself: any other answer makes 
   }
   writeFileSync(file, good);
   expectLook(good, { env: { SSH_MODE: "raw", RAW_FILE: file } }, "control: the exact answer passes");
+  // The words behind a stop of api_override: words of the list, each in one row, at the end, and only there.
+  const owner = log("api_override") + "api_override_check=owner\n";
+  writeFileSync(file, owner);
+  expectLook(owner, { env: { SSH_MODE: "raw", RAW_FILE: file } }, "control: a listed word passes");
+  writeFileSync(file, owner + "api_override_check=shape-json\napi_override_check=shape\n");
+  expectLook(owner + "api_override_check=shape-json\napi_override_check=shape\n", { env: { SSH_MODE: "raw", RAW_FILE: file } }, "control: several listed words pass");
+  for (const [note, raw] of Object.entries({
+    "a word that is not listed": owner.replace("=owner", "=leak"), "a path": owner.replace("=owner", "=/root/LEAK"), "text behind the word": owner.replace("=owner", "=owner LEAK"),
+    "a listed word and one that is not": owner + "api_override_check=leak\n", "two words in a row": owner.replace("=owner", "=owner parent"), "twice": owner + "api_override_check=owner\n", "a word behind go-on": log() + "api_override_check=owner\n",
+    "a word behind another stop": log("size") + "api_override_check=owner\n", "no word": log("api_override") + "api_override_check=\n",
+    "the word first": "api_override_check=owner\n" + log("api_override"),
+  })) {
+    writeFileSync(file, raw);
+    expectLook(ALL_STOP, { env: { SSH_MODE: "raw", RAW_FILE: file } }, note);
+  }
   writeFileSync(file, log("access", "switches"));
   expectLook(log("access", "switches"), { env: { SSH_MODE: "raw", RAW_FILE: file } }, "control: stops pass row by row");
 });
@@ -626,10 +644,18 @@ test("api_override: only the one word of the deploy script is go-on; any other a
     "stop": 'printf "stop\\n"', "nothing": ":", "a reason behind it": 'printf "go-on LEAK\\n"', "a line more": 'printf "go-on\\nLEAK\\n"', "a line before": 'printf "LEAK\\ngo-on\\n"',
     "capitals": 'printf "GO-ON\\n"', "the right word, but failed": 'printf "go-on\\n"; exit 1', "a script that does not parse": 'printf "go-on\\n"; if',
     "a workflow command": 'printf "::notice::LEAK\\n"',
+    "a path behind stop": 'printf "stop /root/LEAK\\n"', "nothing behind stop": 'printf "stop \\n"', "two spaces": 'printf "stop owner  parent\\n"', "capitals behind stop": 'printf "stop LEAK\\n"',
+    "a line behind the word": 'printf "stop owner\\nLEAK\\n"',
   })) {
     deployScript(body);
     expectLook(log("api_override"), { step }, note);
   }
+  deployScript('printf "stop shape-json\\n"');
+  expectLook(log("api_override") + "api_override_check=shape-json\n", { step }, "the check that stopped is named");
+  deployScript('printf "stop owner shape-top dollar\\n"');
+  expectLook(log("api_override") + "api_override_check=owner\napi_override_check=shape-top\napi_override_check=dollar\n", { step }, "every check that stopped is named");
+  deployScript('printf "stop owner leak\\n"');
+  expectLook(ALL_STOP, { step }, "a word that is not listed never passes");
   const script = join(fx, "checkout/scripts/deploy-platform.sh");
   writeFileSync(script, "");
   expectLook(log("api_override"), { step }, "an empty script");
@@ -642,7 +668,7 @@ test("api_override: only the one word of the deploy script is go-on; any other a
   assert.equal(existsSync("/opt/braavolabs"), false, "this machine is not a server");
   const real = file("scripts/deploy-platform.sh");
   writeFileSync(script, real);
-  expectLook(log("api_override"), { step }, "the real script without a server");
+  expectLook(log("api_override") + "api_override_check=env-file\n", { step }, "the real script without a server");
   // The whole real script arrives and starts: only its inner function is replaced, right before the entry at its end.
   const entry = "\nelif test \"${1:-}\" = --look-api-override; then\n";
   assert.equal(real.split(entry).length, 2);
@@ -650,7 +676,15 @@ test("api_override: only the one word of the deploy script is go-on; any other a
   assert.notEqual(readFileSync(script, "utf8"), real);
   expectLook(log(), { step }, "the real script with a yes inside");
   const direct = spawnSync("bash", ["-s", "--", "--look-api-override", "/opt/braavolabs"], { input: real, encoding: "utf8" });
-  assert.deepEqual([direct.status, direct.stdout, direct.stderr], [0, "stop\n", ""], "a clean answer, not a failure");
+  assert.deepEqual([direct.status, direct.stdout, direct.stderr], [0, "stop env-file\n", ""], "a clean answer, not a failure");
+});
+
+test("text: the words the look may print are exactly the checks the deploy script can name", () => {
+  const script = file("scripts/deploy-platform.sh");
+  const named = [...script.matchAll(/\b(?:override_refused|look_check) ([a-z][a-z-]*)|\bno\("([a-z-]+)"\)|\{ print "([a-z-]+)"; bad = 1 \}|\$\{(?:words|look_words):- ?([a-z]+)\}/g)].map((m) => m[1] ?? m[2] ?? m[3] ?? m[4]);
+  const listed = STEP.match(/^ *checks=" ([a-z -]+) "$/m)[1].split(" ");
+  assert.equal(new Set(listed).size, listed.length);
+  assert.deepEqual([...listed].sort(), [...new Set(named)].sort());
 });
 
 test("the look writes nothing: a statement that tries to write is refused by the session", T, () => {

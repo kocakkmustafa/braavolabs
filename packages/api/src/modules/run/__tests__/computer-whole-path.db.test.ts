@@ -235,8 +235,9 @@ it.skipIf(!ready || (real && !desktop)).each(cases)("%s", async (_name, op, same
       const envelope = { protocol: "braavo.signed-approval", version: 1, algorithm: "ES256", payload,
         signature: await sign(signedApproval.signingInput(payload)!) };
       const decide = (screen?: boolean) => asTenant((tx) => commitPairedDecision(tx, phone.scope, approvalId, "APPROVED", envelope, screen));
-      if (shown) expect(await decide()).toBe(false); // the yes of a phone that cannot show it
-      expect(await decide(shown !== undefined)).toBe(true);
+      const needs = shown !== undefined || tool === "computer.click.v1";
+      if (needs) expect(await decide()).toBe(false); // the yes of a phone that cannot show it
+      expect(await decide(needs)).toBe(true);
     };
 
     // The desktop starts, enrolls itself and says which computer it is and
@@ -282,6 +283,8 @@ it.skipIf(!ready || (real && !desktop)).each(cases)("%s", async (_name, op, same
         return id!;
       });
       await approve(approvalId, "computer.click.v1");
+      // The desktop clicks only for the question it asked; here this test asked it.
+      writeFileSync(join(folder, "approval"), approvalId);
       return { approvalId, actionHash, x: 3, y: 4, value: String(computer.revision), pngSha256: computer.pngSha256 };
     };
     // Everything else is read in the execution grant: the step names no other approval.

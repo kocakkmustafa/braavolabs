@@ -81,6 +81,15 @@ beforeEach(() => {
 });
 
 describe("supervised effect input v2", () => {
+  it("BIL-05, BIL-07: a click review carries the window title and the background, also an older one without them", async () => {
+    for (const more of [{}, { windowTitle: "" }, { windowTitle: "Shopping list", background: true }]) {
+      const at = row({}, { ...preview, ...more });
+      asked.mockResolvedValue([at]);
+      expect(await reviewed(step({ actionHash: at.actionHash })), JSON.stringify(more)).toBe(true);
+    }
+    for (const bad of [{ windowTitle: "a".repeat(501) }, { windowTitle: "\ud83d" }, { windowTitle: null }, { background: false }, { background: "yes" }])
+      expect(() => row({}, { ...preview, ...bad }), JSON.stringify(bad)).toThrow();
+  });
   it("refuses every form but the exact one and leaves other steps alone", () => {
     expect(effectInputRefused(step())).toBe(false);
     for (const other of [null, undefined, "x", 3, [], {}, { path: "notes.md" }, { kind: "shell" }, { task: "t", v: 1 }])

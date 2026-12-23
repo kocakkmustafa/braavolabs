@@ -162,6 +162,7 @@ export async function phoneDecision(req: Request, operation: "review" | "decide"
   const { readPairedReview, commitPairedDecision } = await import("../../lib/paired-outbox");
   const { phonePermissionTool } = await import("./phone-permission");
   let permission: unknown;
+  let clicked = false;
   const outcome = await adapter.transaction(async tx => {
     const review = await readPairedReview(tx, actor, approvalId);
     if (!review) return null;
@@ -186,6 +187,7 @@ export async function phoneDecision(req: Request, operation: "review" | "decide"
     // Re-lock and verify the exact envelope against DB state in this same transaction.
     if (!await commitPairedDecision(tx, actor, approvalId, choice.decision, choice.envelope, ...(shown ? [true] : []))) return null;
     if (action.toolName === phonePermissionTool) permission = action.input;
+    clicked = action.toolName === "computer.click.v1";
     return { success: true, approvalId, actionHash: b.actionHash, decision: choice.decision };
   });
   // The signed decision is committed. Only now does the runtime role copy a site
@@ -195,6 +197,11 @@ export async function phoneDecision(req: Request, operation: "review" | "decide"
     const { copyPhoneVerdict } = await import("./site-permission-request");
     const applied = await copyPhoneVerdict({ tenantId: actor.tenantId, userId: actor.userId }, approvalId, permission).catch(() => null);
     if (!applied) logger.warn({ approvalId }, "phone site permission not applied");
+  }
+  // BIL-05: decided, so the picture is of no more use. The answer does not wait for it: without this it
+  // ends by its own time (60 s at most), and after a decision nobody can read it.
+  if (outcome && "decision" in outcome && clicked) {
+    void import("../agent/approval-frame-store").then(({ dropFrame }) => dropFrame(actor.tenantId, approvalId)).catch(() => undefined);
   }
   return outcome;
 }
