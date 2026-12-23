@@ -14,12 +14,13 @@ import { memberCompany, memberCompanyIds } from "../../lib/company-scope";
  *   GET  /api/v1/research/conversations/:id/usage  matched total once closed
  */
 
-import { Router, type RequestHandler } from "express";
+import { Router, type Request, type RequestHandler } from "express";
 import { z } from "zod";
 import { authMiddleware } from "../../middleware/auth";
 import { rateLimit } from "../../middleware/rateLimit";
 import { prisma } from "../../lib/db";
 import { AppError } from "../../middleware/error";
+import { SPEND_BLOCKED_PREFIX } from "../spend-cap/spend-stop";
 import { startCompare, startResearch } from "./research.service";
 import { RESEARCH_LIMITS } from "./research-limits";
 import { runTenantCascade, runTenantSelectedCascade } from "./cascade.service";
@@ -131,6 +132,7 @@ researchRouter.post(["/compare", "/compare/selected"], compareLimiter, async (re
       maxTokensPerCandidate: body.maxTokensPerCandidate,
       maxCostUsd: body.maxCostUsd,
       debateRounds: body.debateRounds,
+      startedByUserId: req.auth!.userId,
     }));
     res.status(201).json({ id: sessionId, status: "PENDING" });
   } catch (err) { next(err); }
@@ -168,19 +170,38 @@ async function conversationCalls(auth: { tenantId: string; userId: string }, con
   return { calls: await bindConversation(auth, conversationId) };
 }
 
+/**
+ * MAL-01: under the cap each attempt is held against the budgets, so a named
+ * company must be one this person may use. With the flag OFF the field keeps
+ * its old meaning (team policy only) and an unknown company changes nothing.
+ */
+async function cascadeScope(auth: NonNullable<Request["auth"]>, companyId?: string) {
+  if (process.env.PROVIDER_SPEND_CAP !== "true") return {};
+  if (companyId && !await prisma.company.findFirst({ where: { id: companyId, ...memberCompany(auth) }, select: { id: true } })) {
+    throw new AppError(404, "Company not found");
+  }
+  return { scope: { userId: auth.userId, ...(companyId ? { companyId } : {}) } };
+}
+
+/** A company has a budget and the request names no company: the one refusal the client can answer by itself. */
+const cascadeError = (err: unknown) => err instanceof Error && err.message === `${SPEND_BLOCKED_PREFIX}company-needed`
+  ? new AppError(409, "Name the company this chat belongs to: a company budget is set.", undefined, "SPEND_COMPANY_NEEDED") : err;
+
 researchRouter.post("/cascade", cascadeLimiter, async (req, res, next) => {
   try {
     const body: z.infer<typeof cascadeSchema> & { conversationId?: string } =
       (conversationUsageEnabled() ? cascadeSchema.extend(conversationField) : cascadeSchema).parse(req.body);
+    const scope = await cascadeScope(req.auth!, body.companyId);
     const calls = await conversationCalls(req.auth!, body.conversationId);
     const result = await withTeamActor(req.auth!, body.companyId, () => runTenantCascade(req.auth!.tenantId, body.prompt, {
       confidenceThreshold: body.confidenceThreshold,
       secondOpinion: body.secondOpinion,
       budgetUsdCap: body.budgetUsdCap,
       ...calls,
+      ...scope,
     }));
     res.status(200).json(result);
-  } catch (err) { next(err); }
+  } catch (err) { next(cascadeError(err)); }
 });
 
 // Additive paths: an older server returns 404 instead of stripping a selection
@@ -206,15 +227,17 @@ researchRouter.post("/cascade/selected", cascadeLimiter, async (req, res, next) 
   try {
     const body: z.infer<typeof selectedCascadeSchema> & { conversationId?: string } =
       (conversationUsageEnabled() ? selectedCascadeSchema.extend(conversationField) : selectedCascadeSchema).parse(req.body);
+    const scope = await cascadeScope(req.auth!, body.companyId);
     const calls = await conversationCalls(req.auth!, body.conversationId);
     const result = await withTeamActor(req.auth!, body.companyId, () => runTenantSelectedCascade(req.auth!.tenantId, body.prompt, body.selection, {
       confidenceThreshold: body.confidenceThreshold,
       secondOpinion: body.secondOpinion,
       budgetUsdCap: body.budgetUsdCap,
       ...calls,
+      ...scope,
     }));
     res.status(200).json(result);
-  } catch (err) { next(err); }
+  } catch (err) { next(cascadeError(err)); }
 });
 
 // ── Conversations (EK1-04 b): chat cost recorded per provider call ──
