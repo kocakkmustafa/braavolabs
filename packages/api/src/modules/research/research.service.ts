@@ -33,6 +33,7 @@ import { logger } from "../../lib/logger";
 import { AppError } from "../../middleware/error";
 import { safeExternalFetch, SsrfError } from "../../lib/ssrf";
 import { runAgentLoop } from "../agent/claude";
+import { closureOfWork } from "../../lib/account-closure";
 import { FailedComparison, failedLoopSpend, RESEARCH_LIMITS, remainingResearchBudget } from "./research-limits";
 import { summarizeCompareMetrics, stripUntrustedMetrics } from "../../services/compare-metrics";
 import { compareAcrossModels, validateModelSelections, type ModelSelection } from "../../services/multi-model";
@@ -295,6 +296,8 @@ export interface RunResearchOptions {
   maxSources?: number;
   maxCostUsd?: number;
   initiatedByRunStepId?: string;
+  /** The person who started it directly; closing their account ends it. */
+  startedByUserId?: string;
   /**
    * E2/T8 (plan §2.5): when true, the session's final synthesis is
    * augmented with a multi-model compare — the query (grounded on the
@@ -325,7 +328,7 @@ export async function startResearch(opts: RunResearchOptions): Promise<{ session
   // wait. UI polls /research/:id for status. Errors are persisted
   // onto the session row. The multiModel flag travels as a parameter
   // (not a session column — T6 is this epic's single migration).
-  void runResearchLoop(session.id, opts.multiModel === true).catch((err) => {
+  void runResearchLoop(session.id, opts.multiModel === true, opts.startedByUserId).catch((err) => {
     logger.error({ err, sessionId: session.id }, "Research loop crashed");
   });
   return { sessionId: session.id };
@@ -498,7 +501,7 @@ export async function isOriginRunCancelled(
   }
 }
 
-async function runResearchLoop(sessionId: string, multiModel = false): Promise<void> {
+async function runResearchLoop(sessionId: string, multiModel = false, startedByUserId?: string): Promise<void> {
   const session = await prisma.webResearchSession.findUnique({ where: { id: sessionId } });
   if (!session) return;
   const tenantId =
@@ -540,12 +543,13 @@ async function runResearchLoop(sessionId: string, multiModel = false): Promise<v
 
   // Stop paid work once the run that started this session is cancelled.
   const stopIfCancelled = async (): Promise<boolean> => {
-    if (!(await isOriginRunCancelled(session.initiatedByRunStepId, tenantId))) return false;
+    const accountClosed = await closureOfWork(tenantId, startedByUserId) !== null;
+    if (!accountClosed && !(await isOriginRunCancelled(session.initiatedByRunStepId, tenantId))) return false;
     await prisma.webResearchSession.update({
       where: { id: sessionId },
       data: {
         status: "CANCELLED",
-        error: "Research stopped: the run that started it was cancelled.",
+        error: accountClosed ? "Research stopped by support." : "Research stopped: the run that started it was cancelled.",
         costUsd: cost,
         completedAt: new Date(),
       },

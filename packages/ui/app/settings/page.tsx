@@ -710,6 +710,7 @@ function SettingsContent() {
                   readOnly
                   badge={profile?.emailVerified ? t("app.settings.verifiedBadge") : undefined}
                 />
+                <p className="bv-caption mt-3">{t("auth.adultsOnly")}</p>
                 <ForgeSaveBar onSave={handleSaveProfile} saved={saved} />
                 <div className="mt-6 pt-4 border-t border-outline-variant/15">
                   <p id={`${exportId}-hint`} className="bv-caption mb-3">{t("app.settings.exportMyDataHint")}</p>

@@ -279,6 +279,9 @@ const envShape = z.object({
     (v) => (typeof v === "string" && v.trim() === "" ? undefined : v),
     z.string().trim().email().optional(),
   ),
+  // Support closes the account of a person under 18 (lib/account-closure.ts). Default OFF; read from process.env
+  // on each call, declared here so a mistyped value stops the boot.
+  ACCOUNT_CLOSURE: z.enum(["true", "false", ""]).optional(),
   // BRA-UX-API-03k: plan-wide agent quota. Default-off; plan numbers come from the founder (modules/company/agent-capacity.ts).
   AGENT_QUOTA_ENABLED: z.string().optional().default("false").transform((v) => v === "true"),
   // ENT-06 b: write runs.budget_usd at run admission from the audited project/agent monthly limits

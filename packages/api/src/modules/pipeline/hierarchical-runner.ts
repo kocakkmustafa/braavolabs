@@ -44,7 +44,7 @@ import { delegationKey, loadDelegationResumePlan, startingCost, takeInterrupted,
 import { AsyncLocalStorage } from "node:async_hooks";
 import { ownRunStep } from "../run/own-run-step";
 import { createResumeGuard, ResumeClaimError } from "../agent/resume-claim";
-import { scopeStopEnabled } from "../governance/scope-stop";
+import { stopGateEnabled } from "../governance/scope-stop";
 import { closeManagerDispatch, type ManagerOutcome } from "./manager-close";
 import { PARK_WAIT } from "./approval-resume";
 import { env } from "../../config/env";
@@ -688,7 +688,7 @@ export async function processHierarchicalRun(opts: {
     !!(await prisma.runStep.findFirst({ where: managerKey, select: { id: true } })),
   ) : undefined;
   const budgetStop: DelegationContext["budgetStop"] = { reason: null };
-  const scopeStop = scopeStopEnabled() ? createScopeStopGuard(runId, tenantId, budgetStop) : undefined;
+  const scopeStop = stopGateEnabled() ? createScopeStopGuard(runId, tenantId, budgetStop) : undefined;
   const guardTurn = scopeStop ? async () => {
     await assertManager?.();
     await scopeStop.check();

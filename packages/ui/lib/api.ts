@@ -36,7 +36,8 @@ interface FetchOptions extends RequestInit {
 }
 
 export class ApiRequestError extends Error {
-  constructor(public readonly status: number, message: string, public readonly code?: string, public readonly serverError?: string) {
+  constructor(public readonly status: number, message: string, public readonly code?: string, public readonly serverError?: string,
+    /** Only with ACCOUNT_CLOSED at sign-in: see closed-account.ts. */ public readonly closedAccountToken?: string) {
     super(message);
     this.name = "ApiRequestError";
   }
@@ -147,11 +148,11 @@ export async function restoreSessionFromCookie(): Promise<boolean> {
 // Refresh failed (revoked / expired / Redis-down fail-closed): drop the
 // dead session and send the user to /login instead of leaving them on a
 // page where every request silently 401s.
-function hardLogout(session: AuthSessionSnapshot): void {
+function hardLogout(session: AuthSessionSnapshot, to = "/login"): void {
   if (!isAuthSessionCurrent(session)) return;
   useAppStore.getState().clearAuth();
   if (typeof window !== "undefined" && !window.location.pathname.startsWith("/login")) {
-    window.location.href = "/login";
+    window.location.href = to;
   }
 }
 
@@ -168,7 +169,10 @@ async function throwApiError(res: Response, session: AuthSessionSnapshot, deadli
     body?.issues?.[0]?.message ||
     body?.error ||
     `API error: ${res.status}`;
-  throw new ApiRequestError(res.status, detail, typeof body?.code === "string" ? body.code : undefined, typeof body?.error === "string" ? body.error : undefined);
+  const closedPass = body?.code === "ACCOUNT_CLOSED" && typeof body.details?.closedAccountToken === "string" ? body.details.closedAccountToken : undefined;
+  // Support closed the account while this session was open: end it and say why.
+  if (body?.code === "ACCOUNT_CLOSED" && !closedPass && session.token) hardLogout(session, "/login?closed=1");
+  throw new ApiRequestError(res.status, detail, typeof body?.code === "string" ? body.code : undefined, typeof body?.error === "string" ? body.error : undefined, closedPass);
 }
 
 export async function apiFetch<T>(path: string, options: FetchOptions = {}): Promise<T> {

@@ -7,6 +7,8 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { captureAuthSession, isAuthSessionCurrent, useAppStore } from "../../../lib/store";
 import { api } from "../../../lib/api";
+import { closedAccountPass } from "../../../lib/closed-account";
+import { ClosedAccountPanel } from "../../../components/ClosedAccountPanel";
 
 const FORGE_MSGS = [
   "Verifying with provider…",
@@ -119,6 +121,7 @@ function CallbackInner() {
   const exchangePromise = useRef<ReturnType<typeof api.exchangeOAuthCode> | null>(null);
   const setAuth = useAppStore((s) => s.setAuth);
   const [msgIndex, setMsgIndex] = useState(0);
+  const [closedPass, setClosedPass] = useState<string | null>(null);
 
   // cycle status messages while the exchange is in-flight
   useEffect(() => {
@@ -159,8 +162,11 @@ function CallbackInner() {
         // the user back to /auth/callback (a stale URL with a consumed
         // code). Skip the callback page in history entirely.
         router.replace("/dashboard");
-      } catch {
-        if (!cancelled && isAuthSessionCurrent(initialSession)) router.replace("/login");
+      } catch (err) {
+        if (cancelled || !isAuthSessionCurrent(initialSession)) return;
+        const pass = closedAccountPass(err);
+        if (pass) setClosedPass(pass);
+        else router.replace("/login");
       }
     }
     run();
@@ -168,6 +174,13 @@ function CallbackInner() {
   }, [callbackParams, initialSession, setAuth, router]);
 
   void t; // t is available for future i18n expansion; FORGE_MSGS used directly per mock style
+  if (closedPass) return (
+    <div className="bv-mesh min-h-dvh grid place-items-center p-4">
+      <div className="bv-glass w-full max-w-[420px] p-6">
+        <ClosedAccountPanel pass={closedPass} onBack={() => router.replace("/login")} />
+      </div>
+    </div>
+  );
   return <ForgeLoader msg={FORGE_MSGS[msgIndex]} />;
 }
 
