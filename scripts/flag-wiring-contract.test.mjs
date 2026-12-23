@@ -89,6 +89,7 @@ const API_FLAGS = [
   "SKILL_INSTALL_AUTHORITY",
   "SLACK_CUSTOMER_OAUTH",
   "TEAM_APPROVAL_DEFAULTS",
+  "TEAM_SEATS",
   "TELEGRAM_CHANNEL",
   "TENANT_REPOS_ENABLED",
   "WATCH_DECISIONS",
@@ -141,6 +142,7 @@ const COMPANIONS = {
   api: [
     "PAIRING_DATABASE_URL",
     "MARKETPLACE_ADMIN_EMAILS", // without it ACCOUNT_CLOSURE refuses every administrator
+    "TEAM_SEAT_MONTHLY_USD", // a price shown to seat managers, never charged; empty shows none
     "RUN_MAX_TURNS",
     "RUN_MAX_AGENT_MESSAGES",
     "EXECUTOR_DISPATCH_KEY",

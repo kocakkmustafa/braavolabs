@@ -60,6 +60,7 @@ import { editChat, loadChat, postChat, CHAT_RATE_LIMIT } from "./chat";
 import { rowSummarySelect, withRowSummary } from "./row-summary";
 import { ownRunStep } from "./own-run-step";
 import { withRunOwnerActor } from "../../services/team-model-policy";
+import { assertSeat } from "../team-seats/gate";
 import { runSpendStop } from "../spend-cap/spend-stop";
 import { bindDigestCeiling, digestRunBudget, digestRunRefusal } from "../digest/digest-run-budget";
 
@@ -1377,6 +1378,7 @@ runRouter.post("/steps/:id/rerun", async (req, res, next) => {
     if (step.status !== "FAILED" && step.status !== "ROLLED_BACK") {
       throw new AppError(400, "Only FAILED or ROLLED_BACK steps can be rerun");
     }
+    await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS): a rerun starts work like a run does
     // BIL-02: a rerun asks a model, and nobody approved that this text goes to one.
     if (isEffect(step.input)) {
       throw new AppError(409, "A step on a computer is not rerun by itself; start the run again (computer_step_rerun_refused)");

@@ -282,6 +282,10 @@ const envShape = z.object({
   // Support closes the account of a person under 18 (lib/account-closure.ts). Default OFF; read from process.env
   // on each call, declared here so a mistyped value stops the boot.
   ACCOUNT_CLOSURE: z.enum(["true", "false", ""]).optional(),
+  // EK4-04 Team seats (modules/team-seats). Both are read from process.env on each call and declared here so a
+  // mistyped value stops the boot. The seat price has no default: unset shows no price.
+  TEAM_SEATS: z.enum(["true", "false", ""]).optional(),
+  TEAM_SEAT_MONTHLY_USD: z.string().trim().regex(/^(\d+(\.\d{1,2})?)?$/, "TEAM_SEAT_MONTHLY_USD must be an amount like 12 or 12.50").optional(),
   // BRA-UX-API-03k: plan-wide agent quota. Default-off; plan numbers come from the founder (modules/company/agent-capacity.ts).
   AGENT_QUOTA_ENABLED: z.string().optional().default("false").transform((v) => v === "true"),
   // ENT-06 b: write runs.budget_usd at run admission from the audited project/agent monthly limits

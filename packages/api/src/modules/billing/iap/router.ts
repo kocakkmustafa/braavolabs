@@ -92,6 +92,9 @@ import {
   type ManualReviewStore,
 } from "./manual-review.service";
 import { idDigest } from "../log-digest";
+import { runWithTenant } from "../../../lib/tenant-context";
+import { applyAppleUnclaim, observeAppleSeats, syncAppleSeats } from "../../team-seats/apple-seats";
+import { teamSeatsEnabled } from "../../team-seats/settings";
 
 export const iapRouter = Router();
 
@@ -686,6 +689,11 @@ iapRouter.post("/verify", authMiddleware, iapVerifyRateLimit, async (req, res, n
     const verified = await verifyNativeReceipt(provider, body.receipt, body.productId, tenantId);
     const googleReadCompletedAt = provider === "google" ? new Date() : null;
     const storedVerifiedAt = googleReadCompletedAt ?? new Date();
+    const groupSeats = provider === "apple" ? (verified as VerifiedReceipt).groupSeats : undefined;
+    if (teamSeatsEnabled() && groupSeats?.assignedByGroup) {
+      // EK4-04: this customer was given a seat by somebody else's purchase. It belongs to that team, not to a new one.
+      throw new AppError(409, "This seat belongs to another team's subscription. Ask that team to add you.", undefined, "APPLE_SEAT_NOT_A_PURCHASE");
+    }
 
     const rejectDifferentOwner = (): never => {
       logger.warn(
@@ -948,6 +956,18 @@ iapRouter.post("/verify", authMiddleware, iapVerifyRateLimit, async (req, res, n
         } as any,
       },
     });
+
+    if (teamSeatsEnabled() && groupSeats && catalogProduct.publicTier === "TEAM") {
+      // The purchase is granted either way. Until the seats are counted nobody loses one; refresh counts again.
+      try {
+        const counted = await observeAppleSeats({
+          tenantId, verified, eventId: `verify:${crypto.randomUUID()}`, purchaserUserId: req.auth!.userId,
+        });
+        if (counted) await syncAppleSeats(tenantId);
+      } catch {
+        logger.warn({ provider: "apple", code: "APPLE_SEATS_UNAVAILABLE" }, "Bought seats could not be counted yet");
+      }
+    }
 
     res.json({
       outcome: "granted",
@@ -1241,7 +1261,28 @@ function rowVisibilityIsTrustworthy(): boolean {
   return env.RLS_BIND_SYSTEM_SCOPE === true;
 }
 
+/** EK4-04: the App Store took seats back. The row lookup runs system-scoped like every notification, the rest as the tenant. */
+async function applyAppleSeatsUnclaimed(note: AppleNotification): Promise<void> {
+  try {
+    const row = await prisma.mobileSubscription.findUnique({
+      where: { originalTransactionId: note.originalTransactionId }, select: { tenantId: true },
+    });
+    if (!row) {
+      if (rowVisibilityIsTrustworthy()) throw new IapOrphanDeliveryError();
+      throw new Error("subscription not visible");
+    }
+    await runWithTenant(row.tenantId, async () => {
+      await applyAppleUnclaim(row.tenantId, note.unclaimSeatIds ?? []);
+      await syncAppleSeats(row.tenantId);
+    });
+  } catch (error) {
+    if (error instanceof IapOrphanDeliveryError) throw error;
+    throw new IapTransientDeliveryError("APPLE_PERSISTENCE_FAILED");
+  }
+}
+
 async function applyAppleReliable(note: AppleNotification): Promise<void> {
+  if (note.notificationType === "UNCLAIM_SEATS") return applyAppleSeatsUnclaimed(note);
   let verified: Awaited<ReturnType<typeof verifyAppleReceipt>>;
   try {
     verified = await verifyAppleReceipt(note.originalTransactionId, note.productId);
@@ -1360,6 +1401,19 @@ async function applyAppleReliable(note: AppleNotification): Promise<void> {
     });
   } catch {
     throw new IapTransientDeliveryError("APPLE_PERSISTENCE_FAILED");
+  }
+
+  // EK4-04: every notification of a Team purchase with several seats is a reason to count again (added seats, a
+  // smaller renewal, a partial refund). A failed count is retried by Apple; the steps above are all repeatable.
+  if (teamSeatsEnabled() && verified.groupSeats && catalogProduct.publicTier === "TEAM") {
+    try {
+      await runWithTenant(updated.tenantId, async () => {
+        const counted = await observeAppleSeats({ tenantId: updated.tenantId, verified, eventId: note.notificationUUID });
+        if (counted) await syncAppleSeats(updated.tenantId);
+      });
+    } catch {
+      throw new IapTransientDeliveryError("APPLE_SEATS_UNAVAILABLE");
+    }
   }
 }
 

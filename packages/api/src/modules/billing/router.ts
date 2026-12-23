@@ -32,6 +32,11 @@ import {
   constructWebhookEvent,
 } from "@ai-company-os/integrations";
 import type { StripeConfig } from "@ai-company-os/integrations";
+import { runWithTenant } from "../../lib/tenant-context";
+import { teamSeatsEnabled } from "../team-seats/settings";
+import { openMemberCount } from "../team-seats/store";
+import { recordStripeSeats } from "../team-seats/stripe-seats";
+import { seatsRouter } from "../team-seats/router";
 
 // A crashed handler must become retryable. A claim only excludes overlapping
 // deliveries within this window, not a handler that runs longer than it.
@@ -288,8 +293,9 @@ authedRouter.post("/checkout", requirePermission("billing:checkout"), async (req
     // are the canonical local active-seat proxy for this migration. Never
     // accept quantity from the client; Team is server-counted and fails safe
     // to one seat, while Individual is always one account.
+    // EK4-04 (TEAM_SEATS on): a closed account needs no seat, so it is not bought one.
     const seatQuantity = plan === "TEAM"
-      ? Math.max(1, await prisma.user.count({ where: { tenantId: tenant.id } }))
+      ? teamSeatsEnabled() ? await openMemberCount(tenant.id) : Math.max(1, await prisma.user.count({ where: { tenantId: tenant.id } }))
       : 1;
 
     // Create Stripe customer if needed
@@ -352,6 +358,8 @@ authedRouter.post("/portal", requirePermission("billing:portal"), async (req, re
     res.json({ url });
   } catch (err) { next(err); }
 });
+
+authedRouter.use("/seats", seatsRouter);
 
 billingRouter.use(authedRouter);
 
@@ -493,6 +501,12 @@ stripeWebhookRouter.post(
               tenantId: tenant.id,
               ...mapStripeSubscriptionUpdated(event, subscription, plan),
             });
+            // EK4-04: the signed event also says how many seats were bought. A failure answers 500 and Stripe repeats
+            // the event; both writes are idempotent.
+            if (teamSeatsEnabled() && plan === "TEAM") {
+              await runWithTenant(tenant.id, () => recordStripeSeats(
+                tenant.id, subscription, new Date(event.created * 1000), event.id));
+            }
 
             await prisma.activityLog.create({
               data: {

@@ -1,0 +1,223 @@
+/**
+ * EK4-04: who has a Team seat and how many seats were bought, kept without a table of its own: append-only rows in
+ * activity_log, the pattern of lib/account-closure-ledger.ts.
+ *
+ * team_seats.revision  the whole assignment after one change, numbered, written under the tenant row lock
+ * team_seats.capacity  bought seats of one subscription as its store said it; createdAt is the store's own time, so
+ *                      a late delivery never replaces a newer answer
+ *
+ * Membership is never stored: every read takes the open accounts of the tenant and drops everybody else. Until the
+ * first revision every member has a seat, in the order they joined.
+ */
+import { createHash } from "node:crypto";
+import type { Prisma } from "@prisma/client";
+import { closedUserIds } from "../../lib/account-closure";
+import { prisma, tenantTx } from "../../lib/db";
+import { roleCan } from "../../lib/rbac";
+import { lockTenantRow } from "../billing/entitlement-ledger.service";
+import type { EntitlementSource } from "../billing/entitlement-reducer";
+import { grantingTeamStreams, matchSeatEntitlement, type SeatEntitlementMatch } from "./entitlement-match";
+import { localTeamSeats } from "./local";
+import { seatPriceUsd, teamSeatsEnabled } from "./settings";
+
+export type Tx = Prisma.TransactionClient;
+export const REVISION_ACTION = "team_seats.revision";
+export const CAPACITY_ACTION = "team_seats.capacity";
+
+export interface SeatStream {
+  source: EntitlementSource;
+  streamId: string;
+  /** Bought seats; null = the store never told us. */
+  quantity: number | null;
+  /** Apple only: the buyer, who always holds the first seat. */
+  purchaserUserId: string | null;
+}
+export interface SeatState {
+  revision: number;
+  members: { id: string; email: string; name: string | null; role: string }[];
+  /** Everybody with a seat on record, first seat first. */
+  assigned: string[];
+  capacity: number | null;
+  /** Members whose seat cannot be taken away. */
+  purchasers: string[];
+  streams: SeatStream[];
+  match: SeatEntitlementMatch;
+}
+export type SeatChange = { action: "assign" | "revoke"; userId: string };
+
+const digest = (...parts: (string | number)[]) => createHash("sha256").update(JSON.stringify(parts)).digest("hex").slice(0, 40);
+const record = (v: unknown) => (v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : {});
+
+async function lastRevision(tx: Tx, tenantId: string) {
+  const row = await tx.activityLog.findFirst({
+    where: { tenantId, action: REVISION_ACTION },
+    orderBy: { createdAt: "desc" },
+    select: { createdAt: true, details: true },
+  });
+  if (!row) return null;
+  const { revision, assigned } = record(row.details);
+  if (!Number.isSafeInteger(revision) || !Array.isArray(assigned)) throw new Error("Unreadable seat revision");
+  return { revision: revision as number, assigned: assigned.map(String), createdAt: row.createdAt };
+}
+
+/** Newest store answer for one subscription. Two answers of the same second: the one written last. */
+async function lastCapacity(tx: Tx, tenantId: string, source: string, streamId: string) {
+  const rows = await tx.activityLog.findMany({
+    where: { tenantId, action: CAPACITY_ACTION, resourceId: `${source}:${streamId}` },
+    orderBy: { createdAt: "desc" },
+    take: 20,
+    select: { createdAt: true, details: true },
+  });
+  let best: { quantity: number; purchaserUserId: string | null; at: number; recordedAt: number } | null = null;
+  for (const row of rows) {
+    const d = record(row.details);
+    if (!Number.isSafeInteger(d.quantity)) continue;
+    const at = row.createdAt.getTime();
+    const recordedAt = Number(d.recordedAt) || 0;
+    if (!best || at > best.at || (at === best.at && recordedAt > best.recordedAt)) {
+      best = { quantity: d.quantity as number, at, recordedAt,
+        purchaserUserId: typeof d.purchaserUserId === "string" ? d.purchaserUserId : null };
+    }
+  }
+  return best;
+}
+
+export async function loadSeats(tx: Tx, tenantId: string, now = new Date()): Promise<SeatState> {
+  const tenant = await tx.tenant.findUnique({ where: { id: tenantId }, select: { plan: true } });
+  if (!tenant) throw new Error("Tenant not visible");
+  const rows = await tx.entitlementEvent.findMany({
+    where: { tenantId },
+    select: {
+      id: true, tenantId: true, source: true, streamId: true, sourceTimestamp: true,
+      type: true, planTier: true, expiresAt: true, autoRenew: true,
+    },
+  });
+  const closed = new Set(await closedUserIds(tx, tenantId));
+  const members = (await tx.user.findMany({
+    where: { tenantId },
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    select: { id: true, email: true, name: true, role: true },
+  })).filter(m => !closed.has(m.id));
+  const open = new Set(members.map(m => m.id));
+
+  const streams: SeatStream[] = [];
+  for (const { source, streamId } of grantingTeamStreams(tenantId, rows, now)) {
+    const last = await lastCapacity(tx, tenantId, source, streamId);
+    streams.push({ source, streamId, quantity: last?.quantity ?? null, purchaserUserId: last?.purchaserUserId ?? null });
+  }
+  // One subscription we cannot count makes the whole number unknown: nobody loses a seat for a gap in our records.
+  const capacity = streams.length === 0 || streams.some(s => s.quantity === null) ? null
+    : streams.reduce((sum, s) => sum + Math.max(0, s.quantity! - (ownerless(s, open) ? 1 : 0)), 0);
+  const purchasers = [...new Set(streams.flatMap(s => s.purchaserUserId && open.has(s.purchaserUserId) ? [s.purchaserUserId] : []))];
+
+  const last = await lastRevision(tx, tenantId);
+  const kept = (last ? last.assigned : members.map(m => m.id)).filter(id => open.has(id));
+  const assigned = [...new Set([...purchasers, ...kept])];
+  return {
+    revision: last?.revision ?? 0, members, assigned, capacity, purchasers, streams,
+    match: matchSeatEntitlement({ tenantId, rows, persistedPlan: tenant.plan, capacity, assigned, now, seatPriceUsd: seatPriceUsd() }),
+  };
+}
+
+/** Apple keeps the first seat for the buyer. Once the buyer has left, nobody can use that seat. */
+const ownerless = (s: SeatStream, open: ReadonlySet<string>) =>
+  s.source === "apple" && !(s.purchaserUserId && open.has(s.purchaserUserId));
+
+export const readSeats = (tenantId: string, now?: Date) => tenantTx(tx => loadSeats(tx, tenantId, now));
+
+/** The caller holds the tenant row lock. */
+export async function writeRevision(
+  tx: Tx, tenantId: string,
+  next: { assigned: readonly string[]; actor: string; reason: string; changes: readonly SeatChange[] },
+): Promise<number> {
+  const last = await lastRevision(tx, tenantId);
+  const revision = (last?.revision ?? 0) + 1;
+  await tx.activityLog.create({ data: {
+    id: `seatrev_${digest(tenantId, revision)}`,
+    tenantId, actor: next.actor, action: REVISION_ACTION, resource: "tenant", resourceId: tenantId,
+    details: { revision, assigned: [...next.assigned], reason: next.reason, changes: next.changes.map(c => ({ ...c })) },
+    // Strictly after the previous one, whatever the clocks of two servers say.
+    createdAt: new Date(Math.max(Date.now(), (last?.createdAt.getTime() ?? 0) + 1)),
+  } });
+  return revision;
+}
+
+export type ChangeResult = "applied" | "unchanged" | "stale" | "forbidden" | "not-member" | "full" | "purchaser" | "term" | "capacity-unknown";
+
+export async function changeSeats(
+  actor: { tenantId: string; userId: string }, expected: number, changes: readonly SeatChange[],
+): Promise<{ result: ChangeResult; state: SeatState }> {
+  const { tenantId, userId } = actor;
+  return tenantTx(async tx => {
+    await lockTenantRow(tx, tenantId);
+    const state = await loadSeats(tx, tenantId);
+    const seats = localTeamSeats(
+      tenantId, state.capacity ?? state.members.length,
+      // The role is read here, not taken from the session: a demoted manager changes nothing.
+      state.members.map(m => ({ tenantId, userId: m.id, canManageSeats: roleCan(m.role as never, "billing:seats") })),
+      { revision: state.revision, assigned: state.assigned },
+    );
+    const result = seats.apply({ tenantId, userId }, expected, changes);
+    if (result === "invalid") throw new Error("Invalid seat change");
+    if (result !== "applied") return { result, state };
+    const { assigned } = seats.snapshot();
+    if (state.purchasers.some(id => !assigned.includes(id))) return { result: "purchaser", state };
+    if (assigned.some(id => !state.assigned.includes(id))) {
+      if (state.match.state !== "team-active" && state.match.state !== "team-ending") return { result: "term", state };
+      if (state.capacity === null) return { result: "capacity-unknown", state };
+    }
+    await writeRevision(tx, tenantId, { assigned, actor: userId, reason: "manager", changes });
+    return { result: "applied", state: await loadSeats(tx, tenantId) };
+  });
+}
+
+/**
+ * A member's account was closed or deleted. The seat is free at once because every read checks membership; the
+ * revision makes it final, so a reopened account does not take the seat back. The caller holds the tenant row lock.
+ */
+export async function memberLeft(tx: Tx, tenantId: string, userId: string): Promise<void> {
+  if (!teamSeatsEnabled()) return;
+  const last = await lastRevision(tx, tenantId);
+  if (!last?.assigned.includes(userId)) return;
+  await writeRevision(tx, tenantId, {
+    assigned: last.assigned.filter(id => id !== userId), actor: "system", reason: "member_left",
+    changes: [{ action: "revoke", userId }],
+  });
+}
+
+export async function recordCapacity(input: {
+  tenantId: string; source: EntitlementSource; streamId: string; quantity: number;
+  /** When the store said it. */
+  at: Date;
+  /** The store's own delivery id, or one per read: a repeated delivery writes nothing. */
+  eventId: string;
+  purchaserUserId?: string;
+}): Promise<void> {
+  const { tenantId, source, streamId, quantity, at, eventId } = input;
+  if (!Number.isSafeInteger(quantity) || quantity < 0 || Number.isNaN(at.getTime())) throw new Error("Invalid seat quantity");
+  await tenantTx(async tx => {
+    await lockTenantRow(tx, tenantId);
+    let purchaserUserId: string | null = null;
+    if (source === "apple") {
+      const known = (await lastCapacity(tx, tenantId, source, streamId))?.purchaserUserId ?? null;
+      // The buyer stays the buyer; only when that account is gone does the person who proves the purchase now take over.
+      const stillHere = known !== null && await tx.user.count({ where: { id: known, tenantId } }) === 1;
+      purchaserUserId = stillHere ? known : input.purchaserUserId ?? known;
+    }
+    await tx.activityLog.createMany({
+      data: [{
+        id: `seatcap_${digest(tenantId, source, streamId, eventId)}`,
+        tenantId, actor: source, action: CAPACITY_ACTION, resource: "tenant", resourceId: `${source}:${streamId}`,
+        details: { quantity, recordedAt: Date.now(), ...(purchaserUserId ? { purchaserUserId } : {}) },
+        createdAt: at,
+      }],
+      skipDuplicates: true,
+    });
+  });
+}
+
+/** Seats a new Team checkout asks for: open accounts only, at least one. */
+export async function openMemberCount(tenantId: string): Promise<number> {
+  const closed = await closedUserIds(prisma as never, tenantId);
+  return Math.max(1, await prisma.user.count({ where: { tenantId, id: { notIn: closed } } }));
+}

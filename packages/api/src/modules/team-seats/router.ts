@@ -1,0 +1,176 @@
+/**
+ * EK4-04: Team seats, mounted at /billing/seats behind the login of the billing router. 404 while TEAM_SEATS is off.
+ *
+ * GET  /          any member: own seat and the state of the plan; a seat manager also gets the list
+ * POST /          give or take seats, bound to the revision the manager saw
+ * POST /quantity  change the number of seats bought through Stripe, bound to the number the manager saw
+ * POST /refresh   read the bought number from the stores again
+ */
+import { randomUUID } from "node:crypto";
+import { Router } from "express";
+import { z } from "zod";
+import { getSubscription, updateSubscriptionSeats, type StripeConfig } from "@ai-company-os/integrations";
+import { env } from "../../config/env";
+import { prisma } from "../../lib/db";
+import { logger } from "../../lib/logger";
+import { roleCan } from "../../lib/rbac";
+import { AppError } from "../../middleware/error";
+import { rateLimit } from "../../middleware/rateLimit";
+import { requirePermission } from "../../middleware/require-permission";
+import { iapLedgerStreamId } from "../billing/entitlement-mapping";
+import { verifyAppleReceipt } from "../billing/iap/apple";
+import { observeAppleSeats, syncAppleSeats } from "./apple-seats";
+import { teamSeatsEnabled } from "./settings";
+import { changeSeats, readSeats, type ChangeResult, type SeatState } from "./store";
+import { recordStripeSeats, stripeSeatItem } from "./stripe-seats";
+
+export const seatsRouter = Router();
+
+seatsRouter.use((_req, _res, next) => next(teamSeatsEnabled() ? undefined : new AppError(404, "Not found")));
+
+const manage = [
+  requirePermission("billing:seats"),
+  rateLimit({ windowMs: 60_000, maxRequests: 20, keyPrefix: "rl:team-seats" }),
+] as const;
+
+function view(state: SeatState, userId: string) {
+  const { match } = state;
+  return {
+    state: match.state,
+    revision: state.revision,
+    /** Bought seats that can be used; null = not known yet, then everybody keeps working. */
+    capacity: state.capacity,
+    hasSeat: match.active.includes(userId),
+    canAssign: match.canAssign,
+    endsAt: match.term?.endsAt ?? null,
+    renews: match.term?.renews ?? null,
+    monthlyUsdEstimate: match.monthlyUsdEstimate,
+  };
+}
+
+function managerView(state: SeatState, userId: string) {
+  const stripe = state.streams.filter(s => s.source === "stripe");
+  return {
+    ...view(state, userId),
+    /** The number POST /quantity changes; null = not bought through one Stripe subscription. */
+    stripeQuantity: stripe.length === 1 ? stripe[0]!.quantity : null,
+    members: state.members.map(m => ({
+      ...m,
+      seat: state.match.active.includes(m.id) ? "active" : state.match.suspended.includes(m.id) ? "suspended" : "none",
+      purchaser: state.purchasers.includes(m.id),
+    })),
+  };
+}
+
+seatsRouter.get("/", async (req, res, next) => {
+  try {
+    const { tenantId, userId, role } = req.auth!;
+    const state = await readSeats(tenantId);
+    res.json(roleCan(role as never, "billing:seats") ? managerView(state, userId) : view(state, userId));
+  } catch (err) { next(err); }
+});
+
+const REFUSED: Record<Exclude<ChangeResult, "applied" | "unchanged">, [number, string, string]> = {
+  forbidden: [403, "Only a workspace admin can change seats.", "SEATS_FORBIDDEN"],
+  stale: [409, "Seats changed in the meantime. Load them again.", "SEATS_STALE"],
+  "not-member": [422, "This person is not an open member of the workspace.", "SEATS_NOT_A_MEMBER"],
+  full: [409, "All bought seats are in use.", "SEATS_FULL"],
+  purchaser: [409, "The first seat belongs to the person who bought the subscription.", "SEATS_PURCHASER"],
+  term: [409, "Seats can only be added while the Team subscription is active.", "SEATS_NO_TERM"],
+  "capacity-unknown": [409, "The number of bought seats is not known yet. Refresh it first.", "SEATS_UNKNOWN"],
+};
+
+const changeSchema = z.object({
+  revision: z.number().int().min(0),
+  changes: z.array(z.object({ action: z.enum(["assign", "revoke"]), userId: z.string().min(1).max(200) }).strict()).min(1).max(200),
+}).strict();
+
+seatsRouter.post("/", ...manage, async (req, res, next) => {
+  try {
+    const { tenantId, userId } = req.auth!;
+    const { revision, changes } = changeSchema.parse(req.body);
+    const { result, state } = await changeSeats({ tenantId, userId }, revision, changes);
+    if (result !== "applied" && result !== "unchanged") {
+      const [status, message, code] = REFUSED[result];
+      throw new AppError(status, message, undefined, code);
+    }
+    const store = await syncAppleSeats(tenantId);
+    res.json({ result, store, ...managerView(state, userId) });
+  } catch (err) { next(err); }
+});
+
+function stripeConfig(): StripeConfig {
+  if (!env.STRIPE_SECRET_KEY || !env.STRIPE_WEBHOOK_SECRET) throw new AppError(503, "Stripe not configured");
+  return { secretKey: env.STRIPE_SECRET_KEY, webhookSecret: env.STRIPE_WEBHOOK_SECRET };
+}
+
+const quantitySchema = z.object({
+  quantity: z.number().int().min(1).refine(Number.isSafeInteger),
+  expectedQuantity: z.number().int().min(0),
+}).strict();
+
+seatsRouter.post("/quantity", ...manage, async (req, res, next) => {
+  try {
+    const { tenantId, userId } = req.auth!;
+    const { quantity, expectedQuantity } = quantitySchema.parse(req.body);
+    const config = stripeConfig();
+    const state = await readSeats(tenantId);
+    const streams = state.streams.filter(s => s.source === "stripe");
+    if (streams.length !== 1) throw new AppError(409, "This Team plan was not bought on the web. Change the seats in the store.", undefined, "SEATS_NOT_STRIPE");
+    const { streamId } = streams[0]!;
+    const subscription = await getSubscription(config, streamId);
+    const item = subscription && stripeSeatItem(subscription);
+    if (!item) throw new AppError(502, "The subscription could not be read.", undefined, "SEATS_UNAVAILABLE");
+    if (item.quantity !== expectedQuantity) {
+      throw new AppError(409, "The number of bought seats changed in the meantime. Load it again.", { quantity: item.quantity }, "SEATS_STALE");
+    }
+    // Fewer seats than people sitting on them would switch somebody off silently: free the seats first.
+    const after = (state.capacity ?? item.quantity) - item.quantity + quantity;
+    if (quantity < item.quantity && after < state.assigned.length) {
+      throw new AppError(409, "More members have a seat than would be left. Take seats away first.", { assigned: state.assigned.length }, "SEATS_IN_USE");
+    }
+    const changed = quantity !== item.quantity;
+    if (changed) {
+      const log = (action: string) => prisma.activityLog.create({ data: {
+        tenantId, actor: userId, action, resource: "tenant", resourceId: tenantId, details: { from: item.quantity, to: quantity },
+      } });
+      await log("billing.seat_quantity_requested");
+      await updateSubscriptionSeats(config, streamId, item.id, quantity);
+      await log("billing.seat_quantity_changed");
+    }
+    // Nothing is counted here: the signed Stripe event brings the new number.
+    res.status(changed ? 202 : 200).json({ changed, quantity });
+  } catch (err) { next(err); }
+});
+
+seatsRouter.post("/refresh", ...manage, async (req, res, next) => {
+  try {
+    const { tenantId, userId } = req.auth!;
+    const { streams } = await readSeats(tenantId);
+    const apple = streams.some(s => s.source === "apple") ? await prisma.mobileSubscription.findMany({
+      where: { tenantId, provider: "apple" }, select: { originalTransactionId: true, productId: true },
+    }) : [];
+    let failed = 0;
+    for (const { source, streamId } of streams) {
+      try {
+        if (source === "stripe") {
+          // One second back: an event of the same second is newer than this read.
+          const at = new Date((Math.floor(Date.now() / 1000) - 1) * 1000);
+          const subscription = await getSubscription(stripeConfig(), streamId);
+          if (!subscription) throw new Error("subscription not readable");
+          await recordStripeSeats(tenantId, subscription, at, `refresh:${randomUUID()}`);
+        } else if (source === "apple") {
+          const row = apple.find(a => iapLedgerStreamId("apple", a.originalTransactionId) === streamId);
+          if (!row) throw new Error("subscription row missing");
+          const verified = await verifyAppleReceipt(row.originalTransactionId, row.productId, { timeoutMs: 10_000 });
+          await observeAppleSeats({ tenantId, verified, eventId: `refresh:${randomUUID()}` });
+        }
+      } catch (err) {
+        failed += 1;
+        logger.warn({ err, source, code: "SEATS_REFRESH" }, "Bought seats could not be read");
+      }
+    }
+    const store = await syncAppleSeats(tenantId);
+    res.json({ store, unread: failed, ...managerView(await readSeats(tenantId), userId) });
+  } catch (err) { next(err); }
+});

@@ -36,6 +36,7 @@ import { foreignStart } from "./foreign-data";
 import { planLimitHint } from "../../lib/subscription-copy";
 import { requirePermission } from "../../middleware/require-permission";
 import { PROJECT_BUDGET_ACTION, PROJECT_BUDGET_KEY, assertExpectedBudget, expectedBudget, parseBudget } from "../spend-cap/scope-limits";
+import { assertSeat } from "../team-seats/gate";
 import { checkRunCostConsent, providerBoundRisks, quoteRunCost, runCostConsentEnabled, RunCostQuoteError, type RunCostQuote } from "../spend-cap/run-cost-quote";
 
 // Expensive endpoints — per-tenant throttle to prevent Claude API cost abuse.
@@ -480,6 +481,9 @@ const startPipeline = (reviewOnly: boolean): import("express").RequestHandler =>
     if (pipeline.company.status === "PAUSED" || pipeline.company.status === "ARCHIVED") {
       throw new AppError(409, "New runs are unavailable while the company is paused or archived.");
     }
+
+    // EK4-04 (TEAM_SEATS): a member without a seat starts nothing. Before the quota claim.
+    await assertSeat(req.auth!.tenantId, req.auth!.userId);
 
     // ── Empty-steps guard (E5/T2 — findings E5-IMP-05) ──────────────────
     // A pipeline with no materialized steps (e.g. a freshly-imported one that

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("../../lib/db", () => ({ tenantTx: vi.fn() }));
 import { runWithTenant, runWithoutTenant } from "../../lib/tenant-context";
-import { matchSeatEntitlement, readSeatEntitlement, type LedgerRow } from "./entitlement-match";
+import { matchSeatEntitlement, readSeatEntitlement, type LedgerRow, grantingTeamStreams } from "./entitlement-match";
 
 const now = new Date("2027-01-15T00:00:00Z");
 const day = 86_400_000;
@@ -19,10 +19,23 @@ const buy = (over: Partial<LedgerRow> = {}) =>
   row({ type: "purchase", planTier: "TEAM", expiresAt: at(15), ...over });
 const match = (rows: LedgerRow[], over: Partial<Parameters<typeof matchSeatEntitlement>[0]> = {}) =>
   matchSeatEntitlement({
-    tenantId: "t", rows, persistedPlan: "MANUAL_REVIEW", capacity: 2, assigned: ["a", "b", "c"], now, ...over,
+    tenantId: "t", rows, persistedPlan: "MANUAL_REVIEW", capacity: 2, assigned: ["a", "b", "c"], now, seatPriceUsd: 39, ...over,
   });
 
 describe("Team seat, term and past entitlement match", () => {
+  it("shows no price without a configured one", () => {
+    expect(match([buy()], { seatPriceUsd: null }).monthlyUsdEstimate).toBeNull();
+    expect(match([buy()], { seatPriceUsd: undefined }).monthlyUsdEstimate).toBeNull();
+  });
+  it("suspends nobody and adds nobody while the bought number is unknown", () => {
+    expect(match([buy()], { capacity: null })).toMatchObject({ state: "team-active", active: ["a", "b", "c"], suspended: [], canAssign: false });
+    expect(match([], { capacity: null })).toMatchObject({ state: "not-team", active: [], suspended: ["a", "b", "c"] });
+  });
+  it("names only the subscriptions that grant Team now", () => {
+    expect(grantingTeamStreams("t", [buy()], now)).toEqual([{ source: "stripe", streamId: "sub_1" }]);
+    expect(grantingTeamStreams("t", [buy()], at(400))).toEqual([]);
+  });
+
   it("keeps seats up to capacity in assignment order under a renewing Team term", () => {
     const m = match([buy()]);
     expect(m).toMatchObject({

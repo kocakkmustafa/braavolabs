@@ -104,6 +104,20 @@ export async function getSubscription(
   }
 }
 
+/**
+ * Set how many seats a Team subscription item has. The difference for the running period is prorated by Stripe's own
+ * default; the caller has shown the new number to the person who pays. The signed webhook reports the result.
+ */
+export async function updateSubscriptionSeats(
+  config: StripeConfig,
+  subscriptionId: string,
+  itemId: string,
+  quantity: number,
+): Promise<void> {
+  if (!Number.isSafeInteger(quantity) || quantity < 1) throw new Error("Invalid seat quantity");
+  await getStripe(config).subscriptions.update(subscriptionId, { items: [{ id: itemId, quantity }] });
+}
+
 export async function cancelSubscription(
   config: StripeConfig,
   subscriptionId: string,

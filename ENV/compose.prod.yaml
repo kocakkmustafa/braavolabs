@@ -251,6 +251,9 @@ services:
       RUN_TOOL_LOOP: ${RUN_TOOL_LOOP:-false}
       SCHEDULE_FAILURE_POLICY: ${SCHEDULE_FAILURE_POLICY:-false}
       TEAM_APPROVAL_DEFAULTS: ${TEAM_APPROVAL_DEFAULTS:-false}
+      # EK4-04 Team seats, api only. The seat price is passed through empty: unset shows no price.
+      TEAM_SEATS: ${TEAM_SEATS:-false}
+      TEAM_SEAT_MONTHLY_USD: ${TEAM_SEAT_MONTHLY_USD:-}
       WORK_SESSIONS: ${WORK_SESSIONS:-false}
       # Connectors, external runs and deploy signals
       CONNECTOR_SPEND_TABLE: ${CONNECTOR_SPEND_TABLE:-false}
