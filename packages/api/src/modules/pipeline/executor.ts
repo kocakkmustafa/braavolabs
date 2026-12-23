@@ -1,6 +1,8 @@
 import { fenceForeignData, isMemberInput } from "./foreign-data";
 import { tenantKeyProviderAuthority } from "../../lib/provider-authority";
 import { createResumeGuard, ResumeClaimError } from "../agent/resume-claim";
+import { stopGateEnabled } from "../governance/scope-stop";
+import { createScopeStopGuard } from "./scope-stop-guard";
 import { Prisma } from "@prisma/client";
 import { prisma, tenantTx } from "../../lib/db";
 import { logger } from "../../lib/logger";
@@ -680,9 +682,20 @@ export async function executeStep(
   // BRA-316: the original delivery may still be alive after losing its queue lock.
   // Only approval resumes reuse a running row. Check the original CAS key before
   // new work. This cannot revoke a request already sent or lock across network I/O.
-  const assertResumeClaim = resumed ? createResumeGuard(async () =>
+  const claimGuard = resumed ? createResumeGuard(async () =>
     !!(await prisma.runStep.findFirst({ where: { ...owned, runId, agentId: agent.id }, select: { id: true } })),
   ) : undefined;
+  // ONY-05 (GOVERNANCE_SCOPE_STOP, or a closed account): the global Stop and the agent locks at the same places, so work in
+  // flight ends at its next model turn or tool call, a rerun too. Both switches off: exactly the guard above.
+  const scopeStop = stopGateEnabled() ? createScopeStopGuard(runId, run.pipeline.company.tenantId, {
+    details: { stepId: delivery?.rerunOf ?? runStep.id, ...(delivery?.rerunOf ? { source: "step_rerun", attemptId: runStep.id } : {}) },
+    paidUsd: () => liveUsd,
+    rerun: delivery?.rerunOf !== undefined,
+  }) : undefined;
+  const assertResumeClaim = scopeStop ? async () => {
+    await claimGuard?.();
+    await scopeStop.check();
+  } : claimGuard;
   const finishOwned = async (data: Prisma.RunStepUpdateInput): Promise<boolean> => {
     try {
       await prisma.runStep.update({ where: owned, data });
@@ -726,7 +739,7 @@ export async function executeStep(
       const { runStepOnComputer } = await import("../run/executor-worker");
       const outcome = run.ownerUserId
         ? await runStepOnComputer({ tenantId: run.pipeline.company.tenantId, userId: run.ownerUserId, runId,
-          stepId: runStep.id, attempt: claimStartedAt })
+          stepId: runStep.id, attempt: claimStartedAt }, undefined, undefined, assertResumeClaim)
         : { status: "disabled" as const };
       await costTail?.finish();
       if (outcome.status === "lost") return lostClaim();
