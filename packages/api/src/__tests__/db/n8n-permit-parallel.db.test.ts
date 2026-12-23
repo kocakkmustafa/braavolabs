@@ -328,50 +328,111 @@ d("n8n permits with parallel approvals (real Postgres)", () => {
     }
   }, 120_000);
 
-  it("ENT-10: a run whose queueing failed after the approval goes on by itself, once, and nothing is sent again", async () => {
-    const { sweepLostResumes, RESUME_LOST, RESUME_MAX_AGE_MS } = await import("../../modules/run/approval-resume-sweeper");
-    const { runWithoutTenant } = await import("../../lib/tenant-context");
-    const sweep = (now?: number) => runWithoutTenant("cron:approval-resume-sweeper", () => sweepLostResumes({ tenantId: seed.tenantId, now }));
+  describe("ENT-10: the job after an approval is not lost", () => {
+    let sweep: (at?: number) => Promise<{ resumed: number; closed: number; failed: number }>;
+    let max: number;
+    let grace: number;
     const status = async (id: string) => (await db.run.findUniqueOrThrow({ where: { id } })).status;
-    const open = (runId: string) => db.activityLog.count({ where: { tenantId: seed.tenantId, action: RESUME_LOST, resourceId: runId, details: { path: ["open"], equals: true } } });
-    onTestFinished(() => { vi.stubEnv("JOB_STATE_DUAL_WRITE", "true"); });
-    for (const dual of ["true", "false"]) {
+    const mark = async (id: string) => ((await db.activityLog.findFirstOrThrow({
+      where: { tenantId: seed.tenantId, resource: "approval", resourceId: id, action: "approval.approved" } })).details as { resume?: string }).resume;
+    beforeAll(async () => {
+      const mod = await import("../../modules/run/approval-resume-sweeper");
+      const { runWithoutTenant } = await import("../../lib/tenant-context");
+      [max, grace] = [mod.RESUME_MAX_AGE_MS, mod.RESUME_GRACE_MS];
+      sweep = (at = 0) => runWithoutTenant("cron:approval-resume-sweeper", () => mod.sweepLostResumes({ tenantId: seed.tenantId, now: Date.now() + at }));
+    });
+    /** One approved control; `queue` is how the queue answers the job. */
+    async function decided(queue: () => Promise<unknown>) {
+      const run = await startRun();
+      if (process.env.JOB_STATE_DUAL_WRITE !== "true") await setRun(run.runId, "RUNNING", null);
+      const id = await request(run, "wf-q");
+      m.enqueue.mockReset().mockImplementationOnce(queue).mockResolvedValue(undefined);
+      expect(await decideOn(id)).toBeUndefined();
+      expect(m.enqueue.mock.calls).toEqual([[run.runId, { jobId: `approval-${id}` }]]);
+      return { runId: run.runId, id };
+    }
+    const down = () => Promise.reject(new Error("queue down"));
+    const none = { resumed: 0, closed: 0, failed: 0 };
+
+    it.each(["true", "false"])("the queue refuses: back to waiting, then continued once (dual write %s)", async dual => {
       vi.stubEnv("JOB_STATE_DUAL_WRITE", dual);
-      const lost = async () => {
-        const run = await startRun();
-        if (dual === "false") await setRun(run.runId, "RUNNING", null);
-        const id = await request(run, "wf-q");
-        m.enqueue.mockReset().mockRejectedValueOnce(new Error("queue down")).mockResolvedValue(undefined);
-        expect(await decideOn(id)).toBeUndefined();
-        expect(await status(run.runId)).toBe("WAITING_APPROVAL");
-        expect(await open(run.runId)).toBe(1);
-        return run;
-      };
+      onTestFinished(() => { vi.stubEnv("JOB_STATE_DUAL_WRITE", "true"); });
       calls.length = 0;
-      const a = await lost();
+      const ok = await decided(() => Promise.resolve());
+      expect(await mark(ok.id)).toBe("queued");
+      const a = await decided(down);
+      expect(await status(a.runId)).toBe("WAITING_APPROVAL");
+      expect(await mark(a.id)).toBe("open");
       // Still down: back to waiting, tried again later. Two sweeps at once: one job.
-      m.enqueue.mockReset().mockRejectedValueOnce(new Error("queue down")).mockResolvedValue(undefined);
+      m.enqueue.mockReset().mockImplementationOnce(down).mockResolvedValue(undefined);
       expect(await sweep()).toMatchObject({ failed: 1, resumed: 0 });
       expect(await status(a.runId)).toBe("WAITING_APPROVAL");
       const both = await Promise.all([sweep(), sweep()]);
       expect(both.reduce((n, r) => n + r.resumed, 0)).toBe(1);
-      expect(m.enqueue.mock.calls.filter(c => c[0] === a.runId)).toHaveLength(2);
+      expect(m.enqueue.mock.calls).toEqual(Array(2).fill([a.runId, { jobId: `approval-${a.id}` }]));
       expect(await status(a.runId)).toBe("RUNNING");
-      expect(await open(a.runId)).toBe(0);
-      expect(calls).toEqual(["wf-q/deactivate"]);
-      // Stopped, paused or asked again meanwhile, or too old: not started, and not looked at again.
+      expect(await mark(a.id)).toBe("queued");
+      expect(calls).toEqual(["wf-q/deactivate", "wf-q/deactivate"]);
+      // Stopped, paused or asked again meanwhile, or too old: not started.
       for (const change of ["CANCELLED", "PAUSED", "gate", "old"] as const) {
-        const run = await lost();
+        const run = await decided(down);
         if (change === "gate") await db.approval.create({ data: { runId: run.runId, tenantId: seed.tenantId, type: "SPEND", status: "PENDING", description: "gate" } });
         else if (change !== "old") await setRun(run.runId, change, dual === "true" ? change : null);
         m.enqueue.mockClear();
-        expect(await sweep(change === "old" ? Date.now() + RESUME_MAX_AGE_MS + 60_000 : undefined)).toEqual({ resumed: 0, closed: 1, failed: 0 });
+        expect(await sweep(change === "old" ? max + 60_000 : 0)).toEqual(change === "gate" ? { ...none, closed: 1 } : none);
         expect(m.enqueue).not.toHaveBeenCalled();
         expect(await status(run.runId)).toBe(["gate", "old"].includes(change) ? "WAITING_APPROVAL" : change);
-        expect(await open(run.runId)).toBe(0);
+        await setRun(run.runId, "CANCELLED", dual === "true" ? "CANCELLED" : null);
       }
-    }
-  }, 120_000);
+    }, 120_000);
+
+    it("the queue is silent, or the process dies after the decision: the run is continued, never twice", async () => {
+      const { runQueue } = await import("../../lib/queue");
+      calls.length = 0;
+      const a = await decided(() => new Promise(() => {}));
+      expect(await status(a.runId)).toBe("RUNNING"); // the job may still arrive
+      expect(await mark(a.id)).toBe("open");
+      m.enqueue.mockClear();
+      expect(await sweep()).toEqual(none); // the handler may still be at work
+      // The late job arrived after all: only the mark is closed.
+      const job = await runQueue.add("execute-run", { runId: a.runId, tenantId: seed.tenantId }, { jobId: `approval-${a.id}`, delay: 600_000 });
+      onTestFinished(async () => { await job.remove().catch(() => {}); });
+      expect(await sweep(grace)).toEqual({ ...none, closed: 1 });
+      expect(m.enqueue).not.toHaveBeenCalled();
+      // Without one it is queued, under the same id.
+      const b = await decided(() => new Promise(() => {}));
+      m.enqueue.mockClear();
+      expect(await sweep(grace)).toEqual({ ...none, resumed: 1 });
+      expect(m.enqueue.mock.calls).toEqual([[b.runId, { jobId: `approval-${b.id}` }]]);
+      expect(await mark(b.id)).toBe("queued");
+      expect(await sweep(grace)).toEqual(none);
+      expect(calls).toEqual(["wf-q/deactivate", "wf-q/deactivate"]);
+    }, 120_000);
+
+    it("the sweeper dies between taking the run and queueing it: the next one goes on", async () => {
+      const a = await decided(down);
+      m.enqueue.mockReset().mockImplementationOnce(() => new Promise(() => {})).mockResolvedValue(undefined);
+      expect(await sweep()).toEqual({ ...none, failed: 1 }); // the queue is silent now
+      expect(await status(a.runId)).toBe("RUNNING");
+      expect(await mark(a.id)).toBe("open");
+      expect(await sweep(grace)).toEqual({ ...none, resumed: 1 });
+      expect(await status(a.runId)).toBe("RUNNING");
+    }, 120_000);
+  });
+
+  it("ENT-10: the spend waits for whoever holds the approval, without holding the run", async () => {
+    const a = await approvedAlone();
+    await setRun(a.runId, "RUNNING", "RUNNING");
+    let spending!: Promise<unknown>;
+    await db.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM approvals WHERE id = ${a.id} FOR UPDATE`;
+      spending = a.claim().then(() => "spent", (e: Error) => e.message);
+      await new Promise(r => setTimeout(r, 1_000));
+      await tx.$executeRaw`UPDATE runs SET status = 'CANCELLED', state = 'CANCELLED' WHERE id = ${a.runId}`;
+    }, { timeout: 20_000 });
+    expect(await spending).toBe("Control no longer available");
+    expect((await approval(a.id)).consumedAt).toBeNull();
+  }, 60_000);
 
   // An approved, unconsumed control whose run is put in each state by hand.
   async function approvedAlone() {

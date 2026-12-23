@@ -68,11 +68,13 @@ d("Make pause and resume with the pinned run authority (real Postgres)", () => {
     secret = (await import("../../config/env")).env.JWT_SECRET;
     const { approvalRouter } = await import("../../modules/approval/router");
     const { externalRouter } = await import("../../modules/external/router");
+    const { runRouter } = await import("../../modules/run/router");
     const { errorHandler } = await import("../../middleware/error");
     const app = express();
     app.use(express.json());
     app.use("/approvals", approvalRouter);
     app.use("/external-connections", externalRouter);
+    app.use("/runs", runRouter);
     app.post("/api/v2/scenarios/:id/:verb", (req, res) => {
       calls.push(`make/${req.params.id}/${req.params.verb}`);
       keys.push(req.headers.authorization);
@@ -198,11 +200,85 @@ d("Make pause and resume with the pinned run authority (real Postgres)", () => {
       const run = await startRun();
       const id = await request(run, await connect());
       expect(await decide(id)).toBe(200);
-      expect(await said(run.runId)).toEqual([expect.stringMatching(new RegExp(`^External control PAUSE: outcome unknown\\. .*${text}.*may have run.*not sent a second time\\.$`))]);
+      expect(await said(run.runId)).toEqual([expect.stringMatching(new RegExp(`^External control PAUSE: outcome unknown\\. .*${text}.*may have run.*not sent again by itself, and the same action is refused for the rest of this run\\.$`))]);
       expect((await approval(id)).consumedAt).not.toBeNull();
       expect(await status(run.runId)).toBe("RUNNING");
       expect(calls).toHaveLength(1);
     });
+
+    it("after an unknown outcome a fresh approval does not send the same action again in this run; after a clear one it does", async () => {
+      const connectionId = await connect();
+      const run = await startRun();
+      const once = async (action: string) => {
+        const id = await request(run, connectionId, action);
+        expect(await decide(id)).toBe(200);
+        return { row: await approval(id), text: (await said(run.runId)).at(-1) };
+      };
+      answer = (_req, res) => void res.status(504).json({});
+      expect((await once("RESUME")).text).toMatch(/outcome unknown/);
+      answer = documented;
+      const again = await once("RESUME");
+      expect(again.text).toMatch(/^External control RESUME was not run: Control already requested\. Check external state before retrying\. This approval sent nothing/);
+      expect(again.row.consumedAt).toBeNull();
+      expect(calls).toEqual(["make/42/start"]);
+      // A clear success gives the key back, a clear refusal too.
+      expect((await once("PAUSE")).text).toMatch(/executed/);
+      answer = (_req, res) => void res.status(403).json({});
+      expect((await once("PAUSE")).text).toMatch(/failed/);
+      answer = documented;
+      expect((await once("PAUSE")).text).toMatch(/executed/);
+      expect(calls).toEqual(["make/42/start", "make/42/stop", "make/42/stop", "make/42/stop"]);
+    }, 120_000);
+
+    it("a stop at the same moment prevents the control or says that it had already gone; it never fails", async () => {
+      const connectionId = await connect();
+      let prevented = 0;
+      for (let i = 0; i < 10; i++) {
+        calls.length = 0;
+        const run = await startRun();
+        const id = await request(run, connectionId);
+        const { controlReview } = await card(id);
+        const wait = (ms: number) => new Promise(r => setTimeout(r, ms));
+        const [decided, stopped] = await Promise.all([
+          wait(i % 2 ? 0 : 5 * i).then(() => api(`/approvals/${id}/decide`, { decision: "APPROVED", controlReview })),
+          wait(i % 2 ? 5 * i : 0).then(() => api(`/runs/${run.runId}/stop`, {})),
+        ]);
+        expect(stopped.status).toBe(200);
+        expect([200, 409]).toContain(decided.status);
+        const told = await stopped.json() as { alreadySent?: Array<{ approvalId: string }> };
+        const used = (await approval(id)).consumedAt !== null;
+        expect(await status(run.runId)).toBe("CANCELLED");
+        expect(calls).toHaveLength(used ? 1 : 0);
+        expect(told.alreadySent ?? []).toEqual(used ? [{ approvalId: id, action: "PAUSE", targetId: "42" }] : []);
+        if (!used) prevented++;
+      }
+      expect(prevented).toBeGreaterThan(0);
+      // The other side, not left to chance: the control has gone, then the stop.
+      const run = await startRun();
+      const id = await request(run, connectionId);
+      expect(await decide(id)).toBe(200);
+      expect(await (await api(`/runs/${run.runId}/stop`, {})).json()).toEqual({ success: true, status: "CANCELLED", alreadySent: [{ approvalId: id, action: "PAUSE", targetId: "42" }] });
+      const log = await db.activityLog.findFirstOrThrow({ where: { tenantId: seed.tenantId, action: "run.stop", resourceId: run.runId } });
+      expect(log.details).toEqual({ alreadySent: [{ approvalId: id, action: "PAUSE", targetId: "42" }] });
+    }, 120_000);
+
+    it("lock order: a decision waits for whoever holds the approval, without holding the run", async () => {
+      const run = await startRun();
+      const id = await request(run, await connect());
+      const { controlReview } = await card(id);
+      let deciding!: Promise<Response>;
+      // What /stop does: the approval first, then the run.
+      await db.$transaction(async tx => {
+        await tx.$queryRaw`SELECT id FROM approvals WHERE id = ${id} FOR UPDATE`;
+        deciding = api(`/approvals/${id}/decide`, { decision: "APPROVED", controlReview });
+        await new Promise(r => setTimeout(r, 1_500));
+        await tx.$executeRaw`UPDATE approvals SET status = 'REJECTED' WHERE id = ${id}`;
+        await tx.$executeRaw`UPDATE runs SET status = 'CANCELLED' WHERE id = ${run.runId}`;
+      }, { timeout: 20_000 });
+      expect((await deciding).status).toBe(409);
+      expect(calls).toEqual([]);
+      expect(await status(run.runId)).toBe("CANCELLED");
+    }, 60_000);
 
     it("the platform's refusal is 'failed'", async () => {
       answer = (_req, res) => void res.status(403).json({});

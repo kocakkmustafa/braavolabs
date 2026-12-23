@@ -1,3 +1,5 @@
+import http from "node:http";
+import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // ENT-10 d: what runControlAction reports is what happened at the platform, never what happened to the audit row.
@@ -98,6 +100,34 @@ it.each([
   expect((err as Error).message).toMatch(outcome === "UNKNOWN" ? /^No clear answer .* It may have run; check the platform/ : /^TRIGGER failed: /);
   expect(m.fetch).toHaveBeenCalledTimes(1);
   expect(m.audit.mock.calls[0][0].data.details).toMatchObject({ ok: false, outcome });
+});
+
+it("a refused connection after a followed redirect is unknown: the first request had arrived", async () => {
+  const { safeExternalFetch } = await vi.importActual<typeof import("../../../lib/ssrf")>("../../../lib/ssrf");
+  const { controlFailure } = await vi.importActual<typeof import("../adapters/types")>("../adapters/types");
+  const send = async (redirect: boolean) => {
+    const server = http.createServer((_req, res) => {
+      res.writeHead(307, { Location: "/again", Connection: "close" }).end();
+    });
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/start`;
+    if (redirect) server.once("request", () => server.close());
+    else await new Promise(resolve => server.close(resolve));
+    return safeExternalFetch(url, { method: "POST" }, { allowLoopback: true, freshSocket: true }).then(() => null, (err: unknown) => err);
+  };
+  const [first, later] = [await send(false), await send(true)];
+  expect([first, later]).toEqual([expect.objectContaining({ code: "ECONNREFUSED" }), expect.objectContaining({ code: "ECONNREFUSED" })]);
+  expect(controlFailure(first)).toBe("NOT_REACHED");
+  expect(controlFailure(later)).toBe("UNKNOWN");
+});
+
+it.each([400, 404, 422, 500])("a webhook that answers %i may have done its work: unknown", async status => {
+  const { genericAdapter } = await import("../adapters/generic");
+  const { controlFailure } = await import("../adapters/types");
+  m.fetch.mockResolvedValueOnce(new Response("{}", { status }));
+  const err = await genericAdapter.triggerWorkflow!({ baseUrl: "", apiKey: "" }, "https://hooks.example.com/x").catch((e: unknown) => e);
+  expect(err).toBeInstanceOf(Error);
+  expect(controlFailure(err)).toBe("UNKNOWN");
 });
 
 describe("MAKE_RUN_AUTHORITY", () => {

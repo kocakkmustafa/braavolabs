@@ -237,7 +237,7 @@ d("Make, Zapier and generic controls need a live run (real Postgres)", () => {
     expect(await approve(await request(runId, conn))).toBeUndefined();
     expect(m.fetch).toHaveBeenCalledTimes(1);
     expect(await said(runId)).toEqual([
-      expect.stringMatching(/^External control TRIGGER: outcome unknown\. .*may have run.* It is not sent a second time\.$/),
+      expect.stringMatching(/^External control TRIGGER: outcome unknown\. .*may have run.* It is not sent again by itself, and the same action is refused for the rest of this run\.$/),
       expect.stringMatching(/^External control TRIGGER was not run: Control already requested/)]);
     expect(await db.taskEffect.findMany({ where: { runId } })).toMatchObject([{ completed: false }]);
   });

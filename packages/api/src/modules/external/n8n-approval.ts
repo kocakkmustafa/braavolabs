@@ -208,9 +208,9 @@ export async function controlsJustSent(tx: Prisma.TransactionClient, runId: stri
     where: { runId, type: "EXTERNAL_CONTROL", status: "APPROVED", consumedAt: { not: null }, run: { pipeline: { company: { tenantId } } } },
     select: { id: true, metadata: true, consumedAt: true },
   });
-  if (!rows.length) return [];
+  if (!rows.some(r => r.consumedAt)) return [];
   const since = (await grantClockIn(tx)).getTime() - IN_FLIGHT_MS;
-  return rows.filter(r => r.consumedAt!.getTime() >= since).map(r => {
+  return rows.filter(r => r.consumedAt && r.consumedAt.getTime() >= since).map(r => {
     const { action, targetId } = (r.metadata ?? {}) as Record<string, unknown>;
     return { approvalId: r.id, action: String(action), targetId: String(targetId) };
   });

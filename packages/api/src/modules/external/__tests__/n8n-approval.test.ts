@@ -18,6 +18,8 @@ vi.mock("../../../lib/db", () => {
     externalConnection: { findFirst: m.connection },
     approval: { create: m.create, findUnique: m.lookup, findFirst: m.lookup, findMany: m.list, updateMany: m.claim },
     activityLog: { create: m.audit, findMany: async () => [] }, steeringMessage: { create: m.steer },
+    // One key per control until its outcome is clear (lib/task-effects.ts).
+    taskEffect: { createMany: async () => ({ count: 1 }), deleteMany: async () => ({ count: 1 }) },
     run: { findMany: async () => [], findFirst: m.run, updateMany: async () => ({ count: 1 }) },
   };
   // A refused transaction takes the approval's use back, like the database does.

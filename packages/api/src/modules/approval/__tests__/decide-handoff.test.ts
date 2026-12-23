@@ -202,6 +202,6 @@ describe("approval decide — HANDOFF branch (B4b/B4d)", () => {
     // Generic branch flips run to RUNNING INSIDE the tx.
     expect(txRun).toHaveBeenCalledWith(expect.objectContaining({ data: { status: "RUNNING" } }));
     expect(claimHandoffMock).not.toHaveBeenCalled();
-    expect(enqueueRunMock).toHaveBeenCalledWith("run-1");
+    expect(enqueueRunMock).toHaveBeenCalledWith("run-1", { jobId: "approval-ap-1" });
   });
 });

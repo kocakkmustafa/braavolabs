@@ -35,14 +35,17 @@ const SCAN = 2_000;
 
 export interface ResumeSweepResult { resumed: number; closed: number; failed: number }
 
-/** Moves a waiting run to RUNNING, or returns null when it no longer waits for this resume. */
-async function take(runId: string, tenantId: string): Promise<JobState | null> {
+/**
+ * Moves a waiting run to RUNNING. "gated": it waits for another approval, whose own decision continues it.
+ * null: it no longer waits. The mark then stays open, because another process may be queueing the job just now.
+ */
+async function take(runId: string, tenantId: string): Promise<JobState | "gated" | null> {
   return tenantTx(async (tx) => {
     await lockRun(tx, runId, tenantId);
     const scope = { pipeline: { company: { tenantId } } };
     const run = await tx.run.findFirst({ where: { id: runId, ...scope }, select: { status: true } });
     if (run?.status !== "WAITING_APPROVAL") return null;
-    if (await hasGate(tx, { runId, status: "PENDING", type: { not: "HANDOFF" }, run: scope })) return null;
+    if (await hasGate(tx, { runId, status: "PENDING", type: { not: "HANDOFF" }, run: scope })) return "gated";
     return (await resumeToRunning(tx, runId, tenantId, { rejectIfAlreadyRunning: true })).from;
   });
 }
@@ -89,8 +92,10 @@ export async function sweepLostResumes(opts: { now?: number; tenantId?: string }
           const still = await prisma.run.findFirst({ where: { id: runId, status: "RUNNING", pipeline: { company: { tenantId } } }, select: { id: true } });
           if (!still) return;
         } else {
-          from = await take(runId, tenantId);
-          if (!from) return close("not_waiting");
+          const taken = await take(runId, tenantId);
+          if (taken === "gated") return close("not_waiting");
+          if (!taken) return;
+          from = taken;
         }
         try {
           await enqueueResume(runId, approvalId, tenantId);

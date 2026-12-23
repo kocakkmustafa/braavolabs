@@ -7,6 +7,9 @@ vi.mock("../../../lib/db", () => {
   const tx = {
     $queryRaw: async (sql: TemplateStringsArray) => sql.join("").includes("clock_timestamp") ? [{ now: m.clock.shift() }] : [],
     externalConnection: { findFirst: async () => m.conn },
+    run: { findFirst: async () => ({ id: "run1" }) },
+    // One key per control until its outcome is clear (lib/task-effects.ts).
+    taskEffect: { createMany: async () => ({ count: 1 }), deleteMany: async () => ({ count: 1 }) },
     approval: {
       updateMany: async ({ where, data }: any) => {
         const r = m.row;
