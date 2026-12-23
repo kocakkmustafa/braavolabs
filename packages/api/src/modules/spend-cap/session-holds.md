@@ -70,8 +70,10 @@ another person, company, model or route than the hold is a `conflict`; a hold
 without a company fits a report of any company.
 
 A report without token counts (a cut call) that has a hold counts as the held
-amount: the report stays unknown, and a `usage.report.settle` row by `system`
-states the amount. Without a hold it still waits for an administrator.
+amount in every budget, by a `usage.report.bound` row. For readers of the report
+its cost stays unknown, and an administrator can still state the real cost
+(`usage.report.settle`), which then counts instead. Without a hold such a report
+stops budgeted calls until an administrator does.
 
 ## Who counts it
 

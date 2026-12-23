@@ -257,7 +257,22 @@ describe.skipIf(!hasTestDb)("session holds", () => {
     expect(await report(seed, user, hold, cut)).toEqual({ status: "recorded", costMicros: null });
     expect(await report(seed, user, hold, cut)).toEqual({ status: "duplicate", costMicros: null });
     expect(await usage(seed)).toMatchObject({ tenant: MAX, company: MAX, unknownCostCalls: 0 });
-    expect((await reserve(seed, user, ask(seed))).status).toBe("reserved");
+    const next = ask(seed);
+    expect((await reserve(seed, user, next)).status).toBe("reserved");
+    await cancel(seed, user, next);
+
+    // Readers still see an unknown cost, dated in the report's own month, until an administrator states it; then that counts instead.
+    const { listUnknownReports, readUsageReports, settleUsageReport } = await import("../../lib/usage-report-store");
+    const read = () => inTenant(seed.tenantId, tx => readUsageReports(tx, seed.tenantId, { userId: user, reach: "tenant" }, { companyId: seed.companyId, callId: hold.callId }));
+    expect(await read()).toMatchObject({ reports: [{ costMicros: null, costSource: null }] });
+    expect((await inTenant(seed.tenantId, tx => listUnknownReports(tx, seed.tenantId))).reports).toMatchObject([{ callId: hold.callId, settledCostMicros: null }]);
+    const [stored, log] = await Promise.all([db.usageReport.findFirstOrThrow({ where: { tenantId: seed.tenantId } }),
+      db.activityLog.findFirstOrThrow({ where: { tenantId: seed.tenantId, action: "usage.report.bound" } })]);
+    expect(log.createdAt).toEqual(stored.receivedAt);
+    expect(await inTenant(seed.tenantId, tx => settleUsageReport(tx, seed.tenantId, user, hold.callId,
+      { version: "usage-report-settlement.v1", costMicros: "7", reason: "from the bill" }))).toEqual({ status: "settled", costMicros: "7" });
+    expect(await usage(seed)).toMatchObject({ tenant: 7n, company: 7n, unknownCostCalls: 0 });
+    expect(await read()).toMatchObject({ reports: [{ costMicros: "7", costSource: "settled" }] });
   });
 
   it("stops every further reservation while a call without one has no known cost", async () => {

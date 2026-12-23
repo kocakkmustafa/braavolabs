@@ -78,7 +78,7 @@ export type Reporter = Readonly<{ userId: string; reach: "tenant" | "own" }>;
  * bare one could name a company and show up there.
  */
 export const REPORT_RESOURCE = "usage-report";
-export const REPORT_ACTION = { record: "usage.report.record", settle: "usage.report.settle" } as const;
+export const REPORT_ACTION = { record: "usage.report.record", settle: "usage.report.settle", bound: "usage.report.bound" } as const;
 const resourceIdOf = (callId: string) => `${REPORT_RESOURCE}:${callId}`;
 const callIdOf = (resourceId: string | null) =>
   resourceId?.startsWith(`${REPORT_RESOURCE}:`) ? resourceId.slice(REPORT_RESOURCE.length + 1) : null;
@@ -174,9 +174,9 @@ async function tooManyOpenUnknown(tx: Tx, tenantId: string, userId: string, at: 
       select: { id: true, resourceId: true }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: OPEN_READ,
       ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
     });
-    const settled = rows.length === 0 ? 0 : await tx.activityLog.count({
-      where: { ...settlementsOf(tenantId), resourceId: { in: rows.map(r => r.resourceId!) } } });
-    open += rows.length - settled;
+    const settled = rows.length === 0 ? [] : await tx.activityLog.findMany({ select: { resourceId: true },
+      where: { ...countedOf(tenantId), resourceId: { in: rows.map(r => r.resourceId!) } } });
+    open += rows.length - new Set(settled.map(s => s.resourceId)).size;
     if (open >= MEMBER_OPEN_UNKNOWN) return true;
     if (rows.length < OPEN_READ) return false;
     cursor = rows[rows.length - 1].id;
@@ -240,12 +240,17 @@ export async function recordUsageReport(tx: Tx, tenantId: string, reporter: Repo
   if (inserted.count === 1) {
     if (held) {
       await replaceHoldByReport(tx, held, at);
-      // KOD-10: a cut call has no counts, but its reservation bounds it. The report stays unknown and counts as that amount,
-      // so one interrupted call does not stop the tenant's paid calls until an administrator states its cost.
+      // KOD-10: a cut call has no counts, but its reservation bounds it. The report stays unknown to every reader and counts
+      // as that amount in the budgets, so one interrupted call does not stop the tenant's paid calls. An administrator's
+      // statement takes its place.
       const bound = held.state === "open" ? held.maximum : held.state === "settled" ? held.actual : null;
       if (unknownCost && bound !== null && bound <= MAX_SETTLED_MICROS) {
-        await tx.activityLog.create({ data: { ...settlementsOf(tenantId), actor: "system", resourceId: resourceIdOf(report.callId), createdAt: at,
-          details: { binding, costMicros: bound.toString(), reason: "reservation of the call", companyId: report.scope.companyId, runId: report.scope.runId ?? null } } });
+        // Dated like the report itself: at a month's edge both belong to the same month.
+        const { receivedAt } = await tx.usageReport.findUniqueOrThrow({
+          where: { tenantId_callId: { tenantId, callId: report.callId } }, select: { receivedAt: true } });
+        await tx.activityLog.create({ data: { tenantId, actor: "system", action: REPORT_ACTION.bound, resource: REPORT_RESOURCE,
+          resourceId: resourceIdOf(report.callId), createdAt: receivedAt,
+          details: { binding, costMicros: bound.toString(), companyId: report.scope.companyId, runId: report.scope.runId ?? null } } });
       }
     }
     // Who reported what (metadata only), in the same transaction as the row.
@@ -283,6 +288,8 @@ function readSettlement(row: { resourceId: string | null; details: unknown }): S
 }
 
 const settlementsOf = (tenantId: string) => ({ tenantId, action: REPORT_ACTION.settle, resource: REPORT_RESOURCE });
+/** What gives an unknown-cost report an amount in the budgets: a person's statement, or the reservation of the call. */
+const countedOf = (tenantId: string) => ({ tenantId, action: { in: [REPORT_ACTION.settle, REPORT_ACTION.bound] }, resource: REPORT_RESOURCE });
 
 /**
  * An administrator states the real cost of ONE tenant-key report whose cost is
@@ -413,17 +420,22 @@ export async function readUsageReports(tx: Tx, tenantId: string, reader: Reporte
 
 const SETTLEMENT_READ = 1_000;
 
-/** Settled unknown-cost reports that count for this call: received since `start`, or on this run. */
+/** Unknown-cost reports with a statement or a reservation that count for this call: received since `start`, or on this run. */
 async function settledReports(tx: Tx, tenantId: string, ids: { companyId: string; runId: string }, start: Date) {
   const found: { cost: bigint; inPeriod: boolean; onRun: boolean; companyId: string; projectId: string | null; agentId: string | null }[] = [];
   for (let cursor: string | undefined; ;) {
     // A settlement is written after its report, with the same database clock, so one of this period's reports is itself in the period.
     const logs = await tx.activityLog.findMany({
-      where: { ...settlementsOf(tenantId), OR: [{ createdAt: { gte: start } }, { details: { path: ["runId"], equals: ids.runId } }] },
-      select: { id: true, resourceId: true, details: true }, orderBy: { id: "asc" }, take: SETTLEMENT_READ,
+      where: { ...countedOf(tenantId), OR: [{ createdAt: { gte: start } }, { details: { path: ["runId"], equals: ids.runId } }] },
+      select: { id: true, action: true, resourceId: true, details: true }, orderBy: { id: "asc" }, take: SETTLEMENT_READ,
       ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
     });
-    const byCall = new Map(logs.map(l => { const v = readSettlement(l); return [v.callId, v] as const; }));
+    // A statement replaces the reservation, on whichever page it stands: it is found by itself, so the bound row is dropped.
+    const bounds = logs.filter(l => l.action === REPORT_ACTION.bound).map(l => l.resourceId!);
+    const stated = new Set(bounds.length === 0 ? [] : (await tx.activityLog.findMany({
+      where: { ...settlementsOf(tenantId), resourceId: { in: bounds } }, select: { resourceId: true } })).map(l => l.resourceId));
+    const byCall = new Map(logs.filter(l => l.action === REPORT_ACTION.settle || !stated.has(l.resourceId))
+      .map(l => { const v = readSettlement(l); return [v.callId, v] as const; }));
     const rows = byCall.size === 0 ? [] : await tx.usageReport.findMany({
       where: { tenantId, route: "tenant-key", costMicros: null, callId: { in: [...byCall.keys()] } },
       select: { callId: true, binding: true, companyId: true, projectId: true, agentId: true, runId: true, receivedAt: true },
