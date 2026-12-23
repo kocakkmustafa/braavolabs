@@ -4,69 +4,90 @@ A pipeline step can name reviewers in its `orderedApprovers` config. They sign o
 enrolled phone key, and only then does the step run, once.
 
 Flag: `ORDERED_REVIEW_GATE`, OFF by default; only the literal `true` turns it on. While it is OFF a step with
-`orderedApprovers` is refused, in sequential and in hierarchical pipelines, and the routes answer 404. Set the same value on the API and the pipeline worker.
-It needs `JOB_STATE_DUAL_WRITE=true`; without that, ordered steps are refused.
+`orderedApprovers` is refused, in sequential and in hierarchical pipelines, and the routes answer 404. Set the same value on
+the API, the pipeline worker and the web server (its pages answer 404 without it). The phone app has its own build switch,
+`EXPO_PUBLIC_ORDERED_REVIEWS=1`. The API needs `JOB_STATE_DUAL_WRITE=true`; without that, ordered steps are refused.
 
 ## Flow
 
-1. The sequential run reaches the step. The step gate (`requireStepApproval`) parks the run as `WAITING_APPROVAL` /
-   `NEEDS_APPROVAL`, writes `resume_cursor`, creates the `ordered_step_reviews` row and notifies the first reviewer.
-2. The reviewer whose turn it is calls `GET /api/v1/pipelines/ordered-reviews/:runId?deviceId=&keyId=`. It returns the
-   step, the definition of the agent that will run it and the exact fields to sign for each decision.
+1. The run reaches the step. The step gate (`requireStepApproval`) parks the run as `WAITING_APPROVAL` / `NEEDS_APPROVAL`,
+   writes `resume_cursor`, creates the `ordered_step_reviews` row and notifies the first reviewer.
+2. The reviewer whose turn it is calls `GET /api/v1/pipelines/ordered-reviews/:runId?deviceId=&keyId=`. It returns the card
+   (everything the signature covers, see below) and the exact fields to sign for each decision.
 3. That reviewer calls `POST /api/v1/pipelines/ordered-reviews/:runId/decide` with
    `{ stepIndex, position, challenge, decision, envelope }`. The signature is checked against their live key.
 4. A rejection cancels the run. The last approval resumes and re-enqueues it, unless another approval is still open.
-5. The re-enqueued run rechecks the plan, requester, members, roles, deadline and the copies of the step and the agent
-   it is about to execute, appends `consumedAt` to the review and runs the step.
+5. The re-enqueued run rechecks the plan, requester, members, roles, deadline and everything the step is about to work with,
+   appends `consumedAt` to the review and runs the step.
+
+To read without a key: `GET /ordered-reviews` (open reviews the caller is named in or answers for) and
+`GET /ordered-reviews/:runId/view` (the card, who has signed, whether it is outdated). Only the named reviewers and the
+requester get an answer; everybody else gets 404. The web pages `/ordered-reviews` and `/ordered-reviews/:runId` use these
+two and cannot decide anything. The phone screens use all four.
 
 Reviews are signed against the run deadline. A run without one gets 24 hours when the review is issued; that deadline is
 removed when the review is spent. Activity actions: `orderedReview.selected`, `.APPROVED`, `.REJECTED`, `.consumed`,
-`.expired`, `.steeringSetAside`.
+`.expired`, `.attemptCut`, `.steeringSetAside`, `.resultSetAside`.
 
 ## What the signatures cover
 
-`actionHash` is the SHA-256 of the whole plan and of the agent that will run the step: its id, name, role, prompt, tool list,
-model, token limit, autonomy and model mode. It is computed on the server; the signed envelope only carries it, so the
-phone contract did not change. A change to any of these voids the signatures: the review can no longer be read, signed or
-spent, and the run needs a new start. An agent edited after its signed step has ended does not affect the run.
+`actionHash` is a SHA-256 (`ordered-review.v3`) of:
 
-A step with named reviewers never runs on a handoff's provider, model or transcript: a handoff claimed for it makes the
-review unusable, and one claimed later is ignored by the step.
+- the whole plan, and the agent that will run the step: its id, name, role, prompt, tool list, model, token limit, autonomy
+  and model mode;
+- what the step receives: its input (the run's input or the outputs of the steps right before it), the shared memory values
+  it reads, and the company name;
+- the models that may answer: the company's model settings and its providers in failover order, with their addresses;
+- its connector tools: name, description, parameters and server of each;
+- the number of the attempt.
 
-Not covered:
+It is computed on the server; the signed envelope only carries it. A change to any of these voids the signatures: the review
+can no longer be signed or spent, and the run needs a new start. While the step works, the agent loop refuses a model outside
+the signed list and a connector tool that is no longer the signed one is not called.
 
-- the input the run was started with, and the output of earlier steps: the reviewer does not see them. No route edits the
-  input, and a change of an earlier step after the review was issued is refused;
-- what a tool named in the list does (a connector can change its own tool);
-- company-wide model settings: they apply when the agent has no model or one that does not fit the provider in use, and
-  provider failover can switch the model during the step.
+The card shows the same values with the redaction of the run view. A text longer than 20,000 characters is cut and marked
+`cut`, a hidden value is marked `redacted`; `sha256` is always the digest of the whole value.
+
+Not covered: what a tool does on the other side, and what a model answers.
+
+## Who answers for a run
+
+A person who started the run is its requester. A scheduled or webhook run has none, so the last person who created or changed
+its pipeline before the run was made is the requester. A run for which nobody is on record is refused. The requester can
+never be one of the reviewers.
+
+## Parallel steps
+
+In a group of steps with the same `order` the steps without reviewers run first, side by side. The reviewed ones follow one at
+a time, each with the input and the shared memory the group started with. Once one has failed nobody is asked to sign.
+
+## Pause, crash and a second attempt
+
+- A signed step that parks itself (a tool approval, a pause) goes on from its own checkpoint with the same signatures, if
+  nothing they cover has changed. If something has, or the checkpoint cannot be read, the step fails.
+- A step that failed or whose worker died is never started again with spent signatures. The next resume issues a new review of
+  the same step (`attempt` 2, 3, ...). Its card lists the tool calls of the earlier attempts, and grants left by them are
+  used up. A worker counts as alive for 30 minutes after the step's last start.
+- While another worker holds the step, a second job (`/pause` then `/resume` with more slots) stands down and writes nothing.
 
 ## Limits
 
-- Sequential pipelines only, with a unique `order` per step (so no parallel groups). A manager cannot stop at a named
-  step, so a hierarchical pipeline with such a step is refused before anything runs, with the flag ON or OFF; with the flag
-  ON also a run that already holds a review and was switched to a manager. The run needs a person who started
-  it: scheduled and webhook runs are refused.
-- A review is good for one execution. If the step stops after the review was spent (crash, pause, handoff, a tool
-  approval inside the step), re-entry is refused and a new run is needed.
-- A review that lapses while the run waits at it, signed or not, is closed by the hourly approval expiry cron: the run becomes
-  CANCELLED and the step never starts. If another approval also holds a signed run, that approval's own expiry ends it. A lapsed review of a paused run is refused when that run is resumed. `/stop` works at any time.
+- A manager cannot stop at a named step, so a hierarchical pipeline with such a step is refused before anything runs, with
+  the flag ON or OFF; with the flag ON also a run that already holds a review and was switched to a manager.
+- A rejected or lapsed review is final. A review that lapses while the run waits or is paused is closed by the hourly
+  approval expiry cron: the run becomes CANCELLED and the step never starts. A rejection and a lapse also close every other open
+  approval and handoff of the run. `/stop` works at any time.
 - Once a run holds a review its plan is frozen: after an edit every further step of that run is refused. Changing the
   requester or a reviewer's membership or role also makes an open review unusable. Start a new run.
-- A step that has any earlier attempt in the run (for example one parked on a tool approval before reviewers were added) cannot
-  be reviewed: that attempt was not signed. Start a new run.
 - Rolling back, rerunning or editing an earlier step after the review was issued makes the review unusable.
-- Messages (steer, chat, answers to an agent's question) queued before the signed step starts are set aside (`orderedReview.steeringSetAside`).
-  From then until the step has completed (rolling it back later does not bring the refusal back), steer, chat and answers are refused with 409 `signed_step_running` and nothing is
-  stored. They are refused, not held: the sender learns at once that nobody will read the message, and nothing waits for a
-  step that may never come. A question the signed step itself asks takes no answer while the step is open; if the step waits for it, stop the run and start a new one. Both sides take the run row lock, so no message falls between them. Results the server itself
-  writes for the agent (an approved external control, a denied sandbox escape) still reach it.
+- Messages (steer, chat, answers to an agent's question) queued before the signed step starts are set aside. From then until
+  the step has completed, steer, chat and answers are refused with 409 `signed_step_running` and nothing is stored. They are
+  refused, not held: the sender learns at once that nobody will read the message. Both sides take the run row lock, so no
+  message falls between them. A result the server writes for the agent (an approved external control, a denied sandbox
+  escape) reaches the signed step only if that step asked for it.
+- A handoff cannot be opened while the step waits for signatures or runs (409); one that is open when the step is reached is
+  cancelled before anyone signs. A step with named reviewers never runs on a handoff's provider, model or transcript.
 - With the flag ON `/steps/:id/rerun` keeps the config of every step of such a plan, so an ordinary step can be rerun in a
-  run that holds a review. Rerunning an ordered step of a paused or finished run runs nothing; the answer names the run's status, or says the review is unavailable when the plan or the agent was edited since.
+  run that holds a review. Rerunning an ordered step of a paused or finished run runs nothing.
 - The freeze starts when the review is issued. Before that, whoever may edit the pipeline can still remove the reviewers.
 - Turning the flag OFF also turns the plan freeze off. Stop runs that wait on a review first.
-- An open handoff of the run (`/handoff` without `/continue`) stops the agent before its first model call, so signatures
-  spent then are wasted and a new run is needed. Nothing runs unsigned.
-- `/pause` then `/resume` during the signed step, with more than one worker slot, starts a second job that is refused
-  and marks the run FAILED while the first still finishes the step. The step does not run twice.
-- No phone or web screen uses the two routes yet.
