@@ -85,7 +85,7 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL || !cli)("EK2-08: a co
           catch (error) { if (!status) throw error; }
         }
         turnJournal(root, journals, id).apply({ path: "f", before: null, after: id, diff: "" });
-        const sent = await account?.finish(new AbortController().signal);
+        const sent = await account?.finish(new AbortController().signal, true);
         return { id, root, sent };
       };
       type Run = Awaited<ReturnType<typeof run>>;
