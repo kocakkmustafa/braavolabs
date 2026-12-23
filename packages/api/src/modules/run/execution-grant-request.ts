@@ -133,6 +133,8 @@ Promise<ExecutionGrantRequested | typeof hostTooOld | typeof desktopOnly | typeo
     if (!step && body.target) return null;
     // EK2-04: a command is the server's own words from end to end; the host adds nothing to it.
     const command = remoteStep(work.step.input);
+    // The terminal runs nothing else (a command as text, a list): the phone would be asked without being told what for.
+    if (!command && body.surface === "cli") return null;
     const review = command ? commandReview(command) : step && body.target ? inputReview(step, body.target) : undefined;
     // A proposed action may be bound to one window: nobody is asked for another.
     const proposal = await scoped(actor.tenantId, tx => liveProposal(tx, actor, effect.runId));

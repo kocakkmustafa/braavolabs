@@ -84,8 +84,9 @@ With `EXECUTION_GRANTS` on (MOB-04 b, c, `execution-gate.ts`):
   measured on its own monotonic clock, so its wall-clock skew does not
   matter. `grant.startBy` is the same limit as an ISO 8601 instant of the
   **database** clock, for logs and display only; never compare it with the
-  computer's wall clock. Too late: do nothing and do not settle; the effect
-  stays unknown.
+  computer's wall clock. Too late: do nothing and do not settle; give the
+  step back (duty 4). A computer that finds this out only at the start itself, and
+  is certain that nothing ran, may settle `failed`.
 - A repeated read by the same connection after a lost reply (with a new
   `fetch` signature) gets the same work under the already consumed grant
   (never a second consumption), never later than one lease length (15 s)
@@ -121,7 +122,8 @@ never a failure report and never permission to retry the same effect.
    effect (refused, no approval in time, stopped by its user). In that case it
    sends `end`, reads the effect from `GET /effects?runId=` and abandons it as
    its owner, so the step ends at once instead of blocking its run. Never after
-   the effect may have started.
+   the effect may have started. `end` is sent again until it is answered; before
+   that an empty list proves nothing.
 5. Poll the effect. Execute only the received `step` snapshot, at most once
    per `effectId` (persist the settled ids locally). Do not recompute
    `effectHash`; treat it as an opaque id to sign. With `EXECUTION_GRANTS`
@@ -268,8 +270,8 @@ One ssh or docker command that the owner's own computer runs. Exactly these keys
 |---|---|
 | `remote` | `ssh` or `docker` |
 | `target` | 1 to 300 characters. ssh: the accepted flags (`-T -q -4 -6 -p <port> -l <user>`) and `[user@]host`. docker: the container of an `exec`, the image of a `run`. Exactly as the command names it |
-| `operations` | 1 to 20 texts of 1 to 4000 characters: what is asked for, as the executor's own command check compares it with `command`: one of them is the remote command (ssh) or the whole command (docker), without quotes |
-| `command` | 1 to 4000 characters, the whole command. `ssh <target> <command>`, `docker exec <target> <command>` or `docker run <target> <command>` |
+| `operations` | 1 to 20 texts of 1 to 4000 characters: what is asked for, as the executor's own command check compares it with `command`: one of them is the remote command (ssh) or the whole command (docker), without quotes. None is blank |
+| `command` | 1 to 4000 characters, the whole command. `ssh <target> <command>`, `docker exec <target> <command>` or `docker run <target> <command>`; no quotes up to the target, where the phone looks for it |
 
 The words of a command are bare (`A-Z a-z 0-9 _ @ % + = : , . / -`) or plainly quoted
 (`'...'`, or `"..."` without `$`, a backtick or a backslash). No comment, operator, redirect,
@@ -410,7 +412,7 @@ happened: abandoning accepts that, and the step may be dispatched again.
 | `dispatchEffect(actor, assignmentId)` (server only) | `execution_effects.assignment_id` unique, none while the step has an unsettled effect |
 | `settleEffect(actor, body)` | `settled_at IS NULL` CAS |
 | `abandonEffect(actor, effectId, body)` | `settled_at IS NULL` CAS |
-| `readSettlement`, `readDispatch`, `readAssignedWork`, `verifyFetch` (MOB-04 c) | read only, never signs |
+| `readSettlement`, `readOpenEffects` (EK2-04), `readDispatch`, `readAssignedWork`, `verifyFetch` (MOB-04 c) | read only, never signs |
 | `signDispatch(actor, work, grant)` (execution gate only) | nothing stored; each reply is signed anew under the same consumed grant |
 
 The exact effect hash is

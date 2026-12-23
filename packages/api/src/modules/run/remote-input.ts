@@ -28,14 +28,14 @@ function split(command: string): string[] | null {
 const spaced = (text: string) => text.trim().split(/ +/).join(" ");
 
 /** Where a command runs and what it does there, in the words the executor compares; null: not a reviewable command. */
-function commandParts(command: string): { remote: "ssh" | "docker"; target: string; operation: string } | null {
+function commandParts(command: string): { remote: "ssh" | "docker"; target: string; operation: string; /** How the command's own text must begin: the phone finds the place there. */ named: string } | null {
   const words = split(command);
   if (!words) return null;
   if (words[0] === "docker") {
     // No option before the container or image, always a command after it, and every word one word.
     if ((words[1] !== "exec" && words[1] !== "run") || words.length < 4 || words[2]!.startsWith("-") ||
         words.some(w => w.includes(" ") || w.includes("docker.sock"))) return null;
-    return { remote: "docker", target: words[2]!, operation: words.join(" ") };
+    return { remote: "docker", target: words[2]!, operation: words.join(" "), named: `docker ${words[1]} ${words[2]} ` };
   }
   if (words[0] !== "ssh") return null;
   let i = 1;
@@ -49,7 +49,8 @@ function commandParts(command: string): { remote: "ssh" | "docker"; target: stri
   // ssh joins the words with spaces and the server's shell reads them again without these quotes: `rm "/a b"`
   // would remove `/a` and `b`. Quotes with a meaning may only enclose the whole remote command.
   if (rest.length > 1 && rest.some(w => !bare.test(w))) return null;
-  return { remote: "ssh", target: place.join(" "), operation: spaced(rest.join(" ")) };
+  const target = place.join(" ");
+  return { remote: "ssh", target, operation: spaced(rest.join(" ")), named: `ssh ${target} ` };
 }
 
 export const remoteInputSchema = z.strictObject({
@@ -62,7 +63,8 @@ export const remoteInputSchema = z.strictObject({
 }).refine(i => {
   // The target the phone shows on its own line is the one the command names.
   const parts = commandParts(i.command);
-  return !!parts && parts.remote === i.remote && parts.target === i.target && i.operations.some(o => spaced(o) === parts.operation);
+  return !!parts && parts.remote === i.remote && parts.target === i.target && i.operations.every(o => spaced(o)) &&
+    i.operations.some(o => spaced(o) === parts.operation) && spaced(i.command).startsWith(parts.named);
 });
 export type RemoteInput = z.infer<typeof remoteInputSchema>;
 

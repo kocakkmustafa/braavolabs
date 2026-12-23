@@ -273,7 +273,7 @@ it.each(cases)("%s", async (_name, remote, answer) => {
     expect(started).toEqual([]);
     expect(await consumed()).toEqual([]);
     // The computer gave the step back: it ended at once, nothing blocks its run and a later try may ask again.
-    expect((await worked).status).toBe("unknown");
+    expect(await worked).toMatchObject({ status: "unknown", abandoned: true });
     expect(await db.executionEffect.count({ where: { tenantId } })).toBe(1);
     expect(await db.executionEffect.count({ where: { tenantId, settledAt: null } })).toBe(0);
     expect(lines.join("\n")).not.toContain("release");
