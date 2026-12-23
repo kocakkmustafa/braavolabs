@@ -325,7 +325,9 @@ name: Ops Read-Only Server Probe
 #                   switches            none of the switches that compose or the deploy script reads now and the last live release did
 #                                       not is on: every mention in the host .env file and in the environment of the running api and
 #                                       ui containers is empty, false or, where the API accepts it, 0; any other text is stop, and so
-#                                       is any quoted value in the .env file that does not end on its own line
+#                                       is any quoted value in the .env file that does not end on its own line; the list of administrators
+#                                       (MARKETPLACE_ADMIN_EMAILS) must be empty. Not looked at: what the build puts into the ui image
+#                                       (NEXT_PUBLIC_AUTH_COOKIE_MODE, NEXT_PUBLIC_UX_PILOT)
 #                   postgres_version    PostgreSQL 16 or 18
 # No write, restart or deploy command exists in this file. Secret values are
 # never printed (set +x; the key only lives in a 0600 temp file that is removed).
@@ -1633,12 +1635,13 @@ jobs:
           names="$names TEAM_APPROVAL_DEFAULTS TELEGRAM_CHANNEL TELEMETRY_OPT_IN TENANT_REPOS_ENABLED TRIGGER_ORIGIN_GATE WATCH_DECISIONS WORK_SESSIONS"
           names="$names NEXT_PUBLIC_UX_INTENT NEXT_PUBLIC_UX_JOBS NEXT_PUBLIC_UX_WORKSPACE NEXT_PUBLIC_UX_APPROVALS NEXT_PUBLIC_UX_MODELS"
           names="$names NEXT_PUBLIC_UX_COMPANY NEXT_PUBLIC_UX_AGENTS NEXT_PUBLIC_UX_CODE NEXT_PUBLIC_UX_INBOX"
-          # The web security policy mode, the separate worker of the deploy script, the table of connector spending, and the closing of accounts.
-          names="$names CSP_NONCE_MODE SEPARATE_WORKER CONNECTOR_SPEND_TABLE ACCOUNT_CLOSURE"
+          # The web security policy mode, the separate worker of the deploy script, the table of connector spending, the closing of
+          # accounts, and the list of administrators (filled, it opens the administration to everybody named in it).
+          names="$names CSP_NONCE_MODE SEPARATE_WORKER CONNECTOR_SPEND_TABLE ACCOUNT_CLOSURE MARKETPLACE_ADMIN_EMAILS"
           # Of these, 0 is not "off": the API refuses it at its start, or (SEPARATE_WORKER) the deploy script does.
           no_zero="PAIRING_PASSWORD_SESSIONS PAIRED_APPROVAL_OUTBOX RUN_BUDGET_SOURCE EGRESS_RULES_ENFORCE BUDGET_ALERT_DELIVERY CONNECTOR_SPEND_TABLE ACCOUNT_CLOSURE SEPARATE_WORKER"
           # all_off file|box COUNT NAMES: every line that mentions one of the COUNT names, wherever in the line, must be a plain
-          # "off" assignment of that name; for PAIRING_DATABASE_URL only empty is off. Any other shape (on, indirect, YAML form,
+          # "off" assignment of that name; for PAIRING_DATABASE_URL and MARKETPLACE_ADMIN_EMAILS only empty is off. Any other shape (on, indirect, YAML form,
           # another spelling) is refused, never interpreted; so is an empty input. Whole-line comments of the .env file are skipped,
           # which is safe only because a quoted value that does not end on its own line, or has text behind it, is refused too,
           # whatever its name: the lines after it would be read wrongly here. Nothing of the input is printed.
@@ -1648,6 +1651,7 @@ jobs:
                 n = split(list, item, " "); for (i = 1; i <= n; i++) known[item[i]] = " false 0 "
                 m = split(strict, item, " "); for (i = 1; i <= m; i++) if (item[i] in known) known[item[i]] = " false "
                 if ("PAIRING_DATABASE_URL" in known) known["PAIRING_DATABASE_URL"] = ""
+                if ("MARKETPLACE_ADMIN_EMAILS" in known) known["MARKETPLACE_ADMIN_EMAILS"] = ""
                 bom = sprintf("%c%c%c", 239, 187, 191)
               }
               {
@@ -1687,7 +1691,7 @@ jobs:
               sudo -n timeout -k 5 20 docker inspect -f '{{range .Config.Env}}{{json .}}{{"\n"}}{{end}}' "$box" </dev/null | all_off box "$want" "$list" || return 1
             done
           }
-          look_env 80 "$names" api ui && switches=go-on
+          look_env 81 "$names" api ui && switches=go-on
           # The API does not start with a pairing connection whose role does not exist; with the role, the first half is stop.
           test "$role_absent" = yes && look_env 1 PAIRING_DATABASE_URL api && pairing_role=go-on
           printf '%s\n' "access=$access" "size=$size" "table_rows=$table_rows" "disk_and_dump=$disk_and_dump" "transactions=$transactions" "indexes=$indexes" \

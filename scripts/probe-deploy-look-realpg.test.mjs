@@ -256,8 +256,9 @@ const NOT_A_SWITCH = {
   RUN_WORKER_DRAIN_TIMEOUT_MS: "a number, only read by the separate worker",
   OTEL_WORKER_SERVICE_NAME: "a name in the traces, only read by the separate worker",
   BACKUP_OFFSITE_INTERVAL: "the seconds between two rounds of the off-site copier",
-  MARKETPLACE_ADMIN_EMAILS: "a list of e-mail addresses",
 };
+/** In the list although the default is empty and not false or 0: only empty is off there. */
+const EMPTY_ONLY = ["MARKETPLACE_ADMIN_EMAILS"];
 const NAMES_LIST = [...REMOTE.matchAll(/^names="(?:\$names )?([A-Z0-9_ ]+)"$/gm)].flatMap((m) => m[1].split(" "));
 /** Every name a compose file takes from the .env file, with its default (undefined: none). $${X} belongs to a shell in a container. */
 const passed = (compose) => [...compose.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n").matchAll(/(?<!\$)\$(?:\{([A-Z0-9_]+)(?::?-([^{}$]*)|:?\?)?|([A-Z][A-Z0-9_]*))/g)].map((m) => ({ name: m[1] ?? m[3], off: m[2] }));
@@ -268,7 +269,7 @@ function listFaults(list, compose, deploy) {
   const fresh = [...now.map((p) => p.name), ...read].filter((n) => !LIVE_NAMES.includes(n));
   return {
     missing: [...new Set(fresh)].filter((n) => !list.includes(n) && !Object.hasOwn(NOT_A_SWITCH, n)),
-    extra: list.filter((n) => LIVE_NAMES.includes(n) || Object.hasOwn(NOT_A_SWITCH, n) || !(read.includes(n) || (now.some((p) => p.name === n) && now.filter((p) => p.name === n).every((p) => p.off === "false" || p.off === "0")))),
+    extra: list.filter((n) => LIVE_NAMES.includes(n) || Object.hasOwn(NOT_A_SWITCH, n) || !(read.includes(n) || (now.some((p) => p.name === n) && now.filter((p) => p.name === n).every((p) => EMPTY_ONLY.includes(n) ? p.off === "" : p.off === "false" || p.off === "0")))),
     stale: Object.keys(NOT_A_SWITCH).filter((n) => !fresh.includes(n)),
   };
 }
@@ -276,7 +277,7 @@ const file = (path) => readFileSync(join(ROOT, path), "utf8");
 
 test("text: every on/off switch that compose or the deploy script reads now and the last live release did not is in the list, and nothing else", () => {
   const compose = file("ENV/compose.prod.yaml"), deploy = file("scripts/deploy-platform.sh");
-  assert.deepEqual(listFaults(NAMES_LIST, compose, deploy), { missing: [], extra: [], stale: [] }, "missing: a new switch goes into `names` of the mode deploy-look (and its count), any other new name into NOT_A_SWITCH with a reason. extra: a name in `names` must be new and have the default false or 0; a switch that is off by another word needs its own rule in the look first");
+  assert.deepEqual(listFaults(NAMES_LIST, compose, deploy), { missing: [], extra: [], stale: [] }, "missing: a new switch goes into `names` of the mode deploy-look (and its count), any other new name into NOT_A_SWITCH with a reason. extra: a name in `names` must be new and have the default false or 0; a switch that is off by another word needs its own rule in the look first (see EMPTY_ONLY)");
   assert.equal(new Set(NAMES_LIST).size, NAMES_LIST.length);
   assert.ok(REMOTE.includes(`\nlook_env ${NAMES_LIST.length} "$names" api ui && switches=go-on\n`), `the count in the workflow must be ${NAMES_LIST.length}`);
   // The check itself: it sees a forgotten switch in every form, and a name that is no longer passed.
@@ -285,6 +286,9 @@ test("text: every on/off switch that compose or the deploy script reads now and 
     "${BRAND_NEW:-observe}", "${BRAND_NEW:-legacy}", "${BRAND_NEW:-audit}", "${BRAND_NEW-none}", "${BRAND_NEW:-any other word}", "${BRAND_NEW:-60}", "${BRAND_NEW:-${API_PORT:-observe}}", "${BRAND_NEW:?needed}"]) {
     assert.deepEqual(listFaults(NAMES_LIST, `${compose}\n      OTHER_NAME: ${form}\n`, deploy).missing, ["BRAND_NEW"], form);
   }
+  // A name handed over without ${...} would not be seen above, so these two forms are not used.
+  assert.doesNotMatch(compose, /^\s+env_file:/m);
+  assert.doesNotMatch(compose, /^\s+(- ["']?[A-Z][A-Z0-9_]+["']?|[A-Z][A-Z0-9_]+:)\s*(#.*)?$/m);
   assert.deepEqual(listFaults([...NAMES_LIST, "GONE_SWITCH", "BYPASS_BILLING"], compose, deploy).extra, ["GONE_SWITCH", "BYPASS_BILLING"]);
 });
 
@@ -509,6 +513,20 @@ test("switches: 0 is stop where the API or the deploy script refuses it, empty a
   writeFileSync(join(fx, "env"), env + strict.map((n) => `${n}=false\n${n}=\n${n}="false"\nexport ${n} = ''\n`).join(""));
   writeFileSync(join(fx, "aicos-api"), box(...strict.map((n) => `${n}=false`), `${strict[0]}=`));
   expectLook(log(), { step }, "empty and false");
+});
+
+test("switches: a filled list of administrators is stop, an empty one go-on", T, () => {
+  const step = okVersion();
+  const env = readFileSync(join(fx, "env"), "utf8");
+  for (const line of ["MARKETPLACE_ADMIN_EMAILS=leak@example.test", 'MARKETPLACE_ADMIN_EMAILS="a@example.test, b@example.test"', "MARKETPLACE_ADMIN_EMAILS=false", "MARKETPLACE_ADMIN_EMAILS=0"]) {
+    writeFileSync(join(fx, "env"), `${env}${line}\n`);
+    expectLook(log("switches"), { step }, line);
+  }
+  writeFileSync(join(fx, "env"), `${env}MARKETPLACE_ADMIN_EMAILS=\nMARKETPLACE_ADMIN_EMAILS=""\n`);
+  writeFileSync(join(fx, "aicos-api"), box("MARKETPLACE_ADMIN_EMAILS="));
+  expectLook(log(), { step }, "empty");
+  writeFileSync(join(fx, "aicos-api"), box("MARKETPLACE_ADMIN_EMAILS=leak@example.test"));
+  expectLook(log("switches"), { step }, "in the api container");
 });
 
 test("switches: a quoted .env value that does not end on its own line is stop, whatever its name; one-line values are not", T, () => {
