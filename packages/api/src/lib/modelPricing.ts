@@ -47,6 +47,8 @@ export const MODEL_PRICES: Record<string, ModelPrice> = {
   "claude-haiku": { inputPerM: 1, outputPerM: 5 },
   // ── OpenAI ──
   "gpt-4o-mini": { inputPerM: 0.15, outputPerM: 0.6 },
+  // The only snapshot of the alias, which is what the API names in its answers (model page read 2026-12-23).
+  "gpt-4o-mini-2024-07-18": { inputPerM: 0.15, outputPerM: 0.6 },
   "gpt-4o": { inputPerM: 2.5, outputPerM: 10 },
   "gpt-4-turbo": { inputPerM: 10, outputPerM: 30 },
   o1: { inputPerM: 15, outputPerM: 60 },
