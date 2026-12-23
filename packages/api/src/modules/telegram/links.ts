@@ -53,10 +53,12 @@ export async function issueLinkCode(
 async function takeCode(botId: string, code: string): Promise<{ actor: Scope; giveBack: () => Promise<unknown> } | null> {
   const key = codeKey(botId, code);
   const until = Date.now() + await redis.pttl(key);
-  const stored = await redis.getdel(key);
+  const stored = await redis.get(key);
   if (!stored) return null;
   const actor = scopeSchema.safeParse(JSON.parse(stored));
   if (!actor.success || await redis.get(newestKey(botId, actor.data.userId)) !== hash(code)) return null;
+  // Spent here, by one caller only. What can fail above leaves the code as it is.
+  if (await redis.getdel(key) !== stored) return null;
   return { actor: actor.data, giveBack: async () => {
     const left = until - Date.now();
     if (left > 0) await redis.set(key, stored, "PX", left, "NX");

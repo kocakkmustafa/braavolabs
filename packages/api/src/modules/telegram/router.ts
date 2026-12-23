@@ -132,7 +132,13 @@ export function telegramRouter(channel: TelegramChannel | null = telegramChannel
     const { updateId, ...choice } = decideSchema.parse(req.body);
     const decided = await telegramGate(telegramGateStore({ botId, transaction: pairing }), updateId,
       { actor, choice, shown: req.get(showsHeader) === readableReview });
-    return decided && { status: 200, body: { success: true, approvalId: decided.approvalId, actionHash: decided.actionHash, decision: decided.status } };
+    if (!decided) {
+      // Null is a refusal, which closes the message, or a failure, which leaves it open: that one may be tried again.
+      const open = await tenantTx(tx => tx.telegramUpdate.count({ where: { tenantId: actor.tenantId, botId, updateId, consumedAt: null,
+        operation: String(choice.decision), link: { userId: actor.userId, revokedAt: null } } }));
+      return open ? { status: 503, body: { error: "Try again" } } : null;
+    }
+    return { status: 200, body: { success: true, approvalId: decided.approvalId, actionHash: decided.actionHash, decision: decided.status } };
   });
   return r;
 }

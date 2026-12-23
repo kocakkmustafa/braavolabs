@@ -27,7 +27,7 @@
     "file": "packages/api/src/modules/telegram/gate-store.ts",
     "kind": "queryRaw",
     "count": 3,
-    "reason": "ENT-05 take and current in the caller's tenant transaction. Lock the account's user row FOR SHARE, then the unconsumed event FOR UPDATE and its live link FOR SHARE through commit. Bound tenant, user, bot, update and link only."
+    "reason": "ENT-05 hold, take and current in the caller's tenant transaction. Lock the account's user row FOR SHARE, then the unconsumed event FOR UPDATE and its live link FOR SHARE through commit. Bound tenant, user, bot, update and link only."
   },
   {
     "file": "packages/api/src/modules/telegram/job-store.ts",

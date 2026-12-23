@@ -63,6 +63,7 @@ async function fixture(operation: "STATUS" | "APPROVED" | "REJECTED" = "STATUS",
     },
     async peek() { return used ? null : { approvalId, operation, userId: "u", sessionId: "phone" }; },
     async settle(_tx, _id, outcome) { outcomes.push(outcome); },
+    async hold(_tx, userId) { return userId === "u"; },
     async take() {
       if (used) return null;
       used = true;

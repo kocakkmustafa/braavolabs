@@ -32,9 +32,10 @@ type Tx = Prisma.TransactionClient;
 export type GateOutcome = "status_pending" | "status_none" | "approved" | "rejected" | "refused";
 
 // Production adapter: telegramGateStore (gate-store.ts). Never construct from an
-// update body. peek reads, without a lock, which approval the event names. take
+// update body. peek reads, without a lock, which approval the event names. hold
+// locks the user row before anything else: deleting an account does the same. take
 // atomically consumes one independently authenticated event for the official bot,
-// resolves the unique current account link, and locks both through commit, the user row before them.
+// resolves the unique current account link, and locks both through commit.
 // Relinking requires a fresh binding ID. Missing/ambiguous => null. current
 // re-reads the same link through tx (no cache, no other connection), READ
 // COMMITTED, and locks it (FOR SHARE or stronger) through commit, and finds the
@@ -44,7 +45,8 @@ export type GateOutcome = "status_pending" | "status_none" | "approved" | "rejec
 export interface TelegramAuthority {
   transaction: AuthorityTransaction;
   peek(tx: Tx, updateId: string): Promise<{ approvalId: string; operation: string; userId: string; sessionId: string | null } | null>;
-  take(tx: Tx, updateId: string, userId: string): Promise<{
+  hold(tx: Tx, userId: string): Promise<boolean>;
+  take(tx: Tx, updateId: string): Promise<{
     event: z.infer<typeof eventSchema>;
     owner: z.infer<typeof ownerSchema>;
   } | null>;
@@ -78,10 +80,11 @@ export async function telegramGate(source: TelegramAuthority, updateId: string, 
           (signer && (signer.tenantId !== tenantId || signer.userId !== seen.userId))) return null;
       const sessionId = signer?.sessionId ?? seen.sessionId;
       const actor = sessionId === null ? null : { tenantId, userId: seen.userId, sessionId };
-      // The approval, company and user rows first, then the event and its link:
-      // deleting an account goes the same way.
+      // The user first, then the approval and company, then the event and its link:
+      // deleting an account goes the same way, also when the approval is no longer live.
+      if (!await source.hold(tx, seen.userId)) return null;
       const review = actor && await readPairedReview(tx, actor, seen.approvalId);
-      const record = await source.take(tx, updateId, seen.userId);
+      const record = await source.take(tx, updateId);
       if (!record) return null;
       const e = eventSchema.parse(record.event);
       const link = ownerSchema.parse(record.owner);

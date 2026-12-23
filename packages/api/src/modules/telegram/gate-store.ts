@@ -42,16 +42,18 @@ export function telegramGateStore(options: { botId: string; transaction: Authori
         where: { tenantId, approvalId: seen.approvalId, recipientUserId: seen.link.userId }, select: { phoneSessionId: true } });
       return { approvalId: seen.approvalId, operation: seen.operation, userId: seen.link.userId, sessionId: grant?.phoneSessionId ?? null };
     },
+    async hold(tx, userId) {
+      const tenantId = currentTenantId();
+      return Boolean(tenantId) && (await tx.$queryRaw<unknown[]>`
+        SELECT 1 FROM users WHERE id = ${userId} AND tenant_id = ${tenantId} FOR SHARE`).length === 1;
+    },
     // Locks the unconsumed event FOR UPDATE and its live link FOR SHARE through
     // commit and consumes the event once. A decision that is later rolled back
     // also gives the event back.
-    async take(tx, updateId, userId) {
+    async take(tx, updateId) {
       const tenantId = currentTenantId();
       if (!tenantId) return null;
       await limitLockWaits(tx);
-      // Already held when the approval was found. Without one it is taken here: deleting the account locks the user first.
-      const user = await tx.$queryRaw<unknown[]>`SELECT 1 FROM users WHERE id = ${userId} AND tenant_id = ${tenantId} FOR SHARE`;
-      if (user.length !== 1) return null;
       const rows = await tx.$queryRaw<EventRow[]>`
         SELECT u.update_id, u.chat_type, u.issued_at, u.approval_id, u.operation, l.id AS link_id, l.bot_id,
                l.chat_id, l.sender_id, l.tenant_id, l.user_id, l.phone_session_id, l.verified_at, l.expires_at, l.revoked_at
@@ -59,7 +61,7 @@ export function telegramGateStore(options: { botId: string; transaction: Authori
           JOIN telegram_links l ON l.tenant_id = u.tenant_id AND l.id = u.link_id AND l.bot_id = u.bot_id
          WHERE u.tenant_id = ${tenantId} AND u.bot_id = ${botId} AND u.update_id = ${updateId}
            AND u.operation IN ('STATUS','APPROVED','REJECTED') AND u.approval_id IS NOT NULL
-           AND u.chat_type = 'private' AND u.consumed_at IS NULL AND l.revoked_at IS NULL AND l.user_id = ${userId}
+           AND u.chat_type = 'private' AND u.consumed_at IS NULL AND l.revoked_at IS NULL
          FOR UPDATE OF u FOR SHARE OF l`;
       if (rows.length !== 1) return null;
       const r = rows[0];
