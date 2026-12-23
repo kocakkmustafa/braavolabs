@@ -7,7 +7,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 type Co = { id: string; tenantId: string; config?: unknown };
 type Pl = { id: string; companyId: string; name: string };
-type Rn = { pipelineId: string; costUsd: string | null; createdAt: Date };
+type Rn = { pipelineId: string; costUsd: string | null; createdAt: Date; noStep?: true };
 
 const db = vi.hoisted(() => ({
   companies: [] as Co[], pipelines: [] as Pl[], runs: [] as Rn[],
@@ -42,6 +42,7 @@ vi.mock("../../../lib/db", () => ({
         const w = a.where;
         const rs = db.runs.filter((r) => {
           const c = coOf(r.pipelineId);
+          if (w.costUsd === null && (r.costUsd !== null || (w.steps?.some && r.noStep))) return false;
           return !!c && c.id === w.pipeline.companyId && c.tenantId === w.pipeline.company.tenantId &&
             r.createdAt >= w.createdAt.gte && r.createdAt < w.createdAt.lt;
         });
@@ -52,7 +53,7 @@ vi.mock("../../../lib/db", () => ({
           const sum = costed.length ? costed.reduce((s, r) => s + Number(r.costUsd), 0) : null;
           return {
             pipelineId,
-            _count: { _all: list.length },
+            _count: { _all: list.length, costUsd: costed.length },
             _sum: { costUsd: sum === null ? null : { toFixed: (d: number) => sum.toFixed(d) } },
             _max: { createdAt: new Date(Math.max(...list.map((r) => r.createdAt.getTime()))) },
           };
@@ -60,7 +61,7 @@ vi.mock("../../../lib/db", () => ({
       },
     },
   },
-  tenantTx: vi.fn(),
+  tenantTx: vi.fn(async () => { throw new Error("ledger down"); }),
 }));
 vi.mock("../../../middleware/auth", async () => {
   const actual = await vi.importActual<typeof import("../../../middleware/auth")>("../../../middleware/auth");
@@ -111,7 +112,7 @@ describe("sıralama ve oran", () => {
     expect(res.body.projects.map((p: any) => p.name)).toEqual(["Gama", "Alfa", "Beta", "Delta"]);
     expect(res.body.projects.map((p: any) => p.sharePct)).toEqual([50, 25, 25, null]);
     expect(res.body.truncated).toBeUndefined();
-    expect(db.calls.groupBy).toBe(1);
+    expect(db.calls.groupBy).toBe(2); // the second one counts the runs without a cost
     expect(db.calls.pipelineFind).toBe(1);
   });
 
@@ -155,6 +156,37 @@ describe("null maliyet", () => {
     expect(empty.projects).toEqual([]);
     expect(empty.totalSpentUsd).toBeNull();
     expect(db.calls.pipelineFind).toBe(1); // boş grupta ikinci sorgu yok
+  });
+});
+
+describe("KOD-04: runs without a cost and an unreadable limit", () => {
+  it("counts them per project and in total, also beyond the row limit; a run that never reached a step is not one", async () => {
+    db.pipelines = [{ id: "p1", companyId: "co-1", name: "A" }, { id: "p2", companyId: "co-1", name: "B" }];
+    db.runs = [run("p1", "0.5"), run("p1", null), run("p2", null), { ...run("p2", null), noStep: true }];
+    const body = (await invoke()).res.body;
+    expect(body.unpricedRunCount).toBe(2);
+    expect(body.projects.map((p: any) => [p.pipelineId, p.runCount, p.unpricedRunCount])).toEqual([["p1", 2, 1], ["p2", 2, 1]]);
+    expect(db.calls.groupBy).toBe(2);
+    db.pipelines = Array.from({ length: 201 }, (_, i) => ({ id: `p${i}`, companyId: "co-1", name: `N${i}` }));
+    db.runs = db.pipelines.map((p) => run(p.id, null));
+    const many = (await invoke()).res.body;
+    expect(many.projects).toHaveLength(200);
+    expect(many.unpricedRunCount).toBe(201);
+  });
+
+  it.each([
+    [undefined, true], [null, true], [{}, true], [{ monthlyBudgetUsd: null }, true], [{ monthlyBudgetUsd: 5 }, true],
+    [{ monthlyBudgetUsd: "5" }, false], [{ monthlyBudgetUsd: -1 }, false], [{ monthlyBudgetUsd: 1.234 }, false], ["text", false], [[5], false],
+  ])("stored config %j -> limitReadable %s", async (config, readable) => {
+    const v = await buildProjectBudget("t-1", "co-1", config, NOW);
+    expect(v.budget.limitReadable).toBe(readable);
+    if (!readable) expect(v.budget.limitUsd).toBeNull();
+  });
+
+  it("a ledger that cannot be read is null, the rest of the answer stays", async () => {
+    const body = (await invoke()).res.body;
+    expect(body.ledger).toBeNull();
+    expect(body.projects).toEqual([]);
   });
 });
 
