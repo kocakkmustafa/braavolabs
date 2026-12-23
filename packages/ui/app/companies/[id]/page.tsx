@@ -23,7 +23,7 @@ import { useTranslations } from "next-intl";
 import ComparePanel from "../../../components/ComparePanel";
 import CompanySummaryCard from "../../../components/companies/CompanySummaryCard";
 import DraftPreview from "../../../components/agents/DraftPreview";
-import { classifyAgentFailure, mayBeSaved, parseConfirmResponse, parseDraftResponse, type DraftResult } from "../../../lib/ux-agents/agents";
+import { canSendAgain, classifyAgentFailure, mayBeSaved, parseConfirmResponse, parseDraftResponse, type DraftResult } from "../../../lib/ux-agents/agents";
 import PilotEntryCard from "../../../components/companies/PilotEntryCard";
 import { captureAuthSession, isAuthSessionCurrent, useAppStore } from "../../../lib/store";
 
@@ -257,10 +257,12 @@ export default function CompanyDetailPage() {
       toast(t("app.companyDetail.agentAdded", { name: res.name }), "success");
     } catch (e: any) {
       if (!ownsRequest() || e instanceof SessionChangedError) return;
-      const reason = composerFailure(e);
-      const unsure = !saved && mayBeSaved(classifyAgentFailure(e));
+      const kind = classifyAgentFailure(e);
+      const unsure = !saved && mayBeSaved(kind);
       if (unsure) scope.unsureDraft = composerDraft;
-      const msg = unsure ? `${reason} ${t("app.agents.maybeSaved")}` : reason;
+      else if (!saved && !canSendAgain(kind)) setComposerDraft(null); // it can only be refused again: Create goes, "Draft" stays
+      // One instruction at a time: after an unclear answer "check the list", not also "try again".
+      const msg = unsure ? t("app.agents.maybeSaved") : saved ? t("app.agents.listError") : composerFailure(e);
       setComposerError(msg);
       toast(msg, "error", 6000);
       if (unsure) {
@@ -294,7 +296,7 @@ export default function CompanyDetailPage() {
       setComposerOpen(previous => ownsScope() ? false : previous);
     } catch (e: any) {
       if (!ownsRequest() || e instanceof SessionChangedError) return;
-      setComposerError(`${describeFailure(e)} ${t("app.agents.maybeSaved")}`);
+      setComposerError(`${t("app.agents.listError")} ${t("app.agents.maybeSaved")}`);
     } finally {
       if (ownsRequest()) {
         scope.composerRequest = undefined;
@@ -805,6 +807,7 @@ export default function CompanyDetailPage() {
             className="bv-glass bv-rise"
             style={{
               maxWidth: 600, width: "100%", maxHeight: "min(90vh, 100%)", overflow: "auto",
+              background: "var(--color-surface)", // opaque: glass over the dark layer turns grey in the light theme
               padding: 24, borderRadius: 20, borderColor: "rgba(59,130,246,0.3)",
               boxShadow: "0 24px 60px rgba(0,0,0,0.5)",
             }}
@@ -836,7 +839,7 @@ export default function CompanyDetailPage() {
               disabled={composerLoading}
               style={{
                 width: "100%", boxSizing: "border-box",
-                background: "rgba(0,0,0,0.3)", border: "1px solid var(--color-outline-variant)",
+                background: "var(--color-surface-container-low)", border: "1px solid var(--color-outline-variant)",
                 borderRadius: 10, padding: 12, color: "var(--color-on-surface)", fontSize: 13,
                 fontFamily: "inherit", resize: "vertical", outline: "none",
               }}

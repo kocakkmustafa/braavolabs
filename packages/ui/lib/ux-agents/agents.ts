@@ -73,6 +73,12 @@ export function classifyAgentFailure(error: unknown): AgentFailure {
  */
 export const mayBeSaved = (kind: AgentFailure) => kind === "network" || kind === "timeout" || kind === "generic" || kind === "badResponse";
 
+/**
+ * May the same draft be sent again? Not after an unclear answer, and not after "badDraft" (400, or 409: its one-time key is used
+ * up): the same request can only be refused again, so the person makes a new draft.
+ */
+export const canSendAgain = (kind: AgentFailure) => !mayBeSaved(kind) && kind !== "badDraft";
+
 export interface ComposeDeps {
   draft: (description: string) => Promise<unknown>;
   confirm: (draft: AgentDraft) => Promise<unknown>;
@@ -90,9 +96,9 @@ export async function requestDraft(deps: ComposeDeps, description: string): Prom
   }
 }
 
-/** 2. adım: yalnız kullanıcı onayıyla ve yalnız taslak durumundan. Açık bir ret sonrası yeniden denenebilir; sonuç belirsizse (`mayBeSaved`) aynı taslak bir daha GÖNDERİLMEZ. */
+/** 2. adım: yalnız kullanıcı onayıyla ve yalnız taslak durumundan. Açık bir ret sonrası yeniden denenebilir; sonuç belirsizse ya da taslak kabul edilmediyse (`canSendAgain`) aynı taslak bir daha GÖNDERİLMEZ. */
 export async function confirmDraft(deps: ComposeDeps, state: ComposerState): Promise<ComposerState> {
-  const result = state.phase === "draft" ? state.result : state.phase === "error" && state.stage === "confirm" && !mayBeSaved(state.kind) ? state.result : undefined;
+  const result = state.phase === "draft" ? state.result : state.phase === "error" && state.stage === "confirm" && canSendAgain(state.kind) ? state.result : undefined;
   if (!result) return state;
   const description = "description" in state ? state.description : "";
   try {

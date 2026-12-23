@@ -1560,7 +1560,7 @@
         "saved": "Agent enregistré.",
         "close": "Fermer",
         "tooShort": "La description de l'agent doit faire au moins 10 caractères : précise un peu ce qu'il doit faire.",
-        "maybeSaved": "Si la connexion a coupé, l'agent est peut-être déjà enregistré : vérifie la liste des agents avant de réessayer."
+        "maybeSaved": "Aucune réponse claire n'est arrivée, l'agent est peut-être déjà enregistré. Vérifie d'abord la liste des agents."
       }
     },
     "models": {
@@ -1810,7 +1810,7 @@
       "creating": "Création…",
       "discard": "Abandonner le brouillon",
       "created": "a été créé.",
-      "maybeSaved": "Si la connexion a coupé, l'agent est peut-être déjà enregistré : vérifie la liste avant de réessayer.",
+      "maybeSaved": "Aucune réponse claire n'est arrivée, l'agent est peut-être déjà enregistré. Vérifie d'abord la liste des agents.",
       "listTitle": "Agents",
       "listError": "Impossible de charger la liste des agents.",
       "empty": "Aucun agent dans cet espace de travail pour l'instant.",

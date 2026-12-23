@@ -134,12 +134,27 @@ d("compose/confirm with a one-time key", () => {
     const gone = await db.company.create({ data: { id: randomUUID(), tenantId: a.tenantId, name: "Gone", slug: `gone-${randomUUID().slice(0, 8)}`, status: "ACTIVE" } });
     const { createComposedAgentOnce } = await import("../../modules/company/agent-compose-once");
     const { runWithTenant } = await import("../../lib/tenant-context");
-    const save = () => runWithTenant(a.tenantId, () => createComposedAgentOnce({ tenantId: a.tenantId, userId: "person-1", companyId: gone.id, key: idempotencyKey, approved: DRAFT, agent: DRAFT, details: {} }));
+    const save = () => runWithTenant(a.tenantId, () => createComposedAgentOnce({ tenantId: a.tenantId, userId: "person-1", role: "OWNER", companyId: gone.id, key: idempotencyKey, approved: DRAFT, agent: DRAFT, details: {} }));
     await db.company.delete({ where: { id: gone.id, tenantId: a.tenantId } });
     await expect(save()).rejects.toThrow();
     expect(await entries()).toBe(0); // the claim rolled back with the agent
     await db.company.create({ data: { id: gone.id, tenantId: a.tenantId, name: "Back", slug: `back-${randomUUID().slice(0, 8)}`, status: "ACTIVE" } });
     expect(await save()).toMatchObject({ replayed: false });
+  });
+
+  it("filters the tools by the person's role itself, stores only the accepted ones and records the rest", async () => {
+    const { createComposedAgentOnce } = await import("../../modules/company/agent-compose-once");
+    const { runWithTenant } = await import("../../lib/tenant-context");
+    const tools = ["generate_report", "email_send_sequence", "never_registered"];
+    const save = (role: string, key: string) => runWithTenant(a.tenantId, () => createComposedAgentOnce({ tenantId: a.tenantId, userId: "person-1", role, companyId: a.companyId, key, approved: { ...DRAFT, tools }, agent: { ...DRAFT, tools }, details: { source: "draft" } }));
+    const key = randomUUID();
+    const member = await save("MEMBER", key);
+    expect(member.agent.tools).toEqual(["generate_report"]);
+    expect(member.details.policyDroppedTools).toEqual(["email_send_sequence", "never_registered"]);
+    expect((await db.agent.findFirstOrThrow({ where: { id: member.agent.id, company: { tenantId: a.tenantId } } })).tools).toEqual(["generate_report"]);
+    // A repeat after the role changed gets what the first arrival saved.
+    expect(await save("ADMIN", key)).toMatchObject({ replayed: true, agent: { id: member.agent.id, tools: ["generate_report"] }, details: { policyDroppedTools: ["email_send_sequence", "never_registered"] } });
+    expect((await save("ADMIN", randomUUID())).agent.tools).toEqual(["generate_report", "email_send_sequence"]);
   });
 
   it("with the agent quota on, a repeat for the last free place gets the agent, a new key is refused, nothing deadlocks", async () => {

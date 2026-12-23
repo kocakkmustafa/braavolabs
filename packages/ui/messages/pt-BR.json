@@ -1560,7 +1560,7 @@
         "saved": "Agente salvo.",
         "close": "Fechar",
         "tooShort": "A descrição do agente precisa ter pelo menos 10 caracteres: conte um pouco mais do que ele deve fazer.",
-        "maybeSaved": "Se a conexão caiu, o agente pode já ter sido salvo: confira a lista de agentes antes de tentar de novo."
+        "maybeSaved": "Não chegou uma resposta clara, então o agente pode já ter sido salvo. Confira primeiro a lista de agentes."
       }
     },
     "models": {
@@ -1810,7 +1810,7 @@
       "creating": "Criando…",
       "discard": "Descartar rascunho",
       "created": "foi criado.",
-      "maybeSaved": "Se a conexão caiu, o agente pode já estar salvo: confira a lista antes de tentar de novo.",
+      "maybeSaved": "Não chegou uma resposta clara, então o agente pode já ter sido salvo. Confira primeiro a lista de agentes.",
       "listTitle": "Agentes",
       "listError": "Não foi possível carregar a lista de agentes.",
       "empty": "Ainda não há agentes neste espaço de trabalho.",

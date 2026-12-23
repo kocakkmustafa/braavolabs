@@ -763,21 +763,20 @@ async function persistComposedAgent(
   details: { source: string; droppedTools: string[] },
   once?: { key: string; approved: typeof composed },
 ) {
-  // BRA-217: the tools here were chosen by a model (compose) or sent back by the client (confirm): names this actor
-  // may not assign are dropped (and reported as droppedTools), never persisted.
-  const { accepted, dropped: policyDropped } = await filterAgentTools({
-    tenantId: req.auth!.tenantId, role: req.auth!.role, requested: composed.tools, previous: [], where: "company.agent.compose",
-  });
-  const allDetails = { ...details, ...(policyDropped.length > 0 ? { policyDroppedTools: policyDropped } : {}) };
   if (once) {
     const saved = await createComposedAgentOnce({
-      tenantId: req.auth!.tenantId, userId: req.auth!.userId, companyId, ...once,
-      agent: { ...composed, tools: accepted }, details: allDetails,
+      tenantId: req.auth!.tenantId, userId: req.auth!.userId, role: req.auth!.role, companyId, ...once,
+      agent: composed, details, // the tool policy (BRA-217) runs inside
     });
     // A repeat reports what the first arrival dropped, not what this one would have dropped.
     const { droppedTools, policyDroppedTools } = saved.details as { droppedTools?: string[]; policyDroppedTools?: string[] };
     return { agent: saved.agent, replayed: saved.replayed, droppedTools: [...(droppedTools ?? []), ...(policyDroppedTools ?? [])] };
   }
+  // BRA-217: the tools here were chosen by a model (compose) or sent back by the client (confirm): names this actor
+  // may not assign are dropped (and reported as droppedTools), never persisted.
+  const { accepted, dropped: policyDropped } = await filterAgentTools({
+    tenantId: req.auth!.tenantId, role: req.auth!.role, requested: composed.tools, previous: [], where: "company.agent.compose",
+  });
   const agent = await createAgentGuarded(req.auth!.tenantId, (db) => db.agent.create({
     data: {
       companyId,
@@ -794,7 +793,7 @@ async function persistComposedAgent(
       action: "agent.compose",
       resource: "agent",
       resourceId: agent.id,
-      details: { companyId, ...allDetails },
+      details: { companyId, ...details, ...(policyDropped.length > 0 ? { policyDroppedTools: policyDropped } : {}) },
     },
   });
   return { agent, replayed: false, droppedTools: [...details.droppedTools, ...policyDropped] };

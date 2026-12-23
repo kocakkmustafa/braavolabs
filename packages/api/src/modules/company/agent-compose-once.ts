@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { Agent, Prisma } from "@prisma/client";
 import { prisma, tenantTx } from "../../lib/db";
 import { AppError } from "../../middleware/error";
+import { filterAgentTools } from "../agent/tool-policy";
 import { AGENT_LIMIT_CODE, assertAgentBatchCapacity } from "./agent-capacity";
 
 /**
@@ -17,11 +18,13 @@ interface ComposedFields { name: string; role: string; systemPrompt: string; too
 export interface ComposeOnceInput {
   tenantId: string;
   userId: string;
+  /** Role of the acting person (from the signed-in session): decides which tools may be assigned. */
+  role: string;
   companyId: string;
   key: string;
   /** The draft as the person approved it (before tool filtering): the same key with another draft is refused. */
   approved: ComposedFields;
-  /** What is saved. */
+  /** What is saved, except tools this person may not assign: those are dropped here and recorded as policyDroppedTools. */
   agent: ComposedFields;
   details: Record<string, unknown>;
 }
@@ -37,7 +40,8 @@ export async function createComposedAgentOnce(input: ComposeOnceInput): Promise<
   const { tenantId, userId, companyId, approved } = input;
   const claimId = `compose_${sha256([tenantId, companyId, userId, input.key])}`;
   const draftHash = sha256([approved.name, approved.role, approved.systemPrompt, approved.tools]);
-  const details = { ...input.details, companyId, draftHash };
+  const { accepted, dropped } = await filterAgentTools({ tenantId, role: input.role, requested: input.agent.tools, previous: [], where: "company.agent.compose" });
+  const details = { ...input.details, ...(dropped.length > 0 ? { policyDroppedTools: dropped } : {}), companyId, draftHash };
 
   let created: Agent | null;
   try {
@@ -50,8 +54,8 @@ export async function createComposedAgentOnce(input: ComposeOnceInput): Promise<
         skipDuplicates: true, // ON CONFLICT DO NOTHING: count 0 means the key is already taken
       });
       if (claim.count === 0) return null;
-      const { name, role, systemPrompt, tools } = input.agent;
-      return tx.agent.create({ data: { id: agentId, companyId, name, role, systemPrompt, tools } });
+      const { name, role, systemPrompt } = input.agent;
+      return tx.agent.create({ data: { id: agentId, companyId, name, role, systemPrompt, tools: accepted } });
     });
   } catch (err) {
     // The first arrival may have taken the last free place: its repeat gets that agent, not "limit reached".

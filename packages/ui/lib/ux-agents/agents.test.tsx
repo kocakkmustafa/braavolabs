@@ -6,7 +6,7 @@ import AgentsPage from "../../components/agents/AgentsPage";
 import { api as client, ApiRequestError } from "../api";
 import { useAppStore } from "../store";
 import { UX_AGENTS_ENV, uxAgentsEnabled } from "./flag";
-import { classifyAgentFailure, confirmDraft, descriptionProblem, mayBeSaved, parseConfirmResponse, parseDraftResponse, requestDraft, toAgentRows } from "./agents";
+import { canSendAgain, classifyAgentFailure, confirmDraft, descriptionProblem, mayBeSaved, parseConfirmResponse, parseDraftResponse, requestDraft, toAgentRows } from "./agents";
 
 const UI = join(__dirname, "..", "..");
 const DRAFT = { name: "Satış Özetçisi", role: "analyst", systemPrompt: "Her sabah satış e-postalarını özetler.", tools: ["gmail"] };
@@ -86,6 +86,16 @@ describe("unclear confirm result", () => {
     });
 });
 
+describe("a refused draft (409: its key is used up)", () => {
+  it("is not sent a second time", async () => {
+    const d = deps({ confirm: vi.fn().mockRejectedValue(new ApiRequestError(409, "x")) });
+    const refused = await confirmDraft(d, await requestDraft(d, "Her sabah satış e-postalarını özetle"));
+    expect(refused).toMatchObject({ phase: "error", stage: "confirm", kind: "badDraft" });
+    expect(await confirmDraft(d, refused)).toBe(refused);
+    expect(d.confirm).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("droppedTools", () => {
   it("taslak yanıtında korunur; bozuk liste yanıtı reddedilir", () => {
     expect(parseDraftResponse(DRAFT_RES)?.droppedTools).toEqual(["slack_x"]);
@@ -120,6 +130,8 @@ describe("hata durumları açık metin", () => {
     expect(classifyAgentFailure(undefined)).toBe("generic");
     for (const k of ["network", "timeout", "generic", "badResponse"] as const) expect(mayBeSaved(k), k).toBe(true);
     for (const k of ["session", "payment", "forbidden", "notFound", "rateLimit", "noProvider", "badDraft"] as const) expect(mayBeSaved(k), k).toBe(false);
+    for (const k of ["session", "payment", "forbidden", "notFound", "rateLimit", "noProvider"] as const) expect(canSendAgain(k), k).toBe(true);
+    for (const k of ["network", "timeout", "generic", "badResponse", "badDraft"] as const) expect(canSendAgain(k), k).toBe(false);
   });
   it("taslak hatası: error/draft, kayıt yok; 402 ve 429 ayrı", async () => {
     for (const [st, kind] of [[402, "payment"], [429, "rateLimit"]] as const) {
@@ -139,7 +151,7 @@ describe("hata durumları açık metin", () => {
 describe("AgentsPage: belirsiz hata, yükleniyor, meşgul", () => {
   const src = readFileSync(join(UI, "components/agents/AgentsPage.tsx"), "utf8");
   it("mayBeSaved iken 'Yeniden dene' yok, 'Listeyi yenile' var; liste yenilenir", () => {
-    expect(src).toMatch(/result && !mayBeSaved\(state\.kind\) &&[^\n]*create\(\)/);
+    expect(src).toMatch(/result && canSendAgain\(state\.kind\) &&[^\n]*create\(\)/);
     expect(src).toMatch(/mayBeSaved\(state\.kind\) && <div><button[^\n]*agents-refresh[^\n]*loadRows\(\)[^\n]*refreshList/);
     expect(src).toContain('data-testid="agents-already"');
   });

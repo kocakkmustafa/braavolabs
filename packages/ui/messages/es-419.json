@@ -1560,7 +1560,7 @@
         "saved": "Agente guardado.",
         "close": "Cerrar",
         "tooShort": "La descripción del agente debe tener al menos 10 caracteres: cuenta un poco más de lo que debe hacer.",
-        "maybeSaved": "Si se cortó la conexión, el agente puede haberse guardado ya: revisa la lista de agentes antes de reintentar."
+        "maybeSaved": "No llegó una respuesta clara, así que el agente puede estar ya guardado. Revisa primero la lista de agentes."
       }
     },
     "models": {
@@ -1810,7 +1810,7 @@
       "creating": "Creando…",
       "discard": "Descartar borrador",
       "created": "se creó.",
-      "maybeSaved": "Si se cortó la conexión, el agente puede estar ya guardado: revisa la lista antes de reintentar.",
+      "maybeSaved": "No llegó una respuesta clara, así que el agente puede estar ya guardado. Revisa primero la lista de agentes.",
       "listTitle": "Agentes",
       "listError": "No se pudo cargar la lista de agentes.",
       "empty": "Aún no hay agentes en este espacio de trabajo.",

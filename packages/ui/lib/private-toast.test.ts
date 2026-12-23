@@ -252,7 +252,7 @@ describe("compose box: draft first, saved only by the person's Create", () => {
     const before = requests().filter(request => request.path.endsWith("/companies/company-a")).length;
     const run = create(); if (answer instanceof Error) gate.reject(answer); else gate.resolve(answer); await run; h.render();
     expect(h.text()).toContain("app.agents.maybeSaved"); expect(createButton()).toBeUndefined();
-    expect(h.text() + h.toastText()).not.toMatch(/Failed to fetch|bad gateway/); // a translated reason, not raw transport text
+    expect(h.text() + h.toastText()).not.toMatch(/Failed to fetch|bad gateway|app\.agents\.error|surface\.error/); // a translated reason, not raw transport text
     expect(h.find((node: any) => node.props.result?.draft).props.unsure).toBe(true);
     await create(); expect(mutationCount()).toBe(1); // the old callback cannot send it either
     expect(requests().filter(request => request.path.endsWith("/companies/company-a")).length).toBe(before + 1);
@@ -275,6 +275,13 @@ describe("compose box: draft first, saved only by the person's Create", () => {
     expect(keys[0]).toBeTruthy(); expect(keys[1]).toBe(keys[0]); // the same draft, the same key
     h.render(); await (await h.composeAction())();
     expect(sent().at(-1)!.body.idempotencyKey).not.toBe(keys[0]); // an equal new draft is a new agent
+  });
+  it("after a 409 the used draft is gone: no second Create with its key", async () => {
+    await mount(); const create = await h.composeAction(); const gate = deferred<Response>(); mutations.push(gate);
+    gate.resolve(response({ message: "KEY_USED" }, 409)); await create(); h.render();
+    expect(h.text()).toContain("app.agents.error.badDraft"); expect(h.text()).not.toContain("app.agents.maybeSaved");
+    expect(createButton()).toBeUndefined(); expect(h.maybe((node: any) => node.props.result?.draft)).toBeUndefined();
+    expect(h.button("app.agents.draftButton").props.disabled).toBe(false); expect(mutationCount()).toBe(1);
   });
   it("after an unclear Create a closed and reopened box offers a new draft, not the old Create", async () => {
     await mount(); const create = await h.composeAction(); const gate = deferred<Response>(); mutations.push(gate);

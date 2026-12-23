@@ -13,15 +13,15 @@ const DRAFT = { name: "Posta özeti", role: "mail_digest", systemPrompt: "Okunma
 // Long enough that the page itself scrolls behind the box.
 const AGENTS = Array.from({ length: 12 }, (_, i) => ({ id: `a${i}`, name: `Ajan ${i}`, role: "helper", model: "m", autonomy: "BALANCED", tools: [] }));
 
-async function serve(page: Page, saves: boolean) {
+async function serve(page: Page, saves: boolean, theme = "dark") {
   const confirms: any[] = [];
   let summaries = 0;
   await page.setExtraHTTPHeaders({ "X-Forwarded-Proto": "https" });
-  await page.addInitScript(() => {
-    localStorage.setItem("braavo-theme", "dark");
+  await page.addInitScript((theme) => {
+    localStorage.setItem("braavo-theme", theme);
     localStorage.setItem("cookie_consent", "essential-only");
-    localStorage.setItem("aicos-auth", JSON.stringify({ state: { token: "e2e-token", refreshToken: null, tenantId: "t1", theme: "dark" }, version: 0 }));
-  });
+    localStorage.setItem("aicos-auth", JSON.stringify({ state: { token: "e2e-token", refreshToken: null, tenantId: "t1", theme }, version: 0 }));
+  }, theme);
   await page.route(isApi, async (route: Route) => {
     const req = route.request();
     const cors = { "access-control-allow-origin": req.headers().origin ?? UI, "access-control-allow-credentials": "true",
@@ -41,8 +41,8 @@ async function serve(page: Page, saves: boolean) {
   return { confirms, summaries: () => summaries };
 }
 
-async function open(page: Page, saves = false) {
-  const served = await serve(page, saves);
+async function open(page: Page, saves = false, theme = "dark") {
+  const served = await serve(page, saves, theme);
   await page.goto(`${UI}/companies/c1`);
   const openButton = page.getByRole("button", { name: "AI ile oluştur" });
   await openButton.click();
@@ -87,10 +87,25 @@ test("a lost answer to Create: translated reason, no 'not saved yet', the key tr
   await box.getByRole("button", { name: "Oluştur", exact: true }).click();
   await expect(box).toContainText("ajan zaten kaydedilmiş olabilir");
   await expect(box).not.toContainText("Failed to fetch");
+  await expect(box).not.toContainText(/yeniden dene/i); // one instruction: look at the list
   await expect(box).not.toContainText("henüz kaydedilmedi");
   if (SHOTS) await page.screenshot({ path: join(SHOTS, "lost-answer.png") });
   expect(new Set(confirms.map((c) => c.idempotencyKey)).size).toBe(1); // the browser may repeat it, always with the same key
   expect(confirms[0]).toEqual({ confirmed: true, draft: DRAFT, idempotencyKey: expect.stringMatching(/^.{8,128}$/) });
+});
+
+test("light theme: the box and its text field are light", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const { heading } = await open(page, false, "light");
+  await page.waitForTimeout(700);
+  const box = heading.locator("xpath=ancestor::div[contains(@class,'bv-rise')]");
+  await box.evaluate((el) => { el.scrollTop = 0; });
+  if (SHOTS) await page.screenshot({ path: join(SHOTS, "box-light.png") });
+  for (const part of [box, box.getByRole("textbox")]) {
+    const rgb = await part.evaluate((el) => getComputedStyle(el).backgroundColor.match(/[\d.]+/g)!.map(Number));
+    expect(Math.min(...rgb.slice(0, 3))).toBeGreaterThan(230);
+    expect(rgb[3] ?? 1).toBe(1);
+  }
 });
 
 test("after Create the summary card is loaded again", async ({ page }) => {
