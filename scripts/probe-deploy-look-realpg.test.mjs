@@ -643,6 +643,12 @@ test("api_override: only the one word of the deploy script is go-on; any other a
   const real = file("scripts/deploy-platform.sh");
   writeFileSync(script, real);
   expectLook(log("api_override"), { step }, "the real script without a server");
+  // The whole real script arrives and starts: only its inner function is replaced, right before the entry at its end.
+  const entry = "\nelif test \"${1:-}\" = --look-api-override; then\n";
+  assert.equal(real.split(entry).length, 2);
+  writeFileSync(script, real.replace("\nfile_mode() {\n", () => "\nlook_api_override() { test \"$1\" = /opt/braavolabs; }\nfile_mode() {\n"));
+  assert.notEqual(readFileSync(script, "utf8"), real);
+  expectLook(log(), { step }, "the real script with a yes inside");
   const direct = spawnSync("bash", ["-s", "--", "--look-api-override", "/opt/braavolabs"], { input: real, encoding: "utf8" });
   assert.deepEqual([direct.status, direct.stdout, direct.stderr], [0, "stop\n", ""], "a clean answer, not a failure");
 });

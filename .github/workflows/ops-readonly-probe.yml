@@ -332,10 +332,12 @@ name: Ops Read-Only Server Probe
 #                   postgres_version    PostgreSQL 16 or 18
 #                   api_override        the deploy script of this checkout accepts the compose files the running api and ui containers
 #                                       were started with, every further file of the API included (its place, owner, rights and form),
-#                                       and they render. It is the deploy's own check, run by the deploy script itself through its
+#                                       and with such a further file they render. It is the deploy's own check, run by the deploy script itself through its
 #                                       read-only entry --look-api-override; the reason of a stop is not printed. Start the look from
-#                                       the commit that will be deployed: the check of another commit may answer differently. Not
-#                                       looked at: the new release's own files, images and migrations
+#                                       the commit that will be deployed: the check of another commit may answer differently. It is
+#                                       also stop when the record of the last good release, its images, the journal, the labels of
+#                                       postgres or redis, or the worker setting are not as the deploy needs them. Not looked at: the
+#                                       new release's own files, images and migrations, the deploy lock, a separate worker container
 # No write, restart or deploy command exists in this file. Secret values are
 # never printed (set +x; the key only lives in a 0600 temp file that is removed).
 on:
