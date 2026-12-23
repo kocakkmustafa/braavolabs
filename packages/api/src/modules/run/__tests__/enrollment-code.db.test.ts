@@ -153,6 +153,16 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("EK1-06 code at enrol
     expect((await c.ask()).status).toBe(429);
   });
 
+  it("counts per key, so another key does not use up the real computer's codes, and per person", async () => {
+    const p = await person();
+    const [other, real, third] = [await computer(p), await computer(p), await computer(p)];
+    for (let i = 0; i < 12; i++) await other.ask();
+    expect(sendEmail).toHaveBeenCalledTimes(5);
+    for (const c of [real, third]) for (let i = 0; i < 5; i++) expect((await c.ask()).status).toBe(202);
+    expect((await (await computer(p)).ask()).status).toBe(429);
+    expect(sendEmail).toHaveBeenCalledTimes(15);
+  });
+
   it("sends nothing to an unverified address or to somebody who may not enroll", async () => {
     for (const p of [await person("OWNER", false), await person("MEMBER")]) {
       expect((await (await computer(p)).ask()).status).toBe(409);

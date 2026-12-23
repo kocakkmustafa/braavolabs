@@ -13,7 +13,10 @@ import type { Actor } from "./executor-contract";
 export const enrollmentCodeEnabled = () => process.env.ENROLLMENT_CODE === "true";
 export const enrollmentCodeTtlMs = 600_000;
 const maxTries = 5;
-const maxSends = 5; // per person and hour
+// An hour. Per key, so that a stolen session asking for a key of its own does not
+// use up the codes of the real computer; per person, so that no mailbox is flooded.
+const maxSendsPerKey = 5;
+const maxSendsPerPerson = 15;
 const storeTimeoutMs = 1_500;
 
 // The shared client queues commands while it is offline.
@@ -34,6 +37,15 @@ const mac = (...parts: string[]) =>
 // The computer id is derived from tenant, user and public key, so a code belongs to exactly one key.
 const slot = (a: Actor, computerId: string) => "executor:enroll-code:" + mac("slot", a.tenantId, a.userId, computerId);
 
+/** Counts one more in this hour; false when there were too many already. */
+async function countSend(counter: string, max: number): Promise<boolean> {
+  await bounded(redis.set(counter, "0", "EX", 3600, "NX"));
+  if (await bounded(redis.incr(counter)) <= max) return true;
+  // Only a counter without an end gets one: asking again must not make the wait longer.
+  if (await bounded(redis.ttl(counter)) < 0) await bounded(redis.expire(counter, 3600));
+  return false;
+}
+
 /** Sends a new code for this key; an earlier one stops working. */
 export async function sendEnrollmentCode(actor: Actor, computerId: string, locale?: string): Promise<"sent" | "limited" | null> {
   const user = await prisma.user.findFirst({
@@ -41,13 +53,10 @@ export async function sendEnrollmentCode(actor: Actor, computerId: string, local
     select: { email: true },
   });
   if (!user) return null;
-  const sends = "executor:enroll-code-sends:" + mac("sends", actor.tenantId, actor.userId);
-  await bounded(redis.set(sends, "0", "EX", 3600, "NX"));
-  if (await bounded(redis.incr(sends)) > maxSends) {
-    // Only a counter without an end gets one: asking again must not make the wait longer.
-    if (await bounded(redis.ttl(sends)) < 0) await bounded(redis.expire(sends, 3600));
-    return "limited";
-  }
+  const counter = (...of: string[]) => "executor:enroll-code-sends:" + mac("sends", actor.tenantId, actor.userId, ...of);
+  // The key first: one over its own limit takes nothing from the person's.
+  const counters = [[counter(computerId), maxSendsPerKey], [counter(), maxSendsPerPerson]] as const;
+  for (const [name, max] of counters) if (!await countSend(name, max)) return "limited";
   const code = String(randomInt(0, 100_000_000)).padStart(8, "0");
   const key = slot(actor, computerId);
   await bounded(redis.set(key + ":tries", "0", "PX", enrollmentCodeTtlMs));
@@ -55,8 +64,8 @@ export async function sendEnrollmentCode(actor: Actor, computerId: string, local
   try {
     await sendConnectionCodeEmail({ to: user.email, code, computer: computerId.slice(-12), locale });
   } catch (err) {
-    // A mail that did not go out takes none of the five. (Not below zero if the hour ended meanwhile.)
-    if (await bounded(redis.decr(sends)) < 0) await bounded(redis.del(sends));
+    // A mail that did not go out is not counted. (Not below zero if the hour ended meanwhile.)
+    for (const [name] of counters) if (await bounded(redis.decr(name)) < 0) await bounded(redis.del(name));
     throw err;
   }
   return "sent";
