@@ -218,6 +218,7 @@ services:
       RLS_BIND_SYSTEM_SCOPE: ${RLS_BIND_SYSTEM_SCOPE:-false}
       # ONY-09 outbound destination rules; read packages/api/src/lib/egress-rules.md before
       # turning it on. Same value on api and worker.
+      EGRESS_RULES_APPROVAL: ${EGRESS_RULES_APPROVAL:-false}
       EGRESS_RULES_ENFORCE: ${EGRESS_RULES_ENFORCE:-false}
       # OTO-09 trigger origin gate and ENT-07 per-source intake authority (SOURCE_INTAKE_AUTH
       # acts only with the gate on). Only the API serves /hooks; the worker does not read them.

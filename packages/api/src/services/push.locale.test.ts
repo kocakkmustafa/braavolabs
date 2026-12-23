@@ -51,6 +51,20 @@ describe("per-device push rendering", () => {
     expect(deadFromDeliveries).toEqual([[]]);
   });
 
+  it("wakes the app for an approval only, and only with the literal switch (MOB-11)", async () => {
+    ownership.currentDevices.mockResolvedValue([device("a", "en")]);
+    const wakes = async (value: string, kind: "approval" | "risk") => {
+      vi.stubEnv("LOCK_STATUS_WAKE", value);
+      await notifyUser("owner-A", kind, { ...payload, data: { kind, id: "raw-id" } });
+      return messagesAt(fetchStub.mock.calls.length - 1)[0]._contentAvailable;
+    };
+    try {
+      expect(await wakes("true", "approval")).toBe(true);
+      expect(await wakes("true", "risk")).toBeUndefined();
+      for (const value of ["", "false", "1", "TRUE"]) expect(await wakes(value, "approval")).toBeUndefined();
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it("localizes authored body framing but preserves technical identifiers and English fallback", async () => {
     ownership.currentDevices.mockResolvedValue([device("a", "ar"), device("b", "zh-Hant")]);
     await notifyUser("owner-A", "approval", { ...payload, localized: { title: "push.toolApprovalTitle", body: "push.toolApprovalBody", parameters: { toolName: "technical.raw_tool" } } });
