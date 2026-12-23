@@ -14,12 +14,12 @@ import { takePairingHandle } from "../device-pairing/handle";
 import { startJob } from "../jobs/router";
 import { readableReview } from "../run/effect-review";
 import { confirmTelegramJob, pendingTelegram } from "./confirm";
-import { telegramGate } from "./gate";
+import { choiceSchema, telegramGate } from "./gate";
 import { telegramGateStore } from "./gate-store";
 import { botIdSchema, telegramJobStore } from "./job-store";
 import { createTelegramJob, type TelegramJobAuthority } from "./jobs";
 import { issueLinkCode, readLink, unlink } from "./links";
-import { startWithLivePhone } from "./phone-session";
+import { linkStands, startWithLivePhone } from "./phone-session";
 import { telegramWebhook, type ChatRoute } from "./webhook";
 
 // AJS-10 c, mounted at /api/v1/telegram/v1. 404 for everything while
@@ -129,14 +129,17 @@ export function telegramRouter(channel: TelegramChannel | null = telegramChannel
   // An approval the person asked to decide from the chat. The same signed envelope as
   // /approvals/:id/paired/decide, checked by the same code; the chat adds nothing to it.
   phone("/decide", async (req, pairing, actor) => {
-    const { updateId, ...choice } = decideSchema.parse(req.body);
+    const { updateId, ...rest } = decideSchema.parse(req.body);
+    const choice = choiceSchema.parse(rest);
+    if (process.env.PAIRED_PHONE_DECISIONS !== "true") return null;
     const decided = await telegramGate(telegramGateStore({ botId, transaction: pairing }), updateId,
       { actor, choice, shown: req.get(showsHeader) === readableReview });
     if (!decided) {
       // Null is a refusal, which closes the message, or a failure, which leaves it open: that one may be tried again.
-      const open = await tenantTx(tx => tx.telegramUpdate.count({ where: { tenantId: actor.tenantId, botId, updateId, consumedAt: null,
-        operation: String(choice.decision), link: { userId: actor.userId, revokedAt: null } } }));
-      return open ? { status: 503, body: { error: "Try again" } } : null;
+      const { tenantId, userId } = actor;
+      const open = await tenantTx(tx => tx.telegramUpdate.findFirst({ where: { tenantId, botId, updateId, consumedAt: null,
+        operation: choice.decision, link: { userId, revokedAt: null } }, select: { link: { select: { phoneSessionId: true } } } }));
+      return open && await linkStands(pairing, { tenantId, userId, sessionId: open.link.phoneSessionId }) ? { status: 503, body: { error: "Try again" } } : null;
     }
     return { status: 200, body: { success: true, approvalId: decided.approvalId, actionHash: decided.actionHash, decision: decided.status } };
   });

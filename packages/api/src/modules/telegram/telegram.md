@@ -84,7 +84,8 @@ Requests to these paths are kept out of Sentry (`lib/sentry.ts`), as for Slack.
 | `TELEGRAM_BOT_USERNAME` | optional public name; `/link` then also returns a link that opens the chat |
 
 The channel also needs the pairing executor (`PAIRING_DATABASE_URL`, runtime role
-`aicos_app`) and `PAIRING_PASSWORD_SESSIONS=true`. Without it no link can be proven, so the phone routes answer 404 and the
+`aicos_app`) and `PAIRING_PASSWORD_SESSIONS=true`. Without it no link can be proven, so the phone routes answer 404 (503 when only the
+password sessions are off) and the
 webhook stores and answers nothing. A phone route answers 404 for every refusal and 503
 when something failed; after a 503 from `/confirm` the job may have started. `/status <id>` and `/decide` need
 `PAIRED_PHONE_DECISIONS` and, once this API version is deployed,

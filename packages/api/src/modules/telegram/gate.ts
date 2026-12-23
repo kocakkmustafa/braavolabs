@@ -22,7 +22,7 @@ const ownerSchema = z.strictObject({
   bindingId: id, botId: telegramId, chatId: telegramId, senderId: telegramId,
   phone: scopeSchema, verifiedAt: z.date(), expiresAt: z.date(), revokedAt: z.null(),
 });
-const choiceSchema = z.strictObject({
+export const choiceSchema = z.strictObject({
   confirmed: z.literal(true), decision: z.enum(["APPROVED", "REJECTED"]),
   envelope: z.record(z.string(), z.unknown()),
 });
