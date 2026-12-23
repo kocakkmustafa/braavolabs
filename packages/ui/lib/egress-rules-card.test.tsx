@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { EgressRulesPanel, type EgressPanelProps } from "../components/EgressRulesCard";
 import { api, ApiRequestError } from "./api";
-import { EGRESS_PURPOSES, egressErrorKey, egressHidden, type EgressRulesView } from "./egress-rules";
+import { EGRESS_PURPOSES, egressErrorKey, egressHidden, parseEgressView, type EgressRulesView } from "./egress-rules";
 import { captureAuthSession } from "./store";
 
 const rule = { id: "r1", purpose: "llm" as const, origin: "https://llm.example", pathPrefix: "/v1", methods: ["GET", "POST"] };
@@ -50,6 +50,15 @@ describe("the card", () => {
 
 describe("requests and failures", () => {
   afterEach(() => { vi.unstubAllGlobals(); });
+
+  it("an answer of another shape fails the request instead of reaching the page", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("[]", { status: 200 })));
+    await expect(api.egressRules(captureAuthSession().token ?? "")).rejects.toThrow("Unexpected egress rules answer");
+    for (const bad of [null, [], {}, { ...view, rules: [null] }, { ...view, pending: undefined }, { ...view, canApprove: "yes" }]) {
+      expect(() => parseEgressView(bad)).toThrow();
+    }
+    expect(parseEgressView(view)).toEqual(view);
+  });
 
   it("calls the three routes", async () => {
     const session = captureAuthSession().token ?? "";
