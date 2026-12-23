@@ -157,17 +157,27 @@ routers and matches as they do. For these routes `operation` is
 `POST /pipelines/abc/run`, so a proof for one run opens no other. A request
 without a body signs the hash of `null`.
 
+- A person who cannot enroll an app at all (neither owner nor admin, read from
+  the database) passes, and a header is not looked at: an app enrolled before
+  the person lost the role may still send one.
 - With a header: it must be valid, also from a browser. Otherwise the same 403.
-- Without a header it passes only (a) from one of our own web addresses
-  (`Origin`): the browser holds no installation key; or (b) for a person who
-  cannot enroll an app at all (neither owner nor admin). Everything else: 403.
+- Without a header it passes only from one of our own web addresses
+  (`Origin`): the browser holds no installation key. Everything else: 403.
 - Limit: `Origin` is set by the browser, but another program can write it too.
   Somebody with a stolen session can therefore imitate the website. The gate
   makes our apps provable; it is no second lock on the session itself.
 - The proof says which app asks. Which model answers follows from the agent and
   the workspace, so there is no grant per model here. Removing the installation
   shuts the app out at once.
-- Not listed: decisions on approvals (they have their own signatures), the
+- An owner or admin whose address is not verified cannot enroll an app yet and
+  gets 403 `EMAIL_VERIFICATION_REQUIRED` instead.
+- While the switch is on, a path with a doubled slash answers 404: the routers
+  would read it as another route than the gate does.
+- A proof covers a JSON body only. Any other content type beside it gets 403.
+- Grants can be changed without a proof: only an owner or admin may do so.
+- Not listed: decisions on approvals (saying no must never depend on a proof),
+  `/telegram/v1/confirm` (asks for the live session of the paired phone), commands to a
+  session on a computer (`/relay`, they also carry the stop), the
   executor routes (signed themselves), memory search and writes (embeddings,
   no generated text), starts without a person (webhook, schedule).
 - Admitted requests are in `activity_log` as `caller.verified` with the route

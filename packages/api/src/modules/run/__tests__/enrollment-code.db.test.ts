@@ -144,6 +144,39 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("EK1-06 code at enrol
     expect((await (await computer(await person())).ask()).status).toBe(202);
   });
 
+  it("does not count a mail that could not be sent", async () => {
+    const c = await computer(await person());
+    sendEmail.mockRejectedValue(new Error("mail down"));
+    for (let i = 0; i < 16; i++) expect((await c.ask()).status).toBeGreaterThanOrEqual(500);
+    sendEmail.mockResolvedValue({ messageId: "test" });
+    for (let i = 0; i < 5; i++) expect((await c.ask()).status).toBe(202);
+    expect((await c.ask()).status).toBe(429);
+  });
+
+  it("counts per key, so another key does not use up the real computer's codes, and per person", async () => {
+    const p = await person();
+    const [other, real, third] = [await computer(p), await computer(p), await computer(p)];
+    for (let i = 0; i < 12; i++) await other.ask();
+    expect(sendEmail).toHaveBeenCalledTimes(5);
+    for (const c of [real, third]) for (let i = 0; i < 5; i++) expect((await c.ask()).status).toBe(202);
+    expect((await (await computer(p)).ask()).status).toBe(429);
+    expect(sendEmail).toHaveBeenCalledTimes(15);
+  });
+
+  it("does not count what the person's limit refused against the key", async () => {
+    const p = await person();
+    for (let k = 0; k < 3; k++) {
+      const other = await computer(p);
+      for (let i = 0; i < 5; i++) expect((await other.ask()).status).toBe(202);
+    }
+    const { redis } = await import("../../../lib/redis");
+    const before = new Set(await redis.keys("executor:enroll-code-sends:*"));
+    const real = await computer(p);
+    for (let i = 0; i < 6; i++) expect((await real.ask()).status).toBe(429);
+    const own = (await redis.keys("executor:enroll-code-sends:*")).filter(key => !before.has(key));
+    expect([own.length, await redis.get(own[0])]).toEqual([1, "0"]);
+  });
+
   it("sends nothing to an unverified address or to somebody who may not enroll", async () => {
     for (const p of [await person("OWNER", false), await person("MEMBER")]) {
       expect((await (await computer(p)).ask()).status).toBe(409);

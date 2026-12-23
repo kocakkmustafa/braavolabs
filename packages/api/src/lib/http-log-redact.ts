@@ -17,6 +17,7 @@ const httpSpecificPaths: string[] = [
       "req.headers['x-request-id']",
       "req.headers.authorization",
       "req.headers['x-braavo-pairing-handle']",
+      "req.headers['x-braavo-caller']",
       "req.headers.cookie",
       "req.headers['x-api-key']",
       "req.headers['x-telegram-bot-api-secret-token']",

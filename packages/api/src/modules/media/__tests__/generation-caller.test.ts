@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
@@ -57,4 +57,44 @@ describe("EK1-06 list of routes that ask for the calling app", () => {
     }
     expect(missing).toEqual([]);
   }, 120_000);
+
+  it("lists every route that puts a run in the queue or switches a pipeline on", async () => {
+    const { generationRoutes } = await import("../generation-caller");
+    const exempt = [
+      // A decision on an approval: saying no must never depend on a proof.
+      "post /approvals/:id/decide",
+      // A signed webhook has no person.
+      "post /hooks/:companySlug/:event",
+      // Its pipelines wait for a start by hand.
+      "post /starters/:id/clone",
+      // Changes the limits of a schedule that is on already.
+      "patch /pipelines/:id/digest",
+    ];
+    const prefixes: Record<string, string> = {
+      "approval/router.ts": "/approvals", "digest/digest-router.ts": "/pipelines", "jobs/router.ts": "/jobs",
+      "pipeline/router.ts": "/pipelines",
+      "run/router.ts": "/runs", "starter/starter.router.ts": "/starters", "webhook/router.ts": "/hooks",
+    };
+    const known = new Set([...exempt, ...generationRoutes.map(r => r.join(" "))]);
+    const found: string[] = [];
+    for (const file of readdirSync(join(SRC, "modules"), { recursive: true, encoding: "utf8" })) {
+      if (!/router\.ts$/.test(file)) continue;
+      const text = readFileSync(join(SRC, "modules", file), "utf8").replace(/\/\/.*/g, "");
+      const routes = [...text.matchAll(/(\w*router)\.(get|post|patch|put|delete)\(\s*"([^"]*)"/gi)];
+      routes.forEach((m, i) => {
+        if (m[2] === "get" || !/enqueueRun\(|\benabled: true/.test(text.slice(m.index, routes[i + 1]?.index))) return;
+        const prefix = m[1] === "webhookTemplateRouter" ? "/webhooks" : prefixes[file] ?? file + " ";
+        found.push(`${m[2]} ${prefix}${m[3] === "/" ? "" : m[3]}`);
+      });
+    }
+    // Whoever starts or steers in another way than a plain route is known here by file.
+    const starts = readdirSync(join(SRC, "modules"), { recursive: true, encoding: "utf8" }).filter(file => file.endsWith(".ts") && !file.includes("__tests__") &&
+      /\b(enqueueRun|startJob|publishControlCommand)\(/.test(readFileSync(join(SRC, "modules", file), "utf8"))).sort();
+    expect(starts).toEqual([
+      "approval/expiry-cron.ts", "approval/router.ts", "jobs/router.ts", "pipeline/ordered-review-router.ts", "pipeline/router.ts",
+      "pipeline/runner.ts", "relay/bus.ts", "relay/router.ts", "run/pending-sweeper.ts", "run/router.ts", "telegram/router.ts", "webhook/router.ts",
+    ]);
+    for (const route of [...exempt, "post /pipelines", "post /runs/:id/retry"]) expect(found).toContain(route);
+    expect(found.filter(route => !known.has(route))).toEqual([]);
+  });
 });

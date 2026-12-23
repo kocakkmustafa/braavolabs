@@ -164,6 +164,8 @@ export async function verifyCaller(req: Request, operation: string, now = Date.n
   if (!tenantId || !userId) return null;
   const claim = parseCallerHeader(req.headers?.[callerHeader]);
   if (!claim || !fresh(claim.issuedAtMs, now)) return null;
+  // Another kind of body is not parsed, so its hash would say nothing about it.
+  if (req.headers["content-type"] && !/^application\/json\s*(;|$)/i.test(req.headers["content-type"])) return null;
   let bodyHash: string;
   try {
     bodyHash = sha256(canonical(sentBody(req)));

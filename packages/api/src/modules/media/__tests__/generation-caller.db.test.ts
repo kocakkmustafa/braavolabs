@@ -69,6 +69,10 @@ describe.skipIf(!hasTestDb)("EK1-06 calling app on routes that start a model or 
     web.use(express.json());
     const api = express.Router();
     api.use(generationCallerGate());
+    // Mounted at a prefix, as in index.ts: this is what swallows a doubled slash.
+    const pipelines = express.Router();
+    pipelines.post("/:id/run", (req, res) => { served(req.method, req.url, req.body); res.json({ served: true }); });
+    api.use("/pipelines", pipelines);
     api.use((req, res) => { served(req.method, req.url, req.body); res.json({ served: true }); });
     web.use("/api/v1", api);
     web.use(errorHandler);
@@ -118,11 +122,34 @@ describe.skipIf(!hasTestDb)("EK1-06 calling app on routes that start a model or 
     }
   });
 
+  it("lets no doubled slash past it, and leaves such an address alone while it is off", async () => {
+    for (const path of [`/pipelines//${id}/run`, "/pipelines//", "/jobs//start", "/research//"]) {
+      expect((await send(owner, "POST", path, {})).status).toBe(404);
+    }
+    expect((await send(owner, "POST", `//pipelines/${id}/run`, {})).status).not.toBe(200);
+    expect(served).not.toHaveBeenCalled();
+    vi.stubEnv("GENERATION_CALLER_IDENTITY", "");
+    expect((await send(owner, "POST", `/pipelines//${id}/run`, {})).status).toBe(200);
+  });
+
+  it("tells an owner without a verified address what to do first", async () => {
+    const p = await person("OWNER");
+    await db.user.update({ where: { id: p.id }, data: { emailVerifiedAt: null } });
+    expect(await send(p, "POST", run, {})).toMatchObject({ status: 403, body: { code: "EMAIL_VERIFICATION_REQUIRED" } });
+  });
+
+  it("refuses a proof beside a body that is not JSON", async () => {
+    const res = await fetch(base + "/api/v1" + run, { method: "POST", body: "input=a", headers: { authorization: `Bearer ${owner.bearer}`,
+      "content-type": "application/x-www-form-urlencoded", "x-braavo-caller": await proof(owner, "POST " + run, {}) } });
+    expect(res.status).toBe(403);
+  });
+
   it("takes a proof once, for this person, address, method and body only", async () => {
     const good = { "x-braavo-caller": await proof(owner, "POST " + run, { input: "a" }) };
     expect((await send(owner, "POST", run, { input: "b" }, good)).status).toBe(403);
     expect((await send(owner, "POST", `/pipelines/${randomUUID()}/run`, { input: "a" }, good)).status).toBe(403);
-    expect((await send(member, "POST", run, { input: "a" }, good)).status).toBe(403);
+    const peer = await person("OWNER");
+    expect((await send(peer, "POST", run, { input: "a" }, good)).status).toBe(403);
     expect((await send(owner, "POST", run, { input: "a" }, good)).status).toBe(200);
     expect((await send(owner, "POST", run, { input: "a" }, good)).status).toBe(403); // replay
     const patch = { "x-braavo-caller": await proof(owner, `POST /pipelines/${id}`, {}) };
@@ -138,15 +165,15 @@ describe.skipIf(!hasTestDb)("EK1-06 calling app on routes that start a model or 
     expect((await send(owner, "POST", path, {}, { "x-braavo-caller": await proof(owner, "POST " + path, null) })).status).toBe(403);
   });
 
-  it("keeps our website and people who cannot enroll an app, but no wrong proof from them", async () => {
+  it("keeps our website and people who cannot enroll an app, but no wrong proof from the website", async () => {
     const web = { origin: "https://web.example.invalid" };
     expect((await send(owner, "POST", run, {}, web)).status).toBe(200);
     expect((await send(owner, "POST", run, {}, { origin: "https://web.example.invalid.evil.example" })).status).toBe(403);
     expect((await send(owner, "POST", run, {}, { origin: "null" })).status).toBe(403);
     expect((await send(member, "POST", run, {})).status).toBe(200);
-    for (const [p, extra] of [[owner, web], [member, {}]] as const) {
-      expect((await send(p, "POST", run, {}, { ...extra, "x-braavo-caller": "nonsense" })).status).toBe(403);
-    }
+    expect((await send(owner, "POST", run, {}, { ...web, "x-braavo-caller": "nonsense" })).status).toBe(403);
+    // Somebody who lost the role still has an app that sends its proof: no worse off than without it.
+    expect((await send(member, "POST", run, {}, { "x-braavo-caller": "nonsense" })).status).toBe(200);
   });
 
   it("shuts a removed installation out at once and records the admitted ones without the input", async () => {
