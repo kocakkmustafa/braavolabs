@@ -9,6 +9,7 @@ import {
 } from "./executor-dispatch";
 import { releaseAssignedWork } from "./execution-gate";
 import { requestEffectGrant } from "./execution-grant-request";
+import { requestClick } from "./click-request";
 import { computerOffers } from "./executor-worker";
 import { readStalls, stallEventsEnabled } from "./executor-stall";
 
@@ -93,6 +94,14 @@ export function executorRouter() {
   r.post("/assignments/:assignmentId/grant", wrap(async (req, res) => {
     const out = await requestEffectGrant(req, String(req.params.assignmentId));
     if (out && "error" in out) return res.status(409).json(out);
+    return out ? res.status(201).json(out) : refused(res);
+  }));
+
+  // BIL-02: a click an agent asked for. The computer that claimed the look names its picture; the
+  // owner's phone is asked about the agent's point on it. 404 while COMPUTER_ACTIONS is off.
+  r.post("/assignments/:assignmentId/click", wrap(async (req, res) => {
+    if (process.env.COMPUTER_ACTIONS !== "true") return res.sendStatus(404);
+    const out = await requestClick(req, String(req.params.assignmentId));
     return out ? res.status(201).json(out) : refused(res);
   }));
 

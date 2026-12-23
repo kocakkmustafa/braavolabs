@@ -149,6 +149,22 @@ d("BRA-227 PR-4b: the four paid tools, end to end", () => {
     for (let i = 0; i < count; i++) await db.activityLog.create({ data: { tenantId, actor: "system", action: "tool.spend", resource: "run", resourceId: `other-${randomUUID()}`, details: { toolName: tool, estimatedMicros: 1 } as never } });
   };
 
+  it("ONY-07 a step's grant is not spent by a parallel step that asks for the same; a new row of the same step may spend it", async () => {
+    const one = await newRun();
+    const row = (stepIndex: number) => db.runStep.create({ data: { runId: one.runId, stepIndex, name: "s", status: "RUNNING", reasoning: "", input: {} as never, startedAt: new Date() } });
+    const granted = await cardAndApprove("generate_image", one);
+    const ask = (stepId: string) => executeTool("generate_image", withCompany("generate_image"), ctxOf({ runId: one.runId, stepId }));
+    const other = await ask((await row(1)).id);
+    expect(other.status, other.error).toBe("PENDING_APPROVAL");
+    expect(other.approvalId).not.toBe(granted);
+    expect(fetchCalls).toHaveLength(0);
+    await db.run.update({ where: { id: one.runId, tenantId: seed.tenantId }, data: { status: "RUNNING" } });
+    expect((await ask((await row(0)).id)).status).toBe("COMPLETED");
+    expect(fetchCalls).toHaveLength(1);
+    expect((await db.approval.findUniqueOrThrow({ where: { id: granted, tenantId: seed.tenantId } })).consumedAt).not.toBeNull();
+    expect((await db.approval.findUniqueOrThrow({ where: { id: other.approvalId!, tenantId: seed.tenantId } }))).toMatchObject({ status: "PENDING", consumedAt: null });
+  });
+
   it("BRA-513 a concurrent effect claim rolls back grant consumption and spend", async () => {
     const { reserveAndConsume } = await import("../../modules/approval/paid-spend");
     const { tenantTx } = await import("../../lib/db");

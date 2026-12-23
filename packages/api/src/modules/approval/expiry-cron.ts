@@ -42,6 +42,7 @@ import { grantClock } from "./grant-clock";
 import { expiryNotificationsEnabled } from "./expiry-notifications";
 import { notifyTenantUsers, notifyUser } from "../../services/push";
 import { closeLapsedReviews, isOrderedReviewGateEnabled } from "../pipeline/ordered-review-gate";
+import { sweepLapsedProposals } from "../run/proposal-end";
 import { enqueueRun } from "../pipeline/runner";
 import { revertRunAfterEnqueueFailure } from "../run/resume";
 
@@ -59,6 +60,8 @@ export async function runApprovalExpiry(): Promise<void> {
     if (isOrderedReviewGateEnabled()) {
       await grantClock().then(closeLapsedReviews).catch((err) => logger.error({ err }, "Closing lapsed ordered reviews failed"));
     }
+    // BIL-02: actions on a computer whose process went away while it waited.
+    await sweepLapsedProposals().catch((err) => logger.error({ err }, "Closing lapsed computer actions failed"));
     return runApprovalExpiryImpl();
   });
 }

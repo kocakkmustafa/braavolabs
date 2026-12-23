@@ -1,6 +1,9 @@
 import { fenceForeignData, isMemberInput } from "./foreign-data";
+import { stepAgent } from "./step-agent";
 import { tenantKeyProviderAuthority } from "../../lib/provider-authority";
 import { createResumeGuard, ResumeClaimError } from "../agent/resume-claim";
+import { stopGateEnabled } from "../governance/scope-stop";
+import { createScopeStopGuard } from "./scope-stop-guard";
 import { Prisma } from "@prisma/client";
 import { prisma, tenantTx } from "../../lib/db";
 import { logger } from "../../lib/logger";
@@ -309,7 +312,7 @@ async function claimPausedStepRow(runId: string, stepIndex: number, tenantId: st
     const a = byId.get(id);
     return a ? [{ id: a.id, status: a.status, type: a.type, toolName: toolNameOfApproval(a.metadata) }] : [];
   });
-  const guidance = buildApprovalResumeGuidance(approvalViews);
+  const guidance = buildApprovalResumeGuidance(approvalViews, marker.approvalIds.length === 0);
   return {
     kind: "resume",
     rowId: row.id,
@@ -453,24 +456,7 @@ export async function executeStep(
       `Step "${stepLabel}" has no agent assigned. Open the pipeline editor and pick an agent for this step.`,
     );
   }
-  // Matcher (E5/T1 hardening — adversarial A3/B6): try an EXACT role/name match
-  // FIRST. Imported pipelines synthesize agents with exact roles
-  // (imported_llm / imported_operator); the loose startsWith/includes branches
-  // below let a short pre-existing agent name (e.g. "op", "ai") in the shared
-  // "imported-automations" bucket poison a later import's step. Exact-first
-  // guarantees a synthesized role binds to ITS synthesized agent; the loose
-  // branches remain only as a fallback for legacy/native pipelines whose steps
-  // were authored before this contract.
-  const agents = run.pipeline.company.agents;
-  const roleLower = agentRole.toLowerCase();
-  const agent =
-    agents.find((a) => a.role === agentRole || a.name === agentRole) ??
-    agents.find((a) => a.name.toLowerCase() === roleLower) ??
-    agents.find(
-      (a) =>
-        a.role.toLowerCase().startsWith(roleLower) ||
-        roleLower.includes(a.name.toLowerCase()),
-    );
+  const agent = stepAgent(run.pipeline.company.agents, agentRole);
   if (!agent) {
     const available = run.pipeline.company.agents
       .map((a) => `${a.name} (${a.role.slice(0, 40)})`)
@@ -680,9 +666,24 @@ export async function executeStep(
   // BRA-316: the original delivery may still be alive after losing its queue lock.
   // Only approval resumes reuse a running row. Check the original CAS key before
   // new work. This cannot revoke a request already sent or lock across network I/O.
-  const assertResumeClaim = resumed ? createResumeGuard(async () =>
+  const claimGuard = resumed ? createResumeGuard(async () =>
     !!(await prisma.runStep.findFirst({ where: { ...owned, runId, agentId: agent.id }, select: { id: true } })),
   ) : undefined;
+  // ONY-05 (GOVERNANCE_SCOPE_STOP, or a closed account): the global Stop and the agent locks at the same places, so work in
+  // flight ends at its next model turn or tool call, a rerun too. Both switches off: exactly the guard above.
+  const scopeStop = stopGateEnabled() ? createScopeStopGuard(runId, run.pipeline.company.tenantId, {
+    details: { stepId: delivery?.rerunOf ?? runStep.id, ...(delivery?.rerunOf ? { source: "step_rerun", attemptId: runStep.id } : {}) },
+    paidUsd: () => liveUsd,
+    rerun: delivery?.rerunOf !== undefined,
+  }) : undefined;
+  const assertResumeClaim = scopeStop ? async () => {
+    await claimGuard?.();
+    await scopeStop.check();
+  } : claimGuard;
+  /** Parked by the stop while the run waits for another step's approval. */
+  let stopParked = false;
+  /** Turns its checkpoint covers. Without one there is nothing to continue: the step starts fresh and repeats nothing. */
+  let parkedTurns = 0;
   const finishOwned = async (data: Prisma.RunStepUpdateInput): Promise<boolean> => {
     try {
       await prisma.runStep.update({ where: owned, data });
@@ -726,7 +727,7 @@ export async function executeStep(
       const { runStepOnComputer } = await import("../run/executor-worker");
       const outcome = run.ownerUserId
         ? await runStepOnComputer({ tenantId: run.pipeline.company.tenantId, userId: run.ownerUserId, runId,
-          stepId: runStep.id, attempt: claimStartedAt })
+          stepId: runStep.id, attempt: claimStartedAt }, undefined, undefined, scopeStop && assertResumeClaim)
         : { status: "disabled" as const };
       await costTail?.finish();
       if (outcome.status === "lost") return lostClaim();
@@ -808,6 +809,40 @@ export async function executeStep(
       );
     }
 
+    // BIL-02: a step whose owner allowed it apps on a computer gets the one tool that asks for an action there. Request-scoped like
+    // the connector tools, and read from the stored pipeline: neither the agent nor a caller's step definition can add it.
+    if (process.env.COMPUTER_ACTIONS === "true" && run.ownerUserId) {
+      const { computerActionFor, computerActionsEnabled, computerActionTool } = await import("../run/computer-proposal");
+      const { permittedScope, stepDefinition } = await import("../run/computer-scope");
+      const found = computerActionsEnabled()
+        ? permittedScope(run.pipeline, run.pipeline.company, run.ownerUserId, stepIndex, stepDef.name) : null;
+      if (found) {
+        // What runs here (this agent, this definition) must be what the owner read, not only what is stored by now.
+        const definition = stepDefinition(stepDef, agent, run.pipeline.company.name);
+        // A resumed step goes on with the messages it began with: only when it began with this very definition.
+        const began = { tenantId: stepTenantId, actor: "system", action: "computer_action.offered", resource: "run", resourceId: run.id };
+        const refused = found.changed
+          ? "This step, its agent or the agent's settings changed after the owner allowed it apps on their computer. It cannot ask for anything there until the owner allows it again."
+          : takeover ? "This step goes on with another model after a handoff. It cannot ask for anything on the owner's computer; start the run again for that."
+          : found.definition !== definition ? "This attempt does not run the step as it is stored (a single step that is run again, or a change meanwhile). It cannot ask for anything on the owner's computer; start the run again for that."
+          : resumed && !(await prisma.activityLog.findFirst({ where: { ...began, AND: [{ details: { path: ["stepId"], equals: runStep.id } },
+            { details: { path: ["definition"], equals: definition } }] }, select: { id: true } }))
+            ? "This step began before the owner allowed it as it is now. It cannot ask for anything on their computer; start the run again for that." : null;
+        if (!refused) {
+          // Without this record a resume could not tell what the step began with.
+          if (!resumed) await prisma.activityLog.create({ data: { ...began, details: { stepId: runStep.id, stepName: stepDef.name, pipelineId: run.pipelineId, definition } } })
+            .catch((err) => logger.warn({ runId, stepIndex, err }, "computer action: activity log failed (a resume of this step will have no tool)"));
+          extraTools = new Map(extraTools).set(computerActionTool, computerActionFor({ tenantId: stepTenantId, companyId: run.pipeline.company.id,
+            pipelineId: run.pipelineId, userId: run.ownerUserId, runId: run.id, stepId: runStep.id, stepIndex, stepName: stepDef.name,
+            attempt: claimStartedAt, agentId: agent.id, definition }, found.scope));
+        } else {
+          await prisma.activityLog.create({ data: { tenantId: stepTenantId, actor: "system", action: found.changed ? "computer_action.step_changed" : "computer_action.not_offered",
+            resource: "run", resourceId: run.id, details: { stepName: stepDef.name, pipelineId: run.pipelineId, message: refused } },
+          }).catch((err) => logger.warn({ runId, stepIndex, err }, "computer action: activity log failed (non-fatal)"));
+        }
+      }
+    }
+
     // BRA-227 PR-2b-1 (R): a resumed step first lets the EXECUTOR run the calls a human APPROVED (once, through the governed
     // executeTool), writes each result into the checkpoint in place of the pause text, and only then asks the model, which is
     // told what happened. Never throws: on any failure the step falls back to milestone M (the guidance built at the claim).
@@ -859,7 +894,7 @@ export async function executeStep(
         if (replay.outcomes.length > 0) {
           const exec = new Map(replay.outcomes.map((o) => [o.approvalId, { state: o.state, ...(o.error ? { error: o.error } : {}), ...(o.mayHaveRun ? { mayHaveRun: true } : {}), ...(o.resultKept === false ? { resultKept: false } : {}) }]));
           const views = resumed.approvalViews.map((v) => (exec.has(v.id) ? { ...v, execution: exec.get(v.id) } : v));
-          resumed.resumeMessages = [...replay.messages, { role: "user" as const, content: buildApprovalResumeGuidance(views) }];
+          resumed.resumeMessages = [...replay.messages, { role: "user" as const, content: buildApprovalResumeGuidance(views, resumed.approvalIds.length === 0) }];
         }
       } catch (err) {
         if (err instanceof ResumeClaimError) throw err;
@@ -915,6 +950,11 @@ export async function executeStep(
           // MAL-01: production authority for tenant-key routes (flag ON only). Platform keys stay OFF.
           ...(process.env.PROVIDER_SPEND_CAP === "true" ? { providerAuthority: tenantKeyProviderAuthority() } : {}),
           ...(assertResumeClaim ? { assertResumeClaim } : {}),
+          // Only where the next pass can continue the parked step: started over, it could repeat what it already did.
+          ...(scopeStop && exactOn && !takeover ? { scopeStopped: async (turns: number) => {
+            parkedTurns = turns;
+            return stopParked = await scopeStop.covers();
+          } } : {}),
           onPaid,
           // Graduated autonomy (D6): the agent's own setting decides whether
           // non-money tool calls pause for approval. Money tools stay gated.
@@ -1110,8 +1150,9 @@ export async function executeStep(
     }
 
     if (err instanceof HandoffInterrupt) {
-      const interruptNote =
-        "Interrupted at a turn boundary (pause/handoff) — resumable from the persisted checkpoint.";
+      const interruptNote = stopParked
+        ? "Interrupted at a turn boundary by the global Stop or an agent lock while the run waits for an approval — resumable from the persisted checkpoint."
+        : "Interrupted at a turn boundary (pause/handoff) — resumable from the persisted checkpoint.";
       // BRA-227 md.18 (11): a step that was RESUMED after an approval (the row carries the resume claim, not the pause marker) and is
       // cut at a turn boundary by /pause goes back to its approval-pause shape: marker restored, the spend of every leg so far on
       // the row. Without it the next pass finds no paused row, starts the step FRESH on a new row (a second approval request for an
@@ -1146,7 +1187,7 @@ export async function executeStep(
             error: null,
             startedAt: null,
             completedAt: null,
-            ...(toolGuard && err.runStatus === "PAUSED" && !err.handoffLedgerId ? {output:buildApprovalPauseMarker([]) as unknown as Prisma.InputJsonValue} : {}),
+            ...(((toolGuard && err.runStatus === "PAUSED") || (stopParked && parkedTurns > 0)) && !err.handoffLedgerId ? {output:buildApprovalPauseMarker([]) as unknown as Prisma.InputJsonValue} : {}),
           })) return lostClaim();
         }
       } catch (updateErr) {

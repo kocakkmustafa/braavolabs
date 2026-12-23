@@ -713,7 +713,7 @@ test("rls-readout writes raw output only to a private temp file and removes it",
   assert.match(workflow, /rm -f -- "\$identity_file" "\$known_hosts_file" "\$probe_out" "\$raw_out"/);
   const block = workflow.match(/<<'REMOTE_RLS'[\s\S]*?\n\s+REMOTE_RLS\n/)[0];
   assert.doesNotMatch(block, /\btee\b/);
-  assert.match(workflow, /if: inputs\.mode == 'rls-readout'\n\s+uses: actions\/checkout@[0-9a-f]{40} # v7\.0\.1\n\s+with:\n\s+persist-credentials: false/);
+  assert.match(workflow, /if: inputs\.mode == 'rls-readout' \|\| inputs\.mode == 'deploy-look'\n\s+uses: actions\/checkout@[0-9a-f]{40} # v7\.0\.1\n\s+with:\n\s+persist-credentials: false/);
 });
 
 test("rls-readout SQL uses only allowlisted relations and functions (no pg_*/set_config/nextval/advisory side effects)", () => {
@@ -1553,7 +1553,8 @@ function remoteScripts(text) {
   const lines = text.split("\n");
   const out = [];
   lines.forEach((l, i) => {
-    const m = l.match(/'bash -s' <<'([A-Z_]+)'/);
+    // deploy-look sends its script through `cat`, behind a first line that carries the deploy script.
+    const m = l.match(/(?:'bash -s'|^\s*cat) <<'(REMOTE[A-Z_]*)'/);
     if (!m) return;
     const end = lines.findIndex((x, j) => j > i && x.trim() === m[1]);
     assert.ok(end > i, `heredoc ${m[1]} has no terminator`);

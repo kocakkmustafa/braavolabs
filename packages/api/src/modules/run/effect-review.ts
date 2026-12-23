@@ -43,13 +43,14 @@ export const inputReviewSchema = z.strictObject({
 });
 export type InputReview = z.infer<typeof inputReviewSchema>;
 
-/** The review of one step and one target, or null when nobody could read it. */
-export function inputReview(step: EffectInput, target: InputTarget): InputReview | null {
+/** The review of one step and one target, or null when nobody could read it; "too_long"
+ * when only its length is in the way: asking again gives the same answer. */
+export function inputReview(step: EffectInput, target: InputTarget): InputReview | "too_long" | null {
   if (step.op === "click" || !readable(step.value)) return null;
   // A text needs a field the system can name; a scroll goes to a point, not to a field.
   if (step.op === "type" ? target.field === null : step.op === "scroll" && target.field !== null) return null;
   const review: InputReview = { kind: readableReview, app: step.app, op: step.op, value: step.value, x: step.x, y: step.y, target };
-  return bytes(review) <= reviewBytes ? review : null;
+  return bytes(review) <= reviewBytes ? review : "too_long";
 }
 
 /** The stored review says exactly what this step does. */
@@ -57,7 +58,7 @@ export function reviewShows(step: EffectInput, stored: unknown): boolean {
   const parsed = inputReviewSchema.safeParse(stored);
   if (!parsed.success) return false;
   const again = inputReview(step, parsed.data.target);
-  return again !== null && (["app", "op", "value", "x", "y"] as const).every(key => again[key] === parsed.data[key]);
+  return again !== null && again !== "too_long" && (["app", "op", "value", "x", "y"] as const).every(key => again[key] === parsed.data[key]);
 }
 
 /** A paired action with such a review: only a client that shows it may read or approve it. */

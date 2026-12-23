@@ -32,6 +32,7 @@ import { useAuthGuard } from "../../../lib/useAuthGuard";
 import { timeAgo } from "../../../lib/timeAgo";
 import { useTranslations } from "next-intl";
 import dynamic from "next/dynamic";
+import { ComputerScopeCard } from "../../../components/ComputerScopeCard";
 
 // React Flow measures the DOM, so load the canvas client-only — never during
 // SSR/prerender. Light shimmer while the chunk loads.
@@ -1279,6 +1280,10 @@ export default function PipelineDetailPage() {
                 >
                   <p style={{ margin: 0, color: "var(--color-error)", fontSize: 12 }}>{runErr}</p>
                 </div>
+              )}
+
+              {token && pipelineId && (
+                <ComputerScopeCard token={token} pipelineId={pipelineId} stepsKey={JSON.stringify((pipeline.steps ?? []).map(s => [s.order, s.name]))} />
               )}
 
               <div className="bv-divider" />

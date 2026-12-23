@@ -17,6 +17,7 @@ import { openBoundedQuestion } from "./question-limit";
 import { transitionRun } from "../run/transition";
 import { logger } from "../../lib/logger";
 import { auditToolInput } from "../memory/capture-log";
+import { isOwnTool } from "./own-tool";
 import { errorForLog } from "../../lib/error-log";
 import {
   getTool,
@@ -57,6 +58,7 @@ import {
   consumeGrant,
   hasGrantCandidate,
   isExactActionApprovalEnabled,
+  paidStepWhere,
   type ApprovalStamp,
   type ExactAction,
 } from "../approval/exact-action";
@@ -321,17 +323,21 @@ export async function guardUngovernedTenantScope(
  * leaves no orphaned PENDING approval, and the caller returns a FAILED tool
  * result without any push / event / activity row.
  */
-async function enterWaitingApproval(runId: string, tenantId: string, approvalId: string): Promise<boolean> {
+async function enterWaitingApproval(runId: string, tenantId: string, approvalId: string, again = false): Promise<boolean> {
   // BRA-227 PR-1a (Yönetim ORTA-1): with the state graph off (live) `legacyUnchecked` skips the edge check, so without an
   // explicit status guard a /stop that landed while the model call was in flight (the turn-start check in claude.ts only
   // looks at the BEGINNING of a turn) was overwritten here: CANCELLED -> WAITING_APPROVAL with a fresh PENDING approval,
   // and "approve" then revived the stopped run. Only a run that is RUNNING (the normal case) or already WAITING_APPROVAL
   // (a parallel sibling call parked it first) may enter the gate; same guard as pipeline/step-approval.ts.
-  const o = await transitionRun(prisma, runId, "NEEDS_APPROVAL", {
+  const enter = () => transitionRun(prisma, runId, "NEEDS_APPROVAL", {
     tenantId,
     legacyUnchecked: true,
     onlyIfStatus: ["RUNNING", "WAITING_APPROVAL"],
   });
+  let o = await enter();
+  // ONY-07: `again` (paid cards): a parallel step parked the run between the read and the write. Read once more, by the same guard:
+  // a waiting run accepts the card, a stopped one still withdraws it.
+  if (again && !o.ok && o.reason === "lost_race") o = await enter();
   if (o.ok) return true;
   logger.warn({ runId, approvalId, reason: o.reason }, "Approval gate: run could not enter WAITING_APPROVAL — approval withdrawn");
   await prisma.approval
@@ -395,9 +401,21 @@ export function paidHandlerOutcome(output: unknown): Exclude<SpendOutcome, "canc
   return "completed";
 }
 
-/** PR-4a (A6): the PENDING (and not yet expired) card of one action: tenant + run + the digest of tool, WHOLE input and amount. */
-function pendingCardWhere(tenantId: string, runId: string, actionHash: string) {
-  return { tenantId, runId, type: "SPEND" as const, status: "PENDING" as const, actionHash, expiresAt: { gt: new Date() } };
+/**
+ * PR-4a (A6): the PENDING (and not yet expired) card of one action: tenant + run + the digest of tool, WHOLE input and amount.
+ * ONY-07: and of one logical step, so a parallel step that asks for the same thing gets its own card and names its own agent.
+ */
+function pendingCardWhere(tenantId: string, runId: string, actionHash: string, steps?: readonly string[]) {
+  return { tenantId, runId, type: "SPEND" as const, status: "PENDING" as const, actionHash, expiresAt: { gt: new Date() }, ...paidStepWhere(steps) };
+}
+
+/** Rows of the same step of this run, its own row first: a retry or a takeover replaces the row, the step index stays. */
+async function paidStepRows(tenantId: string, runId: string, runStepId: string): Promise<{ key: string; ids: string[] }> {
+  const scope = { runId, run: { pipeline: { company: { tenantId } } } };
+  const own = await prisma.runStep.findFirst({ where: { id: runStepId, ...scope }, select: { stepIndex: true } });
+  if (!own) throw new Error("The step of a paid call was not found");
+  const rows = await prisma.runStep.findMany({ where: { ...scope, stepIndex: own.stepIndex }, select: { id: true } });
+  return { key: String(own.stepIndex), ids: [runStepId, ...rows.map((r) => r.id).filter((id) => id !== runStepId)] };
 }
 
 /**
@@ -577,6 +595,8 @@ export async function executeTool(
   // They are per-tenant and MUST NOT be resolvable by any other request.
   const dynamicTool = context.extraTools?.get(toolName);
   const tool = dynamicTool ?? getTool(toolName);
+  // BIL-02: our own request-scoped tool has no remote server and asks its owner itself, once per action.
+  const connectorTool = dynamicTool !== undefined && !isOwnTool(dynamicTool);
   let meta = dynamicTool ? dynamicTool.meta : getToolMeta(toolName);
 
   if (!tool) {
@@ -593,7 +613,7 @@ export async function executeTool(
   let askScope: string | undefined;
   let runPin: Pin | undefined;
   let mcpGrantSpent = false;
-  if (process.env.MCP_RUN_AUTHORITY === "true" && (dynamicTool || toolName.startsWith("mcp_"))) {
+  if (process.env.MCP_RUN_AUTHORITY === "true" && (connectorTool || toolName.startsWith("mcp_"))) {
     try {
       const { boundRunTool, recheckRunTool } = await import("../marketplace/tool-authority");
       runPin = dynamicTool && boundRunTool(dynamicTool);
@@ -616,7 +636,7 @@ export async function executeTool(
       };
     }
   }
-  if ("mcpRestrictions" in context && (dynamicTool || toolName.startsWith("mcp_"))) {
+  if ("mcpRestrictions" in context && (connectorTool || toolName.startsWith("mcp_"))) {
     const decision = mcpRestriction(context.mcpRestrictions, context.tenantId, toolName, context.extraTools);
     const replay = context.replayApproved === true;
     const invalidReplay = (context.replayApproved !== undefined && typeof context.replayApproved !== "boolean") ||
@@ -1131,6 +1151,9 @@ export async function executeTool(
     let exactStamp: ApprovalStamp | undefined;
     let grantConsumed = false;
     let monthOf: MonthOf | null = null;
+    // ONY-07: the logical step of a paid call the model makes (a replay names its own approval instead)
+    let paidStep: { key: string; ids: string[] } | undefined;
+    let twinDigest: string | undefined;
     if (isExactActionApprovalEnabled()) {
       // BRA-227 PR-3 run-time gates (paid tools only), immediately before the grant is spent and before any card: (i) the run is
       // exactly RUNNING, (ii) estimate <= remaining budget, (iii) fewer than MAX_PAID_CALLS_PER_RUN paid calls so far. All
@@ -1156,13 +1179,15 @@ export async function executeTool(
           }
           let existing: { id: string } | null;
           try {
-            existing = await prisma.approval.findFirst({ where: pendingCardWhere(context.tenantId, context.runId, digest), select: { id: true } });
+            if (context.runStepId) paidStep = await paidStepRows(context.tenantId, context.runId, context.runStepId);
+            existing = await prisma.approval.findFirst({ where: pendingCardWhere(context.tenantId, context.runId, digest, paidStep?.ids), select: { id: true } });
           } catch (err) {
             // PR-4b (B7): a database error is not an input problem: temporary refusal ("not run"), the same call can be made again
             logger.error({ toolName, err: errorForLog(err) }, "Paid call: the pending-card lookup failed — not run");
             return { output: null, status: "FAILED", durationMs: Date.now() - start, error: `Tool "${toolName}": the approval could not be checked right now; the action was not run`, paidRefused: true };
           }
           if (existing) return { output: null, status: "PENDING_APPROVAL", durationMs: Date.now() - start, approvalId: existing.id };
+          if (paidStep) twinDigest = digest;
         }
         // PR-4b (B6): who pays comes from the tool's own meta; an unknown value refuses for good (it cannot change by waiting)
         const payer = resolvePaidBy(meta);
@@ -1179,12 +1204,14 @@ export async function executeTool(
             return { output: null, status: "FAILED", durationMs: Date.now() - start, error: rt.error, paidRefused: true };
           }
         }
-        const gates = await checkPaidCallGates(paidSpendDeps(context.tenantId), {
-          tenantId: context.tenantId,
-          runId: context.runId,
-          estimateMicros: paidEstimateMicros,
-          spend: context.spend,
-        });
+        const gateArgs = { tenantId: context.tenantId, runId: context.runId, estimateMicros: paidEstimateMicros, spend: context.spend };
+        let gates = await checkPaidCallGates(paidSpendDeps(context.tenantId), gateArgs);
+        // ONY-07: a parallel step asked for the same action a moment ago and the run waits for that card. This step still opens its
+        // own card (it used to share that one); nothing runs on it before the run is RUNNING again.
+        if (!gates.ok && gates.gate === "run_state" && twinDigest &&
+            await prisma.approval.findFirst({ where: pendingCardWhere(context.tenantId, context.runId, twinDigest), select: { id: true } }).catch(() => null)) {
+          gates = await checkPaidCallGates(paidSpendDeps(context.tenantId), { ...gateArgs, waitingOk: true });
+        }
         if (!gates.ok) {
           logger.warn({ toolName, runId: context.runId, gate: gates.gate }, "Paid call refused by a run-time gate");
           return { output: null, status: "FAILED", durationMs: Date.now() - start, error: `Tool "${toolName}": ${gates.error}`, paidRefused: true };
@@ -1244,7 +1271,7 @@ export async function executeTool(
               error: "Paid action already requested. Check the external result before retrying." };
           }
         }
-        const expectedGrant = { tenantId: context.tenantId, runId: context.runId, actionHash };
+        const expectedGrant = { tenantId: context.tenantId, runId: context.runId, actionHash, ...(paidStep ? { paidSteps: paidStep.ids } : {}) };
         if (askScope && !context.replayApproved) {
           // Never pick up a prior approval on a new request.
           exactStamp = buildApprovalStamp(action);
@@ -1392,12 +1419,12 @@ export async function executeTool(
         };
       let approval: { id: string };
       if (paidTool && exactStamp) {
-        // PR-4a (A6): under a lock keyed by the action digest, an existing PENDING card for the same action is returned instead of a
+        // PR-4a (A6): under a lock keyed by the action digest and the step, an existing PENDING card for the same action is returned instead of a
         // second one (five parallel identical calls of one turn open ONE card). The loser of the race returns at once: the creator
         // alone moves the run to WAITING_APPROVAL, logs and notifies.
         const made = await tenantTx(async (tx) => {
-          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('paid-card'), hashtext(${exactStamp.actionHash}))`;
-          const again = await tx.approval.findFirst({ where: pendingCardWhere(context.tenantId, context.runId as string, exactStamp.actionHash), select: { id: true } });
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('paid-card'), hashtext(${paidStep ? `${exactStamp.actionHash}:${paidStep.key}` : exactStamp.actionHash}))`;
+          const again = await tx.approval.findFirst({ where: pendingCardWhere(context.tenantId, context.runId as string, exactStamp.actionHash, paidStep?.ids), select: { id: true } });
           if (again) return { id: again.id, created: false as const };
           const row = await tx.approval.create({ data: { ...cardData, tenantId: context.tenantId } });
           return { id: row.id, created: true as const };
@@ -1412,7 +1439,7 @@ export async function executeTool(
       // in the runner sees a non-RUNNING status and exits cleanly. Without
       // this the BullMQ job kept iterating and the run completed normally
       // while the approval row sat orphaned at PENDING — see ISS-022.
-      if (!(await enterWaitingApproval(context.runId, context.tenantId, approval.id))) {
+      if (!(await enterWaitingApproval(context.runId, context.tenantId, approval.id, paidTool))) {
         return gateTransitionFailed(start);
       }
 
@@ -1468,7 +1495,7 @@ export async function executeTool(
     let acknowledge: (() => Promise<unknown>) | undefined;
     // Internal delegation owns its own resume protocol. A dynamic override
     // never inherits a built-in read exemption merely by choosing its name.
-    const repeatable = !dynamicTool && [
+    const repeatable = isOwnTool(dynamicTool) || !dynamicTool && [
       "delegate", "get_github_pr_status", "get_github_branch_status", "list_webhook_targets",
       "fetch_metrics", "compare_performance", "recall_memory", "crm_search_contacts",
       "social_get_analytics", "knowledge_base_search",
