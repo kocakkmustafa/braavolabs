@@ -62,7 +62,7 @@ const holds = (l: { budgetUsd: number | null; spentUsd: number; unpricedCalls: n
  * settled holds of the same runs (the larger counts), a hold settled this month
  * for an older run is added, open holds count at their worst case.
  */
-async function platformExposure(tx: Tx, tenantId: string, companyId: string | null, start: Date): Promise<bigint> {
+export async function platformExposure(tx: Tx, tenantId: string, companyId: string | null, start: Date): Promise<bigint> {
   const scope = companyId === null ? {} : { companyId };
   const run = { createdAt: { gte: start }, pipeline: { ...scope, company: { tenantId } } };
   const runs = micros((await tx.run.aggregate({ where: run, _sum: { costUsd: true } }))._sum.costUsd) ?? 0n;
@@ -114,11 +114,11 @@ export const reportGroupsSql = (tenantId: string, prefix: string) => {
     FROM usage_reports WHERE tenant_id = ${tenantId} AND call_id ~>=~ ${from} AND call_id ~<~ ${end}
     GROUP BY company_id, route`;
 };
-/** Reports under a call id prefix that one company received since `since`. */
+/** Reports under a call id prefix that one company received since `since`. The zone is written out, so no session setting can move the start. */
 export const reportsSinceSql = (tenantId: string, companyId: string, since: Date, prefix: string) => {
   const { from, end } = prefixRange(prefix);
   return Prisma.sql`SELECT count(*) AS n FROM usage_reports
-    WHERE tenant_id = ${tenantId} AND company_id = ${companyId} AND received_at >= ${since}
+    WHERE tenant_id = ${tenantId} AND company_id = ${companyId} AND received_at >= ${since.toISOString()}::timestamptz
       AND call_id ~>=~ ${from} AND call_id ~<~ ${end}`;
 };
 /**

@@ -32,6 +32,12 @@ export const reportSchema = identitySchema.extend({
   assignmentId: uuid, sequence: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
   event: z.enum(["running", "end"]), ...proof,
 });
+// MOB-05: the computer of a live assignment says that it goes to sleep, or that it is awake again.
+// `v` is the version of this event alone; an unknown version is refused.
+export const powerVersion = 1;
+export const powerSchema = identitySchema.extend({
+  v: z.literal(powerVersion), assignmentId: uuid, event: z.enum(["sleep", "wake"]), ...proof,
+});
 // Reserved result hash recorded only by the owner abandon path. An executor
 // can never settle with it, so readback can tell an abandonment apart.
 export const abandonedResultHash = createHash("sha256").update("braavo.execution-effect.abandoned.v1", "utf8").digest("hex");
@@ -85,6 +91,9 @@ export const statement = {
     JSON.stringify([executorDomain, executorVersion, "ES256", "settle", a.tenantId, a.userId,
       b.computerId, b.keyId, b.connectionId, b.assignmentId, b.effectId, b.effectHash,
       b.outcome, b.resultHash, b.issuedAtMs]),
+  power: (a: Actor, b: Identity & { v: number; assignmentId: string; event: string; issuedAtMs: number }) =>
+    JSON.stringify([executorDomain, executorVersion, "ES256", "power", a.tenantId, a.userId,
+      b.computerId, b.keyId, b.connectionId, b.v, b.assignmentId, b.event, b.issuedAtMs]),
   // MOB-04 c: reading the dispatched effect of one assignment (and so
   // consuming its execution grant) is signed by the enrolled computer key for
   // the connection that signed the claim. Fresh only; not once-only.
