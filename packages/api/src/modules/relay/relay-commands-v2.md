@@ -48,4 +48,4 @@ With the switch off the platform refuses both types like any unknown type (`400`
 - A late receipt never replaces the message of a newer command. A daemon chat sends no receipts, so its commands carry no ids.
 - `write_failed` is shown as "delivery could not be confirmed": the turn may have started.
 - Says only what it knows. An answer without `commandId` (server switch off) keeps the earlier text. "Sent" means that the relay took it; after 8 polls without a receipt it says that the computer has not answered and may be offline or too old.
-- `refused_stale_turn`, `refused_redacted` and `refused_not_steerable` keep the typed text so it can be changed or sent again on purpose. A `written` receipt clears it, also when the HTTP answer was lost.
+- Every `refused_*` keeps the typed text so it can be changed or sent again on purpose. A `written` receipt clears it, also when the HTTP answer was lost.
