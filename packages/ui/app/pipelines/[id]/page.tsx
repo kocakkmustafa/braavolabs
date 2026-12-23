@@ -126,6 +126,7 @@ export default function PipelineDetailPage() {
   const [runErr, setRunErr] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
   const inspectorRef = useRef<HTMLElement>(null);
+  const editNameRef = useRef<HTMLInputElement>(null);
   const [editName, setEditName] = useState("");
   const [editEnabled, setEditEnabled] = useState(true);
   const [editSchedule, setEditSchedule] = useState("");
@@ -152,6 +153,13 @@ export default function PipelineDetailPage() {
   const [revisions, setRevisions] = useState<PipelineRevision[]>([]);
   const [revisionsLoading, setRevisionsLoading] = useState(false);
   const [restoringId, setRestoringId] = useState<string | null>(null);
+
+  // The form opens in the inspector, which stands under the canvas on a narrow page.
+  useEffect(() => {
+    if (!editing) return;
+    editNameRef.current?.focus({ preventScroll: true });
+    inspectorRef.current?.scrollIntoView?.({ block: "nearest" });
+  }, [editing]);
 
   useEffect(() => {
     if (!token || !pipelineId) return;
@@ -196,8 +204,6 @@ export default function PipelineDetailPage() {
     setEditSchedule(pipeline.schedule ?? "");
     setSettingsErr(null);
     setEditing(true);
-    // The form opens in the inspector, which stands under the canvas on a narrow page.
-    inspectorRef.current?.scrollIntoView?.({ block: "nearest" });
   }
 
   async function handleSaveSettings() {
@@ -586,6 +592,8 @@ export default function PipelineDetailPage() {
                   letterSpacing: "0.02em",
                   marginInlineStart: 6,
                   color: "var(--color-on-surface)",
+                  minWidth: 0,
+                  overflowWrap: "anywhere",
                 }}
               >
                 {pipeline.name}
@@ -658,6 +666,22 @@ export default function PipelineDetailPage() {
             </div>
           </div>
 
+          {/* Run error: beside the button that failed, also where the inspector stands under the canvas */}
+          {runErr && (
+            <div
+              role="alert"
+              style={{
+                margin: "0 16px 10px",
+                padding: "10px 12px",
+                borderRadius: 10,
+                background: "rgba(255,77,77,0.08)",
+                border: "1px solid rgba(255,77,77,0.2)",
+              }}
+            >
+              <p style={{ margin: 0, color: "var(--color-error)", fontSize: 12 }}>{runErr}</p>
+            </div>
+          )}
+
           {/* ── Main canvas / list area ── */}
           <div
             style={{
@@ -708,6 +732,7 @@ export default function PipelineDetailPage() {
                       key={i}
                       style={{
                         display: "flex",
+                        flexWrap: "wrap",
                         alignItems: "center",
                         gap: 8,
                         padding: 10,
@@ -742,7 +767,7 @@ export default function PipelineDetailPage() {
                         onChange={(e) => setStepField(i, "name", e.target.value)}
                         placeholder={t("app.pipelineDetail.stepNamePlaceholder")}
                         style={{
-                          flex: 1,
+                          flex: "1 1 140px",
                           minWidth: 0,
                           background: "rgba(255,255,255,0.04)",
                           border: "1px solid rgba(255,255,255,0.08)",
@@ -757,6 +782,7 @@ export default function PipelineDetailPage() {
                         value={s.agentRole}
                         onChange={(e) => setStepField(i, "agentRole", e.target.value)}
                         style={{
+                          maxWidth: "100%",
                           background: "rgba(255,255,255,0.04)",
                           border: "1px solid rgba(255,255,255,0.08)",
                           borderRadius: 8,
@@ -1175,6 +1201,8 @@ export default function PipelineDetailPage() {
                   <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
                     <label className="bv-caption">{t("app.pipelineDetail.nameLabel")}</label>
                     <input
+                      ref={editNameRef}
+                      aria-label={t("app.pipelineDetail.nameLabel")}
                       value={editName}
                       onChange={(e) => setEditName(e.target.value)}
                       style={{
@@ -1248,20 +1276,6 @@ export default function PipelineDetailPage() {
                 <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                   <p className="bv-micro">{uiText("mc0068fffc436")}</p>
                   <p style={{ fontSize: 13, color: "var(--color-outline)", margin: 0 }}>{uiText("m73f2d28a8195")}</p>
-                </div>
-              )}
-
-              {/* Run error banner */}
-              {runErr && (
-                <div
-                  style={{
-                    padding: "10px 12px",
-                    borderRadius: 10,
-                    background: "rgba(255,77,77,0.08)",
-                    border: "1px solid rgba(255,77,77,0.2)",
-                  }}
-                >
-                  <p style={{ margin: 0, color: "var(--color-error)", fontSize: 12 }}>{runErr}</p>
                 </div>
               )}
 
@@ -1596,7 +1610,7 @@ function CostEstimateChip({
       <span className="material-symbols-outlined" style={{ fontSize: 14, color: "var(--color-primary)" }}>
         payments
       </span>
-      <span className="bv-mono">{text}</span>
+      <span className="bv-mono" style={{ minWidth: 0, overflowWrap: "anywhere" }}>{text}</span>
       {showBadge && (
         <span
           className="bv-mono"
