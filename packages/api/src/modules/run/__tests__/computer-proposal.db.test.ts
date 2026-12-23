@@ -1,11 +1,12 @@
 import { execFile } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { crc32, deflateSync } from "node:zlib";
 import { signedApproval } from "@braavo/core";
 import { Prisma, PrismaClient } from "@prisma/client";
 import express from "express";
@@ -16,6 +17,7 @@ import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant } from 
 import type { AuthorityTransaction } from "../../../lib/device-credential-store";
 import { enrollmentInput } from "../../device-pairing/contract";
 import { fingerprint, possessionInput } from "../../device-pairing/delegation-contract";
+import { redisFrameStore } from "../../agent/approval-frame-store";
 import type { Asker, Proposed } from "../computer-proposal";
 
 bindEnvToTestDb();
@@ -51,8 +53,20 @@ const ready = hasTestDb && process.env.TEST_PAIRING_DATABASE_URL && process.env.
 const app = "com.apple.Notes";
 const step = { name: "write", agentRole: "worker", order: 0 };
 const window = "Shopping list";
+// A synthetic picture, never a capture: 16 by 12 blocks for a window of 64 by 48 points.
+const paint = (shade: number) => {
+  const chunk = (type: string, data: Buffer) => {
+    const body = Buffer.concat([Buffer.from(type, "latin1"), data]);
+    const [length, crc] = [data.length, crc32(body)].map(n => { const b = Buffer.alloc(4); b.writeUInt32BE(n); return b; });
+    return Buffer.concat([length, body, crc]);
+  };
+  const header = Buffer.from([0, 0, 0, 16, 0, 0, 0, 12, 8, 0, 0, 0, 0]);
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", header),
+    chunk("IDAT", deflateSync(Buffer.alloc(17 * 12, shade))), chunk("IEND", Buffer.alloc(0))]);
+};
+const png = paint(0x80);
 const picture = { computerSessionId: "control-1", windowId: 3, windowTitle: window, revision: 281_474_976_710_001,
-  pngSha256: "c".repeat(64), pointsWidth: 64, pointsHeight: 48, ageMs: 5 };
+  pngSha256: createHash("sha256").update(png).digest("hex"), pointsWidth: 64, pointsHeight: 48, ageMs: 5 };
 const actions = {
   click: { action: "click", app, x: 3, y: 4 },
   type: { action: "type", app, text: "Merhaba dünya\r\n\t​son" },
@@ -93,7 +107,7 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
   beforeAll(async () => {
     vi.stubEnv("REDIS_URL", process.env.TEST_REDIS_URL!);
     for (const key of ["EXACT_ACTION_APPROVAL", "PAIRING_PASSWORD_SESSIONS", "PAIRED_APPROVAL_OUTBOX", "PAIRED_PHONE_DECISIONS",
-      "WORK_SESSIONS", "RUN_EXECUTION_HOST", "COMPUTER_ASSIGNMENTS", "EXECUTOR_CONTRACT", "EXECUTION_GRANTS", "COMPUTER_ACTIONS"]) vi.stubEnv(key, "true");
+      "WORK_SESSIONS", "RUN_EXECUTION_HOST", "COMPUTER_ASSIGNMENTS", "EXECUTOR_CONTRACT", "EXECUTION_GRANTS", "COMPUTER_ACTIONS", "APPROVAL_FRAMES"]) vi.stubEnv(key, "true");
     vi.stubEnv("EXECUTOR_POLL_MS", "100");
     vi.stubEnv("EXECUTOR_CLAIM_WAIT_MS", "60000");
     const key = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
@@ -118,6 +132,10 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
     web.use("/device-pairing/v1", pairingRouter(protocol, action => db.$transaction(action)));
     web.use("/executor/v1", executorRouter());
     web.use("/pipelines", pipelineRouter);
+    const { approvalFrameRouter, liveAssignment } = await import("../../agent/approval-frame-router");
+    const frames = { transaction, store: redisFrameStore((await import("../../../lib/redis")).redis as never), liveAssignment,
+      readReview: (await import("../../../lib/paired-outbox")).readPairedReview, clock: (await import("../../approval/grant-clock")).grantClockIn };
+    web.use("/approval-frames/v1", approvalFrameRouter(() => frames));
     web.use(errorHandler);
     server = web.listen(0, "127.0.0.1");
     await once(server, "listening");
@@ -186,6 +204,9 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
     return { status: response.status, body: text.startsWith("{") ? JSON.parse(text) : null };
   };
 
+  const frame = (approvalId: string) => http("POST", `/approval-frames/v1/${approvalId}/frame`, {}, phone.handle);
+  const deposit = (approvalId: string, bytes = png) => http("POST", "/approval-frames/v1/deposit",
+    { approvalId, mediaType: "image/png", redacted: true, pngBase64: bytes.toString("base64") }, owner.handle);
   const scopePath = () => `/pipelines/${seed.pipelineId}/computer-scope`;
   type Listed = { computers: { computerId: string }[]; steps: { step: string; scope: unknown; changed: boolean; definition: string; reads: Record<string, unknown> }[] };
   /** What the pipeline page does: read the step as it is now, then allow exactly that. */
@@ -199,6 +220,7 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
     for (const stop of stops.splice(0)) await stop();
     model.mockReset();
     vi.stubEnv("COMPUTER_ACTIONS", "true");
+    vi.stubEnv("GOVERNANCE_SCOPE_STOP", "false");
     // Whatever a failed case left behind must not keep the next one out.
     await db.run.updateMany({ where: { tenantId: seed.tenantId, status: "RUNNING" }, data: { status: "CANCELLED", completedAt: new Date() } });
   }, 60_000);
@@ -256,7 +278,7 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
     me = { computerId: computerIdFor(account, raw), keyId: "contract" };
     expect((await http("POST", "/executor/v1/enroll", await signed({ ...me, publicKey: raw }, b => statement.enroll(account, b)))).status).toBe(201);
   }
-  async function computer(over: { preview?: object; title?: string; settle?: boolean } = {}) {
+  async function computer(over: { preview?: object; title?: string; settle?: boolean; keepPicture?: boolean; background?: true } = {}) {
     if (!me) await enroll();
     const { dispatchStatement, statement, verifyStatement } = await import("../executor-contract");
     const did: Record<string, unknown>[] = [];
@@ -281,11 +303,17 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
         const path = `/executor/v1/assignments/${assignmentId}`;
         if (about.effect.op === "look") {
           // Only the picture is the computer's; the point and the app are the agent's.
-          if (!asked) asked = (await http("POST", path + "/click", { ...named, requestId, preview: { ...picture, ...over.preview } }, owner.handle)).status === 201;
+          if (!asked) {
+            const r = await http("POST", path + "/click", { ...named, requestId, preview: { ...picture, ...over.preview } }, owner.handle);
+            asked = r.status === 201;
+            // The phone may take its question a moment later: until then the picture is refused. Decided: no picture any more.
+            if (asked && !over.keepPicture) await until(async () => (await deposit(r.body.approvalId)).status === 201 ||
+              (await db.approval.count({ where: { tenantId: seed.tenantId, id: r.body.approvalId, status: "PENDING" } })) === 0);
+          }
           continue;
         }
         const target = { appName: "Notes", windowId: 3, windowTitle: over.title ?? window,
-          field: about.effect.op === "scroll" ? null : { role: "text area", label: "Note" } };
+          field: about.effect.op === "scroll" ? null : { role: "text area", label: "Note" }, ...(over.background ? { background: true } : {}) };
         if (!asked) asked = (await http("POST", path + "/grant", { surface: "desktop", ...named, requestId,
           ...(about.effect.op === "click" ? {} : { target }) }, owner.handle)).status === 201;
         const { issuedAtMs, ...query } = await signed(host, b => statement.fetch(account, { ...b, assignmentId }));
@@ -353,7 +381,16 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
 
   it("click, text, key and scroll: each is read and signed on its own, done once, and the agent goes on", async () => {
     const did = await computer();
-    const seen = person(() => "APPROVED");
+    let clicked = "";
+    // A click is answered only with its picture on the phone.
+    const seen = person(async (review, approvalId) => {
+      if (review.toolName !== "computer.click.v1") return "APPROVED" as const;
+      clicked = approvalId;
+      const { frame: f, binding } = (await until(async () => { const r = await frame(approvalId); return r.status === 200 && r; })).body;
+      expect(Buffer.from(f.pngBase64, "base64").equals(png)).toBe(true);
+      expect(binding).toMatchObject({ approvalId, pngSha256: picture.pngSha256, windowTitle: window, background: false, x: 3, y: 4 });
+      return "APPROVED" as const;
+    });
     const { runId, ended, results } = await agentAsks([actions.click, actions.type, actions.key, actions.scroll]);
     const r = await ended;
     expect(results.map(x => x.status)).toEqual(["done", "done", "done", "done"]);
@@ -362,7 +399,21 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
       { op: "key", value: "cmd+s" }, { op: "scroll", x: 3, y: 4, value: "0,-120" }]);
     // The point on the picture first, then one grant for every effect: five questions.
     expect(seen.map(s => s.toolName)).toEqual(["computer.click.v1", ...Array(4).fill("run.executor.effect.v1")]);
-    expect(seen[0].input).toMatchObject({ op: "click", bundleId: app, x: 3, y: 4, pngSha256: picture.pngSha256 });
+    expect(seen[0].input).toMatchObject({ op: "click", bundleId: app, windowTitle: window, x: 3, y: 4, pngSha256: picture.pngSha256 });
+    expect(seen[0].input).not.toHaveProperty("background");
+    // Decided: nobody gets the picture again, and a second one is not taken. The decision route
+    // (paired-decision-http.test.ts) also removes the bytes; this phone decides past it, so they are still there.
+    const { dropFrame, frameKey } = await import("../../agent/approval-frame-store");
+    const { redis } = await import("../../../lib/redis");
+    const bytes = () => redis.exists(frameKey(seed.tenantId, clicked));
+    expect(await bytes()).toBe(1);
+    vi.stubEnv("APPROVAL_FRAMES", "false");
+    await dropFrame(seed.tenantId, clicked);
+    expect(await bytes()).toBe(1);
+    vi.stubEnv("APPROVAL_FRAMES", "true");
+    await dropFrame(seed.tenantId, clicked);
+    expect(await bytes()).toBe(0);
+    expect([(await frame(clicked)).status, (await deposit(clicked)).status]).toEqual([404, 404]);
     expect(seen.slice(2).map(s => s.input.review?.value)).toEqual([actions.type.text, "cmd+s", "0,-120"]);
     const runs = await proposals(runId);
     expect(runs.map(x => [x.status, x.ownerUserId, x.steps.map(s => s.status)])).toEqual([
@@ -378,6 +429,66 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
     expect(JSON.stringify(log)).not.toContain("Merhaba");
     // No question and no anchor of it is left open.
     expect(await db.run.count({ where: { tenantId: seed.tenantId, id: { startsWith: "pex_" }, completedAt: null } })).toBe(0);
+  }, 180_000);
+
+  it("in the background: the phone reads it in the signed review of a click and of a text", async () => {
+    await computer({ background: true, preview: { background: true } });
+    const seen = person(async (review, approvalId) => {
+      if (review.toolName === "computer.click.v1") await until(async () => (await frame(approvalId)).body?.binding.background === true);
+      return "APPROVED" as const;
+    });
+    const { ended, results } = await agentAsks([actions.click, actions.type]);
+    await ended;
+    expect(results.map(x => x.status)).toEqual(["done", "done"]);
+    expect(seen[0].input).toMatchObject({ op: "click", background: true });
+    expect(seen[2].input.review).toMatchObject({ op: "type", target: { background: true } });
+  }, 180_000);
+
+  it("without the transport of pictures nobody is asked about a click; another picture is not taken", async () => {
+    vi.stubEnv("APPROVAL_FRAMES", "false");
+    await computer({ keepPicture: true });
+    const wrong: number[] = [];
+    const seen = person(async (_review, approvalId) => {
+      wrong.push((await deposit(approvalId, paint(0x40))).status, (await frame(approvalId)).status);
+      wrong.push((await http("POST", "/approval-frames/v1/deposit", { approvalId, mediaType: "image/png", redacted: true, pngBase64: png.toString("base64") }, phone.handle)).status);
+      return "REJECTED" as const;
+    });
+    const { runId, ended, results } = await agentAsks([actions.click]);
+    const [p] = await until(async () => { const rows = await proposals(runId); return rows.length ? rows : null; });
+    await until(() => db.executionAssignment.findFirst({ where: { runId: p.id, sequence: { gt: 1 } } }));
+    expect(seen).toEqual([]);
+    vi.stubEnv("APPROVAL_FRAMES", "true");
+    await ended;
+    expect(results.map(x => x.status)).toEqual(["declined"]);
+    expect(wrong).toEqual([404, 404, 404]);
+  }, 180_000);
+
+  it("a global Stop after the look was claimed: nobody is asked about the click until it is released", async () => {
+    vi.stubEnv("APPROVAL_FRAMES", "false");
+    await computer({ keepPicture: true });
+    const seen = person(() => "REJECTED");
+    const { runId, ended, results } = await agentAsks([actions.click]);
+    const [p] = await until(async () => { const rows = await proposals(runId); return rows.length ? rows : null; });
+    const beats = async (more: number) => {
+      const from = (await db.executionAssignment.findFirst({ where: { tenantId: seed.tenantId, runId: p.id } }))?.sequence ?? 0;
+      await until(() => db.executionAssignment.findFirst({ where: { tenantId: seed.tenantId, runId: p.id, sequence: { gt: Number(from) + more } } }));
+    };
+    await beats(1);
+    // Only the latch row, as if the fan-out had missed the run.
+    const { id } = await db.activityLog.create({ data: { tenantId: seed.tenantId, actor: account.userId, action: "governance.global_stop",
+      resource: "company", resourceId: seed.companyId } });
+    try {
+      vi.stubEnv("GOVERNANCE_SCOPE_STOP", "true");
+      vi.stubEnv("APPROVAL_FRAMES", "true");
+      await beats(3);
+      expect(seen).toEqual([]);
+      expect(await db.run.count({ where: { tenantId: seed.tenantId, idempotencyKey: { startsWith: "computer-click:" }, completedAt: null } })).toBe(0);
+    } finally {
+      await db.activityLog.delete({ where: { id, tenantId: seed.tenantId } });
+    }
+    await ended;
+    expect(results.map(x => x.status)).toEqual(["declined"]);
+    expect(seen).toHaveLength(1);
   }, 180_000);
 
   it("a no is a result: nothing is done, the same question is not asked again, the agent goes on", async () => {
@@ -895,18 +1006,25 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
     vi.stubEnv("EXECUTION_GRANTS", "true");
   }, 60_000);
 
-  it.skipIf(!desktop).each(["type", "key", "scroll", "click"] as const)("the real desktop client: %s", async op => {
+  it.skipIf(!desktop).each((["type", "key", "scroll", "click"] as const).flatMap(op => [[op, false], [op, true]] as const))("the real desktop client: %s, in the background: %s", async (op, background) => {
     if (me) { expect((await http("DELETE", `/executor/v1/computers/${me.computerId}`)).status).toBe(200); me = undefined; }
     const folder = mkdtempSync(join(tmpdir(), "whole-path-"));
     stops.push(() => rmSync(folder, { recursive: true, force: true }));
     writeFileSync(join(folder, "given.json"), JSON.stringify({ url, token, ip, handle: owner.handle, ...account, kid: "whole-path",
-      publicKey, op, samePicture: true, proposed: true, phone: named }));
+      publicKey, op, samePicture: true, proposed: true, background, phone: named }));
     let ended: { code: unknown; log: string } | undefined;
     execFile(desktop!, ["with_the_real_platform", "--ignored", "--nocapture"],
       { env: { PATH: process.env.PATH, HOME: folder, TMPDIR: folder, BRAAVO_WHOLE_PATH: folder }, timeout: 100_000 },
       (error, stdout, stderr) => { ended = { code: error ? error.code ?? "killed" : 0, log: stdout + stderr }; });
     await vi.waitFor(() => { if (!existsSync(join(folder, "computer.json"))) throw new Error(ended?.log ?? "still running"); }, { timeout: 60_000, interval: 100 });
-    const seen = person(() => "APPROVED");
+    // The phone answers a click only with the picture the desktop itself took and sent, under its title.
+    const seen = person(async (review, approvalId) => {
+      if (review.toolName !== "computer.click.v1") return "APPROVED" as const;
+      const { frame: f, binding } = (await until(async () => { const r = await frame(approvalId); return r.status === 200 && r; })).body;
+      expect(createHash("sha256").update(Buffer.from(f.pngBase64, "base64")).digest("hex")).toBe(review.input.pngSha256);
+      expect(binding).toMatchObject({ windowTitle: "Shopping list", background, x: 3, y: 4 });
+      return "APPROVED" as const;
+    });
     const asked = await agentAsks([actions[op]]);
     expect((await asked.ended).status).toBe("COMPLETED");
     await vi.waitFor(() => expect(ended).toBeDefined(), { timeout: 30_000 });
@@ -914,5 +1032,7 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
     expect(asked.results.map(x => x.status), ended!.log).toEqual(["done"]);
     expect(JSON.parse(readFileSync(join(folder, "ended.json"), "utf8"))).toMatchObject({ outcome: "applied", confirmed: true, clicks: 1 });
     expect(seen).toHaveLength(op === "click" ? 2 : 1);
+    const told = op === "click" ? seen[0].input : (seen[0].input.review as unknown as { target: Record<string, unknown> }).target;
+    expect([told.windowTitle, told.background]).toEqual(["Shopping list", background || undefined]);
   }, 150_000);
 });
