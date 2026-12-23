@@ -50,11 +50,17 @@ worst case, and client reports.
 - With `PROVIDER_SPEND_CAP` off, which is today's default, every review is refused.
 - `ENV/compose.prod.yaml` mounts the review directory read-only into the API from the host
   path `GOAL_REVIEW_DIR`. Unset, the default, there is no directory and every review is refused.
-  The API's user (uid 1001) needs read and traverse rights there and no write right.
+  Use an absolute path. The publisher always writes to `/run/braavolabs/goal-verification`
+  on its own host, so name that path when it runs beside the API.
+- Create the directory before the API starts, owned by the reviewer; Docker would create it
+  for root. Records are written with mode 0640, so the API's user (uid 1001) needs traverse
+  right on the directory and read right on each new file, for example by a default ACL
+  (`setfacl -m u:1001:rx,d:u:1001:r <dir>`), and no write right.
 - A daemon that hides a call cannot be found out here. Reports carry no agent, so
   per-agent budgets and spend, and the daemon's dollar figures, stay its own word.
 - The daemon's reports and their audit rows are found by call id prefix, read as a byte
   range from the two prefix indexes, so the cost follows this daemon's reports, not the tenant's.
-- A goal call the provider refused before sending anything is neither charged nor reported
-  by the daemon.
+- With usage reports on, a goal call the provider refused with a 4xx other than 408, or never
+  received, is neither charged nor reported by the daemon. Any other failure keeps its
+  estimate and is reported as of unknown cost, which refuses the review until it is settled.
 - The check reads one point in time. It reserves nothing and grants nothing.
