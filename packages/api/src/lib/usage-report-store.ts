@@ -330,10 +330,12 @@ export async function listUnknownReports(tx: Tx, tenantId: string, after?: strin
 const READ_PAGE = 100;
 const CALL_ID = /^[A-Za-z0-9_:.-]{1,200}$/;
 
+// PostgreSQL refuses NUL in text; without this it would be a 500.
+const text = id.refine(v => !v.includes("\0"));
 /** Reports of one company, by exactly one of: the run they name, the random source their call ids start with, or one call. */
 export const UsageReportQuerySchema = z.object({
-  companyId: id,
-  runId: id.optional(),
+  companyId: text,
+  runId: text.optional(),
   // No "_": it is a wildcard in the prefix match.
   source: z.string().regex(/^[A-Za-z0-9:.-]{16,160}$/).optional(),
   callId: z.string().regex(CALL_ID).optional(),

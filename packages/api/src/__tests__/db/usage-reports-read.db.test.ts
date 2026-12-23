@@ -63,7 +63,7 @@ describe.skipIf(!hasTestDb)("EK2-08 reads back what is stored", () => {
       const other = await db.company.create({ data: { tenantId: a.tenantId, name: "Other", slug: `o-${a.tenantId.slice(0, 8)}`, status: "ACTIVE" } });
       expect(ids(await read(a.tenantId, ADMIN, { companyId: other.id, source: SOURCE }))).toEqual([]);
       for (const bad of [q, { ...q, source: SOURCE, runId: run }, { ...q, source: "short" }, { ...q, source: "aaaaaaaaaaaaaaaaa_" },
-        { source: SOURCE }, { ...q, source: SOURCE, extra: "1" }, { ...q, source: [SOURCE] }])
+        { source: SOURCE }, { ...q, source: SOURCE, extra: "1" }, { ...q, source: [SOURCE] }, { ...q, runId: "a\0b" }, { companyId: "a\0b", source: SOURCE }])
         expect(ids(await read(a.tenantId, ADMIN, bad))).toBe("invalid");
     } finally { await dropTenants(db, [a.tenantId, b.tenantId]); await db.$disconnect(); }
   }, 30000);
