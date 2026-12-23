@@ -45,6 +45,9 @@ describe.skipIf(!hasTestDb)("EK2-02 reads by call id prefix", () => {
     const plan = Array.from({ length: 5 }, (_, i) => `${PLAN_SOURCE}.${i}`);
     await db.usageReport.createMany({ data: [...CALL_IDS, ...filler, ...plan].map(id => row(seed.tenantId, seed.companyId, id)) });
     await db.activityLog.createMany({ data: [...LOG_IDS, ...filler, ...plan].map(id => audit(seed.tenantId, id)) });
+    // One prefix over two companies and two routes.
+    await db.usageReport.createMany({ data: [row(seed.tenantId, seed.companyId, "mix.a"), row(seed.tenantId, seed.companyId, "mix.b"),
+      { ...row(seed.tenantId, seed.companyId, "mix.c"), route: "local" }, row(seed.tenantId, "elsewhere", "mix.d")] });
     // Never counted: another tenant, another person, another action, another resource.
     await db.usageReport.createMany({ data: CALL_IDS.map(id => row(other.tenantId, other.companyId, id)) });
     await db.activityLog.createMany({ data: LOG_IDS.flatMap(id => [audit(other.tenantId, id), audit(seed.tenantId, id, "someone"),
@@ -70,6 +73,8 @@ describe.skipIf(!hasTestDb)("EK2-02 reads by call id prefix", () => {
           known: BigInt(g._count.costMicros), costMicros: String(g._sum.costMicros) })));
         expect(await tx.$queryRaw(reportsSinceSql(seed.tenantId, seed.companyId, SINCE, prefix)), prefix).toEqual([{ n: BigInt(mine.length) }]);
       }
+      const mixed = await tx.$queryRaw<{ companyId: string; route: string; calls: bigint }[]>(reportGroupsSql(seed.tenantId, "mix."));
+      expect(mixed.map(g => `${g.companyId} ${g.route} ${g.calls}`).sort()).toEqual([`${seed.companyId} local 1`, `${seed.companyId} tenant-key 2`, "elsewhere tenant-key 1"].sort());
       // Only reports of unknown cost: the sum is zero, not null.
       expect(await tx.$queryRaw(reportGroupsSql(seed.tenantId, "a_1"))).toEqual([{ companyId: seed.companyId, route: "tenant-key", calls: 1n, known: 0n, costMicros: "0" }]);
     });

@@ -353,6 +353,10 @@ services:
       start_period: 45s
     security_opt:
       - no-new-privileges:true
+    # EK2-02: goal reviews published by the independent reviewer (scripts/goal-verification.mjs).
+    # Unset, the path is no directory and every goal review is refused. The API only reads it.
+    volumes:
+      - ${GOAL_REVIEW_DIR:-/dev/null}:/run/braavolabs/goal-verification:ro
     # Read-only root filesystem — API doesn't write to disk (logs go to stdout, data to Postgres)
     read_only: true
     tmpfs:

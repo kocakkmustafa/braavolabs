@@ -48,12 +48,13 @@ worst case, and client reports.
 ## Limits
 
 - With `PROVIDER_SPEND_CAP` off, which is today's default, every review is refused.
-  No deployment file mounts the review directory today, so nothing live changes.
+- `ENV/compose.prod.yaml` mounts the review directory read-only into the API from the host
+  path `GOAL_REVIEW_DIR`. Unset, the default, there is no directory and every review is refused.
+  The API's user (uid 1001) needs read and traverse rights there and no write right.
 - A daemon that hides a call cannot be found out here. Reports carry no agent, so
   per-agent budgets and spend, and the daemon's dollar figures, stay its own word.
 - The daemon's reports and their audit rows are found by call id prefix, read as a byte
   range from the two prefix indexes, so the cost follows this daemon's reports, not the tenant's.
-- A goal call the provider refused unbilled is charged as an estimate by the daemon
-  but never reported. If that is all the customer-key spend of the month, the answer
-  is `reports-mismatch` until a billed call is reported.
+- A goal call the provider refused before sending anything is neither charged nor reported
+  by the daemon.
 - The check reads one point in time. It reserves nothing and grants nothing.
