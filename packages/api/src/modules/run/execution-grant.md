@@ -58,6 +58,52 @@ The phone reads and signs it with the existing paired decision path
 (`readPairedReview`, `commitPairedDecision`). An approved decision consumes,
 dispatches and settles nothing.
 
+When the paired push is on (`PAIRED_PRIVATE_PUSH`), the phone is woken once,
+after the grant is committed, like every paired approval (`lib/paired-sender.ts`).
+The push names the approval only, never its contents.
+
+## Readable review (BIL-02): text, keys and scroll
+
+A click is shown by its picture. A supervised `type`, `key` or `scroll` step
+(`executor-contract.md`, "Supervised effect input") is shown by this grant
+itself: its input has one more part, `review`, built by the server
+(`effect-review.ts`):
+
+`{kind:"computer.input.v1", app, op, value, x, y, target:{appName, windowId, windowTitle, field:{role, label}|null}}`
+
+- `app`, `op`, `value`, `x`, `y` are the server's step, unchanged. `target` is
+  read from the system by the native code of the desktop that asks
+  (`target` in the body of the grant request): the window the input would go
+  to and the focused field. A text needs a field; a scroll has none.
+- **Why in the grant and not in an approval of its own.** The effect, attempt
+  and computer exist when the grant is asked for, so one signed hash covers the
+  words and all of them. The grant is claimed once, in the consuming
+  transaction, by the rule that already exists; there is no second rule and no
+  second question on the phone.
+- Nothing is cut. A text over 8192 bytes (as JSON) or a review over 13312 is
+  refused; such a text fails its step before anything is dispatched.
+- `grantShows` compares the stored review with the step when the work is
+  released, again inside the consuming transaction, and on every repeated read.
+  A missing or unknown review, another text, app, point or kind of action:
+  nothing is released and nothing is spent. A review for any other step is refused too.
+- **Clients that cannot show it.** The phone sends `X-Braavo-Shows: computer.input.v1`
+  with `paired/review` and `paired/decide`. Without it the answer is
+  `426 {error:"update_required", message}`: no text is disclosed and no yes is
+  taken (a no always is). A host that sends no `target` gets `409` with the same `error`; the terminal
+  (`surface: "cli"`) has no screen for it and gets `409 {error:"desktop_required", message}`.
+  A decision that comes any other way (`commitPairedDecision` without `shown`)
+  cannot approve it either.
+- **The text may be private.** It is in the grant's stored review, in the answer
+  to the one phone and in the `201` answer to the host that asked (its user sees
+  it before the phone's yes). It is not in a push, list, log or `activity_log`.
+  `GET /runs/:id` gives only the app and the kind of action, and such a step
+  cannot be rerun by itself (`409`), because a rerun would hand it to a model. It stays in the
+  step's input and in the grant's row as long as those rows are kept.
+- `X-Braavo-Shows` is the phone app's own word: it keeps an old app from
+  approving blindly, it does not prove what a changed app draws.
+- If the `201` answer is lost, the repeat gets `409` like every used request
+  id, and the host never showed the text: it must not act. The grant expires.
+
 ## Consuming (MOB-02 b)
 
 `executionGrantAuthorizes(review, expected)` is the pure check: exact tool,
@@ -101,7 +147,7 @@ format.
 - Done in MOB-04 c / MOB-02 c (`execution-grant-request.ts`): the production
   caller. `POST /executor/v1/assignments/:id/grant` (owner access token plus
   owner pairing handle; body `{relaySessionId, surface, requestId, deviceId,
-  keyId, challengeHash}`) reads the dispatched unknown effect of that
+  keyId, challengeHash, target?}`) reads the dispatched unknown effect of that
   assignment from the server, creates the approval anchor run (`pex_<uuid>`,
   `WAITING_APPROVAL` / `NEEDS_APPROVAL`, deadline 5 min on the database
   clock, the executing run's company and pipeline, once per `requestId`:

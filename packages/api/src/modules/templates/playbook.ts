@@ -45,6 +45,7 @@ import { memberCompany } from "../../lib/company-scope";
 import { prisma, tenantTx } from "../../lib/db";
 import { ROLE_RANK, type AppRole } from "../../lib/rbac";
 import { AppError } from "../../middleware/error";
+import { isPermissionQuestion } from "../approval/open-gate";
 import { runHasNothingToCheck } from "../run/machine-check";
 import { evaluateJobBudget, JobBudgetSchema, parseJobBudget, sumStepTokens, type JobBudget } from "../run/job-budget";
 
@@ -244,7 +245,7 @@ export async function capturePlaybook(
         jobBudget: true, budgetUsd: true, costUsd: true, retryCount: true, createdAt: true,
         trigger: true,
         steps: { select: { status: true, agentId: true, promptTokens: true, completionTokens: true } },
-        approvals: { select: { status: true } },
+        approvals: { select: { status: true, type: true, metadata: true } },
         pipeline: {
           select: {
             id: true, name: true, description: true, companyId: true, steps: true, pipelineType: true,
@@ -276,7 +277,8 @@ export async function capturePlaybook(
     // Authorized: a human started it, every gated action was approved, a human approved the delivery.
     // trigger "manual" is written only by the manual start paths; an owner can be assigned later, so both are required.
     if (!run.ownerUserId || run.trigger !== "manual") throw new AppError(409, "Only a run started by a person can become a playbook");
-    if (run.approvals.some((a) => a.status !== "APPROVED")) {
+    // A site permission question says nothing about the run (open-gate.ts).
+    if (run.approvals.some((a) => a.status !== "APPROVED" && !isPermissionQuestion(a))) {
       throw new AppError(409, "Every approval in the run must have been approved");
     }
     if (!run.deliveryApprovedAt || !run.deliveryApprovedById) {

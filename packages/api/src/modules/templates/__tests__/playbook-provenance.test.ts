@@ -101,6 +101,25 @@ describe("run provenance rules", () => {
     expect(runProvenance(f, at(13)).job.createdBy).toBe(OTHER);
   });
 
+  it("does not count a site permission question as an open approval, but a real one beside it", () => {
+    const f = facts();
+    const metadata = { toolName: "browser.read", scopedPermissionQuestion: { authority: { userId: OWNER } } };
+    for (const status of ["PENDING", "REJECTED"]) f.run.approvals.push({ status, type: "INPUT", decidedBy: null, metadata });
+    expect(runProvenance(f, at(13))).toEqual(JSON.parse(vector.statement));
+    // The key counts only on an INPUT approval, and an agent's own question is a gate.
+    for (const gate of [{ type: "SPEND", metadata }, { type: "INPUT", metadata: { toolName: "ask_user" } }, { type: "INPUT", metadata: null }]) {
+      const g = structuredClone(f);
+      g.run.approvals.push({ status: "PENDING", decidedBy: null, ...gate });
+      expect(() => runProvenance(g, at(13))).toThrow(expect.objectContaining({ code: "approvals_open" }));
+    }
+  });
+
+  it.each([["answered", REVIEWER, OWNER], ["asked", null, REVIEWER]])("still refuses a reviewer who %s a site permission question of the run", (_, decidedBy, userId) => {
+    const f = facts();
+    f.run.approvals.push({ status: "REJECTED", type: "INPUT", decidedBy, metadata: { scopedPermissionQuestion: { authority: { userId } } } });
+    expect(() => runProvenance(f, at(13))).toThrow(expect.objectContaining({ code: "reviewer_took_part" }));
+  });
+
   it("lets the reviewer give an ordered-review verdict", () => {
     const f = facts();
     event("orderedReview.selected", OWNER, 9)(f);

@@ -55,7 +55,9 @@ Answer: `{ "asked": { "decisionId", "actionHash", "expiresAt", "phoneApprovalId"
 - The caller names the site, the duration and where to ask. Role, revisions, mode and every other authority value are read from the server and kept in the approval's metadata, bound by its action hash.
 - 10 minutes to answer and claim, 5 on the phone. The permission itself lasts: `once` one read within that time, `task` 24 hours at most, `always` 30 days.
 - **On the computer** the asking person decides through `POST /approvals/:id/decide` with the signed client proof of the same surface. An approval without it is 409; a note is 400; a reject needs no proof.
-- **The question never decides over the run.** A reject or an expiry does not cancel it, an approval does not start it and an open one does not hold it back (`open-gate.ts`).
+- **The question never decides over the run.** A reject or an expiry does not cancel it, an approval does not start it and an open one does not hold it back (`open-gate.ts`). It is no gate for an n8n control and no obstacle to a playbook either.
+- **However it ends, the phone's copy ends with it** (answered elsewhere, replaced, run or scope stopped, expired): the separate `pex_` run is closed, so it does not hold the pipeline's schedule. If the computer just goes away, the next scheduled tick closes that run once its deadline has passed.
+- A question closed without an answer leaves an `activity_log` row: `site_permission.closed` (`closedBy` `system:replaced` or `system:not-sent`), or the row of the stop or expiry that closed it. No row names the site. With `APPROVAL_EXPIRY_NOTIFICATIONS` on, an expired question is told to the asking person only.
 
 ## POST /claim
 Body: `{ "decisionId" }`. Answer: `{ "status": "pending|claimed|refused|used" }`.
@@ -63,7 +65,7 @@ Body: `{ "decisionId" }`. Answer: `{ "status": "pending|claimed|refused|used" }`
 `claimed` is said to one call only. For `once` it is the permission for one read (not listed, nothing for `/check`); for `task` and `always` the permission is saved, see `/list`. `pending`: not answered, or answered while the run waits at another gate or is paused. `refused`: rejected, replaced, expired, another person's, role or policy changed since the question, or (`task` and `always` only) given before the user's last revoke. An approved `once` is one read the user just allowed; a revoke of saved permissions does not take it back.
 
 ## Phone decisions (`phone-permission.ts`)
-1. `/request` calls `requestPhonePermission` for a pending scoped approval with `surface: "phone"`, duration `once` or `task` (never `always`). The phone gets its own `p16_` grant, tool `site.permission.v1`, input `{ op: "allow-site", approvalId, authority, choice }`, on a separate waiting run.
+1. `/request` calls `requestPhonePermission` for a pending scoped approval with `surface: "phone"`, duration `once` or `task` (never `always`). The phone gets its own `p16_` grant, tool `site.permission.v1`, input `{ op: "allow-site", approvalId, authority, choice }`, on a separate waiting run. With `PAIRED_PRIVATE_PUSH` on, the phone is woken once after the commit; a push that fails changes nothing.
 2. The phone reviews and signs it through `/approvals/:id/paired/{review,decide}` like every paired action.
 3. After that commit the runtime role copies the verdict once onto the scoped approval (`applyPhonePermission`): channel `phone`, the verified device, the phone's decision time. If the copy fails the permission stays unusable and the same copy can be repeated.
 4. From there it is an ordinary permission: claim, `/check`, `/list`, `/revoke`.
