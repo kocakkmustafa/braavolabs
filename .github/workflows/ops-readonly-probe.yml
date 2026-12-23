@@ -1619,7 +1619,7 @@ jobs:
           }
           look_disk && disk_and_dump=go-on
           # The API and screen switches that compose passes on now and the last live release did not. A test compares this list with
-          # compose and with the deploy script in both directions: a new switch is added here, and the count in all_off grows with it.
+          # compose and with the deploy script in both directions: a new switch is added here, and the count in the look_env call below grows with it.
           names="AGENT_QUESTION_LIMIT AGENT_QUOTA_ENABLED APPROVAL_EXPIRY_NOTIFICATIONS APPROVAL_FRAMES AUTH_COOKIE_MODE BUDGET_ALERT_DELIVERY"
           names="$names CODING_COMPLETION_RECEIPTS COMPUTER_ASSIGNMENTS COMPUTER_STALL_EVENTS DEPLOY_HEALTH_CORRELATION DESKTOP_NOTIFICATION_ACTIVITY"
           names="$names EGRESS_RULES_ENFORCE EXACT_ACTION_APPROVAL EXECUTION_GRANTS EXECUTOR_CONTRACT EXTERNAL_AUTOMATION_HEALTH EXTERNAL_RETRY_STOP"
@@ -1633,7 +1633,7 @@ jobs:
           names="$names TEAM_APPROVAL_DEFAULTS TELEGRAM_CHANNEL TELEMETRY_OPT_IN TENANT_REPOS_ENABLED TRIGGER_ORIGIN_GATE WATCH_DECISIONS WORK_SESSIONS"
           names="$names NEXT_PUBLIC_UX_INTENT NEXT_PUBLIC_UX_JOBS NEXT_PUBLIC_UX_WORKSPACE NEXT_PUBLIC_UX_APPROVALS NEXT_PUBLIC_UX_MODELS"
           names="$names NEXT_PUBLIC_UX_COMPANY NEXT_PUBLIC_UX_AGENTS NEXT_PUBLIC_UX_CODE NEXT_PUBLIC_UX_INBOX"
-          # Two more that the update reads for the first time: the web security policy mode and the separate worker of the deploy script.
+          # The web security policy mode, the separate worker of the deploy script, and the table of connector spending.
           names="$names CSP_NONCE_MODE SEPARATE_WORKER CONNECTOR_SPEND_TABLE"
           # Of these, 0 is not "off": the API refuses it at its start, or (SEPARATE_WORKER) the deploy script does.
           no_zero="PAIRING_PASSWORD_SESSIONS PAIRED_APPROVAL_OUTBOX RUN_BUDGET_SOURCE EGRESS_RULES_ENFORCE BUDGET_ALERT_DELIVERY CONNECTOR_SPEND_TABLE SEPARATE_WORKER"
@@ -1657,8 +1657,9 @@ jobs:
                   sub(/\r$/, "", line)
                   if (line ~ /^[ \t]*#/) next
                   value = line
-                  if (sub(/^[^=:]*[=:][^!-~]*/, "", value) && value ~ /^["\047]/ &&
-                      value !~ /^"([^"\\]|\\.)*"[ \t]*(#.*)?$/ && value !~ /^\047([^\047\\]|\\.)*\047[ \t]*(#.*)?$/) bad = 1
+                  # Two backslashes before the quote: readers of .env files disagree whether it ends the value, so refused.
+                  if (sub(/^[^=:]*[=:][^!-~]*/, "", value) && value ~ /^["\047]/ && (index(value, "\\\\" substr(value, 1, 1)) ||
+                      (value !~ /^"([^"\\]|\\.)*"[ \t]*(#.*)?$/ && value !~ /^\047([^\047\\]|\\.)*\047[ \t]*(#.*)?$/))) bad = 1
                 }
                 words = line
                 gsub(/[^A-Za-z0-9_]+/, " ", words)

@@ -257,8 +257,8 @@ const NOT_A_SWITCH = {
 };
 const NAMES_LIST = [...REMOTE.matchAll(/^names="(?:\$names )?([A-Z0-9_ ]+)"$/gm)].flatMap((m) => m[1].split(" "));
 /** Every name a compose file takes from the .env file, with its default (undefined: none). $${X} belongs to a shell in a container. */
-const passed = (compose) => [...compose.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n").matchAll(/(?<!\$)\$\{([A-Z0-9_]+)(?::?-([^{}$]*)|:?\?)?/g)].map((m) => ({ name: m[1], off: m[2] }));
-const couldBeSwitch = (p) => p.off === undefined || /^(|0|1|true|false|on|off|yes|no|enabled|disabled)$/i.test(p.off);
+const passed = (compose) => [...compose.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n").matchAll(/(?<!\$)\$(?:\{([A-Z0-9_]+)(?::?-([^{}$]*)|:?\?)?|([A-Z][A-Z0-9_]*))/g)].map((m) => ({ name: m[1] ?? m[3], off: m[2] }));
+const couldBeSwitch = (p) => p.off === undefined || /^(|0|1|true|false|on|off|yes|no|enabled|disabled|shadow|dry.?run|log|warn|strict|enforce)$/i.test(p.off);
 /** What is wrong with the list: new switches it misses, and names in it that are no new switch. */
 function listFaults(list, compose, deploy) {
   const now = passed(compose);
@@ -279,7 +279,7 @@ test("text: every on/off switch that compose or the deploy script reads now and 
   assert.ok(REMOTE.includes(`\nlook_env ${NAMES_LIST.length} "$names" api ui && switches=go-on\n`), `the count in the workflow must be ${NAMES_LIST.length}`);
   // The check itself: it sees a forgotten switch in every form, and a name that is no longer passed.
   for (const n of ["CONNECTOR_SPEND_TABLE", "SEPARATE_WORKER", "NEXT_PUBLIC_UX_INBOX"]) assert.deepEqual(listFaults(NAMES_LIST.filter((x) => x !== n), compose, deploy).missing, [n]);
-  for (const form of ["${BRAND_NEW:-false}", "${BRAND_NEW:-true}", "${BRAND_NEW-0}", "${BRAND_NEW:-}", "${BRAND_NEW}", '"${BRAND_NEW:-1}"']) {
+  for (const form of ["${BRAND_NEW:-false}", "${BRAND_NEW:-true}", "${BRAND_NEW-0}", "${BRAND_NEW:-}", "${BRAND_NEW}", "$BRAND_NEW", "${BRAND_NEW:-shadow}", '"${BRAND_NEW:-1}"']) {
     assert.deepEqual(listFaults(NAMES_LIST, `${compose}\n      OTHER_NAME: ${form}\n`, deploy).missing, ["BRAND_NEW"], form);
   }
   assert.deepEqual(listFaults([...NAMES_LIST, "GONE_SWITCH", "BYPASS_BILLING"], compose, deploy).extra, ["GONE_SWITCH", "BYPASS_BILLING"]);
@@ -296,6 +296,23 @@ test("text: 0 counts as off only where the API and the deploy script accept it",
   const refused = [...file("packages/api/src/config/env.ts").matchAll(/^\s+([A-Z0-9_]+): z\.enum\(\[([^\]]*)\]\)/gm)].filter((m) => !m[2].includes('"0"')).map((m) => m[1]);
   assert.deepEqual([...strict].sort(), [...NAMES_LIST.filter((n) => refused.includes(n)), "SEPARATE_WORKER"].sort());
   assert.match(file("scripts/deploy-platform.sh"), /value="\$\(env_file_value SEPARATE_WORKER\)"\n\s+case "\$value" in\n\s+''\|false\) return 0 ;;/);
+});
+
+test("text: the .env filter answers the same in every awk of this machine (awk, mawk, gawk)", (t) => {
+  const filter = REMOTE.slice(REMOTE.indexOf('names="AGENT'), REMOTE.indexOf("# look_env COUNT")) + `\nall_off "$1" ${NAMES_LIST.length} "$names"\n`;
+  const long = `JSON='{"key": "${"abc\\n".repeat(2000)}"}'`;
+  const cases = [
+    ["file", "A=1\nRUN_TOOL_LOOP=false\nWATCH_DECISIONS=\"0\"\r\nRUN_BUDGET_SOURCE=''\n", 0], ["file", `${long}\nA=1\n`, 0], ["file", "ï»¿A=1\n", 0], ["file", "", 1],
+    ["file", "﻿RUN_TOOL_LOOP=true\n", 1], ["file", "RUN_BUDGET_SOURCE=0\n", 1], ["file", "A='x\ny'\n", 1], ["file", 'A="x\\\\"\n# " WATCH_DECISIONS=true\n', 1], ["file", "A= \"x\ny\"\n", 1],
+    ["box", '"RUN_TOOL_LOOP=0"\n"WATCH_DECISIONS="\n"PATH=/bin"\n', 0], ["box", '"RUN_TOOL_LOOP=true"\n', 1], ["box", '"SEPARATE_WORKER=0"\n', 1],
+  ];
+  const awks = ["awk", "mawk", "gawk"].filter((a) => which(a));
+  t.diagnostic("checked with: " + awks.join(", "));
+  assert.ok(awks.includes("awk"));
+  for (const awk of awks) for (const [kind, input, code] of cases) {
+    const r = spawnSync("bash", ["-c", "set -u -o pipefail; export LC_ALL=C\n" + filter.replace(" awk -v kind", ` ${awk} -v kind`), "x", kind], { input, encoding: "utf8" });
+    assert.deepEqual([r.status, r.stdout, r.stderr], [code, "", ""], `${awk} ${kind} ${JSON.stringify(input.slice(0, 60))}`);
+  }
 });
 
 test("text: the tables and columns it reads are those of the schema", () => {
@@ -446,7 +463,7 @@ test("switches: on, or anything but a plain off, in the .env file or in a contai
   const env = readFileSync(join(fx, "env"), "utf8");
   for (const line of ["RUN_TOOL_LOOP=true", "CSP_NONCE_MODE=true", "SEPARATE_WORKER=true","NEXT_PUBLIC_UX_INBOX=1", "WATCH_DECISIONS=\"true\"", "export  WATCH_DECISIONS = true", "WATCH_DECISIONS: true", " WATCH_DECISIONS=true",
     "WATCH_DECISIONS=${OTHER}", "WATCH_DECISIONS=TRUE", "WATCH_DECISIONS=falsetrue", "WATCH_DECISIONS", "A=1; WATCH_DECISIONS=true", "WATCH_DECISIONS=false\nWATCH_DECISIONS=true",
-    "CONNECTOR_SPEND_TABLE=true", "WATCH_DECISIONS=false 0", "WATCH_DECISIONS=\"false", "WATCH_DECISIONS=\"false'"]) {
+    "CONNECTOR_SPEND_TABLE=true", "WATCH_DECISIONS=false 0"]) {
     writeFileSync(join(fx, "env"), `${env}${line}\n`);
     expectLook(log("switches"), { step }, line);
   }
@@ -495,11 +512,11 @@ test("switches: a quoted .env value that does not end on its own line is stop, w
   const step = okVersion();
   const env = readFileSync(join(fx, "env"), "utf8");
   // What the rule is for: here line three looks like a comment and ends the value of A, then the switch is on.
-  for (const text of ['A="x\n# " WATCH_DECISIONS=true', "A='x\ny'", 'export A = "x\ny"', 'A: "x\ny"', 'A="x\\"\ny"', 'A="x" B="y\nz"', 'A="', 'A= "x\ny"', 'A=\f"x\ny"', '#c\n A="x']) {
+  for (const text of ['WATCH_DECISIONS="false', "WATCH_DECISIONS=\"false'", 'A="x\n# " WATCH_DECISIONS=true', "A='x\ny'", 'export A = "x\ny"', 'A: "x\ny"', 'A="x\\"\ny"', 'A="x\\\\"\n# " WATCH_DECISIONS=true', 'A="x" B="y\nz"', 'A="', 'A= "x\ny"', 'A=\f"x\ny"', '#c\n A="x']) {
     writeFileSync(join(fx, "env"), `${env}${text}\n`);
     expectLook(log("pairing_role", "switches"), { step }, JSON.stringify(text));
   }
-  const fine = ['A="x y"', "A='x'", 'KEY="-----BEGIN KEY-----\\nabc=\\n-----END KEY-----\\n"', "JSON='{\"a\": \"b\\n\", \"c\": 1}'", 'JSON="{\\"a\\": 1}"', 'A="x" # a note with "quotes', "A=it's", 'A=5" wide', 'A="ends in a backslash\\\\"', 'A="it\'s"', "A="];
+  const fine = ['A="x y"', "A='x'", 'KEY="-----BEGIN KEY-----\\nabc=\\n-----END KEY-----\\n"', "JSON='{\"a\": \"b\\n\", \"c\": 1}'", 'JSON="{\\"a\\": 1}"', 'A="x" # a note with "quotes', "A=it's", 'A=5" wide', 'A="it\'s"', "A="];
   writeFileSync(join(fx, "env"), `${env}${fine.join("\n")}\n`);
   expectLook(log(), { step }, "values on one line");
 });
