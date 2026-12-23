@@ -75,6 +75,34 @@ its cost stays unknown, and an administrator can still state the real cost
 (`usage.report.settle`), which then counts instead. Without a hold such a report
 stops budgeted calls until an administrator does.
 
+## The server's own calls without a run (MAL-01)
+
+Research, compare and chat (`/research/*`) run on the customer's key without a
+pipeline run. With `PROVIDER_SPEND_CAP=true` every such call takes a hold of kind
+`research`, `compare` or `cascade` before it is sent (`lib/session-call-hold.ts`).
+Before this, any budget in the tenant refused all of them.
+
+- The hold is taken also while no budget is set, so a budget set later in the
+  month sees what was spent. A model without a list price is refused under a
+  budget; without one it is sent and written down as `session.call.cost-unknown`.
+- It closes at the price of the reported tokens. It closes at its maximum when
+  these cannot be trusted: no or partial usage, another model answered (at that
+  model's price when it is higher), Gemini (thinking tokens are not reported), or
+  a failure that may have been charged. Only a proven no-charge cancels it. Which
+  model answered is known only while `RUN_COST_ATTRIBUTION=true`, as for runs.
+- Refusals: `tenant` and `company` (budget reached) answer 402 `SPEND_STOPPED`
+  with the scope. A chat that names no company while a company has a budget
+  answers 409 `SPEND_COMPANY_NEEDED`. Others: `halted`, `company-inactive`,
+  `price-unknown`, `unknown-cost`, `budget-unreadable`, `unavailable`.
+- `run-budget`: a run step started the work and that run has its own task,
+  project or agent budget. Those are measured per run and cannot see this call.
+- The chat ledger (`conversation_calls`) and the hold of a call share the call id
+  and must agree, or the conversation total stays unknown.
+- These holds do not use up the limits of a client (open holds, daily quota), and
+  a client's usage report can never replace one (`conflict`).
+- Other calls without a run (evaluations, the builder) name no session and stay
+  refused while a budget is set.
+
 ## Who counts it
 
 `clientUsage` (`lib/usage-report-store.ts`) adds open holds at their worst case
