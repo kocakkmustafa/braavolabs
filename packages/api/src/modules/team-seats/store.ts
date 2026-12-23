@@ -247,13 +247,12 @@ export async function recordCapacity(input: {
   });
 }
 
-/** Did the money of this Stripe period, or of a longer one, go back? Then only a later period can give Team again. */
-export async function teamPeriodPaidBack(tenantId: string, streamId: string, periodEnd: Date | null): Promise<boolean> {
-  const rows = await tenantTx(tx => tx.entitlementEvent.findMany({
-    where: { tenantId, source: "stripe", streamId }, select: { type: true, expiresAt: true, sourceTimestamp: true },
+/** Did money of this Stripe subscription go back after this period began? Then only the next period can give Team again. */
+export async function teamPeriodPaidBack(tenantId: string, streamId: string, periodStart: Date): Promise<boolean> {
+  const refund = await tenantTx(tx => tx.entitlementEvent.findFirst({
+    where: { tenantId, source: "stripe", streamId, type: "refund" }, orderBy: { sourceTimestamp: "desc" }, select: { sourceTimestamp: true },
   }));
-  const refundedAt = Math.max(...rows.filter(r => r.type === "refund").map(r => r.sourceTimestamp.getTime()));
-  return rows.some(r => r.sourceTimestamp.getTime() <= refundedAt && r.expiresAt !== null && (periodEnd === null || r.expiresAt >= periodEnd));
+  return refund !== null && periodStart < refund.sourceTimestamp;
 }
 
 /** Seats a new Team checkout asks for: open accounts only, at least one. */

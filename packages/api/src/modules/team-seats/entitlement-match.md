@@ -71,7 +71,7 @@ Off: the routes answer 404 and nothing below runs. On:
   not name: no ledger row, or money returned while the Stripe subscription still runs (end the
   subscription first). Two checkouts opened at the same time are not prevented.
 - A full refund ends the plan of the subscription its invoice names, and later changes of that
-  subscription give Team back only for a later period. To move a refunded customer to another
+  subscription give Team back only for a period that began after the refund. To move a refunded customer to another
   Team price in the same period, end the subscription and sell a new one. The exception is
   a refund of an invoice that only changed the number of seats on one Team price: the plan
   stays, and those seats count until the number is lowered, because Stripe bills them at the

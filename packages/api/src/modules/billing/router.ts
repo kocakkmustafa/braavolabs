@@ -511,7 +511,7 @@ stripeWebhookRouter.post(
             const update = mapStripeSubscriptionUpdated(event, subscription, plan);
             // EK4-04: any later change of the subscription would give Team back for the period whose money went back.
             const paidBack = teamSeatsEnabled() && plan === "TEAM" && update.type === "renewal" &&
-              await runWithTenant(tenant.id, () => teamPeriodPaidBack(tenant.id, update.streamId, update.expiresAt ?? null));
+              await runWithTenant(tenant.id, () => teamPeriodPaidBack(tenant.id, update.streamId, new Date(subscription.current_period_start * 1000)));
             if (!paidBack) await recordEntitlementEvent({ tenantId: tenant.id, ...update });
             // EK4-04: the signed event also says how many seats were bought. A failure answers 500 and Stripe repeats
             // the event; both writes are idempotent.

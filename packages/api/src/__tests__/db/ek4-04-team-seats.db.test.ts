@@ -194,7 +194,7 @@ describe.skipIf(!hasTestDb || !redisUrl)("EK4-04 Team seats, whole path (Postgre
   async function stripeSays(seed: Seed, quantity: number, secondsAgo: number, status = "active") {
     const object = {
       id: `sub_${seed.tenantId}`, customer: `cus_${seed.tenantId}`, status, cancel_at_period_end: false,
-      current_period_end: periodEnd, items: { data: [{ id: "si_team", quantity, price: { id: price } }] },
+      current_period_start: periodEnd - 30 * 86_400, current_period_end: periodEnd, items: { data: [{ id: "si_team", quantity, price: { id: price } }] },
     };
     stripe.subscription = object;
     await stripeEvent("customer.subscription.updated", secondsAgo, object);
@@ -423,8 +423,9 @@ describe.skipIf(!hasTestDb || !redisUrl)("EK4-04 Team seats, whole path (Postgre
     await stripeSays(seed, 4, 5);
     expect(await seats(owner)).toMatchObject({ state: "not-team", unrecordedPlan: true });
     expect((await call(owner, "POST", "/billing/checkout", { plan: "TEAM" })).status).toBe(409);
-    // The next period is paid anew.
-    stripe.subscription!.current_period_end += 30 * 86_400;
+    // A period that begins after the refund is paid anew, also when it ends earlier (from a year to a month).
+    stripe.subscription!.current_period_start = Math.floor(Date.now() / 1000);
+    stripe.subscription!.current_period_end -= 5 * 86_400;
     await stripeEvent("customer.subscription.updated", 1, stripe.subscription!);
     expect(await seats(owner)).toMatchObject({ state: "team-active", unrecordedPlan: false, teamPurchases: 1 });
   });
