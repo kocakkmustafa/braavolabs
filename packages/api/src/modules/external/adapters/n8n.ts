@@ -1,6 +1,7 @@
 import {
   assertPublicUrl,
   externalFetch,
+  providerId,
   ProviderStatusError,
   retryStopEnabled,
   type ControlResult,
@@ -36,7 +37,7 @@ async function n8nUrl(baseUrl: string, path: string): Promise<URL> {
 async function n8nFetch(url: URL, apiKey: string, init?: RequestInit): Promise<Response> {
   return externalFetch(url, {
     ...init,
-    headers: { "X-N8N-API-KEY": apiKey, Accept: "application/json" },
+    headers: { "X-N8N-API-KEY": apiKey, Accept: "application/json", ...(init?.body ? { "Content-Type": "application/json" } : {}) },
   });
 }
 
@@ -73,6 +74,7 @@ export const n8nAdapter: ExternalAdapter = {
 
     const executions: NormalizedExecution[] = list.map((e) => ({
       externalId: String(e.id),
+      workflowId: providerId(e.workflowId),
       workflowName: e.workflowData?.name ?? e.workflowName ?? undefined,
       status: mapStatus(e),
       startedAt: e.startedAt ?? undefined,
@@ -105,10 +107,21 @@ export const n8nAdapter: ExternalAdapter = {
     return { ok: true, detail: `Workflow ${active ? "resumed" : "paused"}`, raw: { workflowId: targetId, active } };
   },
 
+  async readExecution(cfg: ExternalConnConfig, targetId: string) {
+    const u = await n8nUrl(cfg.baseUrl, `api/v1/executions/${encodeURIComponent(targetId)}`);
+    u.searchParams.set("includeData", "false");
+    const res = await n8nFetch(u, cfg.apiKey);
+    if (!res.ok) throw new ProviderStatusError(`n8n execution returned ${res.status}`, res.status);
+    const e: any = await res.json();
+    if (providerId(e?.id) !== targetId) throw new Error("n8n answered with another execution");
+    return { workflowId: providerId(e.workflowId), status: mapStatus(e), retried: e.retrySuccessId != null };
+  },
+
   async retryExecution(cfg: ExternalConnConfig, targetId: string): Promise<ControlResult> {
     if (!retryStopEnabled()) throw new Error("Retry is not enabled");
     const u = await n8nUrl(cfg.baseUrl, `api/v1/executions/${encodeURIComponent(targetId)}/retry`);
-    const res = await n8nFetch(u, cfg.apiKey, { method: "POST" });
+    // The workflow as it was when it failed, not a version that somebody has saved since.
+    const res = await n8nFetch(u, cfg.apiKey, { method: "POST", body: JSON.stringify({ loadWorkflow: false }) });
     if (!res.ok) throw new ProviderStatusError(`n8n retry returned ${res.status}`, res.status);
     return { ok: true, detail: "Execution retried", raw: { executionId: targetId } };
   },

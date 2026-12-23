@@ -354,6 +354,7 @@ const envShape = z.object({
   EXTERNAL_ALLOW_INSECURE_HTTP: z.string().optional(),
   // ENT-10: pinned run authority for Make pause and resume; only the literal "true" is ON (external/adapters/types.ts).
   MAKE_RUN_AUTHORITY: z.string().optional(),
+  EXTERNAL_RETRY_STOP: z.string().optional(), // OTO-03, same rule
   // Vapi voice webhook HMAC secret — used to verify inbound Vapi callbacks.
   VAPI_WEBHOOK_SECRET: z.string().optional(),
   // ── Air-gap / offline mode ──

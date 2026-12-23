@@ -405,7 +405,7 @@ d("Make pause and resume with the pinned run authority (real Postgres)", () => {
     expect(calls).toEqual([]);
   });
 
-  it("no authority, no request: a scheduled run, another scenario, another company's connection; RETRY and STOP stay n8n only", async () => {
+  it("no authority, no request: a scheduled run, another scenario, another company's connection, an execution nobody has seen", async () => {
     const connectionId = await connect();
     const run = await startRun();
     expect(await ask(await startRun("schedule"), connectionId)).toMatchObject({ status: "FAILED", error: "No current Make run authority" });
@@ -418,7 +418,7 @@ d("Make pause and resume with the pinned run authority (real Postgres)", () => {
       expect(await ask(run, foreign)).toMatchObject({ status: "FAILED", error: "Access denied: referenced record is not in your workspace" });
     } finally { await dropTenants(db, [other.tenantId]); }
     for (const action of ["RETRY", "STOP"]) {
-      expect(await ask(run, connectionId, action)).toMatchObject({ status: "FAILED", error: `MAKE does not support ${action}` });
+      expect(await ask(run, connectionId, action)).toMatchObject({ status: "FAILED", error: "No current Make run authority" });
     }
     expect(calls).toEqual([]);
   });

@@ -7,7 +7,7 @@ import { effectiveAutonomy } from "../company/team-defaults";
  */
 
 import { pinN8n, REVIEW_WINDOW_MS } from "../external/n8n-approval";
-import { needsPinnedApproval, retryStopEnabled } from "../external/adapters/types";
+import { executionControlEnabled, needsPinnedApproval, retryStopEnabled } from "../external/adapters/types";
 import { allowedTarget, companyScope, controlBinding, controlInput, usesWebhook } from "../external/webhook";
 import { prisma, tenantTx } from "../../lib/db";
 import { runWithTenant } from "../../lib/tenant-context";
@@ -974,11 +974,11 @@ export async function executeTool(
       return { output: null, status: "FAILED", durationMs: Date.now() - start, error: "Invalid control target" };
     }
     const execution = action === "RETRY" || action === "STOP";
-    if (execution && conn.platform !== "N8N") {
+    if (execution && !executionControlEnabled(conn.platform)) {
       return { output: null, status: "FAILED", durationMs: Date.now() - start, error: `${conn.platform} does not support ${action}` };
     }
     const approvalId = randomUUID();
-    // ENT-10: n8n always, Make pause/resume with MAKE_RUN_AUTHORITY ON.
+    // ENT-10, OTO-03: n8n always; Make's pause, resume, retry and stop with MAKE_RUN_AUTHORITY ON.
     const pinned = needsPinnedApproval(conn.platform, action);
     const n8n = pinned ? await pinN8n(conn, {
       tenantId: context.tenantId, companyId: context.companyId ?? "", runId: context.runId,

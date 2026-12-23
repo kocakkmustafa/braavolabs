@@ -17,7 +17,7 @@ vi.mock("../../../lib/db", () => {
     $queryRaw: async () => [{ now: new Date(), expiresAt: new Date(Date.now() + 60_000) }],
     user: { findFirst: async () => ({ id: "owner", tenantId: "tenant", role: "OWNER" }) },
     company: { findMany: async () => [{ id: "company" }] },
-    externalConnection: { findFirst: m.connection },
+    externalConnection: { findFirst: m.connection }, externalRun: { findFirst: async () => ({ workflowId: "wf" }) },
     approval: { create: m.create, findUnique: m.lookup, findFirst: m.lookup, findMany: m.list, updateMany: m.claim },
     activityLog: { create: m.audit, findMany: async () => [] }, steeringMessage: { create: m.steer },
     taskEffect: { createMany: m.effect, updateMany: async () => ({ count: 1 }), findFirst: async () => null },
@@ -62,6 +62,7 @@ beforeAll(async () => {
   app.use(express.json());
   app.use("/approvals", approvalRouter);
   app.use("/external-connections", externalRouter);
+  app.get("/api/v1/executions/:id", (req, res) => void res.json({ id: req.params.id, workflowId: "wf", status: "error" }));
   app.post(["/api/v1/workflows/:id/:action", "/api/v1/executions/:id/:action"], (req, res) => {
     calls.push(req.path);
     res.json({});

@@ -2,7 +2,8 @@
 
 `MAKE_RUN_AUTHORITY` gives Make the pinned approval that n8n has under `N8N_RUN_AUTHORITY`. Same code, no second
 mechanism. It is OFF by default; only the literal `true` is ON. ON or OFF, `TRIGGER` keeps its own
-approval, and `RETRY` / `STOP` of one execution remain n8n only.
+approval. `RETRY` and `STOP` of one execution exist for n8n with `EXTERNAL_RETRY_STOP`, and for Make only when
+`EXTERNAL_RETRY_STOP` and `MAKE_RUN_AUTHORITY` are both ON (section "Retry and stop of one execution").
 
 ## With the switch ON
 - An agent may ask for `PAUSE` or `RESUME` only from a manually started run whose recorded starter is still an owner or
@@ -36,6 +37,21 @@ These words, the `outcome` in the audit row and the error codes are the same for
 generic) and do not depend on a switch: reading a time-out as "failed" was a fault. A webhook that answers anything but
 2xx is also "unknown", because the workflow behind it may have done part of its work.
 
+## Retry and stop of one execution (OTO-03)
+Same pinned approval, for n8n and Make; everything above holds. In addition:
+- The approval is bound to the mirrored execution (`external_runs`), its state (`FAILED` for a retry, `RUNNING` for a
+  stop), the policy revision and, for a retry and every Make action, the workflow the execution belongs to
+  (`external_runs.workflow_id`, written by the poll and never changed by the database afterwards). Rows from before that
+  column get the id with the next poll that still lists them; until then a retry is refused.
+- Before a retry is sent, the platform is asked for the execution itself. Another workflow, a state other than failed, or
+  (n8n) an earlier retry with success gives 409; no answer gives 502. Nothing is sent and the approval is not spent.
+- n8n repeats with the workflow as it was when it failed (`loadWorkflow: false`). Make has no such choice: a replay uses
+  the old data on the latest version of the scenario. The desktop app says so on the card.
+- A Make execution listed without an `id` of its own cannot be controlled. A Make warning counts as failed.
+- A stop needs a written reason; the desktop app asks for it. The web page and the phone cannot approve it yet.
+- A successful stop of an execution that Make had not started yet (202) says so. A running module is allowed to finish
+  (`force` is not sent).
+
 ## If the queue is away after a decision
 The decision stands and its answer does not wait for the queue longer than 2.5 seconds (if Make was silent for its 12
 seconds too, the desktop may reach its own limit of 15 and say "offline"; the decision is saved all the same); the run is continued by the approval resume sweeper
@@ -50,6 +66,10 @@ process died between the decision and the request, the control is not sent later
   `POST /scenarios/{id}/stop` deactivates it and stops it if it is running. Both need the scope `scenarios:write` and
   answer `{ "scenario": { "id", "isActive" } }`.
   Source: <https://developers.make.com/api-documentation/api-reference/scenarios>
+- `POST /scenarios/{id}/executions/{executionId}/replay` (202, a new execution; the scenario must be active) and
+  `.../stop` (200, 202 not started yet, 404, 410 already finished), both with the scope `scenarios:run`, and
+  `GET /scenarios/{id}/executions/{executionId}` with the states RUNNING, SUCCESS, WARNING, ERROR and PAUSED.
+  Source: <https://developers.make.com/api-documentation/api-reference/scenarios/logs>
 - Error codes, among them 424 "Connection action timed out", and 429 for the rate limit.
   Sources: <https://developers.make.com/api-documentation/troubleshooting/http-status-codes>,
   <https://developers.make.com/api-documentation/getting-started/rate-limiting>
@@ -62,7 +82,12 @@ Read from the public pages only; no Make account was used.
   requested state counts as executed, a 4xx as failed, anything else as unknown.
 - Whether `isActive` can still show the old state directly after the call. If it does, the result is "unknown", never "executed".
 
+- The states an execution shows after a stop, and full example answers of the execution calls.
+- n8n: what `retry` does without `loadWorkflow` is not documented, so it is always sent.
+
 ## Turning it on and back
 1. The switch must be passed to the api and the worker with the same value. `ENV/compose.prod.yaml` does not carry it yet.
 2. Try it on one test scenario: pause, look in Make, resume, look in Make. Then a stop of the run before the approval.
-3. Back: unset it. Open pinned approvals are then refused and expire; nothing has to be migrated.
+3. For retry and stop also set `EXTERNAL_RETRY_STOP` on both and give the Make key the scope `scenarios:run`. Try a
+   retry of a failed test execution and a stop of a long one.
+4. Back: unset it. Open pinned approvals are then refused and expire; nothing has to be migrated.

@@ -90,6 +90,8 @@ d("n8n permits with parallel approvals (real Postgres)", () => {
     await db.companyMember.create({ data: { tenantId, companyId, userId, role: "OWNER" } });
     agentId = (await db.agent.create({ data: { companyId, name: "Agent", role: "ops", systemPrompt: "test", tools: [] } })).id;
     const app = express();
+    // What a retry asks first: the execution as the platform sees it now.
+    app.get("/api/v1/executions/:id", (req, res) => void res.json({ id: req.params.id, workflowId: "wf", status: "error" }));
     app.post(["/api/v1/workflows/:id/:verb", "/api/v1/executions/:id/:verb"], (req, res) => { calls.push(`${req.params.id}/${req.params.verb}`); res.status(req.params.id === "wf-down" ? 500 : 200).json({ id: req.params.id }); });
     server = app.listen(0, "127.0.0.1");
     await new Promise<void>(resolve => server.once("listening", resolve));
@@ -246,7 +248,7 @@ d("n8n permits with parallel approvals (real Postgres)", () => {
     vi.stubEnv("JOB_STATE_DUAL_WRITE", "false");
     vi.stubEnv("EXTERNAL_RETRY_STOP", "true");
     onTestFinished(() => { vi.stubEnv("JOB_STATE_DUAL_WRITE", "true"); vi.stubEnv("EXTERNAL_RETRY_STOP", ""); });
-    await db.externalRun.create({ data: { connectionId: connId, externalId: "51", status: "FAILED" } });
+    await db.externalRun.create({ data: { connectionId: connId, externalId: "51", status: "FAILED", workflowId: "wf" } });
     const run = await startRun();
     await setRun(run.runId, "RUNNING", null);
     const ids = [await request(run, "51", "RETRY"), await request(run, "51", "RETRY")];
@@ -257,7 +259,7 @@ d("n8n permits with parallel approvals (real Postgres)", () => {
   it("ENT-10 d: two approved identical RETRY requests are sent once without RUN_TASK_EFFECTS; other actions keep repeating", async () => {
     vi.stubEnv("EXTERNAL_RETRY_STOP", "true");
     try {
-      await db.externalRun.create({ data: { connectionId: connId, externalId: "41", status: "FAILED" } });
+      await db.externalRun.create({ data: { connectionId: connId, externalId: "41", status: "FAILED", workflowId: "wf" } });
       const run = await startRun();
       const ids = [await request(run, "41", "RETRY"), await request(run, "41", "RETRY")];
       expect(await Promise.all(ids.map(id => decideOn(id)))).toEqual([undefined, undefined]);
@@ -321,7 +323,7 @@ d("n8n permits with parallel approvals (real Postgres)", () => {
     onTestFinished(() => { vi.stubEnv("EXTERNAL_RETRY_STOP", ""); });
     for (const execution of ["61", "62", "63", "wf-down"]) {
       calls.length = 0;
-      await db.externalRun.create({ data: { connectionId: connId, externalId: execution, status: "FAILED" } });
+      await db.externalRun.create({ data: { connectionId: connId, externalId: execution, status: "FAILED", workflowId: "wf" } });
       const runs = [await startRun(), await startRun()];
       const ids = [await request(runs[0], execution, "RETRY"), await request(runs[1], execution, "RETRY")];
       const deciding = ids.map(id => () => decideOn(id));

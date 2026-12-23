@@ -10,7 +10,7 @@ import { spendN8nPermit } from "./n8n-approval";
  *   - audited           — written to activity_log (rule #9) on success AND
  *                          failure, since each is a real tool call (rule #1).
  *
- * n8n (and Make pause/resume with MAKE_RUN_AUTHORITY ON) requires a fresh run
+ * n8n (and Make, except its trigger, with MAKE_RUN_AUTHORITY ON) requires a fresh run
  * approval. The direct route cannot obtain a permit.
  */
 import { allowedTarget, usesWebhook, webhookAad, webhookCipher, webhookId } from "./webhook";
@@ -19,7 +19,7 @@ import { decrypt } from "../../lib/encryption";
 import { logger } from "../../lib/logger";
 import { AppError } from "../../middleware/error";
 import { ADAPTERS, credentialsAad } from "./poller";
-import { assertPublicUrl, controlFailure, needsPinnedApproval, retryStopEnabled } from "./adapters/types";
+import { assertPublicUrl, controlFailure, executionControlEnabled, needsPinnedApproval } from "./adapters/types";
 import type {
   ControlFailure,
   ControlResult,
@@ -113,8 +113,7 @@ export async function runControlAction(args: {
   // spent approval permit of exactly that action can reach the provider. Refused
   // here, before the credential is read, when no approval can be spent.
   // (A STOP on another platform keeps its earlier capability refusal below.)
-  if ((type === "RETRY" || (type === "STOP" && conn.platform === "N8N")) &&
-      (conn.platform !== "N8N" || !retryStopEnabled())) {
+  if ((type === "RETRY" || (type === "STOP" && conn.platform === "N8N")) && !executionControlEnabled(conn.platform)) {
     throw new AppError(403, "Fresh approval required");
   }
   const pinned = needsPinnedApproval(conn.platform, type);
@@ -163,6 +162,8 @@ export async function runControlAction(args: {
     throw new AppError(502, message);
   }
 
+  if (type === "RETRY") await sameFailedExecution(conn, targetId, () => adapter.readExecution!(cfg, targetId));
+
   const permit = await args.beforeSend?.();
   if ((pinned || permit) && !spendN8nPermit(permit, conn, actor, type, targetId)) {
     throw new AppError(403, "Fresh approval required", undefined, FAILURE_CODES.NOT_REACHED);
@@ -183,6 +184,32 @@ export async function runControlAction(args: {
   // a provider failure: the caller would try the same action again.
   if (await tryAudit(conn, actor, type, targetId, true, result.detail)) return result;
   return { ...result, detail: `${result.detail ?? "ok"} (the activity log entry could not be saved)` };
+}
+
+/**
+ * OTO-03: the mirror is only as new as the last poll. Before the approval is spent the platform itself must still call
+ * this execution failed, of the workflow the approval is bound to (n8n-authority.ts binds the same stored id, and the
+ * database never lets it change), and not yet repeated with success. No answer is no proof: nothing is sent.
+ */
+async function sameFailedExecution(
+  conn: ControllableConnection,
+  targetId: string,
+  read: () => Promise<{ workflowId?: string; status: string; retried?: boolean }>,
+): Promise<void> {
+  const known = await prisma.externalRun.findFirst({
+    where: { connectionId: conn.id, externalId: targetId, connection: { tenantId: conn.tenantId } },
+    select: { workflowId: true },
+  });
+  if (!known?.workflowId) throw new AppError(409, "The workflow of this execution is not known");
+  let live;
+  try {
+    live = await read();
+  } catch (err) {
+    throw new AppError(502, `The execution could not be checked (${(err as Error).message.slice(0, 200)})`);
+  }
+  if (live.workflowId !== known.workflowId) throw new AppError(409, "The execution belongs to another workflow");
+  if (live.status !== "FAILED") throw new AppError(409, "The execution is no longer failed");
+  if (live.retried) throw new AppError(409, "The execution was already repeated with success");
 }
 
 /** False when the audit row could not be written; the outcome then goes to the server log. */
