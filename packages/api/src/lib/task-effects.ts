@@ -9,7 +9,6 @@ type Scope = { tenantId: string; companyId: string; runId: string; runStepId: st
 // logical step and scoped action survive. Never persist arguments or outputs.
 export async function claimEffect(scope: Scope, tool: string, input: unknown) {
   const { tenantId, companyId, runId, runStepId, claimStartedAt } = scope;
-  const action = canonicalize([tool, input]);
   const where = await toolScope(tenantId, () => tenantTx(async tx => {
     const [step] = await tx.$queryRaw<{ step_index: number }[]>`
       SELECT s.step_index FROM run_steps s JOIN runs r ON r.id = s.run_id
@@ -21,7 +20,7 @@ export async function claimEffect(scope: Scope, tool: string, input: unknown) {
              s.started_at = (${claimStartedAt ?? null}::timestamptz AT TIME ZONE 'UTC'))
       FOR UPDATE OF r,s FOR SHARE OF p,c`;
     if (!step) throw new Error("Task unavailable");
-    const effectKey = scope.hierarchical ? runEffectKey(tool, input) : createHash("sha256").update(JSON.stringify([step.step_index, action])).digest("hex");
+    const effectKey = scope.hierarchical ? runEffectKey(tool, input) : stepEffectKey(step.step_index, tool, input);
     const key = { tenantId, runId, effectKey };
     const inserted = await tx.taskEffect.createMany({ data: [key], skipDuplicates: true });
     if (inserted.count === 1) return key;
@@ -38,6 +37,11 @@ export async function claimEffect(scope: Scope, tool: string, input: unknown) {
 // A new approval or delegated step is not a fresh external intention.
 export function runEffectKey(tool: string, input: unknown) {
   return createHash("sha256").update(canonicalize(["run", tool, input])).digest("hex");
+}
+
+/** One action of one logical step. */
+export function stepEffectKey(stepIndex: number, tool: string, input: unknown) {
+  return createHash("sha256").update(JSON.stringify([stepIndex, canonicalize([tool, input])])).digest("hex");
 }
 
 export function claimControl(tenantId: string, runId: string, input: unknown) {
