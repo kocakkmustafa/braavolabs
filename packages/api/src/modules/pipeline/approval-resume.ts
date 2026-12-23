@@ -134,7 +134,9 @@ export function toolNameOfApproval(metadata: unknown): string | undefined {
  * messages; those types are never told to call again. The note never carries a decision the database does not have:
  * every line is the current status of a real approval row.
  */
-export function buildApprovalResumeGuidance(approvals: readonly PausedApprovalView[]): string {
+export function buildApprovalResumeGuidance(approvals: readonly PausedApprovalView[], noneAsked = false): string {
+  // Parked between two turns by a pause or a stop, not by a call of its own.
+  if (noneAsked) return "The run was interrupted between two turns and continues now. No call of yours was paused: the tool results above are complete. Do not repeat finished calls; continue the task.";
   const lines = approvals.map((a) => {
     const who = `${a.toolName ?? "tool call"} (approval ${a.id})`;
     switch (a.status) {

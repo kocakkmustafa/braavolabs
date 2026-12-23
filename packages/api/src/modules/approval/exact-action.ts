@@ -21,6 +21,7 @@
  * has no side effects on import.
  */
 import { createHash, randomBytes } from "node:crypto";
+import { Prisma } from "@prisma/client";
 import { hasGate } from "./open-gate";
 
 /** Only the literal string "true" enables exact-action approvals. */
@@ -166,6 +167,18 @@ export interface ExpectedGrant {
   tenantId: string;
   runId: string;
   actionHash: string;
+  /** ONY-07: a paid call without its own approval id spends only a grant that one of these run step rows asked for. */
+  paidSteps?: readonly string[];
+}
+
+/**
+ * Cards that name one of these steps (`metadata.paidAgentStep`, stamped by the executor), or no step at all: a card from before
+ * the stamp, or from a caller without a step, belongs to the whole run as it always did. No steps = no filter.
+ */
+export function paidStepWhere(steps: readonly string[] | undefined) {
+  if (!steps) return {};
+  const named = (equals: string | typeof Prisma.DbNull) => ({ metadata: { path: ["paidAgentStep"], equals } });
+  return { OR: [...steps.map(named), named(Prisma.DbNull)] };
 }
 
 function assertWindowOption(opts: unknown): void {
@@ -252,6 +265,7 @@ export async function consumeGrant(
           actionHash: expected.actionHash,
           status: "APPROVED",
           consumedAt: null,
+          ...paidStepWhere(expected.paidSteps),
         },
     orderBy: { decidedAt: "asc" },
     take: 5,
@@ -299,7 +313,7 @@ export async function hasGrantCandidate(client: GrantClient, expected: ExpectedG
     where:
       approvalId !== undefined
         ? { id: approvalId, runId: expected.runId, tenantId: expected.tenantId }
-        : { ...ordinaryOnly, runId: expected.runId, tenantId: expected.tenantId, actionHash: expected.actionHash, status: "APPROVED", consumedAt: null },
+        : { ...ordinaryOnly, runId: expected.runId, tenantId: expected.tenantId, actionHash: expected.actionHash, status: "APPROVED", consumedAt: null, ...paidStepWhere(expected.paidSteps) },
     take: 1,
   });
   return (approvalId !== undefined ? rows.filter((r) => r.id === approvalId) : rows).length > 0;

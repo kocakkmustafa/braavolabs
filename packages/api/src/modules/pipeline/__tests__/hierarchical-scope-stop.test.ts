@@ -7,13 +7,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const loop = vi.hoisted(() => vi.fn());
 const push = vi.hoisted(() => vi.fn());
-vi.mock("../../agent/claude", () => ({ runAgentLoop: (...a: unknown[]) => loop(...a) }));
+class Interrupt extends Error {
+  constructor(public runId: string, public status: string) { super("interrupted"); this.name = "HandoffInterrupt"; }
+}
+vi.mock("../../agent/claude", () => ({ runAgentLoop: (...a: unknown[]) => loop(...a), get HandoffInterrupt() { return Interrupt; } }));
 vi.mock("../../../lib/logger", () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock("../../../services/push", () => ({ notifyTenantUsers: push }));
 
 type LogRow = { id: string; tenantId: string; action: string; resource: string; resourceId: string; actor: string; details: any; createdAt: Date };
 const db = vi.hoisted(() => ({ status: "RUNNING", steps: [] as unknown, log: [] as LogRow[], failLedger: 0, dispatch: { kind: "start" } as Record<string, unknown> }));
 const prismaMock = vi.hoisted(() => ({
+  $executeRaw: vi.fn(async () => 1), // the report's lock
   agent: { findUnique: vi.fn(), findMany: vi.fn() },
   run: { findFirst: vi.fn(), updateMany: vi.fn(), update: vi.fn() },
   runStep: { create: vi.fn(), update: vi.fn(), findFirst: vi.fn(), findMany: vi.fn() },
@@ -192,14 +196,25 @@ describe("ONY-05 b: global Stop on hierarchical turns", () => {
     expect(push).toHaveBeenCalledTimes(1);
   });
 
-  it("a run the fan-out already cancelled is left to the turn boundary: no refusal, no push", async () => {
+  it.each(["manager", "worker"])("a run the fan-out already cancelled is parked at the %s's next check: no refusal, no push, nothing more runs", async (who) => {
+    const reached: string[] = [];
+    let thrown: unknown;
     loop.mockImplementation(async (c: LoopCfg) => {
+      if (isManager(c) && who === "worker") {
+        await getTool("delegate")!.handler({ agentId: "w1", task: "t" }).catch(() => {});
+        await c.govContext.assertResumeClaim!();
+        reached.push("manager");
+        return done;
+      }
       engage();
       db.status = "CANCELLED";
-      await c.govContext.assertResumeClaim!();
-      throw Object.assign(new Error("interrupted"), { name: "HandoffInterrupt" });
+      await c.govContext.assertResumeClaim!().catch((e) => { thrown = e; throw e; });
+      reached.push(who);
+      return done;
     });
     await start();
+    expect(thrown).toMatchObject({ name: "HandoffInterrupt", status: "CANCELLED" });
+    expect(reached).toEqual([]);
     expect(refusals()).toEqual([]);
     expect(push).not.toHaveBeenCalled();
     expect(finals()).toEqual([]);
