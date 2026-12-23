@@ -4,6 +4,7 @@
  * Public:
  *   GET  /skills?q=&trust=                        approved packages (latest approved version)
  *   GET  /skills/revocations                      signed revocation list
+ *   GET  /skills/key-rotation                     signed change of the registry key (404 when none)
  *   GET  /skills/:name                            detail: SKILL.md, files, versions, trust, reports
  *   GET  /skills/:name/versions/:version          bundle + signed manifest (APPROVED only)
  * Signed in:
@@ -29,7 +30,7 @@ import { logger } from "../../lib/logger";
 import { rateLimit } from "../../middleware/rateLimit";
 import { BundleError, buildBundle, bundleBytes, bundleDigest, frontmatter, LIMITS, NAME_RE, readTarGz, SEMVER_RE, selectFiles, type FileInfo } from "./bundle";
 import { scanBundle, worst, type Finding } from "./scan";
-import { signCanonical, signingConfigured } from "./signing";
+import { activeRotation, servedSignature, signCanonical, signingConfigured } from "./signing";
 
 export const skillsRegistryRouter = Router();
 
@@ -54,6 +55,14 @@ export function manifestFor(v: { name: string; version: string; sha256: string; 
 /** No key, no signature: approval and the revocation list refuse rather than emit anything unsigned. */
 function requireSigning(): void {
   if (!signingConfigured()) throw new AppError(503, "skill registry signing is not configured");
+}
+
+/** Reads the key change, or answers a plain 503: a wrong one is an operator mistake that must not stay unnoticed. */
+function rotationOr503<T>(read: () => T): T {
+  try { return read(); } catch (err) {
+    logger.error({ err }, "skill registry key change is misconfigured");
+    throw new AppError(503, "the registry key change is not configured correctly");
+  }
 }
 
 function isAdminEmail(email: string | null | undefined): boolean {
@@ -140,6 +149,15 @@ skillsRegistryRouter.get("/revocations", systemScope("route:skills-public"), asy
 });
 export const _resetRevocationCache = () => { revocationCache = null; };
 
+// Before "/:name". Public like the revocation list: clients need it to keep trusting the registry.
+skillsRegistryRouter.get("/key-rotation", (_req, res, next) => {
+  try {
+    const rotation = rotationOr503(activeRotation);
+    if (!rotation) throw new AppError(404, "no key change");
+    res.json(rotation.statement);
+  } catch (err) { next(err); }
+});
+
 skillsRegistryRouter.get("/:name", systemScope("route:skills-public"), async (req, res, next) => {
   try {
     const pkg = await prisma.skillPackage.findUnique({
@@ -161,9 +179,10 @@ skillsRegistryRouter.get("/:name/versions/:version", systemScope("route:skills-p
   try {
     const v = await prisma.skillVersion.findFirst({ where: { version: req.params.version, state: "APPROVED", package: { name: req.params.name } }, select: { id: true, packageId: true, bundle: true, sha256: true, signedManifest: true, signature: true } });
     if (!v || !v.signature) throw new AppError(404, "version not found or not approved");
+    const signature = rotationOr503(() => servedSignature({ ...v, name: req.params.name, version: req.params.version }));
     // Known limit: unauthenticated GET, so the counter can be inflated; it only orders the catalog and is not a trust signal.
     await prisma.skillPackage.update({ where: { id: v.packageId }, data: { downloads: { increment: 1 } } }).catch(() => undefined);
-    res.json({ name: req.params.name, version: req.params.version, sha256: v.sha256, bundle: v.bundle, signedManifest: v.signedManifest, signature: v.signature });
+    res.json({ name: req.params.name, version: req.params.version, sha256: v.sha256, bundle: v.bundle, signedManifest: v.signedManifest, signature });
   } catch (err) { next(err); }
 });
 
@@ -193,6 +212,8 @@ const publishSchema = z.object({
 authed.post("/publish", publishLimiter, async (req, res, next) => {
   try {
     const body = publishSchema.parse(req.body);
+    // These names are fixed addresses of the registry itself, so a skill with such a name could never be read.
+    if (["revocations", "key-rotation"].includes(body.name)) throw new AppError(422, "this name is reserved");
     const publisher = await prisma.skillPublisher.findUnique({ where: { userId: req.auth!.userId } });
     if (!publisher) throw new AppError(403, "register a publisher handle first (POST /skills/publisher)");
     if (publisher.status !== "ACTIVE") throw new AppError(403, "this publisher is suspended");

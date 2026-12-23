@@ -2,7 +2,7 @@
  * Skill registry routes with a mocked Prisma: publish (proof, immutability, review vs
  * auto-approval), admin approve (signs), revoke (signed list) and a serious report.
  */
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { generateKeyPairSync } from "node:crypto";
 import type { Router } from "express";
 
@@ -24,7 +24,7 @@ vi.mock("../../../lib/db", () => ({
 
 import { MAX_REVOCATIONS, _resetRevocationCache, publishLimiter, setSourceFetcher, skillsRegistryRouter } from "../skills.router";
 import { frontmatter } from "../bundle";
-import { verifyCanonical, publicKeyB64 } from "../signing";
+import { verifyCanonical, publicKeyB64, signCanonical, signRotation } from "../signing";
 import { makeTarGz, SKILL_MD } from "./tar-fixture";
 
 const { privateKey } = generateKeyPairSync("ed25519");
@@ -208,5 +208,45 @@ describe("hardening", () => {
     expect(res.code).toBe(503);
     expect(next).not.toHaveBeenCalled();
     redisMock.incr.mockReset();
+  });
+});
+
+describe("key change", () => {
+  const retired = generateKeyPairSync("ed25519").privateKey;
+  const set = (statement: unknown) => { process.env.SKILL_REGISTRY_ROTATION = Buffer.from(JSON.stringify(statement)).toString("base64"); };
+  afterEach(() => { delete process.env.SKILL_REGISTRY_ROTATION; });
+  const row = (key: typeof retired) => {
+    const m = signCanonical({ name: "weekly-report", version: "1.0.0", sha256: "a".repeat(64) }, key);
+    return { id: "ver1", packageId: "pkg1", bundle: "{}", sha256: "a".repeat(64), signedManifest: m.text, signature: m.signature };
+  };
+  const served = async (key: typeof retired) => {
+    db.skillVersion.findFirst.mockResolvedValue(row(key));
+    db.skillPackage.update.mockResolvedValue({});
+    return call("get", "/:name/versions/:version", { params: { name: "weekly-report", version: "1.0.0" } });
+  };
+
+  it("publishes nothing while no change is configured", async () => {
+    expect((await call("get", "/key-rotation", {})).err).toMatchObject({ statusCode: 404 });
+    expect((await served(retired)).res.body.signature).toBe(row(retired).signature);
+  });
+
+  it("publishes the statement and gives an older package a signature clients accept", async () => {
+    const statement = signRotation(publicKeyB64(retired), privateKey);
+    set(statement);
+    expect((await call("get", "/key-rotation", {})).res.body).toEqual(statement);
+    const { res } = await served(retired);
+    expect(verifyCanonical(res.body.signedManifest, res.body.signature, PUB)).toBe(true);
+  });
+
+  it("answers 503 instead of publishing a change that does not lead to its own key", async () => {
+    set(signRotation(PUB, retired));
+    expect((await call("get", "/key-rotation", {})).err).toMatchObject({ statusCode: 503 });
+    expect((await served(retired)).err).toMatchObject({ statusCode: 503 });
+  });
+
+  it("keeps the two fixed addresses free of skills", async () => {
+    for (const name of ["key-rotation", "revocations"]) {
+      expect((await call("post", "/publish", { body: { ...publishBody, name } })).err).toMatchObject({ statusCode: 422 });
+    }
   });
 });
