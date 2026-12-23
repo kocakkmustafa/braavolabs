@@ -33,11 +33,13 @@
  *
  * Classification reads tenant-written pipeline config (like OTO-09): intake-only
  * providers (any event) and intake event families (not only exact catalog names).
- * A relay pipeline that declares only unrelated custom event names is not caught
- * (see intake-source.md, remaining gap).
+ * ENT-07 w: a pipeline whose declared events tell nothing about its source (a relay with
+ * event names of its own) is refused until an admin says what feeds it
+ * (`intake_source_undeclared`), and a delivery that is plainly an issue or a chat message
+ * does not start a generic pipeline on the company secret (`intake_payload_undeclared`).
  */
 import crypto from "crypto";
-import { getWebhookTemplateById } from "./templates";
+import { getWebhookTemplateById, getWebhookTemplates } from "./templates";
 import { canonicalEvent, triggerOriginGateEnabled } from "./trigger-origin";
 
 export const sourceIntakeAuthEnabled = (): boolean =>
@@ -131,7 +133,70 @@ export function intakeSourcesOf(pipelineConfig: unknown): Set<IntakeSourceId> {
   return out;
 }
 
+/** Event families that are clearly neither an issue nor a message; the catalog's own events count too. */
+const GENERIC_FAMILIES: ReadonlySet<string> = new Set([
+  "order", "orders", "invoice", "payment", "payment_intent", "charge", "checkout", "checkouts", "customer", "customers",
+  "subscription", "refund", "product", "products", "cart", "inventory", "push", "pull_request", "release", "workflow_run",
+  "deployment", "deployment_status", "check_run", "check_suite", "contact", "deal", "company", "user", "form", "form_response",
+  "invitee", "subscribe", "unsubscribe", "lead", "video", "follow", "build",
+]);
+/** Catalog templates for anything: their event names say nothing about what is sent. */
+const OPEN_PROVIDERS: ReadonlySet<string> = new Set(["custom", "zapier"]);
+
+let catalogEvents: ReadonlySet<string> | undefined;
+function isGenericEvent(event: unknown): boolean {
+  if (typeof event !== "string" || !event) return false;
+  const c = canonicalEvent(event);
+  catalogEvents ??= new Set(getWebhookTemplates().filter((t) => !OPEN_PROVIDERS.has(t.provider.toLowerCase())).map((t) => canonicalEvent(t.eventType)));
+  return catalogEvents.has(c) || GENERIC_FAMILIES.has(c) || GENERIC_FAMILIES.has(c.split(".")[0])
+    || [...GENERIC_FAMILIES].some((f) => c.startsWith(`${f}_`));
+}
+
+/** Labels that say a pipeline is not fed by issues, chat or mail. */
+export const GENERIC_LABELS = ["none", "stripe", "shopify", "sendgrid", "typeform", "calendly", "mailchimp"] as const;
+export type TriggerSource = (typeof GENERIC_LABELS)[number] | IntakeSourceId | "email";
+export const isTriggerSource = (v: unknown): v is TriggerSource =>
+  v === "email" || isIntakeSourceId(v) || (GENERIC_LABELS as readonly unknown[]).includes(v);
+const labelOf = (config: Record<string, unknown>) =>
+  typeof config.webhookSource === "string" ? config.webhookSource.trim().toLowerCase() : undefined;
+
+/** Whether a pipeline declares events from which its source cannot be told and nobody has said what it is. */
+export function sourceUndeclared(pipelineConfig: unknown): boolean {
+  const config = asRecord(pipelineConfig) ?? {};
+  const label = labelOf(config);
+  if (label !== undefined && (GENERIC_LABELS as readonly string[]).includes(label)) return false;
+  if (intakeSourcesOf(config).size > 0) return false;
+  const tpl = asRecord(config.webhookTemplate);
+  const catalog = typeof tpl?.templateId === "string" ? getWebhookTemplateById(tpl.templateId) : undefined;
+  const events = [catalog?.eventType, tpl?.eventType, ...(Array.isArray(config.webhookEvents) ? config.webhookEvents : [])]
+    .filter((e) => typeof e === "string" && e !== "");
+  return events.some((e) => !isGenericEvent(e));
+}
+
+/** The source whose issue or message this body plainly is, by the fields that provider always sends. */
+export function intakeShapeOf(body: unknown): IntakeSourceId | undefined {
+  const b = asRecord(Array.isArray(body) ? body[0] : body);
+  if (!b) return undefined;
+  const text = (v: unknown): v is string => typeof v === "string";
+  const issue = asRecord(b.issue);
+  if (issue && asRecord(issue.fields) && text(issue.key)) return "jira";
+  if (text(b.webhookEvent) && /^(?:jira:issue|comment|worklog|issuelink)_/.test(b.webhookEvent)) return "jira";
+  if ((issue || asRecord(b.discussion)) && asRecord(b.repository)) return "github";
+  if (b.type === "event_callback" || (text(b.team_id) && asRecord(b.event))) return "slack";
+  if ((text(b.MessageSid) || text(b.SmsSid)) && text(b.From)) return "twilio";
+  if (text(b.topic) && b.topic.startsWith("conversation.")) return "intercom";
+  const subscription = b.subscriptionType ?? b.eventType;
+  if (text(subscription) && subscription.startsWith("ticket.")) return "hubspot";
+  return undefined;
+}
+
+/** An issue or message for a pipeline that is not marked as one. An explicit `none` is an admin's own decision. */
+export const looksLikeUndeclaredIntake = (pipelineConfig: unknown, body: unknown): boolean =>
+  intakeSourcesOf(pipelineConfig).size === 0 && labelOf(asRecord(pipelineConfig) ?? {}) !== "none" && intakeShapeOf(body) !== undefined;
+
 export type IntakeRefusal =
+  | "intake_source_undeclared"
+  | "intake_payload_undeclared"
   | "intake_source_unverified"
   | "intake_source_mismatch"
   | "intake_source_ambiguous"
@@ -148,7 +213,8 @@ export type IntakeDecision =
 export function decideIntake(pipelineConfig: unknown, verifiedSource: IntakeSourceId | null): IntakeDecision {
   const sources = intakeSourcesOf(pipelineConfig);
   if (sources.size === 0) {
-    return verifiedSource ? { allow: false, reason: "source_grant_not_for_pipeline" } : { allow: true, source: null };
+    if (verifiedSource) return { allow: false, reason: "source_grant_not_for_pipeline" };
+    return sourceUndeclared(pipelineConfig) ? { allow: false, reason: "intake_source_undeclared" } : { allow: true, source: null };
   }
   if (sources.size > 1) return { allow: false, reason: "intake_source_ambiguous" };
   const [source] = sources;
@@ -173,7 +239,7 @@ export type SourceGrant = {
   revokedAt?: string;
 };
 
-const SECRET_RE = /^[a-f0-9]{64}$/;
+const GRANT_FORM = /^[a-f0-9]{64}$/;
 
 function grantsOf(companyConfig: unknown): Record<string, unknown> {
   return asRecord(asRecord(companyConfig)?.[GRANTS_KEY]) ?? {};
@@ -183,7 +249,7 @@ function grantsOf(companyConfig: unknown): Record<string, unknown> {
 export function activeSourceSecret(companyConfig: unknown, source: IntakeSourceId): string | undefined {
   const g = asRecord(grantsOf(companyConfig)[source]);
   if (!g || g.revokedAt !== undefined) return undefined;
-  return typeof g.secret === "string" && SECRET_RE.test(g.secret) ? g.secret : undefined;
+  return typeof g.secret === "string" && GRANT_FORM.test(g.secret) ? g.secret : undefined;
 }
 
 /** Grant list without secrets, for the admin API and audit. */

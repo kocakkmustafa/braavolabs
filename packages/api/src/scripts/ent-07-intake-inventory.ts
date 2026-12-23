@@ -22,8 +22,9 @@
 import { PrismaClient } from "@prisma/client";
 import {
   renderText, reportCompany, summarize,
-  type CompanyRow, type EventCounts, type PipelineRow,
+  type CompanyReport, type CompanyRow, type EventCounts, type PipelineRow,
 } from "../modules/webhook/intake-inventory";
+import { credentialView } from "../modules/webhook/credential-store";
 import { GRANTS_KEY } from "../modules/webhook/intake-source";
 
 /** Errors whose message is ours (no connection detail); anything else is reduced to a code. */
@@ -154,7 +155,13 @@ export async function inventory(client: PrismaClient, sinceDays: number, now = n
     }
   }
 
-  const reports = companies.map((c) => reportCompany(c, pipelinesByCompany.get(c.id) ?? [], events.get(c.id) ?? {}));
+  // ENT-07 w: grants kept in webhook_credentials show their real state (no value is opened).
+  const reports: CompanyReport[] = [];
+  for (const c of companies) {
+    const view = await credentialView(c, (where) => client.webhookCredential.findMany({ where }));
+    if (view.missing) throw new InventoryError("webhook_credentials is not readable for this role: run the inventory as the schema owner");
+    reports.push(reportCompany(view.company, pipelinesByCompany.get(c.id) ?? [], events.get(c.id) ?? {}));
+  }
   const orphanPipelines = [...pipelinesByCompany.keys()].filter((id) => !companies.some((c) => c.id === id)).length;
   return { reports, summary: summarize(reports), companiesScanned: scanned, orphanPipelineCompanies: orphanPipelines };
 }

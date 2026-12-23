@@ -21,11 +21,12 @@ vi.mock("../../../lib/db", () => ({
   prisma: {
     company: { findMany: m.companyFindMany, findFirst: m.companyFindFirst, updateMany: m.companyUpdateMany },
     pipeline: { findMany: m.pipelineFindMany, findFirst: m.pipelineFindFirst, update: m.pipelineUpdate },
-    run: { create: m.runCreate, updateMany: m.runUpdateMany },
+    run: { create: m.runCreate, updateMany: m.runUpdateMany, findFirst: async () => null },
     activityLog: { create: m.activityLogCreate },
   },
   tenantTx: async (fn: (tx: unknown) => unknown) => fn({
-    company: { updateMany: m.txCompanyUpdateMany }, activityLog: { create: m.txActivityLogCreate },
+    company: { findFirst: m.companyFindFirst, updateMany: m.txCompanyUpdateMany },
+    pipeline: { findFirst: m.pipelineFindFirst, updateMany: m.pipelineUpdate }, activityLog: { create: m.txActivityLogCreate },
   }),
 }));
 vi.mock("../../../lib/redis", () => ({
@@ -335,7 +336,8 @@ describe("OTO-09 b · provider-native signatures on POST /hooks", () => {
 
   it("OTO-09 c: a failed insert (no row, or the database does not answer at all) is 503 and can be sent again", async () => {
     const r = github("push", pushed());
-    m.runCreate.mockRejectedValueOnce(new Error("db")).mockRejectedValueOnce(new Error("db"));
+    // First copy: the insert and the closed row that would keep a late insert out. Second copy: the insert.
+    for (let i = 0; i < 3; i++) m.runCreate.mockRejectedValueOnce(new Error("db"));
     m.runUpdateMany.mockResolvedValueOnce({ count: 0 }).mockRejectedValueOnce(new Error("db"));
     for (let i = 0; i < 2; i++) {
       expect((await send(r)).res.statusCode).toBe(503);
@@ -535,7 +537,10 @@ describe("OTO-09 b · admin routes and template install", () => {
   it("lists without credentials and revokes by dropping the sealed value", async () => {
     m.companyFindFirst.mockResolvedValue(COMPANY);
     const listed = (await call(list, { query: { companyId: "company-1" } })).res.body;
-    expect(listed.providers.map((p: any) => [p.provider, p.active])).toEqual([["stripe", true], ["shopify", true], ["sendgrid", true]]);
+    expect(listed.providers.map((p: any) => [p.provider, p.active])).toEqual([
+      ["stripe", true], ["shopify", true], ["sendgrid", true],
+      ...["slack", "twilio", "jira", "hubspot", "intercom", "typeform", "calendly", "mailchimp"].map((p) => [p, false]),
+    ]);
     expect(JSON.stringify(listed)).not.toContain("v4:");
     await call(revoke, { params: { provider: "stripe" }, body: { companyId: "company-1" } });
     const entry = m.txCompanyUpdateMany.mock.calls[0][0].data.config.providerSignatures.stripe;
@@ -547,18 +552,17 @@ describe("OTO-09 b · admin routes and template install", () => {
 
   it.each([
     ["shopify-order-created", "orders_create", { provider: "shopify", accepted: false, credentialStored: false }],
-    ["jira-issue-created", "jira_issue_created", undefined],
-    ["hubspot-deal-stage-changed", "deal.propertychange", undefined],
+    ["jira-issue-created", "jira_issue_created", { provider: "jira", header: "X-Hub-Signature", accepted: false, credentialStored: false }],
+    ["hubspot-deal-stage-changed", "deal.propertychange", { provider: "hubspot", accepted: false, credentialStored: false }],
     ["github-push", "push", { provider: "github", accepted: false }],
   ])("install of %s returns a URL the route accepts", async (id, event, hint) => {
     m.pipelineFindFirst.mockResolvedValue({ id: "pipe-1", config: {} });
-    m.pipelineUpdate.mockResolvedValue({});
-    m.companyUpdateMany.mockResolvedValue({ count: 1 });
+    m.pipelineUpdate.mockResolvedValue({ count: 1 });
+    m.txCompanyUpdateMany.mockResolvedValue({ count: 1 });
     m.activityLogCreate.mockResolvedValue({});
     const { res } = await call(install, { params: { id }, body: { companyId: "company-1", pipelineId: "pipe-1" } });
     expect(res.statusCode).toBe(201);
     expect(res.body.webhookUrl).toBe(`https://app.braavolabs.com/hooks/acme/${event}`);
-    if (hint) expect(res.body.providerSignature).toMatchObject(hint);
-    else expect(res.body).not.toHaveProperty("providerSignature");
+    expect(res.body.providerSignature).toMatchObject(hint);
   });
 });
