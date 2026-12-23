@@ -9,11 +9,12 @@
  * within the 5-minute window (HMAC-SHA256). It proves NOTHING about who wrote
  * the content carried inside. For email that difference is the whole point: a
  * relay (SendGrid, Mailchimp, a forwarding rule) can sign perfectly while the
- * message it relays came from anyone. There is no email authentication
- * (DKIM/SPF/DMARC verdict bound to a sender) and no per-sender consent record
- * on the platform, so signed-webhook evidence is never stretched to email: a
- * pipeline classified as email-sourced is refused, fail closed, until such a
- * contract exists. The classification comes from the pipeline's installed
+ * message it relays came from anyone. So signed-webhook evidence is never
+ * stretched to email: a pipeline classified as email-sourced is refused here,
+ * fail closed. The one way for mail to start something is email-origin.ts
+ * (EMAIL_TRIGGER, default OFF), which checks the message's own DKIM signature
+ * and a recorded consent for the author, and is decided before this gate.
+ * The classification comes from the pipeline's installed
  * template or its own `webhookSource` label, both tenant-written config: this is
  * a platform default that stops an email pipeline from running on relay
  * evidence, not a detector of email inside arbitrary payloads.
@@ -50,7 +51,7 @@ export type TriggerDecision =
   | { allow: true; source: "signed_webhook" }
   | { allow: false; reason: TriggerRefusal };
 
-/** Evidence recorded for gated deliveries that reach the pipeline decision. `emailAuthenticated` is always false: nothing on the platform verifies it. */
+/** Evidence recorded for gated deliveries that reach the pipeline decision. `emailAuthenticated` is always false here: mail that was authenticated is recorded apart (`authenticatedMail`). */
 export type TriggerOriginEvidence = {
   kind: "signed_webhook";
   scheme: "hmac-sha256" | "ecdsa-p256-sha256";

@@ -121,8 +121,9 @@ Verdict per WEBHOOK pipeline (as if both flags were on):
 | `stops_until_granted` | intake pipeline of one source, no active grant | company admin grants the source in the window and switches the sender |
 | `stops_until_sender_switches` | grant already active | before the first activation: investigate (fact 5); later: sender must sign with the grant and send the header |
 | `stops_ambiguous` | maps to two or more sources, runs on none | fix the pipeline config to one source (`webhookSource`, or split it) |
+| `stops_source_undeclared` | generic pipeline whose events do not tell its source | admin names it: `PUT /api/v1/webhooks/pipelines/<id>/trigger` |
 | `stops_oto09_undeclared` | no declared events: OTO-09 refuses it | declare its events (`webhookEvents`) or accept that it stops |
-| `stops_oto09_email` | email-capable source: OTO-09 refuses it | none possible today (no email authentication); tell the owner |
+| `stops_oto09_email` | email-capable source: OTO-09 refuses it | tell the owner; mail can only come in through its own trigger (`EMAIL_TRIGGER`, `trigger-origin.md`) |
 | `not_receiving` | pipeline disabled, company not ACTIVE, or company without `webhookSecret` (403 today) | none now, but it stops silently if enabled or resumed later: list it for its owner |
 
 `deliveries N (declared M, undeclared U)`: N deliveries in the window reach the pipeline today;
@@ -234,7 +235,7 @@ Choose by cause:
 4. Grants stay in `Company.config.intakeSources` and stay in use (point 3). The company API never
    returns them (private by the redact allowlist), company PATCH cannot write them, and template
    install merges with a compare-and-set, so it never writes back a stale copy. Revoke a grant
-   with the revoke route (works with the flag off). They are plaintext secrets (gap 1).
+   with the revoke route (works with the flag off). They are plaintext until moved (below).
 5. Verify intake resumed, per affected company (queries as above, with psql variables, e.g.
    `\set since '2026-12-21 10:00:00'` in UTC, `\set company '<company id>'`, `\set p1 '<pipeline id>'` from the inventory):
    - new `webhook.<event>` activity rows (one per verified delivery) after the rollback time:
@@ -245,6 +246,31 @@ Choose by cause:
      `intakeSource` and no `intake_source_*` refusals; with the gate off no new origin_gate rows;
    - no 401 spike from switched senders (step 3): API log `Invalid webhook signature`, or the
      providers' delivery logs.
+
+## Further switches (ENT-07 w, OTO-09 w)
+
+All default OFF, read per request like the two above. Not in `ENV/compose.prod.yaml` yet: until they are
+listed on the `api` service, a line in the host `.env` does nothing. Order:
+
+1. `WEBHOOK_CREDENTIAL_STORE=true` (needs the migration that adds `webhook_credentials`; independent of
+   the gate). New grants and provider credentials go sealed into the table. Then move the older ones:
+
+   ```bash
+   docker exec -i aicos-api node packages/api/dist/scripts/ent-07-seal-credentials.js                              # dry run
+   docker exec -i aicos-api node packages/api/dist/scripts/ent-07-seal-credentials.js --execute --company <id>     # one company
+   docker exec -i aicos-api node packages/api/dist/scripts/ent-07-seal-credentials.js --execute                    # the rest
+   ```
+
+   Each value is sealed, read back and compared before the config entry becomes a pointer; senders notice
+   nothing. Exit 2: some entries changed meanwhile (run again) or cannot be opened (left as they are; the
+   admin stores the credential again). Turning the switch off later is safe: stored values are still read.
+   Going back to a **release** older than this one is not: it cannot read pointers, and those senders get
+   401. So take a database backup first and move the values only when that release is no longer needed.
+2. `WEBHOOK_SENDER_GRANTS=true` after the gate: first let the admins allow senders (or `*`) for every
+   live intake pipeline, otherwise all of them stop (`intake_sender_not_allowed`).
+3. `EMAIL_TRIGGER=true` after the gate: changes nothing until an admin sets up a mail pipeline and its senders.
+
+The API container needs outgoing DNS for the third.
 
 ## Follow-ups before release preparation (not done here)
 

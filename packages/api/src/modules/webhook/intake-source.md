@@ -73,7 +73,14 @@ the source.
 
 ## Grants
 
-Stored in `Company.config.intakeSources[source]` (`kind`, `secret`, `grantedBy/At`,
+With `WEBHOOK_CREDENTIAL_STORE=true` a new secret is sealed (AES-256-GCM, bound to tenant, company and
+slot) in `webhook_credentials`; the config keeps only `{ "stored": true }`. The row's `epoch` rises with
+every change. A delivery remembers the epoch that verified it and checks it again before each run, so a
+rotation or revoke also stops what is already being handled (`credential_changed`). Once a slot points to
+the table it is read from there whatever the switch says, and never goes back to plain text. Older
+values are moved by `scripts/ent-07-seal-credentials.ts` (runbook).
+
+With the switch off: stored in `Company.config.intakeSources[source]` (`kind`, `secret`, `grantedBy/At`,
 `revokedBy/At`). `Company.config` is private by default (company/redact.ts allowlist) and
 not writable through company PATCH or company create (allowlists).
 
@@ -88,37 +95,60 @@ a compare-and-set on `Company.updatedAt` (409 on a concurrent change).
 
 Template install (flag on or off) merges `webhookSecret` onto a fresh read with the same
 compare-and-set (3 tries, then 409), so it never writes back a stale `intakeSources` (which
-could resurrect a revoked grant). It returns an `intakeSource` hint naming the grant the
+could resurrect a revoked grant). Pipeline, company and audit row are one transaction: a 409 or an error
+leaves the pipeline as it was. It returns an `intakeSource` hint naming the grant the
 template needs (none for templates OTO-09 refuses as email-capable).
+
+## Who inside a source (`WEBHOOK_SENDER_GRANTS`, default OFF, needs `TRIGGER_ORIGIN_GATE`)
+
+Code: `sender-grants.ts`. With it on, an issue or chat pipeline starts only for a sender an admin allowed
+for this pipeline, or for everyone the source verifies if the admin allowed `*`. Nothing allowed: nothing
+starts (`intake_sender_not_allowed`). So allow senders before turning it on.
+
+- Sender forms: GitHub the numeric account id, Jira the account id, Slack `T...:U...` (workspace and user),
+  Twilio the number (`+...`, `whatsapp:+...`), Intercom the id of the contact or admin. HubSpot names no
+  person in its events: only `*`.
+- `GET|POST /api/v1/webhooks/pipelines/:pipelineId/senders`, `POST .../senders/:grantId/revoke`
+  (`integration:credentials-manage` and company membership; at most 500 live ones per pipeline).
+- The table keeps a keyed hash for the lookup and a sealed value for the list; a revoke destroys the
+  sealed value. The audit rows name the grant, not the person.
+- A grant-signed relay is trusted for the person it names in the body, as for the rest of the body.
+
+## Undeclared sources (with the flag ON)
+
+A pipeline whose declared events say nothing about its source (a relay with event names of its own) is
+refused with `intake_source_undeclared` until an admin names what feeds it with
+`PUT /api/v1/webhooks/pipelines/:pipelineId/trigger` (`source: "none"` for no issues, chat or mail). A
+delivery signed with the company secret whose body is plainly an issue or a chat message of one of the six
+sources does not start a generic pipeline (`intake_payload_undeclared`). A relay that rewrites the body
+into a form of its own and is declared `none` is not recognised: that declaration is the admin's word.
 
 ## Not covered (remaining gap)
 
-1. Secrets are plaintext in `Company.config`, like the existing `webhookSecret`; sealed
-   storage and a revocation epoch need a schema change.
+1. Closed (ENT-07 w) for grants and provider credentials, with `WEBHOOK_CREDENTIAL_STORE` on and the
+   script run. The company-wide `webhookSecret` stays plaintext in `Company.config`; the table has no
+   kind for it.
 2. Closed (ENT-07 c): `POST /companies` and the company builder keep only allowlisted `config`
    keys (`company/create-config.ts`), so nobody can seed `intakeSources`, `webhookSecret` or
    `providerSignatures`. Companies created before that may still carry a seeded value: see the
    runbook, fact 5.
 3. GitHub's `X-Hub-Signature-256` is accepted as proof of the `github` source when the grant
    secret is the webhook's Secret in GitHub (ENT-07 c, only with `TRIGGER_ORIGIN_GATE` on; rules
-   in `trigger-origin.md`). Slack, Twilio, Jira, HubSpot and Intercom signatures are not verified:
-   those senders must sign with the Braavo HMAC scheme (via a relay) to use a grant.
-4. Per-sender authorization inside one source (which Slack user, which GitHub account may
-   open work) is not decided here; the grant authorizes the source as a whole.
+   in `trigger-origin.md`). Slack, Twilio, Jira, HubSpot and Intercom signatures prove their source too
+   (OTO-09 w), with the credential stored under `provider-signatures`.
+4. Closed (ENT-07 w), see "Who inside a source".
 5. Direct Slack Events (`/slack/events`) and the Telegram gate already bind their own source
    (Slack signing secret + installation per team; Telegram bound chat) and dispatch no task;
-   when they start dispatching, they need the same per-sender rule.
-6. Classification reads tenant-written pipeline config (as OTO-09); payloads are not inspected,
-   and an issue/chat relay that declares only unrelated custom event names is not caught.
+   when they start dispatching, they need the same per-sender rule (`senderMayStart`).
+6. Closed (ENT-07 w), see "Undeclared sources".
 7. With the flags on, an intake pipeline whose sender still signs with the company secret
    stops (audited refusals); the transition above lets every sender switch first. Turning the
    flags on in production is the founder's activation step.
 10. Closed for grants (ENT-07 c): grant, revoke, provider credential and template install writes
    also compare the config they read and move `updatedAt` at least 1 ms forward, so no write in
    the same millisecond can drop or resurrect a grant. Company PATCH, budget and model-mode writes
-   still compare `updatedAt` only: two of those in one millisecond can lose one of the two.
+   do the same since ENT-07 w (`company/config-swap.ts`).
 9. While the flag is off, a grant holder can start its source's intake pipelines, which the
    company secret can start anyway; the grant is an admin-issued credential of the same
    company, so this widens nothing. A grant never reaches a generic pipeline.
-8. A template install that loses its compare-and-set three times answers 409 after the pipeline
-   was already switched to the template (retry completes it); one transaction would avoid that.
+8. Closed (ENT-07 w): the install is one transaction.

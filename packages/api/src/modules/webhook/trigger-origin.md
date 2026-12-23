@@ -17,9 +17,8 @@ after verification.
 
 The signature authenticates the relay, not the author of what is relayed. Email
 providers (SendGrid event webhooks, Mailchimp list webhooks, any forwarding rule)
-sign deliveries whose content comes from mail addresses nobody verified. The platform
-has no email authentication (a DKIM/SPF/DMARC verdict bound to a sender) and no
-per-sender consent record. So signed-webhook evidence is **not** extended to email:
+sign deliveries whose content comes from mail addresses nobody verified. So signed-webhook
+evidence is **not** extended to email (the only way for mail is the section "E-mail" below):
 with the gate on, an email-sourced pipeline is refused with `email_origin_unverified`
 and the audit row says `emailAuthenticated: false`.
 
@@ -63,8 +62,8 @@ logged, not turned into a 500.
 Known edge: if Redis stores the replay marker but the client sees an error (timeout),
 the delivery gets 503 and the provider's retry is answered as a duplicate, so that
 event does not run. This is the fail-closed side of the trade. If only the connection drops and our
-client sends the marker again, the first copy itself is answered as a duplicate (200, gate on or
-off) and does not run; this is open. (Our own signature scheme only: with a
+client sends the marker again, the marker is read back: it holds a value of this copy, so the first
+copy is not taken for its own duplicate (OTO-09 w). (Our own signature scheme only: with a
 provider-native signature further copies get 503 for up to 5 minutes, and a copy sent after that is
 handled normally. A provider that retries sends one; GitHub is not known to, use "Redeliver".)
 
@@ -73,15 +72,46 @@ handled normally. A provider that retries sends one; GitHub is not known to, use
 Existing generic WEBHOOK pipelines that declare no events stop firing. Owners must add
 `config.webhookEvents` (or install a template) first.
 
-## Open (blocker)
+## E-mail (`EMAIL_TRIGGER`, default OFF)
 
-Authorizing an email source needs (1) a verified sender identity from an inbound mail
-path the platform does not have, and (2) a durable, revocable per-sender consent grant
-checked against a durable policy epoch. (2) depends on the ONY-06 schema request
-(durable per-tenant policy epoch and durable `scoped_permissions` inventory columns),
-queued for the shared schema writer (after AJS-08, per coordination 2026-12-20). Until both exist, email stays refused.
+Code: `email-origin.ts`. Without the switch every email-sourced pipeline is refused as above. With it, a
+pipeline an admin set to `source: "email"` with its own `mailbox` (route below) starts when, and only
+when, the whole original message came along and
 
-## Provider-native signatures (OTO-09 b)
+1. a DKIM signature (RFC 6376; rsa-sha256 or ed25519-sha256) of the From domain, or of a parent of it,
+   holds, with the key read from DNS by us. From, To, Date, Message-ID and, if present, Cc and Subject
+   must be signed and occur once. `l=` and test keys (`t=y`) are refused. The relay's own "DKIM pass" is
+   never used;
+2. the signed To or Cc names the mailbox (a Bcc or a mail to a list address does not start anything);
+3. the signed Date is at most 72 hours old;
+4. an admin allowed this address for this pipeline (`webhook_sender_grants`; there is no `*` for mail).
+
+Two ways in, both to `/hooks/<slug>/email.received`: a relay of the tenant that signs with our scheme
+and sends `{ "rawEmail": "<base64 of the message>" }`, or SendGrid Inbound Parse with "POST the raw,
+full MIME message" and a security policy with signature (credential stored with `event:
+"email.received"`; https://www.twilio.com/docs/sendgrid/for-developers/parsing-email/securing-your-parse-webhooks).
+The run gets the signed headers and the body, nothing the relay added. One mail (Message-ID) starts a
+pipeline once. No DNS answer: 503, the delivery can be sent again. Refusals: `email_message_missing`,
+`email_malformed`, `email_mailbox_not_set`, `email_not_addressed`, `email_too_old`,
+`email_sender_not_allowed`, `email_signature_invalid`, `email_check_unavailable`.
+
+Limits: the hook body limit is 1 MB, so a larger mail (attachments) is refused with 413. SPF, DMARC and
+ARC are not read: mail whose signature a forwarder or a list broke is refused. DKIM proves the domain; that
+the domain lets only this person write from this address is that domain's own duty. The text of a mail is
+content, not an instruction with authority. SendGrid event, Mailchimp, Intercom conversation, HubSpot
+ticket and Zapier templates stay refused. No real mail or provider was used, only synthetic messages and
+the published example of RFC 8463.
+
+## Admin routes for what feeds a pipeline
+
+`integration:credentials-manage` and company membership, whatever the switches say:
+
+- `PUT /api/v1/webhooks/pipelines/:pipelineId/trigger` `{ companyId, events, source, mailbox? }`: declares
+  the events and the source (`none`, a provider, or `email`).
+- `GET|POST /api/v1/webhooks/pipelines/:pipelineId/senders`, `POST .../senders/:grantId/revoke`: see
+  `intake-source.md`.
+
+## Provider-native signatures (OTO-09 b, OTO-09 w)
 
 Code: `provider-signature.ts`. Only while the gate is on, and only when the delivery carries no
 `X-Webhook-Signature`, the provider's own signature is accepted. With the gate off such a delivery
@@ -94,6 +124,28 @@ is refused with 401 as before. Not behind the gate: the canonical `webhookUrl` a
 | Stripe | `Stripe-Signature` (`v1`) | endpoint secret `whsec_...`, one per event (Stripe issues one per endpoint) | only pipelines that name Stripe |
 | Shopify | `X-Shopify-Hmac-Sha256` | the store's webhook secret or the app's client secret | only pipelines that name Shopify |
 | SendGrid | `X-Twilio-Email-Event-Webhook-Signature` + `-Timestamp` (ECDSA P-256) | the public key SendGrid shows | nothing: every SendGrid pipeline is email-sourced and stays refused above |
+
+| Slack | `X-Slack-Signature` (`v0`) + `X-Slack-Request-Timestamp` | the app's signing secret | the `slack` intake pipelines |
+| Twilio | `X-Twilio-Signature` (HMAC-SHA1; JSON with `bodySHA256` in the URL) | the account's auth token | the `twilio` intake pipelines |
+| Jira | `X-Hub-Signature` (`sha256=`) | the secret of an admin webhook | the `jira` intake pipelines |
+| HubSpot | `X-HubSpot-Signature-v3`, or `X-HubSpot-Signature` with version `v1` | the app's client secret | HubSpot intake pipelines and pipelines that name HubSpot |
+| Intercom | `X-Hub-Signature` (`sha1=`) | the app's client secret | Intercom intake pipelines and pipelines that name Intercom |
+| Typeform | `Typeform-Signature` | the webhook's secret | only pipelines that name Typeform |
+| Calendly | `Calendly-Webhook-Signature` (`t=`, `v1=`) | the subscription's signing key | only pipelines that name Calendly |
+| Mailchimp Marketing | `X-Mailchimp-Signature` (`t=`, `v1=`) | the webhook's secret | only pipelines that name Mailchimp by label; its template stays refused as email |
+
+Each rule is taken from the provider's own page, read 2026-12-23:
+[Slack](https://docs.slack.dev/authentication/verifying-requests-from-slack),
+[Twilio](https://www.twilio.com/docs/usage/webhooks/webhooks-security),
+[Jira](https://developer.atlassian.com/cloud/jira/platform/webhooks/),
+[HubSpot](https://developers.hubspot.com/docs/guides/apps/authentication/validating-requests),
+[Intercom](https://developers.intercom.com/docs/references/webhooks/webhook-models),
+[Typeform](https://www.typeform.com/developers/webhooks/secure-your-webhooks/),
+[Calendly](https://developer.calendly.com/docs/webhooks/overview.md),
+[Mailchimp](https://mailchimp.com/developer/marketing/guides/sync-audience-data-webhooks/).
+Twilio and HubSpot v3 sign the URL: it must be `APP_URL` + the hook path as we show it. Not accepted:
+Twilio's newer SHA-256 form and the bearer token of a Jira OAuth app webhook. Slack's `url_verification` is
+answered once its signature holds.
 
 "Names" means the installed template (catalog and stored copy) and `config.webhookSource`; all that
 are present must be that provider (`provider_not_for_pipeline` otherwise).
@@ -109,7 +161,8 @@ off too, so a credential can be stored ahead):
 - `POST /api/v1/webhooks/provider-signatures/:provider/revoke` `{ companyId, event? }`: effective on the next delivery.
 
 The credential is sealed (AES-256-GCM, bound to tenant, company and provider) in
-`Company.config.providerSignatures` and is never returned or audited.
+`webhook_credentials` (`WEBHOOK_CREDENTIAL_STORE` on) or `Company.config.providerSignatures` (off), and
+is never returned or audited.
 
 Rules:
 - One provider header only, and no `X-Webhook-Source` next to it. A malformed header, a wrong
@@ -121,7 +174,10 @@ Rules:
   `ignored: "event_mismatch"` and nothing starts (GitHub's `ping`; one URL receiving several events).
   Use one hook URL per event. For the common GitHub events the signed body must also have the
   event's shape, so a captured `push` cannot be sent again as `issues`.
-- Age: Stripe and SendGrid sign a time, accepted for 5 minutes. GitHub and Shopify do not, so the
+- Age: Stripe, SendGrid, Slack, Calendly, Mailchimp and HubSpot v3 sign a time, accepted for 5 minutes.
+  Twilio signs none and sends none: there the run id made from `MessageSid` stops a second start for as long
+  as the run is kept, and a delivery that started nothing can be sent again at any age.
+  GitHub, Shopify, Jira, Intercom, Typeform and HubSpot v1 do not, so the
   newest time the provider wrote inside the signed body (`updated_at`, `pushed_at`...) must be at
   most 72 hours old, else 401. An event without such a time is refused. Commit dates do not count.
 - Replay (`replay-marker.ts`): from just before the first run is created the marker lives 72 hours
@@ -149,14 +205,15 @@ Limits, stated plainly:
   purpose: from outside, this case looks the same as a run that did start. To run such a delivery
   anyway, first check that no run of it exists, then delete its `wh:native:<company id>:...` key.
 - A run whose insert was committed although the reply was lost is marked FAILED before the delivery
-  is offered again (OTO-09 c). Two narrow cases remain: the database does not answer that update
-  either, or it commits the insert only after the update found no row. The run then stays PENDING
-  although its quota unit was given back, and the sweeper may start it next to the retry's run (or,
-  after 24 hours, close it and give a unit back once more).
+  is offered again (OTO-09 c). The run id is made from the delivery's own identity (OTO-09 w), so the next
+  copy finds an insert that arrived late or could not be closed and takes that run over; if the closing
+  update finds no row, a closed row takes the place and a late insert fails on it. With our own scheme a
+  delivery has no such identity: the closing update is repeated after 5, 30 and 120 seconds. What
+  remains: neither the insert nor any of these updates gets an answer and the process ends; then the
+  sweeper may start that one run once, although the sender was told it did not start.
 - The replay bound for GitHub and Shopify depends on Redis keeping the marker; a flushed Redis
   reopens at most the 72-hour window.
 - Whether SendGrid signs a retry with a fresh time is not verified; if it does not, retries after
   5 minutes are refused.
-- Slack, Twilio, Jira, HubSpot, Intercom, Typeform, Calendly and Mailchimp signatures are not
-  verified; those still need a relay that signs with our scheme.
+- Every other provider still needs a relay that signs with our scheme.
 - Only synthetic deliveries were tested, none from a real provider.
