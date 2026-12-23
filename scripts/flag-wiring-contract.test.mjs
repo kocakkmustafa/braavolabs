@@ -69,6 +69,7 @@ const API_FLAGS = [
   "N8N_RUN_AUTHORITY",
   "NOTIFICATION_TEST_SEND",
   "ORDERED_RULES_READ",
+  "PENDING_ADVISORY_READ",
   "PAIRED_PHONE_DECISIONS",
   "PAIRED_PHONE_STOP",
   "PAIRED_PIPELINE_TASKS",
@@ -162,10 +163,9 @@ const NOT_PASSED = [
   "DEPLOY_MERGE_TOOLS_ENABLED",
   "WORKTREE_PLAN_ENABLED",
   "EXTERNAL_ALLOW_INSECURE_HTTP",
-  // No route mounts the code of these three yet; whoever mounts it moves the name into API_FLAGS.
+  // No route mounts the code of these two yet; whoever mounts it moves the name into API_FLAGS.
   "ARTIFACT_REVIEW",
   "GUEST_APPROVAL",
-  "PENDING_ADVISORY_READ",
 ];
 
 function walk(dir, out = []) {
