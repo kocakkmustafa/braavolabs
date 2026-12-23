@@ -41,8 +41,8 @@ belong to; other roles get 403. The same request again answers `reserved` and
 stays one hold.
 
 One MEMBER call holds at most 8,000,000 bytes and 2,000,000 output tokens, and
-settles at most 2,000,000 tokens per direction, as in a usage report; above that
-the answer is 400. Within these bounds a member's calls count in full. A hold
+settles at most 2,000,000 tokens per direction, as in a usage report, and at most
+ten times its reservation; above that the answer is 400. Within these bounds a member's calls count in full. A hold
 cannot be edited: an administrator gives room back by raising the budget.
 
 ## Close

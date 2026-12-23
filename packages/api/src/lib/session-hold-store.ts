@@ -64,6 +64,8 @@ export const DAILY_HOLD_QUOTA = 10_000;
 export const MEMBER_DAILY_HOLD_QUOTA = 2_000;
 /** Input of one MEMBER call in bytes: MEMBER_MAX_TOKENS at four bytes a token. */
 export const MEMBER_MAX_BYTES = 8_000_000;
+/** How many times its reservation a MEMBER's call may cost; above that the sweep closes it at the reservation. */
+export const MEMBER_OVERRUN = 10n;
 const COMPANY_READ_CAP = 1_000;
 
 export function holdBinding(tenantId: string, userId: string, r: SessionHoldRequest): string {
@@ -189,7 +191,7 @@ export async function settleSessionHold(tx: Tx, tenantId: string, person: Report
   const parsed = SessionSettleSchema.safeParse(raw);
   if (!parsed.success || !tenantId || !userId || parsed.data.hold.callId !== callId) return { status: "invalid" };
   const { hold, inputTokens, outputTokens } = parsed.data;
-  // The same bound as a MEMBER's usage report: one statement cannot use up the tenant's month.
+  // The same bound as a MEMBER's usage report.
   if (person.reach !== "tenant" && Math.max(inputTokens, outputTokens) > MEMBER_MAX_TOKENS) return { status: "invalid" };
   const { at, row } = await ownHold(tx, tenantId, userId, callId);
   if (!row) return { status: "unknown-hold" };
@@ -200,6 +202,8 @@ export async function settleSessionHold(tx: Tx, tenantId: string, person: Report
   if (row.state !== "open") {
     return row.state === "settled" && row.actual === actual ? { status: "settled", actualMicros: actual.toString() } : { status: "conflict" };
   }
+  // The held amount bounds a real call, so a MEMBER cannot reserve next to nothing and then state a fortune.
+  if (person.reach !== "tenant" && actual > MEMBER_OVERRUN * row.maximum) return { status: "invalid" };
   await close(tx, row, at, userId, HOLD_ACTION.settle, actual);
   return { status: "settled", actualMicros: actual.toString() };
 }

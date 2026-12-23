@@ -154,7 +154,10 @@ describe.skipIf(!hasTestDb)("session holds", () => {
     await reserve(seed, user, hold);
     const actual = settledMicros(MODEL, 1_000_000, 100_000)!;
     expect(actual).toBeGreaterThan(MAX);
-    expect(await settle(seed, user, hold, 1_000_000, 100_000)).toEqual({ status: "settled", actualMicros: actual.toString() });
+    // More than ten times the reservation: a member's statement is not taken, an administrator's is.
+    expect(actual).toBeGreaterThan(10n * MAX);
+    expect(await settle(seed, user, hold, 1_000_000, 100_000)).toEqual({ status: "invalid" });
+    expect(await settle(seed, user, hold, 1_000_000, 100_000, "tenant")).toEqual({ status: "settled", actualMicros: actual.toString() });
     expect((await usage(seed)).tenant).toBe(actual);
     expect((await db.spendFence.findUnique({ where: { tenantId: seed.tenantId } }))?.halted).toBe(false);
     expect(await db.activityLog.count({ where: { tenantId: seed.tenantId, action: "budget.session.overrun" } })).toBe(1);
