@@ -230,7 +230,10 @@ services:
       # same value on api and worker. Not passed on purpose: the outbound gates named below,
       # WORKTREE_PLAN_ENABLED, EXTERNAL_ALLOW_INSECURE_HTTP (local development only) and
       # TEAM_MODEL_POLICIES (an empty value refuses every model call, so it has no safe default).
+      # Platform admins: verified e-mail addresses, comma separated. API only. Empty: nobody is one.
+      MARKETPLACE_ADMIN_EMAILS: ${MARKETPLACE_ADMIN_EMAILS:-}
       # Runs, budgets and schedules
+      ACCOUNT_CLOSURE: ${ACCOUNT_CLOSURE:-false}
       AGENT_QUESTION_LIMIT: ${AGENT_QUESTION_LIMIT:-false}
       AGENT_QUOTA_ENABLED: ${AGENT_QUOTA_ENABLED:-false}
       BUDGET_ALERT_DELIVERY: ${BUDGET_ALERT_DELIVERY:-false}
@@ -353,6 +356,10 @@ services:
       start_period: 45s
     security_opt:
       - no-new-privileges:true
+    # EK2-02: goal reviews published by the independent reviewer (scripts/goal-verification.mjs).
+    # Unset, the path is no directory and every goal review is refused. The API only reads it.
+    volumes:
+      - ${GOAL_REVIEW_DIR:-/dev/null}:/run/braavolabs/goal-verification:ro
     # Read-only root filesystem — API doesn't write to disk (logs go to stdout, data to Postgres)
     read_only: true
     tmpfs:
@@ -499,6 +506,7 @@ services:
       # ONY-09 outbound destination rules. Same value on api and worker.
       EGRESS_RULES_ENFORCE: ${EGRESS_RULES_ENFORCE:-false}
       # Product switches the run worker reads, all OFF. Same value on api and worker.
+      ACCOUNT_CLOSURE: ${ACCOUNT_CLOSURE:-false}
       AGENT_QUESTION_LIMIT: ${AGENT_QUESTION_LIMIT:-false}
       AGENT_QUOTA_ENABLED: ${AGENT_QUOTA_ENABLED:-false}
       GOVERNANCE_SCOPE_STOP: ${GOVERNANCE_SCOPE_STOP:-false}

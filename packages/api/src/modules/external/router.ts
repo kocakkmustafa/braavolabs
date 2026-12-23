@@ -17,7 +17,7 @@ import { prisma, tenantTx } from "../../lib/db";
 import { AppError } from "../../middleware/error";
 import { planLimitHint } from "../../lib/subscription-copy";
 import { encrypt } from "../../lib/encryption";
-import { assertPublicUrl } from "./adapters/types";
+import { assertMakeUrl, assertPublicUrl } from "./adapters/types";
 import { pollConnection, credentialsAad, validateConnectionCredentials } from "./poller";
 import { capabilitiesFor, listExternalWorkflows, runControlAction } from "./control";
 import { getEffectivePlan } from "../billing/entitlement-ledger.service";
@@ -58,7 +58,8 @@ externalRouter.post("/", requirePermission("integration:credentials-manage"), as
     const body = createSchema.parse(req.body);
     if (body.companyId) await requireMemberCompany(body.companyId, req.auth!);
     try {
-      await assertPublicUrl(body.baseUrl);
+      if (body.platform === "MAKE") await assertMakeUrl(body.baseUrl);
+      else await assertPublicUrl(body.baseUrl);
     } catch (e) {
       throw new AppError(400, (e as Error).message);
     }

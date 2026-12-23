@@ -20,6 +20,7 @@ import { Router } from "express";
 import { z } from "zod";
 import { Prisma } from "@prisma/client";
 import { prisma, tenantTx } from "../../lib/db";
+import { closedUserIds } from "../../lib/account-closure-ledger";
 import { AppError } from "../../middleware/error";
 import { requirePermission } from "../../middleware/require-permission";
 import { authMiddleware } from "../../middleware/auth";
@@ -51,9 +52,13 @@ async function lockCompany(tx: any, companyId: string, tenantId: string, userId:
   if (!current || !roleCan(current.role, "billing:budget")) throw new AppError(403, "Insufficient permissions");
 }
 
-async function assertNotLastOwner(tx: any, companyId: string, tenantId: string): Promise<void> {
-  const owners = await tx.companyMember.count({ where: { companyId, tenantId, role: "OWNER" } });
-  if (owners <= 1) throw new AppError(409, "A company must keep at least one OWNER");
+async function assertNotLastOwner(tx: any, companyId: string, tenantId: string, leavingUserId: string): Promise<void> {
+  // A closed account cannot look after the company, so it does not count.
+  const closed = await closedUserIds(tx, tenantId);
+  const owners = await tx.companyMember.count({
+    where: { companyId, tenantId, role: "OWNER", ...(closed.length ? { userId: { notIn: closed } } : {}) },
+  });
+  if (owners <= (closed.includes(leavingUserId) ? 0 : 1)) throw new AppError(409, "A company must keep at least one OWNER");
 }
 
 export const companyMembersRouter = Router({ mergeParams: true });
@@ -86,6 +91,8 @@ companyMembersRouter.post("/", requirePermission("billing:budget"), async (req, 
       if (!user) throw new AppError(404, "User not found");
       const dup = await tx.companyMember.findFirst({ where: { companyId, userId: user.id, tenantId }, select: { id: true } });
       if (dup) throw new AppError(409, "User is already a member of this company");
+      // The answer does not say that the account is closed.
+      if ((await closedUserIds(tx, tenantId)).includes(user.id)) throw new AppError(404, "User not found");
       const m = await tx.companyMember.create({
         data: { tenantId, companyId, userId: user.id, role: body.role, createdById: req.auth!.userId },
         select: { userId: true, role: true, createdAt: true },
@@ -116,7 +123,8 @@ companyMembersRouter.patch("/:userId", requirePermission("billing:budget"), asyn
       });
       if (!m) throw new AppError(404, "Member not found");
       if (m.role !== body.role) {
-        if (m.role === "OWNER") await assertNotLastOwner(tx, companyId, tenantId);
+        if (m.role === "OWNER") await assertNotLastOwner(tx, companyId, tenantId, userId);
+        else if ((await closedUserIds(tx, tenantId)).includes(userId)) throw new AppError(409, "This member cannot become an OWNER");
         await tx.companyMember.updateMany({ where: { id: m.id, companyId, tenantId }, data: { role: body.role } });
         await tx.activityLog.create({
           data: { tenantId, actor: req.auth!.userId, action: "company.member.role_update", resource: "company", resourceId: companyId, details: { userId, from: m.role, to: body.role } },
@@ -140,7 +148,7 @@ companyMembersRouter.delete("/:userId", requirePermission("billing:budget"), asy
       await lockCompany(tx, companyId, tenantId, req.auth!.userId);
       const m = await tx.companyMember.findFirst({ where: { companyId, userId, tenantId }, select: { id: true, role: true } });
       if (!m) throw new AppError(404, "Member not found");
-      if (m.role === "OWNER") await assertNotLastOwner(tx, companyId, tenantId);
+      if (m.role === "OWNER") await assertNotLastOwner(tx, companyId, tenantId, userId);
       await tx.companyMember.deleteMany({ where: { id: m.id, companyId, tenantId } });
       await tx.activityLog.create({
         data: { tenantId, actor: req.auth!.userId, action: "company.member.remove", resource: "company", resourceId: companyId, details: { userId, role: m.role } },

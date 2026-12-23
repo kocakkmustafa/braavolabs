@@ -23,7 +23,7 @@ import { AppError } from "../../middleware/error";
 import { isPermissionQuestion, permissionAsker } from "../approval/open-gate";
 import type { EvidencePack } from "../run/evidence-pack";
 import { loadEvidencePack } from "../run/load-evidence-pack";
-import { runHasNothingToCheck } from "../run/machine-check";
+import { runHasNothingToCheck, toolNamesOfRun } from "../run/machine-check";
 import { registryKey, signCanonical, signingConfigured } from "../skills-registry/signing";
 import { definitionDigest, readPlaybookMarker, type PlaybookMarker } from "./playbook";
 
@@ -87,7 +87,7 @@ export interface ProvenanceFacts {
   /** The reviewer handed the run to another model or took it over, from the handoff rows: their activity row can be missing. */
   reviewerHandoff: boolean;
   pack: EvidencePack | null;
-  /** Names of the tools with a completed call, in the order of the run. */
+  /** Names of the tools with a completed call, first called first; the statement sorts them. */
   tools: readonly string[];
 }
 
@@ -238,11 +238,8 @@ async function readFacts(actor: { tenantId: string; userId: string }, playbookId
       where: { tenantId, resource: "pipeline", resourceId: run.pipelineId, action: { notIn: JOB_HARMLESS } },
       orderBy: [{ createdAt: "asc" }, { id: "asc" }], select: { action: true, actor: true }, take: MAX_EVENTS + 1,
     });
-    const calls = await tx.toolCall.findMany({
-      where: { status: "COMPLETED", runStep: { runId: run.id, run: { pipeline: { company: { tenantId } } } } }, distinct: ["toolName"],
-      orderBy: [{ runStep: { stepIndex: "asc" } }, { createdAt: "asc" }, { id: "asc" }], select: { toolName: true }, take: MAX_TOOLS + 1,
-    });
-    if (events.length > MAX_EVENTS || jobEvents.length > MAX_EVENTS || calls.length > MAX_TOOLS) refuse("too_large");
+    const tools = await toolNamesOfRun(tx, run.id, tenantId, MAX_TOOLS, "COMPLETED");
+    if (events.length > MAX_EVENTS || jobEvents.length > MAX_EVENTS || !tools) return refuse("too_large");
     const agentIds = [...new Set([...run.steps.map((s) => s.agentId), playbook.managerAgentId].filter((x): x is string => !!x))];
     const ofAgents = { tenantId, resource: "agent", resourceId: { in: agentIds } };
     const agentEdit = run.deliveryApprovedById && await tx.activityLog.findFirst({
@@ -261,7 +258,7 @@ async function readFacts(actor: { tenantId: string; userId: string }, playbookId
     const nothingToCheck = run.resultStatus === "UNVERIFIED" && await runHasNothingToCheck(tx, run.id, tenantId);
     return {
       run: { ...run, nothingToCheck }, playbook: { id: playbook.id, marker, digest: definitionDigest(playbook) }, captures, events, jobEvents,
-      reviewerSetUpAgents: agentEdit ? true : allKnown ? false : null, reviewerHandoff: !!handoff, pack: evidence?.pack ?? null, tools: calls.map((c) => c.toolName),
+      reviewerSetUpAgents: agentEdit ? true : allKnown ? false : null, reviewerHandoff: !!handoff, pack: evidence?.pack ?? null, tools,
     };
   }, { isolationLevel: "RepeatableRead" });
 }

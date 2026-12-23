@@ -21,7 +21,7 @@ import {
 } from "../run/job-budget";
 
 import { isManagerDispatchRow, MANAGER_DISPATCH_STEP_NAME } from "../pipeline/reserved-step-names";
-import { checkScopeLatch, retryOnce, scopeStopEnabled, STOP_UNREADABLE, type ScopeCheck } from "./scope-stop";
+import { checkScopeLatch, retryOnce, stopGateEnabled, STOP_UNREADABLE, type ScopeCheck } from "./scope-stop";
 
 export { MANAGER_DISPATCH_STEP_NAME };
 
@@ -176,7 +176,7 @@ export interface ScopeStopRefusal {
  * turns, step rerun). Null = may proceed (always while GOVERNANCE_SCOPE_STOP is off). The caller decides when to report.
  */
 export async function scopeStopRefusal(runId: string, callerTenantId: string): Promise<ScopeStopRefusal | null> {
-  if (!scopeStopEnabled()) return null;
+  if (!stopGateEnabled()) return null;
   const refusal = (check: ScopeCheck, runStatus: string): ScopeStopRefusal => {
     const result = scopeStopResult(check);
     return {
@@ -192,6 +192,7 @@ export async function scopeStopRefusal(runId: string, callerTenantId: string): P
       where: { id: runId, pipeline: { company: { tenantId: callerTenantId } } },
       select: {
         status: true,
+        ownerUserId: true,
         steps: { select: { agentId: true } },
         pipeline: { select: { companyId: true, pipelineType: true, managerAgentId: true, steps: true } },
       },

@@ -27,6 +27,7 @@ import { Router, type Response } from "express";
 import { z } from "zod";
 import { authMiddleware } from "../../middleware/auth";
 import { prisma, tenantTx } from "../../lib/db";
+import { closedAccountMay } from "../../lib/account-closure";
 import { revokeKnowledgeMember } from "../memory/knowledge-selection-hooks";
 import { transferSoleOwnerships } from "./owner-transfer";
 import { logger } from "../../lib/logger";
@@ -40,6 +41,9 @@ import { MAX_EXPORT_CURSOR_LENGTH } from "./personal-export-cursor";
 import { appendErasureLedger, recordErasureTombstones } from "./erasure-tombstones";
 
 export const userRouter = Router();
+// A closed account keeps exactly these rights: download the own data, delete the account.
+userRouter.use(closedAccountMay("GET /me/export", "POST /me/export/page", "DELETE /me"));
+
 userRouter.use(authMiddleware);
 
 // GET /api/v1/users/me — current user profile + trial LLM status.

@@ -395,13 +395,14 @@ html.light ::selection {
 
   /* ── Animations ─────────────────────────────────────────── */
 
-  /* Page entrance */
+  /* Page entrance. No `forwards`: a transform kept on the page wrapper makes every `position: fixed` dialog inside it
+     measure from the wrapper instead of the screen, so its top can lie above the edge. */
   .animate-fade-in {
-    animation: fade-in 0.5s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    animation: fade-in 0.5s cubic-bezier(0.16, 1, 0.3, 1);
   }
   @keyframes fade-in {
     from { opacity: 0; transform: translateY(12px); }
-    to   { opacity: 1; transform: translateY(0); }
+    to   { opacity: 1; transform: none; }
   }
 
   .animate-slide-up {

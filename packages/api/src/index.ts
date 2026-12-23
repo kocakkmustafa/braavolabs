@@ -72,6 +72,7 @@ import { templatesRouter } from "./modules/templates/templates.router";
 import { benchRouter } from "./modules/bench/bench.router";
 import { benchCompareRouter } from "./modules/bench/bench-compare.router";
 import { opsRouter, serverFlagState } from "./modules/ops/router";
+import { accountClosureRouter } from "./modules/ops/account-closure.router";
 import { createReadLatencyMetrics } from "./middleware/readLatency";
 import { createHealthHandlers, markShuttingDown, isShuttingDown, readyDrainDelayMs } from "./lib/health";
 import { seedBenchSuites } from "./modules/bench/bench.service";
@@ -295,6 +296,8 @@ api.use("/skills", skillsRegistryRouter);
 api.use("/skill-install/v1", skillInstallRouter());
 // Public Braavolabs Bench leaderboard.
 api.use("/bench", benchRouter);
+// Platform-admin-only: close the account of a person under 18. 404 while ACCOUNT_CLOSURE is off.
+api.use("/ops/account-closures", accountClosureRouter);
 // BRA-OPS-02: platform-admin-only, read-only server flag state.
 api.use("/ops", opsRouter);
 api.use("/users", userRouter);

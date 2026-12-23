@@ -17,6 +17,7 @@ import { AppError } from "../../middleware/error";
 import { createPushSession, renewPushSession } from "../../lib/pushOwnership";
 import { isPushSessionId } from "../../lib/pushCleanup";
 import { logger } from "../../lib/logger";
+import { accountClosedError, refuseSessionOfClosedAccount, type ClosedAccountPass } from "../../lib/account-closure-pass";
 import { bindGoogleAuthClient } from "../../lib/egress-guard";
 import { applySignupReferral } from "./referral-signup";
 import type { AuthPayload } from "../../middleware/auth";
@@ -71,6 +72,8 @@ export async function issueTokenPair(
   payload: AuthPayload,
   options?: { pushSessionId: string | null },
 ): Promise<{ token: string; refreshToken: string }> {
+  // Every sign-in and refresh passes here: a closed account gets no session.
+  await refuseSessionOfClosedAccount(payload);
   // New authenticated login creates a SID; refresh explicitly preserves or
   // omits it. A legacy/retired refresh must never mint fresh push authority.
   const { pushSessionId: _ignored, ...identity } = payload;
@@ -204,7 +207,7 @@ function oauthExchangeKey(code: string): string {
   return `oauth:exchange:${code}`;
 }
 
-export async function stashOAuthExchange(bundle: OAuthTokenBundle): Promise<string> {
+export async function stashOAuthExchange(bundle: OAuthTokenBundle | ClosedAccountPass): Promise<string> {
   const code = crypto.randomBytes(32).toString("hex");
   // SETNX so a (vanishingly unlikely) code collision can't overwrite an
   // in-flight bundle and accidentally hand the wrong tenant's tokens to
@@ -239,11 +242,14 @@ export async function redeemOAuthExchange(code: string): Promise<OAuthTokenBundl
   if (!raw) {
     throw new AppError(401, "OAuth exchange code is invalid or already used");
   }
+  let bundle: OAuthTokenBundle | ClosedAccountPass;
   try {
-    return JSON.parse(raw) as OAuthTokenBundle;
+    bundle = JSON.parse(raw) as typeof bundle;
   } catch {
     throw new AppError(500, "OAuth exchange payload was corrupted");
   }
+  if ("closedAccountToken" in bundle) throw accountClosedError(bundle.closedAccountToken);
+  return bundle;
 }
 
 /**
