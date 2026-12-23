@@ -183,10 +183,21 @@ describe.skipIf(!hasTestDb || !redisUrl)("work that is going on when an account 
     const run = await seedRun(db, seed, "RUNNING");
     await db.run.update({ where: { id: run }, data: { ownerUserId: kid.id } });
     away = true;
-    expect(await close(kid)).toMatchObject({ closed: true, stoppedRuns: 1 });
+    expect(await close(kid)).toMatchObject({ closed: true, stoppedRuns: 1, sessionsEnded: false });
     expect((await db.run.findUniqueOrThrow({ where: { id: run } })).status).toBe("CANCELLED");
     away = false;
-    await close(kid);
+    // Redis away is told too, although the pairing sessions could be ended.
+    const { redis } = await import("../../lib/redis");
+    const scan = vi.spyOn(redis, "scan").mockRejectedValueOnce(new Error("redis away"));
+    expect(await close(kid)).toMatchObject({ closed: false, sessionsEnded: false });
+    scan.mockRestore();
+    await redis.set(`refresh:${kid.id}:left-over`, "1", "EX", 60);
+    // A command that fails inside the pipeline is not thrown by the client.
+    const pipeline = vi.spyOn(redis, "pipeline").mockReturnValueOnce({ del: () => {}, exec: async () => [[new Error("read only"), null]] } as never);
+    expect(await close(kid)).toMatchObject({ closed: false, sessionsEnded: false });
+    pipeline.mockRestore();
+    expect(await close(kid)).toMatchObject({ closed: false, sessionsEnded: true });
+    expect(await redis.exists(`refresh:${kid.id}:left-over`)).toBe(0);
     const live = (p: Person) => db.pairingSession.count({ where: { tenantId: p.tenantId, userId: p.id, revokedAt: null } });
     expect([await live(kid), await live(owner)]).toEqual([0, 2]);
   }, 60_000);
@@ -208,6 +219,75 @@ describe.skipIf(!hasTestDb || !redisUrl)("work that is going on when an account 
     await runWithTenant(closed.owner.tenantId, () => processSequenceStep({ data: { enrollmentId: closed.row.id } } as never));
     const status = async (id: string) => (await db.outreachEnrollment.findUniqueOrThrow({ where: { id } })).status;
     expect([await status(closed.row.id), await status(other.row.id)]).toEqual(["PAUSED", "ACTIVE"]);
+  }, 60_000);
+
+  /** Holds one row in a transaction of its own, so that whoever needs it next stands still inside theirs. */
+  async function holding(lock: (tx: Parameters<Parameters<typeof db.$transaction>[0]>[0]) => Promise<unknown>) {
+    let release!: () => void;
+    const until = new Promise<void>((done) => { release = done; });
+    let ended!: Promise<void>;
+    const holder = await new Promise<number>((held, failed) => {
+      ended = db.$transaction(async (tx) => {
+        await lock(tx);
+        held((await tx.$queryRaw<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`)[0].pid);
+        await until;
+      }, { timeout: 30_000 });
+      ended.catch(failed);
+    });
+    return {
+      release: async () => { release(); await ended; },
+      /** Until this many transactions stand still behind the held row, directly or one behind the other. */
+      behind: (n: number) => vi.waitFor(async () => {
+        const [row] = await db.$queryRaw<{ n: number }[]>`
+          WITH RECURSIVE queue(pid) AS (
+            SELECT pid FROM pg_stat_activity WHERE ${holder}::int = ANY(pg_blocking_pids(pid))
+            UNION SELECT a.pid FROM pg_stat_activity a JOIN queue q ON q.pid = ANY(pg_blocking_pids(a.pid)))
+          SELECT count(*)::int AS n FROM queue`;
+        expect(row.n).toBe(n);
+      }, { timeout: 15_000, interval: 50 }),
+    };
+  }
+
+  async function assignment() {
+    const seed = await workspace();
+    const owner = await person(seed, "OWNER", "OWNER");
+    const kid = await person(seed, "MEMBER", "MEMBER");
+    const run = await seedRun(db, seed, "RUNNING");
+    await db.run.update({ where: { id: run }, data: { ownerUserId: owner.id } });
+    return { kid, owner, run, assign: () => call(owner, "PATCH", `/runs/${run}/owner`, { ownerUserId: kid.id }) };
+  }
+
+  it("a run given to a person while the account is being closed is refused", async () => {
+    const { kid, owner, run, assign } = await assignment();
+    const device = await db.device.create({ data: { userId: kid.id, pushToken: randomUUID(), platform: "ios" } });
+    // The closing stands still inside its transaction, before its row is written.
+    const row = await holding((tx) => tx.$queryRaw`SELECT id FROM devices WHERE id = ${device.id} FOR UPDATE`);
+    const closing = close(kid);
+    let assigning!: ReturnType<typeof assign>;
+    try {
+      await row.behind(1);
+      assigning = assign(); // its first check still finds an open account
+      await row.behind(2);
+    } finally { await row.release(); }
+    expect(await closing).toMatchObject({ closed: true, stoppedRuns: 0 });
+    expect(await assigning).toMatchObject({ status: 404, body: { error: "User not found" } });
+    expect(await db.run.findUniqueOrThrow({ where: { id: run } })).toMatchObject({ ownerUserId: owner.id, status: "RUNNING" });
+    expect(await db.activityLog.count({ where: { tenantId: kid.tenantId, action: "run.owner.assign" } })).toBe(0);
+  }, 60_000);
+
+  it("a closing waits for a run that is being given to the person, and then stops it", async () => {
+    const { kid, run, assign } = await assignment();
+    const row = await holding((tx) => tx.$queryRaw`SELECT id FROM runs WHERE id = ${run} FOR UPDATE`);
+    const assigning = assign();
+    let closing!: ReturnType<typeof close>;
+    try {
+      await row.behind(1);
+      closing = close(kid);
+      await row.behind(2);
+    } finally { await row.release(); }
+    expect((await assigning).status).toBe(200);
+    expect(await closing).toMatchObject({ closed: true, stoppedRuns: 1 });
+    expect(await db.run.findUniqueOrThrow({ where: { id: run } })).toMatchObject({ ownerUserId: kid.id, status: "CANCELLED" });
   }, 60_000);
 
   it("a closed account looks after no run and no company, and does not count as an owner", async () => {

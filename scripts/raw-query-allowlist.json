@@ -486,6 +486,12 @@
     "reason": "Serialize pairing password verification and revocation with FOR UPDATE in a restricted authority transaction. Both tenant and user are bound in SQL after account resolution."
   },
   {
+    "file": "packages/api/src/lib/account-closure.ts",
+    "kind": "queryRaw",
+    "count": 2,
+    "reason": "LEGAL-A holdAccountOpen in the caller's tenantTx (app.tenant_id bound) only: the tenant row FOR KEY SHARE, then the person FOR SHARE, in the order a closing locks them, so an account cannot be closed between the check and the write. Bound tenant and user only."
+  },
+  {
     "file": "packages/api/src/modules/user/account-closure.ts",
     "kind": "queryRaw",
     "count": 4,
