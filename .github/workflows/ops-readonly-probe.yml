@@ -1634,7 +1634,8 @@ jobs:
           }
           look_disk && disk_and_dump=go-on
           # The API and screen switches that compose passes on now and the last live release did not. A test compares this list with
-          # compose and with the deploy script in both directions: a new switch is added here, and the count in the look_env call below grows with it.
+          # compose and with the deploy script in both directions: a new switch is added here. The list counts itself below: a number written by
+          # hand was wrong, without a conflict, as soon as two branches with one new switch each came together.
           names="AGENT_QUESTION_LIMIT AGENT_QUOTA_ENABLED APPROVAL_EXPIRY_NOTIFICATIONS APPROVAL_FRAMES AUTH_COOKIE_MODE BUDGET_ALERT_DELIVERY"
           names="$names CODING_COMPLETION_RECEIPTS COMPUTER_ASSIGNMENTS COMPUTER_STALL_EVENTS DEPLOY_HEALTH_CORRELATION DEPLOY_HEALTH_PROBE DESKTOP_NOTIFICATION_ACTIVITY"
           names="$names EGRESS_RULES_ENFORCE EXACT_ACTION_APPROVAL EXECUTION_GRANTS EXECUTOR_CONTRACT EXTERNAL_AUTOMATION_HEALTH EXTERNAL_RETRY_STOP"
@@ -1694,7 +1695,7 @@ jobs:
                   if (rest != "" && (rest ~ /[^a-z0-9]/ || !index(known[word[i]], " " rest " "))) bad = 1
                 }
               }
-              END { exit ((NR == 0 || n != want || bad) ? 1 : 0) }'
+              END { exit ((NR == 0 || n == 0 || n != want || bad) ? 1 : 0) }'
           }
           # look_env COUNT NAMES ROLE...: the names are off in the host .env file and in the running container of each role.
           look_env() {
@@ -1706,7 +1707,8 @@ jobs:
               sudo -n timeout -k 5 20 docker inspect -f '{{range .Config.Env}}{{json .}}{{"\n"}}{{end}}' "$box" </dev/null | all_off box "$want" "$list" || return 1
             done
           }
-          look_env 87 "$names" api ui && switches=go-on
+          set -- $names
+          look_env "$#" "$names" api ui && switches=go-on
           # The API does not start with a pairing connection whose role does not exist; with the role, the first half is stop.
           test "$role_absent" = yes && look_env 1 PAIRING_DATABASE_URL api && pairing_role=go-on
           # The deploy's own check of the running compose files, with every further file of the API: the function of the deploy script
