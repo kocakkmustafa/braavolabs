@@ -87,6 +87,13 @@ describe("EK1-06 list of routes that ask for the calling app", () => {
         found.push(`${m[2]} ${prefix}${m[3] === "/" ? "" : m[3]}`);
       });
     }
+    // Whoever starts or steers in another way than a plain route is known here by file.
+    const starts = readdirSync(join(SRC, "modules"), { recursive: true, encoding: "utf8" }).filter(file => file.endsWith(".ts") && !file.includes("__tests__") &&
+      /\b(enqueueRun|startJob|publishControlCommand)\(/.test(readFileSync(join(SRC, "modules", file), "utf8"))).sort();
+    expect(starts).toEqual([
+      "approval/expiry-cron.ts", "approval/router.ts", "jobs/router.ts", "pipeline/ordered-review-router.ts", "pipeline/router.ts",
+      "pipeline/runner.ts", "relay/bus.ts", "relay/router.ts", "run/pending-sweeper.ts", "run/router.ts", "telegram/router.ts", "webhook/router.ts",
+    ]);
     for (const route of [...exempt, "post /pipelines", "post /runs/:id/retry"]) expect(found).toContain(route);
     expect(found.filter(route => !known.has(route))).toEqual([]);
   });

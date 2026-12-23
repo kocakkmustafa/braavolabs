@@ -148,7 +148,8 @@ describe.skipIf(!hasTestDb)("EK1-06 calling app on routes that start a model or 
     const good = { "x-braavo-caller": await proof(owner, "POST " + run, { input: "a" }) };
     expect((await send(owner, "POST", run, { input: "b" }, good)).status).toBe(403);
     expect((await send(owner, "POST", `/pipelines/${randomUUID()}/run`, { input: "a" }, good)).status).toBe(403);
-    expect((await send(member, "POST", run, { input: "a" }, good)).status).toBe(403);
+    const peer = await person("OWNER");
+    expect((await send(peer, "POST", run, { input: "a" }, good)).status).toBe(403);
     expect((await send(owner, "POST", run, { input: "a" }, good)).status).toBe(200);
     expect((await send(owner, "POST", run, { input: "a" }, good)).status).toBe(403); // replay
     const patch = { "x-braavo-caller": await proof(owner, `POST /pipelines/${id}`, {}) };
@@ -164,15 +165,15 @@ describe.skipIf(!hasTestDb)("EK1-06 calling app on routes that start a model or 
     expect((await send(owner, "POST", path, {}, { "x-braavo-caller": await proof(owner, "POST " + path, null) })).status).toBe(403);
   });
 
-  it("keeps our website and people who cannot enroll an app, but no wrong proof from them", async () => {
+  it("keeps our website and people who cannot enroll an app, but no wrong proof from the website", async () => {
     const web = { origin: "https://web.example.invalid" };
     expect((await send(owner, "POST", run, {}, web)).status).toBe(200);
     expect((await send(owner, "POST", run, {}, { origin: "https://web.example.invalid.evil.example" })).status).toBe(403);
     expect((await send(owner, "POST", run, {}, { origin: "null" })).status).toBe(403);
     expect((await send(member, "POST", run, {})).status).toBe(200);
-    for (const [p, extra] of [[owner, web], [member, {}]] as const) {
-      expect((await send(p, "POST", run, {}, { ...extra, "x-braavo-caller": "nonsense" })).status).toBe(403);
-    }
+    expect((await send(owner, "POST", run, {}, { ...web, "x-braavo-caller": "nonsense" })).status).toBe(403);
+    // Somebody who lost the role still has an app that sends its proof: no worse off than without it.
+    expect((await send(member, "POST", run, {}, { "x-braavo-caller": "nonsense" })).status).toBe(200);
   });
 
   it("shuts a removed installation out at once and records the admitted ones without the input", async () => {

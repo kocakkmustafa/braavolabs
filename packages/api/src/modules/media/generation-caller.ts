@@ -10,8 +10,10 @@ import { callerHeader, verifyCaller } from "./caller-identity";
 // on something that starts runs by itself, or places a call. A new route of
 // that kind belongs in this list. Design: caller-identity.md, "Other routes".
 // Not here: /media/generate (own switch and grants), the routes of the executor
-// contract (signed themselves) and decisions on approvals: a waiting run goes on
-// after an approval, but saying no must never depend on a proof.
+// contract (signed themselves), decisions on approvals (a waiting run goes on
+// after an approval, but saying no must never depend on a proof), a job confirmed
+// from a chat (/telegram/v1/confirm asks for the live session of the paired phone)
+// and commands to a session on a computer (/relay: they also carry the stop).
 export const generationRoutes: ReadonlyArray<readonly ["post" | "patch", string]> = [
   // asks a model
   ["post", "/research"],
@@ -71,12 +73,13 @@ const fromBrowser = (req: Request) =>
   webOrigins(env.NODE_ENV, env.APP_URL, process.env.ALLOWED_ORIGINS).includes(req.headers.origin);
 
 // Only an owner or admin can enroll an app. Asking others for a proof they can
-// never have would shut them out of our apps. The role is the one in the database.
+// never have would shut them out of our apps; this also holds for somebody who was an
+// admin when the app was enrolled and still sends its proof. The role is the one in the database.
 const mayEnroll = (req: Request) => req.auth?.role === "OWNER" || req.auth?.role === "ADMIN";
 
 async function check(req: Request, _res: Response, next: NextFunction) {
   try {
-    if (req.headers[callerHeader] === undefined && (fromBrowser(req) || !mayEnroll(req))) return next();
+    if (!mayEnroll(req) || (req.headers[callerHeader] === undefined && fromBrowser(req))) return next();
     // The exact address as it was sent, below /api/v1: a proof for one run opens no other.
     const operation = req.method + " " + req.url;
     const caller = await verifyCaller(req, operation).catch(() => null); // never say which check failed
