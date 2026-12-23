@@ -123,12 +123,12 @@ export function guardPlanView(view: PlanLabelView, reads: { subscription: boolea
   return view.kind === "none" && !(reads.subscription && reads.entitlement) ? { kind: "pending" } : view;
 }
 
-/** True while the plan cannot be stated: show "can't be shown right now" once loading is over (not while it is still loading). */
 /** The server's outbound rules refused the request to Stripe, so the subscription is not known. */
 export function stripeBlocked(error: unknown): boolean {
   return (error as { code?: unknown } | null | undefined)?.code === "STRIPE_EGRESS_DENIED";
 }
 
+/** True while the plan cannot be stated: show "can't be shown right now" once loading is over (not while it is still loading). */
 export function planUnavailable(view: PlanLabelView, settled: boolean): boolean {
   return settled && view.kind === "pending";
 }
