@@ -16,6 +16,7 @@ import { allowedTarget, usesWebhook, webhookAad, webhookCipher, webhookId } from
 import { prisma } from "../../lib/db";
 import { decrypt } from "../../lib/encryption";
 import { logger } from "../../lib/logger";
+import { runWithTenant } from "../../lib/tenant-context";
 import { AppError } from "../../middleware/error";
 import { ADAPTERS, credentialsAad } from "./poller";
 import { assertPublicUrl, retryStopEnabled } from "./adapters/types";
@@ -71,7 +72,7 @@ export async function listExternalWorkflows(
   }
   const apiKey = decryptKey(conn);
   try {
-    return await adapter.discoverWorkflows({ baseUrl: conn.baseUrl, apiKey, cursor: null });
+    return await runWithTenant(conn.tenantId, () => adapter.discoverWorkflows!({ baseUrl: conn.baseUrl, apiKey, cursor: null }));
   } catch (err) {
     throw new AppError(502, `Discover failed: ${(err as Error).message.slice(0, 300)}`);
   }
@@ -156,7 +157,7 @@ export async function runControlAction(args: {
   await args.beforeSend?.();
   let result: ControlResult;
   try {
-    const response = await exec();
+    const response = await runWithTenant(conn.tenantId, exec);
     result = webhook ? { ok: true, detail: "Webhook triggered" } : response;
   } catch (err) {
     const message = webhook ? "Webhook unavailable" : (err as Error).message.slice(0, 300);

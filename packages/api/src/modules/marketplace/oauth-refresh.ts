@@ -113,7 +113,7 @@ async function doRefresh(
         body: form.toString(),
         signal: AbortSignal.timeout(TOKEN_TIMEOUT_MS),
       },
-      { requireHttps: true, maxRedirects: 0, maxResponseBytes: TOKEN_MAX_BYTES },
+      { requireHttps: true, maxRedirects: 0, maxResponseBytes: TOKEN_MAX_BYTES, tenantEgress: { purpose: "connector" } },
     );
     if (!res.ok) throw new OAuthRefreshError();
     json = await res.json();

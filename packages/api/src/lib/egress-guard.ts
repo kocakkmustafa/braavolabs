@@ -4,8 +4,9 @@
 // tools, push, email, store billing, the Gemini client) call the global fetch.
 // installEgressGuard wraps it once at process start. With EGRESS_RULES_ENFORCE
 // off (default) the wrapper passes every call through unchanged. With it on,
-// a request leaves only if its URL and method match a rule in egress-rules.ts;
-// anything else, including a non-HTTPS scheme or an unparseable URL, is refused
+// a request leaves only if its URL and method match a rule in egress-rules.ts or
+// a destination the calling tenant's owner approved for its integrations
+// (tenant-egress-rules.ts); anything else, including a non-HTTPS scheme or an unparseable URL, is refused
 // before a socket opens, and redirects are refused so a rule destination cannot
 // bounce the request elsewhere. safeExternalFetch (lib/ssrf.ts) applies the same
 // check on its own transport. Clients with their own HTTP stack (Anthropic SDK,
@@ -14,7 +15,8 @@
 // check through a global symbol: see egress-rules.md.
 
 import type { OAuth2Client } from "google-auth-library";
-import { deniedBeforeSend, EGRESS_RULE_DENIED, egressRulesEnforced, guardedDestinationAllowed } from "./egress-rules";
+import { deniedBeforeSend, EGRESS_RULE_DENIED, egressRulesEnforced, guardedDestinationAllowed, isDeniedBeforeSend } from "./egress-rules";
+import { safeExternalFetch } from "./ssrf";
 
 /** Always thrown before the refused request is handed to its transport. */
 export class EgressDeniedError extends Error {
@@ -27,6 +29,9 @@ export class EgressDeniedError extends Error {
 
 /** Read by packages/integrations/src/lib/egress.ts, which cannot import this package. */
 const CHECK = Symbol.for("braavo.egressGuard.check");
+
+/** Same, for an SDK of a tenant's own integration: also accepts that tenant's approval. */
+const TENANT_CHECK = Symbol.for("braavo.egressGuard.tenantCheck");
 
 const ORIGINAL = Symbol.for("braavo.egressGuard.original");
 
@@ -45,6 +50,35 @@ export function assertEgressAllowed(input: unknown, init?: RequestInit): void {
   if (!egressRulesEnforced()) return;
   const { url, method } = requestTarget(input);
   if (!guardedDestinationAllowed(url, init?.method ?? method ?? "GET")) throw new EgressDeniedError();
+}
+
+/** assertEgressAllowed, or a live "integration" approval of the calling tenant. */
+async function assertIntegrationAllowed(url: string, method: string): Promise<void> {
+  if (!egressRulesEnforced() || guardedDestinationAllowed(url, method)) return;
+  const { tenantDestinationAllowed } = await import("./tenant-egress-rules");
+  if (!await tenantDestinationAllowed({ purpose: "integration" }, url, method)) throw new EgressDeniedError();
+}
+
+/**
+ * A request of the global fetch without a server-owned rule. The integration
+ * adapters send this way, so a live "integration" approval of the calling
+ * tenant lets it out, but only through safeExternalFetch: public address,
+ * pinned socket, no redirect.
+ */
+async function sendApproved(request: Request): Promise<Response> {
+  const { tenantDestinationAllowed } = await import("./tenant-egress-rules");
+  if (!await tenantDestinationAllowed({ purpose: "integration" }, request.url, request.method)) {
+    throw new EgressDeniedError();
+  }
+  const body = request.body === null ? undefined : new Uint8Array(await request.arrayBuffer());
+  try {
+    return await safeExternalFetch(request.url, {
+      method: request.method, headers: request.headers, signal: request.signal, ...(body ? { body } : {}),
+    }, { requireHttps: true, maxRedirects: 0, tenantEgress: { purpose: "integration" } });
+  } catch (err) {
+    if (isDeniedBeforeSend(err)) throw new EgressDeniedError();
+    throw err;
+  }
 }
 
 /**
@@ -94,7 +128,7 @@ export function guardFetch(original: FetchFn): FetchFn {
       return Promise.reject(err);
     }
     if (!guardedDestinationAllowed(request.url, request.method)) {
-      return Promise.reject(new EgressDeniedError());
+      return sendApproved(request);
     }
     return original.call(this, new Request(request, { redirect: "error" }));
   } as FetchFn;
@@ -108,6 +142,7 @@ export function installEgressGuard(): void {
     value: (url: string, method: string) => assertEgressAllowed(url, { method }),
     configurable: true,
   });
+  Object.defineProperty(globalThis, TENANT_CHECK, { value: assertIntegrationAllowed, configurable: true });
   if (typeof globalThis.fetch !== "function") return;
   globalThis.fetch = guardFetch(globalThis.fetch);
 }

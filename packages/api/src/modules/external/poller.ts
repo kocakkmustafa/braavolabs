@@ -13,7 +13,7 @@
 import { prisma } from "../../lib/db";
 import { closureOfWork } from "../../lib/account-closure";
 import { logger } from "../../lib/logger";
-import { runWithoutTenant } from "../../lib/tenant-context";
+import { runWithTenant, runWithoutTenant } from "../../lib/tenant-context";
 import { pollCredential } from "./webhook";
 import { decrypt } from "../../lib/encryption";
 import { n8nAdapter } from "./adapters/n8n";
@@ -113,11 +113,11 @@ async function pollConnectionImpl(conn: PollableConnection): Promise<void> {
   }
 
   try {
-    const { executions, cursor } = await adapter.fetchExecutions({
+    const { executions, cursor } = await runWithTenant(conn.tenantId, () => adapter.fetchExecutions({
       baseUrl: conn.baseUrl,
       apiKey,
       cursor: conn.cursor,
-    });
+    }));
 
     for (const ex of executions) {
       await upsertExternalRun(conn.id, ex);

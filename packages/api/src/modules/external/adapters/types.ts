@@ -188,7 +188,7 @@ export async function externalFetch(
     return await safeExternalFetch(
       target,
       { ...init, signal: controller.signal },
-      isAllowedLocalHttp(target) ? { allowLoopback: true } : {},
+      { ...(isAllowedLocalHttp(target) ? { allowLoopback: true } : {}), tenantEgress: { purpose: "external" } },
     );
   } finally {
     clearTimeout(timer);
