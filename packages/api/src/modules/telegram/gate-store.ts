@@ -6,8 +6,8 @@ import type { TelegramAuthority } from "./gate";
 import { botIdSchema, limitLockWaits } from "./job-store";
 
 // ENT-05: durable `take` and `current` for telegramGate over telegram_updates
-// and telegram_links. Only telegramGate calls it, and that stays test-only. The
-// paired decision itself runs as aicos_pairing, which gets its grants on these two
+// and telegram_links. Only telegramGate calls it. The
+// whole decision runs as aicos_pairing, which gets its grants on these two
 // tables from packages/db/scripts/telegram-gate-grants.sql (telegram.md).
 type LinkRow = {
   link_id: string; bot_id: string; chat_id: string; sender_id: string; tenant_id: string; user_id: string;
@@ -28,6 +28,25 @@ export function telegramGateStore(options: { botId: string; transaction: Authori
   const botId = botIdSchema.parse(options.botId);
   return {
     transaction: options.transaction,
+    // No locks: tells the gate what to lock first. Nothing read here is trusted until take read it again.
+    async peek(tx, updateId) {
+      const tenantId = currentTenantId();
+      if (!tenantId) return null;
+      await limitLockWaits(tx);
+      const seen = await tx.telegramUpdate.findFirst({
+        where: { tenantId, botId, updateId, consumedAt: null, approvalId: { not: null } },
+        select: { approvalId: true, operation: true, link: { select: { userId: true } } },
+      });
+      if (!seen?.approvalId) return null;
+      const grant = await tx.pairedApproval.findFirst({
+        where: { tenantId, approvalId: seen.approvalId, recipientUserId: seen.link.userId }, select: { phoneSessionId: true } });
+      return { approvalId: seen.approvalId, operation: seen.operation, userId: seen.link.userId, sessionId: grant?.phoneSessionId ?? null };
+    },
+    async hold(tx, userId) {
+      const tenantId = currentTenantId();
+      return Boolean(tenantId) && (await tx.$queryRaw<unknown[]>`
+        SELECT 1 FROM users WHERE id = ${userId} AND tenant_id = ${tenantId} FOR SHARE`).length === 1;
+    },
     // Locks the unconsumed event FOR UPDATE and its live link FOR SHARE through
     // commit and consumes the event once. A decision that is later rolled back
     // also gives the event back.
@@ -70,7 +89,17 @@ export function telegramGateStore(options: { botId: string; transaction: Authori
           FROM telegram_links
          WHERE tenant_id = ${tenantId} AND bot_id = ${botId} AND id = ${bindingId}::uuid AND revoked_at IS NULL
          FOR SHARE`;
-      return r ? ownerOf(r) : null;
+      // The user row is held by the grant lock, so a sign-out that ends the link is seen here or waits.
+      return r && await tx.pairingSession.findFirst({
+        where: { id: r.phone_session_id, tenantId, userId: r.user_id, side: "phone", revokedAt: null }, select: { id: true },
+      }) ? ownerOf(r) : null;
+    },
+    async settle(tx, updateId, outcome) {
+      const tenantId = currentTenantId();
+      if (!tenantId) throw new Error("Telegram outcome not recorded");
+      const settled = await tx.telegramUpdate.updateMany({
+        where: { tenantId, botId, updateId, consumedAt: { not: null }, outcome: null }, data: { outcome } });
+      if (settled.count !== 1) throw new Error("Telegram outcome not recorded");
     },
   };
 }

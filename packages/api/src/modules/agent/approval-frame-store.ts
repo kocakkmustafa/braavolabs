@@ -70,6 +70,13 @@ export function redisFrameStore(redis: FrameRedis): FrameStore {
   };
 }
 
+/** The picture of a decided grant. Imported late: this file is also used without Redis. */
+export async function dropFrame(tenantId: string, approvalId: string): Promise<void> {
+  if (process.env.APPROVAL_FRAMES !== "true") return; // there never was one
+  const { redis } = await import("../../lib/redis");
+  await redisFrameStore(redis as unknown as FrameRedis).remove(tenantId, approvalId);
+}
+
 // Tests and single-process harnesses only.
 export function memoryFrameStore(clock: () => number = Date.now): FrameStore {
   const rows = new Map<string, { record: FrameRecord; until: number }>();

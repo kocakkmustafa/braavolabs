@@ -5,7 +5,7 @@ import { once } from "node:events";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { runWithTenant } from "../../lib/tenant-context";
 import { jobsRouter } from "../jobs/router";
-import { createTelegramJob, MIN_START_MS, START_WAIT_MS, type TelegramJobAuthority } from "./jobs";
+import { CONFIRM_MS, createTelegramJob, MIN_START_MS, START_WAIT_MS, type TelegramJobAuthority } from "./jobs";
 
 const mocks = vi.hoisted(() => ({
   existing: vi.fn(), company: vi.fn(), create: vi.fn(), enqueue: vi.fn(), quota: vi.fn(), provider: vi.fn(),
@@ -83,6 +83,7 @@ function fixture() {
   const clock = { now: () => new Date() };
   const lockArgs: unknown[][] = [];
   const tx = {
+    run: { findFirst: vi.fn(async () => null) },
     $queryRaw: vi.fn(async (sql: TemplateStringsArray, ...values: unknown[]) => {
       const text = sql.join("?");
       if (text.includes("clock_timestamp()")) return [{ now: clock.now() }];
@@ -252,15 +253,15 @@ it.each([
   expect(f.source.start).not.toHaveBeenCalled();
 });
 
-it("requires a trusted source, current tenant and test runtime", async () => {
+it("requires a trusted source and the current tenant, in every runtime", async () => {
   expect(await createTelegramJob(undefined, "one")).toBe(false);
   const f = fixture();
   expect(await runWithTenant("foreign", () => createTelegramJob(f.source, "one"))).toBe(false);
   expect(f.receipts.size).toBe(0);
-  vi.stubEnv("NODE_ENV", "production");
-  try { expect(await fixture().run()).toBe(false); } finally { vi.unstubAllEnvs(); }
   expect(mocks.create).not.toHaveBeenCalled();
-  expect(await f.run()).toBe(true);
+  vi.stubEnv("NODE_ENV", "production");
+  try { expect(await f.run()).toBe(true); } finally { vi.unstubAllEnvs(); }
+  expect(mocks.create).toHaveBeenCalledTimes(1);
 });
 
 it("rejects changed plans, paused companies and exhausted quota without replay", async () => {
@@ -284,6 +285,15 @@ it("rejects malformed Unicode even when it hashes like the approved replacement 
   f.consent.messageDigest = createHash("sha256").update("�").digest("hex");
   expect(await f.run()).toBe(false);
   expect(f.source.start).not.toHaveBeenCalled();
+});
+
+it("gives a message ten minutes to be confirmed", async () => {
+  for (const [ms, created] of [[CONFIRM_MS - 5_000, true], [CONFIRM_MS, false]] as const) {
+    const f = fixture();
+    f.event.issuedAt = new Date(Date.now() - ms);
+    f.owner.verifiedAt = f.event.issuedAt;
+    expect(await f.run()).toBe(created);
+  }
 });
 
 it("does not claim an existing jobs/start run as a new job", async () => {

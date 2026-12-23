@@ -150,6 +150,7 @@ const COMPANIONS = {
     "EXECUTOR_DISPATCH_KEY",
     "EXECUTOR_DISPATCH_KID",
     "TELEGRAM_BOT_ID",
+    "TELEGRAM_BOT_USERNAME", // optional: without it the phone shows the code but not the bot
     "TELEGRAM_WEBHOOK_SECRET",
     "SLACK_CLIENT_ID",
     "SLACK_CLIENT_SECRET",
