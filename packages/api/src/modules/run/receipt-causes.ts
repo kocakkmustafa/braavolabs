@@ -1,6 +1,6 @@
 import type { Prisma } from "@prisma/client";
 import { SPEND_ACTION, sumRecordedSpend } from "../approval/paid-spend";
-import { readRunCoverage, readRunEntries, UNPRICED_ACTION, type Held, type RunCoverage } from "./receipt-coverage";
+import { readRunCoverage, readRunEntries, NO_PRICE, type Held, type RunCoverage } from "./receipt-coverage";
 import { compareUnits, readMatchInput, matchReceipts, toMicros, type Charge, type RunMatch, type Step } from "./receipt-match";
 
 // GOZ-04 (BRA-394) / MAL-03 (BRA-392): why a finished run's recorded cost is not
@@ -83,7 +83,7 @@ export function explainReceipts(
   const unpriced = new Map<string | null, { calls: number; unseen: boolean; models: Set<string> }>();
   for (const e of record.entries) {
     if (e.action === SPEND_ACTION.reserve) toolStep.set(e.id, stepOf(e.details));
-    if (e.action !== UNPRICED_ACTION) continue;
+    if (!NO_PRICE.has(e.action)) continue; // own endpoints too: their row has no tokens, so the cause stays unknown
     const at = stepOf(e.details);
     const found = unpriced.get(at) ?? { calls: 0, unseen: false, models: new Set<string>() };
     const model = (e.details as { model?: unknown } | null)?.model;

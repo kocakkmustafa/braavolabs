@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { classifyCoverage, sessionCoverage, UNPRICED_ACTION } from "../receipt-coverage";
+import { classifyCoverage, readRunCoverage, readRunEntries, sessionCoverage, OWN_ENDPOINT_ACTION, UNPRICED_ACTION } from "../receipt-coverage";
 import { sessionChanges } from "../../spend-cap/work-session";
 
 const scope = { tenantId: "t", runId: "r" };
@@ -30,6 +30,24 @@ describe("run receipt coverage", () => {
     const view = classifyCoverage({ heldCalls: 3, pending: 1, settledMicros: 73n }, [],
       { run: "0.010073", steps: null, terminal: true }, scope);
     expect(view).toMatchObject({ pending: 1, outsideMicroUsd: null, covered: false });
+  });
+
+  it("counts a send to the tenant's own endpoint like an unpriced call, so the run is not covered", () => {
+    const own = { id: "o", action: OWN_ENDPOINT_ACTION, details: { runStepId: "s", provider: "CUSTOM", inputTokens: 4, outputTokens: 2 } };
+    expect(classifyCoverage({ heldCalls: 0, pending: 0, settledMicros: 0n }, [own], { run: null, steps: null, terminal: true }, scope))
+      .toMatchObject({ unpricedCalls: 1, unpricedTokens: { inputTokens: 4, outputTokens: 2 }, outsideMicroUsd: "0", covered: false });
+  });
+
+  it("reads the own-endpoint rows of the run, not only the unpriced ones", async () => {
+    const rows = [{ id: "o", action: OWN_ENDPOINT_ACTION, details: { runStepId: "s" } }];
+    const tx = {
+      activityLog: { findMany: async (q: { where: { action: { in: string[] } } }) => rows.filter(r => q.where.action.in.includes(r.action)) },
+      run: { findFirst: async () => ({ costUsd: null, status: "COMPLETED" }) },
+      runStep: { aggregate: async () => ({ _sum: { costUsd: null } }), count: async () => 0 },
+    };
+    const view = await readRunCoverage(tx as never, "t", "r", { heldCalls: 0, pending: 0, settledMicros: 0n },
+      (await readRunEntries(tx as never, "t", "r"))!, null);
+    expect(view).toMatchObject({ unpricedCalls: 1, unpricedTokens: null, covered: false });
   });
 
   it("counts every answered unpriced call with tokens, never as a cost", () => {

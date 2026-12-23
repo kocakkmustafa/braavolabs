@@ -23,6 +23,7 @@ import { prisma, tenantTx } from "./db";
 import { logger } from "./logger";
 import { runWithTenant, runWithoutTenant } from "./tenant-context";
 import { spendStore } from "./spend-store";
+import { sweepSessionHolds } from "./session-hold-store";
 import { resolveHold } from "../modules/spend-cap/reservation";
 import { HOLD_IDENTITY_MISMATCH } from "./provider-reservation";
 import { addSweptModelCost, modelCostsEnabled } from "../modules/pipeline/model-cost";
@@ -149,6 +150,13 @@ export function runHoldSettlement(opts: { now?: number; graceMs?: number } = {})
         } catch (err) {
           result.errors++;
           logger.error({ err, tenantId: id }, "hold settlement: tenant failed, continuing");
+        }
+        // KOD-10: holds of client sessions, closed the same way at their worst case, also when the step above failed.
+        try {
+          result.settled += await sweepSessionHolds(id, { now: opts.now ?? Date.now(), graceMs: opts.graceMs ?? HOLD_SETTLEMENT_GRACE_MS });
+        } catch (err) {
+          result.errors++;
+          logger.error({ err, tenantId: id }, "hold settlement: session holds failed, continuing");
         }
       }
       if (page.length < TENANT_PAGE) break;

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { explainReceipts, type ModelCharge, type ModelCost } from "../receipt-causes";
 import { matchReceipts, type Step } from "../receipt-match";
-import { UNPRICED_ACTION } from "../receipt-coverage";
+import { OWN_ENDPOINT_ACTION, UNPRICED_ACTION } from "../receipt-coverage";
 
 // GOZ-04 / MAL-03: what stands behind a gap between recorded cost and receipts.
 const scope = { tenantId: "t", runId: "r" };
@@ -27,6 +27,13 @@ function explain(o: { charges?: ModelCharge[]; steps: Step[]; cost: string; mode
 }
 
 describe("run receipt causes", () => {
+  it("reads a call on the tenant's own endpoint like a call without a price that left no tokens", () => {
+    const told = (action: string | null) => explain({ steps: [step("s", "a", "0.5")], cost: "0.5", models: [row("s", "own", "0.5")],
+      entries: action ? [{ id: "x", action, details: { runStepId: "s", provider: "CUSTOM", model: "own" } }] : [] }).result;
+    expect(told(OWN_ENDPOINT_ACTION)).toEqual(told(UNPRICED_ACTION));
+    expect(told(OWN_ENDPOINT_ACTION)).not.toEqual(told(null));
+  });
+
   it("explains nothing when every model of every step equals its receipts", () => {
     const { match, result } = explain({
       charges: [paid("s1", "a", "m1", 40n), paid("s1", "a", "m2", 7n), paid("s2", "a", "m1", 3n)],

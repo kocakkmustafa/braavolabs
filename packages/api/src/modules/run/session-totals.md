@@ -66,17 +66,17 @@ Conflicting evidence is `status: "mismatch"`. Neither ever carries an amount.
 - Inherited from MAL-03 coverage: a late cost written to a step that no
   longer reads RUNNING is invisible until the run cost changes; when it does,
   the run-cost equality rule above turns the total into `not-covered`.
-- Conversation calls outside runs: the mobile and desktop chat (POST
-  `/research/cascade`) has no conversation identity and writes no per-call
-  record, so there is nothing to match. A run-less call ledger needs a schema
-  change (requested in the coordinator notes, `EK1-04-schema-request.md`).
-  A run's own job chat (`/runs/:id/chat`) replies are agent turns of that run
-  and are inside its receipts and this total.
+- Conversation calls outside runs (mobile and desktop chat) are not part of a
+  session total: they are recorded per conversation (`conversation_calls`,
+  research/conversation-usage.md). A run's own job chat (`/runs/:id/chat`)
+  replies are agent turns of that run and are inside its receipts and this total.
 - A settled amount never written to the run or step cost, offset by an equal
   unheld cost, no longer matches when the two are on different steps or
   different models. On the same step and model, or on a run from before
   `run_model_costs`, it can still match (`receipt-match.md`).
 - Clients (mobile, desktop, CLI) do not display `totals` yet.
-- Local-model calls leave no record by policy and are not part of any total.
+- Ollama and LM Studio calls leave no record and cost nothing. A run that used
+  the tenant's own CUSTOM endpoint in its agent loop is `not-covered`
+  (receipt-coverage.md, which names the calls not recorded).
 - No provider-side readback: the total is our settled receipts, matched with
   our own ledger, not the provider's billing.

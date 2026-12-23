@@ -42,6 +42,7 @@ const API_FLAGS = [
   "AGENT_QUOTA_ENABLED",
   "APPROVAL_EXPIRY_NOTIFICATIONS",
   "APPROVAL_FRAMES",
+  "BENCH_TENANT_EVAL",
   "BUDGET_ALERT_DELIVERY",
   "CODING_COMPLETION_RECEIPTS",
   "COMPUTER_ACTIONS",
@@ -94,6 +95,7 @@ const API_FLAGS = [
   "TELEGRAM_CHANNEL",
   "TENANT_REPOS_ENABLED",
   "WATCH_DECISIONS",
+  "COMPUTER_TARGET",
   "WORK_SESSIONS",
 ];
 // Flags the optional run worker reads as well: same name, same value as the api.
@@ -138,6 +140,7 @@ const WORKER_FLAGS = [
   "SCHEDULE_FAILURE_POLICY",
   "TEAM_APPROVAL_DEFAULTS",
   "WATCH_DECISIONS",
+  "COMPUTER_TARGET",
   "WORK_SESSIONS",
 ];
 // Values a flag needs, not flags: passed through empty, so an unset host .env configures nothing.

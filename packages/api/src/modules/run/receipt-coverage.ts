@@ -6,6 +6,13 @@ import { SPEND_ACTION, SPEND_READ_CAP, sumRecordedSpend } from "../approval/paid
 // Settled-only: an open hold is pending, never an amount; an unpriced call is
 // counted as a call with its reported tokens, never as a cost.
 export const UNPRICED_ACTION = "model.cost.unknown";
+/**
+ * EK1-04: a send to the tenant's own CUSTOM endpoint, which may be a paid service at a price we do not know. Counted here like an
+ * unpriced call; a separate action because budgets must not read it (own endpoints are exempt).
+ */
+export const OWN_ENDPOINT_ACTION = "model.endpoint.call";
+/** Calls without an amount of ours. */
+export const NO_PRICE: ReadonlySet<string> = new Set([UNPRICED_ACTION, OWN_ENDPOINT_ACTION]);
 const COVERAGE_READ_CAP = 1000;
 export const SESSION_COVERAGE_RUN_CAP = 50;
 const TERMINAL = new Set(["COMPLETED", "FAILED", "CANCELLED"]);
@@ -52,8 +59,8 @@ export function classifyCoverage(
       tools.push(entry);
       continue;
     }
-    if (entry.action !== UNPRICED_ACTION) return null;
-    // One row per answered turn: a retried step that answered twice was used twice.
+    if (!NO_PRICE.has(entry.action)) return null;
+    // One row per answered turn (own endpoints: per turn attempt), so a retried step counts twice.
     unpricedCalls++;
     const d = entry.details as Record<string, unknown> | null;
     if (count(d?.inputTokens) && count(d?.outputTokens)) {
@@ -98,11 +105,11 @@ export function classifyCoverage(
 export async function readRunEntries(tx: Tx, tenantId: string, runId: string) {
   const entries = await tx.activityLog.findMany({
     where: { tenantId, actor: "system", resource: "run", resourceId: runId,
-      action: { in: [UNPRICED_ACTION, SPEND_ACTION.reserve, SPEND_ACTION.adjust] } },
+      action: { in: [...NO_PRICE, SPEND_ACTION.reserve, SPEND_ACTION.adjust] } },
     select: { id: true, action: true, details: true }, orderBy: { id: "asc" }, take: COVERAGE_READ_CAP + 1,
   });
   if (entries.length > COVERAGE_READ_CAP ||
-      entries.filter(e => e.action !== UNPRICED_ACTION).length >= SPEND_READ_CAP) return null;
+      entries.filter(e => !NO_PRICE.has(e.action)).length >= SPEND_READ_CAP) return null;
   return entries;
 }
 
