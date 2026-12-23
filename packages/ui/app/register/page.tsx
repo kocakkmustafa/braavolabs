@@ -264,9 +264,11 @@ export default function RegisterPage() {
           >
             {t("auth.register.welcome")}
           </h1>
-          <p className="text-sm mb-6" style={{ color: "var(--color-on-surface-variant)" }}>
+          <p className="text-sm mb-2" style={{ color: "var(--color-on-surface-variant)" }}>
             {t("auth.register.subtitle")}
           </p>
+          {/* The rule stands before every way to sign up. It asks for nothing. */}
+          <p className="text-sm font-medium mb-5" style={{ color: "var(--color-on-surface)" }}>{t("auth.adultsOnly")}</p>
 
           {/* OAuth */}
           <div className="grid grid-cols-2 gap-3 mb-5">

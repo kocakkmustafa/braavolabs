@@ -1560,7 +1560,7 @@
         "saved": "Agente salvo.",
         "close": "Fechar",
         "tooShort": "A descrição do agente precisa ter pelo menos 10 caracteres: conte um pouco mais do que ele deve fazer.",
-        "maybeSaved": "Se a conexão caiu, o agente pode já ter sido salvo: confira a lista de agentes antes de tentar de novo."
+        "maybeSaved": "Não chegou uma resposta clara, então o agente pode já ter sido salvo. Confira primeiro a lista de agentes."
       }
     },
     "models": {
@@ -1810,7 +1810,7 @@
       "creating": "Criando…",
       "discard": "Descartar rascunho",
       "created": "foi criado.",
-      "maybeSaved": "Se a conexão caiu, o agente pode já estar salvo: confira a lista antes de tentar de novo.",
+      "maybeSaved": "Não chegou uma resposta clara, então o agente pode já ter sido salvo. Confira primeiro a lista de agentes.",
       "listTitle": "Agentes",
       "listError": "Não foi possível carregar a lista de agentes.",
       "empty": "Ainda não há agentes neste espaço de trabalho.",
@@ -2231,6 +2231,26 @@
       "invalidCredentials": "E-mail ou senha inválidos.",
       "rateLimited": "Muitas tentativas. Tente novamente mais tarde.",
       "unavailable": "O login está temporariamente indisponível. Tente novamente mais tarde."
+    },
+    "adultsOnly": "O Braavolabs é apenas para pessoas com 18 anos ou mais.",
+    "closed": {
+      "apple": "Sua conexão com Iniciar sessão com a Apple não foi removida automaticamente. Siga as instruções da Apple para deixar de usar Iniciar sessão com a Apple no Braavolabs. A exclusão da sua conta do Braavolabs já foi concluída. Assinaturas da loja devem ser canceladas separadamente.",
+      "appleLink": "Remover acesso da Apple",
+      "title": "Conta encerrada",
+      "body": "Esta conta foi encerrada porque o Braavolabs é apenas para pessoas com 18 anos ou mais. Você ainda pode baixar seus dados e excluir sua conta.",
+      "signInFirst": "Entre para baixar seus dados ou excluir sua conta.",
+      "download": "Baixar meus dados",
+      "downloading": "Preparando seus dados…",
+      "downloaded": "Seus dados foram baixados.",
+      "delete": "Excluir minha conta",
+      "deleteConfirm": "Excluir sua conta e seus dados para sempre? Isso não pode ser desfeito.",
+      "deleteYes": "Sim, excluir",
+      "cancel": "Cancelar",
+      "deleting": "Excluindo…",
+      "deleted": "Sua conta foi excluída.",
+      "failed": "Não funcionou. Tente novamente.",
+      "expired": "O tempo para esta etapa acabou. Entre novamente para continuar.",
+      "back": "Voltar para o login"
     }
   },
   "footer": {

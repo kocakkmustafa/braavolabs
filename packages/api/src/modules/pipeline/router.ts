@@ -32,6 +32,7 @@ import { resolveTenantCompletionLink, commitTrialCompletion, refundTrialCompleti
 import { estimatePipelineCostUsd } from "../../lib/modelPricing";
 import { assertNoReservedStepNames } from "./reserved-step-names";
 import { orderedReviewRouter } from "./ordered-review-router";
+import { foreignStart } from "./foreign-data";
 import { planLimitHint } from "../../lib/subscription-copy";
 import { requirePermission } from "../../middleware/require-permission";
 import { PROJECT_BUDGET_ACTION, PROJECT_BUDGET_KEY, assertExpectedBudget, expectedBudget, parseBudget } from "../spend-cap/scope-limits";
@@ -545,6 +546,8 @@ const startPipeline = (reviewOnly: boolean): import("express").RequestHandler =>
       workspaceId: pipeline.companyId,
       // BRA-P1-06-N2: varsayılan owner = koşuyu başlatan kullanıcı.
       ownerUserId: req.auth!.userId,
+      // AJS-12: the app says that this text came from outside (a shared draft); the run keeps that from its start on.
+      ...foreignStart(req.body.input),
       ...paired?.data,
       ...(jobBudget ? { jobBudget: jobBudget as Prisma.InputJsonValue } : {}),
     };

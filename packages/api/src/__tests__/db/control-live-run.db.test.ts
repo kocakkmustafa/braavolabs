@@ -89,7 +89,7 @@ d("Make, Zapier and generic controls need a live run (real Postgres)", () => {
     const encryptedCredentials = platform === "MAKE" ? key
       : hook.bindWebhook(key, readable ? enc(`https://hooks.example.invalid/${id}`, hook.webhookAad({ ...base, encryptedCredentials: key })) : "not-a-ciphertext");
     const conn = await db.externalConnection.create({ data: { ...base, label: "synthetic", encryptedCredentials,
-      baseUrl: platform === "MAKE" ? "https://make.example.invalid/scenarios/42/logs" : "https://feed.example.invalid" } });
+      baseUrl: platform === "MAKE" ? "https://eu1.make.com/scenarios/42/logs" : "https://feed.example.invalid" } });
     return { id, targetId: platform === "MAKE" ? "42" : hook.webhookId(conn)! };
   }
   async function request(runId: string, conn: { id: string; targetId: string }) {

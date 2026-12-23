@@ -10,6 +10,7 @@ import { memberCompany } from "../../lib/company-scope";
  * - Her where kiracıya (Pipeline → Company → tenantId) bağlıdır; yabancı kiracı 404.
  */
 import { prisma, tenantTx } from "../../lib/db";
+import { isAccountClosed } from "../../lib/account-closure";
 import { AppError } from "../../middleware/error";
 import { ROLE_RANK, type AppRole } from "../../lib/rbac";
 
@@ -47,7 +48,8 @@ export async function assignRunOwner(
         companyMemberships: { some: { tenantId: actor.tenantId, companyId: run.pipeline.companyId } } },
       select: { id: true },
     });
-    if (!user) throw new AppError(404, "User not found");
+    // A closed account can look after nothing; the answer does not say that it is closed.
+    if (!user || await isAccountClosed(actor.tenantId, user.id)) throw new AppError(404, "User not found");
   }
 
   await tenantTx(async (tx) => {
