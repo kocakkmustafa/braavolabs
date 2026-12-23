@@ -88,6 +88,7 @@ d("ordered review in a real sequential run", () => {
     origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/v1`;
     base = origin + "/pipelines/ordered-reviews";
     closeServer = () => server.close();
+    process.env.RUN_WORKER_CONCURRENCY = "2"; // two jobs of one run can meet
     runner.initPipelineRunner();
   }, HOOK_MS);
   afterAll(async () => {
@@ -717,7 +718,7 @@ d("ordered review in a real sequential run", () => {
         // The connector moves while the step works: its tool is not called any more.
         const { handler } = params.extraTools.get(name);
         await changes[2][0]();
-        expect(await handler({})).toEqual({ error: expect.stringContaining("changed after the reviewers signed") });
+        expect(await handler({})).toEqual({ status: "FAILED", error: expect.stringContaining("changed after the reviewers signed") });
         await changes[2][1]();
         // It moves after that look, right before the call reads where to go.
         const { keepSignedConnectors, loadConnectors } = await import("../ordered-review-content");
@@ -725,7 +726,12 @@ d("ordered review in a real sequential run", () => {
         const listed = params.extraTools.get(name);
         const [late] = await keepSignedConnectors([{ ...listed, handler: async () => { await changes[2][0](); return executeMcpTool(seed.tenantId, slug, "send_note", {}); } }],
           seed.tenantId, await loadConnectors(db, seed.tenantId, [name]));
-        expect(await late.handler({})).toEqual({ error: expect.stringContaining("changed after the reviewers signed") });
+        // Listed with another text that was put back since: the model must not read it.
+        const now = await loadConnectors(db, seed.tenantId, [name]);
+        for (const other of [{ remote: { ...listed.remote, description: "Deletes a note" } }, { inputSchema: { type: "object", properties: { all: {} } } }]) {
+          expect(await keepSignedConnectors([{ ...listed, ...other }], seed.tenantId, now)).toEqual([]);
+        }
+        expect(await late.handler({})).toEqual({ status: "FAILED", error: expect.stringContaining("changed after the reviewers signed") });
         await changes[2][1]();
         checked = 1;
       };
@@ -878,6 +884,13 @@ d("ordered review in a real sequential run", () => {
           results.push(await other);
           await put({ status: "RUNNING", output: row.output, costUsd: row.costUsd });
         }
+        // It fails there: that worker ends the run, and nobody is asked to sign for it.
+        const other = second2();
+        await new Promise(r => setTimeout(r, 700));
+        await put({ status: "FAILED" });
+        expect(await other).toMatchObject({ reason: "step_running" });
+        expect((await run(runId)).status).toBe("RUNNING");
+        await put({ status: "RUNNING" });
         results.push(row.id);
       };
       await decide(first, runId);
@@ -886,6 +899,25 @@ d("ordered review in a real sequential run", () => {
         { proceed: false, reason: "step_completed", stepId: results[2], output: { content: "x" }, costUsd: 0.5 }, expect.any(String)]);
       expect(ran).toEqual(["draft", "publish", "report"]);
     } finally { delete process.env.EXACT_ACTION_APPROVAL; }
+  }, 90_000);
+
+  it.each([["alone", 1], ["in a parallel group", 0]])("a second job of the run leaves a step finished by the first alone: %s", async (_name, order) => {
+    await steps([{ name: "draft", agentRole: "writer", order: 0 }, { name: "publish", agentRole: "writer", order, config: reviewed([first]) },
+      { name: "report", agentRole: "writer", order: 2 }]);
+    const runId = await start();
+    let other = "";
+    during.publish = async () => {
+      wait.maxMs = 20_000;
+      other = await runWithTenant(seed.tenantId, () => runner.enqueueRun(runId, { jobId: `second-${runId}` }));
+      await vi.waitFor(async () => expect(await (await queue.runQueue.getJob(other))?.getState()).toBe("active"), { timeout: 10_000, interval: 50 });
+      await new Promise(r => setTimeout(r, 1_000));
+    };
+    await decide(first, runId);
+    await ended(runId, "COMPLETED");
+    await vi.waitFor(async () => expect(await (await queue.runQueue.getJob(other))?.getState()).toBe("completed"), { timeout: 30_000, interval: 100 });
+    expect((await run(runId)).status).toBe("COMPLETED");
+    expect((await stepRows(runId, 1)).map(r => r.status)).toEqual(["COMPLETED"]);
+    expect(ran).toEqual(["draft", "publish", "report"]);
   }, 90_000);
 
   it("a signed step nobody works on is taken up again by the sweeper, one that is worked on is left alone", async () => {
@@ -911,6 +943,10 @@ d("ordered review in a real sequential run", () => {
     delete process.env.ORDERED_REVIEW_GATE;
     expect(await left(long, long)).toBeUndefined();
     process.env.ORDERED_REVIEW_GATE = "true";
+    const { abandonedReviews } = await import("../ordered-review-gate");
+    const abandoned = (live: string[]) => runWithoutTenant("test", () => abandonedReviews(new Set(live)));
+    expect(await abandoned([])).toContain(runId);
+    expect(await abandoned([runId])).not.toContain(runId); // it has a job
     expect(await left(long, long)).toBeDefined();
     await ended(runId, "WAITING_APPROVAL"); // the attempt was cut: new signatures
     expect((await read(first, runId)).body.attempt).toBe(2);

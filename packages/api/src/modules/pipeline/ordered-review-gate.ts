@@ -306,28 +306,36 @@ export async function abandonedReviews(live: ReadonlySet<string>, now = Date.now
     for (const { id: runId, resumeCursor, pipeline: { company: { tenantId } } } of runs) {
       if (live.has(runId)) continue;
       const stepIndex = resumeCursor!;
-      const left = await runWithTenant(tenantId, () => tenantTx(async tx => {
-        const row = await tx.orderedStepReview.findFirst({ where: { tenantId, runId, stepIndex, closed: true }, select: { decisions: true } });
-        if (!row || !isSpent(row.decisions)) return false;
-        const rows = await ownRows(tx, tenantId, runId, stepIndex);
-        return !rows.some(r => r.status === "COMPLETED" || (r.status === "RUNNING" && now - (r.startedAt ?? r.createdAt).getTime() < LIVE_ATTEMPT_MS));
-      }));
-      if (left) found.push(runId);
+      try {
+        const left = await runWithTenant(tenantId, () => tenantTx(async tx => {
+          const row = await tx.orderedStepReview.findFirst({ where: { tenantId, runId, stepIndex, closed: true }, select: { decisions: true } });
+          if (!row || !isSpent(row.decisions)) return false;
+          const rows = await ownRows(tx, tenantId, runId, stepIndex);
+          return !rows.some(r => r.status === "COMPLETED" || (r.status === "RUNNING" && now - (r.startedAt ?? r.createdAt).getTime() < LIVE_ATTEMPT_MS));
+        }));
+        if (left) found.push(runId);
+      } catch (err) {
+        logger.error({ runId, err }, "Looking at a signed step without a worker failed");
+      }
     }
     if (runs.length < LAPSED_PAGE) return found;
     after = runs[runs.length - 1].id;
   }
 }
 
-/** Waits until something about the step's rows changes: the worker that has it parked or finished it. False: nothing did. */
-async function rowsChanged({ tenantId, runId, stepIndex }: StepGateInput, until: number): Promise<boolean> {
-  const look = async () => JSON.stringify((await runWithTenant(tenantId, () => tenantTx(tx => ownRows(tx, tenantId, runId, stepIndex)))).map(r => [r.id, r.status]));
-  const before = await look();
+/**
+ * Waits until the worker that has the step parked or finished it, or the time is up. False: the step failed there. That
+ * worker is about to end the run too; asking for new signatures in between would call a reviewer to a failed run.
+ */
+async function worthAnotherLook({ tenantId, runId, stepIndex }: StepGateInput, until: number): Promise<boolean> {
+  const look = async () => (await runWithTenant(tenantId, () => tenantTx(tx => ownRows(tx, tenantId, runId, stepIndex)))).map(r => `${r.id} ${r.status}`);
+  const before = (await look()).join();
   while (Date.now() < until) {
     await new Promise(resolve => setTimeout(resolve, PARK_WAIT.pollMs));
-    if (await look() !== before) return true;
+    const now = await look();
+    if (now.join() !== before) return !now.at(-1)?.endsWith(" FAILED");
   }
-  return false;
+  return true;
 }
 
 /** Called by the step gate before a step with named reviewers runs. */
@@ -339,7 +347,10 @@ export async function passOrderedReview(input: StepGateInput): Promise<StepGateR
   // A decision or a resume can come before the worker that has the step parked it. As for every other step (PARK_WAIT) this
   // job then waits a little for that, or the run would go on without anybody.
   const until = Date.now() + PARK_WAIT.maxMs;
+  let last: boolean;
   do {
+    // Once more when the time is up: the step may have been parked between the first look and the waiting.
+    last = Date.now() >= until;
     try {
       // The worker is system-scoped; bind the run's tenant for the whole unit.
       outcome = await runWithTenant(input.tenantId, () => tenantTx(tx => settle(tx, input)));
@@ -359,7 +370,7 @@ export async function passOrderedReview(input: StepGateInput): Promise<StepGateR
     }
     const { closed } = outcome;
     if (closed?.length) await runWithTenant(input.tenantId, () => endQuestions(input.tenantId, closed));
-  } while (outcome.kind === "elsewhere" && await rowsChanged(input, until));
+  } while (outcome.kind === "elsewhere" && !last && await worthAnotherLook(input, until));
   if (outcome.kind === "completed") {
     return { proceed: false, reason: "step_completed", stepId: outcome.stepId, output: outcome.output, costUsd: outcome.costUsd };
   }

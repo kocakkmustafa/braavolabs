@@ -42,7 +42,8 @@ removed when the review is spent. Activity actions: `orderedReview.selected`, `.
 - the number of the attempt.
 
 The input and memory values enter it through an HMAC with the server's `JWT_SECRET`, so nobody can test guesses of a hidden
-value against it. Rotating that secret therefore voids every open review.
+value against it. Rotating that secret therefore voids every open review, and a signed
+step that is parked cannot go on.
 
 It is computed on the server; the signed envelope only carries it. A change to any of these voids the signatures: the review
 can no longer be signed or spent, and the run needs a new start. While the step works, the agent loop refuses a model outside
@@ -77,7 +78,8 @@ a time, each with the input and the shared memory the group started with. Once o
   used up. A worker counts as alive for 30 minutes after the step's last start.
 - While another worker holds the step, a second job (`/pause` then `/resume` with more slots) waits up to 30 seconds for it: it
   takes over a finished result or goes on with a parked step, and otherwise stands down and writes nothing. A sweep every five
-  minutes re-enqueues a signed step that nobody works on.
+  minutes re-enqueues a signed step that nobody works on; after the death of a worker that can take 35 minutes. If the step
+  fails while the second job waits, no new signatures are asked for.
 - A refusal in the moment in which the run is paused or stopped leaves the run in that state instead of failing it.
 
 ## Limits

@@ -213,12 +213,18 @@ export async function sweepSignedSteps(): Promise<number> {
   const live = await scanLiveRunIds();
   if (!live.complete) return 0;
   const runIds = await abandonedReviews(live.ids);
+  let enqueued = 0;
   for (const runId of runIds) {
-    await clearFinishedSweepJob(runId);
-    await enqueueRun(runId, { jobId: sweepJobId(runId) });
-    logger.info({ runId }, "Signed step without a worker: run enqueued again");
+    try {
+      await clearFinishedSweepJob(runId);
+      await enqueueRun(runId, { jobId: sweepJobId(runId) });
+      enqueued += 1;
+      logger.info({ runId }, "Signed step without a worker: run enqueued again");
+    } catch (err) {
+      logger.error({ runId, err }, "Enqueueing a signed step without a worker failed");
+    }
   }
-  return runIds.length;
+  return enqueued;
 }
 
 /** Cron girişi: tüm kiracıları kapsar (BR-P0-004: tek kiracı bağlamı yok). */

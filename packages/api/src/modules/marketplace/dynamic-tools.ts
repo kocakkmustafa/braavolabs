@@ -168,7 +168,7 @@ export async function executeMcpTool(
     return { error: `Connector "${connectorSlug}" is not installed or is disabled for this tenant.` };
   }
   const changed = await installCheck.getStore()?.(install);
-  if (changed) return { error: changed };
+  if (changed) return { status: "FAILED", error: changed };
   // ENT-06 (MCP_SPEND_PARITY): a priced call runs only on the governed paid path. Before the wire it reports a definite
   // failure, after it an unknown outcome, so the executor's spend record settles it like any other paid tool.
   const parity = mcpSpendParityEnabled();

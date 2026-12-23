@@ -144,10 +144,13 @@ export async function keepSignedConnectors(tools: readonly ToolDefinition[], ten
     const now = await runWithTenant(tenantId, () => loadConnectors(prisma, tenantId, names));
     return new Set(names.filter(name => matches(now, name)));
   };
+  // The tool was listed a moment before this look: what the model would read of it must be the signed text too.
+  const reads = (t: ToolDefinition) => signed.some(c => c.name === t.name && c.description === (t.remote?.description ?? "") &&
+    digest(t.inputSchema) === digest(c.parameters ?? { type: "object", properties: {} }));
   const same = await unchanged(tools.map(t => t.name));
-  return tools.filter(t => same.has(t.name)).map(tool => boundRunTool(tool) ? tool : { ...tool, handler: async (...args) => {
+  return tools.filter(t => same.has(t.name) && reads(t)).map(tool => boundRunTool(tool) ? tool : { ...tool, handler: async (...args) => {
     const refused = `Connector tool "${tool.name}" changed after the reviewers signed this step; the action was not run`;
-    if (!(await unchanged([tool.name])).has(tool.name)) return { error: refused };
+    if (!(await unchanged([tool.name])).has(tool.name)) return { status: "FAILED", error: refused };
     return withInstallCheck(async install => matches(await connectorsOf([install], new Set([tool.name])), tool.name) ? null : refused, () => tool.handler(...args));
   } });
 }
