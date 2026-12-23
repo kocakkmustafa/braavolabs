@@ -1,13 +1,12 @@
 import { memberActivity } from "../../lib/member-activity";
 import { toPublicRun } from "../run/public-run";
 import { publicPipeline } from "../pipeline/public-pipeline";
-import { publicRun } from "../run/anchor-run";
+import { proposalPrefix, publicRun } from "../run/anchor-run";
 import { memberCompany } from "../../lib/company-scope";
 import { downloadDecision } from "./audit-download";
 import { Router } from "express";
 import { authMiddleware } from "../../middleware/auth";
 import { prisma, tenantTx } from "../../lib/db";
-import { proposalPrefix } from "../run/anchor-run";
 
 export const dashboardRouter = Router();
 

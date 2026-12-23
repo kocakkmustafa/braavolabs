@@ -276,8 +276,9 @@ permission counts for nothing: no tool, no new proposal, and what waits ends (`c
 again; a run that starts meanwhile logs `computer_action.step_changed`. What earlier steps and
 tools hand to the step is data, fenced as foreign, and can change without this.
 Three more things end it for one run (`computer_action.not_offered`, or the answer `steered`):
-a handoff to another model; an attempt that does not run the stored definition, or a resumed one
-that did not begin with it (`computer_action.offered` records what a step began with); and text
+a handoff to another model (for the attempt that goes on there); an attempt that does not run the stored definition, or a resumed one
+that did not begin with it or went on without the tool in between (`computer_action.offered` is the only
+line about that step; one `step_changed` or `not_offered` ends it for good); and text
 that somebody other than the owner wrote to the running step (steering, chat, an answer to its
 question). The tenant's own model provider is not part of the digest: only who may change the
 AI settings (`settings:ai-config`) can change it. No other answer of the API carries `computerScopes`
@@ -317,11 +318,15 @@ a click is first a `computer.look` step: `{kind, app, x, y}`, no effect, never
 dispatched. Its offer has `op: "look"`. The computer that claimed it takes its
 preview and calls
 `POST /executor/v1/assignments/:id/click` with
-`{relaySessionId, requestId, deviceId, keyId, challengeHash, preview:{computerSessionId, windowId, windowTitle, revision, pngSha256, pointsWidth, pointsHeight, ageMs}}`
+`{relaySessionId, requestId, deviceId, keyId, challengeHash, preview:{computerSessionId, windowId, windowTitle, background?, revision, pngSha256, pointsWidth, pointsHeight, ageMs}}`
 (owner access token plus pairing handle). The answer is
 `201 {approvalId, expiresAtMs, phone, click:{app,x,y}}`, or `409` for every reason. The server builds the
 `computer.click.v1` review from the agent's app and point; the host only says what
-its window and picture are. After the phone's yes the server ends the look and writes the
+its window and picture are, and with `background: true` that it would click without
+bringing the app to the front (left out: it brings it there). The window's title and that
+flag are in the signed review. The picture goes over `agent/approval-frame.md`: while
+`APPROVAL_FRAMES` is off nobody is asked (`409`). A phone app that does not name
+`computer.click.v1` in `X-Braavo-Shows` cannot read the review of a click or approve it (`execution-grant.md`). After the phone's yes the server ends the look and writes the
 click step, which that same computer must claim and which has its own
 execution grant. Both answers must come within the 60 seconds of the one preview.
 
@@ -412,9 +417,6 @@ grant, MOB-05, OTO-06, EK2-04, BIL-02) bind their own grant to `effectId` and
 
 - CLI daemon client (not built here); the desktop client and verifier live in
   the desktop repo (BIL-02).
-- The desktop keeps the redacted preview but no transport hands it to the phone yet
-  (`agent/approval-frame.md`): the phone names the app and point of a click, but neither the
-  picture nor the window's title (the review holds only its number). `COMPUTER_ACTIONS` stays off until it does.
 - Two asks for one assignment with different request ids at the same moment can
   send two grants to the phone. At most one can be consumed for the effect, so
   the cost is a second prompt, never a second run.

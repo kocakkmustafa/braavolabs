@@ -186,7 +186,7 @@ export async function stepPrior(actor: Actor, runId: string, stepId: string) {
   });
 }
 
-async function assignmentStopped(actor: Actor, assignmentId: string): Promise<boolean> {
+export async function assignmentStopped(actor: Actor, assignmentId: string): Promise<boolean> {
   if (!stopGateEnabled()) return false;
   const a = await scoped(actor.tenantId, tx => tx.executionAssignment.findFirst({ where: { id: assignmentId,
     tenantId: actor.tenantId, userId: actor.userId }, select: { runId: true } }));
