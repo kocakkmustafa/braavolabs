@@ -114,11 +114,11 @@ export const reportGroupsSql = (tenantId: string, prefix: string) => {
     FROM usage_reports WHERE tenant_id = ${tenantId} AND call_id ~>=~ ${from} AND call_id ~<~ ${end}
     GROUP BY company_id, route`;
 };
-/** Reports under a call id prefix that one company received since `since`. */
+/** Reports under a call id prefix that one company received since `since`. The zone is written out, so no session setting can move the start. */
 export const reportsSinceSql = (tenantId: string, companyId: string, since: Date, prefix: string) => {
   const { from, end } = prefixRange(prefix);
   return Prisma.sql`SELECT count(*) AS n FROM usage_reports
-    WHERE tenant_id = ${tenantId} AND company_id = ${companyId} AND received_at >= ${since}
+    WHERE tenant_id = ${tenantId} AND company_id = ${companyId} AND received_at >= ${since.toISOString()}::timestamptz
       AND call_id ~>=~ ${from} AND call_id ~<~ ${end}`;
 };
 /**

@@ -110,6 +110,18 @@ describe.skipIf(!hasTestDb)("EK2-02 reads by call id prefix", () => {
     });
   }, 30000);
 
+  it("starts the window at the same instant in every session time zone", async () => {
+    const { reportsSinceSql } = await load();
+    // The database's own clock dates every report.
+    const at = (await db.usageReport.create({ data: row(seed.tenantId, seed.companyId, "zone.1") })).receivedAt.getTime();
+    for (const zone of ["UTC", "Europe/Istanbul", "America/Los_Angeles"]) await inTenant(async tx => {
+      await tx.$queryRaw`SELECT set_config('TimeZone', ${zone}, true)`;
+      expect(await tx.$queryRaw`SHOW timezone`).toEqual([{ TimeZone: zone }]);
+      for (const [shift, n] of [[-1, 1n], [0, 1n], [1, 0n]] as const)
+        expect(await tx.$queryRaw(reportsSinceSql(seed.tenantId, seed.companyId, new Date(at + shift), "zone.")), `${zone} ${shift}`).toEqual([{ n }]);
+    });
+  }, 30000);
+
   it("reads through the two prefix indexes, bounded by the range", async () => {
     const { reportGroupsSql, reportAuditSql } = await load();
     await inTenant(async tx => {

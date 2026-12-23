@@ -271,9 +271,10 @@ activity row naming the reporter.
 `<source>.` (16 to 160 characters, no `_`), or of one call, ordered by call id,
 100 per page: route, provider, model, tokens, and `costMicros` as the ledger
 counts it (`costSource` `priced` or `settled`; both null = unknown). ADMIN: any
-company of the tenant. MEMBER: a company they belong to, and only a run they own
-or reports they sent; otherwise 404 `unknown-scope` for the whole answer. No
-stored row is an empty list, not an error.
+company of the tenant. MEMBER: a company they belong to and, by run, only a run
+they own (otherwise 404 `unknown-scope`); by source or call, only the reports
+they sent. Reports of somebody else are left out without a word, so they cannot
+be told from none. No stored row is an empty list, not an error.
 
 `GET /api/v1/spend/usage-reports/unknown-cost?after=<callId>` (ADMIN): the
 tenant-key reports of unknown cost, newest first, 100 per page, with

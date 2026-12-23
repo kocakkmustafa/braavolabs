@@ -371,8 +371,8 @@ export type ReadResult =
 /**
  * EK2-08: the stored reports with the cost the ledger counts, so a client can
  * check its own record of a run. `own` reader (MEMBER): a current member of the
- * company, for a run they own or for reports they sent themselves; one report of
- * somebody else in the answer makes the whole answer `unknown-scope`.
+ * company, for a run they own or for reports they sent themselves; reports of
+ * somebody else are left out, so they cannot be told from none.
  */
 export async function readUsageReports(tx: Tx, tenantId: string, reader: Reporter, raw: unknown): Promise<ReadResult> {
   const parsed = UsageReportQuerySchema.safeParse(raw);
@@ -386,15 +386,24 @@ export async function readUsageReports(tx: Tx, tenantId: string, reader: Reporte
     if (runId && !await tx.run.findFirst({ where: { id: runId, ownerUserId: reader.userId, pipeline: { companyId, company: { tenantId } } },
       select: { id: true } })) return { status: "unknown-scope" };
   }
-  const rows = await tx.usageReport.findMany({
+  const readFrom = (from: string | undefined) => tx.usageReport.findMany({
     where: { tenantId, companyId, ...(runId ? { runId } : {}),
-      AND: [callId ? { callId } : source ? { callId: { startsWith: `${source}.` } } : {}, after ? { callId: { gt: after } } : {}] },
+      AND: [callId ? { callId } : source ? { callId: { startsWith: `${source}.` } } : {}, from ? { callId: { gt: from } } : {}] },
     orderBy: { callId: "asc" }, take: READ_PAGE + 1,
   });
+  let rows = await readFrom(after);
   if (own && !runId) {
-    const mine = await tx.activityLog.count({ where: { tenantId, actor: reader.userId, action: REPORT_ACTION.record,
-      resource: REPORT_RESOURCE, resourceId: { in: rows.map(r => resourceIdOf(r.callId)) } } });
-    if (mine !== rows.length) return { status: "unknown-scope" };
+    // Somebody else's reports are left out without a word, so they look exactly like none.
+    let batch = rows;
+    rows = [];
+    for (;;) {
+      const logs = await tx.activityLog.findMany({ where: { tenantId, actor: reader.userId, action: REPORT_ACTION.record,
+        resource: REPORT_RESOURCE, resourceId: { in: batch.map(r => resourceIdOf(r.callId)) } }, select: { resourceId: true } });
+      const mine = new Set(logs.map(l => l.resourceId));
+      rows.push(...batch.filter(r => mine.has(resourceIdOf(r.callId))));
+      if (batch.length <= READ_PAGE || rows.length > READ_PAGE) break;
+      batch = await readFrom(batch[batch.length - 1].callId);
+    }
   }
   const page = rows.slice(0, READ_PAGE);
   const open = page.filter(r => r.route === "tenant-key" && r.costMicros === null);
