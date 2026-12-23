@@ -90,8 +90,8 @@ itself: its input has one more part, `review`, built by the server
   released, again inside the consuming transaction, and on every repeated read.
   A missing or unknown review, another text, app, point or kind of action:
   nothing is released and nothing is spent. A review for any other step is refused too.
-- **Clients that cannot show it.** The phone sends `X-Braavo-Shows: computer.input.v1`
-  with `paired/review` and `paired/decide`. Without it the answer is
+- **Clients that cannot show it.** The phone sends `X-Braavo-Shows`, a comma-separated
+  list of the reviews it can show (here `computer.input.v1`), with `paired/review` and `paired/decide`. Without it the answer is
   `426 {error:"update_required", message}`: no text is disclosed and no yes is
   taken (a no always is). A host that sends no `target` gets `409` with the same `error`; the terminal
   (`surface: "cli"`) has no screen for it and gets `409 {error:"desktop_required", message}`.
@@ -107,6 +107,21 @@ itself: its input has one more part, `review`, built by the server
   approving blindly, it does not prove what a changed app draws.
 - If the `201` answer is lost, the repeat gets `409` like every used request
   id, and the host never showed the text: it must not act. The grant expires.
+
+## Readable review of a command (EK2-04, DGR-04)
+
+The grant of a `computer.remote-exec` step (`executor-contract.md`, "Remote command
+input") has the `review`
+
+`{kind:"computer.command.v1", remote, target, command}`
+
+built from the server's step alone (`remote-input.ts`). A host that sends a `target`
+for it is refused, and the terminal (`surface: "cli"`) may ask, because the command is
+the server's own text. The rules above hold for it too: it is under the signed hash, it is
+compared with the step at every use, and nothing is cut. The phone must name
+`computer.command.v1` in `X-Braavo-Shows`; an app that names only
+`computer.input.v1` gets the `426`. Without a phone link nobody is asked, and the
+computer's wait ends without a run.
 
 ## Consuming (MOB-02 b)
 

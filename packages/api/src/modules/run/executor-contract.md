@@ -228,7 +228,8 @@ Version 1 had no `v` and no `pngSha256`. Any object with
 ("not in the current form"), `dispatchEffect` creates no effect, and executors
 refuse to run it. `type`, `key` and `scroll` are refused in the same way while
 `EXECUTION_GRANTS` is off, because nobody would be shown what they do, and when
-the text is longer than 8192 bytes as JSON. Steps of another `kind` are not affected.
+the text is longer than 8192 bytes as JSON. Steps of another `kind` are not affected,
+except `computer.remote-exec` ("Remote command input").
 
 Who makes the picture hash, and where it is checked:
 
@@ -251,6 +252,33 @@ Who makes the picture hash, and where it is checked:
 
 The review expires with its preview (at most 60 s after the capture), and the
 work must be released before that.
+
+## Remote command input (`computer.remote-exec`, EK2-04)
+
+One ssh or docker command that the owner's own computer runs. Exactly these keys:
+
+`{"kind":"computer.remote-exec","remote","target","operations","command"}`
+
+| Field | Rule |
+|---|---|
+| `remote` | `ssh` or `docker` |
+| `target` | 1 to 300 characters. ssh: the accepted flags and `[user@]host`. docker: the container of an `exec`, the image of a `run` |
+| `operations` | 1 to 20 texts of 1 to 4000 characters: what is asked for, as the executor's own command check compares it with `command` |
+| `command` | 1 to 4000 characters, the whole command. It starts with `ssh <target> `, `docker exec <target> ` or `docker run <target> ` (runs of spaces count as one) |
+
+Every text is printable ASCII (space to `~`): nothing hidden, reversed or line-ending
+can make a phone show another command than the one that runs. In any other form,
+and while `EXECUTION_GRANTS` is off, the worker fails the step at once and
+`dispatchEffect` creates no effect (`remote-input.ts`). A step gets this input as the
+input of its run (first step) or as the output of the step before it; its
+configuration has `executionHost: "computer"`.
+
+The phone reads the command in the execution grant (`execution-grant.md`,
+"Readable review of a command"). The computer checks the command again by its own,
+stricter rules and runs it only on a target its user named there. Such a step is not
+rerun by itself (`409`): a rerun would hand the command to a model. People who may
+read the run can read the command in it, as with every other step input: it must
+hold no password.
 
 ## Proposed by an agent (`COMPUTER_ACTIONS`)
 
@@ -389,8 +417,8 @@ grant, MOB-05, OTO-06, EK2-04, BIL-02) bind their own grant to `effectId` and
 
 ## Open
 
-- CLI daemon client (not built here); the desktop client and verifier live in
-  the desktop repo (BIL-02).
+- The clients live in their own repos: desktop (BIL-02) and CLI
+  (`docs/executor-client.md`, EK2-04).
 - The desktop keeps the redacted preview but no transport hands it to the phone yet
   (`agent/approval-frame.md`): the phone names the app and point of a click, but neither the
   picture nor the window's title (the review holds only its number). `COMPUTER_ACTIONS` stays off until it does.
