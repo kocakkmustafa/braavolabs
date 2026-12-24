@@ -1273,7 +1273,7 @@
       "openRun": "Apri esecuzione",
       "approvalUntitled": "Richiesta di approvazione",
       "approvalFailed": "La decisione non è stata salvata. Riprova.",
-      "controlRefused": "Questa azione non è stata approvata e non è stato inviato nulla. La richiesta è scaduta o è cambiata, la connessione è stata rimossa, oppure può approvarla solo l’amministratore che ha avviato l’esecuzione. Se serve ancora, lascia che l’agente la richieda di nuovo.",
+      "controlRefused": "Questa azione non è stata approvata e non è stato inviato nulla. La richiesta è scaduta o è cambiata, la connessione è stata rimossa, oppure può approvarla solo l’amministratore che ha avviato l’esecuzione. Se serve ancora, avvia una nuova esecuzione.",
       "stopReason": "Perché fermare questa esecuzione? (obbligatorio)",
       "approvalConflict": "Questa approvazione è già stata decisa o modificata. Aggiorna l’elenco.",
       "jobUntitled": "Lavoro senza titolo",

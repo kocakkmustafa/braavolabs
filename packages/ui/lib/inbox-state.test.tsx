@@ -39,17 +39,24 @@ describe("onay kararı sonucu (ENGEL 1, 5)", () => {
     expect((await decideResult(async () => { throw new Error("net"); })).kind).toBe("error");
   });
   it("ENT-10: a refused control is not called decided by somebody else; every other case keeps its kind", async () => {
-    const kind = async (type: string, decision: "APPROVED" | "REJECTED", status: number, code?: string) =>
-      (await decideResult(async () => { throw new ApiRequestError(status, "x", code); }, { type }, decision)).kind;
-    expect(await kind("EXTERNAL_CONTROL", "APPROVED", 409, "CONTROL_REFUSED")).toBe("controlRefused");
-    expect(await kind("EXTERNAL_CONTROL", "APPROVED", 409)).toBe("stale");
+    const kind = async (type: string, status: number, code?: string) =>
+      (await decideResult(async () => { throw new ApiRequestError(status, "x", code); }, { type })).kind;
+    expect(await kind("EXTERNAL_CONTROL", 409, "CONTROL_REFUSED")).toBe("controlRefused");
     // The run was not parked yet: nobody decided, the card stays and the decision can be sent again.
-    for (const type of ["EXTERNAL_CONTROL", "SPEND"]) expect(await kind(type, "APPROVED", 409, "RUN_NOT_READY")).toBe("error");
-    expect(await kind("EXTERNAL_CONTROL", "REJECTED", 409, "CONTROL_REFUSED")).toBe("stale");
-    expect(await kind("SPEND", "APPROVED", 409, "CONTROL_REFUSED")).toBe("stale");
-    expect(await kind("EXTERNAL_CONTROL", "APPROVED", 403, "x")).toBe("forbidden");
+    for (const type of ["EXTERNAL_CONTROL", "SPEND"]) expect(await kind(type, 409, "RUN_NOT_READY")).toBe("error");
+    expect(await kind("EXTERNAL_CONTROL", 409)).toBe("stale");
+    expect(await kind("SPEND", 409, "CONTROL_REFUSED")).toBe("stale");
+    expect(await kind("EXTERNAL_CONTROL", 403, "x")).toBe("forbidden");
     expect(decisionMessageKey("controlRefused")).toBe("app.inbox.controlRefused");
     expect(refreshesLists("controlRefused")).toBe(true);
+  });
+  it("ENT-10: every web page that decides an approval sends the pinned review back", () => {
+    for (const page of ["inbox/InboxLegacy", "inbox/JobsInbox", "approvals/ApprovalsLegacy", "approvals/ApprovalCenter"]) {
+      const source = readFileSync(new URL(`../components/${page}.tsx`, import.meta.url), "utf8");
+      const sends = source.split("\n").filter((l) => l.includes("api.decideApproval("));
+      expect(sends.length, page).toBeGreaterThan(0);
+      for (const line of sends) expect(line, page).toMatch(/reviewToSend\(/);
+    }
   });
   it("bozuk yanıt şekli (parseApprovalDecision fırlatır) genel hata", async () => {
     const r = await decideResult(async () => { throw new Error("Invalid approval decision response."); });

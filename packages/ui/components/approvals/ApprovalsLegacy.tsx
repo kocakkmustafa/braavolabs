@@ -68,7 +68,7 @@ export default function ApprovalsLegacy() {
       sounds.error();
     },
     onError: (err, id, decision) => {
-      const kind = controlRefused(approvals.find((a) => a.id === id), decision, err) ? "controlRefused" : decisionErrorKind(err);
+      const kind = controlRefused(approvals.find((a) => a.id === id), err) ? "controlRefused" : decisionErrorKind(err);
       // 403 yetki yok, 404/409 başkası aldı/zaten işlendi (liste tazelenir); diğerleri genel hata.
       setError(kind === "error" && (err as { status?: number } | null)?.status !== 409 ? describeFailure(err) : t(decisionMessageKey(kind)!));
       if (refreshesLists(kind)) loadApprovals();

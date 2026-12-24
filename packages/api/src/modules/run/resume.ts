@@ -54,7 +54,7 @@ export async function resumeToRunning(
       if (process.env.RUN_TOOL_LOOP !== "true" || !opts.explicit || !first.ok || first.from !== "PAUSED" ||
           await db.runStep.count({where:{runId,status:"RUNNING",run:{pipeline:{company:{tenantId}}}}}) ||
           await db.runToolCompletion.count({where:{tenantId,runId,sequence:null}}))
-        throw new AppError(409,"Wait for tool checkpoints and resume explicitly");
+        throw new AppError(409,"Wait for tool checkpoints and resume explicitly", undefined, RUN_NOT_READY);
       await db.runToolCompletion.updateMany({where,data:{resumed:true}});
     }
   }

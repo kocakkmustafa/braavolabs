@@ -124,7 +124,7 @@ export default function JobsInbox({ codeChange = false, waitingStrip = false }: 
     if (!token || !approvalLock.current.acquire(a.id)) return;
     setBusyApprovals(approvalLock.current.snapshot());
     setApprovalErrors(({ [a.id]: _, ...rest }) => rest);
-    const res = await decideResult(() => api.decideApproval(token, a.id, decision, note, reviewToSend(a, decision)), a, decision);
+    const res = await decideResult(() => api.decideApproval(token, a.id, decision, note, reviewToSend(a, decision)), a);
     if (res.kind === "claimFailed") {
       const title = groups.status === "ready" ? groups.data.find((g) => g.runId === a.runId)?.runTitle : null;
       setNotice(t("app.inbox.claimFailed", { run: title ?? a.runId }));

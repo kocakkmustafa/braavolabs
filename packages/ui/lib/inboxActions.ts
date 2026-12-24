@@ -18,10 +18,10 @@ export const reviewToSend = (a: Card | undefined, decision: ApprovalDecision): C
 /** Stopping a live execution needs a written reason (OTO-03). */
 export const needsStopReason = (a: Card): boolean => reviewToSend(a, "APPROVED")?.action === "STOP";
 
-/** 409 on approving a control that nobody else decided: it expired, changed or is not this person's to approve. */
-export function controlRefused(a: Card | undefined, decision: ApprovalDecision, err: unknown): boolean {
+/** 409 on deciding a control that nobody else decided: it expired, changed or is not this person's to approve. */
+export function controlRefused(a: Card | undefined, err: unknown): boolean {
   const e = err as { status?: unknown; code?: unknown } | null;
-  return a?.type === "EXTERNAL_CONTROL" && decision === "APPROVED" && e?.status === 409 && e.code === "CONTROL_REFUSED";
+  return a?.type === "EXTERNAL_CONTROL" && e?.status === 409 && e.code === "CONTROL_REFUSED";
 }
 
 export type DecisionResult =
@@ -42,13 +42,13 @@ export function decisionErrorKind(err: unknown): "forbidden" | "stale" | "error"
 }
 
 export async function decideResult(
-  send: () => Promise<ApprovalDecisionOutcome>, a?: Card, decision: ApprovalDecision = "REJECTED",
+  send: () => Promise<ApprovalDecisionOutcome>, a?: Card,
 ): Promise<DecisionResult> {
   try {
     const r = await send();
     return r.claimFailed === true ? { kind: "claimFailed" } : { kind: "ok" };
   } catch (err) {
-    return { kind: controlRefused(a, decision, err) ? "controlRefused" : decisionErrorKind(err) };
+    return { kind: controlRefused(a, err) ? "controlRefused" : decisionErrorKind(err) };
   }
 }
 

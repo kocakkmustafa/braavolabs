@@ -351,7 +351,7 @@ approvalRouter.get("/:id/ordered", requirePermission("approval:decide"), async (
   try { res.json(await readOrderedCard(req.auth!, req.params.id)); } catch (err) { next(err); }
 });
 
-/** 409 on approving a control that nobody else decided. The code, not the text, tells the clients. */
+/** 409 on deciding a control that nobody else decided: it expired, changed or is not this person's to approve. The code, not the text, tells the clients. */
 const controlRefused = (message: string) => new AppError(409, message, undefined, "CONTROL_REFUSED");
 
 // POST /api/v1/approvals/:id/decide
@@ -460,7 +460,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
           !(expiresAt instanceof Date) || !Number.isFinite(expiresAt.getTime())) {
         throw new AppError(503, "Approval timing unavailable");
       }
-      if (expiresAt <= decidedAt) throw external ? controlRefused("Approval expired") : new AppError(409, "Approval expired");
+      if (expiresAt <= decidedAt) throw approval.type === "EXTERNAL_CONTROL" ? controlRefused("Approval expired") : new AppError(409, "Approval expired");
       // A supplied proof must verify: never fall back to an unstamped decision.
       const supplied = client !== undefined && client !== null;
       const stamp = supplied ? await verifyDecisionClient(tx, req.auth!,
@@ -622,7 +622,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
         closedBySystem = !!now && now.decidedBy === null;
       } catch { /* the text is cosmetic: keep the status code and the old wording */ }
       if (expired && result.notReady) throw new AppError(409, "The run is not waiting for this yet; try again", undefined, RUN_NOT_READY);
-      if (expired) throw external ? controlRefused("Approval expired") : new AppError(409, "Approval expired");
+      if (expired) throw approval.type === "EXTERNAL_CONTROL" ? controlRefused("Approval expired") : new AppError(409, "Approval expired");
       throw new AppError(409, closedBySystem
         ? "Approval was closed by the system (the run was stopped or the approval expired)"
         : "Approval was just decided by another admin");
