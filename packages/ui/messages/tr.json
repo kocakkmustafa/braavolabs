@@ -132,6 +132,7 @@
         "agentText": "Ajanın yazdığı metin",
         "valuesHidden": "Şu alanların değerleri burada gösterilmiyor:",
         "valuesUnnamed": "Burada gösterilmeyen diğer girdi değerleri: {n}",
+        "changed": "Ajan sorduktan sonra kişi ya da e-posta dizisi değişti; bu yüzden e-postalar gösterilmiyor ve bu istek onaylanamaz. Yine de reddedebilirsin; ajan sonra yeniden sorabilir.",
         "cut": "Bu metin burada görünenden uzun, bu yüzden buradan onaylanamaz. Yine de reddedip daha kısa bir metin isteyebilirsin."
       }
     },

@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { memberCompany } from "../../lib/company-scope";
-import { prisma } from "../../lib/db";
+import { prisma, tenantTx } from "../../lib/db";
+import { authMiddleware } from "../../middleware/auth";
 import { AppError } from "../../middleware/error";
 import { codeJobPipeline, codeJobSchema, codeJobTemplates, codeJobWork } from "../run/code-job";
 import { computerTargetEnabled } from "../run/computer-target";
@@ -10,6 +11,7 @@ import { assertNoReservedStepNames } from "./reserved-step-names";
 
 /** KOD-02: the one place that writes a job for the person's own computer (../run/code-job.md). 404 while COMPUTER_TARGET is off. */
 export const codeJobsRouter = Router();
+codeJobsRouter.use(authMiddleware);
 codeJobsRouter.use((_req, _res, next) => next(computerTargetEnabled() ? undefined : new AppError(404, "Not found")));
 
 codeJobsRouter.get("/templates", (_req, res) => {
@@ -32,7 +34,7 @@ codeJobsRouter.post("/", async (req, res, next) => {
     if (!agent) throw new AppError(409, "Add an agent to this company first: the job is written to its name.", undefined, "CODE_JOB_AGENT");
     assertNoReservedStepNames([{ name: job.name }]);
     const data = codeJobPipeline(job, work, agent.role);
-    const pipeline = await prisma.$transaction(async (tx) => {
+    const pipeline = await tenantTx(async (tx) => {
       const row = await tx.pipeline.create({ data, select: { id: true, name: true, steps: true, pipelineType: true } });
       await tx.activityLog.create({ data: { tenantId, actor: userId, action: "pipeline.create", resource: "pipeline", resourceId: row.id, details: { codeJob: job.template } } });
       return row;

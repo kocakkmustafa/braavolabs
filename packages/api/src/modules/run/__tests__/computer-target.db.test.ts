@@ -332,6 +332,8 @@ describe.skipIf(!hasTestDb)("a run for one named computer", { timeout: 60_000 },
 
     const all = () => db.pipeline.count({ where: { company: { tenantId: { in: [seed.tenantId, foreign.tenantId] } } } });
     const before = await all();
+    expect((await fetch(base + path + "/templates")).status).toBe(401);
+    expect((await fetch(base + path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(job) })).status).toBe(401);
     expect((await call(stranger, "POST", path, job)).status).toBe(404);
     const outside = await person(seed, "ADMIN");
     await db.companyMember.deleteMany({ where: { companyId: seed.companyId, userId: outside.userId } });

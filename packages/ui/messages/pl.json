@@ -132,6 +132,7 @@
         "agentText": "Tekst od agenta",
         "valuesHidden": "Wartości tych pól nie są tu pokazane:",
         "valuesUnnamed": "Inne wartości wejściowe, których tu nie pokazano: {n}",
+        "changed": "Kontakt lub sekwencja e-maili zmieniły się od czasu pytania agenta, dlatego e-maile nie są pokazane i nie można tego zatwierdzić. Nadal możesz odmówić; agent może zapytać ponownie.",
         "cut": "Ten tekst jest dłuższy niż to, co tu widać, więc nie można go tu zatwierdzić. Nadal możesz go odrzucić i poprosić o krótszy tekst."
       }
     },

@@ -214,15 +214,24 @@ describe.skipIf(!hasTestDb || !REDIS)("outreach sequence from enrollment to mail
     await db.draft.create({ data: { companyId: t.companyId, type: "EMAIL", title: "Unrelated", content: { body: "Unrelated" }, channel: "email", status: "PENDING" } });
     const { approvalRouter } = await import("../../modules/approval/router");
     const list = (approvalRouter as Router & { stack: any[] }).stack.find((l) => l.route?.path === "/" && l.route.methods.get);
-    const seen = await new Promise<any[]>((resolve, reject) => {
+    const read = () => new Promise<any[]>((resolve, reject) => {
       const res = { json: resolve, set: () => res, setHeader: () => res, status: () => res };
       void runWithTenant(t.tenantId, () =>
         list.route.stack.at(-1).handle({ query: {}, params: {}, auth: { tenantId: t.tenantId, userId: t.userId } }, res, reject));
     });
+    const seen = await read();
     expect(seen).toHaveLength(1);
+    const shows = ["sequenceName", "contactName", "recipientEmail", "consentBasis"];
     expect(seen[0].artifact ?? null).toEqual(right
-      ? { kind: "email", source: "action", shows: ["sequenceName", "contactName", "recipientEmail", "consentBasis"], title: `s → Lead <${t.contact.email}>`, body: "“asked for news”\n\n1 · +0 h · Hello\nOne Lead" }
-      : null);
+      ? { kind: "email", source: "action", shows, title: `s → Lead <${t.contact.email}>`, body: "“asked for news”\n\n1 · +0 h · Hello\nOne Lead" }
+      : { kind: "email", source: "action", shows, title: "s → Lead <someone@example.invalid>", body: "“asked for news”", cut: true, changed: true });
+    if (right) {
+      // Renamed after the question: the card keeps what was asked, shows no mail and says that something changed.
+      await db.contact.update({ where: { id: t.contact.id }, data: { name: "Other" } });
+      const [renamed] = await read();
+      expect(renamed.artifact).toMatchObject({ body: "“asked for news”", cut: true, changed: true });
+      await db.contact.update({ where: { id: t.contact.id }, data: { name: "Lead" } });
+    }
     await db.approval.update({ where: { id: approval.id }, data: { status: "APPROVED", decidedAt: new Date() } });
     await db.run.update({ where: { id: runId }, data: { status: "RUNNING" } });
 

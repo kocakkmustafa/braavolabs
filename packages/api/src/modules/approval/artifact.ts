@@ -30,6 +30,8 @@ export interface ApprovalArtifact {
   guessed?: true;
   /** The title or the body is longer than what is sent: nobody may approve it on this part alone. */
   cut?: true;
+  /** What the agent asked for does not fit the stored rows any more: the rest is not shown and the action would be refused. */
+  changed?: true;
   /** For the content of the pending action itself: the input fields that are shown here. The values of all others stay on the server. */
   shows?: string[];
 }

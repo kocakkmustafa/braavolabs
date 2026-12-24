@@ -132,6 +132,7 @@
         "agentText": "Text des Agenten",
         "valuesHidden": "Die Werte dieser Felder werden hier nicht angezeigt:",
         "valuesUnnamed": "Weitere Eingabewerte, die hier nicht angezeigt werden: {n}",
+        "changed": "Der Kontakt oder die E-Mail-Sequenz hat sich geändert, seit der Agent gefragt hat. Deshalb werden die E-Mails nicht gezeigt und eine Genehmigung ist nicht möglich. Ablehnen ist weiterhin möglich; danach kann der Agent erneut fragen.",
         "cut": "Dieser Text ist länger als hier angezeigt und kann deshalb hier nicht genehmigt werden. Ablehnen ist weiterhin möglich; danach kannst du einen kürzeren Text anfordern."
       }
     },

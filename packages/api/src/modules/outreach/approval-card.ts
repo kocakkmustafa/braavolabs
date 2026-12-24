@@ -26,7 +26,11 @@ export function sameTarget(
     Boolean(contact.email?.trim()) && normalizeEmail(contact.email!) === normalizeEmail(input.recipientEmail);
 }
 
-/** One entry per input; null = it does not fit the stored rows, so there is nothing true to show. */
+/**
+ * One entry per input. When it does not fit the stored rows any more (a renamed contact, a changed address or sequence), the
+ * card holds only what the agent asked for, without mails, and says so with "changed": enroll.ts would refuse it. An older
+ * client reads "cut" and offers no yes either. null = not a readable input of this tool.
+ */
 export async function enrollmentCards(tenantId: string, inputs: unknown[]): Promise<Array<ApprovalArtifact | null>> {
   const parsed = inputs.map((input) => enrollToolInput.safeParse(input).data ?? null);
   const known = parsed.filter((p) => p !== null);
@@ -43,16 +47,18 @@ export async function enrollmentCards(tenantId: string, inputs: unknown[]): Prom
     const sequence = sequences.find((s) => s.id === input?.sequenceId);
     const contact = contacts.find((c) => c.id === input?.contactId);
     const steps = sequenceSteps(sequence?.steps);
-    if (!input || !sequence || !contact || !steps || !sameTarget(input, sequence, contact)) return null;
+    if (!input) return null;
+    const asked = {
+      kind: "email" as const, source: "action" as const,
+      shows: ["sequenceName", "contactName", "recipientEmail", "consentBasis"],
+      title: `${input.sequenceName} → ${input.contactName} <${input.recipientEmail}>`,
+    };
+    const basis = `“${input.consentBasis}”`;
+    if (!sequence || !contact || !steps || !sameTarget(input, sequence, contact)) return { ...asked, title: asked.title.slice(0, 300), body: basis, cut: true, changed: true };
     const names = { contactName: input.contactName, companyName: sequence.company.name };
     const mails = steps.flatMap((s, i) => s.email
       ? [`${i + 1} · +${s.delayMs / 3_600_000} h · ${interpolateTemplate(s.subject ?? "", names)}\n${interpolateTemplate(s.body, names)}`]
       : []);
-    return {
-      kind: "email", source: "action",
-      shows: ["sequenceName", "contactName", "recipientEmail", "consentBasis"],
-      title: `${input.sequenceName} → ${input.contactName} <${input.recipientEmail}>`,
-      body: [`“${input.consentBasis}”`, ...mails].join("\n\n"),
-    };
+    return { ...asked, body: [basis, ...mails].join("\n\n") };
   });
 }
