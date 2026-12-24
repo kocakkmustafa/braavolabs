@@ -2369,7 +2369,7 @@
       "passwordsMismatch": "Passwords do not match.",
       "invalidResetLink": "Invalid reset link.",
       "rules": {
-        "intro": "Your password still needs:",
+        "intro": "Please adjust your password. It must have:",
         "min": "at least {n} characters",
         "max": "no more than {n} characters",
         "upper": "an uppercase letter (A–Z)",

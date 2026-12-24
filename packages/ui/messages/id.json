@@ -2369,7 +2369,7 @@
       "passwordsMismatch": "Kata sandi tidak cocok.",
       "invalidResetLink": "Tautan pengaturan ulang tidak valid.",
       "rules": {
-        "intro": "Kata sandi Anda masih memerlukan:",
+        "intro": "Sesuaikan kata sandi Anda. Kata sandi harus memiliki:",
         "min": "minimal {n} karakter",
         "max": "maksimal {n} karakter",
         "upper": "satu huruf besar (A–Z)",

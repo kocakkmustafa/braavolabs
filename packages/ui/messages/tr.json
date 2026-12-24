@@ -2369,7 +2369,7 @@
       "passwordsMismatch": "Şifreler eşleşmiyor.",
       "invalidResetLink": "Geçersiz sıfırlama bağlantısı.",
       "rules": {
-        "intro": "Şifrende eksik olanlar:",
+        "intro": "Şifreni düzelt. Şunlar olmalı:",
         "min": "en az {n} karakter",
         "max": "en fazla {n} karakter",
         "upper": "bir büyük harf (A–Z)",

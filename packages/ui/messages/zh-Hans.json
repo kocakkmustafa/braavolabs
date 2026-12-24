@@ -2369,7 +2369,7 @@
       "passwordsMismatch": "两次输入的密码不一致。",
       "invalidResetLink": "重置链接无效。",
       "rules": {
-        "intro": "你的密码还需要：",
+        "intro": "请修改密码。密码要求：",
         "min": "至少{n}个字符",
         "max": "不超过{n}个字符",
         "upper": "一个大写字母（A–Z）",

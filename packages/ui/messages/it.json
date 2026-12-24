@@ -2369,7 +2369,7 @@
       "passwordsMismatch": "Le password non coincidono.",
       "invalidResetLink": "Link di reimpostazione non valido.",
       "rules": {
-        "intro": "Alla tua password manca:",
+        "intro": "Modifica la password. Deve avere:",
         "min": "almeno {n} caratteri",
         "max": "non più di {n} caratteri",
         "upper": "una lettera maiuscola (A–Z)",

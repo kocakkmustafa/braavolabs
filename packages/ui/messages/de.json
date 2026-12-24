@@ -2369,11 +2369,11 @@
       "passwordsMismatch": "Passwörter stimmen nicht überein.",
       "invalidResetLink": "Ungültiger Reset-Link.",
       "rules": {
-        "intro": "Deinem Passwort fehlt noch:",
+        "intro": "Bitte noch anpassen. Das Passwort braucht:",
         "min": "mindestens {n} Zeichen",
         "max": "höchstens {n} Zeichen",
-        "upper": "ein Großbuchstabe (A–Z)",
-        "lower": "ein Kleinbuchstabe (a–z)",
+        "upper": "einen Großbuchstaben (A–Z)",
+        "lower": "einen Kleinbuchstaben (a–z)",
         "digit": "eine Ziffer (0–9)"
       }
     },

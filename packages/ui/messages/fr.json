@@ -2369,7 +2369,7 @@
       "passwordsMismatch": "Les mots de passe ne correspondent pas.",
       "invalidResetLink": "Lien de réinitialisation invalide.",
       "rules": {
-        "intro": "Il manque à votre mot de passe :",
+        "intro": "Modifiez votre mot de passe. Il doit contenir :",
         "min": "au moins {n} caractères",
         "max": "pas plus de {n} caractères",
         "upper": "une lettre majuscule (A–Z)",

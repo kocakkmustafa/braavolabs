@@ -2369,7 +2369,7 @@
       "passwordsMismatch": "비밀번호가 일치하지 않습니다.",
       "invalidResetLink": "유효하지 않은 재설정 링크입니다.",
       "rules": {
-        "intro": "비밀번호에 더 필요한 것:",
+        "intro": "비밀번호를 수정해 주세요. 필요한 조건:",
         "min": "{n}자 이상",
         "max": "{n}자 이하",
         "upper": "영문 대문자(A–Z)",

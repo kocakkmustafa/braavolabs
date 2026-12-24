@@ -2369,7 +2369,7 @@
       "passwordsMismatch": "パスワードが一致しません。",
       "invalidResetLink": "リセットリンクが無効です。",
       "rules": {
-        "intro": "パスワードに足りないもの：",
+        "intro": "パスワードを変更してください。必要な条件：",
         "min": "{n}文字以上",
         "max": "{n}文字以内",
         "upper": "英大文字（A–Z）",

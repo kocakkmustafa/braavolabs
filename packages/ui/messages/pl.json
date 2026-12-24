@@ -2369,12 +2369,12 @@
       "passwordsMismatch": "Hasła nie są zgodne.",
       "invalidResetLink": "Nieprawidłowy link do resetowania hasła.",
       "rules": {
-        "intro": "Twojemu hasłu brakuje jeszcze:",
+        "intro": "Popraw hasło. Musi mieć:",
         "min": "co najmniej {n} znaków",
         "max": "nie więcej niż {n} znaków",
-        "upper": "wielkiej litery (A–Z)",
-        "lower": "małej litery (a–z)",
-        "digit": "cyfry (0–9)"
+        "upper": "wielką literę (A–Z)",
+        "lower": "małą literę (a–z)",
+        "digit": "cyfrę (0–9)"
       }
     },
     "strength": {

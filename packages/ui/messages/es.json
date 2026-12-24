@@ -2369,7 +2369,7 @@
       "passwordsMismatch": "Las contraseñas no coinciden.",
       "invalidResetLink": "Enlace de restablecimiento inválido.",
       "rules": {
-        "intro": "A tu contraseña le falta:",
+        "intro": "Ajusta tu contraseña. Debe tener:",
         "min": "al menos {n} caracteres",
         "max": "no más de {n} caracteres",
         "upper": "una letra mayúscula (A–Z)",

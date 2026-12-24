@@ -2369,7 +2369,7 @@
       "passwordsMismatch": "As senhas não coincidem.",
       "invalidResetLink": "Link de redefinição inválido.",
       "rules": {
-        "intro": "Ainda falta na sua senha:",
+        "intro": "Ajuste sua senha. Ela precisa ter:",
         "min": "pelo menos {n} caracteres",
         "max": "no máximo {n} caracteres",
         "upper": "uma letra maiúscula (A–Z)",
