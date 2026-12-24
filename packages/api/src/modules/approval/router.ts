@@ -708,9 +708,9 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
         // no second enqueue); a run that cannot start (finished meanwhile, lost
         // CAS) gives the ledger back, with our own claim token only (02c-3).
         let alreadyRunning = false;
-        let startedFrom: JobState = "FAILED";
+        let started: Awaited<ReturnType<typeof resumeToRunning>> = { from: "FAILED" };
         try {
-          startedFrom = (await tenantTx(async (tx) => {
+          started = await tenantTx(async (tx) => {
             const resumed = await resumeToRunning(tx, approval.runId, tenantId, { rejectIfAlreadyRunning: isJobStateDualWriteEnabled() });
             await holdRunResumes(tx, approval.runId, tenantId);
             // ENT-10 d: same mark as an approval that restarts the run (read by n8n-approval.ts).
@@ -721,7 +721,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
             }
             await recordRunConsent(tx, { tenantId, runId: approval.runId }, req.auth!.userId);
             return resumed;
-          })).from;
+          });
         } catch (e) {
           if (e instanceof AlreadyRunningError) {
             alreadyRunning = true;
@@ -742,8 +742,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
             // put the run back where this decision found it (only while it is still
             // RUNNING) and, ONLY then, give the ledger back by our own claim token.
             const reverted = await tenantTx((tx) =>
-              revertRunAfterEnqueueFailure(tx, approval.runId, tenantId, startedFrom,
-                startedFrom === "FAILED" ? { completedAt: approval.run.completedAt } : undefined),
+              revertRunAfterEnqueueFailure(tx, approval.runId, tenantId, started.from, started.cleared),
             ).catch(() => false);
             if (reverted && claimed?.claimedAt instanceof Date) {
               await reopenClaimedHandoff(claimed.id, claimed.claimedAt).catch((re) =>
