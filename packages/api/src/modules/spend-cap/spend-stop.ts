@@ -27,6 +27,9 @@ export type SpendStop = Readonly<{
 const isScope = (value: unknown): value is Scope =>
   typeof value === "string" && (scopes as readonly string[]).includes(value);
 
+/** Any SpendBlocked, by its message: nothing was sent. Duck-typed, so callers import no DB code. */
+export const isSpendBlocked = (err: unknown): boolean => err instanceof Error && err.message.startsWith(SPEND_BLOCKED_PREFIX);
+
 /** Limit scope of a SpendBlocked reason, or null when the refusal is not a limit stop. */
 export function spendStopScope(reason: unknown): Scope | null {
   return isScope(reason) ? reason : null;

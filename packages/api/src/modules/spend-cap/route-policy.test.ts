@@ -124,6 +124,8 @@ describe("answered model identity after send (MAL-01 gap 9)", () => {
     // Another vendor's dated id is unpriced in our table: fail closed (gpt-4o-2024-05-13 is dearer than gpt-4o).
     expect(samePricedModel("gpt-4o", "gpt-4o-2024-05-13")).toBe(false);
     expect(samePricedModel("gpt-4o", "gpt-4o-2024-08-06")).toBe(false);
+    // The one snapshot with its own entry.
+    expect(samePricedModel("gpt-4o-mini", "gpt-4o-mini-2024-07-18")).toBe(true);
     expect(samePricedModel("claude-haiku-5-5", "claude-haiku-5-5-latest")).toBe(false);
     expect(samePricedModel("claude-haiku-5-5", "claude-haiku-5-5-2026100")).toBe(false);
     expect(samePricedModel("synthetic", "synthetic-20261001")).toBe(false);
