@@ -406,7 +406,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: kocakkmustafa/braavolabs-cli
-          ref: b71dc104345f424d1ff5a90f73b6c6108c4028ad
+          ref: 67255f1ce5af2bf83318e63b5dc566b83c032c8b
           path: .braavo-cli
           persist-credentials: false
       - name: Install the CLI's packages (frozen lockfile, no scripts)

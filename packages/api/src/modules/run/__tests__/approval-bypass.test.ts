@@ -40,6 +40,7 @@ vi.mock("../../../lib/db", () => ({
     fn({
       run: { findFirst: async () => ({ status: txRunStatus.v }), updateMany: (...a: unknown[]) => runUpdateMany(...a) },
       activityLog: { create: (...a: unknown[]) => activityLogCreate(...a) },
+      approval: { findMany: async () => [] }, // ENT-10: no decision whose job is still missing
     }),
 }));
 vi.mock("../../../middleware/auth", () => ({ authMiddleware: (_q: unknown, _s: unknown, next: () => void) => next() }));

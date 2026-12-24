@@ -48,7 +48,7 @@ describe.skipIf(!hasTestDb)("n8n review survives polls, not configuration change
     await db.externalConnection.update({ where: { id: created.id }, data: {
       encryptedCredentials: encrypt("SYNTHETIC-KEY", credentialsAad(tenantId, created.id)),
     } });
-    await db.externalRun.create({ data: { connectionId: created.id, externalId: "41", status: "FAILED" } });
+    await db.externalRun.create({ data: { connectionId: created.id, externalId: "41", status: "FAILED", workflowId: "wf" } });
     const row = () => db.externalConnection.findUniqueOrThrow({ where: { id: created.id } });
     const version = async () => (await row()).configVersion;
 

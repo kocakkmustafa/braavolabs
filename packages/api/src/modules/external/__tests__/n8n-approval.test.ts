@@ -7,8 +7,9 @@ import type { AddressInfo } from "node:net";
 const m = vi.hoisted(() => ({
   authority: vi.fn(), connection: vi.fn(), claim: vi.fn(), lookup: vi.fn(), list: vi.fn(),
   create: vi.fn(), audit: vi.fn(), steer: vi.fn(), run: vi.fn(), enqueue: vi.fn(),
+  snapshot: (() => () => {}) as () => () => void,
 }));
-vi.mock("../n8n-authority", () => ({ currentN8nAuthority: m.authority }));
+vi.mock("../n8n-authority", () => ({ currentN8nAuthority: m.authority, authorityIn: (_tx: unknown, scope: unknown) => m.authority(scope) }));
 vi.mock("../../../lib/db", () => {
   const db = {
     $queryRaw: async () => [{ now: new Date(), expiresAt: new Date(Date.now() + 60_000) }],
@@ -16,10 +17,17 @@ vi.mock("../../../lib/db", () => {
     company: { findMany: async () => [{ id: "company" }] },
     externalConnection: { findFirst: m.connection },
     approval: { create: m.create, findUnique: m.lookup, findFirst: m.lookup, findMany: m.list, updateMany: m.claim },
-    activityLog: { create: m.audit, findFirst: async () => null }, steeringMessage: { create: m.steer },
+    activityLog: { create: m.audit, findMany: async () => [] }, steeringMessage: { create: m.steer },
+    // One key per control until its outcome is clear (lib/task-effects.ts).
+    taskEffect: { createMany: async () => ({ count: 1 }), deleteMany: async () => ({ count: 1 }) },
     run: { findMany: async () => [], findFirst: m.run, updateMany: async () => ({ count: 1 }) },
   };
-  return { prisma: db, tenantTx: (fn: (tx: unknown) => unknown) => fn(db) };
+  // A refused transaction takes the approval's use back, like the database does.
+  const tenantTx = async (fn: (tx: unknown) => unknown) => {
+    const undo = m.snapshot();
+    try { return await fn(db); } catch (err) { undo(); throw err; }
+  };
+  return { prisma: db, tenantTx };
 });
 vi.mock("../../pipeline/runner", () => ({ enqueueRun: m.enqueue }));
 vi.mock("../../../services/push", () => ({ notifyTenantUsers: async () => {} }));
@@ -42,6 +50,10 @@ const calls: string[] = [];
 let server: http.Server;
 let base: string;
 let row: any;
+m.snapshot = () => {
+  const consumedAt = row?.consumedAt;
+  return () => { if (row) row.consumedAt = consumedAt; };
+};
 beforeAll(async () => {
   vi.stubEnv("EXTERNAL_ALLOW_INSECURE_HTTP", "true");
   const app = express();
@@ -123,7 +135,7 @@ it("rejects substitutions even if the caller rebuilds the visible review", async
   m.authority.mockResolvedValue({ userId: "owner", revision: "two" });
   expect(await check()).toBe(false);
 });
-it("rejects a note before any transition and burns a decision on post-claim rotation", async () => {
+it("rejects a note before any transition and does not send or use up a decision when the credential is rotated before the send", async () => {
   const path = "/approvals/" + row.id + "/decide";
   const body = { decision: "APPROVED", controlReview: reviewFor(row, actor.userId) };
   expect((await request(path, { ...body, note: "note" })).status).toBe(400);
@@ -131,7 +143,8 @@ it("rejects a note before any transition and burns a decision on post-claim rota
   m.connection.mockResolvedValueOnce(conn).mockResolvedValueOnce(conn)
     .mockResolvedValue({ ...conn, encryptedCredentials: "new" });
   await request(path, body);
-  expect(row.consumedAt).toBeInstanceOf(Date);
+  expect(row).toMatchObject({ status: "APPROVED", consumedAt: null });
+  expect(m.steer.mock.calls[0][0].data.content).toMatch(/PAUSE was not run: control target changed\./);
   expect(calls).toEqual([]);
   expect((await request(path, body)).status).toBe(409);
 });
