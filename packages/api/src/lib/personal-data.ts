@@ -40,19 +40,20 @@ const GLUE = /['’&.+\-\u2010\u2011!#$*~^}]/;
 /** Stands for "a part of a word" where the text has a code of which only that is known. */
 const LETTER = "a";
 /** HTML names of letters and of characters nobody sees; any other name (&lt; &rdquo; &hellip;) ends a word. */
-const NAMED_LETTER = /(?:uml|acute|grave|circ|cedil|tilde|ring|slash|caron|breve|lig|nodot|ogon|strok|dot)$|^(?:eth|thorn|shy|zwn?j)$/i;
-const NAMED: Readonly<Record<string, string>> = { amp: "&", apos: "'", period: ".", commat: "@" };
+const NAMED_LETTER = /(?:uml|acute|grave|circ|cedil|tilde|ring|slash|caron|breve|lig|nodot|ogon|strok|dot)$|^(?:eth|thorn|shy|zwn?j|lrm|rlm|imath|nobreak)$/i;
+const NAMED: Readonly<Record<string, string>> = { amp: "&", apos: "'", period: ".", commat: "@", rsquo: "’", plus: "+", hyphen: "-", dash: "-",
+  lowbar: LETTER, excl: "!", num: "#", percnt: "%", ast: "*", dollar: "$" };
 const named = (name: string) => NAMED[name.toLowerCase()] ?? (NAMED_LETTER.test(name) ? LETTER : "");
 const coded = (hex: string) => String.fromCharCode(parseInt(hex, 16));
 
 /** The character that ends at `end`, read as text: codes of JSON and HTML count as their character, a line end as none. */
 function readBack(text: string, end: number, depth = 0): { char: string; from: number } {
   if (end <= 0) return { char: "", from: 0 };
-  const near = text.slice(Math.max(0, end - 12), end);
+  const near = text.slice(Math.max(0, end - 28), end);
   const view = near.replace(HIDDEN_END, "");
   if (!view || depth > 7) return { char: end > near.length ? LETTER : "", from: 0 };
   const from = end - (near.length - view.length);
-  const code = /\\(?:[nrt"/]|(')|(?:u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})))$|&(?:#(\d{1,6})|#[xX]([0-9a-fA-F]{1,5})|([a-zA-Z][a-zA-Z0-9]{1,8}));$/.exec(view);
+  const code = /\\{1,16}(?:[nrt"/]|(')|(?:u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})))$|&(?:#(\d{1,6})|#[xX]([0-9a-fA-F]{1,5})|([a-zA-Z][a-zA-Z0-9]{1,8}));$/.exec(view);
   if (!code) return { char: view.slice(-1), from: from - 1 };
   const at = from - code[0].length;
   const hex = code[2] ?? code[3] ?? code[5];
@@ -65,7 +66,7 @@ function beganEarlier(text: string, start: number): boolean {
   let { char, from } = readBack(text, start);
   if (char === "%" || char === "@" || (char !== "_" && WORD.test(char))) return true;
   for (let i = 0; GLUE.test(char); i++) {
-    if (i > 7) return true;
+    if (i > 63) return true;
     ({ char, from } = readBack(text, from));
     if (WORD.test(char)) return true;
   }
@@ -105,7 +106,7 @@ function emails(text: string, found: Found[]) {
     // Two dots stand in no address. ada@x.com.Please may be an address and the next sentence.
     if (!/^[\p{L}\p{N}_+]/u.test(value) || value.includes("..") || /\.\p{L}{2,}\.\p{Lu}\p{Ll}+$/u.test(value)) continue;
     // _ada@x.com writes_: the first sign belongs to the phrase, not to the name.
-    if (value.startsWith("_") && /^[^_\n]{0,200}[^\s_]_(?![\p{L}\p{N}_])/u.test(text.slice(end, end + 204))) continue;
+    if (value.startsWith("_") && /^[^_\n]{0,200}[^\s_]_+(?![\p{L}\p{N}_])/u.test(text.slice(end, end + 204))) continue;
     if (/^git@/i.test(value) || FILE.test(value) || (!dots && beganEarlier(text, start)) || goesOn(text, end)) continue;
     found.push({ start, end, kind: "EMAIL" });
   }

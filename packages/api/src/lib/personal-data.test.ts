@@ -52,6 +52,8 @@ describe("what is found", () => {
     ["+90 444 1 234 / 0532 123 45 67, +49 89 1234 5678 - 01711234567", ["0532 123 45 67", "01711234567"]],
     ["902121234567 90 212 123 45 67 0850 123 45 67", ["902121234567", "90 212 123 45 67", "0850 123 45 67"]],
     ["0532 123 45 67-0533 123 45 68", ["0532 123 45 67", "0533 123 45 68"]],
+    ["----------ada@x.com it&rsquo;s bob@x.com&rsquo; &dash;c@x.com", ["ada@x.com", "bob@x.com", "c@x.com"]],
+    [String.raw`{\"a\":\"ada@x.com\",\\nbob@x.com\\n}`, ["ada@x.com", "bob@x.com"]],
     ["+905321234567@x.com, 905321234567@x.com", ["+905321234567@x.com", "905321234567@x.com"]],
   ])("%s", (text, values) => {
     expect(valuesOf(text)).toEqual(values);
@@ -78,6 +80,8 @@ describe("what is found", () => {
     "o''brien@x.com", String.raw`o\'brien@x.com`, "a!!b@x.com", String.raw`ay\xc5e@x.com`, "ada@x.fir&#351;.com", "ada@x.com&#46;tr", String.raw`ada@x.com\u002etr`,
     "ada@x.com\u200b.tr", "ada@x.co&#109;", "_ada@x.com writes_", "ada@x.com-bob@y.org", "(49) 532 123 45 67", "49  532 123 45 67", "ADA@EXAMPLE.COM.Please",
     "49 (532) 123 45 67", "1(532 123 45 67)", "90/532 123 45 67", "+90 444 0 332 12 34", "+31 800 123 4567", "+61 1300 123 456",
+    "o&rsquo;brien@x.com", "ayd&imath;n@x.com", "ay&lrm;e@x.com", "ada@x.co&imath;m", "a&NoBreak;b@x.com", "a&plus;b@x.com", "a&lowbar;b@x.com", "a&num;b@x.com",
+    "__ada@x.com writes__", String.raw`o\\'brien@x.com`, String.raw`o\\u0027brien@x.com`, String.raw`ay\\u200be@x.com`, "Ada@Firma.Com.Tr", "@ada@x.com",
   ])("no mark for a value whose begin or end is unclear: %s", (text) => expect(one(text)).toBe(text));
 
   it("in JSON text, also in JSON inside JSON, an escape is never part of the value", () => {
