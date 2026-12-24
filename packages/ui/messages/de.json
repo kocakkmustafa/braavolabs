@@ -857,6 +857,7 @@
       "fixInEditor": "Im Pipeline-Editor beheben"
     },
     "computerScope": {
+      "seat": "Nicht gespeichert. Damit ein Schritt deinen Computer nutzen darf, brauchst du einen Platz in diesem Team. Bitte einen Admin des Arbeitsbereichs darum.",
       "title": "Aktionen auf Ihrem Computer",
       "note": "Nennen Sie die Apps, in denen der Agent eines Schritts auf Ihrem eigenen Computer um einen Klick, einen Text, eine Taste oder ein Scrollen bitten darf. Damit ist nichts genehmigt: Jede Aktion wartet auf Ihr Ja auf dem Telefon.",
       "reads": "Was Sie erlauben: dieser Schritt und sein Agent, wie sie jetzt sind",

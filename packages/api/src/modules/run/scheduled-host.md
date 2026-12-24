@@ -52,7 +52,9 @@ and its computer steps fail closed, as before.
 - **When:** only for a pipeline with a step that runs on a computer (`config.executionHost`), or one whose owner allowed a
   step to ask for actions there (`computer-scope`).
 - **What was agreed to:** a digest of the steps and the time, in `activity_log` (`schedule_session.bind`). At every tick,
-  under the schedule's lock, the digest, the membership and the seat are checked again. On a mismatch the session closes
+  under the schedule's lock, the digest, the membership and the seat are checked again, for the new
+  run; a run that already exists keeps its owner when that person loses the seat (parked and approved later, or
+  retried by somebody with a seat). On a mismatch the session closes
   (`schedule_session.close`, with the reason) and the run goes on without a computer until a person saves the schedule again.
 - **The run** gets that person as its owner and joins the schedule's work session in the same transaction. A session is
   replaced after 50 runs, or when the owner of one of its runs was changed.

@@ -857,6 +857,7 @@
       "fixInEditor": "Popraw w edytorze pipeline’u"
     },
     "computerScope": {
+      "seat": "Nie zapisano. Aby krok mógł używać Twojego komputera, potrzebujesz miejsca w tym zespole. Poproś o nie administratora przestrzeni roboczej.",
       "title": "Działania na Twoim komputerze",
       "note": "Podaj aplikacje, w których agent danego kroku może poprosić o kliknięcie, tekst, klawisz lub przewinięcie na Twoim komputerze. To niczego nie zatwierdza: każde działanie czeka na Twoją zgodę w telefonie.",
       "reads": "Na co zezwalasz: ten krok i jego agent w obecnej postaci",

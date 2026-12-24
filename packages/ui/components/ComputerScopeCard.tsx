@@ -45,7 +45,6 @@ function StepScope({ id, step, scope, definition, changed, reads, computers, sav
   definition: string; changed: boolean; reads: StepReads | null; computers: ComputerScopes["computers"];
   save: (step: string, scope: ComputerScope | null, definition: string) => Promise<ComputerScope | null> }) {
   const t = useTranslations("app.computerScope");
-  const refused = useTranslations("surface.error");
   const locale = useLocale();
   const day = (at: string) => formatDateTime(at, locale, { timeZone: currentTimeZone(), dateStyle: "medium" });
   const [stored, setStored] = useState(scope);
@@ -107,7 +106,7 @@ function StepScope({ id, step, scope, definition, changed, reads, computers, sav
         <button type="submit" className="bv-btn bv-btn-primary bv-btn-sm" disabled={busy}>{t("save")}</button>
         {stored && <button type="button" className="bv-btn bv-btn-ghost bv-btn-sm" disabled={busy} onClick={() => void send(null)}>{t("remove")}</button>}
       </div>
-      <p id={`${id}-said`} role="status" className="bv-caption" style={{ margin: 0, ...(wrong ? { color: "var(--color-error)" } : {}) }}>{said && (said === "seat" ? refused("seat") : t(said))}</p>
+      <p id={`${id}-said`} role="status" className="bv-caption" style={{ margin: 0, ...(wrong ? { color: "var(--color-error)" } : {}) }}>{said && t(said)}</p>
     </form>
   );
 }

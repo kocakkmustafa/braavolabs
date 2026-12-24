@@ -581,7 +581,7 @@ describe.skipIf(!hasTestDb || !redisUrl)("EK4-04 Team seats, whole path (Postgre
 
     /** One seat, held by the owner; `a` is an admin, `b` a member. The schedule is as somebody with a seat saved it. */
     async function scheduled() {
-      const { seed, owner, a, b } = await team();
+      const { seed, owner, a, b, c } = await team();
       await link(seed);
       await stripeSays(seed, 1, 100);
       await db.user.update({ where: { id: a.id }, data: { role: "ADMIN" } });
@@ -605,7 +605,7 @@ describe.skipIf(!hasTestDb || !redisUrl)("EK4-04 Team seats, whole path (Postgre
         return runWithTenant(seed.tenantId, () => tenantTx(async tx => (await admitToSession(tx, scope, now))?.ownerUserId ?? null));
       };
       const session = () => db.workSession.findFirst({ where: { tenantId: seed.tenantId, schedulePipelineId: seed.pipelineId, closed: false } });
-      return { seed, owner, a, b, allow, nextRun, session, pipeline, bindSchedule };
+      return { seed, owner, a, b, c, allow, nextRun, session, pipeline, bindSchedule };
     }
     const noSeat = { status: 403, body: { code: "SEAT_REQUIRED", error: expect.stringContaining("use your computer") } };
 
@@ -634,6 +634,25 @@ describe.skipIf(!hasTestDb || !redisUrl)("EK4-04 Team seats, whole path (Postgre
       expect((await allow(b)).status).toBe(403); // a seat makes nobody an admin
       expect((await allow(a, null)).status).toBe(200);
       expect((await pipeline()).config).toEqual({});
+    });
+
+    it.each(["owner", "a", "b"] as const)("a step that runs on the computer of %s (owner, admin, member) waits for a seat at the next run", async who => {
+      const { seed, owner, c, nextRun, session, pipeline, bindSchedule, ...others } = await scheduled();
+      const person = { owner, a: others.a, b: others.b }[who];
+      await db.pipeline.update({ where: { id: seed.pipelineId }, data: {
+        steps: [{ name: "write", agentRole: "writer", order: 0, config: { executionHost: "computer" } }] } });
+      const save = async () => bindSchedule({ tenantId: seed.tenantId, userId: person.id }, await pipeline(), "save");
+      vi.stubEnv("TEAM_SEATS", "");
+      await save();
+      expect(await nextRun()).toBe(person.id);
+      vi.stubEnv("TEAM_SEATS", "true");
+      // Until the first change everybody is in line for the one seat: leave only the fourth person in it.
+      expect((await change(owner, 0, ["revoke", owner], ["revoke", others.a], ["revoke", others.b])).body).toMatchObject({ result: "applied" });
+      expect(await nextRun()).toBeNull();
+      expect((await change(owner, 1, ["revoke", c], ["assign", person])).body).toMatchObject({ result: "applied" });
+      await save();
+      expect((await session())?.ownerId).toBe(person.id);
+      expect(await nextRun()).toBe(person.id);
     });
 
     it("a permission from before of somebody without a seat does not count at the next run, and does not come back by itself", async () => {

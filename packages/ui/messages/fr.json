@@ -857,6 +857,7 @@
       "fixInEditor": "Corriger dans l'éditeur de pipeline"
     },
     "computerScope": {
+      "seat": "Non enregistré. Pour autoriser une étape à utiliser votre ordinateur, il vous faut une place dans cette équipe. Demandez-en une à un administrateur de l’espace de travail.",
       "title": "Actions sur votre ordinateur",
       "note": "Indiquez les apps dans lesquelles l’agent d’une étape peut demander un clic, un texte, une touche ou un défilement sur votre propre ordinateur. Cela n’approuve rien : chaque action attend votre accord sur votre téléphone.",
       "reads": "Ce que vous autorisez : cette étape et son agent tels qu’ils sont maintenant",
