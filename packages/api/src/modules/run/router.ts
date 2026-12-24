@@ -1002,7 +1002,8 @@ runRouter.post("/:id/continue", handoffLimiter, async (req, res, next) => {
         // THIS request found it (only while it is still RUNNING and only if our own
         // transition started it) and, ONLY if that happened, give the ledger back by
         // our own claim token. A run that was already RUNNING / moved on is left alone.
-        const reverted = await tenantTx((tx) => revertRunAfterEnqueueFailure(tx, run.id, req.auth!.tenantId, startedFrom)).catch(() => false);
+        const reverted = await tenantTx((tx) => revertRunAfterEnqueueFailure(tx, run.id, req.auth!.tenantId, startedFrom,
+          startedFrom === "FAILED" ? { completedAt: run.completedAt } : undefined)).catch(() => false);
         if (reverted) {
           await reopenClaimedHandoff(claimed.id, claimed.claimedAt as Date).catch((e) =>
             logger.warn({ runId: run.id, handoffId: claimed.id, err: e }, "handoff reopen after enqueue failure failed"));

@@ -47,7 +47,7 @@ const cancelOpenHandoffForRunMock = vi.hoisted(() => vi.fn());
 const tenantRun = () => {
   const snap = store.staleRead ?? store.row;
   store.staleRead = null;
-  return { id: "run-1", status: snap.status, state: snap.state, pipeline: { company: { tenantId: "tenant-1" } } };
+  return { id: "run-1", status: snap.status, state: snap.state, completedAt: (store.row as { completedAt?: Date | null }).completedAt, pipeline: { company: { tenantId: "tenant-1" } } };
 };
 
 vi.mock("../../../lib/db", () => {
@@ -695,6 +695,19 @@ describe("POST /runs/:id/continue", () => {
     expect(res.body).toBeUndefined();
     expect(store.row.status).toBe("PAUSED");
     expect(store.ledger).toEqual({ status: "OPEN", claimedBy: null, claimedAt: null });
+  });
+
+  it("flag ON: a failed run that is taken over loses the end of its last try, and gets it back when it could not be enqueued", async () => {
+    flag(true);
+    setRun("FAILED", "FAILED");
+    const row = store.row as { completedAt?: Date | null };
+    const ended = new Date("2026-12-20T10:00:00Z");
+    row.completedAt = ended;
+    let going: unknown;
+    enqueueRunMock.mockImplementationOnce(async () => { going = row.completedAt; throw new Error("redis down"); });
+    expect((await invoke(cont, { body })).nextErr?.message).toBe("redis down");
+    expect([going, store.row.status, row.completedAt]).toEqual([null, "FAILED", ended]);
+    delete row.completedAt;
   });
 
   it.each([false, true])("flag %s: enqueue fails and a concurrent /stop, completion or failure moved the run on → the run is NOT revived/paused, ledger stays CLAIMED", async (on) => {

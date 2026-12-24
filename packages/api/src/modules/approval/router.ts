@@ -742,7 +742,8 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
             // put the run back where this decision found it (only while it is still
             // RUNNING) and, ONLY then, give the ledger back by our own claim token.
             const reverted = await tenantTx((tx) =>
-              revertRunAfterEnqueueFailure(tx, approval.runId, tenantId, startedFrom),
+              revertRunAfterEnqueueFailure(tx, approval.runId, tenantId, startedFrom,
+                startedFrom === "FAILED" ? { completedAt: approval.run.completedAt } : undefined),
             ).catch(() => false);
             if (reverted && claimed?.claimedAt instanceof Date) {
               await reopenClaimedHandoff(claimed.id, claimed.claimedAt).catch((re) =>
