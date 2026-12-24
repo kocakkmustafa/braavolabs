@@ -97,7 +97,7 @@ it.each([
   m.connection.mockReset();
   m.connection.mockResolvedValueOnce(conn).mockResolvedValue({ ...conn, ...change });
   expect((await decide()).status).toBe(200);
-  expect(row.status).toBe("APPROVED");
+  expect(row.status).toBe("APPROVED"); // the approval itself is spent only in the last check (control-live-run.db.test.ts)
   expect(calls).toEqual([]);
   expect(m.steer.mock.calls[0][0].data.content).toBe("External control TRIGGER was not run: control target changed. This approval sent nothing to the platform.");
   expect(JSON.stringify(m.steer.mock.calls)).not.toContain("synthetic-key");

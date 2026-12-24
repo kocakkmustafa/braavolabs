@@ -28,7 +28,7 @@ import {
   listPublicTemplates,
   rateTemplate,
 } from "./templates.service";
-import { capturePlaybook, captureSchema, playbookCaptureEnabled } from "./playbook";
+import { capturePlaybook, captureSchema, listPlaybooks, listPlaybooksSchema, playbookCaptureEnabled } from "./playbook";
 import { signedRunProvenance } from "./playbook-provenance";
 
 export const templatesRouter = Router();
@@ -90,6 +90,14 @@ tenantRouter.post("/playbooks/from-run", authMiddleware, async (req, res, next) 
     const { tenantId, userId, role } = req.auth!;
     const playbook = await capturePlaybook({ tenantId, userId, role }, body);
     res.status(201).set("Cache-Control", "no-store").json(playbook);
+  } catch (err) { next(err); }
+});
+
+// EK1-08: the caller's playbooks. With the flag off the path stays what it was, a template lookup by slug.
+tenantRouter.get("/playbooks", (_req, _res, next) => next(playbookCaptureEnabled() ? undefined : "route"), authMiddleware, async (req, res, next) => {
+  try {
+    const { tenantId, userId } = req.auth!;
+    res.set("Cache-Control", "no-store").json(await listPlaybooks({ tenantId, userId }, listPlaybooksSchema.parse(req.query)));
   } catch (err) { next(err); }
 });
 
