@@ -41,12 +41,15 @@ vi.mock("../transition", async (orig) => ({
   ...(await orig<typeof import("../transition")>()),
   tryWriteReceipt: (...a: unknown[]) => receiptMock(...a),
 }));
+const { anchorSweep } = vi.hoisted(() => ({ anchorSweep: vi.fn(async () => 0) }));
+vi.mock("../anchor-sweep", () => ({ sweepLapsedAnchors: anchorSweep }));
 vi.mock("../../pipeline/runner", () => ({ enqueueRun: (...a: unknown[]) => enqueueRunMock(...a) }));
 
 import {
   PENDING_GRACE_MS,
   PENDING_MAX_AGE_MS,
   PENDING_SWEEP_BATCH,
+  PENDING_SWEEP_INTERVAL_MS,
   sweepJobId,
   sweepPendingRuns,
   runPendingSweep,
@@ -408,6 +411,8 @@ describe("PENDING süpürücü — ölü PENDING koşu yeniden kuyruğa alınır
       initPendingSweeper();
       initPendingSweeper(); // ikinci çağrı ikinci zamanlayıcı kurmaz
       expect(vi.getTimerCount()).toBe(1);
+      vi.advanceTimersByTime(PENDING_SWEEP_INTERVAL_MS);
+      expect(anchorSweep).toHaveBeenCalledExactlyOnceWith(); // every tenant
       stopPendingSweeper();
       expect(vi.getTimerCount()).toBe(0);
     } finally {

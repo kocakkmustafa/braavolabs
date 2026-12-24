@@ -25,7 +25,7 @@ import { assertPlaybookEdit, playbookReplayBudget } from "../templates/playbook"
 import type { Prisma } from "@prisma/client";
 import { env } from "../../config/env";
 import { digestRouter } from "../digest/digest-router";
-import { publicRun } from "../run/anchor-run";
+import { notAnchorRun, publicRun } from "../run/anchor-run";
 import { computerScopeRouter } from "../run/computer-scope";
 import { assertDigestSchedule } from "../digest/digest-schedule";
 import { logger } from "../../lib/logger";
@@ -762,7 +762,7 @@ pipelineRouter.get("/:id", async (req, res, next) => {
   try {
     const pipeline = await prisma.pipeline.findUnique({
       where: { id: req.params.id, company: memberCompany(req.auth!) },
-      include: { company: true, runs: { orderBy: { createdAt: "desc" }, take: 10 } },
+      include: { company: true, runs: { where: notAnchorRun, orderBy: { createdAt: "desc" }, take: 10 } },
     });
     if (!pipeline || pipeline.company.tenantId !== req.auth!.tenantId) {
       throw new AppError(404, "Pipeline not found");

@@ -96,7 +96,7 @@ export const statement = {
       b.computerId, b.keyId, b.connectionId, b.v, b.assignmentId, b.event, b.issuedAtMs]),
   // MOB-04 c: reading the dispatched effect of one assignment (and so
   // consuming its execution grant) is signed by the enrolled computer key for
-  // the connection that signed the claim. Fresh only; not once-only.
+  // the connection that signed the claim. Fresh and once-only (fetch-once.ts).
   fetch: (a: Actor, b: Identity & { assignmentId: string; issuedAtMs: number }) =>
     JSON.stringify([executorDomain, executorVersion, "ES256", "fetch", a.tenantId, a.userId,
       b.computerId, b.keyId, b.connectionId, b.assignmentId, b.issuedAtMs]),
