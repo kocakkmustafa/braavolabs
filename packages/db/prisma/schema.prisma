@@ -1070,6 +1070,7 @@ model MemoryItem {
 
   @@index([companyId])
   @@index([type, status])
+  @@index([companyId, status, lastUsedAt(sort: Desc), createdAt(sort: Desc)])
   @@map("memory_items")
 }
 
