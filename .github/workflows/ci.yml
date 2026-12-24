@@ -511,7 +511,7 @@ jobs:
         run: |
           set -euo pipefail
           psql "$OWNER_URL" -X -q -1 -v ON_ERROR_STOP=1 -f packages/db/scripts/rls-fail-closed.sql
-          pnpm --filter @ai-company-os/api exec vitest run rls-fail-closed.postgres account-deletion.db account-closure.db iap-reverify.db slack-oauth.db telegram-channel.db conversation-sweep.db scheduled-policy.db scope-stop-whole-path.db memory-search.db external-health.db intake-inventory.db --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/rls-closed-tests.json"
+          pnpm --filter @ai-company-os/api exec vitest run rls-fail-closed.postgres account-deletion.db account-closure.db iap-reverify.db slack-oauth.db telegram-channel.db conversation-sweep.db scheduled-policy.db scope-stop-whole-path.db memory-search.db external-health.db --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/rls-closed-tests.json"
           node scripts/require-test-file-passed.mjs "$RUNNER_TEMP/rls-closed-tests.json" rls-fail-closed.postgres.test.ts:7 account-deletion.db.test.ts:1 iap-reverify.db.test.ts:1 telegram-channel.db.test.ts:1 scope-stop-whole-path.db.test.ts:1 scheduled-policy.db.test.ts:1
       # BRA-543: the F02 push-ownership acceptance file is not a *.db.test.ts, so test:db never picks it up and the `test` job
       # always skips it (F02_DATABASE_URL unset). It needs a prepared disposable database and a non-owner, non-bypass role:
