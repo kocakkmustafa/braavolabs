@@ -50,6 +50,7 @@ export async function enrollmentCards(tenantId: string, inputs: unknown[]): Prom
       : []);
     return {
       kind: "email", source: "action",
+      shows: ["sequenceName", "contactName", "recipientEmail", "consentBasis"],
       title: `${input.sequenceName} → ${input.contactName} <${input.recipientEmail}>`,
       body: [`“${input.consentBasis}”`, ...mails].join("\n\n"),
     };

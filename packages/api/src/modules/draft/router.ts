@@ -339,7 +339,8 @@ draftRouter.post("/:id/approve", async (req, res, next) => {
         }
       } catch (quotaErr) {
         await prisma.draft.updateMany({
-          where: { id: draft.id, status: "APPROVED", company: memberCompany(req.auth!) },
+          // The claim above asked for the membership; losing it meanwhile must not leave the draft claimed.
+          where: { id: draft.id, status: "APPROVED", company: { tenantId: req.auth!.tenantId } },
           data: { status: "PENDING" },
         });
         throw quotaErr;
@@ -368,7 +369,7 @@ draftRouter.post("/:id/approve", async (req, res, next) => {
     }
 
     const updated = await prisma.draft.update({
-      where: { id: draft.id, company: memberCompany(req.auth!) },
+      where: { id: draft.id, company: { tenantId: req.auth!.tenantId } },
       data: {
         status: published ? "PUBLISHED" : "APPROVED",
         ...(published && { publishedAt: new Date() }),

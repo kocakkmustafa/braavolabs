@@ -52,6 +52,9 @@ export function projectApprovalRow<T extends { metadata: unknown }>(row: T): Omi
   return { ...row, metadata: publicApprovalMetadata(row.metadata) };
 }
 
+/** Longer than any honest reason; the phone offers no yes for one that is cut (it ends in "…" behind this length). */
+const MAX_AGENT_TEXT = 2_000;
+
 /**
  * BRA-P2-02c: for SANDBOX_ESCAPE the visible action is derived from metadata (via `details`), NOT
  * from the agent-written `description` — a spoofed description must not mislead the approver. The
@@ -61,6 +64,6 @@ export function withEscapeDisplay<T extends { type?: unknown; description?: unkn
   if (row.type !== "SANDBOX_ESCAPE") return row;
   const shown = row.details?.dataTransfer?.[0] ?? "sandbox escape";
   const said = typeof row.description === "string" ? row.description.replace(/\s+/g, " ").trim() : "";
-  const extra = said.length > 200 ? said.slice(0, 200) + "…" : said;
+  const extra = said.length > MAX_AGENT_TEXT ? said.slice(0, MAX_AGENT_TEXT) + "…" : said;
   return { ...row, description: `Sandbox escape: ${shown}`, additionalText: extra || null };
 }

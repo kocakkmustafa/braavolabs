@@ -208,7 +208,7 @@ describe("draft decisions respect company lifecycle", () => {
     const { error } = await invoke("post", { send: false });
     expect(error).toBeUndefined();
     expect(draftUpdate).toHaveBeenCalledWith({
-      where: { id: "draft-1", company: { tenantId: "tenant-1", members: { some: { tenantId: "tenant-1", userId: "user-1" } } } }, data: { status: "APPROVED" },
+      where: { id: "draft-1", company: { tenantId: "tenant-1" } }, data: { status: "APPROVED" },
     });
     expect(draftUpdateMany).toHaveBeenCalledWith({
       where: {
@@ -234,7 +234,7 @@ describe("draft decisions respect company lifecycle", () => {
       outbound: { tenantId: "tenant-1" },
     });
     expect(draftUpdate).toHaveBeenCalledWith({
-      where: { id: "draft-1", company: { tenantId: "tenant-1", members: { some: { tenantId: "tenant-1", userId: "user-1" } } } },
+      where: { id: "draft-1", company: { tenantId: "tenant-1" } },
       data: { status: "PUBLISHED", publishedAt: expect.any(Date) },
     });
   });
@@ -376,7 +376,7 @@ describe("draft decisions respect company lifecycle", () => {
     });
     expect(draftUpdateMany).toHaveBeenCalledTimes(1);
     expect(draftUpdate).toHaveBeenCalledWith({
-      where: { id: "draft-1", company: { tenantId: "tenant-1", members: { some: { tenantId: "tenant-1", userId: "user-1" } } } }, data: { status: "APPROVED" },
+      where: { id: "draft-1", company: { tenantId: "tenant-1" } }, data: { status: "APPROVED" },
     });
   });
 
@@ -397,7 +397,7 @@ describe("draft decisions respect company lifecycle", () => {
     const { error } = await invoke("post", { send: true });
     expect(error).toMatchObject({ statusCode: 429 });
     expect(draftUpdateMany).toHaveBeenNthCalledWith(2, {
-      where: { id: "draft-1", status: "APPROVED", company: { tenantId: "tenant-1", members: { some: { tenantId: "tenant-1", userId: "user-1" } } } }, data: { status: "PENDING" },
+      where: { id: "draft-1", status: "APPROVED", company: { tenantId: "tenant-1" } }, data: { status: "PENDING" },
     });
     expect(sendEmail).not.toHaveBeenCalled();
     expect(activityLogCreate).not.toHaveBeenCalled();
@@ -437,7 +437,7 @@ describe("draft decisions respect company lifecycle", () => {
     expect(draftUpdate).not.toHaveBeenCalled();
     expect(activityLogCreate).not.toHaveBeenCalled();
     expect(draftUpdateMany).toHaveBeenNthCalledWith(2, {
-      where: { id: "draft-1", status: "APPROVED", company: { tenantId: "tenant-1", members: { some: { tenantId: "tenant-1", userId: "user-1" } } } }, data: { status: "PENDING" },
+      where: { id: "draft-1", status: "APPROVED", company: { tenantId: "tenant-1" } }, data: { status: "PENDING" },
     });
     expect(entitlementFindMany).toHaveBeenCalledWith({ where: { tenantId: "tenant-1" } });
   });
