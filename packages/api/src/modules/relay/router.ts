@@ -219,7 +219,7 @@ relayRouter.get("/sessions", async (req, res, next) => {
 // and the peer directory each read the pairing store.
 //
 // A login without an id (its session row could not be written, or an older one) is told apart by its access token, so
-// that two of them do not share one bound. All logins of a user together have a ceiling as well: a new login or a
+// that two of them do not share one bound (only two made in the same second hold the same token). All logins of a user together have a ceiling as well: a new login or a
 // new token is no fresh start. It is asked second, so that what one login is refused does not count for the others.
 const bySealedUser = (req: any): string => `${req.auth!.tenantId}:${req.auth!.userId}`;
 const bySealedLogin = (req: any): string => `${bySealedUser(req)}:${req.auth!.pushSessionId ?? tokenMark(req)}`;
