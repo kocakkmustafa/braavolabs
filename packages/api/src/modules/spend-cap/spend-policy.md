@@ -149,7 +149,7 @@ is closed in code, B is a second net only.
   first CASCADE / COMPARE leg in that case. `reservedProviderCall` itself now
   refuses any non-tenant source (`platform-off`).
 - **Ambiguous failures** (`lib/hold-settlement.ts`): an hourly sweep (with
-  the cap flag off it runs on until no hold is open, then it stops) settles an open tenant-key hold older than 24 h at its
+  the cap flag off it looks every hour and sweeps only while a hold is open) settles an open tenant-key hold older than 24 h at its
   own maximum, the pre-call worst case the gateway approved, recorded as
   `model.hold.settled-worst-case` plus the usual `model.spend`, and adds the
   same amount to the run and step cost (budgets treat settled holds as inside

@@ -148,13 +148,17 @@ export function runHoldSettlement(opts: { now?: number; graceMs?: number } = {})
   });
 }
 
-/** Whether any tenant still has an open hold that the sweep can close, now or once its grace is over. */
+/**
+ * Whether any tenant still has an open hold on a customer's key. Includes one flagged for review
+ * (`model.hold.identity-mismatch`), which the sweep never closes: it keeps the hourly tick alive, which only costs reads.
+ */
 export function anyOpenHold(): Promise<boolean> {
   return runWithoutTenant("cron:hold-settlement", async () => {
-    for (let cursor: string | undefined; ;) {
+    for (let after: string | undefined; ;) {
+      // Not a Prisma cursor: when that tenant is deleted meanwhile, the next page would be empty and holds missed.
       const page = await prisma.tenant.findMany({
         select: { id: true }, orderBy: { id: "asc" }, take: TENANT_PAGE,
-        ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+        ...(after ? { where: { id: { gt: after } } } : {}),
       });
       for (const { id: tenantId } of page) {
         const open = await runWithTenant(tenantId, () => tenantTx(async tx =>
@@ -164,7 +168,7 @@ export function anyOpenHold(): Promise<boolean> {
         if (open) return true;
       }
       if (page.length < TENANT_PAGE) return false;
-      cursor = page[page.length - 1].id;
+      after = page[page.length - 1].id;
     }
   });
 }
@@ -175,24 +179,19 @@ const capOn = () => process.env.PROVIDER_SPEND_CAP === "true";
 
 /**
  * Hourly. New holds are made only under PROVIDER_SPEND_CAP=true, but holds that are open when the cap is switched off
- * must still be closed. So with the cap off it runs until a complete tick leaves no open hold, then it stops: a server
- * that never had the cap looks once.
+ * must still be closed. So with the cap off it looks every hour and does the full sweep only while a hold is open. It
+ * never ends by itself: a worker that still has the cap on may open holds later.
  */
 export function initHoldSettlement(): void {
   if (timer) return;
   let running = false;
-  const own = setInterval(() => {
+  timer = setInterval(() => {
     if (running) return; // a long tick is not started twice
     running = true;
     void (async () => {
-      const { errors } = await runHoldSettlement();
-      if (capOn() || errors || await anyOpenHold()) return;
-      clearInterval(own);
-      if (timer === own) timer = null;
-      logger.info("Hold settlement stopped: PROVIDER_SPEND_CAP is off and no hold is open");
+      if (capOn() || await anyOpenHold()) await runHoldSettlement();
     })().catch((err) => logger.error({ err }, "hold settlement tick failed")).finally(() => { running = false; });
   }, HOLD_SETTLEMENT_INTERVAL_MS);
-  timer = own;
   timer.unref();
   logger.info({ capOn: capOn() }, "Hold settlement initialized (1 h tick, 24 h grace, worst-case settlement)");
 }

@@ -198,7 +198,7 @@ describe.skipIf(!hasTestDb)("session holds", () => {
     const listed = vi.spyOn(prisma.tenant, "findMany")
       .mockImplementation((() => db.tenant.findMany({ where: { id: { in: ids } }, select: { id: true } })) as never);
     try {
-      expect(await anyOpenHold()).toBe(true); // decides whether the sweep goes on after the cap was switched off
+      expect(await anyOpenHold()).toBe(true); // decides whether the sweep runs while the cap is off
       listed.mockClear();
       expect(await runHoldSettlement({ now: Date.now() + 86_400_000 + 60_000 })).toEqual({ tenants: 2, settled: 2, skipped: 0, errors: 0 });
       expect(listed).toHaveBeenCalledOnce();
