@@ -302,7 +302,8 @@ export default function PipelineDetailPage() {
       // express the engine's same-order ⇒ concurrent semantics.
       // The other settings of a step (its config) go back with it: saving a name must not remove an approval.
       const steps = stepsToSave(stepDraft, (i) => runtimeCopy("m0bbeaac0b690", { value0: i + 1 }), pipeline?.stageGates === true);
-      await api.updatePipeline(token, pipelineId, { steps, ...(stepsRead.current ? { stepsRevision: stepsRead.current } : {}) });
+      const saved = await api.updatePipeline(token, pipelineId, { steps, ...(stepsRead.current ? { stepsRevision: stepsRead.current } : {}) });
+      if (saved?.stepsRevision) stepsRead.current = saved.stepsRevision; // also when the page cannot be read again below
       const fresh = await api.getPipeline(token, pipelineId);
       setPipeline(fresh);
       setEditingSteps(false);
@@ -345,7 +346,7 @@ export default function PipelineDetailPage() {
       setRevisions(next);
     } catch (e) {
       // Restored, but the page could not be read again: that is not a refusal.
-      setRestoreErr(describeFailure(e, t(restored ? "app.pipelineDetail.loadFailed" : restoreFailureKey(e))));
+      setRestoreErr(restored ? describeFailure(e, t("app.pipelineDetail.loadFailed")) : failureText(e, t(restoreFailureKey(e))));
     } finally {
       setRestoringId(null);
     }

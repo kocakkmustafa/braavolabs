@@ -19,12 +19,12 @@ chosen earlier who may not any more. Creating a pipeline, saving its steps and r
   each step that had it, so it cannot be copied, and it does not count when the change makes the pipeline start by itself;
 - `reviewer_is_requester`: a scheduled, webhook or event pipeline that is switched on would answer to the person who saves it.
   Installing a webhook template, declaring its events and allowing a sender are checked in the same way;
-- `reviewer_requester_unconfirmed`: the person who starts it has no confirmed address of their own.
+- `reviewer_requester_unconfirmed` (only a start by hand): the person who starts it has no confirmed address of their own.
 `GET /pipelines/:id` also gives `stepsRevision`. The editor sends it back with the steps; if they were changed since, the answer
-is 409 `pipeline_steps_changed`, so that an older copy does not remove reviewers. A client that does not send it saves as before.
+is 409 `pipeline_steps_changed`, also for two saves at one moment, so that an older copy does not remove reviewers. A client that does not send it saves as before.
 An import cannot name reviewers (`reviewers_invalid`), because its ids mean nobody here. A paired review of such a step is refused (409).
 Starting a run by hand checks all of it before anything is paid for, with the person who starts it as the requester; a
-person who named themselves in such a pipeline therefore cannot start it. A paired review runs no step and is not checked. A run that
+person who named themselves in such a pipeline therefore cannot start it. A run that
 starts by itself is checked at the step only. None of this gives a right: the step checks everybody again, as below.
 
 ## Flow
@@ -81,7 +81,12 @@ Not covered: what a tool does on the other side, and what a model answers.
 A person who started the run is its requester. A scheduled or webhook run has none, so the last person who created or changed
 its pipeline, installed its webhook template, declared its events or allowed a sender before the run was made is the
 requester. That also holds for a scheduled run that works on somebody's computer; the owner of that computer cannot be a
-reviewer either, and this is only found out at the step. A run for which nobody is on record is refused. The requester can
+reviewer either, and this is only found out at the step. Resuming a paused company counts like switching its pipelines on.
+
+Nor can somebody review a run in which they took part: who changed or restored the steps after the run was made, and, for a
+webhook run, who made the company's current webhook secret (the last template install, on any pipeline) or gave out or set
+an intake or signature credential that is not revoked. The run is refused at the step; let somebody else make a new secret, or
+choose other reviewers. Whoever got a secret from somebody else is on no record: give it to no reviewer. A run for which nobody is on record is refused. The requester can
 never be one of the reviewers.
 
 ## Parallel steps
