@@ -857,6 +857,7 @@
       "fixInEditor": "Fix in pipeline editor"
     },
     "computerScope": {
+      "seat": "Not saved. To let a step use your computer you need a seat in this team. Ask a workspace admin for one.",
       "title": "Actions on your computer",
       "note": "Name the apps in which the agent of a step may ask for a click, a text, a key or a scroll on your own computer. This approves nothing: every action waits for your yes on your phone.",
       "reads": "What you allow: this step and its agent as they are now",

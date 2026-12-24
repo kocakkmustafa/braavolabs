@@ -48,7 +48,7 @@ import { requirePermission } from "../../middleware/require-permission";
 import { PROJECT_BUDGET_ACTION, PROJECT_BUDGET_KEY, assertExpectedBudget, expectedBudget, parseBudget } from "../spend-cap/scope-limits";
 import { runCostConsentEnabled } from "../spend-cap/run-cost-quote";
 import { readRunCostQuote, requireRunCostConsent, storeRunCostConsent } from "../spend-cap/run-cost-consent";
-import { assertSeat } from "../team-seats/gate";
+import { assertSeat, assertSeatToAutomate } from "../team-seats/gate";
 
 // Expensive endpoints — per-tenant throttle to prevent Claude API cost abuse.
 const naturalLanguageBuilderLimiter = rateLimit({ windowMs: 60_000, maxRequests: 10, keyPrefix: "rl:pipeline:nl" });
@@ -433,11 +433,6 @@ pipelineRouter.get("/scheduled", async (req, res, next) => {
     res.json(result);
   } catch (err) { next(err); }
 });
-
-/** EK4-04 (TEAM_SEATS): work that starts by itself is set up by somebody with a seat. Switching it off needs none. */
-async function assertSeatToAutomate(auth: { tenantId: string; userId: string }, after: { trigger?: string; enabled?: boolean }): Promise<void> {
-  if (after.enabled !== false && (after.trigger ?? "MANUAL") !== "MANUAL") await assertSeat(auth.tenantId, auth.userId);
-}
 
 // POST /api/v1/pipelines
 pipelineRouter.post("/", async (req, res, next) => {

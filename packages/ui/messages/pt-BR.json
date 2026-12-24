@@ -857,6 +857,7 @@
       "fixInEditor": "Corrigir no editor de pipelines"
     },
     "computerScope": {
+      "seat": "Não foi salvo. Para permitir que uma etapa use seu computador, você precisa de um lugar nesta equipe. Peça um a um administrador do espaço de trabalho.",
       "title": "Ações no seu computador",
       "note": "Informe os apps em que o agente de uma etapa pode pedir um clique, um texto, uma tecla ou uma rolagem no seu próprio computador. Isso não aprova nada: cada ação espera o seu sim no telefone.",
       "reads": "O que você permite: esta etapa e seu agente como estão agora",

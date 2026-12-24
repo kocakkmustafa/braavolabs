@@ -857,6 +857,7 @@
       "fixInEditor": "Perbaiki di editor pipeline"
     },
     "computerScope": {
+      "seat": "Tidak disimpan. Agar sebuah langkah dapat memakai komputer Anda, Anda memerlukan kursi di tim ini. Mintalah kepada admin ruang kerja.",
       "title": "Tindakan di komputer Anda",
       "note": "Sebutkan aplikasi tempat agen suatu langkah boleh meminta klik, teks, tombol, atau gulir di komputer Anda sendiri. Ini tidak menyetujui apa pun: setiap tindakan menunggu persetujuan Anda di ponsel.",
       "reads": "Yang Anda izinkan: langkah ini dan agennya seperti sekarang",

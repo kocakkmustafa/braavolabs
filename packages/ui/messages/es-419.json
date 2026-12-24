@@ -857,6 +857,7 @@
       "fixInEditor": "Corregir en el editor de pipelines"
     },
     "computerScope": {
+      "seat": "No se guardó. Para que un paso use tu computadora necesitas un lugar en este equipo. Pídeselo a un administrador del espacio de trabajo.",
       "title": "Acciones en tu computadora",
       "note": "Indica las apps en las que el agente de un paso puede pedir un clic, un texto, una tecla o un desplazamiento en tu propia computadora. Esto no aprueba nada: cada acción espera tu sí en el teléfono.",
       "reads": "Lo que permites: este paso y su agente tal como están ahora",
