@@ -122,6 +122,9 @@ recorded estimate to zero, a refused media generation is stored with cost zero
 and a refused outbound call gives its hourly slot back. Every other failure
 keeps the estimate (`modules/spend-cap/spend-policy.md`). A run cancelled at the
 same moment keeps it too.
+With `RUN_TASK_EFFECTS` on, a tool call refused before sending also gives its
+"already requested" mark back. When an earlier request of the same call had left,
+neither the mark nor the estimate is given back.
 
 ## Outside the rule source (recorded)
 

@@ -31,8 +31,13 @@ export async function claimEffect(scope: Scope, tool: string, input: unknown) {
   if (typeof where === "string") return where;
   // Separate commit. A lost response or failed acknowledgement leaves the
   // original claim in place and cannot authorize another external action.
-  return () => toolScope(tenantId, () => tenantTx(tx =>
-    tx.taskEffect.updateMany({ where, data: { completed: true } })));
+  return {
+    acknowledge: () => toolScope(tenantId, () => tenantTx(tx =>
+      tx.taskEffect.updateMany({ where, data: { completed: true } }))),
+    /** Only for a call that certainly sent nothing (SW-5): the same action may be asked for again. */
+    release: () => toolScope(tenantId, () => tenantTx(tx =>
+      tx.taskEffect.deleteMany({ where: { ...where, completed: false } }))),
+  };
 }
 
 // A new approval or delegated step is not a fresh external intention.

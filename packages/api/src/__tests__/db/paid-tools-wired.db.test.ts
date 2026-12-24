@@ -9,7 +9,7 @@
  *   B7   the reservation's lock limit does not leak onto the connection
  * Price figures and the minute map are the code's named constants, NOT verified list prices.
  */
-import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi, onTestFinished } from "vitest";
 import { PrismaClient } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 import { approvalPauseText } from "../../modules/agent/approval-pause";
@@ -275,6 +275,16 @@ d("BRA-227 PR-4b: the four paid tools, end to end", () => {
       // Any other failure keeps it.
       const sent = await run3({ kind: "http", code: 400 })();
       expect((await total(sent.r.runId)).micros).toBeGreaterThan(0);
+    });
+    it("SW-5: with RUN_TASK_EFFECTS the refused call gives its mark back; a call that was sent keeps it", async () => {
+      vi.stubEnv("RUN_TASK_EFFECTS", "true");
+      onTestFinished(() => { vi.unstubAllEnvs(); });
+      const marks = (runId: string) => db.taskEffect.count({ where: { tenantId: seed.tenantId, runId } });
+      const refused = await run3({ kind: "denied" })();
+      expect(fetchCalls).toHaveLength(1);
+      expect(await marks(refused.r.runId)).toBe(0);
+      const sent = await run3({ kind: "http", code: 400 })();
+      expect(await marks(sent.r.runId)).toBe(1);
     });
     for (const kind of ["timeout", "network"] as const) {
       it(`${kind}: spend result unknown, the approval says "result unknown" (NOT ran-and-failed, NOT not-run-cleanly), estimate stays, the SAME approval never runs again`, async () => {

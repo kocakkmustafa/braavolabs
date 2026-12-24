@@ -30,7 +30,7 @@ import {
 } from "./registry";
 import { notifyTenantUsers } from "../../services/push";
 import { publishRunEvent } from "../../lib/runEvents";
-import { runWithToolCallContext } from "../../lib/tool-call-context";
+import { runWithToolCallContext, type ToolCallContext } from "../../lib/tool-call-context";
 import { NOT_APPROVAL_PENDING_CALL } from "./approval-pause";
 import { checkPaidRuntimeGates } from "./paid-runtime-gates";
 import { disabledFeatureForTool, isDeployMergeCall, outboundFeatureDisabledError, type ToolCallGateOpts } from "../../lib/outbound-gates";
@@ -1494,6 +1494,9 @@ export async function executeTool(
   // Set once the handler has RETURNED: from then on the action has run, whatever later fails (settle / record write).
   let ran: { output: unknown; paidBase: "completed" | "failed" | "unknown"; paidError?: string } | null = null;
   let uncertain = false;
+  let release: (() => Promise<unknown>) | undefined;
+  const callContext: ToolCallContext = { runId: context.runId, runStepId: context.runStepId, tenantId: context.tenantId, companyId: context.companyId,
+    ...(paidReservation ? { reservedMicros: paidReservation.estimateMicros } : {}) };
   try {
     let acknowledge: (() => Promise<unknown>) | undefined;
     // Internal delegation owns its own resume protocol. A dynamic override
@@ -1506,6 +1509,7 @@ export async function executeTool(
     if (paidEffect && paidReservation) {
       const where = paidEffect;
       acknowledge = () => prisma.taskEffect.updateMany({ where, data: { completed: true } });
+      release = () => prisma.taskEffect.deleteMany({ where: { ...where, completed: false } });
       uncertain = true;
     } else if (protectEffects && runId && !repeatable) {
       if (!runStepId) throw new Error("Missing task step");
@@ -1515,11 +1519,10 @@ export async function executeTool(
       if (claim === "completed") throw new Error("Action already completed. Do not repeat.");
       uncertain = true;
       if (claim === "unknown") throw new Error("Action outcome unknown. Verify externally before retrying.");
-      acknowledge = claim;
+      ({ acknowledge, release } = claim);
     }
     const output = await runWithToolCallContext(
-      { runId: context.runId, runStepId: context.runStepId, tenantId: context.tenantId, companyId: context.companyId,
-        ...(paidReservation ? { reservedMicros: paidReservation.estimateMicros } : {}) },
+      callContext,
       async () => {
         if (!runPin) return tool.handler(scopedInput);
         const { executeMcpTool, parseConnectorToolName } = await import("../marketplace/dynamic-tools");
@@ -1584,8 +1587,10 @@ export async function executeTool(
       return { output: ran.output, status: "COMPLETED", durationMs };
     }
     // a timeout leaves the provider side undecided ("unknown"); any other throw is "failed". The estimate stays recorded either way,
-    // unless the egress rules refused the request before it was sent (ONY-09).
-    const notSent = isDeniedBeforeSend(err);
+    // unless the egress rules refused the request before it was sent (ONY-09) and no earlier request of this call had left.
+    const notSent = isDeniedBeforeSend(err) && !callContext.requestLeft;
+    // SW-5: nothing was asked for, so the "already requested" mark goes too. If that fails it stays: the safe side.
+    if (notSent) await release?.().catch(() => logger.warn({ runId }, "Task mark of an unsent call could not be given back"));
     if (paidReservation) {
       const timedOut = err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
       await settlePaidSpend(context, paidReservation, timedOut ? "unknown" : "failed", undefined, notSent);

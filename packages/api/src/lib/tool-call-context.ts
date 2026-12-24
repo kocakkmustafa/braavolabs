@@ -16,12 +16,23 @@ export interface ToolCallContext {
   companyId: string;
   /** What the executor reserved for this very call (paid tools only, ENT-06 e). */
   reservedMicros?: number;
+  /** Set by the egress guard when a request of this call goes out (noteRequestLeft). */
+  requestLeft?: boolean;
 }
 
 const storage = new AsyncLocalStorage<ToolCallContext>();
 
 export function runWithToolCallContext<T>(ctx: ToolCallContext, fn: () => T): T {
   return storage.run(ctx, fn);
+}
+
+/**
+ * SW-5: called where the egress rules let a request through, before it is sent. A handler with several requests can
+ * have the second one refused before sending: then something did leave, and the call must not count as "never sent".
+ */
+export function noteRequestLeft(): void {
+  const ctx = storage.getStore();
+  if (ctx) ctx.requestLeft = true;
 }
 
 export function getToolCallContext(): ToolCallContext | undefined {
