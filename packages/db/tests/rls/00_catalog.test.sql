@@ -4,7 +4,7 @@
 \set ON_ERROR_STOP on
 BEGIN;
 \ir _helpers.sql
-SELECT plan(39);
+SELECT plan(41);
 
 SELECT has_function('public', 'current_tenant_id', ARRAY[]::text[], 'current_tenant_id() exists');
 
@@ -436,5 +436,15 @@ SELECT is(
   E'CREATE UNIQUE INDEX work_sessions_live_schedule ON public.work_sessions USING btree (schedule_pipeline_id) WHERE ((schedule_pipeline_id IS NOT NULL) AND (NOT closed)) true\n'
   || 'CREATE INDEX work_sessions_schedule_pipeline_id_idx ON public.work_sessions USING btree (schedule_pipeline_id) WHERE (schedule_pipeline_id IS NOT NULL) true',
   'schema batch 5: one open session per schedule and an index for the cascade, both valid');
+-- Schema batch 6.
+SELECT is(
+  (SELECT convalidated::text || ':' || pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'execution_assignments_ended_reason_check'),
+  'true:CHECK (((ended_reason IS NULL) OR (ended AND (ended_reason = ANY (ARRAY[''computer''::text, ''settled''::text, ''revoked''::text, ''lease''::text, ''run''::text, ''step''::text])))))',
+  'schema batch 6: why an assignment ended, validated');
+SELECT is(
+  (SELECT x.indexdef || ' ' || (i.indisvalid AND i.indisready)::text FROM pg_indexes x JOIN pg_index i ON i.indexrelid = ('public.' || x.indexname)::regclass
+    WHERE x.indexname = 'execution_effects_tenant_unsettled'),
+  'CREATE INDEX execution_effects_tenant_unsettled ON public.execution_effects USING btree (tenant_id, dispatched_at) WHERE (settled_at IS NULL) true',
+  'schema batch 6: the index of the unsettled effects is present and valid');
 SELECT * FROM finish();
 ROLLBACK;
