@@ -5,7 +5,7 @@ import { closeLapsedProposals } from "../run/proposal-end";
 import { DelayedError, type Job } from "bullmq";
 import type { Prisma } from "@prisma/client";
 import * as cron from "node-cron";
-import { measureRunCpu } from "../../lib/hosted-usage";
+import { measureRunCpu, startCpuMeter } from "../../lib/hosted-usage";
 import { prisma, tenantTx } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import { redis } from "../../lib/redis";
@@ -1054,6 +1054,7 @@ export function initPipelineRunner(policy?: ScheduledFailurePolicy): void {
  * drain timed out. Returns the shutdown function for callers/tests.
  */
 export function runStandaloneWorker(afterDrain?: () => Promise<void>, policy?: ScheduledFailurePolicy): () => Promise<void> {
+  startCpuMeter(); // EK4-06: this process does nothing but runs
   createWorker<RunJobData>("pipeline-runs", processRunTracked(policy), {
     concurrency: resolveRunWorkerConcurrency(),
   });

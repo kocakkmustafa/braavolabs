@@ -1,4 +1,4 @@
-// EK4-06: GET /api/v1/quotas, the measured use of this month beside the quotas that exist. Report only: no limit, no
+// EK4-06: GET /api/v1/quotas, the measured use of this month beside the platform cap and the tenant and company budgets. No limit, no
 // admission, no bill. 404 unless HOSTED_USAGE_METER=true. Tenant-wide figures, so the bar is the one for budgets (ADMIN+).
 import { Router } from "express";
 import { authMiddleware } from "../../middleware/auth";
@@ -17,7 +17,8 @@ quotaRouter.use(authMiddleware);
 quotaRouter.get("/", requirePermission("billing:budget"), rateLimit({ windowMs: 60_000, maxRequests: 30, keyPrefix: "rl:quotas" }), async (req, res, next) => {
   try {
     const tenantId = req.auth!.tenantId;
-    const report = await tenantTx(tx => quotaReport(tx, tenantId));
+    // One snapshot: a hold that settles between two reads is not counted twice.
+    const report = await tenantTx(tx => quotaReport(tx, tenantId), { isolationLevel: "RepeatableRead" });
     res.setHeader("Cache-Control", "private, no-store");
     res.json(report);
   } catch (err) {

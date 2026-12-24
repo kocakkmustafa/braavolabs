@@ -37,7 +37,7 @@ describe("EK4-06 measured resources vs the quotas of the spending policy", () =>
 
   it("platform keys: 0 means OFF, so any measured spend, hold or unpriced call is a breach with no approval", () => {
     const clean = compareMeasuredToQuotas({ spend: [P] });
-    expect(clean.valid && clean.routes[0]).toMatchObject({ route: "platform", quotaMicros: "0", status: "off" });
+    expect(clean.valid && clean.routes?.[0]).toMatchObject({ route: "platform", quotaMicros: "0", status: "off" });
     expect(clean.stops).toEqual([]);
     for (const over of [{ settledMicros: 1n }, { openMicros: 1n }, { unknownCostCalls: 1 }, { unknownOpenCalls: 1 }]) {
       const out = compareMeasuredToQuotas({ spend: [route("platform", over)] });

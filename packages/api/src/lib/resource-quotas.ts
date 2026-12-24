@@ -12,7 +12,7 @@
 // There are no task-count or agent-count quotas. Pure function: no I/O, no enforcement,
 // no persistence. The caller supplies the measurements (quota-report.ts).
 import { z } from "zod";
-import { budgetScopes, type ScopeBudget } from "../modules/spend-cap/budget-contract";
+import { budgetScopes } from "../modules/spend-cap/budget-contract";
 import { PLATFORM_SPEND_POLICY, type SpendRoute } from "../modules/spend-cap/route-policy";
 
 const count = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
@@ -32,13 +32,17 @@ const RouteSpendSchema = z.strictObject({
   unknownOpenCalls: count,
 });
 
-const ScopeBudgetSchema = z.strictObject({
-  scope: z.enum(budgetScopes),
+/** The scopes of a budget decision, and the monthly budget of the whole tenant. */
+const comparedScopes = ["tenant", ...budgetScopes] as const;
+
+const MeasuredBudgetSchema = z.strictObject({
+  scope: z.enum(comparedScopes),
   id: z.string().min(1).max(200).optional(),
   limit: micros.nullable(),
   spent: micros,
   open: micros,
 });
+export type MeasuredBudget = z.infer<typeof MeasuredBudgetSchema>;
 
 const MeasurementSchema = z
   .strictObject({
@@ -50,7 +54,7 @@ const MeasurementSchema = z
       // The platform row is mandatory: an unmeasured platform route is never read as "off".
       .refine((rows) => rows.some((r) => r.route === "platform"), "platform route not measured")
       .nullable(), // null: spend was not measured at all
-    customerBudgets: z.array(ScopeBudgetSchema).max(10_000).optional(),
+    customerBudgets: z.array(MeasuredBudgetSchema).max(10_000).optional(),
   })
   .refine(
     // A set customer budget without a measured customer-key route would read unknown costs as zero.
@@ -88,7 +92,7 @@ export type RouteComparison = Readonly<
   | { route: "local" | "subscription"; quotaMicros: null; measuredMicros: string; unknownCalls: number; status: "exempt" }
 >;
 export type BudgetComparison = Readonly<{
-  scope: ScopeBudget["scope"];
+  scope: MeasuredBudget["scope"];
   id?: string;
   limitMicros: string | null;
   measuredMicros: string;
@@ -96,7 +100,7 @@ export type BudgetComparison = Readonly<{
   approval: "raise-or-terminate" | null;
 }>;
 export type Stop = Readonly<
-  { reason: "platform-off"; approval: "none" } | { reason: `${ScopeBudget["scope"]}-budget`; approval: "raise-or-terminate" }
+  { reason: "platform-off"; approval: "none" } | { reason: `${MeasuredBudget["scope"]}-budget`; approval: "raise-or-terminate" }
 >;
 export type QuotaComparison = Readonly<
   | {
@@ -145,7 +149,7 @@ function routeRow(row: RouteSpend): RouteComparison {
   }
 }
 
-function budgetRow(b: z.infer<typeof ScopeBudgetSchema>, tenantUnknownCalls: number): BudgetComparison {
+function budgetRow(b: MeasuredBudget,tenantUnknownCalls: number): BudgetComparison {
   const measured = b.spent + b.open;
   const base = {
     scope: b.scope,
@@ -197,7 +201,7 @@ export function compareMeasuredToQuotas(raw: unknown): QuotaComparison {
   if (routes?.some((r) => r.route === "platform" && r.status === "breach")) {
     stops.push({ reason: "platform-off", approval: "none" });
   }
-  for (const scope of budgetScopes) {
+  for (const scope of comparedScopes) {
     if (budgets.some((b) => b.scope === scope && b.status === "reached")) {
       stops.push({ reason: `${scope}-budget`, approval: "raise-or-terminate" });
     }

@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const box = vi.hoisted(() => ({ rows: [] as unknown[][], fail: false, users: [] as { id: string; tenantId: string }[], tenants: [] as { id: string }[], scope: "" }));
@@ -12,13 +14,19 @@ vi.mock("../db", () => ({
   } }),
 }));
 import { prisma } from "../db";
-import { countNotificationAttempts, measureRunCpu } from "../hosted-usage";
+import { countNotificationAttempts, measureRunCpu, startCpuMeter } from "../hosted-usage";
 
 const burn = (ms: number) => { const from = process.cpuUsage(); while (process.cpuUsage(from).user < ms * 1000) Math.sqrt(Math.random()); };
 beforeEach(() => { box.rows = []; box.fail = false; box.users = []; box.tenants = []; vi.stubEnv("HOSTED_USAGE_METER", "true"); });
 afterEach(() => vi.unstubAllEnvs());
 
 describe("EK4-06 hosted usage", () => {
+  it("a process that also answers requests books no CPU time", async () => {
+    expect(await measureRunCpu("t1", async () => { burn(5); return 1; })).toBe(1);
+    expect(box.rows).toEqual([]);
+    startCpuMeter(); // from here on this file is the dedicated worker
+  });
+
   it.each(["", "false", "1", "TRUE"])("the switch at %j reads and writes nothing", async value => {
     vi.stubEnv("HOSTED_USAGE_METER", value);
     vi.mocked(prisma.user.findMany).mockClear();
@@ -89,5 +97,39 @@ describe("EK4-06 hosted usage", () => {
     const { sampleStoredBytes } = await import("../hosted-usage");
     await sampleStoredBytes(new Date("2026-12-24T23:30:00Z"));
     expect(new Set(box.rows.map(r => r[0])).size).toBe(1001);
+  });
+
+  it("gives up after five failures in a row and goes on at the next sweep", async () => {
+    box.tenants = Array.from({ length: 20 }, (_, i) => ({ id: `t${String(i).padStart(2, "0")}` }));
+    box.fail = true;
+    vi.resetModules();
+    const { logger } = await import("../logger");
+    vi.mocked(logger.warn).mockClear();
+    const { sampleStoredBytes } = await import("../hosted-usage");
+    await sampleStoredBytes();
+    expect(logger.warn).toHaveBeenCalledTimes(5);
+    box.fail = false;
+    await sampleStoredBytes();
+    expect(box.rows).toHaveLength(20);
+  });
+});
+
+describe("EK4-06 wiring (source-level)", () => {
+  const read = (file: string) => readFileSync(join(__dirname, "..", "..", file), "utf8");
+  const times = (text: string, part: RegExp) => (text.match(part) ?? []).length;
+
+  it("counts right before every request to the push service", () => {
+    const push = read("services/push.ts");
+    expect(times(push, /await fetch\(EXPO_ENDPOINT/g)).toBe(4);
+    expect(times(push, /attempt\(\);\n\s+const response = await fetch\(EXPO_ENDPOINT/g)).toBe(4);
+    expect(read("lib/paired-sender.ts")).toMatch(/countNotificationAttempts\(\[device\.userId\]\);.*\n\s+const response = await fetch\(/);
+  });
+
+  it("measures the jobs of the run worker, in the dedicated process only, and samples after the hourly sweep", () => {
+    const runner = read("modules/pipeline/runner.ts");
+    expect(runner).toContain("await measureRunCpu(job.data.tenantId, ");
+    expect(times(runner, /startCpuMeter\(\)/g)).toBe(1);
+    expect(runner).toMatch(/export function runStandaloneWorker\(.*\n\s+startCpuMeter\(\);/);
+    expect(read("modules/approval/expiry-cron.ts")).toMatch(/await runApprovalExpiryImpl\(\);\n\s+\} finally \{[^}]*await sampleStoredBytes\(\)/);
   });
 });

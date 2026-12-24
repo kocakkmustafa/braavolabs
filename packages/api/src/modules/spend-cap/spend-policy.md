@@ -442,22 +442,30 @@ budgets.
 A client session on the customer's own key can reserve one call before it sends
 it, so devices side by side cannot pass a budget together: `session-holds.md`.
 
-## Measured use beside the quotas (EK4-06, `GET /api/v1/quotas`)
+## Measured use beside the quotas (EK4-06, GET /api/v1/quotas)
 
-`HOSTED_USAGE_METER=true` on api and worker (default off, then 404 and nothing is
-written). A report only: no limit, no admission, no bill. ADMIN and OWNER.
+HOSTED_USAGE_METER=true on api and worker (default off: 404, nothing written). A
+report only: no limit, no admission, no bill. ADMIN and OWNER.
 
-- `hosted_usage` holds one number per tenant, measure and UTC day: CPU time of the
-  worker while runs are worked on (shared evenly between the runs active at that
-  moment, because Node cannot tell them apart; API requests are not counted),
-  notifications handed to the push service (delivered or not), and once a day the
-  size of the generated media in the database. No quota exists for them.
+- hosted_usage holds one number per tenant, measure and UTC day. No quota exists.
+  - CPU time of the dedicated worker process, shared evenly between the runs active
+    at that moment (Node cannot tell them apart). When the API process works on the
+    queue itself (SEPARATE_WORKER off, the default) it is not measured.
+  - Notifications handed to the push service, delivered or not, paired ones too.
+  - Once a day the size of the generated media in the database.
 - The answer covers this UTC month. CPU and notifications are sums, stored bytes
-  are the latest sample (`storedOn`). `measured: null` with `not-measured` means
-  no measurement, never zero.
-- Spend comes from the spend store per payer (open holds at their worst case) and
-  is compared with the zero cap of the platform route and with each company's own
-  monthly budget. `routes: null` means spend was not measured, because
-  `PROVIDER_SPEND_CAP` is off. Subscription and local calls cost nothing here and
-  are not listed.
-- A failed write is logged and never fails a run or a notification.
+  are the latest sample (storedOn). null with not-measured means no measurement,
+  never zero. A failed write is logged and never fails a run or a notification.
+- Routes hold what the spend store and the reports of the customer's own tools
+  know: settled holds of this month and open holds of any month at their worst
+  case. Reports stand under tenant-key, also for a member's key. Run costs from
+  before the spend store and paid tools are not in the routes. Subscription and
+  local calls are not listed. routes null: PROVIDER_SPEND_CAP is off, so spend
+  was not measured.
+- The monthly budgets of the tenant and of its companies are counted as the
+  enforcement counts them (run costs or holds, whichever is larger, with reports
+  and session holds). Project and agent budgets are not compared.
+  unreadableBudgets lists budgets under which every call is refused;
+  companiesNotCompared counts the companies beyond the first 100.
+- A call without a price turns within into within-lower-bound. valid false means
+  the measurement itself could not be read; nothing may be concluded from it.

@@ -168,7 +168,7 @@ async function deliver(
   try {
     await withCurrentPushDelivery(devices, (live, tx) => send(live, tx, () => { attempted = live.map(d => d.userId); }));
   } finally {
-    await countNotificationAttempts(attempted); // after the delivery locks are released, also when the request failed
+    void countNotificationAttempts(attempted); // also when the request failed; never awaited, it handles its own errors
   }
 }
 

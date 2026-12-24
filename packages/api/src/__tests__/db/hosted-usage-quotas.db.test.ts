@@ -75,10 +75,11 @@ describe.skipIf(!hasTestDb)("EK4-06 measured use beside the quotas", () => {
   });
 
   it("what the writers measured is read back, for its own tenant only", async () => {
-    const { countNotificationAttempts, measureRunCpu, sampleStoredBytes } = await import("../../lib/hosted-usage");
+    const { countNotificationAttempts, measureRunCpu, sampleStoredBytes, startCpuMeter } = await import("../../lib/hosted-usage");
+    startCpuMeter(); // as the dedicated worker process does
     const { runWithoutTenant } = await import("../../lib/tenant-context");
     await media(a, 700); await media(a, 300);
-    const today = new Date().toISOString().slice(0, 10);
+    const from = new Date().toISOString().slice(0, 10);
     // As in production: the worker and the sweep are system scoped.
     await runWithoutTenant("test", async () => {
       await Promise.all([1, 2].map(() => measureRunCpu(a.tenantId, async () => burn(5))));
@@ -89,7 +90,7 @@ describe.skipIf(!hasTestDb)("EK4-06 measured use beside the quotas", () => {
     const { body } = await get(a);
     expect(hosted(body)).toMatchObject({ storedBytes: 1000, notificationAttempts: 3 });
     expect(hosted(body).cpuMicros).toBeGreaterThanOrEqual(10_000);
-    expect(body.storedOn).toBe(today);
+    expect([from, new Date().toISOString().slice(0, 10)]).toContain(body.storedOn); // the test may run over midnight
     // The other tenant was sampled (nothing stored = a measured zero) and sees nothing of the rest.
     expect(hosted((await get(b)).body)).toEqual({ cpuMicros: null, storedBytes: 0, notificationAttempts: null });
 
@@ -136,5 +137,26 @@ describe.skipIf(!hasTestDb)("EK4-06 measured use beside the quotas", () => {
     expect(breach.stops.length).toBeGreaterThan(0);
     // The other tenant sees none of it.
     expect((await get(b)).body.comparison.routes.every((r: any) => r.measuredMicros === "0")).toBe(true);
+  });
+
+  it("budgets count as the enforcement does: tenant and company, run costs above the holds, unpriced calls, unreadable budgets", async () => {
+    vi.stubEnv("PROVIDER_SPEND_CAP", "true");
+    await db.tenant.update({ where: { id: b.tenantId }, data: { monthlyBudgetUsd: 5 } });
+    await db.company.update({ where: { id: b.companyId }, data: { config: { monthlyBudgetUsd: 1 } } });
+    await db.run.create({ data: { pipelineId: b.pipelineId, status: "COMPLETED", costUsd: 2 } }); // a run from before the spend store: no hold
+    const broken = await db.company.create({ data: { tenantId: b.tenantId, name: "Unreadable", slug: `u-${b.tenantId.slice(0, 8)}`, status: "ACTIVE", config: { monthlyBudgetUsd: "much" } } });
+    await db.company.create({ data: { tenantId: b.tenantId, name: "Archived", slug: `r-${b.tenantId.slice(0, 8)}`, status: "ARCHIVED", config: { monthlyBudgetUsd: 1 } } });
+    const first = (await get(b)).body;
+    expect(first).toMatchObject({ companiesNotCompared: 0, unreadableBudgets: [{ scope: "company", id: broken.id }] });
+    expect(first.comparison.budgets).toEqual([
+      expect.objectContaining({ scope: "tenant", id: b.tenantId, limitMicros: "5000000", measuredMicros: "2000000", status: "within" }),
+      expect.objectContaining({ scope: "company", id: b.companyId, limitMicros: "1000000", measuredMicros: "2000000", status: "reached" }),
+    ]);
+    expect(first.comparison.stops).toEqual([{ reason: "company-budget", approval: "raise-or-terminate" }]);
+    // A call without a price makes what is left a lower bound, never zero.
+    await db.activityLog.create({ data: { tenantId: b.tenantId, action: "model.cost.unknown", actor: "system", resource: "run" } });
+    const second = (await get(b)).body.comparison;
+    expect(second.routes.find((r: any) => r.route === "tenant-key").unknownCalls).toBe(1);
+    expect(second.budgets[0].status).toBe("within-lower-bound");
   });
 });

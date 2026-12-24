@@ -63,9 +63,12 @@ export async function runApprovalExpiry(): Promise<void> {
     }
     // BIL-02: actions on a computer whose process went away while it waited.
     await sweepLapsedProposals().catch((err) => logger.error({ err }, "Closing lapsed computer actions failed"));
-    // EK4-06 (HOSTED_USAGE_METER, default OFF): the daily sample of stored bytes.
-    await sampleStoredBytes().catch((err) => logger.error({ err }, "Sampling stored bytes failed"));
-    return runApprovalExpiryImpl();
+    try {
+      await runApprovalExpiryImpl();
+    } finally {
+      // EK4-06 (HOSTED_USAGE_METER, default OFF): the daily sample of stored bytes, after the work that matters.
+      await sampleStoredBytes().catch((err) => logger.error({ err }, "Sampling stored bytes failed"));
+    }
   });
 }
 
