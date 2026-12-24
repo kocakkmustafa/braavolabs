@@ -78,8 +78,8 @@ Not covered: what a tool does on the other side, and what a model answers.
 
 ## Who answers for a run
 
-A person who started the run is its requester. A scheduled or webhook run has none, so the last person who created or changed
-its pipeline, installed its webhook template, declared its events or allowed a sender before the run was made is the
+A person who started the run is its requester. A scheduled or webhook run has none, so the last person who created or saved
+its pipeline (also a save that changes only its name), installed its webhook template, declared its events or allowed a sender before the run was made is the
 requester. That also holds for a scheduled run that works on somebody's computer; the owner of that computer cannot be a
 reviewer either, and this is only found out at the step. Resuming a paused company counts like switching its pipelines on; a
 reviewer named in one that starts by itself cannot do it.

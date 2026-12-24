@@ -177,8 +177,12 @@ describe.skipIf(!hasTestDb)("EKP-08 choosing the reviewers of a step (real Postg
     await db.$transaction(async tx => {
       await tx.$queryRaw`SELECT id FROM pipelines WHERE id = ${seed.pipelineId} FOR UPDATE`;
       both = [0, 1].map(i => save({ steps: [...steps(second.userId), { name: `more ${i}`, agentRole: "w", order: 2 }] }));
-      await expect.poll(async () => Number((await tx.$queryRaw<Array<{ n: bigint }>>`SELECT count(*) AS n FROM pg_locks WHERE NOT granted`)[0]!.n),
-        { timeout: 15_000 }).toBeGreaterThanOrEqual(2);
+      // Everybody who waits for this transaction, directly or behind the other save; other test files share the server.
+      await expect.poll(async () => (await tx.$queryRaw<{ waiting: number }[]>`
+        WITH RECURSIVE w(pid) AS (
+          SELECT pg_backend_pid()
+          UNION SELECT l.pid FROM pg_locks l JOIN w ON w.pid = ANY(pg_blocking_pids(l.pid)) WHERE NOT l.granted
+        ) SELECT count(*)::int - 1 AS waiting FROM w`)[0]!.waiting, { timeout: 15_000 }).toBe(2);
     }, { timeout: 20_000 });
     const answers = (await Promise.all(both)).sort((a, b) => a.status - b.status);
     expect(answers).toMatchObject([{ status: 200 }, { status: 409, body: { code: "pipeline_steps_changed" } }]);
