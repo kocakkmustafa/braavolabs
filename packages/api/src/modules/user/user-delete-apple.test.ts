@@ -47,6 +47,8 @@ vi.mock("./apple-revocation", async (importOriginal) => ({
 }));
 
 const ledgerMock = vi.hoisted(() => vi.fn());
+const detached = vi.hoisted(() => ({ tenant: vi.fn(), user: vi.fn() }));
+vi.mock("./detached-data", () => ({ eraseDetachedTenantData: detached.tenant, eraseDetachedUserData: detached.user }));
 vi.mock("./erasure-tombstones", () => ({
   recordErasureTombstones: (...args: unknown[]) => tombstoneMock(...args),
   appendErasureLedger: (...args: unknown[]) => ledgerMock(...args),
