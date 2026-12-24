@@ -94,7 +94,8 @@ describe("index.ts mount order", () => {
     // 67 → 68: KOD-13 deploy health and repair rounds `/companies` (deployHealthRouter, 404 while DEPLOY_HEALTH_CORRELATION is off).
     // 68 → 69: KOD-07 draft review (404 while ARTIFACT_REVIEW is off).
     // 69 → 70: EK4-06 measured use beside the quotas `/quotas` (404 while HOSTED_USAGE_METER is off).
-    expect(mounts().length).toBe(70);
+    // 70 → 71: ONY-09 approved outbound destinations `/egress-rules` (404 while EGRESS_RULES_APPROVAL and EGRESS_RULES_ENFORCE are off).
+    expect(mounts().length).toBe(71);
   });
 
   it("mounts /bench/compare before the public /bench router (BRA-P1-05-N1)", () => {

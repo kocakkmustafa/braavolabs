@@ -24,6 +24,7 @@
 
 import { prisma, tenantTx } from "../../lib/db";
 import { decrypt } from "../../lib/encryption";
+import { isDeniedBeforeSend } from "../../lib/egress-rules";
 import { isMcpRecovery } from "../../lib/mcp-recovery";
 import { callTool, type McpTool } from "../../lib/mcp";
 import { credentialSecrets, scrubSecrets } from "../../lib/mcp-auth";
@@ -217,6 +218,8 @@ export async function executeMcpTool(
   } catch (err) {
     const msg = err instanceof OAuthRefreshError ? err.message : "OAuth token yenilenemedi";
     logger.info({ slug: connectorSlug }, "Connector OAuth refresh failed");
+    // Refused by the egress rules before anything was sent: the executor releases the reserved amount.
+    if (priced && isDeniedBeforeSend(err)) throw err;
     return refuse(msg);
   }
   if (pin) {
@@ -266,6 +269,8 @@ export async function executeMcpTool(
     // Returning an error object here would record a completed action.
     // A priced call says so itself: its spend record must read "unknown", not "failed".
     if (err instanceof AppError && isMcpRecovery(err.message) && !priced) throw err;
+    // Refused by the egress rules before anything was sent: the executor releases the reserved amount.
+    if (priced && isDeniedBeforeSend(err)) throw err;
     if (err instanceof AppError) {
       const safeMsg = scrubSecrets(err.message, secrets) as string;
       logger.info({ err: safeMsg, slug: connectorSlug }, "Connector tool failed");

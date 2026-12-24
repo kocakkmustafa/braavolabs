@@ -41,6 +41,7 @@ import { request as httpRequest, type IncomingMessage } from "node:http";
 import { request as httpsRequest, type RequestOptions } from "node:https";
 import { isIP, type LookupFunction } from "node:net";
 import { deniedBeforeSend, EGRESS_RULE_DENIED, failedAfterSend, egressRulesEnforced, guardedDestinationAllowed } from "./egress-rules";
+import type { TenantEgressScope } from "./tenant-egress-rules";
 
 export interface SsrfGuardOptions {
   /**
@@ -92,6 +93,13 @@ export interface SafeExternalFetchOptions extends SsrfGuardOptions {
    * has passed validation and immediately before the pinned request opens.
    */
   prepareRequest?: () => RequestInit | Promise<RequestInit>;
+  /**
+   * BRA-504: what a tenant-chosen destination is for. Under EGRESS_RULES_ENFORCE
+   * it lets a live approval of that tenant and purpose (tenant-egress-rules.ts)
+   * stand in for a missing server-owned rule. Without it only server-owned rules
+   * count. Never read while the flag is off.
+   */
+  tenantEgress?: TenantEgressScope;
 }
 
 interface SafeAddress {
@@ -536,6 +544,19 @@ function publicRedirectRequest(init: RequestInit): RequestInit {
   return { ...init, headers, body: undefined };
 }
 
+/** Loaded only under enforcement, so the flag being off costs no import and no query. */
+async function destinationAllowed(
+  target: string | URL,
+  method: string,
+  scope: TenantEgressScope | undefined,
+  signal?: AbortSignal | null,
+): Promise<boolean> {
+  if (guardedDestinationAllowed(target, method)) return true;
+  if (!scope) return false;
+  const { tenantDestinationAllowed } = await import("./tenant-egress-rules");
+  return awaitWithAbort(tenantDestinationAllowed(scope, target, method), signal);
+}
+
 /** Fetch a tenant-selected external URL without a DNS validation/use race. */
 export async function safeExternalFetch(
   input: string | URL,
@@ -580,17 +601,23 @@ export async function safeExternalFetch(
     }
   }
 
-  const guardOptions: SsrfGuardOptions = publicRedirects
-    ? { ...options, requireHttps: true }
-    : options;
-
   // BRA-504 / ONY-09: under EGRESS_RULES_ENFORCE every external destination
-  // (each redirect hop included) must match the egress rule source. A request
-  // whose resolution must stay local (requireLocalDestination) is not external.
+  // (each redirect hop included) must match the egress rule source: a
+  // server-owned rule, or a live approval of the tenant when the caller names a
+  // purpose. A request whose resolution must stay local
+  // (requireLocalDestination) is not external.
   const ruleBound = egressRulesEnforced() && options.requireLocalDestination !== true;
-  if (ruleBound && !guardedDestinationAllowed(input, init.method ?? "GET")) {
+  const allowed = (to: string | URL, requestMethod: string): Promise<boolean> =>
+    destinationAllowed(to, requestMethod, options.tenantEgress, init.signal);
+  if (ruleBound && !await allowed(input, init.method ?? "GET")) {
     throw deniedBeforeSend(new SsrfError(EGRESS_RULE_DENIED));
   }
+  const guardOptions: SsrfGuardOptions = {
+    ...options,
+    ...(publicRedirects ? { requireHttps: true } : {}),
+    // A rule names a public https destination; it never opens a local address.
+    ...(ruleBound ? { requireHttps: true, allowLoopback: false, allowPrivateNetworks: false } : {}),
+  };
   let target = await resolveSafeTarget(input, guardOptions, init.signal);
   const prepared = options.prepareRequest ? await options.prepareRequest() : {};
   const headers = new Headers(init.headers);
@@ -600,9 +627,10 @@ export async function safeExternalFetch(
     ...init,
     headers,
   };
-  // prepareRequest may contribute fields; check the method that is really sent.
-  if (ruleBound && !guardedDestinationAllowed(target.url, requestInit.method ?? "GET")) {
-    throw new SsrfError(EGRESS_RULE_DENIED);
+  // Again right before the socket: prepareRequest may contribute the method, and
+  // an approval removed during the DNS lookup no longer counts.
+  if (ruleBound && !await allowed(target.url, requestInit.method ?? "GET")) {
+    throw deniedBeforeSend(new SsrfError(EGRESS_RULE_DENIED));
   }
   const method = (init.method ?? "GET").toUpperCase();
   for (let redirects = 0; ; redirects += 1) {
@@ -629,7 +657,7 @@ export async function safeExternalFetch(
     } catch {
       throw new SsrfError("Invalid redirect location");
     }
-    if (ruleBound && !guardedDestinationAllowed(nextUrl, requestInit.method ?? "GET")) {
+    if (ruleBound && !await allowed(nextUrl, requestInit.method ?? "GET")) {
       throw new SsrfError(EGRESS_RULE_DENIED);
     }
     // Resolve and validate before checking origin so even a rejected redirect

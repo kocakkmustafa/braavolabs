@@ -755,6 +755,7 @@ async function callOpenAICompatible(
   assertResumeClaim?: () => Promise<void>,
   single = false,
   wire?: WireMark,
+  tenantId?: string,
 ): Promise<ChatCompletionResult> {
   // Resolve base URL: tenant-supplied override (Settings → AI Provider →
   // Custom base URL) wins over the per-provider hardcoded default. This
@@ -829,6 +830,7 @@ async function callOpenAICompatible(
         allowPrivateNetworks: false,
         requireHttps: true,
         prepareRequest,
+        tenantEgress: { purpose: "llm" as const, ...(tenantId ? { tenantId } : {}) },
       };
 
   // Local providers can be slow on the first request (model load into
@@ -1137,7 +1139,7 @@ export async function chatCompletion(
     case "OLLAMA":
     case "LMSTUDIO":
     case "CUSTOM":
-      return callOpenAICompatible(config, systemPrompt, messages.filter((m) => m.role !== "system"), maxTokens, tools, options.reasoningEffort, options.assertResumeClaim, single, wire);
+      return callOpenAICompatible(config, systemPrompt, messages.filter((m) => m.role !== "system"), maxTokens, tools, options.reasoningEffort, options.assertResumeClaim, single, wire, options.tenantId);
 
     default:
       throw new Error(`Unsupported AI provider: ${config.provider}`);

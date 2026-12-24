@@ -13,7 +13,7 @@ import { useEffect, useState, useRef } from "react";
 import { useTranslations } from "next-intl";
 import AppSubscribeBox, { appSubscribeCopy } from "../../components/plan/AppSubscribeBox";
 import PlanSummaryCard from "../../components/plan/PlanSummaryCard";
-import { subscriptionLine, subscriptionLineText, guardPlanView, planUnavailable, type EntitlementView } from "../../lib/subscription-line";
+import { subscriptionLine, subscriptionLineText, guardPlanView, planUnavailable, stripeBlocked, type EntitlementView } from "../../lib/subscription-line";
 import { planLabelView, showAppSubscribeBox } from "../../lib/plan-gate";
 import { api } from "../../lib/api";
 import { useAuthGuard } from "../../lib/useAuthGuard";
@@ -69,6 +69,7 @@ export default function BillingPage() {
   const { token, hydrated } = useAuthGuard();
   const [usage, setUsage] = useState<any>(null);
   const [subscription, setSubscription] = useState<any>(null);
+  const [stripeRefused, setStripeRefused] = useState(false);
   const [entitlement, setEntitlement] = useState<EntitlementView | null>(null);
   const [upgradeLoading, setUpgradeLoading] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -80,7 +81,7 @@ export default function BillingPage() {
     if (!hydrated || !token) return;
     Promise.all([
       api.billingUsage(token).catch(() => null),
-      api.billingSubscription(token).catch(() => null),
+      api.billingSubscription(token).then(s => { setStripeRefused(false); return s; }, e => { setStripeRefused(stripeBlocked(e)); return null; }),
       api.billingEntitlement(token).catch(() => null),
     ]).then(([u, s, e]) => {
       setUsage(u);
@@ -170,6 +171,7 @@ export default function BillingPage() {
         </div>
       ) : (
         <div className="bv-stagger">
+          {stripeRefused && <p role="status" className="bv-caption mb-3" data-testid="billing-stripe-blocked">{t("app.billing.stripeBlocked")}</p>}
 
           {/* ── Top 2-col grid: plan card + manage subscription ── */}
           <div className="grid grid-cols-1 lg:grid-cols-[1.3fr_1fr] gap-[18px] mb-[18px]">

@@ -7,10 +7,12 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import http from "node:http";
 import https from "node:https";
 import type { AddressInfo, Socket } from "node:net";
-import { cancelSubscription, createCheckoutSession, createCustomer, createCustomerPortalSession, getSubscription, getUsageSummary, reportUsage } from "../../stripe/billing";
+import { cancelSubscription, createCheckoutSession, createCustomer, createCustomerPortalSession, getCustomer, getSubscription, getUsageSummary, reportUsage } from "../../stripe/billing";
+import { isStripeEgressRefusal } from "../egress";
 import { createHubSpotContact } from "../../hubspot/client";
 
 const CHECK = Symbol.for("braavo.egressGuard.check");
+const TENANT_CHECK = Symbol.for("braavo.egressGuard.tenantCheck");
 const globals = globalThis as unknown as Record<symbol, unknown>;
 
 type Reply = { status: number; headers?: Record<string, string>; body?: unknown };
@@ -59,13 +61,19 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   delete globals[CHECK];
+  delete globals[TENANT_CHECK];
 });
 
 const enforce = (allow: (url: string, method: string) => boolean) => {
   vi.stubEnv("EGRESS_RULES_ENFORCE", "true");
   globals[CHECK] = (url: string, method: string) => {
     checked.push(`${method} ${url}`);
-    if (!allow(url, method)) throw new Error("denied by test rule");
+    if (!allow(url, method)) throw Object.assign(new Error("denied by test rule"), { name: "EgressDeniedError" });
+  };
+  // The API's check for a tenant's own integration reads the database.
+  globals[TENANT_CHECK] = async (url: string, method: string) => {
+    await Promise.resolve();
+    (globals[CHECK] as (url: string, method: string) => void)(url, method);
   };
 };
 const lines = () => sent.map(s => s.line);
@@ -109,6 +117,19 @@ describe("Stripe SDK", () => {
     await expect(checkout()).rejects.toMatchObject({ detail: { message: expect.stringContaining("not installed") } });
     await expect(hubspot()).rejects.toThrow("not installed");
     expect(https.request).not.toHaveBeenCalled();
+  }, 20_000);
+
+  it("a refused read is an error, an unknown id is still null", async () => {
+    replies = [{ status: 404, body: { error: { type: "invalid_request_error", message: "No such subscription" } } }, { status: 404, body: { error: { message: "No such customer" } } }];
+    await expect(getSubscription(stripe, "sub_1")).resolves.toBeNull();
+    await expect(getCustomer(stripe, "cus_1")).resolves.toBeNull();
+    enforce(() => false);
+    for (const read of [() => getSubscription(stripe, "sub_1"), () => getCustomer(stripe, "cus_1")]) {
+      const err = await read().then(() => undefined, (e: unknown) => e);
+      expect(isStripeEgressRefusal(err)).toBe(true);
+    }
+    expect(sent).toHaveLength(2);
+    for (const other of [undefined, null, new Error("x"), { detail: { name: "EgressDeniedError" } }]) expect(isStripeEgressRefusal(other)).toBe(false);
   }, 20_000);
 
   it("ON: a redirect is not followed", async () => {

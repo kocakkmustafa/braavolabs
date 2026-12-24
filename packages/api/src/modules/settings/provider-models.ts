@@ -133,7 +133,7 @@ function isChatModelId(id: string): boolean {
  */
 async function fetchLiveModels(
   provider: AIProviderType,
-  cfg: { apiKey: string; baseUrl?: string; getApiKey?: () => string },
+  cfg: { tenantId: string; apiKey: string; baseUrl?: string; getApiKey?: () => string },
 ): Promise<string[] | null> {
   if (provider === "ANTHROPIC") {
     const res = await fetchWithTimeout("https://api.anthropic.com/v1/models?limit=100", {
@@ -211,7 +211,7 @@ async function fetchLiveModels(
           requireLocalDestination: true,
           prepareRequest: () => ({ headers: buildHeaders() }),
         }
-      : { allowLoopback: false, allowPrivateNetworks: false },
+      : { allowLoopback: false, allowPrivateNetworks: false, tenantEgress: { purpose: "llm", tenantId: cfg.tenantId } },
   );
   if (!res.ok) return null;
   const body = (await res.json()) as { data?: unknown; models?: unknown };
@@ -282,6 +282,7 @@ export async function getProviderModels(
     if (!apiKey && !isLocal) return staticResult;
 
     const live = await fetchLiveModels(provider, {
+      tenantId,
       apiKey,
       baseUrl: aiConfig.baseUrl?.trim() || undefined,
       ...(isLocal && aiConfig.encryptedApiKey
