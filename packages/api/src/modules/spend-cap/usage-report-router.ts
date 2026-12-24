@@ -6,20 +6,24 @@
 // the call itself; a client-supplied cost is never accepted.
 //
 // Who may report (MAL-01 c): ADMIN+ (billing:budget) for any scope of the
-// tenant; a MEMBER only for their own calls (own run, or own registered
-// provider key without a run; see usage-report-store.ts `ownCall`). Anything
-// else answers 404 unknown-scope, the same as an id that does not exist.
+// tenant; a MEMBER only for their own calls (own run, or a company they belong
+// to without a run; see usage-report-store.ts `ownCall`). Anything else answers
+// 404 unknown-scope, the same as an id that does not exist.
 //
 // A tenant-key report of unknown cost stops metered calls under a budget. An
 // administrator lists those (GET) and states the real cost of one (POST
-// .../settlement); both need billing:budget, the bar for changing a budget.
+// .../settlement) or many (POST /usage-reports/settlements), corrects a known
+// one (POST .../correction) and sees what a cap refused (GET .../refused). All
+// need billing:budget, the bar for changing a budget.
 import { Router } from "express";
 import { authMiddleware } from "../../middleware/auth";
 import { requirePermission } from "../../middleware/require-permission";
 import { rateLimit } from "../../middleware/rateLimit";
+import type { Prisma } from "@prisma/client";
 import { tenantTx } from "../../lib/db";
 import { roleCan, type AppRole } from "../../lib/rbac";
-import { listUnknownReports, readUsageReports, recordUsageReport, settleUsageReport } from "../../lib/usage-report-store";
+import { correctUsageReport, listKnownReports, listRefusedReports, listUnknownReports, readUsageReports, recordUsageReport, settleUsageReport,
+  settleUsageReports } from "../../lib/usage-report-store";
 
 export const usageReportRouter = Router();
 const CALL_ID = /^[A-Za-z0-9_:.-]{1,200}$/;
@@ -44,7 +48,8 @@ usageReportRouter.post("/usage-reports", async (req, res, next) => {
       case "duplicate": res.status(200).json({ status: "duplicate", costMicros: result.costMicros }); return;
       case "conflict": res.status(409).json({ status: "conflict" }); return;
       case "unknown-scope": res.status(404).json({ status: "unknown-scope" }); return;
-      case "quota": res.status(429).json({ status: "quota" }); return;
+      case "quota": res.status(429).json({ status: "quota", reason: result.reason, traced: result.traced }); return;
+      case "too-large": res.status(400).json({ status: "invalid", reason: result.reason, traced: result.traced }); return;
       default: res.status(400).json({ status: "invalid" });
     }
   } catch (err) {
@@ -67,12 +72,46 @@ usageReportRouter.get("/usage-reports", async (req, res, next) => {
   }
 });
 
-usageReportRouter.get("/usage-reports/unknown-cost", requirePermission("billing:budget"), async (req, res, next) => {
+type List = (tx: Prisma.TransactionClient, tenantId: string, after?: string) => Promise<unknown>;
+const lists: Record<string, List> = {
+  "unknown-cost": (tx, tenantId, after) => listUnknownReports(tx, tenantId, after),
+  "known-cost": (tx, tenantId, after) => listKnownReports(tx, tenantId, after),
+  refused: (tx, tenantId, after) => listRefusedReports(tx, tenantId, after),
+};
+for (const [name, list] of Object.entries(lists)) {
+  usageReportRouter.get(`/usage-reports/${name}`, requirePermission("billing:budget"), async (req, res, next) => {
+    try {
+      const after = req.query.after;
+      if (after !== undefined && (typeof after !== "string" || !CALL_ID.test(after))) { res.status(400).json({ status: "invalid" }); return; }
+      const tenantId = req.auth!.tenantId;
+      res.setHeader("Cache-Control", "private, no-store");
+      res.json(await tenantTx(tx => list(tx, tenantId, after)));
+    } catch (err) {
+      next(err);
+    }
+  });
+}
+
+// One entry's failure is its own answer; the request is 200 when every entry was looked at.
+usageReportRouter.post("/usage-reports/settlements", requirePermission("billing:budget"), async (req, res, next) => {
   try {
-    const after = req.query.after;
-    if (after !== undefined && (typeof after !== "string" || !CALL_ID.test(after))) { res.status(400).json({ status: "invalid" }); return; }
-    const tenantId = req.auth!.tenantId;
-    res.json(await tenantTx(tx => listUnknownReports(tx, tenantId, after)));
+    const { tenantId, userId } = req.auth!;
+    const result = await tenantTx(tx => settleUsageReports(tx, tenantId, userId, req.body), { timeout: 30_000 });
+    if (result.status === "invalid") { res.status(400).json({ status: "invalid" }); return; }
+    res.json({ version: "usage-report-settlement-results.v1", results: result.results, remaining: result.remaining });
+  } catch (err) {
+    next(err);
+  }
+});
+
+usageReportRouter.post("/usage-reports/:callId/correction", requirePermission("billing:budget"), async (req, res, next) => {
+  try {
+    const callId = String(req.params.callId);
+    if (!CALL_ID.test(callId)) { res.status(400).json({ status: "invalid" }); return; }
+    const { tenantId, userId } = req.auth!;
+    const result = await tenantTx(tx => correctUsageReport(tx, tenantId, userId, callId, req.body));
+    const code = { corrected: 201, duplicate: 200, conflict: 409, "cost-unknown": 409, "unknown-report": 404, invalid: 400 }[result.status];
+    res.status(code).json(result);
   } catch (err) {
     next(err);
   }
