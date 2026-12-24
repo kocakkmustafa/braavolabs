@@ -292,9 +292,12 @@ const file = (path) => readFileSync(join(ROOT, path), "utf8");
 
 test("text: every on/off switch that compose or the deploy script reads now and the last live release did not is in the list, and nothing else", () => {
   const compose = file("ENV/compose.prod.yaml"), deploy = file("scripts/deploy-platform.sh");
-  assert.deepEqual(listFaults(NAMES_LIST, compose, deploy), { missing: [], extra: [], stale: [] }, "missing: a new switch goes into `names` of the mode deploy-look (and its count), any other new name into NOT_A_SWITCH with a reason. extra: a name in `names` must be new and have the default false or 0; a switch that is off by another word needs its own rule in the look first (see EMPTY_ONLY)");
+  assert.deepEqual(listFaults(NAMES_LIST, compose, deploy), { missing: [], extra: [], stale: [] }, "missing: a new switch goes into `names` of the mode deploy-look, any other new name into NOT_A_SWITCH with a reason. extra: a name in `names` must be new and have the default false or 0; a switch that is off by another word needs its own rule in the look first (see EMPTY_ONLY)");
   assert.equal(new Set(NAMES_LIST).size, NAMES_LIST.length);
-  assert.ok(REMOTE.includes(`\nlook_env ${NAMES_LIST.length} "$names" api ui && switches=go-on\n`), `the count in the workflow must be ${NAMES_LIST.length}`);
+  // The count is taken from the list itself, right before the call: two branches that each add a switch merge without a wrong number.
+  assert.ok(REMOTE.includes('\nset -- $names\nlook_env "$#" "$names" api ui && switches=go-on\n'), "the workflow counts its own list");
+  const counted = spawnSync("bash", ["-c", `set -u\n${REMOTE.match(/^names="[\s\S]*?(?=^no_zero=)/m)[0]}\nset -- $names\nprintf '%s' "$#"`], { encoding: "utf8" });
+  assert.equal(counted.stdout, String(NAMES_LIST.length), "the shell counts every name of the list");
   // The check itself: it sees a forgotten switch in every form, and a name that is no longer passed.
   for (const n of ["CONNECTOR_SPEND_TABLE", "SEPARATE_WORKER", "NEXT_PUBLIC_UX_INBOX"]) assert.deepEqual(listFaults(NAMES_LIST.filter((x) => x !== n), compose, deploy).missing, [n]);
   for (const form of ["${BRAND_NEW:-false}", "${BRAND_NEW:-true}", "${BRAND_NEW-0}", "${BRAND_NEW:-}", "${BRAND_NEW}", "$BRAND_NEW", "${BRAND_NEW:-shadow}", '"${BRAND_NEW:-1}"',
@@ -335,6 +338,9 @@ test("text: the .env filter answers the same in every awk of this machine (awk, 
     const r = spawnSync("bash", ["-c", "set -u -o pipefail; export LC_ALL=C\n" + filter.replace(" awk -v kind", ` ${awk} -v kind`), "x", kind], { input, encoding: "utf8" });
     assert.deepEqual([r.status, r.stdout, r.stderr], [code, "", ""], `${awk} ${kind} ${JSON.stringify(input.slice(0, 60))}`);
   }
+  // The count comes from the list, so an empty list would agree with itself: it is refused on its own.
+  const none = spawnSync("bash", ["-c", "set -u -o pipefail; export LC_ALL=C\n" + filter.replace(/\nall_off "\$1" .*\n$/, '\nall_off file 0 ""\n')], { input: "A=1\n", encoding: "utf8" });
+  assert.deepEqual([none.status, none.stdout, none.stderr], [1, "", ""], "an empty list is no go-on");
 });
 
 test("text: the tables and columns it reads are those of the schema", () => {
@@ -405,12 +411,17 @@ for (const table of ["external_runs", "activity_log"]) {
 test("transactions: open for more than 3 s, prepared, or a role that cannot see others: stop; after the end go-on", T, async () => {
   const step = okVersion();
   const other = spawn(pg("psql"), conn("aicos_prod"), { stdio: ["pipe", "pipe", "ignore"] });
-  other.stdin.write("begin;\nselect 'open';\n");
-  await new Promise((done) => other.stdout.once("data", done));
-  await new Promise((done) => setTimeout(done, 3500));
-  expectLook(log("transactions"), { step }, "open");
-  other.stdin.end("rollback;\n");
-  await new Promise((done) => other.once("close", done));
+  // Ended in every case: a psql that stays behind after a failed comparison keeps this file, and with it the CI job, open for ever.
+  try {
+    other.stdin.write("begin;\nselect 'open';\n");
+    await new Promise((done) => other.stdout.once("data", done));
+    await new Promise((done) => setTimeout(done, 3500));
+    expectLook(log("transactions"), { step }, "open");
+  } finally {
+    const ended = new Promise((done) => other.once("close", done));
+    other.stdin.end("rollback;\n");
+    await ended;
+  }
   expectLook(log(), { step }, "ended");
   sql("begin; insert into users values ('u9', 't9'); prepare transaction 'p1'");
   try { expectLook(log("transactions"), { step }, "prepared"); } finally { sql("rollback prepared 'p1'"); }
@@ -520,7 +531,7 @@ test("switches: 0 is stop where the API or the deploy script refuses it, empty a
   const step = okVersion();
   const env = readFileSync(join(fx, "env"), "utf8");
   const strict = REMOTE.match(/^no_zero="([A-Z0-9_ ]+)"$/m)[1].split(" ");
-  assert.equal(strict.length, 10);
+  assert.ok(strict.length >= 10, "the exact list is compared with the API and the deploy script in the text test above");
   for (const n of strict) for (const line of [`${n}=0`, `${n}="0"`]) {
     writeFileSync(join(fx, "env"), `${env}${line}\n`);
     expectLook(log("switches"), { step }, line);
