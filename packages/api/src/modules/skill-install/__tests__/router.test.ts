@@ -18,9 +18,9 @@ vi.mock("../../skills-registry/skills.router", () => ({
 }));
 vi.mock("../../../middleware/rateLimit", () => ({ rateLimit: () => (_q: unknown, _r: unknown, n: () => void) => n() }));
 
-const { prismaSkillInstallDeps, skillInstallRouter } = await import("../router");
+const { consumeBodyParser, prismaSkillInstallDeps, skillInstallRouter } = await import("../router");
 const { prismaSkillInstallStore } = await import("../prisma-store");
-const { world } = await import("./fixture");
+const { signedRevocations, world } = await import("./fixture");
 
 let w = world();
 let deps = w.deps;
@@ -123,5 +123,66 @@ describe("skill install router", () => {
     };
     expect((await post("/decisions", w.request({ target: "a\u0000b" }))).status).toBe(409);
     expect(await a.json()).toEqual(await b.json());
+  });
+
+  // The order of index.ts: the parser of /consume, then the global one, then the router.
+  describe("the size of the returned list", () => {
+    const send = async (path: string, body: unknown, user = "a") => {
+      const app = express();
+      app.use("/s/consume", consumeBodyParser());
+      app.use(express.json({ limit: "1mb" }));
+      app.use(
+        "/s",
+        skillInstallRouter(() => deps),
+      );
+      app.use((err: { status?: number }, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+        res.sendStatus(err.status ?? 500);
+      });
+      const one = app.listen(0);
+      try {
+        const res = await fetch(`http://127.0.0.1:${(one.address() as AddressInfo).port}/s${path}`, {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-test-user": user },
+          body: JSON.stringify(body),
+        });
+        return { status: res.status, body: await res.text() };
+      } finally {
+        one.closeAllConnections();
+        one.close();
+      }
+    };
+    const list = (mb: number) => ({ signedList: "x".repeat(mb * 1024 * 1024) });
+
+    it("spends an approval whose signed list is larger than 1 MB", async () => {
+      process.env.SKILL_INSTALL_AUTHORITY = "true";
+      w.state.revocations = signedRevocations(
+        w.reg.key,
+        Array.from({ length: 4000 }, (_, i) => ({
+          name: `other-${i}`,
+          version: "1.0.0",
+          sha256: "a".repeat(64),
+          reason: "r".repeat(300),
+          revokedAt: "2026-12-20T08:00:00.000Z",
+        })),
+      );
+      const { approval, revocations } = JSON.parse((await send("/decisions", w.request())).body);
+      expect(revocations.signedList.length).toBeGreaterThan(1024 * 1024);
+      const body = { id: approval.id, decision: approval.decision, signedList: revocations.signedList };
+      expect(await send("/consume", body)).toEqual({ status: 200, body: '{"consumed":true}' });
+    });
+
+    it("stops at its own limit, and every other call stays at 1 MB", async () => {
+      process.env.SKILL_INSTALL_AUTHORITY = "true";
+      expect((await send("/consume", list(9))).status).toBe(413);
+      expect((await send("/decisions", list(2))).status).toBe(413);
+    });
+
+    it("answers 401 without a sign-in and keeps the global limit while the switch is off", async () => {
+      expect((await send("/consume", list(2))).status).toBe(413);
+      expect((await send("/consume", {})).status).toBe(404);
+      process.env.SKILL_INSTALL_AUTHORITY = "true";
+      expect((await send("/consume", {}, "nobody")).status).toBe(401);
+      expect((await send("/consume", list(2), "nobody")).status).toBe(401);
+    });
   });
 });
