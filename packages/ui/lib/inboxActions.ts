@@ -1,8 +1,33 @@
 /** BRA-P0-04e — onay kararı / makbuz / gönderim sonuçlarının saf sınıflandırması. */
-import type { ApprovalDecisionOutcome } from "./approvalDecision";
+import type { ApprovalDecision, ApprovalDecisionOutcome } from "./approvalDecision";
+
+/**
+ * ENT-10: the review the list pins to a waiting n8n or Make control. The server accepts an approval only with exactly these
+ * values back; it leaves them out for everybody but the person whose authority the control runs on.
+ */
+export interface ControlReview {
+  approvalId: string; runId: string; userId: string; connectionId: string; targetId: string;
+  action: "PAUSE" | "RESUME" | "RETRY" | "STOP"; revision: string;
+}
+type Card = { type?: string | null; controlReview?: ControlReview | null };
+
+/** Only an approval carries the review: the server refuses a rejection that has one. */
+export const reviewToSend = (a: Card | undefined, decision: ApprovalDecision): ControlReview | undefined =>
+  decision === "APPROVED" && a?.type === "EXTERNAL_CONTROL" ? a.controlReview ?? undefined : undefined;
+
+/** Stopping a live execution needs a written reason (OTO-03). */
+export const needsStopReason = (a: Card): boolean => reviewToSend(a, "APPROVED")?.action === "STOP";
+
+/** 409 on approving a control that nobody else decided: it expired, changed or is not this person's to approve. */
+export function controlRefused(a: Card | undefined, decision: ApprovalDecision, err: unknown): boolean {
+  const e = err as { status?: unknown; serverError?: unknown } | null;
+  return a?.type === "EXTERNAL_CONTROL" && decision === "APPROVED" && e?.status === 409 &&
+    typeof e.serverError === "string" && !/already decided|just decided|closed by the system/.test(e.serverError);
+}
 
 export type DecisionResult =
   | { kind: "ok" }
+  | { kind: "controlRefused" } // 409: this control's approval was not accepted; nobody decided it
   | { kind: "claimFailed" }   // karar KAYDEDİLDİ ama devir alınamadı: koşu FAILED kalabilir
   | { kind: "forbidden" }     // approval:decide yok (403)
   | { kind: "stale" }         // 404/409: başkası karar verdi / değişti → liste yenilenmeli
@@ -16,12 +41,14 @@ export function decisionErrorKind(err: unknown): "forbidden" | "stale" | "error"
   return "error";
 }
 
-export async function decideResult(send: () => Promise<ApprovalDecisionOutcome>): Promise<DecisionResult> {
+export async function decideResult(
+  send: () => Promise<ApprovalDecisionOutcome>, a?: Card, decision: ApprovalDecision = "REJECTED",
+): Promise<DecisionResult> {
   try {
     const r = await send();
     return r.claimFailed === true ? { kind: "claimFailed" } : { kind: "ok" };
   } catch (err) {
-    return { kind: decisionErrorKind(err) };
+    return { kind: controlRefused(a, decision, err) ? "controlRefused" : decisionErrorKind(err) };
   }
 }
 
@@ -29,13 +56,14 @@ export function decisionMessageKey(k: DecisionResult["kind"]): string | null {
   switch (k) {
     case "forbidden": return "app.inbox.approvalForbidden";
     case "stale": return "app.inbox.approvalConflict";
+    case "controlRefused": return "app.inbox.controlRefused";
     case "error": return "app.inbox.approvalFailed";
     default: return null;
   }
 }
 
 /** Karar sonrası listeler yenilenmeli mi? (403/genel hatada kart olduğu gibi kalır.) */
-export const refreshesLists = (k: DecisionResult["kind"]) => k === "ok" || k === "claimFailed" || k === "stale";
+export const refreshesLists = (k: DecisionResult["kind"]) => k === "ok" || k === "claimFailed" || k === "stale" || k === "controlRefused";
 
 /** Makbuz: yalnız sunucunun `receipt_not_found` 404'ü "makbuz yok"; koşu bulunamadı vb. hata. */
 export function receiptFailureKind(err: unknown): "none" | "error" {

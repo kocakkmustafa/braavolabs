@@ -18,7 +18,7 @@ import { captureAuthSession, isAuthSessionCurrent, useAppStore } from "../../lib
 import { sounds } from "../../lib/sounds";
 import { ApprovalsEmpty, ApprovalsLoadError, ApprovalsLoading } from "./ApprovalsStatus";
 import { approvalsAlert, approvalsFailed, approvalsLoaded, approvalsRemove, approvalsView, initialApprovalsLoad, startApprovalsLoad, type ApprovalsLoad } from "../../lib/approvalsState";
-import { decisionErrorKind, decisionMessageKey } from "../../lib/inboxActions";
+import { controlRefused, decisionErrorKind, decisionMessageKey, needsStopReason, refreshesLists, reviewToSend } from "../../lib/inboxActions";
 import BrandMotion from "../BrandMotion";
 import { approvalMotion } from "../../lib/brandMotion";
 
@@ -58,7 +58,7 @@ export default function ApprovalsLegacy() {
     scopeKey: sessionRevision,
     captureSession: captureAuthSession,
     isSessionCurrent: (session) => !!session.token && isAuthSessionCurrent(session),
-    request: async (id, decision) => ({ ran: true, result: await api.decideApproval(token!, id, decision, noteRef.current) }),
+    request: async (id, decision) => ({ ran: true, result: await api.decideApproval(token!, id, decision, noteRef.current, reviewToSend(approvals.find((a) => a.id === id), decision)) }),
     onBusy: (_id, busy) => { setLoading(busy); if (busy) setError(null); },
     onCommit: (id) => { committed.current.add(id); setLoad((prev) => approvalsRemove(prev, id)); },
     onSuccess: (decision) => decision === "APPROVED" ? sounds.success() : sounds.click(),
@@ -67,11 +67,11 @@ export default function ApprovalsLegacy() {
       loadApprovals(); // claimFailed: karar kaydedildi, devir alınamadı → liste sunucudan tazelenir
       sounds.error();
     },
-    onError: (err) => {
-      const kind = decisionErrorKind(err);
+    onError: (err, id, decision) => {
+      const kind = controlRefused(approvals.find((a) => a.id === id), decision, err) ? "controlRefused" : decisionErrorKind(err);
       // 403 yetki yok, 404/409 başkası aldı/zaten işlendi (liste tazelenir); diğerleri genel hata.
       setError(kind === "error" ? describeFailure(err) : t(decisionMessageKey(kind)!));
-      if (kind === "stale") loadApprovals();
+      if (refreshesLists(kind)) loadApprovals();
       sounds.error();
     },
   });
@@ -222,14 +222,29 @@ export default function ApprovalsLegacy() {
                 </div>
               )}
 
+              {needsStopReason(a) && (
+                <div className="mb-4">
+                  <label htmlFor={`stop-reason-${a.id}`} className="bv-caption" style={{ display: "block", marginBottom: 4 }}>{t("app.inbox.stopReason")}</label>
+                  <textarea
+                    id={`stop-reason-${a.id}`}
+                    data-testid="approval-stop-reason"
+                    value={answers[a.id] ?? ""}
+                    onChange={(e) => setAnswers((m) => ({ ...m, [a.id]: e.target.value }))}
+                    maxLength={500}
+                    rows={2}
+                    style={{ width: "100%", padding: "6px 10px", borderRadius: 10, fontSize: 16, background: "var(--color-surface)", color: "var(--color-on-surface)", border: "1px solid var(--color-surface-container-highest)" }}
+                  />
+                </div>
+              )}
+
               {/* Divider */}
               <div className="bv-divider mb-4" />
 
               {/* Actions */}
               <div className="flex items-center gap-3">
                 <button
-                  onClick={() => { noteRef.current = a.type === "INPUT" ? (answers[a.id] ?? "").trim() : undefined; return decide(a.id, "APPROVED"); }}
-                  disabled={loading || (a.type === "INPUT" && !(answers[a.id] ?? "").trim())}
+                  onClick={() => { noteRef.current = a.type === "INPUT" || needsStopReason(a) ? (answers[a.id] ?? "").trim() : undefined; return decide(a.id, "APPROVED"); }}
+                  disabled={loading || ((a.type === "INPUT" || needsStopReason(a)) && !(answers[a.id] ?? "").trim())}
                   className="bv-btn bv-btn-primary bv-btn-sm"
                 >
                   <span className="material-symbols-outlined" style={{ fontSize: 15 }}>

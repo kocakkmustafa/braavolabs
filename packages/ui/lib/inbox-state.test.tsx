@@ -38,6 +38,21 @@ describe("onay kararı sonucu (ENGEL 1, 5)", () => {
     }
     expect((await decideResult(async () => { throw new Error("net"); })).kind).toBe("error");
   });
+  it("ENT-10: a refused control is not called decided by somebody else; every other case keeps its kind", async () => {
+    const kind = async (type: string, decision: "APPROVED" | "REJECTED", status: number, text?: string) =>
+      (await decideResult(async () => { throw new ApiRequestError(status, "x", undefined, text); }, { type }, decision)).kind;
+    for (const text of ["Approval expired", "Control changed", "Fresh n8n approval required", "Connection unavailable"]) {
+      expect(await kind("EXTERNAL_CONTROL", "APPROVED", 409, text)).toBe("controlRefused");
+    }
+    for (const text of ["Approval already decided", "Approval was just decided by another admin", "Approval was closed by the system", undefined]) {
+      expect(await kind("EXTERNAL_CONTROL", "APPROVED", 409, text)).toBe("stale");
+    }
+    expect(await kind("EXTERNAL_CONTROL", "REJECTED", 409, "Approval expired")).toBe("stale");
+    expect(await kind("SPEND", "APPROVED", 409, "Approval expired")).toBe("stale");
+    expect(await kind("EXTERNAL_CONTROL", "APPROVED", 403, "x")).toBe("forbidden");
+    expect(decisionMessageKey("controlRefused")).toBe("app.inbox.controlRefused");
+    expect(refreshesLists("controlRefused")).toBe(true);
+  });
   it("bozuk yanıt şekli (parseApprovalDecision fırlatır) genel hata", async () => {
     const r = await decideResult(async () => { throw new Error("Invalid approval decision response."); });
     expect(decisionMessageKey(r.kind)).toBe("app.inbox.approvalFailed");

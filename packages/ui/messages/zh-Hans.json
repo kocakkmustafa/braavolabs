@@ -1273,6 +1273,8 @@
       "openRun": "打开运行",
       "approvalUntitled": "审批请求",
       "approvalFailed": "决定未保存。请重试。",
+      "controlRefused": "此操作未获批准，也没有发送任何内容。请求已过期或已更改，或者只有启动该运行的管理员才能批准。如果仍然需要，请让智能体重新申请。",
+      "stopReason": "为什么要停止此次执行？（必填）",
       "approvalConflict": "此审批已被处理或已变更。请刷新列表。",
       "jobUntitled": "未命名任务",
       "cost": "费用 {value}",

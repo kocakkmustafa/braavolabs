@@ -3,6 +3,7 @@ import type { InboxBucket, JobCodeSummary, JobReceipt, ModelsOverview } from "@a
 import { parseRunsPage, parseApprovalGroupsPage } from "./inboxParse";
 import { parseCompareOptions, parseCompareSession, type CompareRequest } from "./compare";
 import { parseApprovalDecision } from "./approvalDecision";
+import type { ControlReview } from "./inboxActions";
 import { parseCompanySummary } from "./company-summary/parse";
 import { parsePlanResponse, parseStartResponse, planRequestBody } from "./planCardParse";
 import { requestDeadline } from "./request-deadline";
@@ -436,8 +437,9 @@ export const api = {
     apiFetch<any[]>(`/approvals?status=${status}`, { token }),
   // `note` is optional: for an INPUT approval (agent ask_user) an APPROVED note
   // is the answer delivered back to the agent; for SPEND it's an audit note.
-  decideApproval: (token: string, id: string, decision: "APPROVED" | "REJECTED", note?: string) =>
-    apiFetch<unknown>(`/approvals/${id}/decide`, { method: "POST", body: JSON.stringify({ decision, note }), token })
+  decideApproval: (token: string, id: string, decision: "APPROVED" | "REJECTED", note?: string, review?: ControlReview) =>
+    // `review` (ENT-10): the pinned review of an n8n or Make control, exactly as the list gave it; its text is a `reason`.
+    apiFetch<unknown>(`/approvals/${id}/decide`, { method: "POST", body: JSON.stringify(review ? { decision, reason: note, controlReview: review } : { decision, note }), token })
       .then((result) => parseApprovalDecision(result, decision)),
 
   /** BRA-240 PR-B2 — tüm şirketler için "beni bekleyenler" sayıları; gövde `lib/ux-inbox/waiting-count.ts` ile savunmacı ayrıştırılır. */

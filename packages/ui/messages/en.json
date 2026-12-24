@@ -1273,6 +1273,8 @@
       "openRun": "Open run",
       "approvalUntitled": "Approval request",
       "approvalFailed": "The decision was not saved. Try again.",
+      "controlRefused": "This control was not approved, and nothing was sent. The request expired or changed, or only the admin who started the run can approve it. If it is still needed, let the agent ask again.",
+      "stopReason": "Why should this execution be stopped? (required)",
       "approvalConflict": "This approval was already decided or changed. Refresh the list.",
       "jobUntitled": "Untitled job",
       "cost": "Cost {value}",

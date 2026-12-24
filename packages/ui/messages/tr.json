@@ -1273,6 +1273,8 @@
       "openRun": "Koşuyu aç",
       "approvalUntitled": "Onay isteği",
       "approvalFailed": "Karar kaydedilmedi. Yeniden deneyin.",
+      "controlRefused": "Bu işlem onaylanmadı ve hiçbir şey gönderilmedi. İsteğin süresi dolmuş ya da istek değişmiş olabilir; ya da onu yalnız koşuyu başlatan yönetici onaylayabilir. Hâlâ gerekiyorsa ajan yeniden istesin.",
+      "stopReason": "Bu yürütme neden durdurulsun? (zorunlu)",
       "approvalConflict": "Bu onay zaten karara bağlanmış ya da değişmiş. Listeyi yenileyin.",
       "jobUntitled": "Adsız iş",
       "cost": "Maliyet {value}",

@@ -4,6 +4,7 @@
  * kova hesabı sunucudadır (`GET /runs?bucket=`), burada yalnız görünüm kararı var.
  */
 import { INBOX_BUCKETS, JOB_STATES, type InboxBucket, type JobState } from "@ai-company-os/core";
+import type { ControlReview } from "./inboxActions";
 
 export const INBOX_TABS: readonly InboxBucket[] = INBOX_BUCKETS;
 
@@ -40,6 +41,8 @@ export interface InboxApproval {
   expiresAt?: string | null;
   /** Onaylanacak içerik (e-posta/gönderi). Düz metin gösterilir; HTML/autolink YOK. */
   artifact?: InboxArtifact | null;
+  /** ENT-10: a pinned n8n or Make control; sent back unchanged with the approval. */
+  controlReview?: ControlReview | null;
 }
 export interface InboxArtifact { kind: "email" | "social_post" | "message" | "content"; title?: string; body: string }
 export interface InboxApprovalGroup { runId: string; runTitle: string | null; approvals: InboxApproval[] }

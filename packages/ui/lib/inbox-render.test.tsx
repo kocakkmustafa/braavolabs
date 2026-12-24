@@ -45,4 +45,16 @@ describe("inbox markup", () => {
     expect(html).toContain("$42");
     expect(html).toContain('href="/runs/r1"');
   });
+  it("ENT-10: only a pinned STOP asks for a reason, and Approve waits for it", () => {
+    const card = (action?: "PAUSE" | "STOP") => renderToStaticMarkup(<ApprovalGroups busyIds={new Set()} errorByApproval={{}} onDecide={noop} t={t} locale="en" groups={[{ runId: "r1", runTitle: "Job", approvals: [{
+      id: "a1", runId: "r1", type: "EXTERNAL_CONTROL", status: "PENDING", createdAt: "2026-11-01T10:00:00Z",
+      ...(action ? { controlReview: { approvalId: "a1", runId: "r1", userId: "u", connectionId: "c", targetId: "t", action, revision: "v" } } : {}),
+    }] }]} />);
+    expect(card("STOP")).toContain('data-testid="approval-stop-reason"');
+    expect(card("STOP")).toMatch(/<button[^>]*disabled=""[^>]*>app\.inbox\.approve</);
+    for (const html of [card("PAUSE"), card()]) {
+      expect(html).not.toContain("approval-stop-reason");
+      expect(html).not.toMatch(/disabled=""/);
+    }
+  });
 });

@@ -1273,6 +1273,8 @@
       "openRun": "Buka eksekusi",
       "approvalUntitled": "Permintaan persetujuan",
       "approvalFailed": "Keputusan tidak tersimpan. Coba lagi.",
+      "controlRefused": "Tindakan ini tidak disetujui dan tidak ada yang dikirim. Permintaannya kedaluwarsa atau berubah, atau hanya admin yang memulai proses ini yang dapat menyetujuinya. Jika masih diperlukan, biarkan agen memintanya lagi.",
+      "stopReason": "Mengapa eksekusi ini harus dihentikan? (wajib)",
       "approvalConflict": "Persetujuan ini sudah diputuskan atau berubah. Segarkan daftar.",
       "jobUntitled": "Pekerjaan tanpa judul",
       "cost": "Biaya {value}",
