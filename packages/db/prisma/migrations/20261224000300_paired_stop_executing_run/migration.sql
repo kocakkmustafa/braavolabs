@@ -38,8 +38,9 @@ BEGIN
     WHERE b.tenant_id = tenant AND b.recipient_user_id = recipient
       -- The delivery's own run, or the executing run of an execution grant. That
       -- run stands in the review the phone was shown (immutable, under the action
-      -- hash) and must still be the run of the assignment the grant is for.
-      AND (b.run_id = target_run OR CASE WHEN left(b.review_json, 1) = '{' THEN
+      -- hash) and must still be the run of the assignment the grant is for. A review that is no
+      -- jsonb (an escaped NUL, half a surrogate pair) names no run and must not break the Stop.
+      AND (b.run_id = target_run OR CASE WHEN left(b.review_json, 1) = '{' AND pg_input_is_valid(b.review_json, 'jsonb') THEN
         b.review_json::jsonb->>'toolName' = 'run.executor.effect.v1'
         AND b.review_json::jsonb->>'tenantId' = tenant AND b.review_json::jsonb->>'runId' = b.run_id
         AND b.review_json::jsonb#>>'{input,op}' = 'execute'

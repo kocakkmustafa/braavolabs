@@ -56,10 +56,12 @@ BEGIN
       WHERE d.public_key = NEW.device_key AND d.tenant_id = NEW.tenant_id AND d.user_id = NEW.user_id
         AND d.enrolled_at IS NOT NULL AND d.revoked_at IS NULL FOR SHARE;
     IF NOT FOUND THEN RAISE EXCEPTION 'invalid phone installation'; END IF;
-    -- A new key of a login replaces the one before.
+    -- A new key of a login replaces the one before. Not the same one sent again: that insert fails
+    -- or is skipped, and must leave the live key alone.
     WITH ended AS (
       UPDATE public.phone_installations SET revoked_at = clock_timestamp()
         WHERE tenant_id = NEW.tenant_id AND user_id = NEW.user_id AND push_session = NEW.push_session AND revoked_at IS NULL
+          AND installation_id <> NEW.installation_id AND public_key <> NEW.public_key
         RETURNING installation_id
     )
     INSERT INTO public.activity_log (id, tenant_id, actor, action, resource, resource_id, details)

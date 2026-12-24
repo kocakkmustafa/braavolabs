@@ -259,15 +259,20 @@ BEGIN
     WHERE g.grant_id = grant_ref AND g.tenant_id = tenant AND g.watch_public_key = watch_key
       AND w.phone_signature IS NOT NULL;
   IF NOT FOUND THEN RETURN NULL; END IF;
-  -- External control stays with the phone: its linked request is closed by the phone's
-  -- signature only (apply_external_control_decision), so a Watch may not even refuse it.
+  -- The phone decides first in this order as well; the locks below come in another one.
+  PERFORM 1 FROM public.paired_approvals b WHERE b.approval_id = target AND b.tenant_id = tenant FOR UPDATE;
+  -- What stays with the phone, whatever the API allows. External control and a site permission are
+  -- applied from the phone's signature only, so a Watch may not even refuse them. A click is read as
+  -- a picture and a grant with a review as text: a Watch shows neither, so it may only refuse.
   IF EXISTS (SELECT FROM public.paired_approvals b
       WHERE b.approval_id = target AND b.tenant_id = tenant
-        AND (b.review_json IS NULL
-          OR coalesce((b.review_json::jsonb)->>'toolName', 'external_control.n8n.v1') = 'external_control.n8n.v1')) THEN
+        AND (b.review_json IS NULL OR (b.review_json::jsonb)->>'toolName' IS NULL
+          OR (b.review_json::jsonb)->>'toolName' IN ('external_control.n8n.v1','site.permission.v1')
+          OR verdict IS DISTINCT FROM 'REJECTED' AND ((b.review_json::jsonb)->>'toolName' = 'computer.click.v1'
+            OR coalesce((b.review_json::jsonb)->'input' ? 'review', false)))) THEN
     RETURN NULL;
   END IF;
-  -- Same authority and same lock order as the phone: the paired approval first.
+  -- Same authority as the phone.
   IF NOT public.lock_paired_grant(target, tenant, person) THEN RETURN NULL; END IF;
   -- Checks grant, Watch key, phone key and session again, spends the grant, writes the decision.
   receipt := public.consume_watch_grant(grant_ref, tenant, watch_key, verdict, sig);

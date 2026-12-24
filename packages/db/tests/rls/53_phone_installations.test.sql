@@ -1,12 +1,12 @@
 -- EK1-06, migration 20261224000400: the lasting key of a phone, as the owner (what the guards say)
 -- and as an RLS-subject role with the runtime role's grants (pg_temp.q runs as rls_probe). Rolled
--- back. What needs the real pairing executor or two transactions is in
--- packages/api/src/modules/media/__tests__/phone-installations.db.test.ts.
+-- back. What needs the real pairing executor or two transactions belongs to the database test of the
+-- enrollment in the API.
 \set ON_ERROR_STOP on
 BEGIN;
 \ir _helpers.sql
 \ir _fixtures.sql
-SELECT plan(25);
+SELECT plan(27);
 -- One data-changing statement as the runtime role; answers the number of rows.
 CREATE FUNCTION pg_temp.n(tenant text, sql text) RETURNS text LANGUAGE sql AS $f$
   SELECT pg_temp.q(tenant, 'legacy', 'with x as (' || sql || ' returning 1) select count(*)::text from x') $f$;
@@ -26,6 +26,8 @@ CREATE FUNCTION pg_temp.phone(n text, device text DEFAULT 'a', login text DEFAUL
     '00000000-0000-8000-8000-0000000000' || n, usr, '04' || repeat(n, 64), '04' || repeat(device, 128), coalesce(login, 'login-' || n), revoked) $f$;
 SELECT is(pg_temp.o(pg_temp.phone('01')), 'ok', 'enrolled for a live paired phone');
 SELECT is(pg_temp.n('rls-ta', pg_temp.phone('02')), 'ERR:42501', 'the runtime role adds none');
+SELECT is(pg_temp.o(pg_temp.phone('01') || ' on conflict do nothing'), 'ok', 'the same key sent again is skipped');
+SELECT is((SELECT (revoked_at IS NULL)::text FROM phone_installations), 'true', 'and stays alive');
 SELECT is((SELECT string_agg(pg_temp.o(pg_temp.phone('02', d)), ',') FROM unnest(ARRAY['b', 'c', 'd', 'f']) d),
   'ERR:P0001,ERR:P0001,ERR:P0001,ERR:P0001', 'not for a foreign, unconfirmed, revoked or unknown phone');
 SELECT is(pg_temp.o(pg_temp.phone('02', 'a', NULL, 'rls-u-b')), 'ERR:P0001', 'not for a person of another tenant');

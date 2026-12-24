@@ -1,6 +1,7 @@
 -- Shared schema batch 6, 2026-12-24 (migrations 20261224*): behaviour as an RLS-subject role with
 -- the runtime role's grants (pg_temp.q runs as rls_probe). Rolled back. The phone key has a file of
--- its own (53); what needs the real pairing executor is in the API's database tests.
+-- its own (53); what needs the real pairing executor is in the API's database tests (the signed Stop in
+-- execution-grant-request, the Watch decision in watch-commit).
 \set ON_ERROR_STOP on
 BEGIN;
 \ir _helpers.sql
@@ -29,6 +30,11 @@ SELECT is(pg_temp.why(), 'true:computer,true:-,true:step,true:step', 'reason: a 
 UPDATE execution_assignments SET ended = false, ended_reason = NULL WHERE id = '00000000-0000-4000-8000-0000000006e4';
 SELECT is(pg_temp.n('rls-ta', $q$update runs set status = 'FAILED' where id = 'rls-ru-a'$q$), '1', 'reason: the run changes');
 SELECT is(pg_temp.why(), 'true:computer,true:-,true:step,true:run', 'reason: a changed run says so');
+
+-- ---- EKP-01: email_suppressions had no policy ----
+SELECT is(pg_temp.q('rls-ta', 'legacy', $q$select string_agg(id, ',') from email_suppressions where id like 'rls-es-%'$q$), 'rls-es-a', 'suppressions: a tenant sees its own');
+SELECT is(pg_temp.n('rls-tb', $q$delete from email_suppressions where id = 'rls-es-a'$q$), '0', 'suppressions: another tenant removes none');
+SELECT is(pg_temp.q(NULL, 'legacy', $q$select count(*)::text from email_suppressions where id like 'rls-es-%'$q$), '2', 'suppressions: open without a tenant while the switch is off');
 
 SELECT * FROM finish();
 ROLLBACK;
