@@ -89,9 +89,9 @@ const companyLimit = (config: unknown): bigint | null => {
   return toMicros(parsed.value);
 };
 
-type Limits = { tenant: bigint | null; company: bigint | null };
+export type Limits = { tenant: bigint | null; company: bigint | null };
 /** The budgets this call counts against, or why it cannot be measured against them. */
-async function limitsOf(tx: Tx, tenantId: string, companyId: string | undefined): Promise<Limits | RefuseReason> {
+export async function limitsOf(tx: Tx, tenantId: string, companyId: string | undefined): Promise<Limits | RefuseReason> {
   try {
     const tenant = await tx.tenant.findUnique({ where: { id: tenantId }, select: { monthlyBudgetUsd: true } });
     if (!tenant) return "budget-unreadable";
@@ -110,6 +110,9 @@ async function limitsOf(tx: Tx, tenantId: string, companyId: string | undefined)
   }
 }
 
+/** Neither budget is set: nothing to measure against. */
+export const noBudget = (l: Limits | RefuseReason) => typeof l !== "string" && l.tenant === null && l.company === null;
+
 /** Reserve the worst case of one call before the client sends it. Call inside tenantTx. */
 export async function reserveSessionHold(tx: Tx, tenantId: string, person: Reporter, raw: unknown): Promise<ReserveResult> {
   const parsed = SessionHoldSchema.safeParse(raw);
@@ -125,8 +128,7 @@ export async function reserveSessionHold(tx: Tx, tenantId: string, person: Repor
   }
   // A model on the customer's own machine costs nothing. A "cloud" model behind the same endpoint, or a custom endpoint, may.
   if (LOCAL_PROVIDERS.has(r.provider as AIProviderType) && r.provider !== "CUSTOM" && !/cloud/i.test(r.model)) return { status: "not-required" };
-  const none = (l: Limits | RefuseReason) => typeof l !== "string" && l.tenant === null && l.company === null;
-  if (none(await limitsOf(tx, tenantId, companyId))) return { status: "not-required" };
+  if (noBudget(await limitsOf(tx, tenantId, companyId))) return { status: "not-required" };
 
   const at = await takeFence(tx, tenantId);
   const binding = holdBinding(tenantId, person.userId, r);
@@ -140,15 +142,17 @@ export async function reserveSessionHold(tx: Tx, tenantId: string, person: Repor
   // Read again under the fence: every budget change before this moment counts.
   const limits = await limitsOf(tx, tenantId, companyId);
   if (typeof limits === "string") return refused(limits);
-  if (none(limits)) return { status: "not-required" };
+  if (noBudget(limits)) return { status: "not-required" };
   const maximum = LOCAL_PROVIDERS.has(r.provider as AIProviderType) ? null : worstCaseMicros(r.model, r);
   if (maximum === null) return refused("unpriced");
   const fence = await tx.spendFence.findUnique({ where: { tenantId }, select: { halted: true } });
   if (!fence || fence.halted) return refused("halted");
-  if (await tx.spendSessionHold.count({ where: { tenantId, userId: person.userId, state: "open" } }) >= OPEN_HOLDS_PER_PERSON) return refused("open-limit");
+  // The server's own calls (research, compare, chat) use the same table but not a client's allowance.
+  const codeHolds = { tenantId, sessionKind: "code" };
+  if (await tx.spendSessionHold.count({ where: { ...codeHolds, userId: person.userId, state: "open" } }) >= OPEN_HOLDS_PER_PERSON) return refused("open-limit");
   const createdAt = { gte: new Date(at.getTime() - 86_400_000) };
-  if (await tx.spendSessionHold.count({ where: { tenantId, createdAt } }) >= DAILY_HOLD_QUOTA ||
-      (member && await tx.spendSessionHold.count({ where: { tenantId, userId: person.userId, createdAt } }) >= MEMBER_DAILY_HOLD_QUOTA)) {
+  if (await tx.spendSessionHold.count({ where: { ...codeHolds, createdAt } }) >= DAILY_HOLD_QUOTA ||
+      (member && await tx.spendSessionHold.count({ where: { ...codeHolds, userId: person.userId, createdAt } }) >= MEMBER_DAILY_HOLD_QUOTA)) {
     return refused("quota");
   }
   const start = new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), 1));
@@ -174,7 +178,8 @@ async function ownHold(tx: Tx, tenantId: string, userId: string, callId: string)
   return { at, row: row && row.sessionKind === "code" && row.userId === userId ? row : null };
 }
 
-async function close(tx: Tx, row: SpendSessionHold, at: Date, actor: string, action: string, actual: bigint | null) {
+/** Close an open hold: `actual` null cancels it. Under the tenant's fence. */
+export async function closeHold(tx: Tx, row: SpendSessionHold, at: Date, actor: string, action: string, actual: bigint | null) {
   const { tenantId, callId, companyId, sessionId, model } = row;
   await tx.spendSessionHold.update({ where: { tenantId_callId: { tenantId, callId }, state: "open" },
     data: actual === null ? { state: "cancelled", closedAt: at } : { state: "settled", actual, closedAt: at } });
@@ -204,7 +209,7 @@ export async function settleSessionHold(tx: Tx, tenantId: string, person: Report
   }
   // The held amount bounds a real call, so a MEMBER cannot reserve next to nothing and then state a fortune.
   if (person.reach !== "tenant" && actual > MEMBER_OVERRUN * row.maximum) return { status: "invalid" };
-  await close(tx, row, at, userId, HOLD_ACTION.settle, actual);
+  await closeHold(tx, row, at, userId, HOLD_ACTION.settle, actual);
   return { status: "settled", actualMicros: actual.toString() };
 }
 
@@ -217,7 +222,7 @@ export async function cancelSessionHold(tx: Tx, tenantId: string, userId: string
   if (row.binding !== holdBinding(tenantId, userId, parsed.data.hold)) return { status: "conflict" };
   if (row.state === "cancelled") return { status: "cancelled" };
   if (row.state !== "open") return { status: "conflict" };
-  await close(tx, row, at, userId, HOLD_ACTION.cancel, null);
+  await closeHold(tx, row, at, userId, HOLD_ACTION.cancel, null);
   return { status: "cancelled" };
 }
 
@@ -225,8 +230,8 @@ const SWEEP_PAGE = 100;
 const SWEEP_MAX = 5_000;
 
 /**
- * Close holds a client never closed (it crashed, went offline or could not read
- * the usage) at their worst case. Never cancelled: the call may have been
+ * Close holds nobody closed (the client or this server crashed, went offline or
+ * could not read the usage) at their worst case, whatever their kind. Never cancelled: the call may have been
  * charged. Binds the tenant itself; `graceMs` must be longer than any call.
  */
 export async function sweepSessionHolds(tenantId: string, opts: { now: number; graceMs: number }): Promise<number> {
@@ -235,12 +240,12 @@ export async function sweepSessionHolds(tenantId: string, opts: { now: number; g
     let settled = 0;
     while (settled < SWEEP_MAX) {
       const done = await tenantTx(async tx => {
-        const where = { tenantId, sessionKind: "code", state: "open", createdAt: { lte: cutoff } };
+        const where = { tenantId, state: "open", createdAt: { lte: cutoff } };
         // Most tenants have none: look before taking the lock.
         if (!await tx.spendSessionHold.findFirst({ where, select: { callId: true } })) return 0;
         const at = await takeFence(tx, tenantId);
         const rows = await tx.spendSessionHold.findMany({ where, orderBy: [{ createdAt: "asc" }, { callId: "asc" }], take: SWEEP_PAGE });
-        for (const row of rows) await close(tx, row, at, "system", HOLD_ACTION.worstCase, row.maximum);
+        for (const row of rows) await closeHold(tx, row, at, "system", HOLD_ACTION.worstCase, row.maximum);
         return rows.length;
       }, { timeout: 30_000 });
       settled += done;

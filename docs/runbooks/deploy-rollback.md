@@ -211,7 +211,12 @@ service, then reconcile.
 **Pairing grants first.** An API refuses to start pairing when `aicos_pairing` holds rights it
 does not know. Before going back to a version older than schema batch 5, run the three undo
 lines in the header of `packages/db/scripts/artifact-review-grants.sql` as owner (only when that
-script was run). The lines for the Telegram gate stand in `telegram-gate-grants.sql`.
+script was run). The lines for the Telegram gate stand in `telegram-gate-grants.sql`. Before going
+back to a version older than schema batch 6, run the undo line in the header of
+`phone-installation-grants.sql` (only when that script was run).
+
+**A migration stopped by a lock.** Prisma may only say `current transaction is aborted`; the cause (`canceling statement
+due to lock timeout`) stands in the PostgreSQL log.
 
 ### 3c. After a manual rollback: the next deploy stops with exit 66, silently
 

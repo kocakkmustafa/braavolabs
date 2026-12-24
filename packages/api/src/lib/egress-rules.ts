@@ -230,6 +230,18 @@ export function isDeniedBeforeSend(err: unknown): boolean {
   return typeof err === "object" && err !== null && beforeSend.has(err);
 }
 
+const afterSend = new WeakSet<object>();
+
+/** Marks a failure of a later redirect hop: an earlier request of the same call has reached its server. */
+export function failedAfterSend(err: unknown): unknown {
+  if (typeof err === "object" && err !== null) afterSend.add(err);
+  return err;
+}
+
+export function isFailedAfterSend(err: unknown): boolean {
+  return typeof err === "object" && err !== null && afterSend.has(err);
+}
+
 /** EGRESS_RULES_ENFORCE, read per call so a runtime toggle applies at once. Default OFF. */
 export function egressRulesEnforced(): boolean {
   return process.env.EGRESS_RULES_ENFORCE === "true";

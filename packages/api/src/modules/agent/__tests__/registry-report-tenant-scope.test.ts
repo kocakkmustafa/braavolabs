@@ -19,10 +19,12 @@ const store = vi.hoisted(() => ({
 /** scalar equality, nested objects, and {gte, lt} on dates */
 function matches(row: any, where: any): boolean {
   return Object.entries(where ?? {}).every(([k, v]) => {
+    if (k === "NOT") return !matches(row, v);
     const x = row[k];
     if (v instanceof Date) return x === v;
     if (v && typeof v === "object") {
-      const op = v as { gte?: Date; lt?: Date };
+      const op = v as { gte?: Date; lt?: Date; startsWith?: string };
+      if (op.startsWith !== undefined) return String(x).startsWith(op.startsWith);
       if ("gte" in op || "lt" in op) {
         return (op.gte === undefined || x >= op.gte) && (op.lt === undefined || x < op.lt);
       }
@@ -46,7 +48,7 @@ const NOW = new Date();
 const tenantOf: Record<string, string> = { "co-a": "tenant-a", "co-b": "tenant-b" };
 const pipelineOf = (companyId: string) => ({ companyId, company: { tenantId: tenantOf[companyId] } });
 const DAY = 24 * 60 * 60 * 1000;
-const runRow = (companyId: string, daysAgo = 0) => ({ createdAt: new Date(NOW.getTime() - daysAgo * DAY), pipeline: pipelineOf(companyId) });
+const runRow = (companyId: string, daysAgo = 0) => ({ id: "run", createdAt: new Date(NOW.getTime() - daysAgo * DAY), pipeline: pipelineOf(companyId) });
 const stepRow = (companyId: string) => ({ createdAt: NOW, run: { pipeline: pipelineOf(companyId) } });
 const draftRow = (companyId: string) => ({ createdAt: NOW, companyId, company: { tenantId: tenantOf[companyId] } });
 
@@ -55,6 +57,7 @@ beforeEach(() => {
   // co-b (tenant-b): 5 runs now + 3 runs 10 days ago, 7 steps, 4 drafts.
   store.runs = [
     runRow("co-a"), runRow("co-a"), runRow("co-a", 10),
+    { ...runRow("co-a"), id: "pex_question" }, // MOB-04: a question to the phone is no run
     ...Array.from({ length: 5 }, () => runRow("co-b")),
     ...Array.from({ length: 3 }, () => runRow("co-b", 10)),
   ];

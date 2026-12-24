@@ -1317,6 +1317,7 @@
       "steerSend": "إرسال",
       "steerSent": "تم إرسال الرسالة.",
       "actionOk": "تم إرسال الإجراء.",
+      "stopAlreadySent": "تم الإيقاف. ربما كان إجراء تمت الموافقة عليه قد أُرسل بالفعل إلى المنصة المتصلة؛ تحقق من ذلك هناك.",
       "actionFailed": "فشل الإجراء. حاول مرة أخرى.",
       "actionForbidden": "ليست لديك صلاحية لهذا الإجراء.",
       "conflict": {
@@ -1945,23 +1946,23 @@
         "sections": [
           {
             "title": "البيانات التي نجمعها",
-            "body": "منصة Braavolabs ليست موجهة للأطفال دون سن 13 عامًا. نجمع بيانات الحساب (الاسم والبريد الإلكتروني واسم المؤسسة)، ومحتوى مساحة العمل المرتبط بالمستأجر (المطالبات ومدخلات ومخرجات الوكلاء وخطوط الأنابيب وسجلات التشغيل ورسائل التوجيه والبلاغات ونشاط الاستخدام)، وبيانات الجهاز اللازمة للإشعارات (push token والمنصة وإصدار نظام التشغيل). لاشتراكات Apple App Store أو Google Play نحتفظ بالمنتج ورمز المعاملة أو الشراء والإيصال والحالة والتواريخ. لا نستلم بيانات البطاقة الخام؛ تعالج Apple أو Google فوترة المتجر."
+            "body": "Braavolabs مخصص لمن بلغوا 18 عامًا فأكثر فقط. نجمع بيانات الحساب (الاسم والبريد الإلكتروني واسم المؤسسة)، ومحتوى مساحة العمل المرتبط بالمستأجر (المطالبات ومدخلات ومخرجات الوكلاء وخطوط الأنابيب وسجلات التشغيل ورسائل التوجيه والبلاغات ونشاط الاستخدام)، وبيانات الجهاز اللازمة للإشعارات (push token والمنصة وإصدار نظام التشغيل). لاشتراكات Apple App Store أو Google Play نحتفظ بالمنتج ورمز المعاملة أو الشراء والإيصال والحالة والتواريخ. لا نستلم بيانات البطاقة الخام؛ تعالج Apple أو Google فوترة المتجر."
           },
           {
             "title": "كيف نستخدم بياناتك",
-            "body": "نعالج بيانات الحساب ومساحة العمل المرتبطة بالمستأجر لتقديم ميزات المنصة المطلوبة وتشغيل تدفقات العمل وحفظ سجل مساحة العمل والتشغيل وقياس الاستخدام وإدارة الاستحقاقات ودعم عمليات الحساب. عند استخدامك ميزات الذكاء الاصطناعي تصل المطالبات والمحتوى المعني إلى مزود ذكاء اصطناعي بإحدى طريقتين. باستخدام مفتاح المزود الخاص بك، يتم النقل بطلب منك إلى المزود الذي اخترته، ويعالج المحتوى وفق شروطه وإعداداته: المفتاح الذي تضيفه إلى مساحة العمل يُستخدم على خوادمنا ولا يُخزَّن في تطبيق الهاتف ولا يُرسل منه؛ وفي الوضع المباشر لتطبيق سطح المكتب يبقى مفتاحك في سلسلة مفاتيح نظامك ويذهب الطلب من حاسوبك مباشرةً إلى ذلك المزود. وعند عدم استخدام مفتاح خاص بك نستخدم مفاتيحنا، ويعالج مزودو الخدمة لدينا المحتوى نيابةً عنا: Anthropic، وGroq لعدد محدود من التشغيلات الأولية في مساحات العمل التي لا تملك اشتراكًا."
+            "body": "نعالج بيانات الحساب ومساحة العمل المرتبطة بالمستأجر لتقديم ميزات المنصة المطلوبة وتشغيل تدفقات العمل وحفظ سجل مساحة العمل والتشغيل وقياس الاستخدام وإدارة الاستحقاقات ودعم عمليات الحساب. عند استخدامك ميزات الذكاء الاصطناعي تصل المطالبات والمحتوى المعني إلى مزود ذكاء اصطناعي بإحدى طريقتين. باستخدام مفتاح المزود الخاص بك، يتم النقل بطلب منك إلى المزود الذي اخترته، ويعالج المحتوى وفق شروطه وإعداداته: المفتاح الذي تضيفه إلى مساحة العمل يُستخدم على خوادمنا ولا يُخزَّن في تطبيق الهاتف ولا يُرسل منه؛ وفي الوضع المباشر لتطبيق سطح المكتب يبقى مفتاحك في سلسلة مفاتيح نظامك ويذهب الطلب من حاسوبك مباشرةً إلى ذلك المزود. وعند عدم استخدام مفتاح خاص بك نستخدم مفاتيحنا، ويعالج مزودو الخدمة لدينا المحتوى نيابةً عنا: Anthropic، وGroq لعدد محدود من التشغيلات الأولية في مساحات العمل التي لا تملك اشتراكًا. لا نبيع بياناتك ولا نستخدمها للإعلانات ولا نستخدمها لتدريب نماذج خاصة بنا."
           },
           {
             "title": "تخزين البيانات",
-            "body": "تبقى سجلات الحساب والجهاز مرتبطة بالمستخدم، بينما تبقى سجلات مساحة العمل والنشاط والاشتراك مرتبطة بالمستأجر، من دون مدة احتفاظ ثابتة منشورة. يؤدي حذف حسابك إلى إزالة سجل المستخدم. إذا كنت آخر عضو في المستأجر تُحذف سجلات مساحة العمل عبر علاقة الحساب؛ وإذا بقي أعضاء آخرون يبقى محتوى مساحة العمل والنشاط وسجلات اشتراكات المتجر مع ذلك المستأجر. إزالة push token عند تسجيل الخروج هي محاولة بأفضل جهد، وحذف الحساب يزيل الأجهزة المتبقية المرتبطة بالمستخدم."
+            "body": "تبقى سجلات الحساب والجهاز مرتبطة بالمستخدم، بينما تبقى سجلات مساحة العمل والنشاط والاشتراك مرتبطة بالمستأجر، من دون مدة احتفاظ ثابتة منشورة. يؤدي حذف حسابك إلى إزالة سجل المستخدم. إذا كنت آخر عضو في المستأجر تُحذف سجلات مساحة العمل عبر علاقة الحساب؛ وإذا بقي أعضاء آخرون يبقى محتوى مساحة العمل والنشاط وسجلات اشتراكات المتجر مع ذلك المستأجر. إزالة رمز الإشعارات عند تسجيل الخروج هي محاولة بأفضل جهد، وحذف الحساب يزيل الأجهزة المتبقية المرتبطة بالمستخدم. إذا كنت المالك الوحيد لشركة في مساحة عمل لا يزال أعضاء آخرون يستخدمونها، يتولاها مالك مساحة العمل تلك أو مسؤول فيها؛ وإن لم يوجد أي منهما، تبقى الشركة بلا مالك. لا يُحذف سجل أبحاث الويب تلقائيًا بعد: راسلنا ليتم حذفه. بعد الحذف نحتفظ بسجل منفصل يتضمن معرّفات مجزّأة (hash)، من دون اسمك أو عنوان بريدك الإلكتروني، يساعدنا على تطبيق الحذف مجددًا إذا استُعيدت نسخة احتياطية. قد تبقى البيانات المحذوفة في النسخ الاحتياطية الموجودة."
           },
           {
             "title": "خدمات الطرف الثالث",
-            "body": "نستخدم Apple App Store وGoogle Play لفوترة المتجر، وStripe لفوترة الويب التي لا تُقدَّم حالياً، وExpo لإيصال إشعارات push، وSendGrid للبريد الإلكتروني المعاملاتي، وGoogle OAuth للمصادقة الاختيارية، وHubSpot لتكامل CRM بموافقة opt-in. قد تستقبل Sentry أحداث الأعطال والتتبّع وتشخيص الجلسة. يعالج كل مزود البيانات وفق شروطه وإعداداته. يعالج Anthropic، وGroq لعدد محدود من التشغيلات الأولية في مساحات العمل التي لا تملك اشتراكًا، طلبات الذكاء الاصطناعي المقدمة بمفاتيحنا بصفتهما مزودَي خدمة لدينا."
+            "body": "نستخدم Apple App Store وGoogle Play لفوترة المتجر، وStripe لفوترة الويب التي لا تُقدَّم حالياً، وExpo لإيصال إشعارات push، وSendGrid للبريد الإلكتروني المعاملاتي، وGoogle OAuth للمصادقة الاختيارية، وHubSpot لتكامل CRM الذي لا يُفعَّل إلا بموافقتك. تستضيف Amazon Web Services خوادمنا وتخزّن النسخ الاحتياطية. توصل Cloudflare مواقعنا وواجهة API الخاصة بنا وتحميها. إذا اخترت تسجيل الدخول عبر Apple أو GitHub، تؤكد لنا تلك الشركة هويتك. توصل Apple وGoogle إشعارات push إلى هاتفك، وقد تعالجان كلامك عندما يتعذر على هاتفك التعرّف عليه على الجهاز. تُحمَّل صور الملف الشخصي من Google أو GitHub من خوادمهما. إذا سمحت بالتحليلات، تقيس Plausible الزيارات إلى مواقعنا. قد تستقبل Sentry أحداث الأعطال والتتبّع وتشخيص الجلسة. يعالج كل مزود البيانات وفق شروطه وإعداداته. يعالج Anthropic، وGroq لعدد محدود من التشغيلات الأولية في مساحات العمل التي لا تملك اشتراكًا، طلبات الذكاء الاصطناعي المقدمة بمفاتيحنا بصفتهما مزودَي خدمة لدينا."
           },
           {
             "title": "حقوقك",
-            "body": "يمكنك طلب الوصول أو التصدير أو التصحيح أو الحذف عبر privacy@braavolabs.com. يتبع حذف الحساب سلوك عضوية المستأجر الموضح أعلاه؛ أما إلغاء اشتراك Apple App Store أو Google Play فهو إجراء منفصل. سنرد خلال 30 يوماً."
+            "body": "يمكنك طلب الوصول إلى بياناتك أو تصديرها أو تصحيحها أو حذفها أو تقييد معالجتها، وطلب نقلها إلى خدمة أخرى، والاعتراض على معالجتها، وسحب موافقة قدّمتها، عبر privacy@braavolabs.com. ويمكنك أيضًا تنزيل نسخة من بيانات حسابك بنفسك في تطبيق الويب من الإعدادات. يتبع حذف الحساب سلوك عضوية المستأجر الموضح أعلاه؛ أما إلغاء اشتراك Apple App Store أو Google Play فهو إجراء منفصل. سنرد خلال 30 يوماً. يمكنك أيضًا تقديم شكوى إلى سلطة لحماية البيانات: في تركيا إلى هيئة حماية البيانات الشخصية (KVKK)، وفي الاتحاد الأوروبي إلى السلطة في بلدك."
           },
           {
             "title": "الأمان",
@@ -1983,7 +1984,7 @@
         "sections": [
           {
             "title": "1. القبول",
-            "body": "بإنشاء حساب أو استخدام Braavolabs فأنت توافق على شروط الخدمة هذه. إذا كنت تستخدم المنصة بالنيابة عن مؤسسة فأنت تقرّ بأن لديك صلاحية إلزام تلك المؤسسة بهذه الشروط."
+            "body": "بإنشاء حساب أو استخدام Braavolabs فأنت توافق على شروط الخدمة هذه. يجب ألا يقل عمرك عن 18 عامًا لإنشاء حساب أو استخدام Braavolabs. إذا كنت تستخدم المنصة بالنيابة عن مؤسسة فأنت تقرّ بأن لديك صلاحية إلزام تلك المؤسسة بهذه الشروط."
           },
           {
             "title": "2. وصف الخدمة",
@@ -1999,7 +2000,7 @@
           },
           {
             "title": "5. الخطط المدفوعة",
-            "body": "تُفوتر الاشتراكات داخل التطبيق بواسطة Apple عبر App Store أو بواسطة Google عبر Google Play، وتخضع لقواعد الفوترة والإلغاء والاسترداد في ذلك المتجر. أدر الاشتراك أو ألغِه في القناة التي اشتركت منها. لا يؤدي الإلغاء بحد ذاته إلى حذف حسابك أو بيانات مساحة عمل المستأجر."
+            "body": "تُفوتر الاشتراكات داخل التطبيق بواسطة Apple عبر App Store أو بواسطة Google عبر Google Play، وتخضع لقواعد الفوترة والإلغاء والاسترداد في ذلك المتجر. أدر الاشتراك أو ألغِه في القناة التي اشتركت منها. لا يؤدي الإلغاء بحد ذاته إلى حذف حسابك أو بيانات مساحة عمل المستأجر. تتجدد الاشتراكات تلقائيًا في كل فترة بالسعر المعروض في المتجر ما لم تُلغِها. في App Store، ألغِ الاشتراك قبل 24 ساعة على الأقل من نهاية الفترة."
           },
           {
             "title": "6. ملكية البيانات",
@@ -2037,11 +2038,11 @@
           },
           {
             "title": "الكوكيز التي نستخدمها",
-            "body": "ضرورية تماماً: رمز جلسة JWT للمصادقة. تفضيل: NEXT_LOCALE لتذكّر لغتك. لا نُشغّل كوكيز استهداف إعلاني. التحليلات opt-in (Plausible، بدون كوكيز افتراضياً)."
+            "body": "ضرورية تماماً: جلسة تسجيل دخولك، المحفوظة في الكوكيز أو في التخزين المحلي لمتصفحك، وكوكيز قصيرة الأمد تحمي تسجيل الدخول عبر خدمة أخرى. ويُحفظ في متصفحك أيضًا اختيارك بشأن التحليلات والمظهر الذي تستخدمه ومسودة إعداد غير مكتملة. تفضيل: NEXT_LOCALE لتذكّر لغتك. لا نُشغّل كوكيز استهداف إعلاني. لا تُفعَّل التحليلات إلا بموافقتك (Plausible، بدون كوكيز افتراضياً)."
           },
           {
             "title": "كوكيز الطرف الثالث",
-            "body": "بكسلات تتبع HubSpot تعمل فقط إذا اخترت opt-in. تضع Google أو GitHub OAuth كوكيزها الخاصة عند تسجيل الدخول — وتخضع لسياساتها الخاصة."
+            "body": "قد تضع Google أو GitHub أو Apple كوكيزها الخاصة عند تسجيل دخولك عبرها؛ وتخضع تلك الكوكيز لسياساتها الخاصة."
           },
           {
             "title": "كيفية إدارة الكوكيز",
@@ -2058,56 +2059,56 @@
         ]
       },
       "integrations": {
-        "title": "Privacy: Integrations, Outreach and Calls",
-        "date": "23 November 2026",
+        "title": "الخصوصية: التكاملات والتواصل والمكالمات",
+        "date": "ديسمبر 2026",
         "sections": [
           {
-            "title": "Scope",
-            "body": "This page supplements the Braavolabs Privacy Policy (/privacy) and explains how personal data is handled when you use Braavolabs outside the web app: through the Chrome extension, the GitHub App, the Slack App and the command-line (CLI) tooling, and when a workspace uses the outbound email (outreach) and AI voice call features. Braavolabs is a product of Yula Lab. Where this page and the main Privacy Policy overlap, the more specific statement here applies to these integrations. Some of these integrations may be released in stages; a section describes how we handle data if you use that integration."
+            "title": "النطاق",
+            "body": "تُكمّل هذه الصفحة سياسة الخصوصية الخاصة بـ Braavolabs (/privacy). وتوضح كيفية التعامل مع البيانات الشخصية عند استخدامك Braavolabs عبر إضافة Chrome أو الاتصال بـ GitHub أو Slack أو أداة سطر الأوامر (CLI) أو تطبيق سطح المكتب، وعندما ترسل مساحة عمل بريدًا إلكترونيًا أو تجري مكالمات صوتية بالذكاء الاصطناعي. ليست كل هذه الميزات متاحة بعد؛ ويصف كل قسم ما يحدث لبياناتك عند استخدامك الميزة. وحيثما كانت هذه الصفحة أكثر تحديدًا من سياسة الخصوصية، تسري هذه الصفحة."
           },
           {
-            "title": "Chrome extension",
-            "body": "The Braavolabs Chrome extension connects your browser to your Braavolabs account. To work, it may process the following: an authentication token that identifies your account, and the page address, selected text or page content that you choose to send to Braavolabs for an action you request. The extension has not been published yet and its code is not part of this repository, so what follows describes planned design principles, not a current guarantee: data would be used to carry out your request and show you the result, and the extension would not be designed to read pages in the background or collect your browsing history. When the extension is published, this page will be updated and the binding statement will be made then. The content you send is handled like other workspace content described in the Privacy Policy, including any AI provider you have chosen or that we use on our behalf. You will be able to remove the extension at any time, which stops new data from being sent, and you may ask us to delete data already stored in your workspace."
+            "title": "إضافة Chrome",
+            "body": "لم تُنشر إضافة Braavolabs لمتصفح Chrome بعد. ومن المخطط أن ترسل فقط ما تختاره من عنوان الصفحة أو النص المحدد أو محتوى الصفحة، وألا تقرأ الصفحات في الخلفية أو تجمع سجل تصفحك. عند نشر الإضافة سيُحدَّث هذا القسم ليبيّن ما تفعله فعليًا."
           },
           {
-            "title": "GitHub App",
-            "body": "If you install the Braavolabs GitHub App on an account or organization, GitHub gives Braavolabs access to the repositories you grant and the permissions you approve. We may process repository metadata (names, branches, issues, pull requests, commit information) and repository content that an agent or pipeline needs for a task you start. The GitHub App has not been published yet and its code is not part of this repository, so this describes planned design principles, not a current guarantee: data would be used to perform the task you request, such as reading code or opening a pull request. When the App is published, this page will be updated and the binding statement will be made then. Content you grant access to may be passed to the AI provider used for that task. You control access through GitHub: you can change the granted repositories or uninstall the App in your GitHub settings, which ends our access. GitHub processes data under its own terms."
+            "title": "الاتصال بـ GitHub",
+            "body": "لم يُنشر تطبيق Braavolabs على GitHub بعد؛ وحتى ذلك الحين لا يعمل الاتصال بـ GitHub في CLI إلا مع تطبيق GitHub خاص بك. يعمل هذا الاتصال من حاسوبك أنت: يُحفظ رمز الوصول عليه (في Keychain على macOS، وفي الأنظمة الأخرى في ملف لا يستطيع قراءته إلا حساب المستخدم الخاص بك) ولا يُرسل إلى خوادم Braavolabs. يقرأ CLI بيانات المستودعات التي يحتاجها مباشرةً من GitHub، ولا يُجري تغييرات هناك إلا بعد موافقتك عليها. وإذا أضفت بدلًا من ذلك رمز GitHub إلى مساحة عمل في إعدادات الويب، تخزّنه خوادمنا مشفّرًا وتستخدمه لمهام مساحة العمل تلك إلى أن تحذف الاتصال. يمكن تمرير المحتوى الذي تحتاجه مهمة ما إلى مزود الذكاء الاصطناعي المستخدم لتلك المهمة. يمكنك تغيير الوصول أو إزالته في إعدادات GitHub لديك في أي وقت. تعالج GitHub البيانات وفق شروطها الخاصة."
           },
           {
-            "title": "Slack App",
-            "body": "If you add the Braavolabs Slack App to a Slack workspace, Slack gives Braavolabs access to the channels and permissions that you or your workspace administrator approve. We may process messages, commands and files that you send to the App or that the App is configured to read, together with Slack workspace, channel and user identifiers, to carry out the actions you request and to post results back. The Slack App has not been published yet and its code is not part of this repository, so this describes planned design principles, not a current guarantee: Slack content would be used to provide the requested feature. When the App is published, this page will be updated and the binding statement will be made then. Content may be passed to the AI provider used for the task. A Slack workspace administrator can remove the App at any time, which ends our access. Slack processes data under its own terms."
+            "title": "الاتصال بـ Slack",
+            "body": "لم يُنشر تطبيق Braavolabs على Slack بعد. عند ربطه بمساحة عمل في Slack، يتلقى الإشارات إلى التطبيق والرسائل المباشرة المرسلة إليه، ويمكنه نشر رسائل. تخزّن خوادمنا بيانات التثبيت، بما فيها رمز الوصول الخاص به بصيغة مشفّرة، وسجلًا بوصول حدث ما، ولكن لا تخزّن نص الرسالة. تؤدي إزالة التطبيق من Slack إلى حذف بيانات التثبيت؛ وتبقى سجلات الأحداث في مساحة العمل. إذا أضفت رمز Slack أو عنوان webhook إلى مساحة عمل في إعدادات الويب، تخزّنه خوادمنا مشفّرًا إلى أن تحذف الاتصال. وفي CLI يمكنك بدلًا من ذلك ربط تطبيق Slack خاص بك: تبقى رموزه على حاسوبك (في Keychain على macOS، وفي الأنظمة الأخرى في ملف لا يستطيع قراءته إلا حساب المستخدم الخاص بك) وتنتقل الرسائل مباشرةً بين Slack وحاسوبك. يمكن تمرير النص المقدَّم إلى وكيل إلى مزود الذكاء الاصطناعي المستخدم للمهمة. تعالج Slack البيانات وفق شروطها الخاصة."
           },
           {
-            "title": "CLI and triggers",
-            "body": "The Braavolabs CLI and desktop tooling connect to your account with credentials you provide. When you use the remote session feature, events and commands between your local session and your phone or browser pass through Braavolabs servers and are held in a temporary replay buffer for up to one hour. Commands run on your own computer; the content of the files on it is not uploaded unless you or an agent you run sends it as part of a request. Triggers that start a run from an external event (for example a webhook from GitHub or Slack) process the event data that the external service sends. If you use your own AI provider key in direct mode in the desktop app, your key stays in your system keychain and requests go from your computer to that provider."
+            "title": "CLI وتطبيق سطح المكتب والمشغّلات",
+            "body": "يتصل CLI وتطبيق سطح المكتب من Braavolabs بحسابك ببيانات الاعتماد التي تقدّمها. عند استخدامك ميزة الجلسة البعيدة، تمر الأحداث والأوامر بين حاسوبك وهاتفك أو متصفحك عبر خوادم Braavolabs وتُحفظ في ذاكرة تخزين مؤقتة تُحذف بعد ساعة واحدة من آخر إدخال. ويُحفظ اسم الجلسة ومسار مجلدها لمدة تصل إلى 24 ساعة بعد آخر نشاط لها. تُنفَّذ الأوامر على حاسوبك أنت؛ ولا يُرفع محتوى الملفات الموجودة عليه إلا إذا أرسلته أنت أو وكيل تشغّله كجزء من طلب. المشغّل الذي يبدأ تشغيلًا بناءً على حدث خارجي، مثل webhook، يعالج بيانات الحدث التي ترسلها الخدمة الأخرى. إذا استخدمت مفتاح مزود الذكاء الاصطناعي الخاص بك في الوضع المباشر لتطبيق سطح المكتب، يبقى المفتاح في سلسلة مفاتيح نظامك وتذهب الطلبات من حاسوبك إلى ذلك المزود."
           },
           {
-            "title": "Outbound email and opting out",
-            "body": "A workspace may use Braavolabs to send email to contacts, for example outreach sequences. The workspace that sends the email decides who is contacted; Braavolabs sends it on that workspace's behalf. For this we process the recipient's email address and name, the message content and status, and records of sends, replies and opt-outs. Every such email includes an unsubscribe link and the sender's postal address. It also carries standard List-Unsubscribe headers for one-click unsubscribe. If you use the link, a confirmation page asks you to confirm, and then your address is added to a suppression list for that workspace and your active sequences are stopped. Today only an unsubscribe is written to the suppression list automatically; bounces and complaints are not added to it automatically (a failed send only marks the sequence as bounced). An address on the suppression list is not emailed again by that workspace, and we keep these entries so that your opt-out continues to be honoured. Open and click tracking is switched on by default for these emails. We also stop a sequence once three emails have been sent to the same address; reply detection is not available yet, so this limit counts sends. Unsubscribe links expire after about 400 days. To opt out in another way, or to ask what we hold about you, write to yula@yulalab.com."
+            "title": "البريد الإلكتروني الصادر وإلغاء الاشتراك",
+            "body": "قد تستخدم إحدى مساحات العمل منصة Braavolabs لإرسال بريد إلكتروني إلى جهات اتصالها. تقرر مساحة العمل من يتم التواصل معه؛ وترسل Braavolabs البريد نيابةً عنها. لهذا الغرض نعالج عنوان البريد الإلكتروني للمستلم واسمه، ومحتوى الرسالة وحالتها، وسجلات الإرسال وإلغاء الاشتراك. تُظهر كل رسالة من هذا النوع Braavolabs بصفتها المرسل، وتذكر أن أحد مستخدمي Braavolabs أرسلها، وتتضمن رابطًا لإلغاء الاشتراك، وتحمل الترويسات القياسية لإلغاء الاشتراك بنقرة واحدة. عند إلغاء اشتراكك يُضاف عنوانك إلى قائمة حظر الإرسال الخاصة بمساحة العمل تلك، وتُوقف تسلسلات الرسائل النشطة الموجهة إليك، ولا ترسل إليك مساحة العمل تلك بريدًا إلكترونيًا مرة أخرى. نحتفظ بهذا القيد حتى يستمر احترام إلغاء اشتراكك. لا تُضاف الرسائل المرتدة والشكاوى إلى القائمة تلقائيًا. تتبّع الفتح والنقر مُفعّل افتراضيًا في هذه الرسائل. يتوقف التسلسل بمجرد أن تبقى ثلاث من رسائله إلى العنوان نفسه دون رد مسجَّل؛ ولا يشمل هذا الحد الرسائل المرسلة كلٌّ على حدة. تنتهي صلاحية روابط إلغاء الاشتراك بعد نحو 400 يوم. لإلغاء الاشتراك بطريقة أخرى، أو للسؤال عمّا نحتفظ به عنك، راسلنا عبر yula@yulalab.com."
           },
           {
-            "title": "AI voice calls",
-            "body": "A workspace may use Braavolabs to place outbound calls with an AI voice agent through a telephony and voice provider. At the start of every call, the voice agent identifies itself as an AI. Calls are placed only within an allowed calling window set by the operator. For a call we process the phone numbers involved, the call time, duration, status and cost, and, where the provider supplies them, a transcript and a recording link. If you do not want to receive calls, tell the caller or write to yula@yulalab.com; we will pass the request to the workspace concerned and work to have your number excluded. Braavolabs does not yet keep a central do-not-call list for phone numbers. The voice and telephony providers process call data under their own terms."
+            "title": "المكالمات الصوتية بالذكاء الاصطناعي",
+            "body": "قد تستخدم إحدى مساحات العمل منصة Braavolabs لإجراء مكالمات بواسطة وكيل صوتي يعمل بالذكاء الاصطناعي عبر مزود خدمات هاتفية وصوتية. الوكيل مُعدّ ليقول في بداية المكالمة التي يجريها إنه ذكاء اصطناعي، ولا يُجري المكالمات إلا ضمن نافذة زمنية للاتصال يحددها المشغّل. لكل مكالمة نعالج أرقام الهواتف المعنية ووقت المكالمة ومدتها وحالتها وتكلفتها، وكذلك نص المكالمة ورابط التسجيل حيثما يوفرهما المزود. إذا اتصلت برقم يرد عليه وكيل من هذا النوع، نعالج البيانات نفسها؛ ولا يشمل الإشعار التلقائي بالذكاء الاصطناعي إلا المكالمات التي يجريها الوكيل. إذا كنت لا ترغب في تلقي المكالمات، فأخبر المتصل أو راسلنا عبر yula@yulalab.com؛ وسننقل طلبك إلى مساحة العمل المعنية. لا تحتفظ Braavolabs بعد بقائمة مركزية لعدم الاتصال. يعالج مزودو الخدمات الصوتية والهاتفية بيانات المكالمات وفق شروطهم الخاصة."
           },
           {
-            "title": "Service providers and transfers",
-            "body": "Depending on the feature, we may use service providers such as an email delivery provider (SendGrid), voice and telephony providers, AI providers, and the platforms you connect (Google Chrome and the Chrome Web Store, GitHub, Slack). These providers may process data outside your country, including outside Türkiye and the European Economic Area. Where the law requires it, transfers rely on the safeguards it provides, such as standard contractual clauses or the explicit consent mechanism of KVKK. We do not sell personal data."
+            "title": "مزودو الخدمة وعمليات النقل",
+            "body": "بحسب الميزة، تذهب البيانات إلى مزود لتوصيل البريد الإلكتروني (SendGrid) ومزودي الخدمات الصوتية والهاتفية ومزودي الذكاء الاصطناعي والمنصات التي تربطها، مثل GitHub وSlack. قد يعالج هؤلاء المزودون البيانات خارج بلدك، بما في ذلك خارج تركيا والمنطقة الاقتصادية الأوروبية. لا نبيع البيانات الشخصية."
           },
           {
-            "title": "Retention",
-            "body": "We do not publish a fixed retention period for every record. Workspace content, call records and outreach records stay in the workspace until they are deleted by the workspace or when the account or workspace is deleted, as the Privacy Policy describes. Suppression-list entries are kept to honour opt-outs. The remote-session replay buffer holds data for up to one hour. Data held by GitHub, Slack, Google or other platforms is kept under their policies."
+            "title": "الاحتفاظ",
+            "body": "لا ننشر مدة احتفاظ ثابتة واحدة لكل سجل. يبقى محتوى مساحة العمل وسجلات المكالمات وسجلات البريد الإلكتروني إلى أن تُحذف بناءً على طلبك أو مع مساحة العمل، كما هو موضح في سياسة الخصوصية. تُحفظ قيود قائمة حظر الإرسال لاحترام طلبات إلغاء الاشتراك. تُحذف ذاكرة التخزين المؤقتة للجلسة البعيدة بعد ساعة واحدة من آخر إدخال. تُحفظ البيانات الموجودة لدى GitHub أو Slack أو منصات أخرى وفق سياساتها الخاصة."
           },
           {
-            "title": "Your rights (KVKK and GDPR)",
-            "body": "Under the Turkish Personal Data Protection Law (KVKK, Law No. 6698) and the EU GDPR, you may ask whether your data is processed, request access to it, ask for correction or deletion, object to processing, and ask for data portability where the law provides it. If processing is based on your consent, you may withdraw it at any time. You may also lodge a complaint with a supervisory authority: the Personal Data Protection Authority (KVKK Kurumu) in Türkiye or your local EU authority. If you are the recipient of an email or call sent by a Braavolabs workspace, the workspace chooses whom to contact and we process that contact data to provide the service; send your request to us and we will help route it and act on it where we can. Yula Lab is the data controller for Braavolabs account data, as shown in the operator record on the Privacy Policy. We aim to respond within 30 days."
+            "title": "حقوقك (KVKK وGDPR)",
+            "body": "بموجب قانون حماية البيانات الشخصية التركي (KVKK، القانون رقم 6698) وGDPR في الاتحاد الأوروبي، يمكنك أن تسأل عمّا إذا كانت بياناتك تُعالَج، وأن تطلب الوصول أو التصحيح أو الحذف، وأن تعترض على المعالجة، وأن تطلب قابلية النقل حيثما ينص عليها القانون. إذا كانت المعالجة تستند إلى موافقتك، يمكنك سحبها في أي وقت. ويمكنك أيضًا تقديم شكوى إلى سلطة إشرافية: هيئة حماية البيانات الشخصية (KVKK) في تركيا أو السلطة المحلية لديك في الاتحاد الأوروبي. إذا تلقيت بريدًا إلكترونيًا أو مكالمة من مساحة عمل على Braavolabs، فإن مساحة العمل تلك هي التي اختارت التواصل معك؛ أرسل طلبك إلينا وسننقله ونتصرف بشأنه حيثما أمكننا. تذكر سياسة الخصوصية المتحكّم في البيانات فيما يخص بيانات حسابات Braavolabs. نسعى إلى الرد خلال 30 يومًا."
           },
           {
-            "title": "Changes",
-            "body": "We may update this page as the integrations change. The date at the top shows the latest update. We will give notice of significant changes in the way described in the Privacy Policy."
+            "title": "التغييرات",
+            "body": "قد نحدّث هذه الصفحة مع تغيّر التكاملات. يبيّن التاريخ في الأعلى آخر تحديث. سنُشعرك بالتغييرات الجوهرية بالطريقة الموضحة في سياسة الخصوصية."
           },
           {
-            "title": "Contact",
-            "body": "For questions or requests about this page, write to yula@yulalab.com. The Privacy Policy lists the operator and data controller."
+            "title": "تواصل معنا",
+            "body": "للأسئلة أو الطلبات المتعلقة بهذه الصفحة، راسلنا عبر yula@yulalab.com. تذكر سياسة الخصوصية المشغّل والمتحكّم في البيانات."
           }
         ]
       }
@@ -2738,10 +2739,10 @@
     "m3977aafcc314": "الشركة",
     "mf519587a824a": "المدونة",
     "m46ce898e63fc": "التواصل",
-    "med3b20e61c41": "يمكنك أن تطلب من Braavolabs حذف حسابك والبيانات الشخصية المرتبطة به. قناة الطلب العامة الحالية هي البريد الإلكتروني، بما يتيح لنا التحقق من ملكية الحساب وتأكيد الطلب كتابيًا.",
+    "med3b20e61c41": "يمكنك حذف حسابك بنفسك في تطبيق Braavolabs للجوال، من الإعدادات. إذا كنت آخر عضو تُحذف مساحة العمل أيضًا؛ وإذا بقي أعضاء آخرون يبقى محتواها. ويمكنك أيضًا أن تطلب منا ذلك عبر البريد الإلكتروني، بما يتيح لنا التحقق من ملكية الحساب وتأكيد الطلب كتابيًا.",
     "m1b2db4796a78": "أرسل رسالة من عنوان البريد المرتبط بحسابك إلى",
     "m442ce29a97e5": "بالعنوان",
-    "m3142da1ab41a": "«Account deletion request»",
+    "m3142da1ab41a": "«طلب حذف الحساب»",
     "mc804e0a279e5": ". أدرج بريد الحساب أو اسم المستخدم، ولا ترسل مطلقًا كلمة مرور أو مفتاح API أو رمز وصول أو بيانات اعتماد دفع.",
     "m38ad53145e92": "قد نطلب معلومات إضافية للتحقق من تحكمك في الحساب. سنؤكد الطلب ونبلغك بحالته عبر البريد الموثّق. تبقى مهل الرد القانونية السارية واجبة التطبيق؛ ولا تعد هذه الصفحة بموعد إتمام آلي.",
     "m29f4515a2181": "لا ينشر هذا الموقع العام نموذج حذف منفصلًا. في تطبيق Braavolabs للجوال يمكنك حذف حسابك بنفسك داخل التطبيق من الإعدادات؛ ويسري الحذف فورًا ولا يمكن التراجع عنه. وفي غير ذلك استخدم قناة البريد الموثّقة أعلاه كي لا يضيع الطلب أو يُرسل ضمن موضوع غير ذي صلة.",
@@ -2760,7 +2761,7 @@
     "mcf0d0c778c1f": ". للاستفسارات الأوسع عن حقوق البيانات، كالوصول وقابلية النقل والتصحيح، راجع",
     "m29492eb1f9b7": "بيان GDPR",
     "m79a0490687e1": "و",
-    "mf75327b3ab03": "معاينة معلومات خصوصية KVKK",
+    "mf75327b3ab03": "معلومات KVKK",
     "m3b525be54f32": "حذف الحساب والبيانات",
     "m22af538371f7": "هل أنت مستعد لحذف حسابك؟",
     "mb5f06ea86d5e": "أرسل الطلب من عنوان البريد المرتبط بحسابك.",
@@ -3396,67 +3397,67 @@
   },
   "surface": {
     "legal": {
-      "previewNotice": "معاينة لمعلومات الخصوصية. هذه الصفحة ليست بعد الإشعار الكامل لجمع البيانات الشخصية من الجمهور. المشغّل المسؤول مذكور أدناه؛ ويجب استكمال تفاصيل المعالجة الفعلية والجهات المتلقية والاحتفاظ والضمانات المطبّقة قبل فتح التسجيل العام.",
-      "kvkkTitle": "معاينة معلومات KVKK",
-      "gdprTitle": "معاينة معلومات GDPR",
+      "previewNotice": "لا تذكر هذه الصفحة بعد الأساس القانوني لكل نشاط معالجة ولا ضمانة النقل لكل مزوّد. يمكن إرسال الأسئلة إلى العنوان المذكور في هذه الصفحة.",
+      "kvkkTitle": "معلومات KVKK",
+      "gdprTitle": "معلومات GDPR",
       "kvkk": {
         "veri-sorumlusu": {
-          "title": "المشغّل المسؤول",
-          "body": "Braavolabs هو اسم المنتج. المشغّل المسؤول (المتحكّم في البيانات) وعنوانه البريدي مذكوران أدناه. ولا يزال يجب تحديد أي ممثّل معني قبل جمع البيانات الشخصية من الجمهور. قناة التواصل الحالية هي kvkk@braavolabs.com."
+          "title": "المتحكّم في البيانات",
+          "body": "Braavolabs هو اسم المنتج. المتحكّم في البيانات وعنوانه البريدي مذكوران أدناه. للمسائل المتعلقة بـ KVKK، راسلنا عبر kvkk@braavolabs.com."
         },
         "islenen-kisisel-veriler": {
           "title": "البيانات وطرق جمعها",
-          "body": "قد توفّر نماذج الحساب واستخدام الخدمة سجلات للهوية والتواصل والمؤسسة والجلسات والاستخدام والتشغيل. وقد تحتوي المطالبات والمخرجات والملفات والاتصالات الاختيارية على بيانات شخصية إضافية. يجب أن يحدّد الإشعار الكامل البيانات التي تُجمع فعليًا وطرق جمعها في بيئة النشر النشطة."
+          "body": "نعالج بيانات الحساب (الاسم وعنوان البريد الإلكتروني واسم المؤسسة وصورة الملف الشخصي)، ومحتوى مساحة العمل مثل المطالبات والمدخلات والمخرجات والملفات وسجلات التشغيل، وسجلات الجلسات والاستخدام، وبيانات الجهاز المستخدمة للإشعارات، وسجلات اشتراكات المتجر، وتقارير الأخطاء. نجمع هذه البيانات إلكترونيًا: عبر مواقعنا وتطبيقاتنا وأداة سطر الأوامر الخاصة بنا، ومن الخدمات التي تسجّل الدخول عبرها أو تربطها، ومن متاجر التطبيقات."
         },
         "isleme-amaclari": {
           "title": "أغراض المعالجة",
-          "body": "تنطوي إدارة الحساب والعمل المطلوب من النماذج أو الوكلاء والدعم والأمان على أنشطة معالجة مختلفة. يجب وصف الفوترة والتسويق الاختياري فقط عند تفعيلهما. ولا يثبت اسم ميزة إذنًا لمعالجة بيانات شخصية لا صلة لها بها."
+          "body": "نعالج هذه البيانات لإدارة حسابك، وتنفيذ العمل الذي تطلبه من النماذج والوكلاء، وحفظ سجل مساحة عملك، وقياس الاستخدام وإدارة الاشتراكات، وإرسال الإشعارات ورسائل البريد الإلكتروني الخاصة بالخدمة، والرد على طلبات الدعم وطلبات الحقوق، والحفاظ على أمان الخدمة، واكتشاف الأخطاء. لا نبيعها ولا نستخدمها للإعلانات."
         },
         "hukuki-sebepler": {
           "title": "الأسس القانونية",
-          "body": "يجب تقييم الأساس القانوني المناسب لكل نشاط معالجة فعلي وفق القانون المطبّق. لا تثبت هذه المعاينة أن الموافقة أو ضرورة العقد أو الالتزام القانوني أو المصلحة المشروعة تشمل كل استخدام للخدمة."
+          "body": "يعتمد الأساس القانوني على النشاط. تذكر سياسة ملفات تعريف الارتباط الأسس الخاصة بملفات تعريف الارتباط والتحليلات. للأسئلة عن أي نشاط آخر، راسلنا عبر kvkk@braavolabs.com."
         },
         "ucuncu-taraf-aktarimlari": {
           "title": "الجهات المتلقية والنقل الدولي",
-          "body": "قد تشمل خدمات مزوّدي النماذج والاستضافة والتكاملات الاختيارية المكوّنة جهات متلقية أو بلدانًا أخرى. يجب أن يحدّد الإشعار النهائي الجهات المتلقية النشطة والأغراض والضمانات. توافر آلية عقد قياسي في القانون لا يعني إبرام العقد المطلوب أو الإخطار به لهذه الخدمة."
+          "body": "تورد سياسة الخصوصية مزوّدي الخدمة الرئيسيين لدينا وما يقوم به كل منهم. يعالج بعضهم البيانات خارج تركيا. إذا أضفت مفتاح المزوّد الخاص بك أو ربطت خدمة أخرى، تذهب البيانات إلى المزوّد الذي اخترته. لا تدّعي هذه الصفحة أن عقدًا قياسيًا قد وُقّع أو أُخطر به لأي مزوّد بعينه."
         },
         "saklama-suresi": {
           "title": "الاحتفاظ والحذف",
-          "body": "يجب تحديد الاحتفاظ بحسب فئة البيانات والغرض والمتطلبات القانونية المطبّقة، بما يشمل السجلات والنسخ الاحتياطية. لا تعد هذه المعاينة بفترة موحّدة مدتها عشر سنوات أو بإزالة كل نسخة فورًا. حذف الحساب وإلغاء اشتراك خارجي إجراءان منفصلان."
+          "body": "لا ننشر مدة احتفاظ ثابتة واحدة. يُحذف سجل المستخدم الخاص بك عند حذف حسابك. إذا كنت آخر عضو تُحذف مساحة العمل معه؛ وإذا بقي أعضاء آخرون يبقى محتواها وسجل نشاطها. لا يُحذف سجل أبحاث الويب تلقائيًا بعد: راسلنا ليتم حذفه. قد تبقى البيانات المحذوفة في النسخ الاحتياطية الموجودة. نحتفظ بسجل منفصل يتضمن معرّفات مجزّأة (hash) يساعدنا على تطبيق الحذف مجددًا إذا استُعيدت نسخة احتياطية. إلغاء اشتراك المتجر إجراء منفصل."
         },
         "haklariniz": {
           "title": "الحقوق بموجب KVKK",
-          "body": "عندما ينطبق KVKK، تنص المادة 11 على حقوق تتعلق بالمعلومات والتصحيح والمحو أو الإتلاف والإخطار للجهات المتلقية والاعتراض على التحليل الآلي الضار والتعويض عن المعالجة غير المشروعة. تخضع ممارستها للشروط المطبّقة؛ تواصل مع المشغّل المسؤول عبر قناة الطلبات المذكورة."
+          "body": "بموجب المادة 11 من KVKK يمكنك معرفة ما إذا كانت بياناتك تُعالَج، وطلب معلومات عن ذلك، ومعرفة غرض المعالجة وما إذا كانت البيانات تُستخدم لهذا الغرض، ومعرفة الجهات المتلقية في تركيا وخارجها، وطلب التصحيح أو المحو أو الإتلاف وإبلاغ الجهات المتلقية بذلك، والاعتراض على نتيجة في غير صالحك تنشأ حصرًا عن التحليل الآلي، والمطالبة بالتعويض عن الضرر الناجم عن المعالجة غير المشروعة."
         },
         "basvuru": {
           "title": "الطلبات",
-          "body": "تواصل مع kvkk@braavolabs.com بشأن طلب حقوق دون تضمين كلمات مرور الحساب أو مفاتيح المزوّد. بموجب المادة 13 من KVKK، يجب البت في الطلبات بأسرع ما يلائم طبيعتها وفي غضون 30 يومًا. الأصل عدم فرض رسوم؛ ولا يجوز تحصيل تكاليف إضافية إلا وفق تعرفة المجلس. قد يلزم توضيح الهوية ونطاق الطلب."
+          "body": "راسلنا عبر kvkk@braavolabs.com دون تضمين كلمات مرور الحساب أو مفاتيح المزوّد. يُبتّ في الطلبات في أقرب وقت ممكن وفي غضون 30 يومًا كحد أقصى، مجانًا ما لم تسمح تعرفة المجلس برسوم. قد نطلب منك تأكيد هويتك. إذا لم تكن راضيًا عن الرد، يمكنك تقديم شكوى إلى مجلس حماية البيانات الشخصية."
         }
       },
       "gdpr": {
         "data-controller": {
-          "title": "المشغّل المسؤول",
-          "body": "Braavolabs هو اسم المنتج. المشغّل المسؤول (المتحكّم في البيانات) وعنوانه البريدي مذكوران أدناه. ولا يزال يجب تحديد أي ممثّل معني قبل جمع البيانات الشخصية من الجمهور. قناة التواصل الحالية هي gdpr@braavolabs.com."
+          "title": "المتحكّم في البيانات",
+          "body": "Braavolabs هو اسم المنتج. المتحكّم في البيانات وعنوانه البريدي مذكوران أدناه. للمسائل المتعلقة بـ GDPR، راسلنا عبر gdpr@braavolabs.com."
         },
         "personal-data": {
           "title": "البيانات والأغراض",
-          "body": "قد تنطوي معلومات الحساب وسجلات الجلسات والاستخدام والمطالبات والمخرجات والملفات والتكاملات الاختيارية على بيانات شخصية. يجب أن يصف الإشعار الكامل أغراض المعالجة النشطة ومصادر البيانات والجهات المتلقية وما إذا كان توفير كل فئة إلزاميًا."
+          "body": "نعالج بيانات الحساب، ومحتوى مساحة العمل مثل المطالبات والمدخلات والمخرجات والملفات وسجلات التشغيل، وسجلات الجلسات والاستخدام، وبيانات الجهاز المستخدمة للإشعارات، وسجلات اشتراكات المتجر، وتقارير الأخطاء. نستخدم هذه البيانات لإدارة حسابك، وتنفيذ العمل الذي تطلبه من النماذج والوكلاء، وقياس الاستخدام وإدارة الاشتراكات، وإرسال الإشعارات ورسائل البريد الإلكتروني الخاصة بالخدمة، والرد على طلبات الدعم وطلبات الحقوق، والحفاظ على أمان الخدمة، واكتشاف الأخطاء. بيانات الحساب مطلوبة لإنشاء حساب؛ أما ما تضعه في مساحة عملك فيعود إليك."
         },
         "lawful-bases": {
           "title": "الأسس المشروعة",
-          "body": "يجب تقييم أساس مشروع لكل نشاط فعلي. لا تثبت هذه المعاينة أن ضرورة العقد أو المصالح المشروعة أو الالتزام القانوني أو الموافقة تشمل تلقائيًا كل استخدام. يتطلب التسويق الاختياري والاستخدامات الحساسة أو المرتبطة باتخاذ القرار الآلي تقييمًا منفصلًا."
+          "body": "يعتمد الأساس المشروع على النشاط. تذكر سياسة ملفات تعريف الارتباط الأسس الخاصة بملفات تعريف الارتباط والتحليلات. للأسئلة عن أي نشاط آخر، راسلنا عبر gdpr@braavolabs.com."
         },
         "cross-border-transfers": {
           "title": "الجهات المتلقية وعمليات النقل",
-          "body": "قد يعالج المزوّدون والبنية التحتية المكوّنون البيانات في بلدان أخرى. يجب توثيق الجهات المتلقية والوجهات الفعلية وضمانات النقل المطبّقة لبيئة النشر النشطة. لا تدّعي هذه الصفحة أن اتفاقية مزوّد أو ضمانًا لم يُتحقّق منه قائم بالفعل."
+          "body": "تورد سياسة الخصوصية مزوّدي الخدمة الرئيسيين لدينا وما يقوم به كل منهم. يعالج بعضهم البيانات خارج المنطقة الاقتصادية الأوروبية. إذا أضفت مفتاح المزوّد الخاص بك أو ربطت خدمة أخرى، تذهب البيانات إلى المزوّد الذي اخترته. لا تدّعي هذه الصفحة أن اتفاقية مزوّد أو ضمانًا لم يُتحقّق منه قائم بالفعل."
         },
         "your-rights": {
           "title": "الحقوق والطلبات",
-          "body": "قد تشمل الحقوق المطبّقة الوصول والتصحيح والمحو والتقييد وقابلية النقل والاعتراض وسحب الموافقة، وفق الشروط القانونية. تواصل مع gdpr@braavolabs.com دون إرسال كلمات مرور أو مفاتيح مزوّد. تتطلب الطلبات عادة ردًا خلال شهر واحد؛ ويجب توضيح أي تمديد مسموح به لمدة تصل إلى شهرين إضافيين خلال الشهر الأول. قد تنطبق عمليات التحقق من الهوية والاستثناءات القانونية المتعلقة بالرسوم أو الرفض. يمكنك تقديم شكوى إلى السلطة الإشرافية المختصة."
+          "body": "وفق الشروط التي يحددها القانون، يمكنك طلب الوصول أو التصحيح أو المحو أو التقييد أو قابلية النقل، والاعتراض على المعالجة، وسحب الموافقة. راسلنا عبر gdpr@braavolabs.com دون إرسال كلمات مرور أو مفاتيح مزوّد. نرد خلال شهر واحد؛ وفي الطلبات المعقدة يسمح القانون بمدة تصل إلى شهرين إضافيين، وسنخبرك بذلك خلال الشهر الأول. قد نطلب منك تأكيد هويتك. يمكنك تقديم شكوى إلى السلطة الإشرافية المختصة."
         },
         "retention": {
           "title": "الاحتفاظ",
-          "body": "يجب أن يبيّن الإشعار الكامل الفترات أو المعايير ذات المعنى بحسب فئة البيانات، بما يشمل السجلات النشطة وسجلات النشاط والنسخ الاحتياطية وجهات المعالجة الخارجية. قد يخضع طلب الحذف لاستثناءات قانونية. حذف الحساب لا يلغي بذاته اشتراكًا خارجيًا منفصلًا."
+          "body": "لا ننشر مدة احتفاظ ثابتة واحدة. يُحذف سجل المستخدم الخاص بك عند حذف حسابك. إذا كنت آخر عضو تُحذف مساحة العمل معه؛ وإذا بقي أعضاء آخرون يبقى محتواها وسجل نشاطها. لا يُحذف سجل أبحاث الويب تلقائيًا بعد: راسلنا ليتم حذفه. قد تبقى البيانات المحذوفة في النسخ الاحتياطية الموجودة. نحتفظ بسجل منفصل يتضمن معرّفات مجزّأة (hash) يساعدنا على تطبيق الحذف مجددًا إذا استُعيدت نسخة احتياطية. إلغاء اشتراك المتجر إجراء منفصل."
         },
         "security": {
           "title": "معلومات الأمان",
@@ -3464,7 +3465,7 @@
         },
         "data-protection-contact": {
           "title": "جهة التواصل لحماية البيانات",
-          "body": "استخدم gdpr@braavolabs.com للاستفسارات المتعلقة بالخصوصية. يجب تقييم ضرورة وجود مسؤول حماية بيانات أو ممثّل بحسب المشغّل الفعلي وأنشطة المعالجة. لا تدّعي هذه المعاينة وجود إعفاء."
+          "body": "استخدم gdpr@braavolabs.com للاستفسارات المتعلقة بالخصوصية. لا تسمّي هذه الصفحة مسؤول حماية بيانات ولا ممثّلًا في الاتحاد الأوروبي."
         }
       }
     },

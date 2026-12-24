@@ -236,7 +236,7 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
 
   type Review = { toolName: string; input: Record<string, unknown> & { review?: { value: string } } };
   /** The phone: reads every question in its outbox once, and answers as the person decides. */
-  function person(decide: (review: Review, approvalId: string) => "APPROVED" | "REJECTED" | null | Promise<"APPROVED" | "REJECTED" | null>) {
+  function person(decide: (review: Review, approvalId: string) => "APPROVED" | "REJECTED" | null | Promise<"APPROVED" | "REJECTED" | null>, late?: { closed: boolean; answered: (taken: boolean) => void }) {
     const seen: Review[] = [];
     const done = new Set<string>();
     let on = true;
@@ -255,7 +255,13 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
           const payload = { ...owner.scope, deviceId: review.deviceId, keyId: review.keyId, nonce: review.nonce, approvalId: row.approvalId,
             decision, runId: row.runId, actionHash: row.actionHash, actionId: row.localActionId, expiresAtMs: review.binding.expiresAt.getTime() };
           const envelope = { protocol: "braavo.signed-approval", version: 1, algorithm: "ES256", payload, signature: await sign(signedApproval.signingInput(payload)!) };
-          expect(await run(seed.tenantId, () => transaction(tx => commitPairedDecision(tx, phone.scope, row.approvalId, decision, envelope, true)))).toBe(true);
+          const taken = await run(seed.tenantId, () => transaction(tx => commitPairedDecision(tx, phone.scope, row.approvalId, decision, envelope, true)));
+          // Refused is right only for a question that was closed before the answer came.
+          if (late?.closed || (late && !taken)) {
+            expect(taken).toBe(false);
+            expect((await db.run.findUniqueOrThrow({ where: { id: row.runId } })).status).toBe("CANCELLED");
+          } else expect(taken).toBe(true);
+          late?.answered(taken);
         }
       }
     })();
@@ -594,6 +600,44 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
     return { ...account, companyId: seed.companyId, pipelineId: seed.pipelineId, runId, stepId, stepIndex: 0, stepName: "write", attempt, agentId, definition };
   };
 
+  it("OTO-06: an agent of a scheduled run asks inside the session of its schedule, and the question is no attempt of the schedule", async () => {
+    const { writeProposal } = await import("../computer-proposal");
+    const { stopForScheduledFailures } = await import("../../pipeline/runner");
+    const { bindSchedule } = await import("../../pipeline/schedule-session");
+    if (!me) await enroll();
+    const a = await asker();
+    const saved = await db.pipeline.update({ where: { id: seed.pipelineId }, data: { trigger: "SCHEDULED", schedule: "0 9 * * *" } });
+    try {
+      // What the person allowed one step is what binds it: the steps themselves run on the server.
+      await bindSchedule(account, saved);
+      const session = await db.workSession.findFirstOrThrow({ where: { tenantId: seed.tenantId, schedulePipelineId: saved.id, closed: false } });
+      const { id: runId } = await db.$transaction(async tx => {
+        await tx.$queryRaw`SELECT set_config('app.work_session', ${session.id}, true)`;
+        return tx.run.create({ data: { tenantId: seed.tenantId, workspaceId: seed.companyId, ownerUserId: account.userId, pipelineId: saved.id,
+          trigger: "scheduled", status: "PENDING" } });
+      });
+      await db.run.update({ where: { id: runId }, data: { status: "RUNNING" } });
+      await db.runStep.update({ where: { id: a.stepId }, data: { runId } });
+      expect(await writeProposal({ ...a, runId }, actions.type as Proposed, 1)).toMatchObject({ click: false });
+      const [asked] = await proposals(runId);
+      expect(asked).toMatchObject({ trigger: "scheduled", ownerUserId: account.userId });
+      expect(await db.workSessionRun.findUnique({ where: { runId: asked.id } })).toMatchObject({ sessionId: session.id });
+      // A refused action is a failed run of its own, never a failure of the schedule.
+      const now = { status: "FAILED" as const, completedAt: new Date() };
+      await db.run.update({ where: { id: runId }, data: now });
+      await db.run.update({ where: { id: asked.id }, data: now });
+      const scope = { tenantId: seed.tenantId, companyId: seed.companyId, pipelineId: saved.id };
+      const failures = (threshold: number) => run(seed.tenantId, () => stopForScheduledFailures(scope,
+        async () => ({ threshold, activeSince: new Date(Date.now() - 3_600_000) })));
+      expect(await failures(2)).toBe(false);
+      expect(await failures(1)).toBe(true);
+    } finally {
+      await db.pipeline.update({ where: { id: seed.pipelineId }, data: { trigger: "MANUAL", schedule: null, enabled: true } });
+      await db.run.updateMany({ where: { tenantId: seed.tenantId, status: { in: ["RUNNING", "PENDING"] } },
+        data: { status: "CANCELLED", completedAt: new Date() } });
+    }
+  }, 60_000);
+
   it("one proposal makes one step, one action waits at a time, and the scope is the person's own", async () => {
     const { writeProposal } = await import("../computer-proposal");
     const { computerOffers } = await import("../executor-worker");
@@ -774,15 +818,20 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
     }
   }, 60_000);
 
-  it("a change while the agent waits: it hears why, and the yes on the phone does nothing", async () => {
+  it.each([false, true])("a change while the agent waits: it hears why, and the yes on the phone does nothing (yes after the question closed: %s)", async late => {
     const did = await computer();
-    person(async () => {
+    let answered!: (taken: boolean) => void;
+    const answer = new Promise<boolean>(resolve => { answered = resolve; });
+    // The agent looks every 100 ms: it can close the question before the yes arrives, or after it.
+    person(async (_, approvalId) => {
       await db.agent.update({ where: { id: agentId }, data: { systemPrompt: "changed" } });
+      if (late) await until(() => db.approval.findFirst({ where: { id: approvalId, tenantId: seed.tenantId, run: { status: "CANCELLED" } } }));
       return "APPROVED" as const;
-    });
+    }, { closed: late, answered });
     try {
       const { runId, ended, results } = await agentAsks([actions.type]);
       await ended;
+      await answer;
       expect(results.map(x => x.status)).toEqual(["changed"]);
       expect(did).toEqual([]);
       expect((await proposals(runId)).map(x => [x.status, x.steps[0].reasoning])).toEqual([["CANCELLED", expect.stringContaining("allow it again")]]);
@@ -1084,7 +1133,7 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
     writeFileSync(join(folder, "given.json"), JSON.stringify({ url, token, ip, handle: owner.handle, ...account, kid: "whole-path",
       publicKey, op, samePicture: true, proposed: true, background, phone: named }));
     let ended: { code: unknown; log: string } | undefined;
-    execFile(desktop!, ["with_the_real_platform", "--ignored", "--nocapture"],
+    execFile(desktop!, ["computer_executor::tests::whole_path::with_the_real_platform", "--exact", "--ignored", "--nocapture"],
       { env: { PATH: process.env.PATH, HOME: folder, TMPDIR: folder, BRAAVO_WHOLE_PATH: folder }, timeout: 100_000 },
       (error, stdout, stderr) => { ended = { code: error ? error.code ?? "killed" : 0, log: stdout + stderr }; });
     await vi.waitFor(() => { if (!existsSync(join(folder, "computer.json"))) throw new Error(ended?.log ?? "still running"); }, { timeout: 60_000, interval: 100 });

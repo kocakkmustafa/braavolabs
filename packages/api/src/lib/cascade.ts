@@ -33,6 +33,8 @@ export interface CascadeOptions {
   budgetUsdCap?: number;
   /** Max models to try (safety bound). Default = models.length. */
   maxAttempts?: number;
+  /** A runner error that says the attempt was not sent for want of budget: with an answer in hand the cascade stops there. */
+  refused?: (err: unknown) => boolean;
 }
 
 export interface CascadeAttempt {
@@ -74,7 +76,15 @@ export async function runCascade(
 
   // eslint-disable-next-line no-constant-condition
   while (true) {
-    const r = await run(current, req);
+    let r: Awaited<ReturnType<CascadeRunner>>;
+    try {
+      r = await run(current, req);
+    } catch (err) {
+      // The first answer is paid for: a refused escalation must not lose it.
+      if (!attempts.length || !opts.refused?.(err)) throw err;
+      stoppedReason = "budget-cap";
+      break;
+    }
     attempts.push({ model: current, answer: r.answer, confidence: r.confidence, costUsd: r.costUsd });
     totalCostUsd = round(totalCostUsd + r.costUsd);
 

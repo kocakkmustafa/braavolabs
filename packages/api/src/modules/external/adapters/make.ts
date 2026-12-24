@@ -1,6 +1,9 @@
 import {
   assertMakeUrl,
+  executionControlEnabled,
   externalFetch,
+  ProviderStatusError,
+  runAuthorityEnabled,
   type ControlResult,
   type ExternalAdapter,
   type ExternalConnConfig,
@@ -43,7 +46,19 @@ async function makeFetch(url: URL, apiKey: string, init?: RequestInit): Promise<
  * `data` or a bare array — all handled).
  */
 
+const LOG_STATUS: Record<string, NormalizedStatus> = { "1": "COMPLETED", "2": "FAILED", "3": "FAILED" };
+// A warning is a run in which a module failed; it was already read as FAILED when Make sent the word.
+const DISPLAY_STATUS: Record<string, NormalizedStatus> = {
+  RUNNING: "RUNNING", WAITING: "RUNNING", PAUSED: "RUNNING", SUCCESS: "COMPLETED", WARNING: "FAILED", ERROR: "FAILED",
+};
+
 export function mapMakeStatus(log: any): NormalizedStatus {
+  // The logs API answers status 1 (success), 2 (warning) or 3 (error) and none for an active execution; displayStatus
+  // names every state. A number has to be read before the words: "1" is also what a generic feed calls success.
+  const shown = typeof log?.displayStatus === "string" ? DISPLAY_STATUS[log.displayStatus.toUpperCase()] : undefined;
+  if (shown) return shown;
+  const code = LOG_STATUS[String(log?.status ?? "").trim()];
+  if (code) return code;
   const s = String(log?.status ?? log?.type ?? "").toLowerCase();
   if (s.includes("success") || s === "ok") return "COMPLETED";
   if (s.includes("error") || s.includes("fail") || s.includes("warning")) return "FAILED";
@@ -55,8 +70,13 @@ export function mapMakeStatus(log: any): NormalizedStatus {
 export const makeAdapter: ExternalAdapter = {
   platform: "MAKE",
   // Make API v2 can list (the scenario in baseUrl), run, and start/stop a
-  // scenario. Stopping a single in-flight execution isn't exposed.
-  capabilities: { discover: true, trigger: true, pauseResume: true, stopExecution: false },
+  // scenario. OTO-03: replay of one failed execution and stop of one running one
+  // only while EXTERNAL_RETRY_STOP and MAKE_RUN_AUTHORITY are both ON.
+  get capabilities() {
+    return executionControlEnabled("MAKE")
+      ? { discover: true, trigger: true, pauseResume: true, stopExecution: true, retryExecution: true }
+      : { discover: true, trigger: true, pauseResume: true, stopExecution: false };
+  },
   async fetchExecutions(cfg: ExternalConnConfig): Promise<FetchResult> {
     const base = await assertMakeUrl(cfg.baseUrl);
     let target = base.toString();
@@ -71,7 +91,9 @@ export const makeAdapter: ExternalAdapter = {
     });
     if (!res.ok) throw new Error(`Make API returned ${res.status}`);
     const body: any = await res.json();
-    const list = pickArray(body, ["scenarioLogs", "data"]);
+    // Rows of type "modify" are the scenario's change history, not executions.
+    const list = pickArray(body, ["scenarioLogs", "data"]).filter((e: any) => e?.type !== "modify");
+    const scenarioId = u.pathname.match(/\/scenarios\/(\d+)/)?.[1];
 
     const executions: NormalizedExecution[] = list
       .slice(0, 100)
@@ -80,6 +102,9 @@ export const makeAdapter: ExternalAdapter = {
         const startedAt = toIso(e?.timestamp ?? e?.created ?? e?.startedAt);
         return {
           externalId: String(id ?? `make@${startedAt ?? ""}`),
+          // Make's execution calls take the row's `id`. A row kept under another name cannot be controlled, so it gets
+          // no scenario id and RETRY and STOP of it stay refused.
+          ...(scenarioId && id != null && id === e?.id ? { workflowId: scenarioId } : {}),
           workflowName: e?.scenarioName ?? e?.name ?? undefined,
           status: mapMakeStatus(e),
           startedAt,
@@ -111,8 +136,35 @@ export const makeAdapter: ExternalAdapter = {
     const { apiBase, scenarioId } = await parseMakeBase(cfg.baseUrl);
     const id = targetId || scenarioId;
     const res = await makeFetch(new URL(`scenarios/${id}/run`, apiBase), cfg.apiKey, { method: "POST" });
-    if (!res.ok) throw new Error(`Make run returned ${res.status}`);
+    if (!res.ok) throw new ProviderStatusError(`Make run returned ${res.status}`, res.status);
     return { ok: true, detail: "Scenario run triggered", raw: { scenarioId: id } };
+  },
+
+  async readExecution(cfg: ExternalConnConfig, targetId: string) {
+    const { apiBase, scenarioId } = await parseMakeBase(cfg.baseUrl);
+    const res = await makeFetch(new URL(`scenarios/${scenarioId}/executions/${encodeURIComponent(targetId)}`, apiBase), cfg.apiKey);
+    if (!res.ok) throw new ProviderStatusError(`Make execution returned ${res.status}`, res.status);
+    const body: any = await res.json();
+    // The path names the scenario; an execution of another one is not found there.
+    return { workflowId: scenarioId, status: mapMakeStatus({ displayStatus: body?.status }) };
+  },
+
+  /** Make calls it replay: a new execution with the data of the old one, on the latest version of the scenario. */
+  async retryExecution(cfg: ExternalConnConfig, targetId: string): Promise<ControlResult> {
+    if (!executionControlEnabled("MAKE")) throw new Error("Retry is not enabled");
+    const { apiBase, scenarioId } = await parseMakeBase(cfg.baseUrl);
+    const res = await makeFetch(new URL(`scenarios/${scenarioId}/executions/${encodeURIComponent(targetId)}/replay`, apiBase), cfg.apiKey, { method: "POST" });
+    if (!res.ok) throw new ProviderStatusError(`Make replay returned ${res.status}`, res.status);
+    return { ok: true, detail: "Execution replayed on the latest version of the scenario", raw: { executionId: targetId } };
+  },
+
+  async stopExecution(cfg: ExternalConnConfig, targetId: string): Promise<ControlResult> {
+    if (!executionControlEnabled("MAKE")) throw new Error("Stop is not enabled");
+    const { apiBase, scenarioId } = await parseMakeBase(cfg.baseUrl);
+    const res = await makeFetch(new URL(`scenarios/${scenarioId}/executions/${encodeURIComponent(targetId)}/stop`, apiBase), cfg.apiKey, { method: "POST" });
+    if (!res.ok) throw new ProviderStatusError(`Make stop returned ${res.status}`, res.status);
+    // 202: not started yet; Make ends it before its first module. Without `force` a running module finishes first.
+    return { ok: true, detail: res.status === 202 ? "Execution will be stopped before it starts" : "Execution stopped", raw: { executionId: targetId } };
   },
 
   async setActive(cfg: ExternalConnConfig, targetId: string, active: boolean): Promise<ControlResult> {
@@ -120,7 +172,13 @@ export const makeAdapter: ExternalAdapter = {
     const id = targetId || scenarioId;
     const verb = active ? "start" : "stop";
     const res = await makeFetch(new URL(`scenarios/${id}/${verb}`, apiBase), cfg.apiKey, { method: "POST" });
-    if (!res.ok) throw new Error(`Make ${verb} returned ${res.status}`);
+    if (!res.ok) throw new ProviderStatusError(`Make ${verb} returned ${res.status}`, res.status);
+    // ENT-10: Make documents the answer as { scenario: { id, isActive } }. Under the pinned authority only that
+    // answer counts as done; anything else stays an unknown outcome (docs/runbooks/external-make-control.md).
+    if (runAuthorityEnabled("MAKE")) {
+      const body: any = await res.json().catch(() => null);
+      if (body?.scenario?.isActive !== active) throw new Error(`Make ${verb} did not confirm the scenario state`);
+    }
     return { ok: true, detail: `Scenario ${active ? "resumed" : "paused"}`, raw: { scenarioId: id, active } };
   },
 };

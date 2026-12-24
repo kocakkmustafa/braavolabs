@@ -1317,6 +1317,7 @@
       "steerSend": "Envoyer",
       "steerSent": "Message envoyé.",
       "actionOk": "Action envoyée.",
+      "stopAlreadySent": "Arrêté. Une action approuvée a peut-être déjà été envoyée à la plateforme connectée ; vérifiez-le là-bas.",
       "actionFailed": "L’action a échoué. Réessayez.",
       "actionForbidden": "Vous n’avez pas l’autorisation pour cette action.",
       "conflict": {
@@ -1945,23 +1946,23 @@
         "sections": [
           {
             "title": "Données que nous collectons",
-            "body": "Braavolabs ne s’adresse pas aux enfants de moins de 13 ans. Nous recueillons les données du compte (nom, email, organisation), le contenu de l'espace de travail lié au tenant (prompts, entrées et sorties d'agents et de pipelines, enregistrements d'exécution, messages de pilotage, signalements et activité d'usage) et les données d'appareil nécessaires aux notifications (push token, plateforme et version du système). Pour les abonnements Apple App Store ou Google Play, nous conservons le produit, le jeton de transaction ou d'achat, le reçu, le statut et les dates. Nous ne recevons pas les données brutes de carte ; la facturation en boutique est traitée par Apple ou Google."
+            "body": "Braavolabs est réservé aux personnes de 18 ans et plus. Nous recueillons les données du compte (nom, email, organisation), le contenu de l'espace de travail lié au tenant (prompts, entrées et sorties d'agents et de pipelines, enregistrements d'exécution, messages de pilotage, signalements et activité d'usage) et les données d'appareil nécessaires aux notifications (push token, plateforme et version du système). Pour les abonnements Apple App Store ou Google Play, nous conservons le produit, le jeton de transaction ou d'achat, le reçu, le statut et les dates. Nous ne recevons pas les données brutes de carte ; la facturation en boutique est traitée par Apple ou Google."
           },
           {
             "title": "Comment nous utilisons vos données",
-            "body": "Nous traitons les données du compte et de l'espace de travail lié au tenant pour fournir les fonctions demandées, exécuter les workflows, conserver l'historique, mesurer l'usage, gérer les droits et assurer les opérations du compte. Lorsque vous utilisez les fonctions d'IA, les prompts et contenus concernés parviennent à un fournisseur d'IA par l'une de deux voies. Avec votre propre clé de fournisseur, le transfert a lieu à votre demande vers le fournisseur que vous avez choisi, qui traite le contenu selon ses propres conditions et réglages : une clé ajoutée à votre espace de travail est résolue sur nos serveurs et n'est jamais stockée dans l'application mobile ni envoyée depuis celle-ci ; en mode direct de l'application de bureau, votre clé reste dans le trousseau de votre système et la requête part de votre ordinateur directement vers ce fournisseur. Sans clé de votre part, nous utilisons nos propres clés et nos prestataires traitent le contenu pour notre compte : Anthropic, ainsi que Groq pour un nombre limité d'exécutions de démarrage dans les espaces de travail sans abonnement."
+            "body": "Nous traitons les données du compte et de l'espace de travail lié au tenant pour fournir les fonctions demandées, exécuter les workflows, conserver l'historique, mesurer l'usage, gérer les droits et assurer les opérations du compte. Lorsque vous utilisez les fonctions d'IA, les prompts et contenus concernés parviennent à un fournisseur d'IA par l'une de deux voies. Avec votre propre clé de fournisseur, le transfert a lieu à votre demande vers le fournisseur que vous avez choisi, qui traite le contenu selon ses propres conditions et réglages : une clé ajoutée à votre espace de travail est résolue sur nos serveurs et n'est jamais stockée dans l'application mobile ni envoyée depuis celle-ci ; en mode direct de l'application de bureau, votre clé reste dans le trousseau de votre système et la requête part de votre ordinateur directement vers ce fournisseur. Sans clé de votre part, nous utilisons nos propres clés et nos prestataires traitent le contenu pour notre compte : Anthropic, ainsi que Groq pour un nombre limité d'exécutions de démarrage dans les espaces de travail sans abonnement. Nous ne vendons pas vos données, ne les utilisons pas à des fins publicitaires et ne les utilisons pas pour entraîner nos propres modèles."
           },
           {
             "title": "Stockage des données",
-            "body": "Les enregistrements de compte et d'appareil restent liés à l'utilisateur, tandis que ceux de l'espace de travail, de l'activité et des abonnements restent liés au tenant, sans durée fixe de conservation publiée. Supprimer votre compte retire votre enregistrement utilisateur. Si vous êtes le dernier membre du tenant, les enregistrements de l'espace sont supprimés via cette relation ; si d'autres membres restent, le contenu de l'espace de travail, l'activité et les abonnements de boutique restent avec ce tenant. Le retrait du push token à la déconnexion est effectué au mieux ; la suppression du compte retire les appareils encore liés à l'utilisateur."
+            "body": "Les enregistrements de compte et d'appareil restent liés à l'utilisateur, tandis que ceux de l'espace de travail, de l'activité et des abonnements restent liés au tenant, sans durée fixe de conservation publiée. Supprimer votre compte retire votre enregistrement utilisateur. Si vous êtes le dernier membre du tenant, les enregistrements de l'espace sont supprimés via cette relation ; si d'autres membres restent, le contenu de l'espace de travail, l'activité et les abonnements de boutique restent avec ce tenant. Le retrait du push token à la déconnexion est effectué au mieux ; la suppression du compte retire les appareils encore liés à l'utilisateur. Si vous êtes l'unique propriétaire d'une entreprise dans un espace de travail que d'autres membres utilisent encore, un propriétaire ou un administrateur de cet espace de travail la reprend ; s'il n'y en a aucun, l'entreprise reste sans propriétaire. L'historique des recherches web n'est pas encore supprimé automatiquement : écrivez-nous pour le faire supprimer. Après une suppression, nous conservons un enregistrement distinct contenant des identifiants hachés, sans votre nom ni votre adresse email, qui nous aide à appliquer à nouveau la suppression si une copie de sauvegarde est restaurée. Les données supprimées peuvent subsister dans les copies de sauvegarde existantes."
           },
           {
             "title": "Services tiers",
-            "body": "Nous utilisons Apple App Store et Google Play pour la facturation en boutique, Stripe pour la facturation web (actuellement non proposée), Expo pour la livraison push, SendGrid pour les e-mails transactionnels, Google OAuth pour l'authentification optionnelle et HubSpot pour le CRM avec opt-in. Sentry peut recevoir des événements de crash, de trace et de diagnostic de session. Chaque fournisseur traite les données selon ses propres conditions et réglages. En tant que prestataires, Anthropic ainsi que Groq (pour un nombre limité d'exécutions de démarrage dans les espaces de travail sans abonnement) traitent les requêtes d'IA effectuées avec nos clés."
+            "body": "Nous utilisons Apple App Store et Google Play pour la facturation en boutique, Stripe pour la facturation web (actuellement non proposée), Expo pour la livraison push, SendGrid pour les emails transactionnels, Google OAuth pour l'authentification optionnelle et HubSpot pour l'intégration CRM, uniquement avec votre consentement. Amazon Web Services héberge nos serveurs et stocke les copies de sauvegarde. Cloudflare diffuse et protège nos sites web et notre API. Si vous choisissez de vous connecter avec Apple ou GitHub, cette société nous confirme votre identité. Apple et Google transmettent les notifications push à votre téléphone et peuvent traiter votre voix lorsque votre téléphone ne peut pas la reconnaître sur l'appareil. Les photos de profil provenant de Google ou de GitHub sont chargées depuis leurs serveurs. Si vous autorisez l'analytique, Plausible mesure les visites sur nos sites web. Sentry peut recevoir des événements de crash, de trace et de diagnostic de session. Chaque fournisseur traite les données selon ses propres conditions et réglages. En tant que prestataires, Anthropic ainsi que Groq (pour un nombre limité d'exécutions de démarrage dans les espaces de travail sans abonnement) traitent les requêtes d'IA effectuées avec nos clés."
           },
           {
             "title": "Vos droits",
-            "body": "Vous pouvez demander l'accès, l'export, la correction ou la suppression à privacy@braavolabs.com. La suppression du compte suit le comportement d'adhésion au tenant décrit ci-dessus ; annuler un abonnement Apple App Store ou Google Play est une action distincte. Nous répondrons sous 30 jours."
+            "body": "Vous pouvez demander l'accès à vos données, leur export, leur correction, leur suppression ou leur limitation, demander leur transfert vers un autre service, vous opposer à leur traitement et retirer un consentement que vous avez donné, en écrivant à privacy@braavolabs.com. Vous pouvez aussi télécharger vous-même une copie des données de votre compte dans l'application web, dans les Paramètres. La suppression du compte suit le comportement d'adhésion au tenant décrit ci-dessus ; annuler un abonnement Apple App Store ou Google Play est une action distincte. Nous répondrons sous 30 jours. Vous pouvez également déposer une plainte auprès d'une autorité de protection des données : en Turquie, l'Autorité de protection des données personnelles (KVKK) ; dans l'UE, l'autorité de votre pays."
           },
           {
             "title": "Sécurité",
@@ -1983,7 +1984,7 @@
         "sections": [
           {
             "title": "1. Acceptation",
-            "body": "En créant un compte ou en utilisant Braavolabs, vous acceptez ces Conditions d'Utilisation. Si vous utilisez la plateforme au nom d'une organisation, vous déclarez avoir l'autorité pour engager cette organisation par ces conditions."
+            "body": "En créant un compte ou en utilisant Braavolabs, vous acceptez ces Conditions d'Utilisation. Vous devez avoir au moins 18 ans pour créer un compte ou utiliser Braavolabs. Si vous utilisez la plateforme au nom d'une organisation, vous déclarez avoir l'autorité pour engager cette organisation par ces conditions."
           },
           {
             "title": "2. Description du Service",
@@ -1999,7 +2000,7 @@
           },
           {
             "title": "5. Forfaits Payants",
-            "body": "Les abonnements intégrés à l'app sont facturés par Apple via l'App Store ou par Google via Google Play et suivent les règles de facturation, d'annulation et de remboursement de cette boutique. Gérez ou annulez dans le canal où vous vous êtes abonné. L'annulation ne supprime pas à elle seule votre compte ni les données de l'espace du tenant."
+            "body": "Les abonnements intégrés à l'app sont facturés par Apple via l'App Store ou par Google via Google Play et suivent les règles de facturation, d'annulation et de remboursement de cette boutique. Gérez ou annulez dans le canal où vous vous êtes abonné. L'annulation ne supprime pas à elle seule votre compte ni les données de l'espace du tenant. Les abonnements se renouvellent automatiquement à chaque période au prix affiché dans la boutique, sauf si vous annulez. Dans l'App Store, annulez au moins 24 heures avant la fin de la période."
           },
           {
             "title": "6. Propriété des Données",
@@ -2037,11 +2038,11 @@
           },
           {
             "title": "Cookies que nous utilisons",
-            "body": "Strictement nécessaires : un token de session JWT pour l'authentification. Préférence : NEXT_LOCALE pour mémoriser votre langue. Nous n'utilisons pas de cookies de ciblage publicitaire. L'analytique est opt-in (Plausible, sans cookie par défaut)."
+            "body": "Strictement nécessaires : votre session de connexion, conservée dans des cookies ou dans le stockage local de votre navigateur, et des cookies de courte durée qui protègent la connexion via un autre service. Votre choix concernant l'analytique, votre thème et un brouillon de configuration inachevé sont également conservés dans votre navigateur. Préférence : NEXT_LOCALE pour mémoriser votre langue. Nous n'utilisons pas de cookies de ciblage publicitaire. L'analytique n'est activée qu'avec votre consentement (Plausible, sans cookie par défaut)."
           },
           {
             "title": "Cookies tiers",
-            "body": "Les pixels de tracking HubSpot ne s'exécutent que si vous donnez votre opt-in. Google ou GitHub OAuth posent leurs propres cookies lors de la connexion — ils sont régis par leurs politiques respectives."
+            "body": "Google, GitHub ou Apple peuvent poser leurs propres cookies lorsque vous vous connectez avec eux ; ceux-ci sont régis par leurs propres politiques."
           },
           {
             "title": "Comment gérer les cookies",
@@ -2058,56 +2059,56 @@
         ]
       },
       "integrations": {
-        "title": "Privacy: Integrations, Outreach and Calls",
-        "date": "23 November 2026",
+        "title": "Confidentialité : intégrations, prospection et appels",
+        "date": "Décembre 2026",
         "sections": [
           {
-            "title": "Scope",
-            "body": "This page supplements the Braavolabs Privacy Policy (/privacy) and explains how personal data is handled when you use Braavolabs outside the web app: through the Chrome extension, the GitHub App, the Slack App and the command-line (CLI) tooling, and when a workspace uses the outbound email (outreach) and AI voice call features. Braavolabs is a product of Yula Lab. Where this page and the main Privacy Policy overlap, the more specific statement here applies to these integrations. Some of these integrations may be released in stages; a section describes how we handle data if you use that integration."
+            "title": "Champ d'application",
+            "body": "Cette page complète la Politique de Confidentialité de Braavolabs (/privacy). Elle explique comment les données personnelles sont traitées lorsque vous utilisez Braavolabs via l'extension Chrome, la connexion GitHub ou Slack, l'outil en ligne de commande (CLI) ou l'application de bureau, et lorsqu'un espace de travail envoie des emails ou passe des appels vocaux par IA. Ces fonctions ne sont pas encore toutes disponibles ; chaque section décrit ce qu'il advient de vos données lorsque vous utilisez la fonction. Lorsque cette page est plus précise que la Politique de Confidentialité, c'est cette page qui s'applique."
           },
           {
-            "title": "Chrome extension",
-            "body": "The Braavolabs Chrome extension connects your browser to your Braavolabs account. To work, it may process the following: an authentication token that identifies your account, and the page address, selected text or page content that you choose to send to Braavolabs for an action you request. The extension has not been published yet and its code is not part of this repository, so what follows describes planned design principles, not a current guarantee: data would be used to carry out your request and show you the result, and the extension would not be designed to read pages in the background or collect your browsing history. When the extension is published, this page will be updated and the binding statement will be made then. The content you send is handled like other workspace content described in the Privacy Policy, including any AI provider you have chosen or that we use on our behalf. You will be able to remove the extension at any time, which stops new data from being sent, and you may ask us to delete data already stored in your workspace."
+            "title": "Extension Chrome",
+            "body": "L'extension Chrome de Braavolabs n'a pas encore été publiée. Il est prévu qu'elle envoie uniquement l'adresse de la page, le texte sélectionné ou le contenu de page que vous choisissez, et qu'elle ne lise pas de pages en arrière-plan ni ne collecte votre historique de navigation. Lorsque l'extension sera publiée, cette section sera mise à jour pour indiquer ce qu'elle fait réellement."
           },
           {
-            "title": "GitHub App",
-            "body": "If you install the Braavolabs GitHub App on an account or organization, GitHub gives Braavolabs access to the repositories you grant and the permissions you approve. We may process repository metadata (names, branches, issues, pull requests, commit information) and repository content that an agent or pipeline needs for a task you start. The GitHub App has not been published yet and its code is not part of this repository, so this describes planned design principles, not a current guarantee: data would be used to perform the task you request, such as reading code or opening a pull request. When the App is published, this page will be updated and the binding statement will be made then. Content you grant access to may be passed to the AI provider used for that task. You control access through GitHub: you can change the granted repositories or uninstall the App in your GitHub settings, which ends our access. GitHub processes data under its own terms."
+            "title": "Connexion GitHub",
+            "body": "La GitHub App de Braavolabs n'a pas encore été publiée ; d'ici là, la connexion GitHub dans la CLI ne fonctionne qu'avec votre propre GitHub App. Cette connexion fonctionne depuis votre propre ordinateur : le jeton d'accès y est conservé (dans le trousseau sous macOS, sur les autres systèmes dans un fichier que seul votre compte utilisateur peut lire) et n'est pas envoyé aux serveurs de Braavolabs. La CLI lit directement depuis GitHub les données de dépôt dont elle a besoin et n'y apporte des modifications qu'après votre approbation. Si vous ajoutez plutôt un jeton GitHub à un espace de travail dans les paramètres web, nos serveurs le stockent sous forme chiffrée et l'utilisent pour les tâches de cet espace de travail jusqu'à ce que vous supprimiez la connexion. Le contenu nécessaire à une tâche peut être transmis au fournisseur d'IA utilisé pour cette tâche. Vous pouvez modifier ou retirer l'accès dans vos paramètres GitHub à tout moment. GitHub traite les données selon ses propres conditions."
           },
           {
-            "title": "Slack App",
-            "body": "If you add the Braavolabs Slack App to a Slack workspace, Slack gives Braavolabs access to the channels and permissions that you or your workspace administrator approve. We may process messages, commands and files that you send to the App or that the App is configured to read, together with Slack workspace, channel and user identifiers, to carry out the actions you request and to post results back. The Slack App has not been published yet and its code is not part of this repository, so this describes planned design principles, not a current guarantee: Slack content would be used to provide the requested feature. When the App is published, this page will be updated and the binding statement will be made then. Content may be passed to the AI provider used for the task. A Slack workspace administrator can remove the App at any time, which ends our access. Slack processes data under its own terms."
+            "title": "Connexion Slack",
+            "body": "La Slack App de Braavolabs n'a pas encore été publiée. Lorsqu'elle est connectée à un espace de travail Slack, elle reçoit les mentions de l'App et les messages directs qui lui sont envoyés, et elle peut publier des messages. Nos serveurs stockent l'installation, y compris son jeton d'accès sous forme chiffrée, et une trace de l'arrivée d'un événement, mais pas le texte du message. Retirer l'App de Slack supprime l'installation ; les traces d'événements restent dans l'espace de travail. Si vous ajoutez un jeton Slack ou une adresse de webhook à un espace de travail dans les paramètres web, nos serveurs stockent cet élément sous forme chiffrée jusqu'à ce que vous supprimiez la connexion. Dans la CLI, vous pouvez à la place connecter votre propre Slack App : ses jetons restent sur votre ordinateur (dans le trousseau sous macOS, sur les autres systèmes dans un fichier que seul votre compte utilisateur peut lire) et les messages passent directement entre Slack et votre ordinateur. Le texte fourni à un agent peut être transmis au fournisseur d'IA utilisé pour la tâche. Slack traite les données selon ses propres conditions."
           },
           {
-            "title": "CLI and triggers",
-            "body": "The Braavolabs CLI and desktop tooling connect to your account with credentials you provide. When you use the remote session feature, events and commands between your local session and your phone or browser pass through Braavolabs servers and are held in a temporary replay buffer for up to one hour. Commands run on your own computer; the content of the files on it is not uploaded unless you or an agent you run sends it as part of a request. Triggers that start a run from an external event (for example a webhook from GitHub or Slack) process the event data that the external service sends. If you use your own AI provider key in direct mode in the desktop app, your key stays in your system keychain and requests go from your computer to that provider."
+            "title": "CLI, application de bureau et déclencheurs",
+            "body": "La CLI et l'application de bureau de Braavolabs se connectent à votre compte avec les identifiants que vous fournissez. Lorsque vous utilisez la fonction de session à distance, les événements et les commandes entre votre ordinateur et votre téléphone ou navigateur passent par les serveurs de Braavolabs et sont conservés dans une mémoire tampon temporaire, qui est supprimée une heure après la dernière entrée. Le nom de la session et le chemin de son dossier sont conservés jusqu'à 24 heures après sa dernière activité. Les commandes s'exécutent sur votre propre ordinateur ; le contenu des fichiers qui s'y trouvent n'est pas envoyé, sauf si vous ou un agent que vous exécutez l'envoyez dans le cadre d'une requête. Un déclencheur qui lance une exécution à partir d'un événement externe, tel qu'un webhook, traite les données d'événement envoyées par l'autre service. Si vous utilisez votre propre clé de fournisseur d'IA en mode direct dans l'application de bureau, la clé reste dans le trousseau de votre système et les requêtes vont de votre ordinateur à ce fournisseur."
           },
           {
-            "title": "Outbound email and opting out",
-            "body": "A workspace may use Braavolabs to send email to contacts, for example outreach sequences. The workspace that sends the email decides who is contacted; Braavolabs sends it on that workspace's behalf. For this we process the recipient's email address and name, the message content and status, and records of sends, replies and opt-outs. Every such email includes an unsubscribe link and the sender's postal address. It also carries standard List-Unsubscribe headers for one-click unsubscribe. If you use the link, a confirmation page asks you to confirm, and then your address is added to a suppression list for that workspace and your active sequences are stopped. Today only an unsubscribe is written to the suppression list automatically; bounces and complaints are not added to it automatically (a failed send only marks the sequence as bounced). An address on the suppression list is not emailed again by that workspace, and we keep these entries so that your opt-out continues to be honoured. Open and click tracking is switched on by default for these emails. We also stop a sequence once three emails have been sent to the same address; reply detection is not available yet, so this limit counts sends. Unsubscribe links expire after about 400 days. To opt out in another way, or to ask what we hold about you, write to yula@yulalab.com."
+            "title": "Emails sortants et désinscription",
+            "body": "Un espace de travail peut utiliser Braavolabs pour envoyer des emails à ses contacts. L'espace de travail décide qui est contacté ; Braavolabs envoie l'email pour son compte. Pour cela, nous traitons l'adresse email et le nom du destinataire, le contenu et le statut du message, ainsi que les enregistrements d'envois et de désinscriptions. Chacun de ces emails affiche Braavolabs comme expéditeur, précise qu'un utilisateur de Braavolabs l'a envoyé et contient un lien de désinscription, et il comporte les en-têtes standard de désinscription en un clic. Lorsque vous vous désinscrivez, votre adresse est ajoutée à une liste d'exclusion de cet espace de travail, vos séquences actives sont arrêtées et cet espace de travail ne vous envoie plus d'emails. Nous conservons cette entrée afin que votre désinscription continue d'être respectée. Les retours en erreur et les plaintes ne sont pas ajoutés automatiquement à la liste. Le suivi des ouvertures et des clics est activé par défaut pour ces emails. Une séquence s'arrête une fois que trois de ses emails à la même adresse sont restés sans réponse enregistrée ; cette limite ne couvre pas les emails envoyés un par un. Les liens de désinscription expirent au bout d'environ 400 jours. Pour vous désinscrire d'une autre manière, ou pour demander quelles données nous détenons sur vous, écrivez à yula@yulalab.com."
           },
           {
-            "title": "AI voice calls",
-            "body": "A workspace may use Braavolabs to place outbound calls with an AI voice agent through a telephony and voice provider. At the start of every call, the voice agent identifies itself as an AI. Calls are placed only within an allowed calling window set by the operator. For a call we process the phone numbers involved, the call time, duration, status and cost, and, where the provider supplies them, a transcript and a recording link. If you do not want to receive calls, tell the caller or write to yula@yulalab.com; we will pass the request to the workspace concerned and work to have your number excluded. Braavolabs does not yet keep a central do-not-call list for phone numbers. The voice and telephony providers process call data under their own terms."
+            "title": "Appels vocaux par IA",
+            "body": "Un espace de travail peut utiliser Braavolabs pour passer des appels avec un agent vocal IA via un fournisseur de téléphonie et de voix. L'agent est configuré pour dire au début de chaque appel qu'il passe qu'il est une IA, et il ne passe des appels que pendant une plage horaire définie par l'opérateur. Pour un appel, nous traitons les numéros de téléphone concernés, l'heure, la durée, le statut et le coût de l'appel et, lorsque le fournisseur les transmet, une transcription et un lien vers l'enregistrement. Si vous appelez un numéro auquel répond un tel agent, nous traitons les mêmes données ; l'avis automatique relatif à l'IA ne couvre que les appels passés par l'agent. Si vous ne souhaitez pas recevoir d'appels, dites-le à l'appelant ou écrivez à yula@yulalab.com ; nous transmettrons votre demande à l'espace de travail concerné. Braavolabs ne tient pas encore de liste centrale des numéros à ne pas appeler. Les fournisseurs de voix et de téléphonie traitent les données d'appel selon leurs propres conditions."
           },
           {
-            "title": "Service providers and transfers",
-            "body": "Depending on the feature, we may use service providers such as an email delivery provider (SendGrid), voice and telephony providers, AI providers, and the platforms you connect (Google Chrome and the Chrome Web Store, GitHub, Slack). These providers may process data outside your country, including outside Türkiye and the European Economic Area. Where the law requires it, transfers rely on the safeguards it provides, such as standard contractual clauses or the explicit consent mechanism of KVKK. We do not sell personal data."
+            "title": "Prestataires et transferts",
+            "body": "Selon la fonction, les données sont transmises à un fournisseur d'envoi d'emails (SendGrid), à des fournisseurs de voix et de téléphonie, à des fournisseurs d'IA et aux plateformes que vous connectez, telles que GitHub et Slack. Ces fournisseurs peuvent traiter des données hors de votre pays, y compris hors de Turquie et de l'Espace économique européen. Nous ne vendons pas de données personnelles."
           },
           {
-            "title": "Retention",
-            "body": "We do not publish a fixed retention period for every record. Workspace content, call records and outreach records stay in the workspace until they are deleted by the workspace or when the account or workspace is deleted, as the Privacy Policy describes. Suppression-list entries are kept to honour opt-outs. The remote-session replay buffer holds data for up to one hour. Data held by GitHub, Slack, Google or other platforms is kept under their policies."
+            "title": "Conservation",
+            "body": "Nous ne publions pas de durée de conservation unique et fixe pour tous les enregistrements. Le contenu de l'espace de travail, les enregistrements relatifs aux appels et ceux relatifs aux emails restent en place jusqu'à leur suppression à votre demande ou avec l'espace de travail, comme le décrit la Politique de Confidentialité. Les entrées de la liste d'exclusion sont conservées pour respecter les désinscriptions. La mémoire tampon de la session à distance est supprimée une heure après la dernière entrée. Les données détenues par GitHub, Slack ou d'autres plateformes sont conservées selon leurs propres politiques."
           },
           {
-            "title": "Your rights (KVKK and GDPR)",
-            "body": "Under the Turkish Personal Data Protection Law (KVKK, Law No. 6698) and the EU GDPR, you may ask whether your data is processed, request access to it, ask for correction or deletion, object to processing, and ask for data portability where the law provides it. If processing is based on your consent, you may withdraw it at any time. You may also lodge a complaint with a supervisory authority: the Personal Data Protection Authority (KVKK Kurumu) in Türkiye or your local EU authority. If you are the recipient of an email or call sent by a Braavolabs workspace, the workspace chooses whom to contact and we process that contact data to provide the service; send your request to us and we will help route it and act on it where we can. Yula Lab is the data controller for Braavolabs account data, as shown in the operator record on the Privacy Policy. We aim to respond within 30 days."
+            "title": "Vos droits (KVKK et RGPD)",
+            "body": "En vertu de la loi turque sur la protection des données personnelles (KVKK, loi n° 6698) et du RGPD de l'UE, vous pouvez demander si vos données sont traitées, demander l'accès à ces données, leur correction ou leur suppression, vous opposer au traitement et demander la portabilité lorsque la loi la prévoit. Si le traitement repose sur votre consentement, vous pouvez le retirer à tout moment. Vous pouvez également déposer une plainte auprès d'une autorité de contrôle : l'Autorité de protection des données personnelles (KVKK) en Turquie ou votre autorité locale dans l'UE. Si vous avez reçu un email ou un appel d'un espace de travail sur Braavolabs, c'est cet espace de travail qui a choisi de vous contacter ; envoyez-nous votre demande, nous la transmettrons et y donnerons suite lorsque nous le pouvons. La Politique de Confidentialité indique le responsable du traitement des données de compte Braavolabs. Nous nous efforçons de répondre sous 30 jours."
           },
           {
-            "title": "Changes",
-            "body": "We may update this page as the integrations change. The date at the top shows the latest update. We will give notice of significant changes in the way described in the Privacy Policy."
+            "title": "Modifications",
+            "body": "Nous pouvons mettre à jour cette page à mesure que les intégrations évoluent. La date en haut de page indique la dernière mise à jour. Nous signalerons les changements importants de la manière décrite dans la Politique de Confidentialité."
           },
           {
             "title": "Contact",
-            "body": "For questions or requests about this page, write to yula@yulalab.com. The Privacy Policy lists the operator and data controller."
+            "body": "Pour toute question ou demande concernant cette page, écrivez à yula@yulalab.com. La Politique de Confidentialité indique l'exploitant et responsable du traitement."
           }
         ]
       }
@@ -2738,10 +2739,10 @@
     "m3977aafcc314": "Entreprise",
     "mf519587a824a": "Blog",
     "m46ce898e63fc": "Contact",
-    "med3b20e61c41": "Vous pouvez demander à Braavolabs de supprimer votre compte et les données personnelles associées. Le canal public actuel est l’e-mail, qui nous permet de vérifier la propriété du compte et de confirmer la demande par écrit.",
+    "med3b20e61c41": "Vous pouvez supprimer vous-même votre compte dans l’application mobile Braavolabs, dans les Paramètres. Si vous êtes le dernier membre, l’espace de travail est également supprimé ; si d’autres membres restent, son contenu est conservé. Vous pouvez aussi nous le demander par e-mail, ce qui nous permet de vérifier la propriété du compte et de confirmer la demande par écrit.",
     "m1b2db4796a78": "Envoyez un message depuis l’adresse e-mail associée à votre compte à",
     "m442ce29a97e5": "avec pour objet",
-    "m3142da1ab41a": "\"Demande de suppression de compte\"",
+    "m3142da1ab41a": "« Demande de suppression de compte »",
     "mc804e0a279e5": ". Indiquez l’e-mail du compte ou le nom d’utilisateur, mais n’envoyez jamais de mot de passe, clé API, jeton d’accès ou identifiant de paiement.",
     "m38ad53145e92": "Nous pouvons demander des informations supplémentaires pour vérifier que vous contrôlez le compte. Nous confirmerons la demande et communiquerons son statut par le canal e-mail vérifié. Les délais légaux applicables restent en vigueur ; cette page ne promet pas de délai de traitement automatique.",
     "m29f4515a2181": "Ce site public ne publie aucun formulaire de suppression distinct. Dans l’application mobile Braavolabs, vous pouvez supprimer vous-même votre compte dans l’application, sous Paramètres ; la suppression prend effet immédiatement et est irréversible. Sinon, utilisez le canal e-mail vérifié ci-dessus afin que la demande ne soit pas perdue ou envoyée via un sujet de contact sans rapport.",
@@ -2760,7 +2761,7 @@
     "mcf0d0c778c1f": ". Pour les demandes plus larges relatives à vos droits (accès, portabilité, rectification), consultez notre",
     "m29492eb1f9b7": "Déclaration RGPD",
     "m79a0490687e1": "et",
-    "mf75327b3ab03": "Aperçu des informations de confidentialité au titre de la KVKK",
+    "mf75327b3ab03": "Informations au titre de la KVKK",
     "m3b525be54f32": "Suppression du compte et des données",
     "m22af538371f7": "Prêt à supprimer votre compte ?",
     "mb5f06ea86d5e": "Envoyez la demande depuis l’adresse e-mail associée à votre compte.",
@@ -3396,67 +3397,67 @@
   },
   "surface": {
     "legal": {
-      "previewNotice": "Aperçu des informations de confidentialité. Cette page ne constitue pas encore la notice complète pour la collecte publique de données personnelles. L'entité responsable est indiquée ci-dessous ; les traitements et destinataires réels, la conservation et les garanties applicables doivent être finalisés avant l'ouverture des inscriptions au public.",
-      "kvkkTitle": "Aperçu des informations au titre de la KVKK",
-      "gdprTitle": "Aperçu des informations au titre du RGPD (GDPR)",
+      "previewNotice": "Cette page n'indique pas encore le fondement juridique de chaque activité de traitement ni la garantie de transfert pour chaque fournisseur. Les questions peuvent être envoyées à l'adresse indiquée sur cette page.",
+      "kvkkTitle": "Informations au titre de la KVKK",
+      "gdprTitle": "Informations au titre du RGPD (GDPR)",
       "kvkk": {
         "veri-sorumlusu": {
-          "title": "Entité responsable du service",
-          "body": "Braavolabs est le nom du produit. L'entité responsable (responsable du traitement) et son adresse postale sont indiquées ci-dessous. Tout représentant requis doit encore être identifié avant la collecte publique de données personnelles. Le contact actuel est kvkk@braavolabs.com."
+          "title": "Responsable du traitement",
+          "body": "Braavolabs est le nom du produit. Le responsable du traitement et son adresse postale sont indiqués ci-dessous. Pour toute question relative à la KVKK, écrivez à kvkk@braavolabs.com."
         },
         "islenen-kisisel-veriler": {
           "title": "Données et méthodes de collecte",
-          "body": "Les formulaires de compte et l'utilisation du service peuvent fournir des données d'identité, de contact, d'organisation, de session, d'utilisation et d'exécution. Les prompts, résultats, fichiers et connexions facultatives peuvent contenir d'autres données personnelles. La notice complète doit identifier les données réellement collectées et les méthodes utilisées dans le déploiement actif."
+          "body": "Nous traitons les données du compte (nom, adresse e-mail, nom de l'organisation, photo de profil), le contenu de l'espace de travail tel que les prompts, entrées, sorties, fichiers et enregistrements d'exécution, les données de session et d'utilisation, les données d'appareil utilisées pour les notifications, les enregistrements d'abonnement de boutique et les rapports d'erreur. Nous collectons ces données par voie électronique : par nos sites web, nos applications et notre outil en ligne de commande, auprès des services que vous utilisez pour vous connecter ou que vous connectez et auprès des boutiques d'applications."
         },
         "isleme-amaclari": {
           "title": "Finalités du traitement",
-          "body": "Le fonctionnement du compte, les travaux demandés aux modèles ou agents, l'assistance et la sécurité impliquent des traitements différents. La facturation et le marketing facultatif ne doivent être décrits que lorsqu'ils sont activés. Le nom d'une fonctionnalité n'autorise pas à traiter d'autres données personnelles sans rapport avec elle."
+          "body": "Nous traitons ces données pour faire fonctionner votre compte, réaliser les travaux de modèles et d'agents que vous demandez, conserver l'historique de votre espace de travail, mesurer l'usage et gérer les abonnements, envoyer des notifications et des e-mails de service, répondre aux demandes d'assistance et d'exercice des droits, assurer la sécurité du service et détecter les erreurs. Nous ne les vendons pas et ne les utilisons pas à des fins publicitaires."
         },
         "hukuki-sebepler": {
           "title": "Fondements juridiques",
-          "body": "Le fondement juridique approprié doit être évalué pour chaque traitement réel au regard du droit applicable. Cet aperçu n'établit pas que le consentement, la nécessité contractuelle, une obligation légale ou l'intérêt légitime couvre tous les usages du service."
+          "body": "Le fondement juridique dépend de l'activité. La Politique des Cookies indique les fondements applicables aux cookies et à l'analytique. Pour toute question sur une autre activité, écrivez à kvkk@braavolabs.com."
         },
         "ucuncu-taraf-aktarimlari": {
           "title": "Destinataires et transferts internationaux",
-          "body": "Les fournisseurs de modèles configurés, l'hébergement et les intégrations facultatives peuvent faire intervenir d'autres destinataires ou pays. La notice finale doit identifier les destinataires actifs, les finalités et les garanties. L'existence légale d'un mécanisme de contrat type ne signifie pas que le contrat requis a été conclu ou notifié pour ce service."
+          "body": "La Politique de Confidentialité énumère nos principaux prestataires et le rôle de chacun. Certains d'entre eux traitent des données hors de Turquie. Si vous ajoutez votre propre clé de fournisseur ou connectez un autre service, les données sont transmises au fournisseur que vous avez choisi. Cette page n'affirme pas qu'un contrat type a été signé ou notifié pour un fournisseur en particulier."
         },
         "saklama-suresi": {
           "title": "Conservation et suppression",
-          "body": "La conservation doit être définie par catégorie de données, finalité et exigences légales applicables, y compris pour les journaux et sauvegardes. Cet aperçu ne promet ni une durée universelle de dix ans ni la suppression immédiate de toutes les copies. Supprimer un compte et annuler un abonnement externe sont deux actions distinctes."
+          "body": "Nous ne publions pas de durée de conservation unique et fixe. Votre enregistrement utilisateur est supprimé lorsque vous supprimez votre compte. Si vous êtes le dernier membre, l'espace de travail est supprimé avec lui ; si d'autres membres demeurent, son contenu et son journal d'activité restent en place. L'historique des recherches web n'est pas encore supprimé automatiquement : écrivez-nous pour le faire supprimer. Les données supprimées peuvent subsister dans les copies de sauvegarde existantes. Nous conservons un enregistrement distinct contenant des identifiants hachés, qui nous aide à appliquer à nouveau la suppression si une copie de sauvegarde est restaurée. Annuler un abonnement de boutique est une action distincte."
         },
         "haklariniz": {
           "title": "Droits au titre de la KVKK",
-          "body": "Lorsque la KVKK s'applique, l'article 11 prévoit des droits à l'information, à la rectification, à l'effacement ou à la destruction, à la notification des destinataires, à l'opposition à une analyse automatisée défavorable et à une indemnisation en cas de traitement illicite. Leur exercice dépend des conditions applicables ; contactez l'entité responsable par le canal de demande indiqué."
+          "body": "En vertu de l'article 11 de la KVKK, vous pouvez savoir si vos données sont traitées, demander des informations à ce sujet, connaître la finalité du traitement et savoir si les données sont utilisées à cette fin, connaître les destinataires en Turquie et à l'étranger, demander la rectification, l'effacement ou la destruction et que les destinataires en soient informés, vous opposer à un résultat qui vous est défavorable et qui découle exclusivement d'une analyse automatisée, et demander réparation du dommage causé par un traitement illicite."
         },
         "basvuru": {
           "title": "Demandes",
-          "body": "Pour exercer un droit, contactez kvkk@braavolabs.com sans inclure de mot de passe de compte ni de clé de fournisseur. Selon l'article 13 de la KVKK, les demandes doivent être traitées dans les meilleurs délais appropriés et dans un délai de 30 jours. La gratuité est la règle générale ; les frais supplémentaires ne peuvent être facturés que selon le tarif du Conseil. L'identité et la portée de la demande peuvent nécessiter des précisions."
+          "body": "Écrivez à kvkk@braavolabs.com sans inclure de mot de passe de compte ni de clé de fournisseur. Les demandes sont traitées dans les meilleurs délais et au plus tard sous 30 jours, gratuitement, sauf si le tarif du Conseil autorise des frais. Nous pouvons vous demander de confirmer votre identité. Si la réponse ne vous satisfait pas, vous pouvez déposer une plainte auprès du Conseil de protection des données personnelles."
         }
       },
       "gdpr": {
         "data-controller": {
-          "title": "Entité responsable du service",
-          "body": "Braavolabs est le nom du produit. L'entité responsable (responsable du traitement) et son adresse postale sont indiquées ci-dessous. Tout représentant requis doit encore être identifié avant la collecte publique de données personnelles. Le contact actuel est gdpr@braavolabs.com."
+          "title": "Responsable du traitement",
+          "body": "Braavolabs est le nom du produit. Le responsable du traitement et son adresse postale sont indiqués ci-dessous. Pour toute question relative au RGPD, écrivez à gdpr@braavolabs.com."
         },
         "personal-data": {
           "title": "Données et finalités",
-          "body": "Les informations de compte, les données de session et d'utilisation, les prompts, résultats, fichiers et intégrations facultatives peuvent impliquer des données personnelles. La notice complète doit décrire les finalités actives, les sources des données, les destinataires et le caractère obligatoire ou non de chaque catégorie de données."
+          "body": "Nous traitons les données du compte, le contenu de l'espace de travail tel que les prompts, entrées, sorties, fichiers et enregistrements d'exécution, les données de session et d'utilisation, les données d'appareil utilisées pour les notifications, les enregistrements d'abonnement de boutique et les rapports d'erreur. Nous utilisons ces données pour faire fonctionner votre compte, réaliser les travaux de modèles et d'agents que vous demandez, mesurer l'usage et gérer les abonnements, envoyer des notifications et des e-mails de service, répondre aux demandes d'assistance et d'exercice des droits, assurer la sécurité du service et détecter les erreurs. Les données du compte sont obligatoires pour créer un compte ; vous décidez de ce que vous mettez dans votre espace de travail."
         },
         "lawful-bases": {
           "title": "Bases légales",
-          "body": "Une base légale doit être évaluée pour chaque activité réelle. Cet aperçu n'établit pas que la nécessité contractuelle, les intérêts légitimes, une obligation légale ou le consentement couvre automatiquement tous les usages. Le marketing facultatif et les usages sensibles ou de prise de décision automatisée nécessitent une évaluation distincte."
+          "body": "La base légale dépend de l'activité. La Politique des Cookies indique les bases applicables aux cookies et à l'analytique. Pour toute question sur une autre activité, écrivez à gdpr@braavolabs.com."
         },
         "cross-border-transfers": {
           "title": "Destinataires et transferts",
-          "body": "Les fournisseurs et infrastructures configurés peuvent traiter des données dans d'autres pays. Les destinataires réels, les destinations et les garanties de transfert applicables doivent être documentés pour le déploiement actif. Cette page n'affirme pas qu'un accord fournisseur ou une garantie non vérifiés sont déjà en place."
+          "body": "La Politique de Confidentialité énumère nos principaux prestataires et le rôle de chacun. Certains d'entre eux traitent des données hors de l'Espace économique européen. Si vous ajoutez votre propre clé de fournisseur ou connectez un autre service, les données sont transmises au fournisseur que vous avez choisi. Cette page n'affirme pas qu'un accord fournisseur ou une garantie non vérifiés sont déjà en place."
         },
         "your-rights": {
           "title": "Droits et demandes",
-          "body": "Les droits applicables peuvent inclure l'accès, la rectification, l'effacement, la limitation, la portabilité, l'opposition et le retrait du consentement, sous réserve des conditions légales. Contactez gdpr@braavolabs.com sans envoyer de mot de passe ni de clé de fournisseur. Les demandes nécessitent normalement une réponse sous un mois ; une prolongation autorisée de deux mois supplémentaires au maximum doit être expliquée au cours du premier mois. Des vérifications d'identité et des exceptions légales permettant des frais ou un refus peuvent s'appliquer. Vous pouvez déposer une plainte auprès de l'autorité de contrôle compétente."
+          "body": "Dans les conditions prévues par la loi, vous pouvez demander l'accès, la rectification, l'effacement, la limitation ou la portabilité, vous opposer au traitement et retirer votre consentement. Écrivez à gdpr@braavolabs.com sans envoyer de mot de passe ni de clé de fournisseur. Nous répondons sous un mois ; pour les demandes complexes, la loi autorise jusqu'à deux mois supplémentaires, et nous vous en informerons au cours du premier mois. Nous pouvons vous demander de confirmer votre identité. Vous pouvez déposer une plainte auprès de l'autorité de contrôle compétente."
         },
         "retention": {
           "title": "Conservation",
-          "body": "La notice complète doit indiquer des durées ou des critères pertinents par catégorie de données, couvrant les enregistrements actifs, les journaux, les sauvegardes et les sous-traitants externes. Une demande d'effacement peut être soumise à des exceptions légales. Supprimer un compte n'annule pas, à lui seul, un abonnement externe distinct."
+          "body": "Nous ne publions pas de durée de conservation unique et fixe. Votre enregistrement utilisateur est supprimé lorsque vous supprimez votre compte. Si vous êtes le dernier membre, l'espace de travail est supprimé avec lui ; si d'autres membres demeurent, son contenu et son journal d'activité restent en place. L'historique des recherches web n'est pas encore supprimé automatiquement : écrivez-nous pour le faire supprimer. Les données supprimées peuvent subsister dans les copies de sauvegarde existantes. Nous conservons un enregistrement distinct contenant des identifiants hachés, qui nous aide à appliquer à nouveau la suppression si une copie de sauvegarde est restaurée. Annuler un abonnement de boutique est une action distincte."
         },
         "security": {
           "title": "Informations de sécurité",
@@ -3464,7 +3465,7 @@
         },
         "data-protection-contact": {
           "title": "Contact pour la protection des données",
-          "body": "Utilisez gdpr@braavolabs.com pour les questions de confidentialité. La nécessité d'un délégué à la protection des données ou d'un représentant doit être évaluée pour l'entité réellement responsable et ses traitements. Cet aperçu ne revendique aucune exemption."
+          "body": "Utilisez gdpr@braavolabs.com pour les questions de confidentialité. Cette page ne mentionne ni délégué à la protection des données ni représentant dans l'UE."
         }
       }
     },

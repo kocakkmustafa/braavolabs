@@ -70,9 +70,10 @@ Conflicting evidence is `status: "mismatch"`. Neither ever carries an amount.
   session total: they are recorded per conversation (`conversation_calls`,
   research/conversation-usage.md). A run's own job chat (`/runs/:id/chat`)
   replies are agent turns of that run and are inside its receipts and this total.
-- Totals-only matching per run: a settled amount never written to the run or
-  step cost, offset by an equal unheld cost that was written, would still
-  match. Per-call matching of recorded cost is not possible from stored rows.
+- A settled amount never written to the run or step cost, offset by an equal
+  unheld cost, no longer matches when the two are on different steps or
+  different models. On the same step and model, or on a run from before
+  `run_model_costs`, it can still match (`receipt-match.md`).
 - Clients (mobile, desktop, CLI) do not display `totals` yet.
 - Ollama and LM Studio calls leave no record and cost nothing. A run that used
   the tenant's own CUSTOM endpoint in its agent loop is `not-covered`

@@ -1,7 +1,8 @@
 import { memberCompany } from "../../lib/company-scope";
+import { changeWorkSession, joinWorkSession, sessionRequest } from "../../lib/work-session";
 import { carryPlanConsent, startConsent } from "../../services/run-consent";
-import { joinWorkSession, sessionRequest } from "../../lib/work-session";
 import { lockSchedule, checkScheduleEdit, configureSchedule, policyEnabled, scheduleFields } from "./schedule-policy";
+import { bindSchedule, definitionOf, ownScheduleRuns, scheduleSessionsEnabled } from "./schedule-session";
 import { Router } from "express";
 import { authMiddleware } from "../../middleware/auth";
 import { prisma, tenantTx } from "../../lib/db";
@@ -18,11 +19,13 @@ import * as cron from "node-cron";
 import { claimQuota } from "../billing/metering";
 import { parseJobBudget } from "../run/job-budget";
 import { toPublicRun } from "../run/public-run";
+import { computerTargetEnabled, computerTaskField, holdTarget, launchTarget, sameWork } from "../run/computer-target";
+import { onlyOnComputer } from "../run/computer-task";
 import { assertPlaybookEdit, playbookReplayBudget } from "../templates/playbook";
 import type { Prisma } from "@prisma/client";
 import { env } from "../../config/env";
 import { digestRouter } from "../digest/digest-router";
-import { publicRun } from "../run/anchor-run";
+import { notAnchorRun, publicRun } from "../run/anchor-run";
 import { computerScopeRouter } from "../run/computer-scope";
 import { assertDigestSchedule } from "../digest/digest-schedule";
 import { logger } from "../../lib/logger";
@@ -255,6 +258,7 @@ Rules:
     if (pipeline.trigger === "SCHEDULED" && pipeline.enabled && pipeline.schedule) {
       await registerSchedule(pipeline);
     }
+    if (pipeline.trigger === "SCHEDULED") await bindSchedule(req.auth!, pipeline);
 
     await prisma.activityLog.create({
       data: {
@@ -395,6 +399,8 @@ pipelineRouter.get("/scheduled", async (req, res, next) => {
       if (key) nextByKey.set(key, s.next ?? undefined);
     }
 
+    // OTO-06: for the person whose computer a schedule uses, the run to look at. Nobody else gets this field filled.
+    const ownRuns = scheduleSessionsEnabled() ? await ownScheduleRuns(req.auth!, pipelines.map(p => p.id)) : null;
     const result = pipelines.map((p) => {
       const next = nextByKey.get(p.id);
       // A stale queue entry can outlive a cleared cron or workspace pause.
@@ -416,6 +422,7 @@ pipelineRouter.get("/scheduled", async (req, res, next) => {
         } : null,
         nextRunAt: p.enabled && next != null ? new Date(next).toISOString() : null,
         lastRunAt: p.lastRunAt ? p.lastRunAt.toISOString() : null,
+        ...(ownRuns ? { computerRun: ownRuns.get(p.id) ?? null } : {}),
       };
     });
 
@@ -459,6 +466,7 @@ pipelineRouter.post("/", async (req, res, next) => {
     if (pipeline.trigger === "SCHEDULED" && pipeline.enabled && pipeline.schedule) {
       await registerSchedule(pipeline);
     }
+    if (pipeline.trigger === "SCHEDULED") await bindSchedule(req.auth!, pipeline);
 
     await prisma.activityLog.create({
       data: {
@@ -477,8 +485,9 @@ pipelineRouter.post("/", async (req, res, next) => {
 // POST /api/v1/pipelines/:id/run — trigger a pipeline run
 // A review client must get a 404 on pre-review servers. Never send it to
 // a legacy run URL where unknown properties could be silently ignored.
-const startPipeline = (reviewOnly: boolean): import("express").RequestHandler => async (req, res, next) => {
+const startPipeline = (reviewOnly: boolean, onComputer = false): import("express").RequestHandler => async (req, res, next) => {
   try {
+    if (onComputer && !computerTargetEnabled()) throw new AppError(404, "Not found");
     const pipelineId = req.params.id as string;
     const pipeline = await prisma.pipeline.findUnique({
       where: { id: pipelineId, company: memberCompany(req.auth!) },
@@ -511,6 +520,13 @@ const startPipeline = (reviewOnly: boolean): import("express").RequestHandler =>
         "This import can't be run yet — it has no runnable steps. Materialize or edit its steps first.",
       );
     }
+
+    // KOD-02: a target sent to another route is refused, never dropped: the run would go to any computer or none.
+    if (!onComputer && req.body?.targetComputerId !== undefined) throw new AppError(409, "Use run-on-computer");
+    if (!onComputer && await onlyOnComputer(pipeline)) {
+      throw new AppError(409, "This task runs on a computer. Start it with run-on-computer and choose the computer.", undefined, "COMPUTER_REQUIRED");
+    }
+    const target = onComputer ? launchTarget(req.body, pipeline) : null;
 
     // ── Optional job budget (BRA-P0-02c-1, ADR-0002) ─────────────────────
     // Validated BEFORE the quota claim: a malformed budget must not consume a
@@ -556,7 +572,7 @@ const startPipeline = (reviewOnly: boolean): import("express").RequestHandler =>
       pipelineId: pipeline.id,
       status: "PENDING",
       trigger: "manual",
-      input: req.body.input ?? {},
+      input: target?.input ?? req.body.input ?? {},
       // Owner is the already-resolved Pipeline → Company (no extra query).
       tenantId: pipeline.company.tenantId,
       workspaceId: pipeline.companyId,
@@ -567,21 +583,28 @@ const startPipeline = (reviewOnly: boolean): import("express").RequestHandler =>
       ...foreignStart(req.body.input),
       ...paired?.data,
       ...(jobBudget ? { jobBudget: jobBudget as Prisma.InputJsonValue } : {}),
+      ...(target ? { targetComputerId: target.computerId } : {}),
     };
 
     // ENT-06 b: with the flag on, the budget, the quota claim and the insert share one transaction, so a refused run writes
     // nothing. A paired review calls no tool and gets no budget.
     const source = process.env.RUN_BUDGET_SOURCE === "true" && !paired ? await import("../spend-cap/run-budget") : null;
-    const priorClaim = sessionId || paired || source ? undefined : await admit();
+    const priorClaim = sessionId || paired || source || target ? undefined : await admit();
     const create = async (tx?: Prisma.TransactionClient) => {
       // First: the spend store also locks the spend fence before the work session.
       const budget = tx && source ? await source.admitRunBudget(tx, { tenantId: req.auth!.tenantId, companyId: pipeline.companyId,
         pipeline, jobBudget: jobBudget ?? null }) : null;
       // The pipeline row before the quota meter, the scheduled tick's order.
-      if (tx && (sessionId || source)) {
+      if (tx && (sessionId || source || target)) {
         await lockSchedule(tx, { tenantId: req.auth!.tenantId, pipelineId, companyId: pipeline.companyId });
       }
-      if (tx && sessionId) await joinWorkSession(tx, req.auth!, pipeline.companyId, sessionId);
+      if (tx && target) {
+        await sameWork(tx, req.auth!, pipeline, target);
+        await holdTarget(tx, req.auth!, target.computerId);
+      }
+      // A computer takes work only from an open work session of its owner. The phone has none, so the launch opens one.
+      const joined = sessionId ?? (tx && target ? (await changeWorkSession(tx, req.auth!, pipeline.companyId)).sessionId : undefined);
+      if (tx && joined) await joinWorkSession(tx, req.auth!, pipeline.companyId, joined);
       const claim = priorClaim ?? await admit(tx);
       if (tx && process.env.MCP_RUN_AUTHORITY === "true") {
         const { markManualMcpStart } = await import("../marketplace/run-actor");
@@ -607,10 +630,10 @@ const startPipeline = (reviewOnly: boolean): import("express").RequestHandler =>
         resource: "run",
         resourceId: runId,
         details: { pipelineId: pipeline.id, quotaClaimedValue: claim.value, quotaLimit: claim.limit,
-          ...(costConsent ? { costConsent } : {}) },
+          ...(costConsent ? { costConsent } : {}), ...(target ? { computer: target.computerId.slice(-12) } : {}) },
       },
     });
-    const { run, claim } = paired || sessionId || source || process.env.MCP_RUN_AUTHORITY === "true"
+    const { run, claim } = paired || sessionId || source || target || process.env.MCP_RUN_AUTHORITY === "true"
       ? await tenantTx(create)
       : await create();
 
@@ -632,7 +655,7 @@ const startPipeline = (reviewOnly: boolean): import("express").RequestHandler =>
     // Enqueue run for BullMQ processing
     const jobId = await enqueueRun(run.id);
 
-    res.status(201).json({ ...toPublicRun(run), jobId });
+    res.status(201).json({ ...toPublicRun(run), ...(target ? { targetComputerId: target.computerId } : {}), jobId });
   } catch (err) { next(err); }
 };
 /**
@@ -683,6 +706,7 @@ pipelineRouter.post("/:id/cost-quote", costQuoteLimiter, async (req, res, next) 
 
 pipelineRouter.post("/:id/run", runTriggerLimiter, startPipeline(false));
 pipelineRouter.post("/:id/paired-review", runTriggerLimiter, startPipeline(true));
+pipelineRouter.post("/:id/run-on-computer", runTriggerLimiter, startPipeline(false, true)); // KOD-02: run/computer-target.md
 
 // GET /api/v1/pipelines/:id/cost-estimate — approximate USD cost to run this
 // pipeline once, using the tenant's configured AI provider/model.
@@ -749,12 +773,12 @@ pipelineRouter.get("/:id", async (req, res, next) => {
   try {
     const pipeline = await prisma.pipeline.findUnique({
       where: { id: req.params.id, company: memberCompany(req.auth!) },
-      include: { company: true, runs: { orderBy: { createdAt: "desc" }, take: 10 } },
+      include: { company: true, runs: { where: notAnchorRun, orderBy: { createdAt: "desc" }, take: 10 } },
     });
     if (!pipeline || pipeline.company.tenantId !== req.auth!.tenantId) {
       throw new AppError(404, "Pipeline not found");
     }
-    res.json({ ...publicPipeline(pipeline), runs: pipeline.runs?.map(r => toPublicRun(publicRun(r))), company: toPublicCompany(pipeline.company) });
+    res.json({ ...publicPipeline(pipeline), ...computerTaskField(pipeline), runs: pipeline.runs?.map(run => toPublicRun(publicRun(run))), company: toPublicCompany(pipeline.company) });
   } catch (err) { next(err); }
 });
 
@@ -876,6 +900,12 @@ pipelineRouter.patch("/:id", async (req, res, next) => {
       await registerSchedule(updated);
     } else {
       await removeSchedule(updated.id);
+    }
+    // OTO-06: who sets a schedule up (or switches it on again) is the one whose computer it may use.
+    if (patchData.steps !== undefined || patchData.trigger !== undefined || patchData.schedule !== undefined || patchData.enabled === true) {
+      // By content: the database returns the keys of a step in its own order, which `stepsChanged` reads as a change.
+      const changed = definitionOf(updated) !== definitionOf(pipeline) || updated.trigger !== pipeline.trigger || (updated.enabled && !pipeline.enabled);
+      await bindSchedule(req.auth!, updated, changed ? "save" : "keep");
     }
 
     if (stepsChanged && !revisionInTx) await prisma.activityLog.create(revision);
@@ -1030,6 +1060,7 @@ pipelineRouter.post("/:id/revisions/restore", async (req, res, next) => {
       return updated;
     });
 
+    await bindSchedule(req.auth!, restored);
     res.json(publicPipeline(restored));
   } catch (err) { next(err); }
 });
@@ -1090,6 +1121,8 @@ async function setScheduleEnabled(
     }
     if (!enable) {
       await removeSchedule(pipeline.id);
+    } else {
+      await bindSchedule(req.auth!, pipeline, pipeline.enabled ? "keep" : "save");
     }
 
     await prisma.activityLog.create({

@@ -1,4 +1,5 @@
 import { assertSeat } from "../team-seats/gate";
+import { assertPlaybookEdit } from "../templates/playbook";
 import { Prisma } from "@prisma/client";
 import { memberCompany } from "../../lib/company-scope";
 import { Router, raw } from "express";
@@ -32,6 +33,7 @@ import { systemScope } from "../../middleware/system-scope";
 import { AppError } from "../../middleware/error";
 import { env } from "../../config/env";
 import { redis } from "../../lib/redis";
+import { onlyOnComputer } from "../run/computer-task";
 
 const webhookParamsSchema = z.object({
   companySlug: z.string().min(1).max(100).regex(/^[a-z0-9-]+$/),
@@ -361,7 +363,7 @@ webhookRouter.post(
       // Runs whose enqueue reported a failure but that a worker took (or may take) anyway.
       const taken: string[] = [];
       let enqueueFailed = false;
-      const refused: Array<{ pipelineId: string; reason: TriggerRefusal | IntakeRefusal | ProviderRefusal }> = [];
+      const refused: Array<{ pipelineId: string; reason: TriggerRefusal | IntakeRefusal | ProviderRefusal | "computer_task" }> = [];
       // KOD-13: deliveries the origin gate allowed for at least one pipeline (quota aside).
       let permitted = 0;
 
@@ -386,6 +388,11 @@ webhookRouter.post(
         // OTO-09 b: a credential Stripe, Shopify or SendGrid issued starts only that provider's pipelines.
         if (nativeMatch?.credential === "provider" && !decideProvider(pipeline.config, nativeMatch.provider as StoredProvider)) {
           refused.push({ pipelineId: pipeline.id, reason: "provider_not_for_pipeline" });
+          continue;
+        }
+        // KOD-02 (COMPUTER_TARGET, default OFF): a person chooses the computer of such a task; a delivery has nobody to ask.
+        if (await onlyOnComputer(pipeline)) {
+          refused.push({ pipelineId: pipeline.id, reason: "computer_task" });
           continue;
         }
         if (gate) permitted++;
@@ -526,7 +533,7 @@ webhookRouter.post(
         }).catch((auditErr: unknown) => logger.warn({ err: auditErr, companySlug, event }, "Webhook origin gate audit write failed"));
         if (refused.length > 0) logger.info({ companySlug, event, refused }, "Webhook origin gate refused pipelines");
       } else if (refused.length > 0) {
-        logger.info({ companySlug, event, refused }, "Webhook source grant refused pipelines");
+        logger.info({ companySlug, event, refused }, "Webhook refused pipelines");
       }
 
       // KOD-13 (BRA-520): a permitted merged-PR delivery becomes a merge record; a permitted
@@ -638,6 +645,7 @@ webhookTemplateRouter.post("/templates/:id/install", async (req, res, next) => {
     });
     if (!pipeline) throw new AppError(404, "Pipeline not found for this company");
     await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS): arms the pipeline
+    assertPlaybookEdit(pipeline.config, { trigger: "WEBHOOK" }); // EK1-08: a playbook runs only when started by hand
 
     // Generate a webhook secret for this installation
     const webhookSecret = crypto.randomBytes(32).toString("hex");

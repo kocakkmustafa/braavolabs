@@ -41,6 +41,7 @@ import { rateLimit } from "../../middleware/rateLimit";
 import { buildPersonalExport } from "./personal-export";
 import { MAX_EXPORT_CURSOR_LENGTH } from "./personal-export-cursor";
 import { appendErasureLedger, recordErasureTombstones } from "./erasure-tombstones";
+import { eraseDetachedTenantData, eraseDetachedUserData } from "./detached-data";
 
 export const userRouter = Router();
 // A closed account keeps exactly these rights: download the own data, delete the account.
@@ -310,13 +311,16 @@ userRouter.delete("/me", async (req, res, next) => {
         { tx },
       );
 
+      await eraseDetachedUserData(tx, userId);
       if (last) {
         // Tenant cascade — Companies, Agents, Pipelines, Runs, RunSteps,
         // ToolCalls, Memory, ActivityLog, UsageMeter, AIConfig, AbTests all
         // go via `onDelete: Cascade`. The audit row written above is a tenant
         // row too, so on this path it is erased with the tenant; it survives
         // only when other members keep the tenant. Stripe-side cancellation is
-        // the operator's responsibility.
+        // the operator's responsibility. Tables without a foreign key to the
+        // tenant are not part of the cascade (detached-data.ts).
+        await eraseDetachedTenantData(tx, tenantId);
         await tx.tenant.delete({ where: { id: tenantId } });
       } else {
         // BRA-P2-07: silme ASLA bloke olmaz; tek-OWNER olunan şirketlerin sahipliği aynı tx'te devredilir
