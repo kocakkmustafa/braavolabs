@@ -3,7 +3,7 @@ import type { Request } from "express";
 import { z } from "zod";
 import { pairedAudit, pairedTaskSource } from "./paired-approval";
 import { pairedLink, verifyPairedChain } from "./paired-chain";
-import { hash, hex } from "./audit-export-csv";
+import { csvFormat, hash, hex } from "./audit-export-csv";
 
 export const chainSelection = z.strictObject({
   approvalIds: z.array(z.string().regex(/^p16_[a-f0-9-]{36}$/)).min(2).max(64),
