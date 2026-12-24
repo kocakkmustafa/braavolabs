@@ -127,6 +127,29 @@ export async function liveCallerKey(actor: { tenantId: string; userId: string; p
   return row?.publicKey ?? null;
 }
 
+export interface LivePhoneKey { installationId: string; keyId: string; publicKey: string; pushSession: string }
+
+// ONY-15: the lasting keys that may take part in a sealed relay session, newest
+// first. The caller is often the person's computer, so the login of the phone
+// is looked up instead of being the caller's own: live means, for an eligible
+// user, unrevoked, vouched for by an unrevoked paired key, and enrolled in a
+// login that is still there. Signing out deletes that row. Read at every use,
+// never cached (docs/relay-sealed-envelope.md, "Increment 4"). It opens nothing
+// but a sealed session: every other right goes through liveCallerKey.
+export async function livePhoneKeys(actor: { tenantId: string; userId: string }, take: number): Promise<LivePhoneKey[]> {
+  const { tenantId, userId } = actor;
+  if (!await prisma.user.findFirst({ where: eligible(actor), select: { id: true } })) return [];
+  const logins = await prisma.pushSession.findMany({ where: { tenantId, userId, expiresAt: { gt: new Date() } }, select: { id: true } });
+  if (!logins.length) return [];
+  return prisma.phoneInstallation.findMany({
+    where: { tenantId, userId, revokedAt: null, pushSession: { in: logins.map(l => l.id) },
+      device: { tenantId, userId, enrolledAt: { not: null }, revokedAt: null } },
+    select: { installationId: true, keyId: true, publicKey: true, pushSession: true },
+    orderBy: [{ enrolledAt: "desc" }, { installationId: "asc" }],
+    take,
+  });
+}
+
 // Once-only per installation and request id inside the replay window. Fails
 // closed: a store error, or no answer within 1.5 s (the shared client queues
 // commands while offline), refuses the request.

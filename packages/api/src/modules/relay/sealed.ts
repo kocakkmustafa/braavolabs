@@ -136,10 +136,10 @@ export function frameContext(sessionId: string, direction: SealedDirection, epoc
 /**
  * Identity key ids on a sealed session say which enrolled key signs:
  * `executor.<computerId>.<keyId>` for the desktop or CLI host
- * (executor_credentials) and `device.<deviceId>.<keyId>` for a paired phone
- * (device_credentials). None of the parts may contain ".".
+ * (executor_credentials) and `phone.<installationId>.<keyId>` for the lasting
+ * key of a phone (phone_installations). None of the parts may contain ".".
  */
-export const SEALED_IDENTITY_KINDS = ["executor", "device"] as const;
+export const SEALED_IDENTITY_KINDS = ["executor", "phone"] as const;
 export type SealedIdentityKind = (typeof SEALED_IDENTITY_KINDS)[number];
 export interface SealedIdentity { kind: SealedIdentityKind; credentialId: string; keyId: string }
 
@@ -158,9 +158,12 @@ export function parseSealedKid(kid: string): SealedIdentity | null {
   const [kind, credentialId, keyId] = parts as [string, string, string];
   if (!(SEALED_IDENTITY_KINDS as readonly string[]).includes(kind)) return null;
   if (!identityPart.test(credentialId) || !identityPart.test(keyId)) return null;
-  if (kind === "executor" && !lowerUuid.test(credentialId)) return null;
+  if (!lowerUuid.test(credentialId) || (kind === "phone" && !lowerUuid.test(keyId))) return null;
   return { kind: kind as SealedIdentityKind, credentialId, keyId };
 }
+
+/** A paired key signed for sealed sessions before increment 4. It no longer counts, and its app is told so. */
+export const isPairedKid = (kid: string): boolean => kid.startsWith("device.");
 
 /** Body field `sealed` of POST /relay/sessions: the host's enrolled executor key. */
 export const SealedRegistrationSchema = z.object({

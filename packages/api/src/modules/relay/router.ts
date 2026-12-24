@@ -53,7 +53,7 @@ import {
   isSealedBody, MAX_SEALED_COMMAND_CT_LEN, relaySealedEnvelopeEnabled, SealedInputSchema, SEALED_KEY, sealedOptIn,
   SealedRegistrationSchema, sealedKid, SEALED_APPROVAL_PLACEHOLDER,
 } from "./sealed";
-import { admitSealedFrame, liveSealedKey, livePhonePeers } from "./sealed-session";
+import { admitSealedFrame, liveHostKey, mayReadSealed, phonePeers, type SealedRefusal } from "./sealed-session";
 import {
   createRelayState,
   registerSession,
@@ -152,7 +152,7 @@ relayRouter.post("/sessions", async (req, res, next) => {
       // A sealed session's label and cwd would be readable; they travel sealed instead.
       if (reg.label !== undefined || reg.cwd !== undefined) throw new AppError(400, "Sealed sessions carry no label or cwd");
       hostKid = sealedKid({ kind: "executor", credentialId: host.computerId, keyId: host.keyId });
-      if (!await liveSealedKey(req.auth!, hostKid)) throw new AppError(409, "refused");
+      if (!await liveHostKey(req.auth!, hostKid)) throw new AppError(409, "refused");
     }
     const tenantId = req.auth!.tenantId;
     // Cap accounting must see the tenant's sessions from every instance/generation.
@@ -212,17 +212,18 @@ relayRouter.get("/sessions", async (req, res, next) => {
 // A lost key frame is reported (503) so the host resends it. Flag OFF: the
 // body falls through to the plaintext schemas and fails exactly as before.
 //
-// Rate limits, per user (one member cannot lock the whole workspace): content
+// Rate limits, per login (one member cannot lock the whole workspace, and a
+// removed phone whose access token still runs cannot use up what the computer needs): content
 // events are frequent but cheap (cached host liveness); key frames, commands
 // and the peer directory each read the pairing store.
-const bySealedUser = (req: any): string => `${req.auth!.tenantId}:${req.auth!.userId}`;
+const bySealedLogin = (req: any): string => `${req.auth!.tenantId}:${req.auth!.userId}:${req.auth!.pushSessionId ?? "-"}`;
 export const SEALED_EVENTS_PER_MINUTE = 1_200;
 export const SEALED_LOOKUPS_PER_MINUTE = 180;
 const sealedEventLimit = rateLimit({
-  keyPrefix: "rl:relay:sealed-events", windowMs: 60_000, maxRequests: SEALED_EVENTS_PER_MINUTE, identify: bySealedUser,
+  keyPrefix: "rl:relay:sealed-events", windowMs: 60_000, maxRequests: SEALED_EVENTS_PER_MINUTE, identify: bySealedLogin,
 });
 const sealedLookupLimit = rateLimit({
-  keyPrefix: "rl:relay:sealed-lookups", windowMs: 60_000, maxRequests: SEALED_LOOKUPS_PER_MINUTE, identify: bySealedUser,
+  keyPrefix: "rl:relay:sealed-lookups", windowMs: 60_000, maxRequests: SEALED_LOOKUPS_PER_MINUTE, identify: bySealedLogin,
 });
 /** Run a limiter inside a handler: false when it has already answered. */
 async function within(limit: ReturnType<typeof rateLimit>, req: any, res: any): Promise<boolean> {
@@ -246,9 +247,17 @@ async function postSealed(req: any, res: any, direction: "events" | "commands"):
     : authorizeCommand(relayState, tenantId, userId, sessionId, { type: "steer", message: "sealed" }).ok;
   if (!allowed) throw new AppError(404, "Session not found");
   const record = getSession(relayState, sessionId)!;
-  // Increment 2: sealed frames only on a sealed session, each from a live,
-  // correctly bound identity key (sealed-session.ts). One generic refusal.
-  if (!await admitSealedFrame({ tenantId, userId }, record, direction, frame)) throw new AppError(409, "refused");
+  // Increments 2 and 4: sealed frames only on a sealed session, each from a live,
+  // correctly bound identity key, and content only while every phone that can
+  // open it is live (sealed-session.ts). A code only where the sender must act on it.
+  let refusal: SealedRefusal | null;
+  try {
+    refusal = await admitSealedFrame(req.auth!, record, direction, frame);
+  } catch (err) {
+    logger.warn({ sessionId, tenantId, direction, type: frame.type, err }, "Relay sealed frame could not be checked");
+    throw new AppError(503, "Delivery could not be confirmed. Check the session before retrying.");
+  }
+  if (refusal) throw new AppError(409, "refused", undefined, refusal === "refused" ? undefined : refusal);
   if (!await publishSealedFrame(record, direction, frame) && (direction === "commands" || frame.type === SEALED_KEY)) {
     throw new AppError(503, "Delivery could not be confirmed. Check the session before retrying.");
   }
@@ -269,8 +278,10 @@ function plaintextAllowedOnSealed(ev: { type: string; dialogText?: string; kind?
 
 // GET /relay/sessions/:id/sealed-peers — the identity keys of a sealed
 // session: the host's executor key (the phone verifies the host's agreement
-// binding with it) and the owner's live paired phones (the host wraps the
-// epoch key for exactly these and re-reads them at every epoch start).
+// binding with it) and the lasting keys of the owner's live phones (the host
+// wraps the epoch key for no others and re-reads them at every epoch start and
+// before it acts on a command). `you`: the key of the caller's own login, or
+// null; a server without the lasting key does not answer the field at all.
 // Public keys only. 404 while the flag is off and for anything not the
 // caller's own sealed session; 409 once the host key is no longer live.
 relayRouter.get("/sessions/:id/sealed-peers", async (req, res, next) => {
@@ -284,13 +295,13 @@ relayRouter.get("/sessions/:id/sealed-peers", async (req, res, next) => {
     if (!canAccessSession(relayState, tenantId, userId, sessionId) || !record?.sealed) {
       throw new AppError(404, "Session not found");
     }
-    const hostKey = await liveSealedKey({ tenantId, userId }, record.sealed.hostKid);
+    const hostKey = await liveHostKey({ tenantId, userId }, record.sealed.hostKid);
     if (!hostKey) throw new AppError(409, "refused");
     res.set("Cache-Control", "private, no-store");
     res.json({
       sessionId,
       host: { kid: record.sealed.hostKid, publicKey: hostKey },
-      phones: await livePhonePeers({ tenantId, userId }),
+      ...await phonePeers(req.auth!),
     });
   } catch (err) { next(err); }
 });
@@ -337,6 +348,9 @@ relayRouter.post("/sessions/:id/events", async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
+/** A stream is authorised once, at its start. Sealed frames end after this long, the default life of an access token. */
+export const SEALED_STREAM_MAX_MS = 3_600_000;
+
 // GET /relay/sessions/:id/events (SSE) — companion subscribes to a
 // session's event stream. Same Redis pub/sub + Last-Event-ID resume idiom
 // as GET /runs/:id/stream (subscribe first, buffer live messages until the
@@ -380,7 +394,7 @@ relayRouter.get("/sessions/:id/events", async (req, res) => {
 
   const included = parseIncludedEventTypes(req.query.include);
   const sealed = sealedOptIn(req.query.include);
-  const write = (ev: SessionEvent) => {
+  const writeNow = (ev: SessionEvent) => {
     if (closed || ev.seq <= maxSeqWritten) return;
     // Opt-in types (and ONY-15 sealed frames) never reach older companions.
     if (!(deliverableTo(ev, included) || (sealed && isSealedBody(ev)))) return;
@@ -390,6 +404,31 @@ relayRouter.get("/sessions/:id/events", async (req, res) => {
       res.write("event: done\ndata: {}\n\n");
       cleanup();
     }
+  };
+  // ONY-15: a sealed frame goes out only after a look, made with the frame in
+  // hand, that this login still has a live phone key. One at a time, so that
+  // the frames keep their order. A check that fails ends the stream.
+  const sealedUntil = Date.now() + SEALED_STREAM_MAX_MS;
+  let withheld = false;
+  let line: Promise<void> = Promise.resolve();
+  const write = (ev: SessionEvent) => {
+    if (!sealed) return writeNow(ev);
+    line = line.then(async () => {
+      if (closed) return;
+      if (isSealedBody(ev) && ev.seq > maxSeqWritten) {
+        const may = Date.now() < sealedUntil && await runWithTenant(tenantId, () => mayReadSealed(req.auth!));
+        if (!may) {
+          if (!withheld && !closed) res.write("event: sealed-refused\ndata: {}\n\n");
+          withheld = true;
+          return;
+        }
+        withheld = false;
+      }
+      writeNow(ev);
+    }).catch((err) => {
+      logger.warn({ sessionId, tenantId, err }, "relay sealed event could not be checked");
+      cleanup();
+    });
   };
 
   const pending: SessionEvent[] = [];
@@ -419,6 +458,7 @@ relayRouter.get("/sessions/:id/events", async (req, res) => {
     for (const ev of await getBufferedSessionEvents(sessionId, tenantId, lastEventId)) write(ev);
     backlogFlushed = true;
     for (const ev of pending.splice(0)) write(ev);
+    if (sealed) await line;
 
     // Already-ended session with nothing more coming → close after replay.
     const record = getSession(relayState, sessionId);
@@ -453,9 +493,19 @@ relayRouter.get("/sessions/:id/events/poll", async (req, res) => {
   const lastSeq = buffered.length ? buffered[buffered.length - 1]!.seq : after;
   const included = parseIncludedEventTypes(req.query.include);
   const sealed = sealedOptIn(req.query.include);
-  const events = buffered.filter(ev => deliverableTo(ev, included) || (sealed && isSealedBody(ev)));
+  // ONY-15: asked after the buffer was read, so a phone removed before this line gets none of it.
+  let may = false;
+  if (sealed) {
+    try { may = await mayReadSealed(req.auth!); }
+    catch (err) {
+      logger.warn({ sessionId, tenantId, err }, "relay sealed events could not be checked");
+      res.status(503).json({ error: "Try again later" });
+      return;
+    }
+  }
+  const events = buffered.filter(ev => deliverableTo(ev, included) || (may && isSealedBody(ev)));
   const record = getSession(relayState, sessionId);
-  res.json({ events, lastSeq, ended: record?.status === "ended" });
+  res.json({ events, lastSeq, ended: record?.status === "ended", ...(sealed && !may ? { sealed: "refused" } : {}) });
 });
 
 /** v2 answer for a commandId that is already claimed: only the confirmed, identical command succeeds. */
