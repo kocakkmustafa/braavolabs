@@ -82,7 +82,7 @@ describe("EK1-06 list of routes that ask for the calling app", () => {
       const text = readFileSync(join(SRC, "modules", file), "utf8").replace(/\/\/.*/g, "");
       const routes = [...text.matchAll(/(\w*router)\.(get|post|patch|put|delete)\(\s*"([^"]*)"/gi)];
       routes.forEach((m, i) => {
-        if (m[2] === "get" || !/enqueueRun\(|\benabled: true/.test(text.slice(m.index, routes[i + 1]?.index))) return;
+        if (m[2] === "get" || !/enqueueRun\(|enqueueResume\(|startPipeline\(|\benabled: true/.test(text.slice(m.index, routes[i + 1]?.index))) return;
         const prefix = m[1] === "webhookTemplateRouter" ? "/webhooks" : prefixes[file] ?? file + " ";
         found.push(`${m[2]} ${prefix}${m[3] === "/" ? "" : m[3]}`);
       });
@@ -92,7 +92,7 @@ describe("EK1-06 list of routes that ask for the calling app", () => {
       /\b(enqueueRun|startJob|publishControlCommand)\(/.test(readFileSync(join(SRC, "modules", file), "utf8"))).sort();
     expect(starts).toEqual([
       "approval/expiry-cron.ts", "approval/router.ts", "jobs/router.ts", "pipeline/ordered-review-router.ts", "pipeline/router.ts",
-      "pipeline/runner.ts", "relay/bus.ts", "relay/router.ts", "run/pending-sweeper.ts", "run/router.ts", "telegram/router.ts", "webhook/router.ts",
+      "pipeline/runner.ts", "relay/bus.ts", "relay/router.ts", "run/pending-sweeper.ts", "run/resume-job.ts", "run/router.ts", "telegram/router.ts", "webhook/router.ts",
     ]);
     for (const route of [...exempt, "post /pipelines", "post /runs/:id/retry"]) expect(found).toContain(route);
     expect(found.filter(route => !known.has(route))).toEqual([]);

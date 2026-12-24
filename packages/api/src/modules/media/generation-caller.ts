@@ -38,6 +38,7 @@ export const generationRoutes: ReadonlyArray<readonly ["post" | "patch", string]
   ["post", "/onboarding/forge/validate"],
   // starts, continues or steers a run
   ["post", "/pipelines/:id/run"],
+  ["post", "/pipelines/:id/run-on-computer"],
   ["post", "/pipelines/:id/paired-review"],
   ["post", "/jobs/start"],
   ["post", "/runs/:id/resume"],
