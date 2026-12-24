@@ -265,7 +265,7 @@ describe("SANDBOX_ESCAPE decide", () => {
     expect(res.body).toMatchObject({ success: true, decision: "APPROVED" });
     expect(txRun).toHaveBeenCalledWith(expect.objectContaining({ data: { status: "RUNNING" } }));
     expect(steeringCreate).not.toHaveBeenCalled();
-    expect(enqueueRunMock).toHaveBeenCalledWith("run-1");
+    expect(enqueueRunMock).toHaveBeenCalledWith("run-1", { jobId: "approval-ap-1" });
   });
   const statuses = () => [...txRun.mock.calls, ...runUpdate.mock.calls].map((c: any) => c[0]?.data?.status);
   it("REJECT on WAITING_APPROVAL run → approval REJECTED, run resumes (RUNNING), never FAILED/CANCELLED, agent told", async () => {
@@ -278,7 +278,7 @@ describe("SANDBOX_ESCAPE decide", () => {
     expect(runState.status).toBe("RUNNING");
     expect(steeringCreate).toHaveBeenCalledWith({ data: expect.objectContaining({ runId: "run-1", kind: "INPUT", content: expect.stringContaining("Sandbox escape denied (fs.write) [approval ap-1]") }) });
     expect(steeringCreate.mock.calls[0][0].data.content).not.toContain("/etc/hosts");
-    expect(enqueueRunMock).toHaveBeenCalledWith("run-1");
+    expect(enqueueRunMock).toHaveBeenCalledWith("run-1", { jobId: "approval-ap-1" });
   });
   it.each(["CANCELLED", "COMPLETED", "FAILED"])("REJECT, flag OFF, %s run → run untouched, no enqueue, no message", async (st) => {
     runState.status = st;
@@ -307,7 +307,7 @@ describe("SANDBOX_ESCAPE decide", () => {
     const { nextErr } = await call(decide, { params: { id: "ap-1" }, body: { decision: "REJECTED" } });
     expect(nextErr).toBeUndefined();
     expect(runState.status).toBe("RUNNING");
-    expect(enqueueRunMock).toHaveBeenCalledWith("run-1");
+    expect(enqueueRunMock).toHaveBeenCalledWith("run-1", { jobId: "approval-ap-1" });
   });
   it("REJECT, flag OFF, PAUSED run → stays PAUSED, no enqueue (message queued for the later resume)", async () => {
     runState.status = "PAUSED";
