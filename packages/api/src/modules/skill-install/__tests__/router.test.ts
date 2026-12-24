@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import express from "express";
 import type { AddressInfo } from "node:net";
-import type { Server } from "node:http";
+import { request, type Server } from "node:http";
 
 vi.mock("../../../middleware/auth", () => ({
   authMiddleware: (req: { auth?: unknown; headers: Record<string, string> }, res: { sendStatus(n: number): void }, next: () => void) => {
@@ -147,12 +147,25 @@ describe("skill install router", () => {
       });
       const one = app.listen(0);
       try {
-        const res = await fetch(`http://127.0.0.1:${(one.address() as AddressInfo).port}/s${path}`, {
-          method: "POST",
-          headers: { "content-type": "application/json", "x-test-user": user },
-          body: JSON.stringify(body),
+        // Not fetch: a refusal may come before the whole body is sent, and the rest of the sending then fails.
+        return await new Promise<{ status: number; body: string }>((resolve, reject) => {
+          const req = request(
+            {
+              host: "127.0.0.1",
+              port: (one.address() as AddressInfo).port,
+              path: `/s${path}`,
+              method: "POST",
+              headers: { "content-type": "application/json", "x-test-user": user },
+            },
+            (res) => {
+              let text = "";
+              res.on("data", (chunk) => (text += chunk));
+              res.on("end", () => resolve({ status: res.statusCode!, body: text }));
+            },
+          );
+          req.on("error", reject);
+          req.end(typeof body === "string" ? body : JSON.stringify(body));
         });
-        return { status: res.status, body: await res.text() };
       } finally {
         one.closeAllConnections();
         one.close();
@@ -190,8 +203,10 @@ describe("skill install router", () => {
       expect((await send("/decisions", {})).status).toBe(409);
       expect(limiter.counted).toBe(2);
       limiter.full = true;
-      // 429, not 413: the body was not parsed.
-      expect((await send("/consume", list(9))).status).toBe(429);
+      // Not 400: the body was not parsed.
+      expect((await send("/consume", "{broken")).status).toBe(429);
+      limiter.full = false;
+      expect((await send("/consume", "{broken")).status).toBe(400);
       // A longer address is not this one: the global limit applies.
       expect((await send("/consume/more", list(2))).status).toBe(413);
     });
@@ -201,7 +216,7 @@ describe("skill install router", () => {
       expect((await send("/consume", {})).status).toBe(404);
       process.env.SKILL_INSTALL_AUTHORITY = "true";
       expect((await send("/consume", {}, "nobody")).status).toBe(401);
-      expect((await send("/consume", list(2), "nobody")).status).toBe(401);
+      expect((await send("/consume", "{broken", "nobody")).status).toBe(401);
     });
   });
 });
