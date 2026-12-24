@@ -31,15 +31,8 @@ async function p256() {
 // Only the desktop's side (host, run, dispatched effect) is seeded.
 it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.TEST_REDIS_URL)(
   "a Watch enrolled by the phone's signature decides a paired approval",
-  async (test) => {
+  async () => {
     const db = makeClient();
-    // Part 2 of the schema (commit_watch_decision) arrives with its own batch.
-    const [part2] = await db.$queryRaw<{ there: boolean }[]>`
-      SELECT to_regprocedure('public.commit_watch_decision(text,text,text,text,text)') IS NOT NULL AS there`;
-    if (!part2?.there) {
-      await db.$disconnect();
-      return test.skip();
-    }
     vi.stubEnv("REDIS_URL", process.env.TEST_REDIS_URL!);
     for (const key of ["EXACT_ACTION_APPROVAL", "PAIRING_PASSWORD_SESSIONS", "PAIRED_APPROVAL_OUTBOX", "PAIRED_PHONE_DECISIONS",
       "WORK_SESSIONS", "RUN_EXECUTION_HOST", "COMPUTER_ASSIGNMENTS", "EXECUTOR_CONTRACT", "EXECUTION_GRANTS",
