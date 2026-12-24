@@ -45,6 +45,13 @@ describe("what is found", () => {
     ["+49 30 1234 5678 +90 532 123 45 67", ["+90 532 123 45 67"]],
     ["__ada@x.com__ wait...bob@x.com &lt;c@x.com&gt; &nbsp;d@x.com&amp;e=1 x|f@x.com|", ["ada@x.com", "bob@x.com", "c@x.com", "d@x.com", "f@x.com"]],
     ["\u200bada@x.com **bob@x.com**", ["ada@x.com", "bob@x.com"]],
+    ["+ada@x.com,1 -bob@x.com", ["ada@x.com", "bob@x.com"]],
+    ["&ldquo;ada@x.com&rdquo; &bull;bob@x.com&hellip; &apos;c@x.com&apos; &#39;d@x.com&#39; \\email{e@x.com}", ["ada@x.com", "bob@x.com", "c@x.com", "d@x.com", "e@x.com"]],
+    ["ada@x.com\\u200b, bob@x.com\u200b.", ["ada@x.com", "bob@x.com"]],
+    ["(+1 (415) 555-2671) (+90 (532) 123 45 67) (0 (532) 123 45 67)", ["+1 (415) 555-2671", "+90 (532) 123 45 67", "0 (532) 123 45 67"]],
+    ["+90 444 1 234 / 0532 123 45 67, +49 89 1234 5678 - 01711234567", ["0532 123 45 67", "01711234567"]],
+    ["902121234567 90 212 123 45 67 0850 123 45 67", ["902121234567", "90 212 123 45 67", "0850 123 45 67"]],
+    ["0532 123 45 67-0533 123 45 68", ["0532 123 45 67", "0533 123 45 68"]],
     ["+905321234567@x.com, 905321234567@x.com", ["+905321234567@x.com", "905321234567@x.com"]],
   ])("%s", (text, values) => {
     expect(valuesOf(text)).toEqual(values);
@@ -67,7 +74,9 @@ describe("what is found", () => {
     "+49 30 1234 5678", "+49 30 123456 10", "+49 532 123 45 67", "49 532 123 45 67", "+90 532 123",
     String.raw`ay\u015fe@x.com`, String.raw`o\u0027brien@x.com`, String.raw`ada@x.co\u015f`, String.raw`ada@x.co\u00adm`, "ay&#351;e@x.com", "ay&#x15F;e@x.com",
     "m&uuml;ller@x.com", "m&uuml;l@x.com", "ada@x.co&ouml;m", "ay\u200be@x.com", "ay\u00ade@x.com", "ada\u2011bob@x.com", "ada@x.co\u00adm",
-    "a!b@x.com", "a#b@x.com", "a$b@x.com", "a*b@x.com", "a~b@x.com", "a^b@x.com", "a{b@x.com", "a}b@x.com", "ada@example.com.Please", "ada..b@x.com",
+    "a!b@x.com", "a#b@x.com", "a$b@x.com", "a*b@x.com", "a~b@x.com", "a^b@x.com", "a}b@x.com", "ada@example.com.Please", "ada..b@x.com",
+    "o''brien@x.com", String.raw`o\'brien@x.com`, "a!!b@x.com", String.raw`ay\xc5e@x.com`, "ada@x.fir&#351;.com", "ada@x.com&#46;tr", String.raw`ada@x.com\u002etr`,
+    "ada@x.com\u200b.tr", "ada@x.co&#109;", "_ada@x.com writes_", "ada@x.com-bob@y.org", "(49) 532 123 45 67", "49  532 123 45 67", "ADA@EXAMPLE.COM.Please",
     "49 (532) 123 45 67", "1(532 123 45 67)", "90/532 123 45 67", "+90 444 0 332 12 34", "+31 800 123 4567", "+61 1300 123 456",
   ])("no mark for a value whose begin or end is unclear: %s", (text) => expect(one(text)).toBe(text));
 
@@ -117,7 +126,7 @@ describe("what is found", () => {
       expect(one(text).length).toBeLessThan(size * 5);
       return performance.now() - start;
     };
-    for (const part of ["a", "a@", "1", "1 ", "+(1", "+1 ", "a.", "TR33 ", "\\", "a@a.", "a@a.co ", "0532 ", "_", "'", "[EMAIL_1]", "(1", "((", "\\u200b", "\u200b", "&#8203;", "a@a.co\u00ad", "1,", "1/", "_@", "...a@a.co "]) {
+    for (const part of ["a", "a@", "1", "1 ", "+(1", "+1 ", "a.", "TR33 ", "\\", "a@a.", "a@a.co ", "0532 ", "_", "'", "[EMAIL_1]", "(1", "((", "\\u200b", "\u200b", "&#8203;", "a@a.co\u00ad", "1,", "1/", "_@", "...a@a.co ", "(+0(", "'", "!", "''a@a.co", "&#46;"]) {
       run(part, 100_000);
       expect(run(part, 800_000), part).toBeLessThan(200 + 16 * run(part, 200_000));
       expect(run(part, 800_000), part).toBeLessThan(5_000);
@@ -169,12 +178,12 @@ describe("a model request", () => {
     expect(short(sent.system)).toContain("such as [EMAIL_1]");
   });
 
-  it("ON: a tool result that is JSON stays JSON, also with a bare number and with a text too long for the pattern", () => {
+  it("ON: a tool result that is JSON stays JSON, also with a bare number and with a very long text", () => {
     vi.stubEnv("MODEL_TEXT_MASKING", "true");
     const sent = (content: string) => modelText("s", [{ role: "tool", toolCallId: "c", content }]).messages[0]!.content;
     expect(short(sent('{"tc":10000000146,"n":[1,2.50]}'))).toBe('{"tc":"[ID_1]","n":[1,2.50]}');
     expect(short(sent("ada@x.com, 10000000146"))).toBe("[EMAIL_1], [ID_1]");
-    const long = sent(JSON.stringify({ to: "ada@x.com", text: "x ".repeat(12_000_000) }));
+    const long = sent(JSON.stringify({ to: "ada@x.com", tc: 10000000146, text: "\n".repeat(5_000_000) }));
     expect(long).not.toContain("ada@x.com");
     expect(() => JSON.parse(long)).not.toThrow();
   }, 60_000);
