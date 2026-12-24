@@ -261,7 +261,7 @@ externalRouter.get("/:id/runs", async (req, res, next) => {
     if (!conn) throw new AppError(404, "Connection not found");
     const runs = await prisma.externalRun.findMany({
       where: { connectionId: conn.id, connection: { tenantId: req.auth!.tenantId } },
-      orderBy: { startedAt: "desc" },
+      orderBy: [{ startedAt: { sort: "desc", nulls: "last" } }, { id: "desc" }],
       take: 50,
     });
     const actions = new Map(runs.map((run) => [run.id, executionActions(conn, req.auth!.role, run)]));
@@ -348,7 +348,8 @@ externalRouter.get("/:id/workflows", async (req, res, next) => {
       where: { id: req.params.id, ...await connectionScope(req.auth!) },
     });
     if (!conn) throw new AppError(404, "Connection not found");
-    res.json(await listExternalWorkflows(conn));
+    // A connection that is switched off is not asked.
+    res.json(conn.enabled ? await listExternalWorkflows(conn) : []);
   } catch (err) { next(err); }
 });
 
