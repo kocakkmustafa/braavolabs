@@ -126,11 +126,12 @@ test.describe("bayrak KAPALI: /approvals eski ekranla birebir", () => {
 
   test("onaya bağlı olmayan taslak içerik diye gösterilmez", async ({ page }) => {
     await prepare(page, "dark");
-    await mockApi(page, { list: [A_DANGER, { ...A_DANGER, id: "a5", description: "Bağsız taslak", artifact: { ...A_DANGER.artifact, title: "Başka bir işin özeti", source: "draft", guessed: true } }] });
+    await mockApi(page, { list: [A_DANGER, { ...A_DANGER, id: "a5", description: "Bağsız taslak", artifact: { ...A_DANGER.artifact, title: "Başka bir işin özeti", body: "Başka bir işin metni", source: "draft", guessed: true } }] });
     await page.goto(`${UI}/approvals`);
     await expect(page.getByText("Bağsız taslak")).toBeVisible();
     await expect(page.getByText("Haftalık özet")).toBeVisible();
     await expect(page.getByText("Başka bir işin özeti")).toHaveCount(0);
+    await expect(page.getByText("Başka bir işin metni")).toHaveCount(0);
   });
 
   test("bayrak kapalı ve açık sunucuda oturumsuz /approvals aynı davranır (login'e yönlenir)", async ({ page }) => {
