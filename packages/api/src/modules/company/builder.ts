@@ -6,6 +6,7 @@ import { spawn } from "node:child_process";
 import { env } from "../../config/env";
 import { prisma, tenantTx } from "../../lib/db";
 import { logger } from "../../lib/logger";
+import { modelText } from "../../lib/model-text";
 import { assertLocalClaudeAllowed } from "../../lib/egress-guard";
 import { AppError } from "../../middleware/error";
 import { refuseStoppedWork } from "../governance/stopped-work";
@@ -47,7 +48,9 @@ async function callAI(
       .map((m) => `${m.role === "user" ? "User" : "Assistant"}: ${m.content}`)
       .join("\n\n");
 
-    const fullPrompt = `<system>\n${systemPrompt}\n</system>\n\n${prompt}`;
+    // EK1-06: personal data leaves as marks and comes back as values (switch MODEL_TEXT_MASKING).
+    const text = modelText(systemPrompt, [{ role: "user", content: prompt }]);
+    const fullPrompt = `<system>\n${text.system}\n</system>\n\n${text.messages[0]!.content}`;
     const result = await new Promise<string>((resolve, reject) => {
       const child = spawn("claude", ["-p", "-", "--output-format", "json"], {
         env: { ...process.env },
@@ -81,7 +84,7 @@ async function callAI(
       child.stdin.write(fullPrompt);
       child.stdin.end();
     });
-    return result;
+    return text.restoreText(result);
   }
 
   // API mode — resolve the tenant's D-009 chain head (BYOK → counted trial →
