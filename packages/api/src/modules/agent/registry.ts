@@ -1,3 +1,4 @@
+import { draftAnchorPrefix } from "../run/anchor-run";
 import { z } from "zod";
 import { companyScope, webhookId } from "../external/webhook";
 import { executionControlEnabled, retryStopEnabled } from "../external/adapters/types";
@@ -354,6 +355,7 @@ registerTool({
         where: {
           pipeline: { companyId },
           createdAt: { gte: since },
+          NOT: { id: { startsWith: draftAnchorPrefix } }, // a draft being read on the phone is no run
         },
       });
       const completed = await prisma.run.count({
@@ -417,7 +419,7 @@ registerTool({
     since.setDate(since.getDate() - days);
 
     const [runCount, draftCount, stepCount] = await Promise.all([
-      prisma.run.count({ where: { pipeline: { companyId, company: { tenantId } }, createdAt: { gte: since } } }),
+      prisma.run.count({ where: { pipeline: { companyId, company: { tenantId } }, createdAt: { gte: since }, NOT: { id: { startsWith: draftAnchorPrefix } } } }),
       prisma.draft.count({ where: { companyId, company: { tenantId }, createdAt: { gte: since } } }),
       prisma.runStep.count({
         where: { run: { pipeline: { companyId, company: { tenantId } } }, createdAt: { gte: since } },
@@ -465,12 +467,13 @@ registerTool({
 
     const [currentRuns, previousRuns] = await Promise.all([
       prisma.run.count({
-        where: { pipeline: { companyId, company: { tenantId } }, createdAt: { gte: currentStart } },
+        where: { pipeline: { companyId, company: { tenantId } }, createdAt: { gte: currentStart }, NOT: { id: { startsWith: draftAnchorPrefix } } },
       }),
       prisma.run.count({
         where: {
           pipeline: { companyId, company: { tenantId } },
           createdAt: { gte: previousStart, lt: currentStart },
+          NOT: { id: { startsWith: draftAnchorPrefix } },
         },
       }),
     ]);

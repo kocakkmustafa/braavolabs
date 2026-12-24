@@ -626,21 +626,31 @@ describe("processScheduledTick — PENDING/RUNNING overlap (BRA-P2-06)", () => {
   });
 
   it("ONY-06 e: a lapsed phone-question anchor does not hold the tick; one still open and a real waiting run do", async () => {
+    const anchor = "pex_1";
     const lapse = vi.fn().mockResolvedValue({ count: 1 });
     Object.assign(prismaMock, { $queryRaw: vi.fn().mockResolvedValue([{ now: new Date() }]) });
     Object.assign(prismaMock.run, { updateMany: lapse });
-    prismaMock.run.findFirst.mockReset().mockResolvedValueOnce({ id: "pex_1" }).mockResolvedValue(null);
+    prismaMock.run.findFirst.mockReset().mockResolvedValueOnce({ id: anchor }).mockResolvedValue(null);
     await processScheduledTick(makeJob());
     expect(lapse).toHaveBeenCalledTimes(1);
     expect(lapse.mock.calls[0]![0].where).toMatchObject({ id: { startsWith: "pex_" }, tenantId: "tenant-1", pipelineId: "pipe-1",
       status: "WAITING_APPROVAL", deadline: { lte: expect.any(Date) } });
     expect(prismaMock.run.create).toHaveBeenCalledTimes(1);
-    for (const next of ["pex_1", "run-w"]) {
+    for (const next of [anchor, "run-w"]) {
       prismaMock.run.create.mockClear();
-      prismaMock.run.findFirst.mockReset().mockResolvedValueOnce({ id: "pex_1" }).mockResolvedValue({ id: next });
+      prismaMock.run.findFirst.mockReset().mockResolvedValueOnce({ id: anchor }).mockResolvedValue({ id: next });
       await processScheduledTick(makeJob());
       expect(prismaMock.run.create).not.toHaveBeenCalled();
     }
+  });
+
+  it("KOD-07: a draft being read on the phone is left out of every question whether the schedule is free", async () => {
+    givenRuns(null, null);
+    await processScheduledTick(makeJob());
+    expect(prismaMock.run.create).toHaveBeenCalledTimes(1);
+    const asked = prismaMock.run.findFirst.mock.calls.map(([q]: any) => q.where).filter((w: any) => w.status === "WAITING_APPROVAL" || JSON.stringify(w.OR ?? "").includes("WAITING_APPROVAL"));
+    expect(asked.length).toBeGreaterThan(0);
+    for (const where of asked) expect(where.NOT).toEqual({ id: { startsWith: "pdr_" } });
   });
 
   it("at-most-once: overlap skip slotu tüketir; aynı slot çözülünce yeniden gelse de koşu açmaz", async () => {
@@ -679,6 +689,7 @@ describe("processScheduledTick — PENDING/RUNNING overlap (BRA-P2-06)", () => {
       pipelineId: "pipe-1",
       tenantId: "tenant-1",
       status: "WAITING_APPROVAL",
+      NOT: { id: { startsWith: "pdr_" } },
     });
   });
 

@@ -1,6 +1,6 @@
 import { currentSchedulePolicy, lockSchedule, recordFailurePause } from "./schedule-policy";
 import { noteJobPlan, withJobPlan } from "../../lib/member-key-scope";
-import { closeLapsedAnchors, executionAnchorPrefix, nonExecutableRun, proposalPrefix } from "../run/anchor-run";
+import { closeLapsedAnchors, draftAnchorPrefix, executionAnchorPrefix, nonExecutableRun, proposalPrefix } from "../run/anchor-run";
 import { closeLapsedProposals } from "../run/proposal-end";
 import { DelayedError, type Job } from "bullmq";
 import type { Prisma } from "@prisma/client";
@@ -1469,12 +1469,13 @@ export async function processScheduledTick(
   // Two ordered queries so the reason is deterministic: WAITING_APPROVAL first
   // (approval-parked run is the operator-actionable cause), then PENDING/RUNNING.
   const findWaiting = () => prisma.run.findFirst({
-    where: { pipelineId: pipeline.id, tenantId: pipeline.company.tenantId, status: "WAITING_APPROVAL" },
+    // A plan or spec being read on the phone (KOD-07) starts nothing, so it holds nothing back either.
+    where: { pipelineId: pipeline.id, tenantId: pipeline.company.tenantId, status: "WAITING_APPROVAL", NOT: { id: { startsWith: draftAnchorPrefix } } },
     select: { id: true },
   });
   let waitingRun = await findWaiting();
   // An anchor of a phone question is no run of the user: past its deadline it holds nothing.
-  if (waitingRun?.id.startsWith(executionAnchorPrefix)) {
+  if (waitingRun && waitingRun.id.startsWith(executionAnchorPrefix)) {
     const { tenantId } = pipeline.company;
     await runWithTenant(tenantId, () => tenantTx(tx => closeLapsedAnchors(tx, { tenantId, pipelineId: pipeline.id })));
     waitingRun = await findWaiting();
@@ -1567,7 +1568,8 @@ export async function processScheduledTick(
     if (!current || current.schedulePolicy?.revision !== pipeline.schedulePolicy?.revision) return null;
     // Another slot may have admitted a run while this tick waited for the lock.
     const overlap = await tx.run.findFirst({
-      where: { pipelineId, tenantId: scope.tenantId, OR: [{ status: "WAITING_APPROVAL" }, liveRunFreshness(Date.now())] },
+      where: { pipelineId, tenantId: scope.tenantId, OR: [{ status: "WAITING_APPROVAL" }, liveRunFreshness(Date.now())],
+        NOT: { id: { startsWith: draftAnchorPrefix } } },
       select: { id: true },
     });
     if (overlap || (underPolicy && await reconcileSchedule(tx, scope, policy))) return null;

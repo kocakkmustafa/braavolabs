@@ -7,7 +7,12 @@ import type { Prisma } from "@prisma/client";
 
 export const executionAnchorPrefix = "pex_";
 export const proposalPrefix = "pca_";
-export const nonExecutableRun = (runId: string) => runId.startsWith("pr16_") || runId.startsWith(executionAnchorPrefix) ||
+/** KOD-07: holds a plan or spec from the CLI while the phone reads and signs it. Nothing ever runs from it. */
+export const draftAnchorPrefix = "pdr_";
+/** Runs a person or a schedule started: neither one action on a computer nor a draft being read. For counts. */
+export const ordinaryRuns = { AND: [proposalPrefix, draftAnchorPrefix].map(startsWith => ({ NOT: { id: { startsWith } } })) };
+export const questionAnchor = (runId: string) => runId.startsWith(executionAnchorPrefix) || runId.startsWith(draftAnchorPrefix);
+export const nonExecutableRun = (runId: string) => runId.startsWith("pr16_") || questionAnchor(runId) ||
   runId.startsWith(proposalPrefix);
 
 /**

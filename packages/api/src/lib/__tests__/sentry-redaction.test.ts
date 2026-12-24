@@ -350,6 +350,16 @@ describe("Sentry credential boundary", () => {
     expect(getSentryRedactionStats()).toEqual({ unreadablePayloadCount: before + 1 });
   });
 
+  it("KOD-07: never sends the text of a plan or spec, in a trace or beside an error", () => {
+    const inheritOrSampleWith = vi.fn((fallback: number) => fallback);
+    expect(sentryOptions.tracesSampler({ name: "POST /api/v1/artifact-review/v1/publish", inheritOrSampleWith })).toBe(0);
+    expect(sentryOptions.tracesSampler({ name: "POST", normalizedRequest: { url: "https://api.example.test/api/v1/artifact-review/v1/publish" },
+      inheritOrSampleWith })).toBe(0);
+    const event = { message: "x", request: { url: "https://api.example.test/api/v1/artifact-review/v1/publish", data: "{\"draft\":\"my plan\"}" } };
+    expect(JSON.stringify(sentryOptions.beforeSend(event, {}))).not.toContain("my plan");
+    expect(JSON.stringify(sentryOptions.beforeSend({ ...event, request: { ...event.request, url: "https://api.example.test/api/v1/notes" } }, {}))).toContain("my plan");
+  });
+
   it("drops credential-bearing IAP request transactions while preserving normal trace sampling", () => {
     const inheritOrSampleWith = vi.fn((fallback: number) => fallback);
 
