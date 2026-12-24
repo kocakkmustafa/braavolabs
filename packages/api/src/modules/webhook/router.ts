@@ -1,3 +1,4 @@
+import { assertPlaybookEdit } from "../templates/playbook";
 import { Prisma } from "@prisma/client";
 import { memberCompany } from "../../lib/company-scope";
 import { Router, raw } from "express";
@@ -642,6 +643,7 @@ webhookTemplateRouter.post("/templates/:id/install", async (req, res, next) => {
       where: { id: pipelineId, companyId: company.id },
     });
     if (!pipeline) throw new AppError(404, "Pipeline not found for this company");
+    assertPlaybookEdit(pipeline.config, { trigger: "WEBHOOK" }); // EK1-08: a playbook runs only when started by hand
 
     // Generate a webhook secret for this installation
     const webhookSecret = crypto.randomBytes(32).toString("hex");
