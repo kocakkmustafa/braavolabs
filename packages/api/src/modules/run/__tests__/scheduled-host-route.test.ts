@@ -22,6 +22,7 @@ vi.mock("../../../lib/logger", () => ({
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
+vi.mock("../../../lib/redis", () => ({ redis: {} }));
 const runFindUnique = vi.hoisted(() => vi.fn());
 const activity = vi.hoisted(() => vi.fn());
 vi.mock("../../../lib/db", () => ({

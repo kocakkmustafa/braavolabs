@@ -1,7 +1,6 @@
-import { computerLocation } from "./execution-assignment";
 import { controlsJustSent } from "../external/n8n-approval";
 import { recordRunConsent } from "../../services/run-consent";
-import { executorSettlement, scheduledHostEnabled, verifiedHost } from "./scheduled-host";
+import { executorSettlement } from "./scheduled-host";
 import { asleepComputer } from "./executor-power";
 import { withoutPermissionRecord } from "../approval/scoped-policy";
 import { sessionsEnabled } from "../../lib/work-session";
@@ -11,7 +10,7 @@ import { readReceiptUsage } from "./receipt-usage";
 import { costLabels } from "./cost-attribution";
 import { runCostConsentEnabled } from "../spend-cap/run-cost-quote";
 import { assertCostLimitEnforced, readRunCostConsent } from "../spend-cap/run-cost-consent";
-import { executionHost } from "./execution-host";
+import { detailHost, listHosts } from "./run-host";
 import { runWithTenant } from "../../lib/tenant-context";
 import { isAccountClosed } from "../../lib/account-closure";
 import { memberCompany } from "../../lib/company-scope";
@@ -203,10 +202,13 @@ runRouter.get("/", async (req, res, next) => {
     });
     const page = rows.slice(0, limit);
     const labels = await costLabels(req.auth!.tenantId, page.map(r => r.id));
-    if (labels) res.set("Cache-Control", "private, no-store");
+    // MOB-04: where each running row is worked on; null while RUN_EXECUTION_HOST is off.
+    const hosts = await listHosts(req.auth!, page);
+    if (labels || hosts) res.set("Cache-Control", "private, no-store");
     const runs = page.map((raw) => withRowSummary(raw)).map((r) => ({
       ...r,
       ...labels?.(r.id),
+      ...hosts?.get(r.id),
       bucket: jobBucket({
         state: r.state,
         status: r.status,
@@ -252,17 +254,11 @@ runRouter.get("/:id", async (req, res, next) => {
     // BRA-P2-04: adımlara order/group/dependsOn/parentStepId ek alanları (saf türetme, migration yok).
     const graph = deriveStepGraph(run.steps, run.pipeline);
     const steps = run.steps.map((s) => ({ ...s, ...graph.get(s.id), input: publicStepInput(s.input), transcript: publicTranscript(s.transcript) }));
-    let host = executionHost(req.auth!.tenantId, run);
     const labels = await costLabels(req.auth!.tenantId, [run.id]);
     const receipts = process.env.RUN_RECEIPT_USAGE === "true"
       ? await readReceiptUsage(req.auth!.tenantId, run.id) : undefined;
     const session = receipts && sessionsEnabled() ? { workSessionUsage: await readWorkSessionUsage(req.auth!, run.id) } : {};
-    if (host.executionHost && process.env.COMPUTER_ASSIGNMENTS === "true") {
-      // Process-local provider observations cannot establish dispatch location.
-      // OTO-06: with the executor contract on, only an enrolled, live executor counts.
-      host = (scheduledHostEnabled() ? await verifiedHost(req.auth!, run, session.workSessionUsage)
-        : await computerLocation(req.auth!, run, session.workSessionUsage)) ?? { executionHost: "unknown" };
-    }
+    let host = await detailHost(req.auth!, run, session.workSessionUsage);
     if (host.executionHost && host.executionHost !== "server") host = { ...host, ...await asleepComputer(req.auth!, run) };
     const settlement = await executorSettlement(req.auth!, run);
     if (host.executionHost || settlement || labels || receipts || "workSessionUsage" in session || runCostConsentEnabled()) res.set("Cache-Control", "private, no-store");

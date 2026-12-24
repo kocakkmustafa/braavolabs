@@ -15,7 +15,8 @@ work session and revision are current, exactly one step is running, its
 assignment is acknowledged, unended and unexpired, AND it was made by a signed
 contract claim (its `executor.claim` audit record) of a computer with an
 enrolled, non-revoked executor credential of the same tenant and user.
-Otherwise `unknown`.
+Otherwise `unknown`, or `server` when a server process is proven to work on the
+run (below).
 
 `executorState` (owner's running attempt only):
 
@@ -37,6 +38,23 @@ its current attempt, or took an earlier one over (below). Absent `executorSettle
 dispatched (or the contract is off), not success of a computer step. Clients must not show
 a computer step as succeeded unless `successVerified` is true, whatever the run
 row's own status says. An unreadable settlement is `successVerified: false`.
+
+## Server work and the lists of runs (MOB-04)
+
+With `RUN_EXECUTION_HOST` on, `executionHost` is on `GET /runs/:id` and on every `RUNNING` row of `GET /runs` and
+`GET /dashboard/runs` (`run-host.ts`). The lists carry the word only, never the computer or `executorState`. The answers are
+`Cache-Control: private, no-store`. With it off there is no field, no extra query and no Redis traffic.
+
+- `server`: every running step has a model loop in a server process that began a turn within the last 60 seconds. A loop in the
+  answering process is read from its memory, a loop in another process (the worker) from a Redis marker.
+- The marker (`run:server-loop:v1:` and a hash of tenant, run, step and `startedAt`) is written at each turn, holds the time
+  of the turn, expires after 60 seconds and is deleted when the loop ends. A failed write never disturbs the loop. A read
+  waits at most 500 ms; no answer is `unknown`.
+- With `COMPUTER_ASSIGNMENTS` on, `server` also requires that no assignment, in any state, exists for the running attempt.
+  Such an answer has no `executorState`. An assigned attempt is `computer` or `unknown`, never `server`.
+- `computer` on a list row has the proof described above, for the owner of the run only.
+- A model turn longer than 60 seconds, two loops for one step in one process, or anything unreadable is `unknown`.
+- The heartbeat, the input, the query and device data are never proof.
 
 ## Scheduled runs
 

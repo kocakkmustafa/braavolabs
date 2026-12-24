@@ -1,5 +1,6 @@
 import { memberActivity } from "../../lib/member-activity";
 import { toPublicRun } from "../run/public-run";
+import { listHosts } from "../run/run-host";
 import { publicPipeline } from "../pipeline/public-pipeline";
 import { notAnchorRun, ordinaryRuns, publicRun } from "../run/anchor-run";
 import { memberCompany } from "../../lib/company-scope";
@@ -108,7 +109,10 @@ dashboardRouter.get("/runs", async (req, res, next) => {
       total: await tx.run.count({ where: { pipeline: { company: memberCompany(req.auth!) }, ...notAnchorRun } }),
     }));
 
-    res.json({ runs: runs.map(r => ({ ...toPublicRun(publicRun(r)), pipeline: publicPipeline(r.pipeline) })), total, limit, offset });
+    // MOB-04: the same word as GET /runs, null while RUN_EXECUTION_HOST is off.
+    const hosts = await listHosts(req.auth!, runs);
+    if (hosts) res.set("Cache-Control", "private, no-store");
+    res.json({ runs: runs.map(r => ({ ...toPublicRun(publicRun(r)), ...hosts?.get(r.id), pipeline: publicPipeline(r.pipeline) })), total, limit, offset });
   } catch (err) { next(err); }
 });
 
