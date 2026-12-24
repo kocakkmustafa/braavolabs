@@ -47,17 +47,20 @@ const API_FLAGS = [
   "CODING_COMPLETION_RECEIPTS",
   "COMPUTER_ACTIONS",
   "COMPUTER_ASSIGNMENTS",
+  "COMPUTER_SLEEP_EVENTS",
   "COMPUTER_STALL_EVENTS",
   "CONNECTOR_SPEND_TABLE",
   "DEPLOY_HEALTH_CORRELATION",
   "DESKTOP_NOTIFICATION_ACTIVITY",
   "EXECUTION_GRANTS",
   "EXECUTOR_CONTRACT",
+  "EXTERNAL_AUTOMATION_ALERTS",
   "EXTERNAL_AUTOMATION_HEALTH",
   "EXTERNAL_RETRY_STOP",
   "GOVERNANCE_SCOPE_STOP",
   "JOB_ALERTS_ENABLED",
   "KNOWLEDGE_SELECTION",
+  "LOCK_STATUS_WAKE",
   "MCP_AUTHORITY_READ",
   "MCP_RUN_AUTHORITY",
   "MCP_SPEND_PARITY",
@@ -100,6 +103,8 @@ const API_FLAGS = [
 ];
 // Flags the optional run worker reads as well: same name, same value as the api.
 const WORKER_FLAGS = [
+  "RLS_BIND_SYSTEM_SCOPE",
+  "LOCK_STATUS_WAKE", // approval pushes leave from the worker as well (MOB-11)
   "EXACT_ACTION_APPROVAL",
   "STEP_APPROVAL_GATE",
   "JOB_STATE_DUAL_WRITE",
@@ -143,6 +148,8 @@ const WORKER_FLAGS = [
   "COMPUTER_TARGET",
   "WORK_SESSIONS",
 ];
+// Server switches the web server reads per request under the api's own name: same value as the api.
+const UI_SHARED_FLAGS = ["ORDERED_REVIEW_GATE"]; // EKP-08: the ordered-review pages
 // Values a flag needs, not flags: passed through empty, so an unset host .env configures nothing.
 const COMPANIONS = {
   api: [
@@ -322,6 +329,13 @@ for (const name of WORKER_FLAGS) {
   });
 }
 
+for (const name of UI_SHARED_FLAGS) {
+  test(`${name} (ui): same OFF default as the api`, () => {
+    assert.match(uiEnv.get(name) ?? "", OFF_COMPOSE(name));
+    assert.equal(uiEnv.get(name), apiEnv.get(name));
+  });
+}
+
 for (const [service, names] of Object.entries(COMPANIONS)) {
   const env = composeServiceEnv(compose, service);
   for (const name of names) {
@@ -337,6 +351,17 @@ test("the goal review directory is mounted read-only into the api alone, and is 
   const api = compose.split("\n  api:\n")[1].split("\n  ui:\n")[0];
   assert.ok(api.includes(`\n    volumes:\n${mount}\n`));
   assert.ok(read("packages/api/src/modules/jobs/goal-verification.ts").includes("`/run/braavolabs/goal-verification/${key}.json`"));
+});
+
+test("the stage evidence directory is mounted read-only where steps run (api and worker), and is no directory by default", () => {
+  const mount = "      - ${MILESTONE_EVIDENCE_DIR:-/dev/null}:/run/braavolabs/milestone-verification:ro";
+  assert.deepEqual(compose.split("\n").filter(l => l.includes(":/run/braavolabs/milestone-verification")), [mount, mount]);
+  const service = (from, to) => compose.split(`\n  ${from}:\n`)[1].split(to)[0];
+  for (const block of [service("api", "\n  ui:\n"), service("worker", "\n  otel-collector:\n")]) {
+    assert.ok(block.split("\n").includes(mount));
+    assert.match(block, /\n    volumes:\n/);
+  }
+  assert.ok(read("packages/api/src/modules/pipeline/milestone-evidence.ts").includes('MILESTONE_DIR = "/run/braavolabs/milestone-verification"'));
 });
 
 test("names that must not reach the containers through compose stay out", () => {
