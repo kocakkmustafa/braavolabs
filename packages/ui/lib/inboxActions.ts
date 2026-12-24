@@ -18,6 +18,10 @@ export const reviewToSend = (a: Card | undefined, decision: ApprovalDecision): C
 /** Stopping a live execution needs a written reason (OTO-03). */
 export const needsStopReason = (a: Card): boolean => reviewToSend(a, "APPROVED")?.action === "STOP";
 
+/** Make repeats an old execution on the scenario as it is today; the person has to know that before saying yes (OTO-03). */
+export const isMakeReplay = (a: Card & { description?: string | null }): boolean =>
+  reviewToSend(a, "APPROVED")?.action === "RETRY" && !!a.description?.startsWith("RETRY MAKE ");
+
 /** 409 on deciding a control that nobody else decided: it expired, changed or is not this person's to approve. */
 export function controlRefused(a: Card | undefined, err: unknown): boolean {
   const e = err as { status?: unknown; code?: unknown } | null;

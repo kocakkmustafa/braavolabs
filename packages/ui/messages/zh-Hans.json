@@ -127,6 +127,7 @@
       "refreshErrorBody": "下方列表可能已过期。请重试。",
       "retryLoad": "重试",
       "reading": {
+        "makeReplay": "Make 会使用旧数据在当前版本的场景上重新执行。",
         "target": "完整目标",
         "agentText": "来自智能体的文本",
         "valuesHidden": "此处未显示以下字段的值：",

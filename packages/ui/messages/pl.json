@@ -127,6 +127,7 @@
       "refreshErrorBody": "Poniższa lista może być nieaktualna. Spróbuj ponownie.",
       "retryLoad": "Spróbuj ponownie",
       "reading": {
+        "makeReplay": "Make powtarza to ze starymi danymi na obecnej wersji scenariusza.",
         "target": "Pełny cel",
         "agentText": "Tekst od agenta",
         "valuesHidden": "Wartości tych pól nie są tu pokazane:",

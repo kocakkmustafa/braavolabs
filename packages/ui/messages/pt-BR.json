@@ -127,6 +127,7 @@
       "refreshErrorBody": "A lista abaixo pode estar desatualizada. Tente novamente.",
       "retryLoad": "Tentar novamente",
       "reading": {
+        "makeReplay": "O Make repete isto com os dados antigos na versão atual do cenário.",
         "target": "Destino completo",
         "agentText": "Texto do agente",
         "valuesHidden": "Os valores destes campos não são exibidos aqui:",
