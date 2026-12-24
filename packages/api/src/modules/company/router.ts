@@ -33,6 +33,7 @@ import { getEffectivePlan } from "../billing/entitlement-ledger.service";
 import { toPublicCompany } from "./redact";
 import { companyCreateConfig } from "./create-config";
 import { REASONING_EFFORTS, type ReasoningEffort } from "../../services/reasoning-effort";
+import { configSwap } from "./config-swap";
 import { buildModelsOverview } from "./models-overview";
 import { assertCompanyModeChange, assertModelChange, buildModelOptions, loadModelAuthority, modelAuthorityEnabled } from "./model-authority";
 import { buildCompanySummary } from "./summary";
@@ -253,7 +254,7 @@ companyRouter.patch("/:id", async (req, res, next) => {
       },
     });
 
-    // config yazımı: oku-birleştir-yaz, updatedAt iyimser kilidiyle (bütçe/kip uçlarıyla aynı kalıp).
+    // config yazımı: oku-birleştir-yaz, configSwap iyimser kilidiyle (bütçe/kip uçlarıyla aynı kalıp).
     // Eşzamanlı bir yazım config'in başka anahtarını değiştirirse updateMany count 0 döner ve yeniden denenir.
     if (sanitizedData.config && typeof sanitizedData.config === "object") {
       for (let attempt = 0; attempt < 3; attempt++) {
@@ -269,10 +270,8 @@ companyRouter.patch("/:id", async (req, res, next) => {
           merged[k] = v;
         }
         await enforceChannels(merged);
-        const result = await prisma.company.updateMany({
-          where: { id: req.params.id, tenantId, updatedAt: existing.updatedAt },
-          data: { ...sanitizedData, config: merged as any },
-        });
+        const swap = configSwap({ id: req.params.id, tenantId, ...existing }, merged);
+        const result = await prisma.company.updateMany({ where: swap.where, data: { ...sanitizedData, ...swap.data } });
         if (result.count === 0) continue;
         await logUpdate();
         res.json({ success: true });
@@ -546,7 +545,7 @@ companyRouter.get("/:id/budget/projects", async (req, res, next) => {
 
 // PATCH /api/v1/companies/:id/budget — aylık bütçe (Company.config.monthlyBudgetUsd; BRA-P0-11c).
 // Yetki: requirePermission("billing:budget") (ADMIN+; billing/router.ts tenant bütçe ucuyla aynı izin).
-// config'in diğer anahtarları korunur; eşzamanlı yazma updatedAt iyimser kilidiyle yakalanır.
+// config'in diğer anahtarları korunur; eşzamanlı yazma okunan config + updatedAt karşılaştırmasıyla yakalanır (config-swap.ts).
 // MAL-04 p: optional compare-and-set. With `expectedMonthlyBudgetUsd` (number or null = no limit) the write
 // happens only while the stored limit still equals it, checked under the same updatedAt lock; otherwise
 // 409 BUDGET_CHANGED with the current limit and nothing is written. Without the field: unchanged behaviour.
@@ -593,10 +592,7 @@ companyRouter.patch("/:id/budget", requirePermission("billing:budget"), async (r
         }
       }
       if (value === null) delete base[BUDGET_CONFIG_KEY]; else base[BUDGET_CONFIG_KEY] = value;
-      const result = await prisma.company.updateMany({
-        where: { id: req.params.id, tenantId, updatedAt: existing.updatedAt },
-        data: { config: base as any },
-      });
+      const result = await prisma.company.updateMany(configSwap({ id: req.params.id, tenantId, ...existing }, base as Record<string, unknown>));
       if (result.count === 0) continue;
       await prisma.activityLog.create({
         data: {
@@ -620,7 +616,7 @@ companyRouter.patch("/:id/budget", requirePermission("billing:budget"), async (r
 // Yetki: şirket PATCH'iyle aynı kapı (kimliği doğrulanmış kiracı üyesi; kurucu kararı 2026-11-15 "mevcut kapı kalır").
 // Genel PATCH /:id bu anahtarları KABUL ETMEZ (allowlist dışı); oluşturmada (POST /) aynı doğrulama uygulanır.
 // Yetki bilinçli olarak şirket PATCH'iyle aynı (en düşük üye rolü dahil); budget ucu gibi ADMIN şartı YOK.
-// config'in diğer anahtarları korunur; eşzamanlı yazma updatedAt iyimser kilidiyle yakalanır.
+// config'in diğer anahtarları korunur; eşzamanlı yazma okunan config + updatedAt karşılaştırmasıyla yakalanır (config-swap.ts).
 companyRouter.patch("/:id/model-mode", async (req, res, next) => {
   try {
     const v = validateCompanyModeSettingsInput(req.body ?? {});
@@ -635,10 +631,7 @@ companyRouter.patch("/:id/model-mode", async (req, res, next) => {
       const merged = applyCompanyModeSettings(existing.config, v.value);
       // MAL-08: the mode itself stays with every member; a stored list it takes into use is judged.
       await assertCompanyModeChange({ tenantId, companyId: req.params.id, role: req.auth!.role, before: existing.config, after: merged });
-      const result = await prisma.company.updateMany({
-        where: { id: req.params.id, tenantId, updatedAt: existing.updatedAt },
-        data: { config: merged as any },
-      });
+      const result = await prisma.company.updateMany(configSwap({ id: req.params.id, tenantId, ...existing }, merged as Record<string, unknown>));
       if (result.count === 0) continue;
       await prisma.activityLog.create({
         data: {

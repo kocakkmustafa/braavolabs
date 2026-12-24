@@ -226,6 +226,10 @@ services:
       # setting either in the host .env.
       TRIGGER_ORIGIN_GATE: ${TRIGGER_ORIGIN_GATE:-false}
       SOURCE_INTAKE_AUTH: ${SOURCE_INTAKE_AUTH:-false}
+      # Sealed webhook credentials; consent per sender and mail as a trigger, which act only while TRIGGER_ORIGIN_GATE is on (docs/ent-07-activation.md).
+      WEBHOOK_CREDENTIAL_STORE: ${WEBHOOK_CREDENTIAL_STORE:-false}
+      WEBHOOK_SENDER_GRANTS: ${WEBHOOK_SENDER_GRANTS:-false}
+      EMAIL_TRIGGER: ${EMAIL_TRIGGER:-false}
       # Product switches, all OFF. Each needs its own activation step (migration, role grants,
       # keys) before the host .env sets it. Names repeated in the worker block below must have the
       # same value on api and worker. Not passed on purpose: the outbound gates named below,

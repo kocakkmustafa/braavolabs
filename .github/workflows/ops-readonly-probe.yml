@@ -1657,6 +1657,8 @@ jobs:
           names="$names COMPUTER_ACTIONS PENDING_ADVISORY_READ"
           # Notices about outside automations, a sleeping computer and the lock screen; the folder of stage evidence.
           names="$names EXTERNAL_AUTOMATION_ALERTS COMPUTER_SLEEP_EVENTS LOCK_STATUS_WAKE MAKE_RUN_AUTHORITY MILESTONE_EVIDENCE_DIR"
+          # Sealed webhook credentials, consent per sender, and mail as a trigger.
+          names="$names WEBHOOK_CREDENTIAL_STORE WEBHOOK_SENDER_GRANTS EMAIL_TRIGGER"
           # Of these, 0 is not "off": the API refuses it at its start, or (SEPARATE_WORKER) the deploy script does.
           no_zero="PAIRING_PASSWORD_SESSIONS PAIRED_APPROVAL_OUTBOX RUN_BUDGET_SOURCE EGRESS_RULES_APPROVAL EGRESS_RULES_ENFORCE BUDGET_ALERT_DELIVERY CONNECTOR_SPEND_TABLE ACCOUNT_CLOSURE AGENT_MODEL_AUTHORITY COMPUTER_ACTIONS COMPUTER_TARGET RELAY_COMMAND_RECEIPTS SEPARATE_WORKER"
           # all_off file|box COUNT NAMES: every line that mentions one of the COUNT names, wherever in the line, must be a plain

@@ -352,6 +352,11 @@ const envShape = z.object({
   OUTBOUND_EMAIL_ENABLED: z.string().optional(),
   OUTREACH_SEQUENCES_ENABLED: z.string().optional(),
   VOICE_AGENT_ENABLED: z.string().optional(),
+  // ── Webhook intake (ENT-07, OTO-09), all OFF unless the literal "true" is set ──
+  // The webhook module reads process.env at call time; these entries document and shape-check the names.
+  WEBHOOK_CREDENTIAL_STORE: z.string().optional(),
+  WEBHOOK_SENDER_GRANTS: z.string().optional(),
+  EMAIL_TRIGGER: z.string().optional(),
   // Legal config for outbound contact (see getOutboundLegalConfig in
   // lib/outbound-gates.ts, read at call time). Empty/unset = missing; with a
   // flag on and a value missing the send / call is refused (LEGAL_CONFIG_MISSING).
