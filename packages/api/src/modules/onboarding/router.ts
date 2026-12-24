@@ -13,6 +13,7 @@ import { authMiddleware } from "../../middleware/auth";
 import { rateLimit } from "../../middleware/rateLimit";
 import { prisma, tenantTx } from "../../lib/db";
 import { logger } from "../../lib/logger";
+import { ScopeStopError } from "../pipeline/scope-stop-guard";
 import { AppError } from "../../middleware/error";
 import {
   chatCompletion,
@@ -313,6 +314,7 @@ onboardingRouter.post("/validate-key", validateKeyLimiter, async (req, res, next
       );
       res.json({ valid: true, provider });
     } catch (err) {
+      if (err instanceof ScopeStopError) throw err; // says nothing about the key
       const classification = classifyProviderError(err);
       const rawMessage = err instanceof Error ? err.message : "Unknown error";
       const reason = sanitizeValidationReason(rawMessage, apiKey);

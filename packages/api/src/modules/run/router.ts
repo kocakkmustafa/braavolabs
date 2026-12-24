@@ -18,6 +18,8 @@ import { authMiddleware } from "../../middleware/auth";
 import { prisma, tenantTx } from "../../lib/db";
 import { tenantTxDb } from "../../lib/tenant-tx-db";
 import { AppError } from "../../middleware/error";
+import { ScopeStopError } from "../pipeline/scope-stop-guard";
+import { scopeStopEnabled } from "../governance/scope-stop";
 import { rateLimit } from "../../middleware/rateLimit";
 import { logger } from "../../lib/logger";
 import { redis } from "../../lib/redis";
@@ -334,6 +336,9 @@ runRouter.post("/:id/explain", explainLimiter, async (req, res, next) => {
       `Error message:\n${errorText.slice(0, 1500)}\n\n` +
       `Explain this in plain language and suggest one fix.`;
 
+    const company = scopeStopEnabled()
+      ? await prisma.pipeline.findFirst({ where: { id: run.pipelineId, company: { tenantId: req.auth!.tenantId } }, select: { companyId: true } })
+      : null;
     let result;
     try {
       result = await chatCompletion(
@@ -341,6 +346,7 @@ runRouter.post("/:id/explain", explainLimiter, async (req, res, next) => {
         systemPrompt,
         [{ role: "user", content: userMessage }],
         512,
+        { stopScope: { companyId: company?.companyId } },
       );
     } catch (err) {
       logger.warn(
@@ -350,6 +356,7 @@ runRouter.post("/:id/explain", explainLimiter, async (req, res, next) => {
       // Refund an unused hosted-trial cost reservation before rethrowing —
       // symmetric with the commit below (exactly one of the two must fire).
       await refundTrialCompletion(req.auth!.tenantId, link.source);
+      if (err instanceof ScopeStopError) throw err;
       throw new AppError(502, "Couldn't reach your AI provider to generate an explanation. Try again shortly.");
     }
     // Count the trial slot only after a successful serve (D-009/D-013 parity).

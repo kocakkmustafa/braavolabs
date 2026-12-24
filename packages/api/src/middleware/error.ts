@@ -2,6 +2,7 @@ import type { Request, Response, NextFunction } from "express";
 import { ZodError } from "zod";
 import { ACCOUNT_CLOSED, accountClosedMessageFor } from "../lib/account-closure-copy";
 import { logger } from "../lib/logger";
+import { ScopeStopError } from "../modules/pipeline/scope-stop-guard";
 import { SPEND_STOPPED, SPEND_STOPPED_STATUS, spendStopScopeOfError } from "../modules/spend-cap/spend-stop";
 
 export class AppError extends Error {
@@ -69,6 +70,12 @@ export function errorHandler(
   const spendScope = spendStopScopeOfError(err);
   if (spendScope) {
     res.status(SPEND_STOPPED_STATUS).json({ error: "Spend limit reached", code: SPEND_STOPPED, details: { scope: spendScope } });
+    return;
+  }
+
+  // ONY-05: a call outside a run while the global Stop is on.
+  if (err instanceof ScopeStopError) {
+    res.status(409).json({ error: err.message, code: "SCOPE_STOPPED" });
     return;
   }
 

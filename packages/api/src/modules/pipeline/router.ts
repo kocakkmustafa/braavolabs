@@ -8,6 +8,7 @@ import { prisma, tenantTx } from "../../lib/db";
 import { memberKeysOn } from "../../services/member-key-route";
 import { LIST_TAKE, capRows } from "../../lib/list-cap";
 import { AppError } from "../../middleware/error";
+import { ScopeStopError } from "./scope-stop-guard";
 import { toPublicCompany } from "../company/redact";
 import { publicPipeline } from "./public-pipeline";
 import { rateLimit } from "../../middleware/rateLimit";
@@ -174,7 +175,7 @@ Rules:
     ];
     let completion;
     try {
-      completion = await chatCompletion(link.config, systemPrompt, builderMessages, 1024);
+      completion = await chatCompletion(link.config, systemPrompt, builderMessages, 1024, { stopScope: { companyId } });
     } catch (err) {
       logger.error(
         {
@@ -189,6 +190,7 @@ Rules:
       // Refund an unused hosted-trial cost reservation before rethrowing —
       // symmetric with the commit below (exactly one of the two must fire).
       await refundTrialCompletion(req.auth!.tenantId, link.source);
+      if (err instanceof ScopeStopError) throw err;
       throw new AppError(502, "Couldn't reach your AI provider to generate the pipeline. Try again shortly.");
     }
     // Count the trial slot only after a successful serve (D-009/D-013 parity).

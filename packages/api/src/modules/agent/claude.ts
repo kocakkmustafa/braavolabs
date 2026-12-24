@@ -1,4 +1,5 @@
 import { teamDispatch, TeamModelDenied } from "../../services/team-model-policy";
+import { refuseStoppedWork } from "../governance/stopped-work";
 import { memberKeyLink, memberKeysOn, memberSendConfig, refuseIfMemberBound } from "../../services/member-key-route";
 import { withMemberPayer } from "../../lib/member-key-scope";
 import { observeTurn } from "../run/cost-attribution";
@@ -29,6 +30,7 @@ import {
   ToolsUnsupportedError,
   type AIClientConfig,
   type AIProviderType,
+  type ChatCompletionOptions,
   type ChatCompletionResult,
   type ChatMessage,
   type ChatToolCall,
@@ -978,6 +980,7 @@ async function callProvider(
   assertResumeClaim?: () => Promise<void>,
   singleSend?: SingleSend,
   tenantId?: string,
+  stopScope?: ChatCompletionOptions["stopScope"],
 ): Promise<ChatCompletionResult> {
   const invoke = async () => {
     if (assertResumeClaim) await assertResumeClaim();
@@ -987,6 +990,7 @@ async function callProvider(
       ...(assertResumeClaim ? { assertResumeClaim } : {}),
       ...(singleSend ? { singleSend } : {}),
       ...(tenantId !== undefined ? { tenantId } : {}),
+      ...(stopScope !== undefined ? { stopScope } : {}),
     });
   };
   // MAL-01: a governed send is exactly one wire request, never retried here.
@@ -1193,6 +1197,8 @@ async function runProviderAgentLoopInner(
   let activeSource: ProviderChainSource | undefined = failover?.source ?? config.overrideSource;
   let effectiveReasoningEffort: ReasoningEffort | undefined;
   const authorizeModel = teamDispatch(config.tenantId, govContext, failover?.tenantId);
+  // ONY-05: a run is stopped by its own gate; a loop without one asks before every turn.
+  const stopScope = govContext ? false : { companyId: config.companyId };
   const cbTenant = failover?.tenantId ?? govContext?.tenantId;
   // SEC-BRA-06c: acting tenant for ungoverned tool scoping (also on the aiConfigOverride path).
   const toolTenant = cbTenant ?? config.tenantId;
@@ -1402,7 +1408,7 @@ async function runProviderAgentLoopInner(
         const sendConfig = callConfig;
         // The member's key is released for this one send, after its approval.
         const dial = async (token: SingleSend) => callProvider(memberKey ? await memberSendConfig(gov, sendConfig) : sendConfig,
-          effectiveSystemPrompt, messages, maxTokens, tools, effort, undefined, token, toolTenant);
+          effectiveSystemPrompt, messages, maxTokens, tools, effort, undefined, token, toolTenant, stopScope);
         const tools = wantNativeTools ? toolDefs : undefined;
         const bound = measureCall({ system: effectiveSystemPrompt, messages, tools, maxOutputTokens: maxTokens });
         const priced = worstCaseMicros(callConfig.model, bound) !== null;
@@ -1483,6 +1489,7 @@ async function runProviderAgentLoopInner(
           beforeModel,
           ungoverned ? mintSingleSend() : undefined,
           toolTenant,
+          stopScope,
         );
       } catch (err) {
         if (err instanceof ToolsUnsupportedError && wantNativeTools) {
@@ -1498,7 +1505,7 @@ async function runProviderAgentLoopInner(
             "Native tool-use unsupported — downgrading to prompt-embedded tools",
           );
           return await callProvider(callConfig, effectiveSystemPrompt, messages, maxTokens, undefined, effort, beforeModel,
-            ungoverned ? mintSingleSend() : undefined, toolTenant);
+            ungoverned ? mintSingleSend() : undefined, toolTenant, stopScope);
         }
         throw err;
       }
@@ -1835,6 +1842,7 @@ export async function runAgentLoop(config: {
       }
     } : undefined;
     await checkLocal?.();
+    if (!gov) await refuseStoppedWork(config);
     logger.info("Using local Claude CLI for agent loop");
     return runLocalAgentLoop({
       systemPrompt: config.systemPrompt,

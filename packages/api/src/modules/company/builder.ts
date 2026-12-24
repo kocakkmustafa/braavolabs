@@ -8,6 +8,7 @@ import { prisma, tenantTx } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import { assertLocalClaudeAllowed } from "../../lib/egress-guard";
 import { AppError } from "../../middleware/error";
+import { refuseStoppedWork } from "../governance/stopped-work";
 import { planLimitHint } from "../../lib/subscription-copy";
 import { assertNoReservedStepNames } from "../pipeline/reserved-step-names";
 import { slugify } from "@ai-company-os/core";
@@ -39,6 +40,7 @@ async function callAI(
 ): Promise<string> {
   if (isLocalMode) {
     assertLocalClaudeAllowed();
+    await refuseStoppedWork({ tenantId });
     // Build conversation as text for CLI (Claude Code local mode)
     const prompt = messages
       .map((m) => `${m.role === "user" ? "User" : "Assistant"}: ${m.content}`)
