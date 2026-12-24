@@ -31,6 +31,8 @@ const before = (text: string, at: number) => (at > 0 && !afterEscape(text, at) ?
 // Every repetition is bounded, so a scan stays linear in the length of the text.
 const EMAIL = /[\p{L}\p{N}_][\p{L}\p{M}\p{N}._+-]{0,63}@(?:[\p{L}\p{N}][\p{L}\p{M}\p{N}-]{0,62}\.){1,8}(?:xn--[A-Za-z0-9-]{2,59}|\p{L}[\p{L}\p{M}]{1,23})(?![\p{L}\p{M}\p{N}]|-+[\p{L}\p{N}]|\.[\p{L}\p{N}])/gu;
 const FILE = /\.(?:png|jpe?g|gif|webp|svg|js|css|html?|json|pdf)$/i;
+/** The version of a package, not a domain: next@15.0.0-canary.beta */
+const PACKAGE = /@\d+\.\d+\.\d+[+-]/;
 
 /** Characters nobody sees: an address with one inside looks whole and is not. */
 const HIDDEN = String.raw`\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff`;
@@ -138,7 +140,7 @@ function emails(text: string, found: Found[]) {
     if (!/^[\p{L}\p{N}_+]/u.test(value) || value.includes("..") || /\.\p{L}{2,}\.\p{Lu}\p{Ll}+$/u.test(value)) continue;
     // _ada@x.com writes_: the first sign belongs to the phrase, not to the name.
     if (value.startsWith("_") && /^[^_\n]{0,200}[^\s_]_+(?![\p{L}\p{N}_])/u.test(text.slice(end, end + 204))) continue;
-    if (/^git@/i.test(value) || FILE.test(value) || (!dots && beganEarlier(text, start)) || goesOn(text, end) || mixed(value) || broken(text, start, end)) continue;
+    if (/^git@/i.test(value) || PACKAGE.test(value) || FILE.test(value) || (!dots && beganEarlier(text, start)) || goesOn(text, end) || mixed(value) || broken(text, start, end)) continue;
     found.push({ start, end, kind: "EMAIL" });
   }
 }
@@ -181,6 +183,9 @@ function luhn(digits: string): boolean {
   }
   return sum % 10 === 0;
 }
+
+/** 20261224000400, also with milliseconds: the name of a migration or a log. No card of this length begins with 20. */
+const MOMENT = /^20\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(?:[01]\d|2[0-3])[0-5]\d[0-5]\d(?:\d{3})?$/;
 
 /** The two check digits of a Turkish identity number. */
 function turkishId(digits: string): boolean {
@@ -284,7 +289,7 @@ function numberAt(text: string, afterDigits: () => boolean): { length: number; k
   if (/^[2-6]/.test(text)) {
     for (const card of text.startsWith("62") ? [...CARDS].reverse() : CARDS) { // most cards of 19 digits begin with 62
       const m = card.exec(text)?.[0];
-      if (m && luhn(m.replace(/\D/g, ""))) return { length: m.length, kind: "CARD" };
+      if (m && !MOMENT.test(m) && luhn(m.replace(/\D/g, ""))) return { length: m.length, kind: "CARD" };
     }
   }
   const id = /^[1-9]\d{10}(?![\p{L}\p{N}_])/u.exec(text)?.[0];
@@ -318,6 +323,16 @@ function digitsBefore(text: string, at: number, lastEnd: number): boolean {
 }
 /** What is left of an unclear foreign number, up to the next plus or to a number with its own 0 behind a stroke. */
 const ABROAD = new RegExp(String.raw`\+?(?:(?! [/${DASH}] \(?[0+])[\d.${GAP}${HIDDEN}${DASH}]){0,400}`, "y");
+
+const UUID = /^\(?\+?[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}(?![\p{L}\p{N}_])/iu;
+/** Behind digits that are only the begin of a hash: 03290821040d15b8…, not 05321234567den. */
+const HASH_REST = /^(?:[a-f]+\d|[\da-f]{8})/;
+/** Before a short hash of digits only, in the head line of a diff: index 0123456789..0321234567 */
+const DIFF_INDEX = /(?:^|\n)[+\- ]?index (?:[\da-f]{7,64}\.\.)?$/;
+/** Digits in one piece that belong to a hash. */
+const hashed = (text: string, start: number, end: number) => /^\+?\d+$/.test(text.slice(start, end)) &&
+  (HASH_REST.test(text.slice(end, end + 12)) || DIFF_INDEX.test(text.slice(Math.max(0, start - 76), start)));
+
 function numbers(text: string, found: Found[]) {
   const start = /\(?\+?\d/g;
   let lastEnd = -1;
@@ -329,12 +344,15 @@ function numbers(text: string, found: Found[]) {
     const last = before(text, at);
     const joined = WORD.test(last) || (last === "+" && text[at] !== "0") || (/[-.]/.test(last) && text[at] !== "+" && /\d/.test(text[at - 2] ?? "") && lastEnd !== at - 1);
     const view = text.slice(at, at + 80);
+    const uuid = UUID.exec(view)?.[0].length;
+    if (uuid) { start.lastIndex = at + uuid; continue; }
     // 10:00 0532 … and 5,00 0532 …: that 00 is no prefix.
     if (/^00(?!\d)/.test(view) && /\d[:,]\d?$/.test(text.slice(Math.max(0, at - 3), at))) { start.lastIndex = at + 2; continue; }
     const abroad = /^\(?(?:\+|00)/.test(view);
     const length = !joined && abroad ? international(view) : 0;
     const inside = last === "(";
-    const hit = length ? { length, kind: "PHONE" as const } : joined || abroad ? null : numberAt(view, () => digitsBefore(text, at, lastEnd));
+    const read = length ? { length, kind: "PHONE" as const } : joined || abroad ? null : numberAt(view, () => digitsBefore(text, at, lastEnd));
+    const hit = read && hashed(text, at, at + read.length) ? null : read;
     if (hit && !hit.kind) {
       let end = at + hit.length; // a long list of pairs goes on behind the part that was looked at
       for (const sign = text[end]; sign && /^[ .\-\u00a0]\d{2}(?!\d)/.test(text.slice(end, end + 4)) && text[end] === sign;) end += 3;

@@ -82,5 +82,7 @@ Nobody may promise more than the list above.
 - A Turkish number with 90 in front of letters (`902121234567abcd`), and the last group of an unclear foreign number behind a
   stroke (`+49 / 03012345678`), becomes a mark for these digits only.
 - A decimal behind a comma or a part of a list in one piece can look like a number of ten, eleven or 13 to 19 digits.
+- Digits in one piece that go on like a hash (`05321234567e13d…`: letters a to f and then a digit, or eight such signs), the short hashes in the `index` line of a
+  diff, UUIDs, and 14 digits that are a date and a time (`20261224000400`) get no mark, so that code and diffs stay as they are; a number written like that stays too.
 - A mark that the model changes or invents stays visible as a mark, also in the arguments of a tool: a mail to it fails.
 - A mark that the model writes into a web address without its coding becomes the plain value: a `+` in it then reads as a space.
