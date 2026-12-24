@@ -45,7 +45,7 @@ import { getTool } from "../registry";
 
 const ctx = { runId: "run-1", runStepId: "step-1", companyId: "company-1", tenantId: "tenant-1" };
 const callInput = { voiceAgentId: "va-1", calleeNumber: "+14155550101", prompt: "Confirm the appointment." };
-const enrollInput = { sequenceId: "seq-1", contactId: "contact-1" };
+const enrollInput = { sequenceId: "seq-1", contactId: "contact-1", sequenceName: "Seq", contactName: "Lead", recipientEmail: "lead@example.test", consentBasis: "signed up at the fair" };
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -112,13 +112,15 @@ describe("email_send_sequence — B-06 gate", () => {
     expect(enrollmentCreate).not.toHaveBeenCalled();
   });
 
-  it("enrolls as before when both flags are \"true\"", async () => {
+  // The approved call itself runs in sequence-send.db.test.ts.
+  it.each(["SUPERVISED", "BALANCED", "AUTONOMOUS"] as const)("asks a person under %s when both flags are \"true\"", async (autonomy) => {
     vi.stubEnv("OUTREACH_SEQUENCES_ENABLED", "true");
     vi.stubEnv("OUTBOUND_EMAIL_ENABLED", "true");
-    const res = await executeTool("email_send_sequence", enrollInput, { ...ctx, autonomy: "AUTONOMOUS" });
-    expect(res.status).toBe("COMPLETED");
-    expect(res.output).toEqual({ enrollmentId: "enr-1", status: "ACTIVE" });
-    expect(enrollmentCreate).toHaveBeenCalledOnce();
+    const res = await executeTool("email_send_sequence", enrollInput, { ...ctx, autonomy });
+    expect(res.status).toBe("PENDING_APPROVAL");
+    expect(approvalCreate).toHaveBeenCalledOnce();
+    expect(approvalCreate.mock.calls[0][0].data.metadata).toMatchObject({ moneyTouching: false });
+    expect(enrollmentCreate).not.toHaveBeenCalled();
   });
 });
 

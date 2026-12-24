@@ -70,6 +70,40 @@ describe("BRA-018 (iii) cookie mode: refresh without JS-held tokens", () => {
   });
 });
 
+describe.each([true, false])("sending the address check again with an expired session (cookie mode %s)", cookieMode => {
+  const RESEND = "/auth/verify-email/resend";
+  const open = async () => {
+    const m = await load(cookieMode);
+    const token = cookieMode ? m.COOKIE_SESSION_MARKER : "old";
+    m.useAppStore.setState({ token, tenantId: "t1", refreshToken: cookieMode ? null : crypto.randomUUID() });
+    return { ...m, token };
+  };
+  const paths = () => fetchMock.mock.calls.map(c => String(c[0]).replace(/^.*\/api\/v1/, ""));
+  const renewed = () => response(200, { token: "new", refreshToken: crypto.randomUUID(), tenant: { id: "t1" } });
+
+  it("refreshes once and sends once more", async () => {
+    const m = await open();
+    fetchMock.mockResolvedValueOnce(response(401)).mockResolvedValueOnce(renewed()).mockResolvedValueOnce(response(200, { message: "ok" }));
+    await expect(m.apiFetch(RESEND, { method: "POST", token: m.token })).resolves.toEqual({ message: "ok" });
+    expect(paths()).toEqual([RESEND, "/auth/refresh", RESEND]);
+  });
+
+  it("signs out after a second 401", async () => {
+    const m = await open();
+    fetchMock.mockResolvedValueOnce(response(401)).mockResolvedValueOnce(renewed()).mockResolvedValue(response(401));
+    await expect(m.apiFetch(RESEND, { method: "POST", token: m.token })).rejects.toBeDefined();
+    expect(paths().filter(p => p === RESEND)).toHaveLength(2);
+    expect(m.useAppStore.getState().token).toBeNull();
+  });
+
+  it("still reads a 401 from another account route as a wrong password", async () => {
+    const m = await open();
+    fetchMock.mockResolvedValueOnce(response(401));
+    await expect(m.apiFetch("/auth/login", { method: "POST", token: m.token })).rejects.toBeDefined();
+    expect(paths()).toEqual(["/auth/login"]);
+  });
+});
+
 describe("BRA-018 (iii) flag OFF: behaviour unchanged (pinned)", () => {
   it("setAuth keeps the refresh token in memory", async () => {
     const { useAppStore } = await load(false);

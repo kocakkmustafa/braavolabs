@@ -5,7 +5,7 @@ const actor = { tenantId: "t", userId: "manager" };
 const members = ["manager", "a", "b", "c"].map(userId => ({
   tenantId: "t", userId, canManageSeats: userId === "manager",
 }));
-const create = (capacity = 1) => localTeamSeats("t", capacity, members);
+const create = (capacity = 1) => localTeamSeats("t", capacity, members, undefined, 39);
 const assign = (userId: string) => ({ action: "assign" as const, userId });
 const revoke = (userId: string) => ({ action: "revoke" as const, userId });
 
@@ -84,5 +84,15 @@ describe("local Team seats", () => {
     expect(seats.apply(actor, 2, [assign("b")])).toBe("applied");
     seats.memberRemoved(actor);
     expect(seats.apply(actor, 4, [revoke("b")])).toBe("forbidden");
+  });
+
+  it("starts from a stored revision and lets seats be taken away while over capacity", () => {
+    const seats = localTeamSeats("t", 0, members, { revision: 4, assigned: members.map(m => m.userId) });
+    expect(seats.snapshot()).toMatchObject({ revision: 4, monthlyUsd: null });
+    const [first, second] = members.map(m => m.userId);
+    const manager = { tenantId: "t", userId: members.find(m => m.canManageSeats)!.userId };
+    expect(seats.apply(manager, 4, [{ action: "revoke", userId: second! }])).toBe("applied");
+    expect(seats.apply(manager, 5, [{ action: "revoke", userId: first! }, { action: "assign", userId: second! }])).toBe("full");
+    expect(() => localTeamSeats("t", 1, members, { revision: 1, assigned: ["stranger"] })).toThrow();
   });
 });

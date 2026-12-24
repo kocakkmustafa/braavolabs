@@ -1,0 +1,77 @@
+/** The "address not verified" note: its real handler with deterministic hooks, and the texts around lost mail. */
+import { readdirSync, readFileSync } from "node:fs";
+import { beforeEach, expect, it, vi } from "vitest";
+
+const h = vi.hoisted(() => ({ states: [] as unknown[], cursor: 0, ref: { current: false }, send: vi.fn() }));
+vi.mock("react", async original => ({
+  ...await original<typeof import("react")>(),
+  useRef: () => h.ref,
+  useState: (initial: unknown) => {
+    const i = h.cursor++;
+    if (!(i in h.states)) h.states[i] = initial;
+    return [h.states[i], (next: unknown) => { h.states[i] = next; }];
+  },
+}));
+vi.mock("next-intl", () => ({
+  useLocale: () => "en",
+  useTranslations: (space: string) => (key: string, values?: Record<string, string>) => `${space}.${key}${values ? JSON.stringify(values) : ""}`,
+}));
+vi.mock("./api", () => ({ api: { resendVerifyEmail: h.send } }));
+
+import EmailNotVerified from "../components/EmailNotVerified";
+import { SUPPORT_EMAIL } from "./contact";
+
+const render = () => { h.cursor = 0; return EmailNotVerified({ token: "synthetic", email: "a@example.test" }); };
+const nodes = (n: any): any[] => !n || typeof n !== "object" ? [] : Array.isArray(n) ? n.flatMap(nodes) : [n, ...nodes(n.props?.children)];
+const one = (match: (props: any) => boolean) => nodes(render()).find(n => match(n.props ?? {}));
+const click = () => one(p => p.type === "button").props.onClick();
+const alert = () => one(p => p.role === "alert")?.props.children;
+const status = () => one(p => p.role === "status").props.children;
+
+beforeEach(() => { h.states = []; h.ref.current = false; h.send.mockReset(); });
+
+it("sends once while a request is open and then says that a new link was sent", async () => {
+  let done!: () => void;
+  h.send.mockReturnValue(new Promise(resolve => { done = () => resolve({ alreadyVerified: false }); }));
+  const first = click();
+  expect(one(p => p.type === "button").props["aria-disabled"]).toBe(true);
+  await click();
+  expect(h.send.mock.calls).toEqual([["synthetic"]]);
+  expect(status()).toBe("");
+  done(); await first;
+  expect(status()).toBe('app.verifyEmail.sent{"email":"a@example.test"}');
+  expect(alert()).toBeUndefined();
+});
+
+it("says honestly that the mail did not leave, and a later try clears it", async () => {
+  h.send.mockRejectedValueOnce(Object.assign(new Error("private"), { status: 503, code: "EMAIL_NOT_SENT" }));
+  await click();
+  expect(alert()).toBe(`app.verifyEmail.failed{"support":"${SUPPORT_EMAIL}"}`);
+  expect(status()).toBe("");
+  h.send.mockResolvedValueOnce({});
+  await click();
+  expect(alert()).toBeUndefined();
+  expect(status()).toContain("sent");
+});
+
+it("does not promise a mail when the address was verified in another tab", async () => {
+  h.send.mockResolvedValueOnce({ alreadyVerified: true });
+  await click();
+  expect(status()).toBe("a@example.test: app.settings.verifiedBadge");
+});
+
+it("keeps the known answer for too many requests", async () => {
+  h.send.mockRejectedValueOnce(Object.assign(new Error("x"), { status: 429 }));
+  await click();
+  expect(alert()).toBe("surface.error.rateLimit");
+});
+
+it("names the way out in every language, with the placeholders the code fills", () => {
+  for (const file of readdirSync("messages").filter(f => f.endsWith(".json"))) {
+    const m = JSON.parse(readFileSync(`messages/${file}`, "utf8"));
+    const v = m.app.verifyEmail;
+    expect([file, m.auth.forgot.noMail]).toEqual([file, expect.stringContaining("{email}")]);
+    expect([file, v.body, v.sent, v.failed]).toEqual([file, expect.stringContaining("{email}"), expect.stringContaining("{email}"), expect.stringContaining("{support}")]);
+    expect([v.title, v.send, v.sending].every(Boolean)).toBe(true);
+  }
+});

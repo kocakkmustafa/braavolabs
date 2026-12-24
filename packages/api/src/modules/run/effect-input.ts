@@ -8,6 +8,7 @@ import { auditToolInput } from "../memory/capture-log";
 import { readable, reviewShows } from "./effect-review";
 import { scoped } from "./execution-assignment";
 import type { Actor } from "./executor-contract";
+import { commandShows, isRemoteExec, remoteRefused } from "./remote-input";
 
 // BRA-455 BIL-02: the step input of one supervised native effect, version 2
 // (executor-contract.md, "Supervised effect input"). Version 2 names the
@@ -71,8 +72,10 @@ export function readableStep(input: unknown): EffectInput | null {
 }
 
 // Whether the execution grant shows what this step does. Only a supervised text,
-// key or scroll has a review in its grant; for anything else one must be absent.
+// key or scroll and a remote command (EK2-04) have a review in their grant; for
+// anything else one must be absent.
 export function grantShows(input: unknown, review: unknown): boolean {
+  if (isRemoteExec(input)) return !remoteRefused(input) && commandShows(input, review);
   if (!isEffect(input)) return review === undefined;
   if (effectInputRefused(input)) return false;
   const step = readableStep(input);
@@ -97,10 +100,11 @@ export function publicTranscript(transcript: unknown): unknown {
 }
 const parsed = (json: unknown): unknown => { try { return JSON.parse(String(json)); } catch { return null; } };
 
-// A supervised effect in any form but version 2, or one nobody can review.
-// Other computer steps (remote commands, plain step inputs) are not this
-// file's business.
+// A supervised effect in any form but version 2, a remote command in any form but
+// the contract's (EK2-04), or one nobody can review. Plain step inputs are not
+// this file's business.
 export const effectInputRefused = (input: unknown) => {
+  if (isRemoteExec(input)) return remoteRefused(input);
   if (!isEffect(input)) return false;
   const parsed = effectInputSchema.safeParse(input);
   return !parsed.success || !reviewable(parsed.data);
@@ -127,7 +131,7 @@ export const effectInputRefused = (input: unknown) => {
 // consumed once by the same rule as every other.
 export async function effectReviewedIn(tx: Prisma.TransactionClient, actor: Actor, computerId: string,
   effectId: string, input: unknown, hold: boolean): Promise<boolean> {
-  if (!isEffect(input)) return true;
+  if (!isEffect(input)) return !effectInputRefused(input);
   const parsed = effectInputSchema.safeParse(input);
   if (!parsed.success || !reviewable(parsed.data)) return false;
   if (parsed.data.op !== "click") return true;
@@ -169,7 +173,7 @@ export async function effectReviewedIn(tx: Prisma.TransactionClient, actor: Acto
 
 export async function effectReviewed(transaction: AuthorityTransaction, actor: Actor, computerId: string,
   effectId: string, input: unknown): Promise<boolean> {
-  if (!isEffect(input)) return true;
+  if (!isEffect(input)) return !effectInputRefused(input);
   if (effectInputRefused(input)) return false;
   return runWithTenant(actor.tenantId, () =>
     transaction(tx => effectReviewedIn(tx, actor, computerId, effectId, input, false)));

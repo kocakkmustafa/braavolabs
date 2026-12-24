@@ -42,6 +42,7 @@ beforeEach(async () => {
     checkRedis,
     flagState: flags,
     release: () => ({ version: "test" }),
+    accountMail: () => "failing",
   });
   const app = express();
   app.get("/health", healthHandler);
@@ -64,6 +65,16 @@ async function call(path: string, headers: Record<string, string> = {}) {
   const text = await res.text();
   return { status: res.status, text, json: JSON.parse(text) };
 }
+
+it.each(["/health", "/ready"])("%s names failing account mail to the probe key only and stays 200", async (path) => {
+  const open = await call(path);
+  expect(open.status).toBe(200);
+  expect(open.text).not.toContain("accountMail");
+  const trusted = await call(path, { "x-health-probe-key": KEY });
+  expect(trusted.status).toBe(200);
+  expect(trusted.json).toMatchObject({ status: "ok", accountMail: "failing" });
+  expect(trusted.json.checks).not.toHaveProperty("accountMail");
+});
 
 describe("/ready", () => {
   it("returns 200 when db and redis are ready", async () => {

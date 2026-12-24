@@ -1,8 +1,13 @@
 import { teamDispatch, TeamModelDenied } from "../../services/team-model-policy";
+import { refuseStoppedWork } from "../governance/stopped-work";
+import { ScopeStopError } from "../pipeline/scope-stop-guard";
 import { memberKeyLink, memberKeysOn, memberSendConfig, refuseIfMemberBound } from "../../services/member-key-route";
 import { withMemberPayer } from "../../lib/member-key-scope";
+import { requireSignedModels, type SignedModels } from "../pipeline/ordered-review-content";
 import { observeTurn } from "../run/cost-attribution";
 import { OWN_ENDPOINT_ACTION } from "../run/receipt-coverage";
+import { costConsentRefusal } from "../spend-cap/run-cost-consent";
+import { runCostConsentEnabled } from "../spend-cap/run-cost-quote";
 import { resumedTurnBase, reservedProviderCall, SpendBlocked, type ProviderAuthority } from "../../lib/provider-reservation";
 import { failSessionCall, holdSessionCall, settleSessionCall, type CallSession } from "../../lib/session-call-hold";
 import { customerBudgetSet, noChargeFailure, tenantBudgetSet, type DialingAuthority } from "../../lib/provider-authority";
@@ -22,7 +27,7 @@ import { controlInput } from "../external/webhook";
 import { executeTool, guardUngovernedTenantScope, ungovernedPaidRefusal, withActingScope, type ToolExecResult } from "./tool-executor";
 import { runLocalAgentLoop } from "./claude-local";
 import { approvalIdFromPauseError, approvalPauseText } from "./approval-pause";
-import { assertReasoningEffortSupported, UnsupportedReasoningEffortError, type ReasoningEffort } from "../../services/reasoning-effort";
+import { assertReasoningEffortSupported, supportedReasoningEfforts, UnsupportedReasoningEffortError, type ReasoningEffort } from "../../services/reasoning-effort";
 import {
   chatCompletion,
   LOCAL_PROVIDERS,
@@ -30,6 +35,7 @@ import {
   ToolsUnsupportedError,
   type AIClientConfig,
   type AIProviderType,
+  type ChatCompletionOptions,
   type ChatCompletionResult,
   type ChatMessage,
   type ChatToolCall,
@@ -981,7 +987,9 @@ async function callProvider(
   assertResumeClaim?: () => Promise<void>,
   singleSend?: SingleSend,
   tenantId?: string,
+  stopScope?: ChatCompletionOptions["stopScope"],
 ): Promise<ChatCompletionResult> {
+  let tried = false;
   const invoke = async () => {
     if (assertResumeClaim) await assertResumeClaim();
     return chatCompletion(config, systemPrompt, messages, maxTokens, {
@@ -990,6 +998,11 @@ async function callProvider(
       ...(assertResumeClaim ? { assertResumeClaim } : {}),
       ...(singleSend ? { singleSend } : {}),
       ...(tenantId !== undefined ? { tenantId } : {}),
+      ...(stopScope !== undefined ? { stopScope } : {}),
+    }).catch((err) => {
+      if (err instanceof ScopeStopError && tried) err.afterSend = true;
+      tried = true;
+      throw err;
     });
   };
   // MAL-01: a governed send is exactly one wire request, never retried here.
@@ -1011,6 +1024,8 @@ export interface ProviderAgentLoopConfig {
    * An empty effective tool set always forbids dispatch. */
   rejectToolCalls?: boolean;
   reasoningEffort?: ReasoningEffort;
+  /** The agent's own setting (MAL-08): sent only to a model that has the level, never a reason to fail. */
+  preferredEffort?: ReasoningEffort;
   systemPrompt: string;
   userMessage: string;
   toolNames: string[];
@@ -1198,6 +1213,8 @@ async function runProviderAgentLoopInner(
   let activeSource: ProviderChainSource | undefined = failover?.source ?? config.overrideSource;
   let effectiveReasoningEffort: ReasoningEffort | undefined;
   const authorizeModel = teamDispatch(config.tenantId, govContext, failover?.tenantId);
+  // ONY-05: a run is stopped by its own gate; a loop without one asks before every turn.
+  const stopScope = govContext ? false : config.companyId ? { companyId: config.companyId } : undefined;
   const cbTenant = failover?.tenantId ?? govContext?.tenantId;
   // SEC-BRA-06c: acting tenant for ungoverned tool scoping (also on the aiConfigOverride path).
   const toolTenant = cbTenant ?? config.tenantId;
@@ -1384,13 +1401,15 @@ async function runProviderAgentLoopInner(
     let unpriced = false;
     const attemptTurn = async (): Promise<ChatCompletionResult> => {
       unpriced = false;
+      const requestedEffort = config.reasoningEffort ??
+        supportedReasoningEfforts(callConfig).find(level => level === config.preferredEffort);
       // The active link can change between turns or after a provider failure.
       // Bind the effective effort to this attempt and recheck on transport retries.
-      const effort = authorizeModel ? await authorizeModel(callConfig, config.reasoningEffort) : config.reasoningEffort;
-      if (authorizeModel) effectiveReasoningEffort = effort;
+      const effort = authorizeModel ? await authorizeModel(callConfig, requestedEffort) : requestedEffort;
+      if (authorizeModel || config.preferredEffort) effectiveReasoningEffort = effort;
       const checkAttempt = authorizeModel ? async () => {
         await beforeModel?.();
-        await authorizeModel(callConfig, config.reasoningEffort);
+        await authorizeModel(callConfig, requestedEffort);
       } : beforeModel;
       const wantNativeTools = toolUseMode === "native" && toolDefs.length > 0;
       // Founder spending policy 2026-12-20: a platform-key paid call is refused
@@ -1408,7 +1427,7 @@ async function runProviderAgentLoopInner(
         const sendConfig = callConfig;
         // The member's key is released for this one send, after its approval.
         const dial = async (token: SingleSend) => callProvider(memberKey ? await memberSendConfig(gov, sendConfig) : sendConfig,
-          effectiveSystemPrompt, messages, maxTokens, tools, effort, undefined, token, toolTenant);
+          effectiveSystemPrompt, messages, maxTokens, tools, effort, undefined, token, toolTenant, stopScope);
         const tools = wantNativeTools ? toolDefs : undefined;
         const bound = measureCall({ system: effectiveSystemPrompt, messages, tools, maxOutputTokens: maxTokens });
         const priced = worstCaseMicros(callConfig.model, bound) !== null;
@@ -1480,7 +1499,7 @@ async function runProviderAgentLoopInner(
       }
       const send = async (tools: typeof toolDefs | undefined) => {
         const token = ungoverned ? mintSingleSend() : undefined;
-        const dial = () => callProvider(callConfig, effectiveSystemPrompt, messages, maxTokens, tools, effort, beforeModel, token, toolTenant);
+        const dial = () => callProvider(callConfig, effectiveSystemPrompt, messages, maxTokens, tools, effort, beforeModel, token, toolTenant, stopScope);
         const session = config.callSession;
         if (!token || !session || !toolTenant) return dial();
         // The ledger's own id names the first send only; another send is another paid call.
@@ -1765,6 +1784,8 @@ export async function runAgentLoop(config: {
   /** Exact provider requests can forbid all returned tool calls. */
   rejectToolCalls?: boolean;
   reasoningEffort?: ReasoningEffort;
+  /** The agent's own setting (MAL-08): sent only to a model that has the level, never a reason to fail. */
+  preferredEffort?: ReasoningEffort;
   systemPrompt: string;
   userMessage: string;
   toolNames: string[];
@@ -1816,7 +1837,12 @@ export async function runAgentLoop(config: {
    * per run via listConnectorToolsForTenant(tenantId).
    */
   extraTools?: Map<string, ToolDefinition>;
+  /** EKP-08 w: the models the reviewers of this step signed. The loop runs on exactly these or not at all. */
+  signedModels?: SignedModels;
 }): Promise<AgentLoopResult> {
+  if (config.signedModels && (config.aiConfigOverride || env.LLM_PROVIDER === "local")) {
+    requireSignedModels(config.signedModels, config.aiConfigOverride ? { forced: true } : { localEngine: true });
+  }
   if (config.rejectToolCalls && !config.aiConfigOverride) {
     throw new Error("Forbidding tool calls requires aiConfigOverride");
   }
@@ -1854,6 +1880,7 @@ export async function runAgentLoop(config: {
       }
     } : undefined;
     await checkLocal?.();
+    if (!gov) await refuseStoppedWork(config);
     logger.info("Using local Claude CLI for agent loop");
     return runLocalAgentLoop({
       systemPrompt: config.systemPrompt,
@@ -1891,11 +1918,19 @@ export async function runAgentLoop(config: {
   // failover now both live where the `await`s are explicit.
   if (config.tenantId) {
     const chain = await buildTenantProviderChain(config.tenantId);
+    // MAL-02: the worker checked the approved limit when the job began. The providers are read anew for every loop, so the
+    // check follows that read: one added meanwhile never serves a run whose approved limit does not cover it.
+    if (config.govContext && runCostConsentEnabled()) {
+      const lost = await costConsentRefusal(config.govContext.tenantId, config.govContext.runId);
+      if (lost) throw new SpendBlocked(lost);
+    }
+    if (config.signedModels) requireSignedModels(config.signedModels, { chain });
     if (memberGov) {
       if (memberGov.tenantId !== config.tenantId) throw new SpendBlocked("tenant mismatch");
       const member = await memberKeyLink(memberGov, chain[0]?.config, config.model);
       // One link, no failover chain: the owner's key or nothing.
       if (member) {
+        if (config.signedModels) requireSignedModels(config.signedModels, { chain, member: member.config });
         return await withMemberPayer({ runId: memberGov.runId, userId: member.userId }, () =>
           runProviderAgentLoop(config, member.config, { chain: [], source: "member-key", tenantId: config.tenantId }));
       }

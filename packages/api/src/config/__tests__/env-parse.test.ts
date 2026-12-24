@@ -47,6 +47,16 @@ describe("env parse (zod 4)", () => {
     for (const bad of ["1", "TRUE", "yes"]) await expect(loadEnv({ EGRESS_RULES_ENFORCE: bad })).rejects.toThrow();
   });
 
+  it("does not start with Team seats on and no date for purchases without a seat number (EK4-04)", async () => {
+    const day = { TEAM_SINGLE_SEAT_SINCE: "2027-01-15" };
+    await expect(loadEnv({ TEAM_SEATS: "true", TEAM_SINGLE_SEAT_SINCE: "" })).rejects.toThrow(/TEAM_SINGLE_SEAT_SINCE/);
+    await expect(loadEnv({ TEAM_SEATS: "true", TEAM_SINGLE_SEAT_SINCE: "soon" })).rejects.toThrow();
+    expect((await loadEnv({ TEAM_SEATS: "true", ...day })).TEAM_SEATS).toBe("true");
+    for (const TEAM_SEATS of ["", "false"]) expect((await loadEnv({ TEAM_SEATS, TEAM_SINGLE_SEAT_SINCE: "" })).TEAM_SEATS).toBe(TEAM_SEATS);
+    expect((await loadEnv({ TEAM_SEATS: "true", ...day, TEAM_SEATS_REVIEW_TENANTS: "a-1, b_2" })).TEAM_SEATS_REVIEW_TENANTS).toBe("a-1, b_2");
+    for (const bad of ["a;b", "a,,b", "a b"]) await expect(loadEnv({ TEAM_SEATS_REVIEW_TENANTS: bad })).rejects.toThrow();
+  });
+
   it("treats empty optional URLs, emails and rates as unset", async () => {
     const env = await loadEnv({
       SENTRY_DSN: "",

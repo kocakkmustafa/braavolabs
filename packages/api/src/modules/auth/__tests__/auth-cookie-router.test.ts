@@ -209,11 +209,13 @@ describe("transactional auth presentation metadata", () => {
     expect(res.body).toEqual({ message: "If that email exists, a reset link has been sent." });
   });
   it("binds resend identity to authenticated user rather than caller body or presentation locale", async () => {
-    const { nextErr } = await invoke(getHandler(authRouter, "post", "/verify-email/resend"), {
+    resendVerifyMock.mockResolvedValueOnce({ alreadyVerified: true });
+    const { res, nextErr } = await invoke(getHandler(authRouter, "post", "/verify-email/resend"), {
       auth: { userId: "owner-A" }, body: { userId: "owner-B", locale: "ar" }, headers: { "accept-language": "tr" },
     });
     expect(nextErr).toBeUndefined();
     expect(resendVerifyMock).toHaveBeenCalledWith("owner-A", "tr");
+    expect(res.body).toMatchObject({ alreadyVerified: true });
   });
 });
 

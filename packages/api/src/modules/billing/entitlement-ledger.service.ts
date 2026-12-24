@@ -33,6 +33,7 @@ import { AppError } from "../../middleware/error";
 import { env } from "../../config/env";
 import { assertGoogleLineage, googleLineageStore } from "./iap/google-lineage";
 import type { StoreEnvironment } from "./store-environment";
+import { countedRows } from "./test-purchases";
 import {
   foldStream,
   combineStreams,
@@ -134,6 +135,7 @@ type EntitlementRow = {
   planTier: string | null;
   expiresAt: Date | null;
   autoRenew: boolean;
+  storeEnvironment?: string | null;
 };
 
 export interface EntitlementProjection {
@@ -146,9 +148,9 @@ export interface EntitlementProjection {
   hasManualReview: boolean;
 }
 
-function projectRows(rows: EntitlementRow[], now: Date): EntitlementProjection {
+function projectRows(tenantId: string, rows: readonly EntitlementRow[], now: Date): EntitlementProjection {
   const byStream = new Map<string, EntitlementEvent[]>();
-  for (const row of rows) {
+  for (const row of countedRows(tenantId, rows)) {
     const event: EntitlementEvent = {
       id: row.id,
       source: row.source as EntitlementSource,
@@ -189,7 +191,7 @@ export async function getEntitlementProjection(
   now = new Date(),
 ): Promise<EntitlementProjection> {
   const rows = await prisma.entitlementEvent.findMany({ where: { tenantId } });
-  return projectRows(rows, now);
+  return projectRows(tenantId, rows, now);
 }
 
 /**
@@ -208,7 +210,7 @@ export async function getEffectivePlan(
 ): Promise<ReturnType<typeof normalizePlanForEntitlement>> {
   const rows = await (options.client ?? prisma).entitlementEvent.findMany({ where: { tenantId } });
   if (rows.length === 0) return normalizePlanForEntitlement(typeof persistedPlan === "string" ? persistedPlan : null);
-  return projectRows(rows, options.now ?? new Date()).effectiveTier ?? "MANUAL_REVIEW";
+  return projectRows(tenantId, rows, options.now ?? new Date()).effectiveTier ?? "MANUAL_REVIEW";
 }
 
 /**
@@ -265,7 +267,7 @@ export async function reprojectEntitlement(tenantId: string): Promise<Plan> {
 
     const rows = await tx.entitlementEvent.findMany({ where: { tenantId } });
 
-    const projection = projectRows(rows, new Date());
+    const projection = projectRows(tenantId, rows, new Date());
     const resolved = projection.effectiveTier ?? "MANUAL_REVIEW";
     const plan = (isKnownPlan(resolved) ? resolved : FALLBACK_PLAN) as Plan;
 

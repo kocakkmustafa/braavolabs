@@ -4,6 +4,7 @@
  */
 import { classifyFailure, type FailureKind } from "./localized-error";
 import type { PlanCardView, PlanResponse, StartResponse } from "./planCardParse";
+import { CostConsentStopped } from "./run-cost/consent";
 
 export type StartErrorKind =
   | FailureKind | "approvalGate" | "planChanged" | "workspaceRequired" | "keyConflict" | "companyInactive" | "noAgent" | "validation";
@@ -73,6 +74,8 @@ export async function submitStart(deps: PlanDeps, state: PlanState, workspaceId:
     const res = await deps.start({ message: state.message, workspaceId, planHash: state.planHash, idempotencyKey: state.idempotencyKey });
     return { phase: "started", runId: res.runId };
   } catch (error) {
+    // MAL-02: not approved, so nothing was started. The card stays as it was, with the same idempotency key.
+    if (error instanceof CostConsentStopped) return { ...state, phase: "ready", error: undefined };
     return { ...state, phase: "startError", error: startErrorKind(error, state.card) };
   }
 }

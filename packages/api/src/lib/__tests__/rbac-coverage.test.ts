@@ -43,12 +43,14 @@ function walk(dir: string, out: string[] = []): string[] {
 
 /**
  * Actions that are NOT a whole-route gate: the bar applies only when the request carries a privileged VALUE (BRA-217:
- * an elevated or paid tool name), so a plain requirePermission would block every agent edit. Each is enforced by an
- * explicit `roleCan(<role>, "<action>")` in the named file; the check below stays mechanical (the call must exist
- * in that file, comments stripped), so an entry here cannot become a decorative declaration.
+ * an elevated or paid tool name; MAL-08: another model or effort), so a plain requirePermission would block every
+ * agent edit. Each is enforced by an explicit `roleCan(<role>, "<action>")` in the named file; the check below stays
+ * mechanical (the call must exist in that file, comments stripped), so an entry here cannot become a decorative
+ * declaration.
  */
 const CONDITIONAL_ENFORCEMENT: Record<string, string> = {
   "agent:assign-elevated-tool": "modules/agent/tool-policy.ts",
+  "agent:model": "modules/company/model-authority.ts",
 };
 
 /** Where each declared action is applied via requirePermission("<action>") or its named conditional check. */

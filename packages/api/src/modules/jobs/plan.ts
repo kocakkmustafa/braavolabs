@@ -14,6 +14,7 @@
  *
  * Saf modül: I/O yok. Fiyat tahmini çağıran tarafından `estimate` olarak verilir.
  */
+import { ScopeStopError } from "../pipeline/scope-stop-guard";
 import { z } from "zod";
 import { JobBudgetSchema, type JobBudget } from "../run/job-budget";
 
@@ -446,7 +447,8 @@ export async function planFromMessage(
         const title = sanitizeSnippet(llm.title, 60);
         if (title && !looksLikeInjection(title)) card = PlanCardSchema.parse({ ...card, title });
       }
-    } catch {
+    } catch (err) {
+      if (err instanceof ScopeStopError) throw err; // the person gets the Stop, not a plan made without the model
       // LLM yok/hatalı → deterministik "job" (eylem izni vermez).
     }
   }

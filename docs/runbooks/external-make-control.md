@@ -15,9 +15,10 @@ approval. `RETRY` and `STOP` of one execution exist for n8n with `EXTERNAL_RETRY
   already leaving: its answer and its `run.stop` activity row then hold `alreadySent` (approval, action, target; spent in
   the last 60 seconds), and the web page says that it may already have been sent. The list does not say how the request
   ended; the run's own message does. Other ways to stop a run (scope stop, risk stops) do not list it.
-- A pinned approval is given in the desktop app, which shows and returns what was pinned. The web page and the phone do
-  not send it yet, for n8n and for Make: there an approval is refused with 409 and stays open, and the web page's
-  sentence "already decided or changed" is misleading.
+- A pinned approval is given in the desktop app or on the web pages, which return what was pinned. The phone does not
+  send it yet: there an approval is refused with 409 and stays open. A refusal has the code `CONTROL_REFUSED`
+  (expired, changed, connection removed, or not this person's to approve) or `RUN_NOT_READY` (the run does not wait yet
+  or is moving: nothing was saved, the same decision can be sent again).
 - After an unknown outcome the same action on the same scenario is refused for the rest of that run, also with a fresh
   approval; the fresh approval is not spent. After a clear answer it may be asked again (with `RUN_TASK_EFFECTS` ON not
   after a success: then each action on a scenario runs once per run). Another run can ask again, and
@@ -56,7 +57,7 @@ Same pinned approval, for n8n and Make; what stands above holds, with these diff
 - n8n repeats with the workflow as it was when it failed (`loadWorkflow: false`). Make has no such choice: a replay uses
   the old data on the latest version of the scenario. The desktop app says so on the card.
 - A Make execution listed without an `id` of its own cannot be controlled. A Make warning counts as failed.
-- A stop needs a written reason; the desktop app asks for it. The web page and the phone cannot approve it yet.
+- A stop needs a written reason; the desktop app and the web pages ask for it. The phone cannot approve it yet.
 - A successful stop of an execution that Make had not started yet (202) says so. A running module is allowed to finish
   (`force` is not sent).
 
@@ -101,7 +102,7 @@ Read from the public pages only; no Make account was used.
 - n8n: what `retry` does without `loadWorkflow` is not documented, so it is always sent.
 
 ## Turning it on and back
-1. The switch must be passed to the api and the worker with the same value. `ENV/compose.prod.yaml` does not carry it yet.
+1. The switch must be passed to the api and the worker with the same value. `ENV/compose.prod.yaml` passes it to both, default OFF.
 2. Try it on one test scenario: pause, look in Make, resume, look in Make. Then a stop of the run before the approval.
 3. For retry and stop also set `EXTERNAL_RETRY_STOP` on both and give the Make key the scope `scenarios:run`. Try a
    retry of a failed test execution and a stop of a long one.

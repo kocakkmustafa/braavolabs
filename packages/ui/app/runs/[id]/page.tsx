@@ -1,5 +1,7 @@
 import JobWorkspace from "../../../components/job/JobWorkspace";
 import RunDetailLegacy from "../../../components/runs/RunDetailLegacy";
+import { OrderedReviewsNotice } from "../../../components/ordered-reviews/OrderedReviews";
+import { orderedReviewsEnabled } from "../../../lib/ordered-reviews/flag";
 import { uxCodeEnabled } from "../../../lib/ux-code/flag";
 import { showWorkspace, uxWorkspaceEnabled } from "../../../lib/ux-workspace/flag";
 
@@ -11,7 +13,8 @@ import { showWorkspace, uxWorkspaceEnabled } from "../../../lib/ux-workspace/fla
  */
 export const dynamic = "force-dynamic";
 
-export default async function RunPage({ searchParams }: { searchParams: Promise<{ view?: string | string[] }> }) {
+export default async function RunPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ view?: string | string[] }> }) {
   const { view } = await searchParams;
-  return showWorkspace(uxWorkspaceEnabled(), view) ? <JobWorkspace codeChange={uxCodeEnabled()} /> : <RunDetailLegacy />;
+  const page = showWorkspace(uxWorkspaceEnabled(), view) ? <JobWorkspace codeChange={uxCodeEnabled()} /> : <RunDetailLegacy />;
+  return orderedReviewsEnabled() ? <><OrderedReviewsNotice runId={(await params).id} />{page}</> : page;
 }

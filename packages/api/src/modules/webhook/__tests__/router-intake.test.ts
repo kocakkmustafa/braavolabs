@@ -36,7 +36,9 @@ vi.mock("../../../lib/db", () => ({
     activityLog: { create: (...a: unknown[]) => activityLogCreate(...a) },
   },
   tenantTx: async (fn: (tx: unknown) => unknown) => fn({
-    company: { updateMany: (...a: unknown[]) => companyUpdateMany(...a) },
+    $queryRaw: async () => [{}], // holdTenant
+    company: { findFirst: (...a: unknown[]) => companyFindFirst(...a), updateMany: (...a: unknown[]) => companyUpdateMany(...a) },
+    pipeline: { findFirst: (...a: unknown[]) => pipelineFindFirst(...a), updateMany: (...a: unknown[]) => pipelineUpdate(...a) },
     activityLog: { create: (...a: unknown[]) => txActivityLogCreate(...a) },
   }),
 }));
@@ -469,7 +471,7 @@ describe("ENT-07 template install", () => {
     process.env.TRIGGER_ORIGIN_GATE = "true";
     process.env.SOURCE_INTAKE_AUTH = "true";
     pipelineFindFirst.mockResolvedValue({ id: "pipe-1", companyId: "company-1", config: {} });
-    pipelineUpdate.mockResolvedValue({});
+    pipelineUpdate.mockResolvedValue({ count: 1 });
     activityLogCreate.mockResolvedValue({});
   });
   afterEach(() => {
@@ -484,12 +486,12 @@ describe("ENT-07 template install", () => {
       .mockResolvedValueOnce(stale) // membership lookup
       .mockResolvedValueOnce({ config: github.config, updatedAt: T0 }) // fresh read, then lost the race
       .mockResolvedValueOnce({ config: revokedConfig, updatedAt: T1 }); // fresh read after the revoke
-    plainCompanyUpdateMany.mockResolvedValueOnce({ count: 0 }).mockResolvedValueOnce({ count: 1 });
+    companyUpdateMany.mockResolvedValueOnce({ count: 0 }).mockResolvedValueOnce({ count: 1 });
     const { res, nextErr } = await run(install, { params: { id: "github-issue-created" }, body: { companyId: "company-1", pipelineId: "pipe-1" }, auth });
     expect(nextErr).toBeUndefined();
     expect(res.statusCode).toBe(201);
     expect(companyUpdate).not.toHaveBeenCalled();
-    const final = plainCompanyUpdateMany.mock.calls[1][0];
+    const final = companyUpdateMany.mock.calls[1][0];
     expect(final.where).toMatchObject({ id: "company-1", tenantId: "tenant-1", updatedAt: T1 });
     expect(final.data.config.intakeSources.github.secret).toBeUndefined();
     expect(final.data.config.intakeSources.github.revokedAt).toBe(T1.toISOString());
@@ -499,7 +501,7 @@ describe("ENT-07 template install", () => {
   it("no hint for a non-intake template or an email-capable channel OTO-09 refuses anyway", async () => {
     const row = { id: "company-1", tenantId: "tenant-1", slug: "acme", updatedAt: T0, config: {} };
     companyFindFirst.mockResolvedValue(row);
-    plainCompanyUpdateMany.mockResolvedValue({ count: 1 });
+    companyUpdateMany.mockResolvedValue({ count: 1 });
     for (const id of ["github-push", "intercom-conversation-started", "hubspot-ticket-created"]) {
       const { res } = await run(install, { params: { id }, body: { companyId: "company-1", pipelineId: "pipe-1" }, auth });
       expect(res.statusCode).toBe(201);
@@ -515,11 +517,11 @@ describe("ENT-07 template install", () => {
     companyFindFirst
       .mockResolvedValueOnce({ id: "company-1", tenantId: "tenant-1", slug: "acme", updatedAt: T0, config: {} }) // membership lookup
       .mockResolvedValueOnce({ config: github.config, updatedAt: T1 }); // fresh read: a grant was written meanwhile
-    plainCompanyUpdateMany.mockResolvedValue({ count: 1 });
+    companyUpdateMany.mockResolvedValue({ count: 1 });
     const { res } = await run(install, { params: { id: "github-issue-created" }, body: { companyId: "company-1", pipelineId: "pipe-1" }, auth });
     expect(res.statusCode).toBe(201);
     expect(companyUpdate).not.toHaveBeenCalled();
-    const write = plainCompanyUpdateMany.mock.calls[0][0];
+    const write = companyUpdateMany.mock.calls[0][0];
     expect(write.where).toMatchObject({ id: "company-1", tenantId: "tenant-1", updatedAt: T1 });
     expect(write.data.config.intakeSources.github.secret).toBe(github.secret);
     expect(write.data.config.webhookSecret).toBe(res.body.webhookSecret);

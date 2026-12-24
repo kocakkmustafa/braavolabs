@@ -25,7 +25,7 @@ export type ComputerOutcome =
       adopted?: boolean }
   // Dispatched, never settled in time (or abandoned by the owner): the effect
   // may have happened. Never success, never permission to dispatch again.
-  | { status: "unknown"; effectId: string; effectHash: string; computerId: string }
+  | { status: "unknown"; effectId: string; effectHash: string; computerId: string; /** Released by the owner: the step may be tried again. */ abandoned?: true }
   // Nothing was dispatched: no computer claimed and acknowledged in time.
   | { status: "unclaimed" | "disabled" }
   // Nothing was dispatched: a supervised effect not in the current form (BIL-02).
@@ -142,7 +142,7 @@ export async function runStepOnComputer(t: Target, opts = waits(), wait: (ms: nu
       return { status: r.outcome, effectId: r.effectId, effectHash: r.effectHash, resultHash: r.resultHash,
         computerId: r.computerId };
     }
-    if (r?.status === "abandoned") return { status: "unknown", ...effect };
+    if (r?.status === "abandoned") return { status: "unknown", ...effect, abandoned: true };
     // A late settlement still lands on the effect; this attempt stops waiting.
     const own = await attempt(() => ownership(t));
     if (own === "lost" || own === "interrupted") return { status: own, effectId: effect.effectId };

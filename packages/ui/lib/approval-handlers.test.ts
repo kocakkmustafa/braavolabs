@@ -38,6 +38,34 @@ for (const [name, relative, surface, screen] of targets) {
       expect(h.rows()).toHaveLength(1); expect(h.postCount()).toBe(1);
       expect(h.feedback).not.toContain("success"); expect(h.text()).toContain("generic"); expect(h.text()).not.toContain("Validation error");
     });
+    describe("pinned n8n or Make control (ENT-10)", () => {
+      const review = (action: string) => ({ approvalId: "synthetic-approval", runId: "synthetic-run", userId: "synthetic-user", connectionId: "c", targetId: "t", action, revision: "v" });
+      const pin = async (action: string) => { Object.assign(h.row, { type: "EXTERNAL_CONTROL", controlReview: review(action) }); await h.mount(); };
+      const sent = () => h.calls.find((c: any[]) => c[0] === "post");
+      it("an approval carries the review", async () => {
+        await pin("PAUSE"); await h.decide();
+        expect(sent().slice(2)).toEqual(["synthetic-approval", "APPROVED", undefined, review("PAUSE")]);
+      });
+      it("a rejection does not carry it", async () => {
+        await pin("PAUSE"); h.response = { success: true, decision: "REJECTED" }; await h.decide("REJECTED");
+        expect(sent().slice(2)).toEqual(["synthetic-approval", "REJECTED", undefined, undefined]);
+      });
+      it("a refused control says so and reloads the list", async () => {
+        await pin("RESUME"); h.reject = { status: 409, code: "CONTROL_REFUSED" };
+        const before = h.listCalls; await h.decide();
+        expect(h.text()).toContain("app.inbox.controlRefused"); expect(h.listCalls).toBe(before + 1);
+        expect(h.feedback).not.toContain("success");
+      });
+      it("a run that is not waiting yet: not saved, try again", async () => {
+        await pin("RESUME"); h.reject = { status: 409, code: "RUN_NOT_READY" }; await h.decide();
+        expect(h.text()).toContain("app.inbox.approvalFailed"); expect(h.text()).not.toContain("controlRefused");
+        expect(h.rows()).toHaveLength(1);
+      });
+      it("a control somebody else decided keeps the old sentence", async () => {
+        await pin("RESUME"); h.reject = { status: 409, serverError: "Approval already decided" }; await h.decide();
+        expect(h.text()).toContain("app.inbox.approvalConflict"); expect(h.text()).not.toContain("controlRefused");
+      });
+    });
     it("malformed successful outcome is never treated as success", async () => {
       h.response = { success: true, decision: "APPROVED", claimFailed: "true" }; await h.decide();
       expect(h.rows()).toHaveLength(1); expect(h.feedback).not.toContain("success"); expect(h.postCount()).toBe(1);

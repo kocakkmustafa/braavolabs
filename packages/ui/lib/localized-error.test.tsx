@@ -24,6 +24,22 @@ describe("safe localized error envelopes", () => {
     expect(classifyFailure(error)).toBe(kind);
     expect(useLocalizedFailure()(error, "Action failed")).not.toContain("PRIVATE_UPSTREAM_DETAIL");
   });
+  it("names the global Stop by its code, in every language", () => {
+    const error = Object.assign(new Error("Global stop is engaged (company)"), { status: 409, code: "SCOPE_STOPPED" });
+    expect(classifyFailure(error)).toBe("stopped");
+    const texts = locales.map(locale => { context.locale = locale; return useLocalizedFailure()(error, "Action failed"); });
+    expect(new Set(texts).size).toBe(locales.length);
+    expect(texts.join()).not.toContain("engaged");
+  });
+  it("tells a member without a Team seat what is missing (EK4-04)", () => {
+    const error = Object.assign(new Error("PRIVATE_UPSTREAM_DETAIL"), { status: 403, code: "SEAT_REQUIRED" });
+    expect(useLocalizedFailure()(error, "Action failed")).toContain("Ask a workspace admin for a seat");
+  });
+  it.each(locales)("tells in %s that the workspace already pays for a plan (EK4-04)", locale => {
+    context.locale = locale;
+    const message = useLocalizedFailure()(Object.assign(new Error("PRIVATE_UPSTREAM_DETAIL"), { status: 409, code: "PLAN_ALREADY_PAID" }), "Action failed");
+    expect(message.length).toBeGreaterThan(15); expect(message).not.toMatch(/PRIVATE_UPSTREAM_DETAIL|Action failed/);
+  });
   it("recognizes the real deadline code and retains uncertain-outcome guidance", () => {
     const message = useLocalizedFailure()({ code: "REQUEST_TIMEOUT", message: "PRIVATE" });
     expect(message).toContain("outcome may be uncertain"); expect(message).toContain("before retrying");

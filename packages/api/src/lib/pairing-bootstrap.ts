@@ -66,6 +66,14 @@ export async function bootstrapPairing() {
             OR (attrelid = to_regclass('public.artifact_reviews') AND attname NOT IN ('reviewed_at','closed_at','decision','receipt_ref'))
             OR attrelid = to_regclass('public.review_subjects'))
           AND has_column_privilege(attrelid,attnum,'UPDATE'))
+        AND (NOT ${process.env.ARTIFACT_REVIEW === "true"} OR (
+          has_function_privilege(to_regprocedure('public.lock_artifact_review(text,text,text,text,text,text,text)'), 'EXECUTE')
+          AND has_function_privilege(to_regprocedure('public.artifact_decision_audited(text,text,text)'), 'EXECUTE')
+          AND has_table_privilege('artifact_drafts','SELECT') AND has_table_privilege('artifact_drafts','INSERT')
+          AND has_column_privilege('artifact_drafts','aborted_at','UPDATE') AND has_column_privilege('artifact_drafts','cleared_text','UPDATE')
+          AND has_table_privilege('artifact_reviews','SELECT') AND has_column_privilege('artifact_reviews','nonce','INSERT')
+          AND has_column_privilege('artifact_reviews','decision','UPDATE')
+          AND has_table_privilege('review_subjects','SELECT') AND has_table_privilege('review_subjects','INSERT')))
         AND (NOT ${process.env.WATCH_DECISIONS === "true"} OR (
           has_function_privilege(to_regprocedure('public.consume_watch_grant(text,text,text,text,text)'), 'EXECUTE')
           AND has_table_privilege('watch_credentials','SELECT') AND has_table_privilege('watch_credentials','INSERT')

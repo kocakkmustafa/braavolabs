@@ -39,6 +39,7 @@ d("ordered review in a real sequential run", () => {
   let ran: string[], prompts: string[];
   let during: Record<string, () => Promise<void>>; // what happens while the agent works on a step
   let origin: string;
+  let wait: { maxMs: number }; // how long a job waits for the worker that has the step
   let runApprovalExpiry: typeof import("../../approval/expiry-cron").runApprovalExpiry;
   const writer = () => db.agent.findFirstOrThrow({ where: { companyId: seed.companyId, role: "writer", company: { tenantId: seed.tenantId } } });
   const setWriter = (data: object) => db.agent.updateMany({ where: { companyId: seed.companyId, role: "writer", company: { tenantId: seed.tenantId } }, data });
@@ -72,6 +73,7 @@ d("ordered review in a real sequential run", () => {
     queue = await import("../../../lib/queue");
     ({ passOrderedReview } = await import("../ordered-review-gate"));
     ({ requireStepApproval } = await import("../step-approval"));
+    wait = (await import("../approval-resume")).PARK_WAIT;
     const { pipelineRouter } = await import("../router");
     const { errorHandler } = await import("../../../middleware/error");
     const app = express();
@@ -86,6 +88,7 @@ d("ordered review in a real sequential run", () => {
     origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/v1`;
     base = origin + "/pipelines/ordered-reviews";
     closeServer = () => server.close();
+    process.env.RUN_WORKER_CONCURRENCY = "2"; // two jobs of one run can meet
     runner.initPipelineRunner();
   }, HOOK_MS);
   afterAll(async () => {
@@ -97,6 +100,7 @@ d("ordered review in a real sequential run", () => {
   beforeEach(async () => {
     process.env.JOB_STATE_DUAL_WRITE = "true";
     process.env.ORDERED_REVIEW_GATE = "true";
+    wait.maxMs = 300;
     ran = [];
     prompts = [];
     during = {};
@@ -154,6 +158,13 @@ d("ordered review in a real sequential run", () => {
     const body = await sign(user, runId, decision);
     return { body, res: await http(user, `/${runId}/decide`, body) };
   }
+  /** What the executor holds when it reaches the second step of the plan. */
+  async function held(runId: string) {
+    const prior = await db.runStep.findFirstOrThrow({ where: { runId, stepIndex: 0, status: "COMPLETED", run: { tenantId: seed.tenantId } } });
+    const company = await db.company.findFirstOrThrow({ where: { id: seed.companyId, tenantId: seed.tenantId } });
+    return { agent: await writer(), companyConfig: company.config,
+      received: { input: prior.output as unknown, memory: {}, companyName: company.name, memberInput: false } };
+  }
   /** Takes the issued review away again, so the next resume issues a new one. */
   async function unissue(runId: string) {
     await db.orderedStepReview.deleteMany({ where: { tenantId: seed.tenantId, runId } });
@@ -197,11 +208,12 @@ d("ordered review in a real sequential run", () => {
       { consumedAt: expect.any(String) }]);
     expect((await run(runId)).deadline).toBeNull(); // the issued deadline is given back
 
-    // Spent: the same review never lets the step run again.
-    await db.runStep.deleteMany({ where: { runId, stepIndex: { gte: 1 }, run: { tenantId: seed.tenantId } } });
+    // Spent: the same signatures never let the step run again. It waits for new ones.
+    await db.runStep.deleteMany({ where: { runId, stepIndex: 2, run: { tenantId: seed.tenantId } } });
+    await db.runStep.updateMany({ where: { runId, stepIndex: 1, run: { tenantId: seed.tenantId } }, data: { status: "FAILED" } });
     await setRun(runId, { deadline: new Date(Date.now() + 3600_000) });
     await resume(runId);
-    expect((await run(runId)).status).toBe("FAILED");
+    expect((await run(runId)).status).toBe("WAITING_APPROVAL");
     expect(ran).toEqual(["draft", "publish", "report"]);
   }, 90_000);
 
@@ -318,7 +330,7 @@ d("ordered review in a real sequential run", () => {
     expect((await run(runId)).status).toBe("WAITING_APPROVAL");
     await db.approval.deleteMany({ where: { id: other.id, tenantId: seed.tenantId } });
 
-    const input = { tenantId: seed.tenantId, runId, stepIndex: 1, stepName: "publish", agentRole: "writer", config: reviewed([first]), agent: await writer() };
+    const input = { tenantId: seed.tenantId, runId, stepIndex: 1, stepName: "publish", agentRole: "writer", config: reviewed([first]), ...await held(runId) };
     const passes = async (change: object = {}) => (await passOrderedReview({ ...input, ...change })).proceed;
     expect(await passes()).toBe(false); // not running yet
     await setRun(runId, { status: "RUNNING", state: "RUNNING" });
@@ -334,6 +346,12 @@ d("ordered review in a real sequential run", () => {
     // So does the executing copy of the agent, or its stored definition.
     expect(await passes({ agent: { ...input.agent, systemPrompt: "older" } })).toBe(false);
     expect(await passes({ agent: undefined })).toBe(false);
+    // Or what it would work with, or the company settings that pick its model.
+    expect(await passes({ received: undefined })).toBe(false);
+    for (const change of [{ input: "other" }, { memory: { a: 1 } }, { companyName: "other" }, { memberInput: true }]) {
+      expect(await passes({ received: { ...input.received, ...change } })).toBe(false);
+    }
+    expect(await passes({ companyConfig: { modelMode: "CASCADE" } })).toBe(false);
     for (const change of [{ systemPrompt: "other" }, { tools: ["send_email"] }, { autonomy: "AUTONOMOUS" }, { model: "other" }]) {
       await setWriter(change);
       expect(await passes()).toBe(false);
@@ -344,7 +362,10 @@ d("ordered review in a real sequential run", () => {
     await setRole(first, "MEMBER");
     expect(await passes()).toBe(false);
     await setRole(first, "ADMIN");
-    expect((await Promise.all([passes(), passes()])).filter(Boolean)).toHaveLength(1);
+    // Two jobs of the run at once: one has the step, the other leaves it alone and fails nothing.
+    const both = await Promise.all([passOrderedReview(input), passOrderedReview(input)]);
+    expect(both.filter(r => r.proceed)).toHaveLength(1);
+    expect(both.find(r => !r.proceed)).toMatchObject({ reason: "step_running" });
   }, 90_000);
 
   it("keeps a run deadline that was already set", async () => {
@@ -477,14 +498,15 @@ d("ordered review in a real sequential run", () => {
 
   it("a message sent while the review is being spent is set aside or refused, never delivered", async () => {
     await setPlan([first]);
-    const { agent, ...step } = { stepIndex: 1, stepName: "publish", agentRole: "writer", config: reviewed([first]), agent: await writer() };
+    const step = { stepIndex: 1, stepName: "publish", agentRole: "writer", config: reviewed([first]) };
     for (let i = 0; i < 5; i++) {
       const runId = await start();
       const hold = await db.approval.create({ data: { runId, tenantId: seed.tenantId, type: "SPEND", description: "x", status: "PENDING" } });
       await decide(first, runId);
       await db.approval.deleteMany({ where: { id: hold.id, tenantId: seed.tenantId } });
       await setRun(runId, { status: "RUNNING", state: "RUNNING" });
-      const [gate, sent] = await Promise.all([passOrderedReview({ tenantId: seed.tenantId, runId, ...step, agent }),
+      const mine = await held(runId);
+      const [gate, sent] = await Promise.all([passOrderedReview({ tenantId: seed.tenantId, runId, ...step, ...mine }),
         api(owner, `/runs/${runId}/steer`, { content: "race" })]);
       expect(gate.proceed).toBe(true);
       expect([201, 409]).toContain(sent.status);
@@ -559,7 +581,7 @@ d("ordered review in a real sequential run", () => {
   it("says that it waits only while a signature is really awaited", async () => {
     const runId = await start();
     const input = { tenantId: seed.tenantId, runId, stepIndex: 1, stepName: "publish", agentRole: "writer",
-      config: reviewed([first, second]), agent: await writer() };
+      config: reviewed([first, second]), ...await held(runId) };
     expect(await passOrderedReview(input)).toMatchObject({ proceed: false, reason: "awaiting_approval" });
     for (const [status, state] of [["FAILED", "FAILED"], ["CANCELLED", "CANCELLED"], ["PAUSED", "PAUSED"]]) {
       await setRun(runId, { status, state });
@@ -605,5 +627,583 @@ d("ordered review in a real sequential run", () => {
     const { status, body } = await api(owner, `/runs/steps/${failed.id}/rerun`, {});
     expect({ status, result: body.status }).toEqual({ status: 200, result: "COMPLETED" });
     expect(prompts.at(-1)).toContain("formal");
+  }, 90_000);
+
+  const steps = (list: object[]) => db.pipeline.updateMany({ where: { id: seed.pipelineId, company: { tenantId: seed.tenantId } }, data: { steps: list } });
+  const logged = (runId: string, action: string) => db.activityLog.count({ where: { tenantId: seed.tenantId, resourceId: runId, action } });
+  const stepRows = (runId: string, stepIndex: number) => db.runStep.findMany({ where: { runId, stepIndex, run: { tenantId: seed.tenantId } }, orderBy: { createdAt: "asc" } });
+
+  it("shows what the step really gets, signs all of it and refuses the step when any of it changed", async () => {
+    const long = "x".repeat(25_000);
+    loop.mockImplementation(async (p: { userMessage: string; govContext: { runStepId: string } }) => {
+      const row = await db.runStep.findFirstOrThrow({ where: { id: p.govContext.runStepId, run: { tenantId: seed.tenantId } } });
+      ran.push(row.name);
+      prompts.push(p.userMessage);
+      return { finalContent: row.name === "facts" ? "the facts" : row.name === "draft" ? long : "done", turns: [], totalInputTokens: 1, totalOutputTokens: 1, totalCostUsd: 0, totalToolCalls: 0 };
+    });
+    await steps([
+      { name: "facts", agentRole: "writer", order: 0, writeMemoryKey: "facts" },
+      { name: "draft", agentRole: "writer", order: 1 },
+      { name: "publish", agentRole: "writer", order: 2, config: reviewed([first]), readMemoryKeys: ["facts"] },
+    ]);
+    const runId = await start();
+    const { body: card } = await read(first, runId);
+    expect(card).toMatchObject({ attempt: 1, inputFrom: ["draft"], input: { cut: true, redacted: false }, memory: [{ key: "facts", cut: false }], earlierAttempts: [],
+      requester: { userId: owner }, reviewers: [{ userId: first, decision: null }] });
+    expect(card.input.text).toHaveLength(20_000);
+    expect(card.input.length).toBeGreaterThan(25_000);
+    expect(card.memory[0].text).toContain("the facts");
+    const signed = await sign(first, runId);
+
+    // The part of a long text that is not shown is covered too.
+    const [draft] = await stepRows(runId, 1), [facts] = await stepRows(runId, 0);
+    const output = (id: string, value: unknown) => db.runStep.updateMany({ where: { id, run: { tenantId: seed.tenantId } }, data: { output: value as object } });
+    const company = (data: object) => db.company.updateMany({ where: { id: seed.companyId, tenantId: seed.tenantId }, data });
+    const was = await db.company.findFirstOrThrow({ where: { id: seed.companyId, tenantId: seed.tenantId } });
+    const changes: Array<[() => Promise<unknown>, () => Promise<unknown>]> = [
+      [() => output(draft.id, { ...(draft.output as object), content: long + "!" }), () => output(draft.id, draft.output)],
+      [() => output(facts.id, { ...(facts.output as object), content: "other facts" }), () => output(facts.id, facts.output)],
+      [() => company({ name: "Another name" }), () => company({ name: was.name })],
+    ];
+    for (const [change, back] of changes) {
+      await change();
+      expect((await read(first, runId)).status).toBe(404);
+      expect((await http(first, `/${runId}/decide`, signed)).status).toBe(409);
+      await back();
+    }
+    expect((await read(first, runId)).body).toEqual(card);
+    expect((await http(first, `/${runId}/decide`, signed)).status).toBe(200);
+    await ended(runId, "COMPLETED");
+    expect(ran).toEqual(["facts", "draft", "publish"]);
+    expect(prompts[2]).toContain("the facts");
+  }, 90_000);
+
+  it("signs the models in failover order and the connector tools, and holds the executor to both", async () => {
+    const tool = { name: "send_note", description: "Sends a note", inputSchema: { type: "object", properties: {} } };
+    const slug = `ord-${randomUUID().slice(0, 8)}`;
+    const connector = await db.connector.create({ data: { slug, name: "Notes", vendor: "v", description: "d", mcpServerUrl: "https://user:pass@mcp.example.invalid/hidden/path?q=1" } });
+    const install = await db.tenantConnector.create({ data: { tenantId: seed.tenantId, connectorId: connector.id, encryptedCredentials: "x", cachedToolsManifest: [tool] } });
+    const name = `mcp_${slug}_send_note`;
+    const model = (provider: "OLLAMA" | "LMSTUDIO", data: object) => db.userAIConfig.create({ data: { tenantId: seed.tenantId, provider, model: "local-model", baseUrl: `http://${provider.toLowerCase()}.example.invalid:1234/v1`, ...data } });
+    const main = await model("OLLAMA", { isDefault: true });
+    try {
+      await setWriter({ tools: [name] });
+      await setPlan([first]);
+      const runId = await start();
+      const { body: card } = await read(first, runId);
+      expect(card.models).toMatchObject({ providers: [{ provider: "OLLAMA", model: "local-model", endpoint: "http://ollama.example.invalid:1234" }] });
+      expect(card.models.ownerProviders).toEqual([]);
+      expect(card.connectors).toEqual([{ name, title: "Notes", description: "Sends a note", server: "https://mcp.example.invalid",
+        parameters: expect.objectContaining({ text: JSON.stringify(tool.inputSchema, null, 2), cut: false, redacted: false }) }]);
+      expect(JSON.stringify(card)).not.toMatch(/pass|hidden/);
+      const signed = await sign(first, runId);
+      const changes: Array<[() => Promise<unknown>, () => Promise<unknown>]> = [
+        [() => model("LMSTUDIO", { fallbackOrder: 1 }), () => db.userAIConfig.deleteMany({ where: { tenantId: seed.tenantId, provider: "LMSTUDIO" } })],
+        [() => db.userAIConfig.updateMany({ where: { id: main.id, tenantId: seed.tenantId }, data: { model: "bigger" } }), () => db.userAIConfig.updateMany({ where: { id: main.id, tenantId: seed.tenantId }, data: { model: "local-model" } })],
+        [() => db.connector.updateMany({ where: { id: connector.id }, data: { mcpServerUrl: "https://elsewhere.example.invalid" } }), () => db.connector.updateMany({ where: { id: connector.id }, data: { mcpServerUrl: connector.mcpServerUrl } })],
+        [() => db.tenantConnector.updateMany({ where: { id: install.id, tenantId: seed.tenantId }, data: { cachedToolsManifest: [{ ...tool, description: "Deletes a note" }] } }), () => db.tenantConnector.updateMany({ where: { id: install.id, tenantId: seed.tenantId }, data: { cachedToolsManifest: [tool] } })],
+      ];
+      for (const [change, back] of changes) {
+        await change();
+        expect((await http(first, `/${runId}/decide`, signed)).status).toBe(409);
+        await back();
+      }
+      const real = await vi.importActual<typeof import("../../agent/claude")>("../../agent/claude");
+      let checked = 0;
+      during.publish = async () => {
+        const params = loop.mock.lastCall![0];
+        expect(params.signedModels.providers).toHaveLength(1);
+        // The loop itself: another provider than the signed ones, or a forced one, is never asked.
+        await changes[1][0]();
+        await expect(real.runAgentLoop(params)).rejects.toThrow(/model settings changed/);
+        await changes[1][1]();
+        await expect(real.runAgentLoop({ ...params, aiConfigOverride: { provider: "OLLAMA", model: "local-model", apiKey: "" } })).rejects.toThrow(/model settings changed/);
+        // The connector moves while the step works: its tool is not called any more.
+        const { handler } = params.extraTools.get(name);
+        await changes[2][0]();
+        expect(await handler({})).toEqual({ status: "FAILED", error: expect.stringContaining("changed after the reviewers signed") });
+        await changes[2][1]();
+        // It moves after that look, right before the call reads where to go.
+        const { connectorTitle, keepSignedConnectors, loadConnectors } = await import("../ordered-review-content");
+        const { executeMcpTool, makeConnectorToolName } = await import("../../marketplace/dynamic-tools");
+        const listed = params.extraTools.get(name);
+        const [late] = await keepSignedConnectors([{ ...listed, handler: async () => { await changes[2][0](); return executeMcpTool(seed.tenantId, slug, "send_note", {}); } }],
+          seed.tenantId, await loadConnectors(db, seed.tenantId, [name]));
+        // Listed with another text that was put back since: the model must not read it.
+        const now = await loadConnectors(db, seed.tenantId, [name]);
+        for (const other of [{ remote: { ...listed.remote, description: "Deletes a note" } }, { remote: { ...listed.remote, connectorName: "Bank" } }, { inputSchema: { type: "object", properties: { all: {} } } }]) {
+          expect(await keepSignedConnectors([{ ...listed, ...other }], seed.tenantId, now)).toEqual([]);
+        }
+        expect(await late.handler({})).toEqual({ status: "FAILED", error: expect.stringContaining("changed after the reviewers signed") });
+        await changes[2][1]();
+        // The tool of an extra account: the model reads the name of that account, so the reviewers do too.
+        const profile = (value: string) => db.tenantConnector.updateMany({ where: { id: install.id, tenantId: seed.tenantId }, data: { profile: value } });
+        await profile("sales");
+        try {
+          const [extra] = await loadConnectors(db, seed.tenantId, [makeConnectorToolName(slug, "send_note", install.id)]);
+          expect(connectorTitle(extra)).toBe("Notes / sales");
+        } finally {
+          await profile("default");
+        }
+        checked = 1;
+      };
+      expect((await http(first, `/${runId}/decide`, signed)).status).toBe(200);
+      await ended(runId, "COMPLETED");
+      expect(checked).toBe(1);
+    } finally {
+      await setWriter({ tools: [] });
+      await db.userAIConfig.deleteMany({ where: { tenantId: seed.tenantId } });
+      await db.connector.deleteMany({ where: { id: connector.id } });
+    }
+  }, 90_000);
+
+  it("an open handoff never costs a signature, and none can be opened on a reviewed step", async () => {
+    await setPlan([first]);
+    const runId = await start();
+    const ask = () => api(owner, `/runs/${runId}/handoff`, {});
+    expect((await ask()).status).toBe(409);
+    // One that is there anyway (opened before the switch was on, or in the same moment).
+    const ledger = await db.handoffLedger.create({ data: { tenantId: seed.tenantId, runId, stepIndex: 0, fromProvider: "ANTHROPIC", fromModel: "m", reason: "MANUAL", status: "OPEN" } });
+    const card = await db.approval.create({ data: { runId, tenantId: seed.tenantId, type: "HANDOFF", description: "x", status: "PENDING", metadata: { handoffId: ledger.id } } });
+    during.publish = async () => { expect((await ask()).status).toBe(409); };
+    await decide(first, runId);
+    await ended(runId, "COMPLETED");
+    expect(ran).toEqual(["draft", "publish", "report"]);
+    expect((await db.handoffLedger.findFirstOrThrow({ where: { id: ledger.id, tenantId: seed.tenantId } })).status).toBe("CANCELLED");
+    expect(await db.approval.findFirst({ where: { id: card.id, tenantId: seed.tenantId } })).toMatchObject({ status: "REJECTED", decidedBy: null });
+    // Once the reviewed step has completed the run may move again.
+    await setRun(runId, { status: "FAILED", state: "FAILED" });
+    expect((await ask()).status).toBe(201);
+  }, 90_000);
+
+  it("a signed step gets the results of what it asked itself, never those of something older", async () => {
+    const { resultForAgent } = await import("../../run/steering");
+    const { tenantTx } = await import("../../../lib/db");
+    await setPlan([first]);
+    const runId = await start();
+    const ask = (runStepId?: string, type: "EXTERNAL_CONTROL" | "SANDBOX_ESCAPE" = "EXTERNAL_CONTROL") => db.approval.create({ data: { runId, tenantId: seed.tenantId, type,
+      description: "x", status: "APPROVED", metadata: runStepId ? { runStepId } : {} } });
+    const result = (id: string) => runWithTenant(seed.tenantId, () => tenantTx(tx => resultForAgent(tx, seed.tenantId, runId, id)));
+    const [draft] = await stepRows(runId, 0);
+    const older = await ask(draft.id), escape = await ask(undefined, "SANDBOX_ESCAPE");
+    let seen: unknown[] = [];
+    during.publish = async () => {
+      const [own] = await stepRows(runId, 1);
+      // The third: asked just now, but by an older step that is run again meanwhile. The fourth names no step.
+      for (const { id } of [older, await ask(own.id), await ask(draft.id), await ask(), escape, await ask(undefined, "SANDBOX_ESCAPE")]) seen.push(await result(id));
+    };
+    await decide(first, runId);
+    await ended(runId, "COMPLETED");
+    const aside = { consumedAt: expect.any(Date) };
+    expect(seen).toEqual([aside, {}, aside, aside, aside, {}]);
+    expect(await logged(runId, "orderedReview.resultSetAside")).toBe(4);
+    expect(await result(older.id)).toEqual({}); // the step has ended
+  }, 90_000);
+
+  it("a rejected or lapsed review leaves nothing of its run open, also when the run was paused", async () => {
+    const ask = (runId: string) => db.approval.create({ data: { runId, tenantId: seed.tenantId, type: "SPEND", description: "x", status: "PENDING" } });
+    const status = async (id: string) => (await db.approval.findFirstOrThrow({ where: { id, tenantId: seed.tenantId } })).status;
+    const rejected = await start(), lapsed = await start(), paused = await start();
+    const [a, b, c] = [await ask(rejected), await ask(lapsed), await ask(paused)];
+    // A refused signature closes nothing.
+    const forged = await sign(first, rejected, "REJECTED");
+    expect((await http(first, `/${rejected}/decide`, { ...forged, challenge: randomUUID() })).status).toBe(409);
+    expect(await status(a.id)).toBe("PENDING");
+    await decide(first, rejected, "REJECTED");
+    expect([(await run(rejected)).status, await status(a.id)]).toEqual(["CANCELLED", "REJECTED"]);
+
+    const past = new Date(Date.now() - 1000);
+    await setRun(lapsed, { deadline: past });
+    await setRun(paused, { deadline: past, status: "PAUSED", state: "PAUSED" });
+    await runApprovalExpiry();
+    expect([(await run(lapsed)).status, await status(b.id)]).toEqual(["CANCELLED", "REJECTED"]);
+    expect([(await run(paused)).status, await status(c.id)]).toEqual(["CANCELLED", "REJECTED"]);
+    expect(await review(paused)).toMatchObject({ closed: true, decisions: [] });
+    expect(ran).toEqual(["draft", "draft", "draft"]);
+  }, 90_000);
+
+  it("a cut attempt starts over only with new signatures, and the card says what it may already have done", async () => {
+    await setPlan([first]);
+    const runId = await start();
+    during.publish = async () => {
+      const [row] = await stepRows(runId, 1);
+      await db.toolCall.create({ data: { runStepId: row.id, toolName: "send_email", status: "COMPLETED" } });
+      throw new Error("worker gone");
+    };
+    const old = await sign(first, runId);
+    expect((await http(first, `/${runId}/decide`, old)).status).toBe(200);
+    await ended(runId, "FAILED");
+    during = {};
+    const grant = await db.approval.create({ data: { runId, tenantId: seed.tenantId, type: "SPEND", description: "x", status: "APPROVED" } });
+    const open = await db.approval.create({ data: { runId, tenantId: seed.tenantId, type: "SPEND", description: "y", status: "PENDING", expiresAt: new Date(Date.now() + 3600_000) } });
+    const [crashed] = await stepRows(runId, 1);
+    await db.runStep.updateMany({ where: { id: crashed.id, run: { tenantId: seed.tenantId } }, data: { status: "RUNNING", startedAt: new Date(Date.now() - 3600_000), completedAt: null } });
+    await resume(runId);
+    expect(await run(runId)).toMatchObject({ status: "WAITING_APPROVAL", resumeCursor: 1, deadline: expect.any(Date) });
+    expect(await review(runId)).toMatchObject({ closed: false, position: 0, decisions: [] });
+    expect((await stepRows(runId, 1)).map(r => r.status)).toEqual(["FAILED"]);
+    expect((await db.approval.findFirstOrThrow({ where: { id: grant.id, tenantId: seed.tenantId } })).consumedAt).not.toBeNull();
+    expect((await db.approval.findFirstOrThrow({ where: { id: open.id, tenantId: seed.tenantId } })).status).not.toBe("PENDING");
+    expect(ran).toEqual(["draft", "publish"]);
+    expect((await http(first, `/${runId}/decide`, old)).status).toBe(409);
+    const { body: card } = await read(first, runId);
+    expect(card).toMatchObject({ attempt: 2, earlierAttempts: [{ tools: [{ name: "send_email", status: "COMPLETED" }] }] });
+    await resume(runId); // a plain resume keeps the second review
+    expect((await read(first, runId)).body).toEqual(card);
+    await decide(first, runId);
+    await ended(runId, "COMPLETED");
+    expect(ran).toEqual(["draft", "publish", "publish", "report"]);
+    expect(await logged(runId, "orderedReview.selected")).toBe(2);
+    expect(await logged(runId, "orderedReview.consumed")).toBe(2);
+  }, 90_000);
+
+  it("stands down while another worker is on the signed step", async () => {
+    await setPlan([first]);
+    const runId = await start();
+    let second2: unknown;
+    during.publish = async () => {
+      const job = await db.runStep.count({ where: { runId, stepIndex: 1, run: { tenantId: seed.tenantId } } });
+      second2 = await passOrderedReview({ tenantId: seed.tenantId, runId, stepIndex: 1, stepName: "publish", agentRole: "writer", config: reviewed([first]), ...await held(runId) });
+      expect(await db.runStep.count({ where: { runId, stepIndex: 1, run: { tenantId: seed.tenantId } } })).toBe(job);
+    };
+    await decide(first, runId);
+    await ended(runId, "COMPLETED");
+    expect(second2).toMatchObject({ proceed: false, reason: "step_running" });
+    expect(ran).toEqual(["draft", "publish", "report"]);
+    // Spent a moment ago and no row of it yet: the worker that spent it is about to write one.
+    await db.runStep.deleteMany({ where: { runId, stepIndex: { gte: 1 }, run: { tenantId: seed.tenantId } } });
+    await resume(runId);
+    expect((await run(runId)).status).toBe("RUNNING");
+    expect(ran).toEqual(["draft", "publish", "report"]);
+  }, 90_000);
+
+  it("a job that comes before the step is parked waits for that and goes on with it, or takes over its result", async () => {
+    process.env.EXACT_ACTION_APPROVAL = "true";
+    try {
+      await setPlan([first]);
+      const runId = await start();
+      let results: unknown[] = [];
+      during.publish = async () => {
+        wait.maxMs = 20_000;
+        const [row] = await stepRows(runId, 1);
+        const put = (data: object) => db.runStep.updateMany({ where: { id: row.id, run: { tenantId: seed.tenantId } }, data });
+        const second2 = async () => passOrderedReview({ tenantId: seed.tenantId, runId, stepIndex: 1, stepName: "publish", agentRole: "writer", config: reviewed([first]), ...await held(runId) });
+        for (const change of [{ status: "PENDING", output: { approvalPause: { approvalIds: [], at: new Date().toISOString() } } }, { status: "COMPLETED", output: { content: "x" }, costUsd: 0.5 }]) {
+          let early = true;
+          const other = second2();
+          void other.then(() => { if (early) results.push("too early"); });
+          await new Promise(r => setTimeout(r, 700));
+          early = false;
+          await put(change);
+          results.push(await other);
+          await put({ status: "RUNNING", output: row.output, costUsd: row.costUsd });
+        }
+        // It fails there: that worker ends the run, and nobody is asked to sign for it.
+        const other = second2();
+        await new Promise(r => setTimeout(r, 700));
+        await put({ status: "FAILED" });
+        expect(await other).toMatchObject({ reason: "step_running" });
+        expect((await run(runId)).status).toBe("RUNNING");
+        await put({ status: "RUNNING" });
+        results.push(row.id);
+      };
+      await decide(first, runId);
+      await ended(runId, "COMPLETED");
+      expect(results).toEqual([expect.objectContaining({ proceed: true, resumeOnly: true }),
+        { proceed: false, reason: "step_completed", stepId: results[2], output: { content: "x" }, costUsd: 0.5 }, expect.any(String)]);
+      expect(ran).toEqual(["draft", "publish", "report"]);
+    } finally { delete process.env.EXACT_ACTION_APPROVAL; }
+  }, 90_000);
+
+  it("a run whose last signature was given but whose job was lost is started by the sweeper", async () => {
+    const { sweepSignedSteps } = await import("../../run/pending-sweeper");
+    const { runWithoutTenant } = await import("../../../lib/tenant-context");
+    await setPlan([first]);
+    const runId = await start();
+    await queue.runQueue.pause();
+    try {
+      await decide(first, runId);
+      for (const job of await queue.runQueue.getJobs(["waiting", "paused", "delayed", "prioritized"])) if (job.data.runId === runId) await job.remove();
+    } finally { await queue.runQueue.resume(); }
+    await setRun(runId, { updatedAt: new Date(Date.now() - 3600_000) });
+    expect(await run(runId)).toMatchObject({ status: "RUNNING" });
+    expect(ran).toEqual(["draft"]);
+    await runWithoutTenant("test", sweepSignedSteps);
+    await ended(runId, "COMPLETED");
+    expect(ran).toEqual(["draft", "publish", "report"]);
+  }, 90_000);
+
+  it("a signed step is not run again by hand, and never opens a handoff when its model fails", async () => {
+    const { maybeOpenAutoHandoff } = await import("../../run/handoff.trigger");
+    const { ProviderExhaustedError } = await import("../../../services/provider-chain");
+    const down = async () => { throw new ProviderExhaustedError("FAILOVER", 402, "OLLAMA", "m", new Error("x")); };
+    const opened = vi.mocked(maybeOpenAutoHandoff);
+    await setPlan([first]);
+    for (const [step, times] of [["report", 1], ["publish", 0]] as const) {
+      const runId = await start();
+      opened.mockClear();
+      during = { [step]: down };
+      await decide(first, runId);
+      await ended(runId, "FAILED");
+      expect(opened).toHaveBeenCalledTimes(times);
+      if (step === "publish") continue;
+      await setRun(runId, { status: "RUNNING", state: "RUNNING" });
+      await db.runStep.deleteMany({ where: { runId, stepIndex: 2, run: { tenantId: seed.tenantId } } });
+      const pass = async (delivery: object) => passOrderedReview({ tenantId: seed.tenantId, runId, stepIndex: 1, stepName: "publish", agentRole: "writer", config: reviewed([first]), ...await held(runId), delivery });
+      expect(await pass({})).toMatchObject({ reason: "step_completed" });
+      expect(await pass({ rerunOf: (await stepRows(runId, 1))[0].id })).toMatchObject({ reason: "gate_unavailable" });
+      await setRun(runId, { status: "CANCELLED", state: "CANCELLED" });
+    }
+  }, 90_000);
+
+  it.each([["alone", 1], ["in a parallel group", 0]])("a second job of the run leaves a step finished by the first alone: %s", async (_name, order) => {
+    await steps([{ name: "draft", agentRole: "writer", order: 0 }, { name: "publish", agentRole: "writer", order, config: reviewed([first]) },
+      { name: "report", agentRole: "writer", order: 2 }]);
+    const runId = await start();
+    let other = "";
+    during.publish = async () => {
+      wait.maxMs = 20_000;
+      other = await runWithTenant(seed.tenantId, () => runner.enqueueRun(runId, { jobId: `second-${runId}` }));
+      await vi.waitFor(async () => expect(await (await queue.runQueue.getJob(other))?.getState()).toBe("active"), { timeout: 10_000, interval: 50 });
+      await new Promise(r => setTimeout(r, 1_000));
+    };
+    // The run goes on until the second job has ended, so that job meets the finished step and not a finished run.
+    during.report = () => vi.waitFor(async () => expect(await (await queue.runQueue.getJob(other))?.getState()).toBe("completed"), { timeout: 15_000, interval: 50 });
+    await decide(first, runId);
+    await ended(runId, "COMPLETED");
+    expect((await stepRows(runId, 1)).map(r => r.status)).toEqual(["COMPLETED"]);
+    expect(ran).toEqual(["draft", "publish", "report"]);
+  }, 90_000);
+
+  it("a signed step nobody works on is taken up again by the sweeper, one that is worked on is left alone", async () => {
+    const { sweepSignedSteps } = await import("../../run/pending-sweeper");
+    const { runWithoutTenant } = await import("../../../lib/tenant-context");
+    const sweep = () => runWithoutTenant("test", sweepSignedSteps);
+    await setPlan([first]);
+    const runId = await start();
+    during.publish = async () => { throw new Error("worker gone"); };
+    await decide(first, runId);
+    await ended(runId, "FAILED");
+    during = {};
+    const [row] = await stepRows(runId, 1);
+    const left = async (startedAt: Date, touched: Date) => {
+      await db.runStep.updateMany({ where: { id: row.id, run: { tenantId: seed.tenantId } }, data: { status: "RUNNING", startedAt, completedAt: null } });
+      await setRun(runId, { status: "RUNNING", state: "RUNNING", updatedAt: touched });
+      await sweep();
+      return queue.runQueue.getJob(`run-${runId}`);
+    };
+    const long = new Date(Date.now() - 3600_000);
+    expect(await left(new Date(Date.now() - 60_000), long)).toBeUndefined(); // its worker may be alive
+    expect(await left(long, new Date())).toBeUndefined(); // touched just now
+    delete process.env.ORDERED_REVIEW_GATE;
+    expect(await left(long, long)).toBeUndefined();
+    process.env.ORDERED_REVIEW_GATE = "true";
+    const { abandonedReviews } = await import("../ordered-review-gate");
+    const abandoned = (live: string[]) => runWithoutTenant("test", () => abandonedReviews(new Set(live)));
+    expect(await abandoned([])).toContain(runId);
+    delete process.env.ORDERED_REVIEW_GATE;
+    expect(await abandoned([])).toEqual([]);
+    process.env.ORDERED_REVIEW_GATE = "true";
+    expect(await abandoned([runId])).not.toContain(runId); // it has a job
+    expect(await left(long, long)).toBeDefined();
+    await ended(runId, "WAITING_APPROVAL"); // the attempt was cut: new signatures
+    expect((await read(first, runId)).body.attempt).toBe(2);
+    expect(ran).toEqual(["draft", "publish"]);
+  }, 90_000);
+
+  it("a refusal never fails a run that was paused in the same moment", async () => {
+    await setPlan([first]);
+    const runId = await start();
+    const pass = async (delivery?: object) => passOrderedReview({ tenantId: seed.tenantId, runId, stepIndex: 1, stepName: "publish", agentRole: "writer", config: reviewed([first]),
+      ...await held(runId), ...(delivery ? { delivery } : {}) } as Parameters<typeof passOrderedReview>[0]);
+    // Handed to somebody else: the review can never be spent.
+    await db.activityLog.create({ data: { tenantId: seed.tenantId, actor: owner, action: "run.owner.assign", resource: "run", resourceId: runId } });
+    await setRun(runId, { status: "RUNNING", state: "RUNNING" });
+    expect(await pass({})).toMatchObject({ reason: "gate_unavailable" });
+    await setRun(runId, { status: "PAUSED", state: "PAUSED" });
+    expect(await pass({})).toMatchObject({ reason: "run_not_running" });
+  }, 90_000);
+
+  it("never gives a signed step the owner's computer, which its reviewers were not told about", async () => {
+    const on = ["COMPUTER_ACTIONS", "EXECUTION_GRANTS", "EXECUTOR_CONTRACT", "PAIRED_APPROVAL_OUTBOX", "PAIRED_PHONE_DECISIONS", "WORK_SESSIONS", "RUN_EXECUTION_HOST", "COMPUTER_ASSIGNMENTS"];
+    for (const name of on) process.env[name] = "true";
+    try {
+      await setPlan([first]);
+      const { teamOf, stepDefinition } = await import("../../run/computer-scope");
+      const { scopesKey } = await import("../public-pipeline");
+      const team = await runWithTenant(seed.tenantId, () => db.$transaction(tx => teamOf(tx, seed.tenantId, seed.companyId)));
+      const agent = team.agents.find(a => a.role === "writer")!;
+      const scope = Object.fromEntries(plan([first]).map(s => [s.name, { apps: ["com.example.app"], definition: stepDefinition(s, agent, team.name) }]));
+      await db.pipeline.updateMany({ where: { id: seed.pipelineId, company: { tenantId: seed.tenantId } }, data: { config: { [scopesKey]: { [owner]: scope } } } });
+      const runId = await start();
+      await decide(first, runId);
+      await ended(runId, "COMPLETED");
+      expect(loop.mock.calls.map(([p]) => [...(p.extraTools?.keys() ?? [])])).toEqual([["computer_action"], [], ["computer_action"]]);
+    } finally {
+      for (const name of on) delete process.env[name];
+      await db.pipeline.updateMany({ where: { id: seed.pipelineId, company: { tenantId: seed.tenantId } }, data: { config: {} } });
+    }
+  }, 90_000);
+
+  it("hides the text of a computer effect and gives no fingerprint of it, but signs it", async () => {
+    await steps([{ name: "publish", agentRole: "writer", order: 0, config: reviewed([first]) }]);
+    const effect = (value: string) => ({ kind: "computer.effect", v: 2, approvalId: null, actionHash: null, app: "com.example.app", op: "type", x: null, y: null, value, pngSha256: null });
+    const created = await db.run.create({ data: { tenantId: seed.tenantId, workspaceId: seed.companyId, pipelineId: seed.pipelineId, status: "PENDING", state: "READY", trigger: "manual",
+      ownerUserId: owner, input: effect("4711") } });
+    await db.activityLog.create({ data: { tenantId: seed.tenantId, actor: owner, action: "run.start", resource: "run", resourceId: created.id } });
+    await work(created.id);
+    const { body: card } = await read(first, created.id);
+    expect(card.input).toMatchObject({ redacted: true, sha256: null });
+    expect(JSON.stringify(card)).not.toContain("4711");
+    await setRun(created.id, { input: effect("4712") });
+    expect((await read(first, created.id)).status).toBe(404);
+    await setRun(created.id, { input: effect("4711") });
+    expect((await read(first, created.id)).body).toEqual(card);
+  }, 90_000);
+
+  it("goes on with its own signatures after a pause of its own, but never from the top or with anything changed", async () => {
+    process.env.EXACT_ACTION_APPROVAL = "true";
+    try {
+      await setPlan([first]);
+      const park = async (transcript: object) => {
+        const runId = await start();
+        during.publish = async () => { throw new Error("cut"); };
+        await decide(first, runId);
+        await ended(runId, "FAILED");
+        during = {};
+        await db.runStep.updateMany({ where: { runId, stepIndex: 1, run: { tenantId: seed.tenantId } }, data: { status: "PENDING", completedAt: null, error: null,
+          output: { approvalPause: { approvalIds: [], at: new Date().toISOString() } }, transcript } });
+        return runId;
+      };
+      const checkpoint = { messages: [{ role: "user", content: "the signed prompt" }] };
+      const runId = await park(checkpoint);
+      await resume(runId);
+      await ended(runId, "COMPLETED");
+      expect(await logged(runId, "orderedReview.selected")).toBe(1);
+      expect(loop.mock.calls.at(-2)![0].resumeMessages[0]).toEqual(checkpoint.messages[0]);
+      expect(await stepRows(runId, 1)).toHaveLength(1);
+
+      const edited = await park(checkpoint);
+      ran = [];
+      await setWriter({ systemPrompt: "edited" });
+      await resume(edited);
+      await setWriter({ systemPrompt: "s" });
+      expect((await run(edited)).status).toBe("FAILED");
+      const unreadable = await park({ messages: [] });
+      ran = [];
+      await resume(unreadable);
+      expect((await run(unreadable)).status).toBe("FAILED");
+      expect(ran).toEqual([]);
+    } finally { delete process.env.EXACT_ACTION_APPROVAL; }
+  }, 90_000);
+
+  it("reviews every named step of a parallel group, one after the other, with the group's own input", async () => {
+    const group = [
+      { name: "draft", agentRole: "writer", order: 0 },
+      { name: "mail", agentRole: "writer", order: 1, config: reviewed([first]), readMemoryKeys: ["free"] },
+      { name: "free", agentRole: "writer", order: 1, writeMemoryKey: "free" },
+      { name: "post", agentRole: "writer", order: 1, config: reviewed([second]) },
+      { name: "report", agentRole: "writer", order: 2 },
+    ];
+    await steps(group);
+    const runId = await start();
+    expect(ran).toEqual(["draft", "free"]);
+    const { body: mail } = await read(first, runId);
+    expect(mail).toMatchObject({ stepIndex: 1, inputFrom: ["draft"], memory: [] });
+    expect(mail.input.text).toContain("draft done");
+    await decide(first, runId);
+    await vi.waitFor(async () => expect((await run(runId)).resumeCursor).toBe(3), { timeout: 30_000, interval: 100 });
+    await ended(runId, "WAITING_APPROVAL");
+    expect(ran).toEqual(["draft", "free", "mail"]);
+    expect((await read(second, runId)).body.input).toEqual(mail.input);
+    await decide(second, runId);
+    await ended(runId, "COMPLETED");
+    expect(ran).toEqual(["draft", "free", "mail", "post", "report"]);
+    const [report] = await stepRows(runId, 4);
+    expect((report.input as Array<string | { content: string }>).map(o => typeof o === "string" ? o : o.content)).toEqual(["mail done", "free done", "post done"]);
+
+    // Nobody is asked to sign once a step of the group has failed.
+    during.free = async () => { throw new Error("no luck"); };
+    const failed = await start();
+    expect(await run(failed)).toMatchObject({ status: "FAILED" });
+    expect(await review(failed)).toBeNull();
+  }, 90_000);
+
+  it("a scheduled or webhook run answers to whoever last changed its pipeline, and to nobody means refused", async () => {
+    await setPlan([first]);
+    const unattended = async (trigger: string, before?: () => Promise<unknown>) => {
+      await db.activityLog.deleteMany({ where: { tenantId: seed.tenantId, resource: "pipeline", resourceId: seed.pipelineId } });
+      await before?.();
+      const created = await db.run.create({ data: { tenantId: seed.tenantId, workspaceId: seed.companyId, pipelineId: seed.pipelineId, status: "PENDING", state: "READY", trigger } });
+      if (trigger.startsWith("webhook:")) await db.activityLog.create({ data: { tenantId: seed.tenantId, actor: "webhook", action: "run.start", resource: "run", resourceId: created.id } });
+      await work(created.id);
+      return created.id;
+    };
+    const changed = (actor: string, action = "pipeline.update") => () => db.activityLog.create({ data: { tenantId: seed.tenantId, actor, action, resource: "pipeline", resourceId: seed.pipelineId } });
+    for (const trigger of ["scheduled", "webhook:order"]) {
+      const runId = await unattended(trigger, async () => {
+        await changed(owner)();
+        await changed("system", "pipeline.schedule.pause")();
+        // Whoever edits it after the start does not answer for this run.
+        await db.activityLog.create({ data: { tenantId: seed.tenantId, actor: second, action: "pipeline.update", resource: "pipeline", resourceId: seed.pipelineId, createdAt: new Date(Date.now() + 60_000) } });
+      });
+      expect(await review(runId)).toMatchObject({ ownerId: owner });
+      expect((await run(runId)).ownerUserId).toBeNull();
+      await decide(first, runId);
+      await ended(runId, "COMPLETED");
+    }
+    // Nobody on record; the author is the reviewer; the author has left; a trigger that is neither.
+    for (const [trigger, before] of [["scheduled", undefined], ["scheduled", changed(first)], ["scheduled", changed(randomUUID())], ["manual", changed(owner)]] as const) {
+      const runId = await unattended(trigger, before);
+      expect(await run(runId)).toMatchObject({ status: "FAILED" });
+      expect(await review(runId)).toBeNull();
+    }
+    expect(ran.filter(n => n === "publish")).toHaveLength(2);
+  }, 90_000);
+
+  it("lists open reviews and shows them without a key, only to the people named in them", async () => {
+    const outsider = randomUUID();
+    await db.user.create({ data: { id: outsider, tenantId: seed.tenantId, email: `${outsider}@example.invalid`, emailVerifiedAt: new Date(), role: "ADMIN" } });
+    const runId = await start();
+    const mine = async (user: string) => (await http(user, "")).body.items.find((i: { runId: string }) => i.runId === runId);
+    expect(await mine(first)).toMatchObject({ stepName: "publish", position: 0, reviewerCount: 2, myTurn: true, requester: false });
+    expect(await mine(second)).toMatchObject({ myTurn: false, requester: false });
+    expect(await mine(owner)).toMatchObject({ myTurn: false, requester: true });
+    expect(await mine(outsider)).toBeUndefined();
+    expect((await http(outsider, `/${runId}/view`)).status).toBe(404);
+    // Nor to somebody of the same company who is not named.
+    await db.companyMember.create({ data: { tenantId: seed.tenantId, companyId: seed.companyId, userId: outsider } });
+    expect(await mine(outsider)).toBeUndefined();
+    expect((await http(outsider, `/${runId}/view`)).status).toBe(404);
+    const { body: view } = await http(second, `/${runId}/view`);
+    expect(view).toMatchObject({ state: "waiting", outdated: false, myTurn: false, input: { cut: false } });
+    expect(view).not.toHaveProperty("sign");
+    expect(view).not.toHaveProperty("challenge");
+    await decide(first, runId);
+    expect((await http(owner, `/${runId}/view`)).body.reviewers).toMatchObject([{ userId: first, decision: "APPROVED", at: expect.any(String) }, { userId: second, decision: null }]);
+    await setWriter({ systemPrompt: "edited" });
+    expect((await http(second, `/${runId}/view`)).body.outdated).toBe(true);
+    await setWriter({ systemPrompt: "s" });
+    await decide(second, runId, "REJECTED");
+    expect(await mine(second)).toBeUndefined();
+    expect((await http(second, `/${runId}/view`)).body).toMatchObject({ state: "rejected", changed: false, outdated: false });
+    await setWriter({ systemPrompt: "edited" });
+    expect((await http(second, `/${runId}/view`)).body).toMatchObject({ state: "rejected", changed: true, outdated: false });
+    await setWriter({ systemPrompt: "s" });
+    // More than one page: those that wait for the reader come first, wherever they stand.
+    const many = Array.from({ length: 101 }, (_, i) => ({ id: randomUUID(), mine: i === 100 }));
+    const memberships = await Promise.all([owner, first, second].map(async userId => (await db.companyMember.findFirstOrThrow({ where: { tenantId: seed.tenantId, userId } })).id));
+    await db.run.createMany({ data: many.map(({ id }, i) => ({ id, tenantId: seed.tenantId, workspaceId: seed.companyId, pipelineId: seed.pipelineId, status: "WAITING_APPROVAL" as const,
+      state: "NEEDS_APPROVAL" as const, trigger: "manual", ownerUserId: owner, resumeCursor: 1, deadline: new Date(Date.now() + 3600_000 + i * 1000) })) });
+    await db.orderedStepReview.createMany({ data: many.map(({ id, mine: turn }) => ({ tenantId: seed.tenantId, runId: id, stepIndex: 1, planVersion: 1, companyId: seed.companyId,
+      actionHash: "0".repeat(64), ownerId: owner, memberships, position: turn ? 1 : 0, challenge: randomUUID() })) });
+    const { body: page } = await http(second, "");
+    expect(page.items).toHaveLength(100);
+    expect(page.more).toBe(true);
+    expect(page.items.map((i: { myTurn: boolean }) => i.myTurn).indexOf(true)).toBe(0);
+    expect(page.items.some((i: { runId: string }) => i.runId === many[100].id)).toBe(true);
+    await db.run.deleteMany({ where: { tenantId: seed.tenantId, id: { in: many.map(m => m.id) } } });
+    delete process.env.ORDERED_REVIEW_GATE;
+    for (const path of ["", `/${runId}/view`]) expect((await http(second, path)).status).toBe(404);
   }, 90_000);
 });

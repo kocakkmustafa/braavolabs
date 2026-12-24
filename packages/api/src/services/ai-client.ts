@@ -1,4 +1,5 @@
 import { teamDispatch } from "./team-model-policy";
+import { refuseStoppedWork } from "../modules/governance/stopped-work";
 import { assertMemberPayerConfig, currentMemberPayer } from "../lib/member-key-scope";
 import { consumeSingleSend, markWire, unmarkWire, type SingleSend } from "../lib/single-send";
 import { answeredUnlisted, reportedModel } from "../lib/modelPricing";
@@ -129,6 +130,8 @@ export interface ChatCompletionOptions {
   reasoningEffort?: ReasoningEffort;
   /** MAL-11 w: tenant the caller already acts for. A queue worker has no request tenant, so the team policy needs it. */
   tenantId?: string;
+  /** ONY-05: the company this call is for, when it belongs to no run; false = a run, which has its own stop gate. */
+  stopScope?: { companyId?: string } | false;
   /** MAL-01: single-use capability (lib/single-send). One wire request, no transport retries. */
   singleSend?: SingleSend;
   /** Normalized tool definitions. When the provider/model cannot do native
@@ -755,6 +758,7 @@ async function callOpenAICompatible(
   assertResumeClaim?: () => Promise<void>,
   single = false,
   wire?: WireMark,
+  tenantId?: string,
 ): Promise<ChatCompletionResult> {
   // Resolve base URL: tenant-supplied override (Settings → AI Provider →
   // Custom base URL) wins over the per-provider hardcoded default. This
@@ -829,6 +833,7 @@ async function callOpenAICompatible(
         allowPrivateNetworks: false,
         requireHttps: true,
         prepareRequest,
+        tenantEgress: { purpose: "llm" as const, ...(tenantId ? { tenantId } : {}) },
       };
 
   // Local providers can be slow on the first request (model load into
@@ -995,6 +1000,11 @@ async function callGoogle(
     .map((p) => p.text)
     .join("");
   const usage = data.usageMetadata ?? {};
+  // MAL-02: thinking is billed at the output price but reported apart from the answer (thoughtsTokenCount), and so is
+  // the prompt of a tool turn (toolUsePromptTokenCount). A total above the parts we know means unknown usage.
+  const inputTokens = (usage.promptTokenCount ?? 0) + (usage.toolUsePromptTokenCount ?? 0);
+  const outputTokens = (usage.candidatesTokenCount ?? 0) + (usage.thoughtsTokenCount ?? 0);
+  const uncounted = usage.totalTokenCount != null && usage.totalTokenCount > inputTokens + outputTokens;
 
   // Gemini has no tool-call ids — synthesize stable ones so the canonical
   // transcript (and the tool-result round trip) can reference them.
@@ -1008,9 +1018,9 @@ async function callGoogle(
 
   return {
     content,
-    inputTokens: usage.promptTokenCount ?? 0,
-    outputTokens: usage.candidatesTokenCount ?? 0,
-    ...(usage.promptTokenCount == null || usage.candidatesTokenCount == null ? { usageIncomplete: true as const } : {}),
+    inputTokens,
+    outputTokens,
+    ...(usage.promptTokenCount == null || usage.candidatesTokenCount == null || uncounted ? { usageIncomplete: true as const } : {}),
     ...(process.env.RUN_COST_ATTRIBUTION === "true" ? { reportedModel: reportedModel(data.modelVersion), ...(answeredUnlisted(data.modelVersion, config.model) ? { answeredUnlisted: true as const } : {}) } : {}),
     model: config.model,
     provider: "GOOGLE",
@@ -1051,6 +1061,7 @@ export async function chatCompletion(
 ): Promise<ChatCompletionResult> {
   // EKP-03 c: inside a loop on a member's own key no other credential is dialed (no-op elsewhere).
   assertMemberPayerConfig(config);
+  if (options.stopScope !== false) await refuseStoppedWork({ tenantId: options.tenantId, companyId: options.stopScope?.companyId });
   // This transport has no all-in price guarantee. Only the offline path
   // enforces a local destination on every hop, even for CUSTOM endpoints.
   // MAL-01: a governed send carries a single-use token (one request, no retries).
@@ -1132,7 +1143,7 @@ export async function chatCompletion(
     case "OLLAMA":
     case "LMSTUDIO":
     case "CUSTOM":
-      return callOpenAICompatible(config, systemPrompt, messages.filter((m) => m.role !== "system"), maxTokens, tools, options.reasoningEffort, options.assertResumeClaim, single, wire);
+      return callOpenAICompatible(config, systemPrompt, messages.filter((m) => m.role !== "system"), maxTokens, tools, options.reasoningEffort, options.assertResumeClaim, single, wire, options.tenantId);
 
     default:
       throw new Error(`Unsupported AI provider: ${config.provider}`);

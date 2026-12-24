@@ -1,5 +1,5 @@
 /**
- * Email adapter — SendGrid integration for outreach emails.
+ * Email adapter for account and contact mail. The mail service behind it is a setting (email-providers.ts).
  */
 
 import { logger } from "../lib/logger";
@@ -12,6 +12,7 @@ import {
 } from "../lib/outbound-gates";
 import { buildUnsubscribeUrl } from "../lib/unsubscribe-token";
 import { appendLegalFooter } from "../lib/outbound-footer";
+import { deliver, emailProvider, emailProviderName, EmailSendError } from "./email-providers";
 
 // Warn-once latch for the dev/no-key no-op path, so local logs aren't
 // spammed on every send attempt.
@@ -32,6 +33,8 @@ interface SendEmailParams {
    * never set it; their payload and headers are unchanged.
    */
   outbound?: { tenantId: string };
+  /** Account mail only: how long a silent provider is waited for. */
+  timeoutMs?: number;
 }
 
 /** RFC 8058 one-click headers for an outbound message, or a fail-closed refusal. */
@@ -52,14 +55,20 @@ function outboundHeaders(tenantId: string, to: string): Record<string, string> {
 }
 
 /**
- * Send an email via SendGrid.
- * Falls back to logging in development when SENDGRID_API_KEY is not set.
+ * Send an email through the chosen provider.
+ * Falls back to logging in development when the provider's key is not set.
  */
 export async function sendEmail(params: SendEmailParams): Promise<{ messageId: string }> {
-  const apiKey = process.env.SENDGRID_API_KEY;
-  const fromEmail = params.from ?? process.env.SENDGRID_FROM_EMAIL ?? "noreply@braavolabs.com";
   // Fail closed before anything else (also in dev/no-key mode).
   const extraHeaders = params.outbound ? outboundHeaders(params.outbound.tenantId, params.to) : undefined;
+
+  const name = emailProviderName();
+  if (!name) {
+    logger.error("EMAIL DISABLED — EMAIL_PROVIDER names no known mail service; nothing is sent");
+    throw new EmailSendError("unknown_provider", "EMAIL DISABLED: EMAIL_PROVIDER is not a known mail service");
+  }
+  const provider = emailProvider(name);
+  const apiKey = process.env[provider.keyName];
 
   if (!apiKey) {
     // In production a missing key must surface as a FAILURE, not a fake
@@ -68,62 +77,32 @@ export async function sendEmail(params: SendEmailParams): Promise<{ messageId: s
     // (OFFLINE_MODE is the one sanctioned exception: air-gapped
     // self-hosted deployments deliberately skip outbound SaaS calls.)
     if (env.NODE_ENV === "production" && !env.OFFLINE_MODE) {
-      logger.error(
-        { to: params.to, subject: params.subject },
-        "EMAIL DISABLED — SENDGRID_API_KEY is not set in production; refusing to fake a successful send",
-      );
-      throw new Error("EMAIL DISABLED: SENDGRID_API_KEY is not configured");
+      logger.error(`EMAIL DISABLED — ${provider.keyName} is not set in production; refusing to fake a successful send`);
+      throw new EmailSendError("no_key", `EMAIL DISABLED: ${provider.keyName} is not configured`);
     }
     // Development / offline mode — log instead of sending (warn once)
     if (!warnedEmailDisabled) {
       warnedEmailDisabled = true;
-      logger.warn(
-        "EMAIL DISABLED — SENDGRID_API_KEY not set; emails will be logged instead of sent",
-      );
+      logger.warn(`EMAIL DISABLED — ${provider.keyName} not set; emails will be logged instead of sent`);
     }
     logger.info(
-      { to: params.to, subject: params.subject },
-      "Email would be sent (SENDGRID_API_KEY not set)",
+      // Offline production keeps addresses and names out of the log as well.
+      env.NODE_ENV === "production" ? {} : { to: params.to, subject: params.subject },
+      `Email would be sent (${provider.keyName} not set)`,
     );
     return { messageId: `dev_${Date.now()}` };
   }
 
-  const response = await fetch("https://api.sendgrid.com/v3/mail/send", {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      personalizations: [
-        {
-          to: [{ email: params.to }],
-          subject: params.subject,
-        },
-      ],
-      from: { email: fromEmail },
-      reply_to: params.replyTo ? { email: params.replyTo } : undefined,
-      headers: extraHeaders,
-      content: [
-        {
-          type: "text/html",
-          value: params.body,
-        },
-      ],
-      tracking_settings: {
-        click_tracking: { enable: params.tracking ?? true, enable_text: params.tracking === false ? false : undefined },
-        open_tracking: { enable: params.tracking ?? true },
-      },
-    }),
-  });
-
-  if (!response.ok) {
-    const errorBody = await response.text();
-    throw new Error(`SendGrid error ${response.status}: ${errorBody}`);
-  }
-
-  const messageId = response.headers.get("x-message-id") ?? `sg_${Date.now()}`;
-  logger.info({ to: params.to, messageId }, "Email sent via SendGrid");
+  const messageId = await deliver(provider, apiKey, {
+    to: params.to,
+    from: params.from ?? process.env.SENDGRID_FROM_EMAIL ?? "noreply@braavolabs.com",
+    subject: params.subject,
+    html: params.body,
+    replyTo: params.replyTo,
+    headers: extraHeaders,
+    tracking: params.tracking,
+  }, params.timeoutMs);
+  logger.info({ to: params.to, messageId }, `Email sent via ${provider.label}`);
 
   return { messageId };
 }

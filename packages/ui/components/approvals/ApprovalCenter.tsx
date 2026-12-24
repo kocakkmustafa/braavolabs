@@ -9,6 +9,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { api } from "../../lib/api";
 import { useAuthGuard } from "../../lib/useAuthGuard";
+import { controlRefused, decisionErrorKind, reviewToSend } from "../../lib/inboxActions";
 import { useApprovalDecision } from "../../lib/useApprovalDecision";
 import { captureAuthSession, isAuthSessionCurrent, useAppStore } from "../../lib/store";
 import { sounds } from "../../lib/sounds";
@@ -85,13 +86,15 @@ export default function ApprovalCenter() {
     captureSession: captureAuthSession,
     isSessionCurrent: (session) => !!session.token && isAuthSessionCurrent(session),
     request: async (id, decision) => {
+      const card = approvals.find((a) => a.id === id);
       try {
-        return { ran: true, result: await api.decideApproval(token!, id, decision, noteRef.current) };
+        return { ran: true, result: await api.decideApproval(token!, id, decision, noteRef.current, reviewToSend(card, decision)) };
       } catch (err) {
         // 409 (zaten karara bağlanmış) / 403 (yetki yok): dürüst mesaj + bayat satır kalmasın diye liste yeniden yüklenir.
         const status = (err as { status?: number } | null)?.status;
         if (status === 409 || status === 403) {
-          setError({ id, text: cn(status === 409 ? "alreadyDecided" : "forbidden") });
+          setError({ id, text: controlRefused(card, err) ? t("app.inbox.controlRefused")
+            : decisionErrorKind(err) === "error" ? t("app.inbox.approvalFailed") : cn(status === 409 ? "alreadyDecided" : "forbidden") });
           loadApprovals();
         } else setError({ id, text: describeFailure(err) });
         throw err;

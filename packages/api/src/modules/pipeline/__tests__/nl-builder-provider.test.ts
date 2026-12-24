@@ -160,6 +160,7 @@ describe("POST /pipelines/from-natural-language — D-013 provider resolution", 
       expect.any(String),
       expect.any(Array),
       1024,
+      { stopScope: { companyId: "co-1" } }, // ONY-05: a Stop of this company covers the call
     );
     expect(res.statusCode).toBe(201);
     // The response echoes the model that actually served — not env.CLAUDE_MODEL.

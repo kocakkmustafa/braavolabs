@@ -95,6 +95,20 @@ describe("EXTERNAL_CONTROL: riskLevel registry'den, reversible eyleme göre", ()
   });
 });
 
+describe("EKP-08: an external control names the step that asked", () => {
+  it("only with ORDERED_REVIEW_GATE on", async () => {
+    const t = customTool("unused", { requiresApproval: false, riskLevel: "low" });
+    const ask = async () => {
+      approvalCreate.mockClear();
+      await executeTool("external_control", { connectionId: "conn-1", action: "PAUSE", targetId: "wf-1" }, ctx(t));
+      return createdMetadata();
+    };
+    expect(await ask()).not.toHaveProperty("runStepId");
+    process.env.ORDERED_REVIEW_GATE = "true";
+    try { expect(await ask()).toMatchObject({ runStepId: ctx(t).runStepId }); } finally { delete process.env.ORDERED_REVIEW_GATE; }
+  });
+});
+
 describe("deriveApprovalDetails: eski onaylar ve bozuk şekiller null", () => {
   it("riskLevel/reversible alanı olmayan eski SPEND ve EXTERNAL_CONTROL onayı → null", () => {
     expect(deriveApprovalDetails("SPEND", { toolName: "send_email", input: { to: "x" }, moneyTouching: true })).toMatchObject({ risk: null, reversible: null });

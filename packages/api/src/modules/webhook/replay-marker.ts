@@ -29,6 +29,18 @@ return 1`;
 
 type Client = Pick<Redis, "set" | "get" | "eval">;
 
+/**
+ * OTO-09 w: the one-shot marker of our own signature scheme (one key per signature, a few minutes).
+ * True when another copy holds it. When only the reply of the first SET is lost, ioredis sends it again
+ * after reconnecting and gets null for our own marker: the random value tells the two apart, so the
+ * first copy is never answered as its own duplicate.
+ */
+export async function heldByAnotherCopy(redis: Pick<Redis, "set" | "get">, key: string, ttlSeconds: number): Promise<boolean> {
+  const token = crypto.randomUUID();
+  if (await redis.set(key, token, "EX", ttlSeconds, "NX") !== null) return false;
+  return await redis.get(key) !== token;
+}
+
 export class ReplayMarker {
   private phase: "processing" | "starting" | "done" = "processing";
   private constructor(private readonly redis: Client, private readonly key: string, private readonly token: string) {}

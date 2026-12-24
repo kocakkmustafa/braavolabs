@@ -70,6 +70,20 @@ describe("decide — expiry gate", () => {
     expect(claim).not.toHaveBeenCalled();
   });
 
+  it.each(["APPROVED", "REJECTED"])("expired on %s: a control says so by code, other kinds as before", async decision => {
+    const now = new Date();
+    tenantTxMock.mockImplementationOnce(fn => fn({ $queryRaw: async () => [{ now, expiresAt: now }], approval: { updateMany: vi.fn() } }));
+    findUnique.mockResolvedValue(approval({ type: decision === "REJECTED" ? "EXTERNAL_CONTROL" : "SPEND", expiresAt: now }));
+    const { nextErr } = await decide({ decision });
+    expect(nextErr).toMatchObject({ statusCode: 409, message: "Approval expired", code: decision === "REJECTED" ? "CONTROL_REFUSED" : undefined });
+  });
+
+  it("a run that moved meanwhile is named by code", async () => {
+    const { assertTransitioned } = await import("../../run/resume");
+    const thrown = (() => { try { assertTransitioned({ ok: false, reason: "conflict" } as never, { status: 409, message: "x" }); } catch (e) { return e; } })();
+    expect(thrown).toMatchObject({ statusCode: 409, code: "RUN_NOT_READY" });
+  });
+
   it("not yet expired → proceeds to the transition", async () => {
     findUnique.mockResolvedValue(approval({ expiresAt: new Date(Date.now() + 60_000) }));
     const { nextErr } = await decide();

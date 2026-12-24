@@ -14,6 +14,12 @@ describe("actual approval API response", () => {
     expect(url).toContain("/approvals/synthetic-id/decide"); expect(options.method).toBe("POST");
     expect(JSON.parse(options.body)).toEqual({ decision, note: "INPUT answer" });
   });
+  it("sends the pinned control review unchanged, with the text as the reason", async () => {
+    const review = { approvalId: "a", runId: "r", userId: "u", connectionId: "c", targetId: "t", action: "STOP" as const, revision: "v" };
+    fetchSpy.mockResolvedValue(response({ success: true, decision: "APPROVED" }));
+    await api.decideApproval("synthetic-token", "a", "APPROVED", "it loops", review);
+    expect(JSON.parse(fetchSpy.mock.calls[0][1].body)).toEqual({ decision: "APPROVED", reason: "it loops", controlReview: review });
+  });
   it("retains the committed decision and handoff failure without another request", async () => {
     const result = { success: true, decision: "APPROVED", claimFailed: true, error: "not frozen" };
     fetchSpy.mockResolvedValue(response(result));

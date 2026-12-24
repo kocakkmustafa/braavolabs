@@ -33,6 +33,7 @@ import type { AIProvider, HandoffReason, HandoffLedger } from "@prisma/client";
 import { prisma } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import { publishRunEvent } from "../../lib/runEvents";
+import { runWithTenant } from "../../lib/tenant-context";
 import { listTenantProviderLinks, isProviderTripped } from "../../services/provider-chain";
 import { LOCAL_PROVIDERS, type AIProviderType } from "../../services/ai-client";
 import type { TranscriptCheckpoint } from "../agent/claude";
@@ -104,7 +105,7 @@ async function loadLatestStep(runId: string, tenantId: string): Promise<{
  * imports keep the integrations dep off the hot path and let the executor-catch
  * caller stay dependency-light.
  */
-export async function captureGitState(companyId: string): Promise<unknown | null> {
+export async function captureGitState(companyId: string, tenantId: string): Promise<unknown | null> {
   try {
     const { getActiveIntegration } = await import("../integration/checker");
     const creds = await getActiveIntegration(companyId, "GITHUB");
@@ -118,11 +119,12 @@ export async function captureGitState(companyId: string): Promise<unknown | null
     const { listGitHubPRs, getGitHubBranchStatus } = await import("@ai-company-os/integrations");
     const config = { personalAccessToken: pat, defaultOwner: owner };
 
-    const prs = await listGitHubPRs(config, owner, repo, "open").catch(() => []);
+    // A worker opens the automatic handoff without a tenant; the egress rules need the run's own.
+    const prs = await runWithTenant(tenantId, () => listGitHubPRs(config, owner, repo, "open")).catch(() => []);
     let branch: unknown = undefined;
     const branchName = creds.defaultBranch ?? creds.branch;
     if (branchName) {
-      branch = await getGitHubBranchStatus(config, owner, repo, branchName).catch(() => undefined);
+      branch = await runWithTenant(tenantId, () => getGitHubBranchStatus(config, owner, repo, branchName)).catch(() => undefined);
     }
 
     if (prs.length === 0 && !branch) return null;
@@ -214,7 +216,7 @@ export async function createHandoff(input: CreateHandoffInput): Promise<HandoffL
     step?.transcript ?? null,
   );
 
-  const gitState = await captureGitState(ctx.companyId);
+  const gitState = await captureGitState(ctx.companyId, ctx.tenantId);
 
   const ledger = await prisma.handoffLedger.create({
     data: {

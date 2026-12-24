@@ -55,22 +55,36 @@ does not fail the delivery (runs are already enqueued).
   is normally the company webhook secret, so any relay holding it can produce this proof, and can
   choose the signed time up to 72 hours back (a `stale` deployment could look on time). Neither
   proves that a deployment happened. The simulation marker is a label, not proof.
-- The health is the provider's reported deployment state. The platform does not probe the
-  deployed service itself.
-- The record links the runs of its own delivery (`runIds`), not their outcome: no verdict or
-  approval is copied into it. With the quota exhausted or every enqueue failed the list
-  is empty, and it stays empty when GitHub's delivery is sent again and then starts runs: each
-  delivery is recorded once (`deliveryId`; merges per repository and SHA).
-- Merges made by automatic PR repair rounds (KOD-04) are not marked: those rounds are recorded
-  only by the CLI on the user's machine, and the platform has no record of them to link to.
+- The reported health is the provider's deployment state (`outcome`). It is not changed afterwards.
+- The record holds the ids of the runs its own delivery started, nothing about how they ended. The read
+  route below joins that. With the quota exhausted or every enqueue failed the list is empty, and it
+  stays empty when GitHub's delivery is sent again and then starts runs: each delivery is recorded
+  once (`deliveryId`; merges per repository and SHA).
+
+## Reading it: `GET /companies/:id/deploy-health`
+
+For members of the company. Merge and deployment records with their runs (status, approvals, the
+decision the agent wrote), the repair rounds of the pull request (KOD-04) and the look at the service.
+Fields and the agreement with the executor: `repair-merge-contract.md`. Code: `deploy-health-view.ts`.
+
+## A look at the service itself
+
+Switch: `DEPLOY_HEALTH_PROBE` (default OFF), only on top of the two switches above and only after a
+simulated deployment whose `outcome` is `healthy`. An administrator names one https address per
+environment (`PUT /companies/:id/deploy-health/probes`, at most ten); an address in a delivery is never
+used. The platform sends one GET without credentials through the SSRF guard (five seconds, no retry)
+and writes `deploy_health.probe`: status and whether it was a 2xx. In the read route a service that did
+not answer with 2xx turns `state` to `unhealthy`, while `reported` stays what the sender said. The
+delivery's answer does not wait for the look; if the process ends in between, there is no look and
+`probe` is null. A `healthy` state with `probe: null` is only the sender's word.
 
 ## Load
 
-The merge lookup filters by tenant and a 25-hour `created_at` range (served by the
-`(tenant_id, created_at)` index), then by company, action and two JSON fields. There is no
-composite index for `deploy_health.*` rows (only the single-column `action` index) (shared schema, not changed here). A delivery is
-"permitted" even when the run quota is exhausted, so the per-slug webhook rate limit is the
-only bound on lookups.
+Both lookups and the read route filter by tenant, company, one or both of the two `deploy_health.*`
+record actions and time: the form `activity_log_deploy_health_idx` serves. No lookup stops after a
+number of rows, so other merges cannot hide one. `kod-13-deploy-health-path.db.test.ts` checks the plans
+on a table with many rows. A delivery is "permitted" even when the run quota is exhausted, so the
+per-slug webhook rate limit is the only bound on lookups.
 
 ## Before turning it on
 

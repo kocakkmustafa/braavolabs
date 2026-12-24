@@ -29,6 +29,8 @@ vi.mock("../../modules/agent/claude", () => ({
 
 import { compareAcrossModels, parseSynthesisReply, MAX_CANDIDATES } from "../multi-model";
 import { summarizeCompareMetrics } from "../compare-metrics";
+import { ScopeStopError } from "../../modules/pipeline/scope-stop-guard";
+import { failedLoopSpend } from "../../modules/research/research-limits";
 
 const TENANT = "tenant-mm";
 
@@ -207,6 +209,21 @@ describe("compareAcrossModels — candidate failures (allSettled)", () => {
     expect(metrics.totals.synthesizerCostUsd).toBe(0);
     expect(Object.keys(JSON.parse(JSON.stringify(r)).failed[0]).sort()).toEqual(["error", "model", "provider"]);
     expect(JSON.stringify(r)).not.toContain("internal provider detail");
+  });
+
+  it("names its company in every call: candidates, debate and synthesis (global Stop)", async () => {
+    await compareAcrossModels(TENANT, "task", { debateRounds: 1, companyId: "co-1" });
+    expect(runAgentLoopMock).toHaveBeenCalledTimes(7);
+    for (const [config] of runAgentLoopMock.mock.calls) expect(config).toMatchObject({ tenantId: TENANT, companyId: "co-1" });
+  });
+
+  it("a refused call keeps the Stop as its reason, also when the loop stamped its cost on it", async () => {
+    const stop = () => Object.defineProperty(new ScopeStopError("Global stop is engaged (company)"), "costSoFarUsd", { value: 0 });
+    expect(failedLoopSpend(stop())).toBe(0);
+    runAgentLoopMock.mockResolvedValueOnce(loopResult()).mockResolvedValueOnce(loopResult()).mockResolvedValueOnce(loopResult()).mockRejectedValueOnce(stop());
+    expect(await compareAcrossModels(TENANT, "task")).toMatchObject({ synthesisStatus: "unavailable", synthesizerError: "Global stop is engaged (company)" });
+    runAgentLoopMock.mockRejectedValue(stop());
+    await expect(compareAcrossModels(TENANT, "task")).rejects.toThrow("Global stop is engaged (company)");
   });
 
   it("includes failed candidates before starting a debate round", async () => {

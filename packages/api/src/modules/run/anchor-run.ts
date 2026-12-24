@@ -7,11 +7,18 @@ import type { Prisma } from "@prisma/client";
 
 export const executionAnchorPrefix = "pex_";
 export const proposalPrefix = "pca_";
-export const nonExecutableRun = (runId: string) => runId.startsWith("pr16_") || runId.startsWith(executionAnchorPrefix) ||
+/** KOD-07: holds a plan or spec from the CLI while the phone reads and signs it. Nothing ever runs from it. */
+export const draftAnchorPrefix = "pdr_";
+export const questionAnchor = (runId: string) => runId.startsWith(executionAnchorPrefix) || runId.startsWith(draftAnchorPrefix);
+export const nonExecutableRun = (runId: string) => runId.startsWith("pr16_") || questionAnchor(runId) ||
   runId.startsWith(proposalPrefix);
 
-/** The question to the phone is an approval of its own; its anchor is no run a person started, so lists and counts leave it out. */
-export const notAnchorRun = { NOT: { id: { startsWith: executionAnchorPrefix } } };
+const noneOf = (...prefixes: string[]) => ({ NOT: prefixes.map(startsWith => ({ id: { startsWith } })) });
+/** A question to the phone and a draft being read there are approvals of their own; their anchors are no run a person started, so lists and
+ *  counts leave them out. It fills the `NOT` of a filter: beside a further `NOT`, put it into an `AND`. */
+export const notAnchorRun = noneOf(executionAnchorPrefix, draftAnchorPrefix);
+/** Runs a person or a schedule started: no anchor, and not one action on a computer (BIL-02) either. */
+export const ordinaryRuns = noneOf(executionAnchorPrefix, draftAnchorPrefix, proposalPrefix);
 
 /**
  * Closes this pipeline's `pex_` anchors whose deadline passed. Nobody can sign for

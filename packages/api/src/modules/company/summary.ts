@@ -27,6 +27,18 @@ export interface CompanySummary {
   budget: BudgetStatus;
 }
 
+/** Cost of the company's runs of this UTC month, 6-digit text; null when no run of the month has a cost. */
+export async function companyMonthCostUsd(tenantId: string, companyId: string, now: Date): Promise<string | null> {
+  const from = monthStartUtc(now);
+  const to = new Date(Date.UTC(from.getUTCFullYear(), from.getUTCMonth() + 1, 1));
+  const cost = await prisma.run.aggregate({
+    _sum: { costUsd: true },
+    where: { pipeline: { companyId, company: { tenantId } }, createdAt: { gte: from, lt: to } },
+  });
+  const sum = cost._sum.costUsd;
+  return sum === null || sum === undefined ? null : microToText(toMicro(sum));
+}
+
 export async function buildCompanySummary(
   tenantId: string,
   companyId: string,
@@ -35,10 +47,8 @@ export async function buildCompanySummary(
 ): Promise<CompanySummary> {
   const runScope = { pipeline: { companyId, company: { tenantId } } };
   const staleAfterMs = jobStaleAfterMs();
-  const from = monthStartUtc(now);
-  const to = new Date(Date.UTC(from.getUTCFullYear(), from.getUTCMonth() + 1, 1));
 
-  const [agents, pipelines, counts, pendingApprovals, cost] = await Promise.all([
+  const [agents, pipelines, counts, pendingApprovals, monthCostUsd] = await Promise.all([
     prisma.agent.count({ where: { companyId, company: { tenantId } } }),
     prisma.pipeline.count({ where: { companyId, company: { tenantId } } }),
     Promise.all(
@@ -47,15 +57,10 @@ export async function buildCompanySummary(
       ),
     ),
     prisma.approval.count({ where: { status: "PENDING", run: runScope } }),
-    prisma.run.aggregate({
-      _sum: { costUsd: true },
-      where: { ...runScope, createdAt: { gte: from, lt: to } },
-    }),
+    companyMonthCostUsd(tenantId, companyId, now),
   ]);
 
   const buckets = Object.fromEntries(INBOX_BUCKETS.map((b, i) => [b, counts[i]])) as Record<InboxBucket, number>;
-  const sum = cost._sum.costUsd;
-  const monthCostUsd = sum === null || sum === undefined ? null : microToText(toMicro(sum));
   return {
     companyId,
     agents,

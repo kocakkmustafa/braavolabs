@@ -40,6 +40,7 @@ import { useAppStore } from "../../lib/store";
 import { sounds } from "../../lib/sounds";
 import { timeAgo } from "../../lib/timeAgo";
 import TrialBanner from "../../components/TrialBanner";
+import EmailNotVerified from "../../components/EmailNotVerified";
 import SpendForecastCard from "../../components/SpendForecastCard";
 
 interface HealthData { activeCompanies: number; activeRuns: number; pendingApprovals: number; }
@@ -106,7 +107,7 @@ export default function DashboardPage() {
   const runs: RunRow[] = runsAvailable ? value(3).runs : [];
   const approvals: ApprovalRow[] = approvalsAvailable ? value(4) : [];
   const risks: RiskEvent[] = risksAvailable ? value(5) : [];
-  const me = value(6) as { name?: string | null; email?: string } | null;
+  const me = value(6) as { name?: string | null; email?: string; emailVerifiedAt?: string | null } | null;
   const loaded = results !== null;
   const copy = useTranslations("surface");
 
@@ -148,6 +149,7 @@ export default function DashboardPage() {
   return (
     <div className="bv-dash bv-dash-shell">
       <div style={{ maxWidth: 1280, margin: "0 auto", padding: "24px 24px 40px" }}>
+        {me?.email && me.emailVerifiedAt === null && <EmailNotVerified key={me.email} token={token} email={me.email} />}
         <TrialBanner token={token} />
 
         {/* ─── Page head: greeting + status sub-line + date-range ─── */}

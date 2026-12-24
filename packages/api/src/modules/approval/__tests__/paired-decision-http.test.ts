@@ -103,6 +103,18 @@ it("BIL-02: discloses a readable review only to an app that shows it, and takes 
   expect((await post("paired/decide", yes, handle, approvalId, shows("computer.input.v1"))).status).toBe(200);
   expect(mocks.commit).toHaveBeenLastCalledWith(tx, actor, approvalId, "APPROVED", body.envelope, true);
 });
+it("EK2-04: discloses a command only to an app that shows commands, also in a list", async () => {
+  const command = { ...action, toolName: "run.executor.effect.v1", amountUsd: null, input: { op: "execute",
+    review: { kind: "computer.command.v1", remote: "ssh", target: "build.example", command: "ssh build.example uptime" } } };
+  mocks.review.mockResolvedValue({ ...review, action: command, binding: { ...binding, actionHash: computeActionHash(command) } });
+  const ask = (value: string) => post("paired/review", {}, handle, approvalId, { "X-Braavo-Shows": value });
+  for (const value of ["", "computer.input.v1", "computer.command.v2", "computer.input.v1 computer.command.v1"]) {
+    const refused = await ask(value);
+    expect(refused.status, value).toBe(426);
+    expect(await refused.text(), value).not.toContain("uptime");
+  }
+  for (const value of ["computer.command.v1", "computer.input.v1, computer.command.v1"]) expect(await (await ask(value)).text(), value).toContain("ssh build.example uptime");
+});
 it("BIL-05: a click too: only an app that says it shows clicks reads one and can say yes", async () => {
   const click = { ...action, toolName: "computer.click.v1", amountUsd: null, input: { op: "click", windowTitle: "private title" } };
   mocks.review.mockResolvedValue({ ...review, action: click, binding: { ...binding, actionHash: computeActionHash(click) } });

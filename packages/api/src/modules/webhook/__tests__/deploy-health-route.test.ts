@@ -25,7 +25,7 @@ vi.mock("../../../lib/db", () => ({
   prisma: {
     company: { findMany: (...a: unknown[]) => companyFindMany(...a) },
     pipeline: { findMany: (...a: unknown[]) => pipelineFindMany(...a) },
-    run: { create: (...a: unknown[]) => runCreate(...a), updateMany: (...a: unknown[]) => runUpdateMany(...a) },
+    run: { create: (...a: unknown[]) => runCreate(...a), updateMany: (...a: unknown[]) => runUpdateMany(...a), findFirst: async () => null },
     activityLog: {
       create: (...a: unknown[]) => activityLogCreate(...a),
       findFirst: (...a: unknown[]) => activityLogFindFirst(...a),

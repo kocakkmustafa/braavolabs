@@ -33,6 +33,8 @@ import { logger } from "../../lib/logger";
 import { AppError } from "../../middleware/error";
 import { safeExternalFetch, SsrfError } from "../../lib/ssrf";
 import { runAgentLoop } from "../agent/claude";
+import { ScopeStopError } from "../pipeline/scope-stop-guard";
+import { refuseStoppedWork } from "../governance/stopped-work";
 import type { CallSession } from "../../lib/session-call-hold";
 import { closureOfWork } from "../../lib/account-closure";
 import { FailedComparison, failedLoopSpend, RESEARCH_LIMITS, remainingResearchBudget } from "./research-limits";
@@ -398,6 +400,7 @@ async function runCompareSession(sessionId: string, opts: StartCompareOptions): 
       maxTokensPerCandidate: opts.maxTokensPerCandidate,
       maxCostUsd: opts.maxCostUsd,
       debateRounds: opts.debateRounds,
+      companyId: opts.companyId,
       callSession: callSessionOf("compare", { ...opts, id: sessionId }, opts.startedByUserId),
     });
     await prisma.webResearchSession.update({
@@ -445,7 +448,7 @@ async function runCompareSession(sessionId: string, opts: StartCompareOptions): 
  * error leaves the original findings untouched.
  */
 export async function augmentFindingsWithMultiModel(
-  session: { id: string; tenantId: string; query: string; maxCostUsd: unknown },
+  session: { id: string; tenantId: string; companyId?: string | null; query: string; maxCostUsd: unknown },
   allSources: Array<{ url: string; title: string | null; content: string }>,
   findings: unknown,
   costSoFar: number,
@@ -467,6 +470,7 @@ export async function augmentFindingsWithMultiModel(
     // metrics.budget describes this slice of the session budget.
     const compare = await compareAcrossModels(session.tenantId, task, {
       maxCostUsd: remainingBudget,
+      ...(session.companyId ? { companyId: session.companyId } : {}),
       callSession,
     });
     const base =
@@ -534,6 +538,7 @@ async function runResearchLoop(sessionId: string, multiModel = false, startedByU
     where: { id: sessionId },
     data: { status: "RUNNING", startedAt: new Date() },
   });
+  const scope = { tenantId, ...(session.companyId ? { companyId: session.companyId } : {}) };
   let cost = 0;
   const callSession = callSessionOf("research", session, startedByUserId);
   const runResearchModel = async (config: Parameters<typeof runAgentLoop>[0]) => {
@@ -545,6 +550,7 @@ async function runResearchLoop(sessionId: string, multiModel = false, startedByU
       const spent = failedLoopSpend(err);
       if (spent === undefined) throw err;
       cost += spent;
+      if (err instanceof ScopeStopError) throw err; // its text is ours and names the Stop
       throw new Error("Research model call failed");
     }
   };
@@ -575,6 +581,7 @@ async function runResearchLoop(sessionId: string, multiModel = false, startedByU
     const provider = getSearchProvider();
     for (let round = 0; round < session.maxRounds; round++) {
       if (await stopIfCancelled()) return;
+      await refuseStoppedWork(scope); // ONY-05: the search below is paid too
       if (totalSources >= session.maxSources) break;
       const remainingBudget = remainingResearchBudget(session.maxCostUsd, cost);
       if (!remainingBudget) break;
@@ -657,7 +664,7 @@ async function runResearchLoop(sessionId: string, multiModel = false, startedByU
             .map((s, i) => `[${i}] ${s.title ?? "(untitled)"} — ${s.url}\n${s.content.slice(0, 1200)}`)
             .join("\n\n---\n\n"),
         toolNames: [],
-        tenantId,
+        ...scope,
       });
 
       let parsed: { done: true; findings: unknown } | { done: false; followUps: string[] } | null = null;
@@ -739,7 +746,7 @@ async function runResearchLoop(sessionId: string, multiModel = false, startedByU
         .map((s, i) => `[${i}] ${s.title ?? "(untitled)"} — ${s.url}\n${s.content.slice(0, 1500)}`)
         .join("\n\n---\n\n"),
       toolNames: [],
-      tenantId,
+      ...scope,
     });
     let findings: unknown = { summary: final.finalContent.slice(0, 4000), claims: [] };
     try {

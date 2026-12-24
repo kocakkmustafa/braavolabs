@@ -1,3 +1,5 @@
+import { teamSeatsEnabled } from "../../team-seats/settings.js";
+
 export type InternalPaidPlan = "CREATOR" | "PRO" | "BUSINESS" | "ENTERPRISE";
 export type MobilePublicTier = "INDIVIDUAL" | "TEAM";
 export type IapSaleClass = "new-sale" | "restore-only" | "manual-review";
@@ -22,7 +24,8 @@ function product(
  * Internal plans remain the Prisma/entitlement vocabulary. Public tiers are
  * the canonical names understood by the mobile purchase flow. Historical
  * products stay verifiable for restore. Individual is the only new-sale row;
- * Team and safely mapped historical aliases remain restore-only.
+ * Team and safely mapped historical aliases remain restore-only. EK4-04: with
+ * Team seats switched on the two Team products are for sale again.
  */
 const IAP_PRODUCT_CATALOG: Readonly<Record<string, IapProduct>> = Object.freeze({
   "com.braavolabs.individual.monthly": product("CREATOR", "INDIVIDUAL", "new-sale"),
@@ -61,7 +64,8 @@ export function internalPlanForProduct(productId: string): InternalPaidPlan | un
 }
 
 export function isNewSaleProduct(productId: string): boolean {
-  return getIapProduct(productId)?.sale === "new-sale";
+  return getIapProduct(productId)?.sale === "new-sale"
+    || (teamSeatsEnabled() && /^com\.braavolabs\.team\.(monthly|yearly)$/.test(productId));
 }
 
 export function verificationResponseTier(

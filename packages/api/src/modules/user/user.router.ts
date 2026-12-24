@@ -29,6 +29,8 @@ import { authMiddleware } from "../../middleware/auth";
 import { prisma, tenantTx } from "../../lib/db";
 import { closedAccountMay } from "../../lib/account-closure";
 import { revokeKnowledgeMember } from "../memory/knowledge-selection-hooks";
+import { syncAppleSeats } from "../team-seats/apple-seats";
+import { memberLeft } from "../team-seats/store";
 import { transferSoleOwnerships } from "./owner-transfer";
 import { logger } from "../../lib/logger";
 import { AppError } from "../../middleware/error";
@@ -325,6 +327,7 @@ userRouter.delete("/me", async (req, res, next) => {
         // (owner-transfer.ts), ardından kullanıcı aynı tx'te silinir (yarış kapanır).
         await transferSoleOwnerships(tx, { tenantId, userId });
         await tx.user.delete({ where: { id: userId } });
+        await memberLeft(tx, tenantId, userId);
       }
       return { last, tombstones: written };
     });
@@ -353,6 +356,8 @@ userRouter.delete("/me", async (req, res, next) => {
       },
     }).catch((): AppleRevocationOutcome => "UNKNOWN");
     if (user.appleId) logger.info({ userId, appleRevocation }, "DSR: Sign in with Apple revocation outcome");
+    // EK4-04: tells the App Store that the seat is free. Does nothing without Team seats and never fails the erasure.
+    if (!lastUser) await syncAppleSeats(tenantId);
 
     res.json({
       success: true,

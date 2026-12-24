@@ -183,7 +183,10 @@ is closed in code, B is a second net only.
 
 Flag `RUN_COST_CONSENT` (OFF by default). Before a manual run the client asks
 `POST /api/v1/pipelines/:id/cost-quote` with the same optional `budget` it
-will send to `/run`; the playbook replay rules apply to both. The quote states:
+will send to `/run`; the playbook replay rules apply to both. For a plan card
+it asks `POST /api/v1/jobs/cost-quote` with `message`, `workspaceId` and
+`planHash`: the budget is the one `/jobs/start` sets itself, and the quote
+names the `planHash` and no pipeline (the start creates it). The quote states:
 
 | status | when | upperBoundUsd |
 |---|---|---|
@@ -202,7 +205,7 @@ refused with reason `job` before the wire). That keeps spend inside the
 budget only when the provider bills no more than the hold and reports all
 it bills, so the quote is `unverified` when any provider row of the tenant
 (tenant links and member keys, provider and base URL only) is:
-`GOOGLE` (thinking tokens not counted), `DEEPSEEK` (reasoner output may pass
+`DEEPSEEK` (reasoner output may pass
 max tokens; an overrun halts only after the money is spent), `CUSTOM` (not
 metered), a cloud row with its own base URL (a proxy our price table does
 not describe), or a provider name we do not know. `spend-cap-off` is the
@@ -210,33 +213,72 @@ reason when the cap flag is off (budget checked only between steps).
 OLLAMA / LMSTUDIO on their default or a loopback / private-network base URL
 are the customer's own hardware, not provider spend; pointed at a public
 host they may be a paid service, so `provider-local-remote-base-url`.
+`GOOGLE` stays a risk (`provider-google-price-unconfirmed`): Google's price
+page no longer lists the 1.5 models of our price table, and higher tiers for
+long prompts are not in it. Thinking tokens (`thoughtsTokenCount`) are counted
+as output, tool-use prompt tokens as input, and a `totalTokenCount` above the
+parts we know makes the usage incomplete.
+A digest pipeline is quoted at its own ceiling when that is below the budget:
+the runner holds the run to it (`digest-run-budget.ts`).
 `PROVIDER_SPEND_CAP` is read by the API process for the quote and by the
 run worker for enforcement; both run in one process today (`index.ts`
 starts the runner), so a deployment must not set them apart.
 
-With the flag on, `POST /:id/run` and `POST /:id/paired-review` need
-`costConsent: { quoteId, upperBoundUsd }` echoing the current quote exactly.
-Missing consent: 409 `cost-consent-required`; a quote that changed (budget,
-person, pipeline edit, cap flag): 409 `cost-consent-stale`; malformed: 400
+With the flag on, `POST /pipelines/:id/run`, `POST /pipelines/:id/paired-review`
+and `POST /jobs/start` need `costConsent: { quoteId, upperBoundUsd }` echoing
+the current quote exactly. Missing consent: 409 `cost-consent-required`; a
+quote that changed (budget, person, pipeline edit, plan, cap flag, provider
+risk) or ran out: 409 `cost-consent-stale`; malformed: 400
 `cost-consent-invalid`. Each refusal carries the fresh quote in
-`details.quote` and happens before the quota claim and before any Run. The
-quote id is a SHA-256 over version, tenant, user, pipeline, pipeline
-`updatedAt`, status, amounts and reasons: stateless and without expiry, so
-the same person may reuse it for the same unchanged facts (a provider change
-that adds a risk makes it stale). It is not a secret: consent is the
-person's own client echoing what it showed, and a client could always fetch
-and echo a fresh quote, so a keyed or one-time token would add no proof of
-a human decision; that proof is the client UI's job. The approved bound is
-written into the `run.start` activity record (`details.costConsent`).
-`/cost-quote` is rate limited (60 per minute).
+`details.quote` and happens before the quota claim and before any Run. A
+repeated `/jobs/start` with the same idempotency key starts nothing and needs
+no consent. With the flag off, `/jobs/start` and `/paired-review` refuse the
+field like any unknown one and `/run` ignores it.
 
-Not covered yet: person-started plan-card runs (`POST /jobs/start`, which
-always carries a default task budget) and starts without a person
-(webhook, schedule, marketplace); mobile/desktop/CLI screens that show the
-quote and send consent; storing the consented status on the Run so the
-worker refuses a "verified" run when the cap flag is off; Gemini thinking
-tokens in the receipt (would remove the GOOGLE risk). The advisory per-run
-estimate beside the bound stays the existing `GET /:id/cost-estimate`.
+The quote id is a SHA-256 over version, tenant, user, pipeline and its
+`updatedAt` (or the plan hash), the time window, status, amounts and reasons.
+It is stateless: a window is 5 minutes and the start accepts the current one
+and the one before, so a quote lives 5 to 10 minutes, until its `validUntil`.
+Clients count 5 minutes or less from the arrival on their own clock and never
+compare `validUntil` with it; a quote that ran out here is answered as stale.
+The facts are read again at the start, so any change makes it stale at once.
+It is not a secret and not one-time: consent is the person's own client
+echoing what it showed, and a client could always fetch and echo a fresh
+quote, so a keyed token would add no proof of a human decision; that proof is
+the client UI's job.
+
+The approved quote is stored in `run_cost_consents`, in the transaction that
+creates the run (no run without it, no consent without its run; immutable);
+`run.start` activity records of pipeline runs carry it too. `GET /runs/:id`
+returns it with the flag on as `costConsent: { status, upperBoundUsd,
+taskBudgetUsd, consentedAt } | null`; null = no recorded consent.
+
+The worker checks before any step (`costConsentRefusal`): a run approved with
+a `verified` limit ends FAILED when the cap flag is off, the tenant has gained
+a provider risk since, or a claimed handoff of the run (`handoff_ledger`) goes
+to an address the limit does not cover: `CUSTOM`, or `OLLAMA` / `LMSTUDIO` on a
+public host. `run.error` then starts with `cost-limit-not-enforced:`, so
+clients can show their own text. The same check (`assertCostLimitEnforced`,
+409 `cost-limit-not-enforced`, with the flag on) stands before anything is
+written in `/runs/:id/resume`, `/retry` (no attempt is used), `/continue` (with
+the target, before the claim: the handoff stays open for another one) and a
+step rerun, which bypasses the worker. The approval of a handoff checks before
+the claim, but after the decision is stored: it answers 200 with
+`claimFailed: true`, the run stays stopped and the handoff stays open. Consent
+to an unverified or missing limit promises nothing and is not checked. The
+providers are read anew for every agent loop (each step, manager and worker),
+and the check follows that read: a provider added during a job is refused at
+the next loop, and a loop already working keeps the ones it was checked with.
+
+A run approved for a digest stores the approved ceiling as its own budget, so
+raising or removing the digest's ceiling later does not move it.
+
+Starts without a person at the screen (webhook, schedule, marketplace) are not
+asked and store no consent; their budgets are the limits. A job from Telegram
+uses the start of the plan card and has no way to show a quote: with the flag
+on it is refused (`cost-consent-required`) and nothing starts.
+`/cost-quote` is rate limited (60 per minute, each route). The advisory
+per-run estimate beside the bound stays the existing `GET /:id/cost-estimate`.
 
 ## Client usage reports (MAL-01 c, `usage-report-router.ts`, `lib/usage-report-store.ts`)
 
@@ -446,8 +488,7 @@ budgets.
    unpriced/local turns breaks the settled-prefix check on resume; CASCADE and
    compare legs reuse turn-0 call ids in one step; RUN_LOOP_BUDGET counts only
    priced turns; image content would break the byte bound (text only today);
-   Gemini thinking tokens are outside `candidatesTokenCount`; Deepseek-reasoner
-   output may exceed max tokens (overrun halt).
+   Deepseek-reasoner output may exceed max tokens (overrun halt).
 7. **Bench** (`/bench`, operator-only) dials env-keyed overrides with no
    source: refused under the cap flag, unchanged with it off. It is not a
    call on behalf of a customer. The local CLI mode (`LLM_PROVIDER=local`,
@@ -468,3 +509,31 @@ budgets.
 
 A client session on the customer's own key can reserve one call before it sends
 it, so devices side by side cannot pass a budget together: `session-holds.md`.
+
+## Measured use beside the quotas (EK4-06, GET /api/v1/quotas)
+
+HOSTED_USAGE_METER=true on api and worker (default off: 404, nothing written). A
+report only: no limit, no admission, no bill. ADMIN and OWNER.
+
+- hosted_usage holds one number per tenant, measure and UTC day. No quota exists.
+  - CPU time of the dedicated worker process, shared evenly between the runs active
+    at that moment (Node cannot tell them apart). When the API process works on the
+    queue itself (SEPARATE_WORKER off, the default) it is not measured.
+  - Notifications handed to the push service, delivered or not, paired ones too.
+  - Once a day the size of the generated media in the database.
+- The answer covers this UTC month. CPU and notifications are sums, stored bytes
+  are the latest sample (storedOn). null with not-measured means no measurement,
+  never zero. A failed write is logged and never fails a run or a notification.
+- Routes hold what the spend store and the reports of the customer's own tools
+  know: settled holds of this month and open holds of any month at their worst
+  case. Reports stand under tenant-key, also for a member's key. Run costs from
+  before the spend store and paid tools are not in the routes. Subscription and
+  local calls are not listed. routes null: PROVIDER_SPEND_CAP is off, so spend
+  was not measured.
+- The monthly budgets of the tenant and of its companies are counted as the
+  enforcement counts them (run costs or holds, whichever is larger, with reports
+  and session holds). Project and agent budgets are not compared.
+  unreadableBudgets lists budgets under which every call is refused;
+  companiesNotCompared counts the companies beyond the first 100.
+- A call without a price turns within into within-lower-bound. valid false means
+  the measurement itself could not be read; nothing may be concluded from it.

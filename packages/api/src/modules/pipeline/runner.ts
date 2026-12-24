@@ -1,11 +1,12 @@
 import { currentSchedulePolicy, lockSchedule, recordFailurePause } from "./schedule-policy";
 import { admitToSession, holdScheduleOwner, joinSession, scheduleSession } from "./schedule-session";
 import { noteJobPlan, withJobPlan } from "../../lib/member-key-scope";
-import { closeLapsedAnchors, executionAnchorPrefix, nonExecutableRun, proposalPrefix } from "../run/anchor-run";
+import { closeLapsedAnchors, draftAnchorPrefix, executionAnchorPrefix, nonExecutableRun, proposalPrefix } from "../run/anchor-run";
 import { closeLapsedProposals } from "../run/proposal-end";
 import { DelayedError, type Job } from "bullmq";
 import type { Prisma } from "@prisma/client";
 import * as cron from "node-cron";
+import { measureRunCpu, startCpuMeter } from "../../lib/hosted-usage";
 import { prisma, tenantTx } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import { redis } from "../../lib/redis";
@@ -21,6 +22,9 @@ import {
 import { isWorkerEnabled, resolveRunWorkerConcurrency, resolveWorkerDrainTimeoutMs } from "../../lib/worker-config";
 import { executeStep, checkGovernance, planResume, type StepDef, type StepExecutionResult } from "./executor";
 import { pausedStepsCostSeed } from "./approval-resume";
+import { isOrderedReviewGateEnabled } from "./ordered-review";
+import { runReviewedGroup } from "./ordered-review-group";
+import { hasOrderedReview } from "./ordered-review-signer";
 import { pinMilestonePlan } from "./milestone-evidence";
 import { checkScopeLatchForPipeline, STOPPABLE, stopGateEnabled } from "../governance/scope-stop";
 import { netOfCounted, readRunCostSeed, startOfPassUsd } from "./step-cost";
@@ -35,6 +39,8 @@ import { waitingForMilestone } from "./milestone-park";
 import { PENDING_MAX_AGE_MS } from "../run/pending-sweeper";
 import { jobStaleAfterMs } from "../run/job-bucket-query";
 import { parseJobBudget } from "../run/job-budget";
+import { runCostConsentEnabled } from "../spend-cap/run-cost-quote";
+import { costConsentRefusal } from "../spend-cap/run-cost-consent";
 import { playbookRunGate } from "../templates/playbook";
 import { incrementMeter, checkQuota, claimQuota } from "../billing/metering";
 import { admitDigest, digestAdmission, type DigestAdmission, type DigestSkipReason } from "../digest/digest-limit";
@@ -191,7 +197,8 @@ function processRunTracked(policy?: ScheduledFailurePolicy) {
   return async (job: Job<RunJobData>, token?: string): Promise<void> => {
     try {
       // MAL-11: dispatch under team model policy only as the run's own owner.
-      await withRunOwnerActor(job.data.runId, job.data.tenantId, () => withJobPlan(() => processRun(job, token)));
+      await measureRunCpu(job.data.tenantId, () => // EK4-06: measurement only, HOSTED_USAGE_METER
+        withRunOwnerActor(job.data.runId, job.data.tenantId, () => withJobPlan(() => processRun(job, token))));
       if (policy && job.data.tenantId) {
         const tenantId = job.data.tenantId;
         // A terminal redelivery can repair a missed pause. Reconciliation
@@ -285,6 +292,23 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
       await publishRunEvent(runId, { type: "RUN_FAILED", error: `Playbook replay refused (${playbookRefusal}).`, costUsd: Number(run.costUsd ?? 0) });
     }
     logger.warn({ runId, reason: playbookRefusal }, "Pipeline runner: playbook replay refused");
+    return;
+  }
+
+  // MAL-02: a person approved a verified cost limit; if nothing enforces it any more, no step may spend under that approval.
+  const costRefusal = runCostConsentEnabled() ? await costConsentRefusal(tenantId, runId) : null;
+  if (costRefusal) {
+    const error = `${costRefusal}: The approved cost limit can no longer be guaranteed, so nothing more was spent. Start the run again to see the current limit.`;
+    const failed = await prisma.run.updateMany({
+      where: { id: runId, status: { in: ["PENDING", "RUNNING"] }, pipeline: { company: { tenantId } } },
+      data: { status: "FAILED", ...(run.state ? { state: "FAILED" as const } : {}), error, completedAt: new Date() },
+    });
+    if (failed.count) {
+      await prisma.activityLog.create({ data: { tenantId, actor: "system", action: "run.failed", resource: "run", resourceId: runId,
+        details: { reason: costRefusal } } });
+      await publishRunEvent(runId, { type: "RUN_FAILED", error, costUsd: Number(run.costUsd ?? 0) });
+    }
+    logger.warn({ runId, reason: costRefusal }, "Pipeline runner: approved cost limit not enforced, refused");
     return;
   }
 
@@ -542,6 +566,8 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
   const priorCompleted = await prisma.runStep.findMany({
     where: { runId, status: "COMPLETED", ...ownRunStep(tenantId) },
     select: { id: true, stepIndex: true, output: true, costUsd: true },
+    // The newest result of a step wins; an ordered review shows and signs the same one (ordered-review-content.ts).
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
   });
   const priorByIndex = new Map<number, { id: string; output: unknown; costUsd: number }>();
   for (const ps of priorCompleted) {
@@ -697,15 +723,16 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
       // which steps of the group are restored from the snapshot taken at this job's start (they ran nowhere in this job)
       const fromSnapshot = stepsAtOrder.map((_s, idx) => priorByIndex.has(globalStepIndex + idx));
       const budget = { spentUsd: totalCost, counted: seedCounted, activeSteps: fromSnapshot.filter((done) => !done).length };
-      const parallelResults = await Promise.allSettled(
-        stepsAtOrder.map((stepDef, idx) => {
-          const prior = priorByIndex.get(globalStepIndex + idx);
-          // Resume: a step already COMPLETED before the pause is restored, not re-run.
-          return prior
-            ? Promise.resolve(restoredResult(stepDef, prior))
-            : executeStep(runId, stepDef, globalStepIndex + idx, previousOutput, sharedMemory, { ...stepDelivery, budget });
-        }),
-      );
+      const start = (stepDef: StepDef, idx: number, memory = sharedMemory) => {
+        const prior = priorByIndex.get(globalStepIndex + idx);
+        // Resume: a step already COMPLETED before the pause is restored, not re-run.
+        return prior
+          ? Promise.resolve(restoredResult(stepDef, prior))
+          : executeStep(runId, stepDef, globalStepIndex + idx, previousOutput, memory, { ...stepDelivery, budget });
+      };
+      const parallelResults = isOrderedReviewGateEnabled() && stepsAtOrder.some(hasOrderedReview)
+        ? await runReviewedGroup(stepsAtOrder, start, new Map(sharedMemory))
+        : await Promise.allSettled(stepsAtOrder.map((stepDef, idx) => start(stepDef, idx)));
 
       globalStepIndex += stepsAtOrder.length;
 
@@ -1065,6 +1092,7 @@ export function initPipelineRunner(policy?: ScheduledFailurePolicy): void {
  * drain timed out. Returns the shutdown function for callers/tests.
  */
 export function runStandaloneWorker(afterDrain?: () => Promise<void>, policy?: ScheduledFailurePolicy): () => Promise<void> {
+  startCpuMeter(); // EK4-06: this process does nothing but runs
   createWorker<RunJobData>("pipeline-runs", processRunTracked(policy), {
     concurrency: resolveRunWorkerConcurrency(),
   });
@@ -1480,12 +1508,13 @@ export async function processScheduledTick(
   // Two ordered queries so the reason is deterministic: WAITING_APPROVAL first
   // (approval-parked run is the operator-actionable cause), then PENDING/RUNNING.
   const findWaiting = () => prisma.run.findFirst({
-    where: { pipelineId: pipeline.id, tenantId: pipeline.company.tenantId, status: "WAITING_APPROVAL" },
+    // A plan or spec being read on the phone (KOD-07) starts nothing, so it holds nothing back either.
+    where: { pipelineId: pipeline.id, tenantId: pipeline.company.tenantId, status: "WAITING_APPROVAL", NOT: { id: { startsWith: draftAnchorPrefix } } },
     select: { id: true },
   });
   let waitingRun = await findWaiting();
   // An anchor of a phone question is no run of the user: past its deadline it holds nothing.
-  if (waitingRun?.id.startsWith(executionAnchorPrefix)) {
+  if (waitingRun && waitingRun.id.startsWith(executionAnchorPrefix)) {
     const { tenantId } = pipeline.company;
     await runWithTenant(tenantId, () => tenantTx(tx => closeLapsedAnchors(tx, { tenantId, pipelineId: pipeline.id })));
     waitingRun = await findWaiting();
@@ -1587,7 +1616,8 @@ export async function processScheduledTick(
     if (!current || current.schedulePolicy?.revision !== pipeline.schedulePolicy?.revision) return null;
     // Another slot may have admitted a run while this tick waited for the lock.
     const overlap = await tx.run.findFirst({
-      where: { pipelineId, tenantId: scope.tenantId, OR: [{ status: "WAITING_APPROVAL" }, liveRunFreshness(Date.now())] },
+      where: { pipelineId, tenantId: scope.tenantId, OR: [{ status: "WAITING_APPROVAL" }, liveRunFreshness(Date.now())],
+        NOT: { id: { startsWith: draftAnchorPrefix } } },
       select: { id: true },
     });
     if (overlap || await waitingForMilestone(tx, scope.tenantId, pipelineId) || (underPolicy && await reconcileSchedule(tx, scope, policy))) return null;

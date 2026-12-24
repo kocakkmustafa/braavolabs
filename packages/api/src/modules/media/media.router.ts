@@ -21,7 +21,10 @@ import { Router } from "express";
 import { z } from "zod";
 import { authMiddleware } from "../../middleware/auth";
 import { AppError } from "../../middleware/error";
+import { refuseStoppedWork } from "../governance/stopped-work";
+import { isDeniedBeforeSend } from "../../lib/egress-rules";
 import { prisma } from "../../lib/db";
+import { assertSeat } from "../team-seats/gate";
 import { logger } from "../../lib/logger";
 import { encryptForTenant, decryptForTenant } from "../../lib/encryption";
 import { IMAGE_PRICES, TTS_PRICES, PRICING_CAPTURED_AT, estimateImage, estimateTts, type TtsProvider } from "../../lib/mediaPricing";
@@ -178,6 +181,7 @@ mediaRouter.post("/preview", async (req, res, next) => {
 // EK1-06: model access only for a verified calling installation (caller-identity.md).
 mediaRouter.post("/generate", requireVerifiedCaller(mediaGenerateOperation), async (req, res, next) => {
   try {
+    await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS): this asks a model
     if ((req.body as { kind?: unknown } | null | undefined)?.kind === "video") {
       throw new AppError(400, VIDEO_NOT_AVAILABLE_MESSAGE);
     }
@@ -203,6 +207,7 @@ mediaRouter.post("/generate", requireVerifiedCaller(mediaGenerateOperation), asy
     await requireMediaAccess(req, {
       provider: mediaProvider, model: effectiveModel, voice: body.kind === "tts" ? body.voice : undefined,
     }, body.kind === "image" ? body.prompt : body.text);
+    await refuseStoppedWork({ tenantId: req.auth!.tenantId });
 
     if (body.kind === "image") {
       const model = body.model;
@@ -225,7 +230,8 @@ mediaRouter.post("/generate", requireVerifiedCaller(mediaGenerateOperation), asy
           provider: mediaProvider,
           model,
           paramsJson,
-          estimatedCostUsd: estimate.usd,
+          // Refused by the egress rules before it was sent: it cost nothing.
+          estimatedCostUsd: isDeniedBeforeSend(err) ? 0 : estimate.usd,
           status: "FAILED",
         });
         logger.warn({ tenantId: req.auth!.tenantId, kind: "image", provider: mediaProvider, generationId }, "media generation failed");
@@ -275,7 +281,8 @@ mediaRouter.post("/generate", requireVerifiedCaller(mediaGenerateOperation), asy
         provider: mediaProvider,
         model,
         paramsJson,
-        estimatedCostUsd: estimate.usd,
+        // Refused by the egress rules before it was sent: it cost nothing.
+        estimatedCostUsd: isDeniedBeforeSend(err) ? 0 : estimate.usd,
         status: "FAILED",
       });
       logger.warn({ tenantId: req.auth!.tenantId, kind: "tts", provider: mediaProvider, generationId }, "media generation failed");

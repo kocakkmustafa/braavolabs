@@ -1,0 +1,244 @@
+/**
+ * An outreach sequence from the enrollment to the mail: real Postgres, the real queue and worker on Redis. Only the mail
+ * provider is a fake, nothing leaves. Runs as the schema owner and as aicos_app. Rules: modules/outreach/sequences.md.
+ */
+import { randomUUID } from "node:crypto";
+import type { PrismaClient } from "@prisma/client";
+import type { Router } from "express";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { acquireRealQueueLock, bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant } from "./db-harness";
+
+bindEnvToTestDb();
+const REDIS = process.env.TEST_REDIS_URL;
+if (REDIS) process.env.REDIS_URL = REDIS;
+process.env.API_PUBLIC_URL = "https://api.example.test";
+const sendEmail = vi.hoisted(() => vi.fn());
+vi.mock("../../integrations/email", () => ({ sendEmail }));
+vi.mock("../../services/push", () => ({ notifyTenantUsers: vi.fn(async () => undefined) }));
+
+const mail = (order: number, template: string) => ({ order, channel: "EMAIL", template, delayHours: 0, subject: "Hello" });
+
+describe.skipIf(!hasTestDb || !REDIS)("outreach sequence from enrollment to mail", () => {
+  let db: PrismaClient;
+  let unlock: () => Promise<void>;
+  let runWithTenant: typeof import("../../lib/tenant-context").runWithTenant;
+  let runner: typeof import("../../modules/outreach/sequence-runner");
+  let router: Router;
+  let executeTool: typeof import("../../modules/agent/tool-executor").executeTool;
+  const tenants: string[] = [];
+  const enrollments: string[] = [];
+
+  beforeAll(async () => {
+    unlock = await acquireRealQueueLock(REDIS!);
+    db = makeClient();
+    ({ runWithTenant } = await import("../../lib/tenant-context"));
+    runner = await import("../../modules/outreach/sequence-runner");
+    router = (await import("../../modules/outreach/router")).outreachRouter;
+    ({ executeTool } = await import("../../modules/agent/tool-executor"));
+    runner.initOutreachWorker();
+  }, 300_000);
+  afterAll(async () => {
+    const { closeWorkers } = await import("../../lib/queue");
+    await closeWorkers();
+    for (const job of await runner.outreachQueue.getJobs()) {
+      if (job && enrollments.includes(job.data.enrollmentId)) await job.remove();
+    }
+    await runner.outreachQueue.close();
+    await dropTenants(db, tenants);
+    await db.$disconnect();
+    await unlock();
+  }, 60_000);
+  beforeEach(() => {
+    for (const name of ["OUTREACH_SEQUENCES_ENABLED", "OUTBOUND_EMAIL_ENABLED", "EXACT_ACTION_APPROVAL", "GOVERNANCE_SCOPE_STOP"]) vi.stubEnv(name, "true");
+    vi.stubEnv("OUTBOUND_LEGAL_SENDER_ADDRESS", "Synthetic address");
+    vi.stubEnv("OUTBOUND_LEGAL_UNSUBSCRIBE_TEXT", "Stop: {url}");
+    sendEmail.mockReset().mockResolvedValue({ messageId: "synthetic-1" });
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  async function setup(steps: object[] = [mail(0, "One {{contactName}}")]) {
+    const seed = await seedTenant(db, "sequence");
+    const { tenantId, companyId } = seed;
+    tenants.push(tenantId);
+    const userId = randomUUID();
+    await db.user.create({ data: { id: userId, tenantId, role: "ADMIN", email: `${userId}@example.invalid` } });
+    await db.companyMember.create({ data: { tenantId, companyId, userId, role: "OWNER" } });
+    const contact = await db.contact.create({ data: { companyId, name: "Lead", email: `Lead-${userId}@example.invalid` } });
+    const newSequence = () => db.outreachSequence.create({ data: { companyId, name: "s", channel: "EMAIL", steps: steps as never } });
+    const sequence = await newSequence();
+    const post = async (path: string, id: string, body: object = {}) => {
+      const layer = (router as Router & { stack: any[] }).stack.find((l) => l.route?.path === path && l.route.methods.post);
+      let answer: any;
+      let error: any;
+      const res = { status: () => res, json: (value: unknown) => { answer = value; } };
+      await runWithTenant(tenantId, () =>
+        layer.route.stack.at(-1).handle({ params: { id }, body, auth: { tenantId, userId } }, res, (e: unknown) => { error = e; }));
+      if (answer?.id) enrollments.push(answer.id);
+      return { answer, error };
+    };
+    const enroll = (sequenceId = sequence.id, contactId = contact.id) =>
+      post("/sequences/:id/enroll", sequenceId, { contactId, consentBasis: "asked for news at the fair" });
+    const row = (id: string) => db.outreachEnrollment.findUniqueOrThrow({ where: { id } });
+    const logs = (action: string) => db.activityLog.findMany({ where: { tenantId, action } });
+    return { ...seed, userId, contact, sequence, newSequence, post, enroll, row, logs };
+  }
+  const ends = (t: Awaited<ReturnType<typeof setup>>, id: string, status: string) =>
+    vi.waitFor(async () => expect((await t.row(id)).status).toBe(status), { timeout: 15_000, interval: 50 });
+  const waiting = async (id: string) => (await runner.outreachQueue.getDelayed()).filter((j) => j.data.enrollmentId === id);
+
+  it("a person enrolls: every step is mailed once, in order, and the enrollment ends", async () => {
+    const t = await setup([mail(1, "Two"), mail(0, "One {{contactName}}")]);
+    const { answer, error } = await t.enroll();
+    expect(error).toBeUndefined();
+    await ends(t, answer.id, "COMPLETED");
+    expect(sendEmail.mock.calls.map(([m]) => [m.to, m.body.split("<hr>")[0]])).toEqual([[t.contact.email, "One Lead"], [t.contact.email, "Two"]]);
+    expect(await t.logs("outreach.enroll")).toMatchObject([{ actor: t.userId, resourceId: answer.id, details: { consentBasis: "asked for news at the fair" } }]);
+    expect(await t.logs("outreach.email_sent")).toHaveLength(2);
+    const meter = await db.usageMeter.findFirstOrThrow({ where: { tenantId: t.tenantId, metric: "emails_sent_today" } });
+    expect(Number(meter.value)).toBe(2);
+    // the same contact again
+    expect((await t.enroll()).error).toMatchObject({ statusCode: 409, code: "ALREADY_ENROLLED" });
+  }, 60_000);
+
+  it("the same step in two hands at once is mailed once", async () => {
+    const t = await setup();
+    const row = await db.outreachEnrollment.create({ data: { sequenceId: t.sequence.id, contactId: t.contact.id } });
+    await db.activityLog.create({ data: { tenantId: t.tenantId, actor: t.userId, action: runner.ENROLL_ACTION, resource: "outreach_enrollment", resourceId: row.id, details: { consentBasis: "asked", contactEmail: t.contact.email!.toLowerCase() } } });
+    const job = { data: { tenantId: t.tenantId, enrollmentId: row.id, step: 0 } } as never;
+    await Promise.allSettled([1, 2, 3].map(() => runWithTenant(t.tenantId, () => runner.processSequenceStep(job))));
+    expect(sendEmail).toHaveBeenCalledOnce();
+    expect((await t.row(row.id)).status).toBe("COMPLETED");
+  }, 60_000);
+
+  it("an enrollment without a consent record is never mailed", async () => {
+    const t = await setup();
+    const row = await db.outreachEnrollment.create({ data: { sequenceId: t.sequence.id, contactId: t.contact.id } });
+    await runner.scheduleStep({ tenantId: t.tenantId, enrollmentId: row.id, step: 0 }, 0);
+    enrollments.push(row.id);
+    await ends(t, row.id, "PAUSED");
+    expect(sendEmail).not.toHaveBeenCalled();
+  }, 60_000);
+
+  it("a job that names another workspace finds nothing", async () => {
+    const [t, other] = [await setup(), await setup()];
+    const row = await db.outreachEnrollment.create({ data: { sequenceId: t.sequence.id, contactId: t.contact.id } });
+    await runWithTenant(other.tenantId, () =>
+      runner.processSequenceStep({ data: { tenantId: other.tenantId, enrollmentId: row.id, step: 0 } } as never));
+    expect(await t.row(row.id)).toMatchObject({ status: "ACTIVE", currentStep: 0 });
+    expect((await other.enroll(t.sequence.id)).error).toMatchObject({ statusCode: 404 });
+    expect((await other.enroll(other.sequence.id, t.contact.id)).error).toMatchObject({ statusCode: 404 });
+    expect(sendEmail).not.toHaveBeenCalled();
+  }, 60_000);
+
+  it("the daily number is used up: nothing is sent, the step waits for the next day", async () => {
+    const t = await setup();
+    const now = new Date();
+    const periodStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+    await db.usageMeter.create({ data: { tenantId: t.tenantId, metric: "emails_sent_today", value: 100_000, periodStart, periodEnd: new Date(periodStart.getTime() + 86_400_000) } });
+    const { answer } = await t.enroll();
+    const [job] = await vi.waitFor(async () => { const jobs = await waiting(answer.id); expect(jobs).toHaveLength(1); return jobs; }, { timeout: 15_000 });
+    expect(job!.timestamp + job!.delay).toBeGreaterThan(periodStart.getTime() + 86_400_000);
+    expect(await t.row(answer.id)).toMatchObject({ status: "ACTIVE", currentStep: 0 });
+    expect(sendEmail).not.toHaveBeenCalled();
+  }, 60_000);
+
+  it("unsubscribed from one sequence: the other one stops too, and nobody enrolls the address again", async () => {
+    const t = await setup([{ ...mail(0, "Later"), delayHours: 1 }]);
+    const [first, second] = [(await t.enroll()).answer, (await t.enroll((await t.newSequence()).id)).answer];
+    expect((await t.post("/enrollments/:id/unsubscribe", first.id)).error).toBeUndefined();
+    expect((await t.row(second.id)).status).toBe("UNSUBSCRIBED");
+    // marking the reply afterwards does not take the opt-out back
+    expect((await t.post("/enrollments/:id/reply", first.id)).error).toBeUndefined();
+    expect(await t.row(first.id)).toMatchObject({ status: "UNSUBSCRIBED", repliedAt: expect.any(Date) });
+    expect(await t.logs("outreach.reply_received")).toHaveLength(1);
+    // an opt-out from before the route wrote the list: the runner still finds it
+    await db.emailSuppression.deleteMany({ where: { tenantId: t.tenantId } });
+    await db.outreachEnrollment.update({ where: { id: second.id }, data: { status: "ACTIVE" } });
+    await runWithTenant(t.tenantId, () =>
+      runner.processSequenceStep({ data: { tenantId: t.tenantId, enrollmentId: second.id, step: 0 } } as never));
+    expect((await t.row(second.id)).status).toBe("UNSUBSCRIBED");
+    expect((await t.enroll((await t.newSequence()).id)).error).toMatchObject({ statusCode: 409, code: "RECIPIENT_SUPPRESSED" });
+    expect(sendEmail).not.toHaveBeenCalled();
+  }, 60_000);
+
+  it("another address or name on the contact: not mailed there, and not under the new name", async () => {
+    const t = await setup([{ ...mail(0, "Hi {{contactName}}"), delayHours: 1 }]);
+    const step = (id: string) => runWithTenant(t.tenantId, () =>
+      runner.processSequenceStep({ data: { tenantId: t.tenantId, enrollmentId: id, step: 0 } } as never));
+    const [first, second] = [(await t.enroll()).answer, (await t.enroll((await t.newSequence()).id)).answer];
+    await db.contact.update({ where: { id: t.contact.id }, data: { name: "Visit evil.example" } });
+    await step(first.id);
+    expect(sendEmail.mock.calls.map(([m]) => m.body.split("<hr>")[0])).toEqual(["Hi Lead"]);
+    await db.contact.update({ where: { id: t.contact.id }, data: { email: "other@example.invalid" } });
+    await step(second.id);
+    expect((await t.row(second.id)).status).toBe("PAUSED");
+    expect(sendEmail).toHaveBeenCalledOnce();
+  }, 60_000);
+
+  it("a global Stop holds the step; after the release it goes out", async () => {
+    const t = await setup([{ ...mail(0, "Later"), delayHours: 1 }]);
+    const { answer } = await t.enroll();
+    const { engageScopeStop, releaseScopeStop } = await import("../../modules/governance/scope-stop");
+    const actor = { tenantId: t.tenantId, userId: t.userId };
+    const step = () => runWithTenant(t.tenantId, () =>
+      runner.processSequenceStep({ data: { tenantId: t.tenantId, enrollmentId: answer.id, step: 0 } } as never));
+    await runWithTenant(t.tenantId, () => engageScopeStop(actor as never, { kind: "tenant" }, null, "test"));
+    await step();
+    expect(sendEmail).not.toHaveBeenCalled();
+    expect(await t.row(answer.id)).toMatchObject({ status: "ACTIVE", currentStep: 0 });
+    await runWithTenant(t.tenantId, () => releaseScopeStop(actor as never, { kind: "tenant" }));
+    await step();
+    expect(sendEmail).toHaveBeenCalledOnce();
+  }, 60_000);
+
+  it.each([["the stored recipient", true], ["another recipient than the card says", false]])("an autonomous agent enrolls only after a person approved: %s", async (_name, right) => {
+    const t = await setup();
+    const runId = await seedRun(db, t, "RUNNING");
+    const startedAt = new Date();
+    const agent = await db.agent.create({ data: { companyId: t.companyId, name: "A", role: "sales", systemPrompt: "t", tools: ["email_send_sequence"] } });
+    const step = await db.runStep.create({ data: { runId, agentId: agent.id, status: "RUNNING", name: "Mail", stepIndex: 0, reasoning: "synthetic", startedAt } });
+    const context = {
+      tenantId: t.tenantId, companyId: t.companyId, runId, runStepId: step.id, claimMs: startedAt.getTime(),
+      autonomy: "AUTONOMOUS", sequential: true, allowedToolNames: ["email_send_sequence"],
+    };
+    const input = {
+      sequenceId: t.sequence.id, sequenceName: "s", contactId: t.contact.id, contactName: "Lead",
+      recipientEmail: right ? t.contact.email : "someone@example.invalid", consentBasis: "asked for news",
+    };
+    const call = (over: object = {}) => runWithTenant(t.tenantId, () => executeTool("email_send_sequence", input, { ...context, ...over } as never));
+
+    expect(await call()).toMatchObject({ status: "PENDING_APPROVAL" });
+    expect(await db.outreachEnrollment.count({ where: { sequenceId: t.sequence.id } })).toBe(0);
+    const approval = await db.approval.findFirstOrThrow({ where: { runId } });
+    // what the person sees: the true recipient and the mail, never some other draft of the company
+    await db.draft.create({ data: { companyId: t.companyId, type: "EMAIL", title: "Unrelated", content: { body: "Unrelated" }, channel: "email", status: "PENDING" } });
+    const { approvalRouter } = await import("../../modules/approval/router");
+    const list = (approvalRouter as Router & { stack: any[] }).stack.find((l) => l.route?.path === "/" && l.route.methods.get);
+    const seen = await new Promise<any[]>((resolve, reject) => {
+      const res = { json: resolve, set: () => res, setHeader: () => res, status: () => res };
+      void runWithTenant(t.tenantId, () =>
+        list.route.stack.at(-1).handle({ query: {}, params: {}, auth: { tenantId: t.tenantId, userId: t.userId } }, res, reject));
+    });
+    expect(seen).toHaveLength(1);
+    expect(seen[0].artifact ?? null).toEqual(right
+      ? { kind: "email", source: "action", title: `s → Lead <${t.contact.email}>`, body: "“asked for news”\n\n1 · +0 h · Hello\nOne Lead" }
+      : null);
+    await db.approval.update({ where: { id: approval.id }, data: { status: "APPROVED", decidedAt: new Date() } });
+    await db.run.update({ where: { id: runId }, data: { status: "RUNNING" } });
+
+    const done = await call({ replayApproved: true, replayApprovalId: approval.id });
+    if (!right) {
+      expect(done.status).toBe("FAILED");
+      expect(await db.outreachEnrollment.count({ where: { sequenceId: t.sequence.id } })).toBe(0);
+      return;
+    }
+    expect(done).toMatchObject({ status: "COMPLETED", output: { status: "ACTIVE" } });
+    const { id } = await db.outreachEnrollment.findFirstOrThrow({ where: { sequenceId: t.sequence.id } });
+    enrollments.push(id);
+    await ends(t, id, "COMPLETED");
+    expect(sendEmail).toHaveBeenCalledOnce();
+    expect(await t.logs("outreach.enroll")).toMatchObject([{ actor: "agent", details: { runId, consentBasis: "asked for news" } }]);
+    // the approval is spent
+    expect((await call({ replayApproved: true, replayApprovalId: approval.id })).status).toBe("FAILED");
+  }, 60_000);
+});

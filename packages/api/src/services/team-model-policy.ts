@@ -5,7 +5,7 @@ import { prisma } from "../lib/db";
 import { withRunRequester } from "../lib/member-key-scope";
 import { currentTenantId, runWithTenant } from "../lib/tenant-context";
 import type { AIClientConfig } from "./ai-client";
-import { assertReasoningEffortSupported, type ReasoningEffort } from "./reasoning-effort";
+import { assertReasoningEffortSupported, supportedReasoningEfforts, type ReasoningEffort } from "./reasoning-effort";
 
 const levels = ["low", "medium", "high"] as const;
 const id = z.string().min(1).refine(value => value === value.trim());
@@ -38,6 +38,29 @@ function readRules(): z.infer<typeof policies> | undefined {
   catch { throw new TeamModelDenied(); }
 }
 
+/**
+ * What the policy lets this company choose, for a setter or a picker (MAL-08). undefined = the tenant has no policy.
+ * Fail closed like the dispatch: an unreadable policy, or an opted-in tenant without exactly one rule for the company,
+ * allows nothing. Never a permission to dispatch: that is still teamDispatch, per attempt.
+ */
+export function teamModelBounds(tenantId: string, companyId: string):
+  { allows: (config: AIClientConfig) => boolean; maxEffort?: ReasoningEffort } | undefined {
+  let rules: ReturnType<typeof readRules>;
+  try { rules = readRules(); } catch { return { allows: () => false }; }
+  if (!rules || !rules.some(rule => rule.tenantId === tenantId)) return undefined;
+  const matches = rules.filter(rule => rule.tenantId === tenantId && rule.companyId === companyId);
+  if (matches.length !== 1) return { allows: () => false };
+  const [rule] = matches;
+  // Under a ceiling the dispatch always sends a level, also when none is set: a model without it would be refused there.
+  return { allows: config => ruleAllows(rule, config) && (!rule.maxEffort || supportedReasoningEfforts(config).includes(rule.maxEffort)),
+    maxEffort: rule.maxEffort };
+}
+
+/** An arbitrary proxy cannot attest the identity of a catalog model. */
+function ruleAllows(rule: z.infer<typeof policies>[number], config: AIClientConfig): boolean {
+  return !config.baseUrl?.trim() && rule.allowed.some(m => m.provider === config.provider && m.model === config.model);
+}
+
 export function teamDispatch(tenant?: string, team?: Team, chainTenant?: string) {
   const rules = readRules();
   if (!rules) return;
@@ -54,10 +77,7 @@ export function teamDispatch(tenant?: string, team?: Team, chainTenant?: string)
   const [rule] = matches;
 
   return async (config: AIClientConfig, requested?: ReasoningEffort) => {
-    // An arbitrary proxy cannot attest the identity of a catalog model.
-    if (config.baseUrl?.trim() || !rule.allowed.some(m => m.provider === config.provider && m.model === config.model)) {
-      throw new TeamModelDenied();
-    }
+    if (!ruleAllows(rule, config)) throw new TeamModelDenied();
     const ceiling = rule.maxEffort;
     const effort = ceiling && (requested === undefined || levels.indexOf(requested) > levels.indexOf(ceiling))
       ? ceiling : requested;

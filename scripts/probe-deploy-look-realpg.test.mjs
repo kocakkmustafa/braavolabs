@@ -266,7 +266,10 @@ const NOT_A_SWITCH = {
   TELEGRAM_BOT_ID: "used only with TELEGRAM_CHANNEL", TELEGRAM_BOT_USERNAME: "the public name of the bot, used only with TELEGRAM_CHANNEL", TELEGRAM_WEBHOOK_SECRET: "used only with TELEGRAM_CHANNEL",
   SLACK_CLIENT_ID: "used only with SLACK_CUSTOMER_OAUTH", SLACK_CLIENT_SECRET: "used only with SLACK_CUSTOMER_OAUTH", SLACK_SIGNING_SECRET: "used only with SLACK_CUSTOMER_OAUTH",
   SLACK_APP_ID: "used only with SLACK_CUSTOMER_OAUTH", SLACK_INSTALL_KEY: "used only with SLACK_CUSTOMER_OAUTH",
+  TEAM_SEAT_MONTHLY_USD: "a price that is only shown, used only with TEAM_SEATS", TEAM_SINGLE_SEAT_SINCE: "a date, used only with TEAM_SEATS",
+  TEAM_SEATS_REVIEW_TENANTS: "workspace ids, used only with TEAM_SEATS",
   HEALTH_PROBE_KEY: "a key of a read-only health answer",
+  EMAIL_PROVIDER: "a name; empty keeps the mail service of today", EMAIL_API_KEY: "a key, used only with another EMAIL_PROVIDER",
   BACKUP_OFFSITE_TEST_ALARM: "sends one test alarm of the off-site copier; changes nothing in the product",
   RUN_WORKER_DRAIN_TIMEOUT_MS: "a number, only read by the separate worker",
   OTEL_WORKER_SERVICE_NAME: "a name in the traces, only read by the separate worker",
@@ -274,7 +277,7 @@ const NOT_A_SWITCH = {
   SKILL_REGISTRY_ROTATION: "a public, signed statement; empty until the registry key is changed",
 };
 /** In the list although the default is not false or 0: only empty is off there. The value is the default in compose. */
-const EMPTY_ONLY = { MARKETPLACE_ADMIN_EMAILS: "", GOAL_REVIEW_DIR: "/dev/null" };
+const EMPTY_ONLY = { MARKETPLACE_ADMIN_EMAILS: "", GOAL_REVIEW_DIR: "/dev/null", MILESTONE_EVIDENCE_DIR: "/dev/null" };
 const NAMES_LIST = [...REMOTE.matchAll(/^names="(?:\$names )?([A-Z0-9_ ]+)"$/gm)].flatMap((m) => m[1].split(" "));
 /** Every name a compose file takes from the .env file, with its default (undefined: none). $${X} belongs to a shell in a container. */
 const passed = (compose) => [...compose.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n").matchAll(/(?<!\$)\$(?:\{([A-Z0-9_]+)(?::?-([^{}$]*)|:?\?)?|([A-Z][A-Z0-9_]*))/g)].map((m) => ({ name: m[1] ?? m[3], off: m[2] }));
@@ -532,7 +535,7 @@ test("switches: 0 is stop where the API or the deploy script refuses it, empty a
   const step = okVersion();
   const env = readFileSync(join(fx, "env"), "utf8");
   const strict = REMOTE.match(/^no_zero="([A-Z0-9_ ]+)"$/m)[1].split(" ");
-  assert.ok(strict.length >= 9, "the exact list is compared with the API and the deploy script in the text test above");
+  assert.ok(strict.length >= 10, "the exact list is compared with the API and the deploy script in the text test above");
   for (const n of strict) for (const line of [`${n}=0`, `${n}="0"`]) {
     writeFileSync(join(fx, "env"), `${env}${line}\n`);
     expectLook(log("switches"), { step }, line);
@@ -542,15 +545,15 @@ test("switches: 0 is stop where the API or the deploy script refuses it, empty a
   expectLook(log(), { step }, "empty and false");
 });
 
-test("switches: a filled list of administrators or a set folder of goal reviews is stop, empty is go-on", T, () => {
+test("switches: a filled list of administrators or a set folder of goal reviews or stage evidence is stop, empty is go-on", T, () => {
   const step = okVersion();
   const env = readFileSync(join(fx, "env"), "utf8");
   for (const line of ["MARKETPLACE_ADMIN_EMAILS=leak@example.test", 'MARKETPLACE_ADMIN_EMAILS="a@example.test, b@example.test"', "MARKETPLACE_ADMIN_EMAILS=false", "MARKETPLACE_ADMIN_EMAILS=0",
-    "GOAL_REVIEW_DIR=/srv/reviews", "GOAL_REVIEW_DIR=false"]) {
+    "GOAL_REVIEW_DIR=/srv/reviews", "GOAL_REVIEW_DIR=false", "MILESTONE_EVIDENCE_DIR=/srv/stages", "MILESTONE_EVIDENCE_DIR=0"]) {
     writeFileSync(join(fx, "env"), `${env}${line}\n`);
     expectLook(log("switches"), { step }, line);
   }
-  writeFileSync(join(fx, "env"), `${env}MARKETPLACE_ADMIN_EMAILS=\nMARKETPLACE_ADMIN_EMAILS=""\nGOAL_REVIEW_DIR=\n`);
+  writeFileSync(join(fx, "env"), `${env}MARKETPLACE_ADMIN_EMAILS=\nMARKETPLACE_ADMIN_EMAILS=""\nGOAL_REVIEW_DIR=\nMILESTONE_EVIDENCE_DIR=\n`);
   writeFileSync(join(fx, "aicos-api"), box("MARKETPLACE_ADMIN_EMAILS="));
   expectLook(log(), { step }, "empty");
   writeFileSync(join(fx, "aicos-api"), box("MARKETPLACE_ADMIN_EMAILS=leak@example.test"));

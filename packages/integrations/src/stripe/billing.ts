@@ -6,7 +6,7 @@
  */
 
 import Stripe from "stripe";
-import { checkSdkEgress } from "../lib/egress";
+import { checkSdkEgress, isStripeEgressRefusal } from "../lib/egress";
 
 export interface StripeConfig {
   secretKey: string;
@@ -67,7 +67,9 @@ export async function getCustomer(
     const customer = await stripe.customers.retrieve(customerId);
     if (customer.deleted) return null;
     return customer as Stripe.Customer;
-  } catch {
+  } catch (err) {
+    // Never asked, so "not found" would be a false answer.
+    if (isStripeEgressRefusal(err)) throw err;
     return null;
   }
 }
@@ -99,9 +101,48 @@ export async function getSubscription(
   const stripe = getStripe(config);
   try {
     return await stripe.subscriptions.retrieve(subscriptionId);
-  } catch {
+  } catch (err) {
+    if (isStripeEgressRefusal(err)) throw err;
     return null;
   }
+}
+
+export interface InvoiceChange {
+  /** "subscription_update" = a change in the middle of a period: other seats, another plan or another period. */
+  reason: string | null;
+  subscriptionId: string | null;
+  /** periodEnd: end of the time this line pays for, in seconds; null when Stripe does not say. */
+  lines: { priceId: string | null; quantity: number | null; amount: number; proration: boolean; periodEnd: number | null }[];
+}
+
+/** Why Stripe wrote this invoice, with all of its lines. Throws when unreadable. */
+export async function getInvoiceChange(config: StripeConfig, invoiceId: string): Promise<InvoiceChange> {
+  const { invoices } = getStripe(config);
+  const { billing_reason: reason, subscription } = await invoices.retrieve(invoiceId);
+  const lines: InvoiceChange["lines"] = [];
+  for await (const l of invoices.listLineItems(invoiceId, { limit: 100 })) {
+    lines.push({ priceId: l.price?.id ?? null, quantity: l.quantity, amount: l.amount, proration: l.proration, periodEnd: l.period?.end ?? null });
+  }
+  return { reason, subscriptionId: typeof subscription === "string" ? subscription : subscription?.id ?? null, lines };
+}
+
+/**
+ * Set how many seats a Team subscription item has. The difference for the running period is prorated by Stripe's own
+ * default; the caller has shown the new number to the person who pays. The signed webhook reports the result.
+ */
+export async function updateSubscriptionSeats(
+  config: StripeConfig,
+  subscriptionId: string,
+  itemId: string,
+  quantity: number,
+  more: boolean,
+): Promise<void> {
+  if (!Number.isSafeInteger(quantity) || quantity < 1) throw new Error("Invalid seat quantity");
+  await getStripe(config).subscriptions.update(subscriptionId, {
+    items: [{ id: itemId, quantity }],
+    // More seats are invoiced now and count only once that invoice is paid; fewer are credited on the next one.
+    ...(more ? { proration_behavior: "always_invoice", payment_behavior: "pending_if_incomplete" } : {}),
+  });
 }
 
 export async function cancelSubscription(

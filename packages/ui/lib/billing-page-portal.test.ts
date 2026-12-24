@@ -16,7 +16,7 @@ function compile(relative: string, requireLocal: (n: string) => any, globals: an
   return module.exports;
 }
 
-function billingHarness(portal: () => Promise<any>) {
+function billingHarness(portal: () => Promise<any>, subscription: () => Promise<any> = () => Promise.resolve({ stripeCustomerId: "cus_synthetic" })) {
   const h: any = { calls: [], hrefs: [], tree: null };
   const state: any[] = []; let index = 0; const refs: any[] = []; const effects: any[] = []; const queued: any[] = [];
   const hooks = {
@@ -24,7 +24,7 @@ function billingHarness(portal: () => Promise<any>) {
     useRef(initial: any) { const i = index++; return (refs[i] ??= { current: initial }); },
     useEffect(fn: any, deps: any[]) { const i = index++; const prev = effects[i]; if (!prev || prev.deps?.length !== deps?.length || deps.some((d: any, k: number) => !Object.is(d, prev.deps[k]))) { effects[i] = { deps }; queued.push(fn); } },
   };
-  const api = new Proxy({}, { get: (_, key) => (...args: any[]) => { h.calls.push([String(key), ...args]); return key === "billingPortal" ? portal() : Promise.resolve(key === "billingSubscription" ? { stripeCustomerId: "cus_synthetic" } : {}); } });
+  const api = new Proxy({}, { get: (_, key) => (...args: any[]) => { h.calls.push([String(key), ...args]); return key === "billingPortal" ? portal() : key === "billingSubscription" ? subscription() : Promise.resolve({}); } });
   const element = (type: any, props: any, key?: any) => ({ type, props: props ?? {}, key });
   const requireLocal = (name: string): any => {
     if (name === "react") return hooks;
@@ -37,7 +37,8 @@ function billingHarness(portal: () => Promise<any>) {
     if (name.endsWith("/useAuthGuard")) return { useAuthGuard: () => ({ token: "synthetic", hydrated: true }) };
     if (name.endsWith("/AppSubscribeBox")) return { default: () => null, appSubscribeCopy: () => ({}) };
     if (name.endsWith("/PlanSummaryCard")) return { default: () => null };
-    if (name.endsWith("/subscription-line")) return { subscriptionLine: () => null, subscriptionLineText: () => "", guardPlanView: (v: any) => v, planUnavailable: () => false };
+    if (name.endsWith("/subscription-line")) return { subscriptionLine: () => null, subscriptionLineText: () => "", guardPlanView: (v: any) => v, planUnavailable: () => false, stripeBlocked: (e: any) => e?.code === "STRIPE_EGRESS_DENIED" };
+    if (name.endsWith("/TeamSeatsPanel")) return { default: () => null };
     if (name.endsWith("/plan-gate")) return { showAppSubscribeBox: () => false, planLabelView: () => ({ kind: "none" }) };
     if (name === "@ai-company-os/core") return { PLAN_LIMITS: { MANUAL_REVIEW: { maxRunsPerMonth: 1, maxCompanies: 1, channels: [], maxConnectedAutomations: 0 } }, PLAN_PRICING: {}, normalizePlanForEntitlement: () => "MANUAL_REVIEW" };
     throw new Error(`Unexpected Billing import: ${name}`);
@@ -69,6 +70,15 @@ it.each([[{}], [{ url: "" }], [undefined], [{ url: "undefined" }], [{ url: "/set
     expect(h.hrefs).toEqual([]);
     expect(h.text()).toContain("app.billing.portalUnavailable");
   });
+it("ONY-09 billing: says that the server's outbound rules blocked Stripe, and only then", async () => {
+  const refused = billingHarness(() => Promise.resolve({}), () => Promise.reject(Object.assign(new Error("x"), { status: 503, code: "STRIPE_EGRESS_DENIED" })));
+  await refused.mount();
+  expect(refused.text()).toContain("app.billing.stripeBlocked");
+  for (const read of [() => Promise.reject(new Error("offline")), () => Promise.resolve({ subscription: null })]) {
+    const other = billingHarness(() => Promise.resolve({}), read); await other.mount();
+    expect(other.text()).not.toContain("app.billing.stripeBlocked");
+  }
+});
 it("BRA-326 billing: a valid https address navigates exactly once", async () => {
   const h = billingHarness(() => Promise.resolve({ url: PORTAL_OK })); await h.mount();
   await h.portalButton().props.onClick(); h.render();

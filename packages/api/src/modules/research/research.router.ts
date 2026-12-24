@@ -19,6 +19,7 @@ import { z } from "zod";
 import { authMiddleware } from "../../middleware/auth";
 import { rateLimit } from "../../middleware/rateLimit";
 import { prisma } from "../../lib/db";
+import { assertSeat } from "../team-seats/gate";
 import { AppError } from "../../middleware/error";
 import { isSpendBlocked, SPEND_BLOCKED_PREFIX } from "../spend-cap/spend-stop";
 import { startCompare, startResearch } from "./research.service";
@@ -28,6 +29,7 @@ import { listCompareSelectionOptions } from "../../services/compare-options";
 import { bindConversation, closeConversation, conversationUsageEnabled, openConversation, readConversationUsage } from "./conversation-usage";
 
 import { withTeamActor } from "../../services/team-model-policy";
+import { askOptionsOfCompany, assertAskAllowed, modelAuthorityEnabled } from "../company/model-authority";
 
 export const researchRouter = Router();
 researchRouter.use(authMiddleware);
@@ -54,11 +56,13 @@ const startSchema = z.object({
 
 researchRouter.post("/", startLimiter, async (req, res, next) => {
   try {
+    await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS): this asks a model
     const body = startSchema.parse(req.body);
     const company = await prisma.company.findFirst({
       where: { id: body.companyId, ...memberCompany(req.auth!) },
     });
     if (!company) throw new AppError(404, "Company not found");
+    await assertAskAllowed(req.auth!, body.companyId);
     const { sessionId } = await withTeamActor(req.auth!, body.companyId, () => startResearch({
       tenantId: req.auth!.tenantId,
       companyId: body.companyId,
@@ -117,12 +121,14 @@ researchRouter.get("/compare/options", async (req, res, next) => {
 
 researchRouter.post(["/compare", "/compare/selected"], compareLimiter, async (req, res, next) => {
   try {
+    await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS): this asks a model
     const body = compareSchema.parse(req.body);
     if (req.path === "/compare/selected" && body.selections === undefined) throw new AppError(400, "Explicit model selections required");
     const company = await prisma.company.findFirst({
       where: { id: body.companyId, ...memberCompany(req.auth!) },
     });
     if (!company) throw new AppError(404, "Company not found");
+    await assertAskAllowed(req.auth!, body.companyId);
     const { sessionId } = await withTeamActor(req.auth!, body.companyId, () => startCompare({
       tenantId: req.auth!.tenantId,
       companyId: body.companyId,
@@ -202,14 +208,17 @@ const cascadeError = (err: unknown) => {
 
 researchRouter.post("/cascade", cascadeLimiter, async (req, res, next) => {
   try {
+    await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS): this asks a model
     const body: z.infer<typeof cascadeSchema> & { conversationId?: string } =
       (conversationUsageEnabled() ? cascadeSchema.extend(conversationField) : cascadeSchema).parse(req.body);
+    await assertAskAllowed(req.auth!, body.companyId);
     const scope = await cascadeScope(req.auth!, body.companyId);
     const calls = await conversationCalls(req.auth!, body.conversationId);
     const result = await withTeamActor(req.auth!, body.companyId, () => runTenantCascade(req.auth!.tenantId, body.prompt, {
       confidenceThreshold: body.confidenceThreshold,
       secondOpinion: body.secondOpinion,
       budgetUsdCap: body.budgetUsdCap,
+      ...(body.companyId ? { companyId: body.companyId } : {}),
       ...calls,
       ...scope,
     }));
@@ -223,6 +232,12 @@ researchRouter.get("/cascade/options", async (req, res, next) => {
   try {
     const selections = await listCompareSelectionOptions(req.auth!.tenantId);
     res.set("Cache-Control", "private, no-store");
+    // MAL-08: asked for one company, every choice says whether that company may use it now. Older phones do not ask.
+    const companyId = modelAuthorityEnabled() && req.query.companyId !== undefined ? z.string().min(1).parse(req.query.companyId) : undefined;
+    if (companyId !== undefined) {
+      res.json({ selectionContract: "exact-single-v1", companyId, selections: await askOptionsOfCompany(req.auth!, companyId, selections) });
+      return;
+    }
     res.json({ selectionContract: "exact-single-v1", selections });
   } catch (err) { next(err); }
 });
@@ -238,14 +253,17 @@ const selectedCascadeSchema = cascadeSchema.extend({
 
 researchRouter.post("/cascade/selected", cascadeLimiter, async (req, res, next) => {
   try {
+    await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS): this asks a model
     const body: z.infer<typeof selectedCascadeSchema> & { conversationId?: string } =
       (conversationUsageEnabled() ? selectedCascadeSchema.extend(conversationField) : selectedCascadeSchema).parse(req.body);
+    await assertAskAllowed(req.auth!, body.companyId, body.selection.provider);
     const scope = await cascadeScope(req.auth!, body.companyId);
     const calls = await conversationCalls(req.auth!, body.conversationId);
     const result = await withTeamActor(req.auth!, body.companyId, () => runTenantSelectedCascade(req.auth!.tenantId, body.prompt, body.selection, {
       confidenceThreshold: body.confidenceThreshold,
       secondOpinion: body.secondOpinion,
       budgetUsdCap: body.budgetUsdCap,
+      ...(body.companyId ? { companyId: body.companyId } : {}),
       ...calls,
       ...scope,
     }));

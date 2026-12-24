@@ -118,7 +118,8 @@ describe("GET /ops/flags", () => {
     expect(res.statusCode).toBe(200);
     expect(res.headers["Cache-Control"]).toBe("no-store");
     expect(res.body.flags).toEqual(FLAGS.map((name) => ({ name, enabled: false })));
-    expect(Object.keys(res.body).sort()).toEqual(["flags", "generatedAt"]);
+    expect(Object.keys(res.body).sort()).toEqual(["accountMail", "flags", "generatedAt"]);
+    expect(res.body.accountMail).toMatchObject({ state: "none-yet", lastSentAt: null, lastFailedAt: null, lastReason: null });
   });
 
   it("reports a flag on only for the literal string \"true\"", () => {

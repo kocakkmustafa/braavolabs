@@ -9,7 +9,10 @@
  * A finished run gets no message (nobody would read it). Returns whether the caller must
  * enqueue (exactly once, after commit when inside a transaction).
  */
+import type { Prisma } from "@prisma/client";
 import { AppError } from "../../middleware/error";
+import { isOrderedReviewGateEnabled } from "../pipeline/ordered-review";
+import { resultForAgent } from "../run/steering";
 import { transitionRun, isJobStateDualWriteEnabled, currentJobState, type RunTransitionClient } from "../run/transition";
 import { assertTransitioned } from "../run/resume";
 import type { JobState } from "../run/job-state";
@@ -50,7 +53,8 @@ export async function resumeAfterEscapeDenied(
     select: { id: true },
   });
   if (!dup) {
-    await tx.steeringMessage.create({ data: { runId, kind: "INPUT", content, createdBy: userId } });
+    const aside = isOrderedReviewGateEnabled() ? await resultForAgent(client as Prisma.TransactionClient, tenantId, runId, approvalId) : {};
+    await tx.steeringMessage.create({ data: { runId, kind: "INPUT", content, createdBy: userId, ...aside } });
   }
   if (row.status !== "WAITING_APPROVAL") return unchanged;
 

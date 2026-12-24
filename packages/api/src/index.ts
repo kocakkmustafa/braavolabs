@@ -21,6 +21,7 @@ import { env } from "./config/env";
 import { createCorsOptions } from "./lib/cors";
 import { logger } from "./lib/logger";
 import { prisma } from "./lib/db";
+import { assertRlsSwitchesAgree } from "./lib/rls-switches";
 import { redis } from "./lib/redis";
 import { getReleaseInfo } from "./lib/release-info";
 import { errorHandler } from "./middleware/error";
@@ -28,6 +29,7 @@ import { securityHeaders } from "./middleware/security";
 import { requestId } from "./middleware/requestId";
 import { clientErrorMetrics } from "./middleware/clientErrorMetrics";
 import { companyRouter } from "./modules/company/router";
+import { deployHealthRouter } from "./modules/webhook/deploy-health-router"; // KOD-13
 import { pipelineRouter } from "./modules/pipeline/router";
 import { runRouter } from "./modules/run/router";
 import { executorRouter } from "./modules/run/executor.router";
@@ -54,6 +56,7 @@ import { automationImporterRouter } from "./modules/automation-importer/router";
 import { externalRouter } from "./modules/external/router";
 import { relayRouter } from "./modules/relay/router";
 import { sessionHoldRouter } from "./modules/spend-cap/session-hold-router"; // KOD-10
+import { quotaRouter } from "./modules/spend-cap/quota-router"; // EK4-06
 import { usageReportRouter } from "./modules/spend-cap/usage-report-router"; // MAL-01 b
 import { initExternalPoller, stopExternalPoller } from "./modules/external/poller";
 import { initHealthAlerts, stopHealthAlerts } from "./modules/external/health-alert";
@@ -75,6 +78,7 @@ import { benchCompareRouter } from "./modules/bench/bench-compare.router";
 import { opsRouter, serverFlagState } from "./modules/ops/router";
 import { accountClosureRouter } from "./modules/ops/account-closure.router";
 import { createReadLatencyMetrics } from "./middleware/readLatency";
+import { accountMailState } from "./integrations/account-mail";
 import { createHealthHandlers, markShuttingDown, isShuttingDown, readyDrainDelayMs } from "./lib/health";
 import { seedBenchSuites } from "./modules/bench/bench.service";
 import { userRouter } from "./modules/user/user.router";
@@ -85,6 +89,7 @@ import { starterRouter } from "./modules/starter/starter.router";
 import { integrationRouter } from "./modules/integration/router";
 import { settingsRouter } from "./modules/settings/router";
 import { memberProviderKeysRouter } from "./modules/settings/member-provider-keys-router";
+import { egressRulesRouter } from "./modules/settings/egress-rules-router";
 import { agentVersionRouter } from "./modules/agent/version-router";
 import { tenantRepoRouter } from "./modules/repo-allowlist/router";
 import { collaborationRouter } from "./modules/collaboration/router";
@@ -111,6 +116,7 @@ import "./modules/agent/registry";
 import { capturePairingHandle } from "./modules/device-pairing/handle";
 import { watchDecisionRouter } from "./modules/device-pairing/watch-router";
 import { pairedStopRouter } from "./modules/device-pairing/stop-router";
+import { artifactReviewMount } from "./modules/approval/artifact-review-mount";
 import { configurePairedApprovals } from "./modules/approval/paired-approval";
 import { configurePairedSender } from "./lib/paired-sender";
 import { bootstrapPairing } from "./lib/pairing-bootstrap";
@@ -251,10 +257,12 @@ app.use(express.json({ limit: "1mb" }));
 // down or the process is shutting down. Docker's healthcheck stays on /health.
 // Per-dependency detail and on/off flag state require x-health-probe-key.
 const { healthHandler, readyHandler } = createHealthHandlers({
-  checkDatabase: () => prisma.$queryRaw`SELECT 1`,
+  checkDatabase: async () => assertRlsSwitchesAgree(
+    await prisma.$queryRaw`SELECT current_setting('app.rls_fail_closed', true) AS "failClosed"`, env.RLS_BIND_SYSTEM_SCOPE),
   checkRedis: () => redis.ping(),
   flagState: () => serverFlagState(),
   release: () => getReleaseInfo(),
+  accountMail: accountMailState,
 });
 
 app.get("/health", healthHandler);
@@ -305,6 +313,7 @@ api.use("/ops/account-closures", accountClosureRouter);
 api.use("/ops", opsRouter);
 api.use("/users", userRouter);
 api.use("/devices", deviceRouter);
+api.use("/companies", deployHealthRouter); // KOD-13: /:id/deploy-health, /:id/repair-rounds
 api.use("/companies", companyRouter);
 api.use("/pipelines", pipelineRouter);
 api.use("/runs", runRouter);
@@ -326,6 +335,8 @@ api.use("/site-permissions/v1", sitePermissionRouter());
 api.use("/watch-decisions/v1", watchDecisionRouter());
 // BRA-408 AJS-08 b: signed phone Stop record (never stops the run itself). 404 while PAIRED_PHONE_STOP is off.
 api.use("/paired-stops/v1", pairedStopRouter());
+// BRA-434 KOD-07: a plan or spec from the CLI, read and signed on the phone. Starts nothing. 404 while ARTIFACT_REVIEW is off.
+api.use("/artifact-review/v1", artifactReviewMount());
 api.use("/approval-frames/v1", approvalFrameRouter()); // BIL-05: 404 unless APPROVAL_FRAMES (OFF)
 // BRA-532 (SOH-11): trusted document selection bridge, 404 while KNOWLEDGE_SELECTION is off.
 api.use("/memory", knowledgeSelectionHttpRouter());
@@ -363,6 +374,7 @@ api.use("/starters", starterRouter);
 api.use("/integrations", integrationRouter);
 api.use("/settings", settingsRouter);
 api.use("/member-provider-keys", memberProviderKeysRouter); // EKP-03, MEMBER_PROVIDER_KEYS (OFF)
+api.use("/egress-rules", egressRulesRouter); // ONY-09, EGRESS_RULES_APPROVAL (OFF)
 api.use("/agents", agentVersionRouter);
 api.use("/agents", agentBudgetRouter); // AJS-03 b: PATCH /agents/:id/budget
 api.use("/tenant-repos", tenantRepoRouter);
@@ -376,6 +388,7 @@ api.use("/external-connections", externalRouter);
 // operator commands down, tenant-scoped. See modules/relay/router.ts.
 api.use("/relay", relayRouter);
 api.use("/spend/session-holds", sessionHoldRouter); // KOD-10: 404 unless PROVIDER_SPEND_CAP=true; before "/spend"
+api.use("/quotas", quotaRouter); // EK4-06: report only, 404 unless HOSTED_USAGE_METER=true
 api.use("/spend", usageReportRouter); // MAL-01 b: client usage reports, 404 unless PROVIDER_SPEND_CAP=true
 
 app.use("/api/v1", api);

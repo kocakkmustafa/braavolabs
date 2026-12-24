@@ -35,8 +35,9 @@ vi.mock("../../../lib/encryption", () => ({ decrypt: (...a: unknown[]) => decryp
 const callTool = vi.fn();
 vi.mock("../../../lib/mcp", () => ({ callTool: (...a: unknown[]) => callTool(...a) }));
 vi.mock("../../../lib/logger", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
+const refresh = vi.fn(async (c: unknown) => c);
 vi.mock("../oauth-refresh", () => ({
-  ensureFreshCredentials: async (_t: string, _i: unknown, c: unknown) => c,
+  ensureFreshCredentials: (_t: string, _i: unknown, c: unknown) => refresh(c),
   OAuthRefreshError: class extends Error {},
 }));
 vi.mock("../../agent/tool-executor", () => ({ takeMcpDispatch: () => ({ tenantId: "t1", installationId: "inst-1", toolName: "mcp_acme_lookup_item" }) }));
@@ -50,6 +51,7 @@ vi.mock("../connector-lifecycle", () => ({
 }));
 
 import { AppError } from "../../../middleware/error";
+import { deniedBeforeSend } from "../../../lib/egress-rules";
 import { interrupted } from "../../../lib/mcp-recovery";
 import { runWithToolCallContext } from "../../../lib/tool-call-context";
 import { listConnectorToolsForTenant, executeMcpTool } from "../dynamic-tools";
@@ -234,6 +236,31 @@ describe("flag ON: priced connector tools take the paid path", () => {
     const none = await executeMcpTool("t1", "acme", "lookup_item", {}, undefined, undefined, { listedCeilingUsd: 10 }) as Record<string, unknown>;
     expect(none.costUsd).toBeUndefined();
     expect(none.status).toBeUndefined();
+  });
+
+  it("ONY-09: a priced call the egress rules refused before sending is thrown with its mark, from the token refresh and from the call", async () => {
+    process.env.EXACT_ACTION_APPROVAL = "true";
+    db.findFirst.mockResolvedValue(install({ spendCapUsd: 5 }));
+    const refused = deniedBeforeSend(new Error("refused"));
+    refresh.mockRejectedValueOnce(refused);
+    await expect(executeMcpTool("t1", "acme", "lookup_item", {})).rejects.toBe(refused);
+    expect(callTool).not.toHaveBeenCalled();
+    callTool.mockRejectedValueOnce(refused);
+    await expect(executeMcpTool("t1", "acme", "lookup_item", {})).rejects.toBe(refused);
+    // Without the mark the token endpoint may have been reached: a definite failure, which keeps the estimate counted.
+    refresh.mockRejectedValueOnce(new Error("timeout"));
+    expect(await executeMcpTool("t1", "acme", "lookup_item", {})).toMatchObject({ status: "FAILED" });
+  });
+
+  it("SW-5: a call without a price that was refused before sending is thrown too, never returned as a done action", async () => {
+    db.findFirst.mockResolvedValue(install({ spendCapUsd: null }));
+    const refused = deniedBeforeSend(new Error("refused"));
+    refresh.mockRejectedValueOnce(refused);
+    await expect(executeMcpTool("t1", "acme", "lookup_item", {})).rejects.toBe(refused);
+    callTool.mockRejectedValueOnce(refused);
+    await expect(executeMcpTool("t1", "acme", "lookup_item", {})).rejects.toBe(refused);
+    callTool.mockRejectedValueOnce(new Error("timeout"));
+    expect(await executeMcpTool("t1", "acme", "lookup_item", {})).toEqual({ error: "Connector invocation failed" });
   });
 
   it("a remote error is a failure, a transport error an unknown outcome", async () => {
