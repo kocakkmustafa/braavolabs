@@ -66,16 +66,16 @@ it("a version that was restored is not called refused when only the page cannot 
   expect(h.alert()).toEqual([messagesOf("en").app.pipelineDetail.loadFailed]);
 });
 
-it("every language has every text", async () => {
-  expect(LOCALES.length).toBeGreaterThanOrEqual(15);
+it("all 15 languages are read", () => expect(LOCALES.length).toBeGreaterThanOrEqual(15));
+
+// One test for each language: together they mount the page 15 times, which is too long for one test on a busy machine.
+it.each(LOCALES)("%s has every text", async (locale) => {
   const en = messagesOf("en").app.revisions;
-  for (const locale of LOCALES) {
-    const h = await open(refuse(404), { locale });
-    await h.again();
-    expect(h.alert(), locale).toEqual([h.copy.restoreGone]);
-    for (const key of ["restoreFailed", "restoreFrozen", "restoreGone", "restoreInvalid"]) {
-      expect(h.copy[key], `${locale} ${key}`).toBeTruthy();
-      if (locale !== "en") expect(h.copy[key], `${locale} ${key}`).not.toBe(en[key]);
-    }
+  const h = await open(refuse(404), { locale });
+  await h.again();
+  expect(h.alert()).toEqual([h.copy.restoreGone]);
+  for (const key of ["restoreFailed", "restoreFrozen", "restoreGone", "restoreInvalid"]) {
+    expect(h.copy[key], key).toBeTruthy();
+    if (locale !== "en") expect(h.copy[key], key).not.toBe(en[key]);
   }
 });

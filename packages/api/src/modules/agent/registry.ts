@@ -1662,7 +1662,8 @@ registerTool({
 // OTO-03 with ENT-10: where the ids for n8n and Make come from (external/agent-targets.ts). An agent that holds
 // external_control gets it by itself (pipeline/stored-tools.ts).
 registerTool({
-  name: TARGET_LIST_TOOL,
+  // TARGET_LIST_TOOL, written out: scripts/ops-probe-workflow.test.mjs reads the names in this file.
+  name: "list_external_automations",
   enabled: targetListEnabled,
   companion: true,
   description:
