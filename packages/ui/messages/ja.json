@@ -127,6 +127,7 @@
       "refreshErrorBody": "下のリストは最新でない可能性があります。もう一度お試しください。",
       "retryLoad": "再試行",
       "reading": {
+        "makeReplay": "Make は、古いデータを使って現在のバージョンのシナリオで再実行します。",
         "target": "対象の全体",
         "agentText": "エージェントからのテキスト",
         "valuesHidden": "次の項目の値はここに表示されていません:",

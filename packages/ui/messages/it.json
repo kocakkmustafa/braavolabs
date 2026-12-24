@@ -127,6 +127,7 @@
       "refreshErrorBody": "L'elenco qui sotto potrebbe non essere aggiornato. Riprova.",
       "retryLoad": "Riprova",
       "reading": {
+        "makeReplay": "Make lo ripete con i vecchi dati sulla versione attuale dello scenario.",
         "target": "Destinazione completa",
         "agentText": "Testo dell’agente",
         "valuesHidden": "I valori di questi campi non sono mostrati qui:",

@@ -127,6 +127,7 @@
       "refreshErrorBody": "Aşağıdaki liste güncel olmayabilir. Yeniden dene.",
       "retryLoad": "Yeniden dene",
       "reading": {
+        "makeReplay": "Make bunu eski verilerle, senaryonun bugünkü sürümünde tekrarlar.",
         "target": "Hedefin tamamı",
         "agentText": "Ajanın yazdığı metin",
         "valuesHidden": "Şu alanların değerleri burada gösterilmiyor:",

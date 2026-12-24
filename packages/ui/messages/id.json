@@ -127,6 +127,7 @@
       "refreshErrorBody": "Daftar di bawah mungkin sudah usang. Coba lagi.",
       "retryLoad": "Coba lagi",
       "reading": {
+        "makeReplay": "Make mengulang ini dengan data lama pada versi skenario saat ini.",
         "target": "Target lengkap",
         "agentText": "Teks dari agen",
         "valuesHidden": "Nilai bidang berikut tidak ditampilkan di sini:",
