@@ -1,3 +1,5 @@
+import { withApprovalDetails } from "./details";
+
 /**
  * BRA-P0-04h — GET /approvals için dar yanıt yüzeyi (veri minimizasyonu).
  *
@@ -38,6 +40,10 @@ export const APPROVAL_LIST_SELECT = {
   },
 } as const;
 
+const { run: _run, ...runDetailColumns } = APPROVAL_LIST_SELECT;
+/** The same columns without the run: the detail already is the run. */
+export const RUN_DETAIL_APPROVAL_SELECT = runDetailColumns;
+
 /** Yanıta çıkan metadata: yalnız `toolName` (dashboard ikon/başlık). */
 export function publicApprovalMetadata(metadata: unknown): { toolName?: string } {
   if (metadata && typeof metadata === "object" && !Array.isArray(metadata)) {
@@ -63,6 +69,23 @@ export function withWholeQuestion<T extends { type?: unknown; description?: unkn
 
 /** Longer than any honest reason; the phone offers no yes for one that is cut (it ends in "…" behind this length). */
 const MAX_AGENT_TEXT = 2_000;
+
+/**
+ * An approval inside the run detail: the same public form as a row of the approval list. The run page and the phone read two
+ * things more: the whole question of an agent, and that the server closed the approval because its time was over.
+ */
+export function runDetailApproval<T extends { type?: unknown; metadata: unknown }>(row: T) {
+  const m = row.metadata && typeof row.metadata === "object" && !Array.isArray(row.metadata) ? row.metadata as Record<string, unknown> : {};
+  const shown = projectApprovalRow(withEscapeDisplay(withApprovalDetails(row)));
+  return {
+    ...shown,
+    metadata: {
+      ...shown.metadata,
+      ...(row.type === "INPUT" && typeof m.question === "string" ? { question: m.question } : {}),
+      ...(m.closedBy === "system:expiry" ? { closedBy: m.closedBy } : {}),
+    },
+  };
+}
 
 /**
  * BRA-P2-02c: for SANDBOX_ESCAPE the visible action is derived from metadata (via `details`), NOT

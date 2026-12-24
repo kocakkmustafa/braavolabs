@@ -807,6 +807,7 @@
       "emptyBody": "エージェントがコンテンツを作成すると、ここに下書きが表示されます。",
       "channelLabel": "チャネル：",
       "createdLabel": "作成日時：",
+      "wishedLabel": "希望日時（未承認）:",
       "scheduledLabel": "予定日時：",
       "approve": "承認",
       "approveAndSend": "承認して送信",
