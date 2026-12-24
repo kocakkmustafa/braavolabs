@@ -285,6 +285,20 @@ d("webhook intake with every switch on", () => {
     expect(await owner.activityLog.count({ where: { tenantId: a.tenantId, action: "webhook.template.install" } })).toBe(ok.length);
   });
 
+  it("SW-3: with the schedule policy on, installs on different pipelines of one company do not end each other", async () => {
+    process.env.SCHEDULE_FAILURE_POLICY = "true";
+    try {
+      const pipes = [a.pipelineId, ...await Promise.all(Array.from({ length: 4 }, () => hookPipeline({})))];
+      for (let round = 0; round < 3; round++) {
+        const all = await Promise.all(pipes.map((pipelineId) => api("POST", "/templates/github-push/install", { pipelineId })));
+        expect(all.map((r) => r.status)).toEqual(pipes.map(() => 201));
+      }
+      expect(await owner.activityLog.count({ where: { tenantId: a.tenantId, action: "webhook.template.install" } })).toBe(3 * pipes.length);
+    } finally {
+      delete process.env.SCHEDULE_FAILURE_POLICY;
+    }
+  });
+
   it("while an account is being closed, a webhook change waits for the tenant and holds neither company nor pipeline", async () => {
     const pipe = await hookPipeline({});
     for (const change of [

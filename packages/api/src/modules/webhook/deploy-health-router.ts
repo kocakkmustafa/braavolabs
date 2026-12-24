@@ -10,6 +10,7 @@ import { prisma, tenantTx } from "../../lib/db";
 import { authMiddleware } from "../../middleware/auth";
 import { AppError } from "../../middleware/error";
 import { requirePermission } from "../../middleware/require-permission";
+import { configSwap } from "../company/config-swap";
 import { deployHealthCorrelationEnabled } from "./deploy-health";
 import { PROBES_KEY, ProbesSchema } from "./deploy-probe";
 import { deployHealthPage } from "./deploy-health-view";
@@ -57,8 +58,8 @@ deployHealthRouter.put("/:id/deploy-health/probes", authMiddleware, switchedOn, 
         const company = await tx.company.findFirst({ where: { id, ...memberCompany(auth) }, select: { id: true, config: true, updatedAt: true } });
         if (!company) throw new AppError(404, "Company not found");
         if (company.config !== null && (typeof company.config !== "object" || Array.isArray(company.config))) throw new AppError(409, "The company settings cannot be read");
-        const result = await tx.company.updateMany({ where: { id: company.id, updatedAt: company.updatedAt, ...memberCompany(auth) },
-          data: { config: { ...company.config, [PROBES_KEY]: probes } } });
+        const swap = configSwap({ ...company, tenantId: auth.tenantId }, { ...company.config, [PROBES_KEY]: probes });
+        const result = await tx.company.updateMany({ where: { ...memberCompany(auth), ...swap.where }, data: swap.data });
         if (result.count !== 1) return false;
         await tx.activityLog.create({ data: { tenantId: auth.tenantId, actor: auth.userId, action: "company.deploy_probes.update",
           resource: "company", resourceId: company.id, details: { probes } } });

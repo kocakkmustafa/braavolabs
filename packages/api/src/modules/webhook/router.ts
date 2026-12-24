@@ -1,6 +1,6 @@
 import { assertSeat } from "../team-seats/gate";
 import { assertPlaybookEdit } from "../templates/playbook";
-import { Prisma } from "@prisma/client";
+import type { Prisma } from "@prisma/client";
 import { memberCompany } from "../../lib/company-scope";
 import { Router, raw } from "express";
 import crypto from "crypto";
@@ -43,7 +43,7 @@ import { systemScope } from "../../middleware/system-scope";
 import { AppError } from "../../middleware/error";
 import { env } from "../../config/env";
 import { redis } from "../../lib/redis";
-import { holdTenant } from "../telegram/ownership";
+import { holdTenant, holdTenantAlone } from "../telegram/ownership";
 import { onlyOnComputer } from "../run/computer-task";
 
 const webhookParamsSchema = z.object({
@@ -807,7 +807,8 @@ webhookTemplateRouter.post("/templates/:id/install", async (req, res, next) => {
     const conflict = new AppError(409, "Company changed concurrently, retry");
     const install = () => tenantTx(async (tx) => {
       // Tenant before company and pipeline, as closing an account does: the record below needs the tenant too.
-      await holdTenant(tx, company.tenantId);
+      // Under the schedule policy one install at a time: checkScheduleEdit shares the company row this writes below.
+      await (policyEnabled() ? holdTenantAlone : holdTenant)(tx, company.tenantId);
       const fresh = await tx.company.findFirst({
         where: { id: company.id, tenantId: company.tenantId }, select: { config: true, updatedAt: true },
       });

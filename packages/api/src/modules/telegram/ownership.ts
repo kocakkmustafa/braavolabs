@@ -12,6 +12,15 @@ export async function holdTenant(tx: Tx, tenantId: string): Promise<boolean> {
 }
 
 /**
+ * As holdTenant, but only one caller of a tenant at a time. For a transaction that shares the company row first and
+ * writes it later (a template install under the schedule policy): two of them would each wait for the other's share.
+ * NO KEY UPDATE still lets every row through that only points to the tenant (activity, runs).
+ */
+export async function holdTenantAlone(tx: Tx, tenantId: string): Promise<boolean> {
+  return (await tx.$queryRaw<unknown[]>`SELECT 1 FROM tenants WHERE id = ${tenantId} FOR NO KEY UPDATE`).length === 1;
+}
+
+/**
  * Holds the tenant and the company through commit. Every way to add or promote an OWNER of an
  * existing company first locks the company FOR UPDATE (company/members.ts, user/owner-transfer.ts),
  * so a new OWNER row waits for the caller too, not only a change to the current one.
