@@ -2,9 +2,9 @@
 // GUV-04: every container image this repository names is written as `name:tag@sha256:<64 hex>`.
 // A tag can be pointed at other content; the digest cannot. The tag stays beside it for the reader.
 // Read: Dockerfiles, Compose files, devcontainer.json, workflows and composite actions (`image:`, `container:`),
-// and `docker run|pull|create` in workflow scripts and scripts/*.sh. Zero dependencies, no network.
-// Not read: a reference held in a shell variable (the deploy script checks those digests itself), image names in
-// documents, and devcontainer features (they are packages, not images).
+// `image=` of a build driver, and `docker run|pull|create` in workflow scripts and in every *.sh file. Zero dependencies, no network.
+// Not read: a reference held in a shell variable or in the output of a step (the deploy script checks those digests
+// itself), image names in documents, devcontainer features (packages, not images), and the image a tool picks by itself.
 // Exempt: our own api and ui images in ENV/compose.prod.yaml; the release replaces them with the digest it built.
 // Fail closed: a form this reader does not understand is refused, and so is a tree without one of the three main kinds.
 import { readdirSync, readFileSync, realpathSync } from "node:fs";
@@ -24,7 +24,7 @@ function kindOf(rel) {
   if (/^\.github\/workflows\/[^/]+\.ya?ml$/.test(rel)) return "workflow";
   if (/^\.github\/actions\/(?:.+\/)?action\.ya?ml$/.test(rel)) return "action";
   if (/^\.?devcontainer\.json$/.test(name)) return "devcontainer";
-  if (/^scripts\/.+\.sh$/.test(rel)) return "shell";
+  if (/\.sh$/.test(name)) return "shell";
   return null;
 }
 
@@ -73,20 +73,22 @@ function logicalLines(lines, first = 1) {
 }
 
 const BARE_FLAGS = new Set(
-  "-- --rm --detach --init --interactive --tty --privileged --read-only --quiet --all-tags --no-healthcheck --publish-all".split(" "),
+  "-- --rm --detach --init --interactive --tty --privileged --read-only --quiet --all-tags --no-healthcheck --publish-all --oom-kill-disable".split(" "),
 );
-const isBareFlag = (w) => w.includes("=") || BARE_FLAGS.has(w) || /^-[dqitPa]+$/.test(w);
+const isBareFlag = (w) => w.includes("=") || BARE_FLAGS.has(w) || /^-(?:[dqitP]+|\w.+)$/.test(w);
 
 /** Images of `docker run|pull|create`. An image the same file builds has no digest yet and needs none. */
 function shellImages(lines, first, built) {
   const found = [];
   for (const { line, text } of logicalLines(lines, first)) {
-    for (const m of flatten(text).matchAll(/\bdocker\s+(?:(?:container|image)\s+)?(?:run|pull|create)\s+([^;|&<>]*)/g)) {
+    for (const m of flatten(text).matchAll(/\bdocker\s+(?:(?:container|image)\s+)?(?:run|pull|create)\s+((?:"(?:[^"\\]|\\.)*"|'[^']*'|[^;|&<>"'])*)/g)) {
+      if (/\b(?:echo|printf)\b[^;|&]*$/.test(flatten(text).slice(0, m.index))) continue; // words about docker, not a call
       const rest = words(m[1]);
       let i = 0;
       while (i < rest.length && rest[i].startsWith("-")) i += isBareFlag(rest[i]) ? 1 : 2;
       const ref = unquote(rest[i] ?? "");
-      if (ref !== "" && !ref.startsWith("$") && !built.has(ref)) found.push({ line, ref });
+      if (ref.startsWith("$") || built.has(ref)) continue;
+      found.push({ line, ref: ref || `<no image found> ${m[0].trim()}` });
     }
   }
   return found;
@@ -134,9 +136,12 @@ function yamlImages(text, withScripts) {
       const ref = scalar(key[3] ?? "");
       // `container:` alone opens a mapping whose `image:` stands on its own line.
       if (key[2] === "container" && ref === "") return;
+      if (withScripts && /^\$\{\{\s*(?:steps|needs|jobs)\.[^}]*\}\}$/.test(ref)) return; // the output of a step
       found.push({ line: i + 1, ref: ref || "<no value on this line>" });
     } else if (otherForm.test(line.replace(/\s#.*$/, ""))) {
       found.push({ line: i + 1, ref: `<write the image on a line of its own> ${line.trim()}` });
+    } else if (withScripts && /(?:^|[\s"',])image=\S/.test(line)) {
+      found.push({ line: i + 1, ref: /image=([^\s"',]+)/.exec(line)[1] });
     } else if (withScripts) {
       const run = /^\s*(?:-\s+)*run:\s+(.+)$/.exec(line);
       if (run) found.push(...shellImages([run[1]], i + 1, built));
@@ -154,7 +159,7 @@ function blankHereDocuments(lines) {
       if (line.replace(/^\t+/, "").trimEnd() === ends[0]) ends.shift();
       return "#";
     }
-    if (/^\s*(?:RUN|COPY|ADD)\b/i.test(line)) for (const m of line.matchAll(/<<-?\s*(["']?)(\w+)\1/g)) ends.push(m[2]);
+    if (/^\s*(?:RUN|COPY|ADD)\b/i.test(line)) for (const m of line.matchAll(/(?<!<)<<-?(["']?)([A-Za-z_]\w*)\1/g)) ends.push(m[2]);
     return line;
   });
 }

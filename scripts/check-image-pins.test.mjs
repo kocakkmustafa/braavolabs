@@ -102,6 +102,12 @@ test("workflow: services, job containers and composite actions are read", () => 
   assert.deepEqual(refused({ ".github/actions/x/action.yml": action }), [".github/actions/x/action.yml:4"]);
 });
 
+test("workflow: the output of a step is not an image name, the image of a build driver is", () => {
+  assert.deepEqual(refused(job("    outputs:\n      image: ${{ steps.b.outputs.image }}")), []);
+  assert.deepEqual(refused(job("    container: ${{ matrix.image }}")), [".github/workflows/ci.yml:3"]);
+  assert.deepEqual(refused(job("    with:\n      driver-opts: image=moby/buildkit:latest")), [".github/workflows/ci.yml:4"]);
+});
+
 test("workflow and shell scripts: docker run, pull and create need a digest", () => {
   const step = (script) => refused(job(`    steps:\n      - run: |\n${script.replace(/^/gm, "          ")}`));
   const at = (line) => [`.github/workflows/ci.yml:${line}`];
@@ -111,6 +117,12 @@ test("workflow and shell scripts: docker run, pull and create need a digest", ()
   assert.deepEqual(step('docker pull -- "$image"'), []);
   assert.deepEqual(step("# docker pull alpine:3"), []);
   assert.deepEqual(step("docker build -t mine:${{ github.sha }} .\ndocker run --rm mine:${{ github.sha }} || true"), []);
+  assert.deepEqual(step('docker run -e "URL=postgres://h/db?a=1&b=2" postgres:16'), at(5));
+  assert.deepEqual(step("docker run --oom-kill-disable redis:7"), at(5));
+  assert.deepEqual(step("docker run -p8080:80 redis:7"), at(5));
+  assert.deepEqual(step("docker run --rm"), at(5));
+  assert.deepEqual(step('echo "docker pull failed" >&2'), []);
+  assert.deepEqual(refused({ "packages/db/scripts/x.sh": "set -e\ndocker run --rm alpine:3\n" }), ["packages/db/scripts/x.sh:2"]);
   assert.deepEqual(refused({ "scripts/x.sh": "docker create --name y alpine:3\n" }), ["scripts/x.sh:1"]);
 });
 
@@ -133,6 +145,7 @@ test("Dockerfile: a variable is followed to its default, and a here-document is 
   assert.deepEqual(file("ARG B\nFROM $B"), at(2));
   assert.deepEqual(file("ARG V=24\nFROM node:$V"), at(2));
   assert.deepEqual(file(`FROM node:24@${A}\nRUN <<'EOT'\nFROM x\nEOT\nCOPY --from=x:1 a b`), at(5));
+  assert.deepEqual(file(`FROM node:24@${A}\nRUN echo $((1 << 3)) && cat <<< x\nFROM nginx:1`), at(3));
   // A stage name counts only after its stage: before that Docker would pull an image of this name.
   assert.deepEqual(file(`FROM later\nFROM node:24@${A} AS later`), at(1));
 });
