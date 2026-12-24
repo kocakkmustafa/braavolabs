@@ -98,7 +98,7 @@ None of them ever falls back to readable content: that stays refused by the rela
 
 **A sealed Yes** has the strength of the readable Yes of an ordinary relay session (a signed-in, unlocked phone), plus: which allowed phone, and to which text. It is no signed approval: paired approvals keep asking for the paired key and a fingerprint.
 
-**Not covered:** a phone keeps what it already showed. A lost phone that nobody removes stays live until its login ends (at most 7 days after its last refresh). Signing out on another device ends this phone's refresh token, not its login row: it can go on until its access token runs out. When the server cannot renew the login row during a refresh, the new token carries no login id: the phone loses the session and has to sign in again, and its key stays in the list until the row ends, though nobody can use it. At most the 8 newest live phones take part.
+**Not covered:** a phone keeps what it already showed. A lost phone that nobody removes stays live until its login ends (at most 7 days after its last refresh). Signing out on another device ends this phone's refresh token, not its login row: it can go on until its access token runs out (a stream it opened before: at most one hour). When the server cannot renew the login row during a refresh, the new token carries no login id: the phone loses the session and has to sign in again, and its key stays in the list until the row ends, though nobody can use it. At most the 8 newest live phones take part.
 
 ## Client contract (increment 3)
 

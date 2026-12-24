@@ -141,8 +141,11 @@ describe("increment 2 vectors: host identity as served, sealed key ids", () => {
     const host = parseSealedKid(vectors.sealedKidExamples.host)!;
     expect(host).toEqual({ kind: "executor", credentialId: "0b1c2d3e-4f50-4612-8a3b-4c5d6e7f8091", keyId: "hk1" });
     expect(sealedKid(host)).toBe(vectors.sealedKidExamples.host);
-    expect(parseSealedKid(vectors.sealedKidExamples.phone)).toEqual({ kind: "device", credentialId: "dev-1", keyId: "pk1" });
+    const phone = parseSealedKid(vectors.sealedKidExamples.phone)!;
+    expect(phone).toEqual({ kind: "phone", credentialId: "1c2d3e4f-5061-4723-8b4c-5d6e7f8091a2", keyId: "2d3e4f50-6172-4834-9c5d-6e7f8091a2b3" });
+    expect(sealedKid(phone)).toBe(vectors.sealedKidExamples.phone);
+    // The paired key (`device.`) is among the invalid ones since increment 4.
     for (const bad of vectors.sealedKidExamples.invalid) expect(parseSealedKid(bad), bad).toBeNull();
-    expect(parseSealedKid("device.x." + "k".repeat(200))).toBeNull();
+    expect(parseSealedKid(`executor.${host.credentialId}.` + "k".repeat(200))).toBeNull();
   });
 });

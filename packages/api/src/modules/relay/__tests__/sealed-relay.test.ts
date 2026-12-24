@@ -19,11 +19,24 @@ vi.mock("../../../lib/logger", () => ({ logger: { debug: vi.fn(), info: vi.fn(),
 vi.mock("../../../middleware/auth", () => ({ authMiddleware: (_q: unknown, _s: unknown, next: () => void) => next() }));
 vi.mock("../../../lib/redis", () => {
   const lists = new Map<string, string[]>();
-  const control = { failPublish: false };
+  const control = { failPublish: false, failNotes: false };
   const counters = new Map<string, number>();
+  const notes = new Map<string, Set<string>>();
+  const channels: ((channel: string, message: string) => void)[] = [];
   const down = async () => { throw new Error("registry unavailable (test)"); };
   const redis: any = {
-    get: down, set: down, del: down, sadd: down, srem: down, smembers: down,
+    get: down, set: down, del: down, sadd: down, srem: down,
+    smembers: async (key: string) => {
+      if (!key.startsWith("relay:sess:readers:") || control.failNotes) return down();
+      return [...(notes.get(key) ?? [])];
+    },
+    multi: () => ({ sadd: (key: string, ...members: string[]) => ({ expire: () => ({ exec: async () => {
+      if (control.failNotes) return [[new Error("not noted (test)"), null], [null, 0]];
+      notes.set(key, new Set([...(notes.get(key) ?? []), ...members]));
+      return [[null, members.length], [null, 1]];
+    } }) }) }),
+    on: (event: string, listener: (channel: string, message: string) => void) => { if (event === "message") channels.push(listener); },
+    removeAllListeners: () => undefined, subscribe: async () => 1, unsubscribe: async () => 1, quit: async () => "OK",
     lrange: async (key: string) => lists.get(key) ?? [],
     incr: async (key: string) => { counters.set(key, (counters.get(key) ?? 0) + 1); return counters.get(key)!; },
     expire: async () => 1,
@@ -37,28 +50,29 @@ vi.mock("../../../lib/redis", () => {
     },
     duplicate: () => redis,
   };
-  return { redis, __sealedTest: { lists, control, counters } };
+  return { redis, __sealedTest: { lists, control, counters, notes, channels } };
 });
 
-// Enrolled identity keys (increment 2): sealed key id -> live P-256 public key hex.
+// Enrolled identity keys: sealed key id -> live P-256 public key hex. Every phone has a login of its own, named after it.
 vi.mock("../../media/caller-identity", () => {
   const live = new Map<string, string>();
   return {
     liveCallerKey: async (_actor: unknown, c: { kind: string; credentialId: string; keyId: string }) =>
       live.get(`${c.kind}.${c.credentialId}.${c.keyId}`) ?? null,
+    livePhoneKeys: async (a: { tenantId: string; userId: string }, take: number) =>
+      a.tenantId !== "tenant-a" || a.userId !== "user-1" ? [] :
+      [...live].filter(([kid]) => kid.startsWith("phone.")).reverse().slice(0, take).map(([kid, publicKey]) => {
+        const [, installationId, keyId] = kid.split(".");
+        return { installationId, keyId, publicKey, pushSession: "login " + kid };
+      }),
     __live: live,
   };
 });
-vi.mock("../../../lib/device-credential-store", () => ({
-  pairingAuthority: () => async (work: (tx: unknown) => unknown) => work({ deviceCredential: { findMany: async () => [
-    { deviceId: "dev-2", keyId: "pk2" }, { deviceId: "dev-1", keyId: "pk1" },
-  ] } }),
-}));
 
 import * as redisModule from "../../../lib/redis";
 import * as callerModule from "../../media/caller-identity";
 import { AppError } from "../../../middleware/error";
-import { relayRouter, relayState, SEALED_EVENTS_PER_MINUTE, SEALED_LOOKUPS_PER_MINUTE } from "../router";
+import { relayRouter, relayState, SEALED_EVENTS_PER_MINUTE, SEALED_LOOKUPS_PER_MINUTE, SEALED_STREAM_MAX_MS } from "../router";
 import { SealedFrameSchema, SealedKeyFrameSchema, frameContext, wrapContext, SEALED_APPROVAL_PLACEHOLDER, type SealedKeyFrame } from "../sealed";
 import { createRedisRegistryStore } from "../registry-store";
 import { HOST_LIVE_CACHE_MS } from "../sealed-session";
@@ -73,9 +87,12 @@ const enrol = (p: Peer) => {
   live.set(p.keyId, "04" + Buffer.from(jwk.x!, "base64url").toString("hex") + Buffer.from(jwk.y!, "base64url").toString("hex"));
 };
 const HOST_CID = "0b1c2d3e-4f50-4612-8a3b-4c5d6e7f8091";
+const [PHONE_1, PHONE_2, PHONE_9] = ["1", "2", "9"].map(n =>
+  `phone.${n.repeat(8)}-1111-4111-8111-111111111111.${n.repeat(8)}-2222-4222-8222-222222222222`) as [string, string, string];
 const peersRoute = () => handler(relayRouter, "get", "/sessions/:id/sealed-peers");
-const { lists: store, control, counters } = (redisModule as unknown as {
-  __sealedTest: { lists: Map<string, string[]>; control: { failPublish: boolean }; counters: Map<string, number> };
+const { lists: store, control, counters, notes, channels } = (redisModule as unknown as {
+  __sealedTest: { lists: Map<string, string[]>; control: { failPublish: boolean; failNotes: boolean }; counters: Map<string, number>;
+    notes: Map<string, Set<string>>; channels: ((channel: string, message: string) => void)[] };
 }).__sealedTest;
 
 function handler(router: Router, method: string, path: string) {
@@ -88,17 +105,24 @@ const postEvent = handler(relayRouter, "post", "/sessions/:id/events");
 const postCommand = handler(relayRouter, "post", "/sessions/:id/commands");
 const poll = handler(relayRouter, "get", "/sessions/:id/events/poll");
 
-/** Status as the app's error middleware would send it; any other error fails the test. */
-async function call(h: any, req: { params?: any; body?: any; query?: any; user?: string }) {
+const events = handler(relayRouter, "get", "/sessions/:id/events");
+
+/**
+ * Status as the app's error middleware would send it; any other error fails the test. `login`: the phone whose login
+ * asks (null: a login with no phone key); by default the phone that made the frame, else the first phone.
+ */
+async function call(h: any, req: { params?: any; body?: any; query?: any; user?: string; login?: string | null }) {
+  const login = req.login === undefined ? req.body?.kid ?? req.body?.sender?.keyId ?? PHONE_1 : req.login;
   const res: any = { statusCode: 200, headers: {}, status(c: number) { this.statusCode = c; return this; },
     json(b: unknown) { this.body = b; return this; }, setHeader() { return this; }, set(k: string, v: string) { this.headers[k] = v; return this; } };
   let err: unknown;
   await h({ params: req.params ?? {}, query: req.query ?? {}, headers: {}, body: req.body ?? {},
-    auth: { tenantId: "tenant-a", userId: req.user ?? "user-1", role: "member" }, on: () => {} }, res, (e?: unknown) => { err = e; });
-  if (err instanceof AppError) return { status: err.statusCode, body: undefined, headers: {} as Record<string, string> };
-  if (err instanceof ZodError) return { status: 400, body: undefined, headers: {} as Record<string, string> };
+    auth: { tenantId: "tenant-a", userId: req.user ?? "user-1", role: "member", pushSessionId: login === null ? undefined : "login " + login },
+    on: () => {} }, res, (e?: unknown) => { err = e; });
+  if (err instanceof AppError) return { status: err.statusCode, code: err.code, body: undefined, headers: {} as Record<string, string> };
+  if (err instanceof ZodError) return { status: 400, code: undefined, body: undefined, headers: {} as Record<string, string> };
   if (err) throw err;
-  return { status: res.statusCode, body: res.body, headers: res.headers as Record<string, string> };
+  return { status: res.statusCode, code: undefined, body: res.body, headers: res.headers as Record<string, string> };
 }
 
 const PRIVATE = "Private plan: move the billing customers to the new vendor on Monday";
@@ -115,11 +139,13 @@ describe("relay with sealed frames (ONY-15)", () => {
     vi.stubEnv("RELAY_SEALED_ENVELOPE", "true");
     relayState.sessions.clear();
     store.clear();
-    control.failPublish = false;
+    control.failPublish = control.failNotes = false;
+    notes.clear();
+    channels.length = 0;
     counters.clear();
     live.clear();
     host = peer(`executor.${HOST_CID}.hk1`);
-    phone = peer("device.dev-1.pk1");
+    phone = peer(PHONE_1);
     enrol(host);
     enrol(phone);
     const reg = await call(register, { body: { surface: "cli", sealed: { computerId: HOST_CID, keyId: "hk1" } } });
@@ -202,8 +228,9 @@ describe("relay with sealed frames (ONY-15)", () => {
   });
 
   it("tampering, cross-session or cross-direction reuse, sender swap and replay are rejected", async () => {
+    await call(postEvent, { params: { id: sessionId }, body: hostKf });
     await call(postEvent, { params: { id: sessionId }, body: sealFrame(contentKey, sessionId, "events", 1, host.keyId, 1, { type: "audit", summary: PRIVATE }) });
-    const frame = SealedFrameSchema.parse(relayed(sessionId, "events")[0]);
+    const frame = SealedFrameSchema.parse(relayed(sessionId, "events")[1]);
     const anyKey = () => contentKey;
     const one = () => 1;
 
@@ -221,7 +248,7 @@ describe("relay with sealed frames (ONY-15)", () => {
   });
 
   it("commands: each phone has its own key and counter; only verified phones are heard", async () => {
-    const phone2 = peer("device.dev-2.pk2");
+    const phone2 = peer(PHONE_2);
     enrol(phone2);
     const accepted = new Map<string, string>();
     for (const p of [phone, phone2]) {
@@ -254,7 +281,7 @@ describe("relay with sealed frames (ONY-15)", () => {
   });
 
   it("a phone left out of a new epoch (revoked) can neither read new frames nor keep writing in the old epoch", async () => {
-    const kept = peer("device.dev-2.pk2");
+    const kept = peer(PHONE_2);
     enrol(kept);
     const epoch2Key = randomBytes(32);
     await call(postEvent, { params: { id: sessionId }, body: keyFrame(host, sessionId, 2, epoch2Key, [{ keyId: kept.keyId, agreementPub: kept.agreement.pub }]) });
@@ -335,10 +362,12 @@ describe("sealed sessions (ONY-15 increment 2): host identity, binding gate, no 
     relayState.sessions.clear();
     store.clear();
     live.clear();
-    control.failPublish = false;
+    control.failPublish = control.failNotes = false;
+    notes.clear();
+    channels.length = 0;
     counters.clear();
     host = peer(`executor.${HOST_CID}.hk1`);
-    phone = peer("device.dev-1.pk1");
+    phone = peer(PHONE_1);
     enrol(host);
     enrol(phone);
     const reg = await call(register, { body: SEALED_REG });
@@ -380,7 +409,7 @@ describe("sealed sessions (ONY-15 increment 2): host identity, binding gate, no 
     expect((await ev(keyFrame(other, sessionId, 1, contentKey, recipients))).status).toBe(409);
     expect((await ev(sealFrame(contentKey, sessionId, "events", 1, other.keyId, 1, { type: "audit", summary: "x" }))).status).toBe(409);
     // Wraps: an unenrolled phone, or a non-phone recipient, is refused.
-    const stranger = peer("device.dev-9.pk9");
+    const stranger = peer(PHONE_9);
     expect((await ev(keyFrame(host, sessionId, 1, contentKey, [...recipients, { keyId: stranger.keyId, agreementPub: stranger.agreement.pub }]))).status).toBe(409);
     expect((await ev(keyFrame(host, sessionId, 1, contentKey, [{ keyId: other.keyId, agreementPub: other.agreement.pub }]))).status).toBe(409);
     // A binding made for another session does not transfer.
@@ -402,7 +431,7 @@ describe("sealed sessions (ONY-15 increment 2): host identity, binding gate, no 
 
   it("commands: only live paired phones, with a verifying binding; a revoked phone is cut off at once", async () => {
     expect((await cmd(keyFrame(phone, sessionId, 1, null, []))).status).toBe(202);
-    const stranger = peer("device.dev-9.pk9");
+    const stranger = peer(PHONE_9);
     expect((await cmd(keyFrame(stranger, sessionId, 1, null, []))).status).toBe(409);
     expect((await cmd(keyFrame(peer(phone.keyId), sessionId, 1, null, []))).status).toBe(409);
     expect((await cmd(keyFrame(host, sessionId, 1, null, []))).status).toBe(409); // the host is not a phone
@@ -439,9 +468,10 @@ describe("sealed sessions (ONY-15 increment 2): host identity, binding gate, no 
     const got = await call(peersRoute(), { params: { id: sessionId } });
     expect(got.status).toBe(200);
     expect(got.headers["Cache-Control"]).toBe("private, no-store");
-    // dev-2 is a candidate row but not live: it is left out.
+    // `you`: the key of the login that asks; null for a login without one, such as the computer's own.
     expect(got.body).toEqual({ sessionId, host: { kid: host.keyId, publicKey: live.get(host.keyId) },
-      phones: [{ kid: phone.keyId, publicKey: live.get(phone.keyId) }] });
+      phones: [{ kid: phone.keyId, publicKey: live.get(phone.keyId) }], you: phone.keyId });
+    expect((await call(peersRoute(), { params: { id: sessionId }, login: null })).body).toMatchObject({ you: null });
     expect((await call(peersRoute(), { params: { id: sessionId }, user: "user-2" })).status).toBe(404);
     const plain = (await call(register, { body: { surface: "cli" } })).body as { sessionId: string };
     expect((await call(peersRoute(), { params: { id: plain.sessionId } })).status).toBe(404);
@@ -486,5 +516,148 @@ describe("sealed sessions (ONY-15 increment 2): host identity, binding gate, no 
     expect((await reg.load("tenant-a", sessionId))!.sealed).toEqual({ hostKid: host.keyId });
     saved.push(JSON.stringify({ ...JSON.parse(saved[0]!), sealed: { hostKid: host.keyId, extra: 1 } }));
     expect(await reg.load("tenant-a", sessionId)).toBeUndefined();
+  });
+});
+
+describe("increment 4: the session is bound to the lasting phone key", () => {
+  let host: Peer, phone: Peer, sessionId: string, contentKey: Buffer;
+  const wrapFor = (...ps: Peer[]) => ps.map(p => ({ keyId: p.keyId, agreementPub: p.agreement.pub }));
+  const ev = (body: unknown) => call(postEvent, { params: { id: sessionId }, body, login: null });
+  const cmd = (body: unknown, login?: string | null) => call(postCommand, { params: { id: sessionId }, body, login });
+  const content = (ctr: number, epoch = 1) => sealFrame(contentKey, sessionId, "events", epoch, host.keyId, ctr, { type: "agent-turn", summary: PRIVATE });
+  const steer = (p: Peer, ctr: number) => sealFrame(commandKey(p.agreement.privateKey, host.agreement.pub, sessionId, 1, p.keyId, host.keyId),
+    sessionId, "commands", 1, p.keyId, ctr, { type: "steer", message: "x" });
+  const read = (login?: string | null, after = 0) =>
+    call(poll, { params: { id: sessionId }, query: { include: "sealed", after: String(after) }, login });
+  const types = (r: { body: any }) => r.body.events.map((e: any) => e.type);
+
+  beforeEach(async () => {
+    vi.stubEnv("RELAY_SEALED_ENVELOPE", "true");
+    relayState.sessions.clear();
+    store.clear();
+    live.clear();
+    control.failPublish = control.failNotes = false;
+    notes.clear();
+    channels.length = 0;
+    counters.clear();
+    host = peer(`executor.${HOST_CID}.hk1`);
+    phone = peer(PHONE_1);
+    enrol(host);
+    enrol(phone);
+    const reg = await call(register, { body: { surface: "cli", sealed: { computerId: HOST_CID, keyId: "hk1" } } });
+    sessionId = (reg.body as { sessionId: string }).sessionId;
+    contentKey = randomBytes(32);
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("a phone that is gone reads nothing from the next poll on, also not what is already buffered; control frames go on", async () => {
+    await ev(keyFrame(host, sessionId, 1, contentKey, wrapFor(phone)));
+    await ev(content(1));
+    await ev({ type: "status", state: "running" });
+    const before = await read();
+    expect(types(before)).toEqual(["sealed-key", "sealed", "status"]);
+    expect(before.body).not.toHaveProperty("sealed");
+    live.delete(phone.keyId);
+    const after = await read();
+    expect(types(after)).toEqual(["status"]);
+    expect(after.body).toMatchObject({ sealed: "refused", lastSeq: 3 });
+    // Without the opt-in nothing is refused and the answer is the old one.
+    expect((await call(poll, { params: { id: sessionId } })).body).not.toHaveProperty("sealed");
+  });
+
+  it("only the login of the key reads and writes: not another login of the same person, not one without an id", async () => {
+    await ev(keyFrame(host, sessionId, 1, contentKey, wrapFor(phone)));
+    for (const other of [PHONE_2, null]) {
+      expect((await read(other)).body, String(other)).toMatchObject({ events: [], sealed: "refused" });
+      expect((await cmd(steer(phone, 1), other)).status, String(other)).toBe(409);
+      expect((await cmd(keyFrame(phone, sessionId, 1, null, []), other)).status, String(other)).toBe(409);
+    }
+    expect(stored(sessionId, "cmds")).toEqual([]);
+    expect((await cmd(steer(phone, 1))).status).toBe(202);
+  });
+
+  it("content stops the moment a phone that can open it is gone, and goes on in an epoch without it", async () => {
+    const kept = peer(PHONE_2);
+    enrol(kept);
+    await ev(keyFrame(host, sessionId, 1, contentKey, []));
+    expect((await ev(content(1))).status).toBe(202); // an epoch starts without a reader
+    await ev(keyFrame(host, sessionId, 1, contentKey, wrapFor(phone, kept)));
+    // A later key frame with fewer wraps takes nobody's key back.
+    await ev(keyFrame(host, sessionId, 1, contentKey, wrapFor(kept)));
+    expect((await ev(content(2))).status).toBe(202);
+    live.delete(phone.keyId);
+    const held = stored(sessionId, "events").length;
+    expect(await ev(content(3))).toMatchObject({ status: 409, code: "SEALED_READERS_CHANGED" });
+    expect(await ev(keyFrame(host, sessionId, 2, contentKey, wrapFor(phone, kept)))).toMatchObject({ status: 409, code: "SEALED_READERS_CHANGED" });
+    expect(stored(sessionId, "events")).toHaveLength(held);
+    expect((await ev(keyFrame(host, sessionId, 2, contentKey, wrapFor(kept)))).status).toBe(202);
+    expect((await ev(content(1, 2))).status).toBe(202);
+  });
+
+  it("a lost note refuses, a Redis that cannot be read says so, and a key frame that could not be noted is not published", async () => {
+    await ev(keyFrame(host, sessionId, 1, contentKey, []));
+    notes.clear();
+    expect(await ev(content(1))).toMatchObject({ status: 409, code: "SEALED_READERS_CHANGED" });
+    const held = stored(sessionId, "events").length;
+    control.failNotes = true;
+    expect((await ev(content(1))).status).toBe(503);
+    expect((await ev(keyFrame(host, sessionId, 2, contentKey, []))).status).toBe(503);
+    expect(stored(sessionId, "events")).toHaveLength(held);
+  });
+
+  it("a paired key is told apart: its frames get a code, and no computer may wrap for it", async () => {
+    const old = peer("device.dev-1.pk1");
+    enrol(old); // even if some store still called it live
+    expect(await cmd(keyFrame(old, sessionId, 1, null, []))).toMatchObject({ status: 409, code: "LASTING_KEY_REQUIRED" });
+    expect(await cmd(steer(old, 1))).toMatchObject({ status: 409, code: "LASTING_KEY_REQUIRED" });
+    expect(await ev(keyFrame(host, sessionId, 1, contentKey, wrapFor(old)))).toMatchObject({ status: 409, code: undefined });
+    expect((await call(peersRoute(), { params: { id: sessionId } })).body.phones.map((p: any) => p.kid)).toEqual([phone.keyId]);
+    expect(stored(sessionId, "events").concat(stored(sessionId, "cmds"))).toEqual([]);
+  });
+
+  it("a new key on the same phone does not inherit the session of the old one", async () => {
+    await ev(keyFrame(host, sessionId, 1, contentKey, wrapFor(phone)));
+    live.delete(phone.keyId);
+    const again = peer(PHONE_9);
+    enrol(again);
+    expect((await cmd(steer(phone, 1))).status).toBe(409);
+    // Its own announcement goes to the computer, which asks the owner; the content of the old epoch is closed to all.
+    expect((await cmd(keyFrame(again, sessionId, 1, null, []))).status).toBe(202);
+    expect(await ev(content(1))).toMatchObject({ status: 409, code: "SEALED_READERS_CHANGED" });
+  });
+
+  it("an open stream asks before every sealed frame, keeps the order, and ends sealed delivery after an hour", async () => {
+    await ev(keyFrame(host, sessionId, 1, contentKey, wrapFor(phone)));
+    const out: string[] = [];
+    const res: any = { writeHead: () => res, write: (s: string) => { out.push(s); return true; }, end: () => undefined };
+    let close = () => {};
+    const now = Date.now();
+    vi.useFakeTimers({ toFake: ["Date"], now });
+    try {
+      await events({ params: { id: sessionId }, query: { include: "sealed" }, headers: {},
+        auth: { tenantId: "tenant-a", userId: "user-1", role: "member", pushSessionId: "login " + phone.keyId },
+        on: (_e: string, f: () => void) => { close = f; } }, res, () => {});
+      const push = async (seq: number, frame: object) => {
+        for (const listener of channels) listener("c", JSON.stringify({ ...frame, sessionId, seq, ts: "t" }));
+        await new Promise(r => setTimeout(r, 5));
+      };
+      const seen = () => out.splice(0).map(s => /"type":"([a-z-]+)"/.exec(s)?.[1] ?? /^event: ([a-z-]+)/.exec(s)?.[1] ?? s);
+      expect(seen()).toEqual(["sealed-key"]);
+      const both = [push(2, content(1)), push(3, { type: "status", state: "running" })];
+      await Promise.all(both);
+      expect(seen()).toEqual(["sealed", "status"]);
+      const key = live.get(phone.keyId)!;
+      live.delete(phone.keyId);
+      await push(4, content(2));
+      await push(5, content(3));
+      await push(6, { type: "status", state: "running" });
+      expect(seen()).toEqual(["sealed-refused", "status"]);
+      live.set(phone.keyId, key);
+      await push(7, content(4));
+      expect(seen()).toEqual(["sealed"]);
+      vi.setSystemTime(now + SEALED_STREAM_MAX_MS);
+      await push(8, content(5));
+      expect(seen()).toEqual(["sealed-refused"]);
+    } finally { vi.useRealTimers(); close(); }
   });
 });
