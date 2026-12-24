@@ -730,7 +730,34 @@
       "planCreatorName": "Individual",
       "planBusinessName": "Ek kontroller — geliştirme aşamasında",
       "planMonthlyNote": "/ay",
-      "meterConnections": "Bağlı otomasyonlar"
+      "meterConnections": "Bağlı otomasyonlar",
+      "seats": {
+        "title": "Ekip koltukları",
+        "refresh": "Yeniden say",
+        "youHave": "Bir koltuğun var.",
+        "youHaveNot": "Koltuğun yok. Her şeyi okuyabilirsin ama iş başlatamazsın. Çalışma alanı yöneticisinden koltuk iste.",
+        "unknown": "Satın alınan koltuk sayısı henüz bilinmiyor. O zamana kadar herkes çalışmaya devam eder.",
+        "used": "{total} koltuğun {used} tanesi kullanımda.",
+        "estimate": "Ayda yaklaşık {price}.",
+        "storeLater": "Kaydedildi. App Store'a daha sonra bildirilecek.",
+        "unread": "Koltuk sayısı okunamadı. Daha sonra yeniden dene.",
+        "quantityLater": "İstek gönderildi. Ödeme sağlayıcısı onaylayınca yeni sayı görünür.",
+        "buyer": "Aboneliği satın aldı",
+        "active": "Koltuğu var",
+        "suspended": "Bekliyor: satın alınan koltuktan fazla kişi var",
+        "none": "Koltuk yok",
+        "give": "Koltuk ver",
+        "take": "Koltuğu al",
+        "giveTo": "{name} kişisine koltuk ver",
+        "takeFrom": "{name} kişisinin koltuğunu al",
+        "quantity": "Koltuk sayısı (şu an {count})",
+        "change": "Değiştir",
+        "ask": "Koltuk sayısı {from} yerine {to} olsun mu? Bu, faturanı değiştirir.",
+        "askYes": "Evet, değiştir",
+        "cancel": "Vazgeç",
+        "inUse": "Bundan daha çok kişinin koltuğu var. Önce koltuk geri al.",
+        "stale": "Koltuklar bu arada değişti. Bak ve yeniden dene."
+      }
     },
     "drafts": {
       "title": "Taslaklar",
@@ -3661,7 +3688,9 @@
       "rateLimit": "Çok fazla istek gönderildi. Yeniden denemeden önce bekleyin.",
       "timeout": "İstek zaman aşımına uğradı. Sonucu belirsiz olabilir; bir işlemi yeniden denemeden önce güncel durumu kontrol edin.",
       "stopped": "Genel Durdurma açık olduğu için bu işlem yapılmadı. Bir yönetici Durdurma'yı kaldırabilir; ardından yeniden deneyin.",
-      "generic": "Beklenmeyen bir hata oluştu. Tekrar deneyin veya gösterilen referansla destek ekibine başvurun."
+      "generic": "Beklenmeyen bir hata oluştu. Tekrar deneyin veya gösterilen referansla destek ekibine başvurun.",
+      "seat": "Koltuğun yok. Her şeyi okuyabilirsin ama iş başlatamazsın. Çalışma alanı yöneticisinden koltuk iste.",
+      "planPaid": "Bu çalışma alanı zaten bir plan için ödeme yapıyor. O planı satın alındığı yerden değiştir ya da sonlandır."
     },
     "forecast": {
       "loadFailed": "Tahmin yüklenemedi. Tekrar deneyin.",

@@ -48,6 +48,7 @@ import { requirePermission } from "../../middleware/require-permission";
 import { PROJECT_BUDGET_ACTION, PROJECT_BUDGET_KEY, assertExpectedBudget, expectedBudget, parseBudget } from "../spend-cap/scope-limits";
 import { runCostConsentEnabled } from "../spend-cap/run-cost-quote";
 import { readRunCostQuote, requireRunCostConsent, storeRunCostConsent } from "../spend-cap/run-cost-consent";
+import { assertSeat } from "../team-seats/gate";
 
 // Expensive endpoints — per-tenant throttle to prevent Claude API cost abuse.
 const naturalLanguageBuilderLimiter = rateLimit({ windowMs: 60_000, maxRequests: 10, keyPrefix: "rl:pipeline:nl" });
@@ -121,6 +122,7 @@ pipelineRouter.post("/from-natural-language", naturalLanguageBuilderLimiter, asy
       include: { agents: { select: { name: true, role: true } } },
     });
     if (!company) throw new AppError(404, "Company not found");
+    await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS): this asks a model
 
     // Build agent context for the prompt
     const agentList = company.agents.length > 0
@@ -432,6 +434,11 @@ pipelineRouter.get("/scheduled", async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
+/** EK4-04 (TEAM_SEATS): work that starts by itself is set up by somebody with a seat. Switching it off needs none. */
+async function assertSeatToAutomate(auth: { tenantId: string; userId: string }, after: { trigger?: string; enabled?: boolean }): Promise<void> {
+  if (after.enabled !== false && (after.trigger ?? "MANUAL") !== "MANUAL") await assertSeat(auth.tenantId, auth.userId);
+}
+
 // POST /api/v1/pipelines
 pipelineRouter.post("/", async (req, res, next) => {
   try {
@@ -442,6 +449,7 @@ pipelineRouter.post("/", async (req, res, next) => {
       where: { id: data.companyId, ...memberCompany(req.auth!) },
     });
     if (!company) throw new AppError(404, "Company not found");
+    await assertSeatToAutomate(req.auth!, data);
 
     // Manager agent must belong to the same company. The .superRefine
     // already enforced "managerAgentId present when HIERARCHICAL"; this
@@ -504,6 +512,9 @@ const startPipeline = (reviewOnly: boolean, onComputer = false): import("express
     if (pipeline.company.status === "PAUSED" || pipeline.company.status === "ARCHIVED") {
       throw new AppError(409, "New runs are unavailable while the company is paused or archived.");
     }
+
+    // EK4-04 (TEAM_SEATS): a member without a seat starts nothing. Before the quota claim.
+    await assertSeat(req.auth!.tenantId, req.auth!.userId);
 
     // ── Empty-steps guard (E5/T2 — findings E5-IMP-05) ──────────────────
     // A pipeline with no materialized steps (e.g. a freshly-imported one that
@@ -823,6 +834,7 @@ pipelineRouter.patch("/:id", async (req, res, next) => {
     const patchData = updatePipelineSchema.parse(req.body);
     assertNoReservedStepNames(patchData.steps); // BRA-111b
     assertPlaybookEdit(pipeline.config, patchData); // EK1-08: a playbook stays MANUAL and frozen
+    await assertSeatToAutomate(req.auth!, { trigger: patchData.trigger ?? pipeline.trigger, enabled: patchData.enabled ?? pipeline.enabled });
 
     // SOH-09 b: a digest cannot be moved to a schedule that fires more often than a digest may run.
     if (patchData.trigger !== undefined || patchData.schedule !== undefined) {
@@ -966,6 +978,7 @@ pipelineRouter.post("/:id/revisions/restore", async (req, res, next) => {
 
     const body = restoreRevisionSchema.parse(req.body);
     assertPlaybookEdit(pipeline.config, { steps: body }); // EK1-08: a playbook's steps are frozen
+    await assertSeatToAutomate(req.auth!, pipeline);
 
     const logs = await prisma.activityLog.findMany({
       where: {
@@ -1073,6 +1086,7 @@ async function setScheduleEnabled(
     //  - pause: DB false FIRST, then removeSchedule. If removeSchedule throws the
     //    response is 500 but enabled=false already holds (safe direction: the
     //    tick re-checks enabled and no-ops) and an idempotent retry completes it.
+    if (enable) await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS)
     if (policyEnabled() && enable) await tenantTx(tx => checkScheduleEdit(tx, req.auth!, pipeline));
     if (enable) {
       await registerSchedule({ id: pipeline.id, schedule: pipeline.schedule });

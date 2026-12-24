@@ -18,6 +18,7 @@ import { claimQuota, releaseQuota } from "../billing/metering";
 import { sameUtcMonth } from "../billing/period";
 import { isJobStateDualWriteEnabled, tryWriteReceipt } from "../run/transition";
 import { enqueueRun } from "../pipeline/runner";
+import { assertSeat } from "../team-seats/gate";
 import { computePlanHash, planHashMatches } from "./plan-hash";
 import { canStartCard, createPlannedRun, isUniqueViolation, resolveStartBudget } from "./start";
 import { INTENT_SYSTEM_PROMPT, classifyIntentRule, planFromMessage, sanitizeSnippet, type CostBasis } from "./plan";
@@ -120,6 +121,7 @@ jobsRouter.post("/plan", planLimiter, async (req, res, next) => {
       return;
     }
 
+    await assertSeat(tenantId, req.auth!.userId); // EK4-04: the plan may ask a model
     const cost = await resolveCostBasis(tenantId);
 
     const askLlm = async (): Promise<string> => {
@@ -260,6 +262,7 @@ export async function startJob(auth: AuthPayload, input: unknown): Promise<{ sta
   if (company.status === "PAUSED" || company.status === "ARCHIVED") {
     throw new AppError(409, "New runs are unavailable while the company is paused or archived.");
   }
+  await assertSeat(tenantId, auth.userId); // EK4-04 (TEAM_SEATS): before the quota claim
   const agent = await prisma.agent.findFirst({ where: { companyId: company.id }, orderBy: { createdAt: "asc" }, select: { role: true } });
   if (!agent) throw new AppError(422, "Workspace has no agent to run this job");
 

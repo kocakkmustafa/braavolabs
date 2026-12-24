@@ -730,7 +730,34 @@
       "planCreatorName": "Individual",
       "planBusinessName": "Dodatkowe mechanizmy kontroli — w opracowaniu",
       "planMonthlyNote": "/miesiąc",
-      "meterConnections": "Połączone automatyzacje"
+      "meterConnections": "Połączone automatyzacje",
+      "seats": {
+        "title": "Miejsca w zespole",
+        "refresh": "Policz ponownie",
+        "youHave": "Masz miejsce.",
+        "youHaveNot": "Nie masz miejsca. Możesz wszystko czytać, ale nie uruchamiać pracy. Poproś administratora obszaru o miejsce.",
+        "unknown": "Liczba kupionych miejsc nie jest jeszcze znana. Do tego czasu wszyscy pracują dalej.",
+        "used": "Zajęte miejsca: {used} z {total}.",
+        "estimate": "Około {price} miesięcznie.",
+        "storeLater": "Zapisano. App Store zostanie powiadomiony później.",
+        "unread": "Nie udało się odczytać liczby miejsc. Spróbuj później.",
+        "quantityLater": "Wysłano prośbę. Nowa liczba pojawi się po potwierdzeniu przez operatora płatności.",
+        "buyer": "Kupujący subskrypcję",
+        "active": "Ma miejsce",
+        "suspended": "Czeka: więcej osób niż kupionych miejsc",
+        "none": "Brak miejsca",
+        "give": "Przydziel miejsce",
+        "take": "Odbierz miejsce",
+        "giveTo": "Przydziel miejsce: {name}",
+        "takeFrom": "Odbierz miejsce: {name}",
+        "quantity": "Liczba miejsc (teraz {count})",
+        "change": "Zmień",
+        "ask": "Zmienić liczbę miejsc z {from} na {to}? To zmieni rachunek.",
+        "askYes": "Tak, zmień",
+        "cancel": "Anuluj",
+        "inUse": "Miejsce ma więcej osób. Najpierw odbierz miejsca.",
+        "stale": "Miejsca zmieniły się w międzyczasie. Sprawdź je i spróbuj ponownie."
+      }
     },
     "drafts": {
       "title": "Wersje robocze",
@@ -3661,7 +3688,9 @@
       "rateLimit": "Zbyt wiele żądań. Odczekaj przed ponowieniem.",
       "timeout": "Żądanie przekroczyło czas oczekiwania. Wynik może być niepewny; przed ponowieniem działania sprawdź bieżący stan.",
       "stopped": "Globalne zatrzymanie jest włączone, dlatego tego nie wykonano. Administrator może je zdjąć; potem spróbuj ponownie.",
-      "generic": "Wystąpił nieoczekiwany błąd. Spróbuj ponownie lub skontaktuj się z pomocą, podając wyświetlony identyfikator."
+      "generic": "Wystąpił nieoczekiwany błąd. Spróbuj ponownie lub skontaktuj się z pomocą, podając wyświetlony identyfikator.",
+      "seat": "Nie masz miejsca. Możesz wszystko czytać, ale nie uruchamiać pracy. Poproś administratora obszaru o miejsce.",
+      "planPaid": "Ten obszar opłaca już plan. Zmień go lub zakończ tam, gdzie został kupiony."
     },
     "forecast": {
       "loadFailed": "Nie udało się wczytać prognozy. Spróbuj ponownie.",

@@ -32,8 +32,14 @@ import {
   getSubscription,
   isStripeEgressRefusal,
   constructWebhookEvent,
+  getInvoiceChange,
 } from "@ai-company-os/integrations";
 import type { StripeConfig } from "@ai-company-os/integrations";
+import { runWithTenant } from "../../lib/tenant-context";
+import { teamSeatsEnabled } from "../team-seats/settings";
+import { openMemberCount, readSeats, renewalsSince, TAKEN_BACK, teamPeriodPaidBack } from "../team-seats/store";
+import { isSeatChange, paysOnlyPast, stripePeriodStart, recordStripeSeats } from "../team-seats/stripe-seats";
+import { seatsRouter } from "../team-seats/router";
 
 // A crashed handler must become retryable. A claim only excludes overlapping
 // deliveries within this window, not a handler that runs longer than it.
@@ -114,6 +120,18 @@ function getStripeConfig(): StripeConfig {
 }
 
 export const billingRouter = Router();
+
+/**
+ * EK4-04: ends this stored Team renewal, because the money of its period went back. Dated right after it, so a later
+ * period still wins. Safe to repeat.
+ */
+function takeBackRenewal(tenantId: string, streamId: string, renewal: { sourceEventId: string; sourceTimestamp: Date }) {
+  return recordEntitlementEvent({
+    tenantId, source: "stripe", streamId, sourceEventId: `${renewal.sourceEventId}${TAKEN_BACK}`,
+    sourceTimestamp: new Date(renewal.sourceTimestamp.getTime() + 1),
+    type: "refund", planTier: null, expiresAt: null, autoRenew: false,
+  });
+}
 
 // ─── Authenticated endpoints ─────────────────────────────
 
@@ -292,12 +310,18 @@ authedRouter.post("/checkout", requirePermission("billing:checkout"), async (req
     });
     if (!tenant) throw new AppError(404, "Tenant not found");
 
+    // EK4-04: a second subscription beside a running one would be paid twice.
+    if (teamSeatsEnabled() && (await readSeats(tenant.id)).pays) {
+      throw new AppError(409, "This workspace already pays for a plan. Change or end that plan where it was bought.", undefined, "PLAN_ALREADY_PAID");
+    }
+
     // The current schema has no inactive-membership marker, so tenant users
     // are the canonical local active-seat proxy for this migration. Never
     // accept quantity from the client; Team is server-counted and fails safe
     // to one seat, while Individual is always one account.
+    // EK4-04 (TEAM_SEATS on): a closed account needs no seat, so it is not bought one.
     const seatQuantity = plan === "TEAM"
-      ? Math.max(1, await prisma.user.count({ where: { tenantId: tenant.id } }))
+      ? teamSeatsEnabled() ? await openMemberCount(tenant.id) : Math.max(1, await prisma.user.count({ where: { tenantId: tenant.id } }))
       : 1;
 
     // Create Stripe customer if needed
@@ -360,6 +384,8 @@ authedRouter.post("/portal", requirePermission("billing:portal"), async (req, re
     res.json({ url });
   } catch (err) { next(err); }
 });
+
+authedRouter.use("/seats", seatsRouter);
 
 billingRouter.use(authedRouter);
 
@@ -487,9 +513,11 @@ stripeWebhookRouter.post(
               );
             }
 
+            // EK4-04: a subscription that is over is not one the workspace still pays for.
+            const over = teamSeatsEnabled() && (status === "canceled" || status === "incomplete_expired");
             await prisma.tenant.update({
               where: { id: tenant.id },
-              data: { stripeSubscriptionId: subscription.id },
+              data: { stripeSubscriptionId: over ? null : subscription.id },
             });
 
             // Entitlement ledger — BR-P0-003. Appends this event and
@@ -497,10 +525,25 @@ stripeWebhookRouter.post(
             // history (all sources), not a blind write of `plan`. A
             // delayed/out-of-order delivery of this same webhook can no
             // longer overwrite a chronologically newer state.
-            await recordEntitlementEvent({
-              tenantId: tenant.id,
-              ...mapStripeSubscriptionUpdated(event, subscription, plan),
-            });
+            const update = mapStripeSubscriptionUpdated(event, subscription, plan);
+            // EK4-04: any later change of the subscription would give Team back for the period whose money went back.
+            const paidBack = async () => teamSeatsEnabled() && plan === "TEAM" && update.type === "renewal" &&
+              await runWithTenant(tenant.id, () => teamPeriodPaidBack(tenant.id, update.streamId, stripePeriodStart(subscription)));
+            const before = await paidBack();
+            if (!before) await recordEntitlementEvent({ tenantId: tenant.id, ...update });
+            // The refund may arrive while this event is written, or between two deliveries of it. Each side writes first
+            // and looks for the other one afterwards, so at least one of them sees both.
+            if (before || await paidBack()) {
+              const stored = (await runWithTenant(tenant.id, () => renewalsSince(tenant.id, update.streamId, update.sourceTimestamp)))
+                .find(r => r.sourceEventId === event.id);
+              if (stored) await takeBackRenewal(tenant.id, update.streamId, stored);
+            }
+            // EK4-04: the signed event also says how many seats were bought. A failure answers 500 and Stripe repeats
+            // the event; both writes are idempotent.
+            if (teamSeatsEnabled() && plan === "TEAM") {
+              await runWithTenant(tenant.id, () => recordStripeSeats(
+                tenant.id, subscription, new Date(event.created * 1000), event.id));
+            }
 
             await prisma.activityLog.create({
               data: {
@@ -674,13 +717,36 @@ stripeWebhookRouter.post(
               // still-active mobile stream is preserved automatically,
               // no manual "is there another active one" query needed.
               const fullyRefunded = charge.amount_refunded >= charge.amount;
+              // EK4-04: seats added within a period have an invoice of their own. Paying that back does not end the plan,
+              // and the seats count until their number is lowered: Stripe goes on billing them at the next renewal.
+              const invoice = fullyRefunded && teamSeatsEnabled() && typeof charge.invoice === "string"
+                ? await getInvoiceChange(config, charge.invoice) : null;
+              const onlyAChange = invoice !== null && isSeatChange(invoice);
+              // Money for an earlier period does not end the one that is running: that one was paid with its own invoice.
+              const onlyPast = invoice !== null && paysOnlyPast(invoice, event.created);
+              // The invoice names its subscription; the workspace's own field may already hold another one, or none.
+              const subscriptionId = invoice?.subscriptionId ?? tenant.stripeSubscriptionId;
               let downgraded = false;
-              if (fullyRefunded && tenant.stripeSubscriptionId) {
+              if (fullyRefunded && !onlyAChange && !onlyPast && subscriptionId) {
                 const resultingPlan = await recordEntitlementEvent({
                   tenantId: tenant.id,
-                  ...mapStripeChargeRefunded(event, tenant.stripeSubscriptionId),
+                  ...mapStripeChargeRefunded(event, subscriptionId),
                 });
                 downgraded = resultingPlan === "MANUAL_REVIEW";
+                // EK4-04: a change made after the refund can arrive before it, and would win by its later time.
+                const refundedAt = new Date(event.created * 1000);
+                // Read before Stripe is asked: a renewal stored later has seen this refund and decides for itself.
+                const [newest] = teamSeatsEnabled()
+                  ? await runWithTenant(tenant.id, () => renewalsSince(tenant.id, subscriptionId, refundedAt)) : [];
+                if (newest) {
+                  const current = await getSubscription(config, subscriptionId);
+                  // Answers 500, and Stripe repeats the event.
+                  if (!current) throw new Error("Refunded subscription is unreadable");
+                  const start = stripePeriodStart(current);
+                  if (start === null || start < refundedAt) {
+                    downgraded = await takeBackRenewal(tenant.id, subscriptionId, newest) === "MANUAL_REVIEW";
+                  }
+                }
               }
               await prisma.activityLog.create({
                 data: {
@@ -693,6 +759,8 @@ stripeWebhookRouter.post(
                     chargeId: charge.id,
                     amountRefunded: charge.amount_refunded,
                     fullyRefunded,
+                    ...(onlyAChange ? { seatChangeOnly: true } : {}),
+                    ...(onlyPast ? { pastPeriodOnly: true } : {}),
                     downgradedToFree: downgraded,
                     stripeEventId: event.id,
                   },

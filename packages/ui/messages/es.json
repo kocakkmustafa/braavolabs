@@ -730,7 +730,34 @@
       "planCreatorName": "Individual",
       "planBusinessName": "Controles adicionales — en desarrollo",
       "planMonthlyNote": "/mes",
-      "meterConnections": "Automatizaciones conectadas"
+      "meterConnections": "Automatizaciones conectadas",
+      "seats": {
+        "title": "Plazas del equipo",
+        "refresh": "Volver a contar",
+        "youHave": "Tienes una plaza.",
+        "youHaveNot": "No tienes plaza. Puedes leerlo todo, pero no iniciar trabajos. Pide una plaza a un administrador del espacio.",
+        "unknown": "Aún no se sabe cuántas plazas se compraron. Mientras tanto, todos siguen trabajando.",
+        "used": "{used} de {total} plazas en uso.",
+        "estimate": "Unos {price} al mes.",
+        "storeLater": "Guardado. Se avisará a la App Store más tarde.",
+        "unread": "No se pudo leer el número de plazas. Inténtalo más tarde.",
+        "quantityLater": "Solicitado. El nuevo número aparecerá cuando lo confirme el proveedor de pagos.",
+        "buyer": "Compró la suscripción",
+        "active": "Tiene plaza",
+        "suspended": "En espera: hay más personas que plazas compradas",
+        "none": "Sin plaza",
+        "give": "Dar plaza",
+        "take": "Quitar plaza",
+        "giveTo": "Dar una plaza a {name}",
+        "takeFrom": "Quitar la plaza a {name}",
+        "quantity": "Número de plazas (ahora {count})",
+        "change": "Cambiar",
+        "ask": "¿Cambiar de {from} a {to} plazas? Esto cambia tu factura.",
+        "askYes": "Sí, cambiar",
+        "cancel": "Cancelar",
+        "inUse": "Hay más personas con plaza. Retira plazas primero.",
+        "stale": "Las plazas han cambiado entretanto. Compruébalas y vuelve a intentarlo."
+      }
     },
     "drafts": {
       "title": "Borradores",
@@ -3661,7 +3688,9 @@
       "rateLimit": "Demasiadas solicitudes. Espera antes de volver a intentarlo.",
       "timeout": "Se agotó el tiempo de espera de la solicitud. Su resultado puede ser incierto; revisa el estado actual antes de reintentar una acción.",
       "stopped": "La parada global está activada, por eso no se ha hecho. Un administrador puede retirarla; después, inténtalo de nuevo.",
-      "generic": "Ocurrió un error inesperado. Vuelve a intentarlo o contacta a soporte con la referencia mostrada."
+      "generic": "Ocurrió un error inesperado. Vuelve a intentarlo o contacta a soporte con la referencia mostrada.",
+      "seat": "No tienes plaza. Puedes leerlo todo, pero no iniciar trabajos. Pide una plaza a un administrador del espacio.",
+      "planPaid": "Este espacio ya paga un plan. Cambia o cancela ese plan donde se compró."
     },
     "forecast": {
       "loadFailed": "No se pudo cargar el pronóstico. Vuelve a intentarlo.",

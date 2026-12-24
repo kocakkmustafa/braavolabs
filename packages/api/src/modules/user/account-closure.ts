@@ -19,8 +19,10 @@ import { activeClosures, CLOSED_ACTION, REOPENED_ACTION } from "../../lib/accoun
 import { AppError } from "../../middleware/error";
 import { endQuestions } from "../approval/open-gate";
 import { revokeAllRefreshTokens } from "../auth/auth.service";
+import { syncAppleSeats } from "../team-seats/apple-seats";
 import { cancelRunForScope, STOPPABLE } from "../governance/scope-stop";
 import { revokeKnowledgeMember } from "../memory/knowledge-selection-hooks";
+import { memberLeft } from "../team-seats/store";
 import { transferSoleOwnerships } from "./owner-transfer";
 
 type Tx = Prisma.TransactionClient;
@@ -163,6 +165,7 @@ export async function closeAccount(
       await handOver(tx, subject, s, args.newOwnerEmail);
     }
     await endAccess(tx, subject);
+    await memberLeft(tx, tenantId, userId);
     const row = await tx.activityLog.create({
       data: {
         tenantId, actor: "system", action: CLOSED_ACTION, resource: "user", resourceId: userId,
@@ -203,6 +206,7 @@ export async function closeAccount(
     }
   }
   await endQuestions(tenantId, ended);
+  await syncAppleSeats(tenantId);
   logger.info({ closureId: done.id, isNew: done.isNew, stoppedRuns, unfinishedRuns, sessionsEnded }, "account closure");
   return { closed: done.isNew, stoppedRuns, unfinishedRuns, sessionsEnded };
 }

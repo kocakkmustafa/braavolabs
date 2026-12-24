@@ -73,6 +73,7 @@ import { editChat, loadChat, postChat, CHAT_RATE_LIMIT } from "./chat";
 import { rowSummarySelect, withRowSummary } from "./row-summary";
 import { ownRunStep } from "./own-run-step";
 import { withRunOwnerActor } from "../../services/team-model-policy";
+import { assertSeat } from "../team-seats/gate";
 import { runSpendStop } from "../spend-cap/spend-stop";
 import { toPublicRun } from "./public-run";
 import { targetField } from "./computer-target";
@@ -285,6 +286,7 @@ runRouter.get("/:id", async (req, res, next) => {
 // interpretation of the error string, not a guarantee.
 runRouter.post("/:id/explain", explainLimiter, async (req, res, next) => {
   try {
+    await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS): this asks a model
     const runIdParam = req.params.id as string;
     // Tenant-scope via relation traversal (same lightweight pattern as the
     // /steer route). Kept include-free on purpose: a second rich-`include`
@@ -567,6 +569,7 @@ runRouter.post("/:id/resume", async (req, res, next) => {
     if (run.status !== "PAUSED" && run.status !== "WAITING_APPROVAL") {
       throw new AppError(400, "Run is not paused or waiting on approval");
     }
+    await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS)
     // BRA-P0-05 bypass guard: resume must never stand in for the decision. An
     // undecided approval is answered via POST /approvals/:id/decide, which
     // needs approval:decide (fail-closed, also for not-yet-expired-by-cron rows).
@@ -642,6 +645,7 @@ runRouter.post("/:id/retry", async (req, res, next) => {
     if (!run || run.pipeline.company.tenantId !== tenantId) throw new AppError(404, "Run not found");
     if (notTheirComputer(run, req.auth!.userId)) throw new AppError(409, "Only its owner can start a run for a computer again.", undefined, "RUN_HAS_COMPUTER");
     if (!isJobStateDualWriteEnabled()) throw retryCodes(409, "retry_disabled");
+    await assertSeat(tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS)
     // Hiyerarşik koşu retry'ı AÇIK (BRA-P0-04j): hiyerarşik yürütücü aynı koşunun önceki COMPLETED
     // delegasyonlarını atlar ve maliyeti onlardan tohumlar (pipeline/hierarchical-resume.ts).
 
@@ -866,6 +870,7 @@ runRouter.post("/:id/continue", handoffLimiter, async (req, res, next) => {
       where: { id: req.params.id as string, pipeline: { company: { tenantId: req.auth!.tenantId } } },
     });
     if (!run) throw new AppError(404, "Run not found");
+    await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS)
     if (notTheirComputer(run, req.auth!.userId)) throw new AppError(409, "Only its owner can start a run for a computer again.", undefined, "RUN_HAS_COMPUTER");
 
     // BRA-P0-05 bypass guard: /handoff + /continue must not flip a run to
@@ -1442,6 +1447,7 @@ runRouter.post("/steps/:id/rerun", async (req, res, next) => {
     if (step.status !== "FAILED" && step.status !== "ROLLED_BACK") {
       throw new AppError(400, "Only FAILED or ROLLED_BACK steps can be rerun");
     }
+    await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS): a rerun starts work like a run does
     // BIL-02, EK2-04: a rerun asks a model, and nobody approved that this text or command goes to one.
     if (isEffect(step.input) || (executorContractEnabled() && isRemoteExec(step.input))) {
       throw new AppError(409, "A step on a computer is not rerun by itself; start the run again (computer_step_rerun_refused)");

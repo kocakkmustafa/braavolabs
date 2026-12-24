@@ -38,6 +38,7 @@ function billingHarness(portal: () => Promise<any>, subscription: () => Promise<
     if (name.endsWith("/AppSubscribeBox")) return { default: () => null, appSubscribeCopy: () => ({}) };
     if (name.endsWith("/PlanSummaryCard")) return { default: () => null };
     if (name.endsWith("/subscription-line")) return { subscriptionLine: () => null, subscriptionLineText: () => "", guardPlanView: (v: any) => v, planUnavailable: () => false, stripeBlocked: (e: any) => e?.code === "STRIPE_EGRESS_DENIED" };
+    if (name.endsWith("/TeamSeatsPanel")) return { default: () => null };
     if (name.endsWith("/plan-gate")) return { showAppSubscribeBox: () => false, planLabelView: () => ({ kind: "none" }) };
     if (name === "@ai-company-os/core") return { PLAN_LIMITS: { MANUAL_REVIEW: { maxRunsPerMonth: 1, maxCompanies: 1, channels: [], maxConnectedAutomations: 0 } }, PLAN_PRICING: {}, normalizePlanForEntitlement: () => "MANUAL_REVIEW" };
     throw new Error(`Unexpected Billing import: ${name}`);

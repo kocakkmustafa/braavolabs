@@ -730,7 +730,34 @@
       "planCreatorName": "Individual",
       "planBusinessName": "Controlli aggiuntivi — in sviluppo",
       "planMonthlyNote": "/mese",
-      "meterConnections": "Automazioni collegate"
+      "meterConnections": "Automazioni collegate",
+      "seats": {
+        "title": "Posti del team",
+        "refresh": "Conta di nuovo",
+        "youHave": "Hai un posto.",
+        "youHaveNot": "Non hai un posto. Puoi leggere tutto, ma non avviare lavori. Chiedi un posto a un amministratore dello spazio.",
+        "unknown": "Il numero di posti acquistati non è ancora noto. Nel frattempo tutti continuano a lavorare.",
+        "used": "{used} posti su {total} in uso.",
+        "estimate": "Circa {price} al mese.",
+        "storeLater": "Salvato. L’App Store verrà informato più tardi.",
+        "unread": "Impossibile leggere il numero di posti. Riprova più tardi.",
+        "quantityLater": "Richiesta inviata. Il nuovo numero apparirà dopo la conferma del fornitore di pagamento.",
+        "buyer": "Ha acquistato l’abbonamento",
+        "active": "Ha un posto",
+        "suspended": "In attesa: più persone che posti acquistati",
+        "none": "Nessun posto",
+        "give": "Assegna posto",
+        "take": "Togli posto",
+        "giveTo": "Assegna un posto a {name}",
+        "takeFrom": "Togli il posto a {name}",
+        "quantity": "Numero di posti (ora {count})",
+        "change": "Modifica",
+        "ask": "Passare da {from} a {to} posti? Questo cambia la tua fattura.",
+        "askYes": "Sì, modifica",
+        "cancel": "Annulla",
+        "inUse": "Più persone hanno un posto. Togli prima dei posti.",
+        "stale": "I posti sono cambiati nel frattempo. Controllali e riprova."
+      }
     },
     "drafts": {
       "title": "Bozze",
@@ -3661,7 +3688,9 @@
       "rateLimit": "Troppe richieste. Attendi prima di riprovare.",
       "timeout": "La richiesta è scaduta. L’esito potrebbe essere incerto; verifica lo stato attuale prima di riprovare un’azione.",
       "stopped": "L'arresto globale è attivo, quindi l'operazione non è stata eseguita. Un amministratore può revocarlo; poi riprova.",
-      "generic": "Si è verificato un errore imprevisto. Riprova o contatta l’assistenza con il riferimento mostrato."
+      "generic": "Si è verificato un errore imprevisto. Riprova o contatta l’assistenza con il riferimento mostrato.",
+      "seat": "Non hai un posto. Puoi leggere tutto, ma non avviare lavori. Chiedi un posto a un amministratore dello spazio.",
+      "planPaid": "Questo spazio paga già un piano. Modificalo o disdicilo dove è stato acquistato."
     },
     "forecast": {
       "loadFailed": "Impossibile caricare la previsione. Riprova.",

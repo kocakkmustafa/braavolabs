@@ -730,7 +730,34 @@
       "planCreatorName": "Individual",
       "planBusinessName": "Additional controls — in development",
       "planMonthlyNote": "/month",
-      "meterConnections": "Connected automations"
+      "meterConnections": "Connected automations",
+      "seats": {
+        "title": "Team seats",
+        "refresh": "Count again",
+        "youHave": "You have a seat.",
+        "youHaveNot": "You have no seat. You can read everything but not start work. Ask a workspace admin for a seat.",
+        "unknown": "The number of bought seats is not known yet. Until then everybody keeps working.",
+        "used": "{used} of {total} seats in use.",
+        "estimate": "About {price} a month.",
+        "storeLater": "Saved. The App Store will be told later.",
+        "unread": "The number of seats could not be read. Try again later.",
+        "quantityLater": "Requested. The new number appears once the payment provider has confirmed it.",
+        "buyer": "Bought the subscription",
+        "active": "Has a seat",
+        "suspended": "Waiting: more people than bought seats",
+        "none": "No seat",
+        "give": "Give seat",
+        "take": "Take seat away",
+        "giveTo": "Give {name} a seat",
+        "takeFrom": "Take the seat of {name} away",
+        "quantity": "Number of seats (now {count})",
+        "change": "Change",
+        "ask": "Change from {from} to {to} seats? This changes your bill.",
+        "askYes": "Yes, change it",
+        "cancel": "Cancel",
+        "inUse": "More people have a seat than that. Take seats away first.",
+        "stale": "The seats changed in the meantime. Check them and try again."
+      }
     },
     "drafts": {
       "title": "Drafts",
@@ -3661,7 +3688,9 @@
       "rateLimit": "Too many requests. Wait before trying again.",
       "timeout": "The request timed out. Its outcome may be uncertain; check current state before retrying an action.",
       "stopped": "The global Stop is on, so this was not done. An admin can lift the Stop; then try again.",
-      "generic": "An unexpected error occurred. Try again or contact support with the reference shown."
+      "generic": "An unexpected error occurred. Try again or contact support with the reference shown.",
+      "seat": "You have no seat. You can read everything but not start work. Ask a workspace admin for a seat.",
+      "planPaid": "This workspace already pays for a plan. Change or end that plan where it was bought."
     },
     "forecast": {
       "loadFailed": "The forecast could not be loaded. Try again.",

@@ -730,7 +730,34 @@
       "planCreatorName": "Individual",
       "planBusinessName": "Kontrol tambahan — dalam pengembangan",
       "planMonthlyNote": "/bulan",
-      "meterConnections": "Otomatisasi terhubung"
+      "meterConnections": "Otomatisasi terhubung",
+      "seats": {
+        "title": "Kursi tim",
+        "refresh": "Hitung lagi",
+        "youHave": "Anda punya kursi.",
+        "youHaveNot": "Anda tidak punya kursi. Anda bisa membaca semuanya, tetapi tidak bisa memulai pekerjaan. Minta kursi kepada admin ruang kerja.",
+        "unknown": "Jumlah kursi yang dibeli belum diketahui. Sampai saat itu semua orang tetap bekerja.",
+        "used": "{used} dari {total} kursi terpakai.",
+        "estimate": "Sekitar {price} per bulan.",
+        "storeLater": "Tersimpan. App Store akan diberi tahu nanti.",
+        "unread": "Jumlah kursi tidak dapat dibaca. Coba lagi nanti.",
+        "quantityLater": "Permintaan terkirim. Jumlah baru muncul setelah penyedia pembayaran mengonfirmasi.",
+        "buyer": "Pembeli langganan",
+        "active": "Punya kursi",
+        "suspended": "Menunggu: orang lebih banyak daripada kursi yang dibeli",
+        "none": "Tanpa kursi",
+        "give": "Beri kursi",
+        "take": "Ambil kursi",
+        "giveTo": "Beri {name} kursi",
+        "takeFrom": "Ambil kursi {name}",
+        "quantity": "Jumlah kursi (sekarang {count})",
+        "change": "Ubah",
+        "ask": "Ubah dari {from} menjadi {to} kursi? Ini mengubah tagihan Anda.",
+        "askYes": "Ya, ubah",
+        "cancel": "Batal",
+        "inUse": "Lebih banyak orang yang punya kursi. Ambil kembali kursi dulu.",
+        "stale": "Kursi sudah berubah sementara itu. Periksa lalu coba lagi."
+      }
     },
     "drafts": {
       "title": "Draf",
@@ -3661,7 +3688,9 @@
       "rateLimit": "Terlalu banyak permintaan. Tunggu sebelum mencoba lagi.",
       "timeout": "Waktu permintaan habis. Hasilnya mungkin belum pasti; periksa status saat ini sebelum mengulangi tindakan.",
       "stopped": "Penghentian global sedang aktif, jadi ini tidak dilakukan. Admin dapat mencabutnya; setelah itu coba lagi.",
-      "generic": "Terjadi kesalahan tak terduga. Coba lagi atau hubungi dukungan dengan referensi yang ditampilkan."
+      "generic": "Terjadi kesalahan tak terduga. Coba lagi atau hubungi dukungan dengan referensi yang ditampilkan.",
+      "seat": "Anda tidak punya kursi. Anda bisa membaca semuanya, tetapi tidak bisa memulai pekerjaan. Minta kursi kepada admin ruang kerja.",
+      "planPaid": "Ruang kerja ini sudah membayar sebuah paket. Ubah atau akhiri paket itu di tempat pembeliannya."
     },
     "forecast": {
       "loadFailed": "Prakiraan tidak dapat dimuat. Coba lagi.",

@@ -1,3 +1,4 @@
+import { assertSeat } from "../team-seats/gate";
 import { assertPlaybookEdit } from "../templates/playbook";
 import { Prisma } from "@prisma/client";
 import { memberCompany } from "../../lib/company-scope";
@@ -796,6 +797,7 @@ webhookTemplateRouter.post("/templates/:id/install", async (req, res, next) => {
       where: { id: pipelineId, companyId: company.id },
     });
     if (!pipeline) throw new AppError(404, "Pipeline not found for this company");
+    await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS): arms the pipeline
 
     // Generate a webhook secret for this installation
     const webhookSecret = crypto.randomBytes(32).toString("hex");
@@ -1145,6 +1147,7 @@ webhookTemplateRouter.put(
   "/pipelines/:pipelineId/trigger", requirePermission("integration:credentials-manage"),
   async (req, res, next) => {
     try {
+      await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS): arms the pipeline
       const { events, source, mailbox } = triggerConfigSchema.parse(req.body);
       const { company, pipeline } = await hookPipeline(req);
       const address = source === "email" ? normalizeSender("email", mailbox) : undefined;
@@ -1193,6 +1196,7 @@ webhookTemplateRouter.post(
   "/pipelines/:pipelineId/senders", requirePermission("integration:credentials-manage"),
   async (req, res, next) => {
     try {
+      await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS): arms the pipeline; taking a consent back needs none
       const source: unknown = req.body?.source;
       if (!isSenderSource(source)) throw new AppError(400, "source is one of the issue or chat sources or email");
       const sender = normalizeSender(source, req.body?.sender);

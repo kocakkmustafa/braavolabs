@@ -1,4 +1,5 @@
 import { draftAnchorPrefix } from "../run/anchor-run";
+import { assertSeat } from "../team-seats/gate";
 import { memberCompany } from "../../lib/company-scope";
 /**
  * Onboarding Router — Faz 8
@@ -81,6 +82,7 @@ const heroSchema = z.object({
 
 onboardingRouter.post("/hero-company", async (req, res, next) => {
   try {
+    await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS): creates a schedule
     const tenantId = req.auth!.tenantId;
     const { companyName, niche, targetAudience } = heroSchema.parse(req.body);
 

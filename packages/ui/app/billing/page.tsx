@@ -14,6 +14,7 @@ import { useTranslations } from "next-intl";
 import AppSubscribeBox, { appSubscribeCopy } from "../../components/plan/AppSubscribeBox";
 import PlanSummaryCard from "../../components/plan/PlanSummaryCard";
 import { subscriptionLine, subscriptionLineText, guardPlanView, planUnavailable, stripeBlocked, type EntitlementView } from "../../lib/subscription-line";
+import TeamSeatsPanel from "../../components/plan/TeamSeatsPanel";
 import { planLabelView, showAppSubscribeBox } from "../../lib/plan-gate";
 import { api } from "../../lib/api";
 import { useAuthGuard } from "../../lib/useAuthGuard";
@@ -246,6 +247,8 @@ export default function BillingPage() {
               </div>
             </div>
           </div>
+
+          <TeamSeatsPanel token={token} />
 
           {/* ── Usage meters ── */}
           <div className="bv-glass mb-[18px]">
