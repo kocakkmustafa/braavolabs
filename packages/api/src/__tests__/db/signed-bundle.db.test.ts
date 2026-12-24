@@ -157,8 +157,46 @@ describe.skipIf(!hasTestDb)("signed packages", { timeout: 180_000 }, () => {
     expect(await companies()).toBe(before);
     // A tool that the package asked for, but that this organization does not have.
     const other = await exported({ ...requests(), connectorRequests: [{ provider: slug, scopes: ["read", "purge"] }] });
-    expect((await apply(other, [{ agent: "agent-1", tools: [tool("purge")] }])).status).toBeGreaterThanOrEqual(400);
+    expect((await apply(other, [{ agent: "agent-1", tools: [tool("purge")] }])).status).toBe(400);
     expect(await companies()).toBe(before);
+  });
+
+  it("keeps who does what and when, and signs nothing that would lose something", async () => {
+    const team = await db.company.create({ data: { tenantId: source.tenantId, name: "Team", slug: `team-${id}` } });
+    const owner = await db.companyMember.findFirstOrThrow({ where: { tenantId: source.tenantId, companyId: source.companyId } });
+    await db.companyMember.create({ data: { tenantId: source.tenantId, companyId: team.id, userId: owner.userId, role: "OWNER" } });
+    const agent = (name: string, role: string, tools: string[] = []) => db.agent.create({ data: { companyId: team.id, name, role, model: "local", systemPrompt: "x", tools } });
+    await agent("Writer", "writer", ["recall_memory"]);
+    await agent("Checker", "reviewer");
+    const steps = [{ name: "publish", agentRole: "writer", order: 2 }, { name: "draft", agentRole: "writer", order: 0 }, { name: "facts", agentRole: "reviewer", order: 1 }, { name: "tone", agentRole: "reviewer", order: 1 }];
+    const job = await db.pipeline.create({ data: { companyId: team.id, name: "Weekly", trigger: "MANUAL", steps } });
+    const nothing = { skillRequests: [], pluginRequests: [], connectorRequests: [] };
+    const sign = (body: object = nothing) => api(author, `/export/${team.id}/micro-app/signed`, body);
+
+    const first = await sign();
+    expect(first.status, JSON.stringify(first.body)).toBe(200);
+    const done = await apply(first.body);
+    expect(done.status, JSON.stringify(done.body)).toBe(201);
+    const made = await db.company.findFirstOrThrow({ where: { id: done.body.companyId, tenantId: target.tenantId }, include: { agents: true, pipelines: true } });
+    expect(made.pipelines[0].steps).toMatchObject(steps);
+    expect(Object.fromEntries(made.agents.map(a => [a.role, a.tools]))).toEqual({ writer: ["recall_memory"], reviewer: [] });
+
+    const refused = async (what: string, body?: object) => expect(await sign(body), what).toMatchObject({ status: 409, body: { code: "bundle_not_portable" } });
+    await refused("a scope the command line would refuse", { ...nothing, connectorRequests: [{ provider: slug, scopes: ["token.read"] }] });
+    const set = (data: object) => db.pipeline.update({ where: { id: job.id, company: { tenantId: source.tenantId } }, data });
+    const { importedPlaybookConfig } = await import("../../modules/templates/playbook");
+    await set({ config: importedPlaybookConfig({ maxUsd: 1 }) });
+    await refused("a playbook, whose limit does not travel");
+    await set({ config: {} });
+    await set({ steps: Array.from({ length: 101 }, (_, order) => ({ name: `s${order}`, agentRole: "writer", order })) });
+    await refused("more steps than fit");
+    await set({ steps: [{ name: "delegate:writer", agentRole: "writer", order: 0 }] });
+    expect((await sign()).status).toBe(422);
+    await set({ steps });
+    const old = await agent("Old", "helper", ["no_such_tool"]);
+    await refused("a tool that is gone");
+    await db.agent.update({ where: { id: old.id, company: { tenantId: source.tenantId } }, data: { name: "Checker", role: "reviewer", tools: [] } });
+    await refused("two agents that a step cannot tell apart");
   });
 
   it.skipIf(!CLI_DIST)("the real command line exports, verifies and applies, and refuses a changed file", async () => {

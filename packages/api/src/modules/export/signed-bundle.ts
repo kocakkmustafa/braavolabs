@@ -9,14 +9,16 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { AppError } from "../../middleware/error";
+import { registeredNames } from "../agent/tool-policy";
 import { CONNECTOR_TOOL_NAME_PATTERN, MAX_TOOLS_PER_AGENT } from "../agent/tool-policy-config";
 import { parseConnectorToolName } from "../marketplace/dynamic-tools";
+import { stepAgent } from "../pipeline/step-agent";
 import { signedSkillPermissions } from "../skill-install/service";
 import { prismaSkillInstallDeps } from "../skill-install/router";
 import { currentRevocations } from "../skills-registry/skills.router";
 import { maySign, publicKeyB64, registryKey, signCanonical, verifyCanonical } from "../skills-registry/signing";
 import { microAppBundleSchema, type MicroAppBundle } from "../templates/micro-app-manifest";
-import { assertSnapshotPublishable, materialiseTemplate } from "../templates/templates.service";
+import { assertSnapshotPublishable, materialiseTemplate, type CompanyTemplateSnapshot } from "../templates/templates.service";
 
 export const signedBundlesEnabled = () => process.env.SIGNED_BUNDLES === "true";
 
@@ -26,27 +28,86 @@ const CLOCK_SKEW_MS = 5 * 60_000;
 
 export interface SignedBundle { signedBundle: string; signature: string }
 
-/** `kind`, and no name or hash at the top, keep this text from being read as anything else the same key signs. */
-export function signBundle(manifest: MicroAppBundle, now = new Date()): SignedBundle {
+/** Per job of the manifest, per step name: who does it and when. The manifest itself carries the names only. */
+type JobSteps = { agent: string; order: number }[][];
+
+const notPortable = (why: string) => new AppError(409, why, undefined, "bundle_not_portable");
+
+/** Refuses what the package would lose without a word: a limit, a job, a step, or who does it. */
+function stepsOf(manifest: MicroAppBundle, snapshot: CompanyTemplateSnapshot): JobSteps {
+  if (snapshot.pipelines.some(p => (p.config as { playbookCap?: unknown } | null)?.playbookCap)) {
+    throw notPortable("A playbook cannot be put into a signed package: its spending limit would be lost");
+  }
+  const jobs = snapshot.pipelines.map(p => p.steps as { agentRole: string; order: number }[]);
+  if (jobs.length !== manifest.pipelines.length || jobs.some((steps, i) => steps.length !== manifest.pipelines[i].stepNames.length)) {
+    throw notPortable("The company has more jobs or steps than a package can carry");
+  }
+  return jobs.map(steps => steps.map(({ agentRole, order }) => {
+    const agent = stepAgent(snapshot.agents, agentRole);
+    if (!agent) throw notPortable("A step names an agent that is not in the company");
+    return { agent: agent.handle, order };
+  }));
+}
+
+// What the command line refuses in a package (its src/permission-contract.ts, stricter than the manifest here).
+const CLIENT_REFUSES = [
+  /[\p{Cc}\p{Cs}\p{Default_Ignorable_Code_Point}\p{Zl}\p{Zp}]/u,
+  /secret|password|credential|api[-_ ]?key|bearer|private[-_ ]?key|authorization|basic\s+\S+/i,
+  /(?:token|passwd|cookie|sessionid|memory)\s*["']?\s*[:=]|[?&](?:token|key|secret|sig|signature|password)=/i,
+  /[a-z]+:\/\/|\S@\S|\d{12}|-----BEGIN/i,
+  /(?:^|[^a-z0-9])(?:sk|pk|rk)[-_]|(?:rk|sk|pk)_(?:live|test)_[a-z0-9]+/i,
+  /AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|eyJ[0-9A-Za-z_-]{5,}|gh[pousr]_|github_pat_|xox[abprs]-|xapp-|whsec_/i,
+  /(?<![a-z0-9])c[a-z0-9]{24}(?![a-z0-9])/,
+  /[a-z0-9+/]{32}|[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}/i,
+];
+const texts = (value: unknown): string[] =>
+  typeof value === "string" ? [value] : value && typeof value === "object" ? Object.values(value).flatMap(texts) : [];
+function assertClientReads(manifest: MicroAppBundle): void {
+  const ids = texts([
+    manifest.agents.map(a => a.toolNames), manifest.connectorRequests,
+    [...manifest.skillRequests, ...manifest.pluginRequests].map(r => [r.name, r.permissions]),
+  ]);
+  if (texts(manifest).some(v => CLIENT_REFUSES.some(p => p.test(v))) || ids.some(v => /^(?:token|passwd|cookie|sessionid)[.-]/i.test(v))) {
+    throw notPortable("A name in the package looks like a secret or an address; rename it first");
+  }
+}
+
+/**
+ * Signs only what can be read and applied again. `kind`, and no name or hash at the top, keep this text from being
+ * read as anything else the same key signs.
+ */
+export function signBundle(manifest: MicroAppBundle, snapshot: CompanyTemplateSnapshot, now = new Date()): SignedBundle {
   if (!maySign()) throw new AppError(503, "Package signing is not available");
-  const { text, signature } = signCanonical({ version: 1, kind: BUNDLE_KIND, issuedAt: now.toISOString(), manifest: JSON.parse(JSON.stringify(manifest)) }); // drops absent fields, which are no JSON
+  const steps = stepsOf(manifest, snapshot);
+  assertClientReads(manifest);
+  assertSnapshotPublishable(snapshotOf(manifest, steps));
+  const known = registeredNames();
+  if (manifest.agents.some(a => a.toolNames.some(name => !known.has(name)))) {
+    throw notPortable("An agent has a tool that no longer exists; remove it first");
+  }
+  const { text, signature } = signCanonical({
+    version: 1, kind: BUNDLE_KIND, issuedAt: now.toISOString(), steps,
+    manifest: JSON.parse(JSON.stringify(manifest)), // drops absent fields, which are no JSON
+  });
   if (Buffer.byteLength(text) > MAX_SIGNED_BYTES) throw new AppError(413, "Manifest exceeds CLI size limit");
   return { signedBundle: text, signature };
 }
 
 const statement = z.strictObject({
   version: z.literal(1), kind: z.literal(BUNDLE_KIND), issuedAt: z.iso.datetime(), manifest: microAppBundleSchema,
-});
+  steps: z.array(z.array(z.strictObject({ agent: z.string().max(64), order: z.number() }))),
+}).refine(({ manifest, steps }) => steps.length === manifest.pipelines.length && steps.every((job, i) =>
+  job.length === manifest.pipelines[i].stepNames.length && job.every(s => manifest.agents.some(a => a.handle === s.agent))));
 
 /** The package inside, only when this server's current key signed exactly this text. */
-export function openBundle({ signedBundle, signature }: SignedBundle, now = Date.now()): MicroAppBundle {
+export function openBundle({ signedBundle, signature }: SignedBundle, now = Date.now()): { manifest: MicroAppBundle; steps: JobSteps } {
   const refused = () => new AppError(400, "The package signature is not valid");
   if (!maySign()) throw new AppError(503, "Package signing is not available");
   if (Buffer.byteLength(signedBundle) > MAX_SIGNED_BYTES) throw new AppError(413, "Manifest exceeds CLI size limit");
   if (!verifyCanonical(signedBundle, signature, publicKeyB64(registryKey()))) throw refused();
   try {
     const data = statement.parse(JSON.parse(signedBundle));
-    if (Date.parse(data.issuedAt) <= now + CLOCK_SKEW_MS) return data.manifest;
+    if (Date.parse(data.issuedAt) <= now + CLOCK_SKEW_MS) return { manifest: data.manifest, steps: data.steps };
   } catch { /* refused below: never repeat what a package holds */ }
   throw refused();
 }
@@ -93,21 +154,25 @@ async function checkSkills(manifest: MicroAppBundle): Promise<void> {
   }
 }
 
-/** The manifest carries step names only. Each step goes to the manager or the first agent, and always asks first. */
-function snapshotOf(manifest: MicroAppBundle) {
+/** Each step keeps its agent and its order, and is marked to ask first (enforced where STEP_APPROVAL_GATE is on). */
+function snapshotOf(manifest: MicroAppBundle, steps: JobSteps) {
+  // A step finds its agent by role or name, so the word has to mean this agent and no other.
+  const wordFor = (handle: string) => {
+    const agent = manifest.agents.find(a => a.handle === handle);
+    const word = agent && [agent.role, agent.name].find(w => manifest.agents.filter(a => a.role === w || a.name === w).length === 1);
+    if (!word) throw notPortable("Two agents have the same role and name; rename one first");
+    return word;
+  };
   return {
     name: manifest.name, description: null, primitives: [], memorySeeds: [],
     agents: manifest.agents.map(a => ({
       handle: a.handle, name: a.name, role: a.role, systemPrompt: "", model: a.model, maxTokens: a.maxTokens, tools: a.toolNames,
     })),
-    pipelines: manifest.pipelines.map(p => {
-      const owner = manifest.agents.find(a => a.handle === p.managerAgentHandle) ?? manifest.agents[0];
-      return {
-        name: p.name, trigger: p.trigger, schedule: p.schedule, pipelineType: p.pipelineType,
-        managerAgentHandle: p.managerAgentHandle, maxDelegationDepth: p.maxDelegationDepth, config: {},
-        steps: p.stepNames.map((name, order) => ({ name, agentRole: owner?.role ?? "", order, config: { needsApproval: true } })),
-      };
-    }),
+    pipelines: manifest.pipelines.map((p, job) => ({
+      name: p.name, trigger: p.trigger, schedule: p.schedule, pipelineType: p.pipelineType,
+      managerAgentHandle: p.managerAgentHandle, maxDelegationDepth: p.maxDelegationDepth, config: {},
+      steps: p.stepNames.map((name, i) => ({ name, agentRole: wordFor(steps[job][i].agent), order: steps[job][i].order, config: { needsApproval: true } })),
+    })),
   };
 }
 
@@ -115,7 +180,7 @@ export async function applyBundle(actor: { tenantId: string; userId: string; rol
   const input = applyBody.safeParse(body);
   if (!input.success) throw new AppError(400, "Invalid package request");
   const { signedBundle, signature, bindings } = input.data;
-  const manifest = openBundle({ signedBundle, signature });
+  const { manifest, steps } = openBundle({ signedBundle, signature });
   // There is no registry for plugins: nothing could prove what one is.
   if (manifest.pluginRequests.length) throw new AppError(409, "Packages with plugins cannot be applied", undefined, "bundle_plugin");
   // An export never names a connector tool on an agent; a binding is the only way to one.
@@ -124,7 +189,7 @@ export async function applyBundle(actor: { tenantId: string; userId: string; rol
   }
   const connectorTools = boundTools(manifest, bindings);
   await checkSkills(manifest);
-  const snapshot = snapshotOf(manifest);
+  const snapshot = snapshotOf(manifest, steps);
   assertSnapshotPublishable(snapshot);
   const draft = await materialiseTemplate(null, actor.tenantId, snapshot, {
     bundle: {

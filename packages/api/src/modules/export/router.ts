@@ -13,6 +13,7 @@ import { exportCompanyToTemplate } from "../templates/templates.service";
 import { z, ZodError } from "zod";
 import { previewBundleTool } from "./bundle-policy";
 import { applyBundle, signBundle, signedBundlesEnabled } from "./signed-bundle";
+import { rateLimit } from "../../middleware/rateLimit";
 import { requirePermission } from "../../middleware/require-permission";
 import { microAppBundleSchema, toMicroAppBundle, toMicroAppManifest } from "../templates/micro-app-manifest";
 import {
@@ -171,9 +172,10 @@ async function companyBundle(companyId: string, auth: Express.Request["auth"], b
     const { connectorRequests, ...components } = bundleRequests.parse(body);
     const projected = toMicroAppBundle(snapshot, { version: MICRO_APP_VERSION }, components);
     // Reject ambiguous duplicate providers instead of overwriting template scopes.
-    return microAppBundleSchema.parse({
+    const manifest = microAppBundleSchema.parse({
       ...projected, connectorRequests: [...projected.connectorRequests, ...connectorRequests],
     });
+    return { manifest, snapshot };
   } catch (error) {
     if (error instanceof ZodError) throw new AppError(400, "Invalid micro-app requests");
     throw error;
@@ -183,18 +185,21 @@ async function companyBundle(companyId: string, auth: Express.Request["auth"], b
 // EK3-06 (SIGNED_BUNDLES, off): the same package as one signed text, and the only way to apply one.
 const signedOnly: RequestHandler<any, any, any, any> = (_req, _res, next) => next(signedBundlesEnabled() ? undefined : new AppError(404, "Not found"));
 
-exportRouter.post("/micro-app/apply", signedOnly, requirePermission("marketplace:connector-manage"), async (req, res, next) => {
+const bundleLimiter: RequestHandler<any, any, any, any> = rateLimit({ windowMs: 60_000, maxRequests: 30, keyPrefix: "rl:signed-bundle", identify: req => req.auth?.userId });
+
+exportRouter.post("/micro-app/apply", signedOnly, bundleLimiter, requirePermission("marketplace:connector-manage"), async (req, res, next) => {
   try {
     const { tenantId, userId, role } = req.auth!;
     res.status(201).set("Cache-Control", "private, no-store").json(await applyBundle({ tenantId, userId, role }, req.body));
   } catch (error) { next(error); }
 });
 
-exportRouter.post("/:companyId/micro-app/signed", signedOnly, async (req, res, next) => {
+exportRouter.post("/:companyId/micro-app/signed", signedOnly, bundleLimiter, async (req, res, next) => {
   try {
     const { companyId } = req.params;
     const { tenantId, userId } = req.auth!;
-    const signed = signBundle(await companyBundle(companyId, req.auth, req.body));
+    const { manifest, snapshot } = await companyBundle(companyId, req.auth, req.body);
+    const signed = signBundle(manifest, snapshot);
     await prisma.activityLog.create({
       data: {
         tenantId, actor: userId, action: "company.export", resource: "company",
@@ -210,7 +215,7 @@ exportRouter.post("/:companyId/micro-app", async (req, res, next) => {
     res.set("Cache-Control", "private, no-store");
     const { companyId } = req.params;
     const { tenantId, userId } = req.auth!;
-    const manifest = await companyBundle(companyId, req.auth, req.body);
+    const { manifest } = await companyBundle(companyId, req.auth, req.body);
     const download = JSON.stringify(manifest);
     if (Buffer.byteLength(download) > 256 * 1024) throw new AppError(413, "Manifest exceeds CLI size limit");
     await prisma.activityLog.create({
