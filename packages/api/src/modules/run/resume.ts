@@ -6,6 +6,9 @@ import { AppError } from "../../middleware/error";
 import { transitionRun, isJobStateDualWriteEnabled, type RunTransitionClient, type TransitionOptions, type TransitionOutcome } from "./transition";
 import type { JobState } from "./job-state";
 
+/** 409 for a decision that was not saved because the run was moving: the same decision can be sent again. */
+export const RUN_NOT_READY = "RUN_NOT_READY";
+
 /**
  * Turn a failed `transitionRun` outcome into the route's error.
  * Thrown INSIDE the `tenantTx` callback so the transaction rolls back and no
@@ -16,7 +19,7 @@ export function assertTransitioned(o: TransitionOutcome, illegal: { status: numb
   if (o.ok) return;
   if (o.reason === "not_found") throw new AppError(404, "Run not found");
   if (o.reason === "illegal_transition") throw new AppError(illegal.status, illegal.message);
-  throw new AppError(409, "Run state changed concurrently; retry");
+  throw new AppError(409, "Run state changed concurrently; retry", undefined, RUN_NOT_READY);
 }
 
 /** Thrown inside the tx (so it rolls back) when the FRESH in-tx read shows RUNNING/RESUMING: someone else already resumed. */

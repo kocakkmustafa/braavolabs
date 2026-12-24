@@ -20,9 +20,8 @@ export const needsStopReason = (a: Card): boolean => reviewToSend(a, "APPROVED")
 
 /** 409 on approving a control that nobody else decided: it expired, changed or is not this person's to approve. */
 export function controlRefused(a: Card | undefined, decision: ApprovalDecision, err: unknown): boolean {
-  const e = err as { status?: unknown; serverError?: unknown } | null;
-  return a?.type === "EXTERNAL_CONTROL" && decision === "APPROVED" && e?.status === 409 &&
-    typeof e.serverError === "string" && !/already decided|just decided|closed by the system/.test(e.serverError);
+  const e = err as { status?: unknown; code?: unknown } | null;
+  return a?.type === "EXTERNAL_CONTROL" && decision === "APPROVED" && e?.status === 409 && e.code === "CONTROL_REFUSED";
 }
 
 export type DecisionResult =
@@ -35,7 +34,8 @@ export type DecisionResult =
 
 /** Karar hatasını sınıflar (403 yetki, 404/409 bayat, diğer genel). Paylaşımlı: inbox ve onay sayfaları. */
 export function decisionErrorKind(err: unknown): "forbidden" | "stale" | "error" {
-  const status = (err as { status?: unknown } | null)?.status;
+  const { status, code } = (err ?? {}) as { status?: unknown; code?: unknown };
+  if (status === 409 && code === "RUN_NOT_READY") return "error"; // not saved, nobody decided: send it again
   if (status === 403) return "forbidden";
   if (status === 404 || status === 409) return "stale";
   return "error";

@@ -205,7 +205,7 @@ d("n8n permits with parallel approvals (real Postgres)", () => {
       // A run that is paused, stopped or finished meanwhile still refuses the open control, undecided.
       for (const status of ["PAUSED", "FAILED", "CANCELLED", "COMPLETED"] as const) {
         await setRun(run.runId, status, status);
-        expect(await decideOn(c)).toMatchObject({ statusCode: 409 });
+        expect(await decideOn(c)).toMatchObject({ statusCode: 409, code: "CONTROL_REFUSED" });
         expect(await approval(c)).toMatchObject({ status: "PENDING", consumedAt: null });
       }
       expect(calls).toHaveLength(2);
@@ -239,7 +239,8 @@ d("n8n permits with parallel approvals (real Postgres)", () => {
       decidedBy: userId, decidedAt: new Date(Date.now() - 60_000) } });
     const a = await request(run, "wf-a");
     await setRun(run.runId, "RUNNING", "RUNNING");
-    expect(await decideOn(a)).toMatchObject({ statusCode: 409 });
+    // Not "expired": the same decision is accepted as soon as the run waits.
+    expect(await decideOn(a)).toMatchObject({ statusCode: 409, code: "RUN_NOT_READY" });
     expect((await approval(a)).status).toBe("PENDING");
     expect(calls).toEqual([]);
   });

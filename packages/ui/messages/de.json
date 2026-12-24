@@ -1273,7 +1273,7 @@
       "openRun": "Lauf öffnen",
       "approvalUntitled": "Freigabeanfrage",
       "approvalFailed": "Die Entscheidung wurde nicht gespeichert. Bitte erneut versuchen.",
-      "controlRefused": "Diese Aktion wurde nicht freigegeben, und es wurde nichts gesendet. Die Anfrage ist abgelaufen oder hat sich geändert, oder nur der Admin, der den Lauf gestartet hat, kann sie freigeben. Falls sie noch nötig ist, den Agenten erneut fragen lassen.",
+      "controlRefused": "Diese Aktion wurde nicht freigegeben, und es wurde nichts gesendet. Die Anfrage ist abgelaufen oder hat sich geändert, die Verbindung wurde entfernt, oder nur der Admin, der den Lauf gestartet hat, kann sie freigeben. Falls sie noch nötig ist, den Agenten erneut fragen lassen.",
       "stopReason": "Warum soll diese Ausführung gestoppt werden? (erforderlich)",
       "approvalConflict": "Diese Freigabe wurde bereits entschieden oder geändert. Liste aktualisieren.",
       "jobUntitled": "Unbenannter Auftrag",

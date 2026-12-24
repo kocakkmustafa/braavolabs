@@ -19,7 +19,7 @@ import { isExactActionApprovalEnabled } from "./exact-action";
 import { readPendingAdvice } from "./pending-advisory";
 import { transitionRun, isJobStateDualWriteEnabled, currentJobState, type RunTransitionClient, type TransitionOutcome } from "../run/transition";
 import { decideResume, isTerminal, toLegacyStatus, type JobState } from "../run/job-state";
-import { assertTransitioned, resumeToRunning, AlreadyRunningError, revertRunAfterEnqueueFailure } from "../run/resume";
+import { assertTransitioned, resumeToRunning, AlreadyRunningError, revertRunAfterEnqueueFailure, RUN_NOT_READY } from "../run/resume";
 import { reopenClaimedHandoff } from "../run/handoff.service";
 import { lockRun } from "../run/lock";
 import { closeResume, closeRunResumes, enqueueResume, holdRunResumes, QueueTimeoutError, RESUME_OPEN } from "../run/resume-job";
@@ -351,6 +351,9 @@ approvalRouter.get("/:id/ordered", requirePermission("approval:decide"), async (
   try { res.json(await readOrderedCard(req.auth!, req.params.id)); } catch (err) { next(err); }
 });
 
+/** 409 on approving a control that nobody else decided. The code, not the text, tells the clients. */
+const controlRefused = (message: string) => new AppError(409, message, undefined, "CONTROL_REFUSED");
+
 // POST /api/v1/approvals/:id/decide
 //
 // Race-safe: two admins clicking Approve simultaneously must NOT both
@@ -385,30 +388,31 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
         : {};
     const external = approval.type === "EXTERNAL_CONTROL" && decision === "APPROVED";
     if (review && note?.trim()) throw new AppError(400, "Use reason for a control decision");
-    if (review && !external) throw new AppError(409, "Control changed");
-    // OTO-03: stopping a live execution is destructive; approving it needs a written reason.
-    if (external && prevMeta.action === "STOP" && !auditReason) {
-      throw new AppError(400, "A reason is required to stop an execution");
-    }
+    if (review && !external) throw controlRefused("Control changed");
     const companyId = approval.run.pipeline.company.id;
     const actor = req.auth!;
     const checkControl = async (conn: import("@prisma/client").ExternalConnection) => {
       if (!needsPinnedApproval(conn.platform, String(prevMeta.action)) && !prevMeta.n8n && !review) return;
       if (approval.tenantId !== actor.tenantId || !["ADMIN", "OWNER"].includes(actor.role) ||
           !await matchesN8n(approval, actor, companyId, conn, review)) {
-        throw new AppError(409, `Fresh ${conn.platform === "MAKE" ? "Make" : "n8n"} approval required`);
+        throw controlRefused(`Fresh ${conn.platform === "MAKE" ? "Make" : "n8n"} approval required`);
       }
     };
     if (external) {
       const conn = typeof prevMeta.connectionId === "string" && await prisma.externalConnection.findFirst({
         where: { id: prevMeta.connectionId, tenantId: actor.tenantId, OR: [{ companyId: null }, { companyId }] },
       });
-      if (!conn) throw new AppError(409, "Connection unavailable");
+      if (!conn) throw controlRefused("Connection unavailable");
       // AJS-12: the connection and target the request was verified on, unchanged.
       // A request made before the binding existed carries none: it cannot be verified, so it is asked again.
-      if (typeof prevMeta.binding !== "string") throw new AppError(409, "Control request is out of date; ask the agent again");
-      if (!boundTarget(conn, prevMeta)) throw new AppError(409, "Control target changed");
+      if (typeof prevMeta.binding !== "string") throw controlRefused("Control request is out of date; ask the agent again");
+      if (!boundTarget(conn, prevMeta)) throw controlRefused("Control target changed");
       await checkControl(conn);
+      // Asked last: a person who may not approve this control is told so, not asked for a reason first.
+      // OTO-03: stopping a live execution is destructive; approving it needs a written reason.
+      if (prevMeta.action === "STOP" && !auditReason) {
+        throw new AppError(400, "A reason is required to stop an execution");
+      }
     }
     const boundedInput = approval.type === "INPUT" && typeof prevMeta.questionAgentId === "string";
     if (boundedInput && decision === "APPROVED" && !note?.trim()) {
@@ -446,7 +450,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
         )
         SELECT clock_timestamp() AS now, deadline AS "expiresAt" FROM pending
       `;
-      if (!locked) return { won: false as const, enqueue: false, from: "NEEDS_APPROVAL" as JobState };
+      if (!locked) return { won: false as const, notReady: false, enqueue: false, from: "NEEDS_APPROVAL" as JobState };
       // ENT-10: two pinned controls of one run decided at the same moment go one after the other, before either is
       // claimed: the second then finds the run already resumed by the first instead of losing a race for it (409).
       // Approval first, then run: the order of /stop and of every other path that takes both.
@@ -456,7 +460,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
           !(expiresAt instanceof Date) || !Number.isFinite(expiresAt.getTime())) {
         throw new AppError(503, "Approval timing unavailable");
       }
-      if (expiresAt <= decidedAt) throw new AppError(409, "Approval expired");
+      if (expiresAt <= decidedAt) throw external ? controlRefused("Approval expired") : new AppError(409, "Approval expired");
       // A supplied proof must verify: never fall back to an unstamped decision.
       const supplied = client !== undefined && client !== null;
       const stamp = supplied ? await verifyDecisionClient(tx, req.auth!,
@@ -494,8 +498,12 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
       });
 
       if (claim.count !== 1) {
-        // Lost the race — another admin decided this approval first.
-        return { won: false as const, enqueue: false, from: "NEEDS_APPROVAL" as JobState };
+        // Lost the race — another admin decided this approval first. Or a pinned control came before its run was parked:
+        // the run is locked here, so a still active one is told apart from an expired request.
+        const run = review ? await tx.run.findFirst({
+          where: { id: approval.runId, pipeline: { company: { tenantId: req.auth!.tenantId } } }, select: { status: true },
+        }) : null;
+        return { won: false as const, notReady: run?.status === "RUNNING", enqueue: false, from: "NEEDS_APPROVAL" as JobState };
       }
 
       // We won — drive the run to its post-approval state.
@@ -613,7 +621,8 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
         expired = now?.status === "PENDING";
         closedBySystem = !!now && now.decidedBy === null;
       } catch { /* the text is cosmetic: keep the status code and the old wording */ }
-      if (expired) throw new AppError(409, "Approval expired");
+      if (expired && result.notReady) throw new AppError(409, "The run is not waiting for this yet; try again", undefined, RUN_NOT_READY);
+      if (expired) throw external ? controlRefused("Approval expired") : new AppError(409, "Approval expired");
       throw new AppError(409, closedBySystem
         ? "Approval was closed by the system (the run was stopped or the approval expired)"
         : "Approval was just decided by another admin");

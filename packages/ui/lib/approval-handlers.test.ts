@@ -51,10 +51,15 @@ for (const [name, relative, surface, screen] of targets) {
         expect(sent().slice(2)).toEqual(["synthetic-approval", "REJECTED", undefined, undefined]);
       });
       it("a refused control says so and reloads the list", async () => {
-        await pin("RESUME"); h.reject = { status: 409, serverError: "Approval expired" };
+        await pin("RESUME"); h.reject = { status: 409, code: "CONTROL_REFUSED" };
         const before = h.listCalls; await h.decide();
         expect(h.text()).toContain("app.inbox.controlRefused"); expect(h.listCalls).toBe(before + 1);
         expect(h.feedback).not.toContain("success");
+      });
+      it("a run that is not waiting yet: not saved, try again", async () => {
+        await pin("RESUME"); h.reject = { status: 409, code: "RUN_NOT_READY" }; await h.decide();
+        expect(h.text()).toContain("app.inbox.approvalFailed"); expect(h.text()).not.toContain("controlRefused");
+        expect(h.rows()).toHaveLength(1);
       });
       it("a control somebody else decided keeps the old sentence", async () => {
         await pin("RESUME"); h.reject = { status: 409, serverError: "Approval already decided" }; await h.decide();

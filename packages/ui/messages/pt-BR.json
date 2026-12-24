@@ -1273,7 +1273,7 @@
       "openRun": "Abrir execução",
       "approvalUntitled": "Solicitação de aprovação",
       "approvalFailed": "A decisão não foi salva. Tente novamente.",
-      "controlRefused": "Esta ação não foi aprovada e nada foi enviado. A solicitação expirou ou mudou, ou só o administrador que iniciou a execução pode aprová-la. Se ainda for necessária, deixe o agente pedir de novo.",
+      "controlRefused": "Esta ação não foi aprovada e nada foi enviado. A solicitação expirou ou mudou, a conexão foi removida, ou só o administrador que iniciou a execução pode aprová-la. Se ainda for necessária, deixe o agente pedir de novo.",
       "stopReason": "Por que parar esta execução? (obrigatório)",
       "approvalConflict": "Esta aprovação já foi decidida ou mudou. Atualize a lista.",
       "jobUntitled": "Trabalho sem título",

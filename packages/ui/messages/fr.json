@@ -1273,7 +1273,7 @@
       "openRun": "Ouvrir l’exécution",
       "approvalUntitled": "Demande d’approbation",
       "approvalFailed": "La décision n’a pas été enregistrée. Réessayez.",
-      "controlRefused": "Cette action n’a pas été approuvée et rien n’a été envoyé. La demande a expiré ou a changé, ou seul l’administrateur qui a lancé l’exécution peut l’approuver. Si elle est encore nécessaire, laissez l’agent la redemander.",
+      "controlRefused": "Cette action n’a pas été approuvée et rien n’a été envoyé. La demande a expiré ou a changé, la connexion a été supprimée, ou seul l’administrateur qui a lancé l’exécution peut l’approuver. Si elle est encore nécessaire, laissez l’agent la redemander.",
       "stopReason": "Pourquoi arrêter cette exécution ? (obligatoire)",
       "approvalConflict": "Cette approbation a déjà été traitée ou modifiée. Actualisez la liste.",
       "jobUntitled": "Tâche sans titre",

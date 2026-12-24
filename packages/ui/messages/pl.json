@@ -1273,7 +1273,7 @@
       "openRun": "Otwórz przebieg",
       "approvalUntitled": "Prośba o zatwierdzenie",
       "approvalFailed": "Decyzja nie została zapisana. Spróbuj ponownie.",
-      "controlRefused": "To działanie nie zostało zatwierdzone i nic nie wysłano. Prośba wygasła lub się zmieniła albo może ją zatwierdzić tylko administrator, który rozpoczął to uruchomienie. Jeśli nadal jest potrzebne, niech agent poprosi ponownie.",
+      "controlRefused": "To działanie nie zostało zatwierdzone i nic nie wysłano. Prośba wygasła lub się zmieniła, połączenie zostało usunięte albo może ją zatwierdzić tylko administrator, który rozpoczął to uruchomienie. Jeśli nadal jest potrzebne, niech agent poprosi ponownie.",
       "stopReason": "Dlaczego zatrzymać to wykonanie? (wymagane)",
       "approvalConflict": "To zatwierdzenie zostało już rozstrzygnięte lub zmienione. Odśwież listę.",
       "jobUntitled": "Zadanie bez nazwy",

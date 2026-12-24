@@ -9,7 +9,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { api } from "../../lib/api";
 import { useAuthGuard } from "../../lib/useAuthGuard";
-import { controlRefused, reviewToSend } from "../../lib/inboxActions";
+import { controlRefused, decisionErrorKind, reviewToSend } from "../../lib/inboxActions";
 import { useApprovalDecision } from "../../lib/useApprovalDecision";
 import { captureAuthSession, isAuthSessionCurrent, useAppStore } from "../../lib/store";
 import { sounds } from "../../lib/sounds";
@@ -93,7 +93,8 @@ export default function ApprovalCenter() {
         // 409 (zaten karara bağlanmış) / 403 (yetki yok): dürüst mesaj + bayat satır kalmasın diye liste yeniden yüklenir.
         const status = (err as { status?: number } | null)?.status;
         if (status === 409 || status === 403) {
-          setError({ id, text: controlRefused(card, decision, err) ? t("app.inbox.controlRefused") : cn(status === 409 ? "alreadyDecided" : "forbidden") });
+          setError({ id, text: controlRefused(card, decision, err) ? t("app.inbox.controlRefused")
+            : decisionErrorKind(err) === "error" ? t("app.inbox.approvalFailed") : cn(status === 409 ? "alreadyDecided" : "forbidden") });
           loadApprovals();
         } else setError({ id, text: describeFailure(err) });
         throw err;
