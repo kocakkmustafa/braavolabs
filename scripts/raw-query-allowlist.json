@@ -198,6 +198,12 @@
     "reason": "Parameterized member and session locks within tenantTx plus a transaction-local validated UUID consumed by the run insert trigger."
   },
   {
+    "file": "packages/api/src/modules/pipeline/schedule-session.ts",
+    "kind": "queryRaw",
+    "count": 2,
+    "reason": "OTO-06, both inside the caller's tenantTx. One reads the membership of the schedule's owner FOR SHARE by bound company, tenant and user id, so that it holds until the run is written. The other is set_config with a bound session id, local to the transaction."
+  },
+  {
     "file": "packages/api/src/modules/pipeline/schedule-policy.ts",
     "kind": "queryRaw",
     "count": 1,
