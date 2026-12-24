@@ -1919,7 +1919,7 @@
         "sections": [
           {
             "title": "Daten, die wir erheben",
-            "body": "Braavolabs richtet sich nicht an Kinder unter 13 Jahren. Wir erfassen Kontodaten (Name, E-Mail, Organisationsname), tenantgebundene Workspace-Inhalte (Prompts, Ein- und Ausgaben von Agenten und Pipelines, Run-Datensätze, Steuerungsnachrichten, Meldungen und Nutzungsaktivität) sowie Gerätedaten für Benachrichtigungen (Push-Token, Plattform und Betriebssystemversion). Für Abonnements im Apple App Store oder bei Google Play speichern wir Produkt, Transaktions- oder Kauf-Token, Beleg, Status und Abonnementdaten. Rohe Kartendaten erhalten wir nicht; die Store-Abrechnung erfolgt über Apple oder Google."
+            "body": "Braavolabs ist nur für Personen ab 18 Jahren. Wir erfassen Kontodaten (Name, E-Mail, Organisationsname), tenantgebundene Workspace-Inhalte (Prompts, Ein- und Ausgaben von Agenten und Pipelines, Run-Datensätze, Steuerungsnachrichten, Meldungen und Nutzungsaktivität) sowie Gerätedaten für Benachrichtigungen (Push-Token, Plattform und Betriebssystemversion). Für Abonnements im Apple App Store oder bei Google Play speichern wir Produkt, Transaktions- oder Kauf-Token, Beleg, Status und Abonnementdaten. Rohe Kartendaten erhalten wir nicht; die Store-Abrechnung erfolgt über Apple oder Google."
           },
           {
             "title": "Wie wir deine Daten nutzen",
@@ -1957,7 +1957,7 @@
         "sections": [
           {
             "title": "1. Akzeptanz",
-            "body": "Indem du ein Konto erstellst oder Braavolabs nutzt, stimmst du diesen Nutzungsbedingungen zu. Wenn du die Plattform im Namen einer Organisation nutzt, versicherst du, dass du befugt bist, diese Organisation an diese Bedingungen zu binden."
+            "body": "Indem du ein Konto erstellst oder Braavolabs nutzt, stimmst du diesen Nutzungsbedingungen zu. Du musst mindestens 18 Jahre alt sein, um ein Konto zu erstellen oder Braavolabs zu nutzen. Wenn du die Plattform im Namen einer Organisation nutzt, versicherst du, dass du befugt bist, diese Organisation an diese Bedingungen zu binden."
           },
           {
             "title": "2. Servicebeschreibung",

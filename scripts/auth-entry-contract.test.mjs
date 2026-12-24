@@ -870,28 +870,31 @@ async function renderLegalNav(locale, route, options = {}) {
 }
 
 const PRIVACY_AUDIENCE = {
-  en: "Braavolabs is not intended for children under 13.",
-  tr: "Braavolabs, 13 yaşından küçük çocuklara yönelik değildir.",
-  "es-419": "Braavolabs no está dirigido a menores de 13 años.",
-  "pt-BR": "O Braavolabs não se destina a menores de 13 anos.",
-  de: "Braavolabs richtet sich nicht an Kinder unter 13 Jahren.",
-  fr: "Braavolabs ne s’adresse pas aux enfants de moins de 13 ans.",
-  ja: "Braavolabs は13歳未満のお子様を対象としていません。",
-  ar: "منصة Braavolabs ليست موجهة للأطفال دون سن 13 عامًا.",
-  it: "Braavolabs non è destinato ai minori di 13 anni.",
-  ko: "Braavolabs는 만 13세 미만의 어린이를 대상으로 하지 않습니다.",
-  id: "Braavolabs tidak ditujukan untuk anak di bawah usia 13 tahun.",
-  pl: "Braavolabs nie jest przeznaczony dla dzieci poniżej 13. roku życia.",
-  hi: "Braavolabs 13 साल से कम उम्र के बच्चों के लिए नहीं है।",
-  "zh-Hans": "Braavolabs 不面向未满 13 岁的儿童。",
+  en: "Braavolabs is only for people aged 18 and over.",
+  tr: "Braavolabs yalnızca 18 yaş ve üzeri kişiler içindir.",
+  "es-419": "Braavolabs es solo para personas de 18 años o más.",
+  "pt-BR": "O Braavolabs é apenas para pessoas com 18 anos ou mais.",
+  de: "Braavolabs ist nur für Personen ab 18 Jahren.",
+  fr: "Braavolabs est réservé aux personnes de 18 ans et plus.",
+  ja: "Braavolabsは18歳以上の方のみを対象としています。",
+  ar: "Braavolabs مخصص لمن بلغوا 18 عامًا فأكثر فقط.",
+  it: "Braavolabs è riservato a chi ha almeno 18 anni.",
+  ko: "Braavolabs는 만 18세 이상만 사용할 수 있습니다.",
+  id: "Braavolabs hanya untuk orang berusia 18 tahun ke atas.",
+  pl: "Braavolabs jest tylko dla osób, które ukończyły 18 lat.",
+  hi: "Braavolabs केवल 18 वर्ष और उससे अधिक उम्र के लोगों के लिए है।",
+  "zh-Hans": "Braavolabs 仅面向年满 18 周岁的用户。",
 };
 for (const locale of [...SUPPORTED_LOCALES, "es"]) {
-  test(`privacy audience ${locale}: the public policy opens with the under-13 notice`, async () => {
-    const {nodes} = await renderLegalNav(locale, "privacy");
+  test(`privacy audience ${locale}: policy, terms and sign-up name the same lowest age, 18`, async () => {
+    const {nodes, messages} = await renderLegalNav(locale, "privacy");
     const article = navOne(nodes.filter((n) => n.type === "article"), "one privacy article");
     const [first] = navElements(article, (n) => n.type === "p");
     const notice = PRIVACY_AUDIENCE[locale === "es" ? "es-419" : locale];
     assert.ok(navText(first.props.children).startsWith(notice), notice);
+    assert.equal(messages.auth.adultsOnly, notice, "sign-up shows the same sentence");
+    assert.deepEqual(messages.static.legal.terms.sections[0].body.match(/\d+/g), ["18"], "terms name the same age");
+    assert.doesNotMatch(JSON.stringify(messages.static.legal), /(?<!\d)13(?!\d)/, "no other age is left");
   });
 }
 

@@ -1919,7 +1919,7 @@
         "sections": [
           {
             "title": "Data yang kami kumpulkan",
-            "body": "Braavolabs tidak ditujukan untuk anak di bawah usia 13 tahun. Kami mengumpulkan detail akun (nama, email, nama organisasi), konten ruang kerja yang terikat tenant (termasuk prompt, masukan agen dan pipeline, keluaran, catatan eksekusi, pesan pengarahan, laporan, dan aktivitas penggunaan), serta detail perangkat untuk notifikasi (token push, platform, dan versi OS). Untuk langganan Apple App Store atau Google Play, kami menyimpan produk, transaksi atau token pembelian, tanda terima, status, dan tanggal langganan. Kami tidak menerima detail kartu mentah; penagihan toko ditangani oleh Apple atau Google."
+            "body": "Braavolabs hanya untuk orang berusia 18 tahun ke atas. Kami mengumpulkan detail akun (nama, email, nama organisasi), konten ruang kerja yang terikat tenant (termasuk prompt, masukan agen dan pipeline, keluaran, catatan eksekusi, pesan pengarahan, laporan, dan aktivitas penggunaan), serta detail perangkat untuk notifikasi (token push, platform, dan versi OS). Untuk langganan Apple App Store atau Google Play, kami menyimpan produk, transaksi atau token pembelian, tanda terima, status, dan tanggal langganan. Kami tidak menerima detail kartu mentah; penagihan toko ditangani oleh Apple atau Google."
           },
           {
             "title": "Cara kami menggunakan data Anda",
@@ -1957,7 +1957,7 @@
         "sections": [
           {
             "title": "1. Penerimaan",
-            "body": "Dengan membuat akun atau menggunakan Braavolabs, Anda menyetujui Ketentuan Layanan ini. Jika menggunakan platform atas nama organisasi, Anda menyatakan memiliki kewenangan untuk mengikat organisasi tersebut pada ketentuan ini."
+            "body": "Dengan membuat akun atau menggunakan Braavolabs, Anda menyetujui Ketentuan Layanan ini. Anda harus berusia minimal 18 tahun untuk membuat akun atau menggunakan Braavolabs. Jika menggunakan platform atas nama organisasi, Anda menyatakan memiliki kewenangan untuk mengikat organisasi tersebut pada ketentuan ini."
           },
           {
             "title": "2. Deskripsi layanan",

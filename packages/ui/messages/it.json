@@ -1919,7 +1919,7 @@
         "sections": [
           {
             "title": "Dati che raccogliamo",
-            "body": "Braavolabs non è destinato ai minori di 13 anni. Raccogliamo dati dell’account (nome, email, nome dell’organizzazione), contenuti dello spazio di lavoro associati al tenant (inclusi prompt, input di agenti e pipeline, output, registri delle esecuzioni, messaggi di guida, report e attività di utilizzo) e dati del dispositivo usati per le notifiche (token push, piattaforma e versione del sistema operativo). Per gli abbonamenti Apple App Store o Google Play conserviamo prodotto, transazione o token d’acquisto, ricevuta, stato e date dell’abbonamento. Non riceviamo dati grezzi delle carte; la fatturazione negli store è gestita da Apple o Google."
+            "body": "Braavolabs è riservato a chi ha almeno 18 anni. Raccogliamo dati dell’account (nome, email, nome dell’organizzazione), contenuti dello spazio di lavoro associati al tenant (inclusi prompt, input di agenti e pipeline, output, registri delle esecuzioni, messaggi di guida, report e attività di utilizzo) e dati del dispositivo usati per le notifiche (token push, piattaforma e versione del sistema operativo). Per gli abbonamenti Apple App Store o Google Play conserviamo prodotto, transazione o token d’acquisto, ricevuta, stato e date dell’abbonamento. Non riceviamo dati grezzi delle carte; la fatturazione negli store è gestita da Apple o Google."
           },
           {
             "title": "Come usiamo i tuoi dati",
@@ -1957,7 +1957,7 @@
         "sections": [
           {
             "title": "1. Accettazione",
-            "body": "Creando un account o usando Braavolabs accetti questi Termini di servizio. Se usi la piattaforma per conto di un’organizzazione, dichiari di avere l’autorità di vincolarla a questi termini."
+            "body": "Creando un account o usando Braavolabs accetti questi Termini di servizio. Per creare un account o usare Braavolabs devi avere almeno 18 anni. Se usi la piattaforma per conto di un’organizzazione, dichiari di avere l’autorità di vincolarla a questi termini."
           },
           {
             "title": "2. Descrizione del servizio",
