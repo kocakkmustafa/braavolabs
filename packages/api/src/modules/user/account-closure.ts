@@ -16,6 +16,7 @@ import { prisma, tenantTx } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import { currentTenantId } from "../../lib/tenant-context";
 import { activeClosures, CLOSED_ACTION, REOPENED_ACTION } from "../../lib/account-closure";
+import { endSessionsData, signOutEverywhereEnabled } from "../../lib/session-version";
 import { AppError } from "../../middleware/error";
 import { endQuestions } from "../approval/open-gate";
 import { revokeAllRefreshTokens } from "../auth/auth.service";
@@ -126,6 +127,7 @@ async function handOver(tx: Tx, subject: Subject, s: Awaited<ReturnType<typeof s
 async function endAccess(tx: Tx, { tenantId, userId }: Subject) {
   const live = { tenantId, userId, revokedAt: null };
   const now = { revokedAt: new Date() };
+  if (signOutEverywhereEnabled()) await tx.user.updateMany({ where: { id: userId, tenantId }, data: endSessionsData() });
   await tx.pushSession.deleteMany({ where: { tenantId, userId } });
   await tx.device.deleteMany({ where: { userId, user: { tenantId } } });
   // A watch key works only together with the live key of its phone, so it ends with this line.

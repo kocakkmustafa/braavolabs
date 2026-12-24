@@ -13,6 +13,7 @@ import { assertCostLimitEnforced, readRunCostConsent } from "../spend-cap/run-co
 import { detailHost, listHosts } from "./run-host";
 import { runWithTenant } from "../../lib/tenant-context";
 import { isAccountClosed } from "../../lib/account-closure";
+import { sessionEnded } from "../../lib/session-version";
 import { memberCompany } from "../../lib/company-scope";
 import { Router } from "express";
 import { authMiddleware } from "../../middleware/auth";
@@ -1251,13 +1252,15 @@ runRouter.get("/:id/stream", async (req, res) => {
   let refreshOnDrain = false;
   const nextSession = sessionChanges();
   const actor = { tenantId: req.auth!.tenantId, userId: req.auth!.userId };
+  const signedIn = req.auth!;
   async function stillMember() {
     if (closed) return false;
     try {
       const allowed = await runWithTenant(actor.tenantId, async () => await prisma.run.findFirst({
         where: { id: runId, pipeline: { company: memberCompany(actor) } }, select: { id: true },
       }));
-      const ended = await runWithTenant(actor.tenantId, () => isAccountClosed(actor.tenantId, actor.userId));
+      const ended = await sessionEnded(signedIn)
+        || await runWithTenant(actor.tenantId, () => isAccountClosed(actor.tenantId, actor.userId));
       if (allowed && !ended) return !closed;
     } catch { /* revoke the stream on an unavailable membership check */ }
     // Clear the client projection without flushing queued private frames.
