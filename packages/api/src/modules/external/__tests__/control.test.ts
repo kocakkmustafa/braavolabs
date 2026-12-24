@@ -31,7 +31,7 @@ describe("control-plane capabilities (honest matrix)", () => {
     expect(n8nAdapter.capabilities).toMatchObject({ trigger: false, stopExecution: true, retryExecution: true });
   });
 
-  it("make: discover + trigger + pause/resume, but NO single-execution stop", () => {
+  it("make: discover + trigger + pause/resume; retry/stop of one execution only with both flags", async () => {
     expect(makeAdapter.capabilities).toEqual({
       discover: true,
       trigger: true,
@@ -40,6 +40,16 @@ describe("control-plane capabilities (honest matrix)", () => {
     });
     expect(typeof makeAdapter.triggerWorkflow).toBe("function");
     expect(typeof makeAdapter.setActive).toBe("function");
+    const cfg = { baseUrl: "https://make.example.invalid", apiKey: "k", scenarioId: "1" };
+    for (const flag of ["EXTERNAL_RETRY_STOP", "MAKE_RUN_AUTHORITY"]) {
+      vi.unstubAllEnvs();
+      vi.stubEnv(flag, "true");
+      expect(makeAdapter.capabilities.stopExecution).toBe(false);
+      await expect(makeAdapter.stopExecution!(cfg, "1")).rejects.toThrow(/not enabled/);
+      await expect(makeAdapter.retryExecution!(cfg, "1")).rejects.toThrow(/not enabled/);
+    }
+    vi.stubEnv("EXTERNAL_RETRY_STOP", "true");
+    expect(makeAdapter.capabilities).toMatchObject({ stopExecution: true, retryExecution: true });
   });
 
   it("generic / zapier: trigger webhook only (no discover, pause or stop)", () => {
@@ -55,8 +65,9 @@ describe("control-plane capabilities (honest matrix)", () => {
   });
 
   it("every adapter declares a capability for every control verb (no undefined holes)", () => {
-    // n8n's retry/stop methods are live only with the OTO-03 flag ON.
+    // Retry/stop of one execution is live only with OTO-03's flag ON; Make also needs its pinned approval.
     vi.stubEnv("EXTERNAL_RETRY_STOP", "true");
+    vi.stubEnv("MAKE_RUN_AUTHORITY", "true");
     for (const a of [n8nAdapter, makeAdapter, genericAdapter]) {
       for (const k of ["discover", "trigger", "pauseResume", "stopExecution"] as const) {
         expect(typeof a.capabilities[k]).toBe("boolean");

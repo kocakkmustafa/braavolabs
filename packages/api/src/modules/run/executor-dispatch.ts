@@ -23,7 +23,7 @@ import { current, enabled as assignmentsEnabled, reportIn, reserveIn, scoped } f
 type Tx = Prisma.TransactionClient;
 export const executorContractEnabled = () => assignmentsEnabled() && process.env.EXECUTOR_CONTRACT === "true";
 
-const audit = (tx: Tx, a: Actor, action: string, ref: string) => tx.activityLog.create({ select: { id: true }, data: {
+export const audit = (tx: Tx, a: Actor, action: string, ref: string) => tx.activityLog.create({ select: { id: true }, data: {
   tenantId: a.tenantId, actor: a.userId, action: "executor." + action, resource: "executor",
   resourceId: createHash("sha256").update("braavo.audit.executor.v1:" + ref).digest("hex"),
 } });
@@ -60,7 +60,7 @@ export async function runStopped(tenantId: string, runId: string): Promise<boole
 
 // Same owner eligibility as device pairing: verified email, ADMIN or OWNER,
 // share-locked for the rest of the transaction.
-async function eligibleOwner(tx: Tx, a: Actor) {
+export async function eligibleOwner(tx: Tx, a: Actor) {
   const [owner] = await tx.$queryRaw<{ id: string }[]>`
     SELECT id FROM users WHERE id = ${a.userId} AND tenant_id = ${a.tenantId}
       AND email_verified_at IS NOT NULL AND role IN ('ADMIN','OWNER') FOR SHARE`;
@@ -91,6 +91,7 @@ export async function enrollExecutor(actor: Actor, body: unknown, now = Date.now
     if (!await eligibleOwner(tx, actor)) return null;
     await tx.executorCredential.create({ data: {
       computerId: b.computerId, keyId: b.keyId, publicKey: b.publicKey, tenantId: actor.tenantId, userId: actor.userId,
+      app: b.app ?? null,
     } });
     await audit(tx, actor, "enroll", b.computerId);
     return { computerId: b.computerId, keyId: b.keyId };

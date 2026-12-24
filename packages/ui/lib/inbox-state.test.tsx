@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, it, expect, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { ApiRequestError } from "./api";
-import { decideResult, decisionMessageKey, receiptFailureKind, refreshesLists, trySend } from "./inboxActions";
+import { actionOkKey, decideResult, decisionMessageKey, receiptFailureKind, refreshesLists, trySend } from "./inboxActions";
 import {
   createRowLock, failLoad, finishLoad, refreshGroupsFirstPage, refreshRunsFirstPage, startLoad, type Load,
 } from "./inboxState";
@@ -102,6 +102,11 @@ describe("steer, makbuz, PENDING", () => {
   it("steer: hata metni silmez (ok:false), başarı siler (ok:true)", async () => {
     expect((await trySend(async () => { throw new Error("x"); })).ok).toBe(false);
     expect((await trySend(async () => 1)).ok).toBe(true);
+  });
+  it("ENT-10: a stop says so when an approved control had already gone; every other answer keeps the short sentence", async () => {
+    const r = await trySend(async () => ({ success: true, status: "CANCELLED", alreadySent: [{ approvalId: "a1", action: "PAUSE", targetId: "42" }] }));
+    expect(r.ok && actionOkKey(r.value)).toBe("app.inbox.stopAlreadySent");
+    for (const answer of [undefined, null, "", { success: true }, { alreadySent: [] }, { alreadySent: "x" }]) expect(actionOkKey(answer)).toBe("app.inbox.actionOk");
   });
   it("makbuz: yalnız receipt_not_found 404'ü 'yok'; koşu bulunamadı hata", () => {
     expect(receiptFailureKind(new ApiRequestError(404, "receipt_not_found"))).toBe("none");
