@@ -470,7 +470,7 @@ services:
       NEXT_PUBLIC_UX_AGENTS: ${NEXT_PUBLIC_UX_AGENTS:-0}
       NEXT_PUBLIC_UX_CODE: ${NEXT_PUBLIC_UX_CODE:-0}
       NEXT_PUBLIC_UX_INBOX: ${NEXT_PUBLIC_UX_INBOX:-0}
-      # EKP-08: the web server opens the ordered-review pages (they come with that change) with the api's own switch. Same value on api, worker and ui.
+      # EKP-08: the web server opens the ordered-review pages with the api's own switch. Same value on api, worker and ui.
       ORDERED_REVIEW_GATE: ${ORDERED_REVIEW_GATE:-false}
     depends_on:
       api:

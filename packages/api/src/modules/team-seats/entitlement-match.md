@@ -85,7 +85,7 @@ Off: the routes answer 404 and nothing below runs. On:
 - More Stripe seats are invoiced at once and count when paid; fewer are credited on the next
   invoice. While a payment fails no seat can be added.
 - `gate.ts` refuses starting work without a working seat: runs, reruns, retries, resumed and
-  continued runs, jobs, the pipeline builder, and setting up work that starts by itself. So does every request that asks a
+  continued runs, jobs, the pipeline builder, and setting up work that starts by itself (schedules, triggers, enrolling a contact in a mail sequence). So does every request that asks a
   model or a paid service on its own: research, comparison and chat (`/research`, `/cascade`), media generation, an
   outgoing call, the explanation of a failed run, and drafting or editing an agent in words.
   Planning a job (`/jobs/plan`) too. Reading, stopping, pausing and deciding approvals stay open, and so do words sent to

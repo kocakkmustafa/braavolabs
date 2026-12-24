@@ -141,6 +141,7 @@ describe.skipIf(!hasTestDb || !redisUrl)("EK4-04 Team seats, whole path (Postgre
     app.use("/onboarding", onboardingRouter);
     app.use("/hooks", webhookTemplateRouter);
     app.use("/users", userRouter);
+    app.use("/outreach", (await import("../../modules/outreach/router")).outreachRouter);
     app.use("/evaluations", (await import("../../modules/bench/tenant-evaluation.router")).tenantEvaluationRouter);
     app.use(errorHandler);
     await new Promise<void>((done) => { server = app.listen(0, "127.0.0.1", () => done()); });
@@ -556,6 +557,21 @@ describe.skipIf(!hasTestDb || !redisUrl)("EK4-04 Team seats, whole path (Postgre
     expect((await call(admin, "POST", `${hook}/senders/${randomUUID()}/revoke`, { companyId: seed.companyId })).status).toBe(404); // past the seat check: no such consent
     expect((await call(owner, "PUT", `${hook}/trigger`, trigger)).status).toBe(200);
     expect((await call(owner, "POST", "/evaluations", {})).status).toBe(400); // past the seat check: an empty request
+  });
+
+  it("enrolling a contact, whose mails then go by themselves, needs a seat", async () => {
+    vi.stubEnv("OUTREACH_SEQUENCES_ENABLED", "true");
+    vi.stubEnv("OUTBOUND_EMAIL_ENABLED", "true");
+    vi.stubEnv("OUTBOUND_LEGAL_SENDER_ADDRESS", "Synthetic address");
+    vi.stubEnv("OUTBOUND_LEGAL_UNSUBSCRIBE_TEXT", "Stop: {url}");
+    const { seed, owner, a } = await team();
+    await link(seed);
+    await stripeSays(seed, 1, 100);
+    const enroll = (p: Person) => call(p, "POST", `/outreach/sequences/${randomUUID()}/enroll`, { contactId: randomUUID(), consentBasis: "Asked for the newsletter at the fair on 3 May" });
+    expect(await enroll(a)).toMatchObject({ status: 403, body: { code: "SEAT_REQUIRED" } });
+    expect((await enroll(owner)).status).toBe(404); // past the seat check: no such sequence
+    vi.stubEnv("TEAM_SEATS", "");
+    expect((await enroll(a)).status).toBe(404); // switched off: nobody is asked for a seat
   });
 
   it("while a payment fails nobody buys more seats", async () => {

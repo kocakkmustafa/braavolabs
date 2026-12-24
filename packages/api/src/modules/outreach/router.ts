@@ -1,3 +1,4 @@
+import { assertSeat } from "../team-seats/gate";
 import { memberCompany } from "../../lib/company-scope";
 import { Router } from "express";
 import { authMiddleware } from "../../middleware/auth";
@@ -82,6 +83,7 @@ outreachRouter.post("/sequences", async (req, res, next) => {
 outreachRouter.post("/sequences/:id/enroll", async (req, res, next) => {
   try {
     assertSequencesCanSend();
+    await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS): the mails then go by themselves
     const { contactId, consentBasis } = z.object({ contactId: z.string(), consentBasis: consentBasisSchema }).parse(req.body);
 
     const sequence = await prisma.outreachSequence.findUnique({

@@ -302,7 +302,7 @@ function escapeHtml(text: string): string {
 /**
  * Initialize the outreach sequence worker.
  *
- * concurrency=1 — outreach sends emails through SendGrid/SES, both of which
+ * concurrency=1 — outreach sends emails through the provider of EMAIL_PROVIDER; all of them
  * throttle bursts and damage sender reputation under sustained parallel
  * sends to the same recipient domain. A single-worker queue serializes
  * sends and lets the per-template/per-day caps elsewhere in the runner
