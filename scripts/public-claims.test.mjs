@@ -531,7 +531,7 @@ test("public legal and deletion copy exposes only canonical evidenced channels",
   assert.doesNotMatch(deletion, /Settings\s*→\s*(?:Privacy\s*→\s*)?Delete account/i);
   assert.doesNotMatch(deletion, /\/contact\?topic=delete/);
   assert.doesNotMatch(deletion, /hot replica|90 days|synchronous|cascade completes|completes in seconds/i);
-  // The GDPR preview makes no transport/at-rest guarantee; privacy keeps the TLS truth.
+  // The GDPR page makes no transport/at-rest guarantee; privacy keeps the TLS truth.
   assert.match(gdpr, /does not establish certification, a complete offline guarantee or protection against every incident/);
   for (const locale of LOCALES) {
     assert.doesNotMatch(withCopy(["packages/ui/app/gdpr/page.tsx"], locale),
@@ -675,7 +675,7 @@ test("GDPR transfer copy cannot name unevidenced processors or legal mechanisms"
   }
   const gdpr = withCopy(["packages/ui/app/gdpr/page.tsx"]);
   assert.doesNotMatch(gdpr, /card details[^.]{0,120}\bhandles\b|\bhandles\b[^.]{0,120}card details/i);
-  assert.match(gdpr, /Actual recipients, destinations and applicable transfer safeguards must be documented for the active deployment/);
+  assert.match(gdpr, /The Privacy Policy lists our main service providers and what each one does/);
   assert.match(gdpr, /does not claim that an unverified provider agreement or safeguard is already in place/);
 });
 
@@ -883,7 +883,12 @@ test("legal pages render the single published operator record", async () => {
   const en = JSON.parse(read("packages/ui/messages/en.json")).surface.legal;
   assert.doesNotMatch(`${en.previewNotice} ${en.kvkk["veri-sorumlusu"].body} ${en.gdpr["data-controller"].body}`,
     /responsible legal operator[^.]*must be identified|must identify the responsible legal operator|Responsible-operator details/);
-  assert.match(en.previewNotice, /actual processing and recipients, retention and applicable safeguards must be finalized/, "remaining preview caveats stay");
+  assert.match(en.previewNotice, /does not yet name the legal ground for every processing activity or the transfer safeguard for every provider/, "the open points stay named");
+  // Registration is open, so no page may call itself a draft that must be completed first.
+  for (const file of LOCALE_FILES) {
+    const legal = JSON.parse(read(file)).surface.legal;
+    assert.doesNotMatch(JSON.stringify(Object.values(legal)), /preview|must be finalized|must still be identified|önizleme|Vorschau|aperçu|vista previa|anteprima|pratinjau|podgląd|プレビュー|미리보기|معاينة|पूर्वावलोकन|预览/i, file);
+  }
 });
 
 test("every product surface names the one shared support address", async () => {
