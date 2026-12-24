@@ -14,8 +14,9 @@ import { computerActionsEnabled, liveAssignment, writeRequest, type Asker, type 
 import { computerLookEnabled, covers, permittedScope, teamOf, type ComputerScope } from "./computer-scope";
 import { maxLooks, type Turns } from "./computer-turns";
 import { endedBy, scoped } from "./execution-assignment";
+import { mayRunUseComputer } from "../team-seats/gate";
 import { fresh, seenSchema, statement, uuidSchema, verifyStatement, type Actor } from "./executor-contract";
-import { assignmentStopped, guarded, lockedKey, runStopped } from "./executor-dispatch";
+import { assignmentRefused, guarded, lockedKey, runRefused, runStopped, withoutSeat } from "./executor-dispatch";
 import { waits } from "./executor-worker";
 import { openKind, pictureKind, sightSchema } from "./look-input";
 import { answers, closeIn, type AnswerStatus } from "./proposal-end";
@@ -55,7 +56,7 @@ export async function receiveSight(actor: Actor, assignmentId: string, body: unk
     if (!size || size.width !== b.width || size.height !== b.height || Math.max(b.width, b.height) > maxSide || b.pointsWidth < 1 || b.pointsHeight < 1 ||
       png.toString("base64") !== pngBase64 || createHash("sha256").update(png).digest("hex") !== b.pngSha256) return false;
   } else if (png || b.pngSha256 !== "" || b.width || b.height || b.pointsWidth || b.pointsHeight || b.hidden) return false;
-  if (await assignmentStopped(actor, assignmentId)) return false;
+  if (await assignmentRefused(actor, assignmentId)) return false;
   const { tenantId, userId } = actor;
   let kept = "";
   const done = await guarded(tenantId, async tx => {
@@ -70,6 +71,8 @@ export async function receiveSight(actor: Actor, assignmentId: string, body: unk
     // Reads the owner's tick and the switches again.
     const marker = await liveProposal(tx, actor, a.runId);
     if (!marker || marker === "other" || !marker.sight || !fits[marker.sight].has(b.outcome)) return null;
+    // EK4-04 by the run that asked: only that one always says whether it began by itself.
+    if (!await mayRunUseComputer(actor, marker.parentRunId, tx)) return null;
     const step = await tx.runStep.updateMany({ where: { id: a.stepId, runId: a.runId, status: "RUNNING", startedAt: a.attempt, completedAt: null,
       run: { tenantId, ownerUserId: userId } }, data: { status: "COMPLETED", completedAt: at, reasoning: answers[said[b.outcome]] } });
     if (step.count !== 1) return null;
@@ -99,7 +102,7 @@ export async function receiveSight(actor: Actor, assignmentId: string, body: unk
 }
 
 /** May a picture still go to the model? The step that asked is still that attempt, its owner still allows
- * looking at this app, window and computer, and nothing is stopped. */
+ * looking at this app, window and computer, still has the seat a run that began by itself needs (EK4-04), and nothing is stopped. */
 export async function mayStillLook(asker: Asker, picture: Pick<PictureFacts, "app" | "window" | "computerId">): Promise<boolean> {
   if (!computerActionsEnabled() || !computerLookEnabled()) return false;
   const { tenantId, userId, companyId, pipelineId } = asker;
@@ -109,7 +112,7 @@ export async function mayStillLook(asker: Asker, picture: Pick<PictureFacts, "ap
     select: { run: { select: { pipeline: { select: { steps: true, config: true } } } } } });
     return parent && permittedScope(parent.run.pipeline, await teamOf(tx, tenantId, companyId), userId, asker.stepIndex, asker.stepName);
   }));
-  return Boolean(found && !found.changed && found.definition === asker.definition && found.scope.look && covers(found.scope, picture)) && !await runStopped(tenantId, asker.runId);
+  return Boolean(found && !found.changed && found.definition === asker.definition && found.scope.look && covers(found.scope, picture)) && !await runRefused({ tenantId, userId }, asker.runId);
 }
 
 const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
@@ -122,6 +125,7 @@ async function follow(t: Target, asker: Asker, opts: ReturnType<typeof waits>): 
     const state = await scoped(t.tenantId, tx => proposalState(tx, t, t.runId));
     if (!state || state === "changed") return state ?? "stopped";
     if (await runStopped(t.tenantId, asker.runId)) return "stopped";
+    if (await withoutSeat(t, asker.runId)) return "no_seat";
     const a = await liveAssignment(t);
     return (a ? a.ended || a.lapsedMs > 0 || Date.now() >= endBy : Date.now() >= claimBy) ? "not_started" : null;
   };

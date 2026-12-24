@@ -125,7 +125,16 @@
       "loadErrorBody": "Der Server hat nicht richtig geantwortet, es könnten Freigaben warten. Das ist keine leere Liste. Versuche es erneut.",
       "refreshErrorTitle": "Freigaben konnten nicht aktualisiert werden",
       "refreshErrorBody": "Die Liste unten ist möglicherweise veraltet. Versuche es erneut.",
-      "retryLoad": "Erneut versuchen"
+      "retryLoad": "Erneut versuchen",
+      "reading": {
+        "makeReplay": "Make wiederholt dies mit den alten Daten in der heutigen Version des Szenarios.",
+        "target": "Vollständiges Ziel",
+        "agentText": "Text des Agenten",
+        "valuesHidden": "Die Werte dieser Felder werden hier nicht angezeigt:",
+        "valuesUnnamed": "Weitere Eingabewerte, die hier nicht angezeigt werden: {n}",
+        "changed": "Der Kontakt oder die E-Mail-Sequenz hat sich geändert, seit der Agent gefragt hat. Deshalb werden die E-Mails nicht gezeigt und eine Genehmigung ist nicht möglich. Ablehnen ist weiterhin möglich; danach kann der Agent erneut fragen.",
+        "cut": "Dieser Text ist länger als hier angezeigt und kann deshalb hier nicht genehmigt werden. Ablehnen ist weiterhin möglich; danach kannst du einen kürzeren Text anfordern."
+      }
     },
     "companies": {
       "title": "Arbeitsbereiche",
@@ -238,7 +247,37 @@
       "nlCreate": "Erstellen",
       "nlCreating": "Wird erstellt…",
       "nlNeedCompany": "Erstelle zuerst einen Arbeitsbereich, um eine Pipeline hinzuzufügen.",
-      "nlCancel": "Abbrechen"
+      "nlCancel": "Abbrechen",
+      "codeJob": {
+        "title": "Code-Auftrag für deinen Computer",
+        "intro": "Ein einzelner Befehl, den dein eigener Computer auf einem Server oder in einem Container ausführt. Das Erstellen startet nichts: Du startest ihn in der Handy-App und gibst dort genau diesen Befehl frei.",
+        "name": "Name",
+        "place": "Wo er läuft",
+        "ssh": "Server (SSH)",
+        "docker": "Container (Docker)",
+        "targetSsh": "Serveradresse",
+        "targetDocker": "Containername",
+        "targetHint": "Dieser Ort muss auch auf deinem Computer erlaubt sein.",
+        "targetBad": "Verwende einen einfachen Namen oder eine Adresse ohne Leerzeichen und Optionen.",
+        "task": "Was er tut",
+        "own": "Eigener Befehl",
+        "command": "Befehl",
+        "commandHint": "Alle im Arbeitsbereich können das lesen. Schreibe hier kein Passwort und keinen Schlüssel hinein.",
+        "folder": "Projektordner (optional)",
+        "folderHint": "Ein Pfad auf diesem Server oder in diesem Container.",
+        "folderBad": "Verwende einen Pfad ohne Leerzeichen und ohne ~ (A–Z a–z 0–9 / . _ - @ % + : ,).",
+        "preview": "Das wird ausgeführt",
+        "noAgent": "In diesem Arbeitsbereich gibt es noch keinen Agenten. Füge zuerst einen hinzu; der Auftrag wird auf seinen Namen geschrieben.",
+        "commandBad": "Dieser Befehl kann nicht auf einem Computer laufen. Verwende einfache Wörter ohne Pipes, Umleitungen, Variablen und Zeilenumbrüche.",
+        "startOnPhone": "Dieser Auftrag läuft auf deinem eigenen Computer. Starte ihn in der Handy-App.",
+        "tasks": {
+          "npm-test": "Tests ausführen (npm)",
+          "npm-build": "Projekt bauen (npm)",
+          "make-test": "Tests ausführen (make)",
+          "pytest": "Tests ausführen (pytest)",
+          "git-status": "Git-Status anzeigen"
+        }
+      }
     },
     "settings": {
       "navProfile": "Profil",
@@ -768,6 +807,7 @@
       "emptyBody": "Entwürfe erscheinen hier, sobald Agenten Inhalte erstellen.",
       "channelLabel": "Kanal:",
       "createdLabel": "Erstellt:",
+      "wishedLabel": "Gewünschte Zeit, nicht genehmigt:",
       "scheduledLabel": "Geplant:",
       "approve": "Genehmigen",
       "approveAndSend": "Genehmigen und senden",
@@ -787,7 +827,10 @@
       "typeEmail": "E-Mail",
       "typeBlog": "Blog-Beitrag",
       "typeAd": "Werbetext",
-      "typeVideo": "Video-Skript"
+      "typeVideo": "Video-Skript",
+      "showAll": "Ganzen Text anzeigen",
+      "tags": "Schlagwörter",
+      "changed": "Der Entwurf wurde geändert, nachdem er dir angezeigt wurde. Diese Freigabe wurde nicht erfasst und nichts wurde gesendet. Lies den Entwurf noch einmal."
     },
     "runDetail": {
       "title": "Lauf-Details",
@@ -942,6 +985,20 @@
         "pillApproval": "Erst Freigabe",
         "waiting": "Pausiert: Die unabhängige Prüfung von „{name}“ steht noch aus. Setze den Lauf fort, wenn die Prüfung abgeschlossen ist.",
         "waitingUnnamed": "Pausiert: Eine unabhängige Prüfung steht noch aus. Setze den Lauf fort, wenn die Prüfung abgeschlossen ist."
+      },
+      "reviewers": {
+        "note": "Sie unterschreiben nacheinander auf ihren Telefonen; erst dann beginnt der Schritt. Wer den Lauf startet, kann ihn nicht prüfen. Läuft der Workflow automatisch, ist das die Person, die ihn zuletzt geändert hat.",
+        "none": "Keine Prüfenden: Der Schritt beginnt ohne Unterschriften.",
+        "add": "Prüfende Person hinzufügen",
+        "nobody": "Noch kann niemand ausgewählt werden. Wer prüft, gehört zu diesem Unternehmen, darf genehmigen und hat eine bestätigte E-Mail-Adresse.",
+        "lost": "Darf nicht mehr genehmigen. Ersetzen Sie diese Person, sonst läuft der Schritt nicht.",
+        "unreadable": "Die gespeicherten Prüfenden sind nicht lesbar. Der Schritt läuft erst, wenn Sie sie entfernen oder neu auswählen.",
+        "loadFailed": "Die Personenliste konnte nicht geladen werden. Schließen Sie den Editor und öffnen Sie ihn erneut.",
+        "pill": "Prüfende: {count}",
+        "errorNotAllowed": "Eine ausgewählte prüfende Person darf in diesem Unternehmen nicht mehr genehmigen. Bearbeiten Sie die Schritte und ersetzen Sie sie.",
+        "errorRequester": "Sie sind für die Läufe dieses Workflows verantwortlich und können sie daher nicht prüfen. Wählen Sie jemand anderen. Wird er von Hand gestartet, kann ihn eine andere Person starten.",
+        "errorUnconfirmed": "Bestätigen Sie zuerst Ihre eigene E-Mail-Adresse. Sonst können Sie keinen Workflow mit prüfenden Personen starten.",
+        "errorChanged": "Nicht gespeichert. Die Schritte wurden inzwischen geändert. Laden Sie die Seite neu und nehmen Sie Ihre Änderung noch einmal vor."
       }
     },
     "connections": {
@@ -982,7 +1039,28 @@
       "triggerWebhook": "Webhook auslösen",
       "webhookUrlPlaceholder": "https://hooks.zapier.com/…",
       "controlOk": "Fertig",
-      "controlFailed": "Aktion fehlgeschlagen"
+      "controlFailed": "Aktion fehlgeschlagen",
+      "retry": "Wiederholen",
+      "stop": "Stoppen",
+      "askPause": "Diese Automatisierung pausieren?",
+      "askResume": "Diese Automatisierung fortsetzen?",
+      "askRetry": "Diese Ausführung wiederholen?",
+      "askStop": "Diese Ausführung stoppen?",
+      "effectPause": "Sie startet von selbst keine neuen Läufe, bis du sie fortsetzt.",
+      "effectResume": "Sie läuft wieder von selbst nach ihrem eigenen Zeitplan oder Auslöser.",
+      "effectRetry": "Die fehlgeschlagene Ausführung läuft noch einmal. Schritte, die schon passiert sind, können ein zweites Mal passieren. Von hier aus geht das nur einmal.",
+      "effectStop": "Die Ausführung endet jetzt. Was sie schon getan hat, bleibt bestehen.",
+      "reason": "Grund",
+      "cancel": "Abbrechen",
+      "controlExpired": "Diese Bestätigung gilt nicht mehr. Es wurde nichts gesendet. Versuche es noch einmal.",
+      "controlChanged": "In der Zwischenzeit hat sich etwas geändert. Es wurde nichts gesendet. Lade die Seite neu und prüfe es.",
+      "controlAlready": "Das wurde schon einmal gesendet. Prüfe die Plattform, bevor du etwas anderes tust.",
+      "controlUnknown": "Die Plattform hat nicht klar geantwortet. Es kann passiert sein. Prüfe die Plattform, bevor du es noch einmal versuchst.",
+      "controlNotReached": "Die Plattform war nicht erreichbar. Es wurde nichts geändert.",
+      "controlRefused": "Die Plattform hat das nicht angenommen. Es wurde nichts geändert.",
+      "makePause": "Make stoppt dieses Szenario auch, wenn es gerade läuft.",
+      "makeResume": "Make kann dieses Szenario sofort ausführen.",
+      "makeRetry": "Make wiederholt es mit der neuesten Version des Szenarios."
     },
     "runsList": {
       "activity": "Aktivität",
@@ -1265,7 +1343,11 @@
       "confirmRestore": "Schritte auf diese Version zurücksetzen? Deine aktuellen Schritte werden zuerst als neue Version gespeichert.",
       "latest": "Aktuellste",
       "versionN": "Version {n}",
-      "stepCount": "{n} Schritte"
+      "stepCount": "{n} Schritte",
+      "restoreFailed": "Diese Version konnte nicht wiederhergestellt werden. Versuche es erneut.",
+      "restoreFrozen": "Diese Pipeline ist ein Playbook. Ihre Schritte sind eingefroren, deshalb lässt sich keine frühere Version wiederherstellen.",
+      "restoreGone": "Diese Version ist nicht mehr verfügbar. Schließe dieses Fenster und öffne den Verlauf erneut.",
+      "restoreInvalid": "Diese Version kann nicht wiederhergestellt werden: Sie hat keine gespeicherten Schritte, oder ein Schrittname ist nicht mehr erlaubt."
     },
     "compare": {
       "title": "Modelle vergleichen",
@@ -2036,6 +2118,12 @@
       "failed": "Die Startanfrage ist fehlgeschlagen. Prüfen Sie Ihre Läufe, bevor Sie es erneut versuchen – der Lauf könnte gestartet sein.",
       "recordedVerified": "Kosten bis {amount} genehmigt am {date}",
       "recordedUnverified": "Kosten ohne geprüftes Limit genehmigt am {date}"
+    },
+    "runPlace": {
+      "label": "Läuft auf",
+      "server": "Cloud-Server",
+      "computer": "Dein Computer",
+      "unknown": "Ausführungsort unbekannt"
     }
   },
   "static": {
@@ -2377,7 +2465,15 @@
       "nameRequired": "Vollständiger Name ist erforderlich.",
       "orgRequired": "Organisationsname ist erforderlich.",
       "passwordsMismatch": "Passwörter stimmen nicht überein.",
-      "invalidResetLink": "Ungültiger Reset-Link."
+      "invalidResetLink": "Ungültiger Reset-Link.",
+      "rules": {
+        "intro": "Bitte noch anpassen. Das Passwort braucht:",
+        "min": "mindestens {n} Zeichen",
+        "max": "höchstens {n} Zeichen",
+        "upper": "einen Großbuchstaben (A–Z)",
+        "lower": "einen Kleinbuchstaben (a–z)",
+        "digit": "eine Ziffer (0–9)"
+      }
     },
     "strength": {
       "label": "Passwortstärke:",

@@ -92,6 +92,57 @@ describe("a dead reset link", () => {
   });
 });
 
+describe("a password that breaks the rules", () => {
+  const tail = () => randomUUID().replace(/[^0-9]/g, "").padEnd(12, "7");
+  const cases: [string, () => string, string[]][] = [
+    ["empty", () => "", ["min", "upper", "lower", "digit"]],
+    ["short", () => "aB3", ["min"]],
+    ["without a large letter", () => `b${tail()}`, ["upper"]],
+    ["without a small letter", () => `B${tail()}`, ["lower"]],
+    ["without a digit", () => "aB".repeat(6), ["digit"]],
+    ["with a large letter and a digit of another script only", () => "Ça٣".repeat(4), ["upper", "digit"]],
+    ["too long", () => "aB3".repeat(43), ["max"]],
+  ];
+  const say = (locale: string, rule: string) => messagesOf(locale).auth.validation.rules[rule].replace("{n}", rule === "max" ? "128" : "8");
+  const items = (h: Awaited<ReturnType<typeof open>>) => h.all((n) => n.type === "li").map(h.textOf);
+
+  it.each(cases)("%s: names exactly what is missing, at the field, and asks the server nothing", async (_name, make, rules) => {
+    const h = await open(dead);
+    const value = make();
+    for (const field of [0, 1]) await h.type(h.inputs("password")[field], value);
+    await h.submit();
+    expect(items(h)).toEqual(rules.map((rule) => say("en", rule)));
+    const [field, confirm] = h.inputs("password");
+    expect(field.props["aria-invalid"]).toBe(true);
+    expect(field.props["aria-describedby"]).toBe(h.alert().props.id);
+    expect(h.document.activeElement).toBe(field.el);
+    expect(confirm.props["aria-invalid"]).toBeUndefined();
+    expect(h.calls).toEqual([]);
+  });
+
+  it("says nothing before the first try, shortens while typing and goes when all is met", async () => {
+    const h = await open(dead);
+    await h.type(h.inputs("password")[0], "b");
+    expect(h.alert()).toBeUndefined();
+    await h.submit();
+    expect(items(h)).toHaveLength(3);
+    await h.type(h.inputs("password")[0], "bA3");
+    expect(items(h)).toEqual([say("en", "min")]);
+    await h.type(h.inputs("password")[0], `bA3${tail()}`);
+    expect(h.alert()).toBeUndefined();
+    expect(h.inputs("password")[0].props["aria-invalid"]).toBeUndefined();
+  });
+
+  it("every language names every rule in its own words", async () => {
+    for (const locale of LOCALES) {
+      const h = await open(dead, { locale });
+      await h.submit();
+      expect(items(h), locale).toEqual(["min", "upper", "lower", "digit"].map((rule) => say(locale, rule)));
+      if (locale !== "en") for (const rule of ["intro", "min", "max", "upper", "lower", "digit"]) expect(say(locale, rule), locale).not.toBe(say("en", rule));
+    }
+  });
+});
+
 it("the way back to the login has one arrow, in every language and on both views", async () => {
   for (const locale of LOCALES) {
     const h = await open(dead, { locale, search: "" });

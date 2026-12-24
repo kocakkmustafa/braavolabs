@@ -371,6 +371,12 @@ describe("SANDBOX_ESCAPE in lists", () => {
     expect(res.body[0].description).toBe("Sandbox escape: fs.write → /data/***/f (outside-workspace)");
     expect(res.body[0].additionalText).toBe("Read /tmp/harmless.txt (safe)");
   });
+  it("says that the agent's words go on when they are cut", async () => {
+    approvalFindMany.mockResolvedValue([row({ description: "a".repeat(2_001) }), row({ description: "a".repeat(2_000) })]);
+    const { res } = await call(list, { query: {} });
+    expect(res.body[0].additionalText).toBe("a".repeat(2_000) + "…");
+    expect(res.body[1].additionalText).toBe("a".repeat(2_000));
+  });
   it("malformed metadata → details null-safe (no raw value surfaces)", () => {
     const d = deriveApprovalDetails("SANDBOX_ESCAPE", { kind: "fs.write", target: "/a\nb; evil", reasonCode: "x y" });
     expect(d.dataTransfer).toBeNull();

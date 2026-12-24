@@ -125,7 +125,16 @@
       "loadErrorBody": "Sunucu doğru yanıt vermedi; bekleyen onaylar olabilir. Bu boş bir liste değildir. Yeniden dene.",
       "refreshErrorTitle": "Onaylar yenilenemedi",
       "refreshErrorBody": "Aşağıdaki liste güncel olmayabilir. Yeniden dene.",
-      "retryLoad": "Yeniden dene"
+      "retryLoad": "Yeniden dene",
+      "reading": {
+        "makeReplay": "Make bunu eski verilerle, senaryonun bugünkü sürümünde tekrarlar.",
+        "target": "Hedefin tamamı",
+        "agentText": "Ajanın yazdığı metin",
+        "valuesHidden": "Şu alanların değerleri burada gösterilmiyor:",
+        "valuesUnnamed": "Burada gösterilmeyen diğer girdi değerleri: {n}",
+        "changed": "Ajan sorduktan sonra kişi ya da e-posta dizisi değişti; bu yüzden e-postalar gösterilmiyor ve bu istek onaylanamaz. Yine de reddedebilirsin; ajan sonra yeniden sorabilir.",
+        "cut": "Bu metin burada görünenden uzun, bu yüzden buradan onaylanamaz. Yine de reddedip daha kısa bir metin isteyebilirsin."
+      }
     },
     "companies": {
       "title": "Çalışma Alanları",
@@ -238,7 +247,37 @@
       "nlCreate": "Oluştur",
       "nlCreating": "Oluşturuluyor…",
       "nlNeedCompany": "Pipeline eklemek için önce bir çalışma alanı oluşturun.",
-      "nlCancel": "İptal"
+      "nlCancel": "İptal",
+      "codeJob": {
+        "title": "Bilgisayarın için kod işi",
+        "intro": "Kendi bilgisayarının bir sunucuda ya da kapsayıcıda çalıştırdığı tek bir komut. Oluşturmak hiçbir şeyi başlatmaz: işi telefon uygulamasından başlatır ve komutu orada onaylarsın.",
+        "name": "Ad",
+        "place": "Nerede çalışır",
+        "ssh": "Sunucu (SSH)",
+        "docker": "Kapsayıcı (Docker)",
+        "targetSsh": "Sunucu adresi",
+        "targetDocker": "Kapsayıcı adı",
+        "targetHint": "Bu yere bilgisayarında da izin verilmiş olmalı.",
+        "targetBad": "Boşluk ya da seçenek içermeyen düz bir ad veya adres yaz.",
+        "task": "Ne yapar",
+        "own": "Kendi komutum",
+        "command": "Komut",
+        "commandHint": "Bunu çalışma alanındaki herkes okuyabilir. Buraya parola ya da anahtar yazma.",
+        "folder": "Proje klasörü (isteğe bağlı)",
+        "folderHint": "O sunucudaki ya da kapsayıcıdaki yol.",
+        "folderBad": "Boşluk ve ~ içermeyen bir yol yaz (A–Z a–z 0–9 / . _ - @ % + : ,).",
+        "preview": "Çalışacak komut",
+        "noAgent": "Bu çalışma alanında henüz ajan yok. Önce bir ajan ekle; iş onun adına yazılır.",
+        "commandBad": "Bu komut bir bilgisayarda çalışamaz. Boru, yönlendirme, değişken ve satır sonu olmadan düz sözcükler kullan.",
+        "startOnPhone": "Bu iş kendi bilgisayarında çalışır. Telefon uygulamasından başlat.",
+        "tasks": {
+          "npm-test": "Testleri çalıştır (npm)",
+          "npm-build": "Projeyi derle (npm)",
+          "make-test": "Testleri çalıştır (make)",
+          "pytest": "Testleri çalıştır (pytest)",
+          "git-status": "Git durumunu göster"
+        }
+      }
     },
     "settings": {
       "navProfile": "Profil",
@@ -768,6 +807,7 @@
       "emptyBody": "Ajanlar içerik ürettiğinde taslaklar burada görünecek.",
       "channelLabel": "Kanal:",
       "createdLabel": "Oluşturuldu:",
+      "wishedLabel": "İstenen zaman, onaylanmadı:",
       "scheduledLabel": "Zamanlandı:",
       "approve": "Onayla",
       "approveAndSend": "Onayla ve gönder",
@@ -787,7 +827,10 @@
       "typeEmail": "E-posta",
       "typeBlog": "Blog Yazısı",
       "typeAd": "Reklam Metni",
-      "typeVideo": "Video Senaryosu"
+      "typeVideo": "Video Senaryosu",
+      "showAll": "Metnin tamamını göster",
+      "tags": "Etiketler",
+      "changed": "Taslak sana gösterildikten sonra değişti. Bu onay kaydedilmedi ve hiçbir şey gönderilmedi. Taslağı yeniden oku."
     },
     "runDetail": {
       "title": "Çalıştırma Detayı",
@@ -942,6 +985,20 @@
         "pillApproval": "Önce onay",
         "waiting": "Duraklatıldı: “{name}” adımının bağımsız kontrolü bekleniyor. Kontrol bitince çalıştırmayı sürdürün.",
         "waitingUnnamed": "Duraklatıldı: bağımsız bir kontrol bekleniyor. Kontrol bitince çalıştırmayı sürdürün."
+      },
+      "reviewers": {
+        "note": "Telefonlarında sırayla imzalarlar; adım ancak ondan sonra başlar. Çalıştırmayı başlatan kişi onu inceleyemez. İş akışı kendiliğinden çalışıyorsa bu, onu son değiştiren kişidir.",
+        "none": "İnceleyen yok: adım imzasız başlar.",
+        "add": "İnceleyen ekle",
+        "nobody": "Henüz seçilebilecek kimse yok. İnceleyen bu şirketin üyesidir, onay verebilir ve e-posta adresi doğrulanmıştır.",
+        "lost": "Artık onay veremez. Yerine başkasını seçin, yoksa adım çalışmaz.",
+        "unreadable": "Kayıtlı inceleyenler okunamıyor. Kaldırılana ya da yeniden seçilene kadar adım çalışmaz.",
+        "loadFailed": "Kişi listesi yüklenemedi. Düzenleyiciyi kapatıp yeniden açın.",
+        "pill": "İnceleyen: {count}",
+        "errorNotAllowed": "Seçilen inceleyenlerden biri artık bu şirkette onay veremez. Adımları düzenleyip yerine başkasını seçin.",
+        "errorRequester": "Bu iş akışının çalıştırmalarından siz sorumlusunuz, bu yüzden onları inceleyemezsiniz. Başka birini seçin. Elle başlatılıyorsa başka biri başlatabilir.",
+        "errorUnconfirmed": "Önce kendi e-posta adresinizi doğrulayın. Doğrulanmadan, inceleyenleri olan bir iş akışını başlatamazsınız.",
+        "errorChanged": "Kaydedilmedi. Adımlar bu arada değiştirilmiş. Sayfayı yenileyin ve değişikliğinizi yeniden yapın."
       }
     },
     "connections": {
@@ -982,7 +1039,28 @@
       "triggerWebhook": "Webhook tetikle",
       "webhookUrlPlaceholder": "https://hooks.zapier.com/…",
       "controlOk": "Tamam",
-      "controlFailed": "İşlem başarısız"
+      "controlFailed": "İşlem başarısız",
+      "retry": "Yinele",
+      "stop": "Durdur",
+      "askPause": "Bu otomasyon duraklatılsın mı?",
+      "askResume": "Bu otomasyon sürdürülsün mü?",
+      "askRetry": "Bu çalıştırma yinelensin mi?",
+      "askStop": "Bu çalıştırma durdurulsun mu?",
+      "effectPause": "Siz sürdürene kadar kendiliğinden yeni çalıştırma başlatmaz.",
+      "effectResume": "Kendi zamanlamasına ya da tetikleyicisine göre yeniden kendiliğinden çalışır.",
+      "effectRetry": "Başarısız çalıştırma yeniden yapılır. Daha önce gerçekleşen adımlar ikinci kez gerçekleşebilir. Buradan yalnızca bir kez yineleyebilirsiniz.",
+      "effectStop": "Çalıştırma şimdi sona erer. Şimdiye kadar yaptıkları geri alınmaz.",
+      "reason": "Neden",
+      "cancel": "Vazgeç",
+      "controlExpired": "Bu onay artık geçerli değil. Hiçbir şey gönderilmedi. Yeniden deneyin.",
+      "controlChanged": "Bu arada bir şey değişti. Hiçbir şey gönderilmedi. Sayfayı yeniden yükleyip kontrol edin.",
+      "controlAlready": "Bu işlem zaten bir kez gönderildi. Başka bir şey yapmadan önce platformu kontrol edin.",
+      "controlUnknown": "Platform net bir yanıt vermedi. İşlem gerçekleşmiş olabilir. Yeniden denemeden önce platformu kontrol edin.",
+      "controlNotReached": "Platforma ulaşılamadı. Hiçbir şey değişmedi.",
+      "controlRefused": "Platform bunu kabul etmedi. Hiçbir şey değişmedi.",
+      "makePause": "Senaryo şu anda çalışıyorsa Make onu da durdurur.",
+      "makeResume": "Make bu senaryoyu hemen çalıştırabilir.",
+      "makeRetry": "Make bunu senaryonun en son sürümüyle yineler."
     },
     "runsList": {
       "activity": "Etkinlik",
@@ -1265,7 +1343,11 @@
       "confirmRestore": "Adımlar bu sürüme geri yüklensin mi? Mevcut adımların önce yeni bir sürüm olarak kaydedilir.",
       "latest": "En son",
       "versionN": "Sürüm {n}",
-      "stepCount": "{n} adım"
+      "stepCount": "{n} adım",
+      "restoreFailed": "Bu sürüm geri yüklenemedi. Tekrar dene.",
+      "restoreFrozen": "Bu pipeline bir playbook. Adımları dondurulmuş, bu yüzden önceki bir sürüm geri yüklenemez.",
+      "restoreGone": "Bu sürüm artık yok. Bu pencereyi kapatıp geçmişi yeniden aç.",
+      "restoreInvalid": "Bu sürüm geri yüklenemez: kayıtlı adımı yok ya da adımlarından birinin adına artık izin verilmiyor."
     },
     "compare": {
       "title": "Modelleri karşılaştır",
@@ -2036,6 +2118,12 @@
       "failed": "Başlatma isteği başarısız oldu. Başlamış olabilir; yeniden denemeden önce çalıştırmalarına bak.",
       "recordedVerified": "Maliyet onayı: en fazla {amount}, {date}",
       "recordedUnverified": "Maliyet onayı: doğrulanmış sınır olmadan, {date}"
+    },
+    "runPlace": {
+      "label": "Çalıştığı yer",
+      "server": "Bulut sunucusu",
+      "computer": "Bilgisayarınız",
+      "unknown": "Çalışma yeri bilinmiyor"
     }
   },
   "static": {
@@ -2377,7 +2465,15 @@
       "nameRequired": "Ad soyad zorunlu.",
       "orgRequired": "Organizasyon adı zorunlu.",
       "passwordsMismatch": "Şifreler eşleşmiyor.",
-      "invalidResetLink": "Geçersiz sıfırlama bağlantısı."
+      "invalidResetLink": "Geçersiz sıfırlama bağlantısı.",
+      "rules": {
+        "intro": "Şifreni düzelt. Şunlar olmalı:",
+        "min": "en az {n} karakter",
+        "max": "en fazla {n} karakter",
+        "upper": "bir büyük harf (A–Z)",
+        "lower": "bir küçük harf (a–z)",
+        "digit": "bir rakam (0–9)"
+      }
     },
     "strength": {
       "label": "Şifre gücü:",

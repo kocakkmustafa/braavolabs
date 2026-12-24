@@ -125,7 +125,16 @@
       "loadErrorBody": "The server did not answer correctly, so approvals may be waiting. This is not an empty list. Try again.",
       "refreshErrorTitle": "Could not refresh approvals",
       "refreshErrorBody": "The list below may be out of date. Try again.",
-      "retryLoad": "Try again"
+      "retryLoad": "Try again",
+      "reading": {
+        "makeReplay": "Make repeats this with the old data on today's version of the scenario.",
+        "target": "Full target",
+        "agentText": "Text from the agent",
+        "valuesHidden": "Not shown here are the values of these fields:",
+        "valuesUnnamed": "Further input values that are not shown here: {n}",
+        "changed": "The contact or the email sequence has changed since the agent asked, so the emails are not shown and this cannot be approved. You can still reject it; the agent can then ask again.",
+        "cut": "This text is longer than what is shown here, so it cannot be approved here. You can still reject it and ask for a shorter text."
+      }
     },
     "companies": {
       "title": "Workspaces",
@@ -238,7 +247,37 @@
       "nlCreate": "Create",
       "nlCreating": "Creating…",
       "nlNeedCompany": "Create a workspace first to add a pipeline.",
-      "nlCancel": "Cancel"
+      "nlCancel": "Cancel",
+      "codeJob": {
+        "title": "Code job for your computer",
+        "intro": "One command that your own computer runs on a server or in a container. Creating it starts nothing: you start it in the phone app and approve the exact command there.",
+        "name": "Name",
+        "place": "Where it runs",
+        "ssh": "Server (SSH)",
+        "docker": "Container (Docker)",
+        "targetSsh": "Server address",
+        "targetDocker": "Container name",
+        "targetHint": "This place must also be allowed on your computer.",
+        "targetBad": "Use a plain name or address, without spaces or options.",
+        "task": "What it does",
+        "own": "My own command",
+        "command": "Command",
+        "commandHint": "Everyone in the workspace can read this. Do not write a password or a key here.",
+        "folder": "Project folder (optional)",
+        "folderHint": "A path on that server or in that container.",
+        "folderBad": "Use a path without spaces and without ~ (A–Z a–z 0–9 / . _ - @ % + : ,).",
+        "preview": "This will run",
+        "noAgent": "This workspace has no agent yet. Add one first; the job is written to its name.",
+        "commandBad": "This command cannot run on a computer. Use plain words, without pipes, redirects, variables or line breaks.",
+        "startOnPhone": "This job runs on your own computer. Start it in the phone app.",
+        "tasks": {
+          "npm-test": "Run the tests (npm)",
+          "npm-build": "Build the project (npm)",
+          "make-test": "Run the tests (make)",
+          "pytest": "Run the tests (pytest)",
+          "git-status": "Show the Git status"
+        }
+      }
     },
     "settings": {
       "navProfile": "Profile",
@@ -768,6 +807,7 @@
       "emptyBody": "Drafts will appear here when agents create content.",
       "channelLabel": "Channel:",
       "createdLabel": "Created:",
+      "wishedLabel": "Wished time, not approved:",
       "scheduledLabel": "Scheduled:",
       "approve": "Approve",
       "approveAndSend": "Approve and send",
@@ -787,7 +827,10 @@
       "typeEmail": "Email",
       "typeBlog": "Blog Post",
       "typeAd": "Ad Copy",
-      "typeVideo": "Video Script"
+      "typeVideo": "Video Script",
+      "showAll": "Show the whole text",
+      "tags": "Tags",
+      "changed": "The draft changed after it was shown to you. This approval was not recorded and nothing was sent. Read the draft again."
     },
     "runDetail": {
       "title": "Run Detail",
@@ -942,6 +985,20 @@
         "pillApproval": "Approval first",
         "waiting": "Paused: waiting for the independent check of “{name}”. Resume the run when the check is done.",
         "waitingUnnamed": "Paused: waiting for an independent check. Resume the run when the check is done."
+      },
+      "reviewers": {
+        "note": "They sign on their phones, one after another; only then does the step start. The person who starts the run cannot review it. If the workflow runs automatically, that is the person who changed it last.",
+        "none": "No reviewer: the step starts without signatures.",
+        "add": "Add a reviewer",
+        "nobody": "Nobody can be chosen yet. A reviewer belongs to this company, may approve and has a confirmed email address.",
+        "lost": "May not approve any more. Replace this person, or the step will not run.",
+        "unreadable": "The saved reviewers cannot be read. The step will not run until you remove or choose them again.",
+        "loadFailed": "The list of people could not be loaded. Close the editor and open it again.",
+        "pill": "Reviewers: {count}",
+        "errorNotAllowed": "A chosen reviewer may not approve in this company any more. Edit the steps and replace them.",
+        "errorRequester": "You answer for the runs of this workflow, so you cannot review them. Choose somebody else. If it is started by hand, another person can start it.",
+        "errorUnconfirmed": "Confirm your own email address first. Without it you cannot start a workflow with reviewers.",
+        "errorChanged": "Not saved. The steps were changed in the meantime. Reload the page and make your change again."
       }
     },
     "connections": {
@@ -982,7 +1039,28 @@
       "triggerWebhook": "Trigger webhook",
       "webhookUrlPlaceholder": "https://hooks.zapier.com/…",
       "controlOk": "Done",
-      "controlFailed": "Action failed"
+      "controlFailed": "Action failed",
+      "retry": "Retry",
+      "stop": "Stop",
+      "askPause": "Pause this automation?",
+      "askResume": "Resume this automation?",
+      "askRetry": "Repeat this execution?",
+      "askStop": "Stop this execution?",
+      "effectPause": "It starts no new runs by itself until you resume it.",
+      "effectResume": "It runs by itself again on its own schedule or trigger.",
+      "effectRetry": "The failed execution runs again. Steps that already happened can happen a second time. You can repeat it from here only once.",
+      "effectStop": "The execution ends now. What it has already done stays done.",
+      "reason": "Reason",
+      "cancel": "Cancel",
+      "controlExpired": "This confirmation is no longer valid. Nothing was sent. Try again.",
+      "controlChanged": "Something changed in the meantime. Nothing was sent. Load the page again and check.",
+      "controlAlready": "This was already sent once. Check the platform before you do anything else.",
+      "controlUnknown": "The platform gave no clear answer. It may have happened. Check the platform before you try again.",
+      "controlNotReached": "The platform could not be reached. Nothing was changed.",
+      "controlRefused": "The platform did not accept this. Nothing was changed.",
+      "makePause": "Make also stops this scenario if it is running now.",
+      "makeResume": "Make may run this scenario right away.",
+      "makeRetry": "Make repeats it with the latest version of the scenario."
     },
     "runsList": {
       "activity": "Activity",
@@ -1265,7 +1343,11 @@
       "confirmRestore": "Restore the steps to this version? Your current steps are saved as a new revision first.",
       "latest": "Latest",
       "versionN": "Version {n}",
-      "stepCount": "{n} steps"
+      "stepCount": "{n} steps",
+      "restoreFailed": "This version could not be restored. Try again.",
+      "restoreFrozen": "This pipeline is a playbook. Its steps are frozen, so no earlier version can be restored.",
+      "restoreGone": "This version is no longer available. Close this window and open the history again.",
+      "restoreInvalid": "This version cannot be restored: it has no saved steps, or one of its step names is no longer allowed."
     },
     "compare": {
       "title": "Compare models",
@@ -2036,6 +2118,12 @@
       "failed": "The start request failed. Check your runs before trying again, in case it did start.",
       "recordedVerified": "Cost approved up to {amount} on {date}",
       "recordedUnverified": "Cost approved without a verified limit on {date}"
+    },
+    "runPlace": {
+      "label": "Runs on",
+      "server": "Cloud server",
+      "computer": "Your computer",
+      "unknown": "Run location unknown"
     }
   },
   "static": {
@@ -2377,7 +2465,15 @@
       "nameRequired": "Full name is required.",
       "orgRequired": "Organization name is required.",
       "passwordsMismatch": "Passwords do not match.",
-      "invalidResetLink": "Invalid reset link."
+      "invalidResetLink": "Invalid reset link.",
+      "rules": {
+        "intro": "Please adjust your password. It must have:",
+        "min": "at least {n} characters",
+        "max": "no more than {n} characters",
+        "upper": "an uppercase letter (A–Z)",
+        "lower": "a lowercase letter (a–z)",
+        "digit": "a digit (0–9)"
+      }
     },
     "strength": {
       "label": "Password strength:",

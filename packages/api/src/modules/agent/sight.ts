@@ -1,5 +1,6 @@
 // BIL-02, docs/computer-look.md: the one picture of the owner's app that the next model request may carry.
 // It lives here, beside the loop, and never in the loop's messages: those are saved at every turn boundary.
+import { modelTextMaskingEnabled } from "../../lib/personal-data";
 import type { AIClientConfig, ChatMessage } from "../../services/ai-client";
 
 export const lookTool = "computer_look";
@@ -7,7 +8,7 @@ export const lookTool = "computer_look";
  * reads (EK1-06, MODEL_TEXT_MASKING): that covers text, never a picture. */
 export const sightProvider = "ANTHROPIC";
 export const canCarryPicture = (config: Pick<AIClientConfig, "provider"> | null) =>
-  config?.provider === sightProvider && !process.env.ANTHROPIC_BASE_URL?.trim() && process.env.MODEL_TEXT_MASKING !== "true";
+  config?.provider === sightProvider && !process.env.ANTHROPIC_BASE_URL?.trim() && !modelTextMaskingEnabled();
 
 /** `app`, `window` and `computerId`: what it shows, as it was asked for, and the computer that answered. Asked about right before the send. */
 export type PictureFacts = { number: number; width: number; height: number; pngSha256: string; app: string; window: string | null; computerId: string | null };
@@ -57,7 +58,7 @@ export class Sight {
   }
   /** Right before a send, also a repeated one. Not allowed any more, or not known: the request goes without the bytes. */
   async recheck() {
-    if (this.#picture && !await this.allowed(this.#picture.facts).catch(() => false)) this.drop();
+    if (this.#picture && !(this.sees() && await this.allowed(this.#picture.facts).catch(() => false))) this.drop();
   }
   /** The model answered. */
   answered() {

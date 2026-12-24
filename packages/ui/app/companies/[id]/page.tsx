@@ -18,6 +18,8 @@ import { useParams } from "next/navigation";
 import Link from "next/link";
 import { api, apiFetch, SessionChangedError } from "../../../lib/api";
 import { useAuthGuard } from "../../../lib/useAuthGuard";
+import { stampRuns } from "../../../lib/runPlace";
+import RunPlace from "../../../components/RunPlace";
 import { useToast } from "../../../components/Toast";
 import { useCostConsent } from "../../../components/cost/useCostConsent";
 import { useTranslations } from "next-intl";
@@ -135,6 +137,7 @@ export default function CompanyDetailPage() {
   useEffect(() => {
     if (!token || !company || tab !== "runs") return;
     apiFetch<any[]>(`/dashboard/runs?companyId=${company.id}&limit=50`, { token })
+      .then((data) => stampRuns(data))
       .then((data) => setRuns(Array.isArray(data) ? data : (data as any).runs ?? []))
       .catch(() => {});
   }, [token, company, tab]);
@@ -730,13 +733,14 @@ export default function CompanyDetailPage() {
                   padding: "14px 18px", textDecoration: "none", borderRadius: 12,
                 }}
               >
-                <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap", minWidth: 0 }}>
                   <span className={dotCl} />
                   <span className="bv-mono" style={{ color: "var(--color-outline)", fontSize: 11 }}>{r.id.slice(0, 10)}</span>
                   <span className="bv-body" style={{ color: "var(--color-on-surface-variant)", fontWeight: 500 }}>
                     {company.pipelines?.find((p: any) => p.id === r.pipelineId)?.name ?? t("app.companyDetail.unknownPipeline")}
                   </span>
                   <span className={pillCl}>{r.status}</span>
+                  <RunPlace run={r} />
                 </div>
                 <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
                   <span className="bv-caption">{formatDisplayDateTime(r.createdAt, displayLocale, { timeZone: displayTimeZone(), dateStyle: "medium", timeStyle: "short" })}</span>

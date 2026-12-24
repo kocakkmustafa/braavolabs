@@ -44,6 +44,15 @@ vi.mock("../../../lib/db", () => ({
   },
 }));
 
+// MOB-04: the marker of a server loop goes to this fake, never to a Redis of the machine.
+const markers = vi.hoisted(() => new Map<string, string>());
+vi.mock("../../../lib/redis", () => ({ redis: {
+  status: "ready",
+  set: async (k: string, v: string) => { markers.set(k, v); return "OK"; },
+  del: async (k: string) => Number(markers.delete(k)),
+  mget: async (ks: string[]) => ks.map(k => markers.get(k) ?? null),
+} }));
+
 const publishRunEventMock = vi.hoisted(() => vi.fn());
 vi.mock("../../../lib/runEvents", () => ({
   publishRunEvent: (...a: unknown[]) => publishRunEventMock(...a),
@@ -300,22 +309,22 @@ it.each([false, true])("MOB-04 only exposes the live server loop (failure=%s)", 
   vi.stubEnv("RUN_EXECUTION_HOST", "true");
   const startedAt = new Date();
   const snapshot = { id: GOV.runId, status: "RUNNING", steps: [{ id: GOV.runStepId, status: "RUNNING", startedAt }] };
-  const read = () => executionHost(TENANT, snapshot).executionHost;
+  const read = async () => (await executionHost(TENANT, snapshot)).executionHost;
   const seen: unknown[] = [];
   try {
     seedTenantRows([{ provider: "DEEPSEEK", model: "deepseek-chat", apiKey: "sk-ds", isDefault: true }]);
     chatCompletionMock.mockReset().mockImplementation(async () => {
-      seen.push(read());
+      seen.push(await read());
       if (failure) throw hit5xx();
       return finalTurn();
     });
-    expect(read()).toBe("unknown");
+    expect(await read()).toBe("unknown");
     const result = runWith({ claimStartedAt: startedAt });
     if (failure) await expect(result).rejects.toThrow();
     else await result;
     expect(seen.length).toBeGreaterThan(0);
     expect(new Set(seen)).toEqual(new Set(["server"]));
-    expect(read()).toBe("unknown");
+    expect(await read()).toBe("unknown");
   } finally {
     vi.unstubAllEnvs();
   }
@@ -329,7 +338,7 @@ it("MOB-04 never reports a rejected resume claim as executing", async () => {
   try {
     seedTenantRows([{ provider: "DEEPSEEK", model: "deepseek-chat", apiKey: "sk-ds", isDefault: true }]);
     await expect(runWith({ claimStartedAt: startedAt, assertResumeClaim: async () => {
-      seen.push(executionHost(TENANT, snapshot).executionHost);
+      seen.push((await executionHost(TENANT, snapshot)).executionHost);
       throw new Error("claim lost");
     } })).rejects.toThrow("claim lost");
     expect(seen).toEqual(["unknown"]);

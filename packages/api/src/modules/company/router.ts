@@ -1,5 +1,6 @@
 import { assertSeat } from "../team-seats/gate";
 import { teamDefaults } from "./team-defaults";
+import { assertNotOwnReviewerInCompany } from "../pipeline/reviewer-choice";
 import { Router } from "express";
 import { requirePermission } from "../../middleware/require-permission";
 import { authMiddleware } from "../../middleware/auth";
@@ -320,6 +321,7 @@ companyRouter.post("/:id/pause", async (req, res, next) => {
 companyRouter.post("/:id/resume", async (req, res, next) => {
   try {
     await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS): starts the schedules again
+    await assertNotOwnReviewerInCompany(req.auth!.userId, req.auth!.tenantId, req.params.id); // EKP-08
     const result = await prisma.company.updateMany({
       where: { id: req.params.id, tenantId: req.auth!.tenantId, status: "PAUSED" },
       data: { status: "ACTIVE" },

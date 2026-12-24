@@ -1,9 +1,8 @@
-import { computerLocation } from "./execution-assignment";
 import { controlsJustSent } from "../external/n8n-approval";
 import { recordRunConsent } from "../../services/run-consent";
-import { executorSettlement, scheduledHostEnabled, verifiedHost } from "./scheduled-host";
+import { executorSettlement } from "./scheduled-host";
 import { asleepComputer } from "./executor-power";
-import { withoutPermissionRecord } from "../approval/scoped-policy";
+import { RUN_DETAIL_APPROVAL_SELECT, runDetailApproval } from "../approval/list-select";
 import { sessionsEnabled } from "../../lib/work-session";
 import { sessionChanges } from "../spend-cap/work-session";
 import { readWorkSessionUsage } from "./work-session-usage";
@@ -11,7 +10,7 @@ import { readReceiptUsage } from "./receipt-usage";
 import { costLabels } from "./cost-attribution";
 import { runCostConsentEnabled } from "../spend-cap/run-cost-quote";
 import { assertCostLimitEnforced, readRunCostConsent } from "../spend-cap/run-cost-consent";
-import { executionHost } from "./execution-host";
+import { detailHost, listHosts } from "./run-host";
 import { runWithTenant } from "../../lib/tenant-context";
 import { isAccountClosed } from "../../lib/account-closure";
 import { memberCompany } from "../../lib/company-scope";
@@ -46,7 +45,7 @@ import { hasOrderedReview } from "../pipeline/ordered-review-signer";
 import { milestoneWaitedFor } from "../pipeline/milestone-park";
 import { STAGE_NOT_APPROVED, stageNeedsApproval } from "../pipeline/stage-approval";
 import { transitionRun, isJobStateDualWriteEnabled, currentJobState } from "./transition";
-import { assertTransitioned, resumeToRunning, AlreadyRunningError, revertRunAfterEnqueueFailure } from "./resume";
+import { assertTransitioned, resumeToRunning, AlreadyRunningError, revertRunAfterEnqueueFailure, endOfLastTry } from "./resume";
 import { closeRunResumes, holdRunResumes } from "./resume-job";
 import { decideResume, toLegacyStatus, type JobState } from "./job-state";
 import { evaluateRetryBudget, retryLimit } from "./retry";
@@ -205,10 +204,13 @@ runRouter.get("/", async (req, res, next) => {
     });
     const page = rows.slice(0, limit);
     const labels = await costLabels(req.auth!.tenantId, page.map(r => r.id));
-    if (labels) res.set("Cache-Control", "private, no-store");
+    // MOB-04: where each running row is worked on; null while RUN_EXECUTION_HOST is off.
+    const hosts = await listHosts(req.auth!, page);
+    if (labels || hosts) res.set("Cache-Control", "private, no-store");
     const runs = page.map((raw) => withRowSummary(raw)).map((r) => ({
       ...r,
       ...labels?.(r.id),
+      ...hosts?.get(r.id),
       bucket: jobBucket({
         state: r.state,
         status: r.status,
@@ -244,7 +246,7 @@ runRouter.get("/:id", async (req, res, next) => {
           orderBy: { stepIndex: "asc" },
         },
         pipeline: { include: { company: true } },
-        approvals: true,
+        approvals: { select: RUN_DETAIL_APPROVAL_SELECT },
       },
     });
     if (!run || run.pipeline.company.tenantId !== req.auth!.tenantId) {
@@ -254,17 +256,11 @@ runRouter.get("/:id", async (req, res, next) => {
     // BRA-P2-04: adımlara order/group/dependsOn/parentStepId ek alanları (saf türetme, migration yok).
     const graph = deriveStepGraph(run.steps, run.pipeline);
     const steps = run.steps.map((s) => ({ ...s, ...graph.get(s.id), input: publicStepInput(s.input), transcript: publicTranscript(s.transcript) }));
-    let host = executionHost(req.auth!.tenantId, run);
     const labels = await costLabels(req.auth!.tenantId, [run.id]);
     const receipts = process.env.RUN_RECEIPT_USAGE === "true"
       ? await readReceiptUsage(req.auth!.tenantId, run.id) : undefined;
     const session = receipts && sessionsEnabled() ? { workSessionUsage: await readWorkSessionUsage(req.auth!, run.id) } : {};
-    if (host.executionHost && process.env.COMPUTER_ASSIGNMENTS === "true") {
-      // Process-local provider observations cannot establish dispatch location.
-      // OTO-06: with the executor contract on, only an enrolled, live executor counts.
-      host = (scheduledHostEnabled() ? await verifiedHost(req.auth!, run, session.workSessionUsage)
-        : await computerLocation(req.auth!, run, session.workSessionUsage)) ?? { executionHost: "unknown" };
-    }
+    let host = await detailHost(req.auth!, run, session.workSessionUsage);
     if (host.executionHost && host.executionHost !== "server") host = { ...host, ...await asleepComputer(req.auth!, run) };
     const settlement = await executorSettlement(req.auth!, run);
     if (host.executionHost || settlement || labels || receipts || "workSessionUsage" in session || runCostConsentEnabled()) res.set("Cache-Control", "private, no-store");
@@ -276,7 +272,7 @@ runRouter.get("/:id", async (req, res, next) => {
     // MAL-02: the cost limit a person approved before the start; null = no recorded consent.
     const consent = runCostConsentEnabled() ? { costConsent: await readRunCostConsent(req.auth!.tenantId, run.id) } : {};
     const waitingFor = await milestoneWaitedFor(run, req.auth!.tenantId); // AJS-09: absent unless the run waits for a milestone's record
-    res.json({ ...toPublicRun(publicRun(run)), ...(waitingFor ? { waitingFor } : {}), ...target, ...consent, ...session, ...(receipts ? { receiptUsage: receipts } : {}), ...host, ...settlement, ...labels?.(run.id), steps, approvals: run.approvals.map(withoutPermissionRecord), pipeline: { ...publicPipeline(run.pipeline), company: toPublicCompany(run.pipeline.company) }, companyId, spendStop });
+    res.json({ ...toPublicRun(publicRun(run)), ...(waitingFor ? { waitingFor } : {}), ...target, ...consent, ...session, ...(receipts ? { receiptUsage: receipts } : {}), ...host, ...settlement, ...labels?.(run.id), steps, approvals: run.approvals.map(runDetailApproval), pipeline: { ...publicPipeline(run.pipeline), company: toPublicCompany(run.pipeline.company) }, companyId, spendStop });
   } catch (err) { next(err); }
 });
 
@@ -581,10 +577,10 @@ runRouter.post("/:id/resume", async (req, res, next) => {
     }
     await assertCostLimitEnforced(req.auth!.tenantId, run.id); // MAL-02: the worker would refuse it
 
-    let startedFrom: JobState = "PAUSED";
+    let started: Awaited<ReturnType<typeof resumeToRunning>> = { from: "PAUSED" };
     try {
       await tenantTx(async (tx) => {
-        startedFrom = (await resumeToRunning(tx, run.id, req.auth!.tenantId, { rejectIfAlreadyRunning: true, explicit:true })).from;
+        started = await resumeToRunning(tx, run.id, req.auth!.tenantId, { rejectIfAlreadyRunning: true, explicit:true });
         await holdRunResumes(tx, run.id, req.auth!.tenantId);
         await recordRunConsent(tx, { tenantId: req.auth!.tenantId, runId: run.id }, req.auth!.userId);
         await tx.activityLog.create({
@@ -612,7 +608,7 @@ runRouter.post("/:id/resume", async (req, res, next) => {
       await enqueueRun(run.id);
       await closeRunResumes(run.id, req.auth!.tenantId);
     } catch (err) {
-      await tenantTx((tx) => revertRunAfterEnqueueFailure(tx, run.id, req.auth!.tenantId, startedFrom)).catch(() => undefined);
+      await tenantTx((tx) => revertRunAfterEnqueueFailure(tx, run.id, req.auth!.tenantId, started.from, started.cleared)).catch(() => undefined);
       throw err;
     }
 
@@ -688,6 +684,8 @@ runRouter.post("/:id/retry", async (req, res, next) => {
     const limit = retryLimit(run.jobBudget);
     const tenantScope = { pipeline: { company: { tenantId } } };
     let retryCount = (run.retryCount ?? 0) + 1; // tx içinde GÜNCEL değerle değiştirilir
+    // What the undo puts back: as this transaction found the run, not as it was read above.
+    let found: { from: JobState; completedAt: Date | null } = { from: cur, completedAt: run.completedAt };
     try {
       await tenantTx(async (tx) => {
         const first = await transitionRun(tx, run.id, "RESUMING", { tenantId, dualWrite: true, onlyIfStatus: ["FAILED", "PAUSED"] });
@@ -699,12 +697,14 @@ runRouter.post("/:id/retry", async (req, res, next) => {
           status: 409,
           message: "Run cannot be resumed from its current state",
         });
+        found = { from: first.from, ...await endOfLastTry(tx, run.id, tenantId) };
         // Retry accounting + a fresh heartbeat (the old one is stale) in the winner's tx.
         // Koşullu artış: kota kararı CAS öncesi okumaya dayanır; araya başka retry girdiyse
         // sayaç limitin altında kalmazsa artmaz → tx rollback, limit asla aşılmaz.
         const acct = await tx.run.updateMany({
           where: { id: run.id, status: "RUNNING", retryCount: { lt: limit }, ...tenantScope },
-          data: { retryCount: { increment: 1 }, heartbeatAt: new Date() },
+          // The end of the last try goes too: a run with one is offered to no computer (executor-worker.ts), so a retry never reached it.
+          data: { retryCount: { increment: 1 }, heartbeatAt: new Date(), completedAt: null },
         });
         if (acct.count !== 1) throw new RetryBudgetRace();
         await holdRunResumes(tx, run.id, tenantId);
@@ -737,9 +737,9 @@ runRouter.post("/:id/retry", async (req, res, next) => {
     } catch (err) {
       // Geri alma + iade TEK tx'te; iade yalnız retryCount hâlâ bizim artırdığımız değerdeyse (CAS).
       await tenantTx(async (tx) => {
-        const reverted = await revertRunAfterEnqueueFailure(tx, run.id, tenantId, cur);
+        const reverted = await revertRunAfterEnqueueFailure(tx, run.id, tenantId, found.from, { completedAt: found.completedAt });
         if (!reverted) return;
-        await tx.run.updateMany({ where: { id: run.id, status: toLegacyStatus(cur), retryCount, ...tenantScope }, data: { retryCount: { decrement: 1 } } });
+        await tx.run.updateMany({ where: { id: run.id, status: toLegacyStatus(found.from), retryCount, ...tenantScope }, data: { retryCount: { decrement: 1 } } });
       }).catch(() => undefined);
       throw err;
     }
@@ -938,14 +938,14 @@ runRouter.post("/:id/continue", handoffLimiter, async (req, res, next) => {
     }
 
     let alreadyRunning = false;
-    let startedFrom: JobState = "PAUSED";
+    let started: Awaited<ReturnType<typeof resumeToRunning>> = { from: "PAUSED" };
     try {
-      startedFrom = (await tenantTx(async (tx) => {
+      started = await tenantTx(async (tx) => {
         const resumed = await resumeToRunning(tx, run.id, req.auth!.tenantId, { rejectIfAlreadyRunning: dual });
         await holdRunResumes(tx, run.id, req.auth!.tenantId);
         await recordRunConsent(tx, { tenantId: req.auth!.tenantId, runId: run.id }, req.auth!.userId);
         return resumed;
-      })).from;
+      });
     } catch (err) {
       if (err instanceof AlreadyRunningError) {
         alreadyRunning = true; // dual write on only: claimed as before, no second enqueue
@@ -1004,7 +1004,7 @@ runRouter.post("/:id/continue", handoffLimiter, async (req, res, next) => {
         // THIS request found it (only while it is still RUNNING and only if our own
         // transition started it) and, ONLY if that happened, give the ledger back by
         // our own claim token. A run that was already RUNNING / moved on is left alone.
-        const reverted = await tenantTx((tx) => revertRunAfterEnqueueFailure(tx, run.id, req.auth!.tenantId, startedFrom)).catch(() => false);
+        const reverted = await tenantTx((tx) => revertRunAfterEnqueueFailure(tx, run.id, req.auth!.tenantId, started.from, started.cleared)).catch(() => false);
         if (reverted) {
           await reopenClaimedHandoff(claimed.id, claimed.claimedAt as Date).catch((e) =>
             logger.warn({ runId: run.id, handoffId: claimed.id, err: e }, "handoff reopen after enqueue failure failed"));

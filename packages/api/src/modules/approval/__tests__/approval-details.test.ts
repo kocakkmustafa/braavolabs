@@ -334,6 +334,14 @@ describe("dataTransferStructured (BRA-UX-API-07)", () => {
     expect(d.dataTransfer).toEqual(["send_email ← girdi alanları: to, subject"]);
     expect(d.dataTransferStructured).toEqual({ kind: "input_fields", tool: "send_email", fields: ["to", "subject"] });
   });
+  it("counts the input fields that no list names, without their names", () => {
+    const input: Record<string, unknown> = { to: 1, password: 1 };
+    for (let i = 0; i < 12; i++) input[`f${i}`] = 1;
+    expect(deriveApprovalDetails("SPEND", { toolName: "t", input }).unlistedFields).toBe(14 - MAX_DETAIL_ITEMS);
+    expect(deriveApprovalDetails("SPEND", { toolName: "t", input: { password: 1 } }).unlistedFields).toBe(1);
+    expect(deriveApprovalDetails("SPEND", { toolName: "t", input: { to: 1 } })).not.toHaveProperty("unlistedFields");
+    expect(deriveApprovalDetails("SPEND", { toolName: "t" })).not.toHaveProperty("unlistedFields");
+  });
   it("EXTERNAL_CONTROL: hedefsiz / eylemsiz alanlar yok", () => {
     const d = deriveApprovalDetails("EXTERNAL_CONTROL", { toolName: "external_control", connectionId: "c1" });
     expect(d.dataTransfer).toEqual(["eylem → bağlantı c1"]);

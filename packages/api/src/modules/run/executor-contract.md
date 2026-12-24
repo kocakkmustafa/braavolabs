@@ -172,6 +172,7 @@ OFF unless `COMPUTER_SLEEP_EVENTS=true` on top of the contract. Signed text:
    While a global Stop or an agent lock covers the run (ONY-05) the server refuses
    the claim, the dispatch, the release of the work and the question to the
    phone with the same generic answers; `end`, settle and abandon still work.
+   The same holds for a run that began by itself while its owner has no Team seat (EK4-04, `scheduled-host.md`).
 6. Settle with the signed `settle` statement over the server `effectHash`.
    A timeout or transport error is resolved by reading back, never by
    executing again. A resent settlement is safe (once-only).

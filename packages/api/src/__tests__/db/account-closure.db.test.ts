@@ -87,12 +87,17 @@ describe.skipIf(!hasTestDb || !redisUrl)("account closure over HTTP", () => {
     vi.stubEnv("MARKETPLACE_ADMIN_EMAILS", admin.email);
   }, 60_000);
 
+  // Each test signs in several people from one address and asks as one administrator: only these counters start again.
+  // Other files count in the same Redis at the same time; phone-installations.db.test.ts lost its count when all went.
+  async function clearCounters() {
+    const { redis } = await import("../../lib/redis");
+    const signIns = [...await redis.keys("rl:auth:login:*"), ...await redis.keys("rl:refresh:*")];
+    await redis.del("rl:account-closure:" + admin.id, ...signIns);
+  }
+
   beforeEach(async () => {
     vi.stubEnv("ACCOUNT_CLOSURE", "true");
-    // Each test signs in several people from one address: clear only the counters of that.
-    const { redis } = await import("../../lib/redis");
-    const counters = await redis.keys("rl:*");
-    if (counters.length) await redis.del(...counters);
+    await clearCounters();
     adminToken = (await session(admin)).token;
   });
 
@@ -101,6 +106,14 @@ describe.skipIf(!hasTestDb || !redisUrl)("account closure over HTTP", () => {
     await stop();
     await dropTenants(db, tenants);
     await db.$disconnect();
+  });
+
+  it("leaves the counters of the files that run beside it alone", async () => {
+    const { redis } = await import("../../lib/redis");
+    const theirs = "rl:phone-installations:enroll:" + randomUUID();
+    await redis.set(theirs, 19, "EX", 60);
+    await clearCounters();
+    expect(await redis.getdel(theirs)).toBe("19");
   });
 
   it("someone alone: sign-in and work end, export and deletion stay, a second call changes nothing", async () => {

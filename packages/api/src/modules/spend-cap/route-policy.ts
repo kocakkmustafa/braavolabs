@@ -3,7 +3,8 @@
 // Braavolabs sells no model or token usage. A paid model call made for a
 // customer runs on the customer's own key, a permitted subscription or a
 // local model, never on a platform (Braavolabs-held) key.
-import { LOCAL_PROVIDERS, type AIProviderType } from "../../services/ai-client";
+import { LOCAL_PROVIDERS, type AIProviderType, type ChatMessage } from "../../services/ai-client";
+import { modelText } from "../../lib/model-text";
 import { MODEL_PRICES } from "../../lib/modelPricing";
 
 /**
@@ -185,8 +186,10 @@ function pictureTokens(message: unknown): number {
 
 /** Measure a request without keeping any of it. */
 export function measureCall(payload: { system: string; messages: readonly unknown[]; tools?: unknown; maxOutputTokens: number }): CallBound {
-  const bytes = Buffer.byteLength(JSON.stringify([payload.system, payload.messages, payload.tools ?? null]), "utf8");
-  const imageTokens = payload.messages.reduce<number>((sum, m) => sum + pictureTokens(m), 0);
+  // EK1-06: what is sent, that is with marks instead of personal data while that switch is on. A picture stays at its message.
+  const sent = modelText(payload.system, payload.messages as ChatMessage[]);
+  const bytes = Buffer.byteLength(JSON.stringify([sent.system, sent.messages, payload.tools ?? null]), "utf8");
+  const imageTokens = sent.messages.reduce<number>((sum, m) => sum + pictureTokens(m), 0);
   return Object.freeze({ inputBytes: bytes, messageCount: payload.messages.length, maxOutputTokens: payload.maxOutputTokens,
     ...(imageTokens ? { imageTokens } : {}) });
 }

@@ -17,11 +17,12 @@ import { prisma, tenantTx } from "../../lib/db";
 import { AppError } from "../../middleware/error";
 import { planLimitHint } from "../../lib/subscription-copy";
 import { encrypt } from "../../lib/encryption";
-import { assertMakeUrl, assertPublicUrl } from "./adapters/types";
+import { assertMakeUrl, assertPublicUrl, needsPinnedApproval } from "./adapters/types";
 import { pollConnection, credentialsAad, validateConnectionCredentials } from "./poller";
 import { capabilitiesFor, listExternalWorkflows, runControlAction } from "./control";
 import { getEffectivePlan } from "../billing/entitlement-ledger.service";
 import { connectionHealth, healthEnabled } from "./health";
+import { alreadyRetried, executionActions, personControlEnabled, personControls, reviewPersonControl, sendPersonControl } from "./person-control";
 
 export const externalRouter = Router();
 externalRouter.use(authMiddleware);
@@ -157,7 +158,8 @@ externalRouter.get("/", async (req, res, next) => {
     });
     // Attach the platform's honest control capabilities so the UI knows which
     // buttons (trigger / pause / stop) to render per connection.
-    res.json(conns.map((c) => ({ ...c, capabilities: capabilitiesFor(c.platform) })));
+    // `controls` is what this person can do here now; an action that is missing would be refused (OTO-03).
+    res.json(conns.map((c) => ({ ...c, capabilities: capabilitiesFor(c.platform), controls: personControls(c, req.auth!.role) })));
   } catch (err) { next(err); }
 });
 
@@ -254,15 +256,19 @@ externalRouter.get("/:id/runs", async (req, res, next) => {
   try {
     const conn = await prisma.externalConnection.findFirst({
       where: { id: req.params.id, ...await connectionScope(req.auth!) },
-      select: { id: true },
+      select: { id: true, platform: true, enabled: true, baseUrl: true },
     });
     if (!conn) throw new AppError(404, "Connection not found");
     const runs = await prisma.externalRun.findMany({
-      where: { connectionId: conn.id },
-      orderBy: { startedAt: "desc" },
+      where: { connectionId: conn.id, connection: { tenantId: req.auth!.tenantId } },
+      orderBy: [{ startedAt: { sort: "desc", nulls: "last" } }, { id: "desc" }],
       take: 50,
     });
-    res.json(runs);
+    const actions = new Map(runs.map((run) => [run.id, executionActions(conn, req.auth!.role, run)]));
+    // An execution is repeated once; after that the button is gone.
+    const again = runs.filter((run) => actions.get(run.id)!.includes("RETRY")).map((run) => run.externalId);
+    const retried = again.length ? await tenantTx((tx) => alreadyRetried(tx, req.auth!.tenantId, conn.id, again)) : new Set<string>();
+    res.json(runs.map((run) => ({ ...run, actions: actions.get(run.id)!.filter((type) => type !== "RETRY" || !retried.has(run.externalId)) })));
   } catch (err) { next(err); }
 });
 
@@ -328,6 +334,13 @@ const controlSchema = z.object({
   targetId: z.string().min(1).max(2000),
 });
 
+// OTO-03: a person's action that needs a pinned approval names the review it confirms (person-control.ts).
+const personSchema = controlSchema.extend({
+  type: z.enum(["TRIGGER", "PAUSE", "RESUME", "STOP", "RETRY"]),
+  reviewId: z.string().regex(/^xcr_[a-f0-9-]{36}$/).optional(),
+  reason: z.string().trim().max(4000).optional(),
+});
+
 // GET /api/v1/external-connections/:id/workflows — list automations on the platform
 externalRouter.get("/:id/workflows", async (req, res, next) => {
   try {
@@ -335,7 +348,22 @@ externalRouter.get("/:id/workflows", async (req, res, next) => {
       where: { id: req.params.id, ...await connectionScope(req.auth!) },
     });
     if (!conn) throw new AppError(404, "Connection not found");
-    res.json(await listExternalWorkflows(conn));
+    // A connection that is switched off is not asked.
+    res.json(conn.enabled ? await listExternalWorkflows(conn) : []);
+  } catch (err) { next(err); }
+});
+
+// POST /api/v1/external-connections/:id/control/review — OTO-03: what a confirmed action would do. Sends nothing.
+// Switch EXTERNAL_PERSON_CONTROL (OFF → 404).
+externalRouter.post("/:id/control/review", requirePermission("integration:credentials-manage"), async (req, res, next) => {
+  try {
+    if (!personControlEnabled()) throw new AppError(404, "Not found");
+    const conn = await prisma.externalConnection.findFirst({
+      where: { id: req.params.id, ...await connectionScope(req.auth!) }, select: { id: true },
+    });
+    if (!conn) throw new AppError(404, "Connection not found");
+    const { type, targetId } = z.object({ type: z.enum(["PAUSE", "RESUME", "STOP", "RETRY"]), targetId: z.string().min(1).max(128) }).parse(req.body);
+    res.status(201).json(await reviewPersonControl(req.auth!, conn.id, { type, targetId }));
   } catch (err) { next(err); }
 });
 
@@ -346,6 +374,16 @@ externalRouter.post("/:id/control", requirePermission("integration:credentials-m
       where: { id: req.params.id, ...await connectionScope(req.auth!) },
     });
     if (!conn) throw new AppError(404, "Connection not found");
+    if (personControlEnabled()) {
+      const body = personSchema.parse(req.body);
+      if (needsPinnedApproval(conn.platform, body.type)) {
+        const { type, targetId, reviewId, reason } = body;
+        if (!reviewId || personControls(conn, req.auth!.role)[type] !== "review") throw new AppError(403, "A fresh approval is required");
+        if (type === "STOP" && !reason) throw new AppError(400, "A reason is required to stop an execution");
+        res.json(await sendPersonControl(req.auth!, conn, { type, targetId, reviewId, reason }));
+        return;
+      }
+    }
     if (conn.platform === "N8N") throw new AppError(403, "A fresh run approval is required");
     if (usesWebhook(conn.platform) && !["OWNER", "ADMIN"].includes(req.auth!.role)) {
       throw new AppError(403, "Administrator required");

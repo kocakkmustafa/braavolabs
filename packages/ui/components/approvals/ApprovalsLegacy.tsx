@@ -21,6 +21,8 @@ import { approvalsAlert, approvalsFailed, approvalsLoaded, approvalsRemove, appr
 import { controlRefused, decisionErrorKind, decisionMessageKey, needsStopReason, refreshesLists, reviewToSend } from "../../lib/inboxActions";
 import BrandMotion from "../BrandMotion";
 import { approvalMotion } from "../../lib/brandMotion";
+import { contentCut, ownContent } from "../../lib/approvalReading";
+import ApprovalReading from "./ApprovalReading";
 
 export default function ApprovalsLegacy() {
   const describeFailure = useLocalizedFailure();
@@ -205,9 +207,10 @@ export default function ApprovalsLegacy() {
               {/* Draft artifact (D5) — review the actual generated content before
                   deciding. Only present for content approvals; spend approvals
                   (amountUsd above) render without it. */}
-              {a.artifact && <ArtifactCard artifact={a.artifact} t={t} />}
+              {ownContent(a.artifact) && <ArtifactCard artifact={a.artifact} t={t} />}
+              <ApprovalReading approval={a} t={t} />
 
-              {a.type === "INPUT" && (
+              {a.type === "INPUT" && !contentCut(a) && (
                 <div className="mb-4">
                   <label htmlFor={`answer-${a.id}`} className="bv-caption" style={{ display: "block", marginBottom: 4 }}>{t("app.inbox.answerLabel")}</label>
                   <textarea
@@ -222,7 +225,7 @@ export default function ApprovalsLegacy() {
                 </div>
               )}
 
-              {needsStopReason(a) && (
+              {needsStopReason(a) && !contentCut(a) && (
                 <div className="mb-4">
                   <label htmlFor={`stop-reason-${a.id}`} className="bv-caption" style={{ display: "block", marginBottom: 4 }}>{t("app.inbox.stopReason")}</label>
                   <textarea
@@ -242,7 +245,7 @@ export default function ApprovalsLegacy() {
 
               {/* Actions */}
               <div className="flex items-center gap-3">
-                <button
+                {!contentCut(a) && <button
                   onClick={() => { noteRef.current = a.type === "INPUT" || needsStopReason(a) ? (answers[a.id] ?? "").trim() : undefined; return decide(a.id, "APPROVED"); }}
                   disabled={loading || ((a.type === "INPUT" || needsStopReason(a)) && !(answers[a.id] ?? "").trim())}
                   className="bv-btn bv-btn-primary bv-btn-sm"
@@ -256,7 +259,7 @@ export default function ApprovalsLegacy() {
                       &nbsp;{displayFormat.usd(a.amountUsd)}
                     </span>
                   )}
-                </button>
+                </button>}
                 <button
                   onClick={() => { noteRef.current = undefined; return decide(a.id, "REJECTED"); }}
                   disabled={loading}
@@ -288,6 +291,10 @@ export interface ApprovalArtifact {
   title?: string;
   body: string;
   source: "draft" | "action";
+  /** Only the latest draft of the company: it may belong to something else, so it is not shown as the content. */
+  guessed?: boolean;
+  cut?: boolean;
+  shows?: string[];
 }
 
 const ARTIFACT_ICON: Record<ApprovalArtifact["kind"], string> = {

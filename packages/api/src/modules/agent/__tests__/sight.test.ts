@@ -1,6 +1,8 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { toAnthropicMessages, type ChatMessage } from "../../../services/ai-client";
+import { modelText } from "../../../lib/model-text";
+import { measureCall } from "../../spend-cap/route-policy";
 import { Turns } from "../../run/computer-turns";
 import { covers } from "../../run/computer-scope";
 import { answers } from "../../run/proposal-end";
@@ -90,6 +92,40 @@ describe("the picture of a look", () => {
     expect(canCarryPicture(claude)).toBe(true);
     vi.stubEnv("MODEL_TEXT_MASKING", "true");
     expect(canCarryPicture(claude)).toBe(false);
+  });
+
+  // Together with EK1-06. With that switch on no picture is offered; the text beside one would leave with marks all the same.
+  it("masking covers the text beside a picture and keeps the picture, its size and its taking back", () => {
+    const messages = talk();
+    messages[2].content = JSON.stringify({ status: "looked", window: "Mail to ada@example.com", picture: { number: 1 } });
+    const sight = new Sight(async () => true);
+    sight.hold(shown());
+    const sending = sight.project(messages, claude);
+    const plain = measureCall({ system: "s", messages: sending, maxOutputTokens: 10 });
+    vi.stubEnv("MODEL_TEXT_MASKING", "true");
+    const { messages: sent } = modelText("s", sending);
+    const wire = JSON.stringify(toAnthropicMessages(sent));
+    expect(wire).not.toContain("ada@example.com");
+    expect(wire).toContain(bytes.toString("base64"));
+    const masked = measureCall({ system: "s", messages: sending, maxOutputTokens: 10 });
+    expect(plain.imageTokens).toBeGreaterThan(0);
+    expect(masked.imageTokens).toBe(plain.imageTokens);
+    expect(masked.inputBytes).not.toBe(plain.inputBytes);
+    sight.drop();
+    expect(JSON.stringify(toAnthropicMessages(sent))).not.toContain(bytes.toString("base64"));
+    sight.hold(shown());
+    expect(carried(sight.project(messages, claude))).toEqual([]);
+  });
+
+  it("is taken back when masking began after the request was built", async () => {
+    const sight = new Sight(async () => true);
+    sight.hold(shown());
+    const sending = sight.project(talk(), claude);
+    await sight.recheck();
+    expect(carried(sending)).toHaveLength(1);
+    vi.stubEnv("MODEL_TEXT_MASKING", "true");
+    await sight.recheck();
+    expect(carried(sending)).toEqual([]);
   });
 
   it.each([["not allowed any more", async () => false], ["not known", async () => { throw new Error("database"); }]] as const)(

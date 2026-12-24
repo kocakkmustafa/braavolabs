@@ -317,7 +317,7 @@ export function mountScreen(
       body: init.body ? JSON.parse(init.body) : undefined,
     };
     h.calls.push(call);
-    let reply: any = isStart(call) ? h.replies.shift() : { body: get(call) };
+    let reply: any = isStart(call) ? h.replies.shift() : { body: await get(call) };
     if (typeof reply === "function") reply = await reply();
     if (!reply) throw new Error(`No reply for ${call.path}`);
     return new Response(JSON.stringify(reply.body), { status: reply.status ?? 200 });

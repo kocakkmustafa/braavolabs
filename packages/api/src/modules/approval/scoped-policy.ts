@@ -36,13 +36,6 @@ export const PERMISSION_RECORD = "scopedPermission";
 export { PERMISSION_QUESTION };
 export const permissionAuthority = authority;
 
-/** Never return the record (origin, revisions, role) through generic approval payloads. */
-export function withoutPermissionRecord<T extends { metadata: unknown }>(approval: T): T {
-  const meta = approval.metadata;
-  if (!meta || typeof meta !== "object" || Array.isArray(meta) || !(PERMISSION_RECORD in meta || PERMISSION_QUESTION in meta)) return approval;
-  const { [PERMISSION_RECORD]: _record, [PERMISSION_QUESTION]: _question, ...rest } = meta as Record<string, unknown>;
-  return { ...approval, metadata: rest };
-}
 export const permissionChoice = choice;
 type Choice = z.infer<typeof choice>;
 type Tx = Prisma.TransactionClient;

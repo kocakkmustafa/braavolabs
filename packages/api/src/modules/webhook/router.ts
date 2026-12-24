@@ -1,4 +1,5 @@
 import { assertSeat } from "../team-seats/gate";
+import { assertNotOwnReviewer, assertReviewersCanSign } from "../pipeline/reviewer-choice";
 import { assertPlaybookEdit } from "../templates/playbook";
 import type { Prisma } from "@prisma/client";
 import { memberCompany } from "../../lib/company-scope";
@@ -796,7 +797,7 @@ webhookTemplateRouter.post("/templates/:id/install", async (req, res, next) => {
 
     // Verify pipeline belongs to company
     const pipeline = await prisma.pipeline.findFirst({
-      where: { id: pipelineId, companyId: company.id },
+      where: { id: pipelineId, companyId: company.id, company: { tenantId: company.tenantId } },
     });
     if (!pipeline) throw new AppError(404, "Pipeline not found for this company");
     await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS): arms the pipeline
@@ -815,12 +816,15 @@ webhookTemplateRouter.post("/templates/:id/install", async (req, res, next) => {
         where: { id: company.id, tenantId: company.tenantId }, select: { config: true, updatedAt: true },
       });
       if (!fresh) throw new AppError(404, "Company not found");
-      const target = await tx.pipeline.findFirst({ where: { id: pipeline.id, companyId: company.id } });
+      const target = await tx.pipeline.findFirst({ where: { id: pipeline.id, companyId: company.id, company: { tenantId: company.tenantId } } });
       if (!target) throw new AppError(404, "Pipeline not found for this company");
       assertPlaybookEdit(target.config, { trigger: "WEBHOOK" }); // EK1-08: a playbook runs only when started by hand
       if (policyEnabled()) await checkScheduleEdit(tx, req.auth!, target);
+      // EKP-08: from now on its runs answer to this person, and nobody is there to see a refused step.
+      assertNotOwnReviewer(req.auth!.userId, { trigger: "WEBHOOK", enabled: true, steps: target.steps });
+      await assertReviewersCanSign({ tenantId: req.auth!.tenantId, companyId: company.id, steps: target.steps, pipelineType: target.pipelineType, requester: null });
       const switched = await tx.pipeline.updateMany({
-        where: { id: pipeline.id, companyId: company.id, updatedAt: target.updatedAt },
+        where: { id: pipeline.id, companyId: company.id, company: { tenantId: company.tenantId }, updatedAt: target.updatedAt },
         data: {
           trigger: "WEBHOOK" as const,
           enabled: true,
@@ -1153,6 +1157,7 @@ webhookTemplateRouter.put(
       await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS): arms the pipeline
       const { events, source, mailbox } = triggerConfigSchema.parse(req.body);
       const { company, pipeline } = await hookPipeline(req);
+      assertNotOwnReviewer(req.auth!.userId, pipeline); // EKP-08: who opens a source answers for the runs it starts
       const address = source === "email" ? normalizeSender("email", mailbox) : undefined;
       if (source === "email" ? !address : mailbox !== undefined) throw new AppError(400, "mailbox is one mail address and only valid for the source email");
       const { webhookMailbox: _mailbox, ...config } = (pipeline.config ?? {}) as Record<string, unknown>;
@@ -1205,6 +1210,7 @@ webhookTemplateRouter.post(
       const sender = normalizeSender(source, req.body?.sender);
       if (!sender) throw new AppError(400, "sender is not in the form this source uses");
       const { company, pipeline } = await hookPipeline(req);
+      assertNotOwnReviewer(req.auth!.userId, pipeline); // EKP-08
       const { tenantId } = company;
       const id = await tenantTx(async (tx) => {
         await holdTenant(tx, tenantId);

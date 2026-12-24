@@ -1641,7 +1641,7 @@ async function runProviderAgentLoopInner(
     if (govContext && process.env.RUN_COST_ATTRIBUTION === "true") await observeTurn(govContext, callConfig, result, activeSource);
     if (settled?.overrun) throw new SpendBlocked("overrun");
     const requestedCalls = (result.toolCalls ?? []).map((call) =>
-      call.name === "external_control" || call.name === "list_webhook_targets"
+      call.name === "external_control" || call.name === "list_webhook_targets" || call.name === "list_external_automations"
         ? { ...call, argumentsJson: JSON.stringify(controlInput(call.name, parseToolArgs(call.argumentsJson))) }
         : call,
     );

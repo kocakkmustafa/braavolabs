@@ -1,8 +1,8 @@
 import { readWorkSession } from "../../lib/work-session";
 import type { Actor, AttemptBinding } from "./executor-contract";
 import {
-  dispatchEffect, executorContractEnabled, readDispatch, readSettlement, runStopped,
-  stepPrior,
+  dispatchEffect, executorContractEnabled, readDispatch, readSettlement, runRefused,
+  stepPrior, takeBackEffect, withoutSeat,
 } from "./executor-dispatch";
 import { scoped } from "./execution-assignment";
 import { executionGrantsRequired, resultBound } from "./execution-gate";
@@ -32,6 +32,8 @@ export type ComputerOutcome =
   | { status: "invalid" }
   // Nothing was dispatched: an effect of this run is still unknown.
   | { status: "blocked" }
+  // Nothing reached the computer: the run began by itself and its owner has no seat (EK4-04).
+  | { status: "no_seat" }
   // The run was not RUNNING when the attempt began (for example a rerun of a finished run).
   | { status: "not_running" }
   // The run left RUNNING (pause, cancel) while the step row is still this attempt.
@@ -95,6 +97,7 @@ export async function runStepOnComputer(t: Target, opts = waits(), wait: (ms: nu
   if (!executorContractEnabled()) return { status: "disabled" };
   const claimBy = Date.now() + opts.claimMs;
   let effect: { effectId: string; effectHash: string; computerId: string } | null = null;
+  let assignmentId = "";
   let blocked = false;
   let first = true;
   while (!effect) {
@@ -119,6 +122,8 @@ export async function runStepOnComputer(t: Target, opts = waits(), wait: (ms: nu
       return { status: "succeeded", adopted: true, effectId: p.effectId, effectHash: p.effectHash,
         resultHash: p.resultHash, computerId: p.computerId };
     }
+    // Not while an earlier effect is unknown: that is what a person has to look at first.
+    if (prior && !prior.unknown && await attempt(() => withoutSeat(t, t.runId))) return { status: "no_seat" };
     blocked = prior?.unknown ?? blocked;
     const a = prior && !prior.unknown ? await attempt(() => acknowledged(t)) : undefined;
     if (a) {
@@ -126,6 +131,7 @@ export async function runStepOnComputer(t: Target, opts = waits(), wait: (ms: nu
       const d = await attempt(() => dispatchEffect(t, a.id)) ?? await attempt(() => readDispatch(t, a.id));
       if (d && "effectId" in d && d.assignmentId === a.id) {
         effect = { effectId: d.effectId, effectHash: d.effectHash, computerId: d.computerId };
+        assignmentId = d.assignmentId;
       }
     }
     if (!effect) {
@@ -146,6 +152,13 @@ export async function runStepOnComputer(t: Target, opts = waits(), wait: (ms: nu
     // A late settlement still lands on the effect; this attempt stops waiting.
     const own = await attempt(() => ownership(t));
     if (own === "lost" || own === "interrupted") return { status: own, effectId: effect.effectId };
+    // The seat went after the dispatch. What the computer already has is waited for; the rest is taken back and said at
+    // once. An action an agent asked for is closed by its own end instead (computer-proposal.ts).
+    if (own && !isProposal(t.runId) && await attempt(() => withoutSeat(t, t.runId)) &&
+        await attempt(() => takeBackEffect(t, effect.effectId, assignmentId))) {
+      await attempt(async () => (await import("./computer-proposal")).closeAnchors(t));
+      return { status: "no_seat" };
+    }
     if (Date.now() >= settleBy) return { status: "unknown", ...effect };
     await wait(opts.pollMs);
   }
@@ -173,7 +186,7 @@ export async function computerOffers(actor: Actor, runId?: string, looks = false
   orderBy: { createdAt: "desc" }, take: 20 }));
   const out: Offer[] = [];
   for (const run of runs) {
-    if (run.steps.length && await runStopped(actor.tenantId, run.id)) continue;
+    if (run.steps.length && await runRefused(actor, run.id)) continue;
     const defs = Array.isArray(run.pipeline?.steps)
       ? (run.pipeline.steps as { name?: string; order?: number; config?: Record<string, unknown> }[])
         .map((s, idx) => ({ ...s, order: s?.order ?? idx })).sort((x, y) => x.order - y.order)
