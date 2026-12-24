@@ -126,7 +126,7 @@ async function chrome(page: Page, locale: string, path: string, width: number) {
  const date = header.locator("p.bv-mono");
  await expect(date).toHaveText(messages.static.common.lastUpdated + " " + (path === "/terms" ? messages.static.legal.terms.date
   : new Intl.DateTimeFormat(canonicalLocale(locale), {month: "long", year: "numeric", timeZone: "UTC"})
-   .format(new Date(path === "/gdpr" ? "2026-10-20T00:00:00Z" : "2026-05-01T00:00:00Z"))));
+   .format(new Date(path === "/gdpr" ? "2026-12-24T00:00:00Z" : "2026-12-01T00:00:00Z"))));
  const toc = page.locator("nav[aria-label]");
  await expect(toc).toHaveCount(1);
  await expect(toc).toHaveAttribute("aria-label", copy.onThisPage);
@@ -151,7 +151,7 @@ async function chrome(page: Page, locale: string, path: string, width: number) {
   expect(await toc.getAttribute("lang")).toBeNull();
   await expect(permalink).toHaveAttribute("lang", lang);
   await expect(permalink).toHaveAttribute("dir", dir);
-  await expect(date.locator("time")).toHaveAttribute("datetime", path === "/gdpr" ? "2026-10-20" : "2026-05");
+  await expect(date.locator("time")).toHaveAttribute("datetime", path === "/gdpr" ? "2026-12-24" : "2026-12");
   expect(await header.locator("h1").evaluate((node) => node.textContent?.trim().toLocaleUpperCase(node.getAttribute("lang") ?? "en")))
    .toBe(title.toLocaleUpperCase(locale));
  }

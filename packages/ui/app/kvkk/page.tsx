@@ -21,7 +21,7 @@ export default function KvkkPage() {
   const copy = useLegacyTranslations("surface");
   const SECTIONS = SECTION_IDS.map(id => ({ id, title: copy(`legal.kvkk.${id}.title`), body: copy(`legal.kvkk.${id}.body`) }));
   const uiText = useLegacyTranslations("uiCopy");
-  // Every visitor sees the translated preview notice. Legal completion remains open.
+  // Every visitor sees what this page does not state yet.
   const t = useTranslations();
   const locale = useLocale();
   const showBanner = true;
@@ -67,7 +67,7 @@ export default function KvkkPage() {
           <h1 className="bv-display text-on-surface" style={{ fontSize: "clamp(2rem, 5vw, 3.75rem)", textTransform: "uppercase", letterSpacing: "-0.02em" }}>
             KVKK
           </h1>
-          <p className="bv-mono text-on-surface-variant mt-3">{t("static.common.lastUpdated")}{" "}{new Intl.DateTimeFormat(locale, { timeZone: "UTC", dateStyle: "long" }).format(new Date("2026-10-20T00:00:00Z"))}</p>
+          <p className="bv-mono text-on-surface-variant mt-3">{t("static.common.lastUpdated")}{" "}{new Intl.DateTimeFormat(locale, { timeZone: "UTC", dateStyle: "long" }).format(new Date("2026-12-24T00:00:00Z"))}</p>
 
           {/* Doc switcher pills */}
           <div className="flex flex-wrap items-center justify-center gap-2 mt-6">
