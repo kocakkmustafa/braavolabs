@@ -71,7 +71,7 @@ import { researchRouter } from "./modules/research/research.router";
 import { slackRouter } from "./modules/slack/router";
 import { marketplaceRouter } from "./modules/marketplace/marketplace.router";
 import { skillsRegistryRouter } from "./modules/skills-registry/skills.router";
-import { skillInstallRouter } from "./modules/skill-install/router";
+import { consumeBodyParser, skillInstallRouter } from "./modules/skill-install/router";
 import { templatesRouter } from "./modules/templates/templates.router";
 import { benchRouter } from "./modules/bench/bench.router";
 import { benchCompareRouter } from "./modules/bench/bench-compare.router";
@@ -245,6 +245,8 @@ app.use(appleNotifyBodyParser());
 // JSON body limit tightened to 1mb — typical API payloads are <100KB.
 // Larger-than-necessary limit is a DoS vector (memory exhaustion via oversized POSTs).
 app.use("/api/v1/device-pairing", express.json({ limit: "8kb" }));
+// ENT-03: the one call that sends the signed revocation list back; its own parser, after the sign-in.
+app.use("/api/v1/skill-install/v1/consume", consumeBodyParser());
 app.use(express.json({ limit: "1mb" }));
 
 // Health check — exposed at BOTH /health (Docker healthcheck, k8s liveness)

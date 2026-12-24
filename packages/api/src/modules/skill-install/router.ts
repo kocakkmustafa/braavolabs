@@ -1,4 +1,4 @@
-import { Router, type NextFunction, type Request, type Response } from "express";
+import express, { Router, type NextFunction, type Request, type Response } from "express";
 import { prisma, tenantTx } from "../../lib/db";
 import { authMiddleware } from "../../middleware/auth";
 import { rateLimit } from "../../middleware/rateLimit";
@@ -69,6 +69,36 @@ export function prismaSkillInstallDeps(): SkillInstallDeps {
   };
 }
 
+const limited = rateLimit({
+  keyPrefix: "rl:skill-install",
+  windowMs: 60_000,
+  maxRequests: 30,
+  identify: (req) => req.auth?.userId ?? req.ip ?? "anonymous",
+});
+
+/**
+ * Body parser of POST /consume, mounted before the global one. The caller returns the signed revocation
+ * list: up to 5000 entries with reasons of 300 characters, about 6 MB at worst, more than the global 1 MB.
+ * Only a signed-in caller within the rate limit is read beyond that; with the switch off nothing is read
+ * here at all. The proxy in front needs the same limit for this address (ENV/nginx/braavolabs.conf).
+ */
+export const CONSUME_BODY_LIMIT = "8mb";
+export function consumeBodyParser() {
+  const parse = express.json({ limit: CONSUME_BODY_LIMIT });
+  return (req: Request, res: Response, next: NextFunction) => {
+    // Mounted on the address of /consume: anything longer is another address.
+    if (!skillInstallEnabled() || req.method !== "POST" || req.path !== "/") return next();
+    void authMiddleware(req, res, (err?: unknown) => {
+      if (err) return next(err);
+      void limited(req, res, (stop?: unknown) => {
+        if (stop) return next(stop);
+        res.locals.skillInstallCounted = true; // the router does not count this call a second time
+        parse(req, res, next);
+      });
+    });
+  };
+}
+
 const actorOf = (req: Request): Actor => ({ tenantId: req.auth!.tenantId, userId: req.auth!.userId });
 const refused = (res: Response) => res.status(409).json({ error: "refused" });
 
@@ -85,12 +115,7 @@ export function skillInstallRouter(depsOf: () => SkillInstallDeps = prismaSkillI
       res.set("Cache-Control", "private, no-store");
       next();
     },
-    rateLimit({
-      keyPrefix: "rl:skill-install",
-      windowMs: 60_000,
-      maxRequests: 30,
-      identify: (req) => req.auth?.userId ?? req.ip ?? "anonymous",
-    }),
+    (req, res, next) => void (res.locals.skillInstallCounted ? next() : limited(req, res, next)),
   );
 
   r.post(
