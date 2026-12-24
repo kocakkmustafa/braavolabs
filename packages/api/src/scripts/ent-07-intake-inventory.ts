@@ -67,7 +67,10 @@ export function pickUrl(env: NodeJS.ProcessEnv = process.env): { name: string; u
   throw new InventoryError(`No database URL: set one of ${URL_VARS.join(", ")}`);
 }
 
-/** The same URL with every transaction of the session read only (libpq `options`). */
+/**
+ * The same URL with every transaction of the session read only (libpq `options`). It also declares system scope: the
+ * inventory reads every tenant, and as the runtime role it would report zero once row security is fail-closed.
+ */
 export function readOnlyUrl(url: string): string {
   let u: URL;
   try {
@@ -78,7 +81,7 @@ export function readOnlyUrl(url: string): string {
   if (u.searchParams.has("options")) {
     throw new InventoryError("Database URL already sets `options`; remove it so the read-only session option can be applied");
   }
-  u.searchParams.set("options", "-c default_transaction_read_only=on");
+  u.searchParams.set("options", "-c default_transaction_read_only=on -c app.system_scope=on");
   return u.toString();
 }
 

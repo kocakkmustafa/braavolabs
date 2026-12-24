@@ -111,7 +111,7 @@ describe("script arguments and connection", () => {
 
   it("forces read-only sessions and refuses to override an existing options parameter", () => {
     const u = new URL(readOnlyUrl("postgresql://u:p@h:5432/db?schema=public"));
-    expect(u.searchParams.get("options")).toBe("-c default_transaction_read_only=on");
+    expect(u.searchParams.get("options")).toBe("-c default_transaction_read_only=on -c app.system_scope=on");
     expect(u.searchParams.get("schema")).toBe("public");
     expect(() => readOnlyUrl("postgresql://h/db?options=-c%20x%3Dy")).toThrow(/already sets/);
   });
