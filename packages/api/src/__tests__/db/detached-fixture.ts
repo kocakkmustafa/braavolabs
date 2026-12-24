@@ -66,7 +66,11 @@ export async function seedDetached(db: PrismaClient, own: Seed, userId: string, 
   for (const tenantId of [own.tenantId, other.tenantId]) {
     await db.templateRating.create({ data: { templateId: publicTemplate.id, tenantId, rating: 4, review: "synthetic" } });
   }
-  const privateConnector = await connector(own.tenantId, { installCount: 1 });
+  // Installed, saved again, removed and installed once more: three counted installs, one row.
+  const privateConnector = await connector(own.tenantId, { installCount: 3 });
+  for (let i = 0; i < 3; i++) {
+    await db.activityLog.create({ data: { tenantId: own.tenantId, actor: userId, action: "marketplace.install", resource: "tenant_connector", details: { slug: privateConnector.slug } } });
+  }
   const publicConnector = await connector(own.tenantId, { visibility: "PUBLIC", installCount: 2 });
   const withdrawnConnector = await connector(own.tenantId, { installCount: 1 });
   const otherConnector = await connector(other.tenantId);
@@ -81,7 +85,7 @@ export async function seedDetached(db: PrismaClient, own: Seed, userId: string, 
   await db.skillPublisher.create({ data: { userId, handle: id() } });
   const registry = await db.skillPublisher.create({ data: { userId: stranger, handle: id() } });
   const pkg = await db.skillPackage.create({ data: { name: id(), publisherId: registry.id, description: "synthetic" } });
-  const version = await db.skillVersion.create({ data: { packageId: pkg.id, version: "1.0.0", sourceRepo: "a/b", sourceRef: "c", bundle: "x", sha256: id(), size: 1, skillMd: "x", files: [], findings: [] } });
+  const version = await db.skillVersion.create({ data: { packageId: pkg.id, version: "1.0.0", sourceRepo: "a/b", sourceRef: "c", bundle: "x", sha256: id(), size: 1, skillMd: "x", files: [], findings: [], reviewedBy: userId } });
   const report = await db.skillReport.create({ data: { versionId: version.id, reporterUserId: userId, reason: "synthetic" } });
   const strangerReport = await db.skillReport.create({ data: { versionId: version.id, reporterUserId: stranger, reason: "synthetic" } });
 
@@ -106,13 +110,16 @@ export async function seedDetached(db: PrismaClient, own: Seed, userId: string, 
         referred: await db.referral.count({ where: { referredTenantId: tenantId } }),
         publisher: await db.skillPublisher.count({ where: { userId } }),
         reports: await db.skillReport.count({ where: { reporterUserId: userId } }),
+        reviews: await db.skillVersion.count({ where: { reviewedBy: userId } }),
+        withdrawnConnector: await db.connector.findUnique({ where: { id: withdrawnConnector.id }, select: { description: true, vendor: true, mcpServerUrl: true } }),
         withdrawn: { snapshot: withdrawn?.snapshot, description: withdrawn?.description, vendor: withdrawn?.vendor, visibility: withdrawn?.visibility },
         templates: idsOf(await db.companyTemplate.findMany({ where: { id: { in: templateIds } }, select: { id: true } })),
         connectors: idsOf(await db.connector.findMany({ where: { id: { in: connectorIds } }, select: { id: true } })),
       };
     },
     erased: {
-      research: 0, sources: 0, installs: 0, spend: 0, templateInstalls: 0, ratings: 0, referrer: 0, referred: 0, publisher: 0, reports: 0,
+      research: 0, sources: 0, installs: 0, spend: 0, templateInstalls: 0, ratings: 0, referrer: 0, referred: 0, publisher: 0, reports: 0, reviews: 0,
+      withdrawnConnector: { description: "", vendor: "", mcpServerUrl: "https://example.invalid/mcp" },
       withdrawn: { snapshot: {}, description: "", vendor: "", visibility: "PRIVATE" },
       templates: sorted([publicTemplate.id, withdrawnTemplate.id, otherTemplate.id]),
       connectors: sorted([publicConnector.id, withdrawnConnector.id, otherConnector.id]),
@@ -128,7 +135,7 @@ export async function seedDetached(db: PrismaClient, own: Seed, userId: string, 
         ratings: await db.templateRating.findMany({ where: { tenantId } }),
         referral: await db.referral.findUnique({ where: { id: referred.id }, select: { referrerTenantId: true, referralCode: true, status: true } }),
         publicTemplate: await db.companyTemplate.findUnique({ where: { id: publicTemplate.id } }),
-        connectors: await db.connector.findMany({ where: { id: { in: [publicConnector.id, withdrawnConnector.id, otherConnector.id] } }, orderBy: { id: "asc" } }),
+        connectors: await db.connector.findMany({ where: { id: { in: [publicConnector.id, otherConnector.id] } }, orderBy: { id: "asc" } }),
         registry: await db.skillPublisher.findUnique({ where: { id: registry.id }, include: { packages: true } }),
         report: await db.skillReport.findUnique({ where: { id: report.id }, select: { reason: true, status: true, versionId: true } }),
         strangerReport: await db.skillReport.findUnique({ where: { id: strangerReport.id } }),

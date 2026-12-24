@@ -32,19 +32,29 @@ export async function eraseDetachedTenantData(tx: Prisma.TransactionClient, tena
       where: { id: t.id, ...withheld, installCount: { lte: t.installs.length } },
     });
     if (count === 0) {
-      // Installed elsewhere while it was public: the others keep their install record, the company snapshot goes.
+      // Installed elsewhere while it was public: the others keep their install record, which shows the
+      // name, and the company snapshot goes.
       await tx.companyTemplate.updateMany({
         where: { id: t.id, ...withheld },
         data: { visibility: "PRIVATE", isApproved: false, snapshot: {}, primitives: [], description: "", vendor: "", iconUrl: null, screenshotUrls: [] },
       });
     }
   }
-  const connectors = await tx.connector.findMany({
-    where: withheld, select: { id: true, installs: { where: { tenantId }, select: { id: true } } },
-  });
+  const connectors = await tx.connector.findMany({ where: withheld, select: { id: true, slug: true } });
   for (const c of connectors) {
-    // Counts every install ever made. A higher number may be another tenant's working install, which must keep running.
-    await tx.connector.deleteMany({ where: { id: c.id, ...withheld, installCount: { lte: c.installs.length } } });
+    // This count rises with every install, also a repeated one, and never falls. The tenant's own activity log has one
+    // line for each of them, so a higher count means that another tenant installed it: that install must keep running.
+    const own = await tx.activityLog.count({
+      where: { tenantId, action: "marketplace.install", details: { path: ["slug"], equals: c.slug } },
+    });
+    const { count } = await tx.connector.deleteMany({ where: { id: c.id, ...withheld, installCount: { lte: own } } });
+    if (count === 0) {
+      // Only what the other installs need stays: the address, the way to sign in, the signed tool list.
+      await tx.connector.updateMany({
+        where: { id: c.id, ...withheld },
+        data: { visibility: "PRIVATE", description: "", vendor: "", iconUrl: null, documentationUrl: null },
+      });
+    }
   }
 
   // Connector installs hold the encrypted credentials; their spend, bindings and preferences go with them.
@@ -59,6 +69,7 @@ export async function eraseDetachedTenantData(tx: Prisma.TransactionClient, tena
 export async function eraseDetachedUserData(tx: Prisma.TransactionClient, userId: string): Promise<void> {
   if (!userId) throw new Error("User id is required");
   await tx.skillReport.updateMany({ where: { reporterUserId: userId }, data: { reporterUserId: ERASED_USER } });
+  await tx.skillVersion.updateMany({ where: { reviewedBy: userId }, data: { reviewedBy: ERASED_USER } });
   await tx.skillPublisher.deleteMany({ where: { userId, packages: { none: {} } } });
   // Published skills stay available under their handle; nobody can publish under it any more.
   await tx.skillPublisher.updateMany({ where: { userId }, data: { userId: `${ERASED_USER}:${randomUUID()}` } });
