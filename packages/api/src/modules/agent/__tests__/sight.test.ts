@@ -117,6 +117,17 @@ describe("the picture of a look", () => {
     expect(carried(sight.project(messages, claude))).toEqual([]);
   });
 
+  it("is taken back when masking began after the request was built", async () => {
+    const sight = new Sight(async () => true);
+    sight.hold(shown());
+    const sending = sight.project(talk(), claude);
+    await sight.recheck();
+    expect(carried(sending)).toHaveLength(1);
+    vi.stubEnv("MODEL_TEXT_MASKING", "true");
+    await sight.recheck();
+    expect(carried(sending)).toEqual([]);
+  });
+
   it.each([["not allowed any more", async () => false], ["not known", async () => { throw new Error("database"); }]] as const)(
     "is taken back right before the send: %s", async (_name, allowed) => {
       const asked = vi.fn(allowed);

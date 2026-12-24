@@ -14,6 +14,7 @@ import { computerActionsEnabled, liveAssignment, writeRequest, type Asker, type 
 import { computerLookEnabled, covers, permittedScope, teamOf, type ComputerScope } from "./computer-scope";
 import { maxLooks, type Turns } from "./computer-turns";
 import { endedBy, scoped } from "./execution-assignment";
+import { mayRunUseComputer } from "../team-seats/gate";
 import { fresh, seenSchema, statement, uuidSchema, verifyStatement, type Actor } from "./executor-contract";
 import { assignmentRefused, guarded, lockedKey, runRefused, runStopped, withoutSeat } from "./executor-dispatch";
 import { waits } from "./executor-worker";
@@ -70,6 +71,8 @@ export async function receiveSight(actor: Actor, assignmentId: string, body: unk
     // Reads the owner's tick and the switches again.
     const marker = await liveProposal(tx, actor, a.runId);
     if (!marker || marker === "other" || !marker.sight || !fits[marker.sight].has(b.outcome)) return null;
+    // EK4-04 by the run that asked: only that one always says whether it began by itself.
+    if (!await mayRunUseComputer(actor, marker.parentRunId, tx)) return null;
     const step = await tx.runStep.updateMany({ where: { id: a.stepId, runId: a.runId, status: "RUNNING", startedAt: a.attempt, completedAt: null,
       run: { tenantId, ownerUserId: userId } }, data: { status: "COMPLETED", completedAt: at, reasoning: answers[said[b.outcome]] } });
     if (step.count !== 1) return null;

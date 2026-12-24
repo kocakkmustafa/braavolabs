@@ -58,7 +58,7 @@ export class Sight {
   }
   /** Right before a send, also a repeated one. Not allowed any more, or not known: the request goes without the bytes. */
   async recheck() {
-    if (this.#picture && !await this.allowed(this.#picture.facts).catch(() => false)) this.drop();
+    if (this.#picture && !(this.sees() && await this.allowed(this.#picture.facts).catch(() => false))) this.drop();
   }
   /** The model answered. */
   answered() {
