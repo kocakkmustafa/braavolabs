@@ -26,6 +26,8 @@ export interface ApprovalArtifact {
   body: string;
   /** Where the content came from — "draft" (drafts row) or "action" (tool input). */
   source: "draft" | "action";
+  /** Only the most recent draft of the company: it may not belong to this approval, so it is never shown as its content. */
+  guessed?: true;
 }
 
 /** Bound the body so a runaway generation can't bloat the approvals payload. */

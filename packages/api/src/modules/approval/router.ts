@@ -124,6 +124,7 @@ const isEnrollment = (a: { metadata: unknown }) => (a.metadata as { toolName?: u
  *      asking to act on, already tenant-scoped via the approval lookup.
  *   2. The `drafts` table — if the run that owns this approval produced drafts,
  *      surface the most recent one (tenant-scoped through the run's company).
+ *      Nothing ties that draft to the approval, so it carries `guessed: true`.
  */
 async function attachArtifacts<T extends { id: string; runId: string; metadata: unknown }>(
   approvals: T[],
@@ -173,7 +174,8 @@ async function attachArtifacts<T extends { id: string; runId: string; metadata: 
         draftByCompany.set(companyId, pending);
       }
       const draft = await pending;
-      if (draft) o.artifact = artifactFromDraft(draft);
+      const artifact = draft && artifactFromDraft(draft);
+      if (artifact) o.artifact = { ...artifact, guessed: true };
     }
   }
 

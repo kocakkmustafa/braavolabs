@@ -183,6 +183,19 @@ describe("GET /approvals: artifact lookup is per company, not per approval (BRA-
     expect(JSON.stringify(byId.get("ap-1").artifact)).toContain("co-a");
     expect(JSON.stringify(byId.get("ap-4").artifact)).toContain("co-a");
     expect(JSON.stringify(byId.get("ap-3").artifact)).toContain("co-b");
+    // Nothing ties the draft to the approval, and the answer says so.
+    for (const id of ["ap-1", "ap-2", "ap-3", "ap-4"]) expect(byId.get(id).artifact).toMatchObject({ source: "draft", guessed: true });
+  });
+
+  it("does not call the content of the pending action itself a guess, and guesses nothing from an empty draft", async () => {
+    const own = { ...ap(1, "run-a1"), metadata: { toolName: "send_email", input: { subject: "Hi", body: "Text" } } };
+    approvalFindMany.mockResolvedValue([own, ap(2, "run-a2")]);
+    runFindMany.mockResolvedValue([{ id: "run-a2", pipeline: { companyId: "co-a" }, createdAt: new Date() }]);
+    draftFindFirst.mockResolvedValue({ type: "EMAIL", title: "Empty", channel: "email", content: {} });
+    const { res } = await invoke();
+    expect(res.body[0].artifact).toMatchObject({ source: "action", body: "Text" });
+    expect(res.body[0].artifact).not.toHaveProperty("guessed");
+    expect(res.body[1].artifact).toBeNull();
   });
 });
 
