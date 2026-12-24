@@ -290,6 +290,9 @@ const envShape = z.object({
   // ENT-06 b: write runs.budget_usd at run admission from the audited project/agent monthly limits
   // (modules/spend-cap/run-budget.md). Default OFF; read from process.env per run, declared here so a mistyped value stops the boot.
   RUN_BUDGET_SOURCE: z.enum(["true", "false", ""]).optional(),
+  // MAL-08: check who may put which model on an agent, and GET /companies/:id/models/options
+  // (modules/company/model-authority.md). Default OFF; read from process.env per request.
+  AGENT_MODEL_AUTHORITY: z.enum(["true", "false", ""]).optional(),
   // AJS-03: push committed budget alerts to company admins (modules/spend-cap/scope-limits.md). Default OFF;
   // read from process.env at start, declared here so a mistyped value stops the boot.
   BUDGET_ALERT_DELIVERY: z.enum(["true", "false", ""]).optional(),

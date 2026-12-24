@@ -3,6 +3,7 @@ import type { Prisma } from "@prisma/client";
 import { AppError } from "../../middleware/error";
 import { logger } from "../../lib/logger";
 import { guardRestoredAgentTools } from "./tool-policy";
+import { assertModelChange, loadModelAuthority, modelAuthorityEnabled, type ModelAuthorityView } from "../company/model-authority";
 import type { AgentDiff } from "@ai-company-os/core";
 
 /** Serialize every authenticated history writer on the same tenant-owned agent. */
@@ -43,6 +44,7 @@ export async function createVersion(
     model: agent.model,
     maxTokens: agent.maxTokens,
     autonomy: agent.autonomy,
+    ...(modelAuthorityEnabled() ? { reasoningEffort: agent.reasoningEffort } : {}),
   };
 
   const version = await db.agentVersion.create({
@@ -112,7 +114,8 @@ export async function diffVersions(
   for (const key of allKeys) {
     const old = snap1[key];
     const cur = snap2[key];
-    if (JSON.stringify(old) !== JSON.stringify(cur)) {
+    // An older snapshot without the key and a newer one with null say the same: not set.
+    if (JSON.stringify(old) !== JSON.stringify(cur) && (key !== "reasoningEffort" || (old ?? null) !== (cur ?? null))) {
       diffs.push({ field: key, oldValue: old ?? null, newValue: cur ?? null });
     }
   }
@@ -136,6 +139,8 @@ export async function rollbackToVersion(
    * validated as NEWLY ADDED (`previous = []`), never as "already on the agent".
    */
   toolActor: { tenantId: string; role: string },
+  /** MAL-08: loaded before the transaction, so the check needs no second connection while the row is locked. */
+  authority?: ModelAuthorityView,
 ) {
   const db = tx ?? prisma;
   const target = await getVersion(agentId, targetVersion, tx);
@@ -152,6 +157,29 @@ export async function rollbackToVersion(
     });
   const restoredTools = restored?.accepted;
   const droppedTools = restored?.dropped ?? [];
+  let previous: { model: string; reasoningEffort: string | null } | undefined;
+  let reasoningEffort = snap.reasoningEffort as string | null | undefined;
+  let droppedEffort: string | undefined;
+
+  // MAL-08: a rollback may bring back a model the actor could not choose today; it is judged like a new choice.
+  if (modelAuthorityEnabled()) {
+    const current = await db.agent.findFirst({
+      where: { id: agentId, company: { tenantId: toolActor.tenantId } },
+      select: { companyId: true, model: true, modelModeConfig: true, reasoningEffort: true },
+    });
+    if (!current) throw new AppError(404, "Agent not found");
+    previous = current;
+    const actor = { tenantId: toolActor.tenantId, companyId: current.companyId, role: toolActor.role };
+    // A level the model does not have (any more) is left out and reported, like a retired tool; the version stays usable.
+    if (reasoningEffort != null && reasoningEffort !== current.reasoningEffort) {
+      authority ??= await loadModelAuthority(actor);
+      if (!authority.efforts(snap.model ?? current.model).some(level => level === reasoningEffort)) {
+        droppedEffort = reasoningEffort;
+        reasoningEffort = null;
+      }
+    }
+    await assertModelChange({ ...actor, before: current, after: { model: snap.model, reasoningEffort }, authority });
+  }
 
   // Update agent to the target snapshot's values
   const updated = await db.agent.update({
@@ -165,6 +193,7 @@ export async function rollbackToVersion(
       maxTokens: snap.maxTokens,
       // Old snapshots predate this field; preserve autonomy when absent.
       autonomy: snap.autonomy,
+      ...(modelAuthorityEnabled() ? { reasoningEffort } : {}),
     },
   });
 
@@ -180,5 +209,12 @@ export async function rollbackToVersion(
     "Agent rolled back",
   );
 
-  return { agent: updated, version: rollbackVersion, droppedTools };
+  /** For the audit entry; empty while the switch is off. */
+  const modelChange = {
+    ...(previous && previous.model !== updated.model ? { model: { from: previous.model, to: updated.model } } : {}),
+    ...(previous && previous.reasoningEffort !== updated.reasoningEffort
+      ? { reasoningEffort: { from: previous.reasoningEffort, to: updated.reasoningEffort } } : {}),
+    ...(droppedEffort !== undefined ? { droppedEffort } : {}),
+  };
+  return { agent: updated, version: rollbackVersion, droppedTools, droppedEffort, modelChange };
 }
