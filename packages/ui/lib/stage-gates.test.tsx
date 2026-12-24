@@ -1,0 +1,95 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { renderToStaticMarkup } from "react-dom/server";
+import { NextIntlClientProvider } from "next-intl";
+import { describe, expect, it } from "vitest";
+import { GatePill, StageGateFields, WaitingForLine } from "../components/pipelines/StageGates";
+import { draftFrom, hasGate, setMilestone, setStageApproval, stageHasApproval, stageOf, stepsToSave, type StepDraft } from "./stage-gates";
+
+const MESSAGES = join(__dirname, "../messages");
+const read = (locale: string) => JSON.parse(readFileSync(join(MESSAGES, `${locale}.json`), "utf8"));
+const draw = (node: React.ReactNode, locale = "en") => renderToStaticMarkup(
+  <NextIntlClientProvider locale={locale} messages={read(locale)} timeZone="UTC">{node}</NextIntlClientProvider>);
+const step = (name: string, order: number, config?: unknown) => ({ name, agentRole: "dev", order, ...(config === undefined ? {} : { config }) });
+const nameless = (i: number) => `Step ${i + 1}`;
+const save = (draft: StepDraft[], gates = true) => stepsToSave(draft, nameless, gates);
+
+describe("AJS-09 the step editor keeps what it does not show", () => {
+  it("a renamed step keeps its other settings, with the gates on or off", () => {
+    const stored = [step("b", 4, { needsApproval: true, orderedApprovers: ["x"] }), step("a", 1, { milestone: "yes" }), step("c", 4)];
+    const draft = draftFrom(stored);
+    expect(draft.map((s) => [s.name, s.parallel])).toEqual([["a", false], ["b", false], ["c", true]]);
+    draft[1] = { ...draft[1], name: "renamed" };
+    expect(save(draft, false)).toEqual([step("a", 0, { milestone: "yes" }), step("renamed", 1, { needsApproval: true, orderedApprovers: ["x"] }), step("c", 1)]);
+    // On, the server takes true or nothing: what counted as set is written as true.
+    expect(save(draft)[0]).toEqual(step("a", 0, { milestone: true }));
+    expect(save(draft)[1].config).toEqual({ needsApproval: true, orderedApprovers: ["x"] });
+  });
+
+  it("a config that is not an object sets nothing and is not sent (the server takes objects only)", () => {
+    for (const odd of ["approveBefore", ["milestone"], null, 3]) expect(save(draftFrom([step("a", 0, odd)]))).toEqual([step("a", 0)]);
+  });
+
+  it("reads a gate as the server does: anything but an explicit no", () => {
+    for (const v of [true, 1, "yes", "off", {}, []]) expect(hasGate({ milestone: v }, "milestone")).toBe(true);
+    for (const v of [false, 0, null, undefined, "", " No ", "false", "0"]) expect(hasGate({ milestone: v }, "milestone")).toBe(false);
+  });
+});
+
+describe("AJS-09 the form", () => {
+  const draft = draftFrom([step("plan", 0), step("build", 1), step("docs", 1), step("send", 2)]);
+
+  it("an approval belongs to the whole stage; taking it back leaves nothing behind", () => {
+    const on = setStageApproval(draft, 1, true);
+    expect(save(on).map((s) => s.config)).toEqual([undefined, { approveBefore: true }, { approveBefore: true }, undefined]);
+    // Without "build", "docs" runs beside "plan": the approval moves with it and is not lost.
+    expect(stageHasApproval(on.filter((_, i) => i !== 1), 0)).toBe(true);
+    expect(save(on.filter((s) => s.name !== "docs"))[1].config).toEqual({ approveBefore: true });
+    expect(save(setStageApproval(on, 2, false))).toEqual(save(draft));
+  });
+
+  it("a milestone belongs to one step", () => {
+    const on = setMilestone(draft, 2, true);
+    expect(save(on).map((s) => s.config)).toEqual([undefined, undefined, { milestone: true }, undefined]);
+    expect(save(setMilestone(on, 2, false))).toEqual(save(draft));
+    expect(draft.map((_, i) => stageOf(draft, i))).toEqual([0, 1, 1, 2]);
+  });
+
+  it("names the plan and the delivery, offers one approval for a stage, and labels every box", () => {
+    const row = (i: number, d = draft) => draw(<StageGateFields draft={d} index={i} onChange={() => {}} />);
+    expect(row(0)).toContain("approves the plan before");
+    expect(row(1)).toContain("A person approves before this stage starts");
+    expect(row(2)).not.toContain("approves");
+    expect(row(3)).toContain("approves the delivery before");
+    for (const [i, boxes] of [[0, 2], [1, 2], [2, 1], [3, 2]] as const) {
+      expect(row(i).match(/<label[^>]*><input type="checkbox"/g)).toHaveLength(boxes);
+      expect(row(i)).toContain("<legend");
+      expect(row(i)).not.toContain('checked=""');
+    }
+    expect(row(3)).not.toContain("nothing waits");
+    const last = row(3, setMilestone(draft, 3, true));
+    expect(last).toContain("nothing waits for this check");
+    expect(last).toContain('checked=""');
+  });
+
+  it("the run says what it waits for, and nothing for an answer it does not know", () => {
+    expect(draw(<WaitingForLine value={{ kind: "milestone", name: "design" }} />)).toContain("independent check of “design”");
+    expect(draw(<WaitingForLine value={{ kind: "milestone", name: null }} />)).toContain("waiting for an independent check");
+    for (const v of [undefined, null, "milestone", {}, { kind: "other" }]) expect(draw(<WaitingForLine value={v} />)).toBe("");
+  });
+
+  it("every language has every text, its own words and the same placeholders", () => {
+    const en = read("en").app.pipelineDetail.gates as Record<string, string>;
+    const files = readdirSync(MESSAGES).filter((f) => f.endsWith(".json")).map((f) => f.slice(0, -5));
+    expect(files.length).toBeGreaterThanOrEqual(15);
+    for (const locale of files) {
+      const own = read(locale).app.pipelineDetail.gates as Record<string, string>;
+      expect(Object.keys(own), locale).toEqual(Object.keys(en));
+      for (const key of Object.keys(en)) {
+        expect(own[key].includes("{name}"), `${locale} ${key}`).toBe(en[key].includes("{name}"));
+        if (locale !== "en") expect(own[key], `${locale} ${key}`).not.toBe(en[key]);
+      }
+      expect(draw(<><GatePill kind="milestone" /><GatePill kind="approval" /></>, locale)).toContain(own.pillApproval);
+    }
+  });
+});

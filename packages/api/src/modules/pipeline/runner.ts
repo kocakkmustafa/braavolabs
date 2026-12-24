@@ -35,7 +35,8 @@ import { ownRunStep } from "../run/own-run-step";
 import { beatRun, forgetBeat } from "../run/heartbeat";
 import { isHierarchicalPipeline } from "../run/retry";
 import { recoverCrashedRun } from "../run/crash-recovery";
-import { waitingForMilestone } from "./milestone-park";
+import { holdForMilestone, waitingForMilestone } from "./milestone-park";
+import { passStageApproval, stageNeedsApproval } from "./stage-approval";
 import { PENDING_MAX_AGE_MS } from "../run/pending-sweeper";
 import { jobStaleAfterMs } from "../run/job-bucket-query";
 import { parseJobBudget } from "../run/job-budget";
@@ -711,6 +712,32 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
     // BRA-P0-04d: adım grubu başı kalp atışı (bayrak kapalıysa no-op, 30 sn kısıtlı).
     await beatRun(runId, tenantId);
 
+    // AJS-09 (MILESTONE_EVIDENCE_GATE, default OFF): a person approves this stage before any of its steps starts. The evidence of
+    // the earlier stages comes first, so nobody is asked about a stage that cannot run. A stage that is already done asks nothing.
+    const isOpen = stepsAtOrder.every((_s, idx) => priorByIndex.has(globalStepIndex + idx));
+    if (!isOpen && stageNeedsApproval(run.pipeline.steps, globalStepIndex)) {
+      const name = stepsAtOrder[0].name;
+      const held = await holdForMilestone({
+        tenantId, companyId: run.pipeline.companyId, runId, ownerUserId: run.ownerUserId ?? null, planVersion: run.planVersion,
+        steps: run.pipeline.steps, stepIndex: globalStepIndex, stepName: name,
+      }, name, false);
+      const approval = held ? null : await passStageApproval({ tenantId, runId, firstIndex: globalStepIndex, steps: run.pipeline.steps });
+      if (held?.status === "FAILED" || approval?.kind === "refused") {
+        failed = true;
+        failureReason = held?.reasoning ?? (approval?.kind === "refused" ? approval.message : null);
+        break;
+      }
+      if (approval?.kind !== "open") {
+        const current = await prisma.run.findUnique({ where: { id: runId, pipeline: { company: { tenantId } } }, select: { status: true } });
+        await publishRunEvent(runId, {
+          type: "RUN_STATUS",
+          status: current?.status ?? "PAUSED",
+          reason: approval?.kind === "waiting" ? approval.reason : waitingFor([held]),
+        });
+        return;
+      }
+    }
+
     const isParallel = stepsAtOrder.length > 1;
 
     if (isParallel) {
@@ -728,7 +755,7 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
         // Resume: a step already COMPLETED before the pause is restored, not re-run.
         return prior
           ? Promise.resolve(restoredResult(stepDef, prior))
-          : executeStep(runId, stepDef, globalStepIndex + idx, previousOutput, memory, { ...stepDelivery, budget });
+          : executeStep(runId, stepDef, globalStepIndex + idx, previousOutput, memory, { ...stepDelivery, stageApproved: true, budget });
       };
       const parallelResults = isOrderedReviewGateEnabled() && stepsAtOrder.some(hasOrderedReview)
         ? await runReviewedGroup(stepsAtOrder, start, new Map(sharedMemory))
@@ -876,7 +903,7 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
       const result = priorSeq
         ? restoredResult(stepDef, priorSeq)
         : await executeStep(runId, stepDef, globalStepIndex, previousOutput, sharedMemory, {
-            ...stepDelivery, budget: { spentUsd: totalCost, counted: seedCounted, activeSteps: 1 },
+            ...stepDelivery, stageApproved: true, budget: { spentUsd: totalCost, counted: seedCounted, activeSteps: 1 },
           });
       globalStepIndex += 1;
 

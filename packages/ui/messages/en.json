@@ -928,7 +928,19 @@
       "parallelHint": "Steps sharing a stage run in parallel. Use ∥ to merge a step into the stage above.",
       "parallelToggleTitle": "Toggle parallel with the step above",
       "viewList": "List",
-      "viewGraph": "Graph"
+      "viewGraph": "Graph",
+      "gates": {
+        "group": "Checks for “{name}”",
+        "milestone": "Milestone: later stages wait for an independent check of this step",
+        "milestoneLast": "This is the last stage, so nothing waits for this check.",
+        "approvePlan": "A person approves the plan before this stage starts",
+        "approveStage": "A person approves before this stage starts",
+        "approveDelivery": "A person approves the delivery before this last stage starts",
+        "pillMilestone": "Milestone",
+        "pillApproval": "Approval first",
+        "waiting": "Paused: waiting for the independent check of “{name}”. Resume the run when the check is done.",
+        "waitingUnnamed": "Paused: waiting for an independent check. Resume the run when the check is done."
+      }
     },
     "connections": {
       "connectFailed": "Failed to connect",

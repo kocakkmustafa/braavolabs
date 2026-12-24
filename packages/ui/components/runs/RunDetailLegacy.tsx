@@ -29,6 +29,7 @@ import { timeAgo } from "../../lib/timeAgo";
 import { RunStepHeatmap } from "../RunStepHeatmap";
 import BrandMotion from "../BrandMotion";
 import { RunCostConsentLine } from "../cost/CostConsentDialog";
+import { WaitingForLine } from "../pipelines/StageGates";
 import { isLimitLost } from "../../lib/run-cost/consent";
 import { runMotion } from "../../lib/brandMotion";
 import { useTranslations } from "next-intl";
@@ -43,6 +44,8 @@ interface RunDetail {
   error?: string | null;
   /** MAL-02: the recorded approval of a cost limit; null or absent = none. */
   costConsent?: unknown;
+  /** AJS-09: what a paused run waits for; absent = nothing the server knows. */
+  waitingFor?: unknown;
   pipeline?: { id?: string; name?: string; company?: { name?: string } };
   steps?: Array<{
     id: string;
@@ -221,6 +224,7 @@ export default function RunDetailPage() {
                   <span className="bv-mono" style={{ color: "var(--color-outline)", fontSize: 11 }}>{run.id}</span>
                 </div>
                 <RunCostConsentLine value={run.costConsent} />
+                <WaitingForLine value={run.waitingFor} />
               </div>
 
               <div className="bv-page-head-actions">

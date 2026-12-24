@@ -40,11 +40,11 @@ export function isMilestoneEvidenceGateEnabled(env: NodeJS.ProcessEnv = process.
   return env.MILESTONE_EVIDENCE_GATE === "true";
 }
 
-/** Fail closed: anything but an explicit "no" marks the step as a milestone. */
-export function isMilestoneStep(config: unknown): boolean {
+/** Fail closed: anything but an explicit "no" counts as set. A config that is not an object sets nothing. */
+function isSet(config: unknown, key: "milestone" | "approveBefore"): boolean {
   if (config === undefined || config === null) return false;
   if (typeof config !== "object" || Array.isArray(config)) return false;
-  const v = (config as Record<string, unknown>).milestone;
+  const v = (config as Record<string, unknown>)[key];
   if (v === undefined || v === null || v === false || v === 0) return false;
   if (typeof v === "string") {
     const t = v.trim().toLowerCase();
@@ -52,6 +52,14 @@ export function isMilestoneStep(config: unknown): boolean {
   }
   return true;
 }
+
+/** The step closes a stage: later stages wait for the independent record of its result. */
+export const isMilestoneStep = (config: unknown): boolean => isSet(config, "milestone");
+
+/** A person approves before the stage of this step starts (stage-approval.ts). */
+export const isApproveBeforeStep = (config: unknown): boolean => isSet(config, "approveBefore");
+
+const isGateStep = (config: unknown) => isMilestoneStep(config) || isApproveBeforeStep(config);
 
 /** The output binding. scripts/milestone-verification.mjs computes the same value. */
 export function milestoneOutputSha256(output: unknown): string {
@@ -118,7 +126,7 @@ export interface MilestoneGateDeps {
 }
 
 /** `waiting`: only the independent record is missing, so the stage can still open (milestone-evidence.md). */
-export type MilestoneGateResult = { proceed: true } | { proceed: false; message: string; waiting?: true };
+export type MilestoneGateResult = { proceed: true } | { proceed: false; message: string; waiting?: true; milestone?: string };
 
 const COMPLETED_CAP = 50;
 
@@ -221,14 +229,14 @@ export async function readMilestoneEvidence(
 const deny = (message: string): MilestoneGateResult => ({ proceed: false, message });
 
 /** Stored definitions in runner order (a missing `order` falls back to the array index). */
-function inRunnerOrder(steps: unknown[]) {
+export function inRunnerOrder(steps: unknown[]) {
   return (steps as Array<Record<string, unknown> | null>)
     .map((s, idx) => ({ def: s, order: typeof s?.order === "number" ? s.order : idx }))
     .sort((a, b) => a.order - b.order);
 }
 
 /**
- * Compares this plan with the run's pin; with `pin`, pins it first. A plan without milestones is never pinned; once
+ * Compares this plan with the run's pin; with `pin`, pins it first. A plan without a gate of either kind is never pinned; once
  * pinned, a removal still compares. Throws when the pin cannot be read.
  */
 async function checkPlanPin(
@@ -239,9 +247,9 @@ async function checkPlanPin(
   pin: boolean,
 ): Promise<MilestoneGateResult> {
   const plan = milestonePlanSha256(stored.map((s) => s.def ?? null));
-  const hasMilestone = stored.some((s) => isMilestoneStep(s.def?.config));
-  const pinned = await deps.pinnedPlan(runId, tenantId, pin && hasMilestone ? plan : null);
-  if (pinned === LATE_PIN || (pinned === null && hasMilestone)) {
+  const hasGate = stored.some((s) => isGateStep(s.def?.config));
+  const pinned = await deps.pinnedPlan(runId, tenantId, pin && hasGate ? plan : null);
+  if (pinned === LATE_PIN || (pinned === null && hasGate)) {
     return deny("This run started before its milestones were recorded; later stages stay closed. Start a new run instead.");
   }
   if (pinned !== null && pinned !== plan) {
@@ -279,6 +287,9 @@ export async function hierarchicalMilestoneRefusal(
   if (!Array.isArray(steps)) return "Milestone check could not read this pipeline; run refused.";
   if (steps.some((s) => isMilestoneStep((s as { config?: unknown } | null)?.config))) {
     return "Milestone evidence cannot be enforced in hierarchical pipelines; run refused.";
+  }
+  if (steps.some((s) => isApproveBeforeStep((s as { config?: unknown } | null)?.config))) {
+    return "A person's approval before a stage cannot be enforced in hierarchical pipelines; run refused.";
   }
   if ((await deps.pinnedPlan(input.runId, input.tenantId, null)) === null) return null;
   return "This pipeline changed while the run was in progress; run refused. Start a new run instead.";
@@ -323,6 +334,7 @@ export async function requireMilestoneEvidence(
         proceed: false,
         message: `Milestone "${label}" has no independent evidence for its current result; later stages wait until a separate verifier confirms it.`,
         waiting: true,
+        milestone: label,
       };
     }
   }

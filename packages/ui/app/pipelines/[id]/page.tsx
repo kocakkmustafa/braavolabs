@@ -35,6 +35,8 @@ import { timeAgo } from "../../../lib/timeAgo";
 import { useTranslations } from "next-intl";
 import dynamic from "next/dynamic";
 import { ComputerScopeCard } from "../../../components/ComputerScopeCard";
+import { GatePill, StageGateFields } from "../../../components/pipelines/StageGates";
+import { draftFrom, hasGate, stageOf, stepsToSave, type StepDraft } from "../../../lib/stage-gates";
 
 // React Flow measures the DOM, so load the canvas client-only — never during
 // SSR/prerender. Light shimmer while the chunk loads.
@@ -89,6 +91,8 @@ interface PipelineDetail {
   managerAgentId?: string | null;
   maxDelegationDepth?: number;
   steps?: PipelineStep[];
+  /** AJS-09: the server keeps milestones and approvals before a stage; absent while its switch is off. */
+  stageGates?: boolean;
   company?: { id?: string; name?: string };
   runs?: PipelineRun[];
 }
@@ -139,7 +143,7 @@ export default function PipelineDetailPage() {
   // `parallel` = this step runs in the SAME stage as the previous one (engine
   // groups steps by `order`; same order ⇒ concurrent). The first step's flag
   // is ignored. order is recomputed from these flags on save.
-  const [stepDraft, setStepDraft] = useState<Array<{ name: string; agentRole: string; parallel: boolean }>>([]);
+  const [stepDraft, setStepDraft] = useState<StepDraft[]>([]);
   const [agents, setAgents] = useState<Array<{ id: string; name: string; role: string }>>([]);
   const [savingSteps, setSavingSteps] = useState(false);
   const [stepsErr, setStepsErr] = useState<string | null>(null);
@@ -232,14 +236,7 @@ export default function PipelineDetailPage() {
 
   async function startEditSteps() {
     if (!pipeline || !token) return;
-    const sorted = [...(pipeline.steps ?? [])].sort((a, b) => a.order - b.order);
-    const draft = sorted.map((s, i) => ({
-      name: s.name,
-      agentRole: s.agentRole,
-      // A step is "parallel" when it shares the previous step's order (stage).
-      parallel: i > 0 && s.order === sorted[i - 1].order,
-    }));
-    setStepDraft(draft);
+    setStepDraft(draftFrom(pipeline.steps ?? []));
     setStepsErr(null);
     setEditingSteps(true);
     const companyId = pipeline.company?.id;
@@ -261,12 +258,6 @@ export default function PipelineDetailPage() {
     if (i === 0) return;
     setStepDraft((d) => d.map((s, idx) => (idx === i ? { ...s, parallel: !s.parallel } : s)));
   }
-  /** Derive the 0-based stage index for each draft row from the parallel flags. */
-  function stageIndexFor(draft: Array<{ parallel: boolean }>, i: number): number {
-    let stage = 0;
-    for (let k = 1; k <= i; k++) if (!draft[k].parallel) stage++;
-    return stage;
-  }
   function moveStep(i: number, dir: number) {
     setStepDraft((d) => {
       const j = i + dir;
@@ -284,11 +275,8 @@ export default function PipelineDetailPage() {
       // order is the STAGE index: a step keeps the previous order when flagged
       // parallel, else advances to a new stage. This is what lets the editor
       // express the engine's same-order ⇒ concurrent semantics.
-      const steps = stepDraft.map((s, i) => ({
-        name: s.name.trim() || runtimeCopy("m0bbeaac0b690", { value0: i + 1 }),
-        agentRole: s.agentRole.trim(),
-        order: stageIndexFor(stepDraft, i),
-      }));
+      // The other settings of a step (its config) go back with it: saving a name must not remove an approval.
+      const steps = stepsToSave(stepDraft, (i) => runtimeCopy("m0bbeaac0b690", { value0: i + 1 }), pipeline?.stageGates === true);
       await api.updatePipeline(token, pipelineId, { steps });
       const fresh = await api.getPipeline(token, pipelineId);
       setPipeline(fresh);
@@ -750,7 +738,7 @@ export default function PipelineDetailPage() {
                       }}
                     >
                       <span className="bv-pill bv-pill-muted">
-                        {t("app.pipelineDetail.stagePill", { n: stageIndexFor(stepDraft, i) + 1 })}
+                        {t("app.pipelineDetail.stagePill", { n: stageOf(stepDraft, i) + 1 })}
                       </span>
                       <button
                         onClick={() => toggleParallel(i)}
@@ -832,6 +820,7 @@ export default function PipelineDetailPage() {
                        aria-label={t("app.pipelineDetail.remove")} type="button">
                         <span className="material-symbols-outlined" style={{ fontSize: 16 }}>close</span>
                       </button>
+                      {pipeline.stageGates && <StageGateFields draft={stepDraft} index={i} onChange={setStepDraft} />}
                     </div>
                   ))}
                 </div>
@@ -958,10 +947,11 @@ export default function PipelineDetailPage() {
                             }}
                           />
 
-                          <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: parallel ? 10 : 6 }}>
+                          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, marginBottom: parallel ? 10 : 6 }}>
                             <span className="bv-pill bv-pill-muted">
                               {t("app.pipelineDetail.stagePill", { n: idx + 1 })}
                             </span>
+                            {pipeline.stageGates && stage.steps.some((s) => hasGate(s.config, "approveBefore")) && <GatePill kind="approval" />}
                             {parallel && (
                               <span
                                 style={{
@@ -995,13 +985,13 @@ export default function PipelineDetailPage() {
                               }}
                             >
                               {stage.steps.map((s, j) => (
-                                <StepRow key={`${stage.order}-${j}`} step={s} />
+                                <StepRow key={`${stage.order}-${j}`} step={s} gates={pipeline.stageGates} />
                               ))}
                             </div>
                           )}
 
                           {!parallel && stage.steps.map((s, j) => (
-                            <StepRow key={`${stage.order}-${j}`} step={s} />
+                            <StepRow key={`${stage.order}-${j}`} step={s} gates={pipeline.stageGates} />
                           ))}
                         </li>
                       );
@@ -1504,7 +1494,7 @@ function RevisionHistoryModal({
 }
 
 /** Single step row used in the sequential stage list. */
-function StepRow({ step }: { step: PipelineStep }) {
+function StepRow({ step, gates }: { step: PipelineStep; gates?: boolean }) {
   return (
     <div style={{ display: "flex", alignItems: "center", gap: 10, paddingTop: 4 }}>
       <span
@@ -1526,6 +1516,7 @@ function StepRow({ step }: { step: PipelineStep }) {
         <div style={{ fontWeight: 600, color: "var(--color-on-surface)", fontSize: 13 }}>{step.name}</div>
         <div className="bv-mono" style={{ fontSize: 10, color: "var(--color-outline)" }}>{step.agentRole}</div>
       </div>
+      {gates && hasGate(step.config, "milestone") && <GatePill kind="milestone" />}
     </div>
   );
 }

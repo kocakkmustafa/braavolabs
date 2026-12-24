@@ -928,7 +928,19 @@
       "parallelHint": "Les étapes d’une même phase s’exécutent en parallèle. Utilisez ∥ pour fusionner une étape avec la phase au-dessus.",
       "parallelToggleTitle": "Basculer en parallèle avec l’étape au-dessus",
       "viewList": "Liste",
-      "viewGraph": "Graphe"
+      "viewGraph": "Graphe",
+      "gates": {
+        "group": "Contrôles de « {name} »",
+        "milestone": "Jalon : les phases suivantes attendent un contrôle indépendant de cette étape",
+        "milestoneLast": "C’est la dernière phase : rien n’attend ce contrôle.",
+        "approvePlan": "Une personne approuve le plan avant le début de cette phase",
+        "approveStage": "Une personne donne son accord avant le début de cette phase",
+        "approveDelivery": "Une personne approuve la livraison avant le début de cette dernière phase",
+        "pillMilestone": "Jalon",
+        "pillApproval": "Accord préalable",
+        "waiting": "En pause : le contrôle indépendant de « {name} » est attendu. Reprenez l’exécution une fois le contrôle terminé.",
+        "waitingUnnamed": "En pause : un contrôle indépendant est attendu. Reprenez l’exécution une fois le contrôle terminé."
+      }
     },
     "connections": {
       "connectFailed": "Échec de la connexion",
