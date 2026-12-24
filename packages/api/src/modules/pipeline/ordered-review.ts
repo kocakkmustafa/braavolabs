@@ -155,10 +155,13 @@ export async function requesterOf(tx: Tx, tenantId: string, runId: string): Prom
   return author?.actor ?? deny();
 }
 
+/** An event may be made into a run a little later than it came: a credential replaced in this time still counts. */
+const DELIVERY_MS = 10 * 60_000;
+
 /**
  * A reviewer who took part in this run although it answers to somebody else: who changed its steps after it was made (the
- * steps are read again when it goes on), or, for a webhook run, who was given or set a credential of the company that is
- * still valid, and so can send its events. Such a person would sign their own work.
+ * steps are read again when it goes on), or, for a webhook run, who gave out or set a credential of the company that was
+ * valid when its event came, and so could have sent it. Such a person would sign their own work.
  */
 async function tookPart(tx: Tx, tenantId: string, runId: string, companyId: string, reviewers: string[]): Promise<boolean> {
   const run = await tx.run.findFirst({ where: { id: runId, tenantId, pipeline: { companyId, company: { tenantId } } },
@@ -167,20 +170,22 @@ async function tookPart(tx: Tx, tenantId: string, runId: string, companyId: stri
   if (await tx.activityLog.findFirst({ where: { tenantId, resource: "pipeline", resourceId: run.pipelineId, actor: { in: reviewers },
     action: { in: ["pipeline.revision", "pipeline.revision.restore"] }, createdAt: { gt: run.createdAt } }, select: { id: true } })) return true;
   if (!run.trigger.startsWith("webhook:")) return false;
-  const newest = { orderBy: [{ createdAt: "desc" as const }, { id: "desc" as const }] };
-  // One secret for the whole company: the last install made the one that counts, on whatever pipeline.
-  const install = await tx.activityLog.findFirst({ ...newest, where: { tenantId, resource: "pipeline", action: "webhook.template.install",
-    details: { path: ["companyId"], equals: companyId } }, select: { actor: true } });
-  if (install && reviewers.includes(install.actor)) return true;
-  const changes = await tx.activityLog.findMany({ ...newest, where: { tenantId, resource: "company", resourceId: companyId, action: { in: [
-    "webhook.intake_source.grant", "webhook.intake_source.revoke", "webhook.provider_signature.set", "webhook.provider_signature.revoke"] } },
-    select: { actor: true, action: true, details: true } });
-  const seen = new Set<string>();
-  return changes.some(({ actor, action, details }) => {
-    const slot = `${action.slice(0, action.lastIndexOf("."))} ${String((details as { source?: unknown } | null)?.source)}`;
-    if (seen.has(slot)) return false;
-    seen.add(slot);
-    return !action.endsWith(".revoke") && reviewers.includes(actor);
+  // Newest first, up to this run. Whatever happened later says nothing about who could send its event.
+  const until = { tenantId, createdAt: { lte: run.createdAt } };
+  const changes = await tx.activityLog.findMany({ where: { tenantId, OR: [
+    // One secret for the whole company: each install, on whatever pipeline, replaces it.
+    { ...until, resource: "pipeline", action: "webhook.template.install", details: { path: ["companyId"], equals: companyId } },
+    { ...until, resource: "company", resourceId: companyId, action: { in: [
+      "webhook.intake_source.grant", "webhook.intake_source.revoke", "webhook.provider_signature.set", "webhook.provider_signature.revoke"] } },
+  ] }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { actor: true, action: true, details: true, createdAt: true } });
+  const validFrom = run.createdAt.getTime() - DELIVERY_MS;
+  const replaced = new Map<string, number>();
+  return changes.some(({ actor, action, details, createdAt }) => {
+    const slot = action === "webhook.template.install" ? action
+      : `${action.slice(0, action.lastIndexOf("."))} ${String((details as { source?: unknown } | null)?.source)}`;
+    const validUntil = replaced.get(slot) ?? Infinity;
+    replaced.set(slot, createdAt.getTime());
+    return validUntil >= validFrom && !action.endsWith(".revoke") && reviewers.includes(actor);
   });
 }
 

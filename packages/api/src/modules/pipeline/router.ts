@@ -44,7 +44,7 @@ import { assertNoReservedStepNames } from "./reserved-step-names";
 import { isMilestoneEvidenceGateEnabled } from "./milestone-evidence";
 import { assertGatesCanBeKept } from "./stage-approval";
 import { codeJobsRouter } from "./code-jobs.router";
-import { assertNotOwnReviewer, assertReviewersCanSign, assertStepsUnchanged, reviewerChoice, startsAlone, stepsChangedError, stepsRevision } from "./reviewer-choice";
+import { assertNotOwnReviewer, assertReviewersCanSign, assertStepsUnchanged, reviewerChoice, sameSteps, startsAlone, stepsChangedError, stepsRevision } from "./reviewer-choice";
 import { isOrderedReviewGateEnabled } from "./ordered-review";
 import { orderedReviewRouter } from "./ordered-review-router";
 import { foreignStart } from "./foreign-data";
@@ -883,12 +883,12 @@ pipelineRouter.patch("/:id", async (req, res, next) => {
     // D4 — revision history. When the patch changes `steps`, snapshot the
     // PREVIOUS steps into activity_log so the edit is reversible. No new table:
     // activity_log already exists and is tenant-scoped + indexed by resourceId.
+    const reviewing = isOrderedReviewGateEnabled();
     const stepsChanged =
       patchData.steps !== undefined &&
-      JSON.stringify(patchData.steps) !== JSON.stringify(pipeline.steps ?? []);
+      (reviewing ? !sameSteps(patchData.steps, pipeline.steps ?? []) : JSON.stringify(patchData.steps) !== JSON.stringify(pipeline.steps ?? []));
 
     // EKP-08: the steps, who changed them and the check above count together: nothing may have changed since the read.
-    const reviewing = isOrderedReviewGateEnabled();
     const update = { where: { id: pipeline.id, company: { tenantId: req.auth!.tenantId }, ...(reviewing ? { updatedAt: pipeline.updatedAt } : {}) }, data: { ...patchData, steps: patchData.steps as any } };
     const record = { data: { tenantId: req.auth!.tenantId, actor: req.auth!.userId, action: "pipeline.update", resource: "pipeline", resourceId: pipeline.id } };
     const revision = { data: {

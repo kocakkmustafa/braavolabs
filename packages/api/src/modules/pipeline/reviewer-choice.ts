@@ -11,6 +11,7 @@ import { closedUserIds } from "../../lib/account-closure-ledger";
 import { prisma } from "../../lib/db";
 import { roleCan, type AppRole } from "../../lib/rbac";
 import { AppError } from "../../middleware/error";
+import { canonicalJson } from "../skills-registry/signing";
 import { isOrderedReviewGateEnabled } from "./ordered-review";
 
 type Reader = Pick<Prisma.TransactionClient, "companyMember" | "user" | "activityLog">;
@@ -89,6 +90,8 @@ export function assertNoReviewers(steps: unknown) {
 
 /** The saved steps as the editor read them: whoever saves an older copy would remove reviewers that somebody chose since. */
 export const stepsRevision = (steps: unknown) => createHash("sha256").update(JSON.stringify(steps ?? null)).digest("hex");
+/** By content: the database returns the keys of a step in its own order, and a save without a change is no part in a run. */
+export const sameSteps = (a: unknown, b: unknown) => canonicalJson(JSON.parse(JSON.stringify(a))) === canonicalJson(JSON.parse(JSON.stringify(b)));
 export const stepsChangedError = () => new AppError(409, "The workflow was changed in the meantime", undefined, "pipeline_steps_changed");
 export function assertStepsUnchanged(read: unknown, steps: unknown) {
   if (read !== undefined && isOrderedReviewGateEnabled() && read !== stepsRevision(steps)) throw stepsChangedError();
@@ -102,6 +105,15 @@ export function assertNotOwnReviewer(actor: string, pipeline: { trigger: string;
   if (!isOrderedReviewGateEnabled() || pipeline.trigger === "MANUAL" || !pipeline.enabled) return;
   const own = chosenIn(pipeline.steps).find(({ chosen }) => Array.isArray(chosen) && chosen.includes(actor));
   if (own) refuse(own.step, "the person a run answers for cannot review it.", "reviewer_is_requester");
+}
+
+/** Resuming a company switches all its pipelines on again: the same rule for each of them. */
+export async function assertNotOwnReviewerInCompany(actor: string, tenantId: string, companyId: string) {
+  if (!isOrderedReviewGateEnabled()) return;
+  const alone = await prisma.pipeline.findMany({
+    where: { companyId, company: { tenantId, status: "PAUSED" }, enabled: true, trigger: { not: "MANUAL" } }, select: { trigger: true, enabled: true, steps: true },
+  });
+  for (const pipeline of alone) assertNotOwnReviewer(actor, pipeline);
 }
 
 /**
