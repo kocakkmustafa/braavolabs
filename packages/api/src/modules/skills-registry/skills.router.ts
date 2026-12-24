@@ -199,7 +199,7 @@ skillsRegistryRouter.get("/catalog", systemScope("route:skills-public"), async (
 });
 
 // Before "/:name". Public like the revocation list: clients need it to keep trusting the registry.
-skillsRegistryRouter.get("/key-rotation", (_req, res, next) => {
+skillsRegistryRouter.get("/key-rotation", systemScope("route:skills-public"), (_req, res, next) => {
   try {
     const rotation = rotationOr503(activeRotation);
     if (!rotation) throw new AppError(404, "no key change");
