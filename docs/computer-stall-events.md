@@ -50,6 +50,7 @@ Implementation: `packages/api/src/modules/run/executor-stall.ts`, route in
       "runId": "…", "stepId": "…", "attempt": "2026-12-21T11:58:00.000Z",
       "assignmentId": "…uuid", "computerId": "…uuid",
       "effectId": "…uuid or null", "effectHash": "…64 hex or null",
+      "endedReason": "computer",
       "abandonable": true
     }
   ]
@@ -61,6 +62,14 @@ Implementation: `packages/api/src/modules/run/executor-stall.ts`, route in
 stalls count against the limit. `truncated: true` means more exist: a client
 must then keep every alert it already shows (an id missing from a truncated
 answer is not a clear).
+
+`endedReason` says why the assignment ended: `computer` (the computer sent
+`end`), `settled`, `revoked` (its computer or its person's access was taken
+away), `lease` (the lapsed lease was ended by the server, below), `run` or
+`step` (the run or step changed under it). `null` while the assignment is live
+and for one that ended before the reason was recorded: say that the reason is
+unknown, never guess one. The first reason stays: a computer revoked after its
+own `end` is a `takeover_unsettled` with `computer`.
 
 `abandonable` is true only for effect stalls whose effect may be abandoned
 right now by an eligible owner (verified email, ADMIN or OWNER; a demoted
@@ -169,9 +178,7 @@ without an effect is left alone.
 - Desktop-local handover (the pane's 10 s `take`/`return` timers) has no
   server record, so the server cannot report a local handover that never
   reached the executor contract.
-- `return_unsettled` cannot tell an explicit `end` apart from a run or step
-  change that ended the assignment (no reason column; a schema request would
-  be needed). After an owner change the stall stays with the previous owner
+- After an owner change the stall stays with the previous owner
   (the assignment's user), not the new one.
 - `turn_overdue` reads `EXECUTOR_SETTLE_WAIT_MS` in the API process; keep it
   equal to the worker's value.
@@ -182,7 +189,4 @@ without an effect is left alone.
 - Clock: classification, the lease and `observedAt` use the database clock;
   `since` of `takeover_unsettled` is the revocation time written by the API
   (application clock).
-- Cost: `execution_effects` has no `(tenant_id, settled_at)` index, so each
-  poll filters the tenant's effects; fine at today's volume, an index is a
-  schema-batch request if polling grows.
 - No device, live or usability evidence.
