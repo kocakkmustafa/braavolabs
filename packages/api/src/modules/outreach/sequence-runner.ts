@@ -2,15 +2,16 @@
  * Outreach Sequence Runner — BullMQ worker that processes
  * outreach enrollment steps on a schedule.
  *
- * Each enrollment progresses through sequence steps with
- * configurable delays (1-7 days between steps).
+ * Each enrollment progresses through the sequence's steps, each with its own
+ * delay. What is asked before a mail leaves: sequences.md.
  */
 
 import { Queue, Worker, type Job } from "bullmq";
+import type { Prisma } from "@prisma/client";
 import { prisma } from "../../lib/db";
 import { closureOfWork } from "../../lib/account-closure";
 import { logger } from "../../lib/logger";
-import { runWithoutTenant } from "../../lib/tenant-context";
+import { runWithTenant, runWithoutTenant } from "../../lib/tenant-context";
 import { registerWorker } from "../../lib/queue";
 import { env } from "../../config/env";
 import { sendEmail } from "../../integrations/email";
@@ -20,8 +21,11 @@ import {
   missingEmailLegalConfig,
 } from "../../lib/outbound-gates";
 import { appendLegalFooter } from "../../lib/outbound-footer";
-import { isEmailSuppressed } from "../../lib/email-suppression";
+import { hasOptedOut, normalizeEmail } from "../../lib/email-suppression";
 import { countUnansweredSends, isSpamLimitReached } from "../../lib/spam-guard";
+import { claimEmailQuota } from "../draft/router";
+import { readActiveLatches, scopeStopEnabled } from "../governance/scope-stop";
+import { interpolateTemplate, sequenceSteps } from "./steps";
 
 const QUEUE_NAME = "outreach-sequence";
 
@@ -41,21 +45,42 @@ export const outreachQueue = new Queue(QUEUE_NAME, { connection });
 
 interface SequenceJobData {
   enrollmentId: string;
+  tenantId?: string;
+  /** The step this job was queued for. */
+  step?: number;
 }
 
+/** Written by enroll.ts with details.consentBasis; read again before every mail. */
+export const ENROLL_ACTION = "outreach.enroll";
+const HOUR_MS = 60 * 60 * 1000;
+/** A send that takes longer than this has ended one way or the other. */
+const SENDING_MS = 10 * 60 * 1000;
+/** An add on a lost Redis connection waits for minutes; the caller is told after this. */
+const ADD_TIMEOUT_MS = 10_000;
+
 /**
- * Enqueue the next step for an enrollment.
+ * Queue one step. A repeated job cannot send twice (the step is claimed in the database), so a failed one may be
+ * tried again. The id holds the hour it is due: the same step is not queued twice for the same time.
  */
-export async function scheduleNextStep(
-  enrollmentId: string,
-  delayMs: number,
-): Promise<void> {
-  await outreachQueue.add(
-    "process-step",
-    { enrollmentId },
-    { delay: delayMs, removeOnComplete: 100, removeOnFail: 50 },
-  );
-  logger.info({ enrollmentId, delayMs }, "Outreach step scheduled");
+export async function scheduleStep(data: Required<SequenceJobData>, delayMs: number): Promise<void> {
+  const added = outreachQueue.add("process-step", data, {
+    delay: delayMs,
+    jobId: `${data.enrollmentId}-${data.step}-${Math.floor((Date.now() + delayMs) / HOUR_MS)}`,
+    attempts: 5,
+    backoff: { type: "exponential", delay: 5 * 60_000 },
+    removeOnComplete: 100,
+    removeOnFail: 50,
+  });
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("Outreach queue did not answer")), ADD_TIMEOUT_MS);
+  });
+  try {
+    await Promise.race([added, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+  logger.info({ enrollmentId: data.enrollmentId, step: data.step, delayMs }, "Outreach step scheduled");
 }
 
 /**
@@ -85,7 +110,7 @@ export async function processSequenceStep(job: Job<SequenceJobData>): Promise<vo
   }
 
   const enrollment = await prisma.outreachEnrollment.findUnique({
-    where: { id: enrollmentId },
+    where: { id: enrollmentId, ...(job.data.tenantId ? { sequence: { company: { tenantId: job.data.tenantId } } } : {}) },
     include: {
       sequence: { include: { company: true } },
       contact: true,
@@ -102,157 +127,176 @@ export async function processSequenceStep(job: Job<SequenceJobData>): Promise<vo
     return;
   }
 
-  // Nobody in the workspace has an open account any more: nothing goes out in its name.
-  if (await closureOfWork(enrollment.sequence.company.tenantId)) {
-    await prisma.outreachEnrollment.updateMany({
-      where: { id: enrollmentId, status: "ACTIVE", sequence: { company: { tenantId: enrollment.sequence.company.tenantId } } },
-      data: { status: "PAUSED" },
+  const { contact, currentStep, sequence } = enrollment;
+  const { company } = sequence;
+  const { tenantId } = company;
+  const step = job.data.step ?? currentStep;
+
+  /** Moves the enrollment only while it is still active: an opt-out that came in meanwhile always wins. */
+  const move = async (data: Prisma.OutreachEnrollmentUpdateManyMutationInput, at?: number): Promise<boolean> => {
+    const moved = await prisma.outreachEnrollment.updateMany({
+      where: {
+        id: enrollmentId, status: "ACTIVE", ...(at === undefined ? {} : { currentStep: at }),
+        sequence: { company: { tenantId } },
+      },
+      data,
     });
-    logger.warn({ enrollmentId }, "Outreach sequence paused — account closed");
+    return moved.count === 1;
+  };
+  const record = (action: string, details: Prisma.InputJsonObject) =>
+    prisma.activityLog.create({
+      data: { tenantId, actor: "system", action, resource: "outreach_enrollment", resourceId: enrollmentId, details },
+    });
+  /** Ends in PAUSED: nothing more is sent, and the reason stands in the activity log. */
+  const pause = async (reason: string): Promise<void> => {
+    await move({ status: "PAUSED" });
+    await record("outreach.paused", { step, reason });
+    logger.warn({ enrollmentId, step, reason }, "Outreach sequence paused");
+  };
+  /** Not now: the same step is asked again later, with every check. */
+  const hold = async (reason: string, delayMs: number): Promise<void> => {
+    await scheduleStep({ tenantId, enrollmentId, step }, delayMs);
+    logger.info({ enrollmentId, step, reason }, "Outreach step held");
+  };
+
+  // Nobody in the workspace has an open account any more: nothing goes out in its name.
+  if (await closureOfWork(tenantId)) return pause("account_closed");
+
+  const steps = sequenceSteps(sequence.steps);
+  if (!steps) return pause("steps_unreadable");
+
+  const finishOrGoOn = async (): Promise<void> => {
+    if (step + 1 < steps.length) {
+      await scheduleStep({ tenantId, enrollmentId, step: step + 1 }, steps[step + 1].delayMs);
+      return;
+    }
+    await move({ status: "COMPLETED" });
+    logger.info({ enrollmentId }, "Outreach sequence completed");
+  };
+
+  if (step < currentStep) {
+    // This step was claimed before and the job came again. Recorded = done, only what follows may be missing. Not
+    // recorded = the process ended around the send: it may have gone out, so it is not repeated and a person looks.
+    const done = await prisma.activityLog.findFirst({
+      where: {
+        tenantId, resource: "outreach_enrollment", resourceId: enrollmentId,
+        action: { in: ["outreach.email_sent", "outreach.step_skipped"] }, details: { path: ["step"], equals: step },
+      },
+      select: { id: true },
+    });
+    if (!done && steps[step]?.email !== false) {
+      // Another job may be sending it right now: this one is tried again later.
+      if (Date.now() - (enrollment.lastSentAt?.getTime() ?? 0) < SENDING_MS) throw new Error("Outreach step is being sent by another job");
+      return pause("delivery_uncertain");
+    }
+    if (step + 1 === currentStep) await finishOrGoOn();
     return;
   }
-
-  const steps = enrollment.sequence.steps as Array<{
-    type: string;
-    subject?: string;
-    body: string;
-    delayDays: number;
-  }>;
-
-  const currentStep = enrollment.currentStep;
-  if (currentStep >= steps.length) {
-    // Sequence completed
-    await prisma.outreachEnrollment.update({
-      where: { id: enrollmentId },
-      data: { status: "COMPLETED" },
-    });
+  if (step > currentStep) {
+    logger.warn({ enrollmentId, step, currentStep }, "Outreach step is not due — skipping");
+    return;
+  }
+  if (step >= steps.length) {
+    await move({ status: "COMPLETED" });
     logger.info({ enrollmentId }, "Outreach sequence completed");
     return;
   }
 
-  const step = steps[currentStep];
-  const contact = enrollment.contact;
-  const company = enrollment.sequence.company;
+  // --- Who enrolled this contact, and why may it be mailed? Without that record nothing goes out. ---
+  const enrolled = await prisma.activityLog.findFirst({
+    where: { tenantId, action: ENROLL_ACTION, resource: "outreach_enrollment", resourceId: enrollmentId },
+    select: { details: true },
+  });
+  const agreed = (enrolled?.details ?? {}) as { consentBasis?: unknown; contactEmail?: unknown; contactName?: unknown };
+  if (typeof agreed.consentBasis !== "string" || !agreed.consentBasis.trim()) return pause("consent_not_recorded");
 
-  // --- Suppression list: an opted-out / bounced / complained address is never mailed ---
-  if (contact.email && (await isEmailSuppressed(company.tenantId, contact.email))) {
-    logger.warn({ enrollmentId }, "Recipient is on the suppression list — stopping sequence");
-    await prisma.outreachEnrollment.update({
-      where: { id: enrollmentId },
-      data: { status: "UNSUBSCRIBED", unsubscribedAt: new Date() },
-    });
-    await prisma.activityLog.create({
-      data: {
-        tenantId: company.tenantId,
-        actor: "system",
-        action: "outreach.suppressed_skip",
-        resource: "enrollment",
-        resourceId: enrollmentId,
-        details: { contactEmail: contact.email },
-      },
-    });
+  // --- A stopped or paused company sends nothing; its sequence goes on when it does. ---
+  if (scopeStopEnabled()) {
+    const stops = await readActiveLatches(prisma, tenantId, [
+      { resource: "tenant", resourceId: tenantId },
+      { resource: "company", resourceId: company.id },
+    ]);
+    if (stops.length > 0) return hold("global_stop", HOUR_MS);
+  }
+  if (company.status === "PAUSED" || !sequence.enabled) return hold("company_or_sequence_paused", HOUR_MS);
+  if (company.status !== "ACTIVE") return pause("company_not_active");
+
+  const current = steps[step];
+  if (!current.email) {
+    // LinkedIn, X and TikTok steps are work for a person: said in the log, not counted as sent.
+    if (!(await move({ currentStep: step + 1 }, step))) return;
+    await record("outreach.step_skipped", { step, reason: "not_an_email_step" });
+    return finishOrGoOn();
+  }
+  const to = contact.email?.trim();
+  if (!to) return pause("contact_without_email");
+  const recipientEmail = normalizeEmail(to);
+  // The consent was given for one address; a CRM import or an edit can put another one there.
+  if (recipientEmail !== agreed.contactEmail) return pause("address_changed");
+
+  // --- An opted-out / bounced / complained address is never mailed ---
+  if (await hasOptedOut(tenantId, to)) {
+    logger.warn({ enrollmentId }, "Recipient has opted out — stopping sequence");
+    await move({ status: "UNSUBSCRIBED", unsubscribedAt: new Date() });
+    await record("outreach.suppressed_skip", { contactEmail: recipientEmail });
     return;
   }
 
   // --- Spam check: max 3 unanswered sends to same email ---
-  if (contact.email) {
-    if (isSpamLimitReached(await countUnansweredSends(company.tenantId, contact.email))) {
-      logger.warn({ enrollmentId, email: contact.email }, "Spam protection: 3+ unanswered emails — stopping sequence");
-      await prisma.outreachEnrollment.update({
-        where: { id: enrollmentId },
-        data: { status: "COMPLETED" },
-      });
-      await prisma.activityLog.create({
-        data: {
-          tenantId: company.tenantId,
-          actor: "system",
-          action: "outreach.spam_stop",
-          resource: "enrollment",
-          resourceId: enrollmentId,
-          details: { reason: "3+ unanswered emails", contactEmail: contact.email },
-        },
-      });
-      return;
-    }
+  if (isSpamLimitReached(await countUnansweredSends(tenantId, to))) {
+    logger.warn({ enrollmentId }, "Spam protection: 3+ unanswered emails — stopping sequence");
+    await move({ status: "COMPLETED" });
+    await record("outreach.spam_stop", { reason: "3+ unanswered emails", contactEmail: recipientEmail });
+    return;
   }
 
-  // --- Send the step ---
+  // Built before anything is claimed: a mail that cannot be built was not sent, so its step just waits.
+  // The name of the enrollment, not the one of now: an agent may change a contact without asking.
+  const names = { contactName: typeof agreed.contactName === "string" ? agreed.contactName : "", companyName: company.name };
+  let body: string;
   try {
-    if (step.type === "email" && contact.email) {
-      await sendEmail({
-        to: contact.email,
-        subject: step.subject ?? `Message from ${company.name}`,
-        // Opt-out link + sender address from the founder-approved config.
-        body: appendLegalFooter(
-          interpolateTemplate(step.body, {
-            contactName: contact.name ?? "",
-            companyName: company.name,
-          }),
-          company.tenantId,
-          contact.email,
-        ),
-        outbound: { tenantId: company.tenantId },
-      });
-    }
-    // LinkedIn/X DM would be draft-based in V1
+    // Opt-out link + sender address from the configured legal texts.
+    body = appendLegalFooter(interpolateTemplate(current.body, names, escapeHtml), tenantId, to);
+  } catch (err) {
+    logger.error({ err, enrollmentId, step }, "Outreach mail could not be built");
+    return hold("mail_not_ready", HOUR_MS);
+  }
 
-    // Log activity
-    await prisma.activityLog.create({
-      data: {
-        tenantId: company.tenantId,
-        actor: "system",
-        action: "outreach.email_sent",
-        resource: "enrollment",
-        resourceId: enrollmentId,
-        details: {
-          step: currentStep,
-          recipientEmail: contact.email,
-          subject: step.subject,
-        },
-      },
+  // --- The daily number of the plan, shared with drafts. Full (or an account under review): again after 00:00 UTC. ---
+  if (!(await claimEmailQuota(tenantId)).ok) {
+    const now = new Date();
+    const tomorrow = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1);
+    return hold("daily_email_limit", tomorrow - now.getTime() + 60_000);
+  }
+
+  // --- Claim, then send: whoever moves the step sends it, once. ---
+  if (!(await move({ currentStep: step + 1, lastSentAt: new Date() }, step))) {
+    logger.info({ enrollmentId, step }, "Outreach step taken or enrollment ended meanwhile — not sent");
+    return;
+  }
+  try {
+    const receipt = await sendEmail({
+      to,
+      subject: current.subject ? interpolateTemplate(current.subject, names) : `Message from ${company.name}`,
+      body,
+      outbound: { tenantId },
     });
-
-    // Advance step
-    await prisma.outreachEnrollment.update({
-      where: { id: enrollmentId },
-      data: { currentStep: currentStep + 1 },
-    });
-
-    // Schedule next step if available
-    if (currentStep + 1 < steps.length) {
-      const nextStep = steps[currentStep + 1];
-      const delayMs = (nextStep.delayDays ?? 3) * 24 * 60 * 60 * 1000;
-      await scheduleNextStep(enrollmentId, delayMs);
-    } else {
-      await prisma.outreachEnrollment.update({
-        where: { id: enrollmentId },
-        data: { status: "COMPLETED" },
-      });
-    }
-
-    logger.info({ enrollmentId, step: currentStep }, "Outreach step processed");
+    // dev_ = the adapter only wrote a log line, nothing left this process.
+    if (!receipt?.messageId || receipt.messageId.startsWith("dev_")) throw new Error("no provider accepted the mail");
   } catch (err) {
     const error = err instanceof Error ? err.message : String(err);
-    logger.error({ enrollmentId, step: currentStep, error }, "Outreach step failed");
-
-    // Check for bounce
-    if (error.includes("bounce") || error.includes("invalid")) {
-      await prisma.outreachEnrollment.update({
-        where: { id: enrollmentId },
-        data: { status: "BOUNCED" },
-      });
-    }
+    logger.error({ enrollmentId, step, error }, "Outreach step failed");
+    // Refused, or perhaps accepted: never sent again by itself, a person looks.
+    return pause("delivery_uncertain");
   }
+
+  await record("outreach.email_sent", { step, recipientEmail, ...(current.subject ? { subject: current.subject } : {}) });
+  await finishOrGoOn();
+  logger.info({ enrollmentId, step }, "Outreach step processed");
 }
 
-/**
- * Simple template interpolation: {{variable}} → value.
- */
-function interpolateTemplate(
-  template: string,
-  vars: Record<string, string>,
-): string {
-  return template.replace(/\{\{(\w+)\}\}/g, (_, key) => vars[key] ?? "");
+function escapeHtml(text: string): string {
+  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
 /**
@@ -270,10 +314,12 @@ function interpolateTemplate(
  */
 export function initOutreachWorker(): void {
   // BR-P0-004: this worker builds its Worker directly rather than through
-  // createWorker (it needs a bespoke lockDuration), so it carries its own
-  // system-scope marker. Behavior unchanged — no tenant context either way.
+  // createWorker (it needs a bespoke lockDuration), so it binds its own scope:
+  // the tenant the job was queued for. Only a job without one runs system-scoped.
   const scopedProcessor = (job: Job<SequenceJobData>) =>
-    runWithoutTenant(`worker:${QUEUE_NAME}`, () => processSequenceStep(job));
+    job.data.tenantId
+      ? runWithTenant(job.data.tenantId, () => processSequenceStep(job))
+      : runWithoutTenant(`worker:${QUEUE_NAME}`, () => processSequenceStep(job));
 
   const worker = new Worker(QUEUE_NAME, scopedProcessor, {
     connection,

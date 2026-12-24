@@ -4,10 +4,10 @@ import { authMiddleware } from "../../middleware/auth";
 import { prisma, tenantTx } from "../../lib/db";
 import { AppError } from "../../middleware/error";
 import { z } from "zod";
-import { logger } from "../../lib/logger";
 import { assertOutboundFeatureEnabled } from "../../lib/outbound-gates";
-import { isEmailSuppressed } from "../../lib/email-suppression";
-import { countActiveUnansweredEnrollments, isSpamLimitReached } from "../../lib/spam-guard";
+import { normalizeEmail, stopEnrollments, suppressEmail } from "../../lib/email-suppression";
+import { assertSequencesCanSend, enrollContact } from "./enroll";
+import { consentBasisSchema, MAX_DELAY_HOURS, MAX_STEPS } from "./steps";
 
 export const outreachRouter = Router();
 outreachRouter.use(authMiddleware);
@@ -19,10 +19,10 @@ const createSequenceSchema = z.object({
   steps: z.array(z.object({
     order: z.number(),
     channel: z.enum(["EMAIL", "LINKEDIN", "TWITTER", "TIKTOK"]),
-    template: z.string(),
-    delayHours: z.number().min(0),
+    template: z.string().regex(/\S/, "Write the text of the step"),
+    delayHours: z.number().min(0).max(MAX_DELAY_HOURS),
     subject: z.string().optional(),
-  })),
+  })).min(1).max(MAX_STEPS),
 });
 
 // GET /api/v1/outreach/sequences?companyId=xxx
@@ -81,8 +81,8 @@ outreachRouter.post("/sequences", async (req, res, next) => {
 // POST /api/v1/outreach/sequences/:id/enroll — enroll a contact
 outreachRouter.post("/sequences/:id/enroll", async (req, res, next) => {
   try {
-    assertOutboundFeatureEnabled("outreach");
-    const { contactId } = z.object({ contactId: z.string() }).parse(req.body);
+    assertSequencesCanSend();
+    const { contactId, consentBasis } = z.object({ contactId: z.string(), consentBasis: consentBasisSchema }).parse(req.body);
 
     const sequence = await prisma.outreachSequence.findUnique({
       where: { id: req.params.id, company: memberCompany(req.auth!) },
@@ -103,62 +103,20 @@ outreachRouter.post("/sequences/:id/enroll", async (req, res, next) => {
         id: contactId,
         company: memberCompany(req.auth!),
       },
-      select: { id: true, companyId: true, email: true },
+      select: { id: true, companyId: true, email: true, name: true },
     });
     if (!contact) {
       throw new AppError(404, "Contact not found");
     }
 
-    // Suppression list (unsubscribe, bounce, complaint, manual): never enrol.
-    if (contact.email && (await isEmailSuppressed(req.auth!.tenantId, contact.email))) {
-      await prisma.activityLog.create({
-        data: {
-          tenantId: req.auth!.tenantId,
-          actor: req.auth!.userId,
-          action: "outreach.enroll_blocked_suppressed",
-          resource: "contact",
-          resourceId: contact.id,
-          details: { sequenceId: sequence.id },
-        },
-      });
-      throw new AppError(409, "Contact is on the suppression list and cannot be enrolled.", undefined, "RECIPIENT_SUPPRESSED");
-    }
     // Optional further hardening: require the contact and sequence share
     // the same company (not just the same tenant). For now we accept
     // cross-company-within-tenant since some agencies want this.
     // if (contact.companyId !== sequence.companyId) ...
 
-    // Spam protection: check unanswered outreach count (scoped to current tenant)
-    const existingEnrollments = await countActiveUnansweredEnrollments(req.auth!.tenantId, contactId);
-
-    if (isSpamLimitReached(existingEnrollments)) {
-      throw new AppError(
-        429,
-        "Spam protection: contact has 3+ unanswered active sequences. Wait for a reply or remove existing enrollments.",
-      );
-    }
-
-    const enrollment = await prisma.outreachEnrollment.create({
-      data: {
-        sequenceId: sequence.id,
-        contactId,
-        status: "ACTIVE",
-        currentStep: 0,
-      },
+    const enrollment = await enrollContact({
+      tenantId: req.auth!.tenantId, actor: req.auth!.userId, sequence, contact, consentBasis,
     });
-
-    await prisma.activityLog.create({
-      data: {
-        tenantId: req.auth!.tenantId,
-        actor: req.auth!.userId,
-        action: "outreach.enroll",
-        resource: "outreach_enrollment",
-        resourceId: enrollment.id,
-        details: { sequenceId: sequence.id, contactId },
-      },
-    });
-
-    logger.info({ enrollmentId: enrollment.id, contactId }, "Contact enrolled in sequence");
     res.status(201).json(enrollment);
   } catch (err) { next(err); }
 });
@@ -199,10 +157,15 @@ outreachRouter.post("/enrollments/:id/reply", async (req, res, next) => {
     // retry still counts. Spam guard (rule 6) reads `contactEmail`.
     // tenantTx, not prisma.$transaction (BRA-204 F1): both writes on one tenant-bound connection.
     await tenantTx(async (tx) => {
-      const flipped = await tx.outreachEnrollment.updateMany({
-        where: { id: enrollment.id, repliedAt: null },
+      const row = { id: enrollment.id, repliedAt: null, sequence: { company: { tenantId: req.auth!.tenantId } } };
+      const ended = await tx.outreachEnrollment.updateMany({
+        where: { ...row, status: { not: "UNSUBSCRIBED" } },
         data: { repliedAt: new Date(), status: "COMPLETED" },
       });
+      // A reply never takes an opt-out back: such a row keeps its status.
+      const flipped = ended.count === 1
+        ? ended
+        : await tx.outreachEnrollment.updateMany({ where: { ...row, status: "UNSUBSCRIBED" }, data: { repliedAt: new Date() } });
       if (flipped.count === 1) {
         await tx.activityLog.create({
           data: {
@@ -211,7 +174,7 @@ outreachRouter.post("/enrollments/:id/reply", async (req, res, next) => {
             action: "outreach.reply_received",
             resource: "outreach_enrollment",
             resourceId: enrollment.id,
-            details: { contactEmail: enrollment.contact?.email ?? null, contactId: enrollment.contactId },
+            details: { contactEmail: enrollment.contact?.email ? normalizeEmail(enrollment.contact.email) : null, contactId: enrollment.contactId },
           },
         });
       }
@@ -226,16 +189,23 @@ outreachRouter.post("/enrollments/:id/unsubscribe", async (req, res, next) => {
   try {
     const enrollment = await prisma.outreachEnrollment.findUnique({
       where: { id: req.params.id, sequence: { company: memberCompany(req.auth!) } },
-      include: { sequence: { include: { company: true } } },
+      include: { sequence: { include: { company: true } }, contact: { select: { email: true } } },
     });
     if (!enrollment || enrollment.sequence.company.tenantId !== req.auth!.tenantId) {
       throw new AppError(404, "Enrollment not found");
     }
 
-    await prisma.outreachEnrollment.update({
-      where: { id: enrollment.id },
+    // The person opted out, not one row: the address goes on the list and its other sequences end too.
+    const { tenantId } = req.auth!;
+    await prisma.outreachEnrollment.updateMany({
+      where: { id: enrollment.id, sequence: { company: { tenantId } } },
       data: { unsubscribedAt: new Date(), status: "UNSUBSCRIBED" },
     });
+    const email = enrollment.contact?.email?.trim();
+    if (email) {
+      await suppressEmail(tenantId, email, "UNSUBSCRIBE");
+      await stopEnrollments(tenantId, email);
+    }
 
     res.json({ success: true });
   } catch (err) { next(err); }

@@ -9,7 +9,7 @@ import { z } from "zod";
 import { notifyTenantUsers } from "../../services/push";
 import { getEffectivePlan } from "../billing/entitlement-ledger.service";
 import { assertOutboundFeatureEnabled } from "../../lib/outbound-gates";
-import { isEmailSuppressed } from "../../lib/email-suppression";
+import { hasOptedOut } from "../../lib/email-suppression";
 import { appendLegalFooter } from "../../lib/outbound-footer";
 
 export const draftRouter = Router();
@@ -36,7 +36,8 @@ const EMAIL_DAILY_LIMITS: Record<string, number> = {
   ENTERPRISE: 5000,
 };
 
-async function claimEmailQuota(tenantId: string): Promise<{ ok: boolean; sent: number; limit: number }> {
+/** Shared with the sequence runner: one daily number for every mail to a contact. */
+export async function claimEmailQuota(tenantId: string): Promise<{ ok: boolean; sent: number; limit: number }> {
   const tenant = await prisma.tenant.findUnique({
     where: { id: tenantId },
     select: { plan: true },
@@ -105,21 +106,9 @@ async function isRecipientAllowed(actor: { tenantId: string; userId: string }, t
 
   // A recipient can have several Contact rows across this tenant's
   // companies. Any matching opt-out blocks delivery for the address.
-  const unsubscribed = await prisma.outreachEnrollment.findFirst({
-    where: {
-      status: "UNSUBSCRIBED",
-      contact: {
-        email: { equals: normalized, mode: "insensitive" },
-        company: { tenantId },
-      },
-    },
-    select: { id: true },
-  });
-  if (unsubscribed) return false;
-
-  // Suppression list (unsubscribe link, bounce, complaint, manual): blocks the
-  // address for the whole tenant regardless of any CRM row.
-  if (await isEmailSuppressed(tenantId, normalized)) return false;
+  // So does the suppression list (unsubscribe link, bounce, complaint, manual),
+  // for the whole tenant regardless of any CRM row.
+  if (await hasOptedOut(tenantId, normalized)) return false;
 
   return true;
 }
