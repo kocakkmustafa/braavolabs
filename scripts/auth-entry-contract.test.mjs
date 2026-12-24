@@ -782,10 +782,10 @@ function legalSectionsDigest(route) {
   return createHash("sha256").update(initializer).update("\0").update(JSON.stringify(resolved)).digest("hex");
 }
 for (const [route, digest] of Object.entries({
-  // BRV-21 (2026-10-24, founder decision): operator record + "identified below" copy.
-  gdpr: "74920ddde5f827cb67664803762c05ebe6b901beb3664ed62c95c207010d9354",
-  // BRA-122 (2026-12-15): deletion copy aligned with the actual deletion flow (reviewed).
-  "legal/account-deletion": "c31b4a6d8f945c492b90cf553305137dfd7901ffd57f7455db5792158930bf24",
+  // Text compared with the code; the open points are named at the top of the page.
+  gdpr: "87660a9ff93c3b750f793aa04dbb2ea7910cb58bf2cd5600b56eaff7d7b99cd4",
+  // Deletion copy names the way in the app first and what stays with other members.
+  "legal/account-deletion": "34fa049135eb9673d14f2d104e7ad06c540919c8b18cbfd7ad83b32076f93d88",
 })) test(`legal English sections remain byte-identical: ${route}`, () => {
   assert.equal(legalSectionsDigest(route), digest);
 });
@@ -933,9 +933,9 @@ for (const locale of LOCALES) {
       assert.equal(navText(date.props.children).trim(), route === "terms"
         ? messages.static.common.lastUpdated + " " + messages.static.legal.terms.date
         : messages.static.common.lastUpdated + " " + new Intl.DateTimeFormat(locale, {month: "long", year: "numeric", timeZone: "UTC"})
-          .format(new Date(route === "gdpr" ? "2026-10-20T00:00:00Z" : "2026-05-01T00:00:00Z")));
+          .format(new Date(route === "gdpr" ? "2026-12-24T00:00:00Z" : "2026-12-01T00:00:00Z")));
       if (route === "gdpr") {
-        // The localized GDPR preview shows its translated preview notice to every visitor.
+        // The page tells every visitor, in their language, what it does not state yet.
         const banners = navElements(header, (n) => navClass(n, "bv-panel"));
         assert.equal(banners.length, 1);
         {
@@ -1074,7 +1074,7 @@ for (const locale of LOCALES) {
           assert.equal(link.props.dir, locale === "ar" ? "rtl" : "ltr");
         }
         const time = navOne(navElements(header, (n) => n.type === "time"), "one fixed document month");
-        assert.equal(time.props.dateTime, route === "gdpr" ? "2026-10-20" : "2026-05");
+        assert.equal(time.props.dateTime, route === "gdpr" ? "2026-12-24" : "2026-12");
       }
       if (route === "legal/account-deletion") {
         // A localized notice must not claim to be available only in English.
