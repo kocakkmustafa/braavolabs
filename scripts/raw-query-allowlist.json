@@ -554,8 +554,8 @@
   {
     "file": "packages/api/src/modules/user/erasure-tombstones.ts",
     "kind": "queryRaw",
-    "count": 2,
-    "reason": "Due-count reads before the erasure deletes (same transaction as the deletes); bound parameters."
+    "count": 3,
+    "reason": "Reads of the due ids and counts before the erasure deletes (same transaction as the deletes); bound parameters."
   },
   {
     "file": "packages/api/src/modules/user/erasure-tombstones.ts",
