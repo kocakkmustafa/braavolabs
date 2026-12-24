@@ -764,6 +764,9 @@ export async function executeStep(
       };
     }
 
+    // KOD-02: a run started for one computer never does a step here, whatever its pipeline says by now.
+    if (run.targetComputerId) throw new Error("This run was started for a computer; the step was not run on the server.");
+
     // Inject shared memory context from previous steps
     const memoryContext: Record<string, unknown> = {};
     if (stepDef.readMemoryKeys && stepDef.readMemoryKeys.length > 0) {

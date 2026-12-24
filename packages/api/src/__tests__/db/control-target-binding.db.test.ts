@@ -194,12 +194,12 @@ d("AJS-12: workflow as a tool verifies its target and keeps no credential (real 
     const { prisma } = await import("../../lib/db");
     const delegate = prisma.externalConnection as unknown as { findFirst: (...a: unknown[]) => Promise<unknown> };
     const real = delegate.findFirst.bind(delegate);
-    // Reads of this connection during the decision: 1 before the claim, 2 after the claim, 3 after the spend (the one the call
-    // would use), 4 the last look inside beforeSend. The change lands after read 3, in the old window.
+    // Reads of this connection outside the spend: 1 before the claim, 2 after it (the one the call would use). The change lands
+    // after read 2; the last look is the read inside the spend itself.
     let reads = 0;
     delegate.findFirst = async (...a: unknown[]) => {
       const row = await real(...a);
-      if ((a[0] as { where?: { id?: string } })?.where?.id === connectionId && ++reads === 3) {
+      if ((a[0] as { where?: { id?: string } })?.where?.id === connectionId && ++reads === 2) {
         await db.externalConnection.update({ where: { id: connectionId }, data: { enabled: false } });
         await db.externalConnection.update({ where: { id: connectionId }, data: { enabled: true } });
       }
@@ -210,7 +210,7 @@ d("AJS-12: workflow as a tool verifies its target and keeps no credential (real 
     } finally {
       delegate.findFirst = real; // bound: the delegate is not a plain object
     }
-    expect(reads).toBeGreaterThanOrEqual(4);
+    expect(reads).toBe(2);
     expect(calls).toEqual([]);
     expect((await stored(runId)).steering.map(s => s.content)).toEqual([expect.stringMatching(/^External control TRIGGER was not run: control target changed/)]);
   });
