@@ -1919,7 +1919,7 @@
         "sections": [
           {
             "title": "Données que nous collectons",
-            "body": "Braavolabs ne s’adresse pas aux enfants de moins de 13 ans. Nous recueillons les données du compte (nom, email, organisation), le contenu de l'espace de travail lié au tenant (prompts, entrées et sorties d'agents et de pipelines, enregistrements d'exécution, messages de pilotage, signalements et activité d'usage) et les données d'appareil nécessaires aux notifications (push token, plateforme et version du système). Pour les abonnements Apple App Store ou Google Play, nous conservons le produit, le jeton de transaction ou d'achat, le reçu, le statut et les dates. Nous ne recevons pas les données brutes de carte ; la facturation en boutique est traitée par Apple ou Google."
+            "body": "Braavolabs est réservé aux personnes de 18 ans et plus. Nous recueillons les données du compte (nom, email, organisation), le contenu de l'espace de travail lié au tenant (prompts, entrées et sorties d'agents et de pipelines, enregistrements d'exécution, messages de pilotage, signalements et activité d'usage) et les données d'appareil nécessaires aux notifications (push token, plateforme et version du système). Pour les abonnements Apple App Store ou Google Play, nous conservons le produit, le jeton de transaction ou d'achat, le reçu, le statut et les dates. Nous ne recevons pas les données brutes de carte ; la facturation en boutique est traitée par Apple ou Google."
           },
           {
             "title": "Comment nous utilisons vos données",
@@ -1957,7 +1957,7 @@
         "sections": [
           {
             "title": "1. Acceptation",
-            "body": "En créant un compte ou en utilisant Braavolabs, vous acceptez ces Conditions d'Utilisation. Si vous utilisez la plateforme au nom d'une organisation, vous déclarez avoir l'autorité pour engager cette organisation par ces conditions."
+            "body": "En créant un compte ou en utilisant Braavolabs, vous acceptez ces Conditions d'Utilisation. Vous devez avoir au moins 18 ans pour créer un compte ou utiliser Braavolabs. Si vous utilisez la plateforme au nom d'une organisation, vous déclarez avoir l'autorité pour engager cette organisation par ces conditions."
           },
           {
             "title": "2. Description du Service",

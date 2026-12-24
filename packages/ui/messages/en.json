@@ -1919,7 +1919,7 @@
         "sections": [
           {
             "title": "Data We Collect",
-            "body": "Braavolabs is not intended for children under 13. We collect account details (name, email, organization name), tenant-bound workspace content (including prompts, agent and pipeline inputs, outputs, run records, steering messages, reports, and usage activity), and device details used for notifications (push token, platform, and OS version). For Apple App Store or Google Play subscriptions, we retain the product, transaction or purchase token, receipt, status, and subscription dates. We do not receive raw card details; store billing is handled by Apple or Google."
+            "body": "Braavolabs is only for people aged 18 and over. We collect account details (name, email, organization name), tenant-bound workspace content (including prompts, agent and pipeline inputs, outputs, run records, steering messages, reports, and usage activity), and device details used for notifications (push token, platform, and OS version). For Apple App Store or Google Play subscriptions, we retain the product, transaction or purchase token, receipt, status, and subscription dates. We do not receive raw card details; store billing is handled by Apple or Google."
           },
           {
             "title": "How We Use Your Data",
@@ -1957,7 +1957,7 @@
         "sections": [
           {
             "title": "1. Acceptance",
-            "body": "By creating an account or using Braavolabs, you agree to these Terms of Service. If you are using the platform on behalf of an organization, you represent that you have authority to bind that organization to these terms."
+            "body": "By creating an account or using Braavolabs, you agree to these Terms of Service. You must be at least 18 years old to create an account or use Braavolabs. If you are using the platform on behalf of an organization, you represent that you have authority to bind that organization to these terms."
           },
           {
             "title": "2. Service Description",

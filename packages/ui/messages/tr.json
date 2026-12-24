@@ -1919,7 +1919,7 @@
         "sections": [
           {
             "title": "Topladığımız Veriler",
-            "body": "Braavolabs, 13 yaşından küçük çocuklara yönelik değildir. Hesap bilgilerini (ad, e-posta, organizasyon adı), tenant'a bağlı çalışma alanı içeriğini (promptlar, ajan ve pipeline girdileri, çıktılar, çalıştırma kayıtları, yönlendirme mesajları, raporlar ve kullanım etkinliği) ve bildirimler için kullanılan cihaz bilgilerini (push token, platform ve işletim sistemi sürümü) topluyoruz. Apple App Store veya Google Play abonelikleri için ürün, işlem ya da satın alma tokenı, makbuz, durum ve abonelik tarihlerini saklarız. Ham kart bilgilerini almayız; mağaza faturalaması Apple veya Google tarafından işlenir."
+            "body": "Braavolabs yalnızca 18 yaş ve üzeri kişiler içindir. Hesap bilgilerini (ad, e-posta, organizasyon adı), tenant'a bağlı çalışma alanı içeriğini (promptlar, ajan ve pipeline girdileri, çıktılar, çalıştırma kayıtları, yönlendirme mesajları, raporlar ve kullanım etkinliği) ve bildirimler için kullanılan cihaz bilgilerini (push token, platform ve işletim sistemi sürümü) topluyoruz. Apple App Store veya Google Play abonelikleri için ürün, işlem ya da satın alma tokenı, makbuz, durum ve abonelik tarihlerini saklarız. Ham kart bilgilerini almayız; mağaza faturalaması Apple veya Google tarafından işlenir."
           },
           {
             "title": "Verini Nasıl Kullanıyoruz",
@@ -1957,7 +1957,7 @@
         "sections": [
           {
             "title": "1. Kabul",
-            "body": "Hesap oluşturarak veya Braavolabs'ı kullanarak bu Kullanım Şartları'nı kabul etmiş olursun. Platformu bir organizasyon adına kullanıyorsan, o organizasyonu bu şartlara bağlama yetkin olduğunu beyan edersin."
+            "body": "Hesap oluşturarak veya Braavolabs'ı kullanarak bu Kullanım Şartları'nı kabul etmiş olursun. Hesap oluşturmak veya Braavolabs'ı kullanmak için en az 18 yaşında olmalısın. Platformu bir organizasyon adına kullanıyorsan, o organizasyonu bu şartlara bağlama yetkin olduğunu beyan edersin."
           },
           {
             "title": "2. Hizmet Açıklaması",

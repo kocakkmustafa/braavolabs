@@ -1919,7 +1919,7 @@
         "sections": [
           {
             "title": "Zbierane dane",
-            "body": "Braavolabs nie jest przeznaczony dla dzieci poniżej 13. roku życia. Zbieramy dane konta (imię i nazwisko, e-mail, nazwę organizacji), treści obszaru roboczego powiązane z tenantem (w tym prompty, dane wejściowe agentów i pipeline’ów, wyniki, zapisy wykonań, wiadomości sterujące, raporty i aktywność użycia) oraz dane urządzeń używane do powiadomień (token push, platformę i wersję systemu). Dla subskrypcji Apple App Store lub Google Play przechowujemy produkt, transakcję lub token zakupu, potwierdzenie, status i daty subskrypcji. Nie otrzymujemy surowych danych kart; rozliczenia sklepowe obsługuje Apple lub Google."
+            "body": "Braavolabs jest tylko dla osób, które ukończyły 18 lat. Zbieramy dane konta (imię i nazwisko, e-mail, nazwę organizacji), treści obszaru roboczego powiązane z tenantem (w tym prompty, dane wejściowe agentów i pipeline’ów, wyniki, zapisy wykonań, wiadomości sterujące, raporty i aktywność użycia) oraz dane urządzeń używane do powiadomień (token push, platformę i wersję systemu). Dla subskrypcji Apple App Store lub Google Play przechowujemy produkt, transakcję lub token zakupu, potwierdzenie, status i daty subskrypcji. Nie otrzymujemy surowych danych kart; rozliczenia sklepowe obsługuje Apple lub Google."
           },
           {
             "title": "Sposób wykorzystania danych",
@@ -1957,7 +1957,7 @@
         "sections": [
           {
             "title": "1. Akceptacja",
-            "body": "Tworząc konto lub korzystając z Braavolabs, akceptujesz niniejsze Warunki świadczenia usług. Jeśli używasz platformy w imieniu organizacji, oświadczasz, że masz prawo związać ją tymi warunkami."
+            "body": "Tworząc konto lub korzystając z Braavolabs, akceptujesz niniejsze Warunki świadczenia usług. Aby utworzyć konto lub korzystać z Braavolabs, musisz mieć ukończone 18 lat. Jeśli używasz platformy w imieniu organizacji, oświadczasz, że masz prawo związać ją tymi warunkami."
           },
           {
             "title": "2. Opis usługi",
