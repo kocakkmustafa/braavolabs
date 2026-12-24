@@ -12,7 +12,6 @@ import { bindPairingRequest } from "../auth/pairing-sessions";
 import type { Scope } from "../device-pairing/contract";
 import { takePairingHandle } from "../device-pairing/handle";
 import { startJob } from "../jobs/router";
-import { readableReview } from "../run/effect-review";
 import { confirmTelegramJob, pendingTelegram } from "./confirm";
 import { choiceSchema, telegramGate } from "./gate";
 import { telegramGateStore } from "./gate-store";
@@ -137,7 +136,7 @@ export function telegramRouter(channel: TelegramChannel | null = telegramChannel
     const choice = choiceSchema.parse(rest);
     if (process.env.PAIRED_PHONE_DECISIONS !== "true") return null;
     const decided = await telegramGate(telegramGateStore({ botId, transaction: pairing }), updateId,
-      { actor, choice, shown: req.get(showsHeader) === readableReview });
+      { actor, choice, shows: req.get(showsHeader) });
     if (!decided) {
       // Null is a refusal, which closes the message, or a failure, which leaves it open: that one may be tried again.
       const { tenantId, userId } = actor;

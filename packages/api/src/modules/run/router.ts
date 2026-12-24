@@ -65,6 +65,8 @@ import { bucketWhere, isInboxBucket, jobStaleAfterMs } from "./job-bucket-query"
 import { loadRunActivity } from "./activity";
 import { afterCursorWhere, decodeCursor, encodeCursor, LIST_ORDER, parseLimit } from "./list-cursor";
 import { isEffect, publicStepInput, publicTranscript } from "./effect-input";
+import { isRemoteExec } from "./remote-input";
+import { executorContractEnabled } from "./executor-dispatch";
 import { deriveStepGraph } from "./step-graph";
 import { lockRunForSteering, refuseDuringSignedStep } from "./steering";
 import { editChat, loadChat, postChat, CHAT_RATE_LIMIT } from "./chat";
@@ -1436,8 +1438,8 @@ runRouter.post("/steps/:id/rerun", async (req, res, next) => {
     if (step.status !== "FAILED" && step.status !== "ROLLED_BACK") {
       throw new AppError(400, "Only FAILED or ROLLED_BACK steps can be rerun");
     }
-    // BIL-02: a rerun asks a model, and nobody approved that this text goes to one.
-    if (isEffect(step.input)) {
+    // BIL-02, EK2-04: a rerun asks a model, and nobody approved that this text or command goes to one.
+    if (isEffect(step.input) || (executorContractEnabled() && isRemoteExec(step.input))) {
       throw new AppError(409, "A step on a computer is not rerun by itself; start the run again (computer_step_rerun_refused)");
     }
     // EK1-08: only the runner checks a playbook's pins and its whole limit (steps, tokens, time), and a rerun passes it by.

@@ -399,7 +399,7 @@ jobs:
           pnpm --filter @ai-company-os/memory build
           pnpm --filter @ai-company-os/integrations build
           pnpm --filter @ai-company-os/connector-sdk build
-      # KOD-09, EK2-08, KOD-10, SOH-04, ONY-15: code-completion-cli, run-accounts-cli, session-holds-cli, relay-commands-cli and relay-sealed-cli (.db.test.ts) run the real CLI source against these routes and this database. The public
+      # KOD-09, EK2-08, EK2-04, KOD-10, SOH-04, ONY-15: code-completion-cli, run-accounts-cli, executor-cli, session-holds-cli, relay-commands-cli and relay-sealed-cli (.db.test.ts) run the real CLI source against these routes and this database. The public
       # CLI repository at one fixed commit, in a folder only those tests read (BRAAVO_CLI_DIR below). Both steps stay above
       # the steps that make the role passwords, and no package script runs, so the install sees no secret.
       - name: Check out the CLI (pinned)

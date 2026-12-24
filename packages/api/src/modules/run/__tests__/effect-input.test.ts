@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { canonicalAction, computeActionHash } from "../../approval/exact-action";
@@ -11,7 +12,8 @@ vi.mock("../execution-assignment", () => ({
 vi.mock("../../../lib/paired-outbox", () => ({ issuePairedGrant: vi.fn() }));
 const { computerAction } = await import("../../agent/computer-step");
 const { effectInputRefused, effectInputSchema, effectReviewed, effectReviewedIn, grantShows } = await import("../effect-input");
-const { inputReview, readableTextBytes } = await import("../effect-review");
+const { inputReview, needsReadableScreen, readableTextBytes, screenShows } = await import("../effect-review");
+const { commandReview, remoteStep } = await import("../remote-input");
 const { canonical, dispatchStatement, dispatchVersion, stepDigest, verifyStatement } = await import("../executor-contract");
 
 type Work = (typeof vectors)["accepted"][number]["work"];
@@ -170,6 +172,74 @@ describe("readable review in the grant", () => {
     expect(await reviewed(typed)).toBe(true);
     expect(asked).not.toHaveBeenCalled();
     expect(await reviewed({ ...typed, op: "drag" })).toBe(false);
+  });
+});
+
+// EK2-04: one ssh or docker command on the owner's computer.
+describe("remote command", () => {
+  const ssh = { kind: "computer.remote-exec", remote: "ssh", target: "deploy@build.example", operations: ["uptime -p"], command: "ssh deploy@build.example uptime -p" };
+  const docker = { kind: "computer.remote-exec", remote: "docker", target: "web", operations: ["docker exec web ls"], command: "docker exec web ls" };
+  const shown = { kind: "computer.command.v1", remote: "ssh", target: "deploy@build.example", command: "ssh deploy@build.example uptime -p" };
+  beforeEach(() => vi.stubEnv("EXECUTION_GRANTS", "true"));
+
+  it("takes the exact form only", () => {
+    for (const good of [ssh, docker, { ...docker, command: "docker run web ls", operations: ["docker run web ls"] },
+      { ...ssh, target: "-p 2222 deploy@build.example", command: "ssh  -p 2222 deploy@build.example uptime -p" }])
+      expect(effectInputRefused(good), JSON.stringify(good)).toBe(false);
+    for (const over of [{ remote: "podman" }, { target: "" }, { target: "root@build.example" }, { target: "a".repeat(301) }, { operations: [] }, { operations: "uptime" },
+      { operations: Array(21).fill("x") }, { command: "" }, { command: "uptime" }, { command: "ssh deploy@build.example" }, { command: "ssh deploy@build.example2 id" },
+      { command: "sudo ssh deploy@build.example id" }, { command: `ssh deploy@build.example ${"a".repeat(4_000)}` }, { extra: 1 },
+      // What a screen could draw as something else.
+      { command: "ssh deploy@build.example id\n" }, { command: "ssh deploy@build.example\tid" }, { command: "ssh deploy@build.example \u202edi" }, { command: "ssh deploy@build.example \u0456d" },
+      { target: "deploy@build.example\u200b" }, { operations: ["uptime\u0000"] }]) expect(effectInputRefused({ ...ssh, ...over }), JSON.stringify(over)).toBe(true);
+    expect(effectInputRefused({ ...docker, command: "docker rm web -f" })).toBe(true);
+    expect(effectInputRefused({ ...docker, remote: "ssh" })).toBe(true);
+  });
+
+  // The CLI's gate runs the same file: what one side refuses, the other never asks a person for.
+  it("takes and refuses the same commands as the computer's own check", () => {
+    const examples = JSON.parse(readFileSync(new URL("./fixtures/remote-command.v1.json", import.meta.url), "utf8")) as { accepted: object[]; refused: Record<string, object> };
+    expect(examples.accepted.length).toBeGreaterThan(5);
+    for (const good of examples.accepted) expect(effectInputRefused(good), JSON.stringify(good)).toBe(false);
+    for (const [name, bad] of Object.entries(examples.refused)) expect(effectInputRefused(bad), name).toBe(true);
+  });
+
+  it("refuses the text of a remote command, as a model's step hands it on, and leaves other texts alone", async () => {
+    expect(effectInputRefused(JSON.stringify(ssh))).toBe(true);
+    expect(grantShows(JSON.stringify(ssh), undefined)).toBe(false);
+    expect(await reviewed(JSON.stringify(ssh))).toBe(false);
+    for (const text of ["", "uptime", "{", "about computer.remote-exec", JSON.stringify({ note: "computer.remote-exec" })]) expect(effectInputRefused(text), text).toBe(false);
+  });
+
+  it("is refused while no grant can show it", async () => {
+    for (const flag of [undefined, "false", "1"]) {
+      vi.stubEnv("EXECUTION_GRANTS", flag);
+      expect(effectInputRefused(ssh)).toBe(true);
+      expect(grantShows(ssh, shown)).toBe(false);
+      expect(await reviewed(ssh)).toBe(false);
+    }
+  });
+
+  it("lets a grant serve only the command and the target it shows", async () => {
+    expect(commandReview(remoteStep(ssh)!)).toEqual(shown);
+    expect(grantShows(ssh, shown)).toBe(true);
+    for (const [name, other] of Object.entries({ missing: undefined, "null": null, "other command": { ...shown, command: shown.command + " -a" },
+      "other target": { ...shown, target: "root@build.example" }, "other program": { ...shown, remote: "docker" }, "a part too many": { ...shown, note: "x" },
+      "the form without review": ssh })) expect(grantShows(ssh, other), name).toBe(false);
+    expect(grantShows({ ...ssh, command: "ssh deploy@build.example reboot" }, shown)).toBe(false);
+    expect(grantShows({ path: "notes.md" }, shown)).toBe(false);
+    expect(grantShows(step(), shown)).toBe(false);
+    asked.mockClear();
+    expect(await reviewed(ssh)).toBe(true); // it needs no click approval
+    expect(asked).not.toHaveBeenCalled();
+  });
+
+  it("needs a client that names this review, also in a list", () => {
+    const action = { toolName: "run.executor.effect.v1", input: { op: "execute", review: shown } };
+    expect(needsReadableScreen(action)).toBe(true);
+    for (const header of [undefined, "", "computer.input.v1", "computer.command.v10", "computer.command"]) expect(screenShows(header, action), header).toBe(false);
+    for (const header of ["computer.command.v1", "computer.input.v1,computer.command.v1", "computer.input.v1, computer.command.v1"]) expect(screenShows(header, action), header).toBe(true);
+    expect(screenShows("computer.command.v1", { input: { review: { kind: "computer.input.v1" } } })).toBe(false);
   });
 });
 

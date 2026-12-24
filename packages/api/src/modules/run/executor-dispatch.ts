@@ -277,7 +277,9 @@ async function readIn(tx: Tx, actor: Actor, by: { id: string } | { assignmentId:
   const e = await tx.executionEffect.findFirst({ where: {
     ...by, tenantId: actor.tenantId, assignment: { tenantId: actor.tenantId, userId: actor.userId },
   }, include: { assignment: true } });
-  if (!e) return null;
+  return e && readbackOf(e);
+}
+function readbackOf(e: Prisma.ExecutionEffectGetPayload<{ include: { assignment: true } }>) {
   const a = e.assignment;
   const base = { effectId: e.id, effectHash: e.effectHash, assignmentId: a.id, computerId: a.computerId,
     runId: a.runId, stepId: a.stepId, attempt: a.attempt.toISOString(), sessionId: a.sessionId,
@@ -295,6 +297,15 @@ async function readIn(tx: Tx, actor: Actor, by: { id: string } | { assignmentId:
 export async function readSettlement(actor: Actor, effectId: string) {
   if (!executorContractEnabled() || !uuidSchema.safeParse(effectId).success) return null;
   return guarded(actor.tenantId, tx => readIn(tx, actor, { id: effectId }));
+}
+
+// EK2-04: the unsettled effects of one of the owner's runs, so that a computer that will not run its step
+// (or its owner) can name the effect it releases. One per step at most, so all of them are read.
+export async function readOpenEffects(actor: Actor, runId: string) {
+  if (!executorContractEnabled()) return [];
+  return guarded(actor.tenantId, async tx => (await tx.executionEffect.findMany({ where: { tenantId: actor.tenantId, settledAt: null,
+    assignment: { tenantId: actor.tenantId, userId: actor.userId, runId } }, include: { assignment: true }, orderBy: { dispatchedAt: "asc" } }))
+    .map(readbackOf));
 }
 
 // Recovery after a lost dispatch reply: the effect of one assignment, if any.
