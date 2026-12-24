@@ -1919,7 +1919,7 @@
         "sections": [
           {
             "title": "Dados que coletamos",
-            "body": "O Braavolabs não se destina a menores de 13 anos. Coletamos dados da conta (nome, e-mail, nome da organização), conteúdo do espaço de trabalho vinculado ao tenant (incluindo prompts, entradas e saídas de agentes e pipelines, registros de execuções, mensagens de orientação, relatórios e atividades de uso) e dados do dispositivo usados para notificações (token de push, plataforma e versão do sistema operacional). Para assinaturas da Apple App Store ou Google Play, mantemos produto, transação ou token de compra, recibo, status e datas da assinatura. Não recebemos dados brutos de cartão; a cobrança nas lojas é processada pela Apple ou pelo Google."
+            "body": "O Braavolabs é apenas para pessoas com 18 anos ou mais. Coletamos dados da conta (nome, e-mail, nome da organização), conteúdo do espaço de trabalho vinculado ao tenant (incluindo prompts, entradas e saídas de agentes e pipelines, registros de execuções, mensagens de orientação, relatórios e atividades de uso) e dados do dispositivo usados para notificações (token de push, plataforma e versão do sistema operacional). Para assinaturas da Apple App Store ou Google Play, mantemos produto, transação ou token de compra, recibo, status e datas da assinatura. Não recebemos dados brutos de cartão; a cobrança nas lojas é processada pela Apple ou pelo Google."
           },
           {
             "title": "Como usamos seus dados",
@@ -1957,7 +1957,7 @@
         "sections": [
           {
             "title": "1. Aceitação",
-            "body": "Ao criar uma conta ou usar o Braavolabs, você concorda com estes Termos de Serviço. Se usar a plataforma em nome de uma organização, declara ter autoridade para vinculá-la a estes termos."
+            "body": "Ao criar uma conta ou usar o Braavolabs, você concorda com estes Termos de Serviço. Você precisa ter pelo menos 18 anos para criar uma conta ou usar o Braavolabs. Se usar a plataforma em nome de uma organização, declara ter autoridade para vinculá-la a estes termos."
           },
           {
             "title": "2. Descrição do serviço",
