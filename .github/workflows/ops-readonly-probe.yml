@@ -1661,6 +1661,8 @@ jobs:
           names="$names WEBHOOK_CREDENTIAL_STORE WEBHOOK_SENDER_GRANTS EMAIL_TRIGGER"
           # Team seats.
           names="$names TEAM_SEATS"
+          # Proof of the calling app on model and run routes, and the mailed code for a new computer.
+          names="$names ENROLLMENT_CODE GENERATION_CALLER_IDENTITY"
           # Of these, 0 is not "off": the API refuses it at its start, or (SEPARATE_WORKER) the deploy script does.
           no_zero="PAIRING_PASSWORD_SESSIONS PAIRED_APPROVAL_OUTBOX RUN_BUDGET_SOURCE EGRESS_RULES_APPROVAL EGRESS_RULES_ENFORCE BUDGET_ALERT_DELIVERY CONNECTOR_SPEND_TABLE ACCOUNT_CLOSURE AGENT_MODEL_AUTHORITY COMPUTER_ACTIONS COMPUTER_TARGET RELAY_COMMAND_RECEIPTS TEAM_SEATS SEPARATE_WORKER"
           # all_off file|box COUNT NAMES: every line that mentions one of the COUNT names, wherever in the line, must be a plain

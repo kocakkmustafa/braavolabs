@@ -107,6 +107,29 @@ callerGrantsRouter.get("/", async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
+// What a grant can be given to: the person's own live installations.
+callerGrantsRouter.get("/installations", async (req, res, next) => {
+  try {
+    const { tenantId, userId } = req.auth!;
+    const mine = { tenantId, userId, revokedAt: null };
+    const [computers, phones] = await tenantTx(async tx => {
+      await manager(tx, { tenantId, userId });
+      return [
+        await tx.executorCredential.findMany({ where: mine, orderBy: { enrolledAt: "desc" }, take: 200,
+          select: { computerId: true, app: true, name: true, enrolledAt: true } }),
+        await tx.deviceCredential.findMany({ where: { ...mine, enrolledAt: { not: null } }, orderBy: { enrolledAt: "desc" }, take: 200,
+          select: { deviceId: true, enrolledAt: true } }),
+      ] as const;
+    });
+    res.set("Cache-Control", "private, no-store").json({ installations: [
+      ...computers.map(c => ({ applicationId: "executor:" + c.computerId, app: c.app, name: c.name, enrolledAt: c.enrolledAt })),
+      // Two live keys with one id can hold no grant (hasCallerGrant), so such an id is not offered.
+      ...phones.filter(p => phones.filter(q => q.deviceId === p.deviceId).length === 1)
+        .map(p => ({ applicationId: phone + p.deviceId, app: "phone", name: null, enrolledAt: p.enrolledAt })),
+    ] });
+  } catch (err) { next(err); }
+});
+
 // Only for an installation of one's own.
 callerGrantsRouter.post("/", async (req, res, next) => {
   try {

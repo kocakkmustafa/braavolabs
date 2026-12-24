@@ -43,6 +43,7 @@ const SENSITIVE_KEY_NAMES = new Set([
   "authorization",
   "cookie",
   "setcookie",
+  "xbraavocaller",
   "apikey",
   "xapikey",
   "xhealthprobekey",

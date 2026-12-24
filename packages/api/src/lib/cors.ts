@@ -1,5 +1,11 @@
 import type { CorsOptions } from "cors";
 
+/** The addresses our own web client may call from. */
+export function webOrigins(nodeEnv: string, appUrl: string, allowedOrigins?: string): string[] {
+  const extras = (allowedOrigins ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+  return nodeEnv === "production" ? [appUrl, ...extras] : [appUrl, "http://localhost:3000", "http://localhost:3001", ...extras];
+}
+
 // Keep the existing policy independent of boot-time services so the real
 // middleware contract can be tested without starting workers or a database.
 export function createCorsOptions(
@@ -7,14 +13,8 @@ export function createCorsOptions(
   appUrl: string,
   allowedOrigins?: string,
 ): CorsOptions {
-  const extras = (allowedOrigins ?? "")
-    .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean);
   return {
-    origin: nodeEnv === "production"
-      ? [appUrl, ...extras]
-      : [appUrl, "http://localhost:3000", "http://localhost:3001", ...extras],
+    origin: webOrigins(nodeEnv, appUrl, allowedOrigins),
     credentials: true,
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     // Cookie-mode requests retain the explicit CSRF custom-header preflight.
