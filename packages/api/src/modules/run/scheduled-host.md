@@ -77,4 +77,8 @@ of this very step.
   instructions by another member the schedule keeps its session. Risky actions are still read and signed by the owner.
 - A schedule whose session passes to somebody else between the first read of a tick and its locks can meet the closing of
   that person's account in the opposite lock order; Postgres then ends one of the two, and a tick lost so is not repeated.
+- With `COMPUTER_TARGET` on (KOD-02, `computer-target.md`), a schedule whose only step runs on a computer and stores its own
+  work (`config.input` with a `kind`) is skipped at every tick with the reason `computer_task`, also when it has a session: such
+  a task waits for a person to choose the computer. It fails closed. Before both are switched on, a schedule needs a named
+  computer of its owner, or this skip must let schedules with a session through.
 - No device, live or usability evidence.
