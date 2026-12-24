@@ -36,7 +36,7 @@ import { useTranslations } from "next-intl";
 import dynamic from "next/dynamic";
 import { ComputerScopeCard } from "../../../components/ComputerScopeCard";
 import { GatePill, StageGateFields } from "../../../components/pipelines/StageGates";
-import { draftFrom, hasGate, stageOf, stepsToSave, type StepDraft } from "../../../lib/stage-gates";
+import { draftFrom, hasGate, orderOf, spreadApproval, stageOf, stepsToSave, type StepDraft } from "../../../lib/stage-gates";
 
 // React Flow measures the DOM, so load the canvas client-only — never during
 // SSR/prerender. Light shimmer while the chunk loads.
@@ -234,9 +234,13 @@ export default function PipelineDetailPage() {
     }
   }
 
+  /** Changes which steps share a stage; an approval of a stage then holds for all of them. */
+  function restage(change: (d: StepDraft[]) => StepDraft[]) {
+    setStepDraft((d) => (pipeline?.stageGates ? spreadApproval(change(d)) : change(d)));
+  }
   async function startEditSteps() {
     if (!pipeline || !token) return;
-    setStepDraft(draftFrom(pipeline.steps ?? []));
+    restage(() => draftFrom(pipeline.steps ?? []));
     setStepsErr(null);
     setEditingSteps(true);
     const companyId = pipeline.company?.id;
@@ -251,15 +255,15 @@ export default function PipelineDetailPage() {
     setStepDraft((d) => [...d, { name: t("app.pipelineDetail.newStep"), agentRole: agents[0]?.role ?? "", parallel: false }]);
   }
   function removeStep(i: number) {
-    setStepDraft((d) => d.filter((_, idx) => idx !== i));
+    restage((d) => d.filter((_, idx) => idx !== i));
   }
   /** Toggle whether step i shares the previous step's stage (runs in parallel). */
   function toggleParallel(i: number) {
     if (i === 0) return;
-    setStepDraft((d) => d.map((s, idx) => (idx === i ? { ...s, parallel: !s.parallel } : s)));
+    restage((d) => d.map((s, idx) => (idx === i ? { ...s, parallel: !s.parallel } : s)));
   }
   function moveStep(i: number, dir: number) {
-    setStepDraft((d) => {
+    restage((d) => {
       const j = i + dir;
       if (j < 0 || j >= d.length) return d;
       const copy = [...d];
@@ -337,10 +341,11 @@ export default function PipelineDetailPage() {
   const stages = (() => {
     const steps = pipeline?.steps ?? [];
     const byOrder = new Map<number, PipelineStep[]>();
-    for (const s of steps) {
-      const g = byOrder.get(s.order) ?? [];
+    for (const [i, s] of steps.entries()) {
+      const order = orderOf(s, i);
+      const g = byOrder.get(order) ?? [];
       g.push(s);
-      byOrder.set(s.order, g);
+      byOrder.set(order, g);
     }
     return Array.from(byOrder.keys())
       .sort((a, b) => a - b)

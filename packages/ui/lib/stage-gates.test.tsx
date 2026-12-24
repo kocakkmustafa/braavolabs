@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { NextIntlClientProvider } from "next-intl";
 import { describe, expect, it } from "vitest";
 import { GatePill, StageGateFields, WaitingForLine } from "../components/pipelines/StageGates";
-import { draftFrom, hasGate, setMilestone, setStageApproval, stageHasApproval, stageOf, stepsToSave, type StepDraft } from "./stage-gates";
+import { draftFrom, hasGate, setMilestone, setStageApproval, stageHasApproval, spreadApproval, stageOf, stepsToSave, type StepDraft } from "./stage-gates";
 
 const MESSAGES = join(__dirname, "../messages");
 const read = (locale: string) => JSON.parse(readFileSync(join(MESSAGES, `${locale}.json`), "utf8"));
@@ -46,6 +46,19 @@ describe("AJS-09 the form", () => {
     expect(stageHasApproval(on.filter((_, i) => i !== 1), 0)).toBe(true);
     expect(save(on.filter((s) => s.name !== "docs"))[1].config).toEqual({ approveBefore: true });
     expect(save(setStageApproval(on, 2, false))).toEqual(save(draft));
+  });
+
+  it("an approval stored on one step holds for the rest of its stage when that step goes", () => {
+    const loaded = spreadApproval(draftFrom([step("plan", 0), step("build", 1, { approveBefore: "yes" }), step("docs", 1)]));
+    expect(save(loaded.filter((s) => s.name !== "build").map((s) => ({ ...s, parallel: false })))[1]).toEqual(step("docs", 1, { approveBefore: true }));
+    // Merged into an approved stage: also after the step that carried the approval is gone.
+    const merged = spreadApproval(setStageApproval(draftFrom([step("a", 0), step("b", 1), step("c", 2)]), 1, true).map((s, i) => (i === 2 ? { ...s, parallel: true } : s)));
+    expect(save(merged.filter((s) => s.name !== "b").map((s) => ({ ...s, parallel: false })))[1].config).toEqual({ approveBefore: true });
+  });
+
+  it("steps stored without an order keep their stages", () => {
+    const loose = [{ name: "a", agentRole: "dev" }, { name: "b", agentRole: "dev" }] as never;
+    expect(save(draftFrom(loose)).map((s) => s.order)).toEqual([0, 1]);
   });
 
   it("a milestone belongs to one step", () => {

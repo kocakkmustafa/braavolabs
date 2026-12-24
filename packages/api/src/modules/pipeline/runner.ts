@@ -714,6 +714,7 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
 
     // AJS-09 (MILESTONE_EVIDENCE_GATE, default OFF): a person approves this stage before any of its steps starts. The evidence of
     // the earlier stages comes first, so nobody is asked about a stage that cannot run. A stage that is already done asks nothing.
+    let stageApproved = false; // only a passed approval; the executor refuses a step of a gated stage without it
     const isOpen = stepsAtOrder.every((_s, idx) => priorByIndex.has(globalStepIndex + idx));
     if (!isOpen && stageNeedsApproval(run.pipeline.steps, globalStepIndex)) {
       const name = stepsAtOrder[0].name;
@@ -736,6 +737,7 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
         });
         return;
       }
+      stageApproved = true;
     }
 
     const isParallel = stepsAtOrder.length > 1;
@@ -755,7 +757,7 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
         // Resume: a step already COMPLETED before the pause is restored, not re-run.
         return prior
           ? Promise.resolve(restoredResult(stepDef, prior))
-          : executeStep(runId, stepDef, globalStepIndex + idx, previousOutput, memory, { ...stepDelivery, stageApproved: true, budget });
+          : executeStep(runId, stepDef, globalStepIndex + idx, previousOutput, memory, { ...stepDelivery, stageApproved, budget });
       };
       const parallelResults = isOrderedReviewGateEnabled() && stepsAtOrder.some(hasOrderedReview)
         ? await runReviewedGroup(stepsAtOrder, start, new Map(sharedMemory))
@@ -903,7 +905,7 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
       const result = priorSeq
         ? restoredResult(stepDef, priorSeq)
         : await executeStep(runId, stepDef, globalStepIndex, previousOutput, sharedMemory, {
-            ...stepDelivery, stageApproved: true, budget: { spentUsd: totalCost, counted: seedCounted, activeSteps: 1 },
+            ...stepDelivery, stageApproved, budget: { spentUsd: totalCost, counted: seedCounted, activeSteps: 1 },
           });
       globalStepIndex += 1;
 

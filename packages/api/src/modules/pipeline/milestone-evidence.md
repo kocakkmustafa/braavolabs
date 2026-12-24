@@ -45,10 +45,10 @@ step that needs approval. As for every approval, answering needs no Team seat; s
 |---|---|
 | Approved | the stage opens; a job that is delivered twice does not ask twice |
 | Refused | the run ends `CANCELLED` |
-| Expired | it cannot be approved; stop the run or try it again |
+| Expired | it cannot be approved; stop the run, or the hourly sweep cancels it. Start a new run |
 | The plan changed since the run started | the run ends `FAILED`, also when the approval was already given |
-| An earlier result, the input or an agent of this or a later stage changed | the approval is worth nothing, the run asks again |
-| `/retry` | another attempt: asks again |
+| An earlier result, the input or an agent of this or a later stage changed before the stage opened | the approval is worth nothing, the run asks again |
+| `/retry` (needs JOB_STATE_DUAL_WRITE) | another attempt: asks again; a recovery after a crash does not |
 | Earlier milestone without its record | the run waits for the record first, then a person is asked |
 | Rerun of one step of such a stage | 409 `stage_approval_requires_retry` |
 | Manager run | refused (`FAILED`), as for milestones |
@@ -63,7 +63,8 @@ A failed check starts no repair by itself: the stage stays closed and says why.
 
 The step editor of the workflow page. `GET /pipelines/:id` carries `stageGates: true` only while the switch is on; without
 it the form is not shown. A save then takes `true` or `false` (422 `stage_gate_invalid`), and only in a pipeline that runs
-its steps in order (422 `stage_gate_needs_order`). A step keeps its other settings when it is edited, moved or renamed.
+its steps in order (422 `stage_gate_needs_order`). A step keeps its other
+settings when it is edited, moved or renamed. Restoring an old version takes the steps as they were.
 
 ## Manager (hierarchical) runs
 

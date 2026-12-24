@@ -1005,7 +1005,6 @@ pipelineRouter.post("/:id/revisions/restore", async (req, res, next) => {
     if (!snapshot) throw new AppError(422, "This revision has no step snapshot to restore");
     // BRA-111b: an older snapshot may predate the reserved-name rule; restoring must not bring such a name back.
     assertNoReservedStepNames(snapshot);
-    assertGatesCanBeKept(snapshot as Parameters<typeof assertGatesCanBeKept>[0], pipeline.pipelineType); // AJS-09
 
     // Snapshot the CURRENT steps as a new revision so the restore is reversible,
     // then apply the chosen snapshot — both in one transaction.

@@ -9,7 +9,7 @@
  * the same inbox through POST /approvals/:id/decide (who may decide, seat, membership, expiry, Stop, two decisions at
  * once), spent by `consumeGrant`. A refusal ends the run, as for every other approval.
  *
- * The approval is bound to the whole stored plan, the run and its input, the attempt (run.retryCount), every result of
+ * The approval is bound to the whole stored plan, the run and its input, the attempt (each /retry), every result of
  * the earlier stages and the agents of this stage and the later ones. A change of one of them makes it worthless: a
  * changed plan ends the run (the pin of milestone-evidence.ts), anything else asks again.
  *
@@ -38,7 +38,7 @@ import { stepAgent } from "./step-agent";
 type Agent = ReviewedAgent & { role: string; name: string };
 type Stored = ReturnType<typeof inRunnerOrder>;
 
-export const STAGE_NOT_APPROVED = "A person approves this stage before it starts, and only its run can ask for that; retry the run or start a new one.";
+export const STAGE_NOT_APPROVED = "A person approves this stage before it starts, and only its run can ask for that; start a new run.";
 
 /** Is the step at this position in a stage that a person approves first? Switch OFF: never. A plan that cannot be read: yes. */
 export function stageNeedsApproval(steps: unknown, stepIndex: number): boolean {
@@ -121,7 +121,7 @@ export async function passStageApproval(i: {
       await lockRun(tx, runId, tenantId);
       const run = await tx.run.findFirst({
         where: { id: runId, pipeline: { company: { tenantId } } },
-        select: { status: true, input: true, retryCount: true, planVersion: true,
+        select: { status: true, input: true, planVersion: true,
           pipeline: { select: { steps: true, company: { select: { agents: { orderBy: { id: "asc" } } } } } } },
       });
       if (run?.status !== "RUNNING") return { kind: "stopped" };
@@ -134,7 +134,9 @@ export async function passStageApproval(i: {
         orderBy: [{ stepIndex: "asc" }, { createdAt: "asc" }, { id: "asc" }],
         select: { stepIndex: true, output: true },
       });
-      const action = buildStageAction({ tenantId, runId, attempt: run.retryCount ?? 0, planVersion: run.planVersion, runInput: run.input,
+      // Not run.retryCount: a recovery after a crash counts there too, and nobody is asked twice for that.
+      const attempt = await tx.activityLog.count({ where: { tenantId, resource: "run", resourceId: runId, action: "run.retry" } });
+      const action = buildStageAction({ tenantId, runId, attempt, planVersion: run.planVersion, runInput: run.input,
         stored, firstIndex, earlier, agents: run.pipeline.company.agents as unknown as Agent[] });
       return openOrAsk(tx, action, stored, firstIndex, (card) => { asked = card; });
     }, { isolationLevel: "ReadCommitted" }));

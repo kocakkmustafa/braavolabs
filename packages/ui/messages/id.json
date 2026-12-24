@@ -938,8 +938,8 @@
         "approveDelivery": "Seseorang menyetujui penyerahan hasil sebelum tahap terakhir ini dimulai",
         "pillMilestone": "Tonggak",
         "pillApproval": "Persetujuan dulu",
-        "waiting": "Dijeda: menunggu pemeriksaan independen atas “{name}”. Lanjutkan proses setelah pemeriksaan selesai.",
-        "waitingUnnamed": "Dijeda: menunggu pemeriksaan independen. Lanjutkan proses setelah pemeriksaan selesai."
+        "waiting": "Dijeda: menunggu pemeriksaan independen atas “{name}”. Lanjutkan eksekusi setelah pemeriksaan selesai.",
+        "waitingUnnamed": "Dijeda: menunggu pemeriksaan independen. Lanjutkan eksekusi setelah pemeriksaan selesai."
       }
     },
     "connections": {

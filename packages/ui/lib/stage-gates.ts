@@ -17,8 +17,11 @@ export function hasGate(config: unknown, gate: Gate): boolean {
   return v !== undefined && v !== null && v !== false && v !== 0;
 }
 
+/** As the runner: a step without a number stands where it is stored. */
+export const orderOf = (step: { order?: unknown }, index: number): number => (typeof step.order === "number" ? step.order : index);
+
 export function draftFrom(steps: readonly StoredStep[]): StepDraft[] {
-  const sorted = [...steps].sort((a, b) => a.order - b.order);
+  const sorted = steps.map((s, i) => ({ ...s, order: orderOf(s, i) })).sort((a, b) => a.order - b.order);
   return sorted.map((s, i) => ({ name: s.name, agentRole: s.agentRole, parallel: i > 0 && s.order === sorted[i - 1].order,
     ...(asObject(s.config) ? { config: asObject(s.config) } : {}) }));
 }
@@ -43,6 +46,10 @@ export const setMilestone = (draft: StepDraft[], i: number, on: boolean): StepDr
 /** One approval opens a whole stage, so it belongs to all of its steps: taking one of them away does not take it away. */
 export const setStageApproval = (draft: StepDraft[], i: number, on: boolean): StepDraft[] =>
   draft.map((s, k) => (stageOf(draft, k) === stageOf(draft, i) ? withGate(s, "approveBefore", on) : s));
+
+/** After a load, a move or a change of stages: what the box shows for a stage is written on each of its steps. */
+export const spreadApproval = (draft: StepDraft[]): StepDraft[] =>
+  draft.map((s, i) => (stageHasApproval(draft, i) ? withGate(s, "approveBefore", true) : s));
 
 export const stageHasApproval = (draft: readonly StepDraft[], i: number): boolean =>
   draft.some((s, k) => stageOf(draft, k) === stageOf(draft, i) && hasGate(s.config, "approveBefore"));

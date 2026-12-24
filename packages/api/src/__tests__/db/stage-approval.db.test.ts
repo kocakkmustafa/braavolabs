@@ -148,6 +148,7 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("AJS-09 a person approves before 
   }, LONG);
 
   it("S1 the plan, then the delivery: nothing runs before each approval, and one approval opens one stage once", async () => {
+    const draft = await db.draft.create({ data: { companyId: seed.companyId, type: "EMAIL", title: "Unrelated draft", content: "of another run" } });
     await plan([first, deliver, { name: "notify", agentRole: "writer", order: 1 }]);
     const id = await start();
     const one = await asked(id);
@@ -156,7 +157,9 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("AJS-09 a person approves before 
       metadata: { gate: "step", stage: { number: 1, of: 2, steps: ["design"] } }, actionHash: expect.any(String), expiresAt: expect.any(Date) });
     expect((await run(id)).steps).toEqual([]);
     expect(wire.calls).toBe(0);
-    expect(JSON.stringify((await call("GET", "/approvals")).body)).toContain(one[0]!.id);
+    const inbox = JSON.stringify((await call("GET", "/approvals")).body);
+    expect(inbox).toContain(one[0]!.id);
+    expect(inbox).not.toContain(draft.title);
 
     expect((await decide(one[0]!.id)).status).toBe(200);
     const two = await asked(id, 2);
@@ -295,7 +298,10 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("AJS-09 a person approves before 
     expect(await db.activityLog.count({ where: { tenantId: seed.tenantId, resourceId: asks[0]!.id, action: "approval.consumed" } })).toBe(1);
     // Another tenant's call does not see the run.
     expect(await passStageApproval({ tenantId: other.tenantId, runId: id, firstIndex: 0, steps })).toEqual({ kind: "stopped" });
+    // A recovery after a crash is the same attempt; a retry by a person is another one.
     await db.run.update({ where: { id }, data: { retryCount: 1 } });
+    expect((await pass()).kind).toBe("open");
+    await db.activityLog.create({ data: { tenantId: seed.tenantId, actor: admin.userId, action: "run.retry", resource: "run", resourceId: id } });
     expect((await pass()).kind).toBe("waiting");
     expect(await cards(id)).toHaveLength(2);
   }, LONG);

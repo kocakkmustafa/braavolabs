@@ -938,8 +938,8 @@
         "approveDelivery": "Człowiek zatwierdza przekazanie wyników, zanim zacznie się ten ostatni etap",
         "pillMilestone": "Kamień milowy",
         "pillApproval": "Najpierw zgoda",
-        "waiting": "Wstrzymano: trwa oczekiwanie na niezależną kontrolę „{name}”. Wznów uruchomienie po jej zakończeniu.",
-        "waitingUnnamed": "Wstrzymano: trwa oczekiwanie na niezależną kontrolę. Wznów uruchomienie po jej zakończeniu."
+        "waiting": "Wstrzymano: trwa oczekiwanie na niezależną kontrolę „{name}”. Wznów wykonanie po jej zakończeniu.",
+        "waitingUnnamed": "Wstrzymano: trwa oczekiwanie na niezależną kontrolę. Wznów wykonanie po jej zakończeniu."
       }
     },
     "connections": {
