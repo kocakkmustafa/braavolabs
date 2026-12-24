@@ -4,10 +4,12 @@ Switch `MODEL_TEXT_MASKING`, OFF, only the literal `true` is ON; the same value 
 byte for byte what it was.
 
 ## What happens
-Before a request leaves for a language model, values found by their shape are replaced by marks: `[EMAIL_1]`, `[PHONE_1]`,
-`[IBAN_1]`, `[CARD_1]`, `[ID_1]`. The same value gets the same mark within one request. In the answer, and in the arguments of the
-tool calls the model asks for, marks become values again, so the person and the tools see the real ones. One line in the system
-prompt tells the model to use the marks as they stand. If the text already holds such marks, others are used (`[EMAIL_3f9a01bc_1]`).
+Before a request leaves for a language model, values found by their shape are replaced by marks: `[EMAIL_3f9a01bc_1]`, and the
+same with `PHONE`, `IBAN`, `CARD` and `ID`. The part in the middle is chance, one for the whole process and never made from the
+text; if it already stands in a text, a new one is taken. So text or code that looks like a mark (`rows[email_1]`) is none, and
+nobody can find a value by trying which one gives the tag. The same value gets the same mark within one request. In the answer, and in the arguments of the
+tool calls the model asks for, marks become values again (in a web address, `%5BEMAIL_3f9a01bc_1%5D`, in its own coding), so the person and the tools see the real ones. One line in the system
+prompt tells the model to use the marks as they stand, in quotes in a shell command. A tool result that is JSON stays JSON.
 
 It covers the system prompt, all messages, tool results and earlier tool calls, for every provider, also a local one (its address
 may be on another machine), and the local Claude program (agents and the company builder). The table of marks exists only in memory
@@ -17,6 +19,11 @@ it refused before (a voice cannot speak a mark). Code: `lib/personal-data.ts` (t
 
 A mark always stands for a whole value, because a model that writes to a cut address writes to somebody else. Where the begin or
 the end of a value is not certain, the value is left as it is and goes to the model.
+
+A mark hides a value from the model provider. It is no protection against instructions in a text that somebody else wrote: an
+address in such a text becomes a mark like any other, and a model that follows the text can write to it. Approvals are for that.
+
+The command line and the desktop have their own copy of the detector. A change here has to be made there too.
 
 ## What is found
 - e-mail addresses made of letters, digits and `. _ + -`, with a domain that ends in letters;
@@ -33,7 +40,12 @@ the end of a value is not certain, the value is left as it is and goes to the mo
 Nobody may promise more than the list above.
 - names, user names, postal addresses, birth dates, health or other free descriptions of a person;
 - identity, passport, tax and customer numbers of other countries; bank account numbers that are no IBAN; IP addresses;
-- e-mail addresses with other characters in the name (`o'brien@`, `a&b@`), in quotes, on a bare IP, or glued to more text;
+- e-mail addresses with other characters in the name (`o'brien@`, `a&b@`, `a!b@`, `a#b@`), in quotes, on a bare IP, or glued to more
+  text; with a letter written as a code (`ay\u015fe@`, `m&uuml;ller@`) or a hidden character inside; with the full-width `＠`; right
+  before a word with a capital and only a point between (`ada@example.com.Please`). The signs `|`, `=` and `/` count as the end of
+  what stands before: of `ops/eu@x.com` only `eu@x.com` becomes a mark;
+- service numbers abroad (`+90 444 …`, `+31 800 …`, `+61 13…`); IBANs with dashes or hard spaces, cards with points; numbers with
+  narrow hard spaces (U+202F) or right behind a letter or `_` (`tel_0532…`);
 - numbers in another shape: ten Turkish digits without the 0 and without spaces, German and other national numbers in groups, foreign
   numbers in more groups than above, a national number right behind its country code without `+`, digits written as words or in
   non-Latin digits, or split by a line break;
@@ -51,4 +63,5 @@ Nobody may promise more than the list above.
 - A value that stood as a bare number in JSON comes back as text when the model repeats it; a tool that insists on a number refuses it.
 - In plain text a backslash and n, r or t right before an address reads as a line end: `CORP\nancy@…` would give `ancy@…`. JSON text,
   where this is right, is far more common.
-- A mark that the model changes or invents stays visible as a mark.
+- A decimal behind a comma or a part of a list in one piece can look like a number of ten, eleven or 13 to 19 digits.
+- A mark that the model changes or invents stays visible as a mark, also in the arguments of a tool: a mail to it fails.

@@ -35,6 +35,17 @@ describe("what is found", () => {
     ["IBAN TR33 0006 1005 1978 6457 8413 26 AND DE89370400440532013000.", ["TR33 0006 1005 1978 6457 8413 26", "DE89370400440532013000"]],
     ["card 4111 1111 1111 1111 123 12/27, 5500005555555559, 3782-822463-10005, 3056 930902 5904", ["4111 1111 1111 1111", "5500005555555559", "3782-822463-10005", "3056 930902 5904"]],
     ["TC 10000000146.", ["10000000146"]],
+    // In brackets, also when the number has its own.
+    ["(0532 123 45 67) (4111 1111 1111 1111) (10000000146) (905321234567) (+90 532 123 45 67)", ["0532 123 45 67", "4111 1111 1111 1111", "10000000146", "905321234567", "+90 532 123 45 67"]],
+    ["f(05321234567), ((532) 123 45 67)", ["05321234567", "(532) 123 45 67"]],
+    // Lists: CSV, JSON, paths.
+    ["1,05321234567,3 [1,10000000146,4111111111111111] 7/10000000146", ["05321234567", "10000000146", "4111111111111111", "10000000146"]],
+    // A changed line of a diff; an unclear foreign number ends where the next one begins.
+    ["+05321234567\n+0532 123 45 67", ["05321234567", "0532 123 45 67"]],
+    ["+49 30 1234 5678 +90 532 123 45 67", ["+90 532 123 45 67"]],
+    ["__ada@x.com__ wait...bob@x.com &lt;c@x.com&gt; &nbsp;d@x.com&amp;e=1 x|f@x.com|", ["ada@x.com", "bob@x.com", "c@x.com", "d@x.com", "f@x.com"]],
+    ["\u200bada@x.com **bob@x.com**", ["ada@x.com", "bob@x.com"]],
+    ["+905321234567@x.com, 905321234567@x.com", ["+905321234567@x.com", "905321234567@x.com"]],
   ])("%s", (text, values) => {
     expect(valuesOf(text)).toEqual(values);
     expect(hasPersonalData(text)).toBe(true);
@@ -54,6 +65,10 @@ describe("what is found", () => {
   it.each([
     "o'brien@x.com", "ada&amp;bob@x.com", "ada&bob@x.com", "%20ada@x.com", "a".repeat(70) + "@x.com", "ada@x.com1", "ada@x.com-1",
     "+49 30 1234 5678", "+49 30 123456 10", "+49 532 123 45 67", "49 532 123 45 67", "+90 532 123",
+    String.raw`ay\u015fe@x.com`, String.raw`o\u0027brien@x.com`, String.raw`ada@x.co\u015f`, String.raw`ada@x.co\u00adm`, "ay&#351;e@x.com", "ay&#x15F;e@x.com",
+    "m&uuml;ller@x.com", "m&uuml;l@x.com", "ada@x.co&ouml;m", "ay\u200be@x.com", "ay\u00ade@x.com", "ada\u2011bob@x.com", "ada@x.co\u00adm",
+    "a!b@x.com", "a#b@x.com", "a$b@x.com", "a*b@x.com", "a~b@x.com", "a^b@x.com", "a{b@x.com", "a}b@x.com", "ada@example.com.Please", "ada..b@x.com",
+    "49 (532) 123 45 67", "1(532 123 45 67)", "90/532 123 45 67", "+90 444 0 332 12 34", "+31 800 123 4567", "+61 1300 123 456",
   ])("no mark for a value whose begin or end is unclear: %s", (text) => expect(one(text)).toBe(text));
 
   it("in JSON text, also in JSON inside JSON, an escape is never part of the value", () => {
@@ -64,6 +79,25 @@ describe("what is found", () => {
       text = JSON.stringify({ text });
     }
     expect(valuesOf(String.raw`CORP\ada@x.com CORP\bob@x.com`)).toEqual(["ada@x.com", "bob@x.com"]);
+  });
+
+  it("a sum, a date and a decimal stay", () => {
+    for (const text of ["1,234,567.89", "3,14159265358979", "12/05/2024 24/12/2026", "1/2, 3/4", "f(x) = (1) + (2)", "(2024)"]) expect(one(text)).toBe(text);
+  });
+
+  it("the tag of the marks is one for the process, no function of the text, and a new one when it stands in it", () => {
+    const tagOf = (masked: string) => /_([0-9a-f]{8})_/.exec(masked)![1]!;
+    const tag = tagOf(one("ada@x.com"));
+    expect(tagOf(one("another text, b@x.com"))).toBe(tag);
+    const next = tagOf(one(`ada@x.com ${tag.toUpperCase()}`));
+    expect(next).not.toBe(tag);
+  });
+
+  it("only a whole mark comes back, also inside a web address", () => {
+    const mask = personalDataMask([]);
+    const mark = mask.mask("a+b@x.com");
+    expect(mask.restore(`https://x.io/?to=${encodeURIComponent(mark)}&n=%5BEMAIL_1%5D`)).toBe("https://x.io/?to=a%2Bb%40x.com&n=%5BEMAIL_1%5D");
+    for (const text of ["rows[email_1]", "[EMAIL_1]", mark.slice(0, -1), mark.replace("_1]", "_2]")]) expect(mask.restore(text)).toBe(text);
   });
 
   it("a mark that already stands in the text keeps its own meaning, and an unknown one stays", () => {
@@ -83,7 +117,7 @@ describe("what is found", () => {
       expect(one(text).length).toBeLessThan(size * 5);
       return performance.now() - start;
     };
-    for (const part of ["a", "a@", "1", "1 ", "+(1", "+1 ", "a.", "TR33 ", "\\", "a@a.", "a@a.co ", "0532 ", "_", "'", "[EMAIL_1]"]) {
+    for (const part of ["a", "a@", "1", "1 ", "+(1", "+1 ", "a.", "TR33 ", "\\", "a@a.", "a@a.co ", "0532 ", "_", "'", "[EMAIL_1]", "(1", "((", "\\u200b", "\u200b", "&#8203;", "a@a.co\u00ad", "1,", "1/", "_@", "...a@a.co "]) {
       run(part, 100_000);
       expect(run(part, 800_000), part).toBeLessThan(200 + 16 * run(part, 200_000));
       expect(run(part, 800_000), part).toBeLessThan(5_000);
@@ -97,6 +131,10 @@ describe("a model request", () => {
     { role: "assistant", content: "", toolCalls: [{ id: "c", name: "send", argumentsJson: JSON.stringify({ to: ["ada@x.com"], "b@x.com": 1, phone: 905321234567, tel: "0532 123 45 67" }) }] },
     { role: "tool", toolCallId: "c", content: "{\"ok\":\"ada@x.com\"}" },
   ];
+
+  /** The marks of these texts without their tag, which is another one in every process. */
+  const short = (text: string) => text.replace(/_[0-9a-f]{8}_/g, "_");
+  const tagged = (text: string, sent: string) => text.replace(/_(?=\d)/g, /_[0-9a-f]{8}_/.exec(sent)![0]);
 
   it("OFF: the very same objects, also for any other value of the switch", () => {
     for (const value of ["", "false", "TRUE", "1"]) {
@@ -117,8 +155,8 @@ describe("a model request", () => {
     for (const value of ["ada@x.com", "b@x.com", "0532 123 45 67"]) expect(sent).not.toContain(value);
     expect(messages).toEqual(before);
     expect(text.messages[1]!.toolCalls![0]).toMatchObject({ id: "c", name: "send" });
-    expect(JSON.parse(text.messages[1]!.toolCalls![0]!.argumentsJson)).toEqual({ to: ["[EMAIL_2]"], "[EMAIL_1]": 1, phone: "[PHONE_1]", tel: "[PHONE_2]" });
-    const back = text.restore(answer("Sent to [EMAIL_2]", "{\"to\":\"[EMAIL_1]\",\"tel\":\"[PHONE_2]\"}"));
+    expect(JSON.parse(short(text.messages[1]!.toolCalls![0]!.argumentsJson))).toEqual({ to: ["[EMAIL_2]"], "[EMAIL_1]": 1, phone: "[PHONE_1]", tel: "[PHONE_2]" });
+    const back = text.restore(answer(tagged("Sent to [EMAIL_2]", sent), tagged("{\"to\":\"[EMAIL_1]\",\"tel\":\"[PHONE_2]\"}", sent)));
     expect(back.content).toBe("Sent to ada@x.com");
     expect(JSON.parse(back.toolCalls![0]!.argumentsJson)).toEqual({ to: "b@x.com", tel: "0532 123 45 67" });
   });
@@ -127,9 +165,19 @@ describe("a model request", () => {
     vi.stubEnv("MODEL_TEXT_MASKING", "true");
     const args = '{ "id":12345678901234567890, "n": 1.50,"to":"\\nada@x.com","q":"\\"" }';
     const sent = modelText("s", [{ role: "assistant", content: "", toolCalls: [{ id: "c", name: "t", argumentsJson: args }] }]);
-    expect(sent.messages[0]!.toolCalls![0]!.argumentsJson).toBe('{ "id":12345678901234567890, "n": 1.50,"to":"\\n[EMAIL_1]","q":"\\"" }');
-    expect(sent.system).toContain("such as [EMAIL_1]");
+    expect(short(sent.messages[0]!.toolCalls![0]!.argumentsJson)).toBe('{ "id":12345678901234567890, "n": 1.50,"to":"\\n[EMAIL_1]","q":"\\"" }');
+    expect(short(sent.system)).toContain("such as [EMAIL_1]");
   });
+
+  it("ON: a tool result that is JSON stays JSON, also with a bare number and with a text too long for the pattern", () => {
+    vi.stubEnv("MODEL_TEXT_MASKING", "true");
+    const sent = (content: string) => modelText("s", [{ role: "tool", toolCallId: "c", content }]).messages[0]!.content;
+    expect(short(sent('{"tc":10000000146,"n":[1,2.50]}'))).toBe('{"tc":"[ID_1]","n":[1,2.50]}');
+    expect(short(sent("ada@x.com, 10000000146"))).toBe("[EMAIL_1], [ID_1]");
+    const long = sent(JSON.stringify({ to: "ada@x.com", text: "x ".repeat(12_000_000) }));
+    expect(long).not.toContain("ada@x.com");
+    expect(() => JSON.parse(long)).not.toThrow();
+  }, 60_000);
 
   it("ON without personal data: unchanged, no extra line for the model", () => {
     vi.stubEnv("MODEL_TEXT_MASKING", "true");

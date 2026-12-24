@@ -151,9 +151,10 @@ describe("ONY-09 d: the local program under EGRESS_RULES_ENFORCE", () => {
 it("EK1-06: with the switch the local program reads marks, and the tool gets the value", async () => {
   vi.stubEnv("MODEL_TEXT_MASKING", "true");
   try {
-    m.reply = block({ to: "[EMAIL_1]" });
+    const mark = (await import("../../../lib/personal-data")).personalDataMask([]).mask("ada@example.com");
+    m.reply = block({ to: mark });
     await runLocalAgentLoop({ systemPrompt: "s", userMessage: "Write to ada@example.com", toolNames: ["synthetic_tool"], maxTurns: 1 });
-    expect(m.sent.join("")).toContain("Write to [EMAIL_1]");
+    expect(m.sent.join("")).toContain(`Write to ${mark}`);
     expect(m.sent.join("")).not.toContain("ada@example.com");
     expect(m.handler).toHaveBeenCalledWith({ to: "ada@example.com" });
   } finally { vi.unstubAllEnvs(); }

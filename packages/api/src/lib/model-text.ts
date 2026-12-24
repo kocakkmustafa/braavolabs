@@ -7,16 +7,18 @@
 import type { ChatCompletionResult, ChatMessage } from "../services/ai-client";
 import { modelTextMaskingEnabled, personalDataMask, type PersonalDataMask } from "./personal-data";
 
-const note = (mark: string) => `\n\nSome personal data in this conversation is replaced by marks such as ${mark}. Where you mean such a value, in an answer or in a tool call, write its mark exactly as it stands. Never guess the value behind a mark.`;
+const note = (mark: string) => `\n\nSome personal data in this conversation is replaced by marks such as ${mark}. Where you mean such a value, in an answer or in a tool call, write its mark exactly as it stands. Never guess the value behind a mark. A value may hold spaces, brackets or a plus sign: put its mark in quotes in a shell command.`;
 
-/** Arguments are JSON: every text and number in them is masked on its own; all else stays character for character. */
-function maskArguments(json: string, mask: PersonalDataMask["mask"]): string {
-  try { JSON.parse(json); } catch { return mask(json); }
-  return json.replace(/"[^"\\]*(?:\\.[^"\\]*)*"|-?\d[\d.eE+-]*/g, (token) => {
-    const value = token.startsWith("\"") ? JSON.parse(token) as string : token;
-    const next = mask(value);
-    return next === value ? token : JSON.stringify(next);
-  });
+/** Arguments are JSON, and so are most tool results: every text and number in them is masked on its own; all else stays character for character. */
+function maskJson(json: string, mask: PersonalDataMask["mask"]): string {
+  try {
+    JSON.parse(json);
+    return json.replace(/"[^"\\]*(?:\\.[^"\\]*)*"|-?\d[\d.eE+-]*/g, (token) => {
+      const value = token.startsWith("\"") ? JSON.parse(token) as string : token;
+      const next = mask(value);
+      return next === value ? token : JSON.stringify(next);
+    });
+  } catch { return mask(json); } // no JSON, or a text too long for this pattern
 }
 
 export interface ModelText {
@@ -35,8 +37,8 @@ export function modelText(system: string, messages: ChatMessage[]): ModelText {
   const maskedSystem = data.mask(system);
   const masked = messages.map((m) => ({
     ...m,
-    content: data.mask(m.content),
-    ...(m.toolCalls ? { toolCalls: m.toolCalls.map((call) => ({ ...call, argumentsJson: maskArguments(call.argumentsJson, data.mask) })) } : {}),
+    content: m.role === "tool" ? maskJson(m.content, data.mask) : data.mask(m.content),
+    ...(m.toolCalls ? { toolCalls: m.toolCalls.map((call) => ({ ...call, argumentsJson: maskJson(call.argumentsJson, data.mask) })) } : {}),
   }));
   if (!data.example) return same;
   return {
