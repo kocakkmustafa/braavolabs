@@ -4,33 +4,31 @@
 \set ON_ERROR_STOP on
 BEGIN;
 \ir _helpers.sql
-SELECT plan(47);
+SELECT plan(48);
 
 SELECT has_function('public', 'current_tenant_id', ARRAY[]::text[], 'current_tenant_id() exists');
 
 -- Tables deliberately WITHOUT a tenant policy: global catalogs, system-only
--- ledgers, referrals (looked up across tenants by
--- design) and email_suppressions (policy still to come).
+-- ledgers and referrals (looked up across tenants by design).
 SELECT is(
   (SELECT array_agg(c.relname::text ORDER BY c.relname) FROM pg_class c
     WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r'
       AND c.relname <> '_prisma_migrations' AND NOT c.relrowsecurity),
-  ARRAY['bench_runs', 'bench_suites', 'company_templates', 'connectors', 'email_suppressions',
+  ARRAY['bench_runs', 'bench_suites', 'company_templates', 'connectors',
         'erasure_tombstones', 'iap_webhook_deliveries', 'push_token_fences', 'referrals',
         'skill_packages', 'skill_publishers', 'skill_reports', 'skill_revocations',
         'skill_versions', 'stripe_webhook_events'],
   'the set of tables without RLS is exactly the documented list');
 
--- Anything that carries a tenant or company reference is under RLS, except the
--- one documented table above.
+-- Anything that carries a tenant or company reference is under RLS.
 SELECT is(
   (SELECT array_agg(c.relname::text ORDER BY c.relname)
      FROM information_schema.columns k
      JOIN pg_class c ON c.relname = k.table_name AND c.relnamespace = 'public'::regnamespace
     WHERE k.table_schema = 'public' AND k.column_name IN ('tenant_id', 'company_id')
       AND c.relkind = 'r' AND NOT c.relrowsecurity),
-  ARRAY['email_suppressions'],
-  'only email_suppressions has a tenant_id column without RLS');
+  NULL::text[],
+  'no table with a tenant_id or company_id column is without RLS');
 
 -- Default is one tenant_rls policy. BRA-359 tenants and BRA-437 device pairing
 -- instead have exact per-command policy sets pinned below.
@@ -370,7 +368,7 @@ SELECT is(
   E'caller_model_grants:tenant_rls:ALL:(tenant_id = current_tenant_id())\n'
   || E'hosted_usage:tenant_rls:ALL:(tenant_id = current_tenant_id())\n'
   || E'run_cost_consents:tenant_rls:ALL:(tenant_id = current_tenant_id())\n'
-  || E'run_model_costs:tenant_rls:ALL:((current_tenant_id() IS NULL) OR (tenant_id = current_tenant_id()))\n'
+  || E'run_model_costs:tenant_rls:ALL:(rls_open() OR (tenant_id = current_tenant_id()))\n'
   || E'webhook_sender_grants:tenant_rls:ALL:(tenant_id = current_tenant_id())\n5',
   'schema batch 5: every new table under the tenant policy; only model costs also in the system scope');
 SELECT is(
@@ -484,5 +482,10 @@ SELECT is(
 SELECT is(
   (SELECT column_default || ':' || is_nullable FROM information_schema.columns WHERE table_schema = 'paired_audit' AND table_name = 'decisions' AND column_name = 'channel'),
   '''phone''::text:NO', 'Watch decision: a decision without a named channel is the phone''s');
+-- EKP-01: a table that wants the system scope asks rls_open(), so that the switch closes it too.
+SELECT is(
+  (SELECT string_agg(tablename || '.' || policyname, ',' ORDER BY tablename, policyname) FROM pg_policies WHERE schemaname = 'public'
+    AND (qual ~ 'current_tenant_id\(\) IS NULL' OR with_check ~ 'current_tenant_id\(\) IS NULL')),
+  NULL, 'no policy opens without a tenant except through rls_open()');
 SELECT * FROM finish();
 ROLLBACK;
