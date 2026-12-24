@@ -116,6 +116,38 @@ describe.skipIf(!hasTestDb || !redisUrl)("signing out everywhere over HTTP", () 
     expect((await refresh(s)).status).toBe(401);
   });
 
+  it("a sign-in that comes between the sign-out and its clean-up keeps its refresh key", async () => {
+    const p = await person();
+    const old = await session(p);
+    const { signOutEverywhere } = await import("../../modules/auth/sign-out-everywhere");
+    const { runWithTenant } = await import("../../lib/tenant-context");
+    const { redis } = await import("../../lib/redis");
+    const key = (s: Session) => `refresh:${p.id}:${claims(s.refreshToken).jti}`;
+    let between: Session | undefined;
+    // The keys are read while the old number still holds: whatever appears later belongs to a new sign-in.
+    const scan = redis.scan.bind(redis);
+    const read: unknown[] = [];
+    const scans = vi.spyOn(redis, "scan").mockImplementation((async (...args: Parameters<typeof scan>) => {
+      read.push(await version(p));
+      return await scan(...args);
+    }) as typeof redis.scan);
+    // The clean-up starts with a pipeline: the number is raised by then.
+    const real = redis.pipeline.bind(redis);
+    const spy = vi.spyOn(redis, "pipeline").mockImplementationOnce(((...args: Parameters<typeof real>) => {
+      const later = real(...args);
+      const run = later.exec.bind(later);
+      later.exec = (async () => { between = await session(p); return await run(); }) as typeof later.exec;
+      return later;
+    }) as typeof redis.pipeline);
+    try {
+      await runWithTenant(p.tenantId, () => signOutEverywhere({ userId: p.id, tenantId: p.tenantId, role: "OWNER", tokenVersion: 0 }));
+    } finally { spy.mockRestore(); scans.mockRestore(); }
+    expect(new Set(read)).toEqual(new Set([0]));
+    expect(await redis.exists(key(old))).toBe(0);
+    expect(await redis.exists(key(between!))).toBe(1);
+    expect((await refresh(between!)).status).toBe(200);
+  });
+
   it("ends the notification registrations and writes one line in the activity log", async () => {
     const p = await person();
     const s = await session(p);
