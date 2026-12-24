@@ -235,6 +235,7 @@ test("actual cookies page resets with explicit success/failure and localized pre
     const component = load("app/cookies/page.tsx", f.globals, {
       react: h.react,
       "next-intl": { useTranslations: namespace => createTranslator({ locale, messages, namespace }) },
+      "../../lib/legal-section-ids": load("lib/legal-section-ids.ts"),
       "../../components/CookieConsent": f.consent,
     }).default;
     const t = createTranslator({ locale, messages, namespace: "static.cookieConsent" });

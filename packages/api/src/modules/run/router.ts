@@ -9,6 +9,8 @@ import { sessionChanges } from "../spend-cap/work-session";
 import { readWorkSessionUsage } from "./work-session-usage";
 import { readReceiptUsage } from "./receipt-usage";
 import { costLabels } from "./cost-attribution";
+import { runCostConsentEnabled } from "../spend-cap/run-cost-quote";
+import { assertCostLimitEnforced, readRunCostConsent } from "../spend-cap/run-cost-consent";
 import { executionHost } from "./execution-host";
 import { runWithTenant } from "../../lib/tenant-context";
 import { isAccountClosed } from "../../lib/account-closure";
@@ -55,7 +57,7 @@ import { loadCodeSummaryCalls, loadEvidencePack } from "./load-evidence-pack";
 import { env } from "../../config/env";
 import { toPublicCompany } from "../company/redact";
 import { publicPipeline } from "../pipeline/public-pipeline";
-import { publicRun } from "./anchor-run";
+import { notAnchorRun, publicRun } from "./anchor-run";
 import { INBOX_BUCKETS, jobBucket, type InboxBucket, type RunEvent } from "@ai-company-os/core";
 import { bucketWhere, isInboxBucket, jobStaleAfterMs } from "./job-bucket-query";
 import { loadRunActivity } from "./activity";
@@ -164,7 +166,7 @@ runRouter.get("/", async (req, res, next) => {
 
     const now = new Date();
     const staleAfterMs = jobStaleAfterMs();
-    const tenantScope = { pipeline: { company: memberCompany(req.auth!) } };
+    const tenantScope = { pipeline: { company: memberCompany(req.auth!) }, ...notAnchorRun };
     const companyScope = companyId ? [{ pipeline: { companyId } }] : [];
     const rows = await prisma.run.findMany({
       where: {
@@ -258,13 +260,15 @@ runRouter.get("/:id", async (req, res, next) => {
     }
     if (host.executionHost && host.executionHost !== "server") host = { ...host, ...await asleepComputer(req.auth!, run) };
     const settlement = await executorSettlement(req.auth!, run);
-    if (host.executionHost || settlement || labels || receipts || "workSessionUsage" in session) res.set("Cache-Control", "private, no-store");
+    if (host.executionHost || settlement || labels || receipts || "workSessionUsage" in session || runCostConsentEnabled()) res.set("Cache-Control", "private, no-store");
     // MAL-04 p: companyId for a run-level raise entry; spendStop (null unless the run FAILED on a reached limit).
     const target = targetField(req.auth!, run);
     if (target.targetComputerId) res.set("Cache-Control", "private, no-store");
     const companyId = run.pipeline.companyId;
     const spendStop = runSpendStop(run, companyId);
-    res.json({ ...toPublicRun(publicRun(run)), ...target, ...session, ...(receipts ? { receiptUsage: receipts } : {}), ...host, ...settlement, ...labels?.(run.id), steps, approvals: run.approvals.map(withoutPermissionRecord), pipeline: { ...publicPipeline(run.pipeline), company: toPublicCompany(run.pipeline.company) }, companyId, spendStop });
+    // MAL-02: the cost limit a person approved before the start; null = no recorded consent.
+    const consent = runCostConsentEnabled() ? { costConsent: await readRunCostConsent(req.auth!.tenantId, run.id) } : {};
+    res.json({ ...toPublicRun(publicRun(run)), ...target, ...consent, ...session, ...(receipts ? { receiptUsage: receipts } : {}), ...host, ...settlement, ...labels?.(run.id), steps, approvals: run.approvals.map(withoutPermissionRecord), pipeline: { ...publicPipeline(run.pipeline), company: toPublicCompany(run.pipeline.company) }, companyId, spendStop });
   } catch (err) { next(err); }
 });
 
@@ -559,6 +563,7 @@ runRouter.post("/:id/resume", async (req, res, next) => {
     if (await hasOpenApproval(prisma, run.id)) {
       throw new AppError(409, "Run has an undecided approval; decide it via /approvals/:id/decide");
     }
+    await assertCostLimitEnforced(req.auth!.tenantId, run.id); // MAL-02: the worker would refuse it
 
     let startedFrom: JobState = "PAUSED";
     try {
@@ -660,6 +665,8 @@ runRouter.post("/:id/retry", async (req, res, next) => {
     const jobBudget = bound.kind === "bound" ? bound.jobBudget : run.jobBudget;
     const budget = evaluateRetryBudget({ jobBudget, retryCount: run.retryCount, costUsd: startUsd, steps });
     if (!budget.allowed) throw retryCodes(409, "retry_budget_exhausted", { reason: budget.reason, stopped: budget.stopped });
+
+    await assertCostLimitEnforced(tenantId, run.id); // MAL-02: the worker would refuse it, and the attempt would be used up
 
     const limit = retryLimit(run.jobBudget);
     const tenantScope = { pipeline: { company: { tenantId } } };
@@ -864,6 +871,8 @@ runRouter.post("/:id/continue", handoffLimiter, async (req, res, next) => {
     // Target validity (B4c) — before we claim, so a bad target 400s cleanly
     // without touching the ledger.
     await assertValidTakeoverTarget(req.auth!.tenantId, provider, baseUrl);
+    // MAL-02: a target outside the approved cost limit is refused here, so the handoff stays open for another one.
+    await assertCostLimitEnforced(req.auth!.tenantId, run.id, { provider, baseUrl });
 
     // Resolve the model: caller override → ledger's fromModel is NOT reused
     // (different provider) → provider default. Keep it a real string so the
@@ -1243,6 +1252,7 @@ runRouter.get("/:id/stream", async (req, res) => {
   let finishing = false;
   let highestRevision = -1;
   let showingUnknown = false;
+  let shownBody = "";
   function done() {
     writeFrame("event: done\ndata: {}\n\n");
     requestEnd();
@@ -1280,13 +1290,18 @@ runRouter.get("/:id/stream", async (req, res) => {
         writeFrame(`event: work-session-usage\ndata: ${JSON.stringify(replacement)}\n\n`);
       }
     }
-    // A failed read clears the display, never the high-water mark.
+    // A failed read clears the display, never the high-water mark. The
+    // revision counts receipts only: coverage, match and causes can change at
+    // an unchanged one (the run finished, a cost was recorded), so a changed
+    // body replaces the frame too. Reads are serialized, so it is the newer one.
     const { revision } = snapshot;
+    const body = JSON.stringify(snapshot);
     if (revision === null ? !showingUnknown :
-        revision > highestRevision || (showingUnknown && revision === highestRevision)) {
+        revision > highestRevision || (revision === highestRevision && (showingUnknown || body !== shownBody))) {
       showingUnknown = revision === null;
       if (revision !== null) highestRevision = revision;
-      writeFrame(`event: run-receipts\ndata: ${JSON.stringify(snapshot)}\n\n`);
+      shownBody = body;
+      writeFrame(`event: run-receipts\ndata: ${body}\n\n`);
     }
     if (final && !closed) done();
     else if (dirty && !backpressured) void refreshReceipts();
@@ -1348,7 +1363,10 @@ runRouter.get("/:id/stream", async (req, res) => {
     await sub.subscribe(runEventChannel(runId));
     const backlog = await getBufferedRunEvents(runId, lastEventId);
     if (!await stillMember()) return;
-    for (const ev of backlog) write(ev);
+    // A run that was started again keeps the end of its earlier try in the buffer. That end is not the end of this one:
+    // replaying it would close the stream of a run that is still at work.
+    const restarted = backlog.reduce((seq, ev) => ev.type === "RUN_STARTED" ? Math.max(seq, ev.seq) : seq, 0);
+    for (const ev of backlog) if (ev.seq > restarted || (ev.type !== "RUN_COMPLETED" && ev.type !== "RUN_FAILED")) write(ev);
     backlogFlushed = true;
     for (const ev of pending.splice(0)) write(ev);
     pendingBytes = 0;
@@ -1454,6 +1472,9 @@ runRouter.post("/steps/:id/rerun", async (req, res, next) => {
       await stopped.report({ push: false, details: { source: "step_rerun", stepId: step.id, userId: req.auth!.userId } });
       throw new AppError(409, `${stopped.reason}; step rerun refused (scope_stop_engaged)`);
     }
+
+    // MAL-02: the runner's check of the approved cost limit, for the same reason and before anything is written.
+    await assertCostLimitEnforced(req.auth!.tenantId, step.runId);
 
     // Import and execute the step
     const { executeStep } = await import("../pipeline/executor");

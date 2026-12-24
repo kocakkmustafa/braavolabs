@@ -86,6 +86,10 @@ export const PRIVILEGED_ACTIONS = {
   // here, they do not hard-code it. Tool classification and the plan layer: modules/agent/tool-policy.ts.
   "agent:assign-elevated-tool": "ADMIN",
 
+  // MAL-08: choosing the model of an agent decides which paid model the tenant's key is billed for. Used only behind
+  // AGENT_MODEL_AUTHORITY (modules/company/model-authority.ts); same bar as the limits and the provider settings.
+  "agent:model": "ADMIN",
+
   // BRA-243: installing, removing, revoking or refreshing a tenant connector decides which remote tools run with the
   // tenant's stored credentials and spend cap. Listing installed connectors stays open to members.
   "marketplace:connector-manage": "ADMIN",

@@ -4,6 +4,7 @@
  * Public:
  *   GET  /skills?q=&trust=                        approved packages (latest approved version)
  *   GET  /skills/revocations                      signed revocation list
+ *   GET  /skills/key-rotation                     signed change of the registry key (404 when none)
  *   GET  /skills/:name                            detail: SKILL.md, files, versions, trust, reports
  *   GET  /skills/:name/versions/:version          bundle + signed manifest (APPROVED only)
  * Signed in:
@@ -24,12 +25,13 @@ import { z } from "zod";
 import { authMiddleware } from "../../middleware/auth";
 import { systemScope } from "../../middleware/system-scope";
 import { prisma } from "../../lib/db";
+import { isPlatformAdmin } from "../../lib/platform-admin";
 import { AppError } from "../../middleware/error";
 import { logger } from "../../lib/logger";
 import { rateLimit } from "../../middleware/rateLimit";
 import { BundleError, buildBundle, bundleBytes, bundleDigest, frontmatter, LIMITS, NAME_RE, readTarGz, SEMVER_RE, selectFiles, type FileInfo } from "./bundle";
 import { scanBundle, worst, type Finding } from "./scan";
-import { signCanonical, signingConfigured } from "./signing";
+import { activeRotation, maySign, servedSignature, signCanonical, signingConfigured } from "./signing";
 
 export const skillsRegistryRouter = Router();
 
@@ -54,16 +56,20 @@ export function manifestFor(v: { name: string; version: string; sha256: string; 
 /** No key, no signature: approval and the revocation list refuse rather than emit anything unsigned. */
 function requireSigning(): void {
   if (!signingConfigured()) throw new AppError(503, "skill registry signing is not configured");
+  // A key change that does not lead to this key: signing on with the retired key would hide it.
+  rotationOr503(activeRotation);
 }
 
-function isAdminEmail(email: string | null | undefined): boolean {
-  const admins = (process.env.MARKETPLACE_ADMIN_EMAILS ?? "").split(",").map(e => e.trim().toLowerCase()).filter(Boolean);
-  return !!email && admins.includes(email.toLowerCase());
+/** Reads the key change, or answers a plain 503: a wrong one is an operator mistake that must not stay unnoticed. */
+function rotationOr503<T>(read: () => T): T {
+  try { return read(); } catch (err) {
+    logger.error({ err }, "skill registry key change is misconfigured");
+    throw new AppError(503, "the registry key change is not configured correctly");
+  }
 }
-async function assertAdmin(userId: string): Promise<void> {
-  const me = await prisma.user.findUnique({ where: { id: userId }, select: { email: true, emailVerifiedAt: true } });
-  // Password sign-up does not verify the address, so an allow-listed address alone is not proof of identity.
-  if (!me?.emailVerifiedAt || !isAdminEmail(me.email)) throw new AppError(403, "Skill moderation is restricted to platform admins");
+
+async function assertAdmin(auth: { userId: string; tenantId: string }): Promise<void> {
+  if (!(await isPlatformAdmin(auth))) throw new AppError(403, "Skill moderation is restricted to platform admins");
 }
 async function audit(req: { auth?: { tenantId: string; userId: string } }, action: string, resourceId: string, details: Record<string, unknown>) {
   try {
@@ -140,6 +146,15 @@ skillsRegistryRouter.get("/revocations", systemScope("route:skills-public"), asy
 });
 export const _resetRevocationCache = () => { revocationCache = null; };
 
+// Before "/:name". Public like the revocation list: clients need it to keep trusting the registry.
+skillsRegistryRouter.get("/key-rotation", systemScope("route:skills-public"), (_req, res, next) => {
+  try {
+    const rotation = rotationOr503(activeRotation);
+    if (!rotation) throw new AppError(404, "no key change");
+    res.json(rotation.statement);
+  } catch (err) { next(err); }
+});
+
 skillsRegistryRouter.get("/:name", systemScope("route:skills-public"), async (req, res, next) => {
   try {
     const pkg = await prisma.skillPackage.findUnique({
@@ -161,9 +176,10 @@ skillsRegistryRouter.get("/:name/versions/:version", systemScope("route:skills-p
   try {
     const v = await prisma.skillVersion.findFirst({ where: { version: req.params.version, state: "APPROVED", package: { name: req.params.name } }, select: { id: true, packageId: true, bundle: true, sha256: true, signedManifest: true, signature: true } });
     if (!v || !v.signature) throw new AppError(404, "version not found or not approved");
+    const signature = rotationOr503(() => servedSignature({ ...v, name: req.params.name, version: req.params.version }));
     // Known limit: unauthenticated GET, so the counter can be inflated; it only orders the catalog and is not a trust signal.
     await prisma.skillPackage.update({ where: { id: v.packageId }, data: { downloads: { increment: 1 } } }).catch(() => undefined);
-    res.json({ name: req.params.name, version: req.params.version, sha256: v.sha256, bundle: v.bundle, signedManifest: v.signedManifest, signature: v.signature });
+    res.json({ name: req.params.name, version: req.params.version, sha256: v.sha256, bundle: v.bundle, signedManifest: v.signedManifest, signature });
   } catch (err) { next(err); }
 });
 
@@ -193,6 +209,8 @@ const publishSchema = z.object({
 authed.post("/publish", publishLimiter, async (req, res, next) => {
   try {
     const body = publishSchema.parse(req.body);
+    // These names are fixed addresses of the registry itself, so a skill with such a name could never be read.
+    if (["revocations", "key-rotation"].includes(body.name)) throw new AppError(422, "this name is reserved");
     const publisher = await prisma.skillPublisher.findUnique({ where: { userId: req.auth!.userId } });
     if (!publisher) throw new AppError(403, "register a publisher handle first (POST /skills/publisher)");
     if (publisher.status !== "ACTIVE") throw new AppError(403, "this publisher is suspended");
@@ -218,7 +236,7 @@ authed.post("/publish", publishLimiter, async (req, res, next) => {
     const level = worst(findings);
     const releasedBefore = await prisma.skillVersion.count({ where: { state: "APPROVED", package: { publisherId: publisher.id } } });
     const trusted = publisher.official || publisher.verified;
-    const state = level === "block" ? "REJECTED" : trusted && level === null && releasedBefore > 0 && signingConfigured() ? "APPROVED" : "NEEDS_REVIEW";
+    const state = level === "block" ? "REJECTED" : trusted && level === null && releasedBefore > 0 && maySign() ? "APPROVED" : "NEEDS_REVIEW";
     const skillMd = bundle.files.find(f => f.path === "SKILL.md")!.content;
     const description = (frontmatter(skillMd).description ?? "").slice(0, 500);
     const approvedAt = new Date().toISOString();
@@ -265,7 +283,7 @@ authed.post("/:name/report", async (req, res, next) => {
 
 authed.get("/admin/queue", async (req, res, next) => {
   try {
-    await assertAdmin(req.auth!.userId);
+    await assertAdmin(req.auth!);
     const [pending, reports] = await Promise.all([
       prisma.skillVersion.findMany({ where: { state: "NEEDS_REVIEW" }, orderBy: { createdAt: "asc" }, take: 100, select: { id: true, version: true, sha256: true, sourceRepo: true, sourceRef: true, findings: true, skillMd: true, files: true, createdAt: true, package: { select: { name: true, publisher: { select: { handle: true, verified: true } } } } } }),
       prisma.skillReport.findMany({ where: { status: "OPEN" }, orderBy: { createdAt: "asc" }, take: 100, include: { version: { select: { version: true, package: { select: { name: true } } } } } }),
@@ -282,7 +300,7 @@ async function versionFor(name: string, version: string) {
 
 authed.post("/:name/versions/:version/approve", async (req, res, next) => {
   try {
-    await assertAdmin(req.auth!.userId);
+    await assertAdmin(req.auth!);
     requireSigning();
     const v = await versionFor(req.params.name, req.params.version);
     if (v.state !== "NEEDS_REVIEW") throw new AppError(409, `version is ${v.state}`);
@@ -301,7 +319,7 @@ authed.post("/:name/versions/:version/approve", async (req, res, next) => {
 
 authed.post("/:name/versions/:version/reject", async (req, res, next) => {
   try {
-    await assertAdmin(req.auth!.userId);
+    await assertAdmin(req.auth!);
     const { reason, strike } = z.object({ reason: z.string().min(3).max(300), strike: z.boolean().default(false) }).parse(req.body);
     const v = await versionFor(req.params.name, req.params.version);
     if (v.state !== "NEEDS_REVIEW") throw new AppError(409, `version is ${v.state}`);
@@ -314,7 +332,7 @@ authed.post("/:name/versions/:version/reject", async (req, res, next) => {
 
 authed.post("/:name/versions/:version/revoke", async (req, res, next) => {
   try {
-    await assertAdmin(req.auth!.userId);
+    await assertAdmin(req.auth!);
     const { reason } = z.object({ reason: z.string().min(3).max(300) }).parse(req.body);
     const v = await versionFor(req.params.name, req.params.version);
     if (v.state === "REVOKED") throw new AppError(409, "already revoked");
@@ -331,7 +349,7 @@ authed.post("/:name/versions/:version/revoke", async (req, res, next) => {
 
 authed.post("/publisher/:handle/:action", async (req, res, next) => {
   try {
-    await assertAdmin(req.auth!.userId);
+    await assertAdmin(req.auth!);
     const action = req.params.action;
     if (action !== "verify" && action !== "suspend") throw new AppError(404, "not found");
     const p = await prisma.skillPublisher.update({ where: { handle: req.params.handle }, data: action === "verify" ? { verified: true } : { status: "SUSPENDED" } }).catch(() => null);

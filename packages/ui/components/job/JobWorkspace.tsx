@@ -16,9 +16,10 @@ import { actionOkKey, trySend } from "../../lib/inboxActions";
 import { toJobRun } from "../../lib/ux-workspace/run";
 import { stateKey } from "../../lib/ux-jobs/rows";
 import type { T } from "../inbox/InboxParts";
+import { RunCostConsentLine } from "../cost/CostConsentDialog";
 import JobModes, { type JobAct } from "./JobModes";
 
-type Load = { status: "loading" } | { status: "error" } | { status: "notFound" } | { status: "ready"; run: InboxRun };
+type Load = { status: "loading" } | { status: "error" } | { status: "notFound" } | { status: "ready"; run: InboxRun; costConsent?: unknown };
 const POLL_MS = 10_000;
 const muted = { color: "var(--color-on-surface-variant)", fontSize: 13 } as const;
 const btn = {
@@ -45,9 +46,10 @@ export default function JobWorkspace({ codeChange = false }: { codeChange?: bool
     const my = ++seq.current;
     if (!silent) setLoad({ status: "loading" });
     try {
-      const run = toJobRun(await api.getRun(token, runId));
+      const raw = await api.getRun(token, runId);
+      const run = toJobRun(raw);
       if (my !== seq.current) return;
-      if (run) { readyFor.current = run.id; setLoad({ status: "ready", run }); }
+      if (run) { readyFor.current = run.id; setLoad({ status: "ready", run, costConsent: raw?.costConsent }); }
       else if (!silent) setLoad({ status: "notFound" });
     } catch (e) {
       if (my !== seq.current) return;
@@ -116,6 +118,7 @@ export default function JobWorkspace({ codeChange = false }: { codeChange?: bool
           <header style={{ display: "grid", gap: 4 }}>
             <h1 ref={headingRef} tabIndex={-1} className="bv-headline" style={{ margin: 0, overflowWrap: "anywhere", color: "var(--color-on-surface)" }}>{title}</h1>
             <p style={muted}>{run.pipeline?.company?.name ?? "—"} · {t(stateKey(run))}</p>
+            {load.status === "ready" && <RunCostConsentLine value={load.costConsent} />}
           </header>
           <JobModes codeChange={codeChange} codeHeadingLevel={2} run={run} token={token} t={t} locale={locale} rtl={rtl} busy={busy} message={message} onAction={(a) => void act(a)} onSteer={steer}
             extraLinks={<Link href={`/runs/${encodeURIComponent(run.id)}?view=classic`} style={{ ...muted, alignSelf: "center", textDecoration: "underline" }}>{t("app.workspace.classic")}</Link>} />

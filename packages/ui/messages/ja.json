@@ -1896,6 +1896,42 @@
       },
       "refreshList": "一覧を更新",
       "loading": "読み込み中…"
+    },
+    "runCost": {
+      "title": "この実行の費用上限を確認",
+      "verifiedLabel": "検証済みの上限",
+      "verifiedBody": "この実行が、あなたのプロバイダーキーでこの金額を超えて使うことはありません。",
+      "limitLabel": "上限",
+      "unknown": "不明",
+      "unverifiedBody": "上限を検証できなかったため、この実行の費用がタスク予算を超える可能性があります。",
+      "budgetLabel": "タスク予算",
+      "budgetNote": "保証された上限ではありません",
+      "noLimit": "上限なし",
+      "unboundedBody": "タスク予算が設定されていないため、この実行があなたのプロバイダーキーで使う金額に制限はありません。",
+      "reasonsHead": "未検証の理由",
+      "reason": {
+        "capOff": "支出上限がオフのため、予算はステップ間でしか確認されません。",
+        "google": "これらのモデルの Google の現在の価格を確認できませんでした。",
+        "deepseek": "DeepSeek の出力は、停止する前にトークン上限を超えることがあります。",
+        "custom": "カスタムエンドポイントは計測されません。",
+        "localRemote": "ローカルモデルが、有料サービスの可能性がある公開ホストを指しています。",
+        "unknownProvider": "接続中のプロバイダーを認識できません。",
+        "proxy": "プロバイダーが独自のプロキシアドレスを使っており、料金を確認できません。",
+        "other": "上限を検証できませんでした。"
+      },
+      "ack": "検証済みの上限がないことを理解したうえで、この実行を承認します。",
+      "approveVerified": "{amount} まで承認して開始",
+      "approveUnverified": "検証済みの上限なしで承認して開始",
+      "cancel": "キャンセル",
+      "close": "閉じる",
+      "stale": "上限が変わったか、提示の期限が切れたため、何も開始していません。新しい提示を確認してください。",
+      "limitLost": "承認されたコスト上限を保証できなくなったため、これ以上の支出は行われていません。現在の上限を確認するには、もう一度実行を開始してください。",
+      "expired": "この提示は期限切れです。何も開始していません。このウィンドウを閉じ、もう一度開始して新しい提示を取得してください。",
+      "noticeTitle": "実行の開始で問題が発生しました",
+      "malformed": "この実行の費用上限を読み取れませんでした。何も開始していません。ページを再読み込みして、もう一度お試しください。",
+      "failed": "開始リクエストが失敗しました。開始されている可能性があるため、再試行する前に実行一覧を確認してください。",
+      "recordedVerified": "{date} に {amount} までの費用を承認",
+      "recordedUnverified": "{date} に検証済みの上限なしで費用を承認"
     }
   },
   "static": {
@@ -1956,23 +1992,23 @@
         "sections": [
           {
             "title": "収集するデータ",
-            "body": "Braavolabs は13歳未満のお子様を対象としていません。アカウント情報（氏名、メールアドレス、組織名）、テナントに紐づくワークスペースの内容（プロンプト、エージェントとパイプラインの入力・出力、実行記録、指示メッセージ、レポート、利用状況など）、通知に使用する端末情報（プッシュトークン、プラットフォーム、OSバージョン）を収集します。Apple App StoreまたはGoogle Playのサブスクリプションについては、商品、取引または購入トークン、レシート、状態、契約日程を保持します。カード情報そのものは受け取りません。ストアでの課金はAppleまたはGoogleが処理します。"
+            "body": "Braavolabsは18歳以上の方のみを対象としています。アカウント情報（氏名、メールアドレス、組織名）、テナントに紐づくワークスペースの内容（プロンプト、エージェントとパイプラインの入力・出力、実行記録、指示メッセージ、レポート、利用状況など）、通知に使用する端末情報（プッシュトークン、プラットフォーム、OSバージョン）を収集します。Apple App StoreまたはGoogle Playのサブスクリプションについては、商品、取引または購入トークン、レシート、状態、契約日程を保持します。カード情報そのものは受け取りません。ストアでの課金はAppleまたはGoogleが処理します。"
           },
           {
             "title": "データの利用方法",
-            "body": "アカウントとテナントに紐づくワークスペースのデータを処理し、依頼されたプラットフォーム機能の提供、ワークフローの実行、ワークスペースと実行履歴の保持、利用量の計測、利用権限の管理、アカウント操作への対応を行います。AI機能を使用すると、該当するプロンプトと内容は次の2つのいずれかの方法でAIプロバイダーに届きます。ご自身のプロバイダーキーを使う場合、転送はお客様の依頼により、お客様が選んだプロバイダーに対して行われ、そのプロバイダーが自らの規約と設定に基づいて内容を処理します。ワークスペースに追加したキーは当社のサーバーで解決され、モバイルアプリに保存されることも、そこから送信されることもありません。デスクトップアプリのダイレクトモードでは、キーはシステムのキーチェーンに保持され、リクエストはお客様のコンピューターからそのプロバイダーに直接送られます。お客様のキーを使わない場合は当社のキーを使用し、当社のサービスプロバイダーが当社に代わって内容を処理します。対象はAnthropic、およびサブスクリプションのないワークスペースでの限られた回数の初回実行についてはGroqです。"
+            "body": "アカウントとテナントに紐づくワークスペースのデータを処理し、依頼されたプラットフォーム機能の提供、ワークフローの実行、ワークスペースと実行履歴の保持、利用量の計測、利用権限の管理、アカウント操作への対応を行います。AI機能を使用すると、該当するプロンプトと内容は次の2つのいずれかの方法でAIプロバイダーに届きます。ご自身のプロバイダーキーを使う場合、転送はお客様の依頼により、お客様が選んだプロバイダーに対して行われ、そのプロバイダーが自らの規約と設定に基づいて内容を処理します。ワークスペースに追加したキーは当社のサーバーで解決され、モバイルアプリに保存されることも、そこから送信されることもありません。デスクトップアプリのダイレクトモードでは、キーはシステムのキーチェーンに保持され、リクエストはお客様のコンピューターからそのプロバイダーに直接送られます。お客様のキーを使わない場合は当社のキーを使用し、当社のサービスプロバイダーが当社に代わって内容を処理します。対象はAnthropic、およびサブスクリプションのないワークスペースでの限られた回数の初回実行についてはGroqです。当社はお客様のデータを販売せず、広告に使用せず、当社独自のモデルの学習にも使用しません。"
           },
           {
             "title": "データの保存",
-            "body": "アカウントと端末の記録はユーザーに、ワークスペース、操作履歴、サブスクリプションの記録はテナントに紐づき、固定の保存期間は公表していません。ユーザーアカウントを削除すると、そのユーザーの記録は削除されます。テナントの最後のメンバーである場合、アカウントとの関連付けを通じてテナントのワークスペース記録も削除されます。他のメンバーが残る場合、ワークスペースの内容、操作履歴、ストアのサブスクリプション記録はそのテナントに残ります。ログアウト時の通知トークン削除は可能な範囲で行い、アカウント削除時には残っているユーザーに紐づく端末を削除します。"
+            "body": "アカウントと端末の記録はユーザーに、ワークスペース、操作履歴、サブスクリプションの記録はテナントに紐づき、固定の保存期間は公表していません。ユーザーアカウントを削除すると、そのユーザーの記録は削除されます。テナントの最後のメンバーである場合、アカウントとの関連付けを通じてテナントのワークスペース記録も削除されます。他のメンバーが残る場合、ワークスペースの内容、操作履歴、ストアのサブスクリプション記録はそのテナントに残ります。ログアウト時の通知トークン削除は可能な範囲で行い、アカウント削除時には残っているユーザーに紐づく端末を削除します。他のメンバーが引き続き利用しているワークスペースで、お客様がある会社の唯一の所有者である場合、そのワークスペースの所有者または管理者が会社を引き継ぎます。該当する人がいない場合、会社は所有者のないまま残ります。ウェブ調査の履歴は、まだ自動的には削除されません。削除を希望する場合は、当社までご連絡ください。削除後は、氏名やメールアドレスを含まない、ハッシュ化された識別子を含む別の記録を保持します。この記録は、バックアップコピーが復元された場合に削除を再度適用するのに役立ちます。削除されたデータは、既存のバックアップコピーに残る場合があります。"
           },
           {
             "title": "第三者サービス",
-            "body": "ストア課金にApple App StoreとGoogle Play、現在提供していないウェブ課金にStripe、プッシュ通知の配信にExpo、トランザクションメールにSendGrid、任意の認証にGoogle OAuth、任意参加のCRM連携にHubSpotを利用します。Sentryにはクラッシュ、トレース、セッションの診断イベントが送信される場合があります。各プロバイダーは独自の規約と設定に基づいてデータを処理します。 当社のキーで行われるAIリクエストは、当社のサービスプロバイダーとしてAnthropic、およびサブスクリプションのないワークスペースでの限られた回数の初回実行についてはGroqが処理します。"
+            "body": "ストア課金にApple App StoreとGoogle Play、現在提供していないウェブ課金にStripe、プッシュ通知の配信にExpo、トランザクションメールにSendGrid、任意の認証にGoogle OAuth、任意参加のCRM連携にHubSpotを利用します。Amazon Web Servicesは当社のサーバーをホストし、バックアップコピーを保存します。Cloudflareは当社のウェブサイトとAPIを配信し、保護します。AppleまたはGitHubでのログインを選択した場合、その会社がお客様の本人確認の結果を当社に伝えます。AppleとGoogleは、お客様のスマートフォンにプッシュ通知を配信し、スマートフォンが端末上で音声を認識できない場合にはお客様の音声を処理することがあります。GoogleまたはGitHubのプロフィール画像は、各社のサーバーから読み込まれます。分析を許可した場合、Plausibleが当社ウェブサイトへの訪問を計測します。Sentryにはクラッシュ、トレース、セッションの診断イベントが送信される場合があります。各プロバイダーは独自の規約と設定に基づいてデータを処理します。当社のキーで行われるAIリクエストは、当社のサービスプロバイダーとしてAnthropic、およびサブスクリプションのないワークスペースでの限られた回数の初回実行についてはGroqが処理します。"
           },
           {
             "title": "利用者の権利",
-            "body": "privacy@braavolabs.comへの連絡により、アクセス、エクスポート、訂正、削除を請求できます。アカウント削除は上記のテナント所属に応じた動作に従います。Apple App StoreまたはGoogle Playのサブスクリプション解約は別の操作です。30日以内に回答します。"
+            "body": "privacy@braavolabs.comへの連絡により、データへのアクセス、エクスポート、訂正、削除、処理の制限を請求し、別のサービスへの移転を求め、処理に異議を申し立て、与えた同意を撤回できます。また、ウェブアプリの「設定」から、アカウントデータのコピーをご自身でダウンロードすることもできます。アカウント削除は上記のテナント所属に応じた動作に従います。Apple App StoreまたはGoogle Playのサブスクリプション解約は別の操作です。30日以内に回答します。データ保護機関に苦情を申し立てることもできます。トルコでは個人データ保護庁（KVKK）、EUではお住まいの国の機関が窓口です。"
           },
           {
             "title": "セキュリティ",
@@ -1994,7 +2030,7 @@
         "sections": [
           {
             "title": "1. 同意",
-            "body": "アカウントを作成する、またはBraavolabsを利用することにより、本利用規約に同意したものとします。組織を代表して利用する場合、その組織を本規約に拘束する権限を有することを表明します。"
+            "body": "アカウントを作成する、またはBraavolabsを利用することにより、本利用規約に同意したものとします。アカウントの作成およびBraavolabsの利用は、18歳以上の方に限ります。組織を代表して利用する場合、その組織を本規約に拘束する権限を有することを表明します。"
           },
           {
             "title": "2. サービスの内容",
@@ -2010,7 +2046,7 @@
           },
           {
             "title": "5. 有料プラン",
-            "body": "アプリ内サブスクリプションはApp StoreでAppleが、またはGoogle PlayでGoogleが請求し、そのストアの課金・解約・返金規則に従います。契約した経路で管理・解約してください。解約だけでは、アカウントやテナントのワークスペースデータは削除されません。"
+            "body": "アプリ内サブスクリプションはApp StoreでAppleが、またはGoogle PlayでGoogleが請求し、そのストアの課金・解約・返金規則に従います。契約した経路で管理・解約してください。解約だけでは、アカウントやテナントのワークスペースデータは削除されません。サブスクリプションは、解約しない限り、ストアに表示される価格で期間ごとに自動更新されます。App Storeでは、期間終了の24時間前までに解約してください。"
           },
           {
             "title": "6. データの所有権",
@@ -2048,11 +2084,11 @@
           },
           {
             "title": "使用するCookie",
-            "body": "必須：認証用のJWTセッショントークン。設定：言語を記憶するNEXT_LOCALE。広告ターゲティングCookieは使用しません。分析は任意参加です（Plausibleは既定でCookieを使用しません）。"
+            "body": "必須：Cookieまたはブラウザーのローカルストレージに保持されるログインセッション、および他のサービスを通じたログインを保護する有効期間の短いCookie。分析に関する選択、テーマ、未完了のセットアップの下書きも、お客様のブラウザーに保持されます。設定：言語を記憶するNEXT_LOCALE。広告ターゲティングCookieは使用しません。分析は、お客様が同意した場合にのみ有効になります（Plausibleは既定でCookieを使用しません）。"
           },
           {
             "title": "第三者のCookie",
-            "body": "HubSpotのトラッキングピクセルは、利用者が同意した場合にのみ実行されます。GoogleまたはGitHubのOAuthはログイン時に独自のCookieを設定し、それぞれのポリシーが適用されます。"
+            "body": "Google、GitHub、Appleでログインすると、各社が独自のCookieを設定する場合があります。それらには各社のポリシーが適用されます。"
           },
           {
             "title": "Cookieの管理方法",
@@ -2069,56 +2105,56 @@
         ]
       },
       "integrations": {
-        "title": "Privacy: Integrations, Outreach and Calls",
-        "date": "23 November 2026",
+        "title": "プライバシー：連携、営業連絡、通話",
+        "date": "2026年12月",
         "sections": [
           {
-            "title": "Scope",
-            "body": "This page supplements the Braavolabs Privacy Policy (/privacy) and explains how personal data is handled when you use Braavolabs outside the web app: through the Chrome extension, the GitHub App, the Slack App and the command-line (CLI) tooling, and when a workspace uses the outbound email (outreach) and AI voice call features. Braavolabs is a product of Yula Lab. Where this page and the main Privacy Policy overlap, the more specific statement here applies to these integrations. Some of these integrations may be released in stages; a section describes how we handle data if you use that integration."
+            "title": "適用範囲",
+            "body": "このページは、Braavolabsのプライバシーポリシー（/privacy）を補足するものです。Chrome拡張機能、GitHubまたはSlackとの接続、コマンドラインツール（CLI）、デスクトップアプリを通じてBraavolabsを利用する場合、およびワークスペースがメールを送信する場合やAI音声通話を発信する場合に、個人データがどのように取り扱われるかを説明します。これらの機能のすべてがすでに利用できるわけではありません。各項目では、その機能を利用したときにお客様のデータがどう扱われるかを説明します。このページの記載がプライバシーポリシーより具体的な場合は、このページが適用されます。"
           },
           {
-            "title": "Chrome extension",
-            "body": "The Braavolabs Chrome extension connects your browser to your Braavolabs account. To work, it may process the following: an authentication token that identifies your account, and the page address, selected text or page content that you choose to send to Braavolabs for an action you request. The extension has not been published yet and its code is not part of this repository, so what follows describes planned design principles, not a current guarantee: data would be used to carry out your request and show you the result, and the extension would not be designed to read pages in the background or collect your browsing history. When the extension is published, this page will be updated and the binding statement will be made then. The content you send is handled like other workspace content described in the Privacy Policy, including any AI provider you have chosen or that we use on our behalf. You will be able to remove the extension at any time, which stops new data from being sent, and you may ask us to delete data already stored in your workspace."
+            "title": "Chrome拡張機能",
+            "body": "BraavolabsのChrome拡張機能はまだ公開されていません。お客様が選んだページアドレス、選択したテキスト、またはページの内容のみを送信し、バックグラウンドでページを読み取ったり閲覧履歴を収集したりしない設計を予定しています。拡張機能の公開時に、この項目を更新し、実際の動作を記載します。"
           },
           {
-            "title": "GitHub App",
-            "body": "If you install the Braavolabs GitHub App on an account or organization, GitHub gives Braavolabs access to the repositories you grant and the permissions you approve. We may process repository metadata (names, branches, issues, pull requests, commit information) and repository content that an agent or pipeline needs for a task you start. The GitHub App has not been published yet and its code is not part of this repository, so this describes planned design principles, not a current guarantee: data would be used to perform the task you request, such as reading code or opening a pull request. When the App is published, this page will be updated and the binding statement will be made then. Content you grant access to may be passed to the AI provider used for that task. You control access through GitHub: you can change the granted repositories or uninstall the App in your GitHub settings, which ends our access. GitHub processes data under its own terms."
+            "title": "GitHubとの接続",
+            "body": "BraavolabsのGitHub Appはまだ公開されていません。公開されるまで、CLIのGitHub接続は、お客様ご自身のGitHub Appでのみ機能します。この接続はお客様ご自身のコンピューターから行われます。アクセストークンはそのコンピューターに保管され（macOSではキーチェーン、その他のシステムではお客様のユーザーアカウントだけが読み取れるファイル）、Braavolabsのサーバーには送信されません。CLIは、必要なリポジトリのデータをGitHubから直接読み取り、お客様が承認した後にのみGitHubに変更を加えます。代わりにウェブの設定でワークスペースにGitHubトークンを追加した場合、当社のサーバーはそれを暗号化して保存し、お客様が接続を削除するまで、そのワークスペースのタスクに使用します。タスクに必要な内容は、そのタスクに使用するAIプロバイダーに渡される場合があります。アクセスは、GitHubの設定でいつでも変更または取り消しできます。GitHubは独自の規約に基づいてデータを処理します。"
           },
           {
-            "title": "Slack App",
-            "body": "If you add the Braavolabs Slack App to a Slack workspace, Slack gives Braavolabs access to the channels and permissions that you or your workspace administrator approve. We may process messages, commands and files that you send to the App or that the App is configured to read, together with Slack workspace, channel and user identifiers, to carry out the actions you request and to post results back. The Slack App has not been published yet and its code is not part of this repository, so this describes planned design principles, not a current guarantee: Slack content would be used to provide the requested feature. When the App is published, this page will be updated and the binding statement will be made then. Content may be passed to the AI provider used for the task. A Slack workspace administrator can remove the App at any time, which ends our access. Slack processes data under its own terms."
+            "title": "Slackとの接続",
+            "body": "BraavolabsのSlack Appはまだ公開されていません。Slackワークスペースに接続されると、このAppは、App宛てのメンションとダイレクトメッセージを受信し、メッセージを投稿できます。当社のサーバーは、インストール情報（暗号化された形式のアクセストークンを含む）と、イベントが届いたという記録を保存しますが、メッセージの本文は保存しません。SlackからAppを削除すると、インストール情報は削除されますが、イベントの記録はワークスペースに残ります。ウェブの設定でワークスペースにSlackトークンまたはWebhookアドレスを追加した場合、当社のサーバーは、お客様が接続を削除するまで、それを暗号化して保存します。CLIでは、代わりにお客様ご自身のSlack Appを接続できます。その場合、トークンはお客様のコンピューターに保管され（macOSではキーチェーン、その他のシステムではお客様のユーザーアカウントだけが読み取れるファイル）、メッセージはSlackとお客様のコンピューターの間で直接やり取りされます。エージェントに渡されたテキストは、そのタスクに使用するAIプロバイダーに渡される場合があります。Slackは独自の規約に基づいてデータを処理します。"
           },
           {
-            "title": "CLI and triggers",
-            "body": "The Braavolabs CLI and desktop tooling connect to your account with credentials you provide. When you use the remote session feature, events and commands between your local session and your phone or browser pass through Braavolabs servers and are held in a temporary replay buffer for up to one hour. Commands run on your own computer; the content of the files on it is not uploaded unless you or an agent you run sends it as part of a request. Triggers that start a run from an external event (for example a webhook from GitHub or Slack) process the event data that the external service sends. If you use your own AI provider key in direct mode in the desktop app, your key stays in your system keychain and requests go from your computer to that provider."
+            "title": "CLI、デスクトップアプリ、トリガー",
+            "body": "BraavolabsのCLIとデスクトップアプリは、お客様が提供する認証情報を使ってアカウントに接続します。リモートセッション機能を利用すると、お客様のコンピューターとスマートフォンまたはブラウザーの間のイベントとコマンドは、Braavolabsのサーバーを経由し、一時バッファに保持されます。このバッファは、最後の記録から1時間後に削除されます。セッションの名前とフォルダーのパスは、最後の操作から最長24時間保持されます。コマンドはお客様ご自身のコンピューターで実行されます。コンピューター上のファイルの内容は、お客様またはお客様が実行するエージェントがリクエストの一部として送信しない限り、アップロードされません。Webhookなど外部のイベントから実行を開始するトリガーは、相手のサービスが送信するイベントデータを処理します。デスクトップアプリのダイレクトモードでご自身のAIプロバイダーキーを使用する場合、キーはシステムのキーチェーンに保持され、リクエストはお客様のコンピューターからそのプロバイダーに送られます。"
           },
           {
-            "title": "Outbound email and opting out",
-            "body": "A workspace may use Braavolabs to send email to contacts, for example outreach sequences. The workspace that sends the email decides who is contacted; Braavolabs sends it on that workspace's behalf. For this we process the recipient's email address and name, the message content and status, and records of sends, replies and opt-outs. Every such email includes an unsubscribe link and the sender's postal address. It also carries standard List-Unsubscribe headers for one-click unsubscribe. If you use the link, a confirmation page asks you to confirm, and then your address is added to a suppression list for that workspace and your active sequences are stopped. Today only an unsubscribe is written to the suppression list automatically; bounces and complaints are not added to it automatically (a failed send only marks the sequence as bounced). An address on the suppression list is not emailed again by that workspace, and we keep these entries so that your opt-out continues to be honoured. Open and click tracking is switched on by default for these emails. We also stop a sequence once three emails have been sent to the same address; reply detection is not available yet, so this limit counts sends. Unsubscribe links expire after about 400 days. To opt out in another way, or to ask what we hold about you, write to yula@yulalab.com."
+            "title": "送信メールと配信停止",
+            "body": "ワークスペースは、Braavolabsを使って連絡先にメールを送信することがあります。誰に連絡するかはワークスペースが決定し、Braavolabsはワークスペースに代わってメールを送信します。このために、受信者のメールアドレスと氏名、メッセージの内容と状態、送信と配信停止の記録を処理します。こうしたメールにはすべて、送信者としてBraavolabsが表示され、Braavolabsの利用者が送信した旨と配信停止リンクが記載され、ワンクリック配信停止のための標準ヘッダーが付きます。配信停止を行うと、お客様のアドレスはそのワークスペースの配信停止リストに追加され、進行中のシーケンスは停止し、そのワークスペースから再びメールが送信されることはありません。配信停止を引き続き守るため、このリストの登録は保持します。バウンスと迷惑メールの報告は、リストに自動的には追加されません。これらのメールでは、開封とクリックのトラッキングが既定で有効になっています。シーケンスは、同じアドレスに送信したそのシーケンスのメールのうち3通について返信が記録されていない時点で停止します。この制限は、1通ずつ個別に送信されるメールには適用されません。配信停止リンクは約400日後に無効になります。別の方法で配信停止を希望する場合や、当社が保有するご自身の情報について確認したい場合は、yula@yulalab.comまでご連絡ください。"
           },
           {
-            "title": "AI voice calls",
-            "body": "A workspace may use Braavolabs to place outbound calls with an AI voice agent through a telephony and voice provider. At the start of every call, the voice agent identifies itself as an AI. Calls are placed only within an allowed calling window set by the operator. For a call we process the phone numbers involved, the call time, duration, status and cost, and, where the provider supplies them, a transcript and a recording link. If you do not want to receive calls, tell the caller or write to yula@yulalab.com; we will pass the request to the workspace concerned and work to have your number excluded. Braavolabs does not yet keep a central do-not-call list for phone numbers. The voice and telephony providers process call data under their own terms."
+            "title": "AI音声通話",
+            "body": "ワークスペースは、Braavolabsを使い、電話・音声プロバイダーを通じてAI音声エージェントによる電話を発信することがあります。エージェントは、自らが発信する通話の冒頭で自身がAIであると伝えるように設定されており、運用者が設定した発信時間帯にのみ発信します。通話に関して、関係する電話番号、通話の時刻、長さ、状態、費用、およびプロバイダーが提供する場合は文字起こしと録音のリンクを処理します。こうしたエージェントが応答する番号にお客様が電話をかけた場合も、同じデータを処理します。AIであることの自動告知は、エージェントが発信する通話のみを対象とします。電話を受けたくない場合は、通話の相手に伝えるか、yula@yulalab.comまでご連絡ください。ご要望を該当するワークスペースに伝えます。Braavolabsには、一元的な発信禁止リストはまだありません。音声・電話プロバイダーは、独自の規約に基づいて通話データを処理します。"
           },
           {
-            "title": "Service providers and transfers",
-            "body": "Depending on the feature, we may use service providers such as an email delivery provider (SendGrid), voice and telephony providers, AI providers, and the platforms you connect (Google Chrome and the Chrome Web Store, GitHub, Slack). These providers may process data outside your country, including outside Türkiye and the European Economic Area. Where the law requires it, transfers rely on the safeguards it provides, such as standard contractual clauses or the explicit consent mechanism of KVKK. We do not sell personal data."
+            "title": "サービスプロバイダーと移転",
+            "body": "機能に応じて、データはメール配信プロバイダー（SendGrid）、音声・電話プロバイダー、AIプロバイダー、およびGitHubやSlackなどお客様が接続するプラットフォームに送られます。これらのプロバイダーは、トルコおよび欧州経済領域の外を含め、お客様の国の外でデータを処理する場合があります。当社は個人データを販売しません。"
           },
           {
-            "title": "Retention",
-            "body": "We do not publish a fixed retention period for every record. Workspace content, call records and outreach records stay in the workspace until they are deleted by the workspace or when the account or workspace is deleted, as the Privacy Policy describes. Suppression-list entries are kept to honour opt-outs. The remote-session replay buffer holds data for up to one hour. Data held by GitHub, Slack, Google or other platforms is kept under their policies."
+            "title": "保存期間",
+            "body": "すべての記録に共通する固定の保存期間は公表していません。ワークスペースの内容、通話記録、メール記録は、プライバシーポリシーに記載のとおり、お客様の依頼により、またはワークスペースとともに削除されるまで残ります。配信停止リストの登録は、配信停止を守るために保持します。リモートセッションのバッファは、最後の記録から1時間後に削除されます。GitHub、Slack、その他のプラットフォームが保有するデータは、各社のポリシーに基づいて保存されます。"
           },
           {
-            "title": "Your rights (KVKK and GDPR)",
-            "body": "Under the Turkish Personal Data Protection Law (KVKK, Law No. 6698) and the EU GDPR, you may ask whether your data is processed, request access to it, ask for correction or deletion, object to processing, and ask for data portability where the law provides it. If processing is based on your consent, you may withdraw it at any time. You may also lodge a complaint with a supervisory authority: the Personal Data Protection Authority (KVKK Kurumu) in Türkiye or your local EU authority. If you are the recipient of an email or call sent by a Braavolabs workspace, the workspace chooses whom to contact and we process that contact data to provide the service; send your request to us and we will help route it and act on it where we can. Yula Lab is the data controller for Braavolabs account data, as shown in the operator record on the Privacy Policy. We aim to respond within 30 days."
+            "title": "お客様の権利（KVKKおよびGDPR）",
+            "body": "トルコの個人データ保護法（KVKK、法律第6698号）およびEUのGDPRに基づき、ご自身のデータが処理されているかどうかを問い合わせ、アクセス、訂正、削除を請求し、処理に異議を申し立て、法律に定めがある場合はデータのポータビリティを求めることができます。処理がお客様の同意に基づく場合、同意はいつでも撤回できます。監督機関に苦情を申し立てることもできます。トルコでは個人データ保護庁（KVKK）、EUではお住まいの地域の機関が窓口です。Braavolabs上のワークスペースからメールや電話を受け取った場合、お客様への連絡を決めたのはそのワークスペースです。ご請求は当社にお送りください。ワークスペースに伝え、当社で可能な場合は対応します。Braavolabsのアカウントデータに関するデータ管理者は、プライバシーポリシーに記載しています。30日以内の回答に努めます。"
           },
           {
-            "title": "Changes",
-            "body": "We may update this page as the integrations change. The date at the top shows the latest update. We will give notice of significant changes in the way described in the Privacy Policy."
+            "title": "変更",
+            "body": "連携の変更に伴い、このページを更新する場合があります。最新の更新日はページ上部に表示されます。重要な変更は、プライバシーポリシーに記載の方法で通知します。"
           },
           {
-            "title": "Contact",
-            "body": "For questions or requests about this page, write to yula@yulalab.com. The Privacy Policy lists the operator and data controller."
+            "title": "お問い合わせ",
+            "body": "このページに関するご質問やご請求は、yula@yulalab.comまでお寄せください。運営者とデータ管理者は、プライバシーポリシーに記載しています。"
           }
         ]
       }
@@ -2749,10 +2785,10 @@
     "m3977aafcc314": "会社",
     "mf519587a824a": "ブログ",
     "m46ce898e63fc": "お問い合わせ",
-    "med3b20e61c41": "Braavolabs にアカウントと関連する個人データの削除を依頼できます。現在の公開窓口はメールです。アカウント所有者を確認し、依頼を文書で確認するために使用します。",
+    "med3b20e61c41": "アカウントは、Braavolabs モバイルアプリの「設定」からご自身で削除できます。最後のメンバーである場合は、ワークスペースも削除されます。他のメンバーが残る場合、その内容は残ります。メールで依頼することもできます。メールの場合、当社はアカウント所有者を確認し、依頼を書面で確認できます。",
     "m1b2db4796a78": "アカウントに登録したメールアドレスから、次の宛先に送信してください：",
     "m442ce29a97e5": "件名：",
-    "m3142da1ab41a": "「Account deletion request」",
+    "m3142da1ab41a": "「アカウント削除の依頼」",
     "mc804e0a279e5": "。アカウントのメールアドレスまたはユーザー名を記載し、パスワード、API キー、アクセストークン、支払い認証情報は送らないでください。",
     "m38ad53145e92": "アカウントを管理していることの確認に必要な追加情報をお願いする場合があります。確認済みのメールで依頼を確認し、進捗をお知らせします。適用される法定回答期間は引き続き適用されます。このページは自動完了の時期を約束するものではありません。",
     "m29f4515a2181": "この公開サイトでは専用の削除フォームを公開していません。Braavolabs モバイルアプリでは、アプリ内の設定からご自身でアカウントを削除でき、削除は直ちに反映され取り消せません。それ以外の場合は、依頼の紛失や無関係な窓口への送信を避けるため、上記の確認済みメール窓口をお使いください。",
@@ -2771,7 +2807,7 @@
     "mcf0d0c778c1f": "。アクセス、データポータビリティ、訂正など、その他のデータに関する権利については、次をご覧ください：",
     "m29492eb1f9b7": "GDPR に関する声明",
     "m79a0490687e1": "そして",
-    "mf75327b3ab03": "KVKK プライバシー情報のプレビュー",
+    "mf75327b3ab03": "KVKK に関する情報",
     "m3b525be54f32": "アカウントとデータの削除",
     "m22af538371f7": "アカウントを削除しますか？",
     "mb5f06ea86d5e": "アカウントに登録したメールアドレスから依頼を送信してください。",
@@ -3407,75 +3443,75 @@
   },
   "surface": {
     "legal": {
-      "previewNotice": "プライバシー情報のプレビューです。このページは、一般公開で個人データを収集するための完全な通知にはまだなっていません。責任を負う運営主体は下記のとおりです。一般登録の開始前に、実際の処理と受領者、保存期間、適用する保護措置の詳細を確定する必要があります。",
-      "kvkkTitle": "KVKK 情報のプレビュー",
-      "gdprTitle": "GDPR 情報のプレビュー",
+      "previewNotice": "このページには、すべての処理活動の法的根拠や、すべてのプロバイダーに関する移転の保護措置はまだ記載されていません。ご質問は、このページに記載の連絡先までお送りいただけます。",
+      "kvkkTitle": "KVKK に関する情報",
+      "gdprTitle": "GDPR に関する情報",
       "kvkk": {
         "veri-sorumlusu": {
-          "title": "責任を負う運営主体",
-          "body": "Braavolabs は製品名です。責任を負う運営主体（データ管理者）とその所在地は下記のとおりです。該当する代理人は、一般公開で個人データを収集する前に別途明示する必要があります。現在の連絡窓口は kvkk@braavolabs.com です。"
+          "title": "データ管理者",
+          "body": "Braavolabs は製品名です。データ管理者とその所在地は下記のとおりです。KVKK に関するご用件は kvkk@braavolabs.com までご連絡ください。"
         },
         "islenen-kisisel-veriler": {
           "title": "データと収集方法",
-          "body": "アカウントのフォームやサービスの利用から、本人情報、連絡先、組織、セッション、使用状況、実行の記録が得られる場合があります。プロンプト、出力、ファイル、任意の接続にも個人データが含まれる可能性があります。完全な通知では、稼働中の環境で実際に収集するデータと方法を明示する必要があります。"
+          "body": "アカウント情報（氏名、メールアドレス、組織名、プロフィール画像）、ワークスペースの内容（プロンプト、入力、出力、ファイル、実行記録など）、セッションと使用状況の記録、通知に使用する端末情報、ストアのサブスクリプション記録、エラーレポートを処理します。これらのデータは、当社のウェブサイト、アプリ、コマンドラインツールを通じて、また、お客様がログインに使用するサービスや接続するサービスとアプリストアから、電子的に収集します。"
         },
         "isleme-amaclari": {
           "title": "処理の目的",
-          "body": "アカウントの運用、依頼されたモデルやエージェントの作業、サポート、セキュリティには、それぞれ異なる処理活動があります。請求や任意のマーケティングは、有効になっている場合にのみ記載すべきです。機能名があるだけでは、無関係な個人データの処理が許可されるわけではありません。"
+          "body": "これらのデータは、アカウントの運用、依頼されたモデルやエージェントの作業の実行、ワークスペースの履歴の保持、利用量の計測とサブスクリプションの管理、通知とサービスに関するメールの送信、サポートや権利に関する申請への対応、サービスの安全性の維持、エラーの発見のために処理します。販売することも、広告に使用することもありません。"
         },
         "hukuki-sebepler": {
           "title": "法的根拠",
-          "body": "実際の各処理活動について、適用法に基づいて適切な法的根拠を評価する必要があります。このプレビューは、同意、契約上の必要性、法的義務、正当な利益のいずれかがサービスのあらゆる利用を対象にすることを示すものではありません。"
+          "body": "法的根拠は処理活動によって異なります。Cookie と分析の根拠は Cookie ポリシーに記載しています。その他の処理活動に関するご質問は、kvkk@braavolabs.com までご連絡ください。"
         },
         "ucuncu-taraf-aktarimlari": {
           "title": "受領者と国際移転",
-          "body": "設定済みのモデルプロバイダー、ホスティング、任意の連携には、他の受領者や国が関わる場合があります。最終版の通知では、実際の受領者、目的、保護措置を明示する必要があります。法律上、標準契約の仕組みが利用できても、このサービスに必要な契約が締結または届け出済みであることを意味しません。"
+          "body": "当社の主なサービスプロバイダーと各社の役割は、プライバシーポリシーに記載しています。その一部はトルコ国外でデータを処理します。ご自身のプロバイダーキーを追加した場合や、別のサービスを接続した場合、データはお客様が選んだプロバイダーに送られます。このページは、特定のプロバイダーについて標準契約が締結または届け出済みであると主張するものではありません。"
         },
         "saklama-suresi": {
           "title": "保存と削除",
-          "body": "保存期間は、ログとバックアップを含め、データの区分、目的、適用する法的要件ごとに定める必要があります。このプレビューは、一律10年の保存期間や、すべてのコピーの即時削除を約束するものではありません。アカウントの削除と外部サブスクリプションの解約は別の操作です。"
+          "body": "一律の固定された保存期間は公表していません。アカウントを削除すると、ユーザー記録は削除されます。お客様が最後のメンバーである場合は、ワークスペースも一緒に削除されます。他のメンバーが残る場合、ワークスペースの内容と操作履歴は残ります。ウェブ調査の履歴は、まだ自動的には削除されません。削除を希望する場合は、当社までご連絡ください。削除されたデータは、既存のバックアップコピーに残る場合があります。ハッシュ化された識別子を含む別の記録を保持します。この記録は、バックアップコピーが復元された場合に削除を再度適用するのに役立ちます。ストアのサブスクリプションの解約は別の操作です。"
         },
         "haklariniz": {
           "title": "KVKK に基づく権利",
-          "body": "KVKK が適用される場合、第11条は、情報提供、訂正、消去または破棄、受領者への通知、不利益をもたらす自動分析への異議、違法な処理に対する賠償に関する権利を定めています。権利の行使には適用条件があります。記載された申請窓口から責任を負う運営主体に連絡してください。"
+          "body": "KVKK 第11条に基づき、ご自身のデータが処理されているかどうかを知ること、処理に関する情報を請求すること、処理の目的とデータがその目的どおりに使用されているかどうかを知ること、トルコ国内外の受領者を知ること、訂正、消去または破棄と、その受領者への通知を求めること、もっぱら自動分析によって生じたご自身に不利な結果に異議を申し立てること、違法な処理によって生じた損害の賠償を請求することができます。"
         },
         "basvuru": {
           "title": "申請",
-          "body": "権利の申請は kvkk@braavolabs.com にご連絡ください。アカウントのパスワードやプロバイダーキーは含めないでください。KVKK 第13条では、申請は適切な限り速やかに、かつ30日以内に処理する必要があります。原則として無料ですが、追加費用は委員会の料金表に従う場合にのみ請求できます。本人情報や申請範囲の確認が必要な場合があります。"
+          "body": "kvkk@braavolabs.com までご連絡ください。アカウントのパスワードやプロバイダーキーは含めないでください。申請はできる限り速やかに、遅くとも30日以内に処理します。委員会の料金表で手数料が認められる場合を除き、無料です。本人確認をお願いする場合があります。回答に納得できない場合は、個人データ保護委員会に苦情を申し立てることができます。"
         }
       },
       "gdpr": {
         "data-controller": {
-          "title": "責任を負う運営主体",
-          "body": "Braavolabs は製品名です。責任を負う運営主体（データ管理者）とその所在地は下記のとおりです。該当する代理人は、一般公開で個人データを収集する前に別途明示する必要があります。現在の連絡窓口は gdpr@braavolabs.com です。"
+          "title": "データ管理者",
+          "body": "Braavolabs は製品名です。データ管理者とその所在地は下記のとおりです。GDPR に関するご用件は gdpr@braavolabs.com までご連絡ください。"
         },
         "personal-data": {
           "title": "データと目的",
-          "body": "アカウント情報、セッションと使用状況の記録、プロンプト、出力、ファイル、任意の連携には、個人データが関わる場合があります。完全な通知では、実際の処理目的、データの取得元、受領者、各区分のデータ提供が必須かどうかを記載する必要があります。"
+          "body": "アカウント情報、ワークスペースの内容（プロンプト、入力、出力、ファイル、実行記録など）、セッションと使用状況の記録、通知に使用する端末情報、ストアのサブスクリプション記録、エラーレポートを処理します。これらのデータは、アカウントの運用、依頼されたモデルやエージェントの作業の実行、利用量の計測とサブスクリプションの管理、通知とサービスに関するメールの送信、サポートや権利に関する申請への対応、サービスの安全性の維持、エラーの発見のために使用します。アカウントの作成にはアカウント情報が必要です。ワークスペースに何を入れるかは、お客様の自由です。"
         },
         "lawful-bases": {
           "title": "適法な根拠",
-          "body": "実際の各活動について、適法な根拠を評価する必要があります。このプレビューは、契約上の必要性、正当な利益、法的義務、同意があらゆる利用に自動的に適用されることを示すものではありません。任意のマーケティング、機微な用途、自動意思決定に関する用途には、別の評価が必要です。"
+          "body": "適法な根拠は処理活動によって異なります。Cookie と分析の根拠は Cookie ポリシーに記載しています。その他の処理活動に関するご質問は、gdpr@braavolabs.com までご連絡ください。"
         },
         "cross-border-transfers": {
           "title": "受領者と移転",
-          "body": "設定済みのプロバイダーとインフラが、他の国でデータを処理する場合があります。実際の受領者、移転先、適用する移転の保護措置を、稼働中の環境について文書化する必要があります。このページは、未確認のプロバイダー契約や保護措置がすでに整っていると主張するものではありません。"
+          "body": "当社の主なサービスプロバイダーと各社の役割は、プライバシーポリシーに記載しています。その一部は欧州経済領域外でデータを処理します。ご自身のプロバイダーキーを追加した場合や、別のサービスを接続した場合、データはお客様が選んだプロバイダーに送られます。このページは、未確認のプロバイダー契約や保護措置がすでに整っていると主張するものではありません。"
         },
         "your-rights": {
           "title": "権利と申請",
-          "body": "適用される権利には、法的条件の下で、アクセス、訂正、消去、制限、ポータビリティ、異議、同意の撤回が含まれる場合があります。パスワードやプロバイダーキーを送らずに gdpr@braavolabs.com に連絡してください。通常、申請には1か月以内の回答が必要です。認められる延長は最大でさらに2か月ですが、最初の1か月以内に理由を説明する必要があります。本人確認や、法律で認められる手数料・拒否の例外が適用される場合があります。管轄の監督機関に苦情を申し立てることができます。"
+          "body": "法律の定める条件の下で、アクセス、訂正、消去、制限、ポータビリティを請求し、処理に異議を申し立て、同意を撤回できます。パスワードやプロバイダーキーを送らずに gdpr@braavolabs.com までご連絡ください。1か月以内に回答します。複雑な申請については、法律上さらに最大2か月の延長が認められており、その場合は最初の1か月以内にお知らせします。本人確認をお願いする場合があります。管轄の監督機関に苦情を申し立てることができます。"
         },
         "retention": {
           "title": "保存期間",
-          "body": "完全な通知では、稼働中の記録、ログ、バックアップ、外部の処理者を含め、データ区分ごとの期間または意味のある基準を示す必要があります。削除申請には法的な例外があり得ます。アカウントを削除しても、別の外部サブスクリプションが自動的に解約されるわけではありません。"
+          "body": "一律の固定された保存期間は公表していません。アカウントを削除すると、ユーザー記録は削除されます。お客様が最後のメンバーである場合は、ワークスペースも一緒に削除されます。他のメンバーが残る場合、ワークスペースの内容と操作履歴は残ります。ウェブ調査の履歴は、まだ自動的には削除されません。削除を希望する場合は、当社までご連絡ください。削除されたデータは、既存のバックアップコピーに残る場合があります。ハッシュ化された識別子を含む別の記録を保持します。この記録は、バックアップコピーが復元された場合に削除を再度適用するのに役立ちます。ストアのサブスクリプションの解約は別の操作です。"
         },
         "security": {
           "title": "セキュリティ情報",
-          "body": "認証情報の保存と実行の境界は、サーバー、デスクトップ、CLI、モバイルで異なります。機密データを送る前に、該当するデータ経路と権限を確認してください。このページは、認証、完全なオフライン保証、あらゆる事故からの保護を示すものではありません。"
+          "body": "認証情報の保存と実行の境界は、サーバー、デスクトップ、CLI、モバイルで異なります。機密データを送る前に、該当するデータ経路と権限を確認してください。このページは、第三者認証の取得、完全なオフライン保証、あらゆる事故からの保護を示すものではありません。"
         },
         "data-protection-contact": {
           "title": "データ保護の連絡窓口",
-          "body": "プライバシーのお問い合わせは gdpr@braavolabs.com にお願いします。データ保護責任者や代理人が必要かどうかは、実際の運営主体と処理活動について評価する必要があります。このプレビューは、適用除外を主張するものではありません。"
+          "body": "プライバシーのお問い合わせは gdpr@braavolabs.com にお願いします。このページには、データ保護責任者や EU 域内の代理人は記載されていません。"
         }
       }
     },

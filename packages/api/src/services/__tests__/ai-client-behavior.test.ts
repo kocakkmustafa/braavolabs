@@ -303,6 +303,11 @@ describe("BRA-209: distinguish missing usage from a measured zero without changi
     ["GOOGLE", {}, 0, 0, true],
     ["GOOGLE", { usageMetadata: { candidatesTokenCount: 9 } }, 0, 9, true],
     ["GOOGLE", { usageMetadata: { promptTokenCount: 0, candidatesTokenCount: 0 } }, 0, 0, false],
+    // MAL-02: thinking and tool prompts are billed, so they count; a total we cannot explain is incomplete usage.
+    ["GOOGLE", { usageMetadata: { promptTokenCount: 5, candidatesTokenCount: 7, thoughtsTokenCount: 40, totalTokenCount: 52 } }, 5, 47, false],
+    ["GOOGLE", { usageMetadata: { promptTokenCount: 5, toolUsePromptTokenCount: 6, candidatesTokenCount: 7, totalTokenCount: 18 } }, 11, 7, false],
+    ["GOOGLE", { usageMetadata: { promptTokenCount: 5, candidatesTokenCount: 7, totalTokenCount: 52 } }, 5, 7, true],
+    ["GOOGLE", { usageMetadata: { promptTokenCount: 5, thoughtsTokenCount: 40, totalTokenCount: 45 } }, 5, 40, true],
   ] as const)("%s usage %j", async (provider, fields, inputTokens, outputTokens, missing) => {
     const stub = provider === "GOOGLE" ? stubFetch : stubSafeExternalFetch;
     stub(async () => ({

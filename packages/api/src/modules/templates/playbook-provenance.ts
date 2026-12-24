@@ -24,7 +24,7 @@ import { isPermissionQuestion, permissionAsker } from "../approval/open-gate";
 import type { EvidencePack } from "../run/evidence-pack";
 import { loadEvidencePack } from "../run/load-evidence-pack";
 import { runHasNothingToCheck, toolNamesOfRun } from "../run/machine-check";
-import { registryKey, signCanonical, signingConfigured } from "../skills-registry/signing";
+import { maySign, registryKey, signCanonical } from "../skills-registry/signing";
 import { definitionDigest, readPlaybookMarker, type PlaybookMarker } from "./playbook";
 
 /** First field of the signed text. A registry manifest or revocation list has no `contract`, so none can stand in for another. */
@@ -268,7 +268,7 @@ export async function signedRunProvenance(
   actor: { tenantId: string; userId: string }, playbookId: string, key?: KeyObject,
 ): Promise<{ statement: string; signature: string }> {
   const statement = runProvenance(await readFacts(actor, playbookId), new Date());
-  if (!key && !signingConfigured()) throw new AppError(503, "This platform has no signing key", undefined, "signing_unavailable");
+  if (!key && !maySign()) throw new AppError(503, "This platform has no signing key", undefined, "signing_unavailable");
   const { text, signature } = signCanonical(statement, key ?? registryKey());
   // Every use of the key for this is on record; the row belongs to the playbook, not to the run it speaks about.
   await prisma.activityLog.create({ data: {

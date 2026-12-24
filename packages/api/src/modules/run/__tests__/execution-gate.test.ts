@@ -94,11 +94,16 @@ describe("execution gate (MOB-04 b)", () => {
     expect(bootstrap).toHaveBeenCalledTimes(1);
     const { configureCredentialExecutor, pairingAuthority } = await import("../../../lib/device-credential-store");
     const transaction = vi.fn();
-    const configure = vi.fn(async () => { configureCredentialExecutor(transaction as never); return null; });
-    expect(await gate.bootstrapWorkerPairing(configure)).toBe(transaction);
+    const disconnect = vi.fn(async () => {});
+    const configure = vi.fn(async () => { configureCredentialExecutor(transaction as never); return { disconnect } as never; });
+    const own = await gate.bootstrapWorkerPairing(configure);
     expect(pairingAuthority()).toBe(transaction);
-    // Already configured (the API process running the worker in-process): reused.
-    expect(await gate.bootstrapWorkerPairing(configure)).toBe(transaction);
+    // Already configured (the API process running the worker in-process): reused, and left open for its owner.
+    const reused = await gate.bootstrapWorkerPairing(configure);
     expect(configure).toHaveBeenCalledTimes(1);
+    await reused!.disconnect();
+    expect(disconnect).not.toHaveBeenCalled();
+    await own!.disconnect();
+    expect(disconnect).toHaveBeenCalledTimes(1);
   });
 });

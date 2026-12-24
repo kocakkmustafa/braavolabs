@@ -7,7 +7,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 type Co = { id: string; tenantId: string; config?: unknown };
 type Pl = { id: string; companyId: string; name: string };
-type Rn = { pipelineId: string; costUsd: string | null; createdAt: Date };
+type Rn = { pipelineId: string; costUsd: string | null; createdAt: Date; id?: string };
 
 const db = vi.hoisted(() => ({
   companies: [] as Co[], pipelines: [] as Pl[], runs: [] as Rn[],
@@ -43,7 +43,7 @@ vi.mock("../../../lib/db", () => ({
         const rs = db.runs.filter((r) => {
           const c = coOf(r.pipelineId);
           return !!c && c.id === w.pipeline.companyId && c.tenantId === w.pipeline.company.tenantId &&
-            r.createdAt >= w.createdAt.gte && r.createdAt < w.createdAt.lt;
+            !r.id?.startsWith(w.NOT.id.startsWith) && r.createdAt >= w.createdAt.gte && r.createdAt < w.createdAt.lt;
         });
         const by = new Map<string, Rn[]>();
         for (const r of rs) by.set(r.pipelineId, [...(by.get(r.pipelineId) ?? []), r]);
@@ -102,10 +102,11 @@ describe("sıralama ve oran", () => {
     db.runs = [
       run("p1", "1.000000"), run("p2", "1.000000"), // eşit: Alfa önce
       run("p3", "1.000000"), run("p3", "1.000000"), // 2.0 (en yüksek)
-      run("p4", null),
+      run("p4", null), { ...run("p4", null), id: "pdr_draft" },
     ];
     const { res, err } = await invoke();
     expect(err).toBeUndefined();
+    expect(res.body.projects.find((p: any) => p.name === "Delta").runCount).toBe(1); // KOD-07: the draft is not counted
     expect(res.body.month).toBe(`${NOW.getUTCFullYear()}-${String(NOW.getUTCMonth() + 1).padStart(2, "0")}`);
     expect(res.body.totalSpentUsd).toBe("4.000000");
     expect(res.body.projects.map((p: any) => p.name)).toEqual(["Gama", "Alfa", "Beta", "Delta"]);
