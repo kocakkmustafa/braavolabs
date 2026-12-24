@@ -213,7 +213,7 @@ enrol nothing. A key stored without the phone's signature gets no grant and deci
 **Deciding.** With the definer `commit_watch_decision` (its own migration, then
 `watch-decision-grants.sql` again) the Watch decision and the approval change in one transaction and
 the receipt says `committed: true`; the flag is read back from the approval, never assumed. On a
-database without it a Watch decision is only recorded: `committed: false`, the approval stays
+database without it only a refusal by the Watch is recorded: `committed: false`, the approval stays
 pending. The API asks the database, so code and migration go out in any order.
 
 **What a Watch may decide** (`watchMay`): it may refuse a review. It may allow one only with

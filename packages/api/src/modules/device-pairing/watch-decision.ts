@@ -300,6 +300,8 @@ export async function decideWithWatch(transaction: AuthorityTransaction, actor: 
           ${p.decision}, ${signature}) AS receipt`;
       return done?.receipt ?? null;
     }
+    // Only recorded here, and there is one record per approval: so never a yes that was not checked above.
+    if (p.decision !== "REJECTED") return null;
     const [row] = await tx.$queryRaw<{ receipt: string | null }[]>`
       SELECT public.consume_watch_grant(${grant.grantId}, ${actor.tenantId}, ${grant.watchPublicKey},
         ${p.decision}, ${signature}) AS receipt`;

@@ -139,11 +139,15 @@ it.skipIf(!hasTestDb || !pairingUrl)("MOB-12: Watch key, single-use grant, verif
     }
 
     // Accepted once: the receipt is the recorded Watch decision, not an applied approval.
-    const receipt = await decideWithWatch(transaction, actor, { approvalId, envelope: good });
-    expect(receipt).toMatchObject({ grantId: grant!.grantId, approvalId, actionHash, watchKeyId, decision: "APPROVED", committed: false });
+    // A yes is not even recorded: this schema cannot check whether a Watch may give it.
+    expect(await decideWithWatch(transaction, actor, { approvalId, envelope: good })).toBeNull();
+    expect(await db.watchDecision.count({ where: { tenantId } })).toBe(0);
+    const no = await envelope(grant, "REJECTED");
+    const receipt = await decideWithWatch(transaction, actor, { approvalId, envelope: no });
+    expect(receipt).toMatchObject({ grantId: grant!.grantId, approvalId, actionHash, watchKeyId, decision: "REJECTED", committed: false });
     expect(receipt!.receiptId).toMatch(/^wr1_[0-9a-f-]{36}$/);
     expect(receipt!.decidedAtMs).toBeLessThan(grant!.expiresAtMs);
-    expect(await decideWithWatch(transaction, actor, { approvalId, envelope: good })).toBeNull(); // replay
+    expect(await decideWithWatch(transaction, actor, { approvalId, envelope: no })).toBeNull(); // replay
     expect(await readWatchReceipt(transaction, actor, { approvalId })).toEqual(receipt);
     expect(await readWatchReceipt(transaction, stranger, { approvalId })).toBeNull();
     // One Watch decision per approval: no further grant.
