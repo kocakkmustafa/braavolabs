@@ -114,9 +114,9 @@ describe.skipIf(!hasTestDb)("place of work of a run", () => {
       expect(id).toBeTruthy();
       expect(await word(actor)).toBe("unknown");
       const asked = [{ runId, stepId, attempt }];
-      expect(await assignedRuns(tenantId, asked)).toEqual(new Set([runId]));
-      expect(await assignedRuns(foreign.tenantId, asked)).toEqual(new Set());
-      expect(await assignedRuns(tenantId, [{ runId, stepId, attempt: new Date(attempt.getTime() + 1) }])).toEqual(new Set());
+      expect(await assignedRuns(tenantId, asked)).toEqual(new Map([[runId, true]]));
+      expect(await assignedRuns(foreign.tenantId, asked)).toEqual(new Map());
+      expect(await assignedRuns(tenantId, [{ runId, stepId, attempt: new Date(attempt.getTime() + 1) }])).toEqual(new Map());
 
       // Acknowledged: the owner reads computer, a colleague does not.
       expect(await reportComputer(channel, id, 1, "running")).toBe(true);
@@ -124,6 +124,7 @@ describe.skipIf(!hasTestDb)("place of work of a run", () => {
       expect(await word(mate)).toBe("unknown");
       expect(await reportComputer(channel, id, 2, "end")).toBe(true);
       expect(await word(actor)).toBe("unknown");
+      expect(await assignedRuns(tenantId, asked)).toEqual(new Map([[runId, false]]));
 
       // A retry is a new attempt: the old marker and the old assignment say nothing about it.
       const retry = new Date(attempt.getTime() + 1);

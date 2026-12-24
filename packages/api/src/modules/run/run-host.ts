@@ -1,10 +1,9 @@
 import { prisma } from "../../lib/db";
 import { sessionsEnabled } from "../../lib/work-session";
-import { assignedRuns, computerLocation, enabled as assignmentsEnabled } from "./execution-assignment";
+import { assignedRuns, attemptSession, computerLocation, enabled as assignmentsEnabled } from "./execution-assignment";
 import { executionHost, type Snapshot as HostSnapshot, serverRuns } from "./execution-host";
 import { ownRunStep } from "./own-run-step";
 import { scheduledHostEnabled, verifiedHost } from "./scheduled-host";
-import { readWorkSessionUsage } from "./work-session-usage";
 
 // MOB-04: where a run is worked on, for the run detail and for the lists of runs. See scheduled-host.md.
 type Actor = { tenantId: string; userId: string };
@@ -52,13 +51,14 @@ export async function listHosts(actor: Actor, rows: readonly { id: string; statu
     });
     const runs = ids.map((id) => ({ id, status: "RUNNING", steps: steps.filter((s) => s.runId === id) }));
     const server = await serverRuns(tenantId, runs);
-    const assigned = assignmentsEnabled() ? await assignedRuns(tenantId, runningAttempts(runs)) : new Set<string>();
+    const assigned = assignmentsEnabled() ? await assignedRuns(tenantId, runningAttempts(runs)) : new Map<string, boolean>();
     const sessions = process.env.RUN_RECEIPT_USAGE === "true" && sessionsEnabled();
     for (const run of runs) {
       if (!assigned.has(run.id)) {
         if (server.has(run.id)) hosts.set(run.id, { executionHost: "server" });
-      } else if (sessions && run.steps[0].run.ownerUserId === userId) {
-        const { executionHost: word } = await computerHost(actor, run, await readWorkSessionUsage(actor, run.id));
+      } else if (sessions && assigned.get(run.id) && run.steps[0].run.ownerUserId === userId) {
+        // Only a live lease is looked at closer: the cost follows the computers at work, not the length of the page.
+        const { executionHost: word } = await computerHost(actor, run, await attemptSession(actor, run.id));
         if (word === "computer") hosts.set(run.id, { executionHost: word });
       }
     }

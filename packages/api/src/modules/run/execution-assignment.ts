@@ -104,16 +104,29 @@ export async function reportIn(tx: Tx, channel: Channel, id: string, sequence: n
 export type EndedReason = "computer" | "settled" | "revoked" | "lease" | "run" | "step";
 export const endedBy = (endedReason: EndedReason) => ({ ended: true, endedReason });
 
-/** The runs with an assignment, in any state, for one of these exact step attempts. Throws when it cannot be read. */
+/** The runs with an assignment, in any state, for one of these exact step attempts. The value is false once it has
+ * ended or its lease has run out: then it cannot prove the computer. Throws when it cannot be read. */
 export async function assignedRuns(tenantId: string, attempts: readonly { runId: string; stepId: string; attempt: Date }[]) {
-  if (!attempts.length) return new Set<string>();
+  const found = new Map<string, boolean>();
+  if (!attempts.length) return found;
   const id = (a: { runId: string; stepId: string; attempt: Date }) => JSON.stringify([a.runId, a.stepId, a.attempt.getTime()]);
   const asked = new Set(attempts.map(id));
   const rows = await scoped(tenantId, tx => tx.executionAssignment.findMany({
     where: { tenantId, stepId: { in: attempts.map(a => a.stepId) }, attempt: { in: attempts.map(a => a.attempt) } },
-    select: { runId: true, stepId: true, attempt: true },
+    select: { runId: true, stepId: true, attempt: true, ended: true, expiresAt: true },
   }));
-  return new Set(rows.filter(r => asked.has(id(r))).map(r => r.runId));
+  const now = Date.now();
+  for (const r of rows.filter(r => asked.has(id(r)))) {
+    found.set(r.runId, found.get(r.runId) === true || (!r.ended && now < r.expiresAt.getTime()));
+  }
+  return found;
+}
+
+/** The work session of the actor's own run, without its costs. Null when it cannot be read. */
+export async function attemptSession(actor: Actor, runId: string) {
+  try {
+    return await scoped(actor.tenantId, tx => readWorkSession(tx, actor, runId));
+  } catch { return null; }
 }
 
 type Snapshot = { id: string; status: string; steps: { id: string; status: string; startedAt: Date | null }[] };

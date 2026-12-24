@@ -18,6 +18,7 @@ const m = vi.hoisted(() => ({
   assigned: vi.fn(),
   computer: vi.fn(),
   usage: vi.fn(),
+  session: vi.fn(),
 }));
 vi.mock("../../../lib/redis", () => {
   m.loads += 1;
@@ -29,6 +30,7 @@ vi.mock("../../../lib/db", () => ({
 vi.mock("../execution-assignment", async (o) => ({
   ...(await o<typeof import("../execution-assignment")>()),
   assignedRuns: m.assigned,
+  attemptSession: m.session,
   computerLocation: m.computer,
 }));
 vi.mock("../work-session-usage", () => ({ readWorkSessionUsage: m.usage }));
@@ -109,7 +111,8 @@ beforeEach(() => {
     m.store.delete(k);
   });
   m.redis.mget.mockImplementation(async (ks: string[]) => ks.map((k) => m.store.get(k) ?? null));
-  m.assigned.mockResolvedValue(new Set());
+  m.session.mockResolvedValue({ sessionId: "s", revision: 1, closed: false });
+  m.assigned.mockResolvedValue(new Map());
   m.computer.mockResolvedValue(null);
   m.usage.mockResolvedValue({ sessionId: "s", revision: 1, closed: false });
   m.runs.mockResolvedValue([listRow("run-1")]);
@@ -306,7 +309,7 @@ describe("with computer assignment on", () => {
     const loop = await worker();
     loop.turn();
     await written();
-    m.assigned.mockResolvedValue(new Set(["run-1"]));
+    m.assigned.mockResolvedValue(new Map([["run-1", true]]));
     expect(await list()).toEqual(["unknown"]);
     expect((await detail()).executionHost).toBe("unknown");
     m.assigned.mockRejectedValue(new Error("synthetic"));
@@ -314,7 +317,7 @@ describe("with computer assignment on", () => {
   });
 
   it("shows the owner the word computer and nothing else; others and an unread session get unknown", async () => {
-    m.assigned.mockResolvedValue(new Set(["run-1"]));
+    m.assigned.mockResolvedValue(new Map([["run-1", true]]));
     m.computer.mockResolvedValue({ executionHost: "computer", executionAssignment: { computer: "0123456789ab" } });
     const { body } = await get("/");
     expect(body.runs[0]!.executionHost).toBe("computer");
@@ -322,13 +325,27 @@ describe("with computer assignment on", () => {
     expect(m.computer.mock.calls[0]!.slice(0, 1)).toEqual([expect.objectContaining(actor)]);
 
     m.computer.mockClear();
-    m.usage.mockClear();
+    expect(m.usage).not.toHaveBeenCalled(); // never the costs of a whole session for one word
+    m.session.mockClear();
     show(step("step-1", "run-1", at, "user-2"));
     expect(await list()).toEqual(["unknown"]);
     show(step());
     vi.stubEnv("RUN_RECEIPT_USAGE", "false");
     expect(await list()).toEqual(["unknown"]);
     expect(m.usage).not.toHaveBeenCalled();
+    expect(m.session).not.toHaveBeenCalled();
     expect(m.computer).not.toHaveBeenCalled();
+  });
+
+  it("looks closer only at live leases, so ended ones on a full page cost nothing", async () => {
+    const ids = Array.from({ length: 25 }, (_, i) => `run-${i}`);
+    m.runs.mockResolvedValue(ids.map((id) => listRow(id)));
+    show(...ids.map((id) => step(`step-${id}`, id)));
+    m.assigned.mockResolvedValue(new Map(ids.map((id) => [id, id === "run-7"])));
+    m.computer.mockResolvedValue({ executionHost: "computer" });
+    expect(await list()).toEqual(ids.map((id) => (id === "run-7" ? "computer" : "unknown")));
+    expect(m.session.mock.calls).toEqual([[expect.objectContaining(actor), "run-7"]]);
+    expect(m.computer).toHaveBeenCalledTimes(1);
+    expect(m.assigned).toHaveBeenCalledTimes(1);
   });
 });

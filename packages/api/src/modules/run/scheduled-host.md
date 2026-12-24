@@ -52,8 +52,10 @@ With `RUN_EXECUTION_HOST` on, `executionHost` is on `GET /runs/:id` and on every
   waits at most 500 ms; no answer is `unknown`.
 - With `COMPUTER_ASSIGNMENTS` on, `server` also requires that no assignment, in any state, exists for the running attempt.
   Such an answer has no `executorState`. An assigned attempt is `computer` or `unknown`, never `server`.
-- `computer` on a list row has the proof described above, for the owner of the run only.
+- `computer` on a list row has the proof described above, for the owner of the run only. It is looked up only for
+  assignments with a live lease, without the costs of the session.
 - A model turn longer than 60 seconds, two loops for one step in one process, or anything unreadable is `unknown`.
+- A server process killed in a turn cannot delete its marker: `server` can stay for up to 60 seconds after it.
 - The heartbeat, the input, the query and device data are never proof.
 
 ## Scheduled runs
