@@ -11,6 +11,8 @@ CREATE TABLE second_steps (
   -- Null until the first correct code: such a row asks nobody for anything.
   confirmed_at TIMESTAMPTZ(3) NULL,
   -- The time step of the last accepted code. Only a later one is accepted.
+  -- It is the number of half minutes since 1970: 32 bits last until the year 4011.
+  -- squawk-ignore prefer-bigint-over-int
   last_step INTEGER NULL,
   created_at TIMESTAMPTZ(3) NOT NULL DEFAULT clock_timestamp(),
   CONSTRAINT second_steps_pkey PRIMARY KEY (user_id),

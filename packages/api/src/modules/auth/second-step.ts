@@ -11,6 +11,7 @@ import {
 import { endSessionsData } from "../../lib/session-version";
 import { runWithTenant } from "../../lib/tenant-context";
 import { matchTotp, newRecoveryCodes, newTotpKey, otpauthLink, recoveryDigest } from "../../lib/totp";
+import { grantClockIn } from "../approval/grant-clock";
 import { issueTokenPair, revokeAllRefreshTokens } from "./auth.service";
 import { comparePassword } from "./password-hash";
 
@@ -154,8 +155,9 @@ export async function removeForLostDevice(who: Account, by: { reference: string;
   const removed = await tenantTx(async (tx) => {
     const { count } = await tx.secondStep.deleteMany({ where: { userId, tenantId } });
     if (!count) return false;
-    const raised = endSessionsData();
-    if (raised.tokenVersion) await tx.user.updateMany({ where: { id: userId, tenantId }, data: raised });
+    // Also with the other switch off: a permission may have been given from the lost device.
+    await tx.user.updateMany({ where: { id: userId, tenantId }, data: { ...endSessionsData(), authorityVersion: { increment: 1 } } });
+    await tx.scopedPermission.updateMany({ where: { tenantId, userId, revokedAt: null }, data: { revokedAt: await grantClockIn(tx) } });
     await log(tx, who, "removed", by, "system");
     return true;
   });

@@ -369,7 +369,11 @@ describe.skipIf(!hasTestDb || !redisUrl)("the second step of a sign-in over HTTP
     expect((await ask(helper, { ...body, confirm: undefined })).status).toBe(400);
     expect((await ask(helper, { ...body, email: admin.email })).status).toBe(409);
     expect((await ask(helper, { ...body, email: `${randomUUID()}@example.invalid` })).status).toBe(404);
+    const version = async () => (await db.user.findUniqueOrThrow({ where: { id: g.person.id } })).authorityVersion!;
+    const before = await version();
     expect((await ask(helper, body)).body).toEqual({ removed: true, sessionsEnded: true });
+    // What was given from the lost device ends as well (user-authority-version.db.test.ts).
+    expect(await version()).toBe(before + 1);
     expect(await me(g.session)).toBe(401);
     expect((await signIn(g.person)).status).toBe(200);
     expect((await ask(helper, body)).body.removed).toBe(false);
