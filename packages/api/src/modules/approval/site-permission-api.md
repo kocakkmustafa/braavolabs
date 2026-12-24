@@ -31,7 +31,7 @@ Body: `{ "after"?: decisionId, "context"?: { companyId, agentId, runId, planVers
 - `principal` (only with `context`) is what a grant must match right now: `authorizationRevision` is the role snapshot of that run (`observePermissionRole`, share-locked), `role` the user's role. `null` when the caller is not a live member for that run, company and agent.
 - `verified` means the record matches its decision, not that it is usable now. `verified: false` rows are listed so their owner can revoke them.
 - `check` (verified entries only) is the grant-time binding read from the caller's own decision record: the values `/check` must echo, since the scope hash binds them. `null` when the decision is gone (an "always" restored from durable columns after its run was deleted): such a grant is listed and revocable but can no longer be checked. A grant whose `check.policyRevision` differs from the current `policyRevision` is dead (see above). `actionHash` is the decision's stored action hash (display/binding only; the server re-derives it).
-- Mapping to BIL-03 `listTrustedSites` (desktop work, not done here): it expects one principal and grants that all match it. Filter entries to those whose `companyId`, `agentId`, `check.planVersion`, `check.role`, `check.authorizationRevision`, `check.policyRevision` equal `principal` (and, for task, `check.runId === principal.runId`); for "always" use the principal's `runId`. `what` (dom/url) stays a client-side choice. `verified: false` entries do not fit that schema; show them in a separate revoke-only list.
+- Mapping to BIL-03 `listTrustedSites` (done in the desktop's `src/site-permissions-client.ts`): it expects one principal and grants that all match it. Filter entries to those whose `companyId`, `agentId`, `check.planVersion`, `check.role`, `check.authorizationRevision`, `check.policyRevision` equal `principal` (and, for task, `check.runId === principal.runId`); for "always" use the principal's `runId`. `what` (dom/url) stays a client-side choice. `verified: false` entries do not fit that schema; show them in a separate revoke-only list.
 
 ## POST /check (per read)
 Body: `{ "decisionId", "authority": { companyId, agentId, runId, planVersion, role, authorizationRevision, policyRevision, toolName: "browser.read", origin, baseline, restriction, mode, costMicros, thresholdMicros } }`
@@ -73,5 +73,5 @@ Body: `{ "decisionId" }`. Answer: `{ "status": "pending|claimed|refused|used" }`
 No new flag: closed unless the flags of this route, `PAIRED_APPROVAL_OUTBOX` and `PAIRED_PHONE_DECISIONS` are all on (all OFF).
 
 ## Not yet (gaps)
-- Desktop: `src/site-permissions-client.ts` uses these routes behind an unset flag. Missing: the screen, the native sender of the phone question, the signing of the decision on the computer.
+- Desktop: the screen, the native check, the native sender of the phone question and the signed decision on the computer exist behind two switches, both off (`docs/site-read.md` there).
 - No agent tool asks for a permission by itself yet.
