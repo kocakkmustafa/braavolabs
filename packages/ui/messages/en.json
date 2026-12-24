@@ -1896,6 +1896,42 @@
       },
       "refreshList": "Refresh list",
       "loading": "Loading…"
+    },
+    "runCost": {
+      "title": "Confirm this run's cost limit",
+      "verifiedLabel": "Verified upper limit",
+      "verifiedBody": "This run cannot spend more than this on your provider keys.",
+      "limitLabel": "Upper limit",
+      "unknown": "Unknown",
+      "unverifiedBody": "The upper limit could not be verified, so this run may cost more than your task budget.",
+      "budgetLabel": "Your task budget",
+      "budgetNote": "not a guaranteed limit",
+      "noLimit": "No upper limit",
+      "unboundedBody": "No task budget is set, so nothing limits what this run may spend on your provider keys.",
+      "reasonsHead": "Why it is not verified",
+      "reason": {
+        "capOff": "The spend cap is off, so the budget is only checked between steps.",
+        "google": "Google's current prices for these models could not be confirmed.",
+        "deepseek": "DeepSeek output can exceed the token limit before it is stopped.",
+        "custom": "A custom endpoint is not metered.",
+        "localRemote": "A local model is pointed at a public host that may be a paid service.",
+        "unknownProvider": "A connected provider is not recognized.",
+        "proxy": "A provider uses its own proxy address that we cannot price.",
+        "other": "The limit could not be verified."
+      },
+      "ack": "I understand there is no verified limit and approve this run anyway.",
+      "approveVerified": "Approve up to {amount} and start",
+      "approveUnverified": "Approve without a verified limit and start",
+      "cancel": "Cancel",
+      "close": "Close",
+      "stale": "The limit changed or the offer ran out, and nothing was started. Review the new offer.",
+      "limitLost": "The cost limit you approved can no longer be guaranteed, so nothing more was spent. Start the run again to see the current limit.",
+      "expired": "This offer has expired and nothing was started. Close this window and start again to get a new one.",
+      "noticeTitle": "Problem starting the run",
+      "malformed": "The cost limit for this run could not be read. Nothing was started. Reload the page and try again.",
+      "failed": "The start request failed. Check your runs before trying again, in case it did start.",
+      "recordedVerified": "Cost approved up to {amount} on {date}",
+      "recordedUnverified": "Cost approved without a verified limit on {date}"
     }
   },
   "static": {

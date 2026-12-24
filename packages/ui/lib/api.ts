@@ -6,6 +6,7 @@ import { parseCompareOptions, parseCompareSession, type CompareRequest } from ".
 import { parseApprovalDecision } from "./approvalDecision";
 import { parseCompanySummary } from "./company-summary/parse";
 import { parsePlanResponse, parseStartResponse, planRequestBody } from "./planCardParse";
+import type { CostConsent } from "./run-cost/consent";
 import { requestDeadline } from "./request-deadline";
 import { draftKey } from "./one-time-key";
 import { defaultLocale, localeFromCookieHeader } from "../i18n/locales";
@@ -39,7 +40,8 @@ interface FetchOptions extends RequestInit {
 
 export class ApiRequestError extends Error {
   constructor(public readonly status: number, message: string, public readonly code?: string, public readonly serverError?: string,
-    /** Only with ACCOUNT_CLOSED at sign-in: see closed-account.ts. */ public readonly closedAccountToken?: string) {
+    /** Only with ACCOUNT_CLOSED at sign-in: see closed-account.ts. */ public readonly closedAccountToken?: string,
+    /** Only with a cost-consent refusal, unread: see run-cost/consent.ts. */ public readonly costQuote?: unknown) {
     super(message);
     this.name = "ApiRequestError";
   }
@@ -174,7 +176,8 @@ async function throwApiError(res: Response, session: AuthSessionSnapshot, deadli
   const closedPass = body?.code === "ACCOUNT_CLOSED" && typeof body.details?.closedAccountToken === "string" ? body.details.closedAccountToken : undefined;
   // Support closed the account while this session was open: end it and say why.
   if (body?.code === "ACCOUNT_CLOSED" && !closedPass && session.token) hardLogout(session, "/login?closed=1");
-  throw new ApiRequestError(res.status, detail, typeof body?.code === "string" ? body.code : undefined, typeof body?.error === "string" ? body.error : undefined, closedPass);
+  throw new ApiRequestError(res.status, detail, typeof body?.code === "string" ? body.code : undefined, typeof body?.error === "string" ? body.error : undefined, closedPass,
+    typeof body?.code === "string" && body.code.startsWith("cost-consent-") ? body.details?.quote : undefined);
 }
 
 export async function apiFetch<T>(path: string, options: FetchOptions = {}): Promise<T> {
@@ -469,7 +472,7 @@ export const api = {
   // Plan kartı (BRA-P0-03c) — POST /jobs/plan (LLM'siz kart) ve POST /jobs/start (onaylı kart → koşu)
   jobPlan: (token: string, message: string, workspaceId?: string, signal?: AbortSignal) =>
     apiFetch<unknown>("/jobs/plan", { method: "POST", body: JSON.stringify(planRequestBody(message, workspaceId)), token, signal, timeoutMs: 60_000 }).then(parsePlanResponse),
-  jobStart: (token: string, body: { message: string; workspaceId?: string; planHash: string; idempotencyKey: string }, signal?: AbortSignal) =>
+  jobStart: (token: string, body: { message: string; workspaceId?: string; planHash: string; idempotencyKey: string; costConsent?: CostConsent }, signal?: AbortSignal) =>
     apiFetch<unknown>("/jobs/start", { method: "POST", body: JSON.stringify(body), token, signal, timeoutMs: 60_000 }).then(parseStartResponse),
 
   // Drafts
@@ -483,8 +486,9 @@ export const api = {
   /** BRA-P2-05: koşu olay günlüğü (newest first). Ham yanıt döner; ayrıştırma `parseActivity`'de. */
   getRunActivity: (token: string, id: string, limit = 50) =>
     apiFetch<unknown>(`/runs/${encodeURIComponent(id)}/activity?limit=${limit}`, { token }),
-  triggerRun: (token: string, pipelineId: string, input = {}) =>
-    apiFetch<any>(`/pipelines/${pipelineId}/run`, { method: "POST", body: JSON.stringify({ input }), token }),
+  /** `costConsent` only after an approval (MAL-02): without it the body stays exactly `{ input }`. */
+  triggerRun: (token: string, pipelineId: string, input = {}, costConsent?: CostConsent) =>
+    apiFetch<any>(`/pipelines/${pipelineId}/run`, { method: "POST", body: JSON.stringify({ input, costConsent }), token }),
 
   // Pre-run cost ESTIMATE (range, never exact) using the tenant's configured
   // provider/model. Labelled as an estimate in the UI; live `costUsd` on the

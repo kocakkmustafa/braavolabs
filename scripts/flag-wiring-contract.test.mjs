@@ -141,6 +141,7 @@ const WORKER_FLAGS = [
   "PROVIDER_SPEND_CAP",
   "RUN_BUDGET_SOURCE",
   "RUN_COST_ATTRIBUTION",
+  "RUN_COST_CONSENT", // the worker checks the approved limit again before a run and in its loop
   "RUN_EXECUTION_HOST",
   "RUN_LOOP_BUDGET",
   "RUN_TASK_EFFECTS",

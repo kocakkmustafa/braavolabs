@@ -1896,6 +1896,42 @@
       },
       "refreshList": "Liste aktualisieren",
       "loading": "Wird geladen…"
+    },
+    "runCost": {
+      "title": "Kostenlimit dieses Laufs bestätigen",
+      "verifiedLabel": "Geprüfte Obergrenze",
+      "verifiedBody": "Dieser Lauf kann mit Ihren Anbieter-Schlüsseln nicht mehr als diesen Betrag ausgeben.",
+      "limitLabel": "Obergrenze",
+      "unknown": "Unbekannt",
+      "unverifiedBody": "Die Obergrenze konnte nicht geprüft werden. Dieser Lauf kann mehr kosten als Ihr Aufgabenbudget.",
+      "budgetLabel": "Ihr Aufgabenbudget",
+      "budgetNote": "kein garantiertes Limit",
+      "noLimit": "Keine Obergrenze",
+      "unboundedBody": "Es ist kein Aufgabenbudget festgelegt, daher begrenzt nichts, was dieser Lauf mit Ihren Anbieter-Schlüsseln ausgibt.",
+      "reasonsHead": "Warum nicht geprüft",
+      "reason": {
+        "capOff": "Das Ausgabenlimit ist aus; das Budget wird nur zwischen den Schritten geprüft.",
+        "google": "Die aktuellen Preise von Google für diese Modelle konnten nicht bestätigt werden.",
+        "deepseek": "DeepSeek-Ausgaben können das Token-Limit überschreiten, bevor sie gestoppt werden.",
+        "custom": "Ein benutzerdefinierter Endpunkt wird nicht gemessen.",
+        "localRemote": "Ein lokales Modell zeigt auf einen öffentlichen Host, der ein kostenpflichtiger Dienst sein kann.",
+        "unknownProvider": "Ein verbundener Anbieter wird nicht erkannt.",
+        "proxy": "Ein Anbieter nutzt eine eigene Proxy-Adresse, deren Preise wir nicht kennen.",
+        "other": "Das Limit konnte nicht geprüft werden."
+      },
+      "ack": "Ich weiß, dass es kein geprüftes Limit gibt, und genehmige diesen Lauf trotzdem.",
+      "approveVerified": "Bis {amount} genehmigen und starten",
+      "approveUnverified": "Ohne geprüftes Limit genehmigen und starten",
+      "cancel": "Abbrechen",
+      "close": "Schließen",
+      "stale": "Das Limit hat sich geändert oder das Angebot ist abgelaufen; es wurde nichts gestartet. Prüfen Sie das neue Angebot.",
+      "limitLost": "Das genehmigte Kostenlimit kann nicht mehr garantiert werden, deshalb wurde nichts weiter ausgegeben. Starten Sie den Lauf erneut, um das aktuelle Limit zu sehen.",
+      "expired": "Dieses Angebot ist abgelaufen und es wurde nichts gestartet. Schließen Sie dieses Fenster und starten Sie erneut, um ein neues zu erhalten.",
+      "noticeTitle": "Problem beim Starten des Laufs",
+      "malformed": "Das Kostenlimit dieses Laufs konnte nicht gelesen werden. Es wurde nichts gestartet. Laden Sie die Seite neu und versuchen Sie es noch einmal.",
+      "failed": "Die Startanfrage ist fehlgeschlagen. Prüfen Sie Ihre Läufe, bevor Sie es erneut versuchen – der Lauf könnte gestartet sein.",
+      "recordedVerified": "Kosten bis {amount} genehmigt am {date}",
+      "recordedUnverified": "Kosten ohne geprüftes Limit genehmigt am {date}"
     }
   },
   "static": {

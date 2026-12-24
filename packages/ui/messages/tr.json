@@ -1896,6 +1896,42 @@
       },
       "refreshList": "Listeyi yenile",
       "loading": "Yükleniyor…"
+    },
+    "runCost": {
+      "title": "Bu çalıştırmanın maliyet sınırını onayla",
+      "verifiedLabel": "Doğrulanmış üst sınır",
+      "verifiedBody": "Bu çalıştırma sağlayıcı anahtarlarında bundan fazlasını harcayamaz.",
+      "limitLabel": "Üst sınır",
+      "unknown": "Bilinmiyor",
+      "unverifiedBody": "Üst sınır doğrulanamadı; bu çalıştırma görev bütçenden fazlasına mal olabilir.",
+      "budgetLabel": "Görev bütçen",
+      "budgetNote": "garantili bir sınır değil",
+      "noLimit": "Üst sınır yok",
+      "unboundedBody": "Görev bütçesi belirlenmemiş; bu çalıştırmanın sağlayıcı anahtarlarında ne kadar harcayacağını hiçbir şey sınırlamıyor.",
+      "reasonsHead": "Neden doğrulanmadı",
+      "reason": {
+        "capOff": "Harcama sınırı kapalı; bütçe yalnızca adımlar arasında denetlenir.",
+        "google": "Google'ın bu modeller için güncel fiyatları doğrulanamadı.",
+        "deepseek": "DeepSeek çıktısı durdurulmadan önce token sınırını aşabilir.",
+        "custom": "Özel uç nokta ölçülmez.",
+        "localRemote": "Yerel model, ücretli olabilecek herkese açık bir sunucuya yönlendirilmiş.",
+        "unknownProvider": "Bağlı bir sağlayıcı tanınmıyor.",
+        "proxy": "Bir sağlayıcı, fiyatlandıramadığımız kendi vekil sunucu adresini kullanıyor.",
+        "other": "Sınır doğrulanamadı."
+      },
+      "ack": "Doğrulanmış bir sınır olmadığını anlıyorum ve bu çalıştırmayı yine de onaylıyorum.",
+      "approveVerified": "{amount} sınırına kadar onayla ve başlat",
+      "approveUnverified": "Doğrulanmış sınır olmadan onayla ve başlat",
+      "cancel": "Vazgeç",
+      "close": "Kapat",
+      "stale": "Sınır değişti ya da teklifin süresi doldu; hiçbir şey başlatılmadı. Yeni teklifi incele.",
+      "limitLost": "Onayladığın maliyet sınırı artık garanti edilemiyor; bu yüzden daha fazla harcama yapılmadı. Güncel sınırı görmek için çalıştırmayı yeniden başlat.",
+      "expired": "Bu teklifin süresi doldu ve hiçbir şey başlatılmadı. Yeni teklif almak için bu pencereyi kapatıp yeniden başlat.",
+      "noticeTitle": "Çalıştırma başlatılırken sorun oluştu",
+      "malformed": "Bu çalıştırmanın maliyet sınırı okunamadı. Hiçbir şey başlatılmadı. Sayfayı yenileyip tekrar dene.",
+      "failed": "Başlatma isteği başarısız oldu. Başlamış olabilir; yeniden denemeden önce çalıştırmalarına bak.",
+      "recordedVerified": "Maliyet onayı: en fazla {amount}, {date}",
+      "recordedUnverified": "Maliyet onayı: doğrulanmış sınır olmadan, {date}"
     }
   },
   "static": {
