@@ -315,10 +315,17 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("a schedule on a pers
       // Another provider takes a failed run over (/continue): the end of its last try goes there too.
       const { tenantTx } = await import("../../../lib/db");
       const { runWithTenant } = await import("../../../lib/tenant-context");
-      const { resumeToRunning } = await import("../../run/resume");
-      expect((await db.run.findUniqueOrThrow({ where: { id: parked.id } })).completedAt).toBeInstanceOf(Date);
-      await runWithTenant(seed.tenantId, () => tenantTx(tx => resumeToRunning(tx, parked.id, seed.tenantId, { rejectIfAlreadyRunning: true })));
+      const { resumeToRunning, revertRunAfterEnqueueFailure } = await import("../../run/resume");
+      const { completedAt } = await db.run.findUniqueOrThrow({ where: { id: parked.id } });
+      expect(completedAt).toBeInstanceOf(Date);
+      const started = await runWithTenant(seed.tenantId, () => tenantTx(tx => resumeToRunning(tx, parked.id, seed.tenantId, { rejectIfAlreadyRunning: true })));
       expect(await db.run.findUniqueOrThrow({ where: { id: parked.id } })).toMatchObject({ status: "RUNNING", completedAt: null });
+      // No job could be made: two undoes at once, one of them puts the run back, with the end it had. Another tenant's does nothing.
+      const undo = (tenantId: string) => runWithTenant(tenantId, () => tenantTx(tx =>
+        revertRunAfterEnqueueFailure(tx, parked.id, tenantId, started.from, started.cleared)));
+      expect(await undo(randomUUID())).toBe(false);
+      expect((await Promise.all([undo(seed.tenantId), undo(seed.tenantId)])).sort()).toEqual([false, true]);
+      expect(await db.run.findUniqueOrThrow({ where: { id: parked.id } })).toMatchObject({ status: "FAILED", state: "FAILED", completedAt });
     } finally {
       vi.stubEnv("TEAM_SEATS", "false");
       vi.stubEnv("JOB_STATE_DUAL_WRITE", "false");

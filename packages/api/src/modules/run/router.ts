@@ -738,9 +738,9 @@ runRouter.post("/:id/retry", async (req, res, next) => {
     } catch (err) {
       // Geri alma + iade TEK tx'te; iade yalnız retryCount hâlâ bizim artırdığımız değerdeyse (CAS).
       await tenantTx(async (tx) => {
-        const reverted = await revertRunAfterEnqueueFailure(tx, run.id, tenantId, found.from);
+        const reverted = await revertRunAfterEnqueueFailure(tx, run.id, tenantId, found.from, { completedAt: found.completedAt });
         if (!reverted) return;
-        await tx.run.updateMany({ where: { id: run.id, status: toLegacyStatus(found.from), retryCount, ...tenantScope }, data: { retryCount: { decrement: 1 }, completedAt: found.completedAt } });
+        await tx.run.updateMany({ where: { id: run.id, status: toLegacyStatus(found.from), retryCount, ...tenantScope }, data: { retryCount: { decrement: 1 } } });
       }).catch(() => undefined);
       throw err;
     }

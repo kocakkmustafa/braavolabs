@@ -362,10 +362,11 @@ describe("POST /runs/:id/retry", () => {
     await invoke(retry);
     expect(store.row).toMatchObject({ status: "FAILED", retryCount: 2 });
     // retryCount moved by someone else (e.g. crash recovery) while still RUNNING: run reverted, refund NOT applied
-    setRun("FAILED", "FAILED", { retryCount: 0 });
+    const ended = new Date("2026-12-20T10:00:00Z");
+    setRun("FAILED", "FAILED", { retryCount: 0, completedAt: ended });
     enqueueRunMock.mockImplementationOnce(async () => { store.row.retryCount = 5; throw new Error("timeout"); });
     await invoke(retry);
-    expect(store.row).toMatchObject({ status: "FAILED", retryCount: 5 });
+    expect(store.row).toMatchObject({ status: "FAILED", retryCount: 5, completedAt: ended }); // the end time does not hang on the refund
     // run already moved on (not RUNNING): nothing reverted, nothing refunded, never below zero
     setRun("FAILED", "FAILED", { retryCount: 0 });
     enqueueRunMock.mockImplementationOnce(async () => { store.row.status = "COMPLETED"; store.row.state = "COMPLETED"; throw new Error("x"); });
