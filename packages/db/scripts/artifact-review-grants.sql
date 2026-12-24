@@ -2,7 +2,8 @@
 -- review. Run as owner after pairing-role-setup.sql and paired-delivery-grants.sql, and only
 -- with an API whose pairing-bootstrap.ts allows these privileges: an older one refuses to
 -- start with them. No DELETE anywhere; the policies give no other non-owner role a row.
--- Undo, before rolling the API back to a version without them:
+-- Undo, before rolling the API back to a version without them (first erase the text nobody will come back for):
+--   UPDATE artifact_drafts SET aborted_at = now(), cleared_text = NULL WHERE aborted_at IS NULL;
 --   REVOKE ALL ON artifact_drafts, artifact_reviews, review_subjects FROM aicos_pairing;
 --   REVOKE EXECUTE ON FUNCTION public.lock_artifact_review(text,text,text,text,text,text,text) FROM aicos_pairing;
 --   REVOKE EXECUTE ON FUNCTION public.artifact_decision_audited(text,text,text) FROM aicos_pairing;

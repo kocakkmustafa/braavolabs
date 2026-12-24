@@ -260,8 +260,14 @@
   {
     "file": "packages/api/src/lib/artifact-review.ts",
     "kind": "queryRaw",
+    "count": 2,
+    "reason": "Pairing role only. lock_artifact_review locks the bound tenant run, account, both live sessions and enrolled credential and reads the DB clock; artifact_decision_audited counts one audit line. Tenant and all IDs are bound parameters, and both definers compare the tenant with app.tenant_id."
+  },
+  {
+    "file": "packages/api/src/modules/approval/artifact-review-mount.ts",
+    "kind": "queryRaw",
     "count": 1,
-    "reason": "Restricted authority transaction locks the bound tenant run, account, both live sessions and enrolled credential before checking the DB clock. Tenant and all IDs bound in SQL."
+    "reason": "Pairing role only: reads the live draft of one run FOR SHARE, which Prisma cannot express, so that it cannot be replaced before the decision commits. Tenant, user, run and session are bound parameters."
   },
   {
     "file": "packages/api/src/index.ts",

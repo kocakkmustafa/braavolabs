@@ -99,6 +99,7 @@ const API_FLAGS = [
   "WATCH_APPROVALS",
   "WATCH_DECISIONS",
   "COMPUTER_TARGET",
+  "ARTIFACT_REVIEW",
   "WORK_SESSIONS",
 ];
 // Flags the optional run worker reads as well: same name, same value as the api.
@@ -176,8 +177,7 @@ const NOT_PASSED = [
   "DEPLOY_MERGE_TOOLS_ENABLED",
   "WORKTREE_PLAN_ENABLED",
   "EXTERNAL_ALLOW_INSECURE_HTTP",
-  // No route mounts the code of these two yet; whoever mounts it moves the name into API_FLAGS.
-  "ARTIFACT_REVIEW",
+  // No route mounts its code yet; whoever mounts it moves the name into API_FLAGS.
   "GUEST_APPROVAL",
 ];
 
