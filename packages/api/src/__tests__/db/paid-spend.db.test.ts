@@ -51,31 +51,35 @@ d("paid-call budget share on a real database", () => {
   beforeAll(async () => {
     db = makeClient();
     await db.$connect();
+    ({ executeTool } = await import("../../modules/agent/tool-executor"));
+    ({ runWithTenant } = await import("../../lib/tenant-context"));
+    ({ createPaidSpend } = await import("../../modules/approval/paid-spend"));
+    ({ computeActionHash } = await import("../../modules/approval/exact-action"));
+  });
+  // BRA-334: spend rows can no longer be deleted while their tenant exists, so every test gets
+  // its own tenants and runs, and the cleanup drops the tenants (the cascade removes the rows).
+  async function seedFresh() {
     seed = await seedTenant(db, "pspend");
     other = await seedTenant(db, "pspend-o");
     runId = await seedRun(db, seed, "RUNNING", "RUNNING");
     otherRunId = await seedRun(db, other, "RUNNING", "RUNNING");
     stepA = (await db.runStep.create({ data: { runId, stepIndex: 0, name: "a", status: "RUNNING", reasoning: "", input: {} as never, startedAt: new Date() } })).id;
     stepB = (await db.runStep.create({ data: { runId, stepIndex: 0, name: "b", status: "RUNNING", reasoning: "", input: {} as never, startedAt: new Date() } })).id;
-    ({ executeTool } = await import("../../modules/agent/tool-executor"));
-    ({ runWithTenant } = await import("../../lib/tenant-context"));
-    ({ createPaidSpend } = await import("../../modules/approval/paid-spend"));
-    ({ computeActionHash } = await import("../../modules/approval/exact-action"));
-  });
+  }
   afterAll(async () => {
-    await dropTenants(db, [seed.tenantId, other.tenantId]);
     await db.$disconnect();
   });
   beforeEach(async () => {
+    await seedFresh();
     vi.stubEnv("EXACT_ACTION_APPROVAL", "true");
     handler.mockReset();
     handler.mockResolvedValue({ ok: true });
     estimateUsd = 0.6;
-    await db.activityLog.deleteMany({ where: { tenantId: { in: [seed.tenantId, other.tenantId] }, action: { startsWith: "tool.spend" } } });
-    await db.approval.deleteMany({ where: { runId: { in: [runId, otherRunId] } } });
-    await db.run.update({ where: { id: runId }, data: { status: "RUNNING" } });
   });
-  afterEach(() => { vi.unstubAllEnvs(); });
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    await dropTenants(db, [seed.tenantId, other.tenantId]);
+  });
 
   const spendFor = (limitUsd: number | null, seedUsd = 0) =>
     createPaidSpend({ limitMicros: limitUsd === null ? null : Math.round(limitUsd * 1e6), seedMicros: Math.round(seedUsd * 1e6), loopLlmMicros: () => 0, onCharge: () => {} });
@@ -141,11 +145,13 @@ d("paid-call budget share on a real database", () => {
     expect(unspent).toBe(1);
   });
 
-  it("budget boundary on the database: remaining exactly equal runs, one micro-dollar more is refused", async () => {
+  it("budget boundary on the database: remaining exactly equal runs", async () => {
     estimateUsd = 0.5;
     await grantFor(runId, seed, { n: 1 }, 0.5);
     expect((await call({ n: 1 }, spendFor(0.5))).status).toBe("COMPLETED");
-    await db.activityLog.deleteMany({ where: { tenantId: seed.tenantId, action: { startsWith: "tool.spend" } } });
+  });
+
+  it("budget boundary on the database: one micro-dollar more is refused", async () => {
     estimateUsd = 0.500001;
     await grantFor(runId, seed, { n: 2 }, 0.500001);
     expect((await call({ n: 2 }, spendFor(0.5))).status).toBe("FAILED");
@@ -157,7 +163,6 @@ d("paid-call budget share on a real database", () => {
     });
     await grantFor(runId, seed, { n: 1 }, 0.6);
     expect((await call({ n: 1 }, spendFor(1))).status).toBe("COMPLETED");
-    await db.activityLog.deleteMany({ where: { tenantId: other.tenantId, action: "tool.spend" } });
   });
 
   it("tenant scope: a call for ANOTHER tenant's run is refused and writes no record for it", async () => {

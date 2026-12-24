@@ -53,6 +53,15 @@ d("paid-call execution core on a real database", () => {
   beforeAll(async () => {
     db = makeClient();
     await db.$connect();
+    ({ executeTool } = await import("../../modules/agent/tool-executor"));
+    ({ runApprovedPausedCalls } = await import("../../modules/pipeline/approved-calls"));
+    ({ runWithTenant } = await import("../../lib/tenant-context"));
+    ({ createPaidSpend } = await import("../../modules/approval/paid-spend"));
+    ({ computeActionHash } = await import("../../modules/approval/exact-action"));
+  });
+  // BRA-334: spend rows can no longer be deleted while their tenant exists, so every test gets
+  // its own tenants and runs, and the cleanup drops the tenants (the cascade removes the rows).
+  async function seedFresh() {
     seed = await seedTenant(db, "pcore");
     other = await seedTenant(db, "pcore-o");
     runId = await seedRun(db, seed, "RUNNING", "RUNNING");
@@ -61,28 +70,24 @@ d("paid-call execution core on a real database", () => {
     await db.agent.create({ data: { id: agentId, companyId: seed.companyId, name: "Buyer", role: "buyer", systemPrompt: "sys", tools: [], autonomy: "AUTONOMOUS" } });
     stepId = (await db.runStep.create({ data: { runId, agentId, stepIndex: 0, name: "a", status: "RUNNING", reasoning: "", input: {} as never, startedAt: new Date() } })).id;
     otherStepId = (await db.runStep.create({ data: { runId: otherRunId, stepIndex: 0, name: "o", status: "RUNNING", reasoning: "", input: {} as never, startedAt: new Date() } })).id;
-    ({ executeTool } = await import("../../modules/agent/tool-executor"));
-    ({ runApprovedPausedCalls } = await import("../../modules/pipeline/approved-calls"));
-    ({ runWithTenant } = await import("../../lib/tenant-context"));
-    ({ createPaidSpend } = await import("../../modules/approval/paid-spend"));
-    ({ computeActionHash } = await import("../../modules/approval/exact-action"));
-  });
+  }
   afterAll(async () => {
-    await dropTenants(db, [seed.tenantId, other.tenantId]);
     await db.$disconnect();
   });
   beforeEach(async () => {
+    await seedFresh();
     vi.stubEnv("EXACT_ACTION_APPROVAL", "true");
     handler.mockReset();
     handler.mockResolvedValue({ ok: true });
     for (const k of Object.keys(LIMITS)) delete LIMITS[k];
     LIMITS.paid_core = 3;
     LIMITS.paid_core_b = 100;
-    await db.activityLog.deleteMany({ where: { tenantId: { in: [seed.tenantId, other.tenantId] }, action: { startsWith: "tool.spend" } } });
-    await db.approval.deleteMany({ where: { runId: { in: [runId, otherRunId] } } });
-    await db.run.updateMany({ where: { id: { in: [runId, otherRunId] } }, data: { status: "RUNNING" } });
   });
-  afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); });
+  afterEach(async () => {
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+    await dropTenants(db, [seed.tenantId, other.tenantId]);
+  });
 
   const spendFor = (limitUsd = 100) =>
     createPaidSpend({ limitMicros: Math.round(limitUsd * 1e6), seedMicros: 0, loopLlmMicros: () => 0, onCharge: () => {} });
