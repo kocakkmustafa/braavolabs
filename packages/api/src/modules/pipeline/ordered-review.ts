@@ -118,13 +118,17 @@ export async function requireIssuedInputs(tx: Tx, tenantId: string, { runId, ste
 }
 
 const authorActions = ["pipeline.create", "pipeline.created_from_nl", "pipeline.update", "pipeline.revision",
-  "pipeline.revision.restore", "pipeline.schedule.resume"];
+  "pipeline.revision.restore", "pipeline.schedule.resume",
+  // What makes a pipeline start by itself, and what may start it.
+  "webhook.template.install", "webhook.trigger.set", "webhook.sender.grant"];
 
 /**
  * The person who answers for the run and therefore cannot also be one of its reviewers. A run started by hand: who
  * started it, as long as it was never handed to somebody else (the owner is transferable, away and back too). A
  * scheduled or webhook run has no such person: there it is who last created, changed or switched on its pipeline
- * before the run began. Nobody on record, nobody to answer for it: refused.
+ * before the run began. A scheduled run that works on a person's computer (schedule-session.ts) names that person as its
+ * owner, but nobody started it: the same rule, and lockReviewScope keeps its owner out of the reviewers too.
+ * Nobody on record, nobody to answer for it: refused.
  */
 export async function requesterOf(tx: Tx, tenantId: string, runId: string): Promise<string> {
   const run = await tx.run.findFirst({ where: { id: runId, tenantId, pipeline: { company: { tenantId } } },
@@ -134,7 +138,7 @@ export async function requesterOf(tx: Tx, tenantId: string, runId: string): Prom
     where: { tenantId, resource: "run", resourceId: runId, action: { in: ["run.start", "run.owner.assign"] } },
     select: { actor: true, action: true }, take: 2,
   });
-  if (run.ownerUserId) {
+  if (run.ownerUserId && (run.trigger !== "scheduled" || origins.length > 0)) {
     if (origins.length !== 1 || origins[0].action !== "run.start" || origins[0].actor !== run.ownerUserId) deny();
     return run.ownerUserId;
   }
@@ -237,7 +241,7 @@ export async function lockReviewScope(tx: Tx, tenantId: string, s: ReviewScope, 
     .map(h => [h.id, h.stepIndex, h.status, h.output]))).digest("hex");
   const { orderedApprovers } = z.object({ orderedApprovers: z.array(id).min(1).max(32) }).parse(step.config);
   const users = [owner, ...orderedApprovers];
-  if (new Set(users).size !== users.length) deny();
+  if (new Set(users).size !== users.length || (run.owner && orderedApprovers.includes(run.owner))) deny();
 
   // Recheck the entire roster, including prior signers. Rejoining creates a
   // new membership and cannot revive an old challenge.

@@ -981,7 +981,9 @@
         "loadFailed": "Não foi possível carregar a lista de pessoas. Feche o editor e abra-o novamente.",
         "pill": "Revisores: {count}",
         "errorNotAllowed": "Um revisor escolhido não pode mais aprovar nesta empresa. Edite as etapas e substitua-o.",
-        "errorRequester": "Você responde pelas execuções deste fluxo, por isso não pode revisá-las. Escolha outra pessoa. Se ele for iniciado manualmente, outra pessoa pode iniciá-lo."
+        "errorRequester": "Você responde pelas execuções deste fluxo, por isso não pode revisá-las. Escolha outra pessoa. Se ele for iniciado manualmente, outra pessoa pode iniciá-lo.",
+        "errorUnconfirmed": "Confirme primeiro o seu próprio e-mail. Sem isso, você não pode iniciar um fluxo de trabalho com revisores.",
+        "errorChanged": "Não foi salvo. As etapas foram alteradas nesse meio-tempo. Recarregue a página e faça a alteração de novo."
       }
     },
     "connections": {

@@ -981,7 +981,9 @@
         "loadFailed": "Nie udało się wczytać listy osób. Zamknij edytor i otwórz go ponownie.",
         "pill": "Recenzenci: {count}",
         "errorNotAllowed": "Wybrany recenzent nie może już zatwierdzać w tej firmie. Edytuj kroki i zastąp go.",
-        "errorRequester": "Odpowiadasz za uruchomienia tego przepływu, więc nie możesz ich sprawdzać. Wybierz kogoś innego. Jeśli jest uruchamiany ręcznie, może go uruchomić inna osoba."
+        "errorRequester": "Odpowiadasz za uruchomienia tego przepływu, więc nie możesz ich sprawdzać. Wybierz kogoś innego. Jeśli jest uruchamiany ręcznie, może go uruchomić inna osoba.",
+        "errorUnconfirmed": "Najpierw potwierdź własny adres e-mail. Bez tego nie uruchomisz przepływu pracy z recenzentami.",
+        "errorChanged": "Nie zapisano. Kroki zostały w międzyczasie zmienione. Odśwież stronę i wprowadź zmianę ponownie."
       }
     },
     "connections": {

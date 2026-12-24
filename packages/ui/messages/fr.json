@@ -981,7 +981,9 @@
         "loadFailed": "La liste des personnes n’a pas pu être chargée. Fermez l’éditeur et rouvrez-le.",
         "pill": "Réviseurs : {count}",
         "errorNotAllowed": "Un réviseur choisi ne peut plus approuver dans cette entreprise. Modifiez les étapes et remplacez-le.",
-        "errorRequester": "Vous répondez des exécutions de ce workflow, vous ne pouvez donc pas les relire. Choisissez quelqu’un d’autre. S’il est lancé à la main, une autre personne peut le lancer."
+        "errorRequester": "Vous répondez des exécutions de ce workflow, vous ne pouvez donc pas les relire. Choisissez quelqu’un d’autre. S’il est lancé à la main, une autre personne peut le lancer.",
+        "errorUnconfirmed": "Confirmez d’abord votre propre adresse e-mail. Sans cela, vous ne pouvez pas lancer un workflow avec des réviseurs.",
+        "errorChanged": "Non enregistré. Les étapes ont été modifiées entre-temps. Rechargez la page et refaites votre modification."
       }
     },
     "connections": {

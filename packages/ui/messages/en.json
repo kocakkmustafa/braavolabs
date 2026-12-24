@@ -981,7 +981,9 @@
         "loadFailed": "The list of people could not be loaded. Close the editor and open it again.",
         "pill": "Reviewers: {count}",
         "errorNotAllowed": "A chosen reviewer may not approve in this company any more. Edit the steps and replace them.",
-        "errorRequester": "You answer for the runs of this workflow, so you cannot review them. Choose somebody else. If it is started by hand, another person can start it."
+        "errorRequester": "You answer for the runs of this workflow, so you cannot review them. Choose somebody else. If it is started by hand, another person can start it.",
+        "errorUnconfirmed": "Confirm your own email address first. Without it you cannot start a workflow with reviewers.",
+        "errorChanged": "Not saved. The steps were changed in the meantime. Reload the page and make your change again."
       }
     },
     "connections": {

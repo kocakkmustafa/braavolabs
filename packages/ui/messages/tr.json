@@ -981,7 +981,9 @@
         "loadFailed": "Kişi listesi yüklenemedi. Düzenleyiciyi kapatıp yeniden açın.",
         "pill": "İnceleyen: {count}",
         "errorNotAllowed": "Seçilen inceleyenlerden biri artık bu şirkette onay veremez. Adımları düzenleyip yerine başkasını seçin.",
-        "errorRequester": "Bu iş akışının çalıştırmalarından siz sorumlusunuz, bu yüzden onları inceleyemezsiniz. Başka birini seçin. Elle başlatılıyorsa başka biri başlatabilir."
+        "errorRequester": "Bu iş akışının çalıştırmalarından siz sorumlusunuz, bu yüzden onları inceleyemezsiniz. Başka birini seçin. Elle başlatılıyorsa başka biri başlatabilir.",
+        "errorUnconfirmed": "Önce kendi e-posta adresinizi doğrulayın. Doğrulanmadan, inceleyenleri olan bir iş akışını başlatamazsınız.",
+        "errorChanged": "Kaydedilmedi. Adımlar bu arada değiştirilmiş. Sayfayı yenileyin ve değişikliğinizi yeniden yapın."
       }
     },
     "connections": {

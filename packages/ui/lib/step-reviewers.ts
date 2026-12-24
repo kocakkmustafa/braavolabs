@@ -38,5 +38,7 @@ export function reviewerFailureKey(error: unknown): string | null {
   const code = error && typeof error === "object" ? (error as { code?: unknown }).code : undefined;
   if (code === "reviewers_invalid") return "unreadable";
   if (code === "reviewer_not_allowed") return "errorNotAllowed";
+  if (code === "reviewer_requester_unconfirmed") return "errorUnconfirmed";
+  if (code === "pipeline_steps_changed") return "errorChanged";
   return code === "reviewer_is_requester" ? "errorRequester" : null;
 }

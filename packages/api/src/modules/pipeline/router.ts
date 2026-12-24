@@ -44,7 +44,7 @@ import { assertNoReservedStepNames } from "./reserved-step-names";
 import { isMilestoneEvidenceGateEnabled } from "./milestone-evidence";
 import { assertGatesCanBeKept } from "./stage-approval";
 import { codeJobsRouter } from "./code-jobs.router";
-import { assertNotOwnReviewer, assertReviewersCanSign, reviewerChoice } from "./reviewer-choice";
+import { assertNotOwnReviewer, assertReviewersCanSign, assertStepsUnchanged, reviewerChoice, startsAlone, stepsRevision } from "./reviewer-choice";
 import { isOrderedReviewGateEnabled } from "./ordered-review";
 import { orderedReviewRouter } from "./ordered-review-router";
 import { foreignStart } from "./foreign-data";
@@ -248,6 +248,10 @@ Rules:
     // BRA-111b: step names the hierarchical runner uses for its own rows are not allowed in user/AI-written steps.
     assertNoReservedStepNames(pipelineConfig.steps);
 
+    // EKP-08: a model names no reviewer that a person could not choose.
+    await assertReviewersCanSign({ tenantId: req.auth!.tenantId, companyId: companyId, steps: pipelineConfig.steps, pipelineType: "SEQUENTIAL", requester: null });
+    assertNotOwnReviewer(req.auth!.userId, { trigger: pipelineConfig.trigger ?? "MANUAL", enabled: true, steps: pipelineConfig.steps });
+
     // Use provided name if given
     if (name) pipelineConfig.name = name;
 
@@ -301,6 +305,8 @@ const updatePipelineSchema = z.object({
     order: z.number(),
     config: z.record(z.string(), z.unknown()).optional(),
   })).optional(),
+  /** EKP-08: `stepsRevision` of the GET these steps were edited from; 409 when somebody saved others since. */
+  stepsRevision: z.string().max(64).optional(),
 }).superRefine((val, ctx) => {
   // When a PATCH explicitly sets trigger=SCHEDULED it must carry a valid cron
   // schedule in the same request (SCHED-06). When it only supplies a schedule
@@ -773,7 +779,7 @@ pipelineRouter.get("/:id", async (req, res, next) => {
       throw new AppError(404, "Pipeline not found");
     }
     // AJS-09: absent while the switch is off, so the editor offers no gate that nothing would keep.
-    res.json({ ...publicPipeline(pipeline), ...(isMilestoneEvidenceGateEnabled() ? { stageGates: true } : {}), ...(isOrderedReviewGateEnabled() ? { stepReviewers: true } : {}), ...computerTaskField(pipeline), runs: pipeline.runs?.map(run => toPublicRun(publicRun(run))), company: toPublicCompany(pipeline.company) });
+    res.json({ ...publicPipeline(pipeline), ...(isMilestoneEvidenceGateEnabled() ? { stageGates: true } : {}), ...(isOrderedReviewGateEnabled() ? { stepReviewers: true, stepsRevision: stepsRevision(pipeline.steps) } : {}), ...computerTaskField(pipeline), runs: pipeline.runs?.map(run => toPublicRun(publicRun(run))), company: toPublicCompany(pipeline.company) });
   } catch (err) { next(err); }
 });
 
@@ -855,16 +861,19 @@ pipelineRouter.patch("/:id", async (req, res, next) => {
       throw new AppError(404, "Pipeline not found");
     }
 
-    const patchData = updatePipelineSchema.parse(req.body);
+    const { stepsRevision: read, ...patchData } = updatePipelineSchema.parse(req.body);
+    if (patchData.steps !== undefined) assertStepsUnchanged(read, pipeline.steps); // EKP-08
     assertNoReservedStepNames(patchData.steps); // BRA-111b
     assertPlaybookEdit(pipeline.config, patchData); // EK1-08: a playbook stays MANUAL and frozen
     assertGatesCanBeKept(patchData.steps, pipeline.pipelineType); // AJS-09
     await assertSeatToAutomate(req.auth!, { trigger: patchData.trigger ?? pipeline.trigger, enabled: patchData.enabled ?? pipeline.enabled });
 
-    if (patchData.steps !== undefined) {
-      await assertReviewersCanSign({ tenantId: req.auth!.tenantId, companyId: pipeline.companyId, steps: patchData.steps, before: pipeline.steps, pipelineType: pipeline.pipelineType, requester: null });
+    const result = { trigger: patchData.trigger ?? pipeline.trigger, enabled: patchData.enabled ?? pipeline.enabled, steps: patchData.steps ?? pipeline.steps };
+    const alone = startsAlone(pipeline, result);
+    if (patchData.steps !== undefined || alone) {
+      await assertReviewersCanSign({ tenantId: req.auth!.tenantId, companyId: pipeline.companyId, steps: result.steps, before: alone ? undefined : pipeline.steps, pipelineType: pipeline.pipelineType, requester: null });
     }
-    assertNotOwnReviewer(req.auth!.userId, { trigger: patchData.trigger ?? pipeline.trigger, enabled: patchData.enabled ?? pipeline.enabled, steps: patchData.steps ?? pipeline.steps });
+    assertNotOwnReviewer(req.auth!.userId, result);
 
     // SOH-09 b: a digest cannot be moved to a schedule that fires more often than a digest may run.
     if (patchData.trigger !== undefined || patchData.schedule !== undefined) {
@@ -1120,7 +1129,10 @@ async function setScheduleEnabled(
     //    response is 500 but enabled=false already holds (safe direction: the
     //    tick re-checks enabled and no-ops) and an idempotent retry completes it.
     if (enable) await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS)
-    if (enable) assertNotOwnReviewer(req.auth!.userId, { ...pipeline, enabled: true }); // EKP-08
+    if (enable) { // EKP-08
+      assertNotOwnReviewer(req.auth!.userId, { ...pipeline, enabled: true });
+      if (!pipeline.enabled) await assertReviewersCanSign({ tenantId: req.auth!.tenantId, companyId: pipeline.companyId, steps: pipeline.steps, pipelineType: pipeline.pipelineType, requester: null });
+    }
     if (policyEnabled() && enable) await tenantTx(tx => checkScheduleEdit(tx, req.auth!, pipeline));
     if (enable) {
       await registerSchedule({ id: pipeline.id, schedule: pipeline.schedule });

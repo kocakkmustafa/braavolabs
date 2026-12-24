@@ -981,7 +981,9 @@
         "loadFailed": "No se pudo cargar la lista de personas. Cierre el editor y vuelva a abrirlo.",
         "pill": "Revisores: {count}",
         "errorNotAllowed": "Un revisor elegido ya no puede aprobar en esta empresa. Edite los pasos y reemplácelo.",
-        "errorRequester": "Usted responde por las ejecuciones de este flujo, así que no puede revisarlas. Elija a otra persona. Si se inicia a mano, otra persona puede iniciarlo."
+        "errorRequester": "Usted responde por las ejecuciones de este flujo, así que no puede revisarlas. Elija a otra persona. Si se inicia a mano, otra persona puede iniciarlo.",
+        "errorUnconfirmed": "Confirme primero su propia dirección de correo. Sin eso no puede iniciar un flujo con revisores.",
+        "errorChanged": "No se guardó. Los pasos cambiaron mientras tanto. Vuelva a cargar la página y repita su cambio."
       }
     },
     "connections": {
