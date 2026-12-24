@@ -53,7 +53,7 @@ d("reading by id and the time of a draft", () => {
     return { status: res.status, body: await res.json() as any };
   };
   const list = (router: Router) => (router as any).stack
-    .filter((l: any) => l.route?.path.includes(":id"))
+    .filter((l: any) => l.route?.path.includes(":"))
     .flatMap((l: any) => Object.keys(l.route.methods).map((m) => ({ method: m.toUpperCase(), path: l.route.path as string })));
 
   beforeAll(async () => {
@@ -90,6 +90,8 @@ d("reading by id and the time of a draft", () => {
 
   it("every run and step route answers a colleague of another company, and another tenant, as for an unknown id", async () => {
     expect(routes.runs.length).toBeGreaterThan(10);
+    // The guard hangs on the name "id": a route that names its first parameter otherwise would pass it by.
+    for (const { path } of [...routes.runs, ...routes.agents]) expect(path).toMatch(/^\/(steps\/)?:id(\/|$)/);
     for (const { method, path } of routes.runs) {
       const at = (id: string) => `/runs${path.replace(":id", id).replace(/:\w+/g, "x")}`;
       const unknown = await ask(member, method, at(randomUUID()));
