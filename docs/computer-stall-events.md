@@ -126,10 +126,45 @@ attempt, a failed step or a finished run is not a waiting stall.
 5. A network error or `404` means "no information", never "no stall": keep the
    local alert logic running.
 
+## Phone notice
+
+`packages/api/src/modules/run/executor-stall-notice.ts`, started with the API,
+under the same switch. Every 30 s it reads the stalls of every owner with a
+recent one, tenant by tenant, and tells the owner's phone about each stuck step:
+
+- only a stall that is still there one round later, so a settlement that is
+  just on its way raises nothing (30 to 60 s after it began);
+- once per step, whatever its kind changes to; a second time only when the
+  action was handed out in between, because then its result is unknown;
+- never a stall that began more than an hour ago (restart, switch turned on, an
+  old step whose computer was taken away);
+- with `EXECUTION_GRANTS`, by what the phone said: nothing after a refusal, a
+  stop or an expired question, and "nothing was done" while the approval was not
+  used. The list above still has such an effect until its owner gives it up,
+  because it blocks its step;
+- to the owner of the run only, under the preference for things that need
+  attention (`risks`), in the language of the device. The text names no app,
+  window or action. The link opens the run (`kind: "run"`); for an action an
+  agent asked for, the run that asked.
+
+At most once: the marker in Redis is written before the push. Without Redis
+nothing is sent and the next round tries again; a marker that lands late names
+the process that wrote it, which then sends. The notice is information; the
+screen keeps showing the stall until it is gone.
+
+## Lapsed leases
+
+The same round ends an assignment whose lease lapsed at least the worker's
+settlement wait ago (10 min) while its effect is still unknown. By then the
+worker has given up, and a lapsed lease cannot be renewed. Nothing is settled
+or retried: a late settlement still counts. The stall changes from
+`computer_silent` to `return_unsettled`, so its owner can abandon the effect
+without revoking the computer. Logged as `executor.lease_ended`. A lease
+without an effect is left alone.
+
 ## Boundaries and open
 
-- Pull only. No push, notification, SSE or relay delivery; a phone push for a
-  stall needs the paired delivery outbox and is a separate item.
+- Poll and phone notice. No SSE or relay delivery.
 - Owner only. Shared or delegated viewers of a run do not see its stalls.
 - Desktop-local handover (the pane's 10 s `take`/`return` timers) has no
   server record, so the server cannot report a local handover that never
@@ -142,16 +177,12 @@ attempt, a failed step or a finished run is not a waiting stall.
   equal to the worker's value.
 - Newest first: when truncated, the oldest stalls are the ones left out, so a
   client that starts polling late may not see them until others clear.
-- No lease sweeper: a `computer_silent` effect stall stays until the computer
-  settles or sends `end`, the run or step changes, or the owner revokes the
-  computer.
-- `supervise` (`superviseComputerLoop`) has no production caller yet; its
-  `unconfirmed` outcome is not persisted, so a stalled supervised click that
-  never reached an executor effect is not visible here.
+- A supervised click that ends `unconfirmed` on the desktop and never reached an
+  executor effect is not visible here; the desktop shows that itself.
 - Clock: classification, the lease and `observedAt` use the database clock;
   `since` of `takeover_unsettled` is the revocation time written by the API
   (application clock).
 - Cost: `execution_effects` has no `(tenant_id, settled_at)` index, so each
   poll filters the tenant's effects; fine at today's volume, an index is a
   schema-batch request if polling grows.
-- No device, live or usability evidence (no desktop consumer is wired yet).
+- No device, live or usability evidence.

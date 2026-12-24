@@ -29,8 +29,8 @@ describe("complete notification catalogue contracts", () => {
   const keys = Object.keys(copy.en) as NotificationCopyKey[];
   const parameters = { firstName: "<untrusted>{tenantName}", tenantName: "Research & Design", toolName: "tool.raw_id", stopType: "loop_stop", count: 2, target: "user@example.invalid", pattern: "do-not-translate", costUsd: 1.2345, budgetUsd: 10, percent: 80 };
   const placeholders = (value: string) => Array.from(value.matchAll(/\{(\w+)\}/g), match => match[1]).sort();
-  it.each(NOTIFICATION_LOCALES)("keeps all 55 keys and parameter names in %s", locale => {
-    expect(keys).toHaveLength(55);
+  it.each(NOTIFICATION_LOCALES)("keeps all 58 keys and parameter names in %s", locale => {
+    expect(keys).toHaveLength(58);
     expect(Object.keys(copy[locale]).sort()).toEqual([...keys].sort());
     for (const key of keys) {
       expect(copy[locale][key].trim().length).toBeGreaterThan(0);
