@@ -1327,6 +1327,7 @@
       "steerSend": "Envoyer",
       "steerSent": "Message envoyé.",
       "actionOk": "Action envoyée.",
+      "stopAlreadySent": "Arrêté. Une action approuvée a peut-être déjà été envoyée à la plateforme connectée ; vérifiez-le là-bas.",
       "actionFailed": "L’action a échoué. Réessayez.",
       "actionForbidden": "Vous n’avez pas l’autorisation pour cette action.",
       "conflict": {

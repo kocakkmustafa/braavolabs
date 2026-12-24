@@ -101,6 +101,7 @@ import { initJobAlerts, stopJobAlerts } from "./modules/inbox/job-alert";
 import { initBudgetAlertDelivery, stopBudgetAlertDelivery } from "./modules/spend-cap/alert-delivery";
 import { agentBudgetRouter } from "./modules/spend-cap/agent-budget-router"; // AJS-03 b
 import { initPendingSweeper, stopPendingSweeper } from "./modules/run/pending-sweeper";
+import { initApprovalResumeSweeper, stopApprovalResumeSweeper } from "./modules/run/approval-resume-sweeper";
 import { initIapReverifySweeper, stopIapReverifySweeper } from "./modules/billing/iap/reverify-sweeper";
 import { initHoldSettlement, stopHoldSettlement } from "./lib/hold-settlement";
 import { initConversationSweep, stopConversationSweep } from "./modules/research/conversation-sweep";
@@ -435,6 +436,7 @@ const server = app.listen(env.API_PORT, env.API_HOST, () => {
   // BRA-P0-03e: PENDING koşu süpürücüsü (5 dk) — enqueue öncesi süreç ölümünde kuyruksuz kalan
   // PENDING koşuyu yeniden kuyruğa alır (≤24 sa) ya da FAILED yapar (>24 sa).
   initPendingSweeper();
+  initApprovalResumeSweeper(); // ENT-10: continues a run whose queueing failed after an approval
   initJobAlerts();
   initBudgetAlertDelivery(); // AJS-03: no-op unless BUDGET_ALERT_DELIVERY=true
   initIapReverifySweeper(); // BRA-297a: no-op while IAP_REVERIFY_ENABLED=false (default)
@@ -507,6 +509,7 @@ process.on("SIGTERM", async () => {
   stopConsolidationCron();
   stopApprovalExpiryCron();
   stopPendingSweeper();
+  stopApprovalResumeSweeper();
   await stopJobAlerts();
   await stopBudgetAlertDelivery();
   stopIapReverifySweeper();

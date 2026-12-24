@@ -10,7 +10,8 @@ import { spendN8nPermit } from "./n8n-approval";
  *   - audited           — written to activity_log (rule #9) on success AND
  *                          failure, since each is a real tool call (rule #1).
  *
- * n8n requires a fresh run approval. The direct route cannot obtain a permit.
+ * n8n (and Make, except its trigger, with MAKE_RUN_AUTHORITY ON) requires a fresh run
+ * approval. The direct route cannot obtain a permit.
  */
 import { allowedTarget, usesWebhook, webhookAad, webhookCipher, webhookId } from "./webhook";
 import { prisma } from "../../lib/db";
@@ -19,8 +20,9 @@ import { logger } from "../../lib/logger";
 import { runWithTenant } from "../../lib/tenant-context";
 import { AppError } from "../../middleware/error";
 import { ADAPTERS, credentialsAad } from "./poller";
-import { assertPublicUrl, retryStopEnabled } from "./adapters/types";
+import { assertPublicUrl, controlFailure, executionControlEnabled, needsPinnedApproval } from "./adapters/types";
 import type {
+  ControlFailure,
   ControlResult,
   ExternalActionType,
   ExternalCapabilities,
@@ -78,38 +80,45 @@ export async function listExternalWorkflows(
   }
 }
 
+const FAILURE_CODES: Record<ControlFailure, string> = {
+  REFUSED: "CONTROL_REFUSED", NOT_REACHED: "CONTROL_NOT_REACHED", UNKNOWN: "CONTROL_OUTCOME_UNKNOWN",
+};
+
+/** What an error thrown after `beforeSend` returned says about the action. Unmarked errors prove nothing: UNKNOWN. */
+export function controlFailureOf(err: unknown): ControlFailure {
+  const code = err instanceof AppError ? err.code : undefined;
+  return code === FAILURE_CODES.REFUSED ? "REFUSED" : code === FAILURE_CODES.NOT_REACHED ? "NOT_REACHED" : "UNKNOWN";
+}
+
 /**
  * Run a control action against the connected platform and audit it.
  * `targetId` is platform-specific (workflow/scenario id, execution id, or — for
  * GENERIC trigger — an opaque webhook id).
  */
 export async function runControlAction(args: {
-  permit?: object;
   conn: ControllableConnection;
   actor: string;
   type: ExternalActionType;
   targetId: string;
   /**
    * Runs once, after the target, credential and destination checks, directly
-   * before the adapter is called. A rejection stops the request. Until it was
-   * called, a thrown error means that nothing was sent; after it, a failure is
-   * treated as possibly sent.
+   * before the adapter is called: the approval is spent here (ENT-10), so a
+   * refusal of any earlier check leaves it unspent. Returns the single-use
+   * permit of a pinned control. A rejection stops the request and means that
+   * nothing was sent; for a later failure see `controlFailureOf`.
    */
-  beforeSend?: () => Promise<void>;
+  beforeSend?: () => Promise<object | undefined>;
 }): Promise<ControlResult> {
   const { conn, actor, type, targetId } = args;
   // OTO-03: RETRY and STOP act on one execution and are never direct: only a
-  // spent approval permit of exactly that action can reach the provider.
+  // spent approval permit of exactly that action can reach the provider. Refused
+  // here, before the credential is read, when no approval can be spent.
   // (A STOP on another platform keeps its earlier capability refusal below.)
-  if ((type === "RETRY" || (type === "STOP" && conn.platform === "N8N")) &&
-      (!args.permit || conn.platform !== "N8N" || !retryStopEnabled())) {
+  if ((type === "RETRY" || (type === "STOP" && conn.platform === "N8N")) && !executionControlEnabled(conn.platform)) {
     throw new AppError(403, "Fresh approval required");
   }
-  if (conn.platform === "N8N" || args.permit) {
-    if (!spendN8nPermit(args.permit, conn, actor, type, targetId)) {
-      throw new AppError(403, "Fresh approval required");
-    }
-  }
+  const pinned = needsPinnedApproval(conn.platform, type);
+  if (pinned && !args.beforeSend) throw new AppError(403, "Fresh approval required");
   const adapter = ADAPTERS[conn.platform];
   if (!adapter) throw new AppError(400, `No adapter for platform ${conn.platform}`);
   const caps = adapter.capabilities;
@@ -154,20 +163,60 @@ export async function runControlAction(args: {
     throw new AppError(502, message);
   }
 
-  await args.beforeSend?.();
+  if (type === "RETRY" || (type === "STOP" && pinned)) await sameExecution(conn, type, targetId, () => adapter.readExecution!(cfg, targetId));
+
+  const permit = await args.beforeSend?.();
+  if ((pinned || permit) && !spendN8nPermit(permit, conn, actor, type, targetId)) {
+    throw new AppError(403, "Fresh approval required", undefined, FAILURE_CODES.NOT_REACHED);
+  }
   let result: ControlResult;
   try {
     const response = await runWithTenant(conn.tenantId, exec);
     result = webhook ? { ok: true, detail: "Webhook triggered" } : response;
   } catch (err) {
     const message = webhook ? "Webhook unavailable" : (err as Error).message.slice(0, 300);
-    await tryAudit(conn, actor, type, targetId, false, message);
-    throw new AppError(502, `${type} failed: ${message}`);
+    const failure = controlFailure(err);
+    await tryAudit(conn, actor, type, targetId, false, message, failure);
+    throw new AppError(502, failure === "UNKNOWN"
+      ? `No clear answer from the platform for ${type} (${message}). It may have run; check the platform before trying again`
+      : `${type} failed: ${message}`, undefined, FAILURE_CODES[failure]);
   }
   // The platform accepted the action. A lost audit row must not turn that into
   // a provider failure: the caller would try the same action again.
   if (await tryAudit(conn, actor, type, targetId, true, result.detail)) return result;
   return { ...result, detail: `${result.detail ?? "ok"} (the activity log entry could not be saved)` };
+}
+
+/**
+ * OTO-03: the mirror is only as new as the last poll. Before the approval is spent the platform itself must still call
+ * this execution failed (RETRY) or running (STOP), of the workflow we know it under (the database never lets that id
+ * change; a platform that was reset gives old numbers to other executions), and for a retry not yet repeated with
+ * success. No answer is no proof: nothing is sent.
+ */
+async function sameExecution(
+  conn: ControllableConnection,
+  type: "RETRY" | "STOP",
+  targetId: string,
+  read: () => Promise<{ workflowId?: string; status: string; retried?: boolean }>,
+): Promise<void> {
+  const known = await prisma.externalRun.findFirst({
+    where: { connectionId: conn.id, externalId: targetId, connection: { tenantId: conn.tenantId } },
+    select: { workflowId: true },
+  });
+  if (!known || (!known.workflowId && type === "RETRY")) throw new AppError(409, "The workflow of this execution is not known");
+  let live;
+  try {
+    live = await read();
+  } catch (err) {
+    throw new AppError(502, `The execution could not be checked (${(err as Error).message.slice(0, 200)})`);
+  }
+  if (known.workflowId && live.workflowId !== known.workflowId) throw new AppError(409, "The execution belongs to another workflow");
+  if (type === "STOP") {
+    if (live.status !== "RUNNING") throw new AppError(409, "The execution is no longer running");
+    return;
+  }
+  if (live.status !== "FAILED") throw new AppError(409, "The execution is no longer failed");
+  if (live.retried) throw new AppError(409, "The execution was already repeated with success");
 }
 
 /** False when the audit row could not be written; the outcome then goes to the server log. */
@@ -190,6 +239,7 @@ async function writeAudit(
   targetId: string,
   ok: boolean,
   detail?: string,
+  failure?: ControlFailure,
 ): Promise<void> {
   await prisma.activityLog.create({
     data: {
@@ -198,7 +248,7 @@ async function writeAudit(
       action: `external.control.${type.toLowerCase()}`,
       resource: "external_connection",
       resourceId: conn.id,
-      details: { platform: conn.platform, type, targetId, ok, detail },
+      details: { platform: conn.platform, type, targetId, ok, detail, ...(failure ? { outcome: failure } : {}) },
     },
   });
 }

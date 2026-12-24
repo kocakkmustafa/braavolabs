@@ -1327,6 +1327,7 @@
       "steerSend": "Gönder",
       "steerSent": "Mesaj gönderildi.",
       "actionOk": "Eylem gönderildi.",
+      "stopAlreadySent": "Durduruldu. Onaylanan bir eylem bağlı platforma çoktan gönderilmiş olabilir; orada kontrol edin.",
       "actionFailed": "Eylem başarısız oldu. Yeniden deneyin.",
       "actionForbidden": "Bu eylem için yetkiniz yok.",
       "conflict": {

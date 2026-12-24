@@ -154,6 +154,20 @@ describe("POST /hooks/:companySlug/:event", () => {
     };
   }
 
+  it("KOD-02: starts no task for a chosen computer while COMPUTER_TARGET is on, and the other pipelines still run", async () => {
+    const steps = [{ name: "a", order: 0, config: { executionHost: "computer", input: { kind: "computer.remote-exec", command: "ls" } } }];
+    pipelineFindMany.mockResolvedValue([{ id: "p1", config: null, steps }, { id: "p2", config: null, steps: [{ name: "b", order: 0 }] }]);
+    try {
+      for (const name of ["WORK_SESSIONS", "RUN_EXECUTION_HOST", "COMPUTER_ASSIGNMENTS", "EXECUTOR_CONTRACT", "EXECUTION_GRANTS", "COMPUTER_TARGET"]) vi.stubEnv(name, "true");
+      expect((await invoke(handler, validReq())).res.statusCode).toBe(200);
+      expect(runCreate.mock.calls.map(([a]) => a.data.pipelineId)).toEqual(["p2"]);
+      expect(claimQuotaMock).toHaveBeenCalledTimes(1);
+    } finally { vi.unstubAllEnvs(); }
+    runCreate.mockClear();
+    await invoke(handler, validReq());
+    expect(runCreate.mock.calls.map(([a]) => a.data.pipelineId)).toEqual(["p1", "p2"]);
+  });
+
   it("missing signature header → 401, no DB lookups", async () => {
     const { res, nextErr } = await invoke(handler, {
       params: { companySlug: "acme", event: "order.created" },

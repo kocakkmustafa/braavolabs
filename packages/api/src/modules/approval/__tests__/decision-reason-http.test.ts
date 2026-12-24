@@ -250,7 +250,7 @@ it("INPUT approval with only a reason creates no answer", async () => {
   expect(database.logs[0].details.reason).toBe("via braavo cli");
   expect(database.answers).toEqual([]);
   expect(m.approvalUpdate).not.toHaveBeenCalled();
-  expect(m.enqueue).toHaveBeenCalledWith("synthetic-run");
+  expect(m.enqueue).toHaveBeenCalledWith("synthetic-run", { jobId: expect.stringMatching(/^approval-/) });
   expect(m.inference).not.toHaveBeenCalled();
 });
 
