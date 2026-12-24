@@ -33,6 +33,7 @@ import { logger } from "../../lib/logger";
 import { AppError } from "../../middleware/error";
 import { safeExternalFetch, SsrfError } from "../../lib/ssrf";
 import { runAgentLoop } from "../agent/claude";
+import type { CallSession } from "../../lib/session-call-hold";
 import { closureOfWork } from "../../lib/account-closure";
 import { FailedComparison, failedLoopSpend, RESEARCH_LIMITS, remainingResearchBudget } from "./research-limits";
 import { summarizeCompareMetrics, stripUntrustedMetrics } from "../../services/compare-metrics";
@@ -346,6 +347,8 @@ export interface StartCompareOptions {
   maxCostUsd?: number;
   debateRounds?: number;
   initiatedByRunStepId?: string;
+  /** The person who started it directly. */
+  startedByUserId?: string;
 }
 
 /**
@@ -378,6 +381,11 @@ export async function startCompare(opts: StartCompareOptions): Promise<{ session
   return { sessionId: session.id };
 }
 
+/** MAL-01: what the session's model calls are held against under the cap. */
+const callSessionOf = (kind: CallSession["kind"], s: { id: string; companyId: string; initiatedByRunStepId?: string | null },
+    userId?: string): CallSession => ({ kind, id: s.id, companyId: s.companyId, ...(userId ? { userId } : {}),
+  ...(s.initiatedByRunStepId ? { runStepId: s.initiatedByRunStepId } : {}) });
+
 async function runCompareSession(sessionId: string, opts: StartCompareOptions): Promise<void> {
   await prisma.webResearchSession.update({
     where: { id: sessionId },
@@ -390,6 +398,7 @@ async function runCompareSession(sessionId: string, opts: StartCompareOptions): 
       maxTokensPerCandidate: opts.maxTokensPerCandidate,
       maxCostUsd: opts.maxCostUsd,
       debateRounds: opts.debateRounds,
+      callSession: callSessionOf("compare", { ...opts, id: sessionId }, opts.startedByUserId),
     });
     await prisma.webResearchSession.update({
       where: { id: sessionId },
@@ -440,6 +449,7 @@ export async function augmentFindingsWithMultiModel(
   allSources: Array<{ url: string; title: string | null; content: string }>,
   findings: unknown,
   costSoFar: number,
+  callSession?: CallSession,
 ): Promise<{ findings: unknown; addedCostUsd: number }> {
   try {
     // Skip optional comparison when its minimum would exceed the balance.
@@ -457,6 +467,7 @@ export async function augmentFindingsWithMultiModel(
     // metrics.budget describes this slice of the session budget.
     const compare = await compareAcrossModels(session.tenantId, task, {
       maxCostUsd: remainingBudget,
+      callSession,
     });
     const base =
       findings && typeof findings === "object" && !Array.isArray(findings)
@@ -524,9 +535,10 @@ async function runResearchLoop(sessionId: string, multiModel = false, startedByU
     data: { status: "RUNNING", startedAt: new Date() },
   });
   let cost = 0;
+  const callSession = callSessionOf("research", session, startedByUserId);
   const runResearchModel = async (config: Parameters<typeof runAgentLoop>[0]) => {
     try {
-      const result = await runAgentLoop(config);
+      const result = await runAgentLoop({ ...config, callSession });
       cost += result.totalCostUsd ?? 0;
       return result;
     } catch (err) {
@@ -666,7 +678,7 @@ async function runResearchLoop(sessionId: string, multiModel = false, startedByU
       if (parsed && parsed.done) {
         let findings: unknown = stripUntrustedMetrics(parsed.findings);
         if (multiModel) {
-          const augmented = await augmentFindingsWithMultiModel(session, allSources, findings, cost);
+          const augmented = await augmentFindingsWithMultiModel(session, allSources, findings, cost, callSession);
           findings = augmented.findings;
           cost += augmented.addedCostUsd;
         }
@@ -736,7 +748,7 @@ async function runResearchLoop(sessionId: string, multiModel = false, startedByU
       /* leave the fallback */
     }
     if (multiModel) {
-      const augmented = await augmentFindingsWithMultiModel(session, allSources, findings, cost);
+      const augmented = await augmentFindingsWithMultiModel(session, allSources, findings, cost, callSession);
       findings = augmented.findings;
       cost += augmented.addedCostUsd;
     }
