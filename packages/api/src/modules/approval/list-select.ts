@@ -60,6 +60,7 @@ export function projectApprovalRow<T extends { metadata: unknown }>(row: T): Omi
 export function withEscapeDisplay<T extends { type?: unknown; description?: unknown; details?: { dataTransfer?: string[] | null } }>(row: T): T {
   if (row.type !== "SANDBOX_ESCAPE") return row;
   const shown = row.details?.dataTransfer?.[0] ?? "sandbox escape";
-  const extra = typeof row.description === "string" ? row.description.replace(/\s+/g, " ").trim().slice(0, 200) : "";
+  const said = typeof row.description === "string" ? row.description.replace(/\s+/g, " ").trim() : "";
+  const extra = said.length > 200 ? said.slice(0, 200) + "…" : said;
   return { ...row, description: `Sandbox escape: ${shown}`, additionalText: extra || null };
 }

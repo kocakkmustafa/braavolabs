@@ -197,6 +197,29 @@ describe("GET /approvals: artifact lookup is per company, not per approval (BRA-
     expect(res.body[0].artifact).not.toHaveProperty("guessed");
     expect(res.body[1].artifact).toBeNull();
   });
+
+  it("says when the content is longer than what is sent, and which fields it shows", async () => {
+    const with_ = (i: number, input: unknown) => ({ ...ap(i, "run-a" + i), metadata: { toolName: "send_email", input } });
+    approvalFindMany.mockResolvedValue([
+      with_(1, { subject: "Hi", title: "Other", body: "b".repeat(20_001), amount: 5 }),
+      with_(2, { title: "t".repeat(301), body: { hidden: true }, content: "Text" }),
+      with_(3, { subject: "Hi", body: "b".repeat(20_000) }),
+    ]);
+    const { res } = await invoke();
+    expect(res.body[0].artifact).toMatchObject({ cut: true, shows: ["subject", "body"] });
+    expect(res.body[1].artifact).toMatchObject({ body: "Text", cut: true, shows: ["title", "content"] });
+    expect(res.body[2].artifact.body).toHaveLength(20_000);
+    expect(res.body[2].artifact).not.toHaveProperty("cut");
+  });
+
+  it("asks for the runs and the draft inside the workspace's own tenant", async () => {
+    approvalFindMany.mockResolvedValue([ap(1, "run-a1")]);
+    runFindMany.mockResolvedValue([{ id: "run-a1", pipeline: { companyId: "co-a" }, createdAt: new Date() }]);
+    draftFindFirst.mockResolvedValue(null);
+    await invoke({}, "tenant-7");
+    expect(runFindMany.mock.calls.at(-1)![0].where).toMatchObject({ pipeline: { company: { tenantId: "tenant-7" } } });
+    expect(draftFindFirst.mock.calls.at(-1)![0].where).toMatchObject({ company: { tenantId: "tenant-7" } });
+  });
 });
 
 it("DGR-06: projects only system expirations into the authorized EXPIRED view", async () => {

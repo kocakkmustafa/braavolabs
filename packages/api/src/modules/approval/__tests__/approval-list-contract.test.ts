@@ -144,6 +144,8 @@ describe("GET /approvals yanıt-anahtar sözleşmesi", () => {
       dataTransfer: ["send_email ← girdi alanları: to"],
       dataTransferStructured: { kind: "input_fields", tool: "send_email", fields: ["to"] },
       reversible: null,
+      // How many fields no list names, without the names.
+      unlistedFields: 1,
     });
     // mevcut sözleşme birebir
     expect(a.metadata).toEqual({ toolName: "send_email" });

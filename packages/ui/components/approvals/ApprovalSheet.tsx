@@ -118,7 +118,7 @@ export default function ApprovalSheet({ approval, t, legacyT, locale, usd, when,
           ))}
           <div style={{ display: "grid", gap: 2 }}>
             <dt style={label}>{cn("field.draft")}</dt>
-            <dd style={{ ...value, margin: 0 }}>{approval.artifact ? <ArtifactCard artifact={approval.artifact} t={legacyT} /> : unknown}</dd>
+            <dd style={{ ...value, margin: 0 }}>{approval.artifact && !approval.artifact.guessed ? <ArtifactCard artifact={approval.artifact} t={legacyT} /> : unknown}</dd>
           </div>
           {when && (
             <div style={{ display: "grid", gap: 2 }}>

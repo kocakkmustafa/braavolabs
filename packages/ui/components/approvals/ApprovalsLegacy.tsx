@@ -205,7 +205,7 @@ export default function ApprovalsLegacy() {
               {/* Draft artifact (D5) — review the actual generated content before
                   deciding. Only present for content approvals; spend approvals
                   (amountUsd above) render without it. */}
-              {a.artifact && <ArtifactCard artifact={a.artifact} t={t} />}
+              {a.artifact && !a.artifact.guessed && <ArtifactCard artifact={a.artifact} t={t} />}
 
               {a.type === "INPUT" && (
                 <div className="mb-4">
@@ -288,6 +288,8 @@ export interface ApprovalArtifact {
   title?: string;
   body: string;
   source: "draft" | "action";
+  /** Only the latest draft of the company: it may belong to something else, so it is not shown as the content. */
+  guessed?: boolean;
 }
 
 const ARTIFACT_ICON: Record<ApprovalArtifact["kind"], string> = {

@@ -227,7 +227,7 @@ draftRouter.patch("/:id", async (req, res, next) => {
       data,
     });
     if (decision.count !== 1) throw new AppError(409, "Draft was already decided.");
-    const updated = await prisma.draft.findUnique({ where: { id: draft.id } });
+    const updated = await prisma.draft.findUnique({ where: { id: draft.id, company: memberCompany(req.auth!) } });
     if (!updated) throw new AppError(404, "Draft not found");
 
     await prisma.activityLog.create({
@@ -339,7 +339,7 @@ draftRouter.post("/:id/approve", async (req, res, next) => {
         }
       } catch (quotaErr) {
         await prisma.draft.updateMany({
-          where: { id: draft.id, status: "APPROVED" },
+          where: { id: draft.id, status: "APPROVED", company: memberCompany(req.auth!) },
           data: { status: "PENDING" },
         });
         throw quotaErr;
@@ -368,7 +368,7 @@ draftRouter.post("/:id/approve", async (req, res, next) => {
     }
 
     const updated = await prisma.draft.update({
-      where: { id: draft.id },
+      where: { id: draft.id, company: memberCompany(req.auth!) },
       data: {
         status: published ? "PUBLISHED" : "APPROVED",
         ...(published && { publishedAt: new Date() }),

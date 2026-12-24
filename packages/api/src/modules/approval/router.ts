@@ -149,7 +149,7 @@ async function attachArtifacts<T extends { id: string; runId: string; metadata: 
   if (needsDraft.length > 0) {
     const runIds = [...new Set(needsDraft.map((o) => o.runId))];
     const runs = await prisma.run.findMany({
-      where: { id: { in: runIds } },
+      where: { id: { in: runIds }, pipeline: { company: { tenantId } } },
       select: { id: true, pipeline: { select: { companyId: true } }, createdAt: true },
     });
     const runToCompany = new Map(runs.map((r) => [r.id, r.pipeline.companyId]));
@@ -167,7 +167,7 @@ async function attachArtifacts<T extends { id: string; runId: string; metadata: 
       let pending = draftByCompany.get(companyId);
       if (!pending) {
         pending = prisma.draft.findFirst({
-          where: { companyId, status: { in: ["PENDING", "APPROVED"] } },
+          where: { companyId, company: { tenantId }, status: { in: ["PENDING", "APPROVED"] } },
           orderBy: { createdAt: "desc" },
           select: { type: true, title: true, channel: true, content: true },
         });

@@ -42,6 +42,8 @@ export interface ApprovalDetails {
    * `dataTransfer` üretilebilen durumda bulunur; yoksa alan hiç yer almaz (eski şekil birebir).
    */
   dataTransferStructured?: ApprovalDataTransfer;
+  /** How many input fields of the pending call are named nowhere (too many, or a name that looks like a secret). Absent: none. */
+  unlistedFields?: number;
   /** Geri alınabilirlik; bugün hiçbir kaynakta kayıtlı değil → her zaman null. */
   reversible: boolean | null;
 }

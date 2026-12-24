@@ -129,7 +129,7 @@ function ApprovalCard({ a, busy, error, onDecide, t, locale, risk = null, danger
         {[a.metadata?.toolName, amount ? t("app.inbox.amount", { value: amount }) : null, when(a.createdAt, locale), expires ? t("app.inbox.expires", { value: expires }) : null].filter(Boolean).join(" · ")}
       </p>
       {risk && <p data-testid="job-risk" style={{ ...muted, fontWeight: 600 }}>{risk}</p>}
-      {a.artifact && <ArtifactView artifact={a.artifact} t={t} />}
+      {a.artifact && !a.artifact.guessed && <ArtifactView artifact={a.artifact} t={t} />}
       {isInput && (
         <div style={{ marginTop: 8 }}>
           <label htmlFor={`answer-${a.id}`} style={{ ...muted, display: "block", marginBottom: 4 }}>{t("app.inbox.answerLabel")}</label>

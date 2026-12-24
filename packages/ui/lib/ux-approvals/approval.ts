@@ -21,7 +21,7 @@ export interface CenterApproval {
   createdAt?: string;
   metadata?: { toolName?: unknown } | null;
   details?: Partial<CenterDetails> | null;
-  artifact?: { kind: "email" | "social_post" | "message" | "content"; title?: string; body: string; source: "draft" | "action" } | null;
+  artifact?: { kind: "email" | "social_post" | "message" | "content"; title?: string; body: string; source: "draft" | "action"; guessed?: boolean } | null;
   /** ENT-10: a pinned n8n or Make control; sent back unchanged with the approval. */
   controlReview?: ControlReview | null;
   run?: { pipeline?: { name?: string | null; company?: { name?: string | null } | null } | null } | null;
