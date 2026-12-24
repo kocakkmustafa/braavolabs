@@ -14,10 +14,12 @@ import express from "express";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { randomUUID } from "node:crypto";
+import { controlBinding } from "../../modules/external/webhook";
 import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant, type Seed } from "./db-harness";
 
 vi.mock("../../modules/external/n8n-authority", () => ({
   currentN8nAuthority: async (scope: { tenantId: string }) => ({ userId: owners.get(scope.tenantId), revision: "synthetic" }),
+  authorityIn: async (_tx: unknown, scope: { tenantId: string }) => ({ userId: owners.get(scope.tenantId), revision: "synthetic" }),
 }));
 const owners = new Map<string, string>();
 // Real clock unless a test queues instants (only to land expiry inside the write).
@@ -87,7 +89,7 @@ d("n8n permit timeout and single use (real Postgres)", () => {
       connectionId: connId, action: "PAUSE", targetId: "wf-" + id.slice(0, 8) };
     const n8n = await runWithTenant(seed.tenantId, () => mod.pinN8n(conn, scope));
     expect(n8n).not.toBeNull();
-    const metadata = { toolName: "external_control", n8n, connectionId: connId, action: "PAUSE", targetId: scope.targetId };
+    const metadata = { toolName: "external_control", n8n, connectionId: connId, action: "PAUSE", targetId: scope.targetId, binding: controlBinding(conn) };
     const now = await dbNow();
     await db.approval.create({ data: { id, runId, tenantId: seed.tenantId, type: "EXTERNAL_CONTROL", description: "pause",
       metadata: metadata as never, status: "APPROVED", decidedBy: userId, decidedAt: now,
@@ -98,8 +100,9 @@ d("n8n permit timeout and single use (real Postgres)", () => {
 
   async function dispatch(a: Awaited<ReturnType<typeof approved>>) {
     return runWithTenant(seed.tenantId, async () => {
-      const permit = await mod.claimN8nPermit(a.row, { tenantId: seed.tenantId, userId }, seed.companyId, a.conn, a.review);
-      return control.runControlAction({ permit, conn: a.conn, actor: userId, type: "PAUSE", targetId: a.targetId });
+      const beforeSend = async () =>
+        (await mod.spendControl(a.row, { tenantId: seed.tenantId, userId }, seed.companyId, a.conn, a.review)).permit;
+      return control.runControlAction({ beforeSend, conn: a.conn, actor: userId, type: "PAUSE", targetId: a.targetId });
     });
   }
 

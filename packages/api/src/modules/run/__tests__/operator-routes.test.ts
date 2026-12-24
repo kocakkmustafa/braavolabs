@@ -103,7 +103,7 @@ vi.mock("../../../lib/db", () => {
       store.undo.length = 0;
       const pendingLogs: unknown[][] = [];
       try {
-        const out = await fn({ run: txRun, approval: { findMany: (...a: unknown[]) => approvalFindMany(...a), updateMany: (...a: unknown[]) => approvalUpdateMany(...a), update: (...a: unknown[]) => approvalUpdate(...a) }, activityLog: { create: async (...a: unknown[]) => { pendingLogs.push(a); return {}; } } });
+        const out = await fn({ run: txRun, approval: { findMany: (...a: unknown[]) => approvalFindMany(...a), updateMany: (...a: unknown[]) => approvalUpdateMany(...a), update: (...a: unknown[]) => approvalUpdate(...a) }, activityLog: { findMany: async () => [], create: async (...a: unknown[]) => { pendingLogs.push(a); return {}; } } });
         for (const a of pendingLogs) await activityLogCreate(...a);
         return out;
       } catch (err) {

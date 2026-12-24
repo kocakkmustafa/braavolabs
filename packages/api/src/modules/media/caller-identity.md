@@ -81,6 +81,28 @@ requires the same `applicationId` and checks liveness again inside
 `requireMediaAccess`. A revocation committed after that check but before the
 provider call (no lock is held across it) does not stop that one request.
 
+## Grants (`caller-grants.ts`)
+
+`allowsModel` also needs a live row of `caller_model_grants` for exactly this
+installation, operation, provider, model and voice. No wildcard, no default:
+without a row the answer is `403 MEDIA_ACCESS_DENIED`. A phone names its own
+device id, so its grant counts only for the one live key that had this id when
+it was granted: a key enrolled later, or two live keys with one id, get nothing.
+
+`/media/caller-grants`, 404 while the flag is off; ADMIN or OWNER with a
+verified e-mail, read from the database and not from the session:
+
+- `GET /`: `{ grants }`, one's own live ones; for the OWNER the whole workspace's (at most 1000).
+- `POST /` `{ applicationId, operation: "media.generate", provider, model, voice? }`:
+  201, only for an enrolled, unrevoked installation of one's own (else 404);
+  whether its sessions and switches are live is checked at every use;
+  `409 CALLER_GRANT_EXISTS`, `409 CALLER_GRANT_LIMIT` (200 live per
+  person; at the limit, the grants of revoked installations are revoked first).
+  `FAL` takes no voice, `ELEVENLABS` needs one, for `GOOGLE_TTS` model and voice are the same name.
+- `DELETE /:id`: 204, final; one's own, for the OWNER anybody's.
+
+Each grant and revocation is in `activity_log`, written in the same transaction.
+
 ## Masking boundary (unchanged)
 
 `requireMediaAccess` still refuses input or model or voice text that looks
@@ -99,19 +121,18 @@ after a lost reply needs a new `requestId` and signature.
 
 ## Open
 
-- Per-application revocable model, provider and voice grants are not stored:
-  any live verified installation may use the server catalog targets. A grant
-  table needs the shared schema (`CallerModelPolicy` is the seam).
-- Desktop and CLI share the executor credential type and are not told apart;
-  an `app` field in the enroll statement would need MOB-04 and the clients.
+- No client creates or shows a grant yet.
+- Desktop and CLI are told apart by the signed `app` of the enroll statement
+  (executor-contract.md); no client sends it yet, so it is empty.
 - No client signs yet (mobile, desktop, CLI wiring); no device, live or
   usability evidence.
 - Only `/media/generate` is gated. Other model routes (chat, runs) authenticate
-  the user, not the installation.
+  the user, not the installation. The web dashboard has no installation key, so
+  gating them would shut the browser out; that needs its own switch.
 - A phone credential is not bound to the current phone push session.
 - Enrollment authority is inherited: an executor key is enrolled by the owner
   session plus key possession only (executor-contract.md, Open), so a stolen
   ADMIN/OWNER session can enroll its own executor. An independent
   provisioning issuer or step-up is still missing.
 - `MEDIA_CALLER_IDENTITY` is read from `process.env` like the other contract
-  flags (exact `true`), not yet in `config/env.ts`.
+  flags (exact `true`); the compose file passes it.
