@@ -45,7 +45,7 @@ The host starts a new epoch when a phone is revoked or paired, when the host res
 - **Peer directory:** `GET /relay/sessions/:id/sealed-peers` (owner only, flag on, sealed session; `Cache-Control: private, no-store`) answers `{sessionId, host: {kid, publicKey}, phones: [{kid, publicKey}], you}`, public keys as uncompressed P-256 hex, phones newest first, at most 8. 409 once the host key is revoked. The host reads it at every epoch start and wraps for exactly these phones; the phone takes the host key from it.
 - **Still readable metadata:** surface, the approval `kind` and `actionId` (and the ids in `approve`/`reject`), lifecycle state, plus everything listed under "What the server still sees". Clients must keep secrets out of `kind` and `actionId`.
 - **Rollout:** the no-downgrade check needs every API instance to run this code (an older instance drops the `sealed` field when it reads the record). Turn the flag on only after the whole fleet runs it.
-- **Load:** each sealed frame costs a read of the owner's live phones (three short queries), a content event also one of Redis. Per user and minute the relay takes 1,200 sealed content events, and 180 key frames, sealed commands and directory reads together; above that it answers 429 and stores nothing. Like the other limits, they do not apply while Redis is down (the relay cannot deliver then either). `kill`, `approve` and `reject` are not sealed frames and are not limited here.
+- **Load:** each sealed frame costs a read of the owner's live phones (three short queries), a content event also one of Redis. Per user and minute the relay takes 1,200 sealed content events, and per login and minute 180 key frames, sealed commands and directory reads together (a removed phone cannot use up the looks of the computer); above that it answers 429 and stores nothing. Like the other limits, they do not apply while Redis is down (the relay cannot deliver then either). `kill`, `approve` and `reject` are not sealed frames and are not limited here.
 - **Trust in the computer:** the phone learns the host key from the server, which could serve another key. So the phone does not use a computer key until the owner has approved it on the phone; see "Approving a computer".
 - **Vectors:** `hostIdentityHex` is the vector host key in the served form; `sealedKidExamples` holds valid and invalid kids. The reference has `identityKeyFromHex`. The v1 frame vectors keep their original key ids (`host-key-1`, `phone-key-1`): the crypto is the same for any kid, but on a sealed session the relay accepts only sealed kids, so clients must bind with those.
 
@@ -63,7 +63,7 @@ Why: a paired phone key counts for at most five minutes, because its pairing ses
 | signed out | the login row (`/auth/logout`), also when the app could not remove its key | with that write |
 | signed out by a new password | every login row of the person (while `RELAY_SEALED_ENVELOPE` is on) | with that write |
 | replaced by a new key in the same login | the old installation | with that insert |
-| removed on the computer | the computer's own list | at the computer's next frame |
+| removed on the computer | the computer's own list | before the computer's next frame with content or with a key |
 
 **At once, not at the next renewal.** The relay cannot open a frame, but it knows which keys a content key was wrapped for:
 1. *Writing:* a phone's frame needs its key live **and** the request in that key's own login.
@@ -75,7 +75,7 @@ Why: a paired phone key counts for at most five minutes, because its pairing ses
 
 | Code | Meaning | What the computer or phone does |
 |---|---|---|
-| `SEALED_READERS_CHANGED` | a reader of this epoch, or a phone a key frame wraps for, is no longer live, or the note is gone | reads the phones, starts a new epoch also when the list looks unchanged, sends once more; after a second refusal nothing more is sent for 5 seconds |
+| `SEALED_READERS_CHANGED` | a reader of this epoch, or a phone a key frame wraps for, is no longer live, or the note is gone | reads the phones, starts a new epoch also when the list looks unchanged, sends once more; after a second refusal nothing more is sent for 5 seconds. A question asked in that time still goes out by its ids, and its text follows with the next epoch |
 | `LASTING_KEY_REQUIRED` | the sender is a paired key | nothing; see "Old and new beside each other" |
 | none (`refused`) | everything else, for example this computer's key is no longer live | `sealed-peers` answers 409 as well: the computer ends sealing |
 

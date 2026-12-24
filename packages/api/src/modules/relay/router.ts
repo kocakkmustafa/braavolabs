@@ -216,13 +216,15 @@ relayRouter.get("/sessions", async (req, res, next) => {
 // events are frequent but cheap (cached host liveness); key frames, commands
 // and the peer directory each read the pairing store.
 const bySealedUser = (req: any): string => `${req.auth!.tenantId}:${req.auth!.userId}`;
+// Look-ups per login: a removed phone whose access token still runs must not use up what the computer needs to look.
+const bySealedLogin = (req: any): string => `${bySealedUser(req)}:${req.auth!.pushSessionId ?? "-"}`;
 export const SEALED_EVENTS_PER_MINUTE = 1_200;
 export const SEALED_LOOKUPS_PER_MINUTE = 180;
 const sealedEventLimit = rateLimit({
   keyPrefix: "rl:relay:sealed-events", windowMs: 60_000, maxRequests: SEALED_EVENTS_PER_MINUTE, identify: bySealedUser,
 });
 const sealedLookupLimit = rateLimit({
-  keyPrefix: "rl:relay:sealed-lookups", windowMs: 60_000, maxRequests: SEALED_LOOKUPS_PER_MINUTE, identify: bySealedUser,
+  keyPrefix: "rl:relay:sealed-lookups", windowMs: 60_000, maxRequests: SEALED_LOOKUPS_PER_MINUTE, identify: bySealedLogin,
 });
 /** Run a limiter inside a handler: false when it has already answered. */
 async function within(limit: ReturnType<typeof rateLimit>, req: any, res: any): Promise<boolean> {

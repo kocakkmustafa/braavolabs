@@ -22,6 +22,7 @@ vi.mock("../../../lib/redis", () => {
   const control = { failPublish: false, failNotes: false };
   const counters = new Map<string, number>();
   const notes = new Map<string, Set<string>>();
+  const ttls: number[] = [];
   const channels: ((channel: string, message: string) => void)[] = [];
   const down = async () => { throw new Error("registry unavailable (test)"); };
   const redis: any = {
@@ -30,7 +31,8 @@ vi.mock("../../../lib/redis", () => {
       if (!key.startsWith("relay:sess:readers:") || control.failNotes) return down();
       return [...(notes.get(key) ?? [])];
     },
-    multi: () => ({ sadd: (key: string, ...members: string[]) => ({ expire: () => ({ exec: async () => {
+    multi: () => ({ sadd: (key: string, ...members: string[]) => ({ expire: (_key: string, seconds: number) => ({ exec: async () => {
+      ttls.push(seconds);
       if (control.failNotes) return [[new Error("not noted (test)"), null], [null, 0]];
       notes.set(key, new Set([...(notes.get(key) ?? []), ...members]));
       return [[null, members.length], [null, 1]];
@@ -50,22 +52,25 @@ vi.mock("../../../lib/redis", () => {
     },
     duplicate: () => redis,
   };
-  return { redis, __sealedTest: { lists, control, counters, notes, channels } };
+  return { redis, __sealedTest: { lists, control, counters, notes, channels, ttls } };
 });
 
 // Enrolled identity keys: sealed key id -> live P-256 public key hex. Every phone has a login of its own, named after it.
 vi.mock("../../media/caller-identity", () => {
   const live = new Map<string, string>();
+  const store = { down: false };
   return {
     liveCallerKey: async (_actor: unknown, c: { kind: string; credentialId: string; keyId: string }) =>
       live.get(`${c.kind}.${c.credentialId}.${c.keyId}`) ?? null,
-    livePhoneKeys: async (a: { tenantId: string; userId: string }, take: number) =>
-      a.tenantId !== "tenant-a" || a.userId !== "user-1" ? [] :
+    livePhoneKeys: async (a: { tenantId: string; userId: string }, take: number) => {
+      if (store.down) throw new Error("the database does not answer (test)");
+      return a.tenantId !== "tenant-a" || a.userId !== "user-1" ? [] :
       [...live].filter(([kid]) => kid.startsWith("phone.")).reverse().slice(0, take).map(([kid, publicKey]) => {
         const [, installationId, keyId] = kid.split(".");
         return { installationId, keyId, publicKey, pushSession: "login " + kid };
-      }),
-    __live: live,
+      });
+    },
+    __live: live, __store: store,
   };
 });
 
@@ -80,7 +85,7 @@ import {
   acceptAgreement, agreementKey, commandKey, gcmOpen, keyFrame, openKeyFrame, peer, receiver, sealFrame, wrapKey, type Peer,
 } from "./sealed-reference";
 
-const live = (callerModule as unknown as { __live: Map<string, string> }).__live;
+const { __live: live, __store: credentials } = callerModule as unknown as { __live: Map<string, string>; __store: { down: boolean } };
 /** Enrol a peer's device key under its sealed key id, as the server would hold it (uncompressed P-256 hex). */
 const enrol = (p: Peer) => {
   const jwk = p.device.publicKey.export({ format: "jwk" });
@@ -90,9 +95,9 @@ const HOST_CID = "0b1c2d3e-4f50-4612-8a3b-4c5d6e7f8091";
 const [PHONE_1, PHONE_2, PHONE_9] = ["1", "2", "9"].map(n =>
   `phone.${n.repeat(8)}-1111-4111-8111-111111111111.${n.repeat(8)}-2222-4222-8222-222222222222`) as [string, string, string];
 const peersRoute = () => handler(relayRouter, "get", "/sessions/:id/sealed-peers");
-const { lists: store, control, counters, notes, channels } = (redisModule as unknown as {
+const { lists: store, control, counters, notes, channels, ttls } = (redisModule as unknown as {
   __sealedTest: { lists: Map<string, string[]>; control: { failPublish: boolean; failNotes: boolean }; counters: Map<string, number>;
-    notes: Map<string, Set<string>>; channels: ((channel: string, message: string) => void)[] };
+    notes: Map<string, Set<string>>; channels: ((channel: string, message: string) => void)[]; ttls: number[] };
 }).__sealedTest;
 
 function handler(router: Router, method: string, path: string) {
@@ -484,8 +489,8 @@ describe("sealed sessions (ONY-15 increment 2): host identity, binding gate, no 
     const kf = keyFrame(host, sessionId, 1, contentKey, [{ keyId: phone.keyId, agreementPub: phone.agreement.pub }]);
     expect((await ev(kf)).status).toBe(202);
     const [lookups] = [...counters.keys()];
-    expect(lookups).toBe("rl:relay:sealed-lookups:tenant-a:user-1");
-    counters.set(lookups!, SEALED_LOOKUPS_PER_MINUTE);
+    expect(lookups).toBe(`rl:relay:sealed-lookups:tenant-a:user-1:login ${host.keyId}`); // per login of the user
+    for (const login of [host.keyId, phone.keyId, PHONE_1]) counters.set(`rl:relay:sealed-lookups:tenant-a:user-1:login ${login}`, SEALED_LOOKUPS_PER_MINUTE);
     const buffered = stored(sessionId, "events").length;
     expect((await ev(kf)).status).toBe(429);
     expect((await cmd(sealFrame(steerKey(phone), sessionId, "commands", 1, phone.keyId, 1, { type: "steer", message: "x" }))).status).toBe(429);
@@ -563,6 +568,49 @@ describe("increment 4: the session is bound to the lasting phone key", () => {
     expect(after.body).toMatchObject({ sealed: "refused", lastSeq: 3 });
     // Without the opt-in nothing is refused and the answer is the old one.
     expect((await call(poll, { params: { id: sessionId } })).body).not.toHaveProperty("sealed");
+  });
+
+  it("a poll asks after it has read the buffer: a phone removed in between gets nothing of it", async () => {
+    await ev(keyFrame(host, sessionId, 1, contentKey, wrapFor(phone)));
+    await ev(content(1));
+    const { redis } = redisModule as unknown as { redis: { lrange(key: string): Promise<string[]> } };
+    const { lrange } = redis;
+    redis.lrange = async key => { const rows = await lrange(key); live.delete(phone.keyId); return rows; };
+    try { expect((await read()).body).toMatchObject({ events: [], sealed: "refused", lastSeq: 2 }); } finally { redis.lrange = lrange; }
+  });
+
+  it("when the database does not answer nothing sealed is given out or taken: 503, and an open stream ends", async () => {
+    await ev(keyFrame(host, sessionId, 1, contentKey, wrapFor(phone)));
+    const out: string[] = [];
+    let ended = false, close = () => {};
+    const res: any = { writeHead: () => res, write: (s: string) => { out.push(s); return true; }, end: () => { ended = true; } };
+    await events({ params: { id: sessionId }, query: { include: "sealed" }, headers: {},
+      auth: { tenantId: "tenant-a", userId: "user-1", role: "member", pushSessionId: "login " + phone.keyId },
+      on: (_e: string, f: () => void) => { close = f; } }, res, () => {});
+    const held = out.length;
+    expect(out.join("")).toContain("sealed-key");
+    credentials.down = true;
+    try {
+      for (const listener of channels) listener("c", JSON.stringify({ ...content(1), sessionId, seq: 2, ts: "t" }));
+      await vi.waitFor(() => expect(ended).toBe(true));
+      expect(out).toHaveLength(held);
+      expect((await read()).status).toBe(503);
+      expect((await ev(content(1))).status).toBe(503);
+      expect((await cmd(steer(phone, 1))).status).toBe(503);
+    } finally { credentials.down = false; close(); }
+  });
+
+  it("the note of the readers outlives the computer's repeat of its key frame (every 20 minutes)", async () => {
+    ttls.length = 0;
+    await ev(keyFrame(host, sessionId, 1, contentKey, wrapFor(phone)));
+    expect(ttls).toHaveLength(1);
+    expect(ttls[0]).toBeGreaterThanOrEqual(2 * 20 * 60);
+  });
+
+  it("a removed phone cannot use up the looks of the computer", async () => {
+    for (let i = 0; i <= SEALED_LOOKUPS_PER_MINUTE; i++) await call(peersRoute(), { params: { id: sessionId } });
+    expect((await call(peersRoute(), { params: { id: sessionId } })).status).toBe(429);
+    expect((await call(peersRoute(), { params: { id: sessionId }, login: null })).status).toBe(200);
   });
 
   it("only the login of the key reads and writes: not another login of the same person, not one without an id", async () => {
