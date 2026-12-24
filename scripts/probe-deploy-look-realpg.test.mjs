@@ -19,6 +19,10 @@ import { fileURLToPath } from "node:url";
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const workflow = readFileSync(join(ROOT, ".github/workflows/ops-readonly-probe.yml"), "utf8");
 const STEP = workflow.slice(workflow.indexOf("        run: |\n") + "        run: |\n".length).split("\n").map((l) => l.replace(/^ {10}/, "")).join("\n");
+const file = (path) => readFileSync(join(ROOT, path), "utf8");
+/** The switch names the look asks for, and those of them that do not know 0: one name per line, sorted. */
+const LISTS = ["scripts/deploy-look/switches.txt", "scripts/deploy-look/no-zero.txt"];
+const [NAMES_LIST, NO_ZERO] = LISTS.map((f) => file(f).trimEnd().split("\n"));
 const ROWS = ["access", "size", "table_rows", "disk_and_dump", "transactions", "indexes", "pairing_role", "default_privileges", "agents_tools", "switches", "postgres_version", "api_override"];
 /** The complete public log: the twelve rows, go-on except the named ones. */
 const log = (...stopped) => ROWS.map((r) => `${r}=${stopped.includes(r) ? "stop" : "go-on"}\n`).join("");
@@ -80,6 +84,8 @@ function healthy() {
   writeFileSync(join(fx, "df-app"), String(50 * GIB_K));
   dump();
   deployScript('printf "go-on\\n"');
+  mkdirSync(join(fx, "checkout/scripts/deploy-look"));
+  for (const f of LISTS) writeFileSync(join(fx, "checkout", f), file(f));
 }
 /** Puts a small stand-in for scripts/deploy-platform.sh into the checkout the step runs in. It answers only to the one read-only call. */
 function deployScript(body) {
@@ -230,7 +236,7 @@ test("text: the runner prints one file of fixed words, closes stderr, ends befor
   const sent = runner.match(/\n\s+\{\n([\s\S]*?)\n\s*\} \| timeout -k 10 300 ssh [^\n]* 'bash -s' > "\$raw_out" \|\| look_rc=\$\?\n/);
   assert.ok(sent, "what is sent goes only into ssh, and its answer only into the private file");
   assert.deepEqual(sent[1].split("\n").map((l) => l.trim()).filter(Boolean), [
-    `printf "deploy_b64='%s'\\n" "$(base64 < scripts/deploy-platform.sh | tr -d '\\n')"`, "cat <<'REMOTE_LOOK'", "REMOTE_LOOK",
+    `printf "names='%s'\\nno_zero='%s'\\n" "$look_switches" "$look_no_zero"`, `printf "deploy_b64='%s'\\n" "$(base64 < scripts/deploy-platform.sh | tr -d '\\n')"`, "cat <<'REMOTE_LOOK'", "REMOTE_LOOK",
   ]);
   assert.match(runner, /cat "\$probe_out"\n\s+exit "\$probe_rc"\n/);
   assert.doesNotMatch(runner, /GITHUB_|\btee\b|\becho\b/);
@@ -245,7 +251,7 @@ test("text: the runner prints one file of fixed words, closes stderr, ends befor
 
 // ---- the switch list against compose, the deploy script and the last live release ----
 /** The last live release. When a newer one is live: put its commit here and the names its compose file passes into LIVE_NAMES; its
- *  own switches then leave `names` in the workflow (one that was turned on there on purpose would otherwise be stop for ever). */
+ *  own switches then leave scripts/deploy-look/switches.txt (one that was turned on there on purpose would otherwise be stop for ever). */
 const LIVE = "2f79a920eff70eef74f43bf5cf3592e4e4234ad8";
 const LIVE_NAMES = `
 ALLOWED_ORIGINS ANTHROPIC_API_KEY API_PORT APP_URL APPLE_ASN_ACCEPTED_ENVIRONMENTS APPLE_BUNDLE_ID APPLE_ISSUER_ID APPLE_KEY_ID APPLE_PRIVATE_KEY APPLE_SHARED_SECRET APPLE_SIWA_BUNDLE_ID
@@ -278,7 +284,6 @@ const NOT_A_SWITCH = {
 };
 /** In the list although the default is not false or 0: only empty is off there. The value is the default in compose. */
 const EMPTY_ONLY = { MARKETPLACE_ADMIN_EMAILS: "", GOAL_REVIEW_DIR: "/dev/null", MILESTONE_EVIDENCE_DIR: "/dev/null" };
-const NAMES_LIST = [...REMOTE.matchAll(/^names="(?:\$names )?([A-Z0-9_ ]+)"$/gm)].flatMap((m) => m[1].split(" "));
 /** Every name a compose file takes from the .env file, with its default (undefined: none). $${X} belongs to a shell in a container. */
 const passed = (compose) => [...compose.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n").matchAll(/(?<!\$)\$(?:\{([A-Z0-9_]+)(?::?-([^{}$]*)|:?\?)?|([A-Z][A-Z0-9_]*))/g)].map((m) => ({ name: m[1] ?? m[3], off: m[2] }));
 /** What is wrong with the list: new switches it misses, and names in it that are no new switch. */
@@ -292,16 +297,16 @@ function listFaults(list, compose, deploy) {
     stale: Object.keys(NOT_A_SWITCH).filter((n) => !fresh.includes(n)),
   };
 }
-const file = (path) => readFileSync(join(ROOT, path), "utf8");
 
 test("text: every on/off switch that compose or the deploy script reads now and the last live release did not is in the list, and nothing else", () => {
   const compose = file("ENV/compose.prod.yaml"), deploy = file("scripts/deploy-platform.sh");
-  assert.deepEqual(listFaults(NAMES_LIST, compose, deploy), { missing: [], extra: [], stale: [] }, "missing: a new switch goes into `names` of the mode deploy-look, any other new name into NOT_A_SWITCH with a reason. extra: a name in `names` must be new and have the default false or 0; a switch that is off by another word needs its own rule in the look first (see EMPTY_ONLY)");
+  assert.deepEqual(listFaults(NAMES_LIST, compose, deploy), { missing: [], extra: [], stale: [] }, "missing: a new switch goes into scripts/deploy-look/switches.txt, any other new name into NOT_A_SWITCH with a reason. extra: a name in that file must be new and have the default false or 0; a switch that is off by another word needs its own rule in the look first (see EMPTY_ONLY)");
   assert.equal(new Set(NAMES_LIST).size, NAMES_LIST.length);
   // The count is taken from the list itself, right before the call: two branches that each add a switch merge without a wrong number.
   assert.ok(REMOTE.includes('\nset -- $names\nlook_env "$#" "$names" api ui && switches=go-on\n'), "the workflow counts its own list");
-  const counted = spawnSync("bash", ["-c", `set -u\n${REMOTE.match(/^names="[\s\S]*?(?=^no_zero=)/m)[0]}\nset -- $names\nprintf '%s' "$#"`], { encoding: "utf8" });
+  const counted = spawnSync("bash", ["-c", `set -u\nnames='${lookNames(file(LISTS[0]))[1].trimEnd()}'\nset -- $names\nprintf '%s' "$#"`], { encoding: "utf8" });
   assert.equal(counted.stdout, String(NAMES_LIST.length), "the shell counts every name of the list");
+  assert.doesNotMatch(REMOTE, /\b(names|no_zero)=/, "the only lists are the files");
   // The check itself: it sees a forgotten switch in every form, and a name that is no longer passed.
   for (const n of ["CONNECTOR_SPEND_TABLE", "SEPARATE_WORKER", "NEXT_PUBLIC_UX_INBOX"]) assert.deepEqual(listFaults(NAMES_LIST.filter((x) => x !== n), compose, deploy).missing, [n]);
   for (const form of ["${BRAND_NEW:-false}", "${BRAND_NEW:-true}", "${BRAND_NEW-0}", "${BRAND_NEW:-}", "${BRAND_NEW}", "$BRAND_NEW", "${BRAND_NEW:-shadow}", '"${BRAND_NEW:-1}"',
@@ -314,6 +319,46 @@ test("text: every on/off switch that compose or the deploy script reads now and 
   assert.deepEqual(listFaults([...NAMES_LIST, "GONE_SWITCH", "BYPASS_BILLING"], compose, deploy).extra, ["GONE_SWITCH", "BYPASS_BILLING"]);
 });
 
+/** The runner's own reader of a list, as shipped: its exit code and what it hands on for this text (null: no file). */
+function lookNames(text, awk = "awk") {
+  const reader = MODE.match(/^ *look_names\(\) \{\n[\s\S]*?\n *\}\n/m)[0].replace("LC_ALL=C awk", () => `LC_ALL=C ${awk}`);
+  const dir = mkdtempSync(join(tmpdir(), "braavo-look-names-"));
+  try {
+    if (text !== null) writeFileSync(join(dir, "list"), text);
+    const r = spawnSync("bash", ["-c", `set -euo pipefail\n${reader}look_names "$1" 2>/dev/null`, "x", join(dir, "list")], { cwd: dir, encoding: "utf8" });
+    assert.deepEqual(readdirSync(dir), text === null ? [] : ["list"], "nothing of the list was run");
+    return [r.status, r.stdout];
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+const lines = (...names) => names.join("\n") + "\n";
+/** Lists the runner must refuse as a whole. */
+const BAD_LISTS = {
+  "a double name": lines("ALPHA", "BETA", "BETA"), "an unsorted list": lines("BETA", "ALPHA"), "two names in one line": lines("ALPHA BETA"),
+  "an empty line": lines("ALPHA", "", "BETA"), "an empty file": "", "only a line end": "\n", "a comment": lines("# ALPHA", "BETA"), "Windows line ends": "ALPHA\r\nBETA\r\n",
+  "a small letter": lines("ALPHa"), "a digit first": lines("1ALPHA"), "a space behind": lines("ALPHA "), "a value": lines("ALPHA=true"), "a conflict mark": lines("<<<<<<< HEAD", "ALPHA"),
+  "a quote": lines("ALPHA'; touch ran; '"), "a double quote": lines('ALPHA"'), "a command": lines("ALPHA$(touch ran)"), "backticks": lines("ALPHA`touch ran`"), "a semicolon": lines("ALPHA;touch"),
+  "a zero byte": "ALPHA\0;touch ran\n", "a variable": lines("ALPHA$HOME"), "a star": lines("ALPHA*"), "a backslash": lines("ALPHA\\"), "a pipe": lines("ALPHA|BETA"), "no ASCII": lines("ALPHA\u00c4"), "bad in the last line": lines("ALPHA", "BETA", "GAMMA&"),
+};
+
+test("text: both name files hold one plain name per line, sorted, none twice; the reader hands on exactly them", () => {
+  for (const [i, list] of [NAMES_LIST, NO_ZERO].entries()) {
+    assert.equal(file(LISTS[i]), lines(...[...new Set(list)].sort()), `${LISTS[i]}: one name per line, sorted (LC_ALL=C sort -u), a line end at the end`);
+    for (const awk of ["awk", "mawk", "gawk"].filter((a) => which(a))) assert.deepEqual(lookNames(file(LISTS[i]), awk), [0, list.join(" ") + "\n"], `${LISTS[i]} ${awk}`);
+  }
+  assert.deepEqual(NO_ZERO.filter((n) => !NAMES_LIST.includes(n)), []);
+});
+
+test("text: a list with a double, unsorted or unplain line is refused as a whole, and nothing in it is run", () => {
+  for (const awk of ["awk", "mawk", "gawk"].filter((a) => which(a))) {
+    for (const [note, text] of Object.entries(BAD_LISTS)) assert.deepEqual(lookNames(text, awk), [1, ""], `${awk}: ${note}`);
+    const [code, said] = lookNames(null, awk); // the number differs between the awks
+    assert.ok(code > 0 && said === "", `${awk}: no file`);
+    assert.deepEqual(lookNames("ALPHA\nALPHA_B\nBETA2\nINF\nNAN\n", awk), [0, "ALPHA ALPHA_B BETA2 INF NAN\n"], awk);
+  }
+});
+
 test("text: LIVE_NAMES is what the compose file of the last live release passes", () => {
   const r = spawnSync("git", ["show", `${LIVE}:ENV/compose.prod.yaml`], { cwd: ROOT, encoding: "utf8" });
   assert.equal(r.status, 0, `the live commit ${LIVE} is not in this clone, so nothing can be compared: the CI job needs fetch-depth: 0`);
@@ -321,14 +366,13 @@ test("text: LIVE_NAMES is what the compose file of the last live release passes"
 });
 
 test("text: 0 counts as off only where the API and the deploy script accept it", () => {
-  const strict = REMOTE.match(/^no_zero="([A-Z0-9_ ]+)"$/m)[1].split(" ");
   const refused = [...file("packages/api/src/config/env.ts").matchAll(/^\s+([A-Z0-9_]+): z\.enum\(\[([^\]]*)\]\)/gm)].filter((m) => !m[2].includes('"0"')).map((m) => m[1]);
-  assert.deepEqual([...strict].sort(), [...NAMES_LIST.filter((n) => refused.includes(n)), "SEPARATE_WORKER"].sort());
+  assert.deepEqual([...NO_ZERO].sort(), [...NAMES_LIST.filter((n) => refused.includes(n)), "SEPARATE_WORKER"].sort());
   assert.match(file("scripts/deploy-platform.sh"), /value="\$\(env_file_value SEPARATE_WORKER\)"\n\s+case "\$value" in\n\s+''\|false\) return 0 ;;/);
 });
 
 test("text: the .env filter answers the same in every awk of this machine (awk, mawk, gawk)", (t) => {
-  const filter = REMOTE.slice(REMOTE.indexOf('names="AGENT'), REMOTE.indexOf("# look_env COUNT")) + `\nall_off "$1" ${NAMES_LIST.length} "$names"\n`;
+  const filter = `names='${NAMES_LIST.join(" ")}'\nno_zero='${NO_ZERO.join(" ")}'\n` + REMOTE.slice(REMOTE.indexOf("all_off() {"), REMOTE.indexOf("# look_env COUNT")) + `\nall_off "$1" ${NAMES_LIST.length} "$names"\n`;
   const long = `JSON='{"key": "${"abc\\n".repeat(2000)}"}'`;
   const cases = [
     ["file", "A=1\nRUN_TOOL_LOOP=false\nWATCH_DECISIONS=\"0\"\r\nRUN_BUDGET_SOURCE=''\n", 0], ["file", `${long}\nA=1\n`, 0], ["file", "\ufeffRUN_TOOL_LOOP=false\n", 0], ["file", "", 1],
@@ -531,17 +575,39 @@ test("switches: on, or anything but a plain off, in the .env file or in a contai
   }
 });
 
+test("switches: a name file that is missing or not in order is stop, and nothing of it is run or printed", T, () => {
+  const step = okVersion();
+  for (const f of LISTS) {
+    // One of each kind end to end; every other form goes through the same reader in the text test above.
+    for (const note of ["a double name", "an unsorted list", "a quote", "a command", "bad in the last line"]) {
+      const text = BAD_LISTS[note];
+      healthy();
+      writeFileSync(join(fx, "checkout", f), text);
+      expectLook(log("switches"), { step }, `${f}: ${note}`);
+      assert.deepEqual(readdirSync(join(fx, "checkout")), ["scripts"], `${f}: ${note}`);
+    }
+    healthy();
+    rmSync(join(fx, "checkout", f));
+    expectLook(log("switches"), { step }, `${f}: missing`);
+  }
+  // The names really come from the file: a switch that is on is seen exactly while its name stands there.
+  healthy();
+  writeFileSync(join(fx, "aicos-api"), box("WATCH_DECISIONS=true"));
+  expectLook(log("switches"), { step }, "in the list");
+  writeFileSync(join(fx, "checkout", LISTS[0]), lines(...NAMES_LIST.filter((n) => n !== "WATCH_DECISIONS")));
+  expectLook(log(), { step }, "not in the list");
+});
+
 test("switches: 0 is stop where the API or the deploy script refuses it, empty and false are go-on", T, () => {
   const step = okVersion();
   const env = readFileSync(join(fx, "env"), "utf8");
-  const strict = REMOTE.match(/^no_zero="([A-Z0-9_ ]+)"$/m)[1].split(" ");
-  assert.ok(strict.length >= 10, "the exact list is compared with the API and the deploy script in the text test above");
-  for (const n of strict) for (const line of [`${n}=0`, `${n}="0"`]) {
+  assert.ok(NO_ZERO.length >= 10, "the exact list is compared with the API and the deploy script in the text test above");
+  for (const n of NO_ZERO) for (const line of [`${n}=0`, `${n}="0"`]) {
     writeFileSync(join(fx, "env"), `${env}${line}\n`);
     expectLook(log("switches"), { step }, line);
   }
-  writeFileSync(join(fx, "env"), env + strict.map((n) => `${n}=false\n${n}=\n${n}="false"\nexport ${n} = ''\n`).join(""));
-  writeFileSync(join(fx, "aicos-api"), box(...strict.map((n) => `${n}=false`), `${strict[0]}=`));
+  writeFileSync(join(fx, "env"), env + NO_ZERO.map((n) => `${n}=false\n${n}=\n${n}="false"\nexport ${n} = ''\n`).join(""));
+  writeFileSync(join(fx, "aicos-api"), box(...NO_ZERO.map((n) => `${n}=false`), `${NO_ZERO[0]}=`));
   expectLook(log(), { step }, "empty and false");
 });
 
