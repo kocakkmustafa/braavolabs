@@ -23,6 +23,16 @@ export const receiptV1 = subjects.extend({
   decision: z.enum(["APPROVED", "REJECTED"]),
 }).refine(r => r.sessionRef !== r.phoneSessionRef);
 
+// MOB-12: the same fields under a name of its own; deviceRef names the Watch. A phone claim
+// (decisionReceipt below) never yields it, and it never stands in for a phone's receipt.
+export const watchReceiptV1 = subjects.extend({
+  ...claim.shape,
+  protocol: z.literal("braavo.watch-decision-audit"),
+  version: z.literal(1),
+  decision: z.enum(["APPROVED", "REJECTED"]),
+}).refine(r => r.sessionRef !== r.phoneSessionRef);
+export const auditedDecision = z.union([receiptV1, watchReceiptV1]);
+
 type BoundDecision = Readonly<Scope & Binding & {
   decision: "APPROVED" | "REJECTED";
   expiresAtMs: number;
