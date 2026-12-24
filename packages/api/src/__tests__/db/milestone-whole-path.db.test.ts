@@ -227,6 +227,8 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("AJS-09 the whole path of a miles
     const { id } = await db.run.create({ data: { tenantId: seed.tenantId, workspaceId: seed.companyId, pipelineId: seed.pipelineId, status: "RUNNING", input: {} } });
     await publishRunEvent(id, { type: "RUN_FAILED", error: "earlier try", costUsd: 0 } as never);
     await publishRunEvent(id, { type: "RUN_STARTED" } as never);
+    const { redis } = await import("../../lib/redis");
+    expect(await redis.ttl(`run:events:seq:${id}`)).toBeGreaterThan(24 * 3600);
     const stop = new AbortController();
     const answer = await fetch(`${base}/runs/${id}/stream`, { signal: stop.signal, headers: {
       authorization: `Bearer ${jwt.sign({ userId, tenantId: seed.tenantId, role: "ADMIN" }, process.env.JWT_SECRET!, { expiresIn: "10m" })}` } });
