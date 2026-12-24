@@ -935,7 +935,7 @@ export async function executeStep(
         });
         for (const o of replay.outcomes) if (o.toolCallId) replayToolCallIds.push(o.toolCallId);
         if (replay.outcomes.length > 0) {
-          const exec = new Map(replay.outcomes.map((o) => [o.approvalId, { state: o.state, ...(o.error ? { error: o.error } : {}), ...(o.mayHaveRun ? { mayHaveRun: true } : {}), ...(o.resultKept === false ? { resultKept: false } : {}) }]));
+          const exec = new Map(replay.outcomes.map((o) => [o.approvalId, { state: o.state, ...(o.error ? { error: o.error } : {}), ...(o.mayHaveRun ? { mayHaveRun: true } : {}), ...(o.notSent ? { notSent: true } : {}), ...(o.resultKept === false ? { resultKept: false } : {}) }]));
           const views = resumed.approvalViews.map((v) => (exec.has(v.id) ? { ...v, execution: exec.get(v.id) } : v));
           resumed.resumeMessages = [...replay.messages, { role: "user" as const, content: buildApprovalResumeGuidance(views, resumed.approvalIds.length === 0) }];
         }

@@ -13,6 +13,7 @@
 
 import { prisma } from "../../lib/db";
 import { encrypt, decrypt } from "../../lib/encryption";
+import { asPreparation } from "../../lib/tool-call-context";
 import { carryDeniedBeforeSend, isDeniedBeforeSend } from "../../lib/egress-rules";
 import { logger } from "../../lib/logger";
 import { safeExternalFetch } from "../../lib/ssrf";
@@ -106,7 +107,7 @@ async function doRefresh(
 
   let json: unknown;
   try {
-    const res = await safeExternalFetch(
+    const res = await asPreparation(() => safeExternalFetch(
       tokenUrl,
       {
         method: "POST",
@@ -115,7 +116,7 @@ async function doRefresh(
         signal: AbortSignal.timeout(TOKEN_TIMEOUT_MS),
       },
       { requireHttps: true, maxRedirects: 0, maxResponseBytes: TOKEN_MAX_BYTES, tenantEgress: { purpose: "connector" } },
-    );
+    ));
     if (!res.ok) throw new OAuthRefreshError();
     json = await res.json();
   } catch (err) {

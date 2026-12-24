@@ -115,6 +115,8 @@ export interface PausedApprovalView {
     error?: string;
     /** NOT_RUN only: the approval was already used but no result was recorded, so the action MAY have run (one meaning, not "not run"). */
     mayHaveRun?: boolean;
+    /** NOT_RUN only: refused before anything was sent; the outcome is known. */
+    notSent?: boolean;
     /** RAN only: false when the result is not in the checkpoint's tool message (the platform ran it, the result was not kept). */
     resultKept?: boolean;
   };
@@ -155,7 +157,7 @@ export function buildApprovalResumeGuidance(approvals: readonly PausedApprovalVi
               if (a.execution.mayHaveRun) {
                 return `- ${who}: APPROVED and its approval was already used: the action MAY HAVE RUN, but its result was not recorded; the outcome is unknown. Do NOT call it again without asking the user.`;
               }
-              return `- ${who}: APPROVED, but the platform could NOT run it${a.execution.error ? ` (${a.execution.error})` : ""}; its outcome may be unknown. Do NOT call it again without asking the user.`;
+              return `- ${who}: APPROVED, but the platform could NOT run it${a.execution.error ? ` (${a.execution.error})` : ""}${a.execution.notSent ? "" : "; its outcome may be unknown"}. Do NOT call it again without asking the user.`;
             case "UNKNOWN":
               // r2 (R1): sent, outcome not known: never "call again" (that is what the default branch below says)
               return `- ${who}: APPROVED and its approval was already used: the action MAY HAVE RUN, but its result was not recorded; the outcome is unknown. Do NOT call it again without asking the user.`;

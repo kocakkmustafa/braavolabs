@@ -14,6 +14,7 @@
 // client runs before each request; the Stripe and HubSpot SDKs reach the same
 // check through a global symbol: see egress-rules.md.
 
+import { noteRequestLeft } from "./tool-call-context";
 import type { OAuth2Client } from "google-auth-library";
 import { deniedBeforeSend, EGRESS_RULE_DENIED, egressRulesEnforced, guardedDestinationAllowed, isDeniedBeforeSend } from "./egress-rules";
 import { safeExternalFetch } from "./ssrf";
@@ -50,13 +51,15 @@ export function assertEgressAllowed(input: unknown, init?: RequestInit): void {
   if (!egressRulesEnforced()) return;
   const { url, method } = requestTarget(input);
   if (!guardedDestinationAllowed(url, init?.method ?? method ?? "GET")) throw new EgressDeniedError();
+  noteRequestLeft();
 }
 
 /** assertEgressAllowed, or a live "integration" approval of the calling tenant. */
 async function assertIntegrationAllowed(url: string, method: string): Promise<void> {
-  if (!egressRulesEnforced() || guardedDestinationAllowed(url, method)) return;
+  if (!egressRulesEnforced() || guardedDestinationAllowed(url, method)) return noteRequestLeft();
   const { tenantDestinationAllowed } = await import("./tenant-egress-rules");
   if (!await tenantDestinationAllowed({ purpose: "integration" }, url, method)) throw new EgressDeniedError();
+  noteRequestLeft();
 }
 
 /**
@@ -134,6 +137,7 @@ export function guardFetch(original: FetchFn): FetchFn {
     if (!guardedDestinationAllowed(request.url, request.method)) {
       return sendApproved(request);
     }
+    noteRequestLeft();
     return original.call(this, new Request(request, { redirect: "error" }));
   } as FetchFn;
   Object.defineProperty(guarded, ORIGINAL, { value: original });

@@ -36,6 +36,7 @@
  * MUST use that primitive rather than separating validation from `fetch()`.
  */
 
+import { noteRequestLeft } from "./tool-call-context";
 import { lookup as dnsLookup } from "node:dns/promises";
 import { request as httpRequest, type IncomingMessage } from "node:http";
 import { request as httpsRequest, type RequestOptions } from "node:https";
@@ -633,6 +634,7 @@ export async function safeExternalFetch(
     throw deniedBeforeSend(new SsrfError(EGRESS_RULE_DENIED));
   }
   const method = (init.method ?? "GET").toUpperCase();
+  noteRequestLeft();
   for (let redirects = 0; ; redirects += 1) {
     const response = await requestPinned(
       target.url,
