@@ -1,10 +1,10 @@
-import { controlReview, matchesN8n, REVIEW_WINDOW_MS, reviewFor, spendControl, staleControls } from "../external/n8n-approval";
+import { controlReview, REVIEW_WINDOW_MS, reviewFor, staleControls } from "../external/n8n-approval";
 import { recordRunConsent } from "../../services/run-consent";
 import { memberCompany } from "../../lib/company-scope";
-import { logger as taskLogger } from "../../lib/logger";
 import { auditHandler } from "./audit-export";
 import { capturePairingHandle } from "../device-pairing/handle";
 import { pairedApproval, pairedAudit, phoneDecision } from "./paired-approval";
+import { isActiveRun, queueApprovedRun, requirePinned, sendApprovedControl } from "./control-dispatch";
 import { Router } from "express";
 import { requirePermission } from "../../middleware/require-permission";
 import { authMiddleware } from "../../middleware/auth";
@@ -12,9 +12,7 @@ import { prisma, tenantTx } from "../../lib/db";
 import { LIST_TAKE, capRows } from "../../lib/list-cap";
 import { AppError } from "../../middleware/error";
 import { enqueueRun } from "../pipeline/runner";
-import { controlFailureOf, runControlAction } from "../external/control";
-import { needsPinnedApproval } from "../external/adapters/types";
-import { boundTarget, companyScope } from "../external/webhook";
+import { boundTarget } from "../external/webhook";
 import { isExactActionApprovalEnabled } from "./exact-action";
 import { readPendingAdvice } from "./pending-advisory";
 import { transitionRun, isJobStateDualWriteEnabled, currentJobState, type RunTransitionClient, type TransitionOutcome } from "../run/transition";
@@ -22,7 +20,7 @@ import { decideResume, isTerminal, toLegacyStatus, type JobState } from "../run/
 import { assertTransitioned, resumeToRunning, AlreadyRunningError, revertRunAfterEnqueueFailure } from "../run/resume";
 import { reopenClaimedHandoff } from "../run/handoff.service";
 import { lockRun } from "../run/lock";
-import { closeResume, closeRunResumes, enqueueResume, holdRunResumes, QueueTimeoutError, RESUME_OPEN } from "../run/resume-job";
+import { closeRunResumes, holdRunResumes, RESUME_OPEN } from "../run/resume-job";
 import { refuseDuringSignedStep } from "../run/steering";
 import { notTheirComputer } from "../run/computer-task";
 import { z } from "zod";
@@ -87,6 +85,16 @@ for (const operation of ["review", "decide"] as const) {
     res.json(result);
   });
 }
+
+// OTO-02: the paired phone asks to answer a waiting n8n pause or resume with its own key (phone-control.ts). It gets the
+// id of the grant it then reviews and signs above. 404 for every refusal: the ordinary answer stays possible.
+approvalRouter.post("/:id/paired/control", requirePermission("approval:decide"), async (req, res) => {
+  res.set("Cache-Control", "private, no-store");
+  const { askPhoneControl } = await import("./phone-control");
+  const approvalId = await askPhoneControl(req).catch(() => null);
+  if (!approvalId) return void res.status(404).json({ error: "Not found" });
+  res.json({ approvalId });
+});
 
 /**
  * Feature D5: attach the reviewable draft/content artifact to each approval so
@@ -235,7 +243,7 @@ class EnqueueFailedError extends Error {}
 type DecideTx = Parameters<Parameters<typeof tenantTx>[0]>[0];
 
 /** Fresh read of the run's lifecycle state, tenant-scoped (the same scope `transitionRun` reads with). */
-async function readRunState(client: RunTransitionClient, runId: string, tenantId: string) {
+export async function readRunState(client: RunTransitionClient, runId: string, tenantId: string) {
   const row = (await client.run.findFirst({
     where: { id: runId, pipeline: { company: { tenantId } } },
     select: { status: true, state: true },
@@ -321,11 +329,8 @@ export async function driveApprovedRun(
   return { enqueue: true, from: r.from };
 }
 
-/** The run was working or waiting for a human, not paused, failed or finished. */
-const isActiveRun = (s: JobState) => ["RUNNING", "WAITING_APPROVAL"].includes(toLegacyStatus(s));
-
 /** Approval REJECTED (non-HANDOFF) → run CANCELLED. On: an illegal edge (finished run) leaves the run alone. */
-async function cancelRunAfterReject(tx: DecideTx, runId: string, tenantId: string): Promise<void> {
+export async function cancelRunAfterReject(tx: DecideTx, runId: string, tenantId: string): Promise<void> {
   const o = await transitionRun(tx, runId, "CANCELLED", { tenantId, extra: { completedAt: new Date() }, legacyUnchecked: true });
   if (!o.ok && o.reason === "illegal_transition") return;
   assertTransitioned(o, { status: 409, message: "Run cannot be cancelled from its current state" });
@@ -392,13 +397,6 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
     }
     const companyId = approval.run.pipeline.company.id;
     const actor = req.auth!;
-    const checkControl = async (conn: import("@prisma/client").ExternalConnection) => {
-      if (!needsPinnedApproval(conn.platform, String(prevMeta.action)) && !prevMeta.n8n && !review) return;
-      if (approval.tenantId !== actor.tenantId || !["ADMIN", "OWNER"].includes(actor.role) ||
-          !await matchesN8n(approval, actor, companyId, conn, review)) {
-        throw new AppError(409, `Fresh ${conn.platform === "MAKE" ? "Make" : "n8n"} approval required`);
-      }
-    };
     if (external) {
       const conn = typeof prevMeta.connectionId === "string" && await prisma.externalConnection.findFirst({
         where: { id: prevMeta.connectionId, tenantId: actor.tenantId, OR: [{ companyId: null }, { companyId }] },
@@ -408,7 +406,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
       // A request made before the binding existed carries none: it cannot be verified, so it is asked again.
       if (typeof prevMeta.binding !== "string") throw new AppError(409, "Control request is out of date; ask the agent again");
       if (!boundTarget(conn, prevMeta)) throw new AppError(409, "Control target changed");
-      await checkControl(conn);
+      await requirePinned(approval, actor, companyId, conn, review);
     }
     const boundedInput = approval.type === "INPUT" && typeof prevMeta.questionAgentId === "string";
     if (boundedInput && decision === "APPROVED" && !note?.trim()) {
@@ -622,77 +620,14 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
     // Refused here: the copy that waits on the phone must not be answered any more.
     if (siteQuestion && siteQuestion !== "invalid") await withdrawPhoneQuestion(siteQuestion);
 
-    // EXTERNAL_CONTROL: the approved decision is a control command on a
-    // connected automation (trigger / pause / resume). Run it now — OUTSIDE the
-    // transaction, since it does network I/O — then feed the outcome back to the
-    // agent as a SteeringMessage(INPUT) so the run resumes with the result. A
-    // failure does NOT block resume: the agent sees the error and decides next.
+    // EXTERNAL_CONTROL: the approved decision is a control command on a connected automation. It is sent now, OUTSIDE
+    // the transaction, and its outcome goes to the agent (control-dispatch.ts). A failure does NOT block the resume.
+    // OTO-02: a grant that waits on the phone for this control ends with this answer.
+    if (approval.type === "EXTERNAL_CONTROL" && process.env.PAIRED_PHONE_DECISIONS === "true") {
+      await (await import("./phone-control")).withdrawPhoneControl(approval.tenantId ?? req.auth!.tenantId, approval.id);
+    }
     if (decision === "APPROVED" && approval.type === "EXTERNAL_CONTROL") {
-      const meta =
-        approval.metadata && typeof approval.metadata === "object" && !Array.isArray(approval.metadata)
-          ? (approval.metadata as Record<string, unknown>)
-          : {};
-      const connectionId = typeof meta.connectionId === "string" ? meta.connectionId : "";
-      const action = (typeof meta.action === "string" ? meta.action : "") as "TRIGGER" | "PAUSE" | "RESUME" | "RETRY" | "STOP";
-      const targetId = typeof meta.targetId === "string" ? meta.targetId : "";
-      let resultText: string;
-      // False until the approval is spent, directly before the platform is called: a refusal up to there
-      // certainly sent nothing and leaves the approval unspent.
-      let attempted = false;
-      let effect: Awaited<ReturnType<typeof spendControl>>["effect"];
-      const settleEffect = (how: "acknowledge" | "release") =>
-        effect?.[how]().catch(() => taskLogger.warn({ runId: approval.runId, how }, "Control effect could not be settled"));
-      try {
-        const conn = await prisma.externalConnection.findFirst({
-          where: { id: connectionId, tenantId: actor.tenantId, OR: companyScope(companyId) },
-        });
-        if (!conn) throw new Error("connection not found");
-        // ENT-10 d: `from` is the state the decision found the run in. With JOB_STATE_DUAL_WRITE off a decision also
-        // restarts a paused or failed run, so the send-time check alone would see it RUNNING. Such a control is not sent.
-        if (!isActiveRun(result.from)) {
-          throw new Error("The run was not active when this was approved");
-        }
-        // AJS-12: re-verify right before the credential is decrypted for the call.
-        if (!boundTarget(conn, meta)) throw new Error("control target changed");
-        if (!review) await checkControl(conn);
-        // Everything that can refuse is checked again in the spend itself (n8n-approval.ts).
-        const beforeSend = async () => {
-          const spent = await spendControl(approval, actor, companyId, conn, review);
-          effect = spent.effect;
-          attempted = true;
-          return spent.permit;
-        };
-        const r = await runControlAction({ conn, actor: actor.userId, type: action, targetId, beforeSend });
-        await settleEffect("acknowledge");
-        resultText = `External control ${action} executed: ${r.detail ?? "ok"}`;
-      } catch (err) {
-        // A database error text can name hosts and code paths; the agent only needs to know that it was internal.
-        const internal = err instanceof Error && err.name.startsWith("Prisma");
-        if (internal) taskLogger.warn({ runId: approval.runId, err: err.name }, "External control stopped by a database error");
-        const reason = (internal ? "Internal error" : err instanceof Error ? err.message : String(err)).replace(/\.+$/, "");
-        const failure = attempted ? controlFailureOf(err) : "NOT_REACHED";
-        // Certainly not done: a fresh approval may ask for the same action again. An unknown outcome keeps the key.
-        if (failure !== "UNKNOWN") await settleEffect("release");
-        resultText = failure === "REFUSED"
-          ? `External control ${action} failed: ${reason}`
-          : failure === "NOT_REACHED"
-            ? `External control ${action} was not run: ${reason}. This approval sent nothing to the platform.`
-            : `External control ${action}: outcome unknown. ${reason}. It is not sent again by itself${effect ? ", and the same action is refused for the rest of this run" : ""}.`;
-      }
-      // The run must continue even if this message cannot be saved: without it the agent is told that the outcome is
-      // unknown and that it must not repeat the call (pipeline/approval-resume.ts).
-      const tell = async () => {
-        await prisma.steeringMessage.create({
-          data: {
-            runId: approval.runId,
-            kind: "INPUT",
-            content: resultText.slice(0, 4000),
-            createdBy: actor.userId,
-          },
-        });
-      };
-      await tell().catch(tell).catch((err) => taskLogger.error({ runId: approval.runId, approvalId: approval.id,
-        err: (err as Error)?.name }, "External control result could not be saved for the agent"));
+      await sendApprovedControl({ approval, actor, companyId, review, from: result.from });
     }
 
     // HANDOFF decision (E3/T5 — B4b/B4d), OUTSIDE the transaction (claim does
@@ -819,29 +754,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
     // keep most external side effects safe. (REJECTED leaves the run as
     // CANCELLED — no enqueue needed.) HANDOFF handled its own enqueue above.
     if ((decision === "APPROVED" || approval.type === "SANDBOX_ESCAPE") && result.enqueue) {
-      try {
-        await enqueueResume(approval.runId, approval.id, req.auth!.tenantId);
-      } catch (err) {
-        // Enqueue failures are recoverable; surface them in the logs.
-        const { logger } = await import("../../lib/logger");
-        // 02c-3: a RUNNING run without a job cannot be resumed (/resume is a 400 on
-        // RUNNING) — put it back where this decision found it, only while it is still
-        // RUNNING (a /stop, completion or failure in the meantime is never undone).
-        // ENT-10: no answer in time is no failure: the job may still arrive. The run stays RUNNING, and the open mark
-        // lets approval-resume-sweeper.ts look for the job and queue it when there is none.
-        const late = err instanceof QueueTimeoutError;
-        const reverted = !late && await tenantTx(async (tx) => {
-          const back = await revertRunAfterEnqueueFailure(tx, approval.runId, req.auth!.tenantId, result.from);
-          // A run that goes back to waiting has no open approval left, so nobody would be asked again: its mark stays
-          // open. One that was paused or failed before is continued by hand, as before.
-          if (back && result.from !== "NEEDS_APPROVAL") await closeResume(tx, approval.id, req.auth!.tenantId, "put_back");
-          return back;
-        }).catch(() => false);
-        logger.error(
-          { runId: approval.runId, reverted, late, err },
-          "Run not re-enqueued after approval — the resume sweeper continues it once the queue answers; a run put back to paused or failed needs /resume",
-        );
-      }
+      await queueApprovedRun(approval.runId, approval.id, req.auth!.tenantId, result.from);
     }
 
     res.json({ success: true, decision });

@@ -6,7 +6,9 @@ import { commitPairedDecision, readPairedReview } from "../../lib/paired-outbox"
 import { logger } from "../../lib/logger";
 import { currentTenantId } from "../../lib/tenant-context";
 import { grantClockIn } from "../approval/grant-clock";
+import { phoneControlTool, settlePhoneControl } from "../approval/phone-control";
 import { phonePermissionTool } from "../approval/phone-permission";
+import type { ExactAction } from "../approval/exact-action";
 import { scopeSchema, type Scope } from "../device-pairing/contract";
 import { clickTool, needsReadableScreen, screenShows } from "../run/effect-review";
 import { CONFIRM_MS } from "./jobs";
@@ -74,6 +76,7 @@ export async function telegramGate(source: TelegramAuthority, updateId: string, 
     const signed = phone && choiceSchema.parse(structuredClone(phone.choice));
     const signer = phone && scopeSchema.parse(phone.actor);
     let permission: unknown, clicked = false;
+    const decided: { control?: ExactAction } = {};
     const answer = await source.transaction(async tx => {
       const seen = await source.peek(tx, updateId);
       const tenantId = currentTenantId();
@@ -129,6 +132,7 @@ export async function telegramGate(source: TelegramAuthority, updateId: string, 
       await source.settle(tx, updateId, !signed ? "status_pending" : signed.decision === "APPROVED" ? "approved" : "rejected");
       if (signed && action.toolName === phonePermissionTool) permission = action.input;
       clicked = signed !== undefined && action.toolName === clickTool;
+      if (signed && action.toolName === phoneControlTool) decided.control = action;
       return { status: signed?.decision ?? "PENDING", approvalId: e.approvalId, actionHash: b.actionHash } as const;
     });
     // As in phoneDecision: the signed decision is committed, only now is a site permission copied (ONY-06 d).
@@ -141,6 +145,11 @@ export async function telegramGate(source: TelegramAuthority, updateId: string, 
     // BIL-05, as in phoneDecision: decided, so the picture is of no more use. The answer does not wait for it.
     if (answer && signer && clicked) {
       void import("../agent/approval-frame-store").then(({ dropFrame }) => dropFrame(signer.tenantId, answer.approvalId)).catch(() => undefined);
+    }
+    // OTO-02, as in phoneDecision: the run goes on and the order is sent only after the commit.
+    if (answer && signer && signed && decided.control) {
+      await settlePhoneControl({ tenantId: signer.tenantId, userId: signer.userId }, decided.control, signed.decision)
+        .catch((err: Error) => logger.error({ approvalId: answer.approvalId, err: err?.name }, "phone control not carried out"));
     }
     return answer;
   } catch {
