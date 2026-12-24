@@ -14,6 +14,8 @@ There is no flag of its own: it is closed (404) unless `EXACT_ACTION_APPROVAL`, 
 4. After the commit the run goes on and the order is sent once (`control-dispatch.ts`), as after any other decision.
    The phone is answered after at most 5 s; a slow n8n ends in the background.
 
+One control has at most one waiting grant. It ends when the control is answered the ordinary way.
+
 Limits:
 - `RETRY`, `STOP` and Make are not carried; they are answered on the card.
 - If the process dies between 3 and 4, an approved run is continued by the approval sweeper, but the order is not sent:

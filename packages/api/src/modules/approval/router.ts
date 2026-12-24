@@ -621,6 +621,10 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
 
     // EXTERNAL_CONTROL: the approved decision is a control command on a connected automation. It is sent now, OUTSIDE
     // the transaction, and its outcome goes to the agent (control-dispatch.ts). A failure does NOT block the resume.
+    // OTO-02: a grant that waits on the phone for this control ends with this answer.
+    if (approval.type === "EXTERNAL_CONTROL" && process.env.PAIRED_PHONE_DECISIONS === "true") {
+      await (await import("./phone-control")).withdrawPhoneControl(approval.tenantId ?? req.auth!.tenantId, approval.id);
+    }
     if (decision === "APPROVED" && approval.type === "EXTERNAL_CONTROL") {
       await sendApprovedControl({ approval, actor, companyId, review, from: result.from });
     }

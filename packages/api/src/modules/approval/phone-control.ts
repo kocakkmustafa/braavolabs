@@ -8,7 +8,7 @@
 // No flag of its own: closed (404) while any flag of the paired phone decision is off (all OFF). RETRY, STOP and Make
 // are not carried; the phone answers them the ordinary way.
 import { randomUUID } from "node:crypto";
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import type { Request } from "express";
 import { z } from "zod";
 import { prisma, tenantTx } from "../../lib/db";
@@ -41,6 +41,12 @@ export const phoneControlEnabled = () => isExactActionApprovalEnabled() && proce
   process.env.PAIRED_APPROVAL_OUTBOX === "true" && process.env.PAIRED_PHONE_DECISIONS === "true";
 
 const SETTLE_ANSWER_MS = 5_000;
+/** What goes on after the phone was answered; a shutdown waits for it, but not longer than n8n and the queue can take. */
+const SETTLE_DRAIN_MS = 15_000;
+const settling = new Set<Promise<void>>();
+
+/** One waiting run per control (unique per tenant); found again by it when the control is answered elsewhere. */
+const anchorKey = (controlId: string) => "phone-control:" + controlId;
 
 const id = z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/);
 /** What the phone signs, besides the grant itself. The names and values are the ones the database function compares. */
@@ -110,32 +116,42 @@ export async function askPhoneControl(req: Request): Promise<string | null> {
 
   const control = await openControl(actor, controlId);
   if (!control) return null;
-  const waiting = await transaction(async tx => tx.pairedApproval.findFirst({
+  const waiting = async () => (await transaction(async tx => tx.pairedApproval.findFirst({
     where: { tenantId, recipientUserId: userId, phoneSessionId: phone.sessionId, localTaskId: controlId, revokedAt: null,
       claimedAt: { not: null }, expiresAt: { gt: await grantClockIn(tx) }, approval: { tenantId, status: "PENDING" } },
-    select: { approvalId: true }, orderBy: { expiresAt: "desc" } }));
-  if (waiting) return waiting.approvalId;
+    select: { approvalId: true }, orderBy: { expiresAt: "desc" } })))?.approvalId ?? null;
+  const same = await waiting();
+  if (same) return same;
+  // Exactly the one enrolled key of this phone session. Read before any run row is written, and again with the grant.
+  const enrolled = async (tx: Tx) => {
+    const keys = await tx.deviceCredential.findMany({ where: { ...actor, phoneSession: phone.sessionId, revokedAt: null,
+      enrolledAt: { lte: await grantClockIn(tx) }, delegationId: { not: null } }, select: { publicKey: true, sessionId: true }, take: 2 });
+    return keys.length === 1 ? keys[0] : null;
+  };
+  if (!await transaction(enrolled)) return null;
   const host = await liveHost(actor);
   if (!host) return null;
 
   // The separate waiting run every paired grant needs, never the run of the control. It ends with the control.
   const anchor = executionAnchorPrefix + randomUUID();
   await closeExpiredAnchors(actor);
-  await tenantTx(tx => tx.run.create({ select: { id: true }, data: { id: anchor, tenantId, workspaceId: control.companyId,
-    pipelineId: control.pipelineId, ownerUserId: userId, trigger: "manual", status: "WAITING_APPROVAL", state: "NEEDS_APPROVAL",
-    input: {}, deadline: control.expiresAt } }));
+  try {
+    await tenantTx(tx => tx.run.create({ select: { id: true }, data: { id: anchor, tenantId, workspaceId: control.companyId,
+      pipelineId: control.pipelineId, ownerUserId: userId, trigger: "manual", status: "WAITING_APPROVAL", state: "NEEDS_APPROVAL",
+      input: {}, deadline: control.expiresAt, idempotencyKey: anchorKey(controlId) } }));
+  } catch (err) {
+    // Asked twice at the same moment: the other one opens it, and its grant is given back once it is there.
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") return waiting();
+    throw err;
+  }
   try {
     const source = pairedOutbox(transaction);
     const localActionId = randomUUID();
     return await source.transaction(async tx => {
       const box: { owner?: Scope } = {};
       const issued = await issuePairedGrant(work => work(tx), async inner => {
-        const now = await grantClockIn(inner);
-        // Exactly the one enrolled key of this phone session.
-        const keys = await inner.deviceCredential.findMany({ where: { ...actor, phoneSession: phone.sessionId, revokedAt: null,
-          enrolledAt: { lte: now }, delegationId: { not: null } }, select: { publicKey: true, sessionId: true }, take: 2 });
-        if (keys.length !== 1) return null;
-        const [key] = keys;
+        const key = await enrolled(inner);
+        if (!key) return null;
         box.owner = { ...actor, sessionId: key.sessionId };
         const input = phoneControlInput.parse({ ...control.input, localTaskId: controlId, relaySessionId: host.relaySessionId, localActionId });
         // SPEND is only the paired review envelope (the database accepts no other paired type); no amount is authorized.
@@ -152,9 +168,26 @@ export async function askPhoneControl(req: Request): Promise<string | null> {
     });
   } catch (err) {
     logger.warn({ approvalId: controlId, err: err instanceof Error ? err.name : "error" }, "phone control not opened");
-    await closeGrantAnchor(actor, anchor).catch(() => logger.warn({ runId: anchor }, "phone control anchor not closed"));
+    await closeGrantAnchor(actor, anchor, true).catch(() => logger.warn({ runId: anchor }, "phone control anchor not closed"));
     return null;
   }
+}
+
+/** The control was answered the ordinary way: the grant that waits on the phone ends, and its run holds nothing any more. */
+export async function withdrawPhoneControl(tenantId: string, controlId: string): Promise<void> {
+  if (!phoneControlEnabled()) return;
+  await tenantTx(async tx => tx.run.updateMany({ where: { tenantId, idempotencyKey: anchorKey(controlId),
+    id: { startsWith: executionAnchorPrefix }, status: "WAITING_APPROVAL", completedAt: null },
+  data: { status: "CANCELLED", state: "CANCELLED", completedAt: await grantClockIn(tx) } }))
+    .catch(() => logger.warn({ approvalId: controlId }, "phone control anchor not closed"));
+}
+
+/** Shutdown: what is still on its way to n8n keeps the database and the queue for a moment. */
+export async function drainPhoneControls(): Promise<void> {
+  if (!settling.size) return;
+  let timer: NodeJS.Timeout | undefined;
+  await Promise.race([Promise.allSettled([...settling]), new Promise<void>(resolve => { timer = setTimeout(resolve, SETTLE_DRAIN_MS); })]);
+  clearTimeout(timer);
 }
 
 /**
@@ -198,7 +231,9 @@ export async function settlePhoneControl(actor: Actor, action: ExactAction, verd
       if (enqueue) await recordRunConsent(tx, { tenantId, runId: row.runId }, userId, true);
     }
     // Stopped or paused since the signature, or another question is still open: this decision starts nothing.
-    if (!enqueue) await closeResume(tx, row.id, tenantId, "not_started");
+    // A run that is RUNNING keeps its mark: whoever moved it (also a first try of this very move whose answer was lost)
+    // queues its job, and the sweeper looks after that.
+    if (!enqueue && from !== "RUNNING") await closeResume(tx, row.id, tenantId, "not_started");
     return { row, from, enqueue, role: user.role };
   });
   const work = (async () => {
@@ -213,6 +248,8 @@ export async function settlePhoneControl(actor: Actor, action: ExactAction, verd
       await closeGrantAnchor(actor, action.runId).catch(() => logger.warn({ runId: action.runId }, "phone control anchor not closed"));
     }
   })();
+  const entry: Promise<void> = work.catch(() => undefined).finally(() => settling.delete(entry));
+  settling.add(entry);
   // The phone gives up after 12 s and a slow n8n can take that long: the signature is already recorded, so the answer
   // goes back in time and the rest ends on its own.
   let timer: NodeJS.Timeout | undefined;

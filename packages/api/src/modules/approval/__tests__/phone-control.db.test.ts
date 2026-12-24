@@ -180,7 +180,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       await registry.save({ ...session, sessionId: randomUUID(), userId: peer }, "create");
       expect(await open(first.id)).toBe(404);
       await registry.save(session, "create");
-      for (const key of ["PAIRED_PHONE_DECISIONS", "PAIRED_APPROVAL_OUTBOX", "EXACT_ACTION_APPROVAL"]) {
+      for (const key of ["PAIRING_PASSWORD_SESSIONS", "PAIRED_PHONE_DECISIONS", "PAIRED_APPROVAL_OUTBOX", "EXACT_ACTION_APPROVAL"]) {
         vi.stubEnv(key, "false");
         expect(await open(first.id)).toBe(404);
         vi.stubEnv(key, "true");
@@ -271,9 +271,22 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       const elsewhereGrant = await open(elsewhere.id) as string;
       const elsewhereYes = await signed(elsewhereGrant, "APPROVED");
       expect((await request(`/approvals/${elsewhere.id}/decide`, "", { decision: "REJECTED" })).status).toBe(200);
+      expect((await run((await approval(elsewhereGrant)).runId)).status).toBe("CANCELLED");
       expect(await decide(elsewhereGrant, elsewhereYes)).toBe(404);
       expect(await approval(elsewhere.id)).toMatchObject({ status: "REJECTED" });
       expect((await run(elsewhere.runId)).status).toBe("CANCELLED");
+
+      // Asked several times at the same moment: one waiting run, one grant, and asking again returns it.
+      const crowd = await waiting();
+      const before = await anchors();
+      const answers = await Promise.all([1, 2, 3, 4].map(() => open(crowd.id)));
+      const opened = new Set(answers.filter(a => typeof a === "string"));
+      expect(opened.size).toBe(1);
+      expect(await anchors()).toBe(before + 1);
+      expect(await db.pairedApproval.count({ where: { tenantId, localTaskId: crowd.id } })).toBe(1);
+      expect(await open(crowd.id)).toBe([...opened][0]);
+      expect((await request(`/approvals/${crowd.id}/decide`, "", { decision: "REJECTED" })).status).toBe(200);
+      expect(await anchors()).toBe(before);
 
       // The connection was edited after the review: the decision stands, the spend refuses it, the agent is told.
       const edited = await waiting();
@@ -302,6 +315,10 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       const died = await waiting();
       await commitOnly(await open(died.id) as string);
       expect((await mark(died.id))?.resume).toBe("open");
+      // Not in the moment between the signature and the order.
+      await runWithTenant(tenantId, () => sweepLostResumes({ tenantId }));
+      expect((await run(died.runId)).status).toBe("WAITING_APPROVAL");
+      expect(enqueue).not.toHaveBeenCalled();
       await runWithTenant(tenantId, () => sweepLostResumes({ tenantId, now: Date.now() + RESUME_GRACE_MS + 1000 }));
       expect((await run(died.runId)).status).toBe("RUNNING");
       expect(enqueue).toHaveBeenCalledTimes(1);
