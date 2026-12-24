@@ -47,14 +47,14 @@ describe.skipIf(!hasTestDb)("n8n execution retry and stop authority", () => {
     const foreign = await db.externalConnection.create({ data: {
       tenantId: other.tenantId, companyId: other.companyId, platform: "N8N", label: "x", baseUrl: "http://127.0.0.1:9", encryptedCredentials: "synthetic",
     } });
-    await db.externalRun.create({ data: { connectionId: conn.id, externalId: "41", status: "FAILED" } });
+    await db.externalRun.create({ data: { connectionId: conn.id, externalId: "41", status: "FAILED", workflowId: "wf" } });
     await db.externalRun.create({ data: { connectionId: conn.id, externalId: "42", status: "RUNNING" } });
-    await db.externalRun.create({ data: { connectionId: foreign.id, externalId: "43", status: "FAILED" } });
+    await db.externalRun.create({ data: { connectionId: foreign.id, externalId: "43", status: "FAILED", workflowId: "wf" } });
     // A second n8n connection in the SAME tenant: its executions are never this connection's.
     const sibling = await db.externalConnection.create({ data: {
       tenantId, companyId, platform: "N8N", label: "n8n-2", baseUrl: "http://127.0.0.1:9", encryptedCredentials: "synthetic",
     } });
-    await db.externalRun.create({ data: { connectionId: sibling.id, externalId: "44", status: "FAILED" } });
+    await db.externalRun.create({ data: { connectionId: sibling.id, externalId: "44", status: "FAILED", workflowId: "wf" } });
     await db.externalRun.create({ data: { connectionId: sibling.id, externalId: "45", status: "RUNNING" } });
 
     const scope = {

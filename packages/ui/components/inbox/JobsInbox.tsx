@@ -12,7 +12,7 @@ import { api } from "../../lib/api";
 import { useAuthGuard } from "../../lib/useAuthGuard";
 import { INBOX_TABS, actionErrorKey, mergeApprovalGroups, mergeById, type InboxApproval, type InboxApprovalGroup, type InboxRun } from "../../lib/inbox";
 import { createRowLock, failLoad, finishLoad, refreshGroupsFirstPage, refreshRunsFirstPage, startLoad, type Load } from "../../lib/inboxState";
-import { decideResult, decisionMessageKey, refreshesLists, trySend } from "../../lib/inboxActions";
+import { actionOkKey, decideResult, decisionMessageKey, refreshesLists, trySend } from "../../lib/inboxActions";
 import { approvalRisk, stateKey, verificationKey } from "../../lib/ux-jobs/rows";
 import type { InboxBucket } from "@ai-company-os/core";
 import { ApprovalGroups, BucketTabs, EmptyBox, ErrorBox, money, type T } from "./InboxParts";
@@ -104,7 +104,7 @@ export default function JobsInbox({ codeChange = false, waitingStrip = false }: 
     const r = await trySend(() => api.runAction(token, run.id, action));
     if (r.ok) {
       // İş kova değiştirir: çekmece bayat durumla eylem sunmasın; sonuç sayfa düzeyinde duyurulur.
-      setMessage({ runId: run.id, kind: "ok", text: t("app.inbox.actionOk") });
+      setMessage({ runId: run.id, kind: "ok", text: t(actionOkKey(r.value)) });
       void loadRuns(tabRef.current, null, true, run.id);
       close(run.id);
     } else setMessage({ runId: run.id, kind: "error", text: t(actionErrorKey(r.err)) });

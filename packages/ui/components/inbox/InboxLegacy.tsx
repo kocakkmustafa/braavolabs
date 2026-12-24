@@ -10,7 +10,7 @@ import {
 import {
   createRowLock, failLoad, finishLoad, refreshGroupsFirstPage, refreshRunsFirstPage, startLoad, type Load,
 } from "../../lib/inboxState";
-import { decideResult, decisionMessageKey, receiptFailureKind, refreshesLists, trySend } from "../../lib/inboxActions";
+import { actionOkKey, decideResult, decisionMessageKey, receiptFailureKind, refreshesLists, trySend } from "../../lib/inboxActions";
 import type { InboxBucket } from "@ai-company-os/core";
 import {
   ApprovalGroups, BucketTabs, EmptyBox, ErrorBox, RunRow, type ReceiptState, type T,
@@ -91,7 +91,7 @@ export default function InboxLegacy() {
     if (!token || !runLock.current.acquire(run.id)) return;
     setBusyRuns(runLock.current.snapshot());
     const r = await trySend(() => api.runAction(token, run.id, action));
-    if (r.ok) { setMsg(run.id, "ok", t("app.inbox.actionOk")); void loadRuns(tab, null, true, run.id); restoreFocus(); }
+    if (r.ok) { setMsg(run.id, "ok", t(actionOkKey(r.value))); void loadRuns(tab, null, true, run.id); restoreFocus(); }
     else setMsg(run.id, "error", t(actionErrorKey(r.err)));
     lockRun(run.id, false);
   };

@@ -76,6 +76,10 @@ describe("mapMakeStatus", () => {
     expect(mapMakeStatus({ type: "warning" })).toBe("FAILED");
     expect(mapMakeStatus({ status: "incomplete" })).toBe("RUNNING");
     expect(mapMakeStatus({ status: "" })).toBe("PENDING");
+    // The logs API sends numbers, and no status while the execution is active.
+    expect([1, 2, 3, "3", 4].map(status => mapMakeStatus({ status, type: "auto" }))).toEqual(["COMPLETED", "FAILED", "FAILED", "FAILED", "PENDING"]);
+    expect(["RUNNING", "WAITING", "SUCCESS", "WARNING", "ERROR"].map(displayStatus => mapMakeStatus({ displayStatus, type: "auto" })))
+      .toEqual(["RUNNING", "RUNNING", "COMPLETED", "FAILED", "FAILED"]);
   });
 });
 

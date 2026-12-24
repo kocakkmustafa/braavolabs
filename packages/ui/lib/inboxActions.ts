@@ -44,6 +44,12 @@ export function receiptFailureKind(err: unknown): "none" | "error" {
 }
 
 /** Gönderim: başarıda ok (çağıran metni siler), hatada err (metin korunur). */
-export async function trySend(fn: () => Promise<unknown>): Promise<{ ok: true } | { ok: false; err: unknown }> {
-  try { await fn(); return { ok: true }; } catch (err) { return { ok: false, err }; }
+export async function trySend(fn: () => Promise<unknown>): Promise<{ ok: true; value?: unknown } | { ok: false; err: unknown }> {
+  try { return { ok: true, value: await fn() }; } catch (err) { return { ok: false, err }; }
+}
+
+/** ENT-10: a stop names the approved controls it came too late for (`alreadySent`); a request that may have left is not recalled. */
+export function actionOkKey(answer: unknown): string {
+  const sent = (answer as { alreadySent?: unknown } | null | undefined)?.alreadySent;
+  return Array.isArray(sent) && sent.length > 0 ? "app.inbox.stopAlreadySent" : "app.inbox.actionOk";
 }
