@@ -19,4 +19,6 @@ export interface CreateSequenceInput {
 export interface EnrollContactInput {
   sequenceId: string;
   contactId: string;
+  /** When and how the contact agreed to be mailed. */
+  consentBasis: string;
 }

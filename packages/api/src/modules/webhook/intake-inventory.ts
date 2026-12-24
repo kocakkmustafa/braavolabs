@@ -10,7 +10,7 @@
  */
 import { decideTrigger, type TriggerRefusal } from "./trigger-origin";
 import {
-  INTAKE_SOURCES, activeSourceSecret, describeGrants, intakeSourcesOf,
+  INTAKE_SOURCES, activeSourceSecret, describeGrants, intakeSourcesOf, sourceUndeclared,
   type IntakeSourceId,
 } from "./intake-source";
 
@@ -24,6 +24,8 @@ import {
  *   once the sender signs with that grant and sends `X-Webhook-Source: <source>`.
  * - `stops_ambiguous`: pipeline maps to two or more sources; it runs on none until its config
  *   names one source (fix the pipeline, not the grants).
+ * - `stops_source_undeclared`: the declared events do not tell what feeds the pipeline; it runs once an
+ *   admin says so (PUT /api/v1/webhooks/pipelines/:id/trigger, source `none` or the real one).
  * - `not_receiving`: pipeline disabled, company not ACTIVE, or company without a webhookSecret
  *   (POST /hooks answers 403 to it today); nothing reaches it now, so nothing stops.
  */
@@ -34,6 +36,7 @@ export type ActivationVerdict =
   | "stops_until_granted"
   | "stops_until_sender_switches"
   | "stops_ambiguous"
+  | "stops_source_undeclared"
   | "not_receiving";
 
 export type PipelineRow = { id: string; companyId: string; enabled: boolean; config: unknown };
@@ -110,7 +113,7 @@ export function classifyPipeline(
   if (!receiving) verdict = "not_receiving";
   else if (oto09 === "email_origin_unverified") verdict = "stops_oto09_email";
   else if (oto09 !== "allowed") verdict = "stops_oto09_undeclared";
-  else if (sources.length === 0) verdict = "continues";
+  else if (sources.length === 0) verdict = sourceUndeclared(pipeline.config) ? "stops_source_undeclared" : "continues";
   else if (sources.length > 1) verdict = "stops_ambiguous";
   else verdict = activeSourceSecret(company.config, sources[0]) ? "stops_until_sender_switches" : "stops_until_granted";
 
@@ -160,7 +163,7 @@ export type InventorySummary = {
 export function summarize(reports: CompanyReport[]): InventorySummary {
   const pipelines = {
     continues: 0, stops_oto09_email: 0, stops_oto09_undeclared: 0, stops_until_granted: 0,
-    stops_until_sender_switches: 0, stops_ambiguous: 0, not_receiving: 0,
+    stops_until_sender_switches: 0, stops_ambiguous: 0, stops_source_undeclared: 0, not_receiving: 0,
   } satisfies Record<ActivationVerdict, number>;
   const grantsNeeded = Object.fromEntries(Object.keys(INTAKE_SOURCES).map((s) => [s, 0])) as Record<IntakeSourceId, number>;
   let affected = 0;

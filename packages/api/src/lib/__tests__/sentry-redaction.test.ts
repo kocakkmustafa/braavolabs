@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { runInNewContext } from "node:vm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { SIGNATURE_HEADERS } from "../../modules/webhook/provider-signature";
 
 const sentryMocks = vi.hoisted(() => ({
   init: vi.fn(),
@@ -350,6 +351,16 @@ describe("Sentry credential boundary", () => {
     expect(getSentryRedactionStats()).toEqual({ unreadablePayloadCount: before + 1 });
   });
 
+  it("KOD-07: never sends the text of a plan or spec, in a trace or beside an error", () => {
+    const inheritOrSampleWith = vi.fn((fallback: number) => fallback);
+    expect(sentryOptions.tracesSampler({ name: "POST /api/v1/artifact-review/v1/publish", inheritOrSampleWith })).toBe(0);
+    expect(sentryOptions.tracesSampler({ name: "POST", normalizedRequest: { url: "https://api.example.test/api/v1/artifact-review/v1/publish" },
+      inheritOrSampleWith })).toBe(0);
+    const event = { message: "x", request: { url: "https://api.example.test/api/v1/artifact-review/v1/publish", data: "{\"draft\":\"my plan\"}" } };
+    expect(JSON.stringify(sentryOptions.beforeSend(event, {}))).not.toContain("my plan");
+    expect(JSON.stringify(sentryOptions.beforeSend({ ...event, request: { ...event.request, url: "https://api.example.test/api/v1/notes" } }, {}))).toContain("my plan");
+  });
+
   it("drops credential-bearing IAP request transactions while preserving normal trace sampling", () => {
     const inheritOrSampleWith = vi.fn((fallback: number) => fallback);
 
@@ -474,6 +485,15 @@ describe("Sentry exception values: validation and database errors (BRA-205)", ()
     const out = sentryOptions.beforeSend({ message: "plain message", extra: { a: 1 } }, {});
     expect(out.message).toBe("plain message");
   });
+});
+
+it("masks every webhook signature header before error reporting", () => {
+  const names = [...Object.values(SIGNATURE_HEADERS), "X-HubSpot-Signature", "x-vapi-signature", "x-braavo-voice-signature",
+    "x-webhook-signature", "stripe-signature", "x-bench-worker-token"]
+    .filter((name) => name.toLowerCase() !== "x-slack-signature"); // an event with Slack's header is dropped whole, see below
+  // A value each: one masked value is masked wherever it appears.
+  const { request } = sentryOptions.beforeSend({ request: { headers: Object.fromEntries(names.map((name) => [name, "made-up-" + name])) } });
+  expect(names.filter((name) => request.headers[name] !== REDACTED)).toEqual([]);
 });
 
 it("removes pairing handles and QR text before error reporting", () => {

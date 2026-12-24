@@ -11,13 +11,19 @@
 // With the optional `expectedMonthlyBudgetUsd` (number, or null = no limit) the
 // write happens only while the stored limit still equals it, else 409
 // BUDGET_CHANGED with the current limit.
+//
+// GET /agents/:id/budget (KOD-04) — any member of the agent's company: the
+// authorized limit and the agent's whole spend of the month, beside the company
+// and tenant lines. A stored limit its setter does not back is
+// `limitReadable: false`. Writing stays behind billing:budget.
 import { Router } from "express";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { authMiddleware } from "../../middleware/auth";
 import { requirePermission } from "../../middleware/require-permission";
-import { tenantTx } from "../../lib/db";
+import { prisma, tenantTx } from "../../lib/db";
 import { memberCompany } from "../../lib/company-scope";
+import { budgetLedger } from "../company/budget-ledger";
 import { AppError } from "../../middleware/error";
 import { AGENT_BUDGET_ACTION, BUDGET_KEY, agentStoredBudget, assertExpectedBudget, expectedBudget, parseBudget } from "./scope-limits";
 
@@ -30,6 +36,20 @@ const agentBudgetSchema = z
     expectedMonthlyBudgetUsd: z.unknown().optional(),
   })
   .strict();
+
+agentBudgetRouter.get("/:id/budget", async (req, res, next) => {
+  try {
+    const auth = req.auth!;
+    const agent = await prisma.agent.findFirst({
+      where: { id: req.params.id, company: memberCompany(auth) }, select: { id: true, companyId: true },
+    });
+    const ledger = agent && await budgetLedger({ tenantId: auth.tenantId, companyId: agent.companyId, agentId: agent.id });
+    if (!agent || !ledger?.agent) throw new AppError(404, "Agent not found");
+    res.json({ agentId: agent.id, companyId: agent.companyId, ledger });
+  } catch (err) {
+    next(err);
+  }
+});
 
 agentBudgetRouter.patch("/:id/budget", requirePermission("billing:budget"), async (req, res, next) => {
   try {

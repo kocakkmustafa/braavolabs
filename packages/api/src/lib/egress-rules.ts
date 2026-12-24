@@ -76,9 +76,9 @@ export function egressRuleFor(purpose: EgressPurpose, target: unknown, method: u
 // model or argument supplies can add one. Tenant-chosen destinations (custom
 // OpenAI-compatible base URLs, SSO issuers, external adapter base URLs,
 // connector OAuth token and revoke endpoints, credential-free MCP discovery,
-// research page fetches, custom voice endpoints) have no rule on purpose: with
-// EGRESS_RULES_ENFORCE on they are denied (fail closed) until a provisioning
-// path for per-tenant rules exists (separate, see egress-rules.md).
+// research page fetches, custom voice endpoints) have no rule here on purpose.
+// With EGRESS_RULES_ENFORCE on they need a destination the tenant's owner
+// approved (tenant-egress-rules.ts); research page reads stay denied.
 
 export type ServiceEgressPurpose =
   | "llm" | "research" | "sso" | "voice" | "media" | "messaging" | "push" | "email" | "billing";
@@ -88,7 +88,7 @@ export interface ServiceEgressRule {
   readonly purpose: ServiceEgressPurpose;
   readonly origin: string;
   readonly pathPrefix: string;
-  readonly methods: readonly ("GET" | "POST")[];
+  readonly methods: readonly ("GET" | "POST" | "DELETE")[];
   readonly providerProof: "none";
 }
 
@@ -109,7 +109,7 @@ export function defineServiceEgressRule(spec: ServiceEgressRule): ServiceEgressR
 }
 
 const svc = (id: string, purpose: ServiceEgressPurpose, origin: string, pathPrefix: string,
-  methods: readonly ("GET" | "POST")[]) =>
+  methods: readonly ("GET" | "POST" | "DELETE")[]) =>
   defineServiceEgressRule({ id, purpose, origin, pathPrefix, methods, providerProof: "none" });
 
 const SERVICE_RULES: readonly ServiceEgressRule[] = Object.freeze([
@@ -155,9 +155,14 @@ const SERVICE_RULES: readonly ServiceEgressRule[] = Object.freeze([
   // Push and email.
   svc("push.expo", "push", "https://exp.host", "/--/api/v2/push", ["POST"]),
   svc("email.sendgrid", "email", "https://api.sendgrid.com", "/v3/mail/send", ["POST"]),
+  svc("email.resend", "email", "https://api.resend.com", "/emails", ["POST"]),
+  svc("email.postmark", "email", "https://api.postmarkapp.com", "/email", ["POST"]),
   // Store billing verification (modules/billing/iap).
   svc("billing.apple", "billing", "https://api.storekit.itunes.apple.com", "/inApps/v1", ["GET"]),
   svc("billing.apple-sandbox", "billing", "https://api.storekit-sandbox.itunes.apple.com", "/inApps/v1", ["GET"]),
+  // Seats of a Team group purchase (modules/team-seats/apple-seats.ts).
+  svc("billing.apple-seats", "billing", "https://api.storekit.apple.com", "/groups/v1/transactions", ["GET", "POST", "DELETE"]),
+  svc("billing.apple-seats-sandbox", "billing", "https://api.storekit-sandbox.apple.com", "/groups/v1/transactions", ["GET", "POST", "DELETE"]),
   svc("billing.apple-receipt", "billing", "https://buy.itunes.apple.com", "/verifyReceipt", ["POST"]),
   svc("billing.apple-receipt-sandbox", "billing", "https://sandbox.itunes.apple.com", "/verifyReceipt", ["POST"]),
   // Stripe SDK (packages/integrations stripe/billing.ts): only the resources that adapter uses
@@ -165,6 +170,7 @@ const SERVICE_RULES: readonly ServiceEgressRule[] = Object.freeze([
   svc("billing.stripe.customers", "billing", "https://api.stripe.com", "/v1/customers", ["GET", "POST"]),
   svc("billing.stripe.subscriptions", "billing", "https://api.stripe.com", "/v1/subscriptions", ["GET", "POST"]),
   svc("billing.stripe.subscription-items", "billing", "https://api.stripe.com", "/v1/subscription_items", ["GET", "POST"]),
+  svc("billing.stripe.invoices", "billing", "https://api.stripe.com", "/v1/invoices", ["GET"]),
   svc("billing.stripe.portal", "billing", "https://api.stripe.com", "/v1/billing_portal/sessions", ["POST"]),
   svc("billing.stripe.checkout", "billing", "https://api.stripe.com", "/v1/checkout/sessions", ["POST"]),
   svc("billing.google","billing", "https://androidpublisher.googleapis.com", "/androidpublisher/v3", ["GET", "POST"]),
@@ -179,27 +185,42 @@ export function serviceEgressRules(): readonly ServiceEgressRule[] {
   return SERVICE_RULES;
 }
 
-/** Origin + path-prefix + method match. Undefined means the request is denied. */
-export function serviceEgressRuleFor(target: unknown, method: unknown): ServiceEgressRule | undefined {
-  if (typeof method !== "string") return undefined;
+/**
+ * The canonical destination of a rule match, or undefined when the URL can
+ * never match one: not https, a port, credentials, or a path that a provider
+ * could normalize into a sibling.
+ */
+export function canonicalDestination(target: unknown): { origin: string; pathname: string } | undefined {
+  const raw = typeof target === "string" ? target : target instanceof URL ? target.href : undefined;
+  if (raw === undefined) return undefined;
   let url: URL;
   try {
-    if (typeof target !== "string" && !(target instanceof URL)) return undefined;
-    url = new URL(typeof target === "string" ? target : target.href);
+    url = new URL(raw);
   } catch {
     return undefined;
   }
   if (url.protocol !== "https:" || url.username || url.password || url.port !== "") return undefined;
-  const raw = typeof target === "string" ? target : target instanceof URL ? target.href : "";
   // A raw backslash, encoded separator, encoded dot or dot segment could be
   // normalized by the provider into a sibling path; refuse instead of guessing.
   // The Stripe client sends the raw path, not the one new URL() normalized.
   const rawPath = raw.replace(/^[a-z]+:\/\/[^/]*/i, "").split(/[?#]/)[0] ?? "";
   if (UNSAFE_PATH.test(rawPath) || UNSAFE_PATH.test(url.pathname) ||
       rawPath.split("/").some(s => s === "." || s === "..")) return undefined;
+  return { origin: url.origin, pathname: url.pathname };
+}
+
+/** `prefix` itself or anything below it, on a segment boundary. "/" covers the whole origin. */
+export function underPathPrefix(pathname: string, prefix: string): boolean {
+  return pathname === prefix || pathname.startsWith(prefix.endsWith("/") ? prefix : `${prefix}/`);
+}
+
+/** Origin + path-prefix + method match. Undefined means the request is denied. */
+export function serviceEgressRuleFor(target: unknown, method: unknown): ServiceEgressRule | undefined {
+  if (typeof method !== "string") return undefined;
+  const to = canonicalDestination(target);
+  if (!to) return undefined;
   const m = method.toUpperCase();
-  return SERVICE_RULES.find(r => r.origin === url.origin &&
-    (url.pathname === r.pathPrefix || url.pathname.startsWith(`${r.pathPrefix}/`)) &&
+  return SERVICE_RULES.find(r => r.origin === to.origin && underPathPrefix(to.pathname, r.pathPrefix) &&
     (r.methods as readonly string[]).includes(m));
 }
 
@@ -224,6 +245,11 @@ export function deniedBeforeSend<E extends Error>(err: E): E {
  */
 export function isDeniedBeforeSend(err: unknown): boolean {
   return typeof err === "object" && err !== null && beforeSend.has(err);
+}
+
+/** `to`, the error a caller reports instead of `from`, keeps the mark when `from` carried it. */
+export function carryDeniedBeforeSend<E extends Error>(from: unknown, to: E): E {
+  return isDeniedBeforeSend(from) ? deniedBeforeSend(to) : to;
 }
 
 const afterSend = new WeakSet<object>();

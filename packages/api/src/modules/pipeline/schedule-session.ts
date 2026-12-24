@@ -13,6 +13,7 @@ import { sessionsEnabled } from "../../lib/work-session";
 import { proposalPrefix } from "../run/anchor-run";
 import { executorContractEnabled } from "../run/executor-dispatch";
 import { canonicalJson } from "../skills-registry/signing";
+import { mayAutomate } from "../team-seats/gate";
 import { scopesKey } from "./public-pipeline";
 import { lockSchedule } from "./schedule-policy";
 
@@ -99,7 +100,8 @@ export async function bindSchedule(actor: { tenantId: string; userId: string }, 
       const mine = session?.ownerId === userId;
       if (session && !mine && act !== "save") return;
       if (!session && (act === "withdraw" || (act === "allow" && computerStep(now)))) return;
-      const wanted = now.trigger === "SCHEDULED" && now.schedule !== null && usesComputer(now, userId) && await mayOwn(tx, scope, userId);
+      const wanted = now.trigger === "SCHEDULED" && now.schedule !== null && usesComputer(now, userId) && await mayOwn(tx, scope, userId)
+        && await mayAutomate(actor, now, tx);
       if (session && !(mine && wanted)) await close(tx, scope, session.id, userId, wanted ? "owner_changed" : "not_on_a_computer");
       if (!wanted || (mine && act !== "save" && act !== "keep")) return;
       await record(tx, scope, session && mine ? session.id : (await open(tx, scope, userId)).id, userId, definition);
@@ -149,6 +151,8 @@ Promise<{ sessionId: string; ownerUserId: string } | null> {
   const end = async (reason: string) => { await close(tx, scope, session.id, "system", reason); return null; };
   const ownerUserId = session.ownerId;
   if (!ownerUserId || !await mayOwn(tx, scope, ownerUserId)) return end("owner_unavailable");
+  // Whoever has no seat (any more) lends no computer, whenever they set this up (EK4-04).
+  if (!await mayAutomate({ tenantId, userId: ownerUserId }, { trigger: "SCHEDULED" }, tx)) return end("owner_without_seat");
   const definition = definitionOf(current);
   const [agreed] = await tx.activityLog.findMany({ where: { tenantId, action: BOUND, resource, resourceId: session.id },
     orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { details: true }, take: 1 });

@@ -3,6 +3,19 @@ import type { AIClientConfig } from "./ai-client";
 /** Omission preserves provider defaults. No level implies a token budget. */
 export type ReasoningEffort = "low" | "medium" | "high";
 
+export const REASONING_EFFORTS = ["low", "medium", "high"] as const satisfies readonly ReasoningEffort[];
+
+/**
+ * The effort stored on an agent (agents.reasoning_effort) as a loop option (MAL-08). It is a preference: an attempt on
+ * a model without the level runs at the model's default, it never fails or blocks a failover. Read only while
+ * AGENT_MODEL_AUTHORITY is on, and only for a known level.
+ */
+export function agentEffort(stored: unknown): { preferredEffort?: ReasoningEffort } {
+  if (process.env.AGENT_MODEL_AUTHORITY !== "true") return {};
+  const effort = REASONING_EFFORTS.find(level => level === stored);
+  return effort ? { preferredEffort: effort } : {};
+}
+
 /** Exact positive profiles only; compatible protocols and model names are insufficient.
  * Verified 2026-10-06 against the official Chat Completions and Reasoning docs:
  * https://inference-docs.cerebras.ai/api-reference/chat-completions

@@ -147,6 +147,7 @@ function extractJson(raw: string): unknown {
 export async function composeAgent(
   tenantId: string,
   description: string,
+  companyId?: string,
 ): Promise<ComposeResult> {
   if (description.trim().length < 10) {
     throw new Error("Description must be at least 10 characters.");
@@ -168,7 +169,7 @@ export async function composeAgent(
 
   let result;
   try {
-    result = await chatCompletion(aiConfig, systemPrompt, messages, 4096);
+    result = await chatCompletion(aiConfig, systemPrompt, messages, 4096, { stopScope: { companyId } });
   } catch (err) {
     // Refund an unused hosted-trial cost reservation before rethrowing —
     // symmetric with the commit below (exactly one of the two must fire).

@@ -1553,7 +1553,7 @@ function remoteScripts(text) {
   const lines = text.split("\n");
   const out = [];
   lines.forEach((l, i) => {
-    // deploy-look sends its script through `cat`, behind a first line that carries the deploy script.
+    // deploy-look sends its script through `cat`, behind lines that carry the switch names and the deploy script.
     const m = l.match(/(?:'bash -s'|^\s*cat) <<'(REMOTE[A-Z_]*)'/);
     if (!m) return;
     const end = lines.findIndex((x, j) => j > i && x.trim() === m[1]);
@@ -2205,7 +2205,8 @@ test("census #355: the SQL's registered-name list, name patterns and list limit 
   assert.ok(sql.includes(`jsonb_array_length(x) > ${max}`), "SQL uses MAX_TOOLS_PER_AGENT");
   // Where the lists live: template install validates snapshot.agents[].tools, rollback restores snapshot.tools.
   const svc = readFileSync(join(ROOT, "packages/api/src/modules/templates/templates.service.ts"), "utf8");
-  assert.match(svc, /for \(const a of snapshot\.agents\) \{\n\s+checkedTools\.push\(await guardAgentTools\(\{\n\s+tenantId, role: toolActor\.role, requested: a\.tools \?\? \[\], previous: \[\]/);
+  // Since EK3-06 a signed bundle adds the installer's own connector tools; the same check still sees the whole list.
+  assert.match(svc, /for \(const a of snapshot\.agents\) \{\n\s+const bound = opts\.bundle && [^\n]+ : \[\];\n\s+checkedTools\.push\(await guardAgentTools\(\{\n\s+tenantId, role: toolActor\.role, requested: bound\.length \? \[\.\.\.\(a\.tools as unknown\[\] \?\? \[\]\), \.\.\.bound\] : a\.tools \?\? \[\], previous: \[\]/);
   assert.ok(sql.includes("t.snapshot -> 'agents'") && sql.includes("a -> 'tools'") && sql.includes("v.snapshot -> 'tools'"));
   // The catalog definition of "published" (templates.service.ts list query).
   assert.match(svc, /visibility: "PUBLIC", isApproved: true/);

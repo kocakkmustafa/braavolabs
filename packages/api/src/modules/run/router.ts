@@ -9,6 +9,8 @@ import { sessionChanges } from "../spend-cap/work-session";
 import { readWorkSessionUsage } from "./work-session-usage";
 import { readReceiptUsage } from "./receipt-usage";
 import { costLabels } from "./cost-attribution";
+import { runCostConsentEnabled } from "../spend-cap/run-cost-quote";
+import { assertCostLimitEnforced, readRunCostConsent } from "../spend-cap/run-cost-consent";
 import { executionHost } from "./execution-host";
 import { runWithTenant } from "../../lib/tenant-context";
 import { isAccountClosed } from "../../lib/account-closure";
@@ -18,6 +20,8 @@ import { authMiddleware } from "../../middleware/auth";
 import { prisma, tenantTx } from "../../lib/db";
 import { tenantTxDb } from "../../lib/tenant-tx-db";
 import { AppError } from "../../middleware/error";
+import { ScopeStopError } from "../pipeline/scope-stop-guard";
+import { scopeStopEnabled } from "../governance/scope-stop";
 import { rateLimit } from "../../middleware/rateLimit";
 import { logger } from "../../lib/logger";
 import { redis } from "../../lib/redis";
@@ -61,12 +65,15 @@ import { bucketWhere, isInboxBucket, jobStaleAfterMs } from "./job-bucket-query"
 import { loadRunActivity } from "./activity";
 import { afterCursorWhere, decodeCursor, encodeCursor, LIST_ORDER, parseLimit } from "./list-cursor";
 import { isEffect, publicStepInput, publicTranscript } from "./effect-input";
+import { isRemoteExec } from "./remote-input";
+import { executorContractEnabled } from "./executor-dispatch";
 import { deriveStepGraph } from "./step-graph";
-import { lockRunForSteering, refuseDuringSignedStep } from "./steering";
+import { lockRunForSteering, refuseDuringSignedStep, refuseHandoffOfReviewedStep } from "./steering";
 import { editChat, loadChat, postChat, CHAT_RATE_LIMIT } from "./chat";
 import { rowSummarySelect, withRowSummary } from "./row-summary";
 import { ownRunStep } from "./own-run-step";
 import { withRunOwnerActor } from "../../services/team-model-policy";
+import { assertSeat } from "../team-seats/gate";
 import { runSpendStop } from "../spend-cap/spend-stop";
 import { toPublicRun } from "./public-run";
 import { targetField } from "./computer-target";
@@ -258,13 +265,15 @@ runRouter.get("/:id", async (req, res, next) => {
     }
     if (host.executionHost && host.executionHost !== "server") host = { ...host, ...await asleepComputer(req.auth!, run) };
     const settlement = await executorSettlement(req.auth!, run);
-    if (host.executionHost || settlement || labels || receipts || "workSessionUsage" in session) res.set("Cache-Control", "private, no-store");
+    if (host.executionHost || settlement || labels || receipts || "workSessionUsage" in session || runCostConsentEnabled()) res.set("Cache-Control", "private, no-store");
     // MAL-04 p: companyId for a run-level raise entry; spendStop (null unless the run FAILED on a reached limit).
     const target = targetField(req.auth!, run);
     if (target.targetComputerId) res.set("Cache-Control", "private, no-store");
     const companyId = run.pipeline.companyId;
     const spendStop = runSpendStop(run, companyId);
-    res.json({ ...toPublicRun(publicRun(run)), ...target, ...session, ...(receipts ? { receiptUsage: receipts } : {}), ...host, ...settlement, ...labels?.(run.id), steps, approvals: run.approvals.map(withoutPermissionRecord), pipeline: { ...publicPipeline(run.pipeline), company: toPublicCompany(run.pipeline.company) }, companyId, spendStop });
+    // MAL-02: the cost limit a person approved before the start; null = no recorded consent.
+    const consent = runCostConsentEnabled() ? { costConsent: await readRunCostConsent(req.auth!.tenantId, run.id) } : {};
+    res.json({ ...toPublicRun(publicRun(run)), ...target, ...consent, ...session, ...(receipts ? { receiptUsage: receipts } : {}), ...host, ...settlement, ...labels?.(run.id), steps, approvals: run.approvals.map(withoutPermissionRecord), pipeline: { ...publicPipeline(run.pipeline), company: toPublicCompany(run.pipeline.company) }, companyId, spendStop });
   } catch (err) { next(err); }
 });
 
@@ -277,6 +286,7 @@ runRouter.get("/:id", async (req, res, next) => {
 // interpretation of the error string, not a guarantee.
 runRouter.post("/:id/explain", explainLimiter, async (req, res, next) => {
   try {
+    await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS): this asks a model
     const runIdParam = req.params.id as string;
     // Tenant-scope via relation traversal (same lightweight pattern as the
     // /steer route). Kept include-free on purpose: a second rich-`include`
@@ -303,6 +313,10 @@ runRouter.post("/:id/explain", explainLimiter, async (req, res, next) => {
     if (!errorText) {
       throw new AppError(400, "This run has no recorded error to explain.");
     }
+
+    const company = scopeStopEnabled()
+      ? await prisma.pipeline.findFirst({ where: { id: run.pipelineId, company: { tenantId: req.auth!.tenantId } }, select: { companyId: true } })
+      : null;
 
     // Resolve the tenant's D-009 chain head (BYOK → counted trial → opt-in/
     // PAID system → honest error). If NOTHING may serve (BYOK-less FREE with a
@@ -341,6 +355,7 @@ runRouter.post("/:id/explain", explainLimiter, async (req, res, next) => {
         systemPrompt,
         [{ role: "user", content: userMessage }],
         512,
+        ...(company ? [{ stopScope: { companyId: company.companyId } }] : []),
       );
     } catch (err) {
       logger.warn(
@@ -350,6 +365,7 @@ runRouter.post("/:id/explain", explainLimiter, async (req, res, next) => {
       // Refund an unused hosted-trial cost reservation before rethrowing —
       // symmetric with the commit below (exactly one of the two must fire).
       await refundTrialCompletion(req.auth!.tenantId, link.source);
+      if (err instanceof ScopeStopError) throw err;
       throw new AppError(502, "Couldn't reach your AI provider to generate an explanation. Try again shortly.");
     }
     // Count the trial slot only after a successful serve (D-009/D-013 parity).
@@ -553,12 +569,14 @@ runRouter.post("/:id/resume", async (req, res, next) => {
     if (run.status !== "PAUSED" && run.status !== "WAITING_APPROVAL") {
       throw new AppError(400, "Run is not paused or waiting on approval");
     }
+    await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS)
     // BRA-P0-05 bypass guard: resume must never stand in for the decision. An
     // undecided approval is answered via POST /approvals/:id/decide, which
     // needs approval:decide (fail-closed, also for not-yet-expired-by-cron rows).
     if (await hasOpenApproval(prisma, run.id)) {
       throw new AppError(409, "Run has an undecided approval; decide it via /approvals/:id/decide");
     }
+    await assertCostLimitEnforced(req.auth!.tenantId, run.id); // MAL-02: the worker would refuse it
 
     let startedFrom: JobState = "PAUSED";
     try {
@@ -627,6 +645,7 @@ runRouter.post("/:id/retry", async (req, res, next) => {
     if (!run || run.pipeline.company.tenantId !== tenantId) throw new AppError(404, "Run not found");
     if (notTheirComputer(run, req.auth!.userId)) throw new AppError(409, "Only its owner can start a run for a computer again.", undefined, "RUN_HAS_COMPUTER");
     if (!isJobStateDualWriteEnabled()) throw retryCodes(409, "retry_disabled");
+    await assertSeat(tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS)
     // Hiyerarşik koşu retry'ı AÇIK (BRA-P0-04j): hiyerarşik yürütücü aynı koşunun önceki COMPLETED
     // delegasyonlarını atlar ve maliyeti onlardan tohumlar (pipeline/hierarchical-resume.ts).
 
@@ -660,6 +679,8 @@ runRouter.post("/:id/retry", async (req, res, next) => {
     const jobBudget = bound.kind === "bound" ? bound.jobBudget : run.jobBudget;
     const budget = evaluateRetryBudget({ jobBudget, retryCount: run.retryCount, costUsd: startUsd, steps });
     if (!budget.allowed) throw retryCodes(409, "retry_budget_exhausted", { reason: budget.reason, stopped: budget.stopped });
+
+    await assertCostLimitEnforced(tenantId, run.id); // MAL-02: the worker would refuse it, and the attempt would be used up
 
     const limit = retryLimit(run.jobBudget);
     const tenantScope = { pipeline: { company: { tenantId } } };
@@ -774,6 +795,8 @@ runRouter.post("/:id/handoff", handoffLimiter, async (req, res, next) => {
     // For a non-RUNNING run there's no live loop: freezeFromTranscript copies
     // the frozen transcript straight from run_steps.transcript now.
     const wasRunning = run.status === "RUNNING";
+    const refuseReviewed = () => tenantTx(tx => refuseHandoffOfReviewedStep(tx, req.auth!.tenantId, run.id));
+    if (isOrderedReviewGateEnabled()) await refuseReviewed();
     const ledger = await createHandoff({
       runId: run.id,
       reason: "MANUAL",
@@ -785,6 +808,8 @@ runRouter.post("/:id/handoff", handoffLimiter, async (req, res, next) => {
 
     if (wasRunning) {
       try {
+        // The signatures may have been spent since the check above.
+        if (isOrderedReviewGateEnabled()) await refuseReviewed();
         await tenantTx(async (tx) => {
           const o = await transitionRun(tx, run.id, "PAUSED", { tenantId: req.auth!.tenantId, legacyUnchecked: true });
           assertTransitioned(o, { status: 409, message: "Run is no longer running; handoff not started" });
@@ -845,6 +870,7 @@ runRouter.post("/:id/continue", handoffLimiter, async (req, res, next) => {
       where: { id: req.params.id as string, pipeline: { company: { tenantId: req.auth!.tenantId } } },
     });
     if (!run) throw new AppError(404, "Run not found");
+    await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS)
     if (notTheirComputer(run, req.auth!.userId)) throw new AppError(409, "Only its owner can start a run for a computer again.", undefined, "RUN_HAS_COMPUTER");
 
     // BRA-P0-05 bypass guard: /handoff + /continue must not flip a run to
@@ -864,6 +890,8 @@ runRouter.post("/:id/continue", handoffLimiter, async (req, res, next) => {
     // Target validity (B4c) — before we claim, so a bad target 400s cleanly
     // without touching the ledger.
     await assertValidTakeoverTarget(req.auth!.tenantId, provider, baseUrl);
+    // MAL-02: a target outside the approved cost limit is refused here, so the handoff stays open for another one.
+    await assertCostLimitEnforced(req.auth!.tenantId, run.id, { provider, baseUrl });
 
     // Resolve the model: caller override → ledger's fromModel is NOT reused
     // (different provider) → provider default. Keep it a real string so the
@@ -1419,8 +1447,9 @@ runRouter.post("/steps/:id/rerun", async (req, res, next) => {
     if (step.status !== "FAILED" && step.status !== "ROLLED_BACK") {
       throw new AppError(400, "Only FAILED or ROLLED_BACK steps can be rerun");
     }
-    // BIL-02: a rerun asks a model, and nobody approved that this text goes to one.
-    if (isEffect(step.input)) {
+    await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS): a rerun starts work like a run does
+    // BIL-02, EK2-04: a rerun asks a model, and nobody approved that this text or command goes to one.
+    if (isEffect(step.input) || (executorContractEnabled() && isRemoteExec(step.input))) {
       throw new AppError(409, "A step on a computer is not rerun by itself; start the run again (computer_step_rerun_refused)");
     }
     // EK1-08: only the runner checks a playbook's pins and its whole limit (steps, tokens, time), and a rerun passes it by.
@@ -1463,6 +1492,9 @@ runRouter.post("/steps/:id/rerun", async (req, res, next) => {
       await stopped.report({ push: false, details: { source: "step_rerun", stepId: step.id, userId: req.auth!.userId } });
       throw new AppError(409, `${stopped.reason}; step rerun refused (scope_stop_engaged)`);
     }
+
+    // MAL-02: the runner's check of the approved cost limit, for the same reason and before anything is written.
+    await assertCostLimitEnforced(req.auth!.tenantId, step.runId);
 
     // Import and execute the step
     const { executeStep } = await import("../pipeline/executor");

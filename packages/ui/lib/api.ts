@@ -1,11 +1,15 @@
+import { parseEgressView, type EgressApproval, type EgressRule } from "./egress-rules";
 import type { ComputerScope, ComputerScopes } from "./computer-scope";
 import type { InboxBucket, JobCodeSummary, JobReceipt, ModelsOverview } from "@ai-company-os/core";
 import { parseRunsPage, parseApprovalGroupsPage } from "./inboxParse";
 import { parseCompareOptions, parseCompareSession, type CompareRequest } from "./compare";
 import { parseApprovalDecision } from "./approvalDecision";
+import type { ControlReview } from "./inboxActions";
 import { parseCompanySummary } from "./company-summary/parse";
 import { parsePlanResponse, parseStartResponse, planRequestBody } from "./planCardParse";
+import type { CostConsent } from "./run-cost/consent";
 import { requestDeadline } from "./request-deadline";
+import { parseReviewList, parseReviewView } from "./ordered-reviews/parse";
 import { draftKey } from "./one-time-key";
 import { defaultLocale, localeFromCookieHeader } from "../i18n/locales";
 import {
@@ -38,7 +42,8 @@ interface FetchOptions extends RequestInit {
 
 export class ApiRequestError extends Error {
   constructor(public readonly status: number, message: string, public readonly code?: string, public readonly serverError?: string,
-    /** Only with ACCOUNT_CLOSED at sign-in: see closed-account.ts. */ public readonly closedAccountToken?: string) {
+    /** Only with ACCOUNT_CLOSED at sign-in: see closed-account.ts. */ public readonly closedAccountToken?: string,
+    /** Only with a cost-consent refusal, unread: see run-cost/consent.ts. */ public readonly costQuote?: unknown) {
     super(message);
     this.name = "ApiRequestError";
   }
@@ -173,7 +178,8 @@ async function throwApiError(res: Response, session: AuthSessionSnapshot, deadli
   const closedPass = body?.code === "ACCOUNT_CLOSED" && typeof body.details?.closedAccountToken === "string" ? body.details.closedAccountToken : undefined;
   // Support closed the account while this session was open: end it and say why.
   if (body?.code === "ACCOUNT_CLOSED" && !closedPass && session.token) hardLogout(session, "/login?closed=1");
-  throw new ApiRequestError(res.status, detail, typeof body?.code === "string" ? body.code : undefined, typeof body?.error === "string" ? body.error : undefined, closedPass);
+  throw new ApiRequestError(res.status, detail, typeof body?.code === "string" ? body.code : undefined, typeof body?.error === "string" ? body.error : undefined, closedPass,
+    typeof body?.code === "string" && body.code.startsWith("cost-consent-") ? body.details?.quote : undefined);
 }
 
 export async function apiFetch<T>(path: string, options: FetchOptions = {}): Promise<T> {
@@ -185,7 +191,9 @@ export async function apiFetchWithHeaders<T>(path: string, options: FetchOptions
   const { token, headers, signal, timeoutMs = 180_000, ...rest } = options;
   const session = captureAuthSession();
   const requestLocale = activeRequestLocale();
-  if (token && token !== session.token && !path.startsWith("/auth/")) throw new SessionChangedError();
+  // A 401 under /auth/* is a real credential failure, except on the one route there that takes the session.
+  const usesSession = !path.startsWith("/auth/") || path === "/auth/verify-email/resend";
+  if (token && token !== session.token && usesSession) throw new SessionChangedError();
 
   const deadline = requestDeadline(timeoutMs, signal);
   try {
@@ -223,7 +231,7 @@ export async function apiFetchWithHeaders<T>(path: string, options: FetchOptions
   // 401 on an authenticated call → try one refresh + replay. /auth/*
   // endpoints are excluded: a 401 there is a real credential failure
   // (bad password, dead refresh token), not an expired access token.
-  if (res.status === 401 && token && !path.startsWith("/auth/")) {
+  if (res.status === 401 && token && usesSession) {
     const newToken = await deadline.wait(refreshOnce(session));
     assertSession(session);
     if (!newToken) {
@@ -252,7 +260,25 @@ export async function apiFetchWithHeaders<T>(path: string, options: FetchOptions
 }
 
 // Typed API helpers
+export interface TeamSeats {
+  state: "team-active" | "team-ending" | "team-grace" | "team-legacy" | "not-team";
+  revision: number;
+  capacity: number | null;
+  hasSeat: boolean;
+  canStart: boolean;
+  canAssign: boolean;
+  monthlyUsdEstimate: number | null;
+  /** The two below only for somebody who may manage seats. */
+  stripeQuantity?: number | null;
+  members?: { id: string; name: string | null; email: string; seat: "active" | "suspended" | "none"; purchaser: boolean }[];
+}
+
 export const api = {
+  egressRules: async (token: string) => parseEgressView(await apiFetch<unknown>("/egress-rules", { token })),
+  approveEgressRule: (token: string, body: EgressApproval) =>
+    apiFetch<{ rule: EgressRule }>("/egress-rules", { method: "POST", body: JSON.stringify(body), token }),
+  removeEgressRule: (token: string, id: string) =>
+    apiFetch<void>(`/egress-rules/${encodeURIComponent(id)}`, { method: "DELETE", token }),
   compareOptions: async (token: string, companyId: string, signal?: AbortSignal) =>
     parseCompareOptions(await apiFetch<unknown>(`/research/compare/options?companyId=${encodeURIComponent(companyId)}`, {token, signal}), companyId),
   startSelectedCompare: async (token: string, body: CompareRequest, signal?: AbortSignal) => {
@@ -307,6 +333,9 @@ export const api = {
     apiFetch<{ message: string }>("/auth/forgot-password", {
       method: "POST", body: JSON.stringify({ email }),
     }),
+  /** Sends the address check again. Refused with EMAIL_NOT_SENT when the mail did not leave. */
+  resendVerifyEmail: (token: string) =>
+    apiFetch<{ message: string; alreadyVerified?: boolean }>("/auth/verify-email/resend", { method: "POST", token, timeoutMs: 30_000 }),
   resetPassword: (token: string, password: string) =>
     apiFetch<{ message: string }>("/auth/reset-password", {
       method: "POST", body: JSON.stringify({ token, password }),
@@ -436,9 +465,16 @@ export const api = {
     apiFetch<any[]>(`/approvals?status=${status}`, { token }),
   // `note` is optional: for an INPUT approval (agent ask_user) an APPROVED note
   // is the answer delivered back to the agent; for SPEND it's an audit note.
-  decideApproval: (token: string, id: string, decision: "APPROVED" | "REJECTED", note?: string) =>
-    apiFetch<unknown>(`/approvals/${id}/decide`, { method: "POST", body: JSON.stringify({ decision, note }), token })
+  decideApproval: (token: string, id: string, decision: "APPROVED" | "REJECTED", note?: string, review?: ControlReview) =>
+    // `review` (ENT-10): the pinned review of an n8n or Make control, exactly as the list gave it; its text is a `reason`.
+    apiFetch<unknown>(`/approvals/${id}/decide`, { method: "POST", body: JSON.stringify(review ? { decision, reason: note, controlReview: review } : { decision, note }), token })
       .then((result) => parseApprovalDecision(result, decision)),
+
+  /** EKP-08 w: ordered reviews, read only (404 while ORDERED_REVIEW_GATE is off). */
+  orderedReviews: (token: string, signal?: AbortSignal) =>
+    apiFetch<unknown>("/pipelines/ordered-reviews", { token, signal, cache: "no-store" }).then(parseReviewList),
+  orderedReview: (token: string, runId: string, signal?: AbortSignal) =>
+    apiFetch<unknown>(`/pipelines/ordered-reviews/${encodeURIComponent(runId)}/view`, { token, signal, cache: "no-store" }).then(parseReviewView),
 
   /** BRA-240 PR-B2 — tüm şirketler için "beni bekleyenler" sayıları; gövde `lib/ux-inbox/waiting-count.ts` ile savunmacı ayrıştırılır. */
   waitingCount: (token: string, signal?: AbortSignal) =>
@@ -463,7 +499,7 @@ export const api = {
   // Plan kartı (BRA-P0-03c) — POST /jobs/plan (LLM'siz kart) ve POST /jobs/start (onaylı kart → koşu)
   jobPlan: (token: string, message: string, workspaceId?: string, signal?: AbortSignal) =>
     apiFetch<unknown>("/jobs/plan", { method: "POST", body: JSON.stringify(planRequestBody(message, workspaceId)), token, signal, timeoutMs: 60_000 }).then(parsePlanResponse),
-  jobStart: (token: string, body: { message: string; workspaceId?: string; planHash: string; idempotencyKey: string }, signal?: AbortSignal) =>
+  jobStart: (token: string, body: { message: string; workspaceId?: string; planHash: string; idempotencyKey: string; costConsent?: CostConsent }, signal?: AbortSignal) =>
     apiFetch<unknown>("/jobs/start", { method: "POST", body: JSON.stringify(body), token, signal, timeoutMs: 60_000 }).then(parseStartResponse),
 
   // Drafts
@@ -477,8 +513,9 @@ export const api = {
   /** BRA-P2-05: koşu olay günlüğü (newest first). Ham yanıt döner; ayrıştırma `parseActivity`'de. */
   getRunActivity: (token: string, id: string, limit = 50) =>
     apiFetch<unknown>(`/runs/${encodeURIComponent(id)}/activity?limit=${limit}`, { token }),
-  triggerRun: (token: string, pipelineId: string, input = {}) =>
-    apiFetch<any>(`/pipelines/${pipelineId}/run`, { method: "POST", body: JSON.stringify({ input }), token }),
+  /** `costConsent` only after an approval (MAL-02): without it the body stays exactly `{ input }`. */
+  triggerRun: (token: string, pipelineId: string, input = {}, costConsent?: CostConsent) =>
+    apiFetch<any>(`/pipelines/${pipelineId}/run`, { method: "POST", body: JSON.stringify({ input, costConsent }), token }),
 
   // Pre-run cost ESTIMATE (range, never exact) using the tenant's configured
   // provider/model. Labelled as an estimate in the UI; live `costUsd` on the
@@ -635,6 +672,14 @@ export const api = {
       body: JSON.stringify({ plan, billingCycle }),
       token,
     }),
+  // EK4-04 Team seats; 404 while the server has them switched off.
+  teamSeats: (token: string) => apiFetch<TeamSeats>("/billing/seats", { token }),
+  changeTeamSeats: (token: string, revision: number, changes: { action: "assign" | "revoke"; userId: string }[]) =>
+    apiFetch<TeamSeats & { store: "none" | "ok" | "pending" }>("/billing/seats", { method: "POST", token, body: JSON.stringify({ revision, changes }) }),
+  changeTeamSeatQuantity: (token: string, quantity: number, expectedQuantity: number) =>
+    apiFetch<{ changed: boolean; quantity: number }>("/billing/seats/quantity", { method: "POST", token, body: JSON.stringify({ quantity, expectedQuantity }) }),
+  refreshTeamSeats: (token: string) =>
+    apiFetch<TeamSeats & { unread: number }>("/billing/seats/refresh", { method: "POST", token }),
   billingPortal: (token: string) =>
     apiFetch<{ url: string }>("/billing/portal", { method: "POST", token }),
 

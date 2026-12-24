@@ -7,6 +7,8 @@ import { bindingSchema, scopeSchema, type Binding, type Scope } from "../modules
 import { decisionReceipt, receiptV1 } from "../modules/device-pairing/decision-receipt";
 
 const version = "artifact-review.v1";
+/** How long one published review can be read and signed; never past the end of either pairing session. */
+export const reviewTtlMs = 300_000;
 const hash = (...parts: unknown[]) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
 const opaque = () => randomBytes(16).toString("hex");
 type Subjects = Omit<z.infer<typeof receiptV1>, "receiptRef" | "decision" | "decidedAtMs" | "protocol" | "version">;
@@ -21,6 +23,12 @@ type Decision = Scope & Binding & {
   runId: string; approvalId: string; actionId: string; actionHash: string;
   nonce: string; expiresAtMs: number; decision: "APPROVED" | "REJECTED";
 };
+
+/** One line in the log, by its opaque reference. The pairing role may read back only the id. */
+export async function auditReview(tx: Prisma.TransactionClient, row: Pick<ArtifactReview, "tenantId" | "userId" | "refs">, event: string) {
+  await tx.activityLog.create({ select: { id: true }, data: { tenantId: row.tenantId, actor: row.userId, resource: "artifact_review",
+    resourceId: (row.refs as Subjects).scope.approvalRef, action: "artifact." + event } });
+}
 
 // Internal only. Supply #584 directly and independently authenticated scopes
 // from #628. Never construct this authority from a relay or HTTP body.
@@ -50,27 +58,10 @@ export function artifactReview(
     if (process.env.ARTIFACT_REVIEW !== "true" || currentTenantId() !== tenantId ||
         phone.userId !== userId || phone.tenantId !== tenantId || phone.sessionId === sessionId) return null;
     return transaction(async tx => {
+      // The definer takes the locks: the pairing role may not lock runs or companies itself.
       const [live] = await tx.$queryRaw<Array<{ now: Date; publicKey: string; until: Date }>>`
-        WITH authority AS MATERIALIZED (
-          SELECT d.public_key, o.authenticated_at AS oa, f.authenticated_at AS fa,
-                 o.expires_at AS oe, f.expires_at AS fe
-          FROM runs r JOIN pipelines p ON p.id = r.pipeline_id JOIN companies c ON c.id = p.company_id
-          JOIN users u ON u.id = r.owner_user_id AND u.tenant_id = c.tenant_id
-          JOIN pairing_sessions o ON o.user_id = u.id AND o.tenant_id = u.tenant_id
-          JOIN pairing_sessions f ON f.user_id = u.id AND f.tenant_id = u.tenant_id
-          JOIN device_credentials d ON d.user_id = u.id AND d.tenant_id = u.tenant_id
-            AND d.session_id = o.id AND d.phone_session = f.id
-          WHERE r.id = ${runId} AND r.status = 'WAITING_APPROVAL' AND r.tenant_id = ${tenantId}
-            AND c.tenant_id = ${tenantId} AND c.status = 'ACTIVE' AND u.id = ${userId}
-            AND u.role IN ('OWNER','ADMIN') AND u.email_verified_at IS NOT NULL
-            AND o.id = ${sessionId} AND o.side = 'owner' AND o.revoked_at IS NULL
-            AND f.id = ${phone.sessionId} AND f.side = 'phone' AND f.revoked_at IS NULL
-            AND d.key_id = ${keyId} AND d.device_id = ${deviceId} AND d.delegation_id IS NOT NULL
-            AND d.enrolled_at IS NOT NULL AND d.revoked_at IS NULL
-          FOR UPDATE OF r FOR SHARE OF u, o, f, d, c, p
-        ), observed AS MATERIALIZED (SELECT *, clock_timestamp() AS stamp FROM authority)
-        SELECT public_key AS "publicKey", stamp AS now, LEAST(oe, fe) AS until FROM observed
-        WHERE oa <= stamp AND fa <= stamp AND stamp < oe AND stamp < fe`;
+        SELECT public_key AS "publicKey", stamp AS now, until
+        FROM lock_artifact_review(${runId}, ${tenantId}, ${userId}, ${sessionId}, ${phone.sessionId}, ${deviceId}, ${keyId})`;
       if (!live) return null;
       const current = await tx.artifactReview.findFirst({ where: { ...account, closedAt: null } });
       return work(tx, live.now, live.publicKey, current, live.until);
@@ -108,8 +99,7 @@ export function artifactReview(
   }
 
   async function audit(tx: Prisma.TransactionClient, row: ArtifactReview, event: string) {
-    await tx.activityLog.create({ data: { tenantId, actor: userId, resource: "artifact_review",
-      resourceId: (row.refs as Subjects).scope.approvalRef, action: "artifact." + event } });
+    await auditReview(tx, row, event);
   }
 
   // A new generation must explicitly name the review it replaces. A
@@ -119,22 +109,23 @@ export function artifactReview(
       // An expired slot cannot be cancelled by its now-dead session. Only
       // the DB clock, under the run lock, allows another binding to free it.
       if (current && current.expiresAt <= now && replaces === null) {
-        await tx.artifactReview.update({ where: { id: current.id }, data: { decision: "INVALIDATED", closedAt: now } });
+        await tx.artifactReview.update({ where: { id: current.id, tenantId }, data: { decision: "INVALIDATED", closedAt: now } });
         await audit(tx, current, "expired");
         current = null;
       }
       if ((current?.id ?? null) !== replaces) return null;
+      // Before the producer: publishing may replace the stored draft, and a refusal must leave it.
+      if (current && !await bound(tx, current)) return null;
       const d = draft.parse(await context.currentClearedDraft(tx));
       if (current) {
-        if (!await bound(tx, current)) return null;
-        await tx.artifactReview.update({ where: { id: current.id }, data: { decision: "INVALIDATED", closedAt: now } });
+        await tx.artifactReview.update({ where: { id: current.id, tenantId }, data: { decision: "INVALIDATED", closedAt: now } });
         await audit(tx, current, "replaced");
       }
       const id = randomUUID();
       const actionHash = action(d, key);
       const refs = await refsFor(tx, id, actionHash);
       const created = await tx.artifactReview.create({ data: { ...account, id, revision: d.revision, actionHash, refs,
-        nonce: randomBytes(24).toString("base64url"), expiresAt: new Date(Math.min(until.getTime(), now.getTime() + 60_000)) } });
+        nonce: randomBytes(24).toString("base64url"), expiresAt: new Date(Math.min(until.getTime(), now.getTime() + reviewTtlMs)) } });
       await audit(tx, created, "published");
       return id;
     });
@@ -143,7 +134,7 @@ export function artifactReview(
   async function cancel(id: string) {
     return locked(async (tx, now, _key, current) => {
       if (!current || current.id !== id || !await bound(tx, current)) return null;
-      await tx.artifactReview.update({ where: { id }, data: { decision: "INVALIDATED", closedAt: now } });
+      await tx.artifactReview.update({ where: { id, tenantId }, data: { decision: "INVALIDATED", closedAt: now } });
       await audit(tx, current, "cancelled");
       return true;
     });
@@ -161,7 +152,7 @@ export function artifactReview(
       if (row.actionHash !== action(d, key)) return null;
       // The write guard checks DB time after the producer read, even on repeat previews.
       if (!row.reviewedAt) await audit(tx, row, "previewed");
-      await tx.artifactReview.update({ where: { id }, data: { reviewedAt: row.reviewedAt ?? now } });
+      await tx.artifactReview.update({ where: { id, tenantId }, data: { reviewedAt: row.reviewedAt ?? now } });
       return { version, complete: true, kind: d.kind, revision: d.revision, digest: d.digest, text: d.text, signing: payload(row) };
     });
   }
@@ -192,6 +183,9 @@ export function artifactReview(
         },
       }, envelope);
       if (!receipt) throw new Error("Review decision denied");
+      // Decided: the stored text has no more use. Its digest stays.
+      await tx.artifactDraft.updateMany({ where: { ...account, revision: d.revision, abortedAt: null },
+        data: { abortedAt: now, clearedText: null } });
       return receipt;
     });
   }
@@ -202,7 +196,11 @@ export function artifactReview(
 // It reports a closed outcome only and never resumes, dispatches or reopens
 // work. A decision counts as committed only with its receipt and its single
 // decision audit row. Neither this readback nor a preview authorizes execution.
-export async function artifactReviewOutcome(transaction: AuthorityTransaction, origin: Scope, approvalId: string) {
+// A pairing session lives five minutes. A later owner session of the same person reads the outcome by naming the draft it
+// published (revision, digest, its own work session): only the computer that wrote it knows all three. That ends when the
+// publishing session was revoked (sign-out, password change); a session that merely ran out does not count as revoked.
+export type DraftProof = { revision: string; digest: string; sessionId: string };
+export async function artifactReviewOutcome(transaction: AuthorityTransaction, origin: Scope, approvalId: string, proof?: DraftProof) {
   const { tenantId, userId, sessionId } = scopeSchema.parse(origin);
   const id = z.string().uuid().parse(approvalId);
   if (process.env.ARTIFACT_REVIEW !== "true" || currentTenantId() !== tenantId) return null;
@@ -210,14 +208,21 @@ export async function artifactReviewOutcome(transaction: AuthorityTransaction, o
     const row = await tx.artifactReview.findFirst({ where: { id, tenantId, userId, closedAt: { not: null } } });
     if (!row?.closedAt || !row.decision) return null;
     const refs = row.refs as Subjects;
+    let publisher = sessionId;
+    if (proof) {
+      const own = await tx.artifactDraft.findFirst({ select: { sessionId: true }, where: { tenantId, userId, runId: row.runId,
+        revision: row.revision, digest: proof.digest, draftSessionId: proof.sessionId } });
+      if (!own || proof.revision !== row.revision ||
+          !await tx.pairingSession.count({ where: { id: own.sessionId, tenantId, userId, side: "owner", revokedAt: null } })) return null;
+      publisher = own.sessionId;
+    }
     if (await tx.reviewSubject.count({ where: {
-      tenantId, userId, domain: "session", subject: sessionId, ref: refs.sessionRef,
+      tenantId, userId, domain: "session", subject: publisher, ref: refs.sessionRef,
     } }) !== 1) return null;
     const base = { version, approvalId: id, revision: row.revision, executes: false as const };
     if (row.decision === "INVALIDATED") return { ...base, decision: "INVALIDATED" as const, committed: false as const };
     if ((row.decision !== "APPROVED" && row.decision !== "REJECTED") || !row.receiptRef || !row.reviewedAt ||
-        await tx.activityLog.count({ where: { tenantId, actor: userId, resource: "artifact_review",
-          resourceId: refs.scope.approvalRef, action: "artifact.decided" } }) !== 1) return null;
+        !(await tx.$queryRaw<{ ok: boolean }[]>`SELECT artifact_decision_audited(${tenantId}, ${userId}, ${refs.scope.approvalRef}) AS ok`)[0]?.ok) return null;
     return { ...base, decision: row.decision as Decision["decision"], committed: true as const,
       receiptRef: row.receiptRef, decidedAtMs: row.closedAt.getTime() };
   });

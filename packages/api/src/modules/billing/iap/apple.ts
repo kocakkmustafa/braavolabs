@@ -24,6 +24,7 @@ import { AppError } from "../../../middleware/error";
 import { env } from "../../../config/env";
 import { logger } from "../../../lib/logger";
 import { verifyAppleJws, JwsVerificationError, JwsCertificateValidityError, type VerifyJwsOptions } from "./jws";
+import { teamSeatsEnabled } from "../../team-seats/settings";
 import { appleStoreEnvironment, type StoreEnvironment } from "../store-environment";
 import { assertAppleNotificationFresh, assertAppleNotificationScope, parseAcceptedEnvironments } from "./apple-scope";
 
@@ -31,6 +32,8 @@ export interface VerifiedReceipt {
   originalTransactionId: string;
   status: "active" | "in_grace_period" | "expired" | "revoked" | "paused";
   startedAt: Date;
+  /** Old receipts only, where startedAt is the newest renewal: the day of the first purchase, null = not told. */
+  originalPurchaseAt?: Date | null;
   expiresAt: Date;
   /**
    * BRA-327: while the store retries a failed renewal (status "in_grace_period") it extends the right to this
@@ -45,6 +48,20 @@ export interface VerifiedReceipt {
    * (`verifyAppleReceipt(..., { verifySignature: true })`); every other caller gets exactly the object it always got.
    */
   bundleId?: string;
+  /**
+   * EK4-04: present only for a purchase that carries several seats, or that was given to this customer by such a
+   * purchase ("ASSIGNED"). Who may invite is Apple's `invitationManagement`; the seat number itself comes from the
+   * seat endpoint (team-seats/apple-seats.ts), because seats added later are separate transactions.
+   */
+  groupSeats?: { management: "DEVELOPER" | "APPLE" | "unknown"; assignedByGroup: boolean };
+}
+
+/** EK4-04: Apple's group fields of a signed transaction, or nothing for every ordinary purchase. */
+function groupSeatsOf(tx: AppleTransactionPayload): VerifiedReceipt["groupSeats"] {
+  const assignedByGroup = tx.inAppOwnershipType === "ASSIGNED";
+  if (!assignedByGroup && (typeof tx.multiSeatInfo !== "object" || tx.multiSeatInfo === null)) return undefined;
+  const management = tx.multiSeatInfo?.invitationManagement;
+  return { management: management === "DEVELOPER" || management === "APPLE" ? management : "unknown", assignedByGroup };
 }
 
 /** BRA-297a: extras the periodic re-verification asks for. Omitted = the historical behaviour, byte for byte. */
@@ -70,7 +87,7 @@ const SANDBOX_BASE = "https://api.storekit-sandbox.itunes.apple.com";
  * key is a different key type — the App Store Server API answers
  * it with 401 Unauthorized even though the JWT itself is valid.
  */
-function signAppStoreJwt(): string {
+export function signAppStoreJwt(): string {
   if (!env.APPLE_ISSUER_ID || !env.APPLE_KEY_ID || !env.APPLE_PRIVATE_KEY || !env.APPLE_BUNDLE_ID) {
     throw new AppError(503, "Apple App Store Server API not configured");
   }
@@ -147,6 +164,8 @@ interface AppleTransactionPayload {
   type?: string;
   /** Apple documents Production | Sandbox | Xcode | LocalTesting; read as an open string and classified. */
   environment?: string;
+  inAppOwnershipType?: string;
+  multiSeatInfo?: { invitationManagement?: string } | null;
 }
 
 interface AppleRenewalPayload {
@@ -206,6 +225,7 @@ export async function verifyOwnedAppleSubscription(
     typeof tx.expiresDate !== "number" || !(new Date(tx.expiresDate).getTime() > Date.now()) ||
     typeof tx.originalPurchaseDate !== "number" || !(new Date(tx.originalPurchaseDate).getTime() <= Date.now())
   ) return null;
+  if (teamSeatsEnabled() && tx.inAppOwnershipType === "ASSIGNED") return null; // EK4-04: somebody else's purchase
   return {
     originalTransactionId, status: "active", storeEnvironment: "production", bundleId: env.APPLE_BUNDLE_ID,
     startedAt: new Date(tx.originalPurchaseDate), expiresAt: new Date(tx.expiresDate),
@@ -277,7 +297,9 @@ export async function verifyAppleReceipt(
 
     const expiresAt = new Date(tx.expiresDate ?? Date.now());
     const startedAt = new Date(tx.originalPurchaseDate);
-    const status = mapAppleStatus(last.status, expiresAt);
+    const groupSeats = groupSeatsOf(tx);
+    // EK4-04: a seat given by somebody else's purchase belongs to that team and grants nothing by itself.
+    const status = groupSeats?.assignedByGroup && teamSeatsEnabled() ? "revoked" : mapAppleStatus(last.status, expiresAt);
     const graceEnd =
       status === "in_grace_period" && typeof renewal.gracePeriodExpiresDate === "number"
         ? new Date(renewal.gracePeriodExpiresDate)
@@ -285,6 +307,7 @@ export async function verifyAppleReceipt(
     return {
       originalTransactionId: tx.originalTransactionId,
       status,
+      ...(groupSeats ? { groupSeats } : {}),
       startedAt,
       expiresAt,
       ...(graceEnd && !Number.isNaN(graceEnd.getTime()) ? { gracePeriodExpiresAt: graceEnd } : {}),
@@ -314,6 +337,7 @@ export async function verifyAppleReceipt(
         original_transaction_id: string;
         product_id: string;
         purchase_date_ms: string;
+        original_purchase_date_ms?: string;
         expires_date_ms: string;
       }>;
       pending_renewal_info?: Array<{ auto_renew_status: string }>;
@@ -338,11 +362,13 @@ export async function verifyAppleReceipt(
   }
   const expiresAt = new Date(parseInt(latest.expires_date_ms, 10));
   const startedAt = new Date(parseInt(latest.purchase_date_ms, 10));
+  const original = new Date(Number(latest.original_purchase_date_ms || NaN));
   const autoRenew = body.pending_renewal_info?.[0]?.auto_renew_status === "1";
   return {
     originalTransactionId: latest.original_transaction_id,
     status: expiresAt.getTime() > Date.now() ? "active" : "expired",
     startedAt,
+    originalPurchaseAt: Number.isNaN(original.getTime()) ? null : original,
     expiresAt,
     autoRenew,
     // the legacy response carries no per-transaction environment here: the endpoint that answered (21007 -> sandbox)
@@ -379,6 +405,8 @@ export async function parseAppleNotification(
    * Distinct from "when we received it", same principle as Stripe's
    * event.created. */
   signedDate: Date;
+  /** EK4-04: UNCLAIM_SEATS only: the seats the App Store itself took back. */
+  unclaimSeatIds?: string[];
 }> {
   // FINDINGS C1 — this payload arrives at the UNAUTHENTICATED notify
   // endpoint, so we MUST verify Apple's signature (x5c chain → Apple Root
@@ -395,6 +423,13 @@ export async function parseAppleNotification(
       bundleId?: string;
       environment?: string;
       appAppleId?: number | string;
+    };
+    unclaimInfo?: {
+      appAppleId?: number | string;
+      bundleId?: string;
+      environment?: string;
+      originalTransactionId?: string;
+      unclaimSeatIds?: unknown;
     };
   };
   try {
@@ -420,6 +455,33 @@ export async function parseAppleNotification(
       autoRenew: false,
       notificationUUID: String(payload.notificationUUID ?? ""),
       signedDate: new Date(payload.signedDate ?? Date.now()),
+    };
+  }
+  // EK4-04: this type has `unclaimInfo` instead of `data` and no signed transaction. Same scope and age checks. While
+  // Team seats are off it is refused below like before: there is no claim it could be about.
+  if (payload.notificationType === "UNCLAIM_SEATS" && teamSeatsEnabled()) {
+    const info = payload.unclaimInfo;
+    assertAppleNotificationScope(
+      {
+        dataBundleId: info?.bundleId, dataEnvironment: info?.environment, dataAppAppleId: info?.appAppleId,
+        txBundleId: info?.bundleId, txEnvironment: info?.environment,
+      },
+      {
+        bundleId: env.APPLE_BUNDLE_ID,
+        acceptedEnvironments: parseAcceptedEnvironments(env.APPLE_ASN_ACCEPTED_ENVIRONMENTS),
+        appAppleId: env.APPLE_APP_APPLE_ID,
+      },
+    );
+    assertAppleNotificationFresh(payload.signedDate, (opts?.now ?? new Date()).getTime(), env.APPLE_NOTIFY_MAX_AGE_HOURS);
+    const ids = info?.unclaimSeatIds;
+    if (!info?.originalTransactionId || !Array.isArray(ids) || !ids.length || !ids.every(id => typeof id === "string" && id)) {
+      throw new AppError(400, "Apple notification missing the unclaimed seats");
+    }
+    return {
+      notificationType: "UNCLAIM_SEATS", originalTransactionId: info.originalTransactionId, productId: "",
+      expiresAt: new Date(0), status: "active", autoRenew: false,
+      notificationUUID: String(payload.notificationUUID ?? ""), signedDate: new Date(payload.signedDate ?? Date.now()),
+      unclaimSeatIds: ids as string[],
     };
   }
   const tx = payload.data?.signedTransactionInfo

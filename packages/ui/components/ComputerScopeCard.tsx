@@ -7,6 +7,7 @@ import { useLocale, useTranslations } from "next-intl";
 import { currentTimeZone, formatDateTime } from "../i18n/locales";
 import { api, ApiRequestError } from "../lib/api";
 import { draftOf, scopeOf, type ComputerScope, type ComputerScopes, type StepReads } from "../lib/computer-scope";
+import { classifyFailure } from "../lib/localized-error";
 
 const field = { width: "100%", padding: "7px 9px", borderRadius: 8, border: "1px solid var(--bv-glass-border)",
   background: "var(--color-surface-container-low)", color: "var(--color-on-surface)", fontSize: 12 } as const;
@@ -52,7 +53,7 @@ function StepScope({ id, step, scope, definition, changed, reads, computers, sav
   const [shown] = useState({ definition, reads });
   const [ended, setEnded] = useState(changed);
   const [busy, setBusy] = useState(false);
-  const [said, setSaid] = useState<"saved" | "removed" | "invalid" | "pick" | "changed" | "failed" | null>(null);
+  const [said, setSaid] = useState<"saved" | "removed" | "invalid" | "pick" | "changed" | "seat" | "failed" | null>(null);
   async function send(next: ComputerScope | null) {
     setBusy(true);
     setSaid(null);
@@ -62,7 +63,7 @@ function StepScope({ id, step, scope, definition, changed, reads, computers, sav
       setStored(now);
       setDraft(draftOf(now));
       setSaid(now ? "saved" : "removed");
-    } catch (err) { setSaid(err instanceof ApiRequestError && err.status === 409 ? "changed" : "failed"); } finally { setBusy(false); }
+    } catch (err) { setSaid(classifyFailure(err) === "seat" ? "seat" : err instanceof ApiRequestError && err.status === 409 ? "changed" : "failed"); } finally { setBusy(false); }
   }
   const change = (part: Partial<typeof draft>) => { setDraft({ ...draft, ...part }); setSaid(null); };
   const wrong = said !== null && said !== "saved" && said !== "removed";

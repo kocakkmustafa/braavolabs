@@ -18,7 +18,7 @@ import { prisma } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import { rateLimit } from "../../middleware/rateLimit";
 import { systemScope } from "../../middleware/system-scope";
-import { suppressEmail } from "../../lib/email-suppression";
+import { stopEnrollments, suppressEmail } from "../../lib/email-suppression";
 import { verifyUnsubscribeToken } from "../../lib/unsubscribe-token";
 
 export const unsubscribeRouter = Router();
@@ -87,13 +87,7 @@ async function handle(req: any, res: any, next: (error?: unknown) => void) {
       throw err;
     }
 
-    const updated = await prisma.outreachEnrollment.updateMany({
-      where: {
-        status: { in: ["ACTIVE", "PAUSED"] },
-        contact: { email: { equals: email, mode: "insensitive" }, company: { tenantId } },
-      },
-      data: { status: "UNSUBSCRIBED", unsubscribedAt: new Date() },
-    });
+    const stopped = await stopEnrollments(tenantId, email);
 
     await prisma.activityLog.create({
       data: {
@@ -101,11 +95,11 @@ async function handle(req: any, res: any, next: (error?: unknown) => void) {
         actor: "recipient",
         action: "outreach.unsubscribe_public",
         resource: "email_suppression",
-        details: { email, enrollmentsUnsubscribed: updated.count },
+        details: { email, enrollmentsUnsubscribed: stopped },
       },
     });
 
-    logger.info({ tenantId, enrollments: updated.count }, "Recipient unsubscribed via signed link");
+    logger.info({ tenantId, enrollments: stopped }, "Recipient unsubscribed via signed link");
     res.status(200).json({ success: true });
   } catch (err) {
     next(err);

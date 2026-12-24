@@ -12,6 +12,7 @@ import { computeActionHash, isExactActionApprovalEnabled } from "../approval/exa
 import { pairedTaskSource } from "../approval/paired-approval";
 import { grantClockIn } from "../approval/grant-clock";
 import { buildStepAction, stepRequiresApproval } from "./step-approval";
+import { runCostConsentEnabled } from "../spend-cap/run-cost-quote";
 
 const request = z.strictObject({
   relaySessionId: scopeSchema.shape.sessionId,
@@ -40,7 +41,8 @@ export async function preparePairedTask(req: Request, pipeline: {
       process.env.PAIRED_APPROVAL_OUTBOX !== "true" || process.env.PAIRED_PHONE_DECISIONS !== "true" ||
       !source || !secret || !parsed.success || pipeline.pipelineType !== "SEQUENTIAL" ||
       !steps.success || !stepRequiresApproval(steps.data[0].config) ||
-      Object.keys(req.body).some(k => k !== "pairedStep") ||
+      // MAL-02: the caller has already checked the consent against the current quote.
+      Object.keys(req.body).some(k => k !== "pairedStep" && !(k === "costConsent" && runCostConsentEnabled())) ||
       !await bindPairingRequest(verified, req, "owner", secret)) throw unavailable();
   const actor = verified.get(req);
   if (!actor || actor.tenantId !== currentTenantId() || actor.userId !== req.auth?.userId ||

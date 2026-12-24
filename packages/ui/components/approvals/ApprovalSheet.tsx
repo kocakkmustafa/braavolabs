@@ -10,6 +10,7 @@ import {
   canApprove, decisionNote, isDangerous, parseAmount, readDetails, reversibleKey, toolName,
   type CenterApproval,
 } from "../../lib/ux-approvals/approval";
+import { needsStopReason } from "../../lib/inboxActions";
 
 export type T = (key: string, values?: Record<string, string | number>) => string;
 type LegacyT = Parameters<typeof ArtifactCard>[0]["t"];
@@ -41,11 +42,12 @@ export default function ApprovalSheet({ approval, t, legacyT, locale, usd, when,
   const [reason, setReason] = useState("");
   const [answer, setAnswer] = useState("");
   const isInput = approval.type === "INPUT";
+  const stopReason = needsStopReason(approval);
 
   const details = readDetails(approval);
   const dangerous = isDangerous(approval);
   const phrase = t("app.approvalCenter.danger.phrase");
-  const ok = canApprove(dangerous, typed, phrase, locale) && (!isInput || answer.trim() !== "");
+  const ok = canApprove(dangerous, typed, phrase, locale) && (!isInput || answer.trim() !== "") && (!stopReason || reason.trim() !== "");
   const tool = toolName(approval);
   const amount = parseAmount(approval.amountUsd);
   const cn = (k: string, v?: Record<string, string | number>) => t(`app.approvalCenter.${k}`, v);
@@ -133,6 +135,13 @@ export default function ApprovalSheet({ approval, t, legacyT, locale, usd, when,
           </label>
         )}
 
+        {stopReason && (
+          <label style={{ display: "grid", gap: 4, fontSize: 13 }}>
+            <span>{t("app.inbox.stopReason")}</span>
+            <textarea data-testid="approval-stop-reason" value={reason} rows={2} maxLength={500} style={{ ...field, minHeight: 64 }} onChange={(e) => setReason(e.target.value)} />
+          </label>
+        )}
+
         {dangerous && (
           <div data-testid="approval-danger" style={{ display: "grid", gap: 10, padding: 12, borderRadius: 12, borderWidth: 1, borderStyle: "solid", borderColor: "rgba(255,77,77,0.35)", background: "rgba(255,77,77,0.06)" }}>
             <p style={{ margin: 0, fontWeight: 700, fontSize: 14 }}>{cn("danger.title")}</p>
@@ -146,10 +155,10 @@ export default function ApprovalSheet({ approval, t, legacyT, locale, usd, when,
                 onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }}
               />
             </label>
-            <label style={{ display: "grid", gap: 4, fontSize: 13 }}>
+            {!stopReason && <label style={{ display: "grid", gap: 4, fontSize: 13 }}>
               <span>{cn("danger.reasonLabel")}</span>
               <textarea data-testid="approval-reason" value={reason} rows={2} maxLength={500} style={{ ...field, minHeight: 64 }} onChange={(e) => setReason(e.target.value)} />
-            </label>
+            </label>}
           </div>
         )}
 

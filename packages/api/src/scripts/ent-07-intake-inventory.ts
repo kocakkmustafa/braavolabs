@@ -8,7 +8,8 @@
  *
  * Read only, always: there is no write mode. Without --execute nothing connects. With --execute
  * the client opens a session with `default_transaction_read_only=on`, so even a bug here cannot
- * write; the code itself only runs findMany/groupBy.
+ * write; the code itself only runs findMany/groupBy (and binds the tenant for webhook_credentials,
+ * whose policy shows nothing without it).
  *
  * Connection: INVENTORY_DATABASE_URL, else MIGRATE_DATABASE_URL (schema owner), else DATABASE_URL.
  * Only the variable NAME is printed, never the value. As the restricted `aicos_app` role it sees
@@ -22,8 +23,9 @@
 import { PrismaClient } from "@prisma/client";
 import {
   renderText, reportCompany, summarize,
-  type CompanyRow, type EventCounts, type PipelineRow,
+  type CompanyReport, type CompanyRow, type EventCounts, type PipelineRow,
 } from "../modules/webhook/intake-inventory";
+import { credentialView } from "../modules/webhook/credential-store";
 import { GRANTS_KEY } from "../modules/webhook/intake-source";
 
 /** Errors whose message is ours (no connection detail); anything else is reduced to a code. */
@@ -65,7 +67,10 @@ export function pickUrl(env: NodeJS.ProcessEnv = process.env): { name: string; u
   throw new InventoryError(`No database URL: set one of ${URL_VARS.join(", ")}`);
 }
 
-/** The same URL with every transaction of the session read only (libpq `options`). */
+/**
+ * The same URL with every transaction of the session read only (libpq `options`). It also declares system scope: the
+ * inventory reads every tenant, and as the runtime role it would report zero once row security is fail-closed.
+ */
 export function readOnlyUrl(url: string): string {
   let u: URL;
   try {
@@ -76,7 +81,7 @@ export function readOnlyUrl(url: string): string {
   if (u.searchParams.has("options")) {
     throw new InventoryError("Database URL already sets `options`; remove it so the read-only session option can be applied");
   }
-  u.searchParams.set("options", "-c default_transaction_read_only=on");
+  u.searchParams.set("options", "-c default_transaction_read_only=on -c app.system_scope=on");
   return u.toString();
 }
 
@@ -154,9 +159,19 @@ export async function inventory(client: PrismaClient, sinceDays: number, now = n
     }
   }
 
-  const reports = companies.map((c) => reportCompany(c, pipelinesByCompany.get(c.id) ?? [], events.get(c.id) ?? {}));
+  // ENT-07 w: grants kept in webhook_credentials show their real state. Values are opened to see whether they can be, never printed.
+  const reports: CompanyReport[] = [];
+  const unreadableCredentials: string[] = [];
+  for (const c of companies) {
+    const view = await credentialView(c, (where) => client.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT set_config('app.tenant_id', ${where.tenantId}, true)`;
+      return tx.webhookCredential.findMany({ where });
+    }));
+    if (view.missing || view.unopened()) unreadableCredentials.push(c.id);
+    reports.push(reportCompany(view.company, pipelinesByCompany.get(c.id) ?? [], events.get(c.id) ?? {}));
+  }
   const orphanPipelines = [...pipelinesByCompany.keys()].filter((id) => !companies.some((c) => c.id === id)).length;
-  return { reports, summary: summarize(reports), companiesScanned: scanned, orphanPipelineCompanies: orphanPipelines };
+  return { reports, summary: summarize(reports), companiesScanned: scanned, orphanPipelineCompanies: orphanPipelines, unreadableCredentials };
 }
 
 export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env): Promise<string> {
@@ -183,6 +198,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
     const head =
       `connection ${name} · companies scanned ${result.companiesScanned}` +
       (result.orphanPipelineCompanies ? ` · WARNING ${result.orphanPipelineCompanies} company ids of WEBHOOK pipelines not visible (row-level security? use the owner role)` : "") +
+      (result.unreadableCredentials.length ? ` · WARNING stored credentials missing or not readable with this ENCRYPTION_KEY, shown as not granted: ${result.unreadableCredentials.join(", ")}` : "") +
       "\n";
     return head + renderText(result.reports, result.summary, args.sinceDays);
   } finally {

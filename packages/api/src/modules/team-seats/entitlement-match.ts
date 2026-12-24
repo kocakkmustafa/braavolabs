@@ -1,6 +1,7 @@
-import { normalizePlanForEntitlement, PLAN_PRICING } from "@ai-company-os/core";
+import { normalizePlanForEntitlement } from "@ai-company-os/core";
 import { tenantTx } from "../../lib/db";
 import { currentTenantContext } from "../../lib/tenant-context";
+import { countedRows } from "../billing/test-purchases";
 import {
   combineStreams,
   foldStream,
@@ -37,6 +38,8 @@ export interface LedgerRow {
   planTier: string | null;
   expiresAt: Date | null;
   autoRenew: boolean;
+  /** Where the store says the purchase was made; absent or null = not recorded. */
+  storeEnvironment?: string | null;
 }
 
 export interface SeatEntitlementInput {
@@ -45,11 +48,16 @@ export interface SeatEntitlementInput {
   rows: readonly LedgerRow[];
   /** tenant.plan, used only when the ledger is empty (tenants that predate it). */
   persistedPlan: string | null;
-  /** Trusted seat capacity from the caller. Never derived from price. */
-  capacity: number;
+  /**
+   * Trusted seat capacity from the caller, never derived from price. null = nobody told us how many seats were
+   * bought: then nobody loses a seat and nobody can be given one.
+   */
+  capacity: number | null;
   /** Current seat holders in assignment order (e.g. localTeamSeats().snapshot().assigned). */
   assigned: readonly string[];
   now: Date;
+  /** Monthly price of one seat (a setting without a default); null or absent = no estimate. */
+  seatPriceUsd?: number | null;
 }
 
 export interface SeatEntitlementMatch {
@@ -63,8 +71,8 @@ export interface SeatEntitlementMatch {
   active: string[];
   /** Seats kept on record but not usable (over capacity or no Team entitlement). */
   suspended: string[];
-  /** Display estimate only (existing catalog figure); never a charge or a price change. */
-  monthlyUsdEstimate: number;
+  /** Display estimate only, never a charge or a price change; null without a configured seat price. */
+  monthlyUsdEstimate: number | null;
   past: { streams: number; endedStreams: number; legacyPlanMapped: boolean };
 }
 
@@ -89,10 +97,51 @@ function toEvent(tenantId: string, row: LedgerRow): EntitlementEvent {
   };
 }
 
+function foldRows(tenantId: string, rows: readonly LedgerRow[]): StreamState[] {
+  const byStream = new Map<string, EntitlementEvent[]>();
+  for (const row of countedRows(tenantId, rows)) {
+    const event = toEvent(tenantId, row);
+    const key = `${event.source}\0${event.streamId}`;
+    const list = byStream.get(key);
+    if (list) list.push(event);
+    else byStream.set(key, [event]);
+  }
+  return [...byStream.values()]
+    .map(events => foldStream(events))
+    .filter((s): s is StreamState => s !== null);
+}
+
+/** The subscriptions that grant Team right now: the ones whose bought seats count. */
+export function grantingTeamStreams(tenantId: string, rows: readonly LedgerRow[], now: Date) {
+  return foldRows(tenantId, rows)
+    .filter(s => resolveEntitlement(s, now) === "TEAM")
+    .map(({ source, streamId }) => ({ source, streamId }));
+}
+
+/** The subscriptions that pay for a plan now, also for one only support can place. */
+export function payingStreams(tenantId: string, rows: readonly LedgerRow[], now: Date): string[] {
+  return foldRows(tenantId, rows).filter(s => s.planTier !== null &&
+    (s.status === "in_grace_period" || (s.status === "active" && (!s.expiresAt || s.expiresAt > now)))).map(s => s.streamId);
+}
+
+/**
+ * Since when this subscription is Team; null = nobody can say. Our first Team row can be much younger than the purchase
+ * (a restore writes it "now"), so the store's own day of purchase decides. That day is the start of the whole chain,
+ * which is too early when somebody moved up from Individual: only then, proven by an earlier row, our row decides.
+ */
+export function teamSince(rows: readonly LedgerRow[], source: string, streamId: string, purchasedAt: Date | null): Date | null {
+  const planRows = rows.filter(r => r.source === source && r.streamId === streamId && r.planTier)
+    .map(r => ({ at: r.sourceTimestamp.getTime(), plan: normalizePlanForEntitlement(r.planTier) }));
+  const first = Math.min(...planRows.filter(r => r.plan === "TEAM").map(r => r.at));
+  if (!Number.isFinite(first)) return null;
+  if (planRows.some(r => r.plan === "INDIVIDUAL" && r.at < first)) return new Date(first);
+  return purchasedAt && !Number.isNaN(purchasedAt.getTime()) ? new Date(Math.min(first, purchasedAt.getTime())) : null;
+}
+
 /** Pure: same inputs, same answer. Throws on malformed or foreign input. */
 export function matchSeatEntitlement(input: SeatEntitlementInput): SeatEntitlementMatch {
   const { tenantId, capacity, assigned, now } = input;
-  if (!validId(tenantId) || !Number.isSafeInteger(capacity) || capacity < 0) {
+  if (!validId(tenantId) || (capacity !== null && (!Number.isSafeInteger(capacity) || capacity < 0))) {
     throw new Error("Invalid team capacity or tenant");
   }
   if (!(now instanceof Date) || Number.isNaN(now.getTime())) throw new Error("Invalid time");
@@ -102,22 +151,12 @@ export function matchSeatEntitlement(input: SeatEntitlementInput): SeatEntitleme
     seen.add(userId);
   }
 
-  const byStream = new Map<string, EntitlementEvent[]>();
-  for (const row of input.rows) {
-    const event = toEvent(tenantId, row);
-    const key = `${event.source}\0${event.streamId}`;
-    const list = byStream.get(key);
-    if (list) list.push(event);
-    else byStream.set(key, [event]);
-  }
-  const streams = [...byStream.values()]
-    .map(events => foldStream(events))
-    .filter((s): s is StreamState => s !== null);
+  const streams = foldRows(tenantId, input.rows);
 
   let tier: SeatEntitlementMatch["tier"];
   let winner: StreamState | null = null;
   let legacyPlanMapped = false;
-  if (streams.length > 0) {
+  if (input.rows.length > 0) {
     // Ledger history is authoritative once it exists (same rule as getEffectivePlan).
     winner = combineStreams(streams, now);
     tier = resolveEntitlement(winner, now) as SeatEntitlementMatch["tier"];
@@ -136,7 +175,7 @@ export function matchSeatEntitlement(input: SeatEntitlementInput): SeatEntitleme
   else if (!renews) state = "team-ending";
   else state = "team-active";
 
-  const usable = state === "not-team" ? 0 : capacity;
+  const usable = state === "not-team" ? 0 : capacity ?? assigned.length;
   const active = assigned.slice(0, usable);
   const suspended = assigned.slice(usable);
 
@@ -146,10 +185,10 @@ export function matchSeatEntitlement(input: SeatEntitlementInput): SeatEntitleme
     term: winner && tier === "TEAM"
       ? { source: winner.source, streamId: winner.streamId, endsAt: winner.expiresAt, renews }
       : null,
-    canAssign: (state === "team-active" || state === "team-ending") && active.length < capacity,
+    canAssign: (state === "team-active" || state === "team-ending") && capacity !== null && active.length < capacity,
     active,
     suspended,
-    monthlyUsdEstimate: state === "not-team" ? 0 : active.length * PLAN_PRICING.TEAM.monthlyUsd,
+    monthlyUsdEstimate: input.seatPriceUsd == null ? null : active.length * input.seatPriceUsd,
     past: {
       streams: streams.length,
       endedStreams: streams.filter(s => s.status === "refunded" || s.status === "revoked").length,
@@ -165,7 +204,7 @@ export function matchSeatEntitlement(input: SeatEntitlementInput): SeatEntitleme
  */
 export async function readSeatEntitlement(
   tenantId: string,
-  seats: { capacity: number; assigned: readonly string[] },
+  seats: { capacity: number | null; assigned: readonly string[]; seatPriceUsd?: number | null },
   now = new Date(),
 ): Promise<SeatEntitlementMatch> {
   const context = currentTenantContext();
@@ -178,12 +217,13 @@ export async function readSeatEntitlement(
       where: { tenantId },
       select: {
         id: true, tenantId: true, source: true, streamId: true, sourceTimestamp: true,
-        type: true, planTier: true, expiresAt: true, autoRenew: true,
+        type: true, planTier: true, expiresAt: true, autoRenew: true, storeEnvironment: true,
       },
     }),
   }));
   if (!tenant) throw new Error("Tenant not visible");
   return matchSeatEntitlement({
-    tenantId, rows, persistedPlan: tenant.plan, capacity: seats.capacity, assigned: seats.assigned, now,
+    tenantId, rows, persistedPlan: tenant.plan, capacity: seats.capacity, assigned: seats.assigned,
+    now, seatPriceUsd: seats.seatPriceUsd,
   });
 }

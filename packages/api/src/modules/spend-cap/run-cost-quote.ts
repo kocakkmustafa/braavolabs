@@ -36,7 +36,10 @@ export type RunCostBoundStatus = "verified" | "unverified" | "unbounded";
 
 export interface RunCostQuote {
   version: typeof RUN_COST_QUOTE_VERSION;
-  pipelineId: string;
+  /** null for a plan card: its pipeline is created by the start. */
+  pipelineId: string | null;
+  /** Only for a plan card. */
+  planHash?: string;
   status: RunCostBoundStatus;
   /** Decimal USD string with 6 places, only when status is "verified". */
   upperBoundUsd: string | null;
@@ -46,34 +49,47 @@ export interface RunCostQuote {
   enforcedBy: "provider-spend-cap" | null;
   /** Why a set task budget is not a verified bound; empty otherwise. */
   unverifiedReasons: string[];
-  /** Binds consent to this exact quote, person and pipeline revision. */
+  /** Binds consent to this exact quote, person, pipeline revision (or plan) and validity window. */
   quoteId: string;
+  /** The start accepts this quote until then (ISO time); later it answers with a fresh one. */
+  validUntil: string;
 }
 
-export interface RunCostQuoteInput {
+/** A quote id lives in the window it was made in and the next one: accepted for at least 5 and at most 10 minutes. */
+export const QUOTE_WINDOW_MS = 5 * 60_000;
+
+/** What starts: a pipeline revision (any edit makes earlier consent stale) or a plan card, which has no pipeline yet. */
+export type RunCostSubject = { pipelineId: string; pipelineUpdatedAt: Date } | { planHash: string };
+
+export type RunCostQuoteInput = RunCostSubject & {
   tenantId: string;
   userId: string;
-  pipelineId: string;
-  /** Pipeline revision: any edit makes earlier consent stale. */
-  pipelineUpdatedAt: Date;
   /** The job budget the run would be created with (after playbook replay rules). */
   jobBudget: JobBudget | null;
   spendCapOn: boolean;
   /** providerBoundRisks() over every provider the tenant's runs can use. */
   providerRisks: readonly string[];
-}
+  /** Milliseconds; default now. */
+  now?: number;
+};
 
 /**
  * Providers whose billed amount can pass the worst-case hold or the usage they
  * report (spend-policy.md, remaining gap 6), and tenant endpoints we do not
- * meter. Any of them makes a task budget unverifiable.
+ * meter. Any of them makes a task budget unverifiable. GOOGLE: thinking tokens
+ * are counted (ai-client.ts, callGoogle), but Google charges more above a prompt
+ * size for some models, our Gemini rows hold the lower price only, and its price
+ * page no longer lists those models. Remove it here only together with confirmed
+ * rows and tiers (route-policy.ts, TIER_OVERRIDES).
  */
 export const BOUND_UNSAFE_PROVIDERS: Readonly<Record<string, string>> = Object.freeze({
-  GOOGLE: "provider-google-thinking-tokens-uncounted",
+  GOOGLE: "provider-google-price-unconfirmed",
   DEEPSEEK: "provider-deepseek-output-may-exceed-max-tokens",
   CUSTOM: "provider-custom-endpoint-unmetered",
 });
 const LOCAL_ENDPOINTS = new Set(["OLLAMA", "LMSTUDIO"]);
+/** Endpoints whose address a handoff can carry; a cloud target always uses the tenant's own link. */
+export const HANDOFF_ADDRESS_PROVIDERS: ReadonlySet<string> = new Set([...LOCAL_ENDPOINTS, "CUSTOM"]);
 
 /** Loopback, RFC 1918, link-local, ULA or `.local`; anything unparsable is not private. */
 function privateHost(raw: string): boolean {
@@ -138,8 +154,13 @@ export function formatMicrosUsd(micros: bigint): string {
 }
 
 export function quoteRunCost(input: RunCostQuoteInput): RunCostQuote {
-  const { tenantId, userId, pipelineId, pipelineUpdatedAt, jobBudget, spendCapOn, providerRisks } = input;
-  if (!tenantId || !userId || !pipelineId || !(pipelineUpdatedAt instanceof Date) || Number.isNaN(pipelineUpdatedAt.getTime())) {
+  const { tenantId, userId, jobBudget, spendCapOn, providerRisks, now = Date.now() } = input;
+  const plan = "planHash" in input ? input.planHash : null;
+  const pipelineId = "planHash" in input ? null : input.pipelineId;
+  const revision = "planHash" in input ? null : input.pipelineUpdatedAt;
+  const subject = plan ? ["plan", plan]
+    : pipelineId && revision instanceof Date && !Number.isNaN(revision.getTime()) ? [pipelineId, revision.toISOString()] : null;
+  if (!tenantId || !userId || !subject || !Number.isSafeInteger(now) || now < 0) {
     throw new RunCostQuoteError("Incomplete quote input");
   }
   if (!Array.isArray(providerRisks) || providerRisks.some((r) => typeof r !== "string")) {
@@ -151,6 +172,8 @@ export function quoteRunCost(input: RunCostQuoteInput): RunCostQuote {
   const status: RunCostBoundStatus = budget === null ? "unbounded" : unverifiedReasons.length ? "unverified" : "verified";
   const upperBoundUsd = status === "verified" ? taskBudgetUsd : null;
   const enforcedBy = status === "verified" ? ("provider-spend-cap" as const) : null;
+  const window = Math.floor(now / QUOTE_WINDOW_MS);
+  const validUntil = new Date((window + 2) * QUOTE_WINDOW_MS).toISOString();
   const quoteId = crypto
     .createHash("sha256")
     .update(
@@ -158,8 +181,8 @@ export function quoteRunCost(input: RunCostQuoteInput): RunCostQuote {
         RUN_COST_QUOTE_VERSION,
         tenantId,
         userId,
-        pipelineId,
-        pipelineUpdatedAt.toISOString(),
+        ...subject,
+        window,
         status,
         upperBoundUsd,
         taskBudgetUsd,
@@ -168,7 +191,8 @@ export function quoteRunCost(input: RunCostQuoteInput): RunCostQuote {
       ]),
     )
     .digest("hex");
-  return { version: RUN_COST_QUOTE_VERSION, pipelineId, status, upperBoundUsd, taskBudgetUsd, enforcedBy, unverifiedReasons, quoteId };
+  return { version: RUN_COST_QUOTE_VERSION, pipelineId, ...(plan ? { planHash: plan } : {}), status, upperBoundUsd, taskBudgetUsd,
+    enforcedBy, unverifiedReasons, quoteId, validUntil };
 }
 
 /**

@@ -140,6 +140,14 @@ it("RETRY runs once on the failed execution through its own approval, never as a
   expect(calls).toHaveLength(1);
 });
 
+it("the list grouped by run carries the same review as the flat list", async () => {
+  await pend("RETRY", "41");
+  const flat = await (await request("/approvals")).json() as any[];
+  const grouped = await (await request("/approvals?groupBy=run")).json() as any;
+  expect(flat[0].controlReview).toMatchObject({ action: "RETRY", targetId: "41", userId: "owner" });
+  expect(grouped.groups[0].approvals[0].controlReview).toEqual(flat[0].controlReview);
+});
+
 it("a RETRY review is never accepted as STOP, PAUSE or another execution", async () => {
   await pend("RETRY", "41");
   m.run.mockResolvedValue({ status: "WAITING_APPROVAL" });
@@ -155,6 +163,9 @@ it("STOP is destructive: needs a written reason before any transition, then stop
   expect((await pend("STOP", "42")).status).toBe("PENDING_APPROVAL");
   expect(row.metadata).toMatchObject({ action: "STOP", targetId: "42", reversible: false, destructive: true });
   m.run.mockResolvedValue({ status: "WAITING_APPROVAL" });
+  // Somebody who may not approve it is told so, not asked for a reason first.
+  const foreign = await decide({ controlReview: { ...reviewFor(row, actor.userId)!, userId: "other-admin" } });
+  expect([foreign.status, await foreign.json()]).toEqual([409, expect.objectContaining({ code: "CONTROL_REFUSED" })]);
   expect((await decide()).status).toBe(400);
   expect((await decide({ reason: "   " })).status).toBe(400);
   expect(m.claim).not.toHaveBeenCalled();

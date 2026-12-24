@@ -1,10 +1,12 @@
 import { Router, type Request, type Response, type NextFunction } from "express";
 import { z } from "zod";
+import { notificationLocaleFromHeader } from "../../lib/notificationLocale";
 import { authMiddleware } from "../../middleware/auth";
 import { rateLimit } from "../../middleware/rateLimit";
-import { uuidSchema, type Actor } from "./executor-contract";
+import { computerIdFor, enrollCodeSchema, uuidSchema, type Actor } from "./executor-contract";
+import { enrollmentCodeEnabled, enrollmentCodeTtlMs, sendEnrollmentCode } from "./enrollment-code";
 import {
-  abandonEffect, claimAssignment, enrollExecutor, executorContractEnabled, readSettlement,
+  abandonEffect, claimAssignment, enrollExecutor, executorContractEnabled, readOpenEffects, readSettlement,
   reportAssignment, revokeExecutor, settleEffect,
 } from "./executor-dispatch";
 import { releaseAssignedWork } from "./execution-gate";
@@ -41,7 +43,18 @@ export function executorRouter() {
 
   r.post("/enroll", wrap(async (req, res) => {
     const out = await enrollExecutor(actorOf(req), req.body);
+    if (out && "error" in out) return res.status(409).json(out);
     return out ? res.status(201).json(out) : refused(res);
+  }));
+
+  // EK1-06: the code for one key goes to the person's own verified address.
+  r.post("/enroll/code", wrap(async (req, res) => {
+    if (!enrollmentCodeEnabled()) return res.sendStatus(404);
+    const b = enrollCodeSchema.safeParse(req.body);
+    if (!b.success || b.data.computerId !== computerIdFor(actorOf(req), b.data.publicKey)) return refused(res);
+    const out = await sendEnrollmentCode(actorOf(req), b.data.computerId, notificationLocaleFromHeader(req.headers["accept-language"]));
+    if (out === "limited") return res.status(429).json({ error: "Too many requests" });
+    return out ? res.status(202).json({ expiresInSeconds: enrollmentCodeTtlMs / 1000 }) : refused(res);
   }));
 
   r.delete("/computers/:computerId", wrap(async (req, res) => {
@@ -135,6 +148,14 @@ export function executorRouter() {
     if (!q.success) return refused(res);
     const out = await readStalls(actorOf(req), q.data.computerId);
     return out ? res.json(out) : refused(res);
+  }));
+
+  // EK2-04: the owner's unsettled effects of one run, to release one by its id and hash (abandon below).
+  r.get("/effects", wrap(async (req, res) => {
+    const q = z.strictObject({ runId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/) }).safeParse(req.query);
+    // null is a database conflict, not "nothing open": the caller asks again.
+    const effects = q.success ? await readOpenEffects(actorOf(req), q.data.runId) : null;
+    return effects ? res.json({ effects }) : refused(res);
   }));
 
   r.get("/effects/:effectId", wrap(async (req, res) => {

@@ -15,6 +15,7 @@ import { z } from "zod";
 import { authMiddleware } from "../../middleware/auth";
 import { systemScope } from "../../middleware/system-scope";
 import { prisma } from "../../lib/db";
+import { assertSeat } from "../team-seats/gate";
 import { logger } from "../../lib/logger";
 import { AppError } from "../../middleware/error";
 import { placeOutboundCall, finalizeCall, recordInboundCall } from "./voice.service";
@@ -150,6 +151,7 @@ const outboundSchema = z.object({
 });
 voiceRouter.post("/agents/:id/dial", async (req, res, next) => {
   try {
+    await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS): this asks a model
     assertOutboundFeatureEnabled("voice");
     const body = outboundSchema.parse(req.body);
     const agent = await prisma.voiceAgent.findFirst({ where: { id: req.params.id, company: memberCompany(req.auth!) }, select: { id: true } });

@@ -399,7 +399,7 @@ jobs:
           pnpm --filter @ai-company-os/memory build
           pnpm --filter @ai-company-os/integrations build
           pnpm --filter @ai-company-os/connector-sdk build
-      # KOD-09, EK2-08, KOD-10, SOH-04, ONY-15: code-completion-cli, run-accounts-cli, session-holds-cli, relay-commands-cli and relay-sealed-cli (.db.test.ts) run the real CLI source against these routes and this database. The public
+      # KOD-09, EK2-08, EK2-04, KOD-10, SOH-04, ONY-15: code-completion-cli, run-accounts-cli, executor-cli, session-holds-cli, relay-commands-cli and relay-sealed-cli (.db.test.ts) run the real CLI source against these routes and this database. The public
       # CLI repository at one fixed commit, in a folder only those tests read (BRAAVO_CLI_DIR below). Both steps stay above
       # the steps that make the role passwords, and no package script runs, so the install sees no secret.
       - name: Check out the CLI (pinned)
@@ -515,6 +515,28 @@ jobs:
           REQUIRE_XTENANT_SEED_OWNER: "1"
           REDIS_URL: "redis://localhost:6379"
         run: pnpm --filter @ai-company-os/api test:xtenant
+      # BRA-112 phase 2 (packages/db/docs/rls-phase2.md): the policies with the fail-closed switch go into this throwaway
+      # database only, and the API runs against it with both switches on. Keep it the last step: everything above tests the
+      # shipped policies. The switch comes with the connection.
+      - name: Row security fail-closed, as aicos_app with both switches on
+        env:
+          OWNER_URL: postgresql://aicos:aicos_ci@localhost:5432/aicos_ci
+          TEST_DATABASE_URL: postgresql://aicos:aicos_ci@localhost:5432/aicos_ci?schema=public
+          TEST_RUNTIME_DATABASE_URL: postgresql://aicos_app:${{ env.AICOS_APP_PW }}@localhost:5432/aicos_ci?schema=public&options=-c%20app.rls_fail_closed%3Don
+          DATABASE_URL: postgresql://aicos_app:${{ env.AICOS_APP_PW }}@localhost:5432/aicos_ci?schema=public&options=-c%20app.rls_fail_closed%3Don
+          RLS_BIND_SYSTEM_SCOPE: "true"
+          REQUIRE_RLS_FAIL_CLOSED: "1"
+          REQUIRE_DB_TESTS: "1"
+          REDIS_URL: "redis://localhost:6379"
+          TEST_REDIS_URL: "redis://localhost:6379"
+          JWT_SECRET: "ci-test-jwt-secret-must-be-at-least-32-characters-long-xx"  # gitleaks:allow
+          ENCRYPTION_KEY: "ci-test-encryption-key-32-chars-minimum-aabbccddeeff00"  # gitleaks:allow
+          NODE_ENV: "test"
+        run: |
+          set -euo pipefail
+          psql "$OWNER_URL" -X -q -1 -v ON_ERROR_STOP=1 -f packages/db/scripts/rls-fail-closed.sql
+          pnpm --filter @ai-company-os/api exec vitest run rls-fail-closed.postgres account-deletion.db account-closure.db iap-reverify.db slack-oauth.db telegram-channel.db conversation-sweep.db scheduled-policy.db scope-stop-whole-path.db memory-search.db external-health.db --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/rls-closed-tests.json"
+          node scripts/require-test-file-passed.mjs "$RUNNER_TEMP/rls-closed-tests.json" rls-fail-closed.postgres.test.ts:8 account-deletion.db.test.ts:1 iap-reverify.db.test.ts:1 telegram-channel.db.test.ts:1 scope-stop-whole-path.db.test.ts:1 scheduled-policy.db.test.ts:1 account-closure.db.test.ts:1 slack-oauth.db.test.ts:1 conversation-sweep.db.test.ts:1 memory-search.db.test.ts:1 external-health.db.test.ts:1
 
   e2e:
     name: E2E (Playwright)

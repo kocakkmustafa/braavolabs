@@ -55,7 +55,7 @@ const TX_OPTIONS = { timeout: env.DB_TX_TIMEOUT_MS, maxWait: env.DB_TX_MAXWAIT_M
  * accepts even when the database-side switch `app.rls_fail_closed` is on. An
  * UNMARKED path never gets it: it stays shut once the database is fail-closed.
  * Off by default, so merging this changes no query; turn it on BEFORE the
- * database flip (policy side: PR #281). Raw `$queryRaw`/`$executeRaw` and a bare
+ * database flip (policy side and order: packages/db/docs/rls-phase2.md). Raw `$queryRaw`/`$executeRaw` and a bare
  * `prisma.$transaction` never pass this hook; see the note at RLS_BIND_SYSTEM_SCOPE in config/env.ts.
  */
 function bindsSystemScope(): boolean {

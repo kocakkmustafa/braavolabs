@@ -10,9 +10,11 @@ import { needsPinnedApproval } from "../external/adapters/types";
 import { controlFailureOf, runControlAction } from "../external/control";
 import { matchesN8n, spendControl, type controlReview } from "../external/n8n-approval";
 import { boundTarget, companyScope } from "../external/webhook";
+import { isOrderedReviewGateEnabled } from "../pipeline/ordered-review";
 import { toLegacyStatus, type JobState } from "../run/job-state";
 import { revertRunAfterEnqueueFailure } from "../run/resume";
 import { closeResume, enqueueResume, QueueTimeoutError } from "../run/resume-job";
+import { resultForAgent } from "../run/steering";
 
 export type Review = z.infer<typeof controlReview>;
 export type ControlActor = { tenantId: string; userId: string; role: string };
@@ -24,13 +26,16 @@ export const isActiveRun = (s: JobState) => ["RUNNING", "WAITING_APPROVAL"].incl
 const metaOf = ({ metadata }: Control) =>
   metadata && typeof metadata === "object" && !Array.isArray(metadata) ? (metadata as Record<string, unknown>) : {};
 
+/** 409 on deciding a control that nobody else decided: it expired, changed or is not this person's to approve. The code, not the text, tells the clients. */
+export const controlRefused = (message: string) => new AppError(409, message, undefined, "CONTROL_REFUSED");
+
 /** Refuses (409) a control that needs a pinned review when that review is missing or no longer true. */
 export async function requirePinned(approval: Control, actor: ControlActor, companyId: string, conn: ExternalConnection, review?: Review) {
   const meta = metaOf(approval);
   if (!needsPinnedApproval(conn.platform, String(meta.action)) && !meta.n8n && !review) return;
   if (approval.tenantId !== actor.tenantId || !["ADMIN", "OWNER"].includes(actor.role) ||
       !await matchesN8n(approval, actor, companyId, conn, review)) {
-    throw new AppError(409, `Fresh ${conn.platform === "MAKE" ? "Make" : "n8n"} approval required`);
+    throw controlRefused(`Fresh ${conn.platform === "MAKE" ? "Make" : "n8n"} approval required`);
   }
 }
 
@@ -93,14 +98,12 @@ export async function sendApprovedControl({ approval, actor, companyId, review, 
   // The run must continue even if this message cannot be saved: without it the agent is told that the outcome is
   // unknown and that it must not repeat the call (pipeline/approval-resume.ts).
   const tell = async () => {
-    await prisma.steeringMessage.create({
-      data: {
-        runId: approval.runId,
-        kind: "INPUT",
-        content: resultText.slice(0, 4000),
-        createdBy: actor.userId,
-      },
-    });
+    const message = { runId: approval.runId, kind: "INPUT" as const, content: resultText.slice(0, 4000), createdBy: actor.userId };
+    // EKP-08: a signed step gets only the results of what it asked for itself.
+    if (isOrderedReviewGateEnabled()) {
+      await tenantTx(async (tx) => tx.steeringMessage.create({
+        data: { ...message, ...await resultForAgent(tx, actor.tenantId, approval.runId, approval.id) } }));
+    } else await prisma.steeringMessage.create({ data: message });
   };
   await tell().catch(tell).catch((err) => logger.error({ runId: approval.runId, approvalId: approval.id,
     err: (err as Error)?.name }, "External control result could not be saved for the agent"));

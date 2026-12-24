@@ -365,6 +365,19 @@ describe("canonical IAP catalog", () => {
     expect(isNewSaleProduct("com.braavolabs.team.yearly")).toBe(false);
   });
 
+  it("sells Team again only with Team seats switched on, and nothing else (EK4-04)", () => {
+    vi.stubEnv("TEAM_SEATS", "true");
+    try {
+      const forSale = ["individual", "team", "creator", "pro", "business", "enterprise"]
+        .flatMap((name) => ["monthly", "yearly"].map((term) => "com.braavolabs." + name + "." + term))
+        .filter(isNewSaleProduct);
+      expect(forSale).toEqual(["com.braavolabs.individual.monthly", "com.braavolabs.team.monthly", "com.braavolabs.team.yearly"]);
+      expect(isNewSaleProduct("com.braavolabs.team.weekly")).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("keeps legacy aliases restore-only and retired higher tiers manual-review", () => {
     expect(getIapProduct("com.braavolabs.creator.monthly")?.sale).toBe("restore-only");
     expect(getIapProduct("com.braavolabs.creator.yearly")?.sale).toBe("restore-only");

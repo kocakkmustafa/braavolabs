@@ -207,6 +207,27 @@ export async function sweepPendingRuns(opts: PendingSweepOptions = {}): Promise<
   return result;
 }
 
+/** EKP-08 (ORDERED_REVIEW_GATE, default OFF): signed steps of running runs that no job works on (pipeline/ordered-review-gate.ts). */
+export async function sweepSignedSteps(): Promise<number> {
+  if (process.env.ORDERED_REVIEW_GATE !== "true") return 0;
+  const { abandonedReviews } = await import("../pipeline/ordered-review-gate");
+  const live = await scanLiveRunIds();
+  if (!live.complete) return 0;
+  const runIds = await abandonedReviews(live.ids);
+  let enqueued = 0;
+  for (const runId of runIds) {
+    try {
+      await clearFinishedSweepJob(runId);
+      await enqueueRun(runId, { jobId: sweepJobId(runId) });
+      enqueued += 1;
+      logger.info({ runId }, "Signed step without a worker: run enqueued again");
+    } catch (err) {
+      logger.error({ runId, err }, "Enqueueing a signed step without a worker failed");
+    }
+  }
+  return enqueued;
+}
+
 /** Cron girişi: tüm kiracıları kapsar (BR-P0-004: tek kiracı bağlamı yok). */
 export function runPendingSweep(opts: PendingSweepOptions = {}): Promise<PendingSweepResult> {
   return runWithoutTenant("cron:pending-sweeper", () => sweepPendingRuns(opts));
@@ -218,6 +239,7 @@ export function initPendingSweeper(): void {
   if (sweepTimer) return;
   sweepTimer = setInterval(() => {
     runPendingSweep().catch((err) => logger.error({ err }, "PENDING sweeper tick failed"));
+    runWithoutTenant("cron:pending-sweeper", sweepSignedSteps).catch((err) => logger.error({ err }, "Signed step sweep failed"));
     // MOB-04: approval anchors nobody can sign for any more.
     runWithoutTenant("cron:anchor-sweeper", () => sweepLapsedAnchors())
       .catch((err) => logger.error({ err: (err as Error)?.name }, "Approval anchor sweep failed"));

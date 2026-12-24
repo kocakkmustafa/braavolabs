@@ -10,7 +10,7 @@ import { canonicalAction, computeActionHash, type ExactAction } from "../approva
 import { grantClockIn } from "../approval/grant-clock";
 import { scopeSchema, type Scope } from "../device-pairing/contract";
 import { effectReviewedIn, grantShows } from "./effect-input";
-import { inputReviewSchema, type InputReview } from "./effect-review";
+import { grantReviewSchema, type GrantReview } from "./effect-review";
 import { executorContractEnabled, readAssignedWork, readSettlement } from "./executor-dispatch";
 import { uuidSchema } from "./executor-contract";
 
@@ -48,8 +48,8 @@ export const executionInput = z.strictObject({
   localActionId: id,
   effect: effectSchema,
   // BIL-02: what the person reads before the computer types, presses keys or
-  // scrolls. Its content is matched with the server's step at every use (grantShows).
-  review: inputReviewSchema.optional(),
+  // scrolls, or runs one remote command (EK2-04). Its content is matched with the server's step at every use (grantShows).
+  review: grantReviewSchema.optional(),
 }).refine(i => i.localTaskId === i.effect.assignmentId);
 export type ExecutionInput = z.infer<typeof executionInput>;
 export type Effect = z.infer<typeof effectSchema>;
@@ -99,7 +99,7 @@ export interface ExecutionGrantRequest {
   // The phone the owner expects, compared with the one enrolled phone.
   phone: { deviceId: string; keyId: string; challengeHash: string };
   // Built by the server from the step it dispatched and the desktop's target.
-  review?: InputReview;
+  review?: GrantReview;
   // Trusted task source under the pairing transaction: a server-created
   // WAITING_APPROVAL approval run (never the executing run, never pr16_),
   // the live desktop or CLI relay host and fresh local ids. Never a relay

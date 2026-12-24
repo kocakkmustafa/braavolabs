@@ -30,6 +30,7 @@ import { AppError } from "../../middleware/error";
 import { logger } from "../../lib/logger";
 import { env } from "../../config/env";
 import { assertSafeExternalUrl, safeExternalFetch, SsrfError } from "../../lib/ssrf";
+import { egressRulesEnforced } from "../../lib/egress-rules";
 
 // ── Plan gate ──────────────────────────────────────────────
 //
@@ -174,7 +175,7 @@ export async function getOidcConnection(tenantId: string) {
       res = await safeExternalFetch(
         url,
         { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(IDP_REQUEST_TIMEOUT_MS) },
-        { requireHttps: true, maxResponseBytes: 1024 * 1024 },
+        { requireHttps: true, maxResponseBytes: 1024 * 1024, tenantEgress: { purpose: "sso", tenantId } },
       );
     } catch (err) {
       if (err instanceof SsrfError) {
@@ -313,7 +314,7 @@ export async function consumeCallback(params: {
         body: body.toString(),
         signal: AbortSignal.timeout(IDP_REQUEST_TIMEOUT_MS),
       },
-      { requireHttps: true, maxResponseBytes: 1024 * 1024 },
+      { requireHttps: true, maxResponseBytes: 1024 * 1024, tenantEgress: { purpose: "sso", tenantId: conn.tenantId } },
     );
   } catch (err) {
     if (err instanceof SsrfError) {
@@ -420,21 +421,23 @@ function isEntraIssuer(issuer: string): boolean {
   return ENTRA_ISSUER_RE.test(issuer);
 }
 
-function getJwks(jwksUri: string) {
-  let set = jwksSets.get(jwksUri);
+function getJwks(jwksUri: string, tenantId: string) {
+  // Under the egress rules a key set is fetched on its own tenant's approval.
+  const key = egressRulesEnforced() ? `${tenantId} ${jwksUri}` : jwksUri;
+  let set = jwksSets.get(key);
   if (!set) {
     set = createRemoteJWKSet(new URL(jwksUri), {
       timeoutDuration: IDP_REQUEST_TIMEOUT_MS,
       // Keys are fetched through the same outbound guard as discovery and the
       // token endpoint (https only, public addresses, pinned, same-origin redirects).
       [customFetch]: (url: string, init: RequestInit) =>
-        safeExternalFetch(url, init, { requireHttps: true, maxResponseBytes: 1024 * 1024 }),
+        safeExternalFetch(url, init, { requireHttps: true, maxResponseBytes: 1024 * 1024, tenantEgress: { purpose: "sso", tenantId } }),
     });
     if (jwksSets.size >= JWKS_CACHE_MAX) {
       const oldest = jwksSets.keys().next().value;
       if (oldest !== undefined) jwksSets.delete(oldest);
     }
-    jwksSets.set(jwksUri, set);
+    jwksSets.set(key, set);
   }
   return set;
 }
@@ -453,7 +456,7 @@ async function verifyIdToken(
   }
   let payload: JWTPayload;
   try {
-    ({ payload } = await jwtVerify(idToken, getJwks(opts.jwksUri), {
+    ({ payload } = await jwtVerify(idToken, getJwks(opts.jwksUri, opts.tenantId), {
       issuer: opts.issuer,
       audience: opts.clientId,
       algorithms: ALLOWED_ID_TOKEN_ALGS,

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { EffectInput } from "./effect-input";
+import { commandReviewKind, commandReviewSchema } from "./remote-input";
 
 // BRA-455 BIL-02: what a person reads before a computer types, presses keys or
 // scrolls (execution-grant.md, "Readable review"). It is part of the execution
@@ -12,7 +13,7 @@ import type { EffectInput } from "./effect-input";
 // The text may be private. It belongs in the review answer to the one phone and
 // in the answer to the desktop that asked, never in a log, push, list or audit.
 export const readableReview = "computer.input.v1";
-const clickTool = "computer.click.v1";
+export const clickTool = "computer.click.v1";
 const grantTool = "run.executor.effect.v1";
 /** JSON bytes of a text one person can still read, and of the whole review
  * (the phone's review answer is limited to 16384 bytes). */
@@ -45,6 +46,9 @@ export const inputReviewSchema = z.strictObject({
   target: targetSchema,
 });
 export type InputReview = z.infer<typeof inputReviewSchema>;
+/** What a grant can show: a text, keys or a scroll, or one remote command (EK2-04). */
+export const grantReviewSchema = z.union([inputReviewSchema, commandReviewSchema]);
+export type GrantReview = z.infer<typeof grantReviewSchema>;
 
 /** The review of one step and one target, or null when nobody could read it; "too_long"
  * when only its length is in the way: asking again gives the same answer. */
@@ -70,8 +74,10 @@ export const needsReadableScreen = (action: { toolName?: unknown; input: unknown
   action.toolName === clickTool || action.toolName === grantTool && typeof action.input === "object" && action.input !== null && "review" in action.input;
 
 /** Whether a client that names what it shows (`X-Braavo-Shows`, a comma-separated list) can show this
- * action. A click has its own name: an app that reads a text review out need not show a picture. */
-export function screenShows(header: string | undefined, action: { toolName?: unknown }): boolean {
-  const needed = action.toolName === clickTool ? clickTool : readableReview;
+ * action. A click and a command have their own names: an app that reads a text review out need not
+ * show a picture, nor a whole command. */
+export function screenShows(header: string | undefined, action: { toolName?: unknown; input: unknown }): boolean {
+  const kind = (action.input as { review?: { kind?: unknown } } | null)?.review?.kind;
+  const needed = action.toolName === clickTool ? clickTool : kind === commandReviewKind ? commandReviewKind : readableReview;
   return (header ?? "").split(",").some(name => name.trim() === needed);
 }

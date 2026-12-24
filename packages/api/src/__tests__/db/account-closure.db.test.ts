@@ -328,7 +328,8 @@ describe.skipIf(!hasTestDb || !redisUrl)("account closure over HTTP", () => {
   }, 60_000);
 
   it("saved devices, computers, links and standing permissions of the person end, those of others stay", async () => {
-    const { tenantId } = await workspace("devices");
+    const seed = await workspace("devices");
+    const { tenantId } = seed;
     const kid = await person(tenantId, "MEMBER");
     const owner = await person(tenantId, "OWNER");
     const hex = (n: number) => randomBytes(n).toString("hex");
@@ -338,6 +339,10 @@ describe.skipIf(!hasTestDb || !redisUrl)("account closure over HTTP", () => {
       await session(p);
       await db.device.create({ data: { userId: p.id, pushToken: `push-${p.id}`, platform: "ios" } });
       await db.executorCredential.create({ data: { ...mine, computerId: randomUUID(), keyId: `k-${p.id}`, publicKey: `04${hex(64)}` } });
+      const runId = await seedRun(db, seed, "RUNNING");
+      const attempt = new Date();
+      const step = await db.runStep.create({ data: { runId, stepIndex: 0, name: "write", reasoning: "test", status: "RUNNING", startedAt: attempt } });
+      await db.executionAssignment.create({ data: { ...mine, runId, stepId: step.id, attempt, sessionId: randomUUID(), revision: 1n, computerId: randomUUID(), connectionId: randomUUID(), expiresAt: soon } });
       await db.$transaction(async (tx) => {
         // Rows only: how a phone or a chat is paired is proved elsewhere, so the pairing triggers rest here.
         await tx.$executeRaw`SET LOCAL session_replication_role = replica`;
@@ -353,6 +358,7 @@ describe.skipIf(!hasTestDb || !redisUrl)("account closure over HTTP", () => {
       expect(await db.device.count({ where: { userId: p.id } })).toBe(left);
       expect(await db.pushSession.count({ where: { tenantId, userId: p.id } })).toBe(left);
       expect(await db.executorCredential.count({ where: live })).toBe(left);
+      expect(await db.executionAssignment.findFirst({ where: { tenantId, userId: p.id } })).toMatchObject(left ? { ended: false, endedReason: null } : { ended: true, endedReason: "revoked" });
       expect(await db.deviceCredential.count({ where: live })).toBe(left);
       expect(await db.telegramLink.count({ where: live })).toBe(left);
       expect(await db.scopedPermission.count({ where: live })).toBe(left);

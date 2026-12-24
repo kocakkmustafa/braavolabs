@@ -219,12 +219,13 @@ export function conversationRecorder(tenantId: string, conversationId: string): 
         logger.warn({ err, callId }, "conversation call settle failed; left open");
       }
     },
-    // Cancelled only when the spend gate refused it before the send (proven no
+    // Cancelled only when the spend gate or the global Stop refused it before the send (proven no
     // charge). Any other failure may have reached the provider: left open. Never throws.
     async failed(callId, err) {
       try {
         const { SpendBlocked } = await import("../../lib/provider-reservation");
-        if (!(err instanceof SpendBlocked)) return;
+        const { ScopeStopError } = await import("../pipeline/scope-stop-guard");
+        if (!(err instanceof SpendBlocked || (err instanceof ScopeStopError && !err.afterSend))) return;
         await inTenant(tenantId, tx => tx.conversationCall.updateMany({
           where: { tenantId, callId, conversationId, state: "open" },
           data: { state: "cancelled", closedAt: new Date() },

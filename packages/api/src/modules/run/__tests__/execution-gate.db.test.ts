@@ -512,7 +512,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       // And a mismatched unsettled effect is neither released nor settleable.
       await db.executionEffect.update({ where: { id: dispatched.effectId },
         data: { settledAt: null, outcome: null, resultHash: null } });
-      await db.executionAssignment.update({ where: { id: assignmentId }, data: { ended: false,
+      await db.executionAssignment.update({ where: { id: assignmentId }, data: { ended: false, endedReason: null,
         expiresAt: new Date(Date.now() + 120_000) } });
       expect(await gate.settlementBound(account, dispatched.effectId, host.computerId, transaction)).toBe(false);
       expect(await release()).toBeNull();

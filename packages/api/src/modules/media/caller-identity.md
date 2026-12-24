@@ -14,15 +14,17 @@ proof of possession and permanent revocation:
 | App | Credential | Enrollment | Live means |
 |---|---|---|---|
 | Mobile | `device_credentials` (phone pairing, ES256) | QR pairing, `braavo.device-pairing` | `enrolled_at` set, `revoked_at` null, and both pairing sessions it was enrolled under (owner and phone) unrevoked and unexpired, as for paired approvals |
+| Mobile, lasting key | `phone_installations` (ES256) | `braavo.phone-installation`, signed by the paired key and the new one | `revoked_at` null, the paired key that vouched for it unrevoked, and the request comes from the login (`pushSessionId`) it was enrolled in; no pairing session needed |
 | Desktop, CLI | `executor_credentials` (MOB-04, ES256) | `braavo.executor` enroll statement | `revoked_at` null, and `EXECUTOR_CONTRACT` on (only then can the owner revoke it) |
 
-For both, the user must still meet the enrollment eligibility (verified
-e-mail, role ADMIN or OWNER). Phone checks run in the dedicated pairing
+For all, the user must still meet the enrollment eligibility (verified
+e-mail, role ADMIN or OWNER). Checks of the paired key run in the dedicated pairing
 executor (`aicos_pairing`, the only role that can read `pairing_sessions`);
-without a configured pairing executor there is no phone identity.
+without a configured pairing executor there is no `device` identity and no
+enrollment of a lasting key.
 
-Both store the uncompressed point as lowercase hex. The installation id is
-`device:<deviceId>` or `executor:<computerId>`; it becomes the
+All store the uncompressed point as lowercase hex. The installation id is
+`device:<deviceId>`, `executor:<computerId>` or `phone:<installationId>`; it becomes the
 `applicationId` of the media authority.
 
 ## Request proof
@@ -33,7 +35,7 @@ Header `x-braavo-caller`:
 1.<kind>.<credentialId>.<keyId>.<requestId>.<issuedAtMs>.<signature>
 ```
 
-`kind` is `device` or `executor`; `requestId` a fresh lowercase UUID;
+`kind` is `device`, `executor` or `phone`; `requestId` a fresh lowercase UUID;
 `signature` ES256 (IEEE P1363, base64url, 86 chars) over the exact text
 
 ```
@@ -57,7 +59,7 @@ In order, any failure is the same `403 CALLER_IDENTITY_REQUIRED` with no
 detail:
 
 1. Session present; header parses strictly (no repair; uppercase UUIDs and
-   extra fields refused; executor ids must be UUIDs).
+   extra fields refused; executor and phone ids and a phone's key id must be UUIDs).
 2. Fresh: at most 30 s old, 5 s ahead (`fresh` of the executor contract).
 3. A live installation (table above) for exactly this tenant, user,
    credential id and key id (Prisma filters, tenant context set by
@@ -81,6 +83,40 @@ requires the same `applicationId` and checks liveness again inside
 `requireMediaAccess`. A revocation committed after that check but before the
 provider call (no lock is held across it) does not stop that one request.
 
+## The phone's lasting key (`phone-installations.ts`)
+
+The paired key asks for a fingerprint each time and dies with its 5 minute
+pairing session. The lasting key signs `braavo.caller` without either. It has no
+other power: approvals, Stop and reviews look in `device_credentials`, computers
+in `executor_credentials`.
+
+Routes under `/media/phone-installations`, 404 unless `MEDIA_CALLER_IDENTITY` or
+`GENERATION_CALLER_IDENTITY` is on; 20 requests a minute per person and operation:
+
+- `POST /` `{installationId, keyId, publicKey, deviceId, deviceKeyId, issuedAtMs, approval, signature}`:
+  `201 {installationId, keyId}`. Both signatures are over
+  `["braavo.phone-installation",1,"ES256",tenant,user,deviceId,deviceKeyId,installationId,keyId,publicKey,issuedAtMs]`:
+  `approval` by the paired key, `signature` by the new one. `installationId` is derived
+  from `["braavo.phone-installation",1,"id",tenant,user,publicKey]` as for computers.
+  Refused, always as `409 {"error":"refused"}`: a malformed or stale body, a wrong id or signature, a
+  paired key that is not live with both pairing sessions at that moment, a login without
+  `pushSessionId`, a key used before (so also a repeated request).
+- `DELETE /:installationId`: `200 {"status":"revoked"}`, also when it was revoked
+  before; one's own, from any login. Unknown or somebody else's: the same 409.
+
+The check of the paired key and the insert are one transaction of the pairing
+executor. One live key per login: the table's guard ends the old one in that transaction. It
+takes its locks in the order of an account closure, so neither waits for the other forever;
+a removal and a change of a grant do the same.
+Revoking the paired phone (also by closing the account) revokes its lasting keys
+in the same transaction, by a trigger. Each change is in `activity_log`
+(`phone_installation.enrolled`, `phone_installation.revoked`). The end of a login
+revokes nothing by itself: the app removes its key when it signs out, and a token
+of a later login has another `pushSessionId`.
+
+Order of release: the migrations of schema batch 6, this API, then `packages/db/scripts/phone-installation-grants.sql`.
+Before the script an enrollment fails; an older API does not start after it.
+
 ## Grants (`caller-grants.ts`)
 
 `allowsModel` also needs a live row of `caller_model_grants` for exactly this
@@ -88,6 +124,7 @@ installation, operation, provider, model and voice. No wildcard, no default:
 without a row the answer is `403 MEDIA_ACCESS_DENIED`. A phone names its own
 device id, so its grant counts only for the one live key that had this id when
 it was granted: a key enrolled later, or two live keys with one id, get nothing.
+The id of a lasting key follows from the key and needs no such rule.
 
 `/media/caller-grants`, 404 while the flag is off; ADMIN or OWNER with a
 verified e-mail, read from the database and not from the session:
@@ -111,28 +148,61 @@ like a secret, credential, URL, e-mail or long digit run
 logs or stores the input; it hashes the body only to verify the signature.
 Restricted history and ledger from #648 are unchanged.
 
-## Clients (not in this change)
+## Other routes (`generation-caller.ts`)
 
-Each app signs with the key it already holds: mobile with its paired key
-(same Secure Enclave / Keystore key as pairing), desktop and CLI with their
-executor key. Steps per client: build the canonical body, compute the
+Switch `GENERATION_CALLER_IDENTITY` (off). `generationRoutes` lists every route
+that makes a model answer, starts, continues or steers a run, creates something
+that starts runs by itself, or places a call. The gate stands before all
+routers and matches as they do. For these routes `operation` is
+`<METHOD> <path below /api/v1 as sent, with its query>`, for example
+`POST /pipelines/abc/run`, so a proof for one run opens no other. A request
+without a body signs the hash of `null`.
+
+- A person who cannot enroll an app at all (neither owner nor admin, read from
+  the database) passes, and a header is not looked at: an app enrolled before
+  the person lost the role may still send one.
+- With a header: it must be valid, also from a browser. Otherwise the same 403.
+- Without a header it passes only from one of our own web addresses
+  (`Origin`): the browser holds no installation key. Everything else: 403.
+- Limit: `Origin` is set by the browser, but another program can write it too.
+  Somebody with a stolen session can therefore imitate the website. The gate
+  makes our apps provable; it is no second lock on the session itself.
+- The proof says which app asks. Which model answers follows from the agent and
+  the workspace, so there is no grant per model here. Removing the installation
+  shuts the app out at once.
+- An owner or admin whose address is not verified cannot enroll an app yet and
+  gets 403 `EMAIL_VERIFICATION_REQUIRED` instead.
+- While the switch is on, a path with a doubled slash answers 404: the routers
+  would read it as another route than the gate does.
+- A proof covers a JSON body only. Any other content type beside it gets 403.
+- Grants can be changed without a proof: only an owner or admin may do so.
+- Not listed: decisions on approvals (saying no must never depend on a proof),
+  `/telegram/v1/confirm` (asks for the live session of the paired phone), commands to a
+  session on a computer (`/relay`, they also carry the stop), the
+  executor routes (signed themselves), memory search and writes (embeddings,
+  no generated text), starts without a person (webhook, schedule).
+- Admitted requests are in `activity_log` as `caller.verified` with the route
+  and the request id, never the input.
+
+Turn it on only after the apps that sign are in use: an older app of an owner or
+admin gets 403.
+
+## Clients
+
+Each app signs with a key it already holds: desktop and CLI with their executor
+key, a phone with its lasting key (its paired key also works, with a fingerprint each time). Steps per client: build the canonical body, compute the
 statement, sign, send the header with a new `requestId` per attempt. A retry
 after a lost reply needs a new `requestId` and signature.
 
 ## Open
 
-- No client creates or shows a grant yet.
+- `GET /media/caller-grants/installations` lists what a grant can be given to: `{ installations: [{ applicationId, app, name, enrolledAt }] }`, one's own live ones. A phone with a live paired key and a lasting key appears twice, as `device:` and `phone:`.
 - Desktop and CLI are told apart by the signed `app` of the enroll statement
-  (executor-contract.md); no client sends it yet, so it is empty.
-- No client signs yet (mobile, desktop, CLI wiring); no device, live or
-  usability evidence.
-- Only `/media/generate` is gated. Other model routes (chat, runs) authenticate
-  the user, not the installation. The web dashboard has no installation key, so
-  gating them would shut the browser out; that needs its own switch.
-- A phone credential is not bound to the current phone push session.
-- Enrollment authority is inherited: an executor key is enrolled by the owner
-  session plus key possession only (executor-contract.md, Open), so a stolen
-  ADMIN/OWNER session can enroll its own executor. An independent
-  provisioning issuer or step-up is still missing.
+  (executor-contract.md); empty for computers enrolled before.
+- No device, live or usability evidence.
+- A paired phone key (`device`) is not bound to the current phone push session; the lasting key is.
+- While `ENROLLMENT_CODE` is off, an executor key is enrolled by the owner
+  session plus key possession only, so a stolen ADMIN/OWNER session can enroll
+  its own executor (executor-contract.md, "Enrollment code").
 - `MEDIA_CALLER_IDENTITY` is read from `process.env` like the other contract
   flags (exact `true`); the compose file passes it.

@@ -29,6 +29,17 @@ An executor is a desktop or CLI daemon ("computer") holding a P-256 key.
   every live assignment of that computer and leaves its unsettled effects
   unknown.
 
+- **Enrollment code** (EK1-06, `ENROLLMENT_CODE`, off): an access token alone
+  enrolls nothing. After the signature is checked, `POST /enroll` without a code
+  answers `409 {"error":"code_required"}`, with a wrong, spent or expired one
+  `409 {"error":"code_invalid"}`. `POST /enroll/code` `{computerId, publicKey}`
+  mails 8 digits to the verified address (`202 {"expiresInSeconds":600}`, 404
+  while off, 429 after five sent mails an hour for one key or fifteen for one
+  person). A code belongs to one public key, works once and ends after five tries; a new one replaces it. The key is not refused
+  by these answers: send the same enrollment again with `code` and a new
+  `issuedAtMs` and signature. `code` is not part of the signed text. It lives in
+  Redis as an HMAC; without Redis or e-mail nothing can be enrolled.
+
 Every executor statement is ES256 (IEEE P1363 r||s, base64url, no padding) over
 the exact JSON array built by `statement.*` in `executor-contract.ts`:
 `["braavo.executor", 1, "ES256", <op>, tenantId, userId, ...]`. No whitespace,
@@ -59,7 +70,7 @@ per minute per user, shared by all of that user's computers.
 
 | Method and path | Body / query | Answer |
 |---|---|---|
-| `POST /enroll` | `{computerId, keyId, publicKey, issuedAtMs, app?, signature}`; `app` (EK1-06): `desktop` or `cli`, stored as signed. A server without EK1-06 refuses the field: deploy it before a client that sends it | `201 {computerId, keyId}` |
+| `POST /enroll` | `{computerId, keyId, publicKey, issuedAtMs, app?, code?, signature}`; `app` (EK1-06): `desktop` or `cli`, stored as signed. A server without EK1-06 refuses the field: deploy it before a client that sends it | `201 {computerId, keyId}` |
 | `DELETE /computers/:computerId` | none | `200 {status:"revoked"}`, `503` + `Retry-After: 1` on `conflict` (call again), else 409 |
 | `GET /computers`, `PATCH /computers/:computerId` (`COMPUTER_TARGET`, KOD-02) | see `computer-target.md` | the owner's own computers and their names; 404 while the switch is off |
 | `GET /offers[?runId=]` | none | `200 {offers:[{runId, stepId, attempt, sessionId, revision, about:{task, step, effect:{app, op}\|null}}]}`: the owner's running steps configured for a computer and not yet claimed, every value from server state. `about` is for the owner to read before starting the step: it is not signed, and never carries the text or the point. `effect` is null for a step that is no supervised effect |
@@ -68,8 +79,9 @@ per minute per user, shared by all of that user's computers.
 | `POST /power` | signed `power` body `{v:1, assignmentId, event:"sleep"\|"wake", computerId, keyId, connectionId, issuedAtMs, signature}` | `200 {ok:true}`; 404 unless `COMPUTER_SLEEP_EVENTS` (MOB-05, "Sleep and wake" below) |
 | `GET /assignments/:id/effect?computerId=` (`EXECUTION_GRANTS` off) | none | `204` until the server dispatched; then `200` work (below) while the effect is unknown and the assignment live |
 | `GET /assignments/:id/effect?computerId=&keyId=&connectionId=&issuedAtMs=&signature=` (`EXECUTION_GRANTS` on, MOB-04 b, c) | the signed `fetch` statement as query values (`issuedAtMs` a decimal string without leading zeros), exactly these five and no other parameter (anything else answers `204`) | As above, but only with a fresh `fetch` signature by the enrolled key of `computerId` for the `connectionId` the claim signed and this assignment; a bare, forged, stale or other connection's request gets `204` and consumes nothing. The reply stays `204` until the owner's phone-approved execution grant for this effect is consumed once for this computer and connection; the work then carries `grant:{approvalId, startBy, startWithinMs}`. A query without a valid lowercase `computerId` is 409 |
-| `POST /assignments/:id/grant` (MOB-04 c) | header `X-Braavo-Pairing-Handle` of the owner pairing session (side `owner`); body exactly `{relaySessionId, surface:"desktop"\|"cli", requestId, deviceId, keyId, challengeHash}`, and for a supervised `type`, `key` or `scroll` also `target:{appName, windowId, windowTitle, field:{role, label}\|null}` (`execution-grant.md`, "Readable review") | `201 {approvalId, effectId, phone:{deviceId, keyId}, review?}`: the run.executor.effect.v1 grant for this assignment's dispatched unknown effect was sent to the owner session's one verified phone. The handle is read only over HTTPS, with no query string in the URL and exactly one `Authorization: Bearer` header (`device-pairing/handle.ts`); otherwise the answer is a plain 409. The grant's approval anchor run is never executable (no resume, retry or redelivery). 404 while the executor contract is off and 401 without the access token, as every route; 409 for the execution grant flags off, no pairing executor, a missing or phone-side handle, a phone that does not match, zero or two phones, no dispatched unknown effect, a live grant already sent for this assignment, a used `requestId`, an inactive relay host or any other refusal. A supervised text, key or scroll without `target`: `409 {error:"update_required", message}`; from `surface:"cli"`: `409 {error:"desktop_required", message}` |
+| `POST /assignments/:id/grant` (MOB-04 c) | header `X-Braavo-Pairing-Handle` of the owner pairing session (side `owner`); body exactly `{relaySessionId, surface:"desktop"\|"cli", requestId, deviceId, keyId, challengeHash}`, and for a supervised `type`, `key` or `scroll` also `target:{appName, windowId, windowTitle, field:{role, label}\|null}` (`execution-grant.md`, "Readable review") | `201 {approvalId, effectId, phone:{deviceId, keyId}, review?}`: the run.executor.effect.v1 grant for this assignment's dispatched unknown effect was sent to the owner session's one verified phone. The handle is read only over HTTPS, with no query string in the URL and exactly one `Authorization: Bearer` header (`device-pairing/handle.ts`); otherwise the answer is a plain 409. The grant's approval anchor run is never executable (no resume, retry or redelivery). 404 while the executor contract is off and 401 without the access token, as every route; 409 for the execution grant flags off, no pairing executor, a missing or phone-side handle, a phone that does not match, zero or two phones, no dispatched unknown effect, a live grant already sent for this assignment, a used `requestId`, an inactive relay host or any other refusal. A supervised text, key or scroll without `target`: `409 {error:"update_required", message}`; from `surface:"cli"`: `409 {error:"desktop_required", message}`. Any other step that is not a remote command, from `surface:"cli"`: `409 {error:"not_a_remote_command", message}` (EK2-04) |
 | `POST /settlements` | signed `settle` body | `200` settlement readback |
+| `GET /effects?runId=` | none | `200 {effects:[readback]}`: the owner's unsettled effects of that run (EK2-04) |
 | `GET /effects/:effectId` | none | `200` readback, `404` |
 | `POST /effects/:effectId/abandon` | `{effectHash}` | `200 {status:"abandoned", ...}` |
 | `GET /stalls[?computerId=]` | none | `200 {observedAt, pollMs, truncated, stalls:[...]}`; the owner's stuck computer turns, 404 unless `COMPUTER_STALL_EVENTS` (BIL-01 p, `docs/computer-stall-events.md`) |
@@ -85,8 +97,9 @@ With `EXECUTION_GRANTS` on (MOB-04 b, c, `execution-gate.ts`):
   measured on its own monotonic clock, so its wall-clock skew does not
   matter. `grant.startBy` is the same limit as an ISO 8601 instant of the
   **database** clock, for logs and display only; never compare it with the
-  computer's wall clock. Too late: do nothing and do not settle; the effect
-  stays unknown.
+  computer's wall clock. Too late: do nothing and do not settle; give the
+  step back (duty 4). A computer that finds this out only at the start itself, and
+  is certain that nothing ran, may settle `failed`.
 - A repeated read by the same connection after a lost reply (with a new
   `fetch` signature) gets the same work under the already consumed grant
   (never a second consumption), never later than one lease length (15 s)
@@ -135,7 +148,14 @@ OFF unless `COMPUTER_SLEEP_EVENTS=true` on top of the contract. Signed text:
    computer; sign the exact offer values. One computer per attempt, never
    reassigned; a lost race is a 409.
 4. Report sequence 1 at once, then heartbeat. Stop heartbeating (or send
-   `end`) only after settling.
+   `end`) only after settling, or when this computer will never start the
+   effect (refused, no approval in time, stopped by its user). In that case it
+   sends `end`, reads the effect from `GET /effects?runId=` and abandons it as
+   its owner, so the step ends at once instead of blocking its run. If the
+   server had not dispatched yet there is no effect to abandon: the step then
+   ends when its time to be claimed is over, as unclaimed. Never after
+   the effect may have started. `end` is sent again until it is answered; before
+   that an empty list proves nothing.
 5. Poll the effect. Execute only the received `step` snapshot, at most once
    per `effectId` (persist the settled ids locally). Do not recompute
    `effectHash`; treat it as an opaque id to sign. With `EXECUTION_GRANTS`
@@ -149,6 +169,9 @@ OFF unless `COMPUTER_SLEEP_EVENTS=true` on top of the contract. Signed text:
    returned `review`, and does the step only if the released step and the place
    in front are still exactly those. Without that answer it must not act. Then honour `grant.startBy` and
    `grant.startWithinMs` as above.
+   While a global Stop or an agent lock covers the run (ONY-05) the server refuses
+   the claim, the dispatch, the release of the work and the question to the
+   phone with the same generic answers; `end`, settle and abandon still work.
 6. Settle with the signed `settle` statement over the server `effectHash`.
    A timeout or transport error is resolved by reading back, never by
    executing again. A resent settlement is safe (once-only).
@@ -247,7 +270,8 @@ Version 1 had no `v` and no `pngSha256`. Any object with
 ("not in the current form"), `dispatchEffect` creates no effect, and executors
 refuse to run it. `type`, `key` and `scroll` are refused in the same way while
 `EXECUTION_GRANTS` is off, because nobody would be shown what they do, and when
-the text is longer than 8192 bytes as JSON. Steps of another `kind` are not affected.
+the text is longer than 8192 bytes as JSON. Steps of another `kind` are not affected,
+except `computer.remote-exec` ("Remote command input").
 
 Who makes the picture hash, and where it is checked:
 
@@ -270,6 +294,41 @@ Who makes the picture hash, and where it is checked:
 
 The review expires with its preview (at most 60 s after the capture), and the
 work must be released before that.
+
+## Remote command input (`computer.remote-exec`, EK2-04)
+
+One ssh or docker command that the owner's own computer runs. Exactly these keys:
+
+`{"kind":"computer.remote-exec","remote","target","operations","command"}`
+
+| Field | Rule |
+|---|---|
+| `remote` | `ssh` or `docker` |
+| `target` | 1 to 300 characters. ssh: the accepted flags (`-T -q -4 -6 -p <port> -l <user>`) and `[user@]host`. docker: the container of an `exec`, the image of a `run`. Exactly as the command names it |
+| `operations` | 1 to 20 texts of 1 to 4000 characters: what is asked for, as the executor's own command check compares it with `command`: one of them is the remote command (ssh) or the whole command (docker), without quotes. None is blank |
+| `command` | 1 to 4000 characters, the whole command. `ssh <target> <command>`, `docker exec <target> <command>` or `docker run <target> <command>`; no quotes up to the target, where the phone looks for it |
+
+The words of a command are bare (`A-Z a-z 0-9 _ @ % + = : , . / -`) or plainly quoted
+(`'...'`, or `"..."` without `$`, a backtick or a backslash). No comment, operator, redirect,
+wildcard or substitution. docker: no word holds a space. ssh: the server's shell reads the
+words again without these quotes, so `ssh host rm "/a b"` would remove `/a` and `b`; a quote
+with a meaning may only enclose the whole remote command (`ssh host 'ls *.log'`), and then
+the phone shows exactly what that shell gets. The examples both repositories test are in
+`__tests__/fixtures/remote-command.v1.json`.
+
+Every text is printable ASCII (space to `~`): nothing hidden, reversed or line-ending
+can make a phone show another command than the one that runs. In any other form,
+and while `EXECUTION_GRANTS` is off, the worker fails the step at once and
+`dispatchEffect` creates no effect (`remote-input.ts`). A step gets this input as the
+input of its run (first step) or as the output of the step before it, when that output is
+this object: the text of one, as a model writes it, is refused; its configuration has `executionHost: "computer"`.
+
+The phone reads the command in the execution grant (`execution-grant.md`,
+"Readable review of a command"). The computer checks the command again by its own,
+stricter rules and runs it only on a target its user named there. Such a step is not
+rerun by itself (`409`): a rerun would hand the command to a model. People who may
+read the run can read the command in it, as with every other step input: it must
+hold no password.
 
 ## Proposed by an agent (`COMPUTER_ACTIONS`)
 
@@ -413,7 +472,7 @@ happened: abandoning accepts that, and the step may be dispatched again.
 | `dispatchEffect(actor, assignmentId)` (server only) | `execution_effects.assignment_id` unique, none while the step has an unsettled effect |
 | `settleEffect(actor, body)` | `settled_at IS NULL` CAS |
 | `abandonEffect(actor, effectId, body)` | `settled_at IS NULL` CAS |
-| `readSettlement`, `readDispatch`, `readAssignedWork`, `verifyFetch` (MOB-04 c) | read only, never signs |
+| `readSettlement`, `readOpenEffects` (EK2-04), `readDispatch`, `readAssignedWork`, `verifyFetch` (MOB-04 c) | read only, never signs |
 | `signDispatch(actor, work, grant)` (execution gate only) | nothing stored; each reply is signed anew under the same consumed grant |
 
 The exact effect hash is
@@ -433,8 +492,8 @@ grant, MOB-05, OTO-06, EK2-04, BIL-02) bind their own grant to `effectId` and
 
 ## Open
 
-- CLI daemon client (not built here); the desktop client and verifier live in
-  the desktop repo (BIL-02).
+- The clients live in their own repos: desktop (BIL-02) and CLI
+  (`docs/executor-client.md`, EK2-04).
 - Two asks for one assignment with different request ids at the same moment can
   send two grants to the phone. At most one can be consumed for the effect, so
   the cost is a second prompt, never a second run.

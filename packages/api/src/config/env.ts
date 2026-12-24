@@ -17,6 +17,7 @@ const envShape = z.object({
   DATABASE_URL: z.string(),
   PAIRING_PASSWORD_SESSIONS: z.enum(["true", "false"]).optional(),
   PAIRED_APPROVAL_OUTBOX: z.enum(["true", "false"]).optional(),
+  ARTIFACT_REVIEW: z.string().optional(), // KOD-07: only "true" opens it
   // Once provisioned this separate pool is required on every API, including
   // during rollback, to retire sessions on logout. Never echo a supplied URL.
   PAIRING_DATABASE_URL: z.string().optional().refine(value => {
@@ -143,6 +144,10 @@ const envShape = z.object({
     z.string().url().optional(),
   ),
 
+  // Mail service behind sendEmail, checked in integrations/email-providers.ts: sendgrid (default,
+  // key SENDGRID_API_KEY), resend or postmark (key EMAIL_API_KEY). An unknown name sends nothing.
+  EMAIL_PROVIDER: z.string().optional(),
+  EMAIL_API_KEY: z.string().optional(),
   SENDGRID_API_KEY: z.string().optional(),
   SENDGRID_FROM_EMAIL: z.string().optional(),
   // BYPASS_BILLING: z.coerce.boolean() coerces ANY non-empty string to true
@@ -171,11 +176,13 @@ const envShape = z.object({
   // Scope: only calls that go through the Prisma extension hook and `tenantTx`. Raw
   // `prisma.$queryRaw` / `$executeRaw` and a bare `prisma.$transaction` do not pass the hook
   // and get no system scope; they must be moved into `tenantTx` before the database-side flip
-  // (static scan is a separate ticket). The policy side lives in PR #281.
+  // (scripts/check-raw-queries.mjs). Policy side and order: packages/db/docs/rls-phase2.md.
   RLS_BIND_SYSTEM_SCOPE: z.string().optional().default("false").transform((v) => v === "true"),
   // GOZ-10: a customer's own evaluations (/bench/evaluations) on their own key.
   // Active only together with PROVIDER_SPEND_CAP; read from process.env per request.
   BENCH_TENANT_EVAL: z.string().optional(),
+  // EK4-06: measures CPU, stored media and notifications per tenant and day, and opens GET /quotas. Limits nothing.
+  HOSTED_USAGE_METER: z.string().optional(),
   ENCRYPTION_KEY: z.string().min(32),
   // Sentry — leave unset in dev, set in prod. The SDK no-ops when missing.
   // Empty string tolerated (docker-compose default substitution).
@@ -285,11 +292,22 @@ const envShape = z.object({
   // Support closes the account of a person under 18 (lib/account-closure.ts). Default OFF; read from process.env
   // on each call, declared here so a mistyped value stops the boot.
   ACCOUNT_CLOSURE: z.enum(["true", "false", ""]).optional(),
+  // EK4-04 Team seats (modules/team-seats). All are read from process.env on each call and declared here so a
+  // mistyped value stops the boot. The seat price has no default: unset shows no price.
+  TEAM_SEATS: z.enum(["true", "false", ""]).optional(),
+  TEAM_SEAT_MONTHLY_USD: z.string().trim().regex(/^(\d+(\.\d{1,2})?)?$/, "TEAM_SEAT_MONTHLY_USD must be an amount like 12 or 12.50").optional(),
+  // Needed as soon as TEAM_SEATS is on: checked below the schema.
+  TEAM_SINGLE_SEAT_SINCE: z.union([z.literal(""), z.iso.date()]).optional(),
+  // Workspaces (ids, comma separated) where a free test purchase of a store gives Team: the App Review account.
+  TEAM_SEATS_REVIEW_TENANTS: z.string().trim().regex(/^([\w-]+(\s*,\s*[\w-]+)*)?$/, "TEAM_SEATS_REVIEW_TENANTS must be workspace ids separated by commas").optional(),
   // BRA-UX-API-03k: plan-wide agent quota. Default-off; plan numbers come from the founder (modules/company/agent-capacity.ts).
   AGENT_QUOTA_ENABLED: z.string().optional().default("false").transform((v) => v === "true"),
   // ENT-06 b: write runs.budget_usd at run admission from the audited project/agent monthly limits
   // (modules/spend-cap/run-budget.md). Default OFF; read from process.env per run, declared here so a mistyped value stops the boot.
   RUN_BUDGET_SOURCE: z.enum(["true", "false", ""]).optional(),
+  // MAL-08: check who may put which model on an agent, and GET /companies/:id/models/options
+  // (modules/company/model-authority.md). Default OFF; read from process.env per request.
+  AGENT_MODEL_AUTHORITY: z.enum(["true", "false", ""]).optional(),
   // AJS-03: push committed budget alerts to company admins (modules/spend-cap/scope-limits.md). Default OFF;
   // read from process.env at start, declared here so a mistyped value stops the boot.
   BUDGET_ALERT_DELIVERY: z.enum(["true", "false", ""]).optional(),
@@ -346,6 +364,11 @@ const envShape = z.object({
   OUTBOUND_EMAIL_ENABLED: z.string().optional(),
   OUTREACH_SEQUENCES_ENABLED: z.string().optional(),
   VOICE_AGENT_ENABLED: z.string().optional(),
+  // ── Webhook intake (ENT-07, OTO-09), all OFF unless the literal "true" is set ──
+  // The webhook module reads process.env at call time; these entries document and shape-check the names.
+  WEBHOOK_CREDENTIAL_STORE: z.string().optional(),
+  WEBHOOK_SENDER_GRANTS: z.string().optional(),
+  EMAIL_TRIGGER: z.string().optional(),
   // Legal config for outbound contact (see getOutboundLegalConfig in
   // lib/outbound-gates.ts, read at call time). Empty/unset = missing; with a
   // flag on and a value missing the send / call is refused (LEGAL_CONFIG_MISSING).
@@ -377,6 +400,8 @@ const envShape = z.object({
   // Default OFF. lib/egress-rules.ts reads process.env per call; declared here so
   // that a mistyped value that reaches the process ("1", "TRUE") stops the boot instead of leaving it OFF.
   EGRESS_RULES_ENFORCE: z.enum(["true", "false", ""]).optional(),
+  // ONY-09: owners approve their tenant's own destinations (/egress-rules, 404 while OFF). Changes no outbound request.
+  EGRESS_RULES_APPROVAL: z.enum(["true", "false", ""]).optional(),
   // ── Native tool-use kill-switch (E2/T3) ──
   // Comma-separated allowlist of providers permitted to use NATIVE
   // function-calling (OpenAI `tools`, Gemini `functionDeclarations`).
@@ -417,6 +442,12 @@ if (parsed.NODE_ENV === "production") {
       `APP_URL must be set to an explicit https:// URL in production. Got: "${parsed.APP_URL}"`,
     );
   }
+}
+
+// EK4-04: without this date an ordinary Team purchase has no seat number and lets every member in, so Team seats do not
+// start without it.
+if (parsed.TEAM_SEATS === "true" && !parsed.TEAM_SINGLE_SEAT_SINCE) {
+  throw new Error("TEAM_SEATS=true needs TEAM_SINGLE_SEAT_SINCE: the day the sale of Team seats starts (YYYY-MM-DD).");
 }
 
 // Safety: JWT_SECRET should be cryptographically strong in production

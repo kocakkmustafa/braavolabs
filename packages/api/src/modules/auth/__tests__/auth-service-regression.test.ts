@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 /** Real auth service + JWT/crypto; in-memory DB/Redis and provider/email adapters.
  * No live provider request, email delivery or production database is involved.
  */
@@ -65,8 +66,10 @@ vi.mock("jose", () => ({
 
 import {
   appleMobileSignIn, appleWebCallback, githubCallback, githubMobileSignIn,
-  googleCallback, googleMobileSignIn, googleMobileCodeSignIn, refreshTokens, resetPassword, redeemOAuthExchange,
+  googleCallback, googleMobileSignIn, googleMobileCodeSignIn, refreshTokens, resetPassword, redeemOAuthExchange, resendVerifyEmail,
 } from "../auth.service";
+import { sendVerifyEmail } from "../../../integrations/email-templates";
+import { EmailSendError } from "../../../integrations/email-providers";
 
 type UserRow = {
   id: string; tenantId: string; email: string; name: string;
@@ -197,6 +200,58 @@ beforeEach(() => {
 });
 
 afterEach(() => { vi.unstubAllGlobals(); });
+
+describe("sending the address check again", () => {
+  const [EARLIER, NEWER] = [randomUUID(), randomUUID()];
+  const earlier = () => Object.assign(users[0], { emailVerifyTokenHash: EARLIER, emailVerifyTokenExpiresAt: new Date(1) });
+
+  it("replaces the link when the mail left", async () => {
+    earlier();
+    vi.mocked(sendVerifyEmail).mockResolvedValue(true);
+    await resendVerifyEmail("user-a", "tr");
+    expect(users[0]).toMatchObject({ emailVerifyTokenHash: expect.stringMatching(/^[0-9a-f]{64}$/) });
+    expect(sendVerifyEmail).toHaveBeenCalledWith(expect.objectContaining({ to: "owner@gmail.com", locale: "tr" }));
+  });
+
+  const refused = () => Promise.reject(new EmailSendError("http_401", "x"));
+
+  it.each([["was refused", refused], ["was only noted in the log", async () => false]])(
+    "answers EMAIL_NOT_SENT and keeps the earlier link when the mail %s", async (_name, answer) => {
+      earlier();
+      vi.mocked(sendVerifyEmail).mockImplementation(answer);
+      await expect(resendVerifyEmail("user-a")).rejects.toMatchObject({ statusCode: 503, code: "EMAIL_NOT_SENT" });
+      expect(users[0]).toMatchObject({ emailVerifyTokenHash: EARLIER, emailVerifyTokenExpiresAt: new Date(1) });
+    });
+
+  it.each([["the answer came too late", new DOMException("late", "TimeoutError")], ["the provider named no message", new EmailSendError("no_confirmation", "x")], ["the provider broke", new EmailSendError("http_502", "x")]])(
+    "lets the new link work when %s, because the mail may arrive", async (_name, err) => {
+      earlier();
+      vi.mocked(sendVerifyEmail).mockRejectedValue(err);
+      await expect(resendVerifyEmail("user-a")).rejects.toMatchObject({ code: "EMAIL_NOT_SENT" });
+      expect(users[0]).toMatchObject({ emailVerifyTokenHash: expect.stringMatching(/^[0-9a-f]{64}$/) });
+      expect(db.user.updateMany).toHaveBeenCalledWith(expect.objectContaining({ where: { id: "user-a", tenantId: "tenant-a", emailVerifiedAt: null } }));
+    });
+
+  it("two requests at once that are both refused leave the earlier link", async () => {
+    earlier();
+    vi.mocked(sendVerifyEmail).mockImplementation(refused);
+    await Promise.allSettled([resendVerifyEmail("user-a"), resendVerifyEmail("user-a")]);
+    expect(users[0]).toMatchObject({ emailVerifyTokenHash: EARLIER });
+  });
+
+  it("a refused request leaves the link that another one has delivered meanwhile", async () => {
+    earlier();
+    vi.mocked(sendVerifyEmail).mockImplementation(async () => { Object.assign(users[0], { emailVerifyTokenHash: NEWER }); return refused(); });
+    await expect(resendVerifyEmail("user-a")).rejects.toMatchObject({ code: "EMAIL_NOT_SENT" });
+    expect(users[0]).toMatchObject({ emailVerifyTokenHash: NEWER });
+  });
+
+  it("sends nothing for a verified address", async () => {
+    users[0].emailVerifiedAt = new Date();
+    expect(await resendVerifyEmail("user-a")).toEqual({ alreadyVerified: true });
+    expect(sendVerifyEmail).not.toHaveBeenCalled();
+  });
+});
 
 describe("refresh token consumption", () => {
   it("allows exactly one of two concurrent redemptions of the same refresh JWT", async () => {

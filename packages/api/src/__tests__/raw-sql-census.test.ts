@@ -52,6 +52,10 @@ const ALLOWED: Record<string, Allowed> = {
     count: 1,
     reason: "Separate issuer login only. Each repeatable-read transaction verifies the non-bypass session and binds app.tenant_id before any row access. The runtime tenantTx cannot issue bindings.",
   },
+  "scripts/ent-07-intake-inventory.ts:client.$transaction": {
+    count: 1,
+    reason: "Operator script, not the API: `client` is its own plain PrismaClient on a session with default_transaction_read_only=on (readOnlyUrl), so nothing re-wraps or writes. The transaction binds app.tenant_id with set_config(..., true) before its one read of webhook_credentials; tenantTx belongs to the runtime connection, not to this one.",
+  },
   "lib/pairing-bootstrap.ts:db.$transaction": {
     count: 1,
     reason: "Isolated pairing role binds the authenticated tenant locally before authority operations. Rejects missing context and owner connections.",

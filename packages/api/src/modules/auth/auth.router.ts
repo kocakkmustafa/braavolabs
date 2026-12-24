@@ -564,10 +564,11 @@ authRouter.post(
   authMiddleware,
   async (req, res, next) => {
     try {
-      await resendVerifyEmail(req.auth!.userId, notificationLocaleFromHeader(req.headers["accept-language"]));
-      // Always 200 — never reveal whether the account is already
-      // verified, which would leak account state to an attacker.
-      res.json({ message: "If your email is unverified, a fresh link has been sent." });
+      const { alreadyVerified } = await resendVerifyEmail(req.auth!.userId, notificationLocaleFromHeader(req.headers["accept-language"]));
+      // The caller is signed in as this account, so `alreadyVerified` tells
+      // nobody else anything. A mail that could not be sent answers 503
+      // EMAIL_NOT_SENT.
+      res.json({ message: "If your email is unverified, a fresh link has been sent.", alreadyVerified });
     } catch (err) { next(err); }
   },
 );

@@ -1147,19 +1147,22 @@ registerTool({
     type: "object" as const,
     properties: {
       sequenceId: { type: "string", description: "Outreach sequence ID" },
+      sequenceName: { type: "string", description: "Exact name of that sequence, for the person who approves" },
       contactId: { type: "string", description: "Contact ID" },
+      contactName: { type: "string", description: "Exact name of that contact, empty if it has none" },
+      recipientEmail: { type: "string", description: "Exact email address of that contact, for the person who approves" },
+      consentBasis: { type: "string", description: "When and how this contact agreed to be mailed. Never guess: if it is not known, do not enroll." },
     },
-    required: ["sequenceId", "contactId"],
+    required: ["sequenceId", "sequenceName", "contactId", "contactName", "recipientEmail", "consentBasis"],
   },
-  meta: { requiresApproval: false, riskLevel: "medium", rateLimit: 5 },
+  // Its mails reach a person outside, later and without another question: a human approves it under every autonomy level.
+  meta: { requiresApproval: true, alwaysRequiresApproval: true, moneyTouching: false, riskLevel: "medium", rateLimit: 5 },
   handler: async (input) => {
-    const { sequenceId, contactId } = input as any;
     const { assertOutboundFeatureEnabled } = await import("../../lib/outbound-gates");
     assertOutboundFeatureEnabled("outreach");
     assertOutboundFeatureEnabled("email");
-    const enrollment = await prisma.outreachEnrollment.create({
-      data: { sequenceId, contactId, currentStep: 0, status: "ACTIVE" },
-    });
+    const { enrollFromTool } = await import("../outreach/enroll");
+    const enrollment = await enrollFromTool(input, getToolCallContext());
     return { enrollmentId: enrollment.id, status: "ACTIVE" };
   },
 });

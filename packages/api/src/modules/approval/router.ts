@@ -1,10 +1,11 @@
 import { controlReview, REVIEW_WINDOW_MS, reviewFor, staleControls } from "../external/n8n-approval";
 import { recordRunConsent } from "../../services/run-consent";
 import { memberCompany } from "../../lib/company-scope";
+import { assertCostLimitEnforced } from "../spend-cap/run-cost-consent";
 import { auditHandler } from "./audit-export";
 import { capturePairingHandle } from "../device-pairing/handle";
 import { pairedApproval, pairedAudit, phoneDecision } from "./paired-approval";
-import { isActiveRun, queueApprovedRun, requirePinned, sendApprovedControl } from "./control-dispatch";
+import { controlRefused, isActiveRun, queueApprovedRun, requirePinned, sendApprovedControl } from "./control-dispatch";
 import { Router } from "express";
 import { requirePermission } from "../../middleware/require-permission";
 import { authMiddleware } from "../../middleware/auth";
@@ -17,7 +18,7 @@ import { isExactActionApprovalEnabled } from "./exact-action";
 import { readPendingAdvice } from "./pending-advisory";
 import { transitionRun, isJobStateDualWriteEnabled, currentJobState, type RunTransitionClient, type TransitionOutcome } from "../run/transition";
 import { decideResume, isTerminal, toLegacyStatus, type JobState } from "../run/job-state";
-import { assertTransitioned, resumeToRunning, AlreadyRunningError, revertRunAfterEnqueueFailure } from "../run/resume";
+import { assertTransitioned, resumeToRunning, AlreadyRunningError, revertRunAfterEnqueueFailure, RUN_NOT_READY } from "../run/resume";
 import { reopenClaimedHandoff } from "../run/handoff.service";
 import { lockRun } from "../run/lock";
 import { closeRunResumes, holdRunResumes, RESUME_OPEN } from "../run/resume-job";
@@ -29,11 +30,14 @@ import { toPublicCompany } from "../company/redact";
 import { APPROVAL_LIST_SELECT, projectApprovalRow, withEscapeDisplay } from "./list-select";
 import { expiryNotificationsEnabled } from "./expiry-notifications";
 import { withApprovalDetails } from "./details";
+import { ENROLL_TOOL, enrollmentCards } from "../outreach/approval-card";
 import { verifyDecisionClient } from "./decision-client";
 import { resumeAfterEscapeDenied } from "./escape-denied";
 import { hasGate } from "./open-gate";
 import { permissionQuestion, withdrawPhoneQuestion } from "./site-permission-request";
 import { readOrderedCard, requireOrderedCard } from "./ordered-card";
+import { managedDecisionsEnabled, signManagedDecision } from "./managed-decision";
+import { rateLimit } from "../../middleware/rateLimit";
 import {
   type ApprovalArtifact,
   extractArtifactFromInput,
@@ -45,6 +49,17 @@ approvalRouter.use(capturePairingHandle);
 approvalRouter.use(authMiddleware);
 approvalRouter.post("/paired/audit-export", auditHandler("download"));
 approvalRouter.post("/paired/audit-export/verify", auditHandler("verify"));
+
+// ENT-11 (MANAGED_AGENT_DECISIONS, off): an administrator's signed yes for a coding agent on a managed computer (managed-decision.ts).
+approvalRouter.post("/managed/sign", (_req, _res, next) => {
+  next(managedDecisionsEnabled() ? undefined : new AppError(404, "Not found"));
+}, rateLimit({ windowMs: 60_000, maxRequests: 30, keyPrefix: "rl:managed-decision", identify: req => req.auth?.userId }),
+requirePermission("approval:decide"), async (req, res, next) => {
+  try {
+    const { tenantId, userId } = req.auth!;
+    res.set("Cache-Control", "private, no-store").json(await signManagedDecision({ tenantId, userId }, req.body));
+  } catch (err) { next(err); }
+});
 
 // Separate from tenant-wide list access. Binding proof is request-local.
 approvalRouter.get("/:id/recipient", async (req, res) => {
@@ -96,6 +111,8 @@ approvalRouter.post("/:id/paired/control", requirePermission("approval:decide"),
   res.json({ approvalId });
 });
 
+const isEnrollment = (a: { metadata: unknown }) => (a.metadata as { toolName?: unknown } | null)?.toolName === ENROLL_TOOL;
+
 /**
  * Feature D5: attach the reviewable draft/content artifact to each approval so
  * the queue card can show the actual work product (email subject+body, post
@@ -110,21 +127,24 @@ approvalRouter.post("/:id/paired/control", requirePermission("approval:decide"),
  */
 async function attachArtifacts<T extends { id: string; runId: string; metadata: unknown }>(
   approvals: T[],
+  tenantId: string,
 ): Promise<Array<T & { artifact: ApprovalArtifact | null }>> {
   // First pass: try the tool input — no extra query needed.
+  const enrolling = approvals.filter(isEnrollment);
+  const cards = enrolling.length > 0 ? await enrollmentCards(tenantId, enrolling.map((a) => (a.metadata as { input?: unknown }).input)) : [];
   const out = approvals.map((a) => {
     const meta =
       a.metadata && typeof a.metadata === "object" && !Array.isArray(a.metadata)
         ? (a.metadata as Record<string, unknown>)
         : {};
-    const artifact = extractArtifactFromInput(meta.input);
+    const artifact = isEnrollment(a) ? cards[enrolling.indexOf(a)] : extractArtifactFromInput(meta.input);
     return { approval: a, artifact, runId: a.runId };
   });
 
   // Second pass: for approvals with no inline content, look up a draft created
   // in the same run's company. Batched by company so N approvals = ≤1 query
   // per distinct company, never one-per-approval.
-  const needsDraft = out.filter((o) => !o.artifact);
+  const needsDraft = out.filter((o) => !o.artifact && !isEnrollment(o.approval)); // its mails are never some other draft
   if (needsDraft.length > 0) {
     const runIds = [...new Set(needsDraft.map((o) => o.runId))];
     const runs = await prisma.run.findMany({
@@ -215,7 +235,7 @@ approvalRouter.get("/", async (req, res, next) => {
       },
     }));
     // artifact ham metadata'dan çıkarılır, sonra metadata yalnız toolName'e indirilir (BRA-P0-04h).
-    const withArtifacts = (await attachArtifacts(safe)).map(withApprovalDetails).map(withEscapeDisplay).map(projectApprovalRow);
+    const withArtifacts = (await attachArtifacts(safe, req.auth!.tenantId)).map(withApprovalDetails).map(withEscapeDisplay).map(projectApprovalRow);
 
     if (groupBy === "run") {
       const groups = new Map<string, { runId: string; runTitle: string | null; approvals: unknown[] }>();
@@ -390,23 +410,24 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
         : {};
     const external = approval.type === "EXTERNAL_CONTROL" && decision === "APPROVED";
     if (review && note?.trim()) throw new AppError(400, "Use reason for a control decision");
-    if (review && !external) throw new AppError(409, "Control changed");
-    // OTO-03: stopping a live execution is destructive; approving it needs a written reason.
-    if (external && prevMeta.action === "STOP" && !auditReason) {
-      throw new AppError(400, "A reason is required to stop an execution");
-    }
+    if (review && !external) throw controlRefused("Control changed");
     const companyId = approval.run.pipeline.company.id;
     const actor = req.auth!;
     if (external) {
       const conn = typeof prevMeta.connectionId === "string" && await prisma.externalConnection.findFirst({
         where: { id: prevMeta.connectionId, tenantId: actor.tenantId, OR: [{ companyId: null }, { companyId }] },
       });
-      if (!conn) throw new AppError(409, "Connection unavailable");
+      if (!conn) throw controlRefused("Connection unavailable");
       // AJS-12: the connection and target the request was verified on, unchanged.
       // A request made before the binding existed carries none: it cannot be verified, so it is asked again.
-      if (typeof prevMeta.binding !== "string") throw new AppError(409, "Control request is out of date; ask the agent again");
-      if (!boundTarget(conn, prevMeta)) throw new AppError(409, "Control target changed");
+      if (typeof prevMeta.binding !== "string") throw controlRefused("Control request is out of date; ask the agent again");
+      if (!boundTarget(conn, prevMeta)) throw controlRefused("Control target changed");
       await requirePinned(approval, actor, companyId, conn, review);
+      // Asked last: a person who may not approve this control is told so, not asked for a reason first.
+      // OTO-03: stopping a live execution is destructive; approving it needs a written reason.
+      if (prevMeta.action === "STOP" && !auditReason) {
+        throw new AppError(400, "A reason is required to stop an execution");
+      }
     }
     const boundedInput = approval.type === "INPUT" && typeof prevMeta.questionAgentId === "string";
     if (boundedInput && decision === "APPROVED" && !note?.trim()) {
@@ -444,7 +465,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
         )
         SELECT clock_timestamp() AS now, deadline AS "expiresAt" FROM pending
       `;
-      if (!locked) return { won: false as const, enqueue: false, from: "NEEDS_APPROVAL" as JobState };
+      if (!locked) return { won: false as const, notReady: false, enqueue: false, from: "NEEDS_APPROVAL" as JobState };
       // ENT-10: two pinned controls of one run decided at the same moment go one after the other, before either is
       // claimed: the second then finds the run already resumed by the first instead of losing a race for it (409).
       // Approval first, then run: the order of /stop and of every other path that takes both.
@@ -454,7 +475,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
           !(expiresAt instanceof Date) || !Number.isFinite(expiresAt.getTime())) {
         throw new AppError(503, "Approval timing unavailable");
       }
-      if (expiresAt <= decidedAt) throw new AppError(409, "Approval expired");
+      if (expiresAt <= decidedAt) throw approval.type === "EXTERNAL_CONTROL" ? controlRefused("Approval expired") : new AppError(409, "Approval expired");
       // A supplied proof must verify: never fall back to an unstamped decision.
       const supplied = client !== undefined && client !== null;
       const stamp = supplied ? await verifyDecisionClient(tx, req.auth!,
@@ -492,8 +513,12 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
       });
 
       if (claim.count !== 1) {
-        // Lost the race — another admin decided this approval first.
-        return { won: false as const, enqueue: false, from: "NEEDS_APPROVAL" as JobState };
+        // Lost the race — another admin decided this approval first. Or a pinned control came before its run was parked:
+        // the run is locked here, so a still active one is told apart from an expired request.
+        const run = review ? await tx.run.findFirst({
+          where: { id: approval.runId, pipeline: { company: { tenantId: req.auth!.tenantId } } }, select: { status: true },
+        }) : null;
+        return { won: false as const, notReady: run?.status === "RUNNING", enqueue: false, from: "NEEDS_APPROVAL" as JobState };
       }
 
       // We won — drive the run to its post-approval state.
@@ -611,7 +636,8 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
         expired = now?.status === "PENDING";
         closedBySystem = !!now && now.decidedBy === null;
       } catch { /* the text is cosmetic: keep the status code and the old wording */ }
-      if (expired) throw new AppError(409, "Approval expired");
+      if (expired && result.notReady) throw new AppError(409, "The run is not waiting for this yet; try again", undefined, RUN_NOT_READY);
+      if (expired) throw approval.type === "EXTERNAL_CONTROL" ? controlRefused("Approval expired") : new AppError(409, "Approval expired");
       throw new AppError(409, closedBySystem
         ? "Approval was closed by the system (the run was stopped or the approval expired)"
         : "Approval was just decided by another admin");
@@ -670,6 +696,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
         }
         // KOD-02: a takeover would bring the run back to its owner's computer.
         if (notTheirComputer(approval.run, req.auth!.userId)) throw new Error("only its owner can start a run for a computer again");
+        await assertCostLimitEnforced(tenantId, approval.runId, { provider: suggestedProvider }); // MAL-02: as /runs/:id/continue
         const claimed = await claimHandoff({
           handoffId,
           provider: suggestedProvider as any,

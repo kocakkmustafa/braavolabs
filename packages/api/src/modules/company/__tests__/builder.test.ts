@@ -66,6 +66,7 @@ vi.mock("../../../services/provider-chain", () => ({
 }));
 
 import { startBuildSession, continueBuildSession, confirmBuild } from "../builder";
+import { ScopeStopError } from "../../pipeline/scope-stop-guard";
 import { AppError } from "../../../middleware/error";
 
 describe("startBuildSession — provider resolution honesty (D-013)", () => {
@@ -107,6 +108,64 @@ describe("startBuildSession — provider resolution honesty (D-013)", () => {
     await expect(startBuildSession("tenant-missing", "local builder test")).rejects.toMatchObject({ statusCode: 401 });
     expect(resolveTenantCompletionLinkMock).not.toHaveBeenCalled();
     expect(chatCompletionMock).not.toHaveBeenCalled();
+  });
+
+  it("passes a global Stop on instead of blaming the provider", async () => {
+    resolveTenantCompletionLinkMock.mockResolvedValue({ provider: "GROQ", source: "trial", config: { provider: "GROQ", model: "m" } });
+    const stop = new ScopeStopError("Global stop is engaged (tenant)");
+    chatCompletionMock.mockRejectedValue(stop);
+    await expect(startBuildSession("tenant-stopped", "local builder test")).rejects.toBe(stop);
+    expect(refundTrialCompletionMock).toHaveBeenCalledWith("tenant-stopped", "trial");
+  });
+
+  it("an answer refused by the Stop uses no turn and is not kept twice", async () => {
+    resolveTenantCompletionLinkMock.mockResolvedValue({ provider: "GROQ", source: "byok-default", config: { provider: "GROQ", model: "m" } });
+    const question = { content: JSON.stringify({ ready: false, questions: ["which one?"] }), provider: "GROQ", inputTokens: 1, outputTokens: 1 };
+    chatCompletionMock.mockReset();
+    chatCompletionMock.mockResolvedValueOnce(question);
+    const started = await startBuildSession("tenant-stopped", "local builder test");
+    const [turn, kept] = [started.turn, started.messages.length];
+    const stop = new ScopeStopError("Global stop is engaged (tenant)");
+    chatCompletionMock.mockRejectedValueOnce(stop);
+    await expect(continueBuildSession(started.sessionId, "tenant-stopped", "my answer")).rejects.toBe(stop);
+    expect([started.turn, started.messages.length]).toEqual([turn, kept]);
+    chatCompletionMock.mockResolvedValueOnce(question);
+    const next = await continueBuildSession(started.sessionId, "tenant-stopped", "my answer");
+    expect(next.turn).toBe(turn + 1);
+    expect(next.messages.filter((m) => m.content === "my answer")).toHaveLength(1);
+
+  });
+
+  it("two answers at once: a refused one takes away only what it added", async () => {
+    resolveTenantCompletionLinkMock.mockResolvedValue({ provider: "GROQ", source: "byok-default", config: { provider: "GROQ", model: "m" } });
+    const question = { content: JSON.stringify({ ready: false, questions: ["which one?"] }), provider: "GROQ", inputTokens: 1, outputTokens: 1 };
+    const stop = new ScopeStopError("Global stop is engaged (tenant)");
+    chatCompletionMock.mockReset();
+    chatCompletionMock.mockResolvedValueOnce(question);
+    const started = await startBuildSession("tenant-stopped", "local builder test");
+    const answer = (text: string) => continueBuildSession(started.sessionId, "tenant-stopped", text);
+    const [turn, messages] = [started.turn, [...started.messages]];
+
+    chatCompletionMock.mockRejectedValueOnce(stop).mockRejectedValueOnce(stop);
+    const both = await Promise.allSettled([answer("one"), answer("two")]);
+    expect(both.map((r) => r.status)).toEqual(["rejected", "rejected"]);
+    expect([started.turn, started.messages]).toEqual([turn, messages]);
+
+    // One answered, the other refused after it: the paid reply stays.
+    let refuse!: (err: Error) => void;
+    chatCompletionMock.mockResolvedValueOnce(question).mockReturnValueOnce(new Promise((_, reject) => { refuse = reject; }));
+    const [answered, refused] = [answer("one"), answer("two")];
+    await answered;
+    refuse(stop);
+    await expect(refused).rejects.toBe(stop);
+    expect([started.turn, started.messages.length]).toEqual([turn + 1, messages.length + 2]);
+    expect(started.messages.some((m) => m.content === "two")).toBe(false);
+
+    // The forced last question refused: the whole answer can be sent again.
+    chatCompletionMock.mockResolvedValueOnce(question).mockRejectedValueOnce(stop);
+    const [turnLast, messagesLast] = [started.turn, [...started.messages]];
+    await expect(answer("last")).rejects.toBe(stop);
+    expect([started.turn, started.messages]).toEqual([turnLast, messagesLast]);
   });
 
   it("preserves the existing error response at the company cap before a first completion", async () => {

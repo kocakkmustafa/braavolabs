@@ -34,10 +34,15 @@ const API_FLAGS = [
   "HEALTH_PROBE_KEY",
   "TRIGGER_ORIGIN_GATE",
   "SOURCE_INTAKE_AUTH",
+  "EGRESS_RULES_APPROVAL",
+  "WEBHOOK_CREDENTIAL_STORE",
+  "WEBHOOK_SENDER_GRANTS",
+  "EMAIL_TRIGGER",
   "EGRESS_RULES_ENFORCE",
   "PAIRED_APPROVAL_OUTBOX",
   "PAIRING_PASSWORD_SESSIONS",
   "ACCOUNT_CLOSURE",
+  "AGENT_MODEL_AUTHORITY",
   "AGENT_QUESTION_LIMIT",
   "AGENT_QUOTA_ENABLED",
   "APPROVAL_EXPIRY_NOTIFICATIONS",
@@ -47,17 +52,23 @@ const API_FLAGS = [
   "CODING_COMPLETION_RECEIPTS",
   "COMPUTER_ACTIONS",
   "COMPUTER_ASSIGNMENTS",
+  "COMPUTER_SLEEP_EVENTS",
   "COMPUTER_STALL_EVENTS",
   "CONNECTOR_SPEND_TABLE",
   "DEPLOY_HEALTH_CORRELATION",
+  "DEPLOY_HEALTH_PROBE",
   "DESKTOP_NOTIFICATION_ACTIVITY",
+  "ENROLLMENT_CODE",
   "EXECUTION_GRANTS",
   "EXECUTOR_CONTRACT",
+  "EXTERNAL_AUTOMATION_ALERTS",
   "EXTERNAL_AUTOMATION_HEALTH",
   "EXTERNAL_RETRY_STOP",
+  "GENERATION_CALLER_IDENTITY",
   "GOVERNANCE_SCOPE_STOP",
   "JOB_ALERTS_ENABLED",
   "KNOWLEDGE_SELECTION",
+  "LOCK_STATUS_WAKE",
   "MCP_AUTHORITY_READ",
   "MCP_RUN_AUTHORITY",
   "MCP_SPEND_PARITY",
@@ -69,9 +80,11 @@ const API_FLAGS = [
   "MEMORY_SAVED_EDIT",
   "MEMORY_SAVED_READ",
   "MILESTONE_EVIDENCE_GATE",
+  "MAKE_RUN_AUTHORITY",
   "N8N_RUN_AUTHORITY",
   "NOTIFICATION_TEST_SEND",
   "ORDERED_RULES_READ",
+  "MANAGED_AGENT_DECISIONS",
   "PENDING_ADVISORY_READ",
   "PAIRED_PHONE_DECISIONS",
   "PAIRED_PHONE_STOP",
@@ -84,24 +97,31 @@ const API_FLAGS = [
   "RUN_BUDGET_SOURCE",
   "RUN_COST_ATTRIBUTION",
   "RUN_COST_CONSENT",
+  "HOSTED_USAGE_METER",
   "RUN_EXECUTION_HOST",
   "RUN_LOOP_BUDGET",
   "RUN_RECEIPT_USAGE",
   "RUN_TASK_EFFECTS",
   "RUN_TOOL_LOOP",
   "SCHEDULE_FAILURE_POLICY",
+  "SIGNED_BUNDLES",
   "SKILL_INSTALL_AUTHORITY",
+  "SKILL_STORE",
   "SLACK_CUSTOMER_OAUTH",
   "TEAM_APPROVAL_DEFAULTS",
+  "TEAM_SEATS",
   "TELEGRAM_CHANNEL",
   "TENANT_REPOS_ENABLED",
   "WATCH_APPROVALS",
   "WATCH_DECISIONS",
   "COMPUTER_TARGET",
+  "ARTIFACT_REVIEW",
   "WORK_SESSIONS",
 ];
 // Flags the optional run worker reads as well: same name, same value as the api.
 const WORKER_FLAGS = [
+  "RLS_BIND_SYSTEM_SCOPE",
+  "LOCK_STATUS_WAKE", // approval pushes leave from the worker as well (MOB-11)
   "EXACT_ACTION_APPROVAL",
   "STEP_APPROVAL_GATE",
   "JOB_STATE_DUAL_WRITE",
@@ -110,6 +130,7 @@ const WORKER_FLAGS = [
   "PAIRED_APPROVAL_OUTBOX",
   "PAIRING_PASSWORD_SESSIONS",
   "ACCOUNT_CLOSURE",
+  "AGENT_MODEL_AUTHORITY",
   "AGENT_QUESTION_LIMIT",
   "AGENT_QUOTA_ENABLED",
   "COMPUTER_ACTIONS",
@@ -120,12 +141,14 @@ const WORKER_FLAGS = [
   "EXECUTOR_CONTRACT",
   "EXTERNAL_RETRY_STOP",
   "GOVERNANCE_SCOPE_STOP",
+  "HOSTED_USAGE_METER", // the worker measures the CPU time of a run
   "MCP_AUTHORITY_READ",
   "MCP_RUN_AUTHORITY",
   "MCP_SPEND_PARITY",
   "MCP_TOOL_PREFERENCES",
   "MEMBER_PROVIDER_KEYS",
   "MILESTONE_EVIDENCE_GATE",
+  "MAKE_RUN_AUTHORITY",
   "N8N_RUN_AUTHORITY",
   "NOTIFICATION_TEST_SEND",
   "ORDERED_RULES_READ", // the run path asks the ordered rules in the worker (EK2-03)
@@ -135,21 +158,29 @@ const WORKER_FLAGS = [
   "PROVIDER_SPEND_CAP",
   "RUN_BUDGET_SOURCE",
   "RUN_COST_ATTRIBUTION",
+  "RUN_COST_CONSENT", // the worker checks the approved limit again before a run and in its loop
   "RUN_EXECUTION_HOST",
   "RUN_LOOP_BUDGET",
+  "RUN_RECEIPT_USAGE", // the agent loop records calls to an own endpoint in the worker
   "RUN_TASK_EFFECTS",
   "RUN_TOOL_LOOP",
   "SCHEDULE_FAILURE_POLICY",
   "TEAM_APPROVAL_DEFAULTS",
+  "TEAM_SEATS", // which purchases give Team is asked in the worker too (EK4-04)
   "WATCH_DECISIONS",
   "COMPUTER_TARGET",
   "WORK_SESSIONS",
 ];
+// Server switches the web server reads per request under the api's own name: same value as the api.
+const UI_SHARED_FLAGS = ["ORDERED_REVIEW_GATE"]; // EKP-08: the ordered-review pages
 // Values a flag needs, not flags: passed through empty, so an unset host .env configures nothing.
 const COMPANIONS = {
   api: [
     "PAIRING_DATABASE_URL",
     "MARKETPLACE_ADMIN_EMAILS", // without it ACCOUNT_CLOSURE refuses every administrator
+    "TEAM_SEAT_MONTHLY_USD", // a price shown to seat managers, never charged; empty shows none
+    "TEAM_SINGLE_SEAT_SINCE", // a date; with TEAM_SEATS on and this empty the server does not start
+    "TEAM_SEATS_REVIEW_TENANTS", // workspaces where a store's test purchase gives Team; empty: nowhere
     "RUN_MAX_TURNS",
     "RUN_MAX_AGENT_MESSAGES",
     "EXECUTOR_DISPATCH_KEY",
@@ -163,7 +194,7 @@ const COMPANIONS = {
     "SLACK_APP_ID",
     "SLACK_INSTALL_KEY",
   ],
-  worker: ["PAIRING_DATABASE_URL", "RUN_MAX_TURNS", "RUN_MAX_AGENT_MESSAGES"],
+  worker: ["PAIRING_DATABASE_URL", "TEAM_SINGLE_SEAT_SINCE", "TEAM_SEATS_REVIEW_TENANTS", "RUN_MAX_TURNS", "RUN_MAX_AGENT_MESSAGES"],
 };
 // Read in code but never passed by compose. An empty TEAM_MODEL_POLICIES refuses every model call;
 // the others need their own decision before they may reach production.
@@ -175,8 +206,7 @@ const NOT_PASSED = [
   "DEPLOY_MERGE_TOOLS_ENABLED",
   "WORKTREE_PLAN_ENABLED",
   "EXTERNAL_ALLOW_INSECURE_HTTP",
-  // No route mounts the code of these two yet; whoever mounts it moves the name into API_FLAGS.
-  "ARTIFACT_REVIEW",
+  // No route mounts its code yet; whoever mounts it moves the name into API_FLAGS.
   "GUEST_APPROVAL",
 ];
 
@@ -324,6 +354,13 @@ for (const name of WORKER_FLAGS) {
   });
 }
 
+for (const name of UI_SHARED_FLAGS) {
+  test(`${name} (ui): same OFF default as the api`, () => {
+    assert.match(uiEnv.get(name) ?? "", OFF_COMPOSE(name));
+    assert.equal(uiEnv.get(name), apiEnv.get(name));
+  });
+}
+
 for (const [service, names] of Object.entries(COMPANIONS)) {
   const env = composeServiceEnv(compose, service);
   for (const name of names) {
@@ -339,6 +376,17 @@ test("the goal review directory is mounted read-only into the api alone, and is 
   const api = compose.split("\n  api:\n")[1].split("\n  ui:\n")[0];
   assert.ok(api.includes(`\n    volumes:\n${mount}\n`));
   assert.ok(read("packages/api/src/modules/jobs/goal-verification.ts").includes("`/run/braavolabs/goal-verification/${key}.json`"));
+});
+
+test("the stage evidence directory is mounted read-only where steps run (api and worker), and is no directory by default", () => {
+  const mount = "      - ${MILESTONE_EVIDENCE_DIR:-/dev/null}:/run/braavolabs/milestone-verification:ro";
+  assert.deepEqual(compose.split("\n").filter(l => l.includes(":/run/braavolabs/milestone-verification")), [mount, mount]);
+  const service = (from, to) => compose.split(`\n  ${from}:\n`)[1].split(to)[0];
+  for (const block of [service("api", "\n  ui:\n"), service("worker", "\n  otel-collector:\n")]) {
+    assert.ok(block.split("\n").includes(mount));
+    assert.match(block, /\n    volumes:\n/);
+  }
+  assert.ok(read("packages/api/src/modules/pipeline/milestone-evidence.ts").includes('MILESTONE_DIR = "/run/braavolabs/milestone-verification"'));
 });
 
 test("names that must not reach the containers through compose stay out", () => {

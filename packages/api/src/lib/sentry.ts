@@ -43,11 +43,10 @@ const SENSITIVE_KEY_NAMES = new Set([
   "authorization",
   "cookie",
   "setcookie",
+  "xbraavocaller",
   "apikey",
   "xapikey",
   "xhealthprobekey",
-  "xwebhooksignature",
-  "stripesignature",
   "password",
   "passwordhash",
   "token",
@@ -82,6 +81,11 @@ const SENSITIVE_KEY_SUFFIXES = [
   "credentials",
   "serviceaccount",
   "serviceaccountjson",
+  // Webhook signature headers of every provider (OTO-09 b).
+  "signature",
+  "signature256",
+  "signaturev3",
+  "hmacsha256",
 ];
 
 const INLINE_CREDENTIAL_KEY =
@@ -384,6 +388,9 @@ function redactExceptionValues<T>(event: T | null): T | null {
 const CREDENTIAL_BEARING_IAP_ROUTE =
   /\/(?:api\/v1\/)?billing\/iap\/(?:restore-owned|verify|manual-reviews\/[^/?#\s]+\/decide)(?:[/?#\s]|$)/i;
 
+// KOD-07: the body is a person's plan or spec, stored for minutes only. It never leaves with a trace or an error.
+const DRAFT_TEXT_ROUTE = /\/artifact-review\//i;
+
 function isSensitiveTrace(samplingContext: {
   name?: unknown;
   normalizedRequest?: { url?: unknown };
@@ -400,7 +407,7 @@ function isSensitiveTrace(samplingContext: {
     attributes?.["url.full"],
   ];
   return candidates.some(
-    (candidate) => typeof candidate === "string" && (CREDENTIAL_BEARING_IAP_ROUTE.test(candidate) || hasChannelRoute(candidate)),
+    (candidate) => typeof candidate === "string" && (CREDENTIAL_BEARING_IAP_ROUTE.test(candidate) || DRAFT_TEXT_ROUTE.test(candidate) || hasChannelRoute(candidate)),
   );
 }
 
@@ -452,7 +459,9 @@ export function initSentry(): void {
     },
     sendDefaultPii: false,
     beforeSend(event) {
-      return redactExceptionValues(scrubSentryPayload(event));
+      const safe = redactExceptionValues(scrubSentryPayload(event)); // a detached copy
+      if (safe?.request && DRAFT_TEXT_ROUTE.test(String(safe.request.url))) delete safe.request.data;
+      return safe;
     },
     beforeBreadcrumb(breadcrumb) {
       return scrubSentryPayload(breadcrumb);

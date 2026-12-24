@@ -21,10 +21,13 @@ import { resolveTakeoverConfig } from "../../services/takeover-config";
 import type { AIClientConfig, ChatMessage } from "../../services/ai-client";
 import { maybeOpenAutoHandoff } from "../run/handoff.trigger";
 import { AppError } from "../../middleware/error";
+import { agentEffort } from "../../services/reasoning-effort";
+import { spendStopEventFields } from "../spend-cap/spend-stop";
 import { withSpan, toolCallCounter, stepDurationHistogram } from "../../lib/telemetry";
 import { listConnectorToolsForTenant, selectAgentConnectorTools } from "../marketplace/dynamic-tools";
 import type { ToolDefinition } from "../agent/registry";
 import { requireToolNames, storedToolNames } from "./stored-tools";
+import { keepSignedConnectors, readMemory } from "./ordered-review-content";
 import { hasOrderedReview } from "./ordered-review-signer";
 import { requireStepApproval } from "./step-approval";
 import { requireMilestoneEvidence } from "./milestone-evidence";
@@ -392,13 +395,15 @@ function storedOnComputer(steps: unknown, stepIndex: number, name: string) {
 function computerFailure(o: ComputerOutcome): string {
   switch (o.status) {
     case "failed": return `Computer ${o.computerId.slice(-12)} settled this step as failed.`;
-    case "unknown": return `Computer ${o.computerId.slice(-12)} did not settle this step in time; its effect is unknown ` +
+    // EK2-04: also a computer that gave the step back before it began (no approval in time, stopped by its user).
+    case "unknown": return o.abandoned ? `The effect on computer ${o.computerId.slice(-12)} was released without a result; the step can be tried again.`
+      : `Computer ${o.computerId.slice(-12)} did not settle this step in time; its effect is unknown ` +
       "and the step cannot be dispatched again until it settles or the owner abandons it.";
     case "unbound": return `Computer ${o.computerId.slice(-12)} settled this step, but no consumed execution grant ` +
       "binds that effect; the result is not accepted.";
     case "unclaimed": return "No enrolled computer claimed this step in time; nothing was dispatched.";
     case "invalid": return "This step's computer effect is not in the current form (version 2 with the approved picture) " +
-      "or is one no phone can show for review yet (typing, keys, scrolling); " +
+      "or is one no phone can show for review yet (typing, keys, scrolling), or its remote command is not one that can be reviewed; " +
       "nothing was dispatched.";
     case "blocked": return "An earlier computer effect of this step is still unknown; nothing was dispatched. " +
       "It must settle or the owner must abandon it first.";
@@ -515,8 +520,28 @@ export async function executeStep(
     agentRole,
     config: stepDef.config,
     agent,
+    ...(hasOrderedReview(stepDef) ? {
+      received: { input, memory: readMemory(stepDef, sharedMemory), companyName: run.pipeline.company.name, memberInput: isMemberInput(run, input) },
+      companyConfig: run.pipeline.company.config, delivery } : {}),
+  });
+  // The finished row's own output and cost (its tool calls were counted by the worker that finished it): the runner restores it
+  // when THIS job carries the run (a parallel group whose finisher exits on a parked sibling), or stands down (`lateCompleted`).
+  const finishedElsewhere = (stepId: string, output: unknown, costUsd: number) => ({
+    stepId,
+    status: "COMPLETED" as const,
+    reasoning: "(completed by another worker while this one waited)",
+    output,
+    costUsd,
+    toolCallIds: [],
+    lateCompleted: true,
+    priorPortionUsd: costUsd,
+    ...(stepDef.writeMemoryKey ? { memoryKey: stepDef.writeMemoryKey } : {}),
   });
   if (!gate.proceed) {
+    if (gate.reason === "step_completed") return finishedElsewhere(gate.stepId, gate.output, gate.costUsd);
+    if (gate.reason === "step_running") {
+      return { stepId: "", status: "INTERRUPTED", lostOwnership: true, reasoning: gate.message, output: null, costUsd: 0, toolCallIds: [] };
+    }
     if (gate.reason === "run_not_running") {
       return { stepId: "", status: "INTERRUPTED", reasoning: gate.message, output: null, costUsd: 0, toolCallIds: [] };
     }
@@ -554,21 +579,13 @@ export async function executeStep(
     }
     if (claim.kind === "completed") {
       logger.info({ runId, stepIndex, runStepId: claim.rowId }, "Step completed while this worker waited for its park — not run again; the runner decides who carries the run");
-      // The finished row's own output and cost (its tool calls were counted by the worker that finished it): the runner restores it
-      // when THIS job carries the run (a parallel group whose finisher exits on a parked sibling), or stands down (`lateCompleted`).
-      return {
-        stepId: claim.rowId,
-        status: "COMPLETED",
-        reasoning: "(completed by another worker while this one waited)",
-        output: claim.output,
-        costUsd: claim.costUsd,
-        toolCallIds: [],
-        lateCompleted: true,
-        priorPortionUsd: claim.costUsd,
-        ...(stepDef.writeMemoryKey ? { memoryKey: stepDef.writeMemoryKey } : {}),
-      };
+      return finishedElsewhere(claim.rowId, claim.output, claim.costUsd);
     }
     if (claim.kind === "resume") resumed = claim;
+  }
+  // EKP-08 w: these signatures were spent on a parked attempt. Without its checkpoint the step would start over unsigned.
+  if (gate.resumeOnly && !resumed) {
+    return { stepId: "", status: "FAILED", reasoning: "The signed step could not go on from where it stopped; start a new run", output: null, costUsd: 0, toolCallIds: [] };
   }
   const priorCostUsd = resumed?.priorCostUsd ?? 0;
   // a taken-over row is RUNNING: the runner's cost seed skipped it, so this call carries its earlier legs (teyit #391 Dizi-2)
@@ -820,6 +837,7 @@ export async function executeStep(
           tenantId: stepTenantId, companyId: run.pipeline.company.id, runId: run.id, runStepId: runStep.id, claimMs: claimStartedAt.getTime(),
         }, agent.id, connectorTools);
       }
+      if (gate.signed) connectorTools = await keepSignedConnectors(connectorTools, stepTenantId, gate.signed.connectors);
       if (connectorTools.length > 0) {
         extraTools = new Map(connectorTools.map((t) => [t.name, t]));
       }
@@ -832,7 +850,8 @@ export async function executeStep(
 
     // BIL-02: a step whose owner allowed it apps on a computer gets the one tool that asks for an action there. Request-scoped like
     // the connector tools, and read from the stored pipeline: neither the agent nor a caller's step definition can add it.
-    const mayAsk = process.env.COMPUTER_ACTIONS === "true" && Boolean(run.ownerUserId);
+    // Never in a signed step (EKP-08): the permission is no part of what its reviewers read, and the owner can widen it after them.
+    const mayAsk = process.env.COMPUTER_ACTIONS === "true" && Boolean(run.ownerUserId) && !gate.signed;
     const line = { tenantId: stepTenantId, actor: "system", resource: "run", resourceId: run.id };
     const details = { stepId: runStep.id, stepName: stepDef.name, pipelineId: run.pipelineId };
     // What a resumed step began with, and every leg that had to go on without the tool. Read with the switch off or
@@ -933,7 +952,7 @@ export async function executeStep(
         });
         for (const o of replay.outcomes) if (o.toolCallId) replayToolCallIds.push(o.toolCallId);
         if (replay.outcomes.length > 0) {
-          const exec = new Map(replay.outcomes.map((o) => [o.approvalId, { state: o.state, ...(o.error ? { error: o.error } : {}), ...(o.mayHaveRun ? { mayHaveRun: true } : {}), ...(o.resultKept === false ? { resultKept: false } : {}) }]));
+          const exec = new Map(replay.outcomes.map((o) => [o.approvalId, { state: o.state, ...(o.error ? { error: o.error } : {}), ...(o.mayHaveRun ? { mayHaveRun: true } : {}), ...(o.notSent ? { notSent: true } : {}), ...(o.resultKept === false ? { resultKept: false } : {}) }]));
           const views = resumed.approvalViews.map((v) => (exec.has(v.id) ? { ...v, execution: exec.get(v.id) } : v));
           resumed.resumeMessages = [...replay.messages, { role: "user" as const, content: buildApprovalResumeGuidance(views, resumed.approvalIds.length === 0) }];
         }
@@ -971,6 +990,7 @@ export async function executeStep(
         userMessage: stepPrompt,
         toolNames: requireToolNames(toolNames),
         maxTokens: agent.maxTokens,
+        ...agentEffort(agent.reasoningEffort),
         maxTurns: 10,
         budgetUsd: remaining / 1_000_000,
         tenantId: run.pipeline.company.tenantId,
@@ -982,6 +1002,7 @@ export async function executeStep(
               overrideSource: "byok-default" as const }
           : {}),
         ...(resumed ? { resumeMessages: resumed.resumeMessages } : {}),
+        ...(gate.signed ? { signedModels: gate.signed.models } : {}),
         govContext: {
           tenantId: run.pipeline.company.tenantId,
           companyId: run.pipeline.company.id,
@@ -1286,7 +1307,7 @@ export async function executeStep(
         );
     }
 
-    await publishRunEvent(runId, { type: "STEP_FAILED", stepId: runStep.id, error: errorMsg });
+    await publishRunEvent(runId, { type: "STEP_FAILED", stepId: runStep.id, error: errorMsg, ...spendStopEventFields(errorMsg) });
 
     // E3/T3 automatic handoff trigger (§2.3b — B3): ONLY a marked provider
     // chain-exhaustion with a trustworthy classification (FAILOVER, or a
@@ -1296,7 +1317,8 @@ export async function executeStep(
     // error-swallowing (B6.2): opening a ledger must NEVER re-throw and un-do
     // the FAILED marking above (a throw would let BullMQ attempts:2 re-run the
     // step). The step stays FAILED regardless of the handoff outcome.
-    if (isHandoffTriggerEligible(err)) {
+    // A signed step never moves to a model its reviewers did not see (EKP-08 w).
+    if (isHandoffTriggerEligible(err) && !hasOrderedReview(stepDef)) {
       try {
         await maybeOpenAutoHandoff(runId, err);
       } catch (handoffErr) {

@@ -345,6 +345,7 @@ export async function hasOpenApproval(
     };
   },
   runId: string,
+  tenantId?: string,
 ): Promise<boolean> {
-  return hasGate(client, { runId, status: OPEN_APPROVAL_STATUS, type: { not: NON_GATING_APPROVAL_TYPE } });
+  return hasGate(client, { runId, ...(tenantId ? { tenantId } : {}), status: OPEN_APPROVAL_STATUS, type: { not: NON_GATING_APPROVAL_TYPE } });
 }

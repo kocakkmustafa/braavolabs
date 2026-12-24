@@ -121,6 +121,25 @@ function verifiedFiles(v: RegistryVersion, key: string): Array<{ path: string; c
 }
 
 /**
+ * The permissions of a released version, from its signed SKILL.md; null when it is not released, not signed
+ * by `key`, revoked, or the scan finds anything. Also read by the signed packages (EK3-06).
+ */
+export function signedSkillPermissions(v: RegistryVersion, key: string, revocations: SignedRevocations) {
+  if (v.state !== "APPROVED" || v.publisher.status !== "ACTIVE") return null;
+  const files = verifiedFiles(v, key);
+  const skillMd = files?.find((f) => f.path === "SKILL.md")?.content;
+  if (!files || skillMd === undefined) return null;
+  const permissions = declaredPermissions(skillMd, v.name, v.version);
+  if (!permissions) return null;
+  const findings = scanBundle({ format: 1, files }, v.name);
+  if (worst(findings) !== null) return null;
+  if (!verifyCanonical(revocations.signedList, revocations.signature, key)) return null;
+  const entries = listEntries(revocations.signedList);
+  if (!entries || entries.some((e) => e.name === v.name && (e.version === v.version || e.sha256 === v.sha256))) return null;
+  return { permissions, findings };
+}
+
+/**
  * The current g28.v1 decision for this actor and target, or null. Reads the
  * registry row, verifies the signed manifest and bundle with the server's own
  * key, takes the permission source from the signed SKILL.md, reruns the scan,
@@ -141,23 +160,14 @@ export async function currentDecision(
     !v ||
     v.name !== req.target ||
     v.version !== req.version ||
-    v.state !== "APPROVED" ||
-    v.publisher.status !== "ACTIVE" ||
     v.sha256 !== req.sha256 ||
     !v.signedManifest ||
     sha256(v.signedManifest) !== req.manifestHash
   )
     return null;
-  const files = verifiedFiles(v, key);
-  const skillMd = files?.find((f) => f.path === "SKILL.md")?.content;
-  if (!files || skillMd === undefined) return null;
-  const declared = declaredPermissions(skillMd, v.name, v.version);
-  if (!declared || !samePermissions(declared, req.permissions)) return null;
-  const findings = scanBundle({ format: 1, files }, v.name);
-  if (worst(findings) !== null) return null;
-  if (!verifyCanonical(revocations.signedList, revocations.signature, key)) return null;
-  const entries = listEntries(revocations.signedList);
-  if (!entries || entries.some((e) => e.name === v.name && (e.version === v.version || e.sha256 === v.sha256))) return null;
+  const signed = signedSkillPermissions(v, key, revocations);
+  if (!signed || !samePermissions(signed.permissions, req.permissions)) return null;
+  const { permissions: declared, findings } = signed;
   const principal = principalOf(actor);
   return {
     contract: CONTRACT,

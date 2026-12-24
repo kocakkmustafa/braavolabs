@@ -130,6 +130,17 @@ describe("Bilgi yok üretimi (uydurma yok)", () => {
 });
 
 describe("ApprovalSheet işaretlemesi", () => {
+  it("ENT-10: a pinned STOP asks for a reason once, and Approve waits for it", () => {
+    const review = (action: "PAUSE" | "STOP") => ({ approvalId: "a", runId: "r", userId: "u", connectionId: "c", targetId: "t", action, revision: "v" });
+    const stop = sheet({ ...base(), type: "EXTERNAL_CONTROL", amountUsd: 5, controlReview: review("STOP") });
+    expect(stop).toContain('data-testid="approval-stop-reason"');
+    expect(stop).toContain('data-testid="approval-danger"');
+    expect(stop).not.toContain('data-testid="approval-reason"');
+    expect(sheet({ ...base(), type: "EXTERNAL_CONTROL", controlReview: review("STOP") })).toMatch(/data-testid="approval-approve"[^>]*disabled/);
+    const pause = sheet({ ...base(), type: "EXTERNAL_CONTROL", controlReview: review("PAUSE") });
+    expect(pause).not.toContain("approval-stop-reason");
+    expect(pause).toMatch(/data-testid="approval-approve"(?![^>]*disabled)/);
+  });
   it("dialog + aria-modal; §5.4 alanlarının hepsi; düşük riskte ikinci adım yok, Onayla açık", () => {
     const html = sheet(base());
     expect(html).toContain('role="dialog"');

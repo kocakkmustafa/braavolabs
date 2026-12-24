@@ -127,6 +127,10 @@ export const clientErrorCounter = counter("aicos.http.client_errors", ({ status 
   status: typeof status === "string" && /^4[0-9]{2}$/.test(status) ? status : "unknown",
 }));
 
+export const accountMailFailedCounter = counter("aicos.account_mail.failed", ({ kind }) => ({
+  kind: kind === "welcome" || kind === "verify" || kind === "reset" || kind === "connect" ? kind : "unknown",
+}));
+
 const scopeCodes = [
   "APPLE_BUNDLE_MISMATCH", "APPLE_ENVIRONMENT_NOT_ACCEPTED", "APPLE_BUNDLE_NOT_CONFIGURED",
   "APPLE_APP_ID_MISMATCH", "APPLE_APP_ID_MISSING", "APPLE_NOTIFICATION_STALE", "APPLE_NOTIFICATION_FROM_FUTURE",

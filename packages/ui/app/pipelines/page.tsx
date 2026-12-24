@@ -16,6 +16,7 @@ import { useTranslations } from "next-intl";
 import { useRouter } from "next/navigation";
 import { api } from "../../lib/api";
 import { useAuthGuard } from "../../lib/useAuthGuard";
+import { useCostConsent } from "../../components/cost/useCostConsent";
 import { timeAgo } from "../../lib/timeAgo";
 
 const TRIGGER_ICONS: Record<string, string> = {
@@ -102,6 +103,7 @@ export default function PipelinesPage() {
   const [createDesc, setCreateDesc] = useState("");
   const [creating, setCreating] = useState(false);
   const [createErr, setCreateErr] = useState<string | null>(null);
+  const costConsent = useCostConsent();
 
   useEffect(() => {
     if (!hydrated || !token) return;
@@ -119,7 +121,10 @@ export default function PipelinesPage() {
     if (!token) return;
     setTriggerLoading(pipelineId);
     try {
-      await api.triggerRun(token, pipelineId);
+      await costConsent.start(token, {
+        subject: { pipelineId }, announceFailure: true,
+        send: (current, consent) => api.triggerRun(current, pipelineId, undefined, consent),
+      });
       const updated = await api.listPipelines(token).catch(() => []);
       setPipelines(updated);
     } catch {
@@ -412,6 +417,8 @@ export default function PipelinesPage() {
           })}
         </div>
       )}
+
+      {costConsent.dialog}
 
       {/* ── Create pipeline modal ── */}
       {showCreate && (

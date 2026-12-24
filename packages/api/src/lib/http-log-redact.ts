@@ -17,6 +17,7 @@ const httpSpecificPaths: string[] = [
       "req.headers['x-request-id']",
       "req.headers.authorization",
       "req.headers['x-braavo-pairing-handle']",
+      "req.headers['x-braavo-caller']",
       "req.headers.cookie",
       "req.headers['x-api-key']",
       "req.headers['x-telegram-bot-api-secret-token']",
@@ -27,6 +28,19 @@ const httpSpecificPaths: string[] = [
       "req.headers['x-hub-signature-256']",
       "req.headers['x-shopify-hmac-sha256']",
       "req.headers['x-twilio-email-event-webhook-signature']",
+      "req.headers['x-slack-signature']",
+      "req.headers['x-twilio-signature']",
+      "req.headers['x-hub-signature']",
+      "req.headers['x-hubspot-signature-v3']",
+      "req.headers['x-hubspot-signature']", // the older one, read as well (provider-signature.ts)
+      "req.headers['typeform-signature']",
+      "req.headers['calendly-webhook-signature']",
+      "req.headers['x-mailchimp-signature']",
+      // The voice webhooks sign the body only, without a time.
+      "req.headers['x-vapi-signature']",
+      "req.headers['x-braavo-voice-signature']",
+      // The standing key of the benchmark worker.
+      "req.headers['x-bench-worker-token']",
       "res.headers['set-cookie']",
       // Direct secret-carrying body fields.
       "req.body.password",

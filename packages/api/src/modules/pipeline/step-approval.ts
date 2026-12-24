@@ -33,7 +33,8 @@ import {
   type ExactAction,
 } from "../approval/exact-action";
 import { grantClock } from "../approval/grant-clock";
-import type { ReviewedAgent } from "./ordered-review";
+import type { ReviewedAgent, Signed } from "./ordered-review";
+import type { Received } from "./ordered-review-content";
 import { isOrderedReviewGateEnabled, passOrderedReview, reviewedPlanUnchanged } from "./ordered-review-gate";
 
 /** Yalnız literal "true" kapıyı açar. */
@@ -79,14 +80,24 @@ export interface StepGateInput {
   config?: Record<string, unknown> | null;
   /** EKP-08 d: the agent row the executor will run the step with. Ordered signatures cover its definition. */
   agent?: ReviewedAgent;
+  /** EKP-08 w: what the executor will build the prompt from, and the company settings it holds. The signatures cover both. */
+  received?: Received;
+  companyConfig?: unknown;
+  /** Who asks: a crash-recovered delivery, a single step run again by hand, or an ordinary job. */
+  delivery?: { recoveryGeneration?: number; rerunOf?: string };
 }
 
 export type StepGateResult =
-  | { proceed: true; gated: boolean }
+  /** `signed`: the models and connector tools of a signed step, nothing else may be used. `resumeOnly`: it may only go on from its parked row. */
+  | { proceed: true; gated: boolean; signed?: Signed; resumeOnly?: boolean }
   /** Onay bekleniyor (satır var/yeni, koşu WAITING_APPROVAL): adım ÇALIŞMAZ. */
   | { proceed: false; reason: "awaiting_approval"; approvalId: string }
   /** EKP-08 d: the run is paused or finished and nothing waits for a decision: the step does not run, the run keeps its state. */
   | { proceed: false; reason: "run_not_running"; message: string }
+  /** EKP-08 w: another worker has the signed step: this one writes nothing. */
+  | { proceed: false; reason: "step_running"; message: string }
+  /** EKP-08 w: the worker that had the signed step finished it while this one waited. */
+  | { proceed: false; reason: "step_completed"; stepId: string; output: unknown; costUsd: number }
   /** Kapı güvenle kurulamadı (koşu artık aktif değil / eylem bağlanamadı): adım ÇALIŞMAZ. */
   | { proceed: false; reason: "gate_unavailable"; message: string };
 

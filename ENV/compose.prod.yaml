@@ -218,6 +218,7 @@ services:
       RLS_BIND_SYSTEM_SCOPE: ${RLS_BIND_SYSTEM_SCOPE:-false}
       # ONY-09 outbound destination rules; read packages/api/src/lib/egress-rules.md before
       # turning it on. Same value on api and worker.
+      EGRESS_RULES_APPROVAL: ${EGRESS_RULES_APPROVAL:-false}
       EGRESS_RULES_ENFORCE: ${EGRESS_RULES_ENFORCE:-false}
       # OTO-09 trigger origin gate and ENT-07 per-source intake authority (SOURCE_INTAKE_AUTH
       # acts only with the gate on). Only the API serves /hooks; the worker does not read them.
@@ -225,6 +226,10 @@ services:
       # setting either in the host .env.
       TRIGGER_ORIGIN_GATE: ${TRIGGER_ORIGIN_GATE:-false}
       SOURCE_INTAKE_AUTH: ${SOURCE_INTAKE_AUTH:-false}
+      # Sealed webhook credentials; consent per sender and mail as a trigger, which act only while TRIGGER_ORIGIN_GATE is on (docs/ent-07-activation.md).
+      WEBHOOK_CREDENTIAL_STORE: ${WEBHOOK_CREDENTIAL_STORE:-false}
+      WEBHOOK_SENDER_GRANTS: ${WEBHOOK_SENDER_GRANTS:-false}
+      EMAIL_TRIGGER: ${EMAIL_TRIGGER:-false}
       # Product switches, all OFF. Each needs its own activation step (migration, role grants,
       # keys) before the host .env sets it. Names repeated in the worker block below must have the
       # same value on api and worker. Not passed on purpose: the outbound gates named below,
@@ -234,6 +239,7 @@ services:
       MARKETPLACE_ADMIN_EMAILS: ${MARKETPLACE_ADMIN_EMAILS:-}
       # Runs, budgets and schedules
       ACCOUNT_CLOSURE: ${ACCOUNT_CLOSURE:-false}
+      AGENT_MODEL_AUTHORITY: ${AGENT_MODEL_AUTHORITY:-false}
       AGENT_QUESTION_LIMIT: ${AGENT_QUESTION_LIMIT:-false}
       AGENT_QUOTA_ENABLED: ${AGENT_QUOTA_ENABLED:-false}
       BENCH_TENANT_EVAL: ${BENCH_TENANT_EVAL:-false}
@@ -252,28 +258,44 @@ services:
       RUN_TOOL_LOOP: ${RUN_TOOL_LOOP:-false}
       SCHEDULE_FAILURE_POLICY: ${SCHEDULE_FAILURE_POLICY:-false}
       TEAM_APPROVAL_DEFAULTS: ${TEAM_APPROVAL_DEFAULTS:-false}
+      # EK4-04 Team seats. The seat price (api only) is passed through empty: unset shows no price.
+      TEAM_SEATS: ${TEAM_SEATS:-false}
+      TEAM_SEAT_MONTHLY_USD: ${TEAM_SEAT_MONTHLY_USD:-}
+      TEAM_SINGLE_SEAT_SINCE: ${TEAM_SINGLE_SEAT_SINCE:-}
+      TEAM_SEATS_REVIEW_TENANTS: ${TEAM_SEATS_REVIEW_TENANTS:-}
       COMPUTER_TARGET: ${COMPUTER_TARGET:-false}
+      ARTIFACT_REVIEW: ${ARTIFACT_REVIEW:-false}
+      HOSTED_USAGE_METER: ${HOSTED_USAGE_METER:-false}
       WORK_SESSIONS: ${WORK_SESSIONS:-false}
       # Connectors, external runs and deploy signals
       CONNECTOR_SPEND_TABLE: ${CONNECTOR_SPEND_TABLE:-false}
       DEPLOY_HEALTH_CORRELATION: ${DEPLOY_HEALTH_CORRELATION:-false}
+      DEPLOY_HEALTH_PROBE: ${DEPLOY_HEALTH_PROBE:-false}
+      EXTERNAL_AUTOMATION_ALERTS: ${EXTERNAL_AUTOMATION_ALERTS:-false}
       EXTERNAL_AUTOMATION_HEALTH: ${EXTERNAL_AUTOMATION_HEALTH:-false}
       EXTERNAL_RETRY_STOP: ${EXTERNAL_RETRY_STOP:-false}
+      MANAGED_AGENT_DECISIONS: ${MANAGED_AGENT_DECISIONS:-false}
       MCP_AUTHORITY_READ: ${MCP_AUTHORITY_READ:-false}
       MCP_RUN_AUTHORITY: ${MCP_RUN_AUTHORITY:-false}
       MCP_SPEND_PARITY: ${MCP_SPEND_PARITY:-false}
       MCP_TOOL_PREFERENCES: ${MCP_TOOL_PREFERENCES:-false}
+      MAKE_RUN_AUTHORITY: ${MAKE_RUN_AUTHORITY:-false}
       N8N_RUN_AUTHORITY: ${N8N_RUN_AUTHORITY:-false}
       ORDERED_RULES_READ: ${ORDERED_RULES_READ:-false}
       PENDING_ADVISORY_READ: ${PENDING_ADVISORY_READ:-false}
+      SIGNED_BUNDLES: ${SIGNED_BUNDLES:-false}
       SKILL_INSTALL_AUTHORITY: ${SKILL_INSTALL_AUTHORITY:-false}
+      SKILL_STORE: ${SKILL_STORE:-false}
       SLACK_CUSTOMER_OAUTH: ${SLACK_CUSTOMER_OAUTH:-false}
       TELEGRAM_CHANNEL: ${TELEGRAM_CHANNEL:-false}
       TENANT_REPOS_ENABLED: ${TENANT_REPOS_ENABLED:-false}
       # Memory, media, keys and notifications
       APPROVAL_EXPIRY_NOTIFICATIONS: ${APPROVAL_EXPIRY_NOTIFICATIONS:-false}
       DESKTOP_NOTIFICATION_ACTIVITY: ${DESKTOP_NOTIFICATION_ACTIVITY:-false}
+      ENROLLMENT_CODE: ${ENROLLMENT_CODE:-false}
+      GENERATION_CALLER_IDENTITY: ${GENERATION_CALLER_IDENTITY:-false}
       KNOWLEDGE_SELECTION: ${KNOWLEDGE_SELECTION:-false}
+      LOCK_STATUS_WAKE: ${LOCK_STATUS_WAKE:-false}
       MEDIA_CALLER_IDENTITY: ${MEDIA_CALLER_IDENTITY:-false}
       MEMBER_PROVIDER_KEYS: ${MEMBER_PROVIDER_KEYS:-false}
       MEMORY_CONSENT: ${MEMORY_CONSENT:-false}
@@ -286,6 +308,7 @@ services:
       CODING_COMPLETION_RECEIPTS: ${CODING_COMPLETION_RECEIPTS:-false}
       COMPUTER_ACTIONS: ${COMPUTER_ACTIONS:-false}
       COMPUTER_ASSIGNMENTS: ${COMPUTER_ASSIGNMENTS:-false}
+      COMPUTER_SLEEP_EVENTS: ${COMPUTER_SLEEP_EVENTS:-false}
       COMPUTER_STALL_EVENTS: ${COMPUTER_STALL_EVENTS:-false}
       EXECUTION_GRANTS: ${EXECUTION_GRANTS:-false}
       EXECUTOR_CONTRACT: ${EXECUTOR_CONTRACT:-false}
@@ -328,6 +351,8 @@ services:
       VOICE_CALL_WINDOW: "09:00-20:00 Europe/Istanbul"
       REVENUECAT_WEBHOOK_SECRET: ${REVENUECAT_WEBHOOK_SECRET:-}
       # Email
+      EMAIL_PROVIDER: ${EMAIL_PROVIDER:-}
+      EMAIL_API_KEY: ${EMAIL_API_KEY:-}
       SENDGRID_API_KEY: ${SENDGRID_API_KEY:-}
       SENDGRID_FROM_EMAIL: ${SENDGRID_FROM_EMAIL:-noreply@braavolabs.com}
       # Sentry — wired in lib/sentry.ts. SDK is no-op when SENTRY_DSN unset.
@@ -369,6 +394,9 @@ services:
     # Unset, the path is no directory and every goal review is refused. The API only reads it.
     volumes:
       - ${GOAL_REVIEW_DIR:-/dev/null}:/run/braavolabs/goal-verification:ro
+      # AJS-09: stage evidence of the independent verifier (scripts/milestone-verification.mjs). Unset, the path is
+      # no directory and, with MILESTONE_EVIDENCE_GATE on, no later stage runs. Same mount in the worker service.
+      - ${MILESTONE_EVIDENCE_DIR:-/dev/null}:/run/braavolabs/milestone-verification:ro
     # Read-only root filesystem — API doesn't write to disk (logs go to stdout, data to Postgres)
     read_only: true
     tmpfs:
@@ -447,6 +475,8 @@ services:
       NEXT_PUBLIC_UX_AGENTS: ${NEXT_PUBLIC_UX_AGENTS:-0}
       NEXT_PUBLIC_UX_CODE: ${NEXT_PUBLIC_UX_CODE:-0}
       NEXT_PUBLIC_UX_INBOX: ${NEXT_PUBLIC_UX_INBOX:-0}
+      # EKP-08: the web server opens the ordered-review pages with the api's own switch. Same value on api, worker and ui.
+      ORDERED_REVIEW_GATE: ${ORDERED_REVIEW_GATE:-false}
     depends_on:
       api:
         condition: service_healthy
@@ -516,20 +546,28 @@ services:
       EGRESS_RULES_ENFORCE: ${EGRESS_RULES_ENFORCE:-false}
       # Product switches the run worker reads, all OFF. Same value on api and worker.
       ACCOUNT_CLOSURE: ${ACCOUNT_CLOSURE:-false}
+      AGENT_MODEL_AUTHORITY: ${AGENT_MODEL_AUTHORITY:-false}
       AGENT_QUESTION_LIMIT: ${AGENT_QUESTION_LIMIT:-false}
       AGENT_QUOTA_ENABLED: ${AGENT_QUOTA_ENABLED:-false}
       GOVERNANCE_SCOPE_STOP: ${GOVERNANCE_SCOPE_STOP:-false}
+      HOSTED_USAGE_METER: ${HOSTED_USAGE_METER:-false}
       MEMBER_PROVIDER_KEYS: ${MEMBER_PROVIDER_KEYS:-false}
       MILESTONE_EVIDENCE_GATE: ${MILESTONE_EVIDENCE_GATE:-false}
       PLAYBOOK_CAPTURE: ${PLAYBOOK_CAPTURE:-false}
       PROVIDER_SPEND_CAP: ${PROVIDER_SPEND_CAP:-false}
       RUN_BUDGET_SOURCE: ${RUN_BUDGET_SOURCE:-false}
       RUN_COST_ATTRIBUTION: ${RUN_COST_ATTRIBUTION:-false}
+      RUN_COST_CONSENT: ${RUN_COST_CONSENT:-false}
       RUN_LOOP_BUDGET: ${RUN_LOOP_BUDGET:-false}
+      RUN_RECEIPT_USAGE: ${RUN_RECEIPT_USAGE:-false}
       RUN_TASK_EFFECTS: ${RUN_TASK_EFFECTS:-false}
       RUN_TOOL_LOOP: ${RUN_TOOL_LOOP:-false}
       SCHEDULE_FAILURE_POLICY: ${SCHEDULE_FAILURE_POLICY:-false}
       TEAM_APPROVAL_DEFAULTS: ${TEAM_APPROVAL_DEFAULTS:-false}
+      # EK4-04: which purchases give Team. Same values on api and worker.
+      TEAM_SEATS: ${TEAM_SEATS:-false}
+      TEAM_SINGLE_SEAT_SINCE: ${TEAM_SINGLE_SEAT_SINCE:-}
+      TEAM_SEATS_REVIEW_TENANTS: ${TEAM_SEATS_REVIEW_TENANTS:-}
       COMPUTER_TARGET: ${COMPUTER_TARGET:-false}
       WORK_SESSIONS: ${WORK_SESSIONS:-false}
       CONNECTOR_SPEND_TABLE: ${CONNECTOR_SPEND_TABLE:-false}
@@ -538,9 +576,12 @@ services:
       MCP_RUN_AUTHORITY: ${MCP_RUN_AUTHORITY:-false}
       MCP_SPEND_PARITY: ${MCP_SPEND_PARITY:-false}
       MCP_TOOL_PREFERENCES: ${MCP_TOOL_PREFERENCES:-false}
+      MAKE_RUN_AUTHORITY: ${MAKE_RUN_AUTHORITY:-false}
       N8N_RUN_AUTHORITY: ${N8N_RUN_AUTHORITY:-false}
       ORDERED_RULES_READ: ${ORDERED_RULES_READ:-false}
       DESKTOP_NOTIFICATION_ACTIVITY: ${DESKTOP_NOTIFICATION_ACTIVITY:-false}
+      # Approval pushes leave from this process too.
+      LOCK_STATUS_WAKE: ${LOCK_STATUS_WAKE:-false}
       NOTIFICATION_TEST_SEND: ${NOTIFICATION_TEST_SEND:-false}
       COMPUTER_ACTIONS: ${COMPUTER_ACTIONS:-false}
       COMPUTER_ASSIGNMENTS: ${COMPUTER_ASSIGNMENTS:-false}
@@ -562,6 +603,8 @@ services:
       RUN_WORKER_CONCURRENCY: ${RUN_WORKER_CONCURRENCY:-1}
       RUN_WORKER_DRAIN_TIMEOUT_MS: ${RUN_WORKER_DRAIN_TIMEOUT_MS:-30000}
       # Email tool credentials (agent tools reach integrations/email.ts); empty = off.
+      EMAIL_PROVIDER: ${EMAIL_PROVIDER:-}
+      EMAIL_API_KEY: ${EMAIL_API_KEY:-}
       SENDGRID_API_KEY: ${SENDGRID_API_KEY:-}
       SENDGRID_FROM_EMAIL: ${SENDGRID_FROM_EMAIL:-noreply@braavolabs.com}
       # Outbound legal texts: lib/outbound-gates.ts and the footer are read by agent tools (this
@@ -598,6 +641,9 @@ services:
       start_period: 30s
     security_opt:
       - no-new-privileges:true
+    # AJS-09: the steps run here when this service is on, so it reads the same stage evidence as the api.
+    volumes:
+      - ${MILESTONE_EVIDENCE_DIR:-/dev/null}:/run/braavolabs/milestone-verification:ro
     read_only: true
     tmpfs:
       - /tmp:size=64m

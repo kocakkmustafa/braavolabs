@@ -1,3 +1,4 @@
+import { assertSeat } from "../team-seats/gate";
 import { teamDefaults } from "./team-defaults";
 import { Router } from "express";
 import { requirePermission } from "../../middleware/require-permission";
@@ -6,6 +7,7 @@ import { prisma, tenantTx } from "../../lib/db";
 import { revokeKnowledgeCompany } from "../memory/knowledge-selection-hooks";
 import { logger } from "../../lib/logger";
 import { LIST_TAKE, capRows } from "../../lib/list-cap";
+import { requireMemberCompany } from "../../lib/company-scope";
 import { AppError } from "../../middleware/error";
 import { rateLimit } from "../../middleware/rateLimit";
 import { PLAN_LIMITS, MODEL_MODES, type ModelMode } from "@ai-company-os/core";
@@ -31,9 +33,13 @@ import { companyMembersRouter } from "./members";
 import { getEffectivePlan } from "../billing/entitlement-ledger.service";
 import { toPublicCompany } from "./redact";
 import { companyCreateConfig } from "./create-config";
+import { REASONING_EFFORTS, type ReasoningEffort } from "../../services/reasoning-effort";
+import { configSwap } from "./config-swap";
 import { buildModelsOverview } from "./models-overview";
+import { assertCompanyModeChange, assertModelChange, buildModelOptions, loadModelAuthority, modelAuthorityEnabled } from "./model-authority";
 import { buildCompanySummary } from "./summary";
 import { buildProjectBudget } from "./budget-projects";
+import { budgetLedger } from "./budget-ledger";
 import { loadCompanyActivity } from "./activity";
 import { BUDGET_CONFIG_KEY, parseMonthlyBudget, validateBudgetInput } from "./budget";
 import {
@@ -249,7 +255,7 @@ companyRouter.patch("/:id", async (req, res, next) => {
       },
     });
 
-    // config yazımı: oku-birleştir-yaz, updatedAt iyimser kilidiyle (bütçe/kip uçlarıyla aynı kalıp).
+    // config yazımı: oku-birleştir-yaz, configSwap iyimser kilidiyle (bütçe/kip uçlarıyla aynı kalıp).
     // Eşzamanlı bir yazım config'in başka anahtarını değiştirirse updateMany count 0 döner ve yeniden denenir.
     if (sanitizedData.config && typeof sanitizedData.config === "object") {
       for (let attempt = 0; attempt < 3; attempt++) {
@@ -265,10 +271,8 @@ companyRouter.patch("/:id", async (req, res, next) => {
           merged[k] = v;
         }
         await enforceChannels(merged);
-        const result = await prisma.company.updateMany({
-          where: { id: req.params.id, tenantId, updatedAt: existing.updatedAt },
-          data: { ...sanitizedData, config: merged as any },
-        });
+        const swap = configSwap({ id: req.params.id, tenantId, ...existing }, merged);
+        const result = await prisma.company.updateMany({ where: swap.where, data: { ...sanitizedData, ...swap.data } });
         if (result.count === 0) continue;
         await logUpdate();
         res.json({ success: true });
@@ -315,6 +319,7 @@ companyRouter.post("/:id/pause", async (req, res, next) => {
 // POST /api/v1/companies/:id/resume
 companyRouter.post("/:id/resume", async (req, res, next) => {
   try {
+    await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS): starts the schedules again
     const result = await prisma.company.updateMany({
       where: { id: req.params.id, tenantId: req.auth!.tenantId, status: "PAUSED" },
       data: { status: "ACTIVE" },
@@ -340,6 +345,7 @@ companyRouter.post("/:id/resume", async (req, res, next) => {
 // POST /api/v1/companies/build — start building from freeform text
 companyRouter.post("/build", buildStartLimiter, async (req, res, next) => {
   try {
+    await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS): this asks a model
     const body = z
       .object({
         description: z.string().min(10),
@@ -391,6 +397,7 @@ companyRouter.post("/build", buildStartLimiter, async (req, res, next) => {
 // POST /api/v1/companies/build/:sessionId/answer — answer clarification questions
 companyRouter.post("/build/:sessionId/answer", buildAnswerLimiter, async (req, res, next) => {
   try {
+    await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS)
     const { answer } = z
       .object({ answer: z.string().min(1) })
       .parse(req.body);
@@ -410,6 +417,7 @@ companyRouter.post("/build/:sessionId/answer", buildAnswerLimiter, async (req, r
 // POST /api/v1/companies/build/:sessionId/confirm — confirm and create the company
 companyRouter.post("/build/:sessionId/confirm", async (req, res, next) => {
   try {
+    await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS): may create a schedule
     const session = await confirmBuild(req.params.sessionId, req.auth!.tenantId, req.auth!.userId, { role: req.auth!.role });
 
     res.status(201).json({
@@ -490,7 +498,18 @@ companyRouter.get("/:id/models", async (req, res, next) => {
       select: { id: true },
     });
     if (!company) throw new AppError(404, "Company not found");
-    res.json(await buildModelsOverview(req.auth!.tenantId, company.id));
+    const authority = modelAuthorityEnabled()
+      ? await loadModelAuthority({ tenantId: req.auth!.tenantId, companyId: company.id, role: req.auth!.role }) : undefined;
+    res.json(await buildModelsOverview(req.auth!.tenantId, company.id, new Date(), authority));
+  } catch (err) { next(err); }
+});
+
+// GET /api/v1/companies/:id/models/options (MAL-08): the models that may be put on an agent now, and why not.
+// Read only, for every member; the write is judged again by the agent routes. 404 while AGENT_MODEL_AUTHORITY is off.
+companyRouter.get("/:id/models/options", async (req, res, next) => {
+  try {
+    if (!modelAuthorityEnabled()) throw new AppError(404, "Not found");
+    res.json(await buildModelOptions({ tenantId: req.auth!.tenantId, companyId: req.params.id, role: req.auth!.role }));
   } catch (err) { next(err); }
 });
 
@@ -508,20 +527,30 @@ companyRouter.get("/:id/summary", async (req, res, next) => {
 
 // GET /api/v1/companies/:id/budget/projects — proje (=pipeline) bazlı bu ay harcaması (BRA-P1-06-N3).
 // Yetki: router-wide authMiddleware (/summary ile aynı okuma erişimi); salt-okur, yeni rbac eylemi yok.
+// KOD-04: with `?ledger=1` a member of the company also gets `ledger` (budget-ledger.ts), null when it could
+// not be read. Without it the answer is unchanged.
 companyRouter.get("/:id/budget/projects", async (req, res, next) => {
   try {
+    const withLedger = req.query?.ledger === "1";
+    if (withLedger) await requireMemberCompany(req.params.id, req.auth!);
     const company = await prisma.company.findFirst({
       where: { id: req.params.id, tenantId: req.auth!.tenantId },
       select: { id: true, config: true },
     });
     if (!company) throw new AppError(404, "Company not found");
-    res.json(await buildProjectBudget(req.auth!.tenantId, company.id, company.config));
+    const view = await buildProjectBudget(req.auth!.tenantId, company.id, company.config);
+    if (!withLedger) { res.json(view); return; }
+    const ledger = await budgetLedger({ tenantId: req.auth!.tenantId, companyId: company.id }).catch((err: unknown) => {
+      logger.warn({ err, companyId: company.id }, "Budget ledger could not be read");
+      return null;
+    });
+    res.json({ ...view, ledger });
   } catch (err) { next(err); }
 });
 
 // PATCH /api/v1/companies/:id/budget — aylık bütçe (Company.config.monthlyBudgetUsd; BRA-P0-11c).
 // Yetki: requirePermission("billing:budget") (ADMIN+; billing/router.ts tenant bütçe ucuyla aynı izin).
-// config'in diğer anahtarları korunur; eşzamanlı yazma updatedAt iyimser kilidiyle yakalanır.
+// config'in diğer anahtarları korunur; eşzamanlı yazma okunan config + updatedAt karşılaştırmasıyla yakalanır (config-swap.ts).
 // MAL-04 p: optional compare-and-set. With `expectedMonthlyBudgetUsd` (number or null = no limit) the write
 // happens only while the stored limit still equals it, checked under the same updatedAt lock; otherwise
 // 409 BUDGET_CHANGED with the current limit and nothing is written. Without the field: unchanged behaviour.
@@ -568,10 +597,7 @@ companyRouter.patch("/:id/budget", requirePermission("billing:budget"), async (r
         }
       }
       if (value === null) delete base[BUDGET_CONFIG_KEY]; else base[BUDGET_CONFIG_KEY] = value;
-      const result = await prisma.company.updateMany({
-        where: { id: req.params.id, tenantId, updatedAt: existing.updatedAt },
-        data: { config: base as any },
-      });
+      const result = await prisma.company.updateMany(configSwap({ id: req.params.id, tenantId, ...existing }, base as Record<string, unknown>));
       if (result.count === 0) continue;
       await prisma.activityLog.create({
         data: {
@@ -595,7 +621,7 @@ companyRouter.patch("/:id/budget", requirePermission("billing:budget"), async (r
 // Yetki: şirket PATCH'iyle aynı kapı (kimliği doğrulanmış kiracı üyesi; kurucu kararı 2026-11-15 "mevcut kapı kalır").
 // Genel PATCH /:id bu anahtarları KABUL ETMEZ (allowlist dışı); oluşturmada (POST /) aynı doğrulama uygulanır.
 // Yetki bilinçli olarak şirket PATCH'iyle aynı (en düşük üye rolü dahil); budget ucu gibi ADMIN şartı YOK.
-// config'in diğer anahtarları korunur; eşzamanlı yazma updatedAt iyimser kilidiyle yakalanır.
+// config'in diğer anahtarları korunur; eşzamanlı yazma okunan config + updatedAt karşılaştırmasıyla yakalanır (config-swap.ts).
 companyRouter.patch("/:id/model-mode", async (req, res, next) => {
   try {
     const v = validateCompanyModeSettingsInput(req.body ?? {});
@@ -608,10 +634,9 @@ companyRouter.patch("/:id/model-mode", async (req, res, next) => {
       });
       if (!existing) throw new AppError(404, "Company not found");
       const merged = applyCompanyModeSettings(existing.config, v.value);
-      const result = await prisma.company.updateMany({
-        where: { id: req.params.id, tenantId, updatedAt: existing.updatedAt },
-        data: { config: merged as any },
-      });
+      // MAL-08: the mode itself stays with every member; a stored list it takes into use is judged.
+      await assertCompanyModeChange({ tenantId, companyId: req.params.id, role: req.auth!.role, before: existing.config, after: merged });
+      const result = await prisma.company.updateMany(configSwap({ id: req.params.id, tenantId, ...existing }, merged as Record<string, unknown>));
       if (result.count === 0) continue;
       await prisma.activityLog.create({
         data: {
@@ -682,6 +707,15 @@ const agentUpdateSchema = z.object({
   modelMode: z.enum(MODEL_MODES).nullable().optional(),
   modelModeConfig: z.unknown().optional(),
 });
+// MAL-08: exists only while AGENT_MODEL_AUTHORITY is on, so with it off the body parses exactly as before. null = the model's default.
+const agentEffortField = {
+  reasoningEffort: z.enum(REASONING_EFFORTS).nullable().optional(),
+  /** What the person saw: another stored model or level answers 409 AGENT_CHANGED. */
+  expected: z.object({ model: z.string().optional(), reasoningEffort: z.enum(REASONING_EFFORTS).nullable().optional() }).strict().optional(),
+};
+
+/** agents.model of a row created without one (schema.prisma): what a derived cheap model starts from. */
+const NEW_AGENT_MODEL = "claude-sonnet-4-20250514";
 
 companyRouter.post("/:id/agents", async (req, res, next) => {
   try {
@@ -695,6 +729,12 @@ companyRouter.post("/:id/agents", async (req, res, next) => {
     const tools = await guardAgentTools({
       tenantId: req.auth!.tenantId, role: req.auth!.role, requested: data.tools ?? [], previous: [], where: "company.agent.create",
     });
+    const modeFields = agentModeFields(data);
+    // MAL-08: a new agent may name models only through its model mode; those are choices like any other.
+    await assertModelChange({
+      tenantId: req.auth!.tenantId, companyId: company.id, role: req.auth!.role,
+      before: { model: NEW_AGENT_MODEL }, after: { modelMode: modeFields.modelMode, modelModeConfig: modeFields.modelModeConfig },
+    });
     const agent = await createAgentGuarded(req.auth!.tenantId, (db) => db.agent.create({
       data: {
         companyId: company.id,
@@ -702,7 +742,7 @@ companyRouter.post("/:id/agents", async (req, res, next) => {
         role: data.role,
         systemPrompt: data.systemPrompt ?? "",
         tools: tools as any,
-        ...agentModeFields(data),
+        ...modeFields,
       },
     }));
 
@@ -713,7 +753,7 @@ companyRouter.post("/:id/agents", async (req, res, next) => {
         action: "agent.create",
         resource: "agent",
         resourceId: agent.id,
-        details: { companyId: company.id, name: data.name, role: data.role },
+        details: { companyId: company.id, name: data.name, role: data.role, ...(modelAuthorityEnabled() ? { modelMode: agent.modelMode, modelModeConfig: agent.modelModeConfig } : {}) },
       },
     });
 
@@ -733,9 +773,9 @@ const agentComposeSchema = z.object({
   description: z.string().min(10).max(4000),
 }).strict();
 
-async function runComposer(tenantId: string, description: string) {
+async function runComposer(tenantId: string, description: string, companyId: string) {
   try {
-    return await composeAgent(tenantId, description);
+    return await composeAgent(tenantId, description, companyId);
   } catch (err) {
     // Surface common composer failures as 400 with actionable copy
     // instead of a generic 500. Two big buckets:
@@ -814,11 +854,12 @@ async function findOwnCompany(req: { auth?: { tenantId: string } }, companyId: s
 // düzenler ve POST …/agents/compose/confirm ile oluşturur (draftId/migration yok).
 companyRouter.post("/:id/agents/compose/draft", agentComposeLimiter, async (req, res, next) => {
   try {
+    await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS): this asks a model
     const companyId = req.params.id as string;
     await findOwnCompany(req, companyId);
     const { description } = agentComposeSchema.parse(req.body);
     await precheckAgentCapacity(req.auth!.tenantId); // BRA-UX-API-03k: no LLM spend for a tenant already at its agent limit
-    const result = await runComposer(req.auth!.tenantId, description);
+    const result = await runComposer(req.auth!.tenantId, description, companyId);
     res.json({
       draft: result.agent,
       droppedTools: result.droppedTools,
@@ -863,7 +904,9 @@ companyRouter.post("/:id/agents/compose", agentComposeLimiter, (_req, res) => {
 // PATCH /api/v1/companies/:companyId/agents/:agentId — update agent
 companyRouter.patch("/:companyId/agents/:agentId", async (req, res, next) => {
   try {
-    const { modelMode, modelModeConfig, ...updateData } = agentUpdateSchema.parse(req.body);
+    const { modelMode, modelModeConfig, expected, ...updateData }: z.infer<typeof agentUpdateSchema>
+      & { reasoningEffort?: ReasoningEffort | null; expected?: { model?: string; reasoningEffort?: ReasoningEffort | null } } =
+      (modelAuthorityEnabled() ? agentUpdateSchema.extend(agentEffortField) : agentUpdateSchema).parse(req.body);
     const { agent: updated } = await updateAgentWithHistory({
       tenantId: req.auth!.tenantId,
       companyId: req.params.companyId,
@@ -872,6 +915,7 @@ companyRouter.patch("/:companyId/agents/:agentId", async (req, res, next) => {
       data: { ...updateData, tools: updateData.tools as any, ...agentModeFields({ modelMode, modelModeConfig }) },
       kind: "update",
       toolActor: { role: req.auth!.role },
+      expected,
     });
 
     res.json(updated);
@@ -926,6 +970,7 @@ const nlEditApplySchema = approval.extend({
 // POST /api/v1/companies/:companyId/agents/:agentId/nl-edit — Preview NL edit
 companyRouter.post("/:companyId/agents/:agentId/nl-edit", async (req, res, next) => {
   try {
+    await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS): this asks a model
     const company = await prisma.company.findFirst({
       where: { id: req.params.companyId, tenantId: req.auth!.tenantId },
     });

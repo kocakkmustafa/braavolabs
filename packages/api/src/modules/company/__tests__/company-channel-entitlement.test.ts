@@ -25,7 +25,7 @@ async function invoke(channels = ["instagram"]) {
 beforeEach(() => {
   vi.clearAllMocks();
   db.tenant.mockResolvedValue({ plan: "INDIVIDUAL" }); db.events.mockResolvedValue([]);
-  db.company.mockResolvedValue({ config: {} }); db.update.mockResolvedValue({ count: 1 }); db.activity.mockResolvedValue({});
+  db.company.mockResolvedValue({ config: {}, updatedAt: new Date(0) }); db.update.mockResolvedValue({ count: 1 }); db.activity.mockResolvedValue({});
 });
 describe("company channels use current ledger authority", () => {
   it("rejects paid channels after expiry before company or activity writes", async () => {

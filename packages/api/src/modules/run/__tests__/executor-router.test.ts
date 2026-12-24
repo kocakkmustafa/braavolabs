@@ -13,7 +13,7 @@ const m = vi.hoisted(() => ({
   enabled: true,
   enroll: vi.fn(), revoke: vi.fn(), claim: vi.fn(), report: vi.fn(), work: vi.fn(), settle: vi.fn(),
   targetOn: true, computers: vi.fn(), rename: vi.fn(),
-  read: vi.fn(), abandon: vi.fn(), offers: vi.fn(), stallsOn: true, stalls: vi.fn(), powerOn: true, power: vi.fn(), verify: vi.fn(), grant: vi.fn(),
+  read: vi.fn(), abandon: vi.fn(), offers: vi.fn(), stallsOn: true, stalls: vi.fn(), powerOn: true, power: vi.fn(), verify: vi.fn(), grant: vi.fn(), open: vi.fn(),
 }));
 vi.mock("../../../middleware/auth", () => ({
   authMiddleware: (req: any, res: any, next: any) => {
@@ -28,7 +28,7 @@ vi.mock("../../../middleware/rateLimit", () => ({ rateLimit: () => (_req: any, _
 vi.mock("../executor-dispatch", () => ({
   executorContractEnabled: () => m.enabled,
   enrollExecutor: m.enroll, revokeExecutor: m.revoke, claimAssignment: m.claim, reportAssignment: m.report,
-  readAssignedWork: m.work, settleEffect: m.settle, readSettlement: m.read, abandonEffect: m.abandon, verifyFetch: m.verify,
+  readAssignedWork: m.work, settleEffect: m.settle, readSettlement: m.read, abandonEffect: m.abandon, readOpenEffects: m.open, verifyFetch: m.verify,
 }));
 vi.mock("../execution-grant-request", () => ({ requestEffectGrant: m.grant, closeGrantAnchor: vi.fn() }));
 vi.mock("../computer-target", () => ({ computerTargetEnabled: () => m.targetOn, listComputers: m.computers, renameComputer: m.rename }));
@@ -60,7 +60,7 @@ beforeEach(() => {
   m.stallsOn = true;
   m.powerOn = true;
   m.power.mockReset();
-  for (const f of [m.enroll, m.revoke, m.claim, m.report, m.work, m.settle, m.read, m.abandon, m.offers, m.stalls, m.verify, m.grant]) f.mockReset();
+  for (const f of [m.enroll, m.revoke, m.claim, m.report, m.work, m.settle, m.read, m.abandon, m.offers, m.stalls, m.verify, m.grant, m.open]) f.mockReset();
 });
 
 const call = (method: string, path: string, body?: unknown, headers: Record<string, string> = auth) =>
@@ -142,6 +142,15 @@ describe("executor router", () => {
     m.abandon.mockResolvedValue({ status: "abandoned" });
     expect((await call("POST", `/effects/${E}/abandon`, { effectHash: "a".repeat(64) })).status).toBe(200);
     expect(m.abandon).toHaveBeenCalledWith({ tenantId: T, userId: U }, E, { effectHash: "a".repeat(64) });
+  });
+
+  it("lists the owner's open effects of one run, and never calls a conflict an empty list", async () => {
+    m.open.mockResolvedValueOnce([{ status: "unknown", effectId: E }]).mockResolvedValueOnce(null);
+    expect(await (await call("GET", "/effects?runId=run_1")).json()).toEqual({ effects: [{ status: "unknown", effectId: E }] });
+    expect(m.open).toHaveBeenLastCalledWith({ tenantId: T, userId: U }, "run_1");
+    expect((await call("GET", "/effects?runId=run_1")).status).toBe(409);
+    for (const bad of ["", "?runId=", "?runId=../x", "?runId=a&runId=b", "?runId=a&userId=b"]) expect((await call("GET", "/effects" + bad)).status, bad).toBe(409);
+    expect(m.open).toHaveBeenCalledTimes(2);
   });
 
   it("MOB-04 c: with EXECUTION_GRANTS on, a bare or forged connection reads nothing", async () => {
