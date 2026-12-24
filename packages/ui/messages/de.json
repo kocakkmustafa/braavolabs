@@ -940,6 +940,18 @@
         "pillApproval": "Erst Freigabe",
         "waiting": "Pausiert: Die unabhängige Prüfung von „{name}“ steht noch aus. Setze den Lauf fort, wenn die Prüfung abgeschlossen ist.",
         "waitingUnnamed": "Pausiert: Eine unabhängige Prüfung steht noch aus. Setze den Lauf fort, wenn die Prüfung abgeschlossen ist."
+      },
+      "reviewers": {
+        "note": "Sie unterschreiben nacheinander auf ihren Telefonen; erst dann beginnt der Schritt. Wer den Lauf startet, kann ihn nicht prüfen. Läuft der Workflow automatisch, ist das die Person, die ihn zuletzt geändert hat.",
+        "none": "Keine Prüfenden: Der Schritt beginnt ohne Unterschriften.",
+        "add": "Prüfende Person hinzufügen",
+        "nobody": "Noch kann niemand ausgewählt werden. Wer prüft, gehört zu diesem Unternehmen, darf genehmigen und hat eine bestätigte E-Mail-Adresse.",
+        "lost": "Darf nicht mehr genehmigen. Ersetzen Sie diese Person, sonst läuft der Schritt nicht.",
+        "unreadable": "Die gespeicherten Prüfenden sind nicht lesbar. Der Schritt läuft erst, wenn Sie sie entfernen oder neu auswählen.",
+        "loadFailed": "Die Personenliste konnte nicht geladen werden. Schließen Sie den Editor und öffnen Sie ihn erneut.",
+        "pill": "Prüfende: {count}",
+        "errorNotAllowed": "Eine ausgewählte prüfende Person darf in diesem Unternehmen nicht mehr genehmigen. Bearbeiten Sie die Schritte und ersetzen Sie sie.",
+        "errorRequester": "Sie sind für die Läufe dieses Workflows verantwortlich und können sie daher nicht prüfen. Wählen Sie jemand anderen. Wird er von Hand gestartet, kann ihn eine andere Person starten."
       }
     },
     "connections": {
@@ -980,7 +992,28 @@
       "triggerWebhook": "Webhook auslösen",
       "webhookUrlPlaceholder": "https://hooks.zapier.com/…",
       "controlOk": "Fertig",
-      "controlFailed": "Aktion fehlgeschlagen"
+      "controlFailed": "Aktion fehlgeschlagen",
+      "retry": "Wiederholen",
+      "stop": "Stoppen",
+      "askPause": "Diese Automatisierung pausieren?",
+      "askResume": "Diese Automatisierung fortsetzen?",
+      "askRetry": "Diese Ausführung wiederholen?",
+      "askStop": "Diese Ausführung stoppen?",
+      "effectPause": "Sie startet von selbst keine neuen Läufe, bis du sie fortsetzt.",
+      "effectResume": "Sie läuft wieder von selbst nach ihrem eigenen Zeitplan oder Auslöser.",
+      "effectRetry": "Die fehlgeschlagene Ausführung läuft noch einmal. Schritte, die schon passiert sind, können ein zweites Mal passieren. Von hier aus geht das nur einmal.",
+      "effectStop": "Die Ausführung endet jetzt. Was sie schon getan hat, bleibt bestehen.",
+      "reason": "Grund",
+      "cancel": "Abbrechen",
+      "controlExpired": "Diese Bestätigung gilt nicht mehr. Es wurde nichts gesendet. Versuche es noch einmal.",
+      "controlChanged": "In der Zwischenzeit hat sich etwas geändert. Es wurde nichts gesendet. Lade die Seite neu und prüfe es.",
+      "controlAlready": "Das wurde schon einmal gesendet. Prüfe die Plattform, bevor du etwas anderes tust.",
+      "controlUnknown": "Die Plattform hat nicht klar geantwortet. Es kann passiert sein. Prüfe die Plattform, bevor du es noch einmal versuchst.",
+      "controlNotReached": "Die Plattform war nicht erreichbar. Es wurde nichts geändert.",
+      "controlRefused": "Die Plattform hat das nicht angenommen. Es wurde nichts geändert.",
+      "makePause": "Make stoppt dieses Szenario auch, wenn es gerade läuft.",
+      "makeResume": "Make kann dieses Szenario sofort ausführen.",
+      "makeRetry": "Make wiederholt es mit der neuesten Version des Szenarios."
     },
     "runsList": {
       "activity": "Aktivität",

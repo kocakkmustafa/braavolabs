@@ -940,6 +940,18 @@
         "pillApproval": "Aprobación previa",
         "waiting": "En pausa: falta la comprobación independiente de «{name}». Reanuda la ejecución cuando esté hecha.",
         "waitingUnnamed": "En pausa: falta una comprobación independiente. Reanuda la ejecución cuando esté hecha."
+      },
+      "reviewers": {
+        "note": "Firman en sus teléfonos, una persona tras otra; solo entonces empieza el paso. Quien inicia la ejecución no puede revisarla. Si el flujo se ejecuta automáticamente, es la última persona que lo cambió.",
+        "none": "Sin revisores: el paso empieza sin firmas.",
+        "add": "Añadir un revisor",
+        "nobody": "Todavía no se puede elegir a nadie. Un revisor pertenece a esta empresa, puede aprobar y tiene un correo electrónico confirmado.",
+        "lost": "Ya no puede aprobar. Sustituya a esta persona o el paso no se ejecutará.",
+        "unreadable": "No se pueden leer los revisores guardados. El paso no se ejecutará hasta que los quite o los elija de nuevo.",
+        "loadFailed": "No se pudo cargar la lista de personas. Cierre el editor y vuelva a abrirlo.",
+        "pill": "Revisores: {count}",
+        "errorNotAllowed": "Un revisor elegido ya no puede aprobar en esta empresa. Edite los pasos y sustitúyalo.",
+        "errorRequester": "Usted responde de las ejecuciones de este flujo, así que no puede revisarlas. Elija a otra persona. Si se inicia a mano, puede iniciarlo otra persona."
       }
     },
     "connections": {
@@ -980,7 +992,28 @@
       "triggerWebhook": "Ejecutar webhook",
       "webhookUrlPlaceholder": "https://hooks.zapier.com/…",
       "controlOk": "Listo",
-      "controlFailed": "Acción fallida"
+      "controlFailed": "Acción fallida",
+      "retry": "Repetir",
+      "stop": "Detener",
+      "askPause": "¿Pausar esta automatización?",
+      "askResume": "¿Reanudar esta automatización?",
+      "askRetry": "¿Repetir esta ejecución?",
+      "askStop": "¿Detener esta ejecución?",
+      "effectPause": "No iniciará nada por sí sola hasta que la reanudes.",
+      "effectResume": "Vuelve a funcionar por sí sola según su horario o su activador.",
+      "effectRetry": "La ejecución fallida se realiza de nuevo. Los pasos que ya ocurrieron pueden ocurrir otra vez. Desde aquí solo puedes repetirla una vez.",
+      "effectStop": "La ejecución termina ahora. Lo que ya ha hecho no se deshace.",
+      "reason": "Motivo",
+      "cancel": "Cancelar",
+      "controlExpired": "Esta confirmación ya no es válida. No se ha enviado nada. Inténtalo de nuevo.",
+      "controlChanged": "Algo ha cambiado mientras tanto. No se ha enviado nada. Recarga la página y compruébalo.",
+      "controlAlready": "Esto ya se envió una vez. Comprueba la plataforma antes de hacer otra cosa.",
+      "controlUnknown": "La plataforma no respondió con claridad. Puede que haya ocurrido. Comprueba la plataforma antes de volver a intentarlo.",
+      "controlNotReached": "No se pudo contactar con la plataforma. No se ha cambiado nada.",
+      "controlRefused": "La plataforma no lo aceptó. No se ha cambiado nada.",
+      "makePause": "Make también detiene este escenario si se está ejecutando ahora.",
+      "makeResume": "Make puede ejecutar este escenario de inmediato.",
+      "makeRetry": "Make la repite con la última versión del escenario."
     },
     "runsList": {
       "activity": "Actividad",

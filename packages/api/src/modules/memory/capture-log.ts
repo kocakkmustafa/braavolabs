@@ -4,6 +4,7 @@ export function auditToolInput(name: string, input: unknown) {
   switch (name) {
     case "external_control":
     case "list_webhook_targets":
+    case "list_external_automations":
     case "store_memory":
     case "generate_brand_voice":
     case "generate_icp":

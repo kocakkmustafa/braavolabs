@@ -12,6 +12,21 @@ it("preserves the portable definition byte for byte without grants or private co
   expect(encodeTeamFile(snapshot)).toBe(file);
 });
 
+it("AJS-09: a team file keeps a milestone and an approval before a stage, and refuses one it cannot read", () => {
+  const source = structuredClone(pilotScenarioSnapshot());
+  const gates = { approveBefore: true, milestone: true };
+  (source.pipelines[0].steps as { config?: object }[])[0].config = gates;
+  const file = encodeTeamFile(source);
+  const back = decodeTeamFile(file);
+  expect((back.pipelines[0].steps as { config?: object }[])[0].config).toEqual(gates);
+  expect(encodeTeamFile(back)).toBe(file);
+  for (const gate of Object.keys(gates)) {
+    const odd = file.replace(`"${gate}":true`, `"${gate}":"yes"`);
+    expect(odd).not.toBe(file);
+    expect(() => decodeTeamFile(odd)).toThrow(/^Invalid team file$/);
+  }
+});
+
 it("rejects corrupt, oversized, ambiguous and unsupported files without echoing input", () => {
   const file = encodeTeamFile(pilotScenarioSnapshot());
   for (const bad of ["null", "{private", "ü".repeat(262145), file.slice(1),

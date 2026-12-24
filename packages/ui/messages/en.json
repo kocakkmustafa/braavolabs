@@ -940,6 +940,18 @@
         "pillApproval": "Approval first",
         "waiting": "Paused: waiting for the independent check of “{name}”. Resume the run when the check is done.",
         "waitingUnnamed": "Paused: waiting for an independent check. Resume the run when the check is done."
+      },
+      "reviewers": {
+        "note": "They sign on their phones, one after another; only then does the step start. The person who starts the run cannot review it. If the workflow runs automatically, that is the person who changed it last.",
+        "none": "No reviewer: the step starts without signatures.",
+        "add": "Add a reviewer",
+        "nobody": "Nobody can be chosen yet. A reviewer belongs to this company, may approve and has a confirmed email address.",
+        "lost": "May not approve any more. Replace this person, or the step will not run.",
+        "unreadable": "The saved reviewers cannot be read. The step will not run until you remove or choose them again.",
+        "loadFailed": "The list of people could not be loaded. Close the editor and open it again.",
+        "pill": "Reviewers: {count}",
+        "errorNotAllowed": "A chosen reviewer may not approve in this company any more. Edit the steps and replace them.",
+        "errorRequester": "You answer for the runs of this workflow, so you cannot review them. Choose somebody else. If it is started by hand, another person can start it."
       }
     },
     "connections": {
@@ -980,7 +992,28 @@
       "triggerWebhook": "Trigger webhook",
       "webhookUrlPlaceholder": "https://hooks.zapier.com/…",
       "controlOk": "Done",
-      "controlFailed": "Action failed"
+      "controlFailed": "Action failed",
+      "retry": "Retry",
+      "stop": "Stop",
+      "askPause": "Pause this automation?",
+      "askResume": "Resume this automation?",
+      "askRetry": "Repeat this execution?",
+      "askStop": "Stop this execution?",
+      "effectPause": "It starts no new runs by itself until you resume it.",
+      "effectResume": "It runs by itself again on its own schedule or trigger.",
+      "effectRetry": "The failed execution runs again. Steps that already happened can happen a second time. You can repeat it from here only once.",
+      "effectStop": "The execution ends now. What it has already done stays done.",
+      "reason": "Reason",
+      "cancel": "Cancel",
+      "controlExpired": "This confirmation is no longer valid. Nothing was sent. Try again.",
+      "controlChanged": "Something changed in the meantime. Nothing was sent. Load the page again and check.",
+      "controlAlready": "This was already sent once. Check the platform before you do anything else.",
+      "controlUnknown": "The platform gave no clear answer. It may have happened. Check the platform before you try again.",
+      "controlNotReached": "The platform could not be reached. Nothing was changed.",
+      "controlRefused": "The platform did not accept this. Nothing was changed.",
+      "makePause": "Make also stops this scenario if it is running now.",
+      "makeResume": "Make may run this scenario right away.",
+      "makeRetry": "Make repeats it with the latest version of the scenario."
     },
     "runsList": {
       "activity": "Activity",

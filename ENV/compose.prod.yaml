@@ -215,6 +215,8 @@ services:
       JOB_STATE_DUAL_WRITE: ${JOB_STATE_DUAL_WRITE:-false}
       # EKP-08 ordered step reviews; needs JOB_STATE_DUAL_WRITE. Same value on api and worker.
       ORDERED_REVIEW_GATE: ${ORDERED_REVIEW_GATE:-false}
+      # EK1-06 personal data in text for a model goes out as marks. Same value on api and worker.
+      MODEL_TEXT_MASKING: ${MODEL_TEXT_MASKING:-false}
       RLS_BIND_SYSTEM_SCOPE: ${RLS_BIND_SYSTEM_SCOPE:-false}
       # ONY-09 outbound destination rules; read packages/api/src/lib/egress-rules.md before
       # turning it on. Same value on api and worker.
@@ -273,7 +275,9 @@ services:
       DEPLOY_HEALTH_PROBE: ${DEPLOY_HEALTH_PROBE:-false}
       EXTERNAL_AUTOMATION_ALERTS: ${EXTERNAL_AUTOMATION_ALERTS:-false}
       EXTERNAL_AUTOMATION_HEALTH: ${EXTERNAL_AUTOMATION_HEALTH:-false}
+      EXTERNAL_PERSON_CONTROL: ${EXTERNAL_PERSON_CONTROL:-false}
       EXTERNAL_RETRY_STOP: ${EXTERNAL_RETRY_STOP:-false}
+      EXTERNAL_TARGET_LIST: ${EXTERNAL_TARGET_LIST:-false}
       MANAGED_AGENT_DECISIONS: ${MANAGED_AGENT_DECISIONS:-false}
       MCP_AUTHORITY_READ: ${MCP_AUTHORITY_READ:-false}
       MCP_RUN_AUTHORITY: ${MCP_RUN_AUTHORITY:-false}
@@ -542,6 +546,7 @@ services:
       JOB_STATE_DUAL_WRITE: ${JOB_STATE_DUAL_WRITE:-false}
       # EKP-08 ordered step reviews; needs JOB_STATE_DUAL_WRITE. Same value on api and worker.
       ORDERED_REVIEW_GATE: ${ORDERED_REVIEW_GATE:-false}
+      MODEL_TEXT_MASKING: ${MODEL_TEXT_MASKING:-false}
       # ONY-09 outbound destination rules. Same value on api and worker.
       EGRESS_RULES_ENFORCE: ${EGRESS_RULES_ENFORCE:-false}
       # Product switches the run worker reads, all OFF. Same value on api and worker.
@@ -572,6 +577,7 @@ services:
       WORK_SESSIONS: ${WORK_SESSIONS:-false}
       CONNECTOR_SPEND_TABLE: ${CONNECTOR_SPEND_TABLE:-false}
       EXTERNAL_RETRY_STOP: ${EXTERNAL_RETRY_STOP:-false}
+      EXTERNAL_TARGET_LIST: ${EXTERNAL_TARGET_LIST:-false}
       MCP_AUTHORITY_READ: ${MCP_AUTHORITY_READ:-false}
       MCP_RUN_AUTHORITY: ${MCP_RUN_AUTHORITY:-false}
       MCP_SPEND_PARITY: ${MCP_SPEND_PARITY:-false}

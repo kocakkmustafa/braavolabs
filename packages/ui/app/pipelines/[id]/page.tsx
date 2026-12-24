@@ -36,7 +36,9 @@ import { useTranslations } from "next-intl";
 import dynamic from "next/dynamic";
 import { ComputerScopeCard } from "../../../components/ComputerScopeCard";
 import { GatePill, StageGateFields } from "../../../components/pipelines/StageGates";
-import { draftFrom, hasGate, orderOf, spreadApproval, stageOf, stepsToSave, type StepDraft } from "../../../lib/stage-gates";
+import { ReviewersPill, StepReviewers } from "../../../components/pipelines/StepReviewers";
+import { reviewerFailureKey, type ReviewerChoice } from "../../../lib/step-reviewers";
+import { draftFrom, hasGate, orderOf, spreadApproval, stageOf, stepsToSave, withoutStep, withStepMoved, type StepDraft } from "../../../lib/stage-gates";
 
 // React Flow measures the DOM, so load the canvas client-only — never during
 // SSR/prerender. Light shimmer while the chunk loads.
@@ -93,6 +95,8 @@ interface PipelineDetail {
   steps?: PipelineStep[];
   /** AJS-09: the server keeps milestones and approvals before a stage; absent while its switch is off. */
   stageGates?: boolean;
+  /** EKP-08: the server runs steps with named reviewers; absent while its switch is off. */
+  stepReviewers?: boolean;
   company?: { id?: string; name?: string };
   runs?: PipelineRun[];
 }
@@ -145,6 +149,9 @@ export default function PipelineDetailPage() {
   // is ignored. order is recomputed from these flags on save.
   const [stepDraft, setStepDraft] = useState<StepDraft[]>([]);
   const [agents, setAgents] = useState<Array<{ id: string; name: string; role: string }>>([]);
+  /** EKP-08: undefined while it loads, null when it could not be read. */
+  const [reviewers, setReviewers] = useState<ReviewerChoice | null | undefined>(undefined);
+  const reviewersAsked = useRef(0);
   const [savingSteps, setSavingSteps] = useState(false);
   const [stepsErr, setStepsErr] = useState<string | null>(null);
   // Pre-run cost ESTIMATE (D3). Advisory only — labelled as an estimate; live
@@ -191,6 +198,12 @@ export default function PipelineDetailPage() {
     return () => { cancelled = true; };
   }, [token, pipelineId, pipeline?.steps?.length, pipeline?.pipelineType]);
 
+  /** EKP-08: a refusal about the reviewers says what to do; everything else as before. */
+  const failureText = (e: unknown, fallback: string) => {
+    const key = reviewerFailureKey(e);
+    return key ? t(`app.pipelineDetail.reviewers.${key}`) : describeFailure(e, fallback);
+  };
+
   async function handleRun() {
     if (!token || !pipelineId) return;
     setRunning(true);
@@ -202,7 +215,7 @@ export default function PipelineDetailPage() {
       });
       if (run?.id) router.push(`/runs/${run.id}`);
     } catch (e) {
-      if (!(e instanceof CostConsentStopped)) setRunErr(describeFailure(e, t("app.pipelineDetail.runFailed")));
+      if (!(e instanceof CostConsentStopped)) setRunErr(failureText(e, t("app.pipelineDetail.runFailed")));
       setRunning(false);
     }
   }
@@ -228,7 +241,7 @@ export default function PipelineDetailPage() {
       setPipeline(fresh);
       setEditing(false);
     } catch (e) {
-      setSettingsErr(describeFailure(e, t("app.pipelineDetail.saveFailed")));
+      setSettingsErr(failureText(e, t("app.pipelineDetail.saveFailed")));
     } finally {
       setSavingSettings(false);
     }
@@ -243,6 +256,13 @@ export default function PipelineDetailPage() {
     restage(() => draftFrom(pipeline.steps ?? []));
     setStepsErr(null);
     setEditingSteps(true);
+    if (pipeline.stepReviewers) {
+      setReviewers(undefined);
+      // Only the answer to the last opening counts.
+      const asked = ++reviewersAsked.current;
+      const take = (choice: ReviewerChoice | null) => { if (asked === reviewersAsked.current) setReviewers(choice); };
+      api.pipelineReviewers(token, pipelineId).then(take, () => take(null));
+    }
     const companyId = pipeline.company?.id;
     if (companyId) {
       try { setAgents(await api.listAgents(token, companyId)); } catch { setAgents([]); }
@@ -255,21 +275,15 @@ export default function PipelineDetailPage() {
     setStepDraft((d) => [...d, { name: t("app.pipelineDetail.newStep"), agentRole: agents[0]?.role ?? "", parallel: false }]);
   }
   function removeStep(i: number) {
-    restage((d) => d.filter((_, idx) => idx !== i));
+    restage((d) => withoutStep(d, i));
   }
   /** Toggle whether step i shares the previous step's stage (runs in parallel). */
   function toggleParallel(i: number) {
     if (i === 0) return;
     restage((d) => d.map((s, idx) => (idx === i ? { ...s, parallel: !s.parallel } : s)));
   }
-  function moveStep(i: number, dir: number) {
-    restage((d) => {
-      const j = i + dir;
-      if (j < 0 || j >= d.length) return d;
-      const copy = [...d];
-      [copy[i], copy[j]] = [copy[j], copy[i]];
-      return copy;
-    });
+  function moveStep(i: number, dir: -1 | 1) {
+    restage((d) => withStepMoved(d, i, dir));
   }
   async function saveSteps() {
     if (!token || !pipelineId) return;
@@ -286,7 +300,7 @@ export default function PipelineDetailPage() {
       setPipeline(fresh);
       setEditingSteps(false);
     } catch (e) {
-      setStepsErr(describeFailure(e, t("app.pipelineDetail.saveStepsFailed")));
+      setStepsErr(failureText(e, t("app.pipelineDetail.saveStepsFailed")));
     } finally {
       setSavingSteps(false);
     }
@@ -826,6 +840,7 @@ export default function PipelineDetailPage() {
                         <span className="material-symbols-outlined" style={{ fontSize: 16 }}>close</span>
                       </button>
                       {pipeline.stageGates && <StageGateFields draft={stepDraft} index={i} onChange={setStepDraft} />}
+                      {pipeline.stepReviewers && <StepReviewers draft={stepDraft} index={i} choice={reviewers} onChange={setStepDraft} />}
                     </div>
                   ))}
                 </div>
@@ -990,13 +1005,13 @@ export default function PipelineDetailPage() {
                               }}
                             >
                               {stage.steps.map((s, j) => (
-                                <StepRow key={`${stage.order}-${j}`} step={s} gates={pipeline.stageGates} />
+                                <StepRow key={`${stage.order}-${j}`} step={s} gates={pipeline.stageGates} reviewers={pipeline.stepReviewers} />
                               ))}
                             </div>
                           )}
 
                           {!parallel && stage.steps.map((s, j) => (
-                            <StepRow key={`${stage.order}-${j}`} step={s} gates={pipeline.stageGates} />
+                            <StepRow key={`${stage.order}-${j}`} step={s} gates={pipeline.stageGates} reviewers={pipeline.stepReviewers} />
                           ))}
                         </li>
                       );
@@ -1499,7 +1514,7 @@ function RevisionHistoryModal({
 }
 
 /** Single step row used in the sequential stage list. */
-function StepRow({ step, gates }: { step: PipelineStep; gates?: boolean }) {
+function StepRow({ step, gates, reviewers }: { step: PipelineStep; gates?: boolean; reviewers?: boolean }) {
   return (
     <div style={{ display: "flex", alignItems: "center", gap: 10, paddingTop: 4 }}>
       <span
@@ -1522,6 +1537,7 @@ function StepRow({ step, gates }: { step: PipelineStep; gates?: boolean }) {
         <div className="bv-mono" style={{ fontSize: 10, color: "var(--color-outline)" }}>{step.agentRole}</div>
       </div>
       {gates && hasGate(step.config, "milestone") && <GatePill kind="milestone" />}
+      {reviewers && <ReviewersPill config={step.config} />}
     </div>
   );
 }

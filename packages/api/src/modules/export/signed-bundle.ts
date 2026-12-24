@@ -12,6 +12,7 @@ import { AppError } from "../../middleware/error";
 import { classifyTool } from "../agent/tool-policy";
 import { CONNECTOR_TOOL_NAME_PATTERN, MAX_TOOLS_PER_AGENT } from "../agent/tool-policy-config";
 import { parseConnectorToolName } from "../marketplace/dynamic-tools";
+import { isApproveBeforeStep, isMilestoneStep } from "../pipeline/milestone-evidence";
 import { stepAgent } from "../pipeline/step-agent";
 import { signedSkillPermissions } from "../skill-install/service";
 import { prismaSkillInstallDeps } from "../skill-install/router";
@@ -33,12 +34,15 @@ type JobSteps = { agent: string; order: number }[][];
 
 const notPortable = (why: string) => new AppError(409, why, undefined, "bundle_not_portable");
 
-/** Refuses what the package would lose without a word: a limit, a job, a step, or who does it. */
+/** Refuses what the package would lose without a word: a limit, a check, a job, a step, or who does it. */
 function stepsOf(manifest: MicroAppBundle, snapshot: CompanyTemplateSnapshot): JobSteps {
   if (snapshot.pipelines.some(p => (p.config as { playbookCap?: unknown } | null)?.playbookCap)) {
     throw notPortable("A playbook cannot be put into a signed package: its spending limit would be lost");
   }
-  const jobs = snapshot.pipelines.map(p => p.steps as { agentRole: string; order: number }[]);
+  const jobs = snapshot.pipelines.map(p => p.steps as { agentRole: string; order: number; config?: unknown }[]);
+  if (jobs.some(steps => steps.some(s => isApproveBeforeStep(s.config) || isMilestoneStep(s.config)))) {
+    throw notPortable("A step with a milestone or an approval before its stage cannot be put into a signed package: the check would be lost");
+  }
   if (jobs.length !== manifest.pipelines.length || jobs.some((steps, i) => steps.length !== manifest.pipelines[i].stepNames.length)) {
     throw notPortable("The company has more jobs or steps than a package can carry");
   }
