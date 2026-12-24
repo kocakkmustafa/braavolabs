@@ -24,7 +24,8 @@ const facts = (): Facts => ({
   playbook: {
     id: "book-0001", digest: digests.definitionDigest,
     marker: {
-      v: 1, sourceRunId: "run-0001", sourcePipelineId: "pipe-0001", capturedBy: OWNER, capturedAt: at(12).toISOString(), ...digests,
+      v: 1, sourceRunId: "run-0001", sourcePipelineId: "pipe-0001", capturedBy: OWNER, permissionsOf: OWNER, capturedAt: at(12).toISOString(), ...digests,
+      settingsDigest: "5".repeat(64), authorityDigest: "6".repeat(64),
       cap: { maxSteps: 1, warnRatio: 0.8 }, capSource: { maxSteps: "observed" },
     },
   },
