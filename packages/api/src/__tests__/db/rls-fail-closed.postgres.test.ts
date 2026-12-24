@@ -100,6 +100,15 @@ describe.skipIf(!required || !hasRuntimeRoleDb)("row security, fail-closed", () 
     }
   });
 
+  it("the receipt of a run that ends on the shared client still names the model of each step", async () => {
+    const run = await owner.run.create({ data: { pipelineId: a.pipelineId, status: "RUNNING" } });
+    await owner.runStep.create({ data: { runId: run.id, stepIndex: 0, name: "one", status: "COMPLETED", reasoning: "test", output: { provider: "OPENAI", model: "gpt-test" } } });
+    const { loadStepModels } = await import("../../modules/run/receipt");
+    const read = (tenantId: string) => ctx.runWithTenant(tenantId, () => loadStepModels(lib.prisma as never, run.id, tenantId));
+    expect(await read(a.tenantId)).toEqual([{ stepIndex: 0, status: "COMPLETED", provider: "OPENAI", model: "gpt-test" }]);
+    expect(await read(b.tenantId)).toEqual([]);
+  });
+
   it("the health check refuses this database when the API does not declare system paths", async () => {
     const { assertRlsSwitchesAgree } = await import("../../lib/rls-switches");
     const answer = await lib.prisma.$queryRaw`SELECT current_setting('app.rls_fail_closed', true) AS "failClosed"`;

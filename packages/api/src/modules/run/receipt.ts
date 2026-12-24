@@ -25,7 +25,9 @@
  */
 import { createHash } from "node:crypto";
 import type { JobReceipt, JobReceiptEvidence, JobReceiptEvidenceKind } from "@ai-company-os/core";
+import { prisma, tenantTx } from "../../lib/db";
 import { logger } from "../../lib/logger";
+import { runWithTenant } from "../../lib/tenant-context";
 import { deriveResultStatus, type JobState, type ResultStatus } from "./job-state";
 
 /** Makbuz yazılan sonuç durumları. */
@@ -314,6 +316,15 @@ const STEP_MODEL_ROW_LIMIT = 500;
  */
 export async function loadStepModels(client: ReceiptClient, runId: string, tenantId: string): Promise<StepModelRow[]> {
   if (!client.$queryRaw) return [];
+  // Raw SQL on the shared client binds no tenant (lib/db.ts), so row security would hide every step once it is closed.
+  if (client === (prisma as unknown as ReceiptClient)) {
+    try {
+      return await runWithTenant(tenantId, () => tenantTx((tx) => loadStepModels(tx as unknown as ReceiptClient, runId, tenantId)));
+    } catch (err) {
+      logger.warn({ runId, err: err instanceof Error ? err.message : String(err) }, "Receipt step model query failed — receipt written without step entries");
+      return [];
+    }
+  }
   // Gerçek Postgres interaktif tx'inde (transition.ts tryWriteReceipt SAVEPOINT'i içinde) sorgu
   // hatası tx'i abort eder (25P02): yutmak yetmez, sonraki findFirst/create düşer. Bu yüzden
   // sorgu kendi SAVEPOINT'inde koşar; desen tryWriteReceipt ile aynıdır (düz prisma/sahte
