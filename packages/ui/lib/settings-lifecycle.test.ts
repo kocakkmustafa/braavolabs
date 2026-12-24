@@ -97,9 +97,11 @@ function settingsHarness() {
     if (name.endsWith("/Toast")) return { useToast: () => ({ toast: (...args: any[]) => h.feedback.push(args) }) };
     if (name.endsWith("/plan-entitlements")) return { planAllowsLocalProvider: () => true };
     // BRA-006: the settings page renders the shared "subscribe in the app" box; it is not under test here.
+    // ONY-09: the approved destinations card has its own test (lib/egress-rules-card.test.tsx).
+    if (name.endsWith("/EgressRulesCard")) return { default: () => null };
     if (name.endsWith("/AppSubscribeBox")) return { default: () => null, appSubscribeCopy: () => ({}) };
     // BRA-274: the subscription line / read-failure guard are pure display helpers, covered by lib/subscription-line.test.tsx.
-    if (name.endsWith("/subscription-line")) return { subscriptionLine: () => null, subscriptionLineText: () => "", guardPlanView: (view: any) => view, planUnavailable: () => false };
+    if (name.endsWith("/subscription-line")) return { subscriptionLine: () => null, subscriptionLineText: () => "", guardPlanView: (view: any) => view, planUnavailable: () => false, stripeBlocked: (e: any) => e?.code === "STRIPE_EGRESS_DENIED" };
     if (name.endsWith("/plan-gate")) return { showAppSubscribeBox: () => false, planLabelView: () => ({ kind: "none" }) };
     if (name === "@ai-company-os/core") return { PLAN_LIMITS: { FREE: { maxRunsPerMonth: 1, maxCompanies: 1 }, INDIVIDUAL: { maxRunsPerMonth: 10, maxCompanies: 3 } }, PLAN_PRICING: {}, PLAN_LABEL: {}, PLAN_ORDER: [], normalizePlanForEntitlement: (plan: string) => (plan === "INDIVIDUAL" || plan === "TEAM" ? plan : "MANUAL_REVIEW") };
     throw new Error(`Unexpected Settings import: ${name}`);
@@ -251,6 +253,15 @@ async function pressManageBilling(h: any, portal: Promise<any>) {
   const action = h.button("app.settings.manageBilling").props.onClick();
   await action; h.render();
 }
+it("ONY-09 settings: says that the server's outbound rules blocked Stripe, and only then", async () => {
+  for (const [error, shown] of [[{ status: 503, code: "STRIPE_EGRESS_DENIED" }, true], [{ status: 503 }, false]] as const) {
+    const h = settingsHarness();
+    h.pending.billingSubscription = Promise.reject(error);
+    await h.mount(); await h.nav("navBilling");
+    expect(h.text().includes("app.billing.stripeBlocked")).toBe(shown);
+    h.unmount();
+  }
+});
 const hrefs = (h: any) => h.feedback.filter((f: any[]) => f[0] === "href");
 it.each([[{}], [{ url: "" }], [undefined], [{ url: "undefined" }], [{ url: "/settings/undefined" }], [{ url: "http://insecure.example/x" }], [{ url: "javascript:alert(1)" }]])(
   "BRA-326 settings: portal response %j does not navigate and shows the portal-unavailable error", async (response) => {

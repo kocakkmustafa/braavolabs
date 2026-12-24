@@ -6,6 +6,7 @@ import { logger } from "../../lib/logger";
 import { AppError } from "../../middleware/error";
 import { env } from "../../config/env";
 import { MAX_CONTENT_BYTES, MAX_PATCHES, MAX_PATH_LENGTH, planWorktree } from "./worktree-planner";
+import { authorityOfAgent } from "../company/model-authority";
 import { buildWorktreePreview } from "./worktree-preview";
 import {
   createVersion,
@@ -137,17 +138,18 @@ const rollbackSchema = z.object({
 
 agentVersionRouter.post("/:id/rollback", async (req, res, next) => {
   try {
+    const authority = await authorityOfAgent(req.auth!, req.params.id);
     const result = await tenantTx(async (tx) => {
       await lockAgentHistory(tx, req.params.id, req.auth!.tenantId);
       const { targetVersion } = rollbackSchema.parse(req.body);
       const rolledBack = await rollbackToVersion(req.params.id, targetVersion, req.auth!.userId, tx, {
         tenantId: req.auth!.tenantId, role: req.auth!.role,
-      });
+      }, authority);
       await tx.activityLog.create({
         data: {
           tenantId: req.auth!.tenantId, actor: req.auth!.userId,
           action: "agent_version.rollback", resource: "agent", resourceId: req.params.id,
-          details: { targetVersion, newVersion: rolledBack.version.version, ...(rolledBack.droppedTools.length > 0 ? { droppedTools: rolledBack.droppedTools } : {}) },
+          details: { targetVersion, newVersion: rolledBack.version.version, ...rolledBack.modelChange, ...(rolledBack.droppedTools.length > 0 ? { droppedTools: rolledBack.droppedTools } : {}) },
         },
       });
       return { ...rolledBack, targetVersion };
@@ -160,6 +162,8 @@ agentVersionRouter.post("/:id/rollback", async (req, res, next) => {
       message: `Rolled back to version ${result.targetVersion}`,
       // BRA-271: tools of that version that no longer exist were left out (never a 400); the client shows them to the user
       droppedTools: result.droppedTools,
+      // MAL-08: a level the model does not have was left out; absent when nothing was
+      droppedEffort: result.droppedEffort,
     });
   } catch (err) {
     next(err);

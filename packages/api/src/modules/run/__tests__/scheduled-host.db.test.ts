@@ -174,9 +174,9 @@ describe.skipIf(!hasTestDb)("scheduled host verification", () => {
       expect(await h.verifiedHost(actor, await snap(), await sessionNow())).toEqual({ executionHost: "unknown", executorState: "none" });
       expect((await h.executorSettlement(actor, await snap()))!.executorSettlement.successVerified).toBe(false);
 
-      // A scheduled run cannot join a work session (link_work_session accepts
-      // manual runs only), so no executor can claim it: the server is the only
-      // executor and the projection stays unknown, never a computer.
+      // A scheduled run outside the session of its schedule (schedule-session.ts)
+      // cannot be claimed by an executor: the server is the only executor and
+      // the projection stays unknown, never a computer.
       const sched = await db.run.create({ data: { tenantId, workspaceId: companyId, ownerUserId: userId,
         pipelineId, trigger: "scheduled", status: "RUNNING" } });
       const schedAt = new Date();

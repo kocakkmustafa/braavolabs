@@ -110,6 +110,7 @@ describe("AJS-09 milestone evidence gate", () => {
   it("a later stage waits without evidence and runs with a matching independent record", async () => {
     expect(await requireMilestoneEvidence(input(), deps({}).d, ON)).toEqual({
       proceed: false,
+      waiting: true,
       message: expect.stringContaining('Milestone "plan" has no independent evidence'),
     });
     expect(await requireMilestoneEvidence(input(), deps({ 0: good }).d, ON)).toEqual({ proceed: true });
@@ -118,7 +119,7 @@ describe("AJS-09 milestone evidence gate", () => {
   it("every earlier milestone needs its own record (order 2 needs plan and build-b)", async () => {
     const ship = input({ stepIndex: 3, stepName: "ship" });
     const r = await requireMilestoneEvidence(ship, deps({ 0: good }).d, ON);
-    expect(r).toEqual({ proceed: false, message: expect.stringContaining('"build-b"') });
+    expect(r).toEqual({ proceed: false, waiting: true, message: expect.stringContaining('"build-b"') });
     expect(await requireMilestoneEvidence(ship, deps({ 0: good, 2: { ...good, stepIndex: 2 } }).d, ON)).toEqual({ proceed: true });
   });
 

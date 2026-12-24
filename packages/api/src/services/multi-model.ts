@@ -34,6 +34,7 @@
 
 import { ScopeStopError } from "../modules/pipeline/scope-stop-guard";
 import { logger } from "../lib/logger";
+import type { CallSession } from "../lib/session-call-hold";
 import { runAgentLoop } from "../modules/agent/claude";
 import { FailedComparison, failedLoopSpend, remainingResearchBudget } from "../modules/research/research-limits";
 import { failedCallCostUsd } from "./compare-metrics";
@@ -136,6 +137,8 @@ export interface CompareOptions {
   debateRounds?: number;
   /** ONY-05: the company the comparison is for; its Stop refuses every call of it. */
   companyId?: string;
+  /** MAL-01: what every model call of the compare is held against under the cap. */
+  callSession?: CallSession;
 }
 
 /** Ceiling on debate rounds regardless of the requested value (budget sanity). */
@@ -402,6 +405,7 @@ export async function compareAcrossModels(
         // MAL-01: the tenant link's own source and tenant (customer's key under the cap).
         overrideSource: link.source,
         ...scope,
+        callSession: opts.callSession,
         ...(reasoningEffort !== undefined ? {reasoningEffort} : {}),
       });
       return {
@@ -482,6 +486,7 @@ export async function compareAcrossModels(
             aiConfigOverride: perModelCandidates[idx].link.config,
             overrideSource: perModelCandidates[idx].link.source,
             ...scope,
+            callSession: opts.callSession,
             ...(perModelCandidates[idx].reasoningEffort !== undefined
               ? {reasoningEffort: perModelCandidates[idx].reasoningEffort} : {}),
           });
@@ -554,6 +559,7 @@ export async function compareAcrossModels(
       maxTurns: 1,
       budgetUsd: synthesisBudget,
       ...scope,
+      callSession: opts.callSession,
     });
     const parsed = parseSynthesisReply(synth.finalContent);
     return {

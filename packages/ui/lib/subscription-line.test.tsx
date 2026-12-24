@@ -6,7 +6,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import PlanSummaryCard from "../components/plan/PlanSummaryCard";
 import { planLabelView } from "./plan-gate";
-import { guardPlanView, planUnavailable, subscriptionLine, subscriptionLineText, SOURCE_NAME, type EntitlementView, type StripeSubscriptionView } from "./subscription-line";
+import { guardPlanView, planUnavailable, stripeBlocked, subscriptionLine, subscriptionLineText, SOURCE_NAME, type EntitlementView, type StripeSubscriptionView } from "./subscription-line";
 
 const NOW = Date.parse("2026-12-05T12:00:00Z");
 const FUTURE = "2026-12-25T00:00:00.000Z";
@@ -16,6 +16,13 @@ const stripe = (over: Partial<StripeSubscriptionView> = {}): StripeSubscriptionV
 const ent = (over: Partial<EntitlementView> = {}): EntitlementView => ({ effectiveTier: "INDIVIDUAL", provider: "stripe", expiresAt: FUTURE, autoRenew: true, ...over });
 const line = (over: Partial<Parameters<typeof subscriptionLine>[0]> = {}) =>
   subscriptionLine({ stripe: null, entitlement: null, planNamed: true, now: NOW, ...over, planNone: over.planNone ?? !(over.planNamed ?? true) });
+
+describe("Stripe refused by the server's outbound rules (ONY-09)", () => {
+  it("is told apart from every other failure", () => {
+    expect(stripeBlocked({ status: 503, code: "STRIPE_EGRESS_DENIED" })).toBe(true);
+    for (const e of [{ status: 503 }, new Error("STRIPE_EGRESS_DENIED"), null, undefined]) expect(stripeBlocked(e)).toBe(false);
+  });
+});
 
 describe("subscriptionLine (BRA-274)", () => {
   it("(a) active Stripe subscription: Renews <date> via Stripe", () => {

@@ -186,7 +186,7 @@ function prepareUpstreamRevoke(slug: string, encryptedCredentials: string, aad: 
 }
 
 /** Best-effort provider call; never throws, never logs token material. */
-async function sendUpstreamRevoke(slug: string, { url, form }: UpstreamRevoke): Promise<void> {
+async function sendUpstreamRevoke(tenantId: string, slug: string, { url, form }: UpstreamRevoke): Promise<void> {
   try {
     const res = await safeExternalFetch(
       url,
@@ -196,7 +196,7 @@ async function sendUpstreamRevoke(slug: string, { url, form }: UpstreamRevoke): 
         body: form.toString(),
         signal: AbortSignal.timeout(REVOKE_TIMEOUT_MS),
       },
-      { requireHttps: true, maxRedirects: 0, maxResponseBytes: REVOKE_MAX_BYTES },
+      { requireHttps: true, maxRedirects: 0, maxResponseBytes: REVOKE_MAX_BYTES, tenantEgress: { purpose: "connector", tenantId } },
     );
     if (!res.ok) logger.warn({ slug, status: res.status }, "upstream revoke rejected; local revoke already done");
   } catch (err) {
@@ -253,7 +253,7 @@ export async function revokeInstall(tenantId: string, actor: string, slug: strin
     // leaves credentials wiped but the provider token un-revoked (no retry); an
     // RT2/AT2 minted by a refresh before our claim cannot be revoked (by design).
     if (won) {
-      if (upstream) await sendUpstreamRevoke(connector.slug, upstream);
+      if (upstream) await sendUpstreamRevoke(tenantId, connector.slug, upstream);
       return { revokedAt };
     }
     const current = await prisma.tenantConnector.findUnique({

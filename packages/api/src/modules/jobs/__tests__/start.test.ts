@@ -21,6 +21,9 @@ const m = vi.hoisted(() => ({
   activityCreate: vi.fn(),
   claimQuota: vi.fn(),
   enqueueRun: vi.fn(),
+  consentCreate: vi.fn(),
+  links: vi.fn(),
+  memberKeys: vi.fn(),
 }));
 vi.mock("../../../lib/db", () => ({
   prisma: {
@@ -29,9 +32,12 @@ vi.mock("../../../lib/db", () => ({
     run: { findFirst: (...a: unknown[]) => m.runFindFirst(...a), update: (...a: unknown[]) => m.runUpdate(...a), updateMany: (...a: unknown[]) => m.runUpdateMany(...a) },
     approval: { create: (...a: unknown[]) => m.approvalCreate(...a) },
     activityLog: { create: (...a: unknown[]) => m.activityCreate(...a) },
+    userAIConfig: { findMany: (...a: unknown[]) => m.links(...a) },
+    memberProviderKey: { findMany: (...a: unknown[]) => m.memberKeys(...a) },
   },
   tenantTx: (fn: (tx: unknown) => unknown) =>
-    fn({ workSessionRun: { findUnique: async () => null }, pipeline: { create: (...a: unknown[]) => m.pipelineCreate(...a) }, run: { create: (...a: unknown[]) => m.runCreate(...a) } }),
+    fn({ workSessionRun: { findUnique: async () => null }, pipeline: { create: (...a: unknown[]) => m.pipelineCreate(...a) }, run: { create: (...a: unknown[]) => m.runCreate(...a) },
+      runCostConsent: { create: (...a: unknown[]) => m.consentCreate(...a) } }),
 }));
 vi.mock("../../../middleware/rateLimit", () => ({
   rateLimit: (opts: unknown) => {
@@ -76,6 +82,7 @@ function mockRes() {
   const res: any = { statusCode: 200, body: undefined };
   res.status = (c: number) => { res.statusCode = c; return res; };
   res.json = (b: unknown) => { res.body = b; return res; };
+  res.set = () => res;
   return res;
 }
 async function call(path: string, body: unknown, tenantId = "tenant-1") {
@@ -553,5 +560,74 @@ describe("POST /jobs/start — STEP_APPROVAL_GATE (BRA-P0-03d)", () => {
     vi.stubEnv("STEP_APPROVAL_GATE", "true");
     const { res } = await call("/start", { message: RISKY, planHash: "v1:yanlis", idempotencyKey: KEY });
     expect(res.statusCode).toBe(409);
+  });
+});
+
+describe("MAL-02: cost consent on plan-card starts", () => {
+  beforeEach(() => {
+    m.links.mockResolvedValue([{ provider: "ANTHROPIC", baseUrl: null }]);
+    m.memberKeys.mockResolvedValue([]);
+    m.consentCreate.mockResolvedValue({ runId: "run-1" });
+  });
+  afterEach(() => vi.unstubAllEnvs());
+  const on = () => { vi.stubEnv("RUN_COST_CONSENT", "true"); vi.stubEnv("PROVIDER_SPEND_CAP", "true"); };
+  const nothingStarted = () => {
+    for (const f of [m.claimQuota, m.pipelineCreate, m.runCreate, m.consentCreate, m.enqueueRun]) expect(f).not.toHaveBeenCalled();
+  };
+  const body = async (message = MSG) => ({ message, planHash: await planHashFor(message), idempotencyKey: KEY });
+  const quoteFor = async (b: { message: string; planHash: string }) =>
+    (await call("/cost-quote", { message: b.message, planHash: b.planHash })).res.body as { quote: any; consentRequired: boolean };
+
+  it("switch off: nothing is asked, read or stored, and the new field stays an unknown one", async () => {
+    const b = await body();
+    expect((await call("/start", { ...b, costConsent: { quoteId: "a", upperBoundUsd: null } })).nextErr?.name).toBe("ZodError");
+    nothingStarted();
+    expect((await call("/start", b)).res.statusCode).toBe(201);
+    expect(m.links).not.toHaveBeenCalled();
+    expect(m.consentCreate).not.toHaveBeenCalled();
+  });
+
+  it("the quote states the budget the start will use, starts nothing, and refuses what /start refuses", async () => {
+    on();
+    const b = await body();
+    const { quote, consentRequired } = await quoteFor(b);
+    expect(consentRequired).toBe(true);
+    expect(quote).toMatchObject({ pipelineId: null, planHash: b.planHash, status: "verified", validUntil: expect.any(String) });
+    expect((await call("/cost-quote", { message: MSG, planHash: "v1:other" })).res).toMatchObject({ statusCode: 409, body: { error: "plan_changed" } });
+    expect((await call("/cost-quote", { message: "merhaba", planHash: b.planHash })).nextErr.statusCode).toBe(422);
+    expect((await call("/cost-quote", { message: RISKY, planHash: await planHashFor(RISKY) })).nextErr.statusCode).toBe(422);
+    m.companyFindFirst.mockResolvedValueOnce(null);
+    expect((await call("/cost-quote", { message: MSG, planHash: b.planHash, workspaceId: "other" })).nextErr.statusCode).toBe(404);
+    nothingStarted();
+
+    const { res } = await call("/start", { ...b, costConsent: { quoteId: quote.quoteId, upperBoundUsd: quote.upperBoundUsd } });
+    expect(res.statusCode).toBe(201);
+    expect(m.runCreate.mock.calls[0]![0].data.jobBudget.maxUsd).toBe(Number(quote.upperBoundUsd));
+    expect(m.consentCreate.mock.calls[0]![0].data).toEqual({ runId: "run-1", tenantId: "tenant-1", userId: "u-1", quoteId: quote.quoteId,
+      status: "verified", upperBoundUsd: quote.upperBoundUsd, taskBudgetUsd: quote.taskBudgetUsd });
+  });
+
+  it("missing, foreign, malformed or outdated consent starts nothing and brings the current quote", async () => {
+    on();
+    const b = await body();
+    const missing = (await call("/start", b)).nextErr;
+    expect(missing).toMatchObject({ statusCode: 409, code: "cost-consent-required" });
+    const { quote } = missing.details;
+    const other = (await quoteFor(await body("Başka bir rapor hazırla"))).quote;
+    expect((await call("/start", { ...b, costConsent: { quoteId: other.quoteId, upperBoundUsd: other.upperBoundUsd } })).nextErr.code).toBe("cost-consent-stale");
+    expect((await call("/start", { ...b, costConsent: true })).nextErr).toMatchObject({ statusCode: 400, code: "cost-consent-invalid" });
+    m.memberKeys.mockResolvedValue([{ provider: "CUSTOM" }]);
+    const stale = (await call("/start", { ...b, costConsent: { quoteId: quote.quoteId, upperBoundUsd: quote.upperBoundUsd } })).nextErr;
+    expect(stale.code).toBe("cost-consent-stale");
+    expect(stale.details.quote).toMatchObject({ status: "unverified", upperBoundUsd: null });
+    nothingStarted();
+  });
+
+  it("a repeated key answers with its run and asks for no second consent", async () => {
+    on();
+    const b = await body();
+    m.runFindFirst.mockResolvedValue({ id: "run-1", pipelineId: "pl-1", status: "RUNNING", input: { planHash: b.planHash } });
+    expect((await call("/start", b)).res.body).toEqual({ runId: "run-1", pipelineId: "pl-1", state: "RUNNING" });
+    nothingStarted();
   });
 });

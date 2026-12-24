@@ -14,12 +14,13 @@ import { memberCompany, memberCompanyIds } from "../../lib/company-scope";
  *   GET  /api/v1/research/conversations/:id/usage  matched total once closed
  */
 
-import { Router, type RequestHandler } from "express";
+import { Router, type Request, type RequestHandler } from "express";
 import { z } from "zod";
 import { authMiddleware } from "../../middleware/auth";
 import { rateLimit } from "../../middleware/rateLimit";
 import { prisma } from "../../lib/db";
 import { AppError } from "../../middleware/error";
+import { isSpendBlocked, SPEND_BLOCKED_PREFIX } from "../spend-cap/spend-stop";
 import { startCompare, startResearch } from "./research.service";
 import { RESEARCH_LIMITS } from "./research-limits";
 import { runTenantCascade, runTenantSelectedCascade } from "./cascade.service";
@@ -27,6 +28,7 @@ import { listCompareSelectionOptions } from "../../services/compare-options";
 import { bindConversation, closeConversation, conversationUsageEnabled, openConversation, readConversationUsage } from "./conversation-usage";
 
 import { withTeamActor } from "../../services/team-model-policy";
+import { askOptionsOfCompany, assertAskAllowed, modelAuthorityEnabled } from "../company/model-authority";
 
 export const researchRouter = Router();
 researchRouter.use(authMiddleware);
@@ -58,6 +60,7 @@ researchRouter.post("/", startLimiter, async (req, res, next) => {
       where: { id: body.companyId, ...memberCompany(req.auth!) },
     });
     if (!company) throw new AppError(404, "Company not found");
+    await assertAskAllowed(req.auth!, body.companyId);
     const { sessionId } = await withTeamActor(req.auth!, body.companyId, () => startResearch({
       tenantId: req.auth!.tenantId,
       companyId: body.companyId,
@@ -122,6 +125,7 @@ researchRouter.post(["/compare", "/compare/selected"], compareLimiter, async (re
       where: { id: body.companyId, ...memberCompany(req.auth!) },
     });
     if (!company) throw new AppError(404, "Company not found");
+    await assertAskAllowed(req.auth!, body.companyId);
     const { sessionId } = await withTeamActor(req.auth!, body.companyId, () => startCompare({
       tenantId: req.auth!.tenantId,
       companyId: body.companyId,
@@ -131,6 +135,7 @@ researchRouter.post(["/compare", "/compare/selected"], compareLimiter, async (re
       maxTokensPerCandidate: body.maxTokensPerCandidate,
       maxCostUsd: body.maxCostUsd,
       debateRounds: body.debateRounds,
+      startedByUserId: req.auth!.userId,
     }));
     res.status(201).json({ id: sessionId, status: "PENDING" });
   } catch (err) { next(err); }
@@ -168,10 +173,42 @@ async function conversationCalls(auth: { tenantId: string; userId: string }, con
   return { calls: await bindConversation(auth, conversationId) };
 }
 
+/**
+ * MAL-01: under the cap each attempt is held against the budgets, so a named
+ * company must be one this person may use. With the flag OFF the field keeps
+ * its old meaning (team policy only) and an unknown company changes nothing.
+ */
+async function cascadeScope(auth: NonNullable<Request["auth"]>, companyId?: string) {
+  if (process.env.PROVIDER_SPEND_CAP !== "true") return {};
+  if (companyId && !await prisma.company.findFirst({ where: { id: companyId, ...memberCompany(auth) }, select: { id: true } })) {
+    throw new AppError(404, "Company not found", undefined, "SPEND_COMPANY_UNKNOWN");
+  }
+  return { scope: { userId: auth.userId, ...(companyId ? { companyId } : {}) } };
+}
+
+/** Refusals of a chat call that are no server fault. A reached budget is not here: the error handler answers it (402). */
+const SPEND_REFUSALS: Readonly<Record<string, readonly [status: number, message: string, code: string]>> = {
+  "company-needed": [409, "Name the company this chat belongs to: a company budget is set.", "SPEND_COMPANY_NEEDED"],
+  "company-inactive": [409, "This company is not active.", "SPEND_COMPANY_INACTIVE"],
+  "unknown-cost": [409, "Paid calls wait until an administrator states the cost of an earlier call.", "SPEND_COST_WAITING"],
+  "price-unknown": [409, "This model has no known price, so it cannot be used under a budget.", "SPEND_PRICE_UNKNOWN"],
+  "budget-unreadable": [409, "The budget cannot be read.", "SPEND_BUDGET_UNREADABLE"],
+  halted: [409, "Paid calls are stopped.", "SPEND_HALTED"],
+  unavailable: [503, "The budget could not be checked. Nothing was sent.", "SPEND_UNAVAILABLE"],
+};
+const cascadeError = (err: unknown) => {
+  const reason = isSpendBlocked(err) ? (err as Error).message.slice(SPEND_BLOCKED_PREFIX.length) : "";
+  if (!Object.hasOwn(SPEND_REFUSALS, reason)) return err;
+  const [status, message, code] = SPEND_REFUSALS[reason];
+  return new AppError(status, message, undefined, code);
+};
+
 researchRouter.post("/cascade", cascadeLimiter, async (req, res, next) => {
   try {
     const body: z.infer<typeof cascadeSchema> & { conversationId?: string } =
       (conversationUsageEnabled() ? cascadeSchema.extend(conversationField) : cascadeSchema).parse(req.body);
+    await assertAskAllowed(req.auth!, body.companyId);
+    const scope = await cascadeScope(req.auth!, body.companyId);
     const calls = await conversationCalls(req.auth!, body.conversationId);
     const result = await withTeamActor(req.auth!, body.companyId, () => runTenantCascade(req.auth!.tenantId, body.prompt, {
       confidenceThreshold: body.confidenceThreshold,
@@ -179,9 +216,10 @@ researchRouter.post("/cascade", cascadeLimiter, async (req, res, next) => {
       budgetUsdCap: body.budgetUsdCap,
       ...(body.companyId ? { companyId: body.companyId } : {}),
       ...calls,
+      ...scope,
     }));
     res.status(200).json(result);
-  } catch (err) { next(err); }
+  } catch (err) { next(cascadeError(err)); }
 });
 
 // Additive paths: an older server returns 404 instead of stripping a selection
@@ -190,6 +228,12 @@ researchRouter.get("/cascade/options", async (req, res, next) => {
   try {
     const selections = await listCompareSelectionOptions(req.auth!.tenantId);
     res.set("Cache-Control", "private, no-store");
+    // MAL-08: asked for one company, every choice says whether that company may use it now. Older phones do not ask.
+    const companyId = modelAuthorityEnabled() && req.query.companyId !== undefined ? z.string().min(1).parse(req.query.companyId) : undefined;
+    if (companyId !== undefined) {
+      res.json({ selectionContract: "exact-single-v1", companyId, selections: await askOptionsOfCompany(req.auth!, companyId, selections) });
+      return;
+    }
     res.json({ selectionContract: "exact-single-v1", selections });
   } catch (err) { next(err); }
 });
@@ -207,6 +251,8 @@ researchRouter.post("/cascade/selected", cascadeLimiter, async (req, res, next) 
   try {
     const body: z.infer<typeof selectedCascadeSchema> & { conversationId?: string } =
       (conversationUsageEnabled() ? selectedCascadeSchema.extend(conversationField) : selectedCascadeSchema).parse(req.body);
+    await assertAskAllowed(req.auth!, body.companyId, body.selection.provider);
+    const scope = await cascadeScope(req.auth!, body.companyId);
     const calls = await conversationCalls(req.auth!, body.conversationId);
     const result = await withTeamActor(req.auth!, body.companyId, () => runTenantSelectedCascade(req.auth!.tenantId, body.prompt, body.selection, {
       confidenceThreshold: body.confidenceThreshold,
@@ -214,9 +260,10 @@ researchRouter.post("/cascade/selected", cascadeLimiter, async (req, res, next) 
       budgetUsdCap: body.budgetUsdCap,
       ...(body.companyId ? { companyId: body.companyId } : {}),
       ...calls,
+      ...scope,
     }));
     res.status(200).json(result);
-  } catch (err) { next(err); }
+  } catch (err) { next(cascadeError(err)); }
 });
 
 // ── Conversations (EK1-04 b): chat cost recorded per provider call ──

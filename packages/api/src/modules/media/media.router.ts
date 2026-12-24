@@ -22,6 +22,7 @@ import { z } from "zod";
 import { authMiddleware } from "../../middleware/auth";
 import { AppError } from "../../middleware/error";
 import { refuseStoppedWork } from "../governance/stopped-work";
+import { isDeniedBeforeSend } from "../../lib/egress-rules";
 import { prisma } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import { encryptForTenant, decryptForTenant } from "../../lib/encryption";
@@ -227,7 +228,8 @@ mediaRouter.post("/generate", requireVerifiedCaller(mediaGenerateOperation), asy
           provider: mediaProvider,
           model,
           paramsJson,
-          estimatedCostUsd: estimate.usd,
+          // Refused by the egress rules before it was sent: it cost nothing.
+          estimatedCostUsd: isDeniedBeforeSend(err) ? 0 : estimate.usd,
           status: "FAILED",
         });
         logger.warn({ tenantId: req.auth!.tenantId, kind: "image", provider: mediaProvider, generationId }, "media generation failed");
@@ -277,7 +279,8 @@ mediaRouter.post("/generate", requireVerifiedCaller(mediaGenerateOperation), asy
         provider: mediaProvider,
         model,
         paramsJson,
-        estimatedCostUsd: estimate.usd,
+        // Refused by the egress rules before it was sent: it cost nothing.
+        estimatedCostUsd: isDeniedBeforeSend(err) ? 0 : estimate.usd,
         status: "FAILED",
       });
       logger.warn({ tenantId: req.auth!.tenantId, kind: "tts", provider: mediaProvider, generationId }, "media generation failed");

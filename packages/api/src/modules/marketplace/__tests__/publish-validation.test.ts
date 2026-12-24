@@ -223,12 +223,22 @@ describe("POST /publish — plan / quota / admin gate (T6)", () => {
 
   it("an admin bypasses the plan gate entirely (even on FREE)", async () => {
     process.env.MARKETPLACE_ADMIN_EMAILS = "admin@example.com";
-    userFindUnique.mockResolvedValue({ email: "admin@example.com" });
+    userFindUnique.mockResolvedValue({ email: "admin@example.com", emailVerifiedAt: new Date() });
     tenantFindUnique.mockResolvedValue({ plan: "FREE" });
     const { nextErr } = await invoke(publish, { body: validBody });
     expect(nextErr).toBeUndefined();
     expect(claimQuotaMock).not.toHaveBeenCalled();
     expect(connectorUpsert).toHaveBeenCalledOnce();
+    delete process.env.MARKETPLACE_ADMIN_EMAILS;
+  });
+
+  it("a listed address that is not verified goes through the plan gate", async () => {
+    process.env.MARKETPLACE_ADMIN_EMAILS = "admin@example.com";
+    userFindUnique.mockResolvedValue({ email: "admin@example.com", emailVerifiedAt: null });
+    tenantFindUnique.mockResolvedValue({ plan: "FREE" });
+    const { nextErr } = await invoke(publish, { body: validBody });
+    expect(nextErr?.statusCode).toBe(403);
+    expect(connectorUpsert).not.toHaveBeenCalled();
     delete process.env.MARKETPLACE_ADMIN_EMAILS;
   });
 

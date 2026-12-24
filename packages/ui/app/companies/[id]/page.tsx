@@ -19,6 +19,7 @@ import Link from "next/link";
 import { api, apiFetch, SessionChangedError } from "../../../lib/api";
 import { useAuthGuard } from "../../../lib/useAuthGuard";
 import { useToast } from "../../../components/Toast";
+import { useCostConsent } from "../../../components/cost/useCostConsent";
 import { useTranslations } from "next-intl";
 import ComparePanel from "../../../components/ComparePanel";
 import CompanySummaryCard from "../../../components/companies/CompanySummaryCard";
@@ -60,6 +61,7 @@ export default function CompanyDetailPage() {
   const tenantId = useAppStore(s => s.tenantId);
   const companyId = params.id as string;
   const { toast } = useToast();
+  const costConsent = useCostConsent(companyId);
   const t = useTranslations();
   // Token rotation keeps this identity; a new login, tenant or route retires it
   // during render, before effect cleanup can run.
@@ -663,6 +665,8 @@ export default function CompanyDetailPage() {
         </>
       )}
 
+      {costConsent.dialog}
+
       {/* ── Pipelines tab ── */}
       {tab === "pipelines" && (
         <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
@@ -687,7 +691,13 @@ export default function CompanyDetailPage() {
                   <button
                     onClick={async () => {
                       if (!token) return;
-                      try { await api.triggerRun(token, p.id); setTab("runs"); } catch {}
+                      try {
+                        await costConsent.start(token, {
+                          subject: { pipelineId: p.id }, announceFailure: true,
+                          send: (current, consent) => api.triggerRun(current, p.id, undefined, consent),
+                        });
+                        setTab("runs");
+                      } catch {}
                     }}
                     className="bv-btn bv-btn-primary bv-btn-sm"
                   >

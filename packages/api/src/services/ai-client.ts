@@ -2,7 +2,7 @@ import { teamDispatch } from "./team-model-policy";
 import { refuseStoppedWork } from "../modules/governance/stopped-work";
 import { assertMemberPayerConfig, currentMemberPayer } from "../lib/member-key-scope";
 import { consumeSingleSend, markWire, unmarkWire, type SingleSend } from "../lib/single-send";
-import { reportedModel } from "../lib/modelPricing";
+import { answeredUnlisted, reportedModel } from "../lib/modelPricing";
 /**
  * Unified AI Client — routes to the correct provider based on tenant config.
  *
@@ -107,6 +107,8 @@ export type ChatStopReason = "stop" | "tool_calls" | "length" | "unknown";
 export interface ChatCompletionResult {
   /** Exact catalog id from the wire only. Never use configured fallback for attribution. */
   reportedModel?: string;
+  /** The wire named another model that the catalog does not list: `model` is then only what was asked for. */
+  answeredUnlisted?: true;
   content: string;
   inputTokens: number;
   outputTokens: number;
@@ -756,6 +758,7 @@ async function callOpenAICompatible(
   assertResumeClaim?: () => Promise<void>,
   single = false,
   wire?: WireMark,
+  tenantId?: string,
 ): Promise<ChatCompletionResult> {
   // Resolve base URL: tenant-supplied override (Settings → AI Provider →
   // Custom base URL) wins over the per-provider hardcoded default. This
@@ -830,6 +833,7 @@ async function callOpenAICompatible(
         allowPrivateNetworks: false,
         requireHttps: true,
         prepareRequest,
+        tenantEgress: { purpose: "llm" as const, ...(tenantId ? { tenantId } : {}) },
       };
 
   // Local providers can be slow on the first request (model load into
@@ -931,7 +935,7 @@ async function callOpenAICompatible(
     inputTokens: inputTokens ?? 0,
     outputTokens: outputTokens ?? 0,
     ...(inputTokens == null || outputTokens == null ? { usageIncomplete: true as const } : {}),
-    ...(process.env.RUN_COST_ATTRIBUTION === "true" ? { reportedModel: reportedModel(data.model) } : {}),
+    ...(process.env.RUN_COST_ATTRIBUTION === "true" ? { reportedModel: reportedModel(data.model), ...(answeredUnlisted(data.model, config.model) ? { answeredUnlisted: true as const } : {}) } : {}),
     model: config.model,
     provider: config.provider,
     ...(toolCalls.length > 0 ? { toolCalls } : {}),
@@ -996,6 +1000,11 @@ async function callGoogle(
     .map((p) => p.text)
     .join("");
   const usage = data.usageMetadata ?? {};
+  // MAL-02: thinking is billed at the output price but reported apart from the answer (thoughtsTokenCount), and so is
+  // the prompt of a tool turn (toolUsePromptTokenCount). A total above the parts we know means unknown usage.
+  const inputTokens = (usage.promptTokenCount ?? 0) + (usage.toolUsePromptTokenCount ?? 0);
+  const outputTokens = (usage.candidatesTokenCount ?? 0) + (usage.thoughtsTokenCount ?? 0);
+  const uncounted = usage.totalTokenCount != null && usage.totalTokenCount > inputTokens + outputTokens;
 
   // Gemini has no tool-call ids — synthesize stable ones so the canonical
   // transcript (and the tool-result round trip) can reference them.
@@ -1009,10 +1018,10 @@ async function callGoogle(
 
   return {
     content,
-    inputTokens: usage.promptTokenCount ?? 0,
-    outputTokens: usage.candidatesTokenCount ?? 0,
-    ...(usage.promptTokenCount == null || usage.candidatesTokenCount == null ? { usageIncomplete: true as const } : {}),
-    ...(process.env.RUN_COST_ATTRIBUTION === "true" ? { reportedModel: reportedModel(data.modelVersion) } : {}),
+    inputTokens,
+    outputTokens,
+    ...(usage.promptTokenCount == null || usage.candidatesTokenCount == null || uncounted ? { usageIncomplete: true as const } : {}),
+    ...(process.env.RUN_COST_ATTRIBUTION === "true" ? { reportedModel: reportedModel(data.modelVersion), ...(answeredUnlisted(data.modelVersion, config.model) ? { answeredUnlisted: true as const } : {}) } : {}),
     model: config.model,
     provider: "GOOGLE",
     ...(toolCalls.length > 0 ? { toolCalls } : {}),
@@ -1134,7 +1143,7 @@ export async function chatCompletion(
     case "OLLAMA":
     case "LMSTUDIO":
     case "CUSTOM":
-      return callOpenAICompatible(config, systemPrompt, messages.filter((m) => m.role !== "system"), maxTokens, tools, options.reasoningEffort, options.assertResumeClaim, single, wire);
+      return callOpenAICompatible(config, systemPrompt, messages.filter((m) => m.role !== "system"), maxTokens, tools, options.reasoningEffort, options.assertResumeClaim, single, wire, options.tenantId);
 
     default:
       throw new Error(`Unsupported AI provider: ${config.provider}`);

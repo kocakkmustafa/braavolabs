@@ -149,8 +149,8 @@ growthRouter.post("/referral/redeem", async (req, res, next) => {
     }
 
     const now = new Date();
-    const periodStart = new Date(now.getFullYear(), now.getMonth(), 1);
-    const periodEnd = new Date(now.getFullYear(), now.getMonth() + 1, 1);
+    const periodStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+    const periodEnd = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
 
     // Step 1: claim the code and reward the REFERRER. These rows belong to the referrer, and under
     // the restricted runtime role they can only be written while the connection is bound to the
@@ -286,7 +286,7 @@ growthRouter.get("/stats", async (req, res, next) => {
 
     // Calculate bonus runs
     const now = new Date();
-    const periodStart = new Date(now.getFullYear(), now.getMonth(), 1);
+    const periodStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
     const bonusMeter = await prisma.usageMeter.findUnique({
       where: {
         tenantId_metric_periodStart: {

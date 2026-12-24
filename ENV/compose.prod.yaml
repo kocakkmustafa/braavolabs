@@ -218,6 +218,7 @@ services:
       RLS_BIND_SYSTEM_SCOPE: ${RLS_BIND_SYSTEM_SCOPE:-false}
       # ONY-09 outbound destination rules; read packages/api/src/lib/egress-rules.md before
       # turning it on. Same value on api and worker.
+      EGRESS_RULES_APPROVAL: ${EGRESS_RULES_APPROVAL:-false}
       EGRESS_RULES_ENFORCE: ${EGRESS_RULES_ENFORCE:-false}
       # OTO-09 trigger origin gate and ENT-07 per-source intake authority (SOURCE_INTAKE_AUTH
       # acts only with the gate on). Only the API serves /hooks; the worker does not read them.
@@ -234,6 +235,7 @@ services:
       MARKETPLACE_ADMIN_EMAILS: ${MARKETPLACE_ADMIN_EMAILS:-}
       # Runs, budgets and schedules
       ACCOUNT_CLOSURE: ${ACCOUNT_CLOSURE:-false}
+      AGENT_MODEL_AUTHORITY: ${AGENT_MODEL_AUTHORITY:-false}
       AGENT_QUESTION_LIMIT: ${AGENT_QUESTION_LIMIT:-false}
       AGENT_QUOTA_ENABLED: ${AGENT_QUOTA_ENABLED:-false}
       BENCH_TENANT_EVAL: ${BENCH_TENANT_EVAL:-false}
@@ -253,10 +255,13 @@ services:
       SCHEDULE_FAILURE_POLICY: ${SCHEDULE_FAILURE_POLICY:-false}
       TEAM_APPROVAL_DEFAULTS: ${TEAM_APPROVAL_DEFAULTS:-false}
       COMPUTER_TARGET: ${COMPUTER_TARGET:-false}
+      ARTIFACT_REVIEW: ${ARTIFACT_REVIEW:-false}
+      HOSTED_USAGE_METER: ${HOSTED_USAGE_METER:-false}
       WORK_SESSIONS: ${WORK_SESSIONS:-false}
       # Connectors, external runs and deploy signals
       CONNECTOR_SPEND_TABLE: ${CONNECTOR_SPEND_TABLE:-false}
       DEPLOY_HEALTH_CORRELATION: ${DEPLOY_HEALTH_CORRELATION:-false}
+      DEPLOY_HEALTH_PROBE: ${DEPLOY_HEALTH_PROBE:-false}
       EXTERNAL_AUTOMATION_HEALTH: ${EXTERNAL_AUTOMATION_HEALTH:-false}
       EXTERNAL_RETRY_STOP: ${EXTERNAL_RETRY_STOP:-false}
       MCP_AUTHORITY_READ: ${MCP_AUTHORITY_READ:-false}
@@ -293,6 +298,7 @@ services:
       PAIRED_PHONE_STOP: ${PAIRED_PHONE_STOP:-false}
       PAIRED_PIPELINE_TASKS: ${PAIRED_PIPELINE_TASKS:-false}
       PAIRED_PRIVATE_PUSH: ${PAIRED_PRIVATE_PUSH:-false}
+      RELAY_COMMAND_RECEIPTS: ${RELAY_COMMAND_RECEIPTS:-false}
       RELAY_SEALED_ENVELOPE: ${RELAY_SEALED_ENVELOPE:-false}
       RUN_EXECUTION_HOST: ${RUN_EXECUTION_HOST:-false}
       WATCH_DECISIONS: ${WATCH_DECISIONS:-false}
@@ -303,6 +309,8 @@ services:
       RUN_MAX_AGENT_MESSAGES: ${RUN_MAX_AGENT_MESSAGES:-}
       EXECUTOR_DISPATCH_KEY: ${EXECUTOR_DISPATCH_KEY:-}
       EXECUTOR_DISPATCH_KID: ${EXECUTOR_DISPATCH_KID:-}
+      # Only after a change of the skill registry key: the public statement clients follow (docs/skill-registry-key-change.md)
+      SKILL_REGISTRY_ROTATION: ${SKILL_REGISTRY_ROTATION:-}
       TELEGRAM_BOT_ID: ${TELEGRAM_BOT_ID:-}
       TELEGRAM_BOT_USERNAME: ${TELEGRAM_BOT_USERNAME:-}
       TELEGRAM_WEBHOOK_SECRET: ${TELEGRAM_WEBHOOK_SECRET:-}
@@ -512,15 +520,18 @@ services:
       EGRESS_RULES_ENFORCE: ${EGRESS_RULES_ENFORCE:-false}
       # Product switches the run worker reads, all OFF. Same value on api and worker.
       ACCOUNT_CLOSURE: ${ACCOUNT_CLOSURE:-false}
+      AGENT_MODEL_AUTHORITY: ${AGENT_MODEL_AUTHORITY:-false}
       AGENT_QUESTION_LIMIT: ${AGENT_QUESTION_LIMIT:-false}
       AGENT_QUOTA_ENABLED: ${AGENT_QUOTA_ENABLED:-false}
       GOVERNANCE_SCOPE_STOP: ${GOVERNANCE_SCOPE_STOP:-false}
+      HOSTED_USAGE_METER: ${HOSTED_USAGE_METER:-false}
       MEMBER_PROVIDER_KEYS: ${MEMBER_PROVIDER_KEYS:-false}
       MILESTONE_EVIDENCE_GATE: ${MILESTONE_EVIDENCE_GATE:-false}
       PLAYBOOK_CAPTURE: ${PLAYBOOK_CAPTURE:-false}
       PROVIDER_SPEND_CAP: ${PROVIDER_SPEND_CAP:-false}
       RUN_BUDGET_SOURCE: ${RUN_BUDGET_SOURCE:-false}
       RUN_COST_ATTRIBUTION: ${RUN_COST_ATTRIBUTION:-false}
+      RUN_COST_CONSENT: ${RUN_COST_CONSENT:-false}
       RUN_LOOP_BUDGET: ${RUN_LOOP_BUDGET:-false}
       RUN_TASK_EFFECTS: ${RUN_TASK_EFFECTS:-false}
       RUN_TOOL_LOOP: ${RUN_TOOL_LOOP:-false}

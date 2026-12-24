@@ -86,6 +86,21 @@ describe("mount order: compare router does not shadow the public bench router", 
     expect(res.status).toBe(403);
     expect(m.run).not.toHaveBeenCalled();
   });
+  it.each([
+    ["listed and verified", "admin@example.test", new Date(), 1],
+    ["listed, not verified", "admin@example.test", null, 0],
+    ["verified, not listed", "member@example.test", new Date(), 0],
+  ])("POST /bench/run for an address that is %s", async (_name, email, emailVerifiedAt, runs) => {
+    m.userUnique.mockResolvedValue({ email, emailVerifiedAt });
+    m.run.mockResolvedValue({});
+    const res = await fetch(base + "/run", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${tok("MEMBER")}` },
+      body: JSON.stringify(runBody),
+    });
+    expect(res.status === 403).toBe(runs === 0);
+    expect(m.run).toHaveBeenCalledTimes(runs);
+  });
   it("GET /bench/compare falls through to the public router (suite not found -> 404)", async () => {
     const res = await fetch(base + "/compare");
     expect(res.status).toBe(404);
