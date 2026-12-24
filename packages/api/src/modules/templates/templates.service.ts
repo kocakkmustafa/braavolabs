@@ -204,7 +204,11 @@ export async function materialiseTemplate(
   templateId: string | null,
   tenantId: string,
   rawSnapshot: unknown,
-  opts: { companyNameOverride?: string },
+  opts: {
+    companyNameOverride?: string;
+    /** EK3-06: the installer's connector tools per agent handle, already checked against the signed package, and its receipt. */
+    bundle?: { connectorTools: Record<string, string[]>; details: Prisma.InputJsonObject };
+  },
   userId: string | undefined, // oluşturan; yoksa (sistem yolu) OWNER eklenmez
   /**
    * BRA-217: REQUIRED. A template snapshot is FOREIGN state (another tenant may have published it), so this is a
@@ -216,8 +220,9 @@ export async function materialiseTemplate(
   const snapshot = portableSnapshot(rawSnapshot);
   const checkedTools: string[][] = [];
   for (const a of snapshot.agents) {
+    const bound = opts.bundle && Object.hasOwn(opts.bundle.connectorTools, a.handle) ? opts.bundle.connectorTools[a.handle] : [];
     checkedTools.push(await guardAgentTools({
-      tenantId, role: toolActor.role, requested: a.tools ?? [], previous: [], where: "template.install",
+      tenantId, role: toolActor.role, requested: bound.length ? [...(a.tools as unknown[] ?? []), ...bound] : a.tools ?? [], previous: [], where: "template.install",
     }));
   }
   const name = opts.companyNameOverride ?? snapshot.name;
@@ -324,11 +329,11 @@ export async function materialiseTemplate(
     await tx.activityLog.create({
       data: {
         tenantId,
-        actor: "marketplace",
-        action: templateId === null ? "template.file.import" : "template.install",
+        actor: opts.bundle && userId ? userId : "marketplace",
+        action: opts.bundle ? "bundle.apply" : templateId === null ? "template.file.import" : "template.install",
         resource: "company",
         resourceId: company.id,
-        details: { templateId },
+        details: opts.bundle ? opts.bundle.details : { templateId },
       },
     });
 

@@ -3,7 +3,7 @@ import { memberCompany, requireMemberCompany } from "../../lib/company-scope";
  * Company definition downloads keep the existing Markdown and JSON
  * envelopes. Rebind private instructions and credentials locally.
  */
-import { Router } from "express";
+import { Router, type RequestHandler } from "express";
 import { authMiddleware } from "../../middleware/auth";
 import { prisma } from "../../lib/db";
 import { shareDefinitions } from "../templates/definition-transfer";
@@ -12,6 +12,8 @@ import { AppError } from "../../middleware/error";
 import { exportCompanyToTemplate } from "../templates/templates.service";
 import { z, ZodError } from "zod";
 import { previewBundleTool } from "./bundle-policy";
+import { applyBundle, signBundle, signedBundlesEnabled } from "./signed-bundle";
+import { requirePermission } from "../../middleware/require-permission";
 import { microAppBundleSchema, toMicroAppBundle, toMicroAppManifest } from "../templates/micro-app-manifest";
 import {
   generateSyntheticData,
@@ -162,25 +164,53 @@ const bundleRequests = z.strictObject({
   connectorRequests: microAppBundleSchema.shape.connectorRequests,
 });
 
+async function companyBundle(companyId: string, auth: Express.Request["auth"], body: unknown) {
+  await requireMemberCompany(companyId, auth!);
+  const snapshot = await exportCompanyToTemplate(companyId, auth!.tenantId);
+  try {
+    const { connectorRequests, ...components } = bundleRequests.parse(body);
+    const projected = toMicroAppBundle(snapshot, { version: MICRO_APP_VERSION }, components);
+    // Reject ambiguous duplicate providers instead of overwriting template scopes.
+    return microAppBundleSchema.parse({
+      ...projected, connectorRequests: [...projected.connectorRequests, ...connectorRequests],
+    });
+  } catch (error) {
+    if (error instanceof ZodError) throw new AppError(400, "Invalid micro-app requests");
+    throw error;
+  }
+}
+
+// EK3-06 (SIGNED_BUNDLES, off): the same package as one signed text, and the only way to apply one.
+const signedOnly: RequestHandler<any, any, any, any> = (_req, _res, next) => next(signedBundlesEnabled() ? undefined : new AppError(404, "Not found"));
+
+exportRouter.post("/micro-app/apply", signedOnly, requirePermission("marketplace:connector-manage"), async (req, res, next) => {
+  try {
+    const { tenantId, userId, role } = req.auth!;
+    res.status(201).set("Cache-Control", "private, no-store").json(await applyBundle({ tenantId, userId, role }, req.body));
+  } catch (error) { next(error); }
+});
+
+exportRouter.post("/:companyId/micro-app/signed", signedOnly, async (req, res, next) => {
+  try {
+    const { companyId } = req.params;
+    const { tenantId, userId } = req.auth!;
+    const signed = signBundle(await companyBundle(companyId, req.auth, req.body));
+    await prisma.activityLog.create({
+      data: {
+        tenantId, actor: userId, action: "company.export", resource: "company",
+        resourceId: companyId, details: { format: "micro-app", schemaVersion: "2", signed: true },
+      },
+    });
+    res.set("Cache-Control", "private, no-store").json(signed);
+  } catch (error) { next(error); }
+});
+
 exportRouter.post("/:companyId/micro-app", async (req, res, next) => {
   try {
     res.set("Cache-Control", "private, no-store");
     const { companyId } = req.params;
     const { tenantId, userId } = req.auth!;
-    await requireMemberCompany(companyId, req.auth!);
-    const snapshot = await exportCompanyToTemplate(companyId, tenantId);
-    let manifest;
-    try {
-      const { connectorRequests, ...components } = bundleRequests.parse(req.body);
-      const projected = toMicroAppBundle(snapshot, { version: MICRO_APP_VERSION }, components);
-      // Reject ambiguous duplicate providers instead of overwriting template scopes.
-      manifest = microAppBundleSchema.parse({
-        ...projected, connectorRequests: [...projected.connectorRequests, ...connectorRequests],
-      });
-    } catch (error) {
-      if (error instanceof ZodError) throw new AppError(400, "Invalid micro-app requests");
-      throw error;
-    }
+    const manifest = await companyBundle(companyId, req.auth, req.body);
     const download = JSON.stringify(manifest);
     if (Buffer.byteLength(download) > 256 * 1024) throw new AppError(413, "Manifest exceeds CLI size limit");
     await prisma.activityLog.create({
