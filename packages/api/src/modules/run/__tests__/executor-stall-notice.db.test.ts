@@ -232,12 +232,15 @@ describe.skipIf(!hasTestDb)("a stuck computer step reaches its owner", () => {
     await s.silentFor(20_000);
     const m = markers();
     const late = m.set.getMockImplementation()!;
-    m.set.mockImplementationOnce((...a) => new Promise(done => { setTimeout(() => done(late(...a)), 700); }));
+    // The test itself lets the write through: a fixed delay was over too early on a busy machine.
+    let write!: () => void;
+    const held = new Promise<void>(done => { write = done; });
+    m.set.mockImplementationOnce((...a) => held.then(() => late(...a)));
     m.get.mockResolvedValueOnce(null);
     await round(m); await round(m);
     expect(push).not.toHaveBeenCalled();
-    await new Promise(r => setTimeout(r, 300));
-    expect(m.held.size).toBe(1);
+    write();
+    await vi.waitFor(() => expect(m.held.size).toBe(1));
     await round(m); await round(m);
     expect(sent()).toHaveLength(1);
     // A step that another process announced stays quiet here.
