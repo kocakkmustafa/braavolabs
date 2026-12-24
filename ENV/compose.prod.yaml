@@ -264,6 +264,7 @@ services:
       MCP_RUN_AUTHORITY: ${MCP_RUN_AUTHORITY:-false}
       MCP_SPEND_PARITY: ${MCP_SPEND_PARITY:-false}
       MCP_TOOL_PREFERENCES: ${MCP_TOOL_PREFERENCES:-false}
+      MAKE_RUN_AUTHORITY: ${MAKE_RUN_AUTHORITY:-false}
       N8N_RUN_AUTHORITY: ${N8N_RUN_AUTHORITY:-false}
       ORDERED_RULES_READ: ${ORDERED_RULES_READ:-false}
       PENDING_ADVISORY_READ: ${PENDING_ADVISORY_READ:-false}
@@ -449,7 +450,7 @@ services:
       NEXT_PUBLIC_UX_AGENTS: ${NEXT_PUBLIC_UX_AGENTS:-0}
       NEXT_PUBLIC_UX_CODE: ${NEXT_PUBLIC_UX_CODE:-0}
       NEXT_PUBLIC_UX_INBOX: ${NEXT_PUBLIC_UX_INBOX:-0}
-      # EKP-08: the web server opens the ordered-review pages with the api's own switch. Same value on api, worker and ui.
+      # EKP-08: the web server opens the ordered-review pages (they come with that change) with the api's own switch. Same value on api, worker and ui.
       ORDERED_REVIEW_GATE: ${ORDERED_REVIEW_GATE:-false}
     depends_on:
       api:
@@ -542,6 +543,7 @@ services:
       MCP_RUN_AUTHORITY: ${MCP_RUN_AUTHORITY:-false}
       MCP_SPEND_PARITY: ${MCP_SPEND_PARITY:-false}
       MCP_TOOL_PREFERENCES: ${MCP_TOOL_PREFERENCES:-false}
+      MAKE_RUN_AUTHORITY: ${MAKE_RUN_AUTHORITY:-false}
       N8N_RUN_AUTHORITY: ${N8N_RUN_AUTHORITY:-false}
       ORDERED_RULES_READ: ${ORDERED_RULES_READ:-false}
       DESKTOP_NOTIFICATION_ACTIVITY: ${DESKTOP_NOTIFICATION_ACTIVITY:-false}

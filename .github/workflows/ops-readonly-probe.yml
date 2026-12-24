@@ -1655,7 +1655,7 @@ jobs:
           # Actions on a person's computer, and the advice about a waiting approval.
           names="$names COMPUTER_ACTIONS PENDING_ADVISORY_READ"
           # Notices about outside automations, a sleeping computer and the lock screen; the folder of stage evidence.
-          names="$names EXTERNAL_AUTOMATION_ALERTS COMPUTER_SLEEP_EVENTS LOCK_STATUS_WAKE MILESTONE_EVIDENCE_DIR"
+          names="$names EXTERNAL_AUTOMATION_ALERTS COMPUTER_SLEEP_EVENTS LOCK_STATUS_WAKE MAKE_RUN_AUTHORITY MILESTONE_EVIDENCE_DIR"
           # Of these, 0 is not "off": the API refuses it at its start, or (SEPARATE_WORKER) the deploy script does.
           no_zero="PAIRING_PASSWORD_SESSIONS PAIRED_APPROVAL_OUTBOX RUN_BUDGET_SOURCE EGRESS_RULES_ENFORCE BUDGET_ALERT_DELIVERY CONNECTOR_SPEND_TABLE ACCOUNT_CLOSURE COMPUTER_ACTIONS COMPUTER_TARGET SEPARATE_WORKER"
           # all_off file|box COUNT NAMES: every line that mentions one of the COUNT names, wherever in the line, must be a plain
@@ -1708,7 +1708,7 @@ jobs:
               sudo -n timeout -k 5 20 docker inspect -f '{{range .Config.Env}}{{json .}}{{"\n"}}{{end}}' "$box" </dev/null | all_off box "$want" "$list" || return 1
             done
           }
-          look_env 90 "$names" api ui && switches=go-on
+          look_env 91 "$names" api ui && switches=go-on
           # The API does not start with a pairing connection whose role does not exist; with the role, the first half is stop.
           test "$role_absent" = yes && look_env 1 PAIRING_DATABASE_URL api && pairing_role=go-on
           # The deploy's own check of the running compose files, with every further file of the API: the function of the deploy script
