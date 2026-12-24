@@ -10,7 +10,7 @@
  * caller whose update changed a row (count === 1) credits anything; every other caller returns
  * false and writes nothing. The rest (amounts, metric, period handling, the activity log) is
  * exactly what the call sites did before; the caller still owns the try/catch (a referral error
- * never fails registration) and the period boundaries (register is UTC-anchored, Google is local).
+ * never fails registration) and the period boundaries (the UTC month, as in metering.ts).
  */
 import { prisma } from "../../lib/db";
 

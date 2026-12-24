@@ -1084,7 +1084,7 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
     writeFileSync(join(folder, "given.json"), JSON.stringify({ url, token, ip, handle: owner.handle, ...account, kid: "whole-path",
       publicKey, op, samePicture: true, proposed: true, background, phone: named }));
     let ended: { code: unknown; log: string } | undefined;
-    execFile(desktop!, ["with_the_real_platform", "--ignored", "--nocapture"],
+    execFile(desktop!, ["computer_executor::tests::whole_path::with_the_real_platform", "--exact", "--ignored", "--nocapture"],
       { env: { PATH: process.env.PATH, HOME: folder, TMPDIR: folder, BRAAVO_WHOLE_PATH: folder }, timeout: 100_000 },
       (error, stdout, stderr) => { ended = { code: error ? error.code ?? "killed" : 0, log: stdout + stderr }; });
     await vi.waitFor(() => { if (!existsSync(join(folder, "computer.json"))) throw new Error(ended?.log ?? "still running"); }, { timeout: 60_000, interval: 100 });
