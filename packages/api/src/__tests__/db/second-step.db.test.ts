@@ -192,6 +192,52 @@ describe.skipIf(!hasTestDb || !redisUrl)("the second step of a sign-in over HTTP
     expect(stored.recoveryCodes.filter((c) => c.usedAt)).toHaveLength(1);
   });
 
+  it("a recovery code sent twice at the same moment opens once", async () => {
+    const g = await guarded();
+    const [one, two] = [await handleOf(g.person), await handleOf(g.person)];
+    const { redis } = await import("../../lib/redis");
+    // Both have looked at the code and found it unused before either of them uses it up.
+    const real = redis.call.bind(redis) as (...args: unknown[]) => Promise<unknown>;
+    let arrived = 0;
+    let open = () => {};
+    const together = new Promise<void>((resolve) => { open = resolve; });
+    const meet = vi.spyOn(redis, "call").mockImplementation((async (...args: unknown[]) => {
+      if (args[0] === "GETDEL") {
+        if (++arrived === 2) open();
+        await together;
+      }
+      return await real(...args);
+    }) as never);
+    try {
+      const both = await Promise.all([step(one, g.paper[0]!), step(two, g.paper[0]!)]);
+      expect(arrived).toBe(2);
+      expect(both.map((r) => r.status).sort()).toEqual([200, 400]);
+      expect(both.find((r) => r.status === 400)!.body).not.toHaveProperty("token");
+    } finally { meet.mockRestore(); }
+    expect(await db.secondStepRecoveryCode.count({ where: { userId: g.person.id, usedAt: { not: null } } })).toBe(1);
+    expect(await db.activityLog.count({ where: { tenantId: g.person.tenantId, action: "auth.second_step.passed" } })).toBe(1);
+  });
+
+  it("the person's export says that it is on and since when, and nothing that opens it", async () => {
+    const { buildPersonalExport } = await import("../../modules/user/personal-export");
+    const { runWithTenant } = await import("../../lib/tenant-context");
+    const exported = (p: Person) => runWithTenant(p.tenantId, () => buildPersonalExport(p.id, p.tenantId));
+    const g = await guarded();
+    const stored = await db.secondStep.findUniqueOrThrow({ where: { userId: g.person.id }, include: { recoveryCodes: true } });
+    for (const on of ["true", "false"]) {
+      vi.stubEnv("SECOND_STEP_SIGN_IN", on);
+      const own = await exported(g.person);
+      expect(own.profile.secondStep).toEqual({ on: true, since: stored.confirmedAt });
+      const text = JSON.stringify(own);
+      for (const secret of [g.appKey, stored.secret, ...stored.recoveryCodes.map((c) => c.digest), ...g.paper]) expect(text).not.toContain(secret);
+    }
+    vi.stubEnv("SECOND_STEP_SIGN_IN", "true");
+    // Not on yet: a set-up without its first code is no second step.
+    const half = await person();
+    expect((await own((await signIn(half)).body, "setup", { password: PASSWORD })).status).toBe(200);
+    expect((await exported(half)).profile).not.toHaveProperty("secondStep");
+  });
+
   it("the codes of one account do not open another, in the same workspace or not", async () => {
     const [a, b] = [await guarded(), await guarded()];
     const mate = await person();
