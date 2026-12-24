@@ -339,22 +339,41 @@ authed.get("/admin/queue", async (req, res, next) => {
     await assertAdmin(req.auth!);
     const select = { id: true, version: true, sha256: true, sourceRepo: true, sourceRef: true, findings: true, skillMd: true, files: true, bundle: true, createdAt: true, package: { select: { name: true, publisher: { select: { handle: true, verified: true } } } } } as const;
     // The bundle is read for the licence and the declared source only. In small pages: it holds up to 256 KB.
-    const waiting = async (where: { state: "NEEDS_REVIEW" | "APPROVED"; reviewedBy?: string }) => {
+    const shown = <T extends { bundle: string; sourceRepo: string }>({ bundle, ...row }: T) => ({ ...row, ...reviewFacts({ bundle, sourceRepo: row.sourceRepo }) });
+    const waiting = async () => {
       const rows = [];
       for (let skip = 0; skip < 100; skip += 20) {
-        const page = await prisma.skillVersion.findMany({ where, orderBy: [{ createdAt: "asc" }, { id: "asc" }], skip, take: 20, select });
-        rows.push(...page.map(({ bundle, ...row }) => ({ ...row, ...reviewFacts({ bundle, sourceRepo: row.sourceRepo }) })));
+        const page = await prisma.skillVersion.findMany({ where: { state: "NEEDS_REVIEW" }, orderBy: [{ createdAt: "asc" }, { id: "asc" }], skip, take: 20, select });
+        rows.push(...page.map(shown));
         if (page.length < 20) break;
       }
       return rows;
     };
-    const [pending, unconfirmed, reports] = await Promise.all([
-      waiting({ state: "NEEDS_REVIEW" }),
-      // Released without a person: they can be installed, but enter the catalog only after an approval.
-      waiting({ state: "APPROVED", reviewedBy: "auto" }),
+    // Released without a person: they can be installed, but enter the catalog only after an approval.
+    // Only the newest release of a skill, the one the catalog looks at; an approval of an older one changes nothing.
+    const released = async () => {
+      const rows = [];
+      for (let after = ""; ;) {
+        const page = await prisma.skillPackage.findMany({
+          where: { name: { gt: after }, versions: { some: { state: "APPROVED", reviewedBy: "auto" } } }, orderBy: { name: "asc" }, take: 20,
+          select: { name: true, versions: { where: { state: { in: ["APPROVED", "REVOKED"] } }, orderBy: { createdAt: "desc" }, take: 1, select: { ...select, state: true, reviewedBy: true } } },
+        });
+        for (const { versions: [v] } of page) {
+          if (v?.state !== "APPROVED" || v.reviewedBy !== "auto") continue;
+          if (rows.length === 100) return { rows, more: true };
+          const { state: _state, reviewedBy: _reviewedBy, ...row } = v;
+          rows.push(shown(row));
+        }
+        if (page.length < 20) return { rows, more: false };
+        after = page[page.length - 1]!.name;
+      }
+    };
+    const [pending, { rows: unconfirmed, more: moreUnconfirmed }, reports] = await Promise.all([
+      waiting(),
+      released(),
       prisma.skillReport.findMany({ where: { status: "OPEN" }, orderBy: { createdAt: "asc" }, take: 100, include: { version: { select: { version: true, package: { select: { name: true } } } } } }),
     ]);
-    res.json({ pending, unconfirmed, reports });
+    res.json({ pending, unconfirmed, moreUnconfirmed, reports });
   } catch (err) { next(err); }
 });
 

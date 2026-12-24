@@ -19,7 +19,7 @@ There is no hand-written list. The catalog is the newest approved version of eve
 
 `sourceRef` is the commit the content was taken from. It is the publisher's own statement, checked by the person who approves; the registry does not fetch it.
 
-A clean update of a verified publisher is released automatically and can be installed, but it stays out of the catalog until a person approves it. `GET /api/v1/skills/admin/queue` lists these versions under `unconfirmed`, and shows for every version its licence, the declared source and whether that is the repository it was published from. `POST /skills/<name>/versions/<version>/approve` confirms them; the signature does not change.
+A clean update of a verified publisher is released automatically and can be installed, but it stays out of the catalog until a person approves it. `GET /api/v1/skills/admin/queue` lists the newest release of each such skill under `unconfirmed` (at most 100; `moreUnconfirmed` says that there are more), and shows for every version its licence, the declared source and whether that is the repository it was published from. `POST /skills/<name>/versions/<version>/approve` confirms them; the signature does not change.
 
 If the newest version fails or was revoked, an older one does not take its place ("revoked"). More than 500 skills in the catalog, or more than 5000 to look through: 503 for the list and for the report, never a shortened one; a failure is kept for a minute. The list is kept for five minutes; an approval, a revocation and a change of a publisher renew it at once on that server.
 

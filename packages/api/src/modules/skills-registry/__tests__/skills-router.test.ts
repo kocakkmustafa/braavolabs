@@ -342,14 +342,23 @@ describe("catalog", () => {
   it("shows the person who approves the licence and the declared source, and which versions nobody looked at", async () => {
     admin();
     const row = (name: string, declared: string | null) => ({ id: name, version: "1.0.0", sourceRepo: "acme/skills", bundle: stored(name, { declared }).versions[0]!.bundle, package: { name } });
-    db.skillVersion.findMany.mockImplementation(async ({ where }: any) => where.state === "APPROVED" ? [row("auto", source())] : [row("other", source({ sourceRepo: "other/skills" })), row("none", null), { ...row("broken", null), bundle: "{" }]);
+    const newest = (name: string, state = "APPROVED", reviewedBy = "auto") => ({ name, versions: [{ ...row(name, source()), state, reviewedBy }] });
+    // Superseded by a version that a person approved, or by one that was revoked: nothing left to confirm.
+    db.skillPackage.findMany.mockResolvedValue([newest("auto"), newest("read", "APPROVED", "u-admin"), newest("gone", "REVOKED")]);
+    db.skillVersion.findMany.mockResolvedValue([row("other", source({ sourceRepo: "other/skills" })), row("none", null), { ...row("broken", null), bundle: "{" }]);
     db.skillReport.findMany.mockResolvedValue([]);
     const { res } = await call("get", "/admin/queue", {});
     const facts = (rows: any[]) => rows.map(({ id, license, declaredSource, sourceMatches }) => [id, license, declaredSource?.sourceRepo ?? null, sourceMatches]);
     expect(facts(res.body.pending)).toEqual([["other", "MIT", "other/skills", false], ["none", "MIT", null, false], ["broken", null, null, false]]);
     expect(facts(res.body.unconfirmed)).toEqual([["auto", "MIT", "acme/skills", true]]);
     expect(res.body.pending[0]).not.toHaveProperty("bundle");
-    expect(db.skillVersion.findMany.mock.calls.map(([q]: any) => q.where)).toContainEqual({ state: "APPROVED", reviewedBy: "auto" });
+    expect(res.body.moreUnconfirmed).toBe(false);
+    expect(res.body.unconfirmed[0]).not.toHaveProperty("bundle");
+    // More than a hundred: the answer says so.
+    let n = 0;
+    db.skillPackage.findMany.mockImplementation(async () => { n++; return Array.from({ length: 20 }, (_, i) => newest(`s-${n}-${i}`)); });
+    const many = (await call("get", "/admin/queue", {})).res.body;
+    expect([many.unconfirmed.length, many.moreUnconfirmed, n]).toEqual([100, true, 6]);
   });
 
   it("refuses instead of leaving skills out when there are too many, and tries again after a minute", async () => {
