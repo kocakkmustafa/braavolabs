@@ -1655,6 +1655,8 @@ jobs:
           names="$names CSP_NONCE_MODE SEPARATE_WORKER CONNECTOR_SPEND_TABLE ACCOUNT_CLOSURE MARKETPLACE_ADMIN_EMAILS GOAL_REVIEW_DIR BENCH_TENANT_EVAL AGENT_MODEL_AUTHORITY"
           # Actions on a person's computer, and the advice about a waiting approval.
           names="$names COMPUTER_ACTIONS PENDING_ADVISORY_READ"
+          # Proof of the calling app on model and run routes, and the mailed code for a new computer.
+          names="$names ENROLLMENT_CODE GENERATION_CALLER_IDENTITY"
           # Of these, 0 is not "off": the API refuses it at its start, or (SEPARATE_WORKER) the deploy script does.
           no_zero="PAIRING_PASSWORD_SESSIONS PAIRED_APPROVAL_OUTBOX RUN_BUDGET_SOURCE EGRESS_RULES_ENFORCE BUDGET_ALERT_DELIVERY CONNECTOR_SPEND_TABLE ACCOUNT_CLOSURE AGENT_MODEL_AUTHORITY COMPUTER_ACTIONS COMPUTER_TARGET RELAY_COMMAND_RECEIPTS SEPARATE_WORKER"
           # all_off file|box COUNT NAMES: every line that mentions one of the COUNT names, wherever in the line, must be a plain

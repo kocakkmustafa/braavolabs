@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const { sendEmail } = vi.hoisted(() => ({ sendEmail: vi.fn() }));
 vi.mock("../email", () => ({ sendEmail }));
 
-import { sendPasswordResetEmail, sendVerifyEmail, sendWelcomeEmail } from "../email-templates";
+import { sendConnectionCodeEmail, sendPasswordResetEmail, sendVerifyEmail, sendWelcomeEmail } from "../email-templates";
 import { NOTIFICATION_LOCALES } from "../../lib/notificationLocale";
 import { notificationText } from "../../lib/notificationCopy";
 
@@ -85,6 +85,18 @@ describe("transactional email language and token-link boundaries", () => {
       expect(message.body).toContain('<code dir="ltr"');
       expect(message.body).not.toContain(callback);
     }
+  });
+
+  it.each(NOTIFICATION_LOCALES)("shows the computer code in %s, in the body only", async (locale) => {
+    await sendConnectionCodeEmail({ to: "recipient@example.invalid", code: "01234567", computer: "<b>pc</b>", locale });
+    const [message] = sendEmail.mock.calls[0];
+    expect(message.tracking).toBe(false);
+    expect(message.subject).toBe(notificationText(locale, "connect.subject"));
+    expect(message.subject).not.toContain("01234567");
+    expect(message.body).toContain(">01234567</p>");
+    expect(message.body).toContain("&lt;b&gt;pc&lt;/b&gt;");
+    expect(message.body).not.toContain("<b>pc</b>");
+    expect(message.body).not.toContain("{computer}");
   });
 
   it("uses English for an unsupported script and preserves existing delivery failure behavior", async () => {
