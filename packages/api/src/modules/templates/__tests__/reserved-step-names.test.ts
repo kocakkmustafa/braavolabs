@@ -172,14 +172,22 @@ describe("AJS-09: the gates of a stage travel with the definition", () => {
     expect(m.pipelineCreate.mock.calls[0][0].data.steps).toEqual(gated);
   });
 
-  it.each(["approveBefore", "milestone"])("a %s that is not true or false is refused, not dropped", async gate => {
-    for (const value of ["yes", 1, null, {}]) {
+  it.each(["approveBefore", "milestone"])("a %s that is not true or false travels as the runner reads it: never lost, and no export fails for it", async gate => {
+    for (const [value, set] of [["yes", true], ["v1", true], [1, true], [{}, true], [null, false], [0, false], ["", false], ["No", false], ["false", false]] as const) {
       const steps = [{ name: "send", agentRole: "worker", order: 0, config: { [gate]: value } }];
+      const plain = [{ ...steps[0], config: { [gate]: set } }];
       m.pipelineFindMany.mockResolvedValue([pipelineRow(steps)]);
-      await expect(exportCompanyToTemplate("co-1", "tenant-1")).rejects.toMatchObject({ statusCode: 400 });
-      await expect(materialiseTemplate("tpl", "tenant", snapshot(steps), {}, "user", { role: "OWNER" })).rejects.toMatchObject({ statusCode: 400 });
+      expect((await exportCompanyToTemplate("co-1", "tenant-1")).pipelines[0].steps).toEqual(plain);
+      m.pipelineCreate.mockClear();
+      await materialiseTemplate("tpl", "tenant-2", snapshot(steps), {}, "user", { role: "OWNER" });
+      expect(m.pipelineCreate.mock.calls[0][0].data.steps).toEqual(plain);
     }
-    expect(m.tenantTx).not.toHaveBeenCalled();
+  });
+
+  it("a step without gates gets no new key", async () => {
+    const steps = [{ name: "send", agentRole: "worker", order: 0, config: { needsApproval: true } }];
+    m.pipelineFindMany.mockResolvedValue([pipelineRow(steps)]);
+    expect(JSON.stringify((await exportCompanyToTemplate("co-1", "tenant-1")).pipelines[0].steps)).toBe(JSON.stringify(steps));
   });
 });
 

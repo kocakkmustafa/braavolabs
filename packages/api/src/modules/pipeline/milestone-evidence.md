@@ -71,7 +71,7 @@ Deleting or moving a step never puts steps of different stages into one, so an a
 A step that is moved out of its stage goes past the whole next stage and stands alone; the other stages stay as they are.
 Only the parallel button joins stages, and the approval of either then holds for both.
 
-A template and a team file carry both gates; a value that is not `true` or `false` refuses the export or the import. The
+A template and a team file carry both gates as `true` or `false`; an odd stored value is written as the runner reads it. The
 gates are asked about only where the switch is on. A signed package has no place for them and refuses such a company
 (409 `bundle_not_portable`); the unsigned micro-app download is a description with step names only and shows no gates.
 
