@@ -3,6 +3,8 @@ import { memberKeyLink, memberKeysOn, memberSendConfig, refuseIfMemberBound } fr
 import { withMemberPayer } from "../../lib/member-key-scope";
 import { observeTurn } from "../run/cost-attribution";
 import { OWN_ENDPOINT_ACTION } from "../run/receipt-coverage";
+import { costConsentRefusal } from "../spend-cap/run-cost-consent";
+import { runCostConsentEnabled } from "../spend-cap/run-cost-quote";
 import { resumedTurnBase, reservedProviderCall, SpendBlocked, type ProviderAuthority } from "../../lib/provider-reservation";
 import { failSessionCall, holdSessionCall, settleSessionCall, type CallSession } from "../../lib/session-call-hold";
 import { customerBudgetSet, noChargeFailure, tenantBudgetSet, type DialingAuthority } from "../../lib/provider-authority";
@@ -1897,6 +1899,12 @@ export async function runAgentLoop(config: {
   // failover now both live where the `await`s are explicit.
   if (config.tenantId) {
     const chain = await buildTenantProviderChain(config.tenantId);
+    // MAL-02: the worker checked the approved limit when the job began. The providers are read anew for every loop, so the
+    // check follows that read: one added meanwhile never serves a run whose approved limit does not cover it.
+    if (config.govContext && runCostConsentEnabled()) {
+      const lost = await costConsentRefusal(config.govContext.tenantId, config.govContext.runId);
+      if (lost) throw new SpendBlocked(lost);
+    }
     if (memberGov) {
       if (memberGov.tenantId !== config.tenantId) throw new SpendBlocked("tenant mismatch");
       const member = await memberKeyLink(memberGov, chain[0]?.config, config.model);

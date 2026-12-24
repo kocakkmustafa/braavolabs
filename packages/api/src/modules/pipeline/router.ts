@@ -17,7 +17,7 @@ import { enqueueRun, registerSchedule, removeSchedule } from "./runner";
 import { scheduleQueue } from "../../lib/queue";
 import * as cron from "node-cron";
 import { claimQuota } from "../billing/metering";
-import { parseJobBudget } from "../run/job-budget";
+import { parseJobBudget, type JobBudget } from "../run/job-budget";
 import { toPublicRun } from "../run/public-run";
 import { computerTargetEnabled, computerTaskField, holdTarget, launchTarget, sameWork } from "../run/computer-target";
 import { onlyOnComputer } from "../run/computer-task";
@@ -25,6 +25,7 @@ import { assertPlaybookEdit, playbookReplayBudget } from "../templates/playbook"
 import type { Prisma } from "@prisma/client";
 import { env } from "../../config/env";
 import { digestRouter } from "../digest/digest-router";
+import { digestRunBudget } from "../digest/digest-run-budget";
 import { notAnchorRun, publicRun } from "../run/anchor-run";
 import { computerScopeRouter } from "../run/computer-scope";
 import { assertDigestSchedule } from "../digest/digest-schedule";
@@ -44,7 +45,8 @@ import { foreignStart } from "./foreign-data";
 import { planLimitHint } from "../../lib/subscription-copy";
 import { requirePermission } from "../../middleware/require-permission";
 import { PROJECT_BUDGET_ACTION, PROJECT_BUDGET_KEY, assertExpectedBudget, expectedBudget, parseBudget } from "../spend-cap/scope-limits";
-import { checkRunCostConsent, providerBoundRisks, quoteRunCost, runCostConsentEnabled, RunCostQuoteError, type RunCostQuote } from "../spend-cap/run-cost-quote";
+import { runCostConsentEnabled } from "../spend-cap/run-cost-quote";
+import { readRunCostQuote, requireRunCostConsent, storeRunCostConsent } from "../spend-cap/run-cost-consent";
 
 // Expensive endpoints — per-tenant throttle to prevent Claude API cost abuse.
 const naturalLanguageBuilderLimiter = rateLimit({ windowMs: 60_000, maxRequests: 10, keyPrefix: "rl:pipeline:nl" });
@@ -474,6 +476,12 @@ pipelineRouter.post("/", async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
+/** MAL-02: the budget the run will be held to (a digest's own ceiling narrows it before execution); quote and consent read this one. */
+const boundBudget = (pipeline: { config: unknown }, jobBudget: JobBudget | null | undefined): JobBudget | null | undefined => {
+  const bound = digestRunBudget(pipeline.config, jobBudget);
+  return bound.kind === "bound" ? bound.jobBudget as JobBudget : jobBudget;
+};
+
 // POST /api/v1/pipelines/:id/run — trigger a pipeline run
 // A review client must get a 404 on pre-review servers. Never send it to
 // a legacy run URL where unknown properties could be silently ignored.
@@ -525,22 +533,17 @@ const startPipeline = (reviewOnly: boolean, onComputer = false): import("express
       throw new AppError(400, `Invalid budget: ${parsedBudget.error}`);
     }
     // EK1-08: a playbook replays only as captured and never above its inherited cap (fail closed, before the quota claim).
-    const jobBudget = await playbookReplayBudget(pipeline, parsedBudget.budget, req.auth!.tenantId);
+    const askedBudget = await playbookReplayBudget(pipeline, parsedBudget.budget, req.auth!.tenantId);
 
     // MAL-02: with RUN_COST_CONSENT on, the request must echo the current
     // pre-run cost quote (POST /:id/cost-quote) as consent. Checked before the
     // quota claim and before any Run exists; a stale or missing consent gets
     // the fresh quote back so the client can show it again.
-    let costConsent: { quoteId: string; upperBoundUsd: string | null; status: RunCostQuote["status"] } | null = null;
-    if (runCostConsentEnabled()) {
-      const quote = await runQuote(req, pipeline, jobBudget);
-      const verdict = checkRunCostConsent(quote, req.body?.costConsent);
-      if (!verdict.ok) {
-        throw new AppError(verdict.code === "cost-consent-invalid" ? 400 : 409,
-          "Confirm the run's cost limit before starting.", { quote }, verdict.code);
-      }
-      costConsent = { quoteId: quote.quoteId, upperBoundUsd: quote.upperBoundUsd, status: quote.status };
-    }
+    // The run stores the budget that was approved: a digest ceiling raised or removed before the worker starts changes nothing.
+    const jobBudget = runCostConsentEnabled() ? boundBudget(pipeline, askedBudget) : askedBudget;
+    const approved = runCostConsentEnabled()
+      ? await requireRunCostConsent(req.auth!, { pipelineId: pipeline.id, pipelineUpdatedAt: pipeline.updatedAt }, jobBudget, req.body?.costConsent)
+      : null;
 
     // ── Atomic quota claim (ISS-010) ────────────────────────────────────
     // Single SQL statement claims one run from the meter or refuses if over
@@ -578,13 +581,14 @@ const startPipeline = (reviewOnly: boolean, onComputer = false): import("express
     // ENT-06 b: with the flag on, the budget, the quota claim and the insert share one transaction, so a refused run writes
     // nothing. A paired review calls no tool and gets no budget.
     const source = process.env.RUN_BUDGET_SOURCE === "true" && !paired ? await import("../spend-cap/run-budget") : null;
-    const priorClaim = sessionId || paired || source || target ? undefined : await admit();
+    // MAL-02: an approved start does the same, so the run, its quota unit and its stored consent stand or fall together.
+    const priorClaim = sessionId || paired || source || target || approved ? undefined : await admit();
     const create = async (tx?: Prisma.TransactionClient) => {
       // First: the spend store also locks the spend fence before the work session.
       const budget = tx && source ? await source.admitRunBudget(tx, { tenantId: req.auth!.tenantId, companyId: pipeline.companyId,
         pipeline, jobBudget: jobBudget ?? null }) : null;
       // The pipeline row before the quota meter, the scheduled tick's order.
-      if (tx && (sessionId || source || target)) {
+      if (tx && (sessionId || source || target || approved)) {
         await lockSchedule(tx, { tenantId: req.auth!.tenantId, pipelineId, companyId: pipeline.companyId });
       }
       if (tx && target) {
@@ -606,6 +610,7 @@ const startPipeline = (reviewOnly: boolean, onComputer = false): import("express
           throw new AppError(409, "Paired step request already used");
         throw err;
       });
+      if (tx && approved) await storeRunCostConsent(tx, req.auth!, run.id, approved);
       if (paired && tx) await logStart(tx, run.id, claim);
       if (tx && source && budget) await source.recordRunBudget(tx, { tenantId: req.auth!.tenantId, runId: run.id, actor: req.auth!.userId }, budget);
       return { run, claim };
@@ -619,10 +624,11 @@ const startPipeline = (reviewOnly: boolean, onComputer = false): import("express
         resource: "run",
         resourceId: runId,
         details: { pipelineId: pipeline.id, quotaClaimedValue: claim.value, quotaLimit: claim.limit,
-          ...(costConsent ? { costConsent } : {}), ...(target ? { computer: target.computerId.slice(-12) } : {}) },
+          ...(approved ? { costConsent: { quoteId: approved.quoteId, upperBoundUsd: approved.upperBoundUsd, status: approved.status } } : {}),
+          ...(target ? { computer: target.computerId.slice(-12) } : {}) },
       },
     });
-    const { run, claim } = paired || sessionId || source || target || process.env.MCP_RUN_AUTHORITY === "true"
+    const { run, claim } = paired || sessionId || source || target || approved || process.env.MCP_RUN_AUTHORITY === "true"
       ? await tenantTx(create)
       : await create();
 
@@ -647,31 +653,6 @@ const startPipeline = (reviewOnly: boolean, onComputer = false): import("express
     res.status(201).json({ ...toPublicRun(run), ...(target ? { targetComputerId: target.computerId } : {}), jobId });
   } catch (err) { next(err); }
 };
-/**
- * MAL-02: the quote for this caller, pipeline revision and job budget. Reads
- * every provider the tenant's runs can use (tenant links and member keys,
- * provider and base URL only, never key material).
- */
-async function runQuote(req: import("express").Request, pipeline: { id: string; updatedAt: Date },
-  jobBudget: Awaited<ReturnType<typeof playbookReplayBudget>>): Promise<RunCostQuote> {
-  const tenantId = req.auth!.tenantId;
-  const [links, memberKeys] = await Promise.all([
-    prisma.userAIConfig.findMany({ where: { tenantId }, select: { provider: true, baseUrl: true } }),
-    prisma.memberProviderKey.findMany({ where: { tenantId }, select: { provider: true } }),
-  ]);
-  try {
-    return quoteRunCost({
-      tenantId, userId: req.auth!.userId, pipelineId: pipeline.id,
-      pipelineUpdatedAt: pipeline.updatedAt, jobBudget: jobBudget ?? null,
-      spendCapOn: process.env.PROVIDER_SPEND_CAP === "true",
-      providerRisks: providerBoundRisks([...links, ...memberKeys]),
-    });
-  } catch (err) {
-    if (err instanceof RunCostQuoteError) throw new AppError(400, `Invalid budget: ${err.message}`);
-    throw err;
-  }
-}
-
 // POST /api/v1/pipelines/:id/cost-quote — MAL-02 pre-run cost quote. Read
 // only: no quota claim, no Run, no provider call. Takes the same optional
 // `budget` the run request will carry, applies the same playbook replay
@@ -689,7 +670,8 @@ pipelineRouter.post("/:id/cost-quote", costQuoteLimiter, async (req, res, next) 
     const parsedBudget = parseJobBudget(req.body?.budget);
     if (!parsedBudget.ok) throw new AppError(400, `Invalid budget: ${parsedBudget.error}`);
     const jobBudget = await playbookReplayBudget(pipeline, parsedBudget.budget, req.auth!.tenantId);
-    res.json({ quote: await runQuote(req, pipeline, jobBudget), consentRequired: runCostConsentEnabled() });
+    const quote = await readRunCostQuote(req.auth!, { pipelineId: pipeline.id, pipelineUpdatedAt: pipeline.updatedAt }, boundBudget(pipeline, jobBudget));
+    res.json({ quote, consentRequired: runCostConsentEnabled() });
   } catch (err) { next(err); }
 });
 

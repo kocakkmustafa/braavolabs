@@ -995,6 +995,11 @@ async function callGoogle(
     .map((p) => p.text)
     .join("");
   const usage = data.usageMetadata ?? {};
+  // MAL-02: thinking is billed at the output price but reported apart from the answer (thoughtsTokenCount), and so is
+  // the prompt of a tool turn (toolUsePromptTokenCount). A total above the parts we know means unknown usage.
+  const inputTokens = (usage.promptTokenCount ?? 0) + (usage.toolUsePromptTokenCount ?? 0);
+  const outputTokens = (usage.candidatesTokenCount ?? 0) + (usage.thoughtsTokenCount ?? 0);
+  const uncounted = usage.totalTokenCount != null && usage.totalTokenCount > inputTokens + outputTokens;
 
   // Gemini has no tool-call ids — synthesize stable ones so the canonical
   // transcript (and the tool-result round trip) can reference them.
@@ -1008,9 +1013,9 @@ async function callGoogle(
 
   return {
     content,
-    inputTokens: usage.promptTokenCount ?? 0,
-    outputTokens: usage.candidatesTokenCount ?? 0,
-    ...(usage.promptTokenCount == null || usage.candidatesTokenCount == null ? { usageIncomplete: true as const } : {}),
+    inputTokens,
+    outputTokens,
+    ...(usage.promptTokenCount == null || usage.candidatesTokenCount == null || uncounted ? { usageIncomplete: true as const } : {}),
     ...(process.env.RUN_COST_ATTRIBUTION === "true" ? { reportedModel: reportedModel(data.modelVersion), ...(answeredUnlisted(data.modelVersion, config.model) ? { answeredUnlisted: true as const } : {}) } : {}),
     model: config.model,
     provider: "GOOGLE",

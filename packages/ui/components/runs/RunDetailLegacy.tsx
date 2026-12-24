@@ -28,6 +28,8 @@ import { useAuthGuard } from "../../lib/useAuthGuard";
 import { timeAgo } from "../../lib/timeAgo";
 import { RunStepHeatmap } from "../RunStepHeatmap";
 import BrandMotion from "../BrandMotion";
+import { RunCostConsentLine } from "../cost/CostConsentDialog";
+import { isLimitLost } from "../../lib/run-cost/consent";
 import { runMotion } from "../../lib/brandMotion";
 import { useTranslations } from "next-intl";
 
@@ -39,6 +41,8 @@ interface RunDetail {
   costUsd?: number;
   budgetUsd?: number;
   error?: string | null;
+  /** MAL-02: the recorded approval of a cost limit; null or absent = none. */
+  costConsent?: unknown;
   pipeline?: { id?: string; name?: string; company?: { name?: string } };
   steps?: Array<{
     id: string;
@@ -216,6 +220,7 @@ export default function RunDetailPage() {
                   <span className="bv-divider-dot" aria-hidden />
                   <span className="bv-mono" style={{ color: "var(--color-outline)", fontSize: 11 }}>{run.id}</span>
                 </div>
+                <RunCostConsentLine value={run.costConsent} />
               </div>
 
               <div className="bv-page-head-actions">
@@ -240,7 +245,7 @@ export default function RunDetailPage() {
                   className="bv-mono"
                   style={{ margin: 0, whiteSpace: "pre-wrap", color: "var(--color-on-surface-variant)", fontSize: 12 }}
                 >
-                  {run.error}
+                  {isLimitLost(run.error) ? t("app.runCost.limitLost") : run.error}
                 </pre>
 
                 {/* Action row: AI explain (D2) + fix-in-editor */}
@@ -1033,7 +1038,11 @@ function HandoffPanel({
       const pending = /checkpoint_pending|freezing|turn boundary/i.test(msg);
       setNotice({
         kind: pending ? "info" : "error",
-        text: pending ? t("app.handoff.pendingRetry") : describeFailure(e, t("app.handoff.errorGeneric")),
+        text: pending
+          ? t("app.handoff.pendingRetry")
+          : isLimitLost(e)
+            ? t("app.runCost.limitLost")
+            : describeFailure(e, t("app.handoff.errorGeneric")),
       });
     } finally {
       setBusy(false);

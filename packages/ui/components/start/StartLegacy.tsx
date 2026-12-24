@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useLocale, useTranslations } from "next-intl";
 import { api } from "../../lib/api";
+import { useCostConsent } from "../cost/useCostConsent";
 import { useAuthGuard } from "../../lib/useAuthGuard";
 import { makeGuard, needsWorkspaceChoice, submitPlan, workspaceForRequest, submitStart, type PlanDeps, type PlanState } from "../../lib/planFlow";
 import { PlanCardPanel, PlanMessageBox, PlanSkeleton, type T } from "../plan/PlanParts";
@@ -23,6 +24,8 @@ export default function StartLegacy() {
   const [message, setMessage] = useState("");
   const [state, setState] = useState<PlanState>({ phase: "idle" });
   const seq = useRef(makeGuard());
+  const costConsent = useCostConsent();
+  const running = useRef<number | null>(null); // the start on its way: a second click in the same moment sends nothing
 
   const loadCompanies = () => {
     if (!token) return;
@@ -49,10 +52,17 @@ export default function StartLegacy() {
     if (seq.current.isCurrent(my)) setState(next);
   };
   const start = async () => {
-    if (state.phase !== "ready" && state.phase !== "startError") return;
+    if (!token || (state.phase !== "ready" && state.phase !== "startError")) return;
+    if (running.current !== null && seq.current.isCurrent(running.current)) return;
     const my = seq.current.next();
+    running.current = my;
     setState({ ...state, phase: "starting", error: undefined });
-    const next = await submitStart(deps, state, ws, count);
+    const { planHash } = state;
+    const next = await submitStart({ ...deps, start: (body) => costConsent.start(token, {
+      subject: { planHash }, isCurrent: () => seq.current.isCurrent(my),
+      send: (current, consent) => api.jobStart(current, consent ? { ...body, costConsent: consent } : body),
+    }) }, state, ws, count);
+    if (running.current === my) running.current = null;
     if (!seq.current.isCurrent(my)) return;
     setState(next);
     if (next.phase === "started") router.push("/inbox");
@@ -96,6 +106,7 @@ export default function StartLegacy() {
           onStart={() => void start()} onCancel={() => { seq.current.invalidate(); setState({ phase: "idle" }); }}
           onReplan={() => void suggest(card.message)} />
       )}
+      {costConsent.dialog}
     </main>
   );
 }

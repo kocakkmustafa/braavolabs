@@ -1859,6 +1859,42 @@
       },
       "refreshList": "Muat ulang daftar",
       "loading": "Memuat…"
+    },
+    "runCost": {
+      "title": "Konfirmasi batas biaya eksekusi ini",
+      "verifiedLabel": "Batas atas terverifikasi",
+      "verifiedBody": "Eksekusi ini tidak dapat membelanjakan lebih dari ini dengan kunci penyedia Anda.",
+      "limitLabel": "Batas atas",
+      "unknown": "Tidak diketahui",
+      "unverifiedBody": "Batas atas tidak dapat diverifikasi, jadi eksekusi ini bisa lebih mahal daripada anggaran tugas Anda.",
+      "budgetLabel": "Anggaran tugas Anda",
+      "budgetNote": "bukan batas yang dijamin",
+      "noLimit": "Tanpa batas atas",
+      "unboundedBody": "Tidak ada anggaran tugas, jadi tidak ada yang membatasi pengeluaran eksekusi ini dengan kunci penyedia Anda.",
+      "reasonsHead": "Mengapa belum terverifikasi",
+      "reason": {
+        "capOff": "Batas pengeluaran nonaktif; anggaran hanya diperiksa di antara langkah.",
+        "google": "Harga Google saat ini untuk model-model ini tidak dapat dipastikan.",
+        "deepseek": "Keluaran DeepSeek dapat melebihi batas token sebelum dihentikan.",
+        "custom": "Endpoint kustom tidak diukur.",
+        "localRemote": "Model lokal mengarah ke host publik yang mungkin merupakan layanan berbayar.",
+        "unknownProvider": "Penyedia yang terhubung tidak dikenali.",
+        "proxy": "Sebuah penyedia memakai alamat proksi sendiri yang harganya tidak kami ketahui.",
+        "other": "Batas tidak dapat diverifikasi."
+      },
+      "ack": "Saya mengerti tidak ada batas terverifikasi dan tetap menyetujui eksekusi ini.",
+      "approveVerified": "Setujui hingga {amount} dan mulai",
+      "approveUnverified": "Setujui tanpa batas terverifikasi dan mulai",
+      "cancel": "Batal",
+      "close": "Tutup",
+      "stale": "Batas berubah atau penawaran kedaluwarsa, dan tidak ada yang dimulai. Tinjau penawaran baru.",
+      "limitLost": "Batas biaya yang Anda setujui tidak dapat dijamin lagi, jadi tidak ada pengeluaran tambahan. Mulai lagi untuk melihat batas saat ini.",
+      "expired": "Penawaran ini kedaluwarsa dan tidak ada yang dimulai. Tutup jendela ini lalu mulai lagi untuk mendapatkan yang baru.",
+      "noticeTitle": "Masalah saat memulai eksekusi",
+      "malformed": "Batas biaya eksekusi ini tidak dapat dibaca. Tidak ada yang dimulai. Muat ulang halaman dan coba lagi.",
+      "failed": "Permintaan mulai gagal. Periksa eksekusi Anda sebelum mencoba lagi, siapa tahu sudah dimulai.",
+      "recordedVerified": "Biaya disetujui hingga {amount} pada {date}",
+      "recordedUnverified": "Biaya disetujui tanpa batas terverifikasi pada {date}"
     }
   },
   "static": {

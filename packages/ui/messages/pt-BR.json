@@ -1859,6 +1859,42 @@
       },
       "refreshList": "Atualizar lista",
       "loading": "Carregando…"
+    },
+    "runCost": {
+      "title": "Confirme o limite de custo desta execução",
+      "verifiedLabel": "Limite superior verificado",
+      "verifiedBody": "Esta execução não pode gastar mais que isso nas suas chaves de provedor.",
+      "limitLabel": "Limite superior",
+      "unknown": "Desconhecido",
+      "unverifiedBody": "Não foi possível verificar o limite superior, então esta execução pode custar mais que seu orçamento de tarefa.",
+      "budgetLabel": "Seu orçamento de tarefa",
+      "budgetNote": "não é um limite garantido",
+      "noLimit": "Sem limite superior",
+      "unboundedBody": "Não há orçamento de tarefa definido, então nada limita o que esta execução pode gastar nas suas chaves de provedor.",
+      "reasonsHead": "Por que não foi verificado",
+      "reason": {
+        "capOff": "O teto de gastos está desligado; o orçamento só é conferido entre as etapas.",
+        "google": "Não foi possível confirmar os preços atuais do Google para estes modelos.",
+        "deepseek": "A saída do DeepSeek pode passar do limite de tokens antes de ser interrompida.",
+        "custom": "Um endpoint personalizado não é medido.",
+        "localRemote": "Um modelo local aponta para um host público que pode ser um serviço pago.",
+        "unknownProvider": "Um provedor conectado não é reconhecido.",
+        "proxy": "Um provedor usa um endereço de proxy próprio, cujos preços não conhecemos.",
+        "other": "Não foi possível verificar o limite."
+      },
+      "ack": "Entendo que não há limite verificado e aprovo esta execução mesmo assim.",
+      "approveVerified": "Aprovar até {amount} e iniciar",
+      "approveUnverified": "Aprovar sem limite verificado e iniciar",
+      "cancel": "Cancelar",
+      "close": "Fechar",
+      "stale": "O limite mudou ou a oferta expirou, e nada foi iniciado. Revise a nova oferta.",
+      "limitLost": "O limite de custo que você aprovou não pode mais ser garantido, por isso nada mais foi gasto. Inicie a execução de novo para ver o limite atual.",
+      "expired": "Esta oferta expirou e nada foi iniciado. Feche esta janela e inicie de novo para receber outra.",
+      "noticeTitle": "Problema ao iniciar a execução",
+      "malformed": "Não foi possível ler o limite de custo desta execução. Nada foi iniciado. Recarregue a página e tente de novo.",
+      "failed": "A solicitação de início falhou. Confira suas execuções antes de tentar de novo, caso ela tenha iniciado.",
+      "recordedVerified": "Custo aprovado até {amount} em {date}",
+      "recordedUnverified": "Custo aprovado sem limite verificado em {date}"
     }
   },
   "static": {

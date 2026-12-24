@@ -1859,6 +1859,42 @@
       },
       "refreshList": "Odśwież listę",
       "loading": "Wczytywanie…"
+    },
+    "runCost": {
+      "title": "Potwierdź limit kosztów tego wykonania",
+      "verifiedLabel": "Zweryfikowany górny limit",
+      "verifiedBody": "To wykonanie nie wyda z użyciem Twoich kluczy dostawcy więcej niż ta kwota.",
+      "limitLabel": "Górny limit",
+      "unknown": "Nieznany",
+      "unverifiedBody": "Nie udało się zweryfikować górnego limitu, więc to wykonanie może kosztować więcej niż budżet zadania.",
+      "budgetLabel": "Budżet zadania",
+      "budgetNote": "to nie jest gwarantowany limit",
+      "noLimit": "Brak górnego limitu",
+      "unboundedBody": "Nie ustawiono budżetu zadania, więc nic nie ogranicza wydatków tego wykonania z użyciem Twoich kluczy dostawcy.",
+      "reasonsHead": "Dlaczego nie zweryfikowano",
+      "reason": {
+        "capOff": "Limit wydatków jest wyłączony, więc budżet jest sprawdzany tylko między krokami.",
+        "google": "Nie udało się potwierdzić aktualnych cen Google dla tych modeli.",
+        "deepseek": "Wyjście DeepSeek może przekroczyć limit tokenów, zanim zostanie zatrzymane.",
+        "custom": "Niestandardowy punkt końcowy nie jest mierzony.",
+        "localRemote": "Model lokalny wskazuje publiczny host, który może być usługą płatną.",
+        "unknownProvider": "Połączony dostawca nie jest rozpoznany.",
+        "proxy": "Dostawca używa własnego adresu proxy, którego cen nie znamy.",
+        "other": "Nie udało się zweryfikować limitu."
+      },
+      "ack": "Rozumiem, że nie ma zweryfikowanego limitu, i mimo to zatwierdzam to wykonanie.",
+      "approveVerified": "Zatwierdź do {amount} i uruchom",
+      "approveUnverified": "Zatwierdź bez zweryfikowanego limitu i uruchom",
+      "cancel": "Anuluj",
+      "close": "Zamknij",
+      "stale": "Limit się zmienił lub oferta wygasła i nic nie uruchomiono. Sprawdź nową ofertę.",
+      "limitLost": "Zatwierdzonego limitu kosztów nie można już zagwarantować, więc nic więcej nie wydano. Uruchom ponownie, aby zobaczyć aktualny limit.",
+      "expired": "Ta oferta wygasła i nic nie uruchomiono. Zamknij to okno i uruchom ponownie, aby otrzymać nową.",
+      "noticeTitle": "Problem z uruchomieniem",
+      "malformed": "Nie udało się odczytać limitu kosztów tego wykonania. Nic nie uruchomiono. Odśwież stronę i spróbuj ponownie.",
+      "failed": "Żądanie uruchomienia nie powiodło się. Sprawdź swoje wykonania przed ponowną próbą – mogło się rozpocząć.",
+      "recordedVerified": "Koszt zatwierdzony do {amount}, {date}",
+      "recordedUnverified": "Koszt zatwierdzony bez zweryfikowanego limitu, {date}"
     }
   },
   "static": {

@@ -1859,6 +1859,42 @@
       },
       "refreshList": "Aggiorna elenco",
       "loading": "Caricamento…"
+    },
+    "runCost": {
+      "title": "Conferma il limite di costo di questa esecuzione",
+      "verifiedLabel": "Limite massimo verificato",
+      "verifiedBody": "Questa esecuzione non può spendere di più con le tue chiavi del provider.",
+      "limitLabel": "Limite massimo",
+      "unknown": "Sconosciuto",
+      "unverifiedBody": "Non è stato possibile verificare il limite massimo: questa esecuzione può costare più del budget dell’attività.",
+      "budgetLabel": "Il budget dell’attività",
+      "budgetNote": "non è un limite garantito",
+      "noLimit": "Nessun limite massimo",
+      "unboundedBody": "Non è impostato un budget dell’attività, quindi nulla limita quanto questa esecuzione può spendere con le tue chiavi del provider.",
+      "reasonsHead": "Perché non è verificato",
+      "reason": {
+        "capOff": "Il tetto di spesa è disattivato; il budget viene controllato solo tra un passaggio e l’altro.",
+        "google": "Non è stato possibile confermare i prezzi attuali di Google per questi modelli.",
+        "deepseek": "L’output di DeepSeek può superare il limite di token prima di essere fermato.",
+        "custom": "Un endpoint personalizzato non viene misurato.",
+        "localRemote": "Un modello locale punta a un host pubblico che potrebbe essere un servizio a pagamento.",
+        "unknownProvider": "Un provider collegato non è riconosciuto.",
+        "proxy": "Un provider usa un proprio indirizzo proxy di cui non conosciamo i prezzi.",
+        "other": "Non è stato possibile verificare il limite."
+      },
+      "ack": "So che non c’è un limite verificato e approvo comunque questa esecuzione.",
+      "approveVerified": "Approva fino a {amount} e avvia",
+      "approveUnverified": "Approva senza limite verificato e avvia",
+      "cancel": "Annulla",
+      "close": "Chiudi",
+      "stale": "Il limite è cambiato o l'offerta è scaduta e non è stato avviato nulla. Controlla la nuova offerta.",
+      "limitLost": "Il limite di costo che hai approvato non può più essere garantito, quindi non è stato speso altro. Avvia di nuovo l'esecuzione per vedere il limite attuale.",
+      "expired": "Questa offerta è scaduta e non è stato avviato nulla. Chiudi questa finestra e avvia di nuovo per riceverne un’altra.",
+      "noticeTitle": "Problema nell’avvio dell’esecuzione",
+      "malformed": "Non è stato possibile leggere il limite di costo di questa esecuzione. Non è stato avviato nulla. Ricarica la pagina e riprova.",
+      "failed": "La richiesta di avvio non è riuscita. Controlla le tue esecuzioni prima di riprovare, nel caso sia partita.",
+      "recordedVerified": "Costo approvato fino a {amount} il {date}",
+      "recordedUnverified": "Costo approvato senza limite verificato il {date}"
     }
   },
   "static": {

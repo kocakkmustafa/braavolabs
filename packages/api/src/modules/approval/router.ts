@@ -1,6 +1,7 @@
 import { controlReview, REVIEW_WINDOW_MS, reviewFor, staleControls } from "../external/n8n-approval";
 import { recordRunConsent } from "../../services/run-consent";
 import { memberCompany } from "../../lib/company-scope";
+import { assertCostLimitEnforced } from "../spend-cap/run-cost-consent";
 import { auditHandler } from "./audit-export";
 import { capturePairingHandle } from "../device-pairing/handle";
 import { pairedApproval, pairedAudit, phoneDecision } from "./paired-approval";
@@ -670,6 +671,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
         }
         // KOD-02: a takeover would bring the run back to its owner's computer.
         if (notTheirComputer(approval.run, req.auth!.userId)) throw new Error("only its owner can start a run for a computer again");
+        await assertCostLimitEnforced(tenantId, approval.runId, { provider: suggestedProvider }); // MAL-02: as /runs/:id/continue
         const claimed = await claimHandoff({
           handoffId,
           provider: suggestedProvider as any,

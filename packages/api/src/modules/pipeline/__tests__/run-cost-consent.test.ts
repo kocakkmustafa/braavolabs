@@ -14,6 +14,7 @@ const linksFindMany = vi.hoisted(() => vi.fn());
 const memberKeysFindMany = vi.hoisted(() => vi.fn());
 const tenantTxMock = vi.hoisted(() => vi.fn());
 const preparePairedMock = vi.hoisted(() => vi.fn());
+const consentCreate = vi.hoisted(() => vi.fn());
 
 vi.mock("../../../lib/db", () => ({
   prisma: {
@@ -115,6 +116,14 @@ beforeEach(() => {
   runCreate.mockResolvedValue({ id: "run-1" });
   enqueueRunMock.mockResolvedValue("job-1");
   claimQuotaMock.mockResolvedValue({ claimed: true, value: 1, limit: 100 });
+  consentCreate.mockResolvedValue({ runId: "run-1" });
+  tenantTxMock.mockImplementation(async (fn: (tx: unknown) => unknown) =>
+    fn({
+      $queryRaw: vi.fn().mockResolvedValue([{ id: "pipe-1" }]),
+      run: { create: (...a: unknown[]) => runCreate(...a) },
+      runCostConsent: { create: (...a: unknown[]) => consentCreate(...a) },
+    }),
+  );
   linksFindMany.mockResolvedValue([{ provider: "ANTHROPIC", baseUrl: null }]);
   memberKeysFindMany.mockResolvedValue([]);
 });
@@ -125,6 +134,9 @@ describe("MAL-02 pre-run cost consent", () => {
     expect(nextErr).toBeUndefined();
     expect(res.statusCode).toBe(201);
     expect(activityLogCreate.mock.calls[0][0].data.details.costConsent).toBeUndefined();
+    expect(tenantTxMock).not.toHaveBeenCalled();
+    expect(consentCreate).not.toHaveBeenCalled();
+    expect(linksFindMany).not.toHaveBeenCalled();
   });
 
   it("quote route is read-only and reports a verified bound only under the cap flag", async () => {
@@ -172,6 +184,48 @@ describe("MAL-02 pre-run cost consent", () => {
         upperBoundUsd: "2.000000",
         status: "verified",
       });
+      // Stored with the run, in the transaction that creates it.
+      expect(tenantTxMock).toHaveBeenCalledTimes(1);
+      expect(consentCreate.mock.calls[0][0].data).toEqual({
+        runId: "run-1",
+        tenantId: "tenant-1",
+        userId: "user-1",
+        quoteId: q.quoteId,
+        status: "verified",
+        upperBoundUsd: "2.000000",
+        taskBudgetUsd: "2.000000",
+      });
+    });
+
+    it("a consent that cannot be stored starts nothing", async () => {
+      const q = (await quote({ budget: { maxUsd: 2 } })).quote;
+      consentCreate.mockRejectedValueOnce(new Error("invalid cost consent"));
+      const { nextErr } = await invoke(run, {
+        params: { id: "pipe-1" },
+        body: { budget: { maxUsd: 2 }, costConsent: { quoteId: q.quoteId, upperBoundUsd: q.upperBoundUsd } },
+      });
+      expect(nextErr.message).toBe("invalid cost consent");
+      expect(enqueueRunMock).not.toHaveBeenCalled();
+    });
+
+    it("a quote counts until validUntil and not after it", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      try {
+        vi.setSystemTime(new Date("2026-12-23T12:04:59.000Z"));
+        const q = (await quote({ budget: { maxUsd: 2 } })).quote as { quoteId: string; upperBoundUsd: string; validUntil?: string };
+        expect(q.validUntil).toBe("2026-12-23T12:10:00.000Z");
+        const body = { budget: { maxUsd: 2 }, costConsent: { quoteId: q.quoteId, upperBoundUsd: q.upperBoundUsd } };
+        vi.setSystemTime(new Date("2026-12-23T12:10:00.000Z"));
+        const late = await invoke(run, { params: { id: "pipe-1" }, body });
+        expect(late.nextErr.code).toBe("cost-consent-stale");
+        expect(late.nextErr.details.quote.quoteId).not.toBe(q.quoteId);
+        expectNoRun();
+        vi.setSystemTime(new Date("2026-12-23T12:09:59.999Z"));
+        expect((await invoke(run, { params: { id: "pipe-1" }, body })).res.statusCode).toBe(201);
+        expect(consentCreate.mock.calls[0][0].data.quoteId).toBe(q.quoteId);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it("unbounded run needs consent to null; zero is not accepted for unknown", async () => {
@@ -215,7 +269,7 @@ describe("MAL-02 pre-run cost consent", () => {
     });
 
     it("a tenant provider that can under-report makes the quote unverified (member keys count)", async () => {
-      memberKeysFindMany.mockResolvedValue([{ provider: "GOOGLE" }]);
+      memberKeysFindMany.mockResolvedValue([{ provider: "DEEPSEEK" }]);
       const q = (await quote({ budget: { maxUsd: 2 } })).quote as unknown as {
         status: string;
         upperBoundUsd: null;
@@ -224,7 +278,7 @@ describe("MAL-02 pre-run cost consent", () => {
       expect(q).toMatchObject({
         status: "unverified",
         upperBoundUsd: null,
-        unverifiedReasons: ["provider-google-thinking-tokens-uncounted"],
+        unverifiedReasons: ["provider-deepseek-output-may-exceed-max-tokens"],
       });
       expect(linksFindMany.mock.calls[0][0]).toEqual({ where: { tenantId: "tenant-1" }, select: { provider: true, baseUrl: true } });
       expect(memberKeysFindMany.mock.calls[0][0]).toEqual({ where: { tenantId: "tenant-1" }, select: { provider: true } });
