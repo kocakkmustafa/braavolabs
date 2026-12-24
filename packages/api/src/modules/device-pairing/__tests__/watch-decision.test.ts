@@ -9,7 +9,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../../../lib/db", () => ({ prisma: {}, tenantTx: async () => { throw new Error("no db"); } }));
 
-import { envelopeSchema, verifyWatchSignature, watchDecisionsEnabled, watchInput, type WatchGrant } from "../watch-decision";
+import { envelopeSchema, verifyWatchSignature, watchDecisionsEnabled, watchInput, watchMay, type WatchGrant } from "../watch-decision";
+import { enrollmentInput, possessionInput, verifyEnrollment, WATCH_ENROLLMENT_MS } from "../watch-enrollment";
 
 const grant: WatchGrant = {
   grantId: "wg1_00000000-0000-4000-8000-000000000001",
@@ -48,6 +49,57 @@ describe("verifyWatchSignature", () => {
     expect(await verifyWatchSignature(pub, input, await sign(other, input))).toBe(false);
     expect(await verifyWatchSignature("04" + "7".repeat(128), input, sig)).toBe(false);
     expect(await verifyWatchSignature(pub, input, sig.slice(0, 85))).toBe(false);
+  });
+});
+
+describe("Watch enrolment", () => {
+  const enrolment = { tenantId: "tenant-1", userId: "user-1", phoneDeviceId: "phone:" + "1".repeat(32), phoneKeyId: "key:" + "2".repeat(32),
+    watchDeviceId: grant.watchDeviceId, watchKeyId: grant.watchKeyId, publicKey: "04" + "a1".repeat(64), validForSec: 86_400,
+    expiresAtMs: 1_766_000_000_000 };
+  const ids = '"tenant-1","user-1","phone:' + "1".repeat(32) + '","key:' + "2".repeat(32) + '","watch:' + "a".repeat(32) +
+    '","wkey:' + "b".repeat(32) + '","04' + "a1".repeat(64) + '"';
+  it("signs the exact mobile inputs", () => {
+    expect(enrollmentInput(enrolment)).toBe('["braavo.watch-enrollment",1,"ES256",' + ids + ",86400,1766000000000]");
+    expect(possessionInput(enrolment)).toBe('["braavo.watch-possession",1,"ES256",' + ids + ",1766000000000]");
+  });
+  it("needs both keys, the same facts and the short window", async () => {
+    const make = async () => {
+      const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+      return { hex: Buffer.from(await crypto.subtle.exportKey("raw", pair.publicKey)).toString("hex"),
+        sign: async (text: string) => Buffer.from(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, pair.privateKey,
+          new TextEncoder().encode(text))).toString("base64url") };
+    };
+    const [phone, watch] = [await make(), await make()];
+    const e = { ...enrolment, publicKey: watch.hex };
+    const good = { phoneSignature: await phone.sign(enrollmentInput(e)), watchSignature: await watch.sign(possessionInput(e)) };
+    const now = e.expiresAtMs - 1_000;
+    expect(await verifyEnrollment(e, phone.hex, good, now)).toBe(true);
+    expect(await verifyEnrollment(e, phone.hex, good, e.expiresAtMs)).toBe(false);
+    expect(await verifyEnrollment(e, phone.hex, good, e.expiresAtMs - WATCH_ENROLLMENT_MS - 1)).toBe(false);
+    expect(await verifyEnrollment(e, watch.hex, good, now)).toBe(false);
+    for (const other of [{ validForSec: 86_401 }, { userId: "user-2" }, { phoneKeyId: "key:x" }, { watchKeyId: "wkey:x" }])
+      expect(await verifyEnrollment({ ...e, ...other }, phone.hex, good, now)).toBe(false);
+    // Neither key's other signature stands in for the missing one.
+    expect(await verifyEnrollment(e, phone.hex, { ...good, watchSignature: await phone.sign(possessionInput(e)) }, now)).toBe(false);
+    expect(await verifyEnrollment(e, phone.hex, { ...good, phoneSignature: await phone.sign(possessionInput(e)) }, now)).toBe(false);
+  });
+});
+
+describe("watchMay", () => {
+  const plain = { toolName: "pipeline.step.review.v1", input: {} };
+  it("refuses everywhere but where the phone's own signature is copied", () => {
+    expect(watchMay(plain, "REJECTED")).toBe(true);
+    for (const toolName of ["site.permission.v1", "external_control.n8n.v1", undefined])
+      expect(watchMay({ toolName, input: {} }, "REJECTED")).toBe(false);
+  });
+  it("allows only with WATCH_APPROVALS and only what a wrist can show", () => {
+    expect(watchMay(plain, "APPROVED")).toBe(false);
+    vi.stubEnv("WATCH_APPROVALS", "true");
+    expect(watchMay(plain, "APPROVED")).toBe(true);
+    expect(watchMay({ toolName: "run.executor.effect.v1", input: {} }, "APPROVED")).toBe(true);
+    expect(watchMay({ toolName: "run.executor.effect.v1", input: { review: {} } }, "APPROVED")).toBe(false);
+    expect(watchMay({ toolName: "computer.click.v1", input: {} }, "APPROVED")).toBe(false);
+    expect(watchMay({ toolName: "site.permission.v1", input: {} }, "APPROVED")).toBe(false);
   });
 });
 

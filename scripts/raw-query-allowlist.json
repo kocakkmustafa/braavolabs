@@ -662,8 +662,8 @@
   {
     "file": "packages/api/src/modules/device-pairing/watch-decision.ts",
     "kind": "queryRaw",
-    "count": 1,
-    "reason": "MOB-12: spend one Watch grant through the consume_watch_grant definer in the tenant-bound pairing executor transaction after ES256 verification. Parameterized grant, tenant, Watch key, decision and signature."
+    "count": 3,
+    "reason": "MOB-12: read whether the commit_watch_decision definer is there and granted (no data), then decide with it, or on a database without it only record through consume_watch_grant, in the tenant-bound pairing executor transaction after ES256 verification. Parameterized grant, tenant, Watch key, decision and signature."
   },
   {
     "file": "packages/api/src/modules/media/caller-grants.ts",
