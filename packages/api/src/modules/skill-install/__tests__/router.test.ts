@@ -16,7 +16,13 @@ vi.mock("../../skills-registry/skills.router", () => ({
     throw new Error("unused");
   },
 }));
-vi.mock("../../../middleware/rateLimit", () => ({ rateLimit: () => (_q: unknown, _r: unknown, n: () => void) => n() }));
+const limiter = vi.hoisted(() => ({ counted: 0, full: false }));
+vi.mock("../../../middleware/rateLimit", () => ({
+  rateLimit: () => (_q: unknown, res: { sendStatus(n: number): void }, next: () => void) => {
+    limiter.counted++;
+    return limiter.full ? res.sendStatus(429) : next();
+  },
+}));
 
 const { consumeBodyParser, prismaSkillInstallDeps, skillInstallRouter } = await import("../router");
 const { prismaSkillInstallStore } = await import("../prisma-store");
@@ -43,6 +49,7 @@ afterAll(() => {
 });
 afterEach(() => {
   delete process.env.SKILL_INSTALL_AUTHORITY;
+  Object.assign(limiter, { counted: 0, full: false });
   w = world();
   deps = w.deps;
 });
@@ -175,6 +182,18 @@ describe("skill install router", () => {
       process.env.SKILL_INSTALL_AUTHORITY = "true";
       expect((await send("/consume", list(9))).status).toBe(413);
       expect((await send("/decisions", list(2))).status).toBe(413);
+    });
+
+    it("counts each call once, and reads no large body beyond the rate limit", async () => {
+      process.env.SKILL_INSTALL_AUTHORITY = "true";
+      expect((await send("/consume", {})).status).toBe(409);
+      expect((await send("/decisions", {})).status).toBe(409);
+      expect(limiter.counted).toBe(2);
+      limiter.full = true;
+      // 429, not 413: the body was not parsed.
+      expect((await send("/consume", list(9))).status).toBe(429);
+      // A longer address is not this one: the global limit applies.
+      expect((await send("/consume/more", list(2))).status).toBe(413);
     });
 
     it("answers 401 without a sign-in and keeps the global limit while the switch is off", async () => {

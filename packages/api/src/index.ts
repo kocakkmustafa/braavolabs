@@ -68,7 +68,7 @@ import { researchRouter } from "./modules/research/research.router";
 import { slackRouter } from "./modules/slack/router";
 import { marketplaceRouter } from "./modules/marketplace/marketplace.router";
 import { skillsRegistryRouter } from "./modules/skills-registry/skills.router";
-import { skillInstallRouter } from "./modules/skill-install/router";
+import { consumeBodyParser, skillInstallRouter } from "./modules/skill-install/router";
 import { templatesRouter } from "./modules/templates/templates.router";
 import { benchRouter } from "./modules/bench/bench.router";
 import { benchCompareRouter } from "./modules/bench/bench-compare.router";
