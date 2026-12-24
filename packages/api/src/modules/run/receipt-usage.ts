@@ -1,8 +1,7 @@
 import { tenantTx } from "../../lib/db";
 import { runWithTenant } from "../../lib/tenant-context";
 import { receiptSubtotal } from "../spend-cap/work-session";
-import { readRunCoverage } from "./receipt-coverage";
-import { readRunMatch } from "./receipt-match";
+import { readRunRecord } from "./receipt-causes";
 
 // An authorized run is not evidence of session membership. Report only the
 // immutable provider receipts, never a session total or an estimate.
@@ -75,15 +74,16 @@ export async function readReceiptUsage(tenantId: string, runId: string) {
       // recorded cost outside holds). Unreadable coverage is null; the
       // receipts themselves stay shown. It is read at this revision only.
       const settledMicros = rows.reduce((sum, row) => row.state === "settled" && row.actual !== null ? sum + row.actual : sum, 0n);
-      const coverage = await readRunCoverage(tx, tenantId, runId, { heldCalls: rows.length, pending, settledMicros });
-      // GOZ-04: the same receipts matched step by step against recorded cost.
-      const match = await readRunMatch(tx, tenantId, runId, rows);
+      // GOZ-04: the same receipts matched step by step against recorded cost,
+      // and model by model; `causes` tells expected cost from a recording gap.
+      const { coverage, match, causes } = await readRunRecord(tx, tenantId, runId,
+        { heldCalls: rows.length, pending, settledMicros }, rows);
       // DB triggers prohibit deletion, reopening and edits after closure.
       // One revision per insert and one per close, including zero-cost calls.
-      // Clients check this formula; coverage never changes it.
+      // Clients check this formula; coverage, match and causes never change it.
       const revision = rows.length * 2 - pending;
       return { ...base, status: "partial", revision, pending, cancelled,
-        settled: settled ? { ...settled, tokens } : null, coverage, match } as const;
+        settled: settled ? { ...settled, tokens } : null, coverage, match, causes } as const;
     }, { isolationLevel: "RepeatableRead" }));
   } catch {
     return unknown;

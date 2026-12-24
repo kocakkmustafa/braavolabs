@@ -179,12 +179,10 @@ export async function customerBudgetSet(tx: Tx,
  * cannot be counted against a budget yet, so it proceeds only when none is
  * set. Unreadable or too many rows count as set (fail closed).
  *
- * MAL-01 c: client-reported usage is deliberately not read here. With a budget
- * set the answer is already "refuse", whatever was spent; with none there is
- * nothing to compare it with. Reading it could only be used to let a run-less
- * call through under a budget, and that needs a run-less hold first: without
- * one, parallel calls would each see the same free room and their own cost
- * would be recorded nowhere (MAL-01-schema-request.md, request 2).
+ * Research, compare and chat do not use this: they take a hold of their own
+ * (lib/session-call-hold.ts). It answers for calls that name no session. Their
+ * spend is not read here: with a budget set the answer is already "refuse",
+ * and without a hold parallel calls would each see the same free room.
  */
 export async function tenantBudgetSet(tx: Tx, tenantId: string): Promise<boolean> {
   const tenant = await tx.tenant.findUnique({ where: { id: tenantId }, select: { monthlyBudgetUsd: true } });
