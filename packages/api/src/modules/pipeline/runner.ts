@@ -30,6 +30,7 @@ import { ownRunStep } from "../run/own-run-step";
 import { beatRun, forgetBeat } from "../run/heartbeat";
 import { isHierarchicalPipeline } from "../run/retry";
 import { recoverCrashedRun } from "../run/crash-recovery";
+import { waitingForMilestone } from "./milestone-park";
 import { PENDING_MAX_AGE_MS } from "../run/pending-sweeper";
 import { jobStaleAfterMs } from "../run/job-bucket-query";
 import { parseJobBudget } from "../run/job-budget";
@@ -1250,6 +1251,7 @@ export type TickSkipReason =
   | "dedup_unavailable"
   | "quota_exhausted"
   | "waiting_approval"
+  | "waiting_milestone"
   | "overlap"
   | "admission_lost"
   | "scope_stop"
@@ -1496,6 +1498,12 @@ export async function processScheduledTick(
     });
     return;
   }
+  const milestoneRunId = await waitingForMilestone(prisma, pipeline.company.tenantId, pipelineId);
+  if (milestoneRunId) {
+    logger.info({ pipelineId, waitingRunId: milestoneRunId, slotMs }, "Scheduled tick skipped — previous run waits for its milestone record");
+    await logTickSkip(pipeline.company.tenantId, pipelineId, "waiting_milestone", { slotMs, waitingRunId: milestoneRunId });
+    return;
+  }
   const findActive = () => prisma.run.findFirst({
     where: {
       pipelineId: pipeline.id,
@@ -1576,7 +1584,7 @@ export async function processScheduledTick(
       where: { pipelineId, tenantId: scope.tenantId, OR: [{ status: "WAITING_APPROVAL" }, liveRunFreshness(Date.now())] },
       select: { id: true },
     });
-    if (overlap || (underPolicy && await reconcileSchedule(tx, scope, policy))) return null;
+    if (overlap || await waitingForMilestone(tx, scope.tenantId, pipelineId) || (underPolicy && await reconcileSchedule(tx, scope, policy))) return null;
     // Frequency, company cap and remaining room again, now that no other digest of this company can be admitted.
     const decided = isDigest ? await digestAdmission(tx, scope) : null;
     if (decided?.kind === "skip") return { skip: decided };

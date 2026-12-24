@@ -1348,7 +1348,10 @@ runRouter.get("/:id/stream", async (req, res) => {
     await sub.subscribe(runEventChannel(runId));
     const backlog = await getBufferedRunEvents(runId, lastEventId);
     if (!await stillMember()) return;
-    for (const ev of backlog) write(ev);
+    // A run that was started again keeps the end of its earlier try in the buffer. That end is not the end of this one:
+    // replaying it would close the stream of a run that is still at work.
+    const restarted = backlog.reduce((seq, ev) => ev.type === "RUN_STARTED" ? Math.max(seq, ev.seq) : seq, 0);
+    for (const ev of backlog) if (ev.seq > restarted || (ev.type !== "RUN_COMPLETED" && ev.type !== "RUN_FAILED")) write(ev);
     backlogFlushed = true;
     for (const ev of pending.splice(0)) write(ev);
     pendingBytes = 0;

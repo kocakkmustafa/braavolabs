@@ -9,8 +9,10 @@ checked by `milestone-evidence.ts`).
 | Situation | Run | Who continues it |
 |---|---|---|
 | The record is missing, expired or belongs to another result | `PAUSED`, no end, no error | a person: `POST /runs/:id/resume` |
-| The plan changed, was pinned too late or cannot be placed | `FAILED` with the reason | nobody: start a new run |
-| The pin cannot be read at the start | the queue tries again; the last attempt ends it `FAILED` | nobody |
+| The milestone has completed results that differ, or more than 50 | `PAUSED` as above, but no record can open it | stop it and start a new run |
+| The plan changed, was pinned too late or cannot be placed | `FAILED` with the reason | start a new run; `/retry` meets the same gate |
+| The pin cannot be read at the start of a delivery | the queue tries again; the last attempt ends it `FAILED` | a person: `/retry` |
+| The pin cannot be read at a later step | `FAILED` at once | a person: `/retry` |
 | A rerun of a single step without the record | the rerun answers `FAILED`, the run keeps its status | nobody |
 
 There is no new stored state. A waiting run is an ordinary `PAUSED` run, so stop, resume, retry and every older client
@@ -20,7 +22,12 @@ live follower gets it as the reason of `RUN_STATUS`.
 - Finished steps are kept. `/resume` starts at the closed stage, asks for the record again and parks the run again
   while it is missing. No model is asked before the record is there.
 - The record does not wake the run. The verifier has no way into the API; publishing and resuming are two people's acts.
+- A schedule starts no new run while one of the pipeline waits here (`waiting_milestone` in the skip record); otherwise
+  every tick would pay for the first stage again. Stopping or finishing the waiting run frees the schedule.
+- A run that a person stops during the check keeps its own status; it is not recorded as `parked`.
 - Steps of one stage wait together: the first one parks the run, the others find it parked.
+
+The web, phone and desktop show such a run as paused; only the stream and the activity name the reason.
 
 ## Manager (hierarchical) runs
 

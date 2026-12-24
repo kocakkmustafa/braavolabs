@@ -550,6 +550,15 @@ function requireManagerGovContext(ctx: DelegationContext, autonomy: DelegationAu
   };
 }
 
+/** The run already ended: a failed audit row must not turn the end into a thrown job, or nobody would hear of it. */
+async function recordEnd(data: Prisma.ActivityLogUncheckedCreateInput): Promise<void> {
+  try {
+    await prisma.activityLog.create({ data });
+  } catch (err) {
+    logger.error({ runId: data.resourceId, err }, "manager run ended; its activity row could not be written");
+  }
+}
+
 /** How this delivery ended the run; undefined when it did not (parked, stopped from outside, another owner). */
 export type ManagerRunEnd = { type: "RUN_COMPLETED"; costUsd: number } | { type: "RUN_FAILED"; error: string; costUsd: number };
 
@@ -605,11 +614,9 @@ export async function processHierarchicalRun(opts: {
   if (milestoneRefusal !== null) {
     const end = await refuse(milestoneRefusal);
     if (!end) return;
-    await prisma.activityLog.create({
-      data: {
-        tenantId, actor: "system", action: "run.milestone_plan_refused", resource: "run", resourceId: runId,
-        details: { reason: milestoneRefusal },
-      },
+    await recordEnd({
+      tenantId, actor: "system", action: "run.milestone_plan_refused", resource: "run", resourceId: runId,
+      details: { reason: milestoneRefusal },
     });
     return end;
   }
@@ -794,15 +801,13 @@ export async function processHierarchicalRun(opts: {
     }
     const message = err instanceof Error ? err.message : String(err);
     if (!await settle({ kind: "failure", error: message }, outside !== null)) return;
-    await prisma.activityLog.create({
-      data: {
-        tenantId,
-        actor: "system",
-        action: "run.hierarchical_failed",
-        resource: "run",
-        resourceId: runId,
-        details: { error: message.slice(0, 500) },
-      },
+    await recordEnd({
+      tenantId,
+      actor: "system",
+      action: "run.hierarchical_failed",
+      resource: "run",
+      resourceId: runId,
+      details: { error: message.slice(0, 500) },
     });
     return failedEnd(message, ctx.totalCost.value);
   } finally {
@@ -839,30 +844,26 @@ export async function processHierarchicalRun(opts: {
     const landed = await settle({ kind: "failure", error: ctx.budgetStop.reason });
     if (!landed) return;
     // 02c-5: same audit row as the exception path (was missing here; ADR-0002).
-    await prisma.activityLog.create({
-      data: {
-        tenantId,
-        actor: "system",
-        action: "run.hierarchical_failed",
-        resource: "run",
-        resourceId: runId,
-        details: { error: ctx.budgetStop.reason.slice(0, 500), cause: ctx.budgetStop.cause ?? "job_budget" },
-      },
+    await recordEnd({
+      tenantId,
+      actor: "system",
+      action: "run.hierarchical_failed",
+      resource: "run",
+      resourceId: runId,
+      details: { error: ctx.budgetStop.reason.slice(0, 500), cause: ctx.budgetStop.cause ?? "job_budget" },
     });
     return failedEnd(ctx.budgetStop.reason, ctx.totalCost.value);
   }
 
   const completed = await settle({ kind: "answer", text: finalOutput });
   if (!completed) return;
-  await prisma.activityLog.create({
-    data: {
-      tenantId,
-      actor: "system",
-      action: "run.hierarchical_completed",
-      resource: "run",
-      resourceId: runId,
-      details: { stepCount: ctx.stepCounter.value, costUsd: ctx.totalCost.value },
-    },
+  await recordEnd({
+    tenantId,
+    actor: "system",
+    action: "run.hierarchical_completed",
+    resource: "run",
+    resourceId: runId,
+    details: { stepCount: ctx.stepCounter.value, costUsd: ctx.totalCost.value },
   });
   return { type: "RUN_COMPLETED", costUsd: ctx.totalCost.value };
 }

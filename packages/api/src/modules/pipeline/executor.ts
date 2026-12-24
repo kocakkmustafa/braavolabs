@@ -489,13 +489,16 @@ export async function executeStep(
   if (!milestone.proceed) {
     // Only the record is missing: the run waits as PAUSED and /resume asks again (milestone-evidence.md). A rerun of one
     // step has no run to park and is refused as before.
-    const parked = !!milestone.waiting && !delivery.rerunOf && await parkForMilestone(runId, run.pipeline.company.tenantId);
+    const status = milestone.waiting && !delivery.rerunOf ? await parkForMilestone(runId, run.pipeline.company.tenantId) : null;
+    const parked = status === "PAUSED";
     await prisma.activityLog.create({ data: {
       tenantId: run.pipeline.company.tenantId, actor: "system", action: "run.milestone_evidence_missing",
       resource: "run", resourceId: runId, details: { stepIndex, stepName: stepLabel, ...(parked ? { parked: true } : {}) },
     } }).catch((logErr) => logger.warn({ runId, stepIndex, err: logErr }, "milestone gate activity log failed (non-fatal)"));
     // The runner leaves an INTERRUPTED step without finalizing the run, as for a waiting approval.
     if (parked) return { stepId: "", status: "INTERRUPTED", reasoning: milestone.message, waitReason: milestone.message, output: null, costUsd: 0, toolCallIds: [] };
+    // Stopped, or waiting for an approval of a step beside this one: that state stands and gives its own reason.
+    if (status !== null && status !== "RUNNING") return { stepId: "", status: "INTERRUPTED", reasoning: milestone.message, output: null, costUsd: 0, toolCallIds: [] };
     return { stepId: "", status: "FAILED", reasoning: milestone.message, output: null, costUsd: 0, toolCallIds: [] };
   }
 

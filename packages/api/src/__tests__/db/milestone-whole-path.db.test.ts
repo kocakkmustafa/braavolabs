@@ -9,6 +9,8 @@
  *       taken back is refused and leaves the finished run alone
  *   M2  two steps of the later stage wait together and continue together
  *   M3  a plan changed while the run waits ends it, it does not wait again
+ *   M5  a schedule starts nothing while a run waits, and starts again when that run is stopped; the live stream of a run
+ *       that was tried again does not end with the end of the earlier try
  *   M4  a manager run says how it ended: refused for its milestone, completed without one
  */
 import { randomUUID } from "node:crypto";
@@ -193,6 +195,52 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("AJS-09 the whole path of a miles
     await call("POST", `/runs/${id}/resume`);
     expect(await ends(id, "RUN_FAILED")).toMatchObject({ error: expect.stringContaining("changed while the run was in progress") });
     expect(await run(id)).toMatchObject({ status: "FAILED", completedAt: expect.any(Date) });
+  }, LONG);
+
+  it("M5 a schedule does not pay for the first stage again while a run waits", async () => {
+    await plan([milestone, build], { trigger: "SCHEDULED", schedule: "0 * * * *", enabled: true });
+    wire.calls = 0;
+    const id = await start();
+    await waits(id, 1);
+    const { processScheduledTick } = await import("../../modules/pipeline/runner");
+    const { runWithoutTenant } = await import("../../lib/tenant-context");
+    let slot = Date.now();
+    const tick = () => runWithoutTenant("test:ajs-09", () => processScheduledTick(
+      { name: "scheduled-run", data: { pipelineId: seed.pipelineId }, timestamp: (slot += 60_000), opts: { delay: 0 } } as never));
+    const count = () => db.run.count({ where: { tenantId: seed.tenantId, pipelineId: seed.pipelineId } });
+    const before = await count();
+    await tick();
+    expect(await count()).toBe(before);
+    expect(wire.calls).toBe(1);
+    expect(await db.activityLog.findFirst({ where: { tenantId: seed.tenantId, resourceId: seed.pipelineId,
+      details: { path: ["reason"], equals: "waiting_milestone" } } })).not.toBeNull();
+    expect((await call("POST", `/runs/${id}/stop`)).status).toBeLessThan(300);
+    await tick();
+    expect(await count()).toBe(before + 1);
+    const next = await db.run.findFirstOrThrow({ where: { pipelineId: seed.pipelineId, tenantId: seed.tenantId, trigger: "scheduled" } });
+    await waits(next.id, 1);
+    await plan([milestone, build], { trigger: "MANUAL", schedule: null });
+  }, LONG);
+
+  it("M5 the stream of a run that started again is not ended by its earlier end", async () => {
+    const { publishRunEvent } = await import("../../lib/runEvents");
+    const { id } = await db.run.create({ data: { tenantId: seed.tenantId, workspaceId: seed.companyId, pipelineId: seed.pipelineId, status: "RUNNING", input: {} } });
+    await publishRunEvent(id, { type: "RUN_FAILED", error: "earlier try", costUsd: 0 } as never);
+    await publishRunEvent(id, { type: "RUN_STARTED" } as never);
+    const stop = new AbortController();
+    const answer = await fetch(`${base}/runs/${id}/stream`, { signal: stop.signal, headers: {
+      authorization: `Bearer ${jwt.sign({ userId, tenantId: seed.tenantId, role: "ADMIN" }, process.env.JWT_SECRET!, { expiresIn: "10m" })}` } });
+    const reader = answer.body!.getReader();
+    let text = "", ended = false;
+    const read = (async () => { for (;;) { const r = await reader.read(); if (r.done) { ended = true; return; } text += Buffer.from(r.value).toString(); } })().catch(() => undefined);
+    await until(async () => text.includes("RUN_STARTED"), "replay");
+    await new Promise(r => setTimeout(r, 500));
+    expect(ended).toBe(false);
+    expect(text).not.toContain("RUN_FAILED");
+    await publishRunEvent(id, { type: "RUN_FAILED", error: "this try", costUsd: 0 } as never);
+    await until(async () => text.includes("this try"), "live end");
+    stop.abort();
+    await read;
   }, LONG);
 
   it("M4 a manager run says how it ended", async () => {
