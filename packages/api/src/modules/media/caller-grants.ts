@@ -6,6 +6,7 @@ import { IMAGE_PRICES } from "../../lib/mediaPricing";
 import { authMiddleware } from "../../middleware/auth";
 import { AppError } from "../../middleware/error";
 import { rateLimit } from "../../middleware/rateLimit";
+import { holdTenant } from "../telegram/ownership";
 import { unsafeTemplateText } from "../templates/micro-app-manifest";
 
 // EK1-06: which model, provider and voice one of a person's own installations
@@ -144,6 +145,8 @@ callerGrantsRouter.post("/", async (req, res, next) => {
     const actor = { tenantId: req.auth!.tenantId, userId: req.auth!.userId };
     const target = { applicationId: g.applicationId, operation: g.operation, provider: g.provider, model: g.model, voice: "voice" in g ? g.voice : null };
     const grant = await tenantTx(async tx => {
+      // The workspace first, as an account closure does: the rows below refer to it.
+      await holdTenant(tx, actor.tenantId);
       // One writer per person, so that two requests cannot both take the last place. Enrolling a phone
       // holds the same row FOR SHARE: a second key with this device id is seen here, or starts later.
       await tx.$queryRaw`SELECT id FROM users WHERE id = ${actor.userId} AND tenant_id = ${actor.tenantId} FOR NO KEY UPDATE`;
@@ -173,6 +176,7 @@ callerGrantsRouter.delete("/:id", async (req, res, next) => {
     if (!id.success) throw new AppError(404, "Grant not found");
     const actor = { tenantId: req.auth!.tenantId, userId: req.auth!.userId };
     await tenantTx(async tx => {
+      await holdTenant(tx, actor.tenantId);
       const { role } = await manager(tx, actor);
       const where = { id: id.data, tenantId: actor.tenantId, revokedAt: null, ...(role === "OWNER" ? {} : { userId: actor.userId }) };
       const row = await tx.callerModelGrant.findFirst({ where, select: fields });

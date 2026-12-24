@@ -358,7 +358,7 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("EK1-06 the lasting k
     expect(await db.phoneInstallation.count({ where: { tenantId, userId: me.id, revokedAt: null } })).toBe(0);
   });
 
-  it("waits for an account closure and for a revocation without a deadlock", async () => {
+  it("waits for the locks of an account closure and of a revocation without a deadlock", async () => {
     const waiting = (like: string) => vi.waitFor(async () => {
       const [{ n }] = await db.$queryRaw<{ n: number }[]>`SELECT count(*)::int AS n FROM pg_stat_activity
         WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE ${like}`;

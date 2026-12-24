@@ -107,7 +107,7 @@ Routes under `/media/phone-installations`, 404 unless `MEDIA_CALLER_IDENTITY` or
 The check of the paired key and the insert are one transaction of the pairing
 executor. One live key per login: the table's guard ends the old one in that transaction. It
 takes its locks in the order of an account closure, so neither waits for the other forever;
-a removal does the same.
+a removal and a change of a grant do the same.
 Revoking the paired phone (also by closing the account) revokes its lasting keys
 in the same transaction, by a trigger. Each change is in `activity_log`
 (`phone_installation.enrolled`, `phone_installation.revoked`). The end of a login
