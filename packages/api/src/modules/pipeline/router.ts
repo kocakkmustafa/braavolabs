@@ -43,6 +43,7 @@ import { estimatePipelineCostUsd } from "../../lib/modelPricing";
 import { assertNoReservedStepNames } from "./reserved-step-names";
 import { isMilestoneEvidenceGateEnabled } from "./milestone-evidence";
 import { assertGatesCanBeKept } from "./stage-approval";
+import { codeJobsRouter } from "./code-jobs.router";
 import { assertNotOwnReviewer, assertReviewersCanSign, reviewerChoice } from "./reviewer-choice";
 import { isOrderedReviewGateEnabled } from "./ordered-review";
 import { orderedReviewRouter } from "./ordered-review-router";
@@ -61,6 +62,7 @@ const runTriggerLimiter = rateLimit({ windowMs: 60_000, maxRequests: 30, keyPref
 export const pipelineRouter = Router();
 pipelineRouter.use("/ordered-reviews", orderedReviewRouter); // EKP-08 c: own auth, 404 while ORDERED_REVIEW_GATE is OFF
 pipelineRouter.use(authMiddleware);
+pipelineRouter.use("/code-jobs", codeJobsRouter); // KOD-02: 404 while COMPUTER_TARGET is OFF
 
 const createSchema = z.object({
   companyId: z.string(),
