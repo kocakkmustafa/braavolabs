@@ -10,7 +10,9 @@ import { SUPPORT_EMAIL } from "../../lib/contact";
 import { apiFetch, api, ApiRequestError } from "../../lib/api";
 import { authErrorKey } from "../../lib/auth-errors";
 import { closedAccountPass } from "../../lib/closed-account";
+import { secondStepHandle, type SignedIn } from "../../lib/second-step";
 import { ClosedAccountPanel } from "../../components/ClosedAccountPanel";
+import { SecondStepForm } from "../../components/SecondStepForm";
 import { captureAuthSession, isAuthSessionCurrent, useAppStore } from "../../lib/store";
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -60,6 +62,8 @@ export default function LoginPage() {
   const [forgotError, setForgotError] = useState<string | null>(null);
   /** Set when the account is closed: the panel takes the place of the form. */
   const [closed, setClosed] = useState<{ pass: string | null } | null>(null);
+  /** Set when the first proof was good and the account asks for a code. */
+  const [half, setHalf] = useState<string | null>(null);
 
   useEffect(() => {
     // router.replace, NOT push — see comment block above for why.
@@ -132,6 +136,12 @@ export default function LoginPage() {
     return null;
   }
 
+  function finishSignIn(res: Pick<SignedIn, "token" | "tenant" | "refreshToken">) {
+    formOwnsNavigation.current = true;
+    setAuth(res.token, res.tenant.id, res.refreshToken);
+    router.replace("/dashboard");
+  }
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     const session = captureAuthSession();
@@ -148,9 +158,7 @@ export default function LoginPage() {
           { method: "POST", body: JSON.stringify({ email, password }) },
         );
         if (!stillOwnsResult()) return;
-        formOwnsNavigation.current = true;
-        setAuth(res.token, res.tenant.id, res.refreshToken);
-        router.replace("/dashboard");
+        finishSignIn(res);
       } else {
         const res = await apiFetch<{ token: string; refreshToken: string; user: any; tenant: any }>(
           "/auth/register",
@@ -168,6 +176,8 @@ export default function LoginPage() {
       if (!stillOwnsResult()) return;
       const pass = closedAccountPass(err);
       if (pass) { setPassword(""); setClosed({ pass }); return; }
+      const handle = secondStepHandle(err);
+      if (handle) { setPassword(""); setHalf(handle); return; }
       setError(t(authErrorKey(err, { credentials: mode === "login" })));
     } finally {
       if (stillOwnsResult()) setLoading(false);
@@ -302,7 +312,8 @@ export default function LoginPage() {
           {closed ? <ClosedAccountPanel pass={closed.pass} onBack={() => {
             setClosed(null);
             window.history.replaceState({}, "", "/login");
-          }} /> : <>
+          }} /> : half ? <SecondStepForm handle={half} onSignedIn={finishSignIn} onBack={() => setHalf(null)}
+            onClosed={(pass) => { setHalf(null); setClosed({ pass }); }} /> : <>
           <h1
             className="bv-display"
             style={{ textTransform: "uppercase", marginBottom: 6 }}
