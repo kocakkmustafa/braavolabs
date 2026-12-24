@@ -4,7 +4,7 @@
 \set ON_ERROR_STOP on
 BEGIN;
 \ir _helpers.sql
-SELECT plan(41);
+SELECT plan(44);
 
 SELECT has_function('public', 'current_tenant_id', ARRAY[]::text[], 'current_tenant_id() exists');
 
@@ -51,8 +51,8 @@ SELECT is((SELECT count(*)::int FROM pg_policies WHERE schemaname = 'public' AND
 -- keyed on the tenant as well (elsewhere WITH CHECK defaults to USING).
 SELECT is((SELECT array_agg(tablename::text ORDER BY tablename) FROM pg_policies
             WHERE schemaname = 'public' AND tablename NOT IN ('tenants', 'device_credentials', 'pairing_challenges', 'mcp_bindings', 'mcp_issuer_operators', 'mcp_binding_grants', 'slack_installations', 'permission_policy_epochs', 'permission_revoke_epochs', 'telegram_links') AND with_check IS NOT NULL),
-          ARRAY['google_purchase_aliases', 'push_sessions'],
-          'only the two documented standard tables carry an explicit WITH CHECK');
+          ARRAY['google_purchase_aliases', 'phone_installations', 'push_sessions'],
+          'only the three documented standard tables carry an explicit WITH CHECK');
 SELECT is((SELECT count(*)::int FROM pg_policies WHERE schemaname = 'public' AND tablename NOT IN ('tenants', 'device_credentials', 'pairing_challenges', 'mcp_bindings', 'mcp_issuer_operators', 'mcp_binding_grants', 'slack_installations', 'permission_policy_epochs', 'permission_revoke_epochs', 'telegram_links')
              AND with_check IS NOT NULL AND with_check NOT LIKE '%current_tenant_id()%'),
           0, 'an explicit WITH CHECK is keyed on current_tenant_id()');
@@ -446,5 +446,26 @@ SELECT is(
     WHERE x.indexname = 'execution_effects_tenant_unsettled'),
   'CREATE INDEX execution_effects_tenant_unsettled ON public.execution_effects USING btree (tenant_id, dispatched_at) WHERE (settled_at IS NULL) true',
   'schema batch 6: the index of the unsettled effects is present and valid');
+-- EK1-06: the lasting key of a phone.
+SELECT is(
+  (SELECT policyname || ':' || cmd || ':' || qual || ':' || with_check FROM pg_policies WHERE schemaname = 'public' AND tablename = 'phone_installations')
+   || ':' || (SELECT relrowsecurity::text FROM pg_class WHERE oid = 'public.phone_installations'::regclass),
+  $p$tenant_rls:ALL:(tenant_id = current_tenant_id()):((tenant_id = current_tenant_id()) AND ((revoked_at IS NOT NULL) OR (CURRENT_USER = 'aicos_pairing'::name))):true$p$,
+  'phone key: tenant policy, and only the pairing executor writes a live row');
+SELECT is(
+  (SELECT string_agg(p.proname || ':' || p.prosecdef::text || ':' || array_to_string(p.proconfig, ',') || ':' ||
+            (p.proacl IS NOT NULL AND NOT EXISTS (SELECT 1 FROM aclexplode(p.proacl) a WHERE a.grantee = 0))::text, E'\n' ORDER BY p.proname COLLATE "C")
+     FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname IN ('end_phone_installations', 'guard_phone_installation'))
+   || E'\n' || (SELECT string_agg(t.tgname || '>' || t.tgfoid::regproc::text, ',' ORDER BY t.tgname COLLATE "C") FROM pg_trigger t
+     WHERE NOT t.tgisinternal AND t.tgenabled = 'O' AND (t.tgrelid = 'public.phone_installations'::regclass OR t.tgname = 'end_phone_installations')),
+  E'end_phone_installations:true:search_path=pg_catalog:true\nguard_phone_installation:true:search_path=pg_catalog:true\n'
+  || 'end_phone_installations>end_phone_installations,guard_phone_installation>guard_phone_installation,retain_phone_installation>retain_ledger_row',
+  'phone key: guard, retention and the end with the paired phone; both pinned definers, none for PUBLIC');
+SELECT is(
+  (SELECT convalidated::text || ':' || pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'caller_model_grants_application_id_check')
+   || E'\n' || (SELECT indexdef FROM pg_indexes WHERE schemaname = 'public' AND indexname = 'phone_installations_live'),
+  E'true:CHECK ((application_id ~ ''^(device|executor|phone):[A-Za-z0-9_:-]{1,200}$''::text))\n'
+  || 'CREATE UNIQUE INDEX phone_installations_live ON public.phone_installations USING btree (tenant_id, user_id, push_session) WHERE (revoked_at IS NULL)',
+  'phone key: a third kind of installation for grants, and one live key per login');
 SELECT * FROM finish();
 ROLLBACK;
