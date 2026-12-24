@@ -768,6 +768,7 @@
       "emptyBody": "Le bozze appariranno qui quando gli agenti creeranno contenuti.",
       "channelLabel": "Canale:",
       "createdLabel": "Creazione:",
+      "wishedLabel": "Orario desiderato, non approvato:",
       "scheduledLabel": "Pianificazione:",
       "approve": "Approva",
       "approveAndSend": "Approva e invia",

@@ -768,6 +768,7 @@
       "emptyBody": "Wersje robocze pojawią się tutaj, gdy agenci utworzą treści.",
       "channelLabel": "Kanał:",
       "createdLabel": "Utworzono:",
+      "wishedLabel": "Życzony termin, niezatwierdzony:",
       "scheduledLabel": "Zaplanowano:",
       "approve": "Zatwierdź",
       "approveAndSend": "Zatwierdź i wyślij",

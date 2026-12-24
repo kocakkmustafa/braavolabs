@@ -768,6 +768,7 @@
       "emptyBody": "Les brouillons apparaîtront ici quand les agents créeront du contenu.",
       "channelLabel": "Canal :",
       "createdLabel": "Créé :",
+      "wishedLabel": "Heure souhaitée, non approuvée :",
       "scheduledLabel": "Planifié :",
       "approve": "Approuver",
       "approveAndSend": "Approuver et envoyer",

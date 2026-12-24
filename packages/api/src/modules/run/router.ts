@@ -3,7 +3,7 @@ import { controlsJustSent } from "../external/n8n-approval";
 import { recordRunConsent } from "../../services/run-consent";
 import { executorSettlement, scheduledHostEnabled, verifiedHost } from "./scheduled-host";
 import { asleepComputer } from "./executor-power";
-import { withoutPermissionRecord } from "../approval/scoped-policy";
+import { RUN_DETAIL_APPROVAL_SELECT, runDetailApproval } from "../approval/list-select";
 import { sessionsEnabled } from "../../lib/work-session";
 import { sessionChanges } from "../spend-cap/work-session";
 import { readWorkSessionUsage } from "./work-session-usage";
@@ -244,7 +244,7 @@ runRouter.get("/:id", async (req, res, next) => {
           orderBy: { stepIndex: "asc" },
         },
         pipeline: { include: { company: true } },
-        approvals: true,
+        approvals: { select: RUN_DETAIL_APPROVAL_SELECT },
       },
     });
     if (!run || run.pipeline.company.tenantId !== req.auth!.tenantId) {
@@ -276,7 +276,7 @@ runRouter.get("/:id", async (req, res, next) => {
     // MAL-02: the cost limit a person approved before the start; null = no recorded consent.
     const consent = runCostConsentEnabled() ? { costConsent: await readRunCostConsent(req.auth!.tenantId, run.id) } : {};
     const waitingFor = await milestoneWaitedFor(run, req.auth!.tenantId); // AJS-09: absent unless the run waits for a milestone's record
-    res.json({ ...toPublicRun(publicRun(run)), ...(waitingFor ? { waitingFor } : {}), ...target, ...consent, ...session, ...(receipts ? { receiptUsage: receipts } : {}), ...host, ...settlement, ...labels?.(run.id), steps, approvals: run.approvals.map(withoutPermissionRecord), pipeline: { ...publicPipeline(run.pipeline), company: toPublicCompany(run.pipeline.company) }, companyId, spendStop });
+    res.json({ ...toPublicRun(publicRun(run)), ...(waitingFor ? { waitingFor } : {}), ...target, ...consent, ...session, ...(receipts ? { receiptUsage: receipts } : {}), ...host, ...settlement, ...labels?.(run.id), steps, approvals: run.approvals.map(runDetailApproval), pipeline: { ...publicPipeline(run.pipeline), company: toPublicCompany(run.pipeline.company) }, companyId, spendStop });
   } catch (err) { next(err); }
 });
 

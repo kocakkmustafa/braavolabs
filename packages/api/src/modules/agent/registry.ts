@@ -288,9 +288,18 @@ registerZodTool({
   },
 });
 
+const isoTime = z.union([z.iso.datetime({ offset: true, local: true }), z.iso.date()]);
+const NOT_A_TIME = "The time is not a valid ISO 8601 date and time, for example 2026-12-31T09:00:00Z.";
+/** A time that a model wrote, or null when it is none. */
+const wishedTime = (value: unknown): Date | null => {
+  const read = isoTime.safeParse(value);
+  const at = read.success ? new Date(read.data) : null;
+  return at && !Number.isNaN(at.getTime()) ? at : null;
+};
+
 registerTool({
   name: "schedule_content",
-  description: "Schedule a draft for publishing at a specific time.",
+  description: "Set the wished publishing time of a draft that waits for approval. It does not approve or publish the draft: a person does.",
   inputSchema: {
     type: "object" as const,
     properties: {
@@ -299,23 +308,19 @@ registerTool({
     },
     required: ["draftId", "publishAt"],
   },
+  meta: { requiresApproval: false, riskLevel: "low", injectTenantId: true },
   handler: async (input) => {
-    const { draftId, publishAt } = input as { draftId: string; publishAt: string };
-
-    const existing = await prisma.draft.findUnique({ where: { id: draftId } });
-    if (!existing) {
-      return { error: `Draft not found: ${draftId}`, status: "FAILED" };
+    // The acting tenant and company come from the caller (withActingScope), never from the model.
+    const { draftId, publishAt, tenantId, companyId } = input as { draftId: string; publishAt: unknown; tenantId?: string; companyId?: string | null };
+    const scheduledAt = wishedTime(publishAt);
+    if (!scheduledAt) return { error: NOT_A_TIME, status: "FAILED" };
+    const own = typeof draftId === "string" && draftId && tenantId && companyId ? { id: draftId, companyId, company: { tenantId } } : null;
+    // Only the wish is written, and only while nobody has decided: the approval of the draft is a person's (draft/router.ts).
+    if (own && (await prisma.draft.updateMany({ where: { ...own, status: "PENDING" }, data: { scheduledAt } })).count === 1) {
+      return { draftId, scheduledAt, status: "PENDING", note: "Only the wished time is set. A person still has to approve the draft." };
     }
-
-    const draft = await prisma.draft.update({
-      where: { id: draftId },
-      data: {
-        scheduledAt: new Date(publishAt),
-        status: "APPROVED",
-      },
-    });
-
-    return { draftId: draft.id, scheduledAt: draft.scheduledAt, status: "APPROVED" };
+    const decided = own && await prisma.draft.findFirst({ where: own, select: { status: true } });
+    return { error: decided ? `The draft is already ${decided.status}; its time cannot be changed.` : `Draft not found: ${draftId}`, status: "FAILED" };
   },
 });
 
@@ -914,6 +919,8 @@ registerTool({
   meta: { requiresApproval: false, riskLevel: "medium", rateLimit: 10 },
   handler: async (input) => {
     const { companyId, platform, content, hashtags, scheduledAt, mediaUrl } = input as any;
+    const wished = scheduledAt ? wishedTime(scheduledAt) : null;
+    if (scheduledAt && !wished) return { error: NOT_A_TIME, status: "FAILED" };
     const draft = await prisma.draft.create({
       data: {
         companyId,
@@ -922,7 +929,7 @@ registerTool({
         content: { body: content, hashtags: hashtags ?? [], mediaUrl },
         channel: platform,
         status: "PENDING",
-        ...(scheduledAt && { scheduledAt: new Date(scheduledAt) }),
+        ...(wished && { scheduledAt: wished }),
       },
     });
     return { draftId: draft.id, platform, status: "PENDING", scheduledAt: scheduledAt ?? null };
@@ -1110,7 +1117,7 @@ registerTool({
 
 registerTool({
   name: "email_send",
-  description: "Send an email to a contact. Creates a draft by default for review.",
+  description: "Write an email to a contact as a draft. A person approves and sends it on the draft page.",
   inputSchema: {
     type: "object" as const,
     properties: {
@@ -1118,14 +1125,14 @@ registerTool({
       to: { type: "string", description: "Recipient email" },
       subject: { type: "string", description: "Email subject" },
       body: { type: "string", description: "Email body (HTML)" },
-      mode: { type: "string", enum: ["draft", "send"], description: "Send immediately or save as draft" },
+      mode: { type: "string", enum: ["draft", "send"], description: "Both save a draft that waits for approval; no mode sends the email" },
     },
     required: ["companyId", "to", "subject", "body"],
   },
   meta: { requiresApproval: false, riskLevel: "medium", rateLimit: 10 },
   handler: async (input) => {
-    const { companyId, to, subject, body, mode } = input as any;
-    // Always create a draft first
+    const { companyId, to, subject, body } = input as any;
+    // Always a waiting draft, whatever mode is asked for: the approval is a person's (draft/router.ts).
     const draft = await prisma.draft.create({
       data: {
         companyId,
@@ -1133,10 +1140,10 @@ registerTool({
         title: subject,
         content: { to, subject, body },
         channel: "email",
-        status: mode === "send" ? "APPROVED" : "PENDING",
+        status: "PENDING",
       },
     });
-    return { draftId: draft.id, status: draft.status, to, subject };
+    return { draftId: draft.id, status: draft.status, to, subject, note: "The email is a draft and is not sent. A person has to approve it." };
   },
 });
 

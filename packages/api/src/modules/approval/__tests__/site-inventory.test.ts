@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { computeActionHash } from "../exact-action";
-import { PERMISSION_RECORD, permissionAction, permissionScopeHash, withoutPermissionRecord } from "../scoped-policy";
+import { PERMISSION_RECORD, permissionAction, permissionScopeHash } from "../scoped-policy";
+import { runDetailApproval } from "../list-select";
 import { type StoredDecision, type StoredPermission, verifySiteEntry } from "../site-inventory";
 
 const authority = {
@@ -94,10 +95,9 @@ describe("site inventory", () => {
 
   it("strips the record from generic approval payloads", () => {
     const { decision } = fixture("task");
-    expect(withoutPermissionRecord(decision).metadata).toEqual({ other: true });
     expect(decision.metadata).toHaveProperty(PERMISSION_RECORD);
-    const plain = { id: "x", metadata: { toolName: "browser.read" } };
-    expect(withoutPermissionRecord(plain)).toBe(plain);
-    for (const metadata of [null, [], "x"]) expect(withoutPermissionRecord({ metadata }).metadata).toBe(metadata);
+    expect(runDetailApproval(decision).metadata).toEqual({});
+    expect(runDetailApproval({ id: "x", metadata: { toolName: "browser.read" } })).toMatchObject({ id: "x", metadata: { toolName: "browser.read" } });
+    for (const metadata of [null, [], "x"]) expect(runDetailApproval({ metadata }).metadata).toEqual({});
   });
 });

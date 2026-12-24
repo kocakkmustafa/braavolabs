@@ -768,6 +768,7 @@
       "emptyBody": "智能体创建内容后，草稿会显示在这里。",
       "channelLabel": "渠道：",
       "createdLabel": "创建时间：",
+      "wishedLabel": "期望时间，未批准：",
       "scheduledLabel": "计划时间：",
       "approve": "批准",
       "approveAndSend": "批准并发送",
