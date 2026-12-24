@@ -27,7 +27,53 @@ live follower gets it as the reason of `RUN_STATUS`.
 - A run that a person stops during the check keeps its own status; it is not recorded as `parked`.
 - Steps of one stage wait together: the first one parks the run, the others find it parked.
 
-The web, phone and desktop show such a run as paused; only the stream and the activity name the reason.
+The phone and desktop show such a run as paused. The web also names the milestone: `GET /runs/:id` carries
+`waitingFor: { kind: "milestone", name }` while the check is the last thing that happened to the run.
+
+## A person's approval before a stage
+
+The same switch. A step with `config.approveBefore` holds its whole stage (steps with the same `order`) until a person
+approves (`stage-approval.ts`). On the first stage this is the approval of the plan, on the last one the approval of the
+delivery: the stage that sends or publishes runs only after somebody has seen what came before it. The approval of a
+finished run's result is another thing and exists already (`POST /runs/:id/delivery/approve`).
+
+There is one approval system. The question is an ordinary row in `approvals`, answered in the inbox with
+`POST /approvals/:id/decide`: who may answer, company membership, 24 hours, Stop, and two answers at once behave as for a
+step that needs approval. As for every approval, answering needs no Team seat; starting and resuming a run do.
+
+| Situation | What happens |
+|---|---|
+| Approved | the stage opens; a job that is delivered twice does not ask twice |
+| Refused | the run ends `CANCELLED` |
+| Expired | it cannot be approved; stop the run, or the hourly sweep cancels it. Start a new run |
+| The plan changed since the run started | the run ends `FAILED`, also when the approval was already given |
+| An earlier result, the input or an agent of this or a later stage changed before the stage opened | the approval is worth nothing, the run asks again |
+| `/retry` (needs JOB_STATE_DUAL_WRITE) | another attempt: asks again; a recovery after a crash does not |
+| `POST /runs/:id/continue` (another provider takes the run over) | the same attempt: a stage that was approved is not asked about again while its approval is valid. The new provider and model are not part of what was approved |
+| Earlier milestone without its record | the run waits for the record first, then a person is asked |
+| Rerun of one step of such a stage | 409 `stage_approval_requires_retry` |
+| Manager run | refused (`FAILED`), as for milestones |
+
+A step that also has `needsApproval` (STEP_APPROVAL_GATE) asks a second time for that step. The gate is a guard against
+runs and agents. Whoever may edit the pipeline may also take the gate out for the next run; that is on record as
+`pipeline.revision`.
+
+A failed check starts no repair by itself: the stage stays closed and says why.
+
+## Where it is set
+
+The step editor of the workflow page. `GET /pipelines/:id` carries `stageGates: true` only while the switch is on; without
+it the form is not shown. A save then takes `true` or `false` (422 `stage_gate_invalid`), and only in a pipeline that runs
+its steps in order (422 `stage_gate_needs_order`). A step keeps its other
+settings when it is edited, moved or renamed. Restoring an old version takes the steps as they were.
+
+Deleting or moving a step never puts steps of different stages into one, so an approval stays with the steps that had it.
+A step that is moved out of its stage goes past the whole next stage and stands alone; the other stages stay as they are.
+Only the parallel button joins stages, and the approval of either then holds for both.
+
+A template and a team file carry both gates as `true` or `false`; an odd stored value is written as the runner reads it. The
+gates are asked about only where the switch is on. A signed package has no place for them and refuses such a company
+(409 `bundle_not_portable`); the unsigned micro-app download is a description with step names only and shows no gates.
 
 ## Manager (hierarchical) runs
 

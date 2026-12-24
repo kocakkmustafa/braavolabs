@@ -41,6 +41,8 @@ import { getTenantAIConfig, chatCompletion, type AIProviderType, type ChatMessag
 import { resolveTenantCompletionLink, commitTrialCompletion, refundTrialCompletion } from "../../services/provider-chain";
 import { estimatePipelineCostUsd } from "../../lib/modelPricing";
 import { assertNoReservedStepNames } from "./reserved-step-names";
+import { isMilestoneEvidenceGateEnabled } from "./milestone-evidence";
+import { assertGatesCanBeKept } from "./stage-approval";
 import { orderedReviewRouter } from "./ordered-review-router";
 import { foreignStart } from "./foreign-data";
 import { planLimitHint } from "../../lib/subscription-copy";
@@ -439,6 +441,7 @@ pipelineRouter.post("/", async (req, res, next) => {
   try {
     const data = createSchema.parse(req.body);
     assertNoReservedStepNames(data.steps); // BRA-111b
+    assertGatesCanBeKept(data.steps, data.pipelineType); // AJS-09
     // Verify company belongs to tenant
     const company = await prisma.company.findFirst({
       where: { id: data.companyId, ...memberCompany(req.auth!) },
@@ -757,7 +760,8 @@ pipelineRouter.get("/:id", async (req, res, next) => {
     if (!pipeline || pipeline.company.tenantId !== req.auth!.tenantId) {
       throw new AppError(404, "Pipeline not found");
     }
-    res.json({ ...publicPipeline(pipeline), ...computerTaskField(pipeline), runs: pipeline.runs?.map(run => toPublicRun(publicRun(run))), company: toPublicCompany(pipeline.company) });
+    // AJS-09: absent while the switch is off, so the editor offers no gate that nothing would keep.
+    res.json({ ...publicPipeline(pipeline), ...(isMilestoneEvidenceGateEnabled() ? { stageGates: true } : {}), ...computerTaskField(pipeline), runs: pipeline.runs?.map(run => toPublicRun(publicRun(run))), company: toPublicCompany(pipeline.company) });
   } catch (err) { next(err); }
 });
 
@@ -829,6 +833,7 @@ pipelineRouter.patch("/:id", async (req, res, next) => {
     const patchData = updatePipelineSchema.parse(req.body);
     assertNoReservedStepNames(patchData.steps); // BRA-111b
     assertPlaybookEdit(pipeline.config, patchData); // EK1-08: a playbook stays MANUAL and frozen
+    assertGatesCanBeKept(patchData.steps, pipeline.pipelineType); // AJS-09
     await assertSeatToAutomate(req.auth!, { trigger: patchData.trigger ?? pipeline.trigger, enabled: patchData.enabled ?? pipeline.enabled });
 
     // SOH-09 b: a digest cannot be moved to a schedule that fires more often than a digest may run.

@@ -31,8 +31,8 @@ import { TARGET_LIST_TOOL } from "../external/agent-targets";
 import { keepSignedConnectors, readMemory } from "./ordered-review-content";
 import { hasOrderedReview } from "./ordered-review-signer";
 import { requireStepApproval } from "./step-approval";
-import { requireMilestoneEvidence } from "./milestone-evidence";
-import { parkForMilestone } from "./milestone-park";
+import { holdForMilestone } from "./milestone-park";
+import { STAGE_NOT_APPROVED, stageNeedsApproval } from "./stage-approval";
 import { runStepWithModelMode } from "./model-mode-runner";
 import { isExactActionApprovalEnabled } from "../approval/exact-action";
 import { modelAllowanceMicros, stepAllowanceMicros, type GroupBudget } from "./loop-budget";
@@ -181,6 +181,8 @@ export interface StepDelivery {
   budget?: GroupBudget;
   /** The row a manual rerun set RUNNING while this call works (run/router.ts): it is not another worker's attempt to wait for. */
   rerunOf?: string;
+  /** The runner passed the approval of this step's stage in this job, or the stage needs none (stage-approval.ts). */
+  stageApproved?: boolean;
   workerId?: string;
   /** run.retryCount returned by recoverCrashedRun('resumed'); undefined = this delivery was NOT crash-recovered. */
   recoveryGeneration?: number;
@@ -483,7 +485,7 @@ export async function executeStep(
   // AJS-09 (MILESTONE_EVIDENCE_GATE, default OFF): a later stage never starts while an earlier milestone step lacks
   // independent evidence bound to its current result. Checked before the approval gate, so no approval is asked for a
   // stage that cannot run. The stored pipeline decides which steps are milestones, never the caller's stepDef.
-  const milestone = await requireMilestoneEvidence({
+  const held = await holdForMilestone({
     tenantId: run.pipeline.company.tenantId,
     companyId: run.pipeline.companyId,
     runId,
@@ -492,21 +494,11 @@ export async function executeStep(
     steps: run.pipeline.steps,
     stepIndex,
     stepName: stepDef.name,
-  });
-  if (!milestone.proceed) {
-    // Only the record is missing: the run waits as PAUSED and /resume asks again (milestone-evidence.md). A rerun of one
-    // step has no run to park and is refused as before.
-    const status = milestone.waiting && !delivery.rerunOf ? await parkForMilestone(runId, run.pipeline.company.tenantId) : null;
-    const parked = status === "PAUSED";
-    await prisma.activityLog.create({ data: {
-      tenantId: run.pipeline.company.tenantId, actor: "system", action: "run.milestone_evidence_missing",
-      resource: "run", resourceId: runId, details: { stepIndex, stepName: stepLabel, ...(parked ? { parked: true } : {}) },
-    } }).catch((logErr) => logger.warn({ runId, stepIndex, err: logErr }, "milestone gate activity log failed (non-fatal)"));
-    // The runner leaves an INTERRUPTED step without finalizing the run, as for a waiting approval.
-    if (parked) return { stepId: "", status: "INTERRUPTED", reasoning: milestone.message, waitReason: milestone.message, output: null, costUsd: 0, toolCallIds: [] };
-    // Stopped, or waiting for an approval of a step beside this one: that state stands and gives its own reason.
-    if (status !== null && status !== "RUNNING") return { stepId: "", status: "INTERRUPTED", reasoning: milestone.message, output: null, costUsd: 0, toolCallIds: [] };
-    return { stepId: "", status: "FAILED", reasoning: milestone.message, output: null, costUsd: 0, toolCallIds: [] };
+  }, stepLabel, !!delivery.rerunOf);
+  if (held) return held;
+  // Same switch: only the runner asks a person before a stage. Any other way to a step of such a stage is refused.
+  if (!delivery.stageApproved && stageNeedsApproval(run.pipeline.steps, stepIndex)) {
+    return { stepId: "", status: "FAILED", reasoning: STAGE_NOT_APPROVED, output: null, costUsd: 0, toolCallIds: [] };
   }
 
   // BRA-P0-03d: adım-düzeyi onay kapısı (STEP_APPROVAL_GATE, varsayılan KAPALI).
