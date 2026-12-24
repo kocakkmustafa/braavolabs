@@ -10,9 +10,11 @@ import { needsPinnedApproval } from "../external/adapters/types";
 import { controlFailureOf, runControlAction } from "../external/control";
 import { matchesN8n, spendControl, type controlReview } from "../external/n8n-approval";
 import { boundTarget, companyScope } from "../external/webhook";
+import { isOrderedReviewGateEnabled } from "../pipeline/ordered-review";
 import { toLegacyStatus, type JobState } from "../run/job-state";
 import { revertRunAfterEnqueueFailure } from "../run/resume";
 import { closeResume, enqueueResume, QueueTimeoutError } from "../run/resume-job";
+import { resultForAgent } from "../run/steering";
 
 export type Review = z.infer<typeof controlReview>;
 export type ControlActor = { tenantId: string; userId: string; role: string };
@@ -93,14 +95,12 @@ export async function sendApprovedControl({ approval, actor, companyId, review, 
   // The run must continue even if this message cannot be saved: without it the agent is told that the outcome is
   // unknown and that it must not repeat the call (pipeline/approval-resume.ts).
   const tell = async () => {
-    await prisma.steeringMessage.create({
-      data: {
-        runId: approval.runId,
-        kind: "INPUT",
-        content: resultText.slice(0, 4000),
-        createdBy: actor.userId,
-      },
-    });
+    const message = { runId: approval.runId, kind: "INPUT" as const, content: resultText.slice(0, 4000), createdBy: actor.userId };
+    // EKP-08: a signed step gets only the results of what it asked for itself.
+    if (isOrderedReviewGateEnabled()) {
+      await tenantTx(async (tx) => tx.steeringMessage.create({
+        data: { ...message, ...await resultForAgent(tx, actor.tenantId, approval.runId, approval.id) } }));
+    } else await prisma.steeringMessage.create({ data: message });
   };
   await tell().catch(tell).catch((err) => logger.error({ runId: approval.runId, approvalId: approval.id,
     err: (err as Error)?.name }, "External control result could not be saved for the agent"));

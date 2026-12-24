@@ -8,6 +8,7 @@ import { parseCompanySummary } from "./company-summary/parse";
 import { parsePlanResponse, parseStartResponse, planRequestBody } from "./planCardParse";
 import type { CostConsent } from "./run-cost/consent";
 import { requestDeadline } from "./request-deadline";
+import { parseReviewList, parseReviewView } from "./ordered-reviews/parse";
 import { draftKey } from "./one-time-key";
 import { defaultLocale, localeFromCookieHeader } from "../i18n/locales";
 import {
@@ -448,6 +449,12 @@ export const api = {
   decideApproval: (token: string, id: string, decision: "APPROVED" | "REJECTED", note?: string) =>
     apiFetch<unknown>(`/approvals/${id}/decide`, { method: "POST", body: JSON.stringify({ decision, note }), token })
       .then((result) => parseApprovalDecision(result, decision)),
+
+  /** EKP-08 w: ordered reviews, read only (404 while ORDERED_REVIEW_GATE is off). */
+  orderedReviews: (token: string, signal?: AbortSignal) =>
+    apiFetch<unknown>("/pipelines/ordered-reviews", { token, signal, cache: "no-store" }).then(parseReviewList),
+  orderedReview: (token: string, runId: string, signal?: AbortSignal) =>
+    apiFetch<unknown>(`/pipelines/ordered-reviews/${encodeURIComponent(runId)}/view`, { token, signal, cache: "no-store" }).then(parseReviewView),
 
   /** BRA-240 PR-B2 — tüm şirketler için "beni bekleyenler" sayıları; gövde `lib/ux-inbox/waiting-count.ts` ile savunmacı ayrıştırılır. */
   waitingCount: (token: string, signal?: AbortSignal) =>

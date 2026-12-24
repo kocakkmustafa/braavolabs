@@ -22,6 +22,8 @@
  * connector that loops its own paid tools can't blow the budget.
  */
 
+import { AsyncLocalStorage } from "node:async_hooks";
+import type { Prisma } from "@prisma/client";
 import { prisma, tenantTx } from "../../lib/db";
 import { decrypt } from "../../lib/encryption";
 import { isDeniedBeforeSend } from "../../lib/egress-rules";
@@ -139,6 +141,11 @@ function sanitizeErr(err: unknown, secrets: string[]): { message: string } {
   };
 }
 
+type CalledInstall = Prisma.TenantConnectorGetPayload<{ include: { connector: true } }>;
+const installCheck = new AsyncLocalStorage<(install: CalledInstall) => Promise<string | null>>();
+/** EKP-08: `check` sees the row a call inside `call` is sent with; what it returns refuses the call before any credential is read. */
+export const withInstallCheck = <T>(check: (install: CalledInstall) => Promise<string | null>, call: () => Promise<T>) => installCheck.run(check, call);
+
 export async function executeMcpTool(
   tenantId: string,
   connectorSlug: string,
@@ -161,6 +168,8 @@ export async function executeMcpTool(
   if (!install) {
     return { error: `Connector "${connectorSlug}" is not installed or is disabled for this tenant.` };
   }
+  const changed = await installCheck.getStore()?.(install);
+  if (changed) return { status: "FAILED", error: changed };
   // ENT-06 (MCP_SPEND_PARITY): a priced call runs only on the governed paid path. Before the wire it reports a definite
   // failure, after it an unknown outcome, so the executor's spend record settles it like any other paid tool.
   const parity = mcpSpendParityEnabled();

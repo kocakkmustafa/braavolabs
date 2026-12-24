@@ -1009,7 +1009,9 @@ export async function executeTool(
         metadata: { toolName, ...(n8n ? { n8n } : {}), connectionId, action, targetId, binding: controlBinding(conn), riskLevel: meta.riskLevel, // Starting a Make scenario with a schedule also runs it once (Make API docs): that run cannot be taken back.
           reversible: action === "PAUSE" || (action === "RESUME" && !(n8n && conn.platform === "MAKE")),
           // OTO-03: STOP ends an in-flight execution; its decision needs a written reason.
-          ...(action === "STOP" ? { destructive: true } : {}) } as any,
+          ...(action === "STOP" ? { destructive: true } : {}),
+          // EKP-08: whose result this is, when a step signed by its reviewers is at work (run/steering.ts).
+          ...(process.env.ORDERED_REVIEW_GATE === "true" && context.runStepId ? { runStepId: context.runStepId } : {}) } as any,
         status: "PENDING",
       },
     });

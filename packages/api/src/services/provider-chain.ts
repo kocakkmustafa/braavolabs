@@ -259,7 +259,7 @@ export interface ProviderChainLink {
   config: AIClientConfig;
 }
 
-interface UserAIConfigRow {
+export interface UserAIConfigRow {
   provider: string;
   model: string;
   encryptedApiKey: string | null;
@@ -422,10 +422,13 @@ export async function listTenantProviderLinks(tenantId: string): Promise<Provide
  * OLLAMA / LMSTUDIO / CUSTOM survive.
  */
 export async function buildTenantProviderChain(tenantId: string): Promise<ProviderChainLink[]> {
-  const rows = (await prisma.userAIConfig.findMany({
+  return tenantProviderChain((await prisma.userAIConfig.findMany({
     where: { tenantId },
-  })) as unknown as UserAIConfigRow[];
+  })) as unknown as UserAIConfigRow[], tenantId);
+}
 
+/** The chain for rows that are already read (EKP-08: reviewers sign it from the same transaction as the rest). */
+export function tenantProviderChain(rows: UserAIConfigRow[], tenantId: string): ProviderChainLink[] {
   const offline = env.OFFLINE_MODE === true;
 
   // Default row: isDefault first, createdAt tiebreaker — identical

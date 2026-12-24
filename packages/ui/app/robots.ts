@@ -23,6 +23,7 @@ export default function robots(): MetadataRoute.Robots {
           "/auth/",
           "/onboarding",
           "/approvals",
+          "/ordered-reviews",
           "/drafts",
           "/runs/",
           "/pipelines/",

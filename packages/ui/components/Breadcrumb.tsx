@@ -25,6 +25,7 @@ export const ROUTE_LABEL_KEYS: Record<string, string> = {
   onboarding: "app.breadcrumb.onboarding",
   runs: "app.breadcrumb.runs",
   models: "app.breadcrumb.models",
+  "ordered-reviews": "app.orderedReviews.title",
 };
 
 
