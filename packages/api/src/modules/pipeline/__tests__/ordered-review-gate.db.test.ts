@@ -1159,6 +1159,28 @@ d("ordered review in a real sequential run", () => {
       expect(await review(runId)).toBeNull();
     }
     expect(ran.filter(n => n === "publish")).toHaveLength(2);
+
+    // Whoever makes it start on a webhook answers for it: a reviewer who does that signs nothing.
+    for (const action of ["webhook.template.install", "webhook.trigger.set", "webhook.sender.grant"]) {
+      const armed = await unattended("webhook:order", async () => { await changed(owner)(); await changed(first, action)(); });
+      expect(await run(armed)).toMatchObject({ status: "FAILED" });
+      expect(await review(armed)).toBeNull();
+    }
+  }, 90_000);
+
+  it("a scheduled run on a person's computer answers to the author, and that person reviews nothing in it", async () => {
+    await setPlan([first]);
+    for (const [ownerUserId, passes] of [[second, true], [first, false]] as const) {
+      await db.activityLog.deleteMany({ where: { tenantId: seed.tenantId, resource: "pipeline", resourceId: seed.pipelineId } });
+      await db.activityLog.create({ data: { tenantId: seed.tenantId, actor: owner, action: "pipeline.update", resource: "pipeline", resourceId: seed.pipelineId } });
+      const { id: runId } = await db.run.create({ data: { tenantId: seed.tenantId, workspaceId: seed.companyId, pipelineId: seed.pipelineId, status: "PENDING", state: "READY", trigger: "scheduled", ownerUserId } });
+      await work(runId);
+      if (passes) expect(await review(runId)).toMatchObject({ ownerId: owner });
+      else {
+        expect(await run(runId)).toMatchObject({ status: "FAILED" });
+        expect(await review(runId)).toBeNull();
+      }
+    }
   }, 90_000);
 
   it("lists open reviews and shows them without a key, only to the people named in them", async () => {

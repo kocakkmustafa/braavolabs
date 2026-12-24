@@ -41,7 +41,6 @@ export async function preparePairedTask(req: Request, pipeline: {
       process.env.PAIRED_APPROVAL_OUTBOX !== "true" || process.env.PAIRED_PHONE_DECISIONS !== "true" ||
       !source || !secret || !parsed.success || pipeline.pipelineType !== "SEQUENTIAL" ||
       !steps.success || !stepRequiresApproval(steps.data[0].config) || "orderedApprovers" in steps.data[0].config || // EKP-08: signed in its own way
-     
       // MAL-02: the caller has already checked the consent against the current quote.
       Object.keys(req.body).some(k => k !== "pairedStep" && !(k === "costConsent" && runCostConsentEnabled())) ||
       !await bindPairingRequest(verified, req, "owner", secret)) throw unavailable();
