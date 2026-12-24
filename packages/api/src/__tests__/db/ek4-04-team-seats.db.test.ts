@@ -141,6 +141,7 @@ describe.skipIf(!hasTestDb || !redisUrl)("EK4-04 Team seats, whole path (Postgre
     app.use("/onboarding", onboardingRouter);
     app.use("/hooks", webhookTemplateRouter);
     app.use("/users", userRouter);
+    app.use("/evaluations", (await import("../../modules/bench/tenant-evaluation.router")).tenantEvaluationRouter);
     app.use(errorHandler);
     await new Promise<void>((done) => { server = app.listen(0, "127.0.0.1", () => done()); });
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -536,6 +537,25 @@ describe.skipIf(!hasTestDb || !redisUrl)("EK4-04 Team seats, whole path (Postgre
     expect((await call(c, "PATCH", `/pipelines/${seed.pipelineId}`, { name: "other" })).body.code).toBe("SEAT_REQUIRED");
     expect((await call(c, "POST", `/pipelines/${seed.pipelineId}/schedule/pause`)).status).toBe(200);
     expect((await call(c, "PATCH", `/pipelines/${seed.pipelineId}`, { name: "other" })).status).toBe(200);
+  });
+
+  it("an admin without a seat arms no trigger, allows no sender and starts no evaluation; taking a consent back stays open", async () => {
+    vi.stubEnv("BENCH_TENANT_EVAL", "true");
+    vi.stubEnv("PROVIDER_SPEND_CAP", "true");
+    const { seed, owner, c } = await team();
+    await link(seed);
+    await stripeSays(seed, 1, 100);
+    await db.user.update({ where: { id: c.id }, data: { role: "ADMIN" } });
+    const admin = { ...c, token: jwt.sign({ userId: c.id, tenantId: c.tenantId, role: "ADMIN" }, process.env.JWT_SECRET!, { expiresIn: "10m" }) };
+    const hook = `/hooks/pipelines/${seed.pipelineId}`;
+    const trigger = { companyId: seed.companyId, events: ["order.paid"], source: "none" };
+    for (const [method, path, body] of [["PUT", `${hook}/trigger`, trigger], ["POST", `${hook}/senders`, { companyId: seed.companyId, source: "email", sender: "a@example.invalid" }], ["POST", "/evaluations", {}]] as const) {
+      const got = await call(admin, method, path, body);
+      expect([path, got.status, got.body.code]).toEqual([path, 403, "SEAT_REQUIRED"]);
+    }
+    expect((await call(admin, "POST", `${hook}/senders/${randomUUID()}/revoke`, { companyId: seed.companyId })).status).toBe(404); // past the seat check: no such consent
+    expect((await call(owner, "PUT", `${hook}/trigger`, trigger)).status).toBe(200);
+    expect((await call(owner, "POST", "/evaluations", {})).status).toBe(400); // past the seat check: an empty request
   });
 
   it("while a payment fails nobody buys more seats", async () => {

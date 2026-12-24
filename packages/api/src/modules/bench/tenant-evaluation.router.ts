@@ -13,6 +13,7 @@ import { authMiddleware } from "../../middleware/auth";
 import { requirePermission } from "../../middleware/require-permission";
 import { rateLimit } from "../../middleware/rateLimit";
 import { AppError } from "../../middleware/error";
+import { assertSeat } from "../team-seats/gate";
 import { isSafeModelName } from "../company/model-mode-settings";
 import { profileFields, profileKey } from "./bench-profile";
 import { BENCH_MAX_COST_CAP_USD } from "./bench-run-status";
@@ -57,6 +58,7 @@ tenantEvaluationRouter.use(requirePermission("settings:ai-config"), (_req, res, 
 
 tenantEvaluationRouter.post("/", limiter, async (req, res, next) => {
   try {
+    await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS): this asks a model
     const body = parse(bodySchema, req.body);
     const { startEvaluation } = await import("./tenant-evaluation");
     const { evaluationId } = await startEvaluation(req.auth!, body);
