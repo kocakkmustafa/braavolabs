@@ -782,10 +782,10 @@ function legalSectionsDigest(route) {
   return createHash("sha256").update(initializer).update("\0").update(JSON.stringify(resolved)).digest("hex");
 }
 for (const [route, digest] of Object.entries({
-  // BRV-21 (2026-10-24, founder decision): operator record + "identified below" copy.
-  gdpr: "74920ddde5f827cb67664803762c05ebe6b901beb3664ed62c95c207010d9354",
-  // BRA-122 (2026-12-15): deletion copy aligned with the actual deletion flow (reviewed).
-  "legal/account-deletion": "c31b4a6d8f945c492b90cf553305137dfd7901ffd57f7455db5792158930bf24",
+  // Text compared with the code; the open points are named at the top of the page.
+  gdpr: "87660a9ff93c3b750f793aa04dbb2ea7910cb58bf2cd5600b56eaff7d7b99cd4",
+  // Deletion copy names the way in the app first and what stays with other members.
+  "legal/account-deletion": "34fa049135eb9673d14f2d104e7ad06c540919c8b18cbfd7ad83b32076f93d88",
 })) test(`legal English sections remain byte-identical: ${route}`, () => {
   assert.equal(legalSectionsDigest(route), digest);
 });
@@ -870,28 +870,31 @@ async function renderLegalNav(locale, route, options = {}) {
 }
 
 const PRIVACY_AUDIENCE = {
-  en: "Braavolabs is not intended for children under 13.",
-  tr: "Braavolabs, 13 yaşından küçük çocuklara yönelik değildir.",
-  "es-419": "Braavolabs no está dirigido a menores de 13 años.",
-  "pt-BR": "O Braavolabs não se destina a menores de 13 anos.",
-  de: "Braavolabs richtet sich nicht an Kinder unter 13 Jahren.",
-  fr: "Braavolabs ne s’adresse pas aux enfants de moins de 13 ans.",
-  ja: "Braavolabs は13歳未満のお子様を対象としていません。",
-  ar: "منصة Braavolabs ليست موجهة للأطفال دون سن 13 عامًا.",
-  it: "Braavolabs non è destinato ai minori di 13 anni.",
-  ko: "Braavolabs는 만 13세 미만의 어린이를 대상으로 하지 않습니다.",
-  id: "Braavolabs tidak ditujukan untuk anak di bawah usia 13 tahun.",
-  pl: "Braavolabs nie jest przeznaczony dla dzieci poniżej 13. roku życia.",
-  hi: "Braavolabs 13 साल से कम उम्र के बच्चों के लिए नहीं है।",
-  "zh-Hans": "Braavolabs 不面向未满 13 岁的儿童。",
+  en: "Braavolabs is only for people aged 18 and over.",
+  tr: "Braavolabs yalnızca 18 yaş ve üzeri kişiler içindir.",
+  "es-419": "Braavolabs es solo para personas de 18 años o más.",
+  "pt-BR": "O Braavolabs é apenas para pessoas com 18 anos ou mais.",
+  de: "Braavolabs ist nur für Personen ab 18 Jahren.",
+  fr: "Braavolabs est réservé aux personnes de 18 ans et plus.",
+  ja: "Braavolabsは18歳以上の方のみを対象としています。",
+  ar: "Braavolabs مخصص لمن بلغوا 18 عامًا فأكثر فقط.",
+  it: "Braavolabs è riservato a chi ha almeno 18 anni.",
+  ko: "Braavolabs는 만 18세 이상만 사용할 수 있습니다.",
+  id: "Braavolabs hanya untuk orang berusia 18 tahun ke atas.",
+  pl: "Braavolabs jest tylko dla osób, które ukończyły 18 lat.",
+  hi: "Braavolabs केवल 18 वर्ष और उससे अधिक उम्र के लोगों के लिए है।",
+  "zh-Hans": "Braavolabs 仅面向年满 18 周岁的用户。",
 };
 for (const locale of [...SUPPORTED_LOCALES, "es"]) {
-  test(`privacy audience ${locale}: the public policy opens with the under-13 notice`, async () => {
-    const {nodes} = await renderLegalNav(locale, "privacy");
+  test(`privacy audience ${locale}: policy, terms and sign-up name the same lowest age, 18`, async () => {
+    const {nodes, messages} = await renderLegalNav(locale, "privacy");
     const article = navOne(nodes.filter((n) => n.type === "article"), "one privacy article");
     const [first] = navElements(article, (n) => n.type === "p");
     const notice = PRIVACY_AUDIENCE[locale === "es" ? "es-419" : locale];
     assert.ok(navText(first.props.children).startsWith(notice), notice);
+    assert.equal(messages.auth.adultsOnly, notice, "sign-up shows the same sentence");
+    assert.deepEqual(messages.static.legal.terms.sections[0].body.match(/\d+/g), ["18"], "terms name the same age");
+    assert.doesNotMatch(JSON.stringify(messages.static.legal), /(?<!\d)13(?!\d)/, "no other age is left");
   });
 }
 
@@ -930,9 +933,9 @@ for (const locale of LOCALES) {
       assert.equal(navText(date.props.children).trim(), route === "terms"
         ? messages.static.common.lastUpdated + " " + messages.static.legal.terms.date
         : messages.static.common.lastUpdated + " " + new Intl.DateTimeFormat(locale, {month: "long", year: "numeric", timeZone: "UTC"})
-          .format(new Date(route === "gdpr" ? "2026-10-20T00:00:00Z" : "2026-05-01T00:00:00Z")));
+          .format(new Date(route === "gdpr" ? "2026-12-24T00:00:00Z" : "2026-12-01T00:00:00Z")));
       if (route === "gdpr") {
-        // The localized GDPR preview shows its translated preview notice to every visitor.
+        // The page tells every visitor, in their language, what it does not state yet.
         const banners = navElements(header, (n) => navClass(n, "bv-panel"));
         assert.equal(banners.length, 1);
         {
@@ -1071,7 +1074,7 @@ for (const locale of LOCALES) {
           assert.equal(link.props.dir, locale === "ar" ? "rtl" : "ltr");
         }
         const time = navOne(navElements(header, (n) => n.type === "time"), "one fixed document month");
-        assert.equal(time.props.dateTime, route === "gdpr" ? "2026-10-20" : "2026-05");
+        assert.equal(time.props.dateTime, route === "gdpr" ? "2026-12-24" : "2026-12");
       }
       if (route === "legal/account-deletion") {
         // A localized notice must not claim to be available only in English.

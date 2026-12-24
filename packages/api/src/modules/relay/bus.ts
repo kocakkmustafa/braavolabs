@@ -24,11 +24,13 @@
  * Redis key than the one `tenant-b`'s same-named session reads from, full
  * stop — no reliance on id uniqueness for the isolation guarantee.
  */
+import { createHash, randomUUID } from "node:crypto";
 import { isDaemonChat, type SessionRecord } from "./relay.core";
 import { isPersisted, REGISTRY_CURSOR_LUA, REGISTRY_ENDED_TTL_SECONDS, sessionKey } from "./registry-store";
 import { redis } from "../../lib/redis";
 import { logger } from "../../lib/logger";
 import {
+  COMMAND_RECEIPT,
   redactSessionEventInput,
   redactControlCommand,
   type SessionEvent,
@@ -114,6 +116,11 @@ const BUFFER_AND_PUBLISH = `
   ${REGISTRY_CURSOR_LUA}
   local buf, registry = KEYS[1], KEYS[2]
   local direction, seq = ARGV[4], cursor(tonumber(ARGV[5]))
+  -- A client that lost its connection sends an unanswered script again. The
+  -- same instruction must not enter the queue twice: repeat the first answer.
+  local once = direction == "commands" and ARGV[12]
+  local before = once and redis.call("GET", once)
+  if before then return tonumber(before) end
   local raw = redis.call("GET", registry)
   local terminal
   if raw then
@@ -136,6 +143,7 @@ const BUFFER_AND_PUBLISH = `
   local displaced
   local buffered = pcall(function()
     redis.call("EXPIRE", buf, ARGV[2])
+    if once then redis.call("SET", once, string.format("%.0f", seq), "EX", ARGV[2]) end
     if size > tonumber(ARGV[3]) then displaced = redis.call("LPOP", buf) end
   end)
   local ok = buffered and pcall(redis.call, "PUBLISH", ARGV[11], payload)
@@ -143,6 +151,7 @@ const BUFFER_AND_PUBLISH = `
   -- preserve their history and host-end marker even if live delivery fails.
   if not buffered or (not ok and direction == "commands") then
     redis.call("RPOP", buf)
+    if once then redis.call("DEL", once) end
     if displaced then redis.call("LPUSH", buf, displaced) end
     return 0
   end
@@ -160,7 +169,7 @@ const BUFFER_AND_PUBLISH = `
 `;
 
 async function publishFrame(session: SessionRecord, direction: "commands" | "events",
-  redacted: ControlCommand | SessionEventInput | SealedInput, hostEnd = false): Promise<void> {
+  redacted: ControlCommand | SessionEventInput | SealedInput, hostEnd = false, once?: string): Promise<void> {
   const { tenantId, sessionId, userId } = session;
   const proposed = nextSequence(session, direction);
   const payload = JSON.stringify({ ...redacted, sessionId, ts: new Date().toISOString() });
@@ -171,8 +180,9 @@ async function publishFrame(session: SessionRecord, direction: "commands" | "eve
   const terminal = hostEnd || (direction === "commands" && redacted.type === "kill" && !isDaemonChat(session));
   const result = await redis.eval(BUFFER_AND_PUBLISH, keys.length, ...keys,
     payload, TTL_SECONDS, BUFFER_MAX, direction, proposed, tenantId, sessionId, userId,
-    isPersisted(session) ? "durable" : "local", terminal ? REGISTRY_ENDED_TTL_SECONDS : 0, channel(tenantId, sessionId));
-  if (typeof result !== "number" || !Number.isSafeInteger(result) || Math.abs(result) < proposed) {
+    isPersisted(session) ? "durable" : "local", terminal ? REGISTRY_ENDED_TTL_SECONDS : 0, channel(tenantId, sessionId),
+    `relay:sess:cmds:once:${once ?? randomUUID()}`);
+  if (typeof result !== "number" || !Number.isSafeInteger(result) || Math.abs(result) < (once ? 1 : proposed)) {
     throw new Error("Relay publish transaction failed");
   }
   // A confirmed command must never be retried just because the terminal
@@ -195,7 +205,11 @@ async function publishFrame(session: SessionRecord, direction: "commands" | "eve
 export async function publishControlCommand(session: SessionRecord, cmd: ControlCommand): Promise<boolean> {
   const { sessionId, tenantId } = session;
   try {
-    await publishFrame(session, "commands", redactControlCommand(cmd));
+    // The same instruction again after its claim lapsed (an API died before settling it) is still one entry.
+    // A Stop is always published again.
+    const once = cmd.type === "steer" && cmd.commandId
+      ? `${ns(tenantId, sessionId)}:${cmd.commandId}:${commandHash(cmd)}` : undefined;
+    await publishFrame(session, "commands", redactControlCommand(cmd), false, once);
     return true;
   } catch (err) {
     logger.warn(
@@ -203,6 +217,62 @@ export async function publishControlCommand(session: SessionRecord, cmd: Control
       "Relay command delivery could not be confirmed",
     );
     return false;
+  }
+}
+
+// ─── Relay commands v2: one server receipt per commandId ───────────────
+// The claim holds a hash of the command, never its text: "pending:<hash>" while
+// publishing, then "done:<hash>" for as long as the command buffer lives. A
+// pending claim is short: an API that died while publishing never settles it.
+const PENDING_CLAIM_SECONDS = 30;
+const CLAIM_KEY = (tenantId: string, sessionId: string, commandId: string) =>
+  `relay:sess:cmds:id:${ns(tenantId, sessionId)}:${commandId}`;
+
+const commandHash = (cmd: ControlCommand) => createHash("sha256").update(JSON.stringify(
+  cmd.type === "steer" ? [cmd.type, cmd.message, cmd.turnId ?? null] : [cmd.type],
+)).digest("hex");
+
+export type CommandClaim = "new" | "duplicate" | "conflict" | "unconfirmed";
+
+async function readClaim(key: string, hash: string): Promise<CommandClaim> {
+  const stored = await redis.get(key);
+  if (stored === `done:${hash}`) return "duplicate";
+  return stored && !stored.endsWith(`:${hash}`) ? "conflict" : "unconfirmed";
+}
+
+/** Claim a commandId before publishing. A Redis failure is "unconfirmed": only a Stop may still be published. */
+export async function claimCommand(session: SessionRecord, commandId: string, cmd: ControlCommand): Promise<CommandClaim> {
+  const { tenantId, sessionId } = session;
+  const key = CLAIM_KEY(tenantId, sessionId, commandId);
+  const hash = commandHash(cmd);
+  try {
+    if (await redis.set(key, `pending:${hash}`, "EX", PENDING_CLAIM_SECONDS, "NX")) return "new";
+    return await readClaim(key, hash);
+  } catch (err) {
+    logger.warn({ sessionId, tenantId, err }, "Relay command claim failed");
+    return "unconfirmed";
+  }
+}
+
+/** What an earlier request made of this commandId, without claiming it (for a session that has since ended). */
+export async function findCommandClaim(session: SessionRecord, commandId: string, cmd: ControlCommand): Promise<CommandClaim> {
+  try {
+    return await readClaim(CLAIM_KEY(session.tenantId, session.sessionId, commandId), commandHash(cmd));
+  } catch (err) {
+    logger.warn({ sessionId: session.sessionId, tenantId: session.tenantId, err }, "Relay command claim lookup failed");
+    return "unconfirmed";
+  }
+}
+
+/** Confirm a published command, or release the claim so that a retry works. Never throws. */
+export async function settleCommandClaim(session: SessionRecord, commandId: string, cmd: ControlCommand, delivered: boolean): Promise<void> {
+  const { tenantId, sessionId } = session;
+  const key = CLAIM_KEY(tenantId, sessionId, commandId);
+  try {
+    if (delivered) await redis.set(key, `done:${commandHash(cmd)}`, "EX", TTL_SECONDS);
+    else await redis.del(key);
+  } catch (err) {
+    logger.warn({ sessionId, tenantId, err }, "Relay command claim could not be settled");
   }
 }
 
@@ -224,12 +294,51 @@ export async function publishSealedFrame(session: SessionRecord, direction: Seal
   }
 }
 
-/** Replay buffered commands with seq greater than `afterSeq` (0 = all). Never throws. */
+/** How long an instruction may wait for the computer (receipts switch ON). A Stop never expires. */
+export const INSTRUCTION_MAX_AGE_MS = 10 * 60_000;
+
+export function instructionExpired(cmd: ControlCommandMessage, now = Date.now()): boolean {
+  return cmd.type === "steer" && !!cmd.commandId && now - Date.parse(cmd.ts) > INSTRUCTION_MAX_AGE_MS;
+}
+
+const ANSWERED_KEY = (tenantId: string, sessionId: string, commandId: string) =>
+  `relay:sess:cmds:answered:${ns(tenantId, sessionId)}:${commandId}`;
+
+/** The computer answered this command itself: the relay never says anything else about it. Never throws. */
+export async function noteCommandAnswered(session: SessionRecord, commandId: string): Promise<void> {
+  const { tenantId, sessionId } = session;
+  try {
+    await redis.set(ANSWERED_KEY(tenantId, sessionId, commandId), "1", "EX", TTL_SECONDS);
+  } catch (err) {
+    logger.warn({ sessionId, tenantId, err }, "Relay command answer could not be noted");
+  }
+}
+
+/** Tell the companion, once, that an instruction expired before the computer could take it. Never throws. */
+export async function reportExpiredCommand(session: SessionRecord, commandId: string): Promise<void> {
+  const { tenantId, sessionId } = session;
+  const key = ANSWERED_KEY(tenantId, sessionId, commandId), mine = randomUUID();
+  try {
+    // Sent again after a lost connection, NX finds its own first write: that is still this call's answer.
+    if (!await redis.set(key, mine, "EX", TTL_SECONDS, "NX") && await redis.get(key) !== mine) return;
+  } catch (err) {
+    logger.warn({ sessionId, tenantId, err }, "Relay command expiry could not be reported");
+    return;
+  }
+  await publishSessionEvent(session, { type: COMMAND_RECEIPT, commandId, outcome: "refused_expired" });
+}
+
+/** Read the queue: commands with seq greater than `afterSeq` (0 = all), in order. THROWS when it cannot be read. */
+export async function readControlCommands(sessionId: string, tenantId: string, afterSeq = 0): Promise<ControlCommandMessage[]> {
+  const raw = await redis.lrange(CMDS_BUFFER_KEY(tenantId, sessionId), 0, -1);
+  const cmds = raw.map((r) => JSON.parse(r) as ControlCommandMessage);
+  return afterSeq > 0 ? cmds.filter((c) => c.seq > afterSeq) : cmds;
+}
+
+/** The same without the error: a queue that cannot be read looks empty. Never throws. */
 export async function getBufferedControlCommands(sessionId: string, tenantId: string, afterSeq = 0): Promise<ControlCommandMessage[]> {
   try {
-    const raw = await redis.lrange(CMDS_BUFFER_KEY(tenantId, sessionId), 0, -1);
-    const cmds = raw.map((r) => JSON.parse(r) as ControlCommandMessage);
-    return afterSeq > 0 ? cmds.filter((c) => c.seq > afterSeq) : cmds;
+    return await readControlCommands(sessionId, tenantId, afterSeq);
   } catch (err) {
     logger.warn({ sessionId, tenantId, err }, "getBufferedControlCommands failed (non-fatal)");
     return [];

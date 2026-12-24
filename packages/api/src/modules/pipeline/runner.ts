@@ -1,10 +1,12 @@
 import { currentSchedulePolicy, lockSchedule, recordFailurePause } from "./schedule-policy";
+import { admitToSession, holdScheduleOwner, joinSession, scheduleSession } from "./schedule-session";
 import { noteJobPlan, withJobPlan } from "../../lib/member-key-scope";
-import { closeLapsedAnchors, executionAnchorPrefix, nonExecutableRun, proposalPrefix } from "../run/anchor-run";
+import { closeLapsedAnchors, draftAnchorPrefix, executionAnchorPrefix, nonExecutableRun, proposalPrefix } from "../run/anchor-run";
 import { closeLapsedProposals } from "../run/proposal-end";
 import { DelayedError, type Job } from "bullmq";
 import type { Prisma } from "@prisma/client";
 import * as cron from "node-cron";
+import { measureRunCpu, startCpuMeter } from "../../lib/hosted-usage";
 import { prisma, tenantTx } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import { redis } from "../../lib/redis";
@@ -30,6 +32,7 @@ import { ownRunStep } from "../run/own-run-step";
 import { beatRun, forgetBeat } from "../run/heartbeat";
 import { isHierarchicalPipeline } from "../run/retry";
 import { recoverCrashedRun } from "../run/crash-recovery";
+import { waitingForMilestone } from "./milestone-park";
 import { PENDING_MAX_AGE_MS } from "../run/pending-sweeper";
 import { jobStaleAfterMs } from "../run/job-bucket-query";
 import { parseJobBudget } from "../run/job-budget";
@@ -49,6 +52,9 @@ import {
   runCostHistogram,
   governanceStopCounter,
 } from "../../lib/telemetry";
+
+const waitingFor = (results: Array<{ waitReason?: string } | null>) =>
+  results.find((r) => r?.waitReason)?.waitReason ?? "interrupted at a turn boundary (pause/handoff)";
 
 type ScheduledScope = Readonly<{ tenantId: string; companyId: string; pipelineId: string }>;
 
@@ -89,6 +95,8 @@ async function reconcileSchedule(tx: Prisma.TransactionClient, scope: ScheduledS
     throw new Error("Invalid scheduled failure policy");
   }
   const scheduled = { tenantId, workspaceId: companyId, pipelineId, trigger: "scheduled",
+    // An action asked for inside a scheduled run is a run of its own (`pca_`), not an attempt of the schedule.
+    NOT: { id: { startsWith: proposalPrefix } },
     ...(rule.revision ? { scheduleAttempt: { revision: rule.revision, tenantId } } : {}),
   };
   // Only an uninterrupted tail of failed scheduled runs is evidence.
@@ -184,7 +192,8 @@ function processRunTracked(policy?: ScheduledFailurePolicy) {
   return async (job: Job<RunJobData>, token?: string): Promise<void> => {
     try {
       // MAL-11: dispatch under team model policy only as the run's own owner.
-      await withRunOwnerActor(job.data.runId, job.data.tenantId, () => withJobPlan(() => processRun(job, token)));
+      await measureRunCpu(job.data.tenantId, () => // EK4-06: measurement only, HOSTED_USAGE_METER
+        withRunOwnerActor(job.data.runId, job.data.tenantId, () => withJobPlan(() => processRun(job, token))));
       if (policy && job.data.tenantId) {
         const tenantId = job.data.tenantId;
         // A terminal redelivery can repair a missed pause. Reconciliation
@@ -318,7 +327,9 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
   noteJobPlan(run.pipeline.steps); // EKP-03: a member's key pays only for the plan its owner accepted
   const dispatchManager = async () => {
     const { processHierarchicalRun } = await import("./hierarchical-runner");
-    await processHierarchicalRun({
+    const end = await processHierarchicalRun({
+      spentUsd: Number(run.costUsd ?? 0),
+      lastAttempt: (job.attemptsMade ?? 0) + 1 >= (job.opts?.attempts ?? 1),
       runId,
       tenantId,
       pipeline: run.pipeline,
@@ -342,6 +353,10 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
       },
       attempt: Math.max(job.attemptsStarted ?? 1, (job.attemptsMade ?? 0) + 1),
     });
+    // AJS-09: only the delivery that ended the run says so; who follows it live would otherwise wait for good.
+    if (!end) return;
+    await publishRunEvent(runId, end.type === "RUN_COMPLETED" ? { ...end, durationMs: Date.now() - runStartTime } : end);
+    (end.type === "RUN_COMPLETED" ? runCompletedCounter : runFailedCounter).add(1, { runId });
   };
 
   // The intentional delay continues the same run leg. Do not charge a crash,
@@ -809,7 +824,7 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
           status: current?.status ?? "PAUSED",
           reason: standDownLate && !parallelResults.some((pr) => pr.status === "fulfilled" && pr.value.status === "INTERRUPTED")
             ? "another worker finished the step and carries the run"
-            : "interrupted at a turn boundary (pause/handoff)",
+            : waitingFor(parallelResults.map((pr) => pr.status === "fulfilled" ? pr.value : null)),
         });
         return;
       }
@@ -868,7 +883,7 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
         await publishRunEvent(runId, {
           type: "RUN_STATUS",
           status: current?.status ?? "PAUSED",
-          reason: "interrupted at a turn boundary (pause/handoff)",
+          reason: waitingFor([result]),
         });
         return;
       }
@@ -1052,6 +1067,7 @@ export function initPipelineRunner(policy?: ScheduledFailurePolicy): void {
  * drain timed out. Returns the shutdown function for callers/tests.
  */
 export function runStandaloneWorker(afterDrain?: () => Promise<void>, policy?: ScheduledFailurePolicy): () => Promise<void> {
+  startCpuMeter(); // EK4-06: this process does nothing but runs
   createWorker<RunJobData>("pipeline-runs", processRunTracked(policy), {
     concurrency: resolveRunWorkerConcurrency(),
   });
@@ -1241,6 +1257,7 @@ export type TickSkipReason =
   | "dedup_unavailable"
   | "quota_exhausted"
   | "waiting_approval"
+  | "waiting_milestone"
   | "overlap"
   | "admission_lost"
   | "scope_stop"
@@ -1466,12 +1483,13 @@ export async function processScheduledTick(
   // Two ordered queries so the reason is deterministic: WAITING_APPROVAL first
   // (approval-parked run is the operator-actionable cause), then PENDING/RUNNING.
   const findWaiting = () => prisma.run.findFirst({
-    where: { pipelineId: pipeline.id, tenantId: pipeline.company.tenantId, status: "WAITING_APPROVAL" },
+    // A plan or spec being read on the phone (KOD-07) starts nothing, so it holds nothing back either.
+    where: { pipelineId: pipeline.id, tenantId: pipeline.company.tenantId, status: "WAITING_APPROVAL", NOT: { id: { startsWith: draftAnchorPrefix } } },
     select: { id: true },
   });
   let waitingRun = await findWaiting();
   // An anchor of a phone question is no run of the user: past its deadline it holds nothing.
-  if (waitingRun?.id.startsWith(executionAnchorPrefix)) {
+  if (waitingRun && waitingRun.id.startsWith(executionAnchorPrefix)) {
     const { tenantId } = pipeline.company;
     await runWithTenant(tenantId, () => tenantTx(tx => closeLapsedAnchors(tx, { tenantId, pipelineId: pipeline.id })));
     waitingRun = await findWaiting();
@@ -1485,6 +1503,12 @@ export async function processScheduledTick(
       slotMs,
       waitingRunId: waitingRun.id,
     });
+    return;
+  }
+  const milestoneRunId = await waitingForMilestone(prisma, pipeline.company.tenantId, pipelineId);
+  if (milestoneRunId) {
+    logger.info({ pipelineId, waitingRunId: milestoneRunId, slotMs }, "Scheduled tick skipped — previous run waits for its milestone record");
+    await logTickSkip(pipeline.company.tenantId, pipelineId, "waiting_milestone", { slotMs, waitingRunId: milestoneRunId });
     return;
   }
   const findActive = () => prisma.run.findFirst({
@@ -1548,9 +1572,12 @@ export async function processScheduledTick(
     tenantId: scope.tenantId, workspaceId: scope.companyId,
   };
   const underPolicy = policy === currentSchedulePolicy;
+  // OTO-06: this schedule runs for a person, whose computer may take its computer steps.
+  const bound = await scheduleSession(scope);
   // Configured workers, and every digest, lock and recheck before admission. The quota claim
   // and run insert roll back together. Redis is never called under this lock.
   const admitLocked = () => tenantTx(async tx => {
+    if (bound) await holdScheduleOwner(tx, scope, bound);
     // SOH-09 b: digests of one company queue on one lock, taken before the pipeline's own.
     if (isDigest && !(await lockCompanyDigests(tx, scope))) {
       return { skip: { kind: "skip", reason: "digest_budget_unreadable", details: { cause: "digest_set_changed" } } satisfies DigestSkip };
@@ -1559,15 +1586,16 @@ export async function processScheduledTick(
     const current = await tx.pipeline.findFirst({
       where: { id: pipelineId, companyId: scope.companyId, company: { tenantId: scope.tenantId, status: "ACTIVE" },
         enabled: true, trigger: "SCHEDULED", schedule: pipeline.schedule },
-      select: { id: true, ...(underPolicy ? { schedulePolicy: { select: { revision: true } } } : {}) },
+      select: { id: true, schedule: true, steps: true, ...(underPolicy ? { schedulePolicy: { select: { revision: true } } } : {}) },
     });
     if (!current || current.schedulePolicy?.revision !== pipeline.schedulePolicy?.revision) return null;
     // Another slot may have admitted a run while this tick waited for the lock.
     const overlap = await tx.run.findFirst({
-      where: { pipelineId, tenantId: scope.tenantId, OR: [{ status: "WAITING_APPROVAL" }, liveRunFreshness(Date.now())] },
+      where: { pipelineId, tenantId: scope.tenantId, OR: [{ status: "WAITING_APPROVAL" }, liveRunFreshness(Date.now())],
+        NOT: { id: { startsWith: draftAnchorPrefix } } },
       select: { id: true },
     });
-    if (overlap || (underPolicy && await reconcileSchedule(tx, scope, policy))) return null;
+    if (overlap || await waitingForMilestone(tx, scope.tenantId, pipelineId) || (underPolicy && await reconcileSchedule(tx, scope, policy))) return null;
     // Frequency, company cap and remaining room again, now that no other digest of this company can be admitted.
     const decided = isDigest ? await digestAdmission(tx, scope) : null;
     if (decided?.kind === "skip") return { skip: decided };
@@ -1575,14 +1603,17 @@ export async function processScheduledTick(
     // Model-spend allowance only: a job budget bounds model calls (MAL-01) and
     // never unlocks paid tools, which still need a run budget.
     const jobBudget = decided?.kind === "admit" && decided.jobBudget ? { jobBudget: decided.jobBudget } : {};
-    return { claim, run: claim.claimed ? await tx.run.create({ data: { ...data, ...jobBudget } }) : null };
+    const session = bound && claim.claimed ? await admitToSession(tx, scope, current) : null;
+    if (session) await joinSession(tx, session.sessionId);
+    const owner = session ? { ownerUserId: session.ownerUserId } : {};
+    return { claim, run: claim.claimed ? await tx.run.create({ data: { ...data, ...jobBudget, ...owner } }) : null };
   // Read the latest policy after acquiring the lock. Distinct pipelines can
   // safely serialize on the meter UPSERT without losing a claimed tick.
   }, { isolationLevel: "ReadCommitted" });
-  const admitted = underPolicy && !isDigest ? await admitLocked() : await (async () => {
+  const admitted = underPolicy && !isDigest && !bound ? await admitLocked() : await (async () => {
     if (policy && !underPolicy && await stopForScheduledFailures(scope, policy)) return null;
     // Bound to the tenant: spend holds are invisible to the system scope.
-    if (isDigest) return runWithTenant(scope.tenantId, admitLocked);
+    if (isDigest || bound) return runWithTenant(scope.tenantId, admitLocked);
     const claim = await claimQuota(scope.tenantId, "runs");
     return { claim, run: claim.claimed ? await prisma.run.create({ data }) : null };
   })();

@@ -118,6 +118,11 @@ export function commandKeyContext(epoch: number, senderKeyId: string, hostKeyId:
   return `braavo.relay.sealed.v1/commands\n${epoch}\n${senderKeyId}\n${hostKeyId}`;
 }
 
+/** HKDF info for the pairwise key the host uses to authenticate its events to one phone. */
+export function eventAuthContext(epoch: number, hostKeyId: string, phoneKeyId: string): string {
+  return `braavo.relay.sealed.v1/event-auth\n${epoch}\n${hostKeyId}\n${phoneKeyId}`;
+}
+
 /** GCM associated data for one sealed frame: binds session, direction, epoch, sender and sender counter. */
 export function frameContext(sessionId: string, direction: SealedDirection, epoch: number, senderKeyId: string, ctr: number): string {
   return `braavo.relay.sealed.v1/frame\n${sessionId}\n${direction}\n${epoch}\n${senderKeyId}\n${ctr}`;
@@ -167,6 +172,6 @@ export const SealedRegistrationSchema = z.object({
 /**
  * The only readable approval text a sealed session may send: routing ids stay
  * cleartext so the paired-approval flow works, the real dialog travels sealed
- * (next increment, bound to the same actionId).
+ * as an `approval-dialog` inner event bound to the same actionId and kind.
  */
 export const SEALED_APPROVAL_PLACEHOLDER = "Sealed approval: open it on your paired device";

@@ -27,6 +27,7 @@ import { authMiddleware } from "../../middleware/auth";
 import { requirePermission } from "../../middleware/require-permission";
 import { systemScope } from "../../middleware/system-scope";
 import { prisma } from "../../lib/db";
+import { isPlatformAdmin } from "../../lib/platform-admin";
 import { encrypt, decrypt } from "../../lib/encryption";
 import { AppError } from "../../middleware/error";
 import { planLimitHint } from "../../lib/subscription-copy";
@@ -364,15 +365,6 @@ function publishLimitForPlan(plan: Plan): number {
   return PLAN_LIMITS[plan]?.maxConnectedAutomations ?? 0;
 }
 
-function isAdminEmail(email: string | null | undefined): boolean {
-  if (!email) return false;
-  const adminEmails = (process.env.MARKETPLACE_ADMIN_EMAILS ?? "")
-    .split(",")
-    .map((e) => e.trim().toLowerCase())
-    .filter(Boolean);
-  return adminEmails.includes(email.toLowerCase());
-}
-
 tenantRouter.post("/publish", requirePermission("marketplace:connector-manage"), async (req, res, next) => {
   try {
     const body = publishSchema.parse(req.body);
@@ -435,11 +427,7 @@ tenantRouter.post("/publish", requirePermission("marketplace:connector-manage"),
     // their plan's connected-automation allowance and a per-tenant publish
     // meter (claimQuota). A brand-new version of an EXISTING owned connector
     // is an update, not a new publish, so it doesn't re-consume the gate.
-    const me = await prisma.user.findUnique({
-      where: { id: req.auth!.userId },
-      select: { email: true },
-    });
-    const admin = isAdminEmail(me?.email);
+    const admin = await isPlatformAdmin(req.auth!);
     const isNewPublish = !existing;
     if (!admin && isNewPublish) {
       const tenant = await prisma.tenant.findUnique({
@@ -580,19 +568,18 @@ tenantRouter.post("/publish", requirePermission("marketplace:connector-manage"),
 
 // ── Admin moderation (env-gated) ──────────────────────────
 
-/** Throws 403 unless the caller is a platform admin (env-listed email). A full
+/** Throws 403 unless the caller is a platform admin (env-listed, verified email). A full
  * RBAC refactor is a follow-up; this keeps the moderation gate explicit and
  * bypassable only by the operator with shell access to .env. */
-async function assertAdmin(userId: string): Promise<void> {
-  const me = await prisma.user.findUnique({ where: { id: userId }, select: { email: true } });
-  if (!isAdminEmail(me?.email)) {
+async function assertAdmin(auth: { userId: string; tenantId: string }): Promise<void> {
+  if (!(await isPlatformAdmin(auth))) {
     throw new AppError(403, "Marketplace moderation is restricted to platform admins");
   }
 }
 
 tenantRouter.post("/connectors/:slug/approve", async (req, res, next) => {
   try {
-    await assertAdmin(req.auth!.userId);
+    await assertAdmin(req.auth!);
     await prisma.connector.update({
       where: { slug: req.params.slug },
       data: { isApproved: true },
@@ -616,7 +603,7 @@ tenantRouter.post("/connectors/:slug/approve", async (req, res, next) => {
 // concern). The header documented this route but the code never had it.
 tenantRouter.post("/connectors/:slug/unapprove", async (req, res, next) => {
   try {
-    await assertAdmin(req.auth!.userId);
+    await assertAdmin(req.auth!);
     const connector = await prisma.connector.findUnique({ where: { slug: req.params.slug } });
     if (!connector) throw new AppError(404, "Connector not found");
     await prisma.connector.update({

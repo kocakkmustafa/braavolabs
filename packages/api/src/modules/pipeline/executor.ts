@@ -28,6 +28,7 @@ import { requireToolNames, storedToolNames } from "./stored-tools";
 import { hasOrderedReview } from "./ordered-review-signer";
 import { requireStepApproval } from "./step-approval";
 import { requireMilestoneEvidence } from "./milestone-evidence";
+import { parkForMilestone } from "./milestone-park";
 import { runStepWithModelMode } from "./model-mode-runner";
 import { isExactActionApprovalEnabled } from "../approval/exact-action";
 import { modelAllowanceMicros, stepAllowanceMicros, type GroupBudget } from "./loop-budget";
@@ -47,6 +48,7 @@ import {
 } from "./approval-resume";
 import { runApprovedPausedCalls } from "./approved-calls";
 import { createStepCostTail, writeStepCostFloor } from "./step-cost";
+import { createModelCosts, type ModelCosts } from "./model-cost";
 import type { ComputerOutcome } from "../run/executor-worker";
 
 /**
@@ -348,6 +350,8 @@ export interface StepExecutionResult {
    * NOT be finalized. Neither a completion nor a failure. */
   status: "COMPLETED" | "FAILED" | "INTERRUPTED";
   reasoning: string;
+  /** AJS-09: INTERRUPTED because the run waits for this; said to whoever follows the run live. */
+  waitReason?: string;
   output: unknown;
   costUsd: number;
   toolCallIds: string[];
@@ -484,10 +488,18 @@ export async function executeStep(
     stepName: stepDef.name,
   });
   if (!milestone.proceed) {
+    // Only the record is missing: the run waits as PAUSED and /resume asks again (milestone-evidence.md). A rerun of one
+    // step has no run to park and is refused as before.
+    const status = milestone.waiting && !delivery.rerunOf ? await parkForMilestone(runId, run.pipeline.company.tenantId) : null;
+    const parked = status === "PAUSED";
     await prisma.activityLog.create({ data: {
       tenantId: run.pipeline.company.tenantId, actor: "system", action: "run.milestone_evidence_missing",
-      resource: "run", resourceId: runId, details: { stepIndex, stepName: stepLabel },
+      resource: "run", resourceId: runId, details: { stepIndex, stepName: stepLabel, ...(parked ? { parked: true } : {}) },
     } }).catch((logErr) => logger.warn({ runId, stepIndex, err: logErr }, "milestone gate activity log failed (non-fatal)"));
+    // The runner leaves an INTERRUPTED step without finalizing the run, as for a waiting approval.
+    if (parked) return { stepId: "", status: "INTERRUPTED", reasoning: milestone.message, waitReason: milestone.message, output: null, costUsd: 0, toolCallIds: [] };
+    // Stopped, or waiting for an approval of a step beside this one: that state stands and gives its own reason.
+    if (status !== null && status !== "RUNNING") return { stepId: "", status: "INTERRUPTED", reasoning: milestone.message, output: null, costUsd: 0, toolCallIds: [] };
     return { stepId: "", status: "FAILED", reasoning: milestone.message, output: null, costUsd: 0, toolCallIds: [] };
   }
 
@@ -570,14 +582,16 @@ export async function executeStep(
   // reported by the loop through govContext.onPaid. Used ONLY by the failure and cut exits; the success and park paths keep the
   // loop's own totals (no double counting). A figure that is not a finite number > 0 is ignored: a total never goes down.
   let liveUsd = 0;
-  const onPaid = (deltaUsd: number) => {
+  const onPaid = (deltaUsd: number, model?: string) => {
     if (typeof deltaUsd === "number" && Number.isFinite(deltaUsd) && deltaUsd > 0) {
       liveUsd += deltaUsd;
+      modelCosts?.add(deltaUsd, model);
       // BRA-335 PR-2: record what this step has paid so far on its row now (raise-only; never awaited here: the turn does not wait)
       costTail?.schedule();
     }
   };
   let costTail: ReturnType<typeof createStepCostTail> | undefined;
+  let modelCosts: ModelCosts | undefined;
   // BRA-335 PR-2 r2 (V1): the row figure an approval park, a re-park or a superseded close writes: the exit's own figure (earlier legs + the
   // replayed paid call + the cost the INTERRUPT carries, which is the last loop's only) but never BELOW the live base. A CASCADE step whose
   // cheap attempt paid before the strong attempt parked would otherwise pull the row down and lose the cheap attempt. What the exit RETURNS
@@ -699,7 +713,10 @@ export async function executeStep(
   const flushExitCost = () => writeStepCostFloor(
     runStep.id, run.pipeline.company.tenantId, priorCostUsd + replayUsd() + liveUsd, { startedAt: claimStartedAt },
   );
-  costTail = createStepCostTail({ runStepId: runStep.id, tenantId: run.pipeline.company.tenantId, floorUsd: () => priorCostUsd + replayUsd() + liveUsd, claimStartedAt });
+  // GOZ-04: the same paid turns per model; written and drained with the step's own live cost.
+  modelCosts = createModelCosts({ tenantId: run.pipeline.company.tenantId, runId, stepId: runStep.id,
+    claim: { id: runStep.id, startedAt: claimStartedAt }, priorUsd: priorCostUsd });
+  costTail = createStepCostTail({ runStepId: runStep.id, tenantId: run.pipeline.company.tenantId, floorUsd: () => priorCostUsd + replayUsd() + liveUsd, claimStartedAt, modelCosts });
 
   await publishRunEvent(runId, {
     type: "STEP_STARTED",

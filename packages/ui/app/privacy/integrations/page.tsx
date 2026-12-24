@@ -1,21 +1,9 @@
 "use client";
 
 import LegalOperator from "../../../components/LegalOperator";
+import { legalSectionId } from "../../../lib/legal-section-ids";
 import { useTranslations } from "next-intl";
 import { useState, useEffect, useRef } from "react";
-
-const TR_ASCII: Record<string, string> = { "ı": "i", "ğ": "g", "ü": "u", "ş": "s", "ö": "o", "ç": "c" };
-
-function slugify(s: string): string {
-  return s
-    .replace(/İ/g, "i")
-    .toLowerCase()
-    .replace(/[ığüşöç]/g, (c) => TR_ASCII[c] ?? c)
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/(^-|-$)/g, "");
-}
 
 export default function PrivacyIntegrationsPage() {
   const t = useTranslations();
@@ -193,8 +181,8 @@ export default function PrivacyIntegrationsPage() {
             {t("static.common.legalNavigation.onThisPage")}
           </p>
           <div style={{ display: "flex", flexDirection: "column" }}>
-            {sections.map((section) => {
-              const id = slugify(section.title);
+            {sections.map((section, i) => {
+              const id = legalSectionId("integrations", i);
               const isActive = activeSection === id;
               return (
                 <a
@@ -226,7 +214,7 @@ export default function PrivacyIntegrationsPage() {
           style={{ maxWidth: "72ch", paddingBottom: 0 }}
         >
           {sections.map((section, i) => {
-            const id = slugify(section.title);
+            const id = legalSectionId("integrations", i);
             return (
               <div key={id} style={{ marginTop: i === 0 ? 0 : 36 }}>
                 <h2

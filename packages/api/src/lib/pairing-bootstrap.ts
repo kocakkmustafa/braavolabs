@@ -39,11 +39,12 @@ export async function bootstrapPairing() {
                'approvals','runs','pipelines','companies','company_members',
                'watch_credentials','watch_decision_grants','watch_decisions',
                'telegram_links','telegram_updates',
-               'artifact_drafts','artifact_reviews','review_subjects'))
+               'artifact_drafts','artifact_reviews','review_subjects','phone_installations'))
             OR (c.relname IN ('telegram_links','telegram_updates') AND has_any_column_privilege(c.oid,'INSERT'))
             OR (c.relname IN ('runs','pipelines','companies','company_members','paired_outbox')
               AND has_any_column_privilege(c.oid,'INSERT,UPDATE'))
-            OR (c.relname = 'approvals' AND has_any_column_privilege(c.oid,'UPDATE'))
+            -- EK1-06: the lasting key of a phone is only added here; its guard ends the one before.
+            OR (c.relname IN ('approvals','phone_installations') AND has_any_column_privilege(c.oid,'UPDATE'))
             OR (c.relname = 'paired_approvals' AND has_any_column_privilege(c.oid,'INSERT'))
             OR (c.relname = 'watch_decisions' AND has_any_column_privilege(c.oid,'INSERT,UPDATE'))))
         -- MOB-12: Watch keys and grants change only by a one-way revocation;
@@ -65,6 +66,14 @@ export async function bootstrapPairing() {
             OR (attrelid = to_regclass('public.artifact_reviews') AND attname NOT IN ('reviewed_at','closed_at','decision','receipt_ref'))
             OR attrelid = to_regclass('public.review_subjects'))
           AND has_column_privilege(attrelid,attnum,'UPDATE'))
+        AND (NOT ${process.env.ARTIFACT_REVIEW === "true"} OR (
+          has_function_privilege(to_regprocedure('public.lock_artifact_review(text,text,text,text,text,text,text)'), 'EXECUTE')
+          AND has_function_privilege(to_regprocedure('public.artifact_decision_audited(text,text,text)'), 'EXECUTE')
+          AND has_table_privilege('artifact_drafts','SELECT') AND has_table_privilege('artifact_drafts','INSERT')
+          AND has_column_privilege('artifact_drafts','aborted_at','UPDATE') AND has_column_privilege('artifact_drafts','cleared_text','UPDATE')
+          AND has_table_privilege('artifact_reviews','SELECT') AND has_column_privilege('artifact_reviews','nonce','INSERT')
+          AND has_column_privilege('artifact_reviews','decision','UPDATE')
+          AND has_table_privilege('review_subjects','SELECT') AND has_table_privilege('review_subjects','INSERT')))
         AND (NOT ${process.env.WATCH_DECISIONS === "true"} OR (
           has_function_privilege(to_regprocedure('public.consume_watch_grant(text,text,text,text,text)'), 'EXECUTE')
           AND has_table_privilege('watch_credentials','SELECT') AND has_table_privilege('watch_credentials','INSERT')

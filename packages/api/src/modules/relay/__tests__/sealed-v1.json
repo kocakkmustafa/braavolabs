@@ -92,5 +92,26 @@
     "ctr": 1,
     "nonce": "BgYGBgYGBgYGBgYG",
     "ct": "j4Grm5_pISr0O_0t53dyB_cwEtO1lyd99vcISbXVMRQdFk6sX6l8njY3h7pD_8RguNpZj9KhIvGocmW7qZdKWh1Z_0oickkD7JNvMLwn2TnFNnKBodLurQ"
+  },
+  "authenticatedEvent": {
+    "inner": {
+      "type": "approval-dialog",
+      "actionId": "act-1",
+      "kind": "shell.exec",
+      "dialogText": "Private: run the billing export for “Ölçüm”?"
+    },
+    "eventMacHkdfHex": "02c471973ba13cb592380abd7745aad57ae19d108e45ecaf3d60bda99f90279a",
+    "digest": "5l-Kn7Yf1iFtRuhau8dw9r1oqB-VTu7x7MQjpWKrQh0",
+    "mac": "ZSBaSeT-B4nj24HzHONmSA",
+    "frame": {
+      "type": "sealed",
+      "v": 1,
+      "suite": "X25519-HKDF-SHA256-A256GCM",
+      "epoch": 1,
+      "kid": "host-key-1",
+      "ctr": 2,
+      "nonce": "BwcHBwcHBwcHBwcH",
+      "ct": "bw-0gS5K4fkY6gKTQkqGzxLcAvWLu4RpK7T-dMo86sN0IPkeRkFUTwMdQf58BKEGhzzjT-JMV8wsaIB0Qvxqy25pM5z-9hitSjzGdx-XJ14HioBC_NvxSvVsR3cdINwoXfMY8mj0N6kpPzY1TVTR0oiqr4yVz4kbHddAGksJ3tXlYlbsc63dp0AJczt1VFzujk2xzPP2-AqssobKPwGw4RU9q8Za-hTBHS6b_DFTxl-3ECHEt_jkMCJnsjfOSzPLgtZnijPjMvye-O2QWnye6wUGI9vghprbfw"
+    }
   }
 }

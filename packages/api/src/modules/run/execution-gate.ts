@@ -26,13 +26,13 @@ export const executionGrantsRequired = () => process.env.EXECUTION_GRANTS === "t
 // required it configures the same aicos_pairing executor as the API
 // (PAIRING_DATABASE_URL, bootstrapPairing) or refuses to start, so a
 // settled result is never left unbound there for want of an executor.
+// Returns how to close that executor's connections after the last job.
 export async function bootstrapWorkerPairing(
   bootstrap = async () => (await import("../../lib/pairing-bootstrap")).bootstrapPairing()) {
   if (!executionGrantsRequired()) return null;
-  if (!pairingAuthority()) await bootstrap();
-  const transaction = pairingAuthority();
-  if (!transaction) throw new Error("Execution grants require the pairing executor");
-  return transaction;
+  const opened = pairingAuthority() ? null : await bootstrap();
+  if (!pairingAuthority()) throw new Error("Execution grants require the pairing executor");
+  return { disconnect: async () => { await opened?.disconnect(); } };
 }
 
 type Readback = NonNullable<Awaited<ReturnType<typeof readSettlement>>>;

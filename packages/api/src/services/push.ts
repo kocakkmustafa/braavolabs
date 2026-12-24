@@ -24,6 +24,7 @@ import { bounded } from "../modules/device/bounded";
  */
 import { prisma } from "../lib/db";
 import { currentPushDevices, withCurrentPushDelivery, type PushDevice } from "../lib/pushOwnership";
+import { countNotificationAttempts } from "../lib/hosted-usage";
 import { logger } from "../lib/logger";
 import { lockWake } from "../lib/lock-wake";
 import { deepLinkDataFor } from "../lib/notificationDeepLink";
@@ -159,6 +160,18 @@ export async function notifyUser(
   }
 }
 
+/** `withCurrentPushDelivery` that also counts the destinations handed to the push service (EK4-06): `send` calls `attempt` right before its request. */
+async function deliver(
+  devices: PushDevice[], send: (...args: [...Parameters<Parameters<typeof withCurrentPushDelivery>[1]>, attempt: () => void]) => Promise<PushDevice[]>,
+): Promise<void> {
+  let attempted: string[] = [];
+  try {
+    await withCurrentPushDelivery(devices, (live, tx) => send(live, tx, () => { attempted = live.map(d => d.userId); }));
+  } finally {
+    void countNotificationAttempts(attempted); // also when the request failed; never awaited, it handles its own errors
+  }
+}
+
 async function dispatch(devices: NotificationDevice[], payload: NotifyPayload) {
   // BRA-P1-08-N2: data is the versioned deep-link contract (only kind + ids,
   // `v: 1` added; legacy field names kept for older mobile builds).
@@ -173,7 +186,7 @@ async function dispatch(devices: NotificationDevice[], payload: NotifyPayload) {
       batch = batch.filter(d => !quiet.has(d.userId));
     }
     if (!batch.length) continue;
-    await withCurrentPushDelivery(batch, async live => {
+    await deliver(batch, async (live, _tx, attempt) => {
       const messages = live.map(d => ({
         to: d.pushToken, sound: "default" as const,
         title: payload.localized ? notificationText(d.locale, payload.localized.title, payload.localized.parameters) : payload.title,
@@ -183,6 +196,7 @@ async function dispatch(devices: NotificationDevice[], payload: NotifyPayload) {
         ...(payload.data.kind === "approval" ? lockWake() : {}),
         channelId: payload.data.kind === "approval" ? "approvals" : payload.data.kind === "risk" ? "risks" : "default",
       }));
+      attempt();
       const response = await fetch(EXPO_ENDPOINT, {
         method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json", "Accept-Encoding": "gzip, deflate" },
         body: JSON.stringify(messages), signal: AbortSignal.timeout(5000),
@@ -212,8 +226,9 @@ export async function diagnosticPush({ userId, pushSessionId }: { userId: string
     const targets = (await currentPushDevices(userId)).filter(d => d.userId === userId && d.pushSessionId === pushSessionId);
     if (targets.length !== 1) return "unavailable";
     let accepted = false;
-    await withCurrentPushDelivery(targets, async live => {
+    await deliver(targets, async (live, _tx, attempt) => {
       if (live.length !== 1 || live[0].id !== targets[0].id) return [];
+      attempt();
       const response = await fetch(EXPO_ENDPOINT, {
         method: "POST", headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(5000),
         body: JSON.stringify([{ to: live[0].pushToken, title: "Braavolabs", body: "Test notification", sound: "default", channelId: "default" }]),
@@ -241,8 +256,9 @@ export async function sendJobAlert(userId: string, runId: string, valid: (tx: im
   if (!device) return false;
   if (device.checkActivity && await (await import("../modules/device/activity")).desktopActive(userId)) return false;
   let accepted = false;
-  await withCurrentPushDelivery([device], async ([live], tx) => {
+  await deliver([device], async ([live], tx, attempt) => {
     if (!live || live.userId !== userId || !await valid(tx)) return [];
+    attempt();
     const response = await fetch(EXPO_ENDPOINT, {
       method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" },
       body: JSON.stringify([{ to: live.pushToken, sound: "default", title: "Braavolabs",
@@ -270,8 +286,9 @@ export async function sendBudgetAlert(userId: string, runId: string, valid: (tx:
   const device = devices.filter(d => d.userId === userId).sort((a, b) => a.id.localeCompare(b.id))[0];
   if (!device) return false;
   let accepted = false;
-  await withCurrentPushDelivery([device], async ([live], tx) => {
+  await deliver([device], async ([live], tx, attempt) => {
     if (!live || live.userId !== userId || !await valid(tx)) return [];
+    attempt();
     const response = await fetch(EXPO_ENDPOINT, {
       method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" },
       body: JSON.stringify([{ to: live.pushToken, sound: "default", title: "Braavolabs",

@@ -7,22 +7,24 @@ import type { Scope } from "../device-pairing/contract";
 
 export const reviewBase = "/artifact-review/v1";
 const preview = z.strictObject({ approvalId: z.string().uuid() });
+const outcomeRequest = preview.extend({ draft: z.strictObject({ revision: z.string().uuid(),
+  digest: z.string().regex(/^[0-9a-f]{64}$/), sessionId: z.string().min(1).max(256) }).optional() });
 const confirmation = z.strictObject({
   version: z.literal("artifact-review.v1"), complete: z.literal(true),
   revision: z.string().uuid(), digest: z.string().regex(/^[0-9a-f]{64}$/),
   decision: z.enum(["APPROVED", "REJECTED"]), envelope: z.unknown(),
 });
 
-// Unmounted. Only trusted middleware may bind an independently verified
+// Mounted by artifact-review-mount.ts. Only trusted middleware may bind an independently verified
 // phone to the origin and the cleared producer for this exact request.
-// artifactReviewTransport supplies those binders. Require redaction, size
-// and rate controls before mounting.
+// artifactReviewTransport supplies those binders.
 export function artifactReviewRouter(
   transaction: Parameters<typeof artifactReview>[0],
   protocol: Parameters<typeof artifactReview>[1],
   verified: WeakMap<Request, Parameters<typeof artifactReview>[2]>,
   transport?: { verified: WeakMap<Request, Parameters<typeof artifactReview>[2]>;
     phone: RequestHandler; owner: RequestHandler; owners: WeakMap<Request, Scope> },
+  decided?: (scope: Scope, runId: string) => Promise<void>,
 ) {
   // One authority source per route: a transport always supplies its own map.
   if (transport && transport.verified !== verified) throw new Error("Artifact review transport mismatch");
@@ -42,6 +44,8 @@ export function artifactReviewRouter(
               request.confirmation.envelope, request.confirmation)
             : await service.preview(request.approvalId);
           if (response) {
+            // Committed either way: what follows only tidies up and never changes the answer.
+            if (request.confirmation) await decided?.(context.phone, context.runId).catch(() => undefined);
             res.json(response);
             return;
           }
@@ -58,7 +62,8 @@ export function artifactReviewRouter(
     transport?.owners.delete(req);
     try {
       if (origin && req.auth && origin.tenantId === req.auth.tenantId && origin.userId === req.auth.userId) {
-        const outcome = await artifactReviewOutcome(transaction, origin, preview.parse(req.body).approvalId);
+        const { approvalId, draft } = outcomeRequest.parse(req.body);
+        const outcome = await artifactReviewOutcome(transaction, origin, approvalId, draft);
         if (outcome) {
           res.json(outcome);
           return;

@@ -14,6 +14,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
 import type { PrismaClient } from "@prisma/client";
 import { bindEnvToTestDb, dropTenants, hasRuntimeRoleDb, hasTestDb, makeClient } from "./db-harness";
+import { seedDetached } from "./detached-fixture";
 
 bindEnvToTestDb(); // DATABASE_URL = the restricted runtime role when configured, else the owner
 
@@ -63,10 +64,17 @@ async function setup(f: ReturnType<typeof fixture>) {
     await h.owner.$disconnect();
   });
 
-  it("deletes the matching tenant (cascading its user) and the matching user, and nothing else", async () => {
+  it("deletes the matching tenant (cascading its user) and the matching user, and nothing else", async (t) => {
+    // Restored rows that no foreign key ties to the tenant or its user must go as well.
+    const company = (id: string) => ({ tenantId: id, companyId: id, pipelineId: id });
+    const detached = await seedDetached(h.owner, company(f.erasedTenant), f.erasedUser, company(f.keptTenant));
+    t.onTestFinished(() => detached.drop());
+    const neighbours = await detached.neighbours();
     const result = await h.reapplyErasures({ now, client: h.owner });
     expect(result.tenantsDeleted).toBeGreaterThanOrEqual(1);
     expect(result.usersDeleted).toBeGreaterThanOrEqual(1);
+    expect(await detached.left()).toEqual(detached.erased);
+    expect(await detached.neighbours()).toEqual(neighbours);
     expect(await h.exists("tenants", f.erasedTenant)).toBe(false);
     expect(await h.exists("users", f.userInErasedTenant)).toBe(false);
     expect(await h.exists("users", f.erasedUser)).toBe(false);

@@ -51,6 +51,7 @@ const API_FLAGS = [
   "COMPUTER_STALL_EVENTS",
   "CONNECTOR_SPEND_TABLE",
   "DEPLOY_HEALTH_CORRELATION",
+  "DEPLOY_HEALTH_PROBE",
   "DESKTOP_NOTIFICATION_ACTIVITY",
   "EXECUTION_GRANTS",
   "EXECUTOR_CONTRACT",
@@ -80,10 +81,12 @@ const API_FLAGS = [
   "PAIRED_PRIVATE_PUSH",
   "PLAYBOOK_CAPTURE",
   "PROVIDER_SPEND_CAP",
+  "RELAY_COMMAND_RECEIPTS",
   "RELAY_SEALED_ENVELOPE",
   "RUN_BUDGET_SOURCE",
   "RUN_COST_ATTRIBUTION",
   "RUN_COST_CONSENT",
+  "HOSTED_USAGE_METER",
   "RUN_EXECUTION_HOST",
   "RUN_LOOP_BUDGET",
   "RUN_RECEIPT_USAGE",
@@ -97,6 +100,7 @@ const API_FLAGS = [
   "TENANT_REPOS_ENABLED",
   "WATCH_DECISIONS",
   "COMPUTER_TARGET",
+  "ARTIFACT_REVIEW",
   "WORK_SESSIONS",
 ];
 // Flags the optional run worker reads as well: same name, same value as the api.
@@ -119,6 +123,7 @@ const WORKER_FLAGS = [
   "EXECUTOR_CONTRACT",
   "EXTERNAL_RETRY_STOP",
   "GOVERNANCE_SCOPE_STOP",
+  "HOSTED_USAGE_METER", // the worker measures the CPU time of a run
   "MCP_AUTHORITY_READ",
   "MCP_RUN_AUTHORITY",
   "MCP_SPEND_PARITY",
@@ -174,8 +179,7 @@ const NOT_PASSED = [
   "DEPLOY_MERGE_TOOLS_ENABLED",
   "WORKTREE_PLAN_ENABLED",
   "EXTERNAL_ALLOW_INSECURE_HTTP",
-  // No route mounts the code of these two yet; whoever mounts it moves the name into API_FLAGS.
-  "ARTIFACT_REVIEW",
+  // No route mounts its code yet; whoever mounts it moves the name into API_FLAGS.
   "GUEST_APPROVAL",
 ];
 

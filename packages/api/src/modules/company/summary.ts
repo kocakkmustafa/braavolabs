@@ -11,6 +11,7 @@
  */
 import { INBOX_BUCKETS, type InboxBucket } from "@ai-company-os/core";
 import { prisma } from "../../lib/db";
+import { notAnchorRun } from "../run/anchor-run";
 import { bucketWhere, jobStaleAfterMs } from "../run/job-bucket-query";
 import { computeBudgetStatus, parseMonthlyBudget, type BudgetStatus } from "./budget";
 import { monthStartUtc, toMicro, microToText } from "./models-overview";
@@ -42,7 +43,7 @@ export async function buildCompanySummary(
     prisma.pipeline.count({ where: { companyId, company: { tenantId } } }),
     Promise.all(
       INBOX_BUCKETS.map((b) =>
-        prisma.run.count({ where: { AND: [runScope, bucketWhere(b, now, staleAfterMs)] } }),
+        prisma.run.count({ where: { AND: [runScope, notAnchorRun, bucketWhere(b, now, staleAfterMs)] } }),
       ),
     ),
     prisma.approval.count({ where: { status: "PENDING", run: runScope } }),
