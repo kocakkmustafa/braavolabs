@@ -12,7 +12,7 @@ import { useLocale, useTranslations } from "next-intl";
 import { api } from "../../lib/api";
 import { useAuthGuard } from "../../lib/useAuthGuard";
 import { actionErrorKey, effectiveState, type InboxRun } from "../../lib/inbox";
-import { trySend } from "../../lib/inboxActions";
+import { actionOkKey, trySend } from "../../lib/inboxActions";
 import { toJobRun } from "../../lib/ux-workspace/run";
 import { stateKey } from "../../lib/ux-jobs/rows";
 import type { T } from "../inbox/InboxParts";
@@ -80,7 +80,7 @@ export default function JobWorkspace({ codeChange = false }: { codeChange?: bool
     if (!token || !runId || lock.current) return;
     lock.current = true; setBusy(true);
     const r = await trySend(() => api.runAction(token, runId, a));
-    if (r.ok) { setMessage({ kind: "ok", text: t("app.inbox.actionOk") }); await fetchRun(true); }
+    if (r.ok) { setMessage({ kind: "ok", text: t(actionOkKey(r.value)) }); await fetchRun(true); }
     else setMessage({ kind: "error", text: t(actionErrorKey(r.err)) });
     lock.current = false; setBusy(false);
   };

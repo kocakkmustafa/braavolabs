@@ -11,6 +11,8 @@ import { releaseAssignedWork } from "./execution-gate";
 import { requestEffectGrant } from "./execution-grant-request";
 import { requestClick } from "./click-request";
 import { computerOffers } from "./executor-worker";
+import { computerTargetEnabled, listComputers, renameComputer } from "./computer-target";
+import { powerEventsEnabled, reportPower } from "./executor-power";
 import { readStalls, stallEventsEnabled } from "./executor-stall";
 
 // BRA-428 G21 executor transport, mounted at /api/v1/executor/v1. Every
@@ -49,6 +51,15 @@ export function executorRouter() {
     return refused(res);
   }));
 
+  // KOD-02: the owner's computers and their names (computer-target.md). 404 while COMPUTER_TARGET is off.
+  r.get("/computers", wrap(async (req, res) =>
+    computerTargetEnabled() ? res.json(await listComputers(actorOf(req))) : res.sendStatus(404)));
+  r.patch("/computers/:computerId", wrap(async (req, res) => {
+    if (!computerTargetEnabled()) return res.sendStatus(404);
+    const out = await renameComputer(actorOf(req), String(req.params.computerId), req.body);
+    return out ? res.json(out) : refused(res);
+  }));
+
   // Claimable attempts with the exact values the computer must sign.
   r.get("/offers", wrap(async (req, res) => {
     const q = offerQuery.safeParse(req.query);
@@ -73,6 +84,12 @@ export function executorRouter() {
 
   r.post("/reports", wrap(async (req, res) => (await reportAssignment(actorOf(req), req.body)
     ? res.json({ ok: true }) : refused(res))));
+
+  // MOB-05: the assigned computer goes to sleep or is awake again. 404 while COMPUTER_SLEEP_EVENTS is off.
+  r.post("/power", wrap(async (req, res) => {
+    if (!powerEventsEnabled()) return res.sendStatus(404);
+    return await reportPower(actorOf(req), req.body) ? res.json({ ok: true }) : refused(res);
+  }));
 
   // The dispatched effect for the assigned computer, once the server has
   // dispatched it. 204 until then. With EXECUTION_GRANTS on (MOB-04 b, c) the

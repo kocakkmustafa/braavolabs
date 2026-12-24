@@ -1,6 +1,8 @@
 import {
   assertPublicUrl,
   externalFetch,
+  providerId,
+  ProviderStatusError,
   retryStopEnabled,
   type ControlResult,
   type ExternalAdapter,
@@ -35,7 +37,7 @@ async function n8nUrl(baseUrl: string, path: string): Promise<URL> {
 async function n8nFetch(url: URL, apiKey: string, init?: RequestInit): Promise<Response> {
   return externalFetch(url, {
     ...init,
-    headers: { "X-N8N-API-KEY": apiKey, Accept: "application/json" },
+    headers: { "X-N8N-API-KEY": apiKey, Accept: "application/json", ...(init?.body ? { "Content-Type": "application/json" } : {}) },
   });
 }
 
@@ -69,14 +71,23 @@ export const n8nAdapter: ExternalAdapter = {
     if (!res.ok) throw new Error(`n8n API returned ${res.status}`);
     const body = (await res.json()) as { data?: any[] };
     const list = Array.isArray(body.data) ? body.data : [];
+    // n8n leaves running executions out of the plain list; only a STOP needs them. An older n8n refuses this filter:
+    // then they stay unknown and cannot be stopped from here, as before.
+    if (retryStopEnabled()) {
+      u.searchParams.set("status", "running");
+      const running = await n8nFetch(u, cfg.apiKey).then(async r => (r.ok ? ((await r.json()) as { data?: any[] }).data : []), () => []).catch(() => []);
+      const seen = new Set(list.map(e => String(e.id)));
+      if (Array.isArray(running)) list.push(...running.filter(e => e?.id != null && !seen.has(String(e.id))));
+    }
 
     const executions: NormalizedExecution[] = list.map((e) => ({
       externalId: String(e.id),
+      workflowId: providerId(e.workflowId),
       workflowName: e.workflowData?.name ?? e.workflowName ?? undefined,
       status: mapStatus(e),
       startedAt: e.startedAt ?? undefined,
       finishedAt: e.stoppedAt ?? e.finishedAt ?? undefined,
-      raw: { id: e.id, finished: e.finished, mode: e.mode, status: e.status, retryOf: e.retryOf },
+      raw: { id: e.id, finished: e.finished, mode: e.mode, status: e.status, retryOf: e.retryOf, workflowId: e.workflowId == null ? undefined : String(e.workflowId) },
     }));
 
     const maxId = list.reduce(
@@ -100,15 +111,26 @@ export const n8nAdapter: ExternalAdapter = {
     const verb = active ? "activate" : "deactivate";
     const u = await n8nUrl(cfg.baseUrl, `api/v1/workflows/${encodeURIComponent(targetId)}/${verb}`);
     const res = await n8nFetch(u, cfg.apiKey, { method: "POST" });
-    if (!res.ok) throw new Error(`n8n ${verb} returned ${res.status}`);
+    if (!res.ok) throw new ProviderStatusError(`n8n ${verb} returned ${res.status}`, res.status);
     return { ok: true, detail: `Workflow ${active ? "resumed" : "paused"}`, raw: { workflowId: targetId, active } };
+  },
+
+  async readExecution(cfg: ExternalConnConfig, targetId: string) {
+    const u = await n8nUrl(cfg.baseUrl, `api/v1/executions/${encodeURIComponent(targetId)}`);
+    u.searchParams.set("includeData", "false");
+    const res = await n8nFetch(u, cfg.apiKey);
+    if (!res.ok) throw new ProviderStatusError(`n8n execution returned ${res.status}`, res.status);
+    const e: any = await res.json();
+    if (providerId(e?.id) !== targetId) throw new Error("n8n answered with another execution");
+    return { workflowId: providerId(e.workflowId), status: mapStatus(e), retried: e.retrySuccessId != null };
   },
 
   async retryExecution(cfg: ExternalConnConfig, targetId: string): Promise<ControlResult> {
     if (!retryStopEnabled()) throw new Error("Retry is not enabled");
     const u = await n8nUrl(cfg.baseUrl, `api/v1/executions/${encodeURIComponent(targetId)}/retry`);
-    const res = await n8nFetch(u, cfg.apiKey, { method: "POST" });
-    if (!res.ok) throw new Error(`n8n retry returned ${res.status}`);
+    // The workflow as it was when it failed, not a version that somebody has saved since.
+    const res = await n8nFetch(u, cfg.apiKey, { method: "POST", body: JSON.stringify({ loadWorkflow: false }) });
+    if (!res.ok) throw new ProviderStatusError(`n8n retry returned ${res.status}`, res.status);
     return { ok: true, detail: "Execution retried", raw: { executionId: targetId } };
   },
 
@@ -116,7 +138,7 @@ export const n8nAdapter: ExternalAdapter = {
     if (!retryStopEnabled()) throw new Error("Stop is not enabled");
     const u = await n8nUrl(cfg.baseUrl, `api/v1/executions/${encodeURIComponent(targetId)}/stop`);
     const res = await n8nFetch(u, cfg.apiKey, { method: "POST" });
-    if (!res.ok) throw new Error(`n8n stop returned ${res.status}`);
+    if (!res.ok) throw new ProviderStatusError(`n8n stop returned ${res.status}`, res.status);
     return { ok: true, detail: "Execution stopped", raw: { executionId: targetId } };
   },
 };

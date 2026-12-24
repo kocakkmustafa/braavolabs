@@ -12,24 +12,24 @@ export const SQL = Object.fromEntries(Object.entries({
   advisory: "SELECT pg_advisory_xact_lock(1934884, 1)",
   userLock: "SELECT id FROM users WHERE id = $1 AND tenant_id = $2 FOR KEY SHARE",
   create: `INSERT INTO push_sessions (id, user_id, tenant_id, expires_at)
-    SELECT $1, id, tenant_id, $2 FROM users WHERE id = $3 AND tenant_id = $4 RETURNING id`,
-  renew: `UPDATE push_sessions SET expires_at = GREATEST(expires_at, $1)
-    WHERE id = $2 AND user_id = $3 AND tenant_id = $4 AND expires_at > clock_timestamp() RETURNING id`,
+    SELECT $1, id, tenant_id, $2::timestamptz AT TIME ZONE 'UTC' FROM users WHERE id = $3 AND tenant_id = $4 RETURNING id`,
+  renew: `UPDATE push_sessions SET expires_at = GREATEST(expires_at, $1::timestamptz AT TIME ZONE 'UTC')
+    WHERE id = $2 AND user_id = $3 AND tenant_id = $4 AND expires_at > clock_timestamp() AT TIME ZONE 'UTC' RETURNING id`,
   gcSessions: `DELETE FROM push_sessions WHERE id IN (
-    SELECT id FROM push_sessions WHERE expires_at <= clock_timestamp()
+    SELECT id FROM push_sessions WHERE expires_at <= clock_timestamp() AT TIME ZONE 'UTC'
     ORDER BY expires_at LIMIT 100 FOR UPDATE SKIP LOCKED )`,
   gcFences: `DELETE FROM push_token_fences WHERE token_hash IN (
     SELECT f.token_hash FROM push_token_fences f
     WHERE NOT EXISTS (SELECT 1 FROM push_sessions s
-    WHERE s.login_order <= f.login_order AND s.expires_at > clock_timestamp())
+    WHERE s.login_order <= f.login_order AND s.expires_at > clock_timestamp() AT TIME ZONE 'UTC')
     ORDER BY f.token_hash LIMIT 100 FOR UPDATE OF f SKIP LOCKED )`,
   session: `SELECT s.id, s.login_order AS "loginOrder", s.revision, s.token_hash AS "tokenHash"
     FROM push_sessions s JOIN users u ON u.id = s.user_id AND u.tenant_id = s.tenant_id
-    WHERE s.id = $1 AND s.user_id = $2 AND s.tenant_id = $3 AND s.expires_at > clock_timestamp() FOR UPDATE OF s`,
+    WHERE s.id = $1 AND s.user_id = $2 AND s.tenant_id = $3 AND s.expires_at > clock_timestamp() AT TIME ZONE 'UTC' FOR UPDATE OF s`,
   fenceInsert: `INSERT INTO push_token_fences (token_hash) VALUES ($1) ON CONFLICT DO NOTHING`,
   fence: `SELECT login_order AS "loginOrder", session_id AS "sessionId", revision
     FROM push_token_fences WHERE token_hash = $1 FOR UPDATE`,
-  live: `SELECT id FROM push_sessions WHERE id = $1 AND user_id = $2 AND tenant_id = $3 AND expires_at > clock_timestamp()`,
+  live: `SELECT id FROM push_sessions WHERE id = $1 AND user_id = $2 AND tenant_id = $3 AND expires_at > clock_timestamp() AT TIME ZONE 'UTC'`,
   duplicate: `SELECT id FROM devices WHERE user_id = $1 AND push_session_id = $2
     AND push_token_hash = $3 AND push_revision = $4 AND push_payload_hash = $5`,
   advanceSession: `UPDATE push_sessions SET revision = $1, token_hash = $2
@@ -54,7 +54,7 @@ export const SQL = Object.fromEntries(Object.entries({
     FROM devices d JOIN push_sessions s ON s.id = d.push_session_id AND s.user_id = d.user_id
     JOIN users u ON u.id = s.user_id AND u.tenant_id = s.tenant_id
     JOIN push_token_fences f ON f.token_hash = d.push_token_hash AND f.session_id = s.id
-    WHERE d.user_id = $1 AND s.expires_at > clock_timestamp()
+    WHERE d.user_id = $1 AND s.expires_at > clock_timestamp() AT TIME ZONE 'UTC'
     AND s.token_hash = d.push_token_hash AND s.revision = d.push_revision AND f.revision = d.push_revision`,
   deliverySession: `SELECT id FROM push_sessions WHERE id = $1 FOR UPDATE`,
   deliveryFence: `SELECT token_hash FROM push_token_fences WHERE token_hash = $1 FOR UPDATE`,
@@ -62,7 +62,7 @@ export const SQL = Object.fromEntries(Object.entries({
     JOIN users u ON u.id = s.user_id AND u.tenant_id = s.tenant_id
     JOIN push_token_fences f ON f.token_hash = d.push_token_hash AND f.session_id = s.id
     WHERE d.id = $1 AND d.user_id = $2 AND d.push_session_id = $3 AND d.push_revision = $4
-    AND s.expires_at > clock_timestamp() AND s.token_hash = d.push_token_hash
+    AND s.expires_at > clock_timestamp() AT TIME ZONE 'UTC' AND s.token_hash = d.push_token_hash
     AND s.revision = d.push_revision AND f.revision = d.push_revision`,
   deadDelete: `DELETE FROM devices WHERE id = $1 AND user_id = $2 AND push_session_id = $3 AND push_revision = $4`,
 }).map(([key, sql]) => [key, normalize(sql)])) as Record<

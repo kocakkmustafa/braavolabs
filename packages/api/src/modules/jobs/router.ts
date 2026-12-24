@@ -4,7 +4,7 @@ import { goalBudgetRefusal } from "./goal-budget-check";
 import { changeWorkSession, checkSessionReplay, sessionRequest, sessionsEnabled } from "../../lib/work-session";
 import { Router } from "express";
 import { z } from "zod";
-import { authMiddleware } from "../../middleware/auth";
+import { authMiddleware, type AuthPayload } from "../../middleware/auth";
 import { prisma, tenantTx } from "../../lib/db";
 import { AppError } from "../../middleware/error";
 import { planLimitHint } from "../../lib/subscription-copy";
@@ -200,163 +200,166 @@ jobsRouter.post("/cost-quote", costQuoteLimiter, async (req, res, next) => {
 // "İptal" = istemcinin hiçbir şey göndermemesi; taslak sunucuda tutulmaz.
 // Yüksek riskli kartlar (risk:"high" / needsApproval adımı) 422 ile reddedilir: config.needsApproval
 // yürütücüde yalnız STEP_APPROVAL_GATE=true iken zorlanır (BRA-P0-03d). Burada hiçbir onay/yetki üretilmez.
+/**
+ * The whole of POST /jobs/start for one authenticated account: plan recomputation, quota, budget, creation and enqueue.
+ * The Telegram confirmation (telegram/router.ts) starts its job through this same function. Refusals throw, as in the route.
+ */
+export async function startJob(auth: AuthPayload, input: unknown): Promise<{ status: number; body: unknown }> {
+  const { message, workspaceId, planHash, idempotencyKey, workSessionId, costConsent } = startBodySchema.parse(input);
+  const sessionId = sessionRequest(workSessionId);
+  const tenantId = auth.tenantId;
+
+  // workspaceId = companyId; verilmediyse tenant'ın TEK şirketi, yoksa belirsiz → 400.
+  let company: { id: string; status?: string };
+  if (workspaceId) {
+    const found = await prisma.company.findFirst({ where: { id: workspaceId, ...memberCompany(auth) }, select: { id: true, status: true } });
+    if (!found) throw new AppError(404, "Workspace not found");
+    company = found;
+  } else {
+    const all = await prisma.company.findMany({ where: memberCompany(auth), select: { id: true, status: true }, take: 2 });
+    if (all.length !== 1) throw new AppError(400, "workspaceId is required");
+    company = all[0]!;
+  }
+
+  // Planı AYNI deterministik yolla (LLM'siz) yeniden üret; kart değiştiyse reddet.
+  const result = await planFromMessage(message, await resolveCostBasis(tenantId));
+  if (result.intent !== "job") throw new AppError(422, "Message is not a job request");
+  const expected = computePlanHash({ tenantId, workspaceId: workspaceId ?? null, message, card: result.card });
+  if (!planHashMatches(expected, planHash)) {
+    return { status: 409, body: { error: "plan_changed" } };
+  }
+
+  // Yüksek riskli plan yalnız adım-düzeyi onay kapısı (STEP_APPROVAL_GATE) açıkken başlatılır;
+  // kapalıyken 422 (koşu/pipeline/kota yok).
+  if (!canStartCard(result.card)) {
+    return { status: 422, body: {
+      error: "high_risk_start_unsupported",
+      message: "Yüksek riskli planlar henüz otomatik başlatılamaz; adımlar yürütücüde adım-düzeyi onay kapısına bağlanana kadar kapalı",
+    } };
+  }
+
+  // Aynı anahtar → aynı koşu (kiracı kapsamlı). Farklı plan ile çakışırsa 409.
+  const replay = async () => {
+    const existing = await prisma.run.findFirst({
+      where: { tenantId, idempotencyKey, pipeline: { companyId: company.id, company: memberCompany(auth) } },
+      select: { id: true, pipelineId: true, status: true, input: true },
+    });
+    if (!existing) return null;
+    const prior = (existing.input as { planHash?: string } | null)?.planHash;
+    if (prior !== planHash) throw new AppError(409, "Idempotency key already used for a different plan");
+    await tenantTx(tx => checkSessionReplay(tx, auth, company.id, existing.id, sessionId),
+      { isolationLevel: "RepeatableRead" });
+    return { runId: existing.id, pipelineId: existing.pipelineId, state: existing.status };
+  };
+  const prior = await replay();
+  if (prior) {
+    return { status: 200, body: prior };
+  }
+
+  if (company.status === "PAUSED" || company.status === "ARCHIVED") {
+    throw new AppError(409, "New runs are unavailable while the company is paused or archived.");
+  }
+  const agent = await prisma.agent.findFirst({ where: { companyId: company.id }, orderBy: { createdAt: "asc" }, select: { role: true } });
+  if (!agent) throw new AppError(422, "Workspace has no agent to run this job");
+
+  // MAL-02: after the replay (a repeated key starts nothing), before the quota claim and before any pipeline or run.
+  const budget = resolveStartBudget(result.card);
+  const approvedCost = runCostConsentEnabled()
+    ? await requireRunCostConsent(auth, { planHash: expected }, budget, costConsent) : null;
+
+  // Kota talebi replay kontrolünden SONRA, yaratımdan hemen önce; başarısızlıkta iade edilir.
+  const claim = await claimQuota(tenantId, "runs");
+  if (!claim.claimed) {
+    throw new AppError(429, `Monthly run limit reached (${claim.value}/${claim.limit}).${planLimitHint(claim.limit)}`);
+  }
+
+  const claimedAt = Date.now();
+  let started;
+  try {
+    started = await createPlannedRun({
+      tenantId,
+      workspaceId: company.id,
+      ownerUserId: auth.userId,
+      ...(sessionId ? { workSessionId: sessionId } : {}),
+      agentRole: agent.role,
+      card: result.card,
+      planHash,
+      idempotencyKey,
+      budget,
+      ...(approvedCost ? { approvedCost } : {}),
+    });
+  } catch (err) {
+    if (sameUtcMonth(claimedAt, Date.now())) await releaseQuota(tenantId, "runs");
+    if (isUniqueViolation(err)) {
+      const raced = await replay(); // eşzamanlı aynı anahtar: kazananın koşusunu döndür
+      if (raced) {
+        return { status: 200, body: raced };
+      }
+      throw new AppError(409, "Idempotency key unavailable");
+    }
+    // ENT-06 b: the same key may have won the race and taken the room this request was refused for.
+    if (err instanceof AppError && (err.code === "SPEND_STOPPED" || err.code === "RUN_BUDGET_UNREADABLE")) {
+      const raced = await replay();
+      if (raced) {
+        return { status: 200, body: raced };
+      }
+    }
+    throw err;
+  }
+
+  try {
+    await enqueueRun(started.runId);
+  } catch (err) {
+    // CAS: yalnız hâlâ PENDING ise FAILED + iade. Throw → iade yok (satır PENDING kalır, pending-sweeper
+    // yönetir); count 0 → işçi aldı, iade yok. Ay sınırı: claim başka aydaysa iade atlanır.
+    let refund = false;
+    try {
+      // Bayrak açıkken `state` de FAILED + FAILED makbuzu (sweeper kalıbı); kapalıyken `state` adlandırılmaz.
+      const dual = isJobStateDualWriteEnabled();
+      const res = await prisma.run.updateMany({
+        where: { id: started.runId, status: "PENDING" },
+        data: { status: "FAILED", ...(dual ? { state: "FAILED" as const } : {}), error: "enqueue_failed" },
+      });
+      refund = res.count === 1;
+      // BRA-219 (F4): on a tenantTx connection, not the bare prisma (the receipt's raw run_steps read
+      // would otherwise run with app.tenant_id unbound). tryWriteReceipt never throws; a rejection
+      // here (tx could not open) is caught separately so it does not look like a failed FAILED-mark.
+      if (refund && dual) {
+        try {
+          await tenantTx((tx) => tryWriteReceipt(tx, started.runId, "FAILED", tenantId));
+        } catch (receiptErr) {
+          logger.warn({ err: receiptErr, runId: started.runId }, "jobs/start: receipt transaction failed after enqueue failure (non-fatal, quota still refunded)");
+        }
+      }
+    } catch (markErr) {
+      logger.error({ err: markErr, runId: started.runId }, "jobs/start: marking run FAILED after enqueue failure failed — no refund, sweeper owns the run");
+    }
+    if (refund && sameUtcMonth(claimedAt, Date.now())) await releaseQuota(tenantId, "runs");
+    throw err;
+  }
+
+  // Kuyruğa alma kritik yol; audit logu ondan SONRA ve best-effort (hata isteği bozmaz).
+  try {
+    await prisma.activityLog.create({
+      data: {
+        tenantId,
+        actor: auth.userId,
+        action: "job.started",
+        resource: "run",
+        resourceId: started.runId,
+        details: { pipelineId: started.pipelineId, risk: result.card.risk, approvalCount: result.card.approvals.length },
+      },
+    });
+  } catch (logErr) {
+    logger.warn({ err: logErr, runId: started.runId }, "job.started activity log failed");
+  }
+  return { status: 201, body: started };
+}
+
 jobsRouter.post("/start", startLimiter, async (req, res, next) => {
   try {
-    const { message, workspaceId, planHash, idempotencyKey, workSessionId, costConsent } = startBodySchema.parse(req.body);
-    const sessionId = sessionRequest(workSessionId);
-    const tenantId = req.auth!.tenantId;
-
-    // workspaceId = companyId; verilmediyse tenant'ın TEK şirketi, yoksa belirsiz → 400.
-    let company: { id: string; status?: string };
-    if (workspaceId) {
-      const found = await prisma.company.findFirst({ where: { id: workspaceId, ...memberCompany(req.auth!) }, select: { id: true, status: true } });
-      if (!found) throw new AppError(404, "Workspace not found");
-      company = found;
-    } else {
-      const all = await prisma.company.findMany({ where: memberCompany(req.auth!), select: { id: true, status: true }, take: 2 });
-      if (all.length !== 1) throw new AppError(400, "workspaceId is required");
-      company = all[0]!;
-    }
-
-    // Planı AYNI deterministik yolla (LLM'siz) yeniden üret; kart değiştiyse reddet.
-    const result = await planFromMessage(message, await resolveCostBasis(tenantId));
-    if (result.intent !== "job") throw new AppError(422, "Message is not a job request");
-    const expected = computePlanHash({ tenantId, workspaceId: workspaceId ?? null, message, card: result.card });
-    if (!planHashMatches(expected, planHash)) {
-      res.status(409).json({ error: "plan_changed" });
-      return;
-    }
-
-    // Yüksek riskli plan yalnız adım-düzeyi onay kapısı (STEP_APPROVAL_GATE) açıkken başlatılır;
-    // kapalıyken 422 (koşu/pipeline/kota yok).
-    if (!canStartCard(result.card)) {
-      res.status(422).json({
-        error: "high_risk_start_unsupported",
-        message: "Yüksek riskli planlar henüz otomatik başlatılamaz; adımlar yürütücüde adım-düzeyi onay kapısına bağlanana kadar kapalı",
-      });
-      return;
-    }
-
-    // Aynı anahtar → aynı koşu (kiracı kapsamlı). Farklı plan ile çakışırsa 409.
-    const replay = async () => {
-      const existing = await prisma.run.findFirst({
-        where: { tenantId, idempotencyKey, pipeline: { companyId: company.id, company: memberCompany(req.auth!) } },
-        select: { id: true, pipelineId: true, status: true, input: true },
-      });
-      if (!existing) return null;
-      const prior = (existing.input as { planHash?: string } | null)?.planHash;
-      if (prior !== planHash) throw new AppError(409, "Idempotency key already used for a different plan");
-      await tenantTx(tx => checkSessionReplay(tx, req.auth!, company.id, existing.id, sessionId),
-        { isolationLevel: "RepeatableRead" });
-      return { runId: existing.id, pipelineId: existing.pipelineId, state: existing.status };
-    };
-    const prior = await replay();
-    if (prior) {
-      res.json(prior);
-      return;
-    }
-
-    if (company.status === "PAUSED" || company.status === "ARCHIVED") {
-      throw new AppError(409, "New runs are unavailable while the company is paused or archived.");
-    }
-    const agent = await prisma.agent.findFirst({ where: { companyId: company.id }, orderBy: { createdAt: "asc" }, select: { role: true } });
-    if (!agent) throw new AppError(422, "Workspace has no agent to run this job");
-
-    // MAL-02: after the replay (a repeated key starts nothing), before the quota claim and before any pipeline or run.
-    const budget = resolveStartBudget(result.card);
-    const approvedCost = runCostConsentEnabled()
-      ? await requireRunCostConsent(req.auth!, { planHash: expected }, budget, costConsent) : null;
-
-    // Kota talebi replay kontrolünden SONRA, yaratımdan hemen önce; başarısızlıkta iade edilir.
-    const claim = await claimQuota(tenantId, "runs");
-    if (!claim.claimed) {
-      throw new AppError(429, `Monthly run limit reached (${claim.value}/${claim.limit}).${planLimitHint(claim.limit)}`);
-    }
-
-    const claimedAt = Date.now();
-    let started;
-    try {
-      started = await createPlannedRun({
-        tenantId,
-        workspaceId: company.id,
-        ownerUserId: req.auth!.userId,
-        ...(sessionId ? { workSessionId: sessionId } : {}),
-        agentRole: agent.role,
-        card: result.card,
-        planHash,
-        idempotencyKey,
-        budget,
-        ...(approvedCost ? { approvedCost } : {}),
-      });
-    } catch (err) {
-      if (sameUtcMonth(claimedAt, Date.now())) await releaseQuota(tenantId, "runs");
-      if (isUniqueViolation(err)) {
-        const raced = await replay(); // eşzamanlı aynı anahtar: kazananın koşusunu döndür
-        if (raced) {
-          res.json(raced);
-          return;
-        }
-        throw new AppError(409, "Idempotency key unavailable");
-      }
-      // ENT-06 b: the same key may have won the race and taken the room this request was refused for.
-      if (err instanceof AppError && (err.code === "SPEND_STOPPED" || err.code === "RUN_BUDGET_UNREADABLE")) {
-        const raced = await replay();
-        if (raced) {
-          res.json(raced);
-          return;
-        }
-      }
-      throw err;
-    }
-
-    try {
-      await enqueueRun(started.runId);
-    } catch (err) {
-      // CAS: yalnız hâlâ PENDING ise FAILED + iade. Throw → iade yok (satır PENDING kalır, pending-sweeper
-      // yönetir); count 0 → işçi aldı, iade yok. Ay sınırı: claim başka aydaysa iade atlanır.
-      let refund = false;
-      try {
-        // Bayrak açıkken `state` de FAILED + FAILED makbuzu (sweeper kalıbı); kapalıyken `state` adlandırılmaz.
-        const dual = isJobStateDualWriteEnabled();
-        const res = await prisma.run.updateMany({
-          where: { id: started.runId, status: "PENDING" },
-          data: { status: "FAILED", ...(dual ? { state: "FAILED" as const } : {}), error: "enqueue_failed" },
-        });
-        refund = res.count === 1;
-        // BRA-219 (F4): on a tenantTx connection, not the bare prisma (the receipt's raw run_steps read
-        // would otherwise run with app.tenant_id unbound). tryWriteReceipt never throws; a rejection
-        // here (tx could not open) is caught separately so it does not look like a failed FAILED-mark.
-        if (refund && dual) {
-          try {
-            await tenantTx((tx) => tryWriteReceipt(tx, started.runId, "FAILED", tenantId));
-          } catch (receiptErr) {
-            logger.warn({ err: receiptErr, runId: started.runId }, "jobs/start: receipt transaction failed after enqueue failure (non-fatal, quota still refunded)");
-          }
-        }
-      } catch (markErr) {
-        logger.error({ err: markErr, runId: started.runId }, "jobs/start: marking run FAILED after enqueue failure failed — no refund, sweeper owns the run");
-      }
-      if (refund && sameUtcMonth(claimedAt, Date.now())) await releaseQuota(tenantId, "runs");
-      throw err;
-    }
-
-    // Kuyruğa alma kritik yol; audit logu ondan SONRA ve best-effort (hata isteği bozmaz).
-    try {
-      await prisma.activityLog.create({
-        data: {
-          tenantId,
-          actor: req.auth!.userId,
-          action: "job.started",
-          resource: "run",
-          resourceId: started.runId,
-          details: { pipelineId: started.pipelineId, risk: result.card.risk, approvalCount: result.card.approvals.length },
-        },
-      });
-    } catch (logErr) {
-      logger.warn({ err: logErr, runId: started.runId }, "job.started activity log failed");
-    }
-
-    res.status(201).json(started);
+    const { status, body } = await startJob(req.auth!, req.body);
+    res.status(status).json(body);
   } catch (err) {
     next(err);
   }

@@ -53,8 +53,10 @@ import { appleNotifyBodyParser } from "./modules/billing/iap/limits";
 import { automationImporterRouter } from "./modules/automation-importer/router";
 import { externalRouter } from "./modules/external/router";
 import { relayRouter } from "./modules/relay/router";
+import { sessionHoldRouter } from "./modules/spend-cap/session-hold-router"; // KOD-10
 import { usageReportRouter } from "./modules/spend-cap/usage-report-router"; // MAL-01 b
 import { initExternalPoller, stopExternalPoller } from "./modules/external/poller";
+import { initHealthAlerts, stopHealthAlerts } from "./modules/external/health-alert";
 import { governanceRouter } from "./modules/governance/router";
 import { onboardingRouter } from "./modules/onboarding/router";
 import { onboardingForgeRouter } from "./modules/onboarding-forge/router";
@@ -98,8 +100,10 @@ import { initJobAlerts, stopJobAlerts } from "./modules/inbox/job-alert";
 import { initBudgetAlertDelivery, stopBudgetAlertDelivery } from "./modules/spend-cap/alert-delivery";
 import { agentBudgetRouter } from "./modules/spend-cap/agent-budget-router"; // AJS-03 b
 import { initPendingSweeper, stopPendingSweeper } from "./modules/run/pending-sweeper";
+import { initApprovalResumeSweeper, stopApprovalResumeSweeper } from "./modules/run/approval-resume-sweeper";
 import { initIapReverifySweeper, stopIapReverifySweeper } from "./modules/billing/iap/reverify-sweeper";
 import { initHoldSettlement, stopHoldSettlement } from "./lib/hold-settlement";
+import { initConversationSweep, stopConversationSweep } from "./modules/research/conversation-sweep";
 
 // Import tool registry to trigger tool registration on startup
 import "./modules/agent/registry";
@@ -371,6 +375,7 @@ api.use("/external-connections", externalRouter);
 // sessions (Lane-A/B, R6 computer-use) mirror activity up and receive
 // operator commands down, tenant-scoped. See modules/relay/router.ts.
 api.use("/relay", relayRouter);
+api.use("/spend/session-holds", sessionHoldRouter); // KOD-10: 404 unless PROVIDER_SPEND_CAP=true; before "/spend"
 api.use("/spend", usageReportRouter); // MAL-01 b: client usage reports, 404 unless PROVIDER_SPEND_CAP=true
 
 app.use("/api/v1", api);
@@ -429,14 +434,17 @@ const server = app.listen(env.API_PORT, env.API_HOST, () => {
   // BRA-P0-03e: PENDING koşu süpürücüsü (5 dk) — enqueue öncesi süreç ölümünde kuyruksuz kalan
   // PENDING koşuyu yeniden kuyruğa alır (≤24 sa) ya da FAILED yapar (>24 sa).
   initPendingSweeper();
+  initApprovalResumeSweeper(); // ENT-10: continues a run whose queueing failed after an approval
   initJobAlerts();
   initBudgetAlertDelivery(); // AJS-03: no-op unless BUDGET_ALERT_DELIVERY=true
   initIapReverifySweeper(); // BRA-297a: no-op while IAP_REVERIFY_ENABLED=false (default)
   initHoldSettlement(); // MAL-01: no-op unless PROVIDER_SPEND_CAP=true; closes stale open holds at their worst case
+  initConversationSweep(); // EK1-04: no-op unless the conversation flags are on; closes conversations idle for 7 days
 
   // Initialize the external-automation poller (30s tick) — mirrors connected
   // n8n/Make/Zapier executions into ExternalRun for the unified dashboard.
   initExternalPoller();
+  initHealthAlerts(); // MOB-14: no-op unless EXTERNAL_AUTOMATION_ALERTS=true and EXTERNAL_AUTOMATION_HEALTH=true
 
   // BRA-532 (SOH-11): destroys selection state when KNOWLEDGE_SELECTION is turned off without traffic.
   stopKnowledgeSelectionSweep = startKnowledgeSelectionSweep();
@@ -499,11 +507,14 @@ process.on("SIGTERM", async () => {
   stopConsolidationCron();
   stopApprovalExpiryCron();
   stopPendingSweeper();
+  stopApprovalResumeSweeper();
   await stopJobAlerts();
   await stopBudgetAlertDelivery();
   stopIapReverifySweeper();
   stopHoldSettlement();
+  stopConversationSweep();
   stopExternalPoller();
+  await stopHealthAlerts();
   stopKnowledgeSelectionSweep?.();
 
   // Drain BullMQ workers first: stop taking jobs and let in-flight runs finish

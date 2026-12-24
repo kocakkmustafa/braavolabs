@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { buildApprovalPauseMarker } from "../approval-resume";
 import { executeStep } from "../executor";
+import { HandoffInterrupt } from "../../agent/claude";
 
 const { replay, model, step, verify, revoke, finish } = vi.hoisted(() => ({
   replay: vi.fn(), model: vi.fn(), step: vi.fn(), verify: vi.fn(), revoke: vi.fn(), finish: vi.fn(),
@@ -72,6 +73,17 @@ it.each([null, "former", "current"])("checks the paused agent (%s) before approv
     where: expect.objectContaining({ id: "paused", agentId, status: "RUNNING", startedAt: claimed }),
     data: expect.objectContaining({ status: "FAILED" }),
   }));
+});
+
+it("ONY-05: a run cancelled during the replay parks the step with its approval; no model is asked", async () => {
+  vi.stubEnv("EXACT_ACTION_APPROVAL", "true");
+  finish.mockResolvedValue({ count: 1 });
+  step.mockImplementation(() => ({ id: "paused", agentId: "current", status: "RUNNING", startedAt: claimed }));
+  replay.mockRejectedValue(new HandoffInterrupt("run", "CANCELLED", null, 0));
+  const result = await executeStep("run", { name: "write", agentRole: "writer", order: 0 }, 0, {});
+  expect(result.status).toBe("INTERRUPTED");
+  expect(model).not.toHaveBeenCalled();
+  expect(revoke).not.toHaveBeenCalled();
 });
 
 it("does not revoke the winner's grant after losing the step claim", async () => {

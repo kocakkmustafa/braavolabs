@@ -1,5 +1,8 @@
 import { computerLocation } from "./execution-assignment";
+import { controlsJustSent } from "../external/n8n-approval";
+import { recordRunConsent } from "../../services/run-consent";
 import { executorSettlement, scheduledHostEnabled, verifiedHost } from "./scheduled-host";
+import { asleepComputer } from "./executor-power";
 import { withoutPermissionRecord } from "../approval/scoped-policy";
 import { sessionsEnabled } from "../../lib/work-session";
 import { sessionChanges } from "../spend-cap/work-session";
@@ -40,10 +43,12 @@ import { isOrderedReviewGateEnabled } from "../pipeline/ordered-review";
 import { hasOrderedReview } from "../pipeline/ordered-review-signer";
 import { transitionRun, isJobStateDualWriteEnabled, currentJobState } from "./transition";
 import { assertTransitioned, resumeToRunning, AlreadyRunningError, revertRunAfterEnqueueFailure } from "./resume";
+import { closeRunResumes, holdRunResumes } from "./resume-job";
 import { decideResume, toLegacyStatus, type JobState } from "./job-state";
 import { evaluateRetryBudget, retryLimit } from "./retry";
 import { stepAllowanceMicros } from "../pipeline/loop-budget";
 import { addRerunCost, admitStepRerun } from "../spend-cap/step-rerun";
+import { isPlaybookConfig } from "../templates/playbook";
 import { readRunCostSeed, startOfPassUsd } from "../pipeline/step-cost";
 import { toJobReceiptDto } from "./receipt";
 import { assignRunOwner, approveRunDelivery } from "./delivery";
@@ -66,6 +71,8 @@ import { ownRunStep } from "./own-run-step";
 import { withRunOwnerActor } from "../../services/team-model-policy";
 import { runSpendStop } from "../spend-cap/spend-stop";
 import { toPublicRun } from "./public-run";
+import { targetField } from "./computer-target";
+import { notTheirComputer } from "./computer-task";
 import { bindDigestCeiling, digestRunBudget, digestRunRefusal } from "../digest/digest-run-budget";
 
 export const runRouter = Router();
@@ -251,14 +258,17 @@ runRouter.get("/:id", async (req, res, next) => {
       host = (scheduledHostEnabled() ? await verifiedHost(req.auth!, run, session.workSessionUsage)
         : await computerLocation(req.auth!, run, session.workSessionUsage)) ?? { executionHost: "unknown" };
     }
+    if (host.executionHost && host.executionHost !== "server") host = { ...host, ...await asleepComputer(req.auth!, run) };
     const settlement = await executorSettlement(req.auth!, run);
     if (host.executionHost || settlement || labels || receipts || "workSessionUsage" in session || runCostConsentEnabled()) res.set("Cache-Control", "private, no-store");
     // MAL-04 p: companyId for a run-level raise entry; spendStop (null unless the run FAILED on a reached limit).
+    const target = targetField(req.auth!, run);
+    if (target.targetComputerId) res.set("Cache-Control", "private, no-store");
     const companyId = run.pipeline.companyId;
     const spendStop = runSpendStop(run, companyId);
     // MAL-02: the cost limit a person approved before the start; null = no recorded consent.
     const consent = runCostConsentEnabled() ? { costConsent: await readRunCostConsent(req.auth!.tenantId, run.id) } : {};
-    res.json({ ...toPublicRun(publicRun(run)), ...consent, ...session, ...(receipts ? { receiptUsage: receipts } : {}), ...host, ...settlement, ...labels?.(run.id), steps, approvals: run.approvals.map(withoutPermissionRecord), pipeline: { ...publicPipeline(run.pipeline), company: toPublicCompany(run.pipeline.company) }, companyId, spendStop });
+    res.json({ ...toPublicRun(publicRun(run)), ...target, ...consent, ...session, ...(receipts ? { receiptUsage: receipts } : {}), ...host, ...settlement, ...labels?.(run.id), steps, approvals: run.approvals.map(withoutPermissionRecord), pipeline: { ...publicPipeline(run.pipeline), company: toPublicCompany(run.pipeline.company) }, companyId, spendStop });
   } catch (err) { next(err); }
 });
 
@@ -405,6 +415,7 @@ runRouter.post("/:id/stop", async (req, res, next) => {
     }
 
     const ended: Array<{ type: string; metadata: unknown }> = [];
+    let alreadySent: Array<{ approvalId: string; action: string; targetId: string }> = [];
     await tenantTx(async (tx) => {
       // BRA-227 PR-1a: a stopped run must not keep an undecided approval. Left PENDING, a later "approve" used to
       // be able to move the CANCELLED run back to RUNNING and enqueue it (flag OFF). The gate is closed with the
@@ -478,6 +489,7 @@ runRouter.post("/:id/stop", async (req, res, next) => {
         });
       }
       if (!o.ok || o.noop) return;
+      alreadySent = await controlsJustSent(tx, run.id, req.auth!.tenantId);
       await tx.activityLog.create({
         data: {
           tenantId: req.auth!.tenantId,
@@ -485,12 +497,14 @@ runRouter.post("/:id/stop", async (req, res, next) => {
           action: "run.stop",
           resource: "run",
           resourceId: run.id,
+          ...(alreadySent.length ? { details: { alreadySent } } : {}),
         },
       });
     });
     await endQuestions(req.auth!.tenantId, ended);
 
-    res.json({ success: true, status: "CANCELLED" });
+    // Only then: the answer of every other stop is unchanged.
+    res.json({ success: true, status: "CANCELLED", ...(alreadySent.length ? { alreadySent } : {}) });
   } catch (err) { next(err); }
 });
 
@@ -539,6 +553,7 @@ runRouter.post("/:id/resume", async (req, res, next) => {
     if (!run || run.pipeline.company.tenantId !== req.auth!.tenantId) {
       throw new AppError(404, "Run not found");
     }
+    if (notTheirComputer(run, req.auth!.userId)) throw new AppError(409, "Only its owner can start a run for a computer again.", undefined, "RUN_HAS_COMPUTER");
     if (run.status !== "PAUSED" && run.status !== "WAITING_APPROVAL") {
       throw new AppError(400, "Run is not paused or waiting on approval");
     }
@@ -553,6 +568,8 @@ runRouter.post("/:id/resume", async (req, res, next) => {
     try {
       await tenantTx(async (tx) => {
         startedFrom = (await resumeToRunning(tx, run.id, req.auth!.tenantId, { rejectIfAlreadyRunning: true, explicit:true })).from;
+        await holdRunResumes(tx, run.id, req.auth!.tenantId);
+        await recordRunConsent(tx, { tenantId: req.auth!.tenantId, runId: run.id }, req.auth!.userId);
         await tx.activityLog.create({
           data: {
             tenantId: req.auth!.tenantId,
@@ -576,6 +593,7 @@ runRouter.post("/:id/resume", async (req, res, next) => {
     // is still RUNNING (never revives a run /stop, completion or failure moved on).
     try {
       await enqueueRun(run.id);
+      await closeRunResumes(run.id, req.auth!.tenantId);
     } catch (err) {
       await tenantTx((tx) => revertRunAfterEnqueueFailure(tx, run.id, req.auth!.tenantId, startedFrom)).catch(() => undefined);
       throw err;
@@ -611,6 +629,7 @@ runRouter.post("/:id/retry", async (req, res, next) => {
       },
     });
     if (!run || run.pipeline.company.tenantId !== tenantId) throw new AppError(404, "Run not found");
+    if (notTheirComputer(run, req.auth!.userId)) throw new AppError(409, "Only its owner can start a run for a computer again.", undefined, "RUN_HAS_COMPUTER");
     if (!isJobStateDualWriteEnabled()) throw retryCodes(409, "retry_disabled");
     // Hiyerarşik koşu retry'ı AÇIK (BRA-P0-04j): hiyerarşik yürütücü aynı koşunun önceki COMPLETED
     // delegasyonlarını atlar ve maliyeti onlardan tohumlar (pipeline/hierarchical-resume.ts).
@@ -668,9 +687,11 @@ runRouter.post("/:id/retry", async (req, res, next) => {
           data: { retryCount: { increment: 1 }, heartbeatAt: new Date() },
         });
         if (acct.count !== 1) throw new RetryBudgetRace();
+        await holdRunResumes(tx, run.id, tenantId);
         // Yanıt/log/iade koşulu için artırılmış GÜNCEL değer (bayat okuma değil).
         const fresh = (await tx.run.findFirst({ where: { id: run.id, ...tenantScope }, select: { retryCount: true } })) as { retryCount: number | null } | null;
         retryCount = fresh?.retryCount ?? retryCount;
+        await recordRunConsent(tx, { tenantId, runId: run.id }, req.auth!.userId);
         await tx.activityLog.create({
           data: {
             tenantId,
@@ -692,6 +713,7 @@ runRouter.post("/:id/retry", async (req, res, next) => {
     // the run back (only while it is still RUNNING) and refunds the retry.
     try {
       await enqueueRun(run.id);
+      await closeRunResumes(run.id, req.auth!.tenantId);
     } catch (err) {
       // Geri alma + iade TEK tx'te; iade yalnız retryCount hâlâ bizim artırdığımız değerdeyse (CAS).
       await tenantTx(async (tx) => {
@@ -726,6 +748,7 @@ runRouter.post("/:id/handoff", handoffLimiter, async (req, res, next) => {
       where: { id: req.params.id as string, pipeline: { company: { tenantId: req.auth!.tenantId } } },
     });
     if (!run) throw new AppError(404, "Run not found");
+    if (notTheirComputer(run, req.auth!.userId)) throw new AppError(409, "Only its owner can start a run for a computer again.", undefined, "RUN_HAS_COMPUTER");
     if (!["RUNNING", "PAUSED", "WAITING_APPROVAL", "FAILED"].includes(run.status)) {
       throw new AppError(400, "Run is not in a handoff-able state (already finished or cancelled).");
     }
@@ -826,6 +849,7 @@ runRouter.post("/:id/continue", handoffLimiter, async (req, res, next) => {
       where: { id: req.params.id as string, pipeline: { company: { tenantId: req.auth!.tenantId } } },
     });
     if (!run) throw new AppError(404, "Run not found");
+    if (notTheirComputer(run, req.auth!.userId)) throw new AppError(409, "Only its owner can start a run for a computer again.", undefined, "RUN_HAS_COMPUTER");
 
     // BRA-P0-05 bypass guard: /handoff + /continue must not flip a run to
     // RUNNING while an approval it is waiting on is still undecided. Checked
@@ -889,7 +913,12 @@ runRouter.post("/:id/continue", handoffLimiter, async (req, res, next) => {
     let alreadyRunning = false;
     let startedFrom: JobState = "PAUSED";
     try {
-      startedFrom = (await tenantTx((tx) => resumeToRunning(tx, run.id, req.auth!.tenantId, { rejectIfAlreadyRunning: dual }))).from;
+      startedFrom = (await tenantTx(async (tx) => {
+        const resumed = await resumeToRunning(tx, run.id, req.auth!.tenantId, { rejectIfAlreadyRunning: dual });
+        await holdRunResumes(tx, run.id, req.auth!.tenantId);
+        await recordRunConsent(tx, { tenantId: req.auth!.tenantId, runId: run.id }, req.auth!.userId);
+        return resumed;
+      })).from;
     } catch (err) {
       if (err instanceof AlreadyRunningError) {
         alreadyRunning = true; // dual write on only: claimed as before, no second enqueue
@@ -941,6 +970,7 @@ runRouter.post("/:id/continue", handoffLimiter, async (req, res, next) => {
     if (!alreadyRunning) {
       try {
         await enqueueRun(run.id);
+        await closeRunResumes(run.id, req.auth!.tenantId);
       } catch (err) {
         // 02c-3: the run was committed RUNNING and the ledger CLAIMED; without a job
         // neither can be recovered by /resume or /continue. Put the run back to where
@@ -1387,6 +1417,10 @@ runRouter.post("/steps/:id/rerun", async (req, res, next) => {
     // BIL-02: a rerun asks a model, and nobody approved that this text goes to one.
     if (isEffect(step.input)) {
       throw new AppError(409, "A step on a computer is not rerun by itself; start the run again (computer_step_rerun_refused)");
+    }
+    // EK1-08: only the runner checks a playbook's pins and its whole limit (steps, tokens, time), and a rerun passes it by.
+    if (isPlaybookConfig(step.run.pipeline.config)) {
+      throw new AppError(409, "A step of a playbook is not rerun by itself; retry the whole run", undefined, "playbook_step_rerun_refused");
     }
 
     // MAL-11 w: this row goes back to FAILED or ROLLED_BACK after a rerun, so a second click must not run finished work again.

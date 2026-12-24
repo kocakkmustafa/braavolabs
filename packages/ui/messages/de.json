@@ -1290,6 +1290,7 @@
       "steerSend": "Senden",
       "steerSent": "Nachricht gesendet.",
       "actionOk": "Aktion gesendet.",
+      "stopAlreadySent": "Gestoppt. Eine genehmigte Aktion kann schon an die verbundene Plattform gesendet worden sein; prüfe es dort.",
       "actionFailed": "Die Aktion ist fehlgeschlagen. Bitte erneut versuchen.",
       "actionForbidden": "Für diese Aktion fehlt die Berechtigung.",
       "conflict": {

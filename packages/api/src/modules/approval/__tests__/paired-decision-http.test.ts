@@ -9,7 +9,7 @@ import { configurePairedApprovals } from "../paired-approval";
 import { approvalRouter } from "../router";
 import { errorHandler } from "../../../middleware/error";
 
-const mocks = vi.hoisted(() => ({
+const mocks = vi.hoisted(() => ({ drop: vi.fn(),
   review: vi.fn(), commit: vi.fn(), legacy: vi.fn(), member: vi.fn(), resolve: vi.fn(),
 }));
 vi.mock("../../../config/env", () => ({ env: {
@@ -24,6 +24,7 @@ vi.mock("../../pipeline/runner", () => ({ enqueueRun: vi.fn() }));
 vi.mock("../../external/control", () => ({ runControlAction: vi.fn() }));
 vi.mock("../../agent/claude", () => ({ runAgentLoop: vi.fn() }));
 vi.mock("../../auth/pairing-sessions", () => ({ bindPairingRequest: mocks.resolve }));
+vi.mock("../../agent/approval-frame-store", () => ({ dropFrame: mocks.drop }));
 vi.mock("../../../lib/paired-outbox", () => ({ readPairedReview: mocks.review, commitPairedDecision: mocks.commit }));
 
 // Real HTTP, auth, permission, handle capture and routing. The authority adapter
@@ -100,6 +101,29 @@ it("BIL-02: discloses a readable review only to an app that shows it, and takes 
   expect((await post("paired/decide", body)).status).toBe(200);
   expect(await (await post("paired/review", {}, handle, approvalId, shows("computer.input.v1"))).text()).toContain("private words");
   expect((await post("paired/decide", yes, handle, approvalId, shows("computer.input.v1"))).status).toBe(200);
+  expect(mocks.commit).toHaveBeenLastCalledWith(tx, actor, approvalId, "APPROVED", body.envelope, true);
+});
+it("BIL-05: a click too: only an app that says it shows clicks reads one and can say yes", async () => {
+  const click = { ...action, toolName: "computer.click.v1", amountUsd: null, input: { op: "click", windowTitle: "private title" } };
+  mocks.review.mockResolvedValue({ ...review, action: click, binding: { ...binding, actionHash: computeActionHash(click) } });
+  mocks.commit.mockResolvedValue(true);
+  const yes = { ...body, decision: "APPROVED" };
+  const shows = (value: string) => ({ "X-Braavo-Shows": value });
+  // The app before this one, and this one with its pictures switched off, name only the first.
+  for (const more of [{}, shows("computer.input.v1"), shows("computer.click.v2")]) for (const [path, data] of [["paired/review", {}], ["paired/decide", yes]] as const) {
+    const response = await post(path, data, handle, approvalId, more);
+    expect(response.status).toBe(426);
+    expect(await response.text()).not.toContain("private title");
+  }
+  expect(mocks.commit).not.toHaveBeenCalled();
+  const both = shows("computer.input.v1, computer.click.v1");
+  expect(await (await post("paired/review", {}, handle, approvalId, both)).text()).toContain("private title");
+  expect(mocks.drop).not.toHaveBeenCalled();
+  // Decided either way: the picture goes. The answer does not wait for that.
+  mocks.drop.mockReturnValue(new Promise(() => {}));
+  expect((await post("paired/decide", body)).status).toBe(200);
+  expect((await post("paired/decide", yes, handle, approvalId, both)).status).toBe(200);
+  await vi.waitFor(() => expect(mocks.drop.mock.calls).toEqual([[actor.tenantId, approvalId], [actor.tenantId, approvalId]]));
   expect(mocks.commit).toHaveBeenLastCalledWith(tx, actor, approvalId, "APPROVED", body.envelope, true);
 });
 it("requires the gate, original phone and current permission", async () => {

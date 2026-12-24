@@ -31,7 +31,7 @@ describe.skipIf(!hasTestDb)("EK2-02 reads by call id prefix", () => {
   const row = (tenantId: string, companyId: string, callId: string) => ({ tenantId, callId, binding: "b", companyId, route: "tenant-key",
     provider: "DEEPSEEK", model: "m", costMicros: cost(callId), reportedAt: SINCE });
   const audit = (tenantId: string, callId: string, actor = "u", action = "usage.report.record", resource = "usage-report") =>
-    ({ tenantId, actor, action, resource, resourceId: `usage-report:${callId}` });
+    ({ tenantId, actor, action, resource, details: { companyId: seed.companyId }, resourceId: `usage-report:${callId}` });
   const load = () => import("../../modules/jobs/goal-budget-check");
   async function inTenant<T>(fn: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
     const { tenantTx } = await import("../../lib/db");
@@ -110,6 +110,18 @@ describe.skipIf(!hasTestDb)("EK2-02 reads by call id prefix", () => {
     });
   }, 30000);
 
+  it("starts the window at the same instant in every session time zone", async () => {
+    const { reportsSinceSql } = await load();
+    // The database's own clock dates every report.
+    const at = (await db.usageReport.create({ data: row(seed.tenantId, seed.companyId, "zone.1") })).receivedAt.getTime();
+    for (const zone of ["UTC", "Europe/Istanbul", "America/Los_Angeles"]) await inTenant(async tx => {
+      await tx.$queryRaw`SELECT set_config('TimeZone', ${zone}, true)`;
+      expect(await tx.$queryRaw`SHOW timezone`).toEqual([{ TimeZone: zone }]);
+      for (const [shift, n] of [[-1, 1n], [0, 1n], [1, 0n]] as const)
+        expect(await tx.$queryRaw(reportsSinceSql(seed.tenantId, seed.companyId, new Date(at + shift), "zone.")), `${zone} ${shift}`).toEqual([{ n }]);
+    });
+  }, 30000);
+
   it("reads through the two prefix indexes, bounded by the range", async () => {
     const { reportGroupsSql, reportAuditSql } = await load();
     await inTenant(async tx => {
@@ -122,6 +134,16 @@ describe.skipIf(!hasTestDb)("EK2-02 reads by call id prefix", () => {
       const log = await plan(reportAuditSql(seed.tenantId, "u", `${PLAN_SOURCE}.`));
       expect(log).toContain("activity_log_usage_report_prefix_idx");
       expect(log).toMatch(/Index Cond: .*resource_id ~>=~ .*resource_id ~<~ /);
+      // A member's own page of reports (usage-report-store.ts) goes through the same index and never scans the reports.
+      const { ownCallIdsSql, REPORT_ACTION } = await import("../../lib/usage-report-store");
+      const page = ownCallIdsSql(seed.tenantId, seed.companyId, "u", PLAN_SOURCE);
+      expect(page.sql).toContain(`l.action = '${REPORT_ACTION.record}'`);
+      expect(await tx.$queryRaw(page)).toHaveLength(5);
+      const ownPage = await plan(page);
+      expect(ownPage).toContain("activity_log_usage_report_prefix_idx");
+      expect(ownPage).toMatch(/Index Cond: .*resource_id ~>=~ .*resource_id ~<~ /);
+      expect(ownPage).not.toContain("usage_reports");
+      expect(await tx.$queryRaw(ownCallIdsSql(seed.tenantId, other.companyId, "u", PLAN_SOURCE))).toEqual([]);
       // Control, the read before: under row-level security LIKE stays a filter over the tenant's rows.
       if (hasRuntimeRoleDb) {
         const old = await plan(Prisma.sql`SELECT count(*) FROM usage_reports WHERE tenant_id = ${seed.tenantId} AND call_id LIKE ${`${PLAN_SOURCE}.%`}`);

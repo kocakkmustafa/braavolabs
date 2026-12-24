@@ -16,7 +16,6 @@ import { runWithTenant } from "../../lib/tenant-context";
 import { sessionsEnabled } from "../../lib/work-session";
 import { logger } from "../../lib/logger";
 import { AppError } from "../../middleware/error";
-import type { AIProviderType } from "../../services/ai-client";
 import type { CascadeCallRecorder } from "./cascade.service";
 
 export const conversationUsageEnabled = () => process.env.RUN_RECEIPT_USAGE === "true" && sessionsEnabled();
@@ -30,6 +29,9 @@ export const DAILY_CONVERSATION_CAP = 200;
 
 /** Above this many calls the usage is `unreadable` rather than a partial total. */
 export const CONVERSATION_CALL_READ_CAP = 1000;
+
+/** Endpoints that cannot charge: the only calls a conversation does not record. */
+const FREE_PROVIDERS: ReadonlySet<string> = new Set(["OLLAMA", "LMSTUDIO"]);
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -153,10 +155,8 @@ export function conversationRecorder(tenantId: string, conversationId: string): 
     // conversation, so a concurrent close either precedes this (refused) or
     // waits for it (the call is then open and the total stays unknown until it closes).
     async open(provider, model) {
-      // Local endpoints leave no call record by policy (no charge), as in the run totals.
-      // Loaded on use: the router imports this module, and the provider client reads env at import.
-      const { LOCAL_PROVIDERS } = await import("../../services/ai-client");
-      if (LOCAL_PROVIDERS.has(provider as AIProviderType)) return null;
+      // Ollama and LM Studio run on the tenant's own machine: no charge, no record.
+      if (FREE_PROVIDERS.has(provider)) return null;
       const callId = `cv_${randomUUID()}`;
       try {
         await inTenant(tenantId, tx => tx.conversationCall.create({
@@ -186,6 +186,9 @@ export function conversationRecorder(tenantId: string, conversationId: string): 
           logger.warn({ callId }, "conversation call usage missing; left open");
           return;
         }
+        // The tenant's own CUSTOM endpoint may be a paid service at a price we do not
+        // know (a list price matched by model name would be someone else's): stays open.
+        if (providers.get(callId) === "CUSTOM") return;
         // Gemini bills thinking tokens the transport does not report: an amount would be low.
         if (providers.get(callId) === "GOOGLE") {
           logger.warn({ callId }, "conversation call usage incomplete (provider); left open");
