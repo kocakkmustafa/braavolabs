@@ -1645,7 +1645,7 @@ jobs:
           names="$names PAIRED_PRIVATE_PUSH PAIRING_PASSWORD_SESSIONS PLAYBOOK_CAPTURE PROVIDER_SPEND_CAP RELAY_SEALED_ENVELOPE RLS_BIND_SYSTEM_SCOPE"
           names="$names RUN_BUDGET_SOURCE RUN_COST_ATTRIBUTION RUN_COST_CONSENT RUN_EXECUTION_HOST RUN_LOOP_BUDGET RUN_RECEIPT_USAGE RUN_TASK_EFFECTS"
           names="$names RUN_TOOL_LOOP SCHEDULE_FAILURE_POLICY SKILL_INSTALL_AUTHORITY SLACK_CUSTOMER_OAUTH SOURCE_INTAKE_AUTH STEP_APPROVAL_GATE"
-          names="$names TEAM_APPROVAL_DEFAULTS TELEGRAM_CHANNEL TELEMETRY_OPT_IN TENANT_REPOS_ENABLED TRIGGER_ORIGIN_GATE WATCH_DECISIONS WORK_SESSIONS"
+          names="$names TEAM_APPROVAL_DEFAULTS TELEGRAM_CHANNEL TELEMETRY_OPT_IN TENANT_REPOS_ENABLED TRIGGER_ORIGIN_GATE WATCH_DECISIONS COMPUTER_TARGET WORK_SESSIONS"
           names="$names NEXT_PUBLIC_UX_INTENT NEXT_PUBLIC_UX_JOBS NEXT_PUBLIC_UX_WORKSPACE NEXT_PUBLIC_UX_APPROVALS NEXT_PUBLIC_UX_MODELS"
           names="$names NEXT_PUBLIC_UX_COMPANY NEXT_PUBLIC_UX_AGENTS NEXT_PUBLIC_UX_CODE NEXT_PUBLIC_UX_INBOX"
           # The web security policy mode, the separate worker of the deploy script, the table of connector spending, the closing of
@@ -1655,7 +1655,7 @@ jobs:
           # Actions on a person's computer, and the advice about a waiting approval.
           names="$names COMPUTER_ACTIONS PENDING_ADVISORY_READ"
           # Of these, 0 is not "off": the API refuses it at its start, or (SEPARATE_WORKER) the deploy script does.
-          no_zero="PAIRING_PASSWORD_SESSIONS PAIRED_APPROVAL_OUTBOX RUN_BUDGET_SOURCE EGRESS_RULES_ENFORCE BUDGET_ALERT_DELIVERY CONNECTOR_SPEND_TABLE ACCOUNT_CLOSURE COMPUTER_ACTIONS SEPARATE_WORKER"
+          no_zero="PAIRING_PASSWORD_SESSIONS PAIRED_APPROVAL_OUTBOX RUN_BUDGET_SOURCE EGRESS_RULES_ENFORCE BUDGET_ALERT_DELIVERY CONNECTOR_SPEND_TABLE ACCOUNT_CLOSURE COMPUTER_ACTIONS COMPUTER_TARGET SEPARATE_WORKER"
           # all_off file|box COUNT NAMES: every line that mentions one of the COUNT names, wherever in the line, must be a plain
           # "off" assignment of that name; for the three names in the third split only empty is off. Any other shape (on, indirect, YAML form,
           # another spelling) is refused, never interpreted; so is an empty input. Whole-line comments of the .env file are skipped,
@@ -1706,7 +1706,7 @@ jobs:
               sudo -n timeout -k 5 20 docker inspect -f '{{range .Config.Env}}{{json .}}{{"\n"}}{{end}}' "$box" </dev/null | all_off box "$want" "$list" || return 1
             done
           }
-          look_env 85 "$names" api ui && switches=go-on
+          look_env 86 "$names" api ui && switches=go-on
           # The API does not start with a pairing connection whose role does not exist; with the role, the first half is stop.
           test "$role_absent" = yes && look_env 1 PAIRING_DATABASE_URL api && pairing_role=go-on
           # The deploy's own check of the running compose files, with every further file of the API: the function of the deploy script

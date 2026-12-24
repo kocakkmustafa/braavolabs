@@ -56,12 +56,13 @@ export function allowedTarget(conn: Binding, action: string, target: string) {
   if (!/^[a-zA-Z0-9_-]{1,128}$/.test(target) || target.startsWith("wh_")) return false;
   // AJS-12: a Make connection is one scenario (its logs URL); the account key can
   // reach others, so only that scenario is a valid target. RETRY/STOP name an
-  // execution, not a scenario; Make supports neither and the capability check refuses them.
+  // execution of it (OTO-03): n8n-authority.ts binds the mirrored row to that scenario.
   if (conn.platform === "MAKE" && ["TRIGGER", "PAUSE", "RESUME"].includes(action)) return target === makeScenario(conn.baseUrl);
   return true;
 }
 
-function makeScenario(baseUrl: string | undefined) {
+/** The one scenario a Make connection stands for. */
+export function makeScenario(baseUrl: string | undefined) {
   try {
     if (!baseUrl) return null;
     const url = new URL(baseUrl);
