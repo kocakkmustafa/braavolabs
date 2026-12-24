@@ -59,9 +59,10 @@ export const fetchSchema = identitySchema.extend({
 // enrolling the same key, which needs possession of its private half, so a
 // failed enrollment no longer reveals that a random id or someone else's
 // key is enrolled elsewhere. UUID version 8, lowercase.
-export function computerIdFor(a: Actor, publicKey: string) {
-  const h = createHash("sha256").update(JSON.stringify([executorDomain, executorVersion, "computer-id",
-    a.tenantId, a.userId, publicKey]), "utf8").digest();
+export const computerIdFor = (a: Actor, publicKey: string) =>
+  derivedId([executorDomain, executorVersion, "computer-id", a.tenantId, a.userId, publicKey]);
+export function derivedId(parts: ReadonlyArray<string | number>) {
+  const h = createHash("sha256").update(JSON.stringify(parts), "utf8").digest();
   h[6] = (h[6] & 0x0f) | 0x80;
   h[8] = (h[8] & 0x3f) | 0x80;
   const x = h.subarray(0, 16).toString("hex");
