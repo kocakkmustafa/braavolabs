@@ -1655,10 +1655,12 @@ jobs:
           names="$names CSP_NONCE_MODE SEPARATE_WORKER CONNECTOR_SPEND_TABLE ACCOUNT_CLOSURE MARKETPLACE_ADMIN_EMAILS GOAL_REVIEW_DIR BENCH_TENANT_EVAL AGENT_MODEL_AUTHORITY"
           # Actions on a person's computer, and the advice about a waiting approval.
           names="$names COMPUTER_ACTIONS PENDING_ADVISORY_READ"
+          # Notices about outside automations, a sleeping computer and the lock screen; the folder of stage evidence.
+          names="$names EXTERNAL_AUTOMATION_ALERTS COMPUTER_SLEEP_EVENTS LOCK_STATUS_WAKE MAKE_RUN_AUTHORITY MILESTONE_EVIDENCE_DIR"
           # Of these, 0 is not "off": the API refuses it at its start, or (SEPARATE_WORKER) the deploy script does.
           no_zero="PAIRING_PASSWORD_SESSIONS PAIRED_APPROVAL_OUTBOX RUN_BUDGET_SOURCE EGRESS_RULES_APPROVAL EGRESS_RULES_ENFORCE BUDGET_ALERT_DELIVERY CONNECTOR_SPEND_TABLE ACCOUNT_CLOSURE AGENT_MODEL_AUTHORITY COMPUTER_ACTIONS COMPUTER_TARGET RELAY_COMMAND_RECEIPTS SEPARATE_WORKER"
           # all_off file|box COUNT NAMES: every line that mentions one of the COUNT names, wherever in the line, must be a plain
-          # "off" assignment of that name; for the three names in the third split only empty is off. Any other shape (on, indirect, YAML form,
+          # "off" assignment of that name; for the four names in the third split only empty is off. Any other shape (on, indirect, YAML form,
           # another spelling) is refused, never interpreted; so is an empty input. Whole-line comments of the .env file are skipped,
           # which is safe only because a quoted value that does not end on its own line, or has text behind it, is refused too,
           # whatever its name: the lines after it would be read wrongly here. Nothing of the input is printed.
@@ -1667,7 +1669,7 @@ jobs:
               BEGIN {
                 n = split(list, item, " "); for (i = 1; i <= n; i++) known[item[i]] = " false 0 "
                 m = split(strict, item, " "); for (i = 1; i <= m; i++) if (item[i] in known) known[item[i]] = " false "
-                m = split("PAIRING_DATABASE_URL MARKETPLACE_ADMIN_EMAILS GOAL_REVIEW_DIR", item, " "); for (i = 1; i <= m; i++) if (item[i] in known) known[item[i]] = ""
+                m = split("PAIRING_DATABASE_URL MARKETPLACE_ADMIN_EMAILS GOAL_REVIEW_DIR MILESTONE_EVIDENCE_DIR", item, " "); for (i = 1; i <= m; i++) if (item[i] in known) known[item[i]] = ""
                 bom = sprintf("%c%c%c", 239, 187, 191)
               }
               {

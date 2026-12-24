@@ -274,7 +274,7 @@ const NOT_A_SWITCH = {
   SKILL_REGISTRY_ROTATION: "a public, signed statement; empty until the registry key is changed",
 };
 /** In the list although the default is not false or 0: only empty is off there. The value is the default in compose. */
-const EMPTY_ONLY = { MARKETPLACE_ADMIN_EMAILS: "", GOAL_REVIEW_DIR: "/dev/null" };
+const EMPTY_ONLY = { MARKETPLACE_ADMIN_EMAILS: "", GOAL_REVIEW_DIR: "/dev/null", MILESTONE_EVIDENCE_DIR: "/dev/null" };
 const NAMES_LIST = [...REMOTE.matchAll(/^names="(?:\$names )?([A-Z0-9_ ]+)"$/gm)].flatMap((m) => m[1].split(" "));
 /** Every name a compose file takes from the .env file, with its default (undefined: none). $${X} belongs to a shell in a container. */
 const passed = (compose) => [...compose.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n").matchAll(/(?<!\$)\$(?:\{([A-Z0-9_]+)(?::?-([^{}$]*)|:?\?)?|([A-Z][A-Z0-9_]*))/g)].map((m) => ({ name: m[1] ?? m[3], off: m[2] }));
@@ -542,15 +542,15 @@ test("switches: 0 is stop where the API or the deploy script refuses it, empty a
   expectLook(log(), { step }, "empty and false");
 });
 
-test("switches: a filled list of administrators or a set folder of goal reviews is stop, empty is go-on", T, () => {
+test("switches: a filled list of administrators or a set folder of goal reviews or stage evidence is stop, empty is go-on", T, () => {
   const step = okVersion();
   const env = readFileSync(join(fx, "env"), "utf8");
   for (const line of ["MARKETPLACE_ADMIN_EMAILS=leak@example.test", 'MARKETPLACE_ADMIN_EMAILS="a@example.test, b@example.test"', "MARKETPLACE_ADMIN_EMAILS=false", "MARKETPLACE_ADMIN_EMAILS=0",
-    "GOAL_REVIEW_DIR=/srv/reviews", "GOAL_REVIEW_DIR=false"]) {
+    "GOAL_REVIEW_DIR=/srv/reviews", "GOAL_REVIEW_DIR=false", "MILESTONE_EVIDENCE_DIR=/srv/stages", "MILESTONE_EVIDENCE_DIR=0"]) {
     writeFileSync(join(fx, "env"), `${env}${line}\n`);
     expectLook(log("switches"), { step }, line);
   }
-  writeFileSync(join(fx, "env"), `${env}MARKETPLACE_ADMIN_EMAILS=\nMARKETPLACE_ADMIN_EMAILS=""\nGOAL_REVIEW_DIR=\n`);
+  writeFileSync(join(fx, "env"), `${env}MARKETPLACE_ADMIN_EMAILS=\nMARKETPLACE_ADMIN_EMAILS=""\nGOAL_REVIEW_DIR=\nMILESTONE_EVIDENCE_DIR=\n`);
   writeFileSync(join(fx, "aicos-api"), box("MARKETPLACE_ADMIN_EMAILS="));
   expectLook(log(), { step }, "empty");
   writeFileSync(join(fx, "aicos-api"), box("MARKETPLACE_ADMIN_EMAILS=leak@example.test"));
