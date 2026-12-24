@@ -64,4 +64,9 @@ describe("fields and disabled buttons", () => {
     expect(rule(`.bv-btn${state}`)).toMatch(/opacity:\s*0\.5/);
     expect(rule(`.bv-btn${state}`)).toMatch(/cursor:\s*not-allowed/);
   });
+  it("no rule for buttons that names more classes paints a dead one in full again", () => {
+    const full = rules.filter((r) => /opacity:\s*1\b/.test(r.body)).flatMap((r) => r.selectors).filter((s) => s.includes(".bv-btn") && !s.includes("::"));
+    expect(full).toEqual([".bv-auth-entry .bv-btn-primary"]);
+    expect(rule(".bv-auth-entry .bv-btn:disabled")).toMatch(/opacity:\s*0\.5/);
+  });
 });

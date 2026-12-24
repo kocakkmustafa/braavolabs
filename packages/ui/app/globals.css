@@ -1074,8 +1074,9 @@ html.light .bv-btn-ghost:hover { border-color: rgba(0, 104, 128, 0.30); backgrou
 .bv-btn-danger:hover { background: rgba(255,77,77, 0.18); }
 .bv-btn-sm   { padding: 6px 12px; min-height: 30px; font-size: 12px; border-radius: 10px; }
 .bv-btn-icon { padding: 8px; min-height: 36px; min-width: 36px; }
-/* A button that does nothing looks like one, in every variant; an inline style of the page still wins. */
-.bv-btn:disabled, .bv-btn[aria-disabled="true"] { opacity: 0.5; cursor: not-allowed; transform: none; animation: none; }
+/* A button that does nothing looks like one, in every variant; an inline style of the page still wins.
+   The sign-in pages are named because their rule for reduced motion paints every main button in full. */
+.bv-btn:disabled, .bv-btn[aria-disabled="true"], .bv-auth-entry .bv-btn:disabled { opacity: 0.5; cursor: not-allowed; transform: none; animation: none; }
 
 /* ───── Fields ───── */
 .bv-input {
