@@ -11,9 +11,9 @@ import { signedApproval } from "@braavo/core";
 import { Prisma, PrismaClient } from "@prisma/client";
 import express from "express";
 import jwt from "jsonwebtoken";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as protocol from "../../../../../braavo-core/src/device-pairing";
-import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant } from "../../../__tests__/db/db-harness";
+import { bindEnvToTestDb, buyTeam, dropTenants, hasTestDb, makeClient, moveSeats, seedTenant } from "../../../__tests__/db/db-harness";
 import type { AuthorityTransaction } from "../../../lib/device-credential-store";
 import { enrollmentInput } from "../../device-pairing/contract";
 import { fingerprint, possessionInput } from "../../device-pairing/delegation-contract";
@@ -32,11 +32,12 @@ const model = vi.hoisted(() => vi.fn());
 vi.mock("../../agent/claude", async original => ({ ...await original<typeof import("../../agent/claude")>(),
   runAgentLoop: (...a: unknown[]) => model(...a) }));
 vi.mock("../../../services/push", () => ({ notifyTenantUsers: vi.fn().mockResolvedValue(undefined) }));
-const spent = vi.hoisted(() => ({ then: undefined as (() => Promise<void>) | undefined }));
-// What happens between the moment a yes is spent and the moment the work would be handed out.
+const spent = vi.hoisted(() => ({ before: undefined as (() => Promise<void>) | undefined, then: undefined as (() => Promise<void>) | undefined }));
+// What happens between the phone's yes and the moment it is spent, and what between the moment a yes is spent and the moment the work would be handed out.
 vi.mock("../execution-grant", async original => {
   const real = await original<typeof import("../execution-grant")>();
   return { ...real, consumeExecutionGrant: async (...a: Parameters<typeof real.consumeExecutionGrant>) => {
+    await spent.before?.();
     const horizon = await real.consumeExecutionGrant(...a);
     if (horizon) await spent.then?.();
     return horizon;
@@ -221,6 +222,8 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
     model.mockReset();
     vi.stubEnv("COMPUTER_ACTIONS", "true");
     vi.stubEnv("GOVERNANCE_SCOPE_STOP", "false");
+    vi.stubEnv("TEAM_SEATS", "false");
+    Object.assign(spent, { before: undefined, then: undefined });
     // Whatever a failed case left behind must not keep the next one out.
     await db.run.updateMany({ where: { tenantId: seed.tenantId, status: "RUNNING" }, data: { status: "CANCELLED", completedAt: new Date() } });
   }, 60_000);
@@ -284,7 +287,7 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
     me = { computerId: computerIdFor(account, raw), keyId: "contract" };
     expect((await http("POST", "/executor/v1/enroll", await signed({ ...me, publicKey: raw }, b => statement.enroll(account, b)))).status).toBe(201);
   }
-  async function computer(over: { preview?: object; title?: string; settle?: boolean; keepPicture?: boolean; background?: true } = {}) {
+  async function computer(over: { preview?: object; title?: string; settle?: boolean; keepPicture?: boolean; background?: true; handed?: () => Promise<void> } = {}) {
     if (!me) await enroll();
     const { dispatchStatement, statement, verifyStatement } = await import("../executor-contract");
     const did: Record<string, unknown>[] = [];
@@ -329,6 +332,7 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
         expect(await verifyStatement(publicKey, proof.signature, dispatchStatement(account, { ...work.body, ...proof,
           grantApprovalId: grant.approvalId, startWithinMs: grant.startWithinMs }))).toBe(true);
         did.push(s.input);
+        await over.handed?.();
         if (over.settle === false) return;
         expect((await http("POST", "/executor/v1/settlements", await signed({ ...host, effectId: work.body.effectId as string,
           outcome: "succeeded" as const, resultHash: "a".repeat(64) }, b => statement.settle(account, { ...b, assignmentId, effectHash: work.body.effectHash })))).status).toBe(200);
@@ -1155,4 +1159,169 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
     const told = op === "click" ? seen[0].input : (seen[0].input.review as unknown as { target: Record<string, unknown> }).target;
     expect([told.windowTitle, told.background]).toEqual(["Shopping list", background || undefined]);
   }, 150_000);
+
+  // EK4-04, with the phone in between: what was not handed out yet ends when the owner of a scheduled run loses the seat.
+  describe("a run that began by itself, whose owner loses the Team seat", () => {
+    const why = /has no seat in this team any more/;
+    const press = { name: "press", agentRole: "worker", order: 0, config: { executionHost: "computer" } };
+    const keys = { kind: "computer.effect", v: 2, approvalId: null, actionHash: null, app, op: "key", x: null, y: null, value: "cmd+s", pngSha256: null };
+    let pressing: string;
+    let seated = true;
+    const lose = async () => { if (seated) await moveSeats(account, ["revoke", account.userId]); seated = false; };
+    const regain = async () => { if (!seated) await moveSeats(account, ["assign", account.userId]); seated = true; };
+    const scheduledRun = async (pipelineId: string) => {
+      const session = await db.workSession.findFirstOrThrow({ where: { tenantId: seed.tenantId, schedulePipelineId: pipelineId, closed: false } });
+      const { id } = await db.$transaction(async tx => {
+        await tx.$queryRaw`SELECT set_config('app.work_session', ${session.id}, true)`;
+        return tx.run.create({ data: { tenantId: seed.tenantId, workspaceId: seed.companyId, ownerUserId: account.userId, pipelineId,
+          trigger: "scheduled", status: "PENDING" } });
+      });
+      await db.run.update({ where: { id }, data: { status: "RUNNING" } });
+      return id;
+    };
+    const pressIn = async (runId: string) => {
+      const { executeStep } = await import("../../pipeline/executor");
+      return run(seed.tenantId, () => executeStep(runId, press, 0, keys));
+    };
+    const effectsOf = (runId: string) => db.executionEffect.findMany({ where: { tenantId: seed.tenantId, assignment: { runId } },
+      include: { assignment: true }, orderBy: { dispatchedAt: "asc" } });
+    const used = async (effectId: string) => (await db.$queryRaw<{ n: number }[]>`SELECT count(*)::int AS n FROM execution_grant_consumptions
+      WHERE effect_id = ${effectId}::uuid`)[0].n;
+    const openAnchors = () => db.run.count({ where: { tenantId: seed.tenantId, id: { startsWith: "pex_" }, completedAt: null } });
+
+    beforeAll(async () => {
+      if (!me) await enroll();
+      expect((await allow({ apps: [app], window })).status).toBe(200);
+      await buyTeam(db, seed.tenantId, 1);
+      // Until the first change everybody is in line for the one seat: nobody else of the tests above may take a free one.
+      const others = await db.user.findMany({ where: { tenantId: seed.tenantId, id: { not: account.userId } }, select: { id: true } });
+      await moveSeats(account, ...others.map(o => ["revoke", o.id] as ["revoke", string]));
+      const { bindSchedule } = await import("../../pipeline/schedule-session");
+      const scheduled = { trigger: "SCHEDULED", schedule: "0 9 * * *" } as const;
+      ({ id: pressing } = await db.pipeline.create({ data: { companyId: seed.companyId, name: "Press", steps: [press], ...scheduled } }));
+      for (const id of [seed.pipelineId, pressing]) await bindSchedule(account, await db.pipeline.update({ where: { id }, data: scheduled }));
+    }, 60_000);
+    beforeEach(async () => { vi.stubEnv("TEAM_SEATS", "true"); await regain(); });
+    afterEach(() => { vi.stubEnv("EXECUTOR_SETTLE_WAIT_MS", ""); });
+
+    it("between the phone's yes and its use: no grant is used, the work is taken back, and a retry with a seat works", async () => {
+      const did = await computer();
+      person(() => "APPROVED");
+      spent.before = async () => { spent.before = undefined; await lose(); };
+      const runId = await scheduledRun(pressing);
+      expect(await pressIn(runId)).toMatchObject({ status: "FAILED", reasoning: expect.stringMatching(why) });
+      expect(seated).toBe(false);
+      expect(did).toEqual([]);
+      const [effect] = await effectsOf(runId);
+      const { abandonedResultHash } = await import("../executor-contract");
+      expect(effect).toMatchObject({ outcome: "failed", resultHash: abandonedResultHash, settledAt: expect.any(Date),
+        assignment: { ended: true, endedReason: "settled" } });
+      expect([await used(effect.id), await openAnchors()]).toEqual([0, 0]);
+      const { readSettlement } = await import("../executor-dispatch");
+      expect(await readSettlement(account, effect.id)).toMatchObject({ status: "abandoned" });
+
+      await regain();
+      expect(await pressIn(runId)).toMatchObject({ status: "COMPLETED" });
+      expect(did).toMatchObject([{ op: "key", value: "cmd+s" }]);
+      expect((await effectsOf(runId)).map(e => e.outcome)).toEqual(["failed", "succeeded"]);
+    }, 120_000);
+
+    it("while the question is on the phone: it is withdrawn, and the step ends at once", async () => {
+      const did = await computer();
+      const seen = person(async () => { await lose(); return null; });
+      const runId = await scheduledRun(pressing);
+      expect(await pressIn(runId)).toMatchObject({ status: "FAILED", reasoning: expect.stringMatching(why) });
+      expect(seen).toHaveLength(1);
+      expect(did).toEqual([]);
+      expect(await db.pairedApproval.count({ where: { tenantId: seed.tenantId, revokedAt: null, approval: { status: "PENDING", consumedAt: null } } })).toBe(0);
+      expect(await openAnchors()).toBe(0);
+    }, 120_000);
+
+    it("between the use of the yes and the hand-out: nothing is handed out, and the step ends as unknown, never as done", async () => {
+      vi.stubEnv("EXECUTOR_SETTLE_WAIT_MS", "6000");
+      const did = await computer();
+      person(() => "APPROVED");
+      let spends = 0;
+      spent.then = async () => { spends += 1; await lose(); };
+      const runId = await scheduledRun(pressing);
+      const ended = await pressIn(runId);
+      expect(ended).toMatchObject({ status: "FAILED", reasoning: expect.stringMatching(/effect is unknown/) });
+      expect([spends, did]).toEqual([1, []]);
+      const [effect] = await effectsOf(runId);
+      expect([effect.settledAt, await used(effect.id)]).toEqual([null, 1]);
+      expect(await db.runStep.findUniqueOrThrow({ where: { id: ended.stepId } })).toMatchObject({ status: "FAILED", completedAt: expect.any(Date) });
+      // Its owner gives it up, as every unknown effect; then a retry with a seat works.
+      const { abandonEffect } = await import("../executor-dispatch");
+      expect(await abandonEffect(account, effect.id, { effectHash: effect.effectHash })).toMatchObject({ status: "abandoned" });
+      await regain();
+      spent.then = undefined;
+      expect(await pressIn(runId)).toMatchObject({ status: "COMPLETED" });
+      expect(did).toHaveLength(1);
+    }, 120_000);
+
+    it("after the work was handed out: the settlement is taken and the step completes", async () => {
+      const did = await computer({ handed: async () => { await lose(); await new Promise(r => setTimeout(r, 800)); } }); // several looks of the step
+      person(() => "APPROVED");
+      const runId = await scheduledRun(pressing);
+      expect(await pressIn(runId)).toMatchObject({ status: "COMPLETED" });
+      expect([seated, did.length]).toEqual([false, 1]);
+      expect(await effectsOf(runId)).toMatchObject([{ outcome: "succeeded" }]);
+    }, 120_000);
+
+    it("an agent: a seat lost before it asks gives no_seat and writes nothing", async () => {
+      // The first answer, about an app nobody allowed, shows that the step began with the tool.
+      const asked = await agentAsks([{ ...actions.key, app: "com.apple.Terminal" }, actions.key],
+        async results => { if (results.length === 1) await lose(); }, step, await scheduledRun(seed.pipelineId));
+      expect(await asked.ended).toMatchObject({ status: "COMPLETED" });
+      expect(asked.offered()).toEqual(["computer_action"]);
+      expect(asked.results.map(r => r.status)).toEqual(["not_allowed", "no_seat"]);
+      expect(asked.results[1].message).toMatch(why);
+      expect(await proposals(asked.runId)).toEqual([]);
+    }, 60_000);
+
+    it.each(["before a computer took it", "while the phone is asked", "between the use of the yes and the hand-out"])("an agent: a seat lost %s closes the action", async when => {
+      const { computerOffers } = await import("../executor-worker");
+      const did = when.startsWith("before") ? [] : await computer();
+      if (when.startsWith("between")) { person(() => "APPROVED"); spent.then = lose; }
+      else person(async () => { await lose(); return null; });
+      const asked = await agentAsks([actions.key], undefined, step, await scheduledRun(seed.pipelineId));
+      if (when.startsWith("before")) {
+        await until(async () => (await computerOffers(account)).length === 1);
+        await lose();
+        expect(await computerOffers(account)).toEqual([]);
+      }
+      expect(await asked.ended).toMatchObject({ status: "COMPLETED" }); // the agent goes on without it
+      // A used yes is never called "nothing was done".
+      const said = when.startsWith("between") ? "unknown" : "no_seat";
+      expect([seated, did, asked.results.map(r => r.status)]).toEqual([false, [], [said]]);
+      const [p] = await proposals(asked.runId);
+      expect(p).toMatchObject({ completedAt: expect.any(Date), steps: [{ status: "FAILED", completedAt: expect.any(Date) }] });
+      expect(["CANCELLED", "FAILED"]).toContain(p.status);
+      expect(await openAnchors()).toBe(0);
+    }, 120_000);
+
+    it("an agent: without a seat at the start of the step there is no tool, and the log says why", async () => {
+      const runId = await scheduledRun(seed.pipelineId);
+      await lose();
+      const asked = await agentAsks([], undefined, step, runId);
+      const { stepId, status } = await asked.ended;
+      expect([status, asked.offered()]).toEqual(["COMPLETED", []]);
+      const log = await db.activityLog.findMany({ where: { tenantId: seed.tenantId, resourceId: runId, action: { startsWith: "computer_action." } } });
+      expect(log).toMatchObject([{ action: "computer_action.not_offered", details: { stepId, message: expect.stringMatching(why) } }]);
+    }, 60_000);
+
+    it("unchanged: started by hand without a seat, and by itself with the switch off", async () => {
+      const did = await computer();
+      person(() => "APPROVED");
+      await lose();
+      const byHand = await agentAsks([actions.key]);
+      await byHand.ended;
+      vi.stubEnv("TEAM_SEATS", "false");
+      const off = await agentAsks([actions.key], undefined, step, await scheduledRun(seed.pipelineId));
+      await off.ended;
+      expect(await pressIn(await scheduledRun(pressing))).toMatchObject({ status: "COMPLETED" });
+      expect([byHand.results, off.results].map(r => r.map(x => x.status))).toEqual([["done"], ["done"]]);
+      expect(did).toHaveLength(3);
+    }, 180_000);
+  });
 });

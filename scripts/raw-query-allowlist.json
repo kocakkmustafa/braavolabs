@@ -650,8 +650,8 @@
   {
     "file": "packages/api/src/modules/run/executor-dispatch.ts",
     "kind": "queryRaw",
-    "count": 3,
-    "reason": "Repeatable-read tenantTx with bound tenant, user and ids only. Share-lock the live executor credential and the verified ADMIN/OWNER enrolling user, and lock the acknowledged assignment last with database-clock expiry before the once-only effect insert."
+    "count": 5,
+    "reason": "Repeatable-read tenantTx with bound tenant, user and ids only. Share-lock the live executor credential and the verified ADMIN/OWNER enrolling user, and lock the acknowledged assignment last with database-clock expiry before the once-only effect insert. Taking back undelivered work without a seat locks that effect and then its assignment, by bound tenant, user and ids, in a read-committed tenantTx."
   },
   {
     "file": "packages/api/src/services/member-provider-key.ts",

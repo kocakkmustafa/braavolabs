@@ -260,8 +260,8 @@ export async function dispatchEffect(actor: Actor, assignmentId: string) {
 
 /**
  * EK4-04: closes a dispatched effect that never left the server, because the seat is gone. Only when that is proven:
- * grants are required and none was used. The assignment is locked first, the row a grant is used under, so a yes
- * cannot be used any more once this has looked. False: it was handed out, or nobody can tell; then only the
+ * grants are required and none was used. Effect and assignment are locked first, in the order the use of a grant and
+ * a settlement lock them, so a yes cannot be used any more once this has looked. False: it was handed out, or nobody can tell; then only the
  * computer's settlement decides. Closed like an effect its owner gave up: never success, and it blocks no retry.
  */
 export async function takeBackEffect(actor: Actor, effectId: string, assignmentId: string): Promise<boolean> {
@@ -269,6 +269,8 @@ export async function takeBackEffect(actor: Actor, effectId: string, assignmentI
   if (!executorContractEnabled() || !gate.executionGrantsRequired()) return false;
   const { tenantId, userId } = actor;
   return runWithTenant(tenantId, () => tenantTx(async tx => {
+    await tx.$queryRaw`SELECT id FROM execution_effects
+      WHERE id = ${effectId}::uuid AND assignment_id = ${assignmentId}::uuid AND tenant_id = ${tenantId} FOR UPDATE`;
     await tx.$queryRaw`SELECT id FROM execution_assignments
       WHERE id = ${assignmentId}::uuid AND tenant_id = ${tenantId} AND user_id = ${userId} FOR UPDATE`;
     const consent = await gate.assignmentConsent(actor, assignmentId);
