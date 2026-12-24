@@ -8,6 +8,10 @@ import { logOptions } from "../logger";
 import { httpLogRedact } from "../http-log-redact";
 import { SIGNATURE_HEADERS } from "../../modules/webhook/provider-signature";
 
+// Every provider's own header, the older one HubSpot still sends, and the two voice webhooks.
+const signatureHeaders = [...new Set([...Object.values(SIGNATURE_HEADERS).map((h) => h.toLowerCase()),
+  "x-hubspot-signature", "x-vapi-signature", "x-braavo-voice-signature"])];
+
 describe("pino-http access log redaction (YENI-20)", () => {
   it("masks nested email and authorization and keeps res.statusCode", async () => {
     const lines: string[] = [];
@@ -53,9 +57,9 @@ it("OTO-09 b: every provider-native webhook signature header is masked in the ac
   const lines: string[] = [];
   const stream = new Writable({ write(c, _e, cb) { lines.push(c.toString()); cb(); } });
   const logger = pino({ ...logOptions, redact: httpLogRedact, level: "info" }, stream);
-  const headers = Object.fromEntries(Object.values(SIGNATURE_HEADERS).map((h) => [h.toLowerCase(), "live-signature"]));
-  logger.info({ req: { headers } }, "hook");
-  expect(Object.keys(headers)).toHaveLength(4);
-  expect(lines.join("")).toContain("x-hub-signature-256");
-  expect(lines.join("")).not.toContain("live-signature");
+  const names = [...signatureHeaders, "x-webhook-signature", "stripe-signature", "x-bench-worker-token"];
+  logger.info({ req: { headers: Object.fromEntries(names.map((h) => [h, "live-signature"])) } }, "hook");
+  const logged = JSON.parse(lines.join("")).req.headers as Record<string, string>;
+  // Compared by name, not counted: a new provider without a mask is named here.
+  expect(names.filter((h) => logged[h] !== "[REDACTED]")).toEqual([]);
 });

@@ -38,7 +38,9 @@ type Given = { url: string; token: string; ip: string; handle: string; tenantId:
 // "command": the stored work of a run the phone started for this computer (KOD-02), no supervised effect.
 type Op = "click" | "type" | "key" | "scroll" | "command";
 // Line end, tab and a character nobody sees: the phone must get every one of them.
-const command = { kind: "computer.remote-exec", command: "true" };
+// In the exact form of EK2-04: only a command the phone can show may reach a computer.
+const shownCommand = { remote: "docker", target: "box", command: "docker exec box true" };
+const command = { kind: "computer.remote-exec", ...shownCommand, operations: [shownCommand.command] };
 const values = { type: "Merhaba dünya\r\n\t\u200bson", key: "cmd+s", scroll: "0,-120", command: "" };
 // Where the input goes. The Rust side of the test reads the same from its synthetic screen.
 const targetOf = (op: Op) => ({ appName: "Notes", windowId: 3, windowTitle: "Shopping list",
@@ -361,7 +363,8 @@ it.skipIf(!ready || (real && !desktop)).each(cases.filter(([, op]) => !real || o
     }, { timeout: 45_000, interval: 100 });
     expect((await db.approval.findUniqueOrThrow({ where: { id: grant } })).consumedAt).toBeNull();
     expect(await db.executionEffect.count({ where: { tenantId, settledAt: { not: null } } })).toBe(0);
-    await approve(grant, "run.executor.effect.v1", op === "click" || op === "command" ? undefined : { kind: "computer.input.v1", app: "com.apple.Notes", op,
+    await approve(grant, "run.executor.effect.v1", op === "click" ? undefined
+      : op === "command" ? { kind: "computer.command.v1", ...shownCommand } : { kind: "computer.input.v1", app: "com.apple.Notes", op,
       value: values[op], ...point, target: targetOf(op) });
 
     expect(await told("ended.json")).toEqual({ outcome, confirmed: true, clicks, forgotten: true });

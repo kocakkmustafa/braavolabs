@@ -567,7 +567,7 @@ webhookRouter.post(
           // written, this pipeline is not started.
           if (marker) await bounded(marker.starting());
           inserting = true;
-          const run = await prisma.run.create({ data: { ...data, status: "PENDING" } });
+          const run = await prisma.run.create({ data: { ...data, tenantId: company.tenantId, status: "PENDING" } });
           created = true;
           await enqueueRun(run.id);
           runs.push(run.id);
@@ -605,7 +605,7 @@ webhookRouter.post(
               // OTO-09 w: no row and no reply from the insert, which may still arrive. A closed row under the
               // same id waits for it and then keeps it out, so no PENDING run turns up later.
               if (!closed && !created) {
-                closed = await prisma.run.create({ data: { ...data, ...failed } }).then(() => true, (err: unknown) => {
+                closed = await prisma.run.create({ data: { ...data, ...failed, tenantId: company.tenantId } }).then(() => true, (err: unknown) => {
                   if (isUniqueViolation(err)) return close();
                   throw err;
                 });
