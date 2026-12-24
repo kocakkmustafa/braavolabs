@@ -10,6 +10,7 @@ import {
   type Actor, type AttemptBinding, type DispatchClaims,
 } from "./executor-contract";
 import { effectInputRefused } from "./effect-input";
+import { firstFetchUse } from "./fetch-once";
 import { liveProposal } from "./proposal-run";
 import { current, enabled as assignmentsEnabled, reportIn, reserveIn, scoped } from "./execution-assignment";
 
@@ -368,21 +369,24 @@ export async function readAssignedWork(actor: Actor, assignmentId: string, compu
 // enrolled key of the named computer (share-locked, as for every executor
 // statement), be fresh, and name the live assignment's own computer and
 // connection (the ones its claim signed). Returns that verified channel or
-// null. Not once-only: a replay within the freshness window by a holder of
-// the owner's access token reads the same work for the same connection and
-// can neither report nor settle without the key.
-export async function verifyFetch(actor: Actor, assignmentId: string, query: unknown, now = Date.now()) {
+// null. Once-only (fetch-once.ts): the proof travels in the URL, where a log
+// may keep it. A valid proof is used up by its first use, whatever that use
+// answers; the computer signs a new one for every poll. If the use cannot be
+// recorded, nothing is released.
+export async function verifyFetch(actor: Actor, assignmentId: string, query: unknown, now = Date.now(), once = firstFetchUse) {
   if (!executorContractEnabled() || !uuidSchema.safeParse(assignmentId).success) return null;
   const parsed = fetchSchema.safeParse(query);
   if (!parsed.success || !fresh(parsed.data.issuedAtMs, now)) return null;
   const b = parsed.data;
-  return guarded(actor.tenantId, async tx => {
+  const channel = await guarded(actor.tenantId, async tx => {
     const key = await lockedKey(tx, actor, b.computerId, b.keyId);
     if (!key || !await verifyStatement(key, b.signature, statement.fetch(actor, { ...b, assignmentId }))) return null;
     const live = await tx.executionAssignment.findFirst({ where: { id: assignmentId, tenantId: actor.tenantId,
       userId: actor.userId, computerId: b.computerId, connectionId: b.connectionId, ended: false }, select: { id: true } });
     return live ? { computerId: b.computerId, connectionId: b.connectionId } : null;
   });
+  // The statement, not the signature: an ES256 signature has a second valid form.
+  return channel && await once(statement.fetch(actor, { ...b, assignmentId })) ? channel : null;
 }
 
 // Owner abandon of an effect left unknown, for example after its computer

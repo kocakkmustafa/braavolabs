@@ -55,7 +55,7 @@ import { loadCodeSummaryCalls, loadEvidencePack } from "./load-evidence-pack";
 import { env } from "../../config/env";
 import { toPublicCompany } from "../company/redact";
 import { publicPipeline } from "../pipeline/public-pipeline";
-import { publicRun } from "./anchor-run";
+import { notAnchorRun, publicRun } from "./anchor-run";
 import { INBOX_BUCKETS, jobBucket, type InboxBucket, type RunEvent } from "@ai-company-os/core";
 import { bucketWhere, isInboxBucket, jobStaleAfterMs } from "./job-bucket-query";
 import { loadRunActivity } from "./activity";
@@ -164,7 +164,7 @@ runRouter.get("/", async (req, res, next) => {
 
     const now = new Date();
     const staleAfterMs = jobStaleAfterMs();
-    const tenantScope = { pipeline: { company: memberCompany(req.auth!) } };
+    const tenantScope = { pipeline: { company: memberCompany(req.auth!) }, ...notAnchorRun };
     const companyScope = companyId ? [{ pipeline: { companyId } }] : [];
     const rows = await prisma.run.findMany({
       where: {

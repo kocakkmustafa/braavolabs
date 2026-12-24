@@ -443,14 +443,14 @@ grant, MOB-05, OTO-06, EK2-04, BIL-02) bind their own grant to `effectId` and
   yet when the step input is written. The lock in the consuming transaction closes the reuse.
 - The MOB-02 executor-bound grant, its consumption and its
   production caller are built (MOB-02 b, MOB-04 b, c; `EXECUTION_GRANTS` OFF).
-- `fetch` is fresh only (30 s), not once-only: a replay inside that window by
-  a holder of the owner's access token reads the same work for the same
-  connection; it cannot report or settle without the key.
-- Approval anchor runs (`pex_`) whose grant is never consumed and whose
-  owner never asks again stay `WAITING_APPROVAL` after their 5 min deadline
-  (they hold that pipeline's scheduled ticks) until a sweeper closes them;
-  none exists yet. They also appear in run lists like the `pr16_` review
-  anchors.
+- `fetch` is once-only: the first use of a valid statement is recorded in
+  Redis for all API hosts (`fetch-once.ts`), whatever it answered. A copy from
+  a log or a proxy reads nothing. Sign a new statement for every poll, never
+  send one twice. Without Redis nothing is released (`204`).
+- Approval anchor runs (`pex_`) whose grant is never consumed are closed
+  within 5 minutes after their 5 min deadline (`anchor-sweep.ts`), at once by
+  the owner's next ask or the pipeline's next tick. Run lists and run counts
+  leave them out; the question itself is in the approvals.
 - Platform dispatch key custody and the pinned public key in release builds
   (operator / founder step; no key exists).
 - Enrollment authority is the owner session plus key possession; an
