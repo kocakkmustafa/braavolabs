@@ -9,6 +9,7 @@ import { logger } from "../../lib/logger";
 import { assertLocalClaudeAllowed } from "../../lib/egress-guard";
 import { AppError } from "../../middleware/error";
 import { refuseStoppedWork } from "../governance/stopped-work";
+import { ScopeStopError } from "../pipeline/scope-stop-guard";
 import { planLimitHint } from "../../lib/subscription-copy";
 import { assertNoReservedStepNames } from "../pipeline/reserved-step-names";
 import { slugify } from "@ai-company-os/core";
@@ -395,6 +396,7 @@ export async function startBuildSession(
     messages.push({ role: "assistant", content: assistantText });
     parsed = parseBuilderResponse(assistantText);
   } catch (err) {
+    if (err instanceof ScopeStopError) throw err; // says nothing about the provider
     // No more "fallback dummy spec" — building a company without an LLM
     // produced generic placeholder agents that confused users (3 lookalike
     // companies named "For", "My AI Company" populated production DB during

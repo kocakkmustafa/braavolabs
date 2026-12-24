@@ -220,6 +220,10 @@ describe("güvenilmeyen girdi", () => {
     chatCompletionMock.mockResolvedValue({ content: '{"intent":"chat"}', provider: "x", model: "y" });
     const { res } = await post({ message: "yeni müşteri sözleşmesi şablonu hakkında bazı fikirler" });
     expect(res.body).toEqual({ intent: "chat" });
+    expect(chatCompletionMock.mock.calls[0][4]).toEqual({ stopScope: { companyId: undefined } });
+    companyFindFirst.mockResolvedValue({ id: "co-1" }); // ONY-05: a Stop of this company covers the call
+    await post({ message: "yeni müşteri sözleşmesi şablonu hakkında bazı fikirler", workspaceId: "co-1" });
+    expect(chatCompletionMock.mock.calls[1][4]).toEqual({ stopScope: { companyId: "co-1" } });
   });
 
   it("BYOK yoksa LLM denenmez; belirsiz mesaj kural tabanlı job olur", async () => {

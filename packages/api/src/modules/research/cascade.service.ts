@@ -177,6 +177,8 @@ export interface TenantCascadeOptions {
   budgetUsdCap?: number;
   /** Per-attempt output-token cap. Default 1024. */
   maxTokensPerAttempt?: number;
+  /** ONY-05: the company the question is for; its Stop refuses every attempt. */
+  companyId?: string;
   /** EK1-04 b: records each provider attempt once under a conversation (flag OFF). */
   calls?: CascadeCallRecorder;
 }
@@ -329,6 +331,7 @@ async function runCascadeWithLinks(
         // MAL-01: the tenant link's own source and tenant, so the cap classifies it as the customer's key.
         overrideSource: link.source,
         tenantId,
+        ...(opts.companyId ? { companyId: opts.companyId } : {}),
         ...(selection ? {rejectToolCalls: true} : {}),
         ...(selection?.reasoningEffort !== undefined ? {reasoningEffort: selection.reasoningEffort} : {}),
       });

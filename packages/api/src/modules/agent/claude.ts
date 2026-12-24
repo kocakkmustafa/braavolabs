@@ -1,5 +1,6 @@
 import { teamDispatch, TeamModelDenied } from "../../services/team-model-policy";
 import { refuseStoppedWork } from "../governance/stopped-work";
+import { ScopeStopError } from "../pipeline/scope-stop-guard";
 import { memberKeyLink, memberKeysOn, memberSendConfig, refuseIfMemberBound } from "../../services/member-key-route";
 import { withMemberPayer } from "../../lib/member-key-scope";
 import { observeTurn } from "../run/cost-attribution";
@@ -982,6 +983,7 @@ async function callProvider(
   tenantId?: string,
   stopScope?: ChatCompletionOptions["stopScope"],
 ): Promise<ChatCompletionResult> {
+  let tried = false;
   const invoke = async () => {
     if (assertResumeClaim) await assertResumeClaim();
     return chatCompletion(config, systemPrompt, messages, maxTokens, {
@@ -991,6 +993,10 @@ async function callProvider(
       ...(singleSend ? { singleSend } : {}),
       ...(tenantId !== undefined ? { tenantId } : {}),
       ...(stopScope !== undefined ? { stopScope } : {}),
+    }).catch((err) => {
+      if (err instanceof ScopeStopError && tried) err.afterSend = true;
+      tried = true;
+      throw err;
     });
   };
   // MAL-01: a governed send is exactly one wire request, never retried here.
@@ -1198,7 +1204,7 @@ async function runProviderAgentLoopInner(
   let effectiveReasoningEffort: ReasoningEffort | undefined;
   const authorizeModel = teamDispatch(config.tenantId, govContext, failover?.tenantId);
   // ONY-05: a run is stopped by its own gate; a loop without one asks before every turn.
-  const stopScope = govContext ? false : { companyId: config.companyId };
+  const stopScope = govContext ? false : config.companyId ? { companyId: config.companyId } : undefined;
   const cbTenant = failover?.tenantId ?? govContext?.tenantId;
   // SEC-BRA-06c: acting tenant for ungoverned tool scoping (also on the aiConfigOverride path).
   const toolTenant = cbTenant ?? config.tenantId;

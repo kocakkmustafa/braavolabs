@@ -306,6 +306,10 @@ runRouter.post("/:id/explain", explainLimiter, async (req, res, next) => {
       throw new AppError(400, "This run has no recorded error to explain.");
     }
 
+    const company = scopeStopEnabled()
+      ? await prisma.pipeline.findFirst({ where: { id: run.pipelineId, company: { tenantId: req.auth!.tenantId } }, select: { companyId: true } })
+      : null;
+
     // Resolve the tenant's D-009 chain head (BYOK → counted trial → opt-in/
     // PAID system → honest error). If NOTHING may serve (BYOK-less FREE with a
     // spent trial, unusable-key tenant that never opted into system fallback,
@@ -336,9 +340,6 @@ runRouter.post("/:id/explain", explainLimiter, async (req, res, next) => {
       `Error message:\n${errorText.slice(0, 1500)}\n\n` +
       `Explain this in plain language and suggest one fix.`;
 
-    const company = scopeStopEnabled()
-      ? await prisma.pipeline.findFirst({ where: { id: run.pipelineId, company: { tenantId: req.auth!.tenantId } }, select: { companyId: true } })
-      : null;
     let result;
     try {
       result = await chatCompletion(
@@ -346,7 +347,7 @@ runRouter.post("/:id/explain", explainLimiter, async (req, res, next) => {
         systemPrompt,
         [{ role: "user", content: userMessage }],
         512,
-        { stopScope: { companyId: company?.companyId } },
+        ...(company ? [{ stopScope: { companyId: company.companyId } }] : []),
       );
     } catch (err) {
       logger.warn(

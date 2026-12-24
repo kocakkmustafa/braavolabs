@@ -1855,6 +1855,7 @@
         "noProvider": "Belum ada penyedia AI. Tambahkan di Pengaturan lalu coba lagi.",
         "badDraft": "Draf tidak diterima. Jelaskan agen dengan cara lain lalu buat draf baru.",
         "badResponse": "Balasan server tidak dipahami. Tidak ada yang ditampilkan sebagai tersimpan.",
+        "stopped": "Penghentian global sedang aktif, jadi ini tidak dilakukan. Admin dapat mencabutnya; setelah itu coba lagi.",
         "generic": "Terjadi kesalahan tak terduga. Coba lagi."
       },
       "refreshList": "Muat ulang daftar",
@@ -3536,6 +3537,7 @@
       "network": "Server tidak dapat dijangkau. Periksa koneksi dan coba lagi.",
       "rateLimit": "Terlalu banyak permintaan. Tunggu sebelum mencoba lagi.",
       "timeout": "Waktu permintaan habis. Hasilnya mungkin belum pasti; periksa status saat ini sebelum mengulangi tindakan.",
+      "stopped": "Penghentian global sedang aktif, jadi ini tidak dilakukan. Admin dapat mencabutnya; setelah itu coba lagi.",
       "generic": "Terjadi kesalahan tak terduga. Coba lagi atau hubungi dukungan dengan referensi yang ditampilkan."
     },
     "forecast": {

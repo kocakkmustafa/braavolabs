@@ -46,6 +46,13 @@ function recorder() {
 beforeEach(() => vi.clearAllMocks());
 
 describe("cascade call recording", () => {
+  it("names the company of the question in every attempt (global Stop)", async () => {
+    listLinksMock.mockResolvedValue([link("GROQ", "llama-3.1-8b-instant"), link("ANTHROPIC", "claude-opus-4-1")]);
+    runAgentLoopMock.mockResolvedValueOnce(result("I don't know.")).mockResolvedValueOnce(result(CLEAN));
+    await runTenantCascade("t1", "q", { companyId: "co-1" });
+    expect(runAgentLoopMock.mock.calls.map(([c]) => c.companyId)).toEqual(["co-1", "co-1"]);
+  });
+
   it("records each attempt once, including escalations, opened before the send", async () => {
     listLinksMock.mockResolvedValue([link("GROQ", "llama-3.1-8b-instant"), link("ANTHROPIC", "claude-opus-4-1")]);
     const { rec, log } = recorder();

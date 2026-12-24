@@ -2,6 +2,7 @@
  * ONY-05: the global Stop for model calls that belong to no run. The real shared model function and the real agent loop;
  * only the network and the database are replaced. "Nothing was sent" is the count of network calls.
  */
+import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({ wire: vi.fn(), rows: [] as Array<Record<string, unknown>>, reads: 0, broken: 0 }));
@@ -76,6 +77,22 @@ describe("global Stop outside a run", () => {
     await expect(loop("c1")).rejects.toBeInstanceOf(ScopeStopError);
     expect(h.wire).not.toHaveBeenCalled();
     await expect(loop("c2")).resolves.toBeDefined();
+  });
+
+  it("a Stop between two tries ends the call and says that one had left", async () => {
+    vi.useFakeTimers();
+    const wire = vi.fn(async () => { stop("tenant", "t1"); return new Response("busy", { status: 503 }); });
+    vi.stubGlobal("fetch", wire);
+    try {
+      const google = { provider: "GOOGLE", model: "gemini-2.5-pro", apiKey: randomUUID() } as AIClientConfig;
+      const loop = () => runAgentLoop({ systemPrompt: "s", userMessage: "u", toolNames: [], tenantId: "t1", aiConfigOverride: google }).catch((e) => e);
+      const first = loop();
+      await vi.runAllTimersAsync();
+      expect(await first).toMatchObject({ message: "Global stop is engaged (tenant)", afterSend: true });
+      expect(wire).toHaveBeenCalledTimes(1);
+      expect(await loop()).toMatchObject({ message: "Global stop is engaged (tenant)", afterSend: false });
+      expect(wire).toHaveBeenCalledTimes(1);
+    } finally { vi.useRealTimers(); vi.unstubAllGlobals(); }
   });
 
   it("the caller gets 409 and a stable code", () => {

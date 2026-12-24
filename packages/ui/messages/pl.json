@@ -1855,6 +1855,7 @@
         "noProvider": "Nie skonfigurowano dostawcy AI. Dodaj go w Ustawieniach i spróbuj ponownie.",
         "badDraft": "Szkic nie został przyjęty. Opisz agenta inaczej i przygotuj nowy szkic.",
         "badResponse": "Odpowiedź serwera jest niezrozumiała. Nic nie pokazano jako zapisane.",
+        "stopped": "Globalne zatrzymanie jest włączone, dlatego tego nie wykonano. Administrator może je zdjąć; potem spróbuj ponownie.",
         "generic": "Wystąpił nieoczekiwany błąd. Spróbuj ponownie."
       },
       "refreshList": "Odśwież listę",
@@ -3536,6 +3537,7 @@
       "network": "Nie można połączyć się z serwerem. Sprawdź połączenie i spróbuj ponownie.",
       "rateLimit": "Zbyt wiele żądań. Odczekaj przed ponowieniem.",
       "timeout": "Żądanie przekroczyło czas oczekiwania. Wynik może być niepewny; przed ponowieniem działania sprawdź bieżący stan.",
+      "stopped": "Globalne zatrzymanie jest włączone, dlatego tego nie wykonano. Administrator może je zdjąć; potem spróbuj ponownie.",
       "generic": "Wystąpił nieoczekiwany błąd. Spróbuj ponownie lub skontaktuj się z pomocą, podając wyświetlony identyfikator."
     },
     "forecast": {

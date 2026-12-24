@@ -25,11 +25,13 @@ vi.mock("../../../lib/logger", () => ({
 
 const runFindFirst = vi.hoisted(() => vi.fn());
 const runStepFindFirst = vi.hoisted(() => vi.fn());
+const pipelineFindFirst = vi.hoisted(() => vi.fn());
 const activityLogCreate = vi.hoisted(() => vi.fn());
 
 vi.mock("../../../lib/db", () => ({
   prisma: {
     run: { findFirst: (...a: unknown[]) => runFindFirst(...a) },
+    pipeline: { findFirst: (...a: unknown[]) => pipelineFindFirst(...a) },
     runStep: { findFirst: (...a: unknown[]) => runStepFindFirst(...a) },
     activityLog: { create: (...a: unknown[]) => activityLogCreate(...a) },
   },
@@ -85,6 +87,7 @@ const envMock = vi.hoisted(() => ({ NODE_ENV: "development", OFFLINE_MODE: false
 vi.mock("../../../config/env", () => ({ env: envMock }));
 
 import { runRouter } from "../router";
+import { ScopeStopError } from "../../pipeline/scope-stop-guard";
 
 // ── Router handler harness (mirrors handoff-router.test.ts) ──
 function getHandler(router: Router, method: string, path: string) {
@@ -150,6 +153,22 @@ describe("POST /runs/:id/explain — D-013 provider resolution", () => {
     // path, so no system credit is ever at risk.
     expect(chatCompletionMock).not.toHaveBeenCalled();
     expect(commitTrialCompletionMock).not.toHaveBeenCalled();
+  });
+
+  it("with the global Stop feature on: names the company, passes the Stop on and the lookup comes first", async () => {
+    vi.stubEnv("GOVERNANCE_SCOPE_STOP", "true");
+    try {
+      const stop = new ScopeStopError("Global stop is engaged (company)");
+      pipelineFindFirst.mockResolvedValue({ companyId: "co-1" });
+      resolveTenantCompletionLinkMock.mockResolvedValue({ provider: "GROQ", source: "trial", config: { provider: "GROQ", model: "m" } });
+      chatCompletionMock.mockRejectedValue(stop);
+      expect((await invoke(handler, { params: { id: "run-1" } })).nextErr).toBe(stop);
+      expect(chatCompletionMock.mock.calls[0][4]).toEqual({ stopScope: { companyId: "co-1" } });
+      pipelineFindFirst.mockRejectedValue(new Error("db down"));
+      resolveTenantCompletionLinkMock.mockClear();
+      expect((await invoke(handler, { params: { id: "run-1" } })).nextErr?.message).toBe("db down");
+      expect(resolveTenantCompletionLinkMock).not.toHaveBeenCalled(); // nothing was reserved that would need a refund
+    } finally { vi.unstubAllEnvs(); }
   });
 
   it("eligible/BYOK tenant: resolved config is used for the completion, response unchanged", async () => {

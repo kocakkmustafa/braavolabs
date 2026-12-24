@@ -209,6 +209,12 @@ describe("compareAcrossModels — candidate failures (allSettled)", () => {
     expect(JSON.stringify(r)).not.toContain("internal provider detail");
   });
 
+  it("names its company in every call: candidates, debate and synthesis (global Stop)", async () => {
+    await compareAcrossModels(TENANT, "task", { debateRounds: 1, companyId: "co-1" });
+    expect(runAgentLoopMock).toHaveBeenCalledTimes(7);
+    for (const [config] of runAgentLoopMock.mock.calls) expect(config).toMatchObject({ tenantId: TENANT, companyId: "co-1" });
+  });
+
   it("includes failed candidates before starting a debate round", async () => {
     runAgentLoopMock.mockResolvedValueOnce(loopResult({ totalCostUsd: 0.02 }))
       .mockRejectedValueOnce(meteredFailure(0.06)).mockResolvedValueOnce(loopResult({ totalCostUsd: 0.02 }));

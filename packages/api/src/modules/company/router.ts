@@ -733,9 +733,9 @@ const agentComposeSchema = z.object({
   description: z.string().min(10).max(4000),
 }).strict();
 
-async function runComposer(tenantId: string, description: string) {
+async function runComposer(tenantId: string, description: string, companyId: string) {
   try {
-    return await composeAgent(tenantId, description);
+    return await composeAgent(tenantId, description, companyId);
   } catch (err) {
     // Surface common composer failures as 400 with actionable copy
     // instead of a generic 500. Two big buckets:
@@ -818,7 +818,7 @@ companyRouter.post("/:id/agents/compose/draft", agentComposeLimiter, async (req,
     await findOwnCompany(req, companyId);
     const { description } = agentComposeSchema.parse(req.body);
     await precheckAgentCapacity(req.auth!.tenantId); // BRA-UX-API-03k: no LLM spend for a tenant already at its agent limit
-    const result = await runComposer(req.auth!.tenantId, description);
+    const result = await runComposer(req.auth!.tenantId, description, companyId);
     res.json({
       draft: result.agent,
       droppedTools: result.droppedTools,

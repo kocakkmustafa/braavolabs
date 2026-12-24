@@ -66,6 +66,7 @@ vi.mock("../../../services/provider-chain", () => ({
 }));
 
 import { startBuildSession, continueBuildSession, confirmBuild } from "../builder";
+import { ScopeStopError } from "../../pipeline/scope-stop-guard";
 import { AppError } from "../../../middleware/error";
 
 describe("startBuildSession — provider resolution honesty (D-013)", () => {
@@ -107,6 +108,14 @@ describe("startBuildSession — provider resolution honesty (D-013)", () => {
     await expect(startBuildSession("tenant-missing", "local builder test")).rejects.toMatchObject({ statusCode: 401 });
     expect(resolveTenantCompletionLinkMock).not.toHaveBeenCalled();
     expect(chatCompletionMock).not.toHaveBeenCalled();
+  });
+
+  it("passes a global Stop on instead of blaming the provider", async () => {
+    resolveTenantCompletionLinkMock.mockResolvedValue({ provider: "GROQ", source: "trial", config: { provider: "GROQ", model: "m" } });
+    const stop = new ScopeStopError("Global stop is engaged (tenant)");
+    chatCompletionMock.mockRejectedValue(stop);
+    await expect(startBuildSession("tenant-stopped", "local builder test")).rejects.toBe(stop);
+    expect(refundTrialCompletionMock).toHaveBeenCalledWith("tenant-stopped", "trial");
   });
 
   it("preserves the existing error response at the company cap before a first completion", async () => {

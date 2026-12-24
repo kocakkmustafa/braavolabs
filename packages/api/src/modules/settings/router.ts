@@ -18,6 +18,7 @@ import {
   type AIProviderType,
 } from "../../services/ai-client";
 import { encryptForTenant, decryptForTenant } from "../../lib/encryption";
+import { ScopeStopError } from "../pipeline/scope-stop-guard";
 import { orderRowsForCandidates, dropCloudRowsBehindLocalDefault } from "../../services/provider-chain";
 import { getProviderModels, isKnownProvider } from "./provider-models";
 import { getEffectivePlan } from "../billing/entitlement-ledger.service";
@@ -373,6 +374,7 @@ settingsRouter.post("/ai-config/test", requirePermission("settings:ai-config"), 
       response: result.content.slice(0, 50),
     });
   } catch (err) {
+    if (err instanceof ScopeStopError) return next(err); // says nothing about the key
     const message = err instanceof Error ? err.message : "Unknown error";
     res.status(400).json({ success: false, error: message });
   }

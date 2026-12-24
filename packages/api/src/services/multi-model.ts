@@ -133,6 +133,8 @@ export interface CompareOptions {
    * MAX_DEBATE_ROUNDS. Requires ≥2 surviving candidates (nothing to debate with 1).
    */
   debateRounds?: number;
+  /** ONY-05: the company the comparison is for; its Stop refuses every call of it. */
+  companyId?: string;
 }
 
 /** Ceiling on debate rounds regardless of the requested value (budget sanity). */
@@ -363,6 +365,7 @@ export async function compareAcrossModels(
   );
   const maxTokensPerCandidate = opts.maxTokensPerCandidate ?? DEFAULT_MAX_TOKENS_PER_CANDIDATE;
   const maxCostUsd = opts.maxCostUsd ?? DEFAULT_MAX_COST_USD;
+  const scope = { tenantId, ...(opts.companyId ? { companyId: opts.companyId } : {}) };
 
   const links = await listTenantProviderLinks(tenantId);
   if (links.length === 0) {
@@ -397,7 +400,7 @@ export async function compareAcrossModels(
         aiConfigOverride: link.config,
         // MAL-01: the tenant link's own source and tenant (customer's key under the cap).
         overrideSource: link.source,
-        tenantId,
+        ...scope,
         ...(reasoningEffort !== undefined ? {reasoningEffort} : {}),
       });
       return {
@@ -477,7 +480,7 @@ export async function compareAcrossModels(
             budgetUsd: roundBudget,
             aiConfigOverride: perModelCandidates[idx].link.config,
             overrideSource: perModelCandidates[idx].link.source,
-            tenantId,
+            ...scope,
             ...(perModelCandidates[idx].reasoningEffort !== undefined
               ? {reasoningEffort: perModelCandidates[idx].reasoningEffort} : {}),
           });
@@ -549,7 +552,7 @@ export async function compareAcrossModels(
       toolNames: [],
       maxTurns: 1,
       budgetUsd: synthesisBudget,
-      tenantId,
+      ...scope,
     });
     const parsed = parseSynthesisReply(synth.finalContent);
     return {

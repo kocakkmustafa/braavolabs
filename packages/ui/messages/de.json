@@ -1855,6 +1855,7 @@
         "noProvider": "Kein KI-Anbieter eingerichtet. Füge in den Einstellungen einen hinzu und versuche es erneut.",
         "badDraft": "Der Entwurf wurde nicht akzeptiert. Beschreibe den Agenten anders und erstelle einen neuen Entwurf.",
         "badResponse": "Die Serverantwort wurde nicht verstanden. Nichts wurde als gespeichert angezeigt.",
+        "stopped": "Der globale Stopp ist aktiv, deshalb wurde das nicht ausgeführt. Ein Admin kann den Stopp aufheben; versuche es dann erneut.",
         "generic": "Ein unerwarteter Fehler ist aufgetreten. Versuche es erneut."
       },
       "refreshList": "Liste aktualisieren",
@@ -3536,6 +3537,7 @@
       "network": "Der Server war nicht erreichbar. Prüfe die Verbindung und versuche es erneut.",
       "rateLimit": "Zu viele Anfragen. Warte, bevor du es erneut versuchst.",
       "timeout": "Das Zeitlimit der Anfrage wurde überschritten. Ihr Ausgang kann ungewiss sein; prüfe den aktuellen Zustand, bevor du eine Aktion erneut versuchst.",
+      "stopped": "Der globale Stopp ist aktiv, deshalb wurde das nicht ausgeführt. Ein Admin kann den Stopp aufheben; versuche es dann erneut.",
       "generic": "Ein unerwarteter Fehler ist aufgetreten. Versuche es erneut oder kontaktiere den Support mit der angezeigten Referenz."
     },
     "forecast": {
