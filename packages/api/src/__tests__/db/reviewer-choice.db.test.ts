@@ -66,6 +66,7 @@ describe.skipIf(!hasTestDb)("EKP-08 choosing the reviewers of a step (real Postg
     const app = express();
     app.use(express.json());
     app.use("/pipelines", pipelineRouter);
+    app.use("/companies", (await import("../../modules/company/router")).companyRouter);
     app.use("/webhooks", (await import("../../modules/webhook/router")).webhookTemplateRouter);
     app.use("/automation-imports", (await import("../../modules/automation-importer/router")).automationImporterRouter);
     app.use(errorHandler);
@@ -166,14 +167,36 @@ describe.skipIf(!hasTestDb)("EKP-08 choosing the reviewers of a step (real Postg
     expect(await stored()).toEqual(steps(second.userId));
     const now = (await call("GET", `/pipelines/${seed.pipelineId}`)).body.stepsRevision;
     expect((await save({ steps: steps(first.userId), stepsRevision: now })).status).toBe(200);
-    // Two at one moment: one is stored, and its answer has the state for the next save.
-    const both = await Promise.all([first, second].map(who => save({ steps: steps(who.userId) }, author)));
-    const stale = both.filter(one => one.status === 409);
-    expect(stale.every(one => one.body.code === "pipeline_steps_changed")).toBe(true);
-    const last = await call("GET", `/pipelines/${seed.pipelineId}`);
-    if (stale.length) expect(both.find(one => one.status === 200)!.body.stepsRevision).toBe(last.body.stepsRevision);
+    // Saved without a change, the keys in another order: no new version, so nobody took part in a run by it.
+    const versions = () => db.activityLog.count({ where: { tenantId: seed.tenantId, resourceId: seed.pipelineId, action: "pipeline.revision" } });
+    const count = await versions();
+    expect((await save({ steps: steps(first.userId).map(step => Object.fromEntries(Object.entries(step).reverse())) })).status).toBe(200);
+    expect(await versions()).toBe(count);
+    // Two at one moment, both held behind the row until each has read it: one is stored, and its answer has the new state.
+    let both: Array<Promise<Answer>> = [];
+    await db.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM pipelines WHERE id = ${seed.pipelineId} FOR UPDATE`;
+      both = [0, 1].map(i => save({ steps: [...steps(second.userId), { name: `more ${i}`, agentRole: "w", order: 2 }] }));
+      await expect.poll(async () => Number((await tx.$queryRaw<Array<{ n: bigint }>>`SELECT count(*) AS n FROM pg_locks WHERE NOT granted`)[0]!.n),
+        { timeout: 15_000 }).toBeGreaterThanOrEqual(2);
+    }, { timeout: 20_000 });
+    const answers = (await Promise.all(both)).sort((a, b) => a.status - b.status);
+    expect(answers).toMatchObject([{ status: 200 }, { status: 409, body: { code: "pipeline_steps_changed" } }]);
+    expect(answers[0]!.body.stepsRevision).toBe((await call("GET", `/pipelines/${seed.pipelineId}`)).body.stepsRevision);
     // Clients that do not send it save as before.
     expect((await save({ steps: steps(second.userId) })).status).toBe(200);
+  });
+
+  it("a reviewer does not switch their own pipelines on by resuming the company", async () => {
+    const { tenantId, companyId, pipelineId } = seed;
+    const before = await db.pipeline.findUniqueOrThrow({ where: { id: pipelineId } });
+    await db.pipeline.update({ where: { id: pipelineId }, data: { trigger: "SCHEDULED", enabled: true, steps: steps(first.userId) } });
+    await db.company.update({ where: { id: companyId }, data: { status: "PAUSED" } });
+    expect(await call("POST", `/companies/${companyId}/resume`, {}, first)).toMatchObject({ status: 422, body: { code: "reviewer_is_requester" } });
+    expect((await db.company.findUniqueOrThrow({ where: { id: companyId } })).status).toBe("PAUSED");
+    expect((await call("POST", `/companies/${companyId}/resume`, {}, second)).status).toBe(200);
+    await db.pipeline.update({ where: { id: pipelineId }, data: { trigger: before.trigger, enabled: before.enabled, steps: before.steps as object } });
+    await db.activityLog.deleteMany({ where: { tenantId, resourceId: companyId, action: "company.resume" } });
   });
 
   it("a starter without a confirmed address hears it before anything runs", async () => {

@@ -1174,18 +1174,24 @@ d("ordered review in a real sequential run", () => {
     const log = (actor: string, action: string, more: object = {}) => db.activityLog.create({ data: { tenantId, actor, action, resource: "pipeline", resourceId: pipelineId, ...more } });
     const company = { resource: "company", resourceId: companyId };
     const later = { createdAt: new Date(Date.now() + 60_000) };
-    const install = (actor: string) => log(actor, "webhook.template.install", { resourceId: "another-pipeline", details: { companyId } });
-    const intake = (actor: string, action: string, source: string) => log(actor, `webhook.${action}`, { ...company, details: { source, companyId } });
+    const ago = (minutes: number) => ({ createdAt: new Date(Date.now() - minutes * 60_000) });
+    const install = (actor: string, at = {}) => log(actor, "webhook.template.install", { resourceId: "another-pipeline", details: { companyId }, ...at });
+    const intake = (actor: string, action: string, source: string, at = {}) => log(actor, `webhook.${action}`, { ...company, details: { source, companyId }, ...at });
     const cases: Array<[string, boolean, () => Promise<unknown>]> = [
       ["scheduled", false, () => log(first, "pipeline.revision", later)],
       ["scheduled", true, () => log(second, "pipeline.revision", later)],
       ["scheduled", false, () => log(first, "company.resume", company)],
       ["scheduled", true, () => install(first)],
       ["webhook:order", false, () => install(first)],
-      ["webhook:order", true, async () => { await install(first); await install(owner); }],
+      ["webhook:order", true, async () => { await install(first, ago(30)); await install(owner, ago(20)); }],
+      ["webhook:order", false, async () => { await install(first, ago(30)); await install(owner); }],
+      ["webhook:order", true, () => install(first, later)],
+      ["webhook:order", true, () => intake(first, "intake_source.grant", "slack", later)],
+      ["webhook:order", false, async () => { await intake(first, "intake_source.grant", "slack", ago(30)); await intake(first, "intake_source.revoke", "slack", later); }],
+      ["webhook:order", false, async () => { await intake(first, "provider_signature.set", "slack", ago(30)); await intake(first, "provider_signature.revoke", "slack"); }],
       ["webhook:order", false, () => intake(first, "intake_source.grant", "slack")],
       ["webhook:order", false, async () => { await intake(first, "intake_source.grant", "slack"); await intake(owner, "provider_signature.revoke", "slack"); }],
-      ["webhook:order", true, async () => { await intake(first, "intake_source.grant", "slack"); await intake(owner, "intake_source.revoke", "slack"); }],
+      ["webhook:order", true, async () => { await intake(first, "intake_source.grant", "slack", ago(30)); await intake(owner, "intake_source.revoke", "slack", ago(20)); }],
     ];
     for (const [i, [trigger, passes, before]] of cases.entries()) {
       await db.activityLog.deleteMany({ where: { tenantId, resource: { in: ["pipeline", "company"] } } });

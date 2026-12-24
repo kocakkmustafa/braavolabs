@@ -81,12 +81,19 @@ Not covered: what a tool does on the other side, and what a model answers.
 A person who started the run is its requester. A scheduled or webhook run has none, so the last person who created or changed
 its pipeline, installed its webhook template, declared its events or allowed a sender before the run was made is the
 requester. That also holds for a scheduled run that works on somebody's computer; the owner of that computer cannot be a
-reviewer either, and this is only found out at the step. Resuming a paused company counts like switching its pipelines on.
+reviewer either, and this is only found out at the step. Resuming a paused company counts like switching its pipelines on; a
+reviewer named in one that starts by itself cannot do it.
 
-Nor can somebody review a run in which they took part: who changed or restored the steps after the run was made, and, for a
-webhook run, who made the company's current webhook secret (the last template install, on any pipeline) or gave out or set
-an intake or signature credential that is not revoked. The run is refused at the step; let somebody else make a new secret, or
-choose other reviewers. Whoever got a secret from somebody else is on no record: give it to no reviewer. A run for which nobody is on record is refused. The requester can
+Nor can somebody review a run in which they took part: who changed or restored the steps after the run was made (a save
+without a change does not count), and, for a webhook run, who made the company's webhook secret (a template install, on any
+pipeline) or gave out or set an intake or signature credential that was valid when the run was made or in the ten minutes
+before. The run is refused at the step. For later runs let somebody else make a new secret, or choose other reviewers.
+
+On no record, so not refused: whoever got a secret from somebody else, and a reviewer whose own account is an allowed sender.
+Give neither to a reviewer. A reviewer may retry a run or send it a message (steer) and still review a later step; both stand
+in the run's log with their name.
+
+A run for which nobody is on record is refused. The requester can
 never be one of the reviewers.
 
 ## Parallel steps
