@@ -4,7 +4,7 @@
 \set ON_ERROR_STOP on
 BEGIN;
 \ir _helpers.sql
-SELECT plan(44);
+SELECT plan(47);
 
 SELECT has_function('public', 'current_tenant_id', ARRAY[]::text[], 'current_tenant_id() exists');
 
@@ -467,5 +467,22 @@ SELECT is(
   E'true:CHECK ((application_id ~ ''^(device|executor|phone):[A-Za-z0-9_:-]{1,200}$''::text))\n'
   || 'CREATE UNIQUE INDEX phone_installations_live ON public.phone_installations USING btree (tenant_id, user_id, push_session) WHERE (revoked_at IS NULL)',
   'phone key: a third kind of installation for grants, and one live key per login');
+-- MOB-12 with EK4-05: a Watch decision decides the paired approval.
+SELECT is(
+  (SELECT string_agg(p.oid::regprocedure::text || ':' || p.prosecdef::text || ':' || array_to_string(p.proconfig, ',') || ':' ||
+            (p.proacl IS NOT NULL AND NOT EXISTS (SELECT 1 FROM aclexplode(p.proacl) a WHERE a.grantee = 0))::text, E'\n' ORDER BY p.proname COLLATE "C")
+     FROM pg_proc p WHERE p.proname IN ('commit_watch_decision', 'signer_matches')),
+  E'commit_watch_decision(text,text,text,text,text):true:search_path=pg_catalog:true\n'
+  || 'paired_audit.signer_matches(paired_audit.decisions,text,text,text):false:search_path=pg_catalog:true',
+  'Watch decision: one pinned definer and its signer check, none for PUBLIC');
+SELECT is(
+  (SELECT string_agg(conname || ':' || convalidated::text || ':' || pg_get_constraintdef(oid), E'\n' ORDER BY conname COLLATE "C") FROM pg_constraint
+    WHERE conname = 'approvals_decided_channel_check' OR (conname = 'decisions_channel_check' AND conrelid = 'paired_audit.decisions'::regclass)),
+  E'approvals_decided_channel_check:true:CHECK (((decided_channel IS NULL) OR (decided_channel = ANY (ARRAY[''desktop''::text, ''cli''::text, ''phone''::text, ''watch''::text]))))\n'
+  || 'decisions_channel_check:true:CHECK ((channel = ANY (ARRAY[''phone''::text, ''watch''::text])))',
+  'Watch decision: the channel is a known word on both sides, validated');
+SELECT is(
+  (SELECT column_default || ':' || is_nullable FROM information_schema.columns WHERE table_schema = 'paired_audit' AND table_name = 'decisions' AND column_name = 'channel'),
+  '''phone''::text:NO', 'Watch decision: a decision without a named channel is the phone''s');
 SELECT * FROM finish();
 ROLLBACK;
