@@ -126,7 +126,7 @@ const isEnrollment = (a: { metadata: unknown }) => (a.metadata as { toolName?: u
  *      surface the most recent one (tenant-scoped through the run's company).
  *      Nothing ties that draft to the approval, so it carries `guessed: true`.
  */
-async function attachArtifacts<T extends { id: string; runId: string; metadata: unknown }>(
+async function attachArtifacts<T extends { id: string; runId: string; status: string; metadata: unknown }>(
   approvals: T[],
   tenantId: string,
 ): Promise<Array<T & { artifact: ApprovalArtifact | null }>> {
@@ -138,7 +138,9 @@ async function attachArtifacts<T extends { id: string; runId: string; metadata: 
       a.metadata && typeof a.metadata === "object" && !Array.isArray(a.metadata)
         ? (a.metadata as Record<string, unknown>)
         : {};
-    const artifact = isEnrollment(a) ? cards[enrolling.indexOf(a)] : extractArtifactFromInput(meta.input);
+    const card = isEnrollment(a) ? cards[enrolling.indexOf(a)] ?? null : null;
+    // A change after the decision says nothing about what the person decided on.
+    const artifact = isEnrollment(a) ? (card?.changed && a.status !== "PENDING" ? null : card) : extractArtifactFromInput(meta.input);
     return { approval: a, artifact, runId: a.runId };
   });
 

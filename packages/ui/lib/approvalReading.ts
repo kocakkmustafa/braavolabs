@@ -6,7 +6,7 @@
 export interface ReadableApproval {
   type?: string | null;
   details?: unknown;
-  artifact?: { title?: string; body: string; source?: string; guessed?: boolean; cut?: boolean; shows?: string[] } | null;
+  artifact?: { title?: string; body: string; source?: string; guessed?: boolean; cut?: boolean; changed?: boolean; shows?: string[] } | null;
   /** The agent's own words of a sandbox escape. */
   additionalText?: unknown;
   /** The question itself is longer than what the server sends. */
@@ -49,7 +49,7 @@ export function contentCut(a: ReadableApproval): boolean {
   if (a.type === "SANDBOX_ESCAPE" && !escapeTexts(a).target) return true;
   if (cutBehind(a.additionalText, 2_000) || (typeof a.additionalText === "string" && a.additionalText.length === 200)) return true;
   const own = ownContent(a.artifact);
-  return !!own && (!!own.cut || (!own.shows && (cutBehind(own.body, 8_000) || cutBehind(own.title, 300))));
+  return !!own && (!!own.cut || !!own.changed || (!own.shows && (cutBehind(own.body, 8_000) || cutBehind(own.title, 300))));
 }
 
 /** What a sandbox escape reaches, in full, and the words the agent added: the description carries only a shortened line. */

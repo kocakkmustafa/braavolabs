@@ -131,6 +131,7 @@
         "agentText": "Texto del agente",
         "valuesHidden": "Aquí no se muestran los valores de estos campos:",
         "valuesUnnamed": "Otros valores de entrada que no se muestran aquí: {n}",
+        "changed": "El contacto o la secuencia de correos ha cambiado desde que el agente preguntó, por lo que los correos no se muestran y esto no se puede aprobar. Aun así puedes rechazarlo; el agente podrá volver a preguntar.",
         "cut": "Este texto es más largo de lo que se muestra aquí, por lo que no se puede aprobar aquí. Aun así puedes rechazarlo y pedir un texto más corto."
       }
     },

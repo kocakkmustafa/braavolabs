@@ -199,9 +199,13 @@ export default function RunDetailPage() {
     }
   }
 
+  const answering = useRef(false);
+  const askedId = useRef<string | null>(null);
+  const firstAsked = useRef<string | null>(null);
   async function handleAnswer(approvalId: string, decision: "APPROVED" | "REJECTED" = "APPROVED") {
     const answer = (answers[approvalId] ?? "").trim();
-    if (!token || !run || (decision === "APPROVED" && !answer)) return;
+    if (!token || !run || answering.current || (decision === "APPROVED" && !answer)) return;
+    answering.current = true;
     setAnswerBusy(true);
     setAnswerMsg(null);
     try {
@@ -209,14 +213,15 @@ export default function RunDetailPage() {
       setAnswers((all) => ({ ...all, [approvalId]: "" }));
       setAnswerOk(true);
       setAnswerMsg(decision === "APPROVED" ? t("app.runDetail.answerSent") : null);
-      const updated = await api.getRun(token, run.id);
-      setRun(updated);
     } catch (e) {
       setAnswerOk(false);
       setAnswerMsg(describeFailure(e, t("app.runDetail.answerFailed")));
     } finally {
+      answering.current = false;
       setAnswerBusy(false);
     }
+    // Also after a refusal: the question can be decided elsewhere. A failed read says nothing about the answer.
+    await api.getRun(token, run.id).then(setRun, () => undefined);
   }
 
   if (!token) return (
@@ -245,6 +250,10 @@ export default function RunDetailPage() {
 
   const isLive = LIVE_STATUSES.includes(run.status);
   const pendingInput = (run.approvals ?? []).filter((a) => a.type === "INPUT" && a.status === "PENDING");
+  // The question on the screen stays as long as it waits: what is being typed never becomes the answer to another one.
+  const asked = pendingInput.find((a) => a.id === askedId.current) ?? pendingInput[0];
+  if (asked) askedId.current = asked.id;
+  firstAsked.current ??= asked?.id ?? null;
   const completedSteps = run.steps.filter((s) => s.status === "COMPLETED").length;
   const statusDotCls = STATUS_DOT[run.status] ?? "bv-paused";
   const statusPillCls = STATUS_PILL[run.status] ?? "bv-pill bv-pill-muted";
@@ -382,13 +391,14 @@ export default function RunDetailPage() {
                 <span className="bv-pill bv-pill-cyan ml-auto">{uiText("mee5a1855dffe")}</span>
               </div>
               <p className="text-sm mb-4" style={{ color: "var(--color-on-surface)", lineHeight: 1.55, whiteSpace: "pre-wrap" }}>
-                {wholeQuestion(pendingInput[0])}
+                {wholeQuestion(asked)}
               </p>
               <div className="flex gap-3">
                 <input
-                  value={answers[pendingInput[0].id] ?? ""}
-                  onChange={(e) => { const id = pendingInput[0].id, text = e.target.value; setAnswers((all) => ({ ...all, [id]: text })); }}
-                  onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) handleAnswer(pendingInput[0].id); }}
+                  key={asked.id}
+                  value={answers[asked.id] ?? ""}
+                  onChange={(e) => { const id = asked.id, text = e.target.value; setAnswers((all) => ({ ...all, [id]: text })); }}
+                  onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) handleAnswer(asked.id); }}
                   placeholder={t("app.runDetail.answerPlaceholder")}
                   className="flex-1 rounded-xl px-4 py-3 text-sm outline-none"
                   style={{
@@ -396,16 +406,16 @@ export default function RunDetailPage() {
                     border: "1px solid rgba(96,165,250,0.25)",
                     color: "var(--color-on-surface)",
                   }}
-                  autoFocus
+                  autoFocus={asked.id === firstAsked.current}
                 />
                 <button
-                  onClick={() => handleAnswer(pendingInput[0].id)}
-                  disabled={answerBusy || !(answers[pendingInput[0].id] ?? "").trim()}
+                  onClick={() => handleAnswer(asked.id)}
+                  disabled={answerBusy || !(answers[asked.id] ?? "").trim()}
                   className="bv-btn bv-btn-primary disabled:opacity-50 whitespace-nowrap"
                 >
                   {answerBusy ? t("app.runDetail.sending") : t("app.runDetail.sendAnswer")}
                 </button>
-                <button type="button" onClick={() => handleAnswer(pendingInput[0].id, "REJECTED")} disabled={answerBusy} className="bv-btn bv-btn-ghost disabled:opacity-50 whitespace-nowrap">
+                <button type="button" onClick={() => handleAnswer(asked.id, "REJECTED")} disabled={answerBusy} className="bv-btn bv-btn-ghost disabled:opacity-50 whitespace-nowrap">
                   {t("app.approvals.reject")}
                 </button>
               </div>

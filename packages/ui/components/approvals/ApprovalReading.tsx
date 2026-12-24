@@ -1,4 +1,4 @@
-import { contentCut, escapeTexts, hiddenFields, type ReadableApproval } from "../../lib/approvalReading";
+import { contentCut, escapeTexts, hiddenFields, ownContent, type ReadableApproval } from "../../lib/approvalReading";
 
 type T = (key: string, values?: Record<string, string | number>) => string;
 const text: React.CSSProperties = { margin: 0, fontSize: 13, whiteSpace: "pre-wrap", overflowWrap: "anywhere", color: "var(--color-on-surface)" };
@@ -22,7 +22,7 @@ export default function ApprovalReading({ approval, t }: { approval: ReadableApp
           {hidden.more > 0 && <p style={note}>{say("valuesUnnamed", { n: hidden.more })}</p>}
         </div>
       )}
-      {cut && <p role="note" data-testid="approval-cut" style={note}>{say("cut")}</p>}
+      {cut && <p role="note" data-testid="approval-cut" style={note}>{say(ownContent(approval.artifact)?.changed ? "changed" : "cut")}</p>}
     </div>
   );
 }
