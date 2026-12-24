@@ -35,6 +35,12 @@ export function noteRequestLeft(): void {
   if (ctx) ctx.requestLeft = true;
 }
 
+/** For a request that only prepares the action (a token refresh): it leaves, but the action itself has not. */
+export function asPreparation<T>(fn: () => T): T {
+  const ctx = storage.getStore();
+  return ctx ? storage.run({ ...ctx }, fn) : fn();
+}
+
 export function getToolCallContext(): ToolCallContext | undefined {
   return storage.getStore();
 }

@@ -113,6 +113,14 @@ describe.skipIf(!hasTestDb)("BRA-513 durable task dispatch", () => {
           expect(await marks()).toBe(2 + i);
         }
         expect(wire).toHaveBeenCalledTimes(1);
+        // A token refresh only prepares the action.
+        const { asPreparation } = await import("../../lib/tool-call-context");
+        act = async () => {
+          await asPreparation(() => guarded("https://api.anthropic.com/v1/messages", { method: "POST" }));
+          throw new EgressDeniedError();
+        };
+        expect(await dispatch({ c: 1 })).toMatchObject({ status: "FAILED", notSent: true });
+        expect(await marks()).toBe(3);
       });
     } finally {
       vi.unstubAllEnvs();

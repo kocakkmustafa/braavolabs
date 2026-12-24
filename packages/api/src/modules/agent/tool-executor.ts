@@ -93,6 +93,8 @@ export interface ToolExecResult {
    * have charged; the replay reports it "result unknown, do not repeat" (never "ran and failed", never "not run"); the estimate stays counted.
    */
   outcomeUnknown?: true;
+  /** SW-5: the egress rules refused the call before it was sent. A spent approval stays spent; the same action may be asked for again. */
+  notSent?: true;
   /**
    * Id of the tool_calls row THIS execution wrote (an executed call, completed or failed, and the deploy/merge refusal). The loop
    * carries it on the call so the pipeline executor does not write the same call a second time (BRA-291); the approved-call replay
@@ -1509,7 +1511,7 @@ export async function executeTool(
     if (paidEffect && paidReservation) {
       const where = paidEffect;
       acknowledge = () => prisma.taskEffect.updateMany({ where, data: { completed: true } });
-      release = () => prisma.taskEffect.deleteMany({ where: { ...where, completed: false } });
+      release = async () => (await import("../../lib/task-effects")).releaseEffect(where);
       uncertain = true;
     } else if (protectEffects && runId && !repeatable) {
       if (!runStepId) throw new Error("Missing task step");
@@ -1622,7 +1624,7 @@ export async function executeTool(
 
     logger.error({ toolName, error }, "Tool execution failed");
     const timedOutPaid = paidReservation !== null && err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
-    return { output: null, status: "FAILED", durationMs, error, ...((uncertain && !notSent) || timedOutPaid ? { outcomeUnknown: true as const } : {}), ...(failedCallId ? { toolCallId: failedCallId } : {}) };
+    return { output: null, status: "FAILED", durationMs, error, ...((uncertain && !notSent) || timedOutPaid ? { outcomeUnknown: true as const } : {}), ...(notSent ? { notSent: true as const } : {}), ...(failedCallId ? { toolCallId: failedCallId } : {}) };
   } finally {
     if (event && guard) {
       const {finishTool,toolScope} = await import("../../lib/run-loop-store");

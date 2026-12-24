@@ -34,10 +34,14 @@ export async function claimEffect(scope: Scope, tool: string, input: unknown) {
   return {
     acknowledge: () => toolScope(tenantId, () => tenantTx(tx =>
       tx.taskEffect.updateMany({ where, data: { completed: true } }))),
-    /** Only for a call that certainly sent nothing (SW-5): the same action may be asked for again. */
-    release: () => toolScope(tenantId, () => tenantTx(tx =>
-      tx.taskEffect.deleteMany({ where: { ...where, completed: false } }))),
+    release: () => releaseEffect(where),
   };
+}
+
+/** Only for a call that certainly sent nothing (SW-5): the same action may be asked for again. Binds the tenant itself. */
+export async function releaseEffect(key: { tenantId: string; runId: string; effectKey: string }) {
+  const gone = await toolScope(key.tenantId, () => tenantTx(tx => tx.taskEffect.deleteMany({ where: { ...key, completed: false } })));
+  if (gone.count !== 1) throw new Error("Task mark not found");
 }
 
 // A new approval or delegated step is not a fresh external intention.

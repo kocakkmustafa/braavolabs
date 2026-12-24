@@ -263,14 +263,14 @@ d("BRA-227 PR-4b: the four paid tools, end to end", () => {
         expect(dump).toContain(String(code));
       });
     }
-    it("ONY-09: refused by the egress rules before sending: failed, not unknown, and the estimate no longer counts", async () => {
+    it("ONY-09: refused by the egress rules before sending: not run, not unknown, and the estimate no longer counts", async () => {
       const { sumRecordedSpend } = await import("../../modules/approval/paid-spend");
       const total = async (runId: string) => sumRecordedSpend(await db.activityLog.findMany({
         where: { tenantId: seed.tenantId, resourceId: runId, action: { in: ["tool.spend", "tool.spend.adjust"] } } }) as never, { tenantId: seed.tenantId, runId } as never);
       const { r, approvalId, out } = await run3({ kind: "denied" })();
-      expect(out.outcomes[0].state).toBe("FAILED");
+      expect(out.outcomes[0].state).toBe("NOT_RUN");
       expect(((await rowsOf(r.runId, "tool.spend.result"))[0].details as Record<string, unknown>).outcome).toBe("failed");
-      expect((await db.approval.findUniqueOrThrow({ where: { id: approvalId, tenantId: seed.tenantId } })).metadata).toMatchObject({ execution: { state: "FAILED" } });
+      expect((await db.approval.findUniqueOrThrow({ where: { id: approvalId, tenantId: seed.tenantId } })).metadata).toMatchObject({ execution: { state: "NOT_RUN" } });
       expect(await total(r.runId)).toEqual({ micros: 0, count: 1 });
       // Any other failure keeps it.
       const sent = await run3({ kind: "http", code: 400 })();

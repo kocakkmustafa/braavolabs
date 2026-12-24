@@ -293,6 +293,7 @@ export async function runApprovedPausedCalls(args: RunApprovedPausedCallsArgs): 
         else if (res.rateLimited) await finish("DEFERRED", res.error ?? "rate limit", undefined, idx, undefined, true); // refused BEFORE the grant was spent (md.18 (13))
         else if (res.status === "COMPLETED") await finish("RAN", undefined, res.output, idx, res.toolCallId);
         else if (res.status === "PENDING_APPROVAL") await finish("NOT_RUN", "the call asked for a new approval", undefined, idx);
+        else if (res.notSent) await finish("NOT_RUN", `${res.error ?? "refused"}. Nothing was sent; a new request needs a new approval`, undefined, idx, res.toolCallId); // SW-5
         else await finish("FAILED", res.error ?? "tool failed", undefined, idx, res.toolCallId);
       } catch (err) {
         if (err instanceof ResumeClaimError) throw err;

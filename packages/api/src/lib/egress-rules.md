@@ -124,7 +124,8 @@ keeps the estimate (`modules/spend-cap/spend-policy.md`). A run cancelled at the
 same moment keeps it too.
 With `RUN_TASK_EFFECTS` on, a tool call refused before sending also gives its
 "already requested" mark back. When an earlier request of the same call had left,
-neither the mark nor the estimate is given back.
+neither the mark nor the estimate is given back; a token refresh only prepares the
+action and does not count. An approved call that was not sent is recorded as `NOT_RUN`.
 
 ## Outside the rule source (recorded)
 

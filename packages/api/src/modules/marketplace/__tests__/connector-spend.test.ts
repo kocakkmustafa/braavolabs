@@ -252,6 +252,17 @@ describe("flag ON: priced connector tools take the paid path", () => {
     expect(await executeMcpTool("t1", "acme", "lookup_item", {})).toMatchObject({ status: "FAILED" });
   });
 
+  it("SW-5: a call without a price that was refused before sending is thrown too, never returned as a done action", async () => {
+    db.findFirst.mockResolvedValue(install({ spendCapUsd: null }));
+    const refused = deniedBeforeSend(new Error("refused"));
+    refresh.mockRejectedValueOnce(refused);
+    await expect(executeMcpTool("t1", "acme", "lookup_item", {})).rejects.toBe(refused);
+    callTool.mockRejectedValueOnce(refused);
+    await expect(executeMcpTool("t1", "acme", "lookup_item", {})).rejects.toBe(refused);
+    callTool.mockRejectedValueOnce(new Error("timeout"));
+    expect(await executeMcpTool("t1", "acme", "lookup_item", {})).toEqual({ error: "Connector invocation failed" });
+  });
+
   it("a remote error is a failure, a transport error an unknown outcome", async () => {
     process.env.EXACT_ACTION_APPROVAL = "true";
     db.findFirst.mockResolvedValue(install({ spendCapUsd: "10" }));
