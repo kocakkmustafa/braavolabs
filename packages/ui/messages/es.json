@@ -928,7 +928,19 @@
       "parallelHint": "Los pasos que comparten etapa se ejecutan en paralelo. Usa ∥ para fusionar un paso con la etapa de arriba.",
       "parallelToggleTitle": "Alternar paralelo con el paso de arriba",
       "viewList": "Lista",
-      "viewGraph": "Gráfico"
+      "viewGraph": "Gráfico",
+      "gates": {
+        "group": "Comprobaciones de «{name}»",
+        "milestone": "Hito: las etapas siguientes esperan una comprobación independiente de este paso",
+        "milestoneLast": "Es la última etapa, así que nada espera esta comprobación.",
+        "approvePlan": "Una persona aprueba el plan antes de que empiece esta etapa",
+        "approveStage": "Una persona da su aprobación antes de que empiece esta etapa",
+        "approveDelivery": "Una persona aprueba la entrega antes de que empiece esta última etapa",
+        "pillMilestone": "Hito",
+        "pillApproval": "Aprobación previa",
+        "waiting": "En pausa: falta la comprobación independiente de «{name}». Reanuda la ejecución cuando esté hecha.",
+        "waitingUnnamed": "En pausa: falta una comprobación independiente. Reanuda la ejecución cuando esté hecha."
+      }
     },
     "connections": {
       "connectFailed": "No se pudo conectar",

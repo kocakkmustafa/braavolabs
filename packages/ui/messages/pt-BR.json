@@ -928,7 +928,19 @@
       "parallelHint": "Etapas na mesma fase são executadas em paralelo. Use ∥ para unir uma etapa à fase acima.",
       "parallelToggleTitle": "Alternar execução em paralelo com a etapa acima",
       "viewList": "Lista",
-      "viewGraph": "Grafo"
+      "viewGraph": "Grafo",
+      "gates": {
+        "group": "Verificações de “{name}”",
+        "milestone": "Marco: as próximas fases esperam uma verificação independente desta etapa",
+        "milestoneLast": "Esta é a última fase, então nada espera por esta verificação.",
+        "approvePlan": "Uma pessoa aprova o plano antes do início desta fase",
+        "approveStage": "Uma pessoa dá a aprovação antes do início desta fase",
+        "approveDelivery": "Uma pessoa aprova a entrega antes do início desta última fase",
+        "pillMilestone": "Marco",
+        "pillApproval": "Aprovação antes",
+        "waiting": "Pausada: aguardando a verificação independente de “{name}”. Retome a execução quando a verificação terminar.",
+        "waitingUnnamed": "Pausada: aguardando uma verificação independente. Retome a execução quando a verificação terminar."
+      }
     },
     "connections": {
       "connectFailed": "Falha ao conectar",

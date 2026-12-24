@@ -144,7 +144,9 @@ async function attachArtifacts<T extends { id: string; runId: string; metadata: 
   // Second pass: for approvals with no inline content, look up a draft created
   // in the same run's company. Batched by company so N approvals = ≤1 query
   // per distinct company, never one-per-approval.
-  const needsDraft = out.filter((o) => !o.artifact && !isEnrollment(o.approval)); // its mails are never some other draft
+  // AJS-09: an approval of a stage is about this run's own work, so the newest draft of the company is never its content.
+  const isStage = (a: { metadata?: unknown }) => !!(a.metadata as { stage?: unknown } | null | undefined)?.stage;
+  const needsDraft = out.filter((o) => !o.artifact && !isEnrollment(o.approval) && !isStage(o.approval)); // its mails are never some other draft
   if (needsDraft.length > 0) {
     const runIds = [...new Set(needsDraft.map((o) => o.runId))];
     const runs = await prisma.run.findMany({

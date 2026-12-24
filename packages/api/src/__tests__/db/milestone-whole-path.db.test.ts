@@ -148,7 +148,7 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("AJS-09 the whole path of a miles
     expect(first.steps.map(s => [s.name, s.status])).toEqual([["design", "COMPLETED"]]);
     expect(wire.calls).toBe(1);
     expect((await events(id)).find(e => e.type === "RUN_STATUS")).toMatchObject({ status: "PAUSED", reason: expect.stringContaining('Milestone "design"') });
-    expect((await missing(id)).map(r => r.details)).toEqual([{ stepIndex: 1, stepName: "build", parked: true }]);
+    expect((await missing(id)).map(r => r.details)).toEqual([{ stepIndex: 1, stepName: "build", parked: true, milestone: "design" }]);
 
     expect((await call("POST", `/runs/${id}/resume`)).status).toBe(200);
     expect((await waits(id, 2)).steps).toHaveLength(1);

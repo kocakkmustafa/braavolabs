@@ -928,7 +928,19 @@
       "parallelHint": "I passaggi nella stessa fase vengono eseguiti in parallelo. Usa ∥ per unire un passaggio alla fase precedente.",
       "parallelToggleTitle": "Attiva/disattiva il parallelismo con il passaggio precedente",
       "viewList": "Elenco",
-      "viewGraph": "Grafo"
+      "viewGraph": "Grafo",
+      "gates": {
+        "group": "Controlli per “{name}”",
+        "milestone": "Traguardo: le fasi successive aspettano un controllo indipendente di questo passaggio",
+        "milestoneLast": "È l’ultima fase, quindi nulla aspetta questo controllo.",
+        "approvePlan": "Una persona approva il piano prima dell’inizio di questa fase",
+        "approveStage": "Una persona dà l’approvazione prima dell’inizio di questa fase",
+        "approveDelivery": "Una persona approva la consegna prima dell’inizio di quest’ultima fase",
+        "pillMilestone": "Traguardo",
+        "pillApproval": "Prima l’approvazione",
+        "waiting": "In pausa: si attende il controllo indipendente di “{name}”. Riprendi l’esecuzione quando il controllo è finito.",
+        "waitingUnnamed": "In pausa: si attende un controllo indipendente. Riprendi l’esecuzione quando il controllo è finito."
+      }
     },
     "connections": {
       "connectFailed": "Connessione non riuscita",

@@ -111,6 +111,7 @@ describe("AJS-09 milestone evidence gate", () => {
     expect(await requireMilestoneEvidence(input(), deps({}).d, ON)).toEqual({
       proceed: false,
       waiting: true,
+      milestone: "plan",
       message: expect.stringContaining('Milestone "plan" has no independent evidence'),
     });
     expect(await requireMilestoneEvidence(input(), deps({ 0: good }).d, ON)).toEqual({ proceed: true });
@@ -119,7 +120,7 @@ describe("AJS-09 milestone evidence gate", () => {
   it("every earlier milestone needs its own record (order 2 needs plan and build-b)", async () => {
     const ship = input({ stepIndex: 3, stepName: "ship" });
     const r = await requireMilestoneEvidence(ship, deps({ 0: good }).d, ON);
-    expect(r).toEqual({ proceed: false, waiting: true, message: expect.stringContaining('"build-b"') });
+    expect(r).toEqual({ proceed: false, waiting: true, milestone: "build-b", message: expect.stringContaining('"build-b"') });
     expect(await requireMilestoneEvidence(ship, deps({ 0: good, 2: { ...good, stepIndex: 2 } }).d, ON)).toEqual({ proceed: true });
   });
 
@@ -259,6 +260,7 @@ describe("AJS-09 b pin at run start, late pin, hierarchical refusal", () => {
     const { d } = deps({}, undefined, null);
     expect(await hierarchicalMilestoneRefusal({ ...run, steps }, d, ON)).toContain("hierarchical");
     expect(await hierarchicalMilestoneRefusal({ ...run, steps: "x" }, d, ON)).toContain("could not read");
+    expect(await hierarchicalMilestoneRefusal({ ...run, steps: [{ name: "a", config: { approveBefore: true } }] }, d, ON)).toContain("approval before a stage");
     expect(await hierarchicalMilestoneRefusal({ ...run, steps: plain }, deps({}, undefined, "a".repeat(64)).d, ON)).toContain("changed while the run");
     for (const ok of [plain, [], null]) expect(await hierarchicalMilestoneRefusal({ ...run, steps: ok }, d, ON)).toBeNull();
   });
