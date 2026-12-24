@@ -8,4 +8,11 @@
 BEGIN;
 GRANT SELECT, INSERT, UPDATE (revoked_at) ON watch_credentials, watch_decision_grants TO aicos_pairing;
 GRANT SELECT ON watch_decisions TO aicos_pairing;
+-- Part 2: the definer that records a Watch decision and decides the approval with it. Its
+-- presence and this grant are what makes the API use it (watch-decision.ts).
+DO $$ BEGIN
+  IF to_regprocedure('public.commit_watch_decision(text,text,text,text,text)') IS NOT NULL THEN
+    GRANT EXECUTE ON FUNCTION public.commit_watch_decision(text,text,text,text,text) TO aicos_pairing;
+  END IF;
+END $$;
 COMMIT;
