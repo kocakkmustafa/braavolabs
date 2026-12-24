@@ -46,6 +46,7 @@ import { decideResume, toLegacyStatus, type JobState } from "./job-state";
 import { evaluateRetryBudget, retryLimit } from "./retry";
 import { stepAllowanceMicros } from "../pipeline/loop-budget";
 import { addRerunCost, admitStepRerun } from "../spend-cap/step-rerun";
+import { isPlaybookConfig } from "../templates/playbook";
 import { readRunCostSeed, startOfPassUsd } from "../pipeline/step-cost";
 import { toJobReceiptDto } from "./receipt";
 import { assignRunOwner, approveRunDelivery } from "./delivery";
@@ -1418,6 +1419,10 @@ runRouter.post("/steps/:id/rerun", async (req, res, next) => {
     // BIL-02: a rerun asks a model, and nobody approved that this text goes to one.
     if (isEffect(step.input)) {
       throw new AppError(409, "A step on a computer is not rerun by itself; start the run again (computer_step_rerun_refused)");
+    }
+    // EK1-08: only the runner checks a playbook's pins and its whole limit (steps, tokens, time), and a rerun passes it by.
+    if (isPlaybookConfig(step.run.pipeline.config)) {
+      throw new AppError(409, "A step of a playbook is not rerun by itself; retry the whole run", undefined, "playbook_step_rerun_refused");
     }
 
     // MAL-11 w: this row goes back to FAILED or ROLLED_BACK after a rerun, so a second click must not run finished work again.
