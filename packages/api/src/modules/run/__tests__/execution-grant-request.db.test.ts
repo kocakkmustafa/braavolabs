@@ -322,6 +322,36 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       // A lost reply re-reads the same work under the same grant.
       const again = (await (await request(await effectPath(), "")).json()) as typeof work;
       expect(again.grant.approvalId).toBe(out.approvalId);
+      // AJS-08: the phone's signed Stop names the executing run, not the closed approval anchor.
+      vi.stubEnv("PAIRED_PHONE_STOP", "true");
+      const { readPairedStop, commitPairedStop, rereadPairedStop } = await import("../../device-pairing/stop-claim");
+      const { stopSigningInput } = await import("../../device-pairing/stop-authority");
+      const fields = (await runWithTenant(tenantId, () => transaction(tx => readPairedStop(tx, phoneA.phone, out.approvalId))))!;
+      expect(fields).toEqual({ ...ownerA.scope, ...phoneA.binding, runId: executing.id, relaySessionId });
+      const signStop = async (over: object = {}) => {
+        const stop = { ...fields, nonce: randomUUID().replace(/-/g, ""), expiresAtMs: Date.now() + 60_000, ...over };
+        return { protocol: "braavo.signed-stop", version: 1, algorithm: "ES256", payload: stop,
+          signature: await phoneA.sign(stopSigningInput(stop)!) };
+      };
+      const stopWith = (stop: unknown) => runWithTenant(tenantId, () => transaction(tx =>
+        commitPairedStop(tx, phoneA.phone, out.approvalId, stop)));
+      expect(await stopWith(await signStop({ runId: bound.runId }))).toBeNull();
+      // Straight at the definer: a third run of the same owner and pipeline has no part in this grant.
+      const third = await db.run.create({ data: { ...data, trigger: "manual", status: "RUNNING" } });
+      const claimed = (runId: string) => runWithTenant(tenantId, () => transaction(tx => tx.$queryRaw<{ id: string | null }[]>`
+        SELECT public.commit_signed_paired_stop(${tenantId},${userId},${ownerA.scope.sessionId},${phoneA.phone.sessionId},
+          ${phoneA.publicKey},${phoneA.binding.deviceId},${phoneA.binding.keyId},${runId},${relaySessionId},
+          ${randomUUID().replace(/-/g, "")},${BigInt(Date.now() + 60_000)})::text AS id`));
+      expect(await claimed(third.id)).toEqual([{ id: null }]);
+      const stop = await signStop();
+      expect(await stopWith(stop)).toMatchObject({ receipt: { decision: "STOPPED" },
+        attempt: { runId: executing.id, nonce: stop.payload.nonce } });
+      expect(await stopWith(stop)).toBeNull();
+      expect(await runWithTenant(tenantId, () => transaction(tx =>
+        rereadPairedStop(tx, phoneA.phone, out.approvalId, stop.payload.nonce)))).toMatchObject({ attempt: { runId: executing.id } });
+      expect(await db.$queryRaw`SELECT run_id FROM paired_audit.stops WHERE tenant_id = ${tenantId}`)
+        .toEqual([{ run_id: executing.id }]);
+      expect((await db.run.findUniqueOrThrow({ where: { id: executing.id } })).status).toBe("RUNNING"); // a record only
       // Now settled: no further grant can be asked for this assignment.
       const body = { ...host, effectId: dispatched.effectId, outcome: "succeeded", resultHash: "a".repeat(64), issuedAtMs: Date.now() };
       expect(await x.settleEffect(account, { ...body, signature: await csign(statement.settle(account,
