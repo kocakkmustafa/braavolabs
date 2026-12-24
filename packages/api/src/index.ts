@@ -521,6 +521,7 @@ process.on("SIGTERM", async () => {
   // (bounded; stragglers are re-queued by BullMQ's stall check) BEFORE Redis
   // and Prisma are closed underneath them.
   try { await closeWorkers(); } catch (e) { logger.warn({ err: e }, "Worker drain failed during shutdown"); }
+  await (await import("./modules/approval/phone-control")).drainPhoneControls();
 
   // Close Redis
   try { await redis.quit(); } catch (e) { logger.warn({ err: e }, "Redis close failed during shutdown"); }

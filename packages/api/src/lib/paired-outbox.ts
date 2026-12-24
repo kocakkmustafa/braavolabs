@@ -208,5 +208,14 @@ export async function commitPairedDecision(tx: Tx, actor: Scope, approvalId: str
   const [result] = await tx.$queryRaw<{ committed: boolean }[]>`
     SELECT public.commit_signed_paired_decision(${approvalId},${b.tenantId},${b.recipientUserId},${verified.sessionId},${b.phoneSessionId},
       ${b.publicKey},${verified.deviceId},${verified.keyId},${b.localActionId},${b.actionHash},${nonce},${BigInt(verified.expiresAtMs)},${verified.decision}) AS committed`;
-  return result?.committed === true;
+  if (result?.committed !== true) return false;
+  // OTO-02: the signature counts only together with the control it answers. Lapsed, changed or answered elsewhere: both roll back.
+  if (review.action.toolName === "external_control.n8n.v1") {
+    const [control] = await tx.$queryRaw<{ verdict: string | null }[]>`
+      SELECT public.apply_external_control_decision(${b.tenantId},${b.recipientUserId},${approvalId},${canonicalAction(review.action)}) AS verdict`;
+    if (control?.verdict !== decision) throw new Error("Control unavailable");
+    const { recordPhoneControl } = await import("../modules/approval/phone-control");
+    await recordPhoneControl(tx, { tenantId: b.tenantId, userId: b.recipientUserId }, approvalId, review.action, decision);
+  }
+  return true;
 }
