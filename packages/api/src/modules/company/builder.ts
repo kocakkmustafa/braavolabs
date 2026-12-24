@@ -468,21 +468,23 @@ export async function continueBuildSession(
   }
 
   // A refusal by the global Stop leaves the session as it was: the same answer can be sent again and uses no turn.
-  const before = { messages: session.messages.length, turn: session.turn };
+  // Only what this call added goes away: another answer may be under way in the same session.
+  const added: ChatMessage[] = [];
+  const add = (message: ChatMessage) => { added.push(message); session.messages.push(message); };
   const ask = () => callAI(SYSTEM_PROMPT, session.messages, session.tenantId).catch((err: unknown) => {
     if (err instanceof ScopeStopError) {
-      session.messages.length = before.messages;
-      session.turn = before.turn;
+      session.messages = session.messages.filter((m) => !added.includes(m));
+      session.turn--;
     }
     throw err;
   });
 
-  session.messages.push({ role: "user", content: userResponse });
-  session.turn++;
+  add({ role: "user", content: userResponse });
+  const turn = ++session.turn;
 
   const assistantText = await ask();
 
-  session.messages.push({ role: "assistant", content: assistantText });
+  add({ role: "assistant", content: assistantText });
 
   const parsed = parseBuilderResponse(assistantText);
 
@@ -490,9 +492,9 @@ export async function continueBuildSession(
     if (session.status !== "clarifying") throw new AppError(409, "Build session already answered");
     session.companySpec = buildSpec(parsed.company);
     session.status = "ready";
-  } else if (session.turn >= MAX_CLARIFICATION_TURNS) {
+  } else if (turn >= MAX_CLARIFICATION_TURNS) {
     // Force ready after max turns — Claude should make best guesses
-    session.messages.push({
+    add({
       role: "user",
       content:
         "No more questions. Please create the company with your best judgment based on the information provided so far. Output the JSON spec now.",
