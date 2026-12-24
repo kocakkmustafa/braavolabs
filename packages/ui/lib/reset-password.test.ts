@@ -49,6 +49,19 @@ describe("a dead reset link", () => {
       expect(h.alert()).toBeUndefined();
     });
 
+  it.each([["without its token", "token="], ["longer than the server takes", `token=${"a".repeat(257)}`]])(
+    "a link %s is explained at once, without a request", async (_name, search) => {
+      const h = await open(dead, { search });
+      expect(h.textOf(h.alert())).toBe(messagesOf("en").auth.reset.linkDead);
+      expect(h.inputs("password")).toEqual([]);
+      expect(h.inputs("email")).toHaveLength(1);
+      expect(h.calls).toEqual([]);
+    });
+
+  it("the page without a link says nothing about one", async () => {
+    expect((await open(dead, { search: "" })).alert()).toBeUndefined();
+  });
+
   it("a newer link opened in the same tab shows the password form again", async () => {
     const h = await open(dead);
     await h.newPassword();
@@ -83,9 +96,9 @@ it("the way back to the login has one arrow, in every language and on both views
   for (const locale of LOCALES) {
     const h = await open(dead, { locale, search: "" });
     const back = () => h.textOf(h.one((n) => n.type === "a" && n.props.href === "/login"));
-    expect(back().match(/←/g), locale).toHaveLength(1);
+    expect(back().match(/[←→]/g), locale).toHaveLength(1);
     await h.type(h.inputs("email")[0], "a@example.test");
     await h.submit();
-    expect(back().match(/←/g), locale).toHaveLength(1);
+    expect(back().match(/[←→]/g), locale).toHaveLength(1);
   }
 });

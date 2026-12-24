@@ -85,7 +85,10 @@ function ResetPasswordInner() {
   const locale = useLocale();
   const router = useRouter();
   const searchParams = useSearchParams();
-  const token = searchParams.get("token") ?? "";
+  // A link without its token, or with one longer than the server takes, is dead before it is tried.
+  const given = searchParams.get("token");
+  const cutLink = given !== null && (given === "" || given.length > 256);
+  const token = cutLink ? "" : given ?? "";
 
   // UI state: "request" when no token, "new-password" when token present
   const [view, setView] = useState<"request" | "new-password" | "done">(
@@ -124,7 +127,7 @@ function ResetPasswordInner() {
   const strength = calcStrength(password);
 
   // The link ended or was used: say so and offer the form for a new one. The keyboard goes with it.
-  const [linkDead, setLinkDead] = useState(false);
+  const [linkDead, setLinkDead] = useState(cutLink);
   const deadNote = useRef<HTMLDivElement>(null);
   useEffect(() => { if (linkDead) deadNote.current?.focus(); }, [linkDead]);
 

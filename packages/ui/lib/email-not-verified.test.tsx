@@ -68,8 +68,14 @@ it("does not promise a mail when the address was verified in another tab", async
   for (const old of ["title", "send"]) expect(shown).not.toContain(`app.verifyEmail.${old}`);
   const focus = vi.fn();
   const ref = heading.props.ref ?? heading.ref;
+  const body = {};
+  vi.stubGlobal("document", { body, activeElement: { tagName: "INPUT" } });
+  ref({ focus });
+  expect(focus).not.toHaveBeenCalled(); // typing in another field meanwhile: the focus stays there
+  vi.stubGlobal("document", { body, activeElement: body });
   ref({ focus });
   expect(focus).toHaveBeenCalledOnce();
+  vi.unstubAllGlobals();
   expect(one(p => p.tabIndex === -1).props.ref ?? one(p => p.tabIndex === -1).ref).toBe(ref); // stable: a redraw takes no focus
 });
 

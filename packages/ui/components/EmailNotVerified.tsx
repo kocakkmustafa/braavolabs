@@ -6,8 +6,14 @@ import { api } from "../lib/api";
 import { SUPPORT_EMAIL } from "../lib/contact";
 import { useLocalizedFailure } from "../lib/localized-error";
 
-/** The button that had the focus is gone: read on from the new heading. Stable, so it runs once and not on every draw. */
-const takeFocus = (node: HTMLElement | null) => node?.focus();
+/**
+ * The button that had the focus is gone: read on from the new heading. Someone who is already in another field stays there.
+ * Stable, so it runs once and not on every draw.
+ */
+const takeFocus = (node: HTMLElement | null) => {
+  const now = document.activeElement;
+  if (!now || now === document.body) node?.focus();
+};
 
 /**
  * Says that the account's address is not verified and sends the link again.
