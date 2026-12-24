@@ -10,7 +10,7 @@ interface Options<Session> {
   onCommit: (id: string) => void;
   onSuccess?: (decision: ApprovalDecision) => void;
   onBlocked: (reason?: string) => void;
-  onError: (error: unknown) => void;
+  onError: (error: unknown, id: string, decision: ApprovalDecision) => void;
 }
 
 /** One submission per committed card; feedback belongs to the mounted session. */
@@ -43,7 +43,7 @@ export function useApprovalDecision<Session>(options: Options<Session>) {
       if (outcome.claimFailed) callbacks.onBlocked(outcome.error);
       else callbacks.onSuccess?.(decision);
     } catch (error) {
-      if (current()) callbacks.onError(error);
+      if (current()) callbacks.onError(error, id, decision);
     } finally {
       scope.inFlight.delete(id);
       if (current()) callbacks.onBusy?.(id, false);

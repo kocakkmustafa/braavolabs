@@ -1337,6 +1337,8 @@
       "openRun": "Abrir ejecución",
       "approvalUntitled": "Solicitud de aprobación",
       "approvalFailed": "La decisión no se guardó. Inténtalo de nuevo.",
+      "controlRefused": "Esta acción no se aprobó y no se envió nada. La solicitud caducó o cambió, se eliminó la conexión, o solo puede aprobarla el administrador que inició la ejecución. Si aún hace falta, inicia una nueva ejecución.",
+      "stopReason": "¿Por qué hay que detener esta ejecución? (obligatorio)",
       "approvalConflict": "Esta aprobación ya fue decidida o cambió. Actualiza la lista.",
       "jobUntitled": "Trabajo sin título",
       "cost": "Costo {value}",

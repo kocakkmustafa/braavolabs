@@ -1,5 +1,7 @@
 /** BRA-UX-05i — onay merkezi saf yardımcıları (jsdom'suz test edilir). Kaynak yoksa (null) "Bilgi yok"; ASLA uydurulmaz. */
 
+import type { ControlReview } from "../inboxActions";
+
 export type ApprovalRisk = "low" | "medium" | "high";
 
 export interface CenterDetails {
@@ -20,6 +22,8 @@ export interface CenterApproval {
   metadata?: { toolName?: unknown } | null;
   details?: Partial<CenterDetails> | null;
   artifact?: { kind: "email" | "social_post" | "message" | "content"; title?: string; body: string; source: "draft" | "action" } | null;
+  /** ENT-10: a pinned n8n or Make control; sent back unchanged with the approval. */
+  controlReview?: ControlReview | null;
   run?: { pipeline?: { name?: string | null; company?: { name?: string | null } | null } | null } | null;
 }
 

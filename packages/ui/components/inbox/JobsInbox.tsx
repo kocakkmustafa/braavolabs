@@ -12,7 +12,7 @@ import { api } from "../../lib/api";
 import { useAuthGuard } from "../../lib/useAuthGuard";
 import { INBOX_TABS, actionErrorKey, mergeApprovalGroups, mergeById, type InboxApproval, type InboxApprovalGroup, type InboxRun } from "../../lib/inbox";
 import { createRowLock, failLoad, finishLoad, refreshGroupsFirstPage, refreshRunsFirstPage, startLoad, type Load } from "../../lib/inboxState";
-import { actionOkKey, decideResult, decisionMessageKey, refreshesLists, trySend } from "../../lib/inboxActions";
+import { actionOkKey, decideResult, decisionMessageKey, refreshesLists, reviewToSend, trySend } from "../../lib/inboxActions";
 import { approvalRisk, stateKey, verificationKey } from "../../lib/ux-jobs/rows";
 import type { InboxBucket } from "@ai-company-os/core";
 import { ApprovalGroups, BucketTabs, EmptyBox, ErrorBox, money, type T } from "./InboxParts";
@@ -124,7 +124,7 @@ export default function JobsInbox({ codeChange = false, waitingStrip = false }: 
     if (!token || !approvalLock.current.acquire(a.id)) return;
     setBusyApprovals(approvalLock.current.snapshot());
     setApprovalErrors(({ [a.id]: _, ...rest }) => rest);
-    const res = await decideResult(() => api.decideApproval(token, a.id, decision, note));
+    const res = await decideResult(() => api.decideApproval(token, a.id, decision, note, reviewToSend(a, decision)), a);
     if (res.kind === "claimFailed") {
       const title = groups.status === "ready" ? groups.data.find((g) => g.runId === a.runId)?.runTitle : null;
       setNotice(t("app.inbox.claimFailed", { run: title ?? a.runId }));

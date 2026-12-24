@@ -6,6 +6,7 @@ import {
   allowedActions, nextTabIndex, receiptVerified,
   type InboxApproval, type InboxApprovalGroup, type InboxRun, type RunAction,
 } from "../../lib/inbox";
+import { needsStopReason } from "../../lib/inboxActions";
 import { canApprove, decisionNote, isDangerous, type CenterApproval } from "../../lib/ux-approvals/approval";
 
 export type T = (key: string, values?: Record<string, string | number>) => string;
@@ -117,6 +118,7 @@ function ApprovalCard({ a, busy, error, onDecide, t, locale, risk = null, danger
   const amount = money(a.amountUsd, locale);
   // INPUT (ask_user): onay = ajana yanıt; not yanıt olarak gider (API decideSchema.note) → not zorunlu.
   const isInput = a.type === "INPUT";
+  const stopReason = needsStopReason(a);
   const expires = when(a.expiresAt, locale);
   return (
     <li style={{ borderTop: "1px solid var(--color-surface-container-high)", paddingTop: 10 }}>
@@ -135,6 +137,12 @@ function ApprovalCard({ a, busy, error, onDecide, t, locale, risk = null, danger
             style={{ width: "100%", padding: "6px 10px", borderRadius: 10, fontSize: 16, background: "var(--color-surface)", color: "var(--color-on-surface)", border: "1px solid var(--color-surface-container-highest)" }} />
         </div>
       )}
+      {stopReason && (
+        <div style={{ marginTop: 8 }}>
+          <label htmlFor={`stop-reason-${a.id}`} style={{ ...muted, display: "block", marginBottom: 4 }}>{t("app.inbox.stopReason")}</label>
+          <textarea id={`stop-reason-${a.id}`} data-testid="approval-stop-reason" value={reason} rows={2} maxLength={500} style={dangerField} onChange={(e) => setReason(e.target.value)} />
+        </div>
+      )}
       {gated && (
         <div data-testid="approval-danger" style={{ display: "grid", gap: 8, marginTop: 8, padding: 12, borderRadius: 12, border: "1px solid rgba(255,77,77,0.35)", background: "rgba(255,77,77,0.06)" }}>
           <p style={{ margin: 0, fontWeight: 700, fontSize: 14, color: "var(--color-on-surface)" }}>{t("app.approvalCenter.danger.title")}</p>
@@ -142,7 +150,7 @@ function ApprovalCard({ a, busy, error, onDecide, t, locale, risk = null, danger
           <label htmlFor={`danger-phrase-${a.id}`} style={muted}>{t("app.approvalCenter.danger.phraseLabel", { phrase })}</label>
           <input id={`danger-phrase-${a.id}`} data-testid="approval-confirm-input" type="text" value={typed} autoComplete="off" spellCheck={false}
             aria-describedby={`danger-body-${a.id}`} style={dangerField} onChange={(e) => setTyped(e.target.value)} />
-          {!isInput && (
+          {!isInput && !stopReason && (
             <>
               <label htmlFor={`danger-reason-${a.id}`} style={muted}>{t("app.approvalCenter.danger.reasonLabel")}</label>
               <textarea id={`danger-reason-${a.id}`} data-testid="approval-reason" value={reason} rows={2} maxLength={500} style={dangerField} onChange={(e) => setReason(e.target.value)} />
@@ -151,7 +159,7 @@ function ApprovalCard({ a, busy, error, onDecide, t, locale, risk = null, danger
         </div>
       )}
       <div style={{ display: "flex", gap: 8, marginTop: 8, flexWrap: "wrap" }}>
-        <button type="button" style={btnPrimary} disabled={busy || (isInput && !note.trim()) || !confirmed} onClick={() => { if (confirmed) onDecide(a, "APPROVED", isInput ? note.trim() : gated ? decisionNote(reason) : undefined); }}>
+        <button type="button" style={btnPrimary} disabled={busy || (isInput && !note.trim()) || (stopReason && !reason.trim()) || !confirmed} onClick={() => { if (confirmed) onDecide(a, "APPROVED", isInput ? note.trim() : gated || stopReason ? decisionNote(reason) : undefined); }}>
           {busy ? t("app.inbox.deciding") : t("app.inbox.approve")}
         </button>
         <button type="button" style={btn} disabled={busy} onClick={() => onDecide(a, "REJECTED")}>{t("app.inbox.reject")}</button>

@@ -26,13 +26,16 @@ export const isActiveRun = (s: JobState) => ["RUNNING", "WAITING_APPROVAL"].incl
 const metaOf = ({ metadata }: Control) =>
   metadata && typeof metadata === "object" && !Array.isArray(metadata) ? (metadata as Record<string, unknown>) : {};
 
+/** 409 on deciding a control that nobody else decided: it expired, changed or is not this person's to approve. The code, not the text, tells the clients. */
+export const controlRefused = (message: string) => new AppError(409, message, undefined, "CONTROL_REFUSED");
+
 /** Refuses (409) a control that needs a pinned review when that review is missing or no longer true. */
 export async function requirePinned(approval: Control, actor: ControlActor, companyId: string, conn: ExternalConnection, review?: Review) {
   const meta = metaOf(approval);
   if (!needsPinnedApproval(conn.platform, String(meta.action)) && !meta.n8n && !review) return;
   if (approval.tenantId !== actor.tenantId || !["ADMIN", "OWNER"].includes(actor.role) ||
       !await matchesN8n(approval, actor, companyId, conn, review)) {
-    throw new AppError(409, `Fresh ${conn.platform === "MAKE" ? "Make" : "n8n"} approval required`);
+    throw controlRefused(`Fresh ${conn.platform === "MAKE" ? "Make" : "n8n"} approval required`);
   }
 }
 

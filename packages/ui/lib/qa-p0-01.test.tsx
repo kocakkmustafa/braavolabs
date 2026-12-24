@@ -105,7 +105,7 @@ describe("(2) /approvals eski sayfa: claimFailed, 403/409, INPUT notu", () => {
     expect(approveBtn().props.disabled).toBeFalsy();
     await approveBtn().props.onClick();
     const post = h.calls.find((c: any[]) => c[0] === "post");
-    expect(post.slice(1)).toEqual([expect.anything(), "synthetic-approval", "APPROVED", "Evet, devam et"]);
+    expect(post.slice(1)).toEqual([expect.anything(), "synthetic-approval", "APPROVED", "Evet, devam et", undefined]);
   });
   it("(2c) merkez (ApprovalSheet) INPUT için cevap kutusu çizer; diğer türde çizmez", () => {
     const mk = (type: string) => renderToStaticMarkup(
