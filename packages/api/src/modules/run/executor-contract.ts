@@ -26,7 +26,8 @@ const proof = { issuedAtMs: ms, signature: signatureSchema };
 
 // EK1-06: which app enrolled. Optional, because older clients do not say it; signed when present.
 export const enrollSchema = z.strictObject({ computerId: uuid, keyId: id, publicKey: publicKeySchema,
-  app: z.enum(["desktop", "cli"]).optional(), ...proof });
+  app: z.enum(["desktop", "cli"]).optional(), code: z.string().regex(/^[0-9]{8}$/).optional(), ...proof });
+export const enrollCodeSchema = z.strictObject({ computerId: uuid, publicKey: publicKeySchema });
 export const claimSchema = identitySchema.extend(proof);
 export const reportSchema = identitySchema.extend({
   assignmentId: uuid, sequence: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),

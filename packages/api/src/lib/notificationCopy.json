@@ -52,7 +52,12 @@
     "riskReason.month": "Aylık harcama sınırı bu çalıştırma için yer bırakmıyor.",
     "push.stallTitle": "Bir bilgisayar adımı takıldı",
     "push.stallUnknown": "Son işlemin yapılıp yapılmadığı bilinmiyor. Adımı yeniden başlatmadan önce bilgisayara bakın.",
-    "push.stallWaiting": "Bilgisayar, hiçbir işlem yapılmadan yanıt vermeyi kesti. Görmek için çalışmayı açın."
+    "push.stallWaiting": "Bilgisayar, hiçbir işlem yapılmadan yanıt vermeyi kesti. Görmek için çalışmayı açın.",
+    "connect.subject": "Braavolabs bağlantı kodun",
+    "connect.preheader": "Bir bilgisayarı bağlama kodun. 10 dakika geçerlidir.",
+    "connect.heading": "Bilgisayarını bağla",
+    "connect.body": "Hesabına yeni bir bilgisayar bağlanmak istiyor (kimliğinin sonu: {computer}). Bu kodu yalnızca bilgisayarı sen bağlıyorsan gir:",
+    "connect.expiry": "Kod 10 dakika geçerlidir ve bir kez kullanılır. Bunu sen istemediysen kodu kimseye verme ve parolanı değiştir."
   },
   "en": {
     "common.tagline": "Braavolabs — a workspace for models and agents.",
@@ -107,7 +112,12 @@
     "riskReason.month": "The monthly spend limit leaves no room for this run.",
     "push.stallTitle": "A computer step is stuck",
     "push.stallUnknown": "It is not known whether the last action was done. Look at the computer before you start the step again.",
-    "push.stallWaiting": "The computer stopped answering before anything was done. Open the run to see it."
+    "push.stallWaiting": "The computer stopped answering before anything was done. Open the run to see it.",
+    "connect.subject": "Your Braavolabs connection code",
+    "connect.preheader": "Your code to connect a computer. It is valid for 10 minutes.",
+    "connect.heading": "Connect your computer",
+    "connect.body": "A new computer wants to connect to your account (its ID ends in {computer}). Enter this code only if you are connecting it yourself:",
+    "connect.expiry": "The code is valid for 10 minutes and works once. If you did not ask for it, do not share the code and change your password."
   },
   "es-419": {
     "common.tagline": "Braavolabs — un espacio de trabajo para modelos y agentes.",
@@ -162,7 +172,12 @@
     "riskReason.month": "El límite de gasto mensual no deja margen para esta ejecución.",
     "push.stallTitle": "Un paso en la computadora se atascó",
     "push.stallUnknown": "No se sabe si la última acción se realizó. Revisa la computadora antes de iniciar el paso de nuevo.",
-    "push.stallWaiting": "La computadora dejó de responder antes de hacer algo. Abre la ejecución para verlo."
+    "push.stallWaiting": "La computadora dejó de responder antes de hacer algo. Abre la ejecución para verlo.",
+    "connect.subject": "Tu código de conexión de Braavolabs",
+    "connect.preheader": "Tu código para conectar una computadora. Es válido durante 10 minutos.",
+    "connect.heading": "Conecta tu computadora",
+    "connect.body": "Una computadora nueva quiere conectarse a tu cuenta (su ID termina en {computer}). Ingresa este código solo si la estás conectando tú:",
+    "connect.expiry": "El código es válido durante 10 minutos y funciona una sola vez. Si no lo pediste, no lo compartas y cambia tu contraseña."
   },
   "pt-BR": {
     "common.tagline": "Braavolabs — um espaço de trabalho para modelos e agentes.",
@@ -217,7 +232,12 @@
     "riskReason.month": "O limite de gastos mensal não deixa margem para esta execução.",
     "push.stallTitle": "Uma etapa no computador travou",
     "push.stallUnknown": "Não se sabe se a última ação foi feita. Olhe o computador antes de iniciar a etapa de novo.",
-    "push.stallWaiting": "O computador parou de responder antes de fazer algo. Abra a execução para ver."
+    "push.stallWaiting": "O computador parou de responder antes de fazer algo. Abra a execução para ver.",
+    "connect.subject": "Seu código de conexão do Braavolabs",
+    "connect.preheader": "Seu código para conectar um computador. É válido por 10 minutos.",
+    "connect.heading": "Conecte seu computador",
+    "connect.body": "Um novo computador quer se conectar à sua conta (o ID termina em {computer}). Digite este código somente se você mesmo estiver fazendo a conexão:",
+    "connect.expiry": "O código é válido por 10 minutos e funciona uma única vez. Se você não o pediu, não compartilhe o código e altere sua senha."
   },
   "de": {
     "common.tagline": "Braavolabs — ein Arbeitsbereich für Modelle und Agenten.",
@@ -272,7 +292,12 @@
     "riskReason.month": "Das monatliche Ausgabenlimit lässt keinen Spielraum für diesen Lauf.",
     "push.stallTitle": "Ein Schritt am Computer hängt fest",
     "push.stallUnknown": "Es ist nicht bekannt, ob die letzte Aktion ausgeführt wurde. Sieh am Computer nach, bevor du den Schritt neu startest.",
-    "push.stallWaiting": "Der Computer antwortet nicht mehr. Es wurde noch nichts ausgeführt. Öffne den Lauf, um es zu sehen."
+    "push.stallWaiting": "Der Computer antwortet nicht mehr. Es wurde noch nichts ausgeführt. Öffne den Lauf, um es zu sehen.",
+    "connect.subject": "Dein Braavolabs-Verbindungscode",
+    "connect.preheader": "Dein Code zum Verbinden eines Computers. Er ist 10 Minuten gültig.",
+    "connect.heading": "Verbinde deinen Computer",
+    "connect.body": "Ein neuer Computer möchte sich mit deinem Konto verbinden (seine ID endet auf {computer}). Gib diesen Code nur ein, wenn du ihn selbst verbindest:",
+    "connect.expiry": "Der Code ist 10 Minuten gültig und funktioniert einmal. Wenn du ihn nicht angefordert hast, gib ihn nicht weiter und ändere dein Passwort."
   },
   "fr": {
     "common.tagline": "Braavolabs — un espace de travail pour les modèles et les agents.",
@@ -327,7 +352,12 @@
     "riskReason.month": "La limite de dépenses mensuelle ne laisse plus de marge pour cette exécution.",
     "push.stallTitle": "Une étape sur l’ordinateur est bloquée",
     "push.stallUnknown": "On ne sait pas si la dernière action a été effectuée. Vérifiez l’ordinateur avant de relancer l’étape.",
-    "push.stallWaiting": "L’ordinateur a cessé de répondre avant toute action. Ouvrez l’exécution pour voir."
+    "push.stallWaiting": "L’ordinateur a cessé de répondre avant toute action. Ouvrez l’exécution pour voir.",
+    "connect.subject": "Votre code de connexion Braavolabs",
+    "connect.preheader": "Votre code pour connecter un ordinateur. Il est valable 10 minutes.",
+    "connect.heading": "Connectez votre ordinateur",
+    "connect.body": "Un nouvel ordinateur souhaite se connecter à votre compte (son identifiant se termine par {computer}). Saisissez ce code uniquement si vous le connectez vous-même :",
+    "connect.expiry": "Le code est valable 10 minutes et ne fonctionne qu'une fois. Si vous ne l'avez pas demandé, ne le partagez pas et changez votre mot de passe."
   },
   "ja": {
     "common.tagline": "Braavolabs — モデルとエージェントのためのワークスペース。",
@@ -382,7 +412,12 @@
     "riskReason.month": "月間支出上限に、この実行のための余裕がありません。",
     "push.stallTitle": "コンピューターのステップが止まっています",
     "push.stallUnknown": "最後の操作が実行されたかどうか分かりません。ステップをやり直す前にコンピューターを確認してください。",
-    "push.stallWaiting": "何も実行されないうちにコンピューターが応答しなくなりました。実行を開いて確認してください。"
+    "push.stallWaiting": "何も実行されないうちにコンピューターが応答しなくなりました。実行を開いて確認してください。",
+    "connect.subject": "Braavolabs の接続コード",
+    "connect.preheader": "コンピューターを接続するためのコードです。有効期限は 10 分です。",
+    "connect.heading": "コンピューターを接続",
+    "connect.body": "新しいコンピューターがアカウントへの接続を求めています（ID の末尾: {computer}）。ご自身で接続している場合にのみ、このコードを入力してください:",
+    "connect.expiry": "コードは 10 分間有効で、1 回だけ使用できます。心当たりがない場合は、コードを誰にも教えず、パスワードを変更してください。"
   },
   "ar": {
     "common.tagline": "Braavolabs — مساحة عمل للنماذج والوكلاء.",
@@ -437,7 +472,12 @@
     "riskReason.month": "لا يترك حدّ الإنفاق الشهري مجالًا لهذه العملية.",
     "push.stallTitle": "توقفت خطوة على الكمبيوتر",
     "push.stallUnknown": "لا يُعرف هل نُفّذ الإجراء الأخير أم لا. تحقق من الكمبيوتر قبل بدء الخطوة مرة أخرى.",
-    "push.stallWaiting": "توقف الكمبيوتر عن الاستجابة قبل تنفيذ أي شيء. افتح عملية التشغيل للاطلاع عليها."
+    "push.stallWaiting": "توقف الكمبيوتر عن الاستجابة قبل تنفيذ أي شيء. افتح عملية التشغيل للاطلاع عليها.",
+    "connect.subject": "رمز الاتصال الخاص بك في Braavolabs",
+    "connect.preheader": "رمزك لتوصيل جهاز كمبيوتر. الرمز صالح لمدة 10 دقائق.",
+    "connect.heading": "وصّل جهاز الكمبيوتر",
+    "connect.body": "يريد جهاز كمبيوتر جديد الاتصال بحسابك (ينتهي معرّفه بـ {computer}). أدخل هذا الرمز فقط إذا كنت أنت من يقوم بتوصيله:",
+    "connect.expiry": "الرمز صالح لمدة 10 دقائق ويُستخدم مرة واحدة. إذا لم تطلبه، فلا تشاركه مع أحد وغيّر كلمة المرور."
   },
   "it": {
     "common.tagline": "Braavolabs — uno spazio di lavoro per modelli e agenti.",
@@ -492,7 +532,12 @@
     "riskReason.month": "Il limite di spesa mensile non lascia margine per questa esecuzione.",
     "push.stallTitle": "Un passaggio sul computer è bloccato",
     "push.stallUnknown": "Non si sa se l’ultima azione è stata eseguita. Controlla il computer prima di riavviare il passaggio.",
-    "push.stallWaiting": "Il computer ha smesso di rispondere prima di fare qualcosa. Apri l’esecuzione per vedere."
+    "push.stallWaiting": "Il computer ha smesso di rispondere prima di fare qualcosa. Apri l’esecuzione per vedere.",
+    "connect.subject": "Il tuo codice di connessione Braavolabs",
+    "connect.preheader": "Il tuo codice per collegare un computer. È valido per 10 minuti.",
+    "connect.heading": "Collega il tuo computer",
+    "connect.body": "Un nuovo computer vuole collegarsi al tuo account (il suo ID termina con {computer}). Inserisci questo codice solo se lo stai collegando tu:",
+    "connect.expiry": "Il codice è valido per 10 minuti e funziona una sola volta. Se non l'hai richiesto, non condividerlo e cambia la password."
   },
   "ko": {
     "common.tagline": "Braavolabs — 모델과 에이전트를 위한 워크스페이스.",
@@ -547,7 +592,12 @@
     "riskReason.month": "월간 지출 한도에 이 실행을 위한 여유가 없습니다.",
     "push.stallTitle": "컴퓨터 단계가 멈췄습니다",
     "push.stallUnknown": "마지막 작업이 실행되었는지 알 수 없습니다. 단계를 다시 시작하기 전에 컴퓨터를 확인하세요.",
-    "push.stallWaiting": "아무 작업도 하기 전에 컴퓨터가 응답을 멈췄습니다. 실행을 열어 확인하세요."
+    "push.stallWaiting": "아무 작업도 하기 전에 컴퓨터가 응답을 멈췄습니다. 실행을 열어 확인하세요.",
+    "connect.subject": "Braavolabs 연결 코드",
+    "connect.preheader": "컴퓨터 연결용 코드입니다. 10분 동안 유효합니다.",
+    "connect.heading": "컴퓨터 연결",
+    "connect.body": "새 컴퓨터가 계정에 연결하려고 합니다(ID 끝자리: {computer}). 직접 연결하는 경우에만 이 코드를 입력하세요:",
+    "connect.expiry": "코드는 10분 동안 유효하며 한 번만 사용할 수 있습니다. 요청한 적이 없다면 코드를 공유하지 말고 비밀번호를 변경하세요."
   },
   "id": {
     "common.tagline": "Braavolabs — ruang kerja untuk model dan agen.",
@@ -602,7 +652,12 @@
     "riskReason.month": "Batas pengeluaran bulanan tidak menyisakan ruang untuk proses ini.",
     "push.stallTitle": "Langkah di komputer macet",
     "push.stallUnknown": "Tidak diketahui apakah tindakan terakhir sudah dilakukan. Periksa komputer sebelum memulai langkah ini lagi.",
-    "push.stallWaiting": "Komputer berhenti merespons sebelum melakukan apa pun. Buka proses untuk melihatnya."
+    "push.stallWaiting": "Komputer berhenti merespons sebelum melakukan apa pun. Buka proses untuk melihatnya.",
+    "connect.subject": "Kode koneksi Braavolabs Anda",
+    "connect.preheader": "Kode Anda untuk menghubungkan komputer. Berlaku selama 10 menit.",
+    "connect.heading": "Hubungkan komputer Anda",
+    "connect.body": "Komputer baru ingin terhubung ke akun Anda (ID-nya berakhiran {computer}). Masukkan kode ini hanya jika Anda sendiri yang menghubungkannya:",
+    "connect.expiry": "Kode berlaku selama 10 menit dan hanya dapat digunakan sekali. Jika Anda tidak memintanya, jangan bagikan kode ini dan ubah kata sandi Anda."
   },
   "pl": {
     "common.tagline": "Braavolabs — obszar roboczy dla modeli i agentów.",
@@ -657,7 +712,12 @@
     "riskReason.month": "Miesięczny limit wydatków nie pozostawia miejsca na to uruchomienie.",
     "push.stallTitle": "Krok na komputerze utknął",
     "push.stallUnknown": "Nie wiadomo, czy ostatnia czynność została wykonana. Sprawdź komputer, zanim ponownie uruchomisz krok.",
-    "push.stallWaiting": "Komputer przestał odpowiadać, zanim cokolwiek zrobił. Otwórz uruchomienie, aby to zobaczyć."
+    "push.stallWaiting": "Komputer przestał odpowiadać, zanim cokolwiek zrobił. Otwórz uruchomienie, aby to zobaczyć.",
+    "connect.subject": "Twój kod połączenia Braavolabs",
+    "connect.preheader": "Twój kod do połączenia komputera. Jest ważny przez 10 minut.",
+    "connect.heading": "Połącz swój komputer",
+    "connect.body": "Nowy komputer chce połączyć się z Twoim kontem (jego identyfikator kończy się na {computer}). Wpisz ten kod tylko wtedy, gdy łączysz go samodzielnie:",
+    "connect.expiry": "Kod jest ważny przez 10 minut i działa jeden raz. Jeśli to nie Twoja prośba, nie udostępniaj kodu i zmień hasło."
   },
   "hi": {
     "common.tagline": "Braavolabs — मॉडल और एजेंट के लिए वर्कस्पेस।",
@@ -712,7 +772,12 @@
     "riskReason.month": "मासिक खर्च सीमा में इस रन के लिए जगह नहीं बची है।",
     "push.stallTitle": "कंप्यूटर का एक चरण अटक गया है",
     "push.stallUnknown": "यह पता नहीं है कि आख़िरी कार्रवाई हुई या नहीं। चरण फिर से शुरू करने से पहले कंप्यूटर देखें।",
-    "push.stallWaiting": "कुछ भी होने से पहले कंप्यूटर ने जवाब देना बंद कर दिया। देखने के लिए रन खोलें।"
+    "push.stallWaiting": "कुछ भी होने से पहले कंप्यूटर ने जवाब देना बंद कर दिया। देखने के लिए रन खोलें।",
+    "connect.subject": "आपका Braavolabs कनेक्शन कोड",
+    "connect.preheader": "कंप्यूटर कनेक्ट करने के लिए आपका कोड। यह 10 मिनट तक मान्य है।",
+    "connect.heading": "अपना कंप्यूटर कनेक्ट करें",
+    "connect.body": "एक नया कंप्यूटर आपके खाते से कनेक्ट होना चाहता है (उसकी ID के अंतिम अक्षर: {computer})। यह कोड तभी डालें जब आप स्वयं उसे कनेक्ट कर रहे हों:",
+    "connect.expiry": "कोड 10 मिनट तक मान्य है और एक ही बार काम करता है। अगर आपने इसे नहीं मांगा, तो कोड किसी को न दें और अपना पासवर्ड बदलें।"
   },
   "zh-Hans": {
     "common.tagline": "Braavolabs — 面向模型和智能体的工作区。",
@@ -767,6 +832,11 @@
     "riskReason.month": "每月支出上限已没有余额供此次运行使用。",
     "push.stallTitle": "电脑上的一个步骤卡住了",
     "push.stallUnknown": "无法确定最后一次操作是否已执行。重新开始该步骤前，请先查看电脑。",
-    "push.stallWaiting": "电脑在执行任何操作之前就停止了响应。请打开该运行查看。"
+    "push.stallWaiting": "电脑在执行任何操作之前就停止了响应。请打开该运行查看。",
+    "connect.subject": "您的 Braavolabs 连接验证码",
+    "connect.preheader": "用于连接电脑的验证码，10 分钟内有效。",
+    "connect.heading": "连接您的电脑",
+    "connect.body": "有一台新电脑想连接到您的账户（其 ID 结尾为 {computer}）。仅当您本人正在连接时才输入此验证码：",
+    "connect.expiry": "验证码 10 分钟内有效，只能使用一次。如果不是您本人请求的，请勿告诉任何人，并更改您的密码。"
   }
 }
