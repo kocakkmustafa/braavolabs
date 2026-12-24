@@ -31,6 +31,7 @@ import { ownRunStep } from "../run/own-run-step";
 import { beatRun, forgetBeat } from "../run/heartbeat";
 import { isHierarchicalPipeline } from "../run/retry";
 import { recoverCrashedRun } from "../run/crash-recovery";
+import { waitingForMilestone } from "./milestone-park";
 import { PENDING_MAX_AGE_MS } from "../run/pending-sweeper";
 import { jobStaleAfterMs } from "../run/job-bucket-query";
 import { parseJobBudget } from "../run/job-budget";
@@ -50,6 +51,9 @@ import {
   runCostHistogram,
   governanceStopCounter,
 } from "../../lib/telemetry";
+
+const waitingFor = (results: Array<{ waitReason?: string } | null>) =>
+  results.find((r) => r?.waitReason)?.waitReason ?? "interrupted at a turn boundary (pause/handoff)";
 
 type ScheduledScope = Readonly<{ tenantId: string; companyId: string; pipelineId: string }>;
 
@@ -321,7 +325,9 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
   noteJobPlan(run.pipeline.steps); // EKP-03: a member's key pays only for the plan its owner accepted
   const dispatchManager = async () => {
     const { processHierarchicalRun } = await import("./hierarchical-runner");
-    await processHierarchicalRun({
+    const end = await processHierarchicalRun({
+      spentUsd: Number(run.costUsd ?? 0),
+      lastAttempt: (job.attemptsMade ?? 0) + 1 >= (job.opts?.attempts ?? 1),
       runId,
       tenantId,
       pipeline: run.pipeline,
@@ -345,6 +351,10 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
       },
       attempt: Math.max(job.attemptsStarted ?? 1, (job.attemptsMade ?? 0) + 1),
     });
+    // AJS-09: only the delivery that ended the run says so; who follows it live would otherwise wait for good.
+    if (!end) return;
+    await publishRunEvent(runId, end.type === "RUN_COMPLETED" ? { ...end, durationMs: Date.now() - runStartTime } : end);
+    (end.type === "RUN_COMPLETED" ? runCompletedCounter : runFailedCounter).add(1, { runId });
   };
 
   // The intentional delay continues the same run leg. Do not charge a crash,
@@ -812,7 +822,7 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
           status: current?.status ?? "PAUSED",
           reason: standDownLate && !parallelResults.some((pr) => pr.status === "fulfilled" && pr.value.status === "INTERRUPTED")
             ? "another worker finished the step and carries the run"
-            : "interrupted at a turn boundary (pause/handoff)",
+            : waitingFor(parallelResults.map((pr) => pr.status === "fulfilled" ? pr.value : null)),
         });
         return;
       }
@@ -871,7 +881,7 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
         await publishRunEvent(runId, {
           type: "RUN_STATUS",
           status: current?.status ?? "PAUSED",
-          reason: "interrupted at a turn boundary (pause/handoff)",
+          reason: waitingFor([result]),
         });
         return;
       }
@@ -1244,6 +1254,7 @@ export type TickSkipReason =
   | "dedup_unavailable"
   | "quota_exhausted"
   | "waiting_approval"
+  | "waiting_milestone"
   | "overlap"
   | "admission_lost"
   | "scope_stop"
@@ -1490,6 +1501,12 @@ export async function processScheduledTick(
     });
     return;
   }
+  const milestoneRunId = await waitingForMilestone(prisma, pipeline.company.tenantId, pipelineId);
+  if (milestoneRunId) {
+    logger.info({ pipelineId, waitingRunId: milestoneRunId, slotMs }, "Scheduled tick skipped — previous run waits for its milestone record");
+    await logTickSkip(pipeline.company.tenantId, pipelineId, "waiting_milestone", { slotMs, waitingRunId: milestoneRunId });
+    return;
+  }
   const findActive = () => prisma.run.findFirst({
     where: {
       pipelineId: pipeline.id,
@@ -1573,7 +1590,7 @@ export async function processScheduledTick(
       where: { pipelineId, tenantId: scope.tenantId, OR: [{ status: "WAITING_APPROVAL" }, liveRunFreshness(Date.now())] },
       select: { id: true },
     });
-    if (overlap || (underPolicy && await reconcileSchedule(tx, scope, policy))) return null;
+    if (overlap || await waitingForMilestone(tx, scope.tenantId, pipelineId) || (underPolicy && await reconcileSchedule(tx, scope, policy))) return null;
     // Frequency, company cap and remaining room again, now that no other digest of this company can be admitted.
     const decided = isDigest ? await digestAdmission(tx, scope) : null;
     if (decided?.kind === "skip") return { skip: decided };
