@@ -34,6 +34,8 @@ export async function hasCallerGrant(holder: GrantHolder, target: GrantTarget): 
 }
 
 const phone = "device:";
+// The lasting key of a phone. Its id follows from the key, so no other key can take it over.
+const installation = "phone:";
 const liveKeys = (a: { tenantId: string; userId: string }, applicationId: string) =>
   ({
     where: { tenantId: a.tenantId, userId: a.userId, deviceId: applicationId.slice(phone.length), enrolledAt: { not: null }, revokedAt: null },
@@ -45,7 +47,7 @@ const liveKeys = (a: { tenantId: string; userId: string }, applicationId: string
 const voice = z.string().regex(/^[A-Za-z0-9._-]{1,64}$/)
   .refine(v => v !== "." && v !== ".." && !unsafeTemplateText(v), { message: "not a voice" });
 const base = {
-  applicationId: z.string().regex(/^(device:[A-Za-z0-9_:-]{1,200}|executor:[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12})$/),
+  applicationId: z.string().regex(/^(device:[A-Za-z0-9_:-]{1,200}|(executor|phone):[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12})$/),
   operation: z.literal("media.generate"),
 };
 const grantSchema = z.discriminatedUnion("provider", [
@@ -75,7 +77,9 @@ async function revokeDead(tx: Tx, a: Actor): Promise<boolean> {
   const grants = await tx.callerModelGrant.findMany({ where: { ...mine, revokedAt: null }, select: { id: true, applicationId: true } });
   const executors = await tx.executorCredential.findMany({ where: { ...mine, revokedAt: null }, select: { computerId: true } });
   const phones = await tx.deviceCredential.findMany({ where: { ...mine, enrolledAt: { not: null }, revokedAt: null }, select: { deviceId: true } });
-  const live = new Set([...executors.map(e => "executor:" + e.computerId), ...phones.map(p => phone + p.deviceId)]);
+  const lasting = await tx.phoneInstallation.findMany({ where: { ...mine, revokedAt: null }, select: { installationId: true } });
+  const live = new Set([...executors.map(e => "executor:" + e.computerId), ...phones.map(p => phone + p.deviceId),
+    ...lasting.map(p => installation + p.installationId)]);
   const dead = grants.filter(g => !live.has(g.applicationId));
   if (!dead.length) return false;
   await tx.callerModelGrant.updateMany({ where: { ...mine, id: { in: dead.map(g => g.id) }, revokedAt: null },
@@ -112,13 +116,15 @@ callerGrantsRouter.get("/installations", async (req, res, next) => {
   try {
     const { tenantId, userId } = req.auth!;
     const mine = { tenantId, userId, revokedAt: null };
-    const [computers, phones] = await tenantTx(async tx => {
+    const [computers, phones, lasting] = await tenantTx(async tx => {
       await manager(tx, { tenantId, userId });
       return [
         await tx.executorCredential.findMany({ where: mine, orderBy: { enrolledAt: "desc" }, take: 200,
           select: { computerId: true, app: true, name: true, enrolledAt: true } }),
         await tx.deviceCredential.findMany({ where: { ...mine, enrolledAt: { not: null } }, orderBy: { enrolledAt: "desc" }, take: 200,
           select: { deviceId: true, enrolledAt: true } }),
+        await tx.phoneInstallation.findMany({ where: mine, orderBy: { enrolledAt: "desc" }, take: 200,
+          select: { installationId: true, enrolledAt: true } }),
       ] as const;
     });
     res.set("Cache-Control", "private, no-store").json({ installations: [
@@ -126,6 +132,7 @@ callerGrantsRouter.get("/installations", async (req, res, next) => {
       // Two live keys with one id can hold no grant (hasCallerGrant), so such an id is not offered.
       ...phones.filter(p => phones.filter(q => q.deviceId === p.deviceId).length === 1)
         .map(p => ({ applicationId: phone + p.deviceId, app: "phone", name: null, enrolledAt: p.enrolledAt })),
+      ...lasting.map(p => ({ applicationId: installation + p.installationId, app: "phone", name: null, enrolledAt: p.enrolledAt })),
     ] });
   } catch (err) { next(err); }
 });
