@@ -171,7 +171,7 @@ const envShape = z.object({
   // Scope: only calls that go through the Prisma extension hook and `tenantTx`. Raw
   // `prisma.$queryRaw` / `$executeRaw` and a bare `prisma.$transaction` do not pass the hook
   // and get no system scope; they must be moved into `tenantTx` before the database-side flip
-  // (static scan is a separate ticket). The policy side lives in PR #281.
+  // (scripts/check-raw-queries.mjs). Policy side and order: packages/db/docs/rls-phase2.md.
   RLS_BIND_SYSTEM_SCOPE: z.string().optional().default("false").transform((v) => v === "true"),
   // GOZ-10: a customer's own evaluations (/bench/evaluations) on their own key.
   // Active only together with PROVIDER_SPEND_CAP; read from process.env per request.

@@ -29,7 +29,7 @@ Any missing item keeps this task at `EXTERNAL_GATE`.
 Superseded by `packages/db/docs/app-role-cutover.md` (BRA-174) and the scripts
 `packages/db/scripts/app-role-setup.sql` / `app-role-verify.sql`. Connect with the
 schema-owner migration identity (the one that runs `prisma migrate deploy`). The role
-may already exist as `NOLOGIN` (the `rls_phase2_fail_closed_switch` migration of #281 creates it, when #281 merges),
+may already exist as `NOLOGIN`,
 so the script creates *or* hardens it; do not `CREATE ROLE` by hand:
 
 ```sql

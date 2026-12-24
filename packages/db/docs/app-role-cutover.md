@@ -12,9 +12,10 @@ hardens the `NOLOGIN` role, modes `check` and `apply`) with `scripts/app-role-se
 `packages/db/scripts/restore-with-grants.sh`, and the PostgreSQL 16 `aicos_app` steps in
 `.github/workflows/ci.yml`. Still design only: the password, the `LOGIN` change and the
 switch of the API connection (step 2; `scripts/app-role-cutover-remote.sh` does not exist on
-main yet, so it is planned), and everything that depends on #281.
+main yet, so it is planned), and the fail-closed key.
 
-Builds on the RLS phase 2 migrations of PR #281 (draft, **not on main yet**: every mention of #281, the fail-closed key, FORCE, `docs/rls-phase2.md` and `rls_phase2_fail_closed_switch` below is valid **when #281 merges**; the pgTAP suite `packages/db/tests/rls/` is already on main) and replaces the
+Row security phase 2 (the fail-closed key, FORCE) is described in `docs/rls-phase2.md`; its SQL waits for a schema batch
+and no step here needs it. The pgTAP suite is `packages/db/tests/rls/`. This document replaces the
 role-creation block of `docs/security/tenant-rls-stage2-runbook.md`.
 
 ## 1. Why
@@ -60,8 +61,7 @@ not touch `PUBLIC`, and cannot remove a membership that another grantor gave (Po
 16 and later: it shows up as `app_role_memberships` above 0). The scripts were first
 exercised on PostgreSQL 18.6; the CI job now also runs them on the production image family
 (`pgvector/pgvector:pg16`, throwaway container), not on the live server. The
-`rls_phase2_fail_closed_switch` migration (#281, when it merges) creates the same `NOLOGIN` role and grants, so
-running both in either order is harmless.
+phase 2 SQL creates no role and no grants.
 
 ## 3. Privileges
 
@@ -163,7 +163,7 @@ Consequences, in order of importance:
    plus the unbound-path inventory of BRA-121. That is not part of this cutover.
 3. After FORCE (`rls_force` migration) a table owner that is **not** a superuser or
    BYPASSRLS role is filtered too, and then the owner's maintenance scripts need
-   `SET LOCAL app.system_scope = 'on'` while the key is on (`docs/rls-phase2.md`, #281, when it merges). The
+   `SET LOCAL app.system_scope = 'on'` while the key is on (`docs/rls-phase2.md`). The
    live owner `aicos` is a superuser (read-out), which FORCE does not filter, so today
    this applies only if the owner role is later demoted. The runtime role is unaffected
    either way because it is already filtered.
@@ -261,7 +261,7 @@ API container, and the `worker` service when it is on (both fall back to the own
 together), confirm
 `api_db_user_matches_probe_role=true`. Optionally `ALTER ROLE aicos_app NOLOGIN;`. The role,
 grants and policies stay for review; nothing is dropped. FORCE and the fail-closed key are
-separate steps with their own rollbacks (`docs/rls-phase2.md`, #281, when it merges).
+separate steps with their own rollbacks (`docs/rls-phase2.md`).
 
 ## 9. Risks and decisions
 

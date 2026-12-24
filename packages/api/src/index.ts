@@ -21,6 +21,7 @@ import { env } from "./config/env";
 import { createCorsOptions } from "./lib/cors";
 import { logger } from "./lib/logger";
 import { prisma } from "./lib/db";
+import { assertRlsSwitchesAgree } from "./lib/rls-switches";
 import { redis } from "./lib/redis";
 import { getReleaseInfo } from "./lib/release-info";
 import { errorHandler } from "./middleware/error";
@@ -251,7 +252,8 @@ app.use(express.json({ limit: "1mb" }));
 // down or the process is shutting down. Docker's healthcheck stays on /health.
 // Per-dependency detail and on/off flag state require x-health-probe-key.
 const { healthHandler, readyHandler } = createHealthHandlers({
-  checkDatabase: () => prisma.$queryRaw`SELECT 1`,
+  checkDatabase: async () => assertRlsSwitchesAgree(
+    await prisma.$queryRaw`SELECT current_setting('app.rls_fail_closed', true) AS "failClosed"`, env.RLS_BIND_SYSTEM_SCOPE),
   checkRedis: () => redis.ping(),
   flagState: () => serverFlagState(),
   release: () => getReleaseInfo(),
