@@ -117,7 +117,8 @@ export interface MilestoneGateDeps {
   now: () => number;
 }
 
-export type MilestoneGateResult = { proceed: true } | { proceed: false; message: string };
+/** `waiting`: only the independent record is missing, so the stage can still open (milestone-evidence.md). */
+export type MilestoneGateResult = { proceed: true } | { proceed: false; message: string; waiting?: true };
 
 const COMPLETED_CAP = 50;
 
@@ -318,9 +319,11 @@ export async function requireMilestoneEvidence(
       proof = null;
     }
     if (!proof) {
-      return deny(
-        `Milestone "${label}" has no independent evidence for its current result; later stages wait until a separate verifier confirms it.`,
-      );
+      return {
+        proceed: false,
+        message: `Milestone "${label}" has no independent evidence for its current result; later stages wait until a separate verifier confirms it.`,
+        waiting: true,
+      };
     }
   }
   return { proceed: true };
