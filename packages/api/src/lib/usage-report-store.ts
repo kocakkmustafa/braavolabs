@@ -17,10 +17,12 @@
 // admissions use), so the quota check and the insert are one step and no
 // admission reads the ledger half-way. A MEMBER reports only their own calls
 // (`own` reporter). An ADMIN settles one unknown-cost report by an audited
-// `usage.report.settle` activity row; the report itself never changes.
+// `usage.report.settle` activity row, or states another cost for a known one
+// (`usage.report.correct`); the report itself never changes. A report a cap
+// refused leaves a `usage.report.refused` row.
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { Prisma, type AIProvider } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import { LOCAL_PROVIDERS, type AIProviderType } from "../services/ai-client";
 import { settledMicros } from "../modules/spend-cap/route-policy";
 import { holdOfReport, replaceHoldByReport, sessionExposure } from "./session-hold-ledger";
@@ -48,11 +50,18 @@ export const ClientUsageReportSchema = z.object({
   reportedAt: z.string().datetime({ offset: true }),
   scope: z.object({ companyId: id, projectId: id.optional(), agentId: id.optional(), runId: id.optional() }).strict(),
 }).strict();
+type ClientProvider = (typeof PROVIDERS)[number];
 export type ClientUsageReport = z.infer<typeof ClientUsageReportSchema>;
 
 export type RecordResult =
   | { status: "recorded" | "duplicate"; costMicros: string | null }
-  | { status: "conflict" | "invalid" | "unknown-scope" | "quota" };
+  | { status: "conflict" | "invalid" | "unknown-scope" }
+  /** `traced`: the refusal is written down, so an administrator sees a call the ledger does not count. */
+  | { status: "quota" | "too-large"; reason: RefusedReason; traced: boolean };
+/** The cap that refused a report. */
+export type RefusedReason = "tenant-daily" | "member-daily" | "open-unknown" | "token-cap";
+/** Refusals written down per person in 24 hours, so a client that repeats itself cannot fill the log. */
+export const DAILY_REFUSED_TRACES = 200;
 
 /** New rows per tenant in any rolling 24 hours. Rows are retained, so growth is bounded here. */
 export const DAILY_REPORT_QUOTA = 10_000;
@@ -62,8 +71,8 @@ export const MEMBER_DAILY_REPORT_QUOTA = 2_000;
 /**
  * Unsettled unknown-cost reports one MEMBER may have open this month. While one
  * is open, budgeted metered calls are already refused; the cap keeps the list
- * an administrator has to settle short. A refused report is not stored: its
- * spend is counted only if the client sends it again after the settlement.
+ * an administrator has to settle short. A refused report is not stored, only
+ * traced: its spend is counted if the client sends it again after the settlement.
  */
 export const MEMBER_OPEN_UNKNOWN = 20;
 /** Tokens per direction in one MEMBER report: above any single call of a priced model, far below MAX_TOKENS. */
@@ -78,7 +87,8 @@ export type Reporter = Readonly<{ userId: string; reach: "tenant" | "own" }>;
  * bare one could name a company and show up there.
  */
 export const REPORT_RESOURCE = "usage-report";
-export const REPORT_ACTION = { record: "usage.report.record", settle: "usage.report.settle", bound: "usage.report.bound" } as const;
+export const REPORT_ACTION = { record: "usage.report.record", settle: "usage.report.settle", bound: "usage.report.bound",
+  correct: "usage.report.correct", refused: "usage.report.refused" } as const;
 const resourceIdOf = (callId: string) => `${REPORT_RESOURCE}:${callId}`;
 const callIdOf = (resourceId: string | null) =>
   resourceId?.startsWith(`${REPORT_RESOURCE}:`) ? resourceId.slice(REPORT_RESOURCE.length + 1) : null;
@@ -132,10 +142,12 @@ async function scopeBelongs(tx: Tx, tenantId: string, s: ClientUsageReport["scop
 }
 
 /**
- * A member's own call: they are a current member of the company, and either the
- * run is theirs (and a named agent worked in it), or, without a run, they hold
- * their own registered key for the provider there. A run-less report may not
- * name a project or agent: nothing ties the call to that budget.
+ * A member's own call: they are a current member of the company, and the run, if
+ * one is named, is theirs (and a named agent worked in it). A run-less report
+ * may not name a project or agent: nothing ties the call to that budget. The
+ * provider key need not be registered here: a key kept only on the member's own
+ * machine is spent just the same, and a report can only add to a budget, within
+ * the member caps. The first report says in its audit row whether one is known.
  */
 async function ownCall(tx: Tx, tenantId: string, userId: string, r: ClientUsageReport): Promise<boolean> {
   const { companyId, projectId, agentId, runId } = r.scope;
@@ -150,10 +162,27 @@ async function ownCall(tx: Tx, tenantId: string, userId: string, r: ClientUsageR
     return !agentId || !!await tx.runStep.findFirst({
       where: { runId, agentId, run: { pipeline: { companyId, company: { tenantId } } } }, select: { id: true } });
   }
-  if (projectId || agentId || r.route !== "tenant-key") return false;
-  // tenant-key never carries a local provider (routeMatchesProvider), so this is a cloud provider.
-  return !!await tx.memberProviderKey.findFirst({
-    where: { tenantId, membershipId: member.id, provider: r.provider as AIProvider }, select: { provider: true } });
+  return !projectId && !agentId && r.route === "tenant-key";
+}
+
+/** Whether the reporter registered a key for the provider in this company (metadata for the audit row, never a condition). */
+async function keyRegistered(tx: Tx, tenantId: string, userId: string, r: ClientUsageReport): Promise<boolean> {
+  return !!await tx.memberProviderKey.findFirst({ where: { tenantId, provider: r.provider as ClientProvider,
+    membership: { tenantId, companyId: r.scope.companyId, userId } }, select: { provider: true } });
+}
+
+/** Write down once per report (call id and content) that a cap refused it. Metadata only. Call under the fence. */
+async function traceRefusal(tx: Tx, tenantId: string, userId: string, r: ClientUsageReport, reason: RefusedReason, at: Date): Promise<boolean> {
+  const row = { tenantId, action: REPORT_ACTION.refused, resource: REPORT_RESOURCE }, binding = reportBinding(r);
+  if (await tx.activityLog.findFirst({ where: { ...row, resourceId: resourceIdOf(r.callId), actor: userId,
+    details: { path: ["binding"], equals: binding } }, select: { id: true } })) return true;
+  if (await tx.activityLog.count({ where: { ...row, actor: userId, createdAt: { gte: new Date(at.getTime() - 86_400_000) } } }) >= DAILY_REFUSED_TRACES) {
+    return false;
+  }
+  await tx.activityLog.create({ data: { ...row, actor: userId, resourceId: resourceIdOf(r.callId), createdAt: at, details: { reason, binding,
+    companyId: r.scope.companyId, runId: r.scope.runId ?? null, route: r.route, provider: r.provider, model: r.model,
+    inputTokens: r.inputTokens, outputTokens: r.outputTokens } } });
+  return true;
 }
 
 const OPEN_READ = 1_000;
@@ -197,7 +226,10 @@ export async function recordUsageReport(tx: Tx, tenantId: string, reporter: Repo
   if (!await scopeBelongs(tx, tenantId, report.scope)) return { status: "unknown-scope" };
   if (reporter.reach !== "tenant" && !await ownCall(tx, tenantId, reporter.userId, report)) return { status: "unknown-scope" };
   const member = reporter.reach !== "tenant";
-  if (member && Math.max(report.inputTokens ?? 0, report.outputTokens ?? 0) > MEMBER_MAX_TOKENS) return { status: "invalid" };
+  const { userId } = reporter;
+  if (member && Math.max(report.inputTokens ?? 0, report.outputTokens ?? 0) > MEMBER_MAX_TOKENS) {
+    return { status: "too-large", reason: "token-cap", traced: await traceRefusal(tx, tenantId, userId, report, "token-cap", await takeFence(tx, tenantId)) };
+  }
   const binding = reportBinding(report);
   const cost = reportCost(report);
   // A stored report never changes, so a redelivery is answered without the fence and whatever the quota says.
@@ -215,12 +247,13 @@ export async function recordUsageReport(tx: Tx, tenantId: string, reporter: Repo
   const at = await takeFence(tx, tenantId);
   const since = new Date(at.getTime() - 86_400_000);
   const unknownCost = report.route === "tenant-key" && cost === null;
-  const full = await tx.usageReport.count({ where: { tenantId, receivedAt: { gte: since } } }) >= DAILY_REPORT_QUOTA ||
-    (member && await tx.activityLog.count({ where: { tenantId, createdAt: { gte: since }, actor: reporter.userId,
-      action: REPORT_ACTION.record, resource: REPORT_RESOURCE } }) >= MEMBER_DAILY_REPORT_QUOTA) ||
-    (member && unknownCost && await tooManyOpenUnknown(tx, tenantId, reporter.userId, at));
+  const full: RefusedReason | null =
+    await tx.usageReport.count({ where: { tenantId, receivedAt: { gte: since } } }) >= DAILY_REPORT_QUOTA ? "tenant-daily"
+      : member && await tx.activityLog.count({ where: { tenantId, createdAt: { gte: since }, actor: userId,
+        action: REPORT_ACTION.record, resource: REPORT_RESOURCE } }) >= MEMBER_DAILY_REPORT_QUOTA ? "member-daily"
+        : member && unknownCost && await tooManyOpenUnknown(tx, tenantId, userId, at) ? "open-unknown" : null;
   // The same report may have been stored while this one waited for the fence.
-  if (full) return await stored() ?? { status: "quota" };
+  if (full) return await stored() ?? { status: "quota", reason: full, traced: await traceRefusal(tx, tenantId, userId, report, full, at) };
   // KOD-10: a call that reserved first. Its report must describe the same call, and then carries the cost alone.
   const held = await holdOfReport(tx, tenantId, reporter.userId, { callId: report.callId, route: report.route, model: report.model,
     companyId: report.scope.companyId });
@@ -256,7 +289,8 @@ export async function recordUsageReport(tx: Tx, tenantId: string, reporter: Repo
     // Who reported what (metadata only), in the same transaction as the row.
     await tx.activityLog.create({ data: { tenantId, actor: reporter.userId, action: REPORT_ACTION.record, resource: REPORT_RESOURCE,
       resourceId: resourceIdOf(report.callId), createdAt: at, details: { unknownCost, companyId: report.scope.companyId, runId: report.scope.runId ?? null,
-        route: report.route, provider: report.provider, model: report.model, costMicros: cost === null ? null : cost.toString() } } });
+        route: report.route, provider: report.provider, model: report.model, costMicros: cost === null ? null : cost.toString(),
+        ...(member && !report.scope.runId ? { keyRegistered: await keyRegistered(tx, tenantId, userId, report) } : {}) } } });
     return { status: "recorded", costMicros: cost === null ? null : cost.toString() };
   }
   return await stored() ?? { status: "conflict" };
@@ -265,11 +299,19 @@ export async function recordUsageReport(tx: Tx, tenantId: string, reporter: Repo
 /** 1,000,000 USD, the top of every budget: a settlement above it is a typing error. */
 const MAX_SETTLED_MICROS = 1_000_000_000_000n;
 
+/** What a call really cost, in micro-USD, read by a person from the provider's bill. Zero is a statement, not a default. */
+const statedCost = z.string().regex(/^(0|[1-9][0-9]{0,12})$/).refine(v => /^[0-9]{1,13}$/.test(v) && BigInt(v) <= MAX_SETTLED_MICROS);
+// PostgreSQL refuses NUL in text.
+const statedReason = z.string().trim().min(3).max(500).refine(v => !v.includes("\0"));
+
 export const UsageSettlementSchema = z.object({
-  version: z.literal("usage-report-settlement.v1"),
-  /** What the call really cost, in micro-USD, read by a person from the provider's bill. Zero is a statement, not a default. */
-  costMicros: z.string().regex(/^(0|[1-9][0-9]{0,12})$/).refine(v => /^[0-9]{1,13}$/.test(v) && BigInt(v) <= MAX_SETTLED_MICROS),
-  reason: z.string().trim().min(3).max(500),
+  version: z.literal("usage-report-settlement.v1"), costMicros: statedCost, reason: statedReason }).strict();
+
+/** Many reports at once. Each entry is its own statement: own amount, own reason, own audit row. */
+export const UsageSettlementsSchema = z.object({
+  version: z.literal("usage-report-settlements.v1"),
+  settlements: z.array(z.object({ callId: z.string().regex(/^[A-Za-z0-9_:.-]{1,200}$/), costMicros: statedCost, reason: statedReason }).strict())
+    .min(1).max(100).refine(list => new Set(list.map(s => s.callId)).size === list.length),
 }).strict();
 
 export type SettleResult =
@@ -301,8 +343,12 @@ const countedOf = (tenantId: string) => ({ tenantId, action: { in: [REPORT_ACTIO
 export async function settleUsageReport(tx: Tx, tenantId: string, userId: string, callId: string, raw: unknown): Promise<SettleResult> {
   const parsed = UsageSettlementSchema.safeParse(raw);
   if (!parsed.success || !tenantId || !userId) return { status: "invalid" };
-  const { costMicros, reason } = parsed.data;
-  const at = await takeFence(tx, tenantId);
+  return settleOne(tx, tenantId, userId, { callId, ...parsed.data }, await takeFence(tx, tenantId));
+}
+
+/** One statement, under the fence taken at `at`. */
+async function settleOne(tx: Tx, tenantId: string, userId: string,
+    { callId, costMicros, reason }: { callId: string; costMicros: string; reason: string }, at: Date): Promise<SettleResult> {
   const report = await tx.usageReport.findUnique({ where: { tenantId_callId: { tenantId, callId } } });
   if (!report || report.route !== "tenant-key") return { status: "unknown-report" };
   if (report.costMicros !== null) return { status: "cost-known" };
@@ -316,15 +362,116 @@ export async function settleUsageReport(tx: Tx, tenantId: string, userId: string
   return { status: "settled", costMicros };
 }
 
-export type UnknownReport = Readonly<{ callId: string; companyId: string; projectId: string | null; agentId: string | null;
+export type SettleManyResult =
+  /** `remaining`: reports of unknown cost that still have no statement. */
+  | { status: "ok"; results: ({ callId: string } & SettleResult)[]; remaining: number }
+  | { status: "invalid" };
+
+/** Settle up to 100 reports in one step. An entry that cannot be settled says why and does not stop the others; the same request again changes nothing. */
+export async function settleUsageReports(tx: Tx, tenantId: string, userId: string, raw: unknown): Promise<SettleManyResult> {
+  const parsed = UsageSettlementsSchema.safeParse(raw);
+  if (!parsed.success || !tenantId || !userId) return { status: "invalid" };
+  const at = await takeFence(tx, tenantId);
+  const results: ({ callId: string } & SettleResult)[] = [];
+  for (const entry of parsed.data.settlements) results.push({ callId: entry.callId, ...await settleOne(tx, tenantId, userId, entry, at) });
+  const unknown = await tx.usageReport.count({ where: { tenantId, route: "tenant-key", costMicros: null } });
+  return { status: "ok", results, remaining: unknown - await tx.activityLog.count({ where: settlementsOf(tenantId) }) };
+}
+
+export const UsageCorrectionSchema = z.object({
+  version: z.literal("usage-report-correction.v1"),
+  /** The cost the person saw. Another one now means somebody else corrected it first. */
+  expectedCostMicros: statedCost, costMicros: statedCost, reason: statedReason }).strict();
+
+export type CorrectResult =
+  | { status: "corrected" | "duplicate"; costMicros: string }
+  /** `costMicros`: what counts now. */
+  | { status: "conflict"; costMicros: string }
+  | { status: "invalid" | "unknown-report" | "cost-unknown" };
+
+/** All corrections of a tenant share one resource id: its index finds them without reading the rest of the log. */
+const correctionsOf = (tenantId: string) => ({ tenantId, action: REPORT_ACTION.correct, resource: REPORT_RESOURCE,
+  resourceId: `usage-report-corrections:${tenantId}` });
+type Correction = Readonly<{ callId: string; binding: string; revision: number; base: bigint; from: bigint; cost: bigint; receivedAt: Date;
+  companyId: string; projectId: string | null; agentId: string | null; runId: string | null }>;
+
+function readCorrection(details: unknown): Correction {
+  const d = details as Record<string, unknown> | null;
+  const text = (v: unknown): v is string => typeof v === "string" && v !== "";
+  const amount = (v: unknown): v is string => typeof v === "string" && /^[0-9]{1,18}$/.test(v);
+  const optional = (v: unknown): v is string | null => v === null || text(v);
+  if (!d || !text(d.callId) || !text(d.binding) || !text(d.companyId) || !optional(d.projectId) || !optional(d.agentId) || !optional(d.runId) ||
+      !Number.isSafeInteger(d.revision) || !amount(d.baseMicros) || !amount(d.fromMicros) || !amount(d.costMicros) ||
+      !text(d.receivedAt) || !Number.isFinite(Date.parse(d.receivedAt))) throw new Error("Invalid usage correction");
+  return { callId: d.callId, binding: d.binding, revision: d.revision as number, base: BigInt(d.baseMicros), from: BigInt(d.fromMicros),
+    cost: BigInt(d.costMicros), receivedAt: new Date(d.receivedAt), companyId: d.companyId, projectId: d.projectId, agentId: d.agentId, runId: d.runId };
+}
+
+const CORRECTION_READ = 1_000;
+/** The newest correction of each report that matches. */
+async function corrections(tx: Tx, tenantId: string, where: Prisma.ActivityLogWhereInput = {}): Promise<Map<string, Correction>> {
+  const newest = new Map<string, Correction>();
+  for (let cursor: string | undefined; ;) {
+    const rows: { id: string; details: unknown }[] = await tx.activityLog.findMany({ where: { AND: [correctionsOf(tenantId), where] },
+      select: { id: true, details: true }, orderBy: { id: "asc" }, take: CORRECTION_READ, ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}) });
+    for (const row of rows) {
+      const c = readCorrection(row.details);
+      if ((newest.get(c.callId)?.revision ?? 0) < c.revision) newest.set(c.callId, c);
+    }
+    if (rows.length < CORRECTION_READ) return newest;
+    cursor = rows[rows.length - 1].id;
+  }
+}
+const correctionOf = async (tx: Tx, tenantId: string, callId: string) =>
+  (await corrections(tx, tenantId, { details: { path: ["callId"], equals: callId } })).get(callId);
+
+/**
+ * An administrator states another cost for a tenant-key report whose cost is
+ * already known (priced here, or settled by a person). The report and every
+ * earlier statement stay as they are; the newest correction counts, in the
+ * month the report was received. The same correction again is a duplicate.
+ */
+export async function correctUsageReport(tx: Tx, tenantId: string, userId: string, callId: string, raw: unknown): Promise<CorrectResult> {
+  const parsed = UsageCorrectionSchema.safeParse(raw);
+  if (!parsed.success || !tenantId || !userId) return { status: "invalid" };
+  const { expectedCostMicros, costMicros, reason } = parsed.data;
+  const at = await takeFence(tx, tenantId);
+  const report = await tx.usageReport.findUnique({ where: { tenantId_callId: { tenantId, callId } } });
+  if (!report || report.route !== "tenant-key") return { status: "unknown-report" };
+  const statement = report.costMicros !== null ? null : await tx.activityLog.findFirst({
+    where: { ...settlementsOf(tenantId), resourceId: resourceIdOf(callId) }, select: { resourceId: true, details: true } });
+  const base = report.costMicros ?? (statement ? readSettlement(statement).cost : null);
+  if (base === null) return { status: "cost-unknown" };
+  const last = await correctionOf(tx, tenantId, callId);
+  const current = last?.cost ?? base;
+  if (current === BigInt(costMicros) && (last?.from ?? base) === BigInt(expectedCostMicros)) return { status: "duplicate", costMicros };
+  if (current !== BigInt(expectedCostMicros)) return { status: "conflict", costMicros: current.toString() };
+  if (current === BigInt(costMicros)) return { status: "duplicate", costMicros };
+  await tx.activityLog.create({ data: { ...correctionsOf(tenantId), actor: userId, createdAt: at, details: { callId, binding: report.binding,
+    revision: (last?.revision ?? 0) + 1, baseMicros: base.toString(), fromMicros: current.toString(), costMicros, reason,
+    receivedAt: report.receivedAt.toISOString(), companyId: report.companyId, projectId: report.projectId, agentId: report.agentId, runId: report.runId } } });
+  return { status: "corrected", costMicros };
+}
+
+export type ListedReport = Readonly<{ callId: string; companyId: string; projectId: string | null; agentId: string | null;
   runId: string | null; provider: string; model: string; inputTokens: string | null; outputTokens: string | null;
-  receivedAt: string; reportedBy: string | null; settledCostMicros: string | null }>;
+  receivedAt: string; reportedBy: string | null;
+  /** Priced here; null = unknown at receipt. */
+  costMicros: string | null;
+  /** Stated by an administrator for a report of unknown cost. */
+  settledCostMicros: string | null;
+  /** The newest correction; it counts instead of the other two. */
+  correctedCostMicros: string | null }>;
 const UNKNOWN_PAGE = 100;
 
-/** Tenant-key reports of unknown cost, newest first, with their settlement if any: what an administrator settles from. */
-export async function listUnknownReports(tx: Tx, tenantId: string, after?: string): Promise<{ reports: UnknownReport[]; next: string | null }> {
+/**
+ * Tenant-key reports, newest first, with what administrators stated: those of
+ * unknown cost (to settle) or those priced here (to correct).
+ */
+async function listTenantKeyReports(tx: Tx, tenantId: string, kind: "unknown" | "known", after?: string):
+    Promise<{ reports: ListedReport[]; next: string | null }> {
   const rows = await tx.usageReport.findMany({
-    where: { tenantId, route: "tenant-key", costMicros: null }, orderBy: [{ receivedAt: "desc" }, { callId: "desc" }],
+    where: { tenantId, route: "tenant-key", costMicros: kind === "unknown" ? null : { not: null } }, orderBy: [{ receivedAt: "desc" }, { callId: "desc" }],
     take: UNKNOWN_PAGE + 1, ...(after ? { cursor: { tenantId_callId: { tenantId, callId: after } }, skip: 1 } : {}),
   });
   const page = rows.slice(0, UNKNOWN_PAGE);
@@ -335,11 +482,44 @@ export async function listUnknownReports(tx: Tx, tenantId: string, after?: strin
   });
   const settled = new Map(logs.filter(l => l.action === REPORT_ACTION.settle).map(l => [callIdOf(l.resourceId), readSettlement(l).cost.toString()]));
   const actor = new Map(logs.filter(l => l.action === REPORT_ACTION.record).map(l => [callIdOf(l.resourceId), l.actor]));
+  const corrected = page.length === 0 ? new Map<string, Correction>() : await corrections(tx, tenantId);
   return {
     reports: page.map(r => ({ callId: r.callId, companyId: r.companyId, projectId: r.projectId, agentId: r.agentId, runId: r.runId,
       provider: r.provider, model: r.model, inputTokens: r.inputTokens?.toString() ?? null, outputTokens: r.outputTokens?.toString() ?? null,
-      receivedAt: r.receivedAt.toISOString(), reportedBy: actor.get(r.callId) ?? null, settledCostMicros: settled.get(r.callId) ?? null })),
+      receivedAt: r.receivedAt.toISOString(), reportedBy: actor.get(r.callId) ?? null, costMicros: r.costMicros?.toString() ?? null,
+      settledCostMicros: settled.get(r.callId) ?? null, correctedCostMicros: corrected.get(r.callId)?.cost.toString() ?? null })),
     next: rows.length > UNKNOWN_PAGE ? page[page.length - 1].callId : null,
+  };
+}
+
+export const listUnknownReports = (tx: Tx, tenantId: string, after?: string) => listTenantKeyReports(tx, tenantId, "unknown", after);
+export const listKnownReports = (tx: Tx, tenantId: string, after?: string) => listTenantKeyReports(tx, tenantId, "known", after);
+
+export type RefusedReport = Readonly<{ id: string; callId: string; reason: RefusedReason; refusedAt: string; reportedBy: string; companyId: string;
+  runId: string | null; route: string; provider: string; model: string; inputTokens: number | null; outputTokens: number | null;
+  /** The client sent the same report again and it was stored: nothing is missing any more. Other content under the call id does not count. */
+  storedSince: boolean }>;
+
+/** Reports a cap refused, newest first: calls the ledger does not count unless they were stored since. */
+export async function listRefusedReports(tx: Tx, tenantId: string, after?: string): Promise<{ reports: RefusedReport[]; next: string | null }> {
+  // A cursor names a row of this list or nothing: an id of another row must not act as a position.
+  if (after && !await tx.activityLog.findFirst({ where: { id: after, tenantId, action: REPORT_ACTION.refused }, select: { id: true } })) {
+    return { reports: [], next: null };
+  }
+  const rows = await tx.activityLog.findMany({ where: { tenantId, action: REPORT_ACTION.refused, resource: REPORT_RESOURCE },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: UNKNOWN_PAGE + 1, ...(after ? { cursor: { id: after }, skip: 1 } : {}) });
+  const page = rows.slice(0, UNKNOWN_PAGE).map(r => ({ ...r, callId: callIdOf(r.resourceId)! }));
+  const stored = new Map((page.length === 0 ? [] : await tx.usageReport.findMany({
+    where: { tenantId, callId: { in: page.map(r => r.callId) } }, select: { callId: true, binding: true } })).map(r => [r.callId, r.binding]));
+  type Details = Omit<RefusedReport, "id" | "callId" | "refusedAt" | "reportedBy" | "storedSince"> & { binding: string };
+  return {
+    reports: page.map(r => {
+      const d = r.details as unknown as Details;
+      return { id: r.id, callId: r.callId, reason: d.reason, refusedAt: r.createdAt.toISOString(), reportedBy: r.actor, companyId: d.companyId,
+        runId: d.runId, route: d.route, provider: d.provider, model: d.model, inputTokens: d.inputTokens, outputTokens: d.outputTokens,
+        storedSince: stored.get(r.callId) === d.binding };
+    }),
+    next: rows.length > UNKNOWN_PAGE ? page[page.length - 1].id : null,
   };
 }
 
@@ -362,8 +542,8 @@ export type StoredReport = Readonly<{ callId: string; runId: string | null; rout
   inputTokens: string | null; outputTokens: string | null;
   /** What the ledger counts for this call; null = unknown, never zero. */
   costMicros: string | null;
-  /** `priced` by the server at receipt, `settled` by an administrator, null while unknown. */
-  costSource: "priced" | "settled" | null; receivedAt: string }>;
+  /** `priced` by the server at receipt, `settled` or `corrected` by an administrator, null while unknown. */
+  costSource: "priced" | "settled" | "corrected" | null; receivedAt: string }>;
 export type ReadResult =
   | { status: "ok"; reports: StoredReport[]; next: string | null }
   | { status: "invalid" | "unknown-scope" };
@@ -421,16 +601,20 @@ export async function readUsageReports(tx: Tx, tenantId: string, reader: Reporte
     where: { ...settlementsOf(tenantId), resourceId: { in: open.map(r => resourceIdOf(r.callId)) } },
     select: { resourceId: true, details: true } });
   const settled = new Map(logs.map(l => { const v = readSettlement(l); return [v.callId, v] as const; }));
+  const corrected = page.some(r => r.route === "tenant-key")
+    ? await corrections(tx, tenantId, { details: { path: ["companyId"], equals: companyId } }) : new Map<string, Correction>();
   return {
     status: "ok",
     reports: page.map(r => {
       const statement = settled.get(r.callId);
       if (statement && statement.binding !== r.binding) throw new Error("Invalid usage settlement");
-      const cost = r.costMicros ?? statement?.cost ?? null;
+      const correction = corrected.get(r.callId);
+      if (correction && correction.binding !== r.binding) throw new Error("Invalid usage correction");
+      const cost = correction?.cost ?? r.costMicros ?? statement?.cost ?? null;
       return { callId: r.callId, runId: r.runId, route: r.route, provider: r.provider, model: r.model,
         inputTokens: r.inputTokens?.toString() ?? null, outputTokens: r.outputTokens?.toString() ?? null,
         costMicros: cost === null ? null : cost.toString(),
-        costSource: r.costMicros !== null ? "priced" as const : statement ? "settled" as const : null,
+        costSource: correction ? "corrected" as const : r.costMicros !== null ? "priced" as const : statement ? "settled" as const : null,
         receivedAt: r.receivedAt.toISOString() };
     }),
     next: rows.length > READ_PAGE ? page[page.length - 1].callId : null,
@@ -473,7 +657,7 @@ async function settledReports(tx: Tx, tenantId: string, ids: { companyId: string
 
 export type ClientUsage = Readonly<{
   /**
-   * Known cost (priced here, or settled by an administrator) of tenant-key reports received since the period start, per scope.
+   * Known cost (priced here, or settled or corrected by an administrator) of tenant-key reports received since the period start, per scope.
    * `tenant` and `company` also hold the calls of client sessions that reserved (session-hold-ledger.ts): open ones at their worst case.
    */
   tenant: bigint; company: bigint; project: bigint; agent: bigint; run: bigint;
@@ -497,9 +681,14 @@ export async function clientUsage(tx: Tx, tenantId: string,
     where: { tenantId, route: "tenant-key", costMicros: null, OR: [period, { companyId: ids.companyId, runId: ids.runId }] },
   });
   const settled = unknown === 0 ? [] : await settledReports(tx, tenantId, ids, start);
-  const add = (counts: (r: (typeof settled)[number]) => boolean) => settled.reduce((total, r) => counts(r) ? total + r.cost : total, 0n);
+  // A correction adds the difference to what the report counts as already, in the report's own month and scopes.
+  const corrected = [...(await corrections(tx, tenantId, { OR: [{ createdAt: { gte: start } },
+    ...(ids.runId ? [{ details: { path: ["runId"], equals: ids.runId } }] : [])] })).values()].map(c => ({ ...c, cost: c.cost - c.base,
+    inPeriod: c.receivedAt >= start, onRun: ids.runId !== "" && c.companyId === ids.companyId && c.runId === ids.runId }));
+  const counted = [...settled, ...corrected];
+  const add = (counts: (r: (typeof counted)[number]) => boolean) => counted.reduce((total, r) => counts(r) ? total + r.cost : total, 0n);
   const sessions = await sessionExposure(tx, tenantId, ids.companyId, start);
-  const inCompany = (r: (typeof settled)[number]) => r.inPeriod && r.companyId === ids.companyId;
+  const inCompany = (r: (typeof counted)[number]) => r.inPeriod && r.companyId === ids.companyId;
   return {
     tenant: await sum(period) + add(r => r.inPeriod) + sessions.tenant,
     company: await sum({ ...period, companyId: ids.companyId }) + add(inCompany) + sessions.company,

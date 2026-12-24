@@ -75,6 +75,7 @@ async function invoke(handler: any, req: any) {
 }
 
 const unapprove = getHandler(marketplaceRouter, "post", "/connectors/:slug/unapprove");
+const approve = getHandler(marketplaceRouter, "post", "/connectors/:slug/approve");
 const patch = getHandler(marketplaceRouter, "patch", "/connectors/:slug");
 
 beforeEach(() => {
@@ -86,16 +87,38 @@ beforeEach(() => {
 describe("POST /connectors/:slug/unapprove — admin only", () => {
   it("non-admin → 403, no update", async () => {
     process.env.MARKETPLACE_ADMIN_EMAILS = "admin@example.com";
-    userFindUnique.mockResolvedValue({ email: "notadmin@example.com" });
+    userFindUnique.mockResolvedValue({ email: "notadmin@example.com", emailVerifiedAt: new Date() });
     const { nextErr } = await invoke(unapprove, { params: { slug: "acme-crm" } });
     expect(nextErr?.statusCode).toBe(403);
     expect(connectorUpdate).not.toHaveBeenCalled();
     delete process.env.MARKETPLACE_ADMIN_EMAILS;
   });
 
+  it.each([
+    ["approve", approve, "admin@example.com", null],
+    ["approve", approve, "notadmin@example.com", new Date()],
+    ["unapprove", unapprove, "admin@example.com", null],
+  ] as const)("%s is refused unless the address is listed and verified", async (_name, handler, email, emailVerifiedAt) => {
+    process.env.MARKETPLACE_ADMIN_EMAILS = "admin@example.com";
+    userFindUnique.mockResolvedValue({ email, emailVerifiedAt });
+    const { nextErr } = await invoke(handler, { params: { slug: "acme-crm" } });
+    expect(nextErr?.statusCode).toBe(403);
+    expect(connectorUpdate).not.toHaveBeenCalled();
+    delete process.env.MARKETPLACE_ADMIN_EMAILS;
+  });
+
+  it("admin → approve sets isApproved=true", async () => {
+    process.env.MARKETPLACE_ADMIN_EMAILS = "admin@example.com";
+    userFindUnique.mockResolvedValue({ email: "admin@example.com", emailVerifiedAt: new Date() });
+    const { nextErr } = await invoke(approve, { params: { slug: "acme-crm" } });
+    expect(nextErr).toBeUndefined();
+    expect(connectorUpdate).toHaveBeenCalledWith(expect.objectContaining({ data: { isApproved: true } }));
+    delete process.env.MARKETPLACE_ADMIN_EMAILS;
+  });
+
   it("admin → sets isApproved=false", async () => {
     process.env.MARKETPLACE_ADMIN_EMAILS = "admin@example.com";
-    userFindUnique.mockResolvedValue({ email: "admin@example.com" });
+    userFindUnique.mockResolvedValue({ email: "admin@example.com", emailVerifiedAt: new Date() });
     connectorFindUnique.mockResolvedValue({ id: "c1", slug: "acme-crm" });
     const { res, nextErr } = await invoke(unapprove, { params: { slug: "acme-crm" } });
     expect(nextErr).toBeUndefined();
@@ -108,7 +131,7 @@ describe("POST /connectors/:slug/unapprove — admin only", () => {
 
   it("admin, connector not found → 404", async () => {
     process.env.MARKETPLACE_ADMIN_EMAILS = "admin@example.com";
-    userFindUnique.mockResolvedValue({ email: "admin@example.com" });
+    userFindUnique.mockResolvedValue({ email: "admin@example.com", emailVerifiedAt: new Date() });
     connectorFindUnique.mockResolvedValue(null);
     const { nextErr } = await invoke(unapprove, { params: { slug: "missing" } });
     expect(nextErr?.statusCode).toBe(404);
