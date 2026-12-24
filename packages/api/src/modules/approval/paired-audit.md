@@ -190,8 +190,10 @@ nothing about why (refused, rolled back, another session, forgotten) and never m
 compares it with `/review` before it signs. With the switch off that answer is
 unchanged; older phones refuse the extra key, so they need the update first.
 
-A delivery belongs to its approval run. Stopping the executing run of an execution
-grant has no signed record yet; the database function must take that run first.
+A delivery belongs to its approval run. For an execution grant the phone signs for the
+executing run that the reviewed text names, not for the approval run; the database takes it
+only while the assignment of the grant belongs to that run (migration
+20261224000300_paired_stop_executing_run).
 
 ## MOB-12 Watch decisions (BRA-435)
 

@@ -261,7 +261,7 @@
     "file": "packages/api/src/index.ts",
     "kind": "queryRaw",
     "count": 1,
-    "reason": "/health liveness probe `SELECT 1`: touches no tenant row and must answer even when tenant context is unavailable; fixed SQL, no parameters."
+    "reason": "/health and /ready probe: a constant or one database setting (app.rls_fail_closed), touches no tenant row and must answer even when tenant context is unavailable; fixed SQL, no parameters."
   },
   {
     "file": "packages/api/src/lib/task-effects.ts",
