@@ -65,6 +65,8 @@ describe("EK1-06 list of routes that ask for the calling app", () => {
       "post /approvals/:id/decide",
       // A signed webhook has no person.
       "post /hooks/:companySlug/:event",
+      // Only reads the cost limit of a plan (MAL-02); the start itself stands right after it in the file.
+      "post /jobs/cost-quote",
       // Its pipelines wait for a start by hand.
       "post /starters/:id/clone",
       // Changes the limits of a schedule that is on already.
