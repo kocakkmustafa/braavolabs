@@ -443,7 +443,7 @@ const server = app.listen(env.API_PORT, env.API_HOST, () => {
   initJobAlerts();
   initBudgetAlertDelivery(); // AJS-03: no-op unless BUDGET_ALERT_DELIVERY=true
   initIapReverifySweeper(); // BRA-297a: no-op while IAP_REVERIFY_ENABLED=false (default)
-  initHoldSettlement(); // MAL-01: no-op unless PROVIDER_SPEND_CAP=true; closes stale open holds at their worst case
+  initHoldSettlement(); // MAL-01: closes stale open holds at their worst case; with PROVIDER_SPEND_CAP off it only looks while none is open
   initConversationSweep(); // EK1-04: no-op unless the conversation flags are on; closes conversations idle for 7 days
 
   // Initialize the external-automation poller (30s tick) — mirrors connected

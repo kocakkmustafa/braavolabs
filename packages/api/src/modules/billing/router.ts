@@ -144,7 +144,7 @@ authedRouter.get("/usage", async (req, res, next) => {
         where: {
           createdAt: { gte: periodStart },
           pipeline: { company: { tenantId } },
-          // One action on a computer (BIL-02) or a draft being read (KOD-07) is no run of a pipeline.
+          // One action on a computer (BIL-02), a draft being read (KOD-07) or a question to the phone (MOB-04) is no run of a pipeline.
           ...ordinaryRuns,
         },
       }),

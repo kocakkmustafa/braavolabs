@@ -9,6 +9,7 @@ import { joinWorkSession, readWorkSession } from "../../lib/work-session";
 import { ownTool } from "../agent/own-tool";
 import type { ToolDefinition } from "../agent/registry";
 import { grantClockIn } from "../approval/grant-clock";
+import { joinSession } from "../pipeline/schedule-session";
 import { proposalPrefix } from "./anchor-run";
 import { effectInputRefused, effectInputSchema, effectInputVersion } from "./effect-input";
 import { bundleId, permittedScope, teamOf, type ComputerScope } from "./computer-scope";
@@ -149,12 +150,16 @@ export async function writeProposal(asker: Asker, proposed: Proposed, ordinal: n
 
     const session = await readWorkSession(tx, actor, asker.runId);
     if (!session || session.closed || session.companyId !== companyId) return "no_session";
-    await joinWorkSession(tx, actor, companyId, session.sessionId);
+    // OTO-06: a scheduled run asks inside the session of its schedule, which takes scheduled runs only.
+    const scheduled = await tx.workSession.findFirst({ where: { id: session.sessionId, tenantId, ownerId: userId,
+      schedulePipelineId: { not: null } }, select: { id: true } });
+    if (scheduled) await joinSession(tx, session.sessionId);
+    else await joinWorkSession(tx, actor, companyId, session.sessionId);
     const now = await grantClockIn(tx);
     const marker: ProposalMarker = { v: 1, parentRunId: asker.runId, parentStepId: asker.stepId,
       parentAttemptMs: asker.attempt.getTime(), computerId, window: scope.window ?? null };
     const run = await tx.run.create({ data: { id: proposalPrefix + randomUUID(), tenantId, workspaceId: companyId, pipelineId,
-      ownerUserId: userId, trigger: "manual", status: "PENDING", input: { computerAction: marker } as Prisma.InputJsonObject, idempotencyKey,
+      ownerUserId: userId, trigger: scheduled ? "scheduled" : "manual", status: "PENDING", input: { computerAction: marker } as Prisma.InputJsonObject, idempotencyKey,
       deadline: new Date(now.getTime() + proposalMs) }, select: { id: true } });
     await tx.run.updateMany({ where: { id: run.id, tenantId }, data: { status: "RUNNING", state: "RUNNING", startedAt: now } });
     const step = await tx.runStep.create({ data: { runId: run.id, agentId: asker.agentId, stepIndex: 0, name: asker.stepName,

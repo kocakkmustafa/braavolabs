@@ -43,7 +43,8 @@ const isManager = (c: LoopCfg) => c.toolNames.includes("delegate");
 const engage = () => db.log.push({ id: "latch-1", tenantId: "t1", action: "governance.global_stop", resource: "company", resourceId: "c1", actor: "u1", details: {}, createdAt: new Date() });
 const refusals = () => db.log.filter((r) => r.action === "governance.scope_stop");
 const finals = () => prismaMock.run.updateMany.mock.calls.map((c) => c[0].data).filter((d) => d.status);
-const start = (steps: unknown = []) => processHierarchicalRun({
+const start = (steps: unknown = [], more: object = {}) => processHierarchicalRun({
+  ...more,
   runId: "r1", tenantId: "t1", jobId: "j1", input: "go",
   pipeline: { id: "p1", companyId: "c1", managerAgentId: "m1", maxDelegationDepth: 3, steps } as never,
 });
@@ -365,6 +366,25 @@ describe("AJS-09 b: milestones in hierarchical runs", () => {
     expect(prismaMock.runStep.create).not.toHaveBeenCalled();
     expect(finals()).toEqual([expect.objectContaining({ status: "FAILED", error: expect.stringContaining("could not read") })]);
     expect(db.log.find((r) => r.action === "run.hierarchical_failed")!.details.cause).toBe("milestone_evidence");
+  });
+
+  it("a pin that cannot be read: the queue tries again, the last attempt ends the run and says so", async () => {
+    prismaMock.activityLog.findMany.mockRejectedValue(new Error("database away"));
+    await expect(start([], { lastAttempt: false })).rejects.toThrow("database away");
+    expect(finals()).toEqual([]);
+    expect(await start([], { lastAttempt: true, spentUsd: 0.5 })).toEqual({ type: "RUN_FAILED", error: expect.stringContaining("could not read"), costUsd: 0.5 });
+    expect(finals()).toEqual([expect.objectContaining({ status: "FAILED", error: expect.stringContaining("could not read") })]);
+    expect(loop).not.toHaveBeenCalled();
+  });
+
+  it("the end of a manager run is handed back once, and not for a run stopped from outside", async () => {
+    expect(await start()).toMatchObject({ type: "RUN_COMPLETED" });
+    loop.mockRejectedValueOnce(new Error("provider away"));
+    db.status = "RUNNING";
+    expect(await start()).toMatchObject({ type: "RUN_FAILED", error: "provider away" });
+    db.status = "RUNNING";
+    loop.mockImplementationOnce(async () => { db.status = "CANCELLED"; return done; });
+    expect(await start()).toBeUndefined();
   });
 
   it("flag OFF: a milestone changes nothing", async () => {
