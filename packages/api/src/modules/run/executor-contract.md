@@ -35,7 +35,7 @@ the exact JSON array built by `statement.*` in `executor-contract.ts`:
 lowercase UUIDs (uppercase is rejected, not normalised), `issuedAtMs` at most
 30 s old and 5 s ahead. Replay is also closed in the database (enroll by
 computer, claim by attempt, report by sequence, settle by effect). `fetch`
-(MOB-04 c) is a read and is fresh only, not once-only.
+(MOB-04 c) is a read; its one use is recorded in Redis.
 
 | op | Signed fields after tenant, user |
 |---|---|
@@ -61,6 +61,7 @@ per minute per user, shared by all of that user's computers.
 |---|---|---|
 | `POST /enroll` | `{computerId, keyId, publicKey, issuedAtMs, app?, signature}`; `app` (EK1-06): `desktop` or `cli`, stored as signed. A server without EK1-06 refuses the field: deploy it before a client that sends it | `201 {computerId, keyId}` |
 | `DELETE /computers/:computerId` | none | `200 {status:"revoked"}`, `503` + `Retry-After: 1` on `conflict` (call again), else 409 |
+| `GET /computers`, `PATCH /computers/:computerId` (`COMPUTER_TARGET`, KOD-02) | see `computer-target.md` | the owner's own computers and their names; 404 while the switch is off |
 | `GET /offers[?runId=]` | none | `200 {offers:[{runId, stepId, attempt, sessionId, revision, about:{task, step, effect:{app, op}\|null}}]}`: the owner's running steps configured for a computer and not yet claimed, every value from server state. `about` is for the owner to read before starting the step: it is not signed, and never carries the text or the point. `effect` is null for a step that is no supervised effect |
 | `POST /claims` | `{runId, stepId, computerId, keyId, connectionId, issuedAtMs, signature}` | `201 {assignmentId}`. The verified binding is the server's current offer for that step; sign exactly the offer you read |
 | `POST /reports` | signed `report` body | `200 {ok:true}`. Sequence 1 acknowledges; then heartbeat `running` with sequence+1 about every 5 s. The lease is 15 s; a lapsed lease is never renewed and the attempt cannot be claimed again |
@@ -442,14 +443,14 @@ grant, MOB-05, OTO-06, EK2-04, BIL-02) bind their own grant to `effectId` and
   yet when the step input is written. The lock in the consuming transaction closes the reuse.
 - The MOB-02 executor-bound grant, its consumption and its
   production caller are built (MOB-02 b, MOB-04 b, c; `EXECUTION_GRANTS` OFF).
-- `fetch` is fresh only (30 s), not once-only: a replay inside that window by
-  a holder of the owner's access token reads the same work for the same
-  connection; it cannot report or settle without the key.
-- Approval anchor runs (`pex_`) whose grant is never consumed and whose
-  owner never asks again stay `WAITING_APPROVAL` after their 5 min deadline
-  (they hold that pipeline's scheduled ticks) until a sweeper closes them;
-  none exists yet. They also appear in run lists like the `pr16_` review
-  anchors.
+- `fetch` is once-only: the first use of a valid statement is recorded in
+  Redis for all API hosts (`fetch-once.ts`), whatever it answered. A copy from
+  a log or a proxy reads nothing. Sign a new statement for every poll, never
+  send one twice. Without Redis nothing is released (`204`).
+- Approval anchor runs (`pex_`) whose grant is never consumed are closed
+  within 5 minutes after their 5 min deadline (`anchor-sweep.ts`), at once by
+  the owner's next ask or the pipeline's next tick. Run lists and run counts
+  leave them out; the question itself is in the approvals.
 - Platform dispatch key custody and the pinned public key in release builds
   (operator / founder step; no key exists).
 - Enrollment authority is the owner session plus key possession; an

@@ -12,14 +12,14 @@ export default function GdprPage() {
   const copy = useLegacyTranslations("surface");
   const sections = SECTION_IDS.map(id => ({ id, title: copy(`legal.gdpr.${id}.title`), body: copy(`legal.gdpr.${id}.body`) }));
   const uiText = useLegacyTranslations("uiCopy");
-  // Every visitor sees the translated preview notice. Legal completion remains open.
+  // Every visitor sees what this page does not state yet.
   const t = useTranslations();
   const legal = useTranslations("static.common.legalNavigation");
   const locale = useLocale();
   const backLabel = t("static.common.back");
   const showBanner = true;
   const updatedMonth = new Intl.DateTimeFormat(locale, { month: "long", year: "numeric", timeZone: "UTC" })
-    .format(new Date("2026-10-20T00:00:00Z"));
+    .format(new Date("2026-12-24T00:00:00Z"));
 
   const [activeSection, setActiveSection] = useState<string>("");
   const proseRef = useRef<HTMLDivElement>(null);
@@ -147,7 +147,7 @@ export default function GdprPage() {
             className="bv-mono"
             style={{ color: "var(--color-outline)", marginTop: 12 }}
           >
-            {t("static.common.lastUpdated")}{" "}<time dateTime="2026-10-20">{updatedMonth}</time>
+            {t("static.common.lastUpdated")}{" "}<time dateTime="2026-12-24">{updatedMonth}</time>
           </p>
 
           {/* Doc switcher pills */}

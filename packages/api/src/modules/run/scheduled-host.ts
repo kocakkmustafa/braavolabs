@@ -10,7 +10,7 @@ import { executorContractEnabled } from "./executor-dispatch";
 // same tenant and user. An offline, ended, revoked or unverified executor and
 // an unsettled effect are never shown as success. See scheduled-host.md.
 type Actor = { tenantId: string; userId: string };
-type Step = { id: string; status: string; startedAt: Date | null };
+type Step = { id: string; status: string; startedAt: Date | null; output?: unknown };
 type Snapshot = { id: string; status: string; steps: Step[] };
 type Session = { sessionId: string; revision: number; closed: boolean } | null | undefined;
 
@@ -75,9 +75,15 @@ export async function executorSettlement(actor: Pick<Actor, "tenantId">, run: Sn
   try {
     const effects = await scoped(actor.tenantId, tx => tx.executionEffect.findMany({
       where: { tenantId: actor.tenantId, assignment: { tenantId: actor.tenantId, runId: run.id } },
-      select: { settledAt: true, outcome: true, resultHash: true, assignment: { select: { stepId: true, attempt: true } } },
+      select: { id: true, settledAt: true, outcome: true, resultHash: true, assignment: { select: { stepId: true, attempt: true } } },
     }));
     if (!effects.length) return null;
+    // A later attempt that found the effect already done takes that result over (executor-worker.ts, `adopted`)
+    // and names it in the step's output; it never runs it a second time.
+    const adopted = new Set(run.steps.flatMap(s => {
+      const id = s.status === "COMPLETED" ? (s.output as { executor?: { effectId?: unknown } } | null | undefined)?.executor?.effectId : undefined;
+      return effects.some(e => e.id === id && e.assignment.stepId === s.id && e.settledAt && e.resultHash && e.outcome === "succeeded") ? [s.id] : [];
+    }));
     const steps = effects.map(e => ({
       stepId: e.assignment.stepId,
       attempt: e.assignment.attempt.toISOString(),
@@ -87,7 +93,7 @@ export async function executorSettlement(actor: Pick<Actor, "tenantId">, run: Sn
     const current = new Map(run.steps.map(s => [s.id, s.startedAt?.toISOString()]));
     const stepIds = new Set(steps.map(s => s.stepId));
     const successVerified = run.status === "COMPLETED" && !steps.some(s => s.status === "unknown") &&
-      [...stepIds].every(id => steps.some(s => s.stepId === id && s.attempt === current.get(id) && s.status === "succeeded"));
+      [...stepIds].every(id => adopted.has(id) || steps.some(s => s.stepId === id && s.attempt === current.get(id) && s.status === "succeeded"));
     return { executorSettlement: { steps, successVerified } };
   } catch {
     // Unreadable settlement is unknown, never success.

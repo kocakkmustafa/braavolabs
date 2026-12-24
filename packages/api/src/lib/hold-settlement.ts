@@ -26,6 +26,7 @@ import { spendStore } from "./spend-store";
 import { sweepSessionHolds } from "./session-hold-store";
 import { resolveHold } from "../modules/spend-cap/reservation";
 import { HOLD_IDENTITY_MISMATCH } from "./provider-reservation";
+import { addSweptModelCost, modelCostsEnabled } from "../modules/pipeline/model-cost";
 
 type Tx = Prisma.TransactionClient;
 
@@ -87,6 +88,21 @@ export async function settleTenantHolds(tenantId: string, opts: { now?: number; 
             // The failed turn never wrote its cost, so add the settled amount there too, else it would vanish from budgets.
             const usd = new Prisma.Decimal(row.maximum.toString()).div(1_000_000);
             const own = { pipeline: { company: { tenantId } } };
+            // GOZ-04: a leg that is still paying writes absolute figures over this amount, and its per-model record
+            // with them: wait for a later tick. A pause or a stop changes the run at once while the turn goes on, so
+            // the steps count too. The run is locked first (the order of every run writer), so none starts in between.
+            // Only what began within the grace can still be paying: a crashed worker leaves its step row RUNNING for
+            // good (the retry opens a new one), and that must not keep the worst case in the budgets for ever.
+            if (modelCostsEnabled()) {
+              await tx.$queryRaw`
+                SELECT r.id FROM runs r JOIN pipelines p ON p.id = r.pipeline_id JOIN companies c ON c.id = p.company_id
+                WHERE r.id = ${row.runId} AND c.tenant_id = ${tenantId} FOR NO KEY UPDATE OF r`;
+              const fresh = { gt: new Date((opts.now ?? Date.now()) - graceMs) };
+              if (await tx.run.count({ where: { id: row.runId, ...own, OR: [
+                { status: "RUNNING", OR: [{ startedAt: fresh }, { steps: { some: { OR: [{ startedAt: fresh }, { createdAt: fresh }] } } }] },
+                { steps: { some: { status: "RUNNING", startedAt: fresh } } },
+              ] } })) return false;
+            }
             const step = await tx.runStep.findFirst({ where: { id: row.stepId, runId: row.runId, run: own }, select: { costUsd: true } });
             const run = await tx.run.findFirst({ where: { id: row.runId, ...own }, select: { costUsd: true } });
             if (!step || !run) return false;
@@ -94,6 +110,9 @@ export async function settleTenantHolds(tenantId: string, opts: { now?: number; 
             await tx.runStep.updateMany({ where: { id: row.stepId, runId: row.runId, run: own },
               data: { costUsd: step.costUsd === null ? usd : { increment: usd } } });
             await tx.run.updateMany({ where: { id: row.runId, ...own }, data: { costUsd: run.costUsd === null ? usd : { increment: usd } } });
+            // GOZ-04: and to the same step's per-model record, or the match would show this call as missing there.
+            await addSweptModelCost(tx, { tenantId, runId: row.runId, stepId: row.stepId, model: row.model,
+              micros: row.maximum, priorStepUsd: Number(step.costUsd ?? 0) });
             await tx.activityLog.create({ data: {
               tenantId, actor: "system", resource: "run", resourceId: row.runId, action: "model.hold.settled-worst-case",
               details: { callId: row.callId, runStepId: row.stepId, maximumMicros: row.maximum.toString(),
@@ -148,16 +167,55 @@ export function runHoldSettlement(opts: { now?: number; graceMs?: number } = {})
   });
 }
 
+/**
+ * Whether any tenant still has an open hold on a customer's key. Includes one flagged for review
+ * (`model.hold.identity-mismatch`), which the sweep never closes: it keeps the hourly tick alive, which only costs reads.
+ */
+export function anyOpenHold(): Promise<boolean> {
+  return runWithoutTenant("cron:hold-settlement", async () => {
+    for (let after: string | undefined; ;) {
+      // Not a Prisma cursor: when that tenant is deleted meanwhile, the next page would be empty and holds missed.
+      const page = await prisma.tenant.findMany({
+        select: { id: true }, orderBy: { id: "asc" }, take: TENANT_PAGE,
+        ...(after ? { where: { id: { gt: after } } } : {}),
+      });
+      for (const { id: tenantId } of page) {
+        const open = await runWithTenant(tenantId, () => tenantTx(async tx =>
+          await tx.spendHold.findFirst({
+            where: { tenantId, state: "open", OR: CUSTOMER_PAYERS.map(p => ({ keySource: p, payer: p })) }, select: { callId: true },
+          }) ?? await tx.spendSessionHold.findFirst({ where: { tenantId, sessionKind: "code", state: "open" }, select: { callId: true } }))).catch((err) => {
+            logger.error({ err, tenantId }, "hold settlement: look failed, sweeping"); // the sweep handles each tenant's fault alone
+            return true;
+          });
+        if (open) return true;
+      }
+      if (page.length < TENANT_PAGE) return false;
+      after = page[page.length - 1].id;
+    }
+  });
+}
+
 let timer: NodeJS.Timeout | null = null;
 
-/** Off unless PROVIDER_SPEND_CAP=true (holds exist only under the cap). */
+const capOn = () => process.env.PROVIDER_SPEND_CAP === "true";
+
+/**
+ * Hourly. New holds are made only under PROVIDER_SPEND_CAP=true, but holds that are open when the cap is switched off
+ * must still be closed. So with the cap off it looks every hour and does the full sweep only while a hold is open. It
+ * never ends by itself: a worker that still has the cap on may open holds later.
+ */
 export function initHoldSettlement(): void {
-  if (timer || process.env.PROVIDER_SPEND_CAP !== "true") return;
+  if (timer) return;
+  let running = false;
   timer = setInterval(() => {
-    runHoldSettlement().catch((err) => logger.error({ err }, "hold settlement tick failed"));
+    if (running) return; // a long tick is not started twice
+    running = true;
+    void (async () => {
+      if (capOn() || await anyOpenHold()) await runHoldSettlement();
+    })().catch((err) => logger.error({ err }, "hold settlement tick failed")).finally(() => { running = false; });
   }, HOLD_SETTLEMENT_INTERVAL_MS);
   timer.unref();
-  logger.info("Hold settlement initialized (1 h tick, 24 h grace, worst-case settlement)");
+  logger.info({ capOn: capOn() }, "Hold settlement initialized (1 h tick, 24 h grace, worst-case settlement)");
 }
 
 export function stopHoldSettlement(): void {

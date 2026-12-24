@@ -296,12 +296,18 @@ const envShape = z.object({
   // BIL-02: an agent may ask for one action on its owner's computer (modules/run/executor-contract.md). Default OFF; also needs the
   // execution grants with all their switches. Read from process.env per step, declared here so a mistyped value stops the boot.
   COMPUTER_ACTIONS: z.enum(["true", "false", ""]).optional(),
+  // KOD-02: start a run for one named computer of its owner (modules/run/computer-target.md). Default OFF; also needs the executor
+  // contract, WORK_SESSIONS and EXECUTION_GRANTS. Read from process.env per request, declared here so a mistyped value stops the boot.
+  COMPUTER_TARGET: z.enum(["true", "false", ""]).optional(),
   // MAL-11: which company may use which models, as JSON (services/team-model-policy.md). Unset = no policy. Any other value that does not
   // parse, also an empty one, refuses every model call; the boot goes on so that the rest of the API stays up. Read from process.env per call.
   TEAM_MODEL_POLICIES: z.string().optional(),
   // ENT-06 d: connector costs are written to tenant_connector_spend only (modules/marketplace/connector-spend.md). Default OFF; turn
   // it on only when every process runs a release that reads that table.
   CONNECTOR_SPEND_TABLE: z.enum(["true", "false", ""]).optional(),
+  // MOB-07: relay commands v2 (modules/relay/relay-commands-v2.md). Default OFF; read from process.env per request,
+  // declared here so a mistyped value stops the boot.
+  RELAY_COMMAND_RECEIPTS: z.enum(["true", "false", ""]).optional(),
   // BRA-P1-03-N1: /tenant-repos allowlist routes. Default-off (404). Needs the v* migration first.
   TENANT_REPOS_ENABLED: z.string().optional().default("false").transform((v) => v === "true"),
   // BRA-P2-02e: POST /agents/:id/worktree/plan (dry-run preview, no persistence). Default-off: 404 while false.
@@ -355,6 +361,9 @@ const envShape = z.object({
   // production; unset = off. modules/external/adapters/types.ts reads process.env at call time; this entry only
   // documents and shape-checks the name.
   EXTERNAL_ALLOW_INSECURE_HTTP: z.string().optional(),
+  // ENT-10: pinned run authority for Make pause and resume; only the literal "true" is ON (external/adapters/types.ts).
+  MAKE_RUN_AUTHORITY: z.string().optional(),
+  EXTERNAL_RETRY_STOP: z.string().optional(), // OTO-03, same rule
   // Vapi voice webhook HMAC secret — used to verify inbound Vapi callbacks.
   VAPI_WEBHOOK_SECRET: z.string().optional(),
   // ── Air-gap / offline mode ──

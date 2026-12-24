@@ -188,6 +188,34 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("a run started over the API
     // Every signature is on record with the hash of its text.
     const records = await db.activityLog.findMany({ where: { tenantId, action: "playbook.provenance_signed" }, select: { details: true } });
     expect(records).toEqual([{ details: { runId, statementSha256: createHash("sha256").update(signed.body.statement).digest("hex") } }]);
+
+    // 8. EK1-08: the playbook is on the list, the REAL runner replays it within the run's limits, and a start already in the
+    // queue is refused when the workspace's settings change before the runner picks it up.
+    const books = async () => (await call(owner, "GET", `/marketplace/templates/playbooks?companyId=${companyId}`)).body;
+    expect(await books()).toMatchObject({ items: [{ id: book, sourceRunId: runId, imported: false, stepCount: 1, cap: { maxSteps: 3 }, refusal: null }], nextCursor: null });
+    const replay = async () => {
+      const r = await call(owner, "POST", `/pipelines/${book}/run`, { input: { task: "synthetic" } });
+      expect(r.status, JSON.stringify(r.body)).toBeLessThan(300);
+      return h.queued.at(-1) as QueueJob;
+    };
+    const execute = (data: QueueJob) => runWithoutTenant("test", () => h.processor!({ id: "synthetic", data, attemptsMade: 0, attemptsStarted: 1 }));
+    const first = await replay();
+    expect(first.runId).not.toBe(runId);
+    const calls = loop.mock.calls.length;
+    await execute(first);
+    expect(loop).toHaveBeenCalledTimes(calls + 1);
+    expect(await db.run.findUniqueOrThrow({ where: { id: first.runId } })).toMatchObject({ status: "COMPLETED", pipelineId: book, jobBudget: { maxSteps: 3 } });
+    // A replay is not a new source.
+    expect(await save(first.runId)).toMatchObject({ status: 409, body: { code: "playbook_capture_is_playbook" } });
+
+    const second = await replay();
+    const { config } = await db.company.findUniqueOrThrow({ where: { id: companyId }, select: { config: true } });
+    await db.company.update({ where: { id: companyId }, data: { config: { ...(config as object), synthetic: "changed" } } });
+    await execute(second);
+    expect(loop).toHaveBeenCalledTimes(calls + 1);
+    expect(await db.run.findUniqueOrThrow({ where: { id: second.runId } })).toMatchObject({ status: "FAILED", error: "Playbook replay refused (playbook_settings_changed)." });
+    expect((await books()).items).toMatchObject([{ id: book, refusal: "playbook_settings_changed" }]);
+    expect(await call(owner, "POST", `/pipelines/${book}/run`, { input: {} })).toMatchObject({ status: 409, body: { code: "playbook_settings_changed" } });
   } finally {
     server.close();
     await dropTenants(db, tenants);

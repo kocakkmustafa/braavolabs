@@ -10,6 +10,7 @@ import { hasOpenApproval } from "../approval/exact-action";
 import { endQuestions } from "../approval/open-gate";
 import type { JobState } from "../run/job-state";
 import { assertTransitioned, resumeToRunning, revertRunAfterEnqueueFailure } from "../run/resume";
+import { closeRunResumes, holdRunResumes } from "../run/resume-job";
 import { transitionRun } from "../run/transition";
 import { deny, lockReviewScope, OrderedReviewUnavailable, recordOrderedReview, requireIssuedInputs } from "./ordered-review";
 import { closeOpenWork, type ClosedApproval } from "./ordered-review-cleanup";
@@ -75,6 +76,7 @@ export async function decideOrderedReview(actor: Actor, runId: string, raw: unkn
     // Another undecided approval still holds the run; its decision starts it.
     if (await hasOpenApproval(tx, runId, tenantId)) return { closed: true, start: false, from: "NEEDS_APPROVAL" as JobState };
     const { from } = await resumeToRunning(tx, runId, tenantId, { rejectIfAlreadyRunning: true });
+    await holdRunResumes(tx, runId, tenantId);
     return { closed: true, start: true, from };
   });
   await endQuestions(tenantId, ended);
@@ -83,6 +85,7 @@ export async function decideOrderedReview(actor: Actor, runId: string, raw: unkn
   if (result.start) {
     try {
       await enqueueRun(runId);
+      await closeRunResumes(runId, tenantId);
       resumed = true;
     } catch (err) {
       // The signed decision stands; the run goes back to waiting and /runs/:id/resume starts it.

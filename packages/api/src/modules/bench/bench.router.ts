@@ -13,6 +13,7 @@ import { z } from "zod";
 import { authMiddleware } from "../../middleware/auth";
 import { systemScope } from "../../middleware/system-scope";
 import { prisma } from "../../lib/db";
+import { isPlatformAdmin } from "../../lib/platform-admin";
 import { AppError } from "../../middleware/error";
 import { runBenchSuite } from "./bench.service";
 import { profileFields, profileKey, recordedJudge, recordedProfile } from "./bench-profile";
@@ -125,7 +126,7 @@ benchRouter.get("/:slug", systemScope("route:bench-public"), async (req, res, ne
 });
 
 // Operator-gated run trigger. Two acceptable creds:
-//   1. Authenticated request from an email in MARKETPLACE_ADMIN_EMAILS
+//   1. Authenticated request from a platform administrator (lib/platform-admin.ts)
 //   2. `X-Bench-Worker-Token` header matching BENCH_WORKER_TOKEN env
 //      (for the weekly CI cron — no session required)
 const runSchema = z.object({
@@ -157,10 +158,7 @@ benchRouter.post("/run", systemScope("route:bench-public"), async (req, res, nex
     // Admin path — fall through to the auth middleware.
     return authMiddleware(req, res, async () => {
       try {
-        const adminEmails = (process.env.MARKETPLACE_ADMIN_EMAILS ?? "")
-          .split(",").map((e) => e.trim().toLowerCase()).filter(Boolean);
-        const me = await prisma.user.findUnique({ where: { id: req.auth!.userId }, select: { email: true } });
-        if (!me || !adminEmails.includes(me.email.toLowerCase())) {
+        if (!(await isPlatformAdmin(req.auth!))) {
           throw new AppError(403, "Bench runs are restricted to platform admins");
         }
         const body = runSchema.parse(req.body);

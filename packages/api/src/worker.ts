@@ -40,9 +40,14 @@ process.on("uncaughtException", (err: Error) => {
 
 // MOB-04 c: with EXECUTION_GRANTS on, computer-step results bind only through
 // the pairing executor; configure it before taking jobs or do not start.
-bootstrapWorkerPairing().then(() => {
+bootstrapWorkerPairing().then((pairing) => {
+  // After the drain: the last jobs still read through the pairing executor.
+  const afterDrain = async () => {
+    await pairing?.disconnect().catch(() => logger.warn("Pairing disconnect failed during shutdown"));
+    await shutdownTelemetry();
+  };
   try {
-    runStandaloneWorker(shutdownTelemetry, startupSchedulePolicy());
+    runStandaloneWorker(afterDrain, startupSchedulePolicy());
   } catch (err) {
     // Same outcome as a synchronous startup throw before: log and exit 1.
     process.emit("uncaughtException", err as Error);
