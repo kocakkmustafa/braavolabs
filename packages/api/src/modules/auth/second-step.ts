@@ -11,7 +11,9 @@ import {
 import { endSessionsData } from "../../lib/session-version";
 import { runWithTenant } from "../../lib/tenant-context";
 import { matchTotp, newRecoveryCodes, newTotpKey, otpauthLink, recoveryDigest } from "../../lib/totp";
+import { sendSecondStepEmail } from "../../integrations/email-templates";
 import { grantClockIn } from "../approval/grant-clock";
+import { holdTenant } from "../telegram/ownership";
 import { issueTokenPair, revokeAllRefreshTokens } from "./auth.service";
 import { comparePassword } from "./password-hash";
 
@@ -68,12 +70,13 @@ export async function setUp(who: AuthPayload, password?: string): Promise<{ key:
   const { userId, tenantId } = who;
   const user = await prisma.user.findFirst({
     where: { id: userId, tenantId },
-    select: { email: true, passwordHash: true, emailVerifiedAt: true, oidcSubject: true, secondStep: { select: { confirmedAt: true } } },
+    select: { email: true, passwordHash: true, emailVerifiedAt: true, secondStep: { select: { confirmedAt: true } } },
   });
   if (!user) throw new AppError(401, "Invalid or expired token");
   if (user.secondStep?.confirmedAt) throw alreadyOn();
-  // Otherwise somebody who registered with a foreign address could shut out its owner, who arrives later.
-  if (!user.emailVerifiedAt && !user.oidcSubject) throw new AppError(409, "Verify your e-mail address first", undefined, "VERIFY_EMAIL_FIRST");
+  // Otherwise somebody who came with a foreign address could shut out its owner, who arrives later. Also after a company
+  // sign-in: there a company vouches for the address, not the mailbox.
+  if (!user.emailVerifiedAt) throw new AppError(409, "Verify your e-mail address first", undefined, "VERIFY_EMAIL_FIRST");
   if (user.passwordHash) {
     if (!password || !await comparePassword(password, user.passwordHash)) throw new AppError(403, "The password is not right", undefined, "SECOND_STEP_PROOF");
   } else if (!freshSignIn(who)) {
@@ -96,7 +99,7 @@ async function writeRecoveryCodes(tx: Prisma.TransactionClient, { userId, tenant
 }
 
 /** The first code switches it on. The recovery codes are in this one answer and nowhere else. */
-export async function confirm(who: Account, code: string): Promise<string[]> {
+export async function confirm(who: Account, code: string, locale?: string): Promise<string[]> {
   const { userId, tenantId } = who;
   const step = await stepOf(who);
   if (!step) throw notOn();
@@ -104,7 +107,7 @@ export async function confirm(who: Account, code: string): Promise<string[]> {
   if (Date.now() - step.createdAt.getTime() > SETUP_MS) throw new AppError(409, "This set-up has run out. Please start again", undefined, "SECOND_STEP_SETUP_EXPIRED");
   const timeStep = matchTotp(openAppKey(step), code.replace(/\s/g, ""), null);
   if (timeStep === null) throw wrongCode();
-  return await tenantTx(async (tx) => {
+  const codes = await tenantTx(async (tx) => {
     const { count } = await tx.secondStep.updateMany({
       // The same key: another set-up may have replaced it meanwhile.
       where: { userId, tenantId, confirmedAt: null, secret: step.secret }, data: { confirmedAt: new Date(), lastStep: timeStep },
@@ -113,6 +116,13 @@ export async function confirm(who: Account, code: string): Promise<string[]> {
     await log(tx, who, "on");
     return await writeRecoveryCodes(tx, who);
   });
+  tell(step, "on", locale);
+  return codes;
+}
+
+/** The mailbox hears of it, so an owner notices what somebody else did. Nobody waits for the mail; a refusal is reported there. */
+function tell(step: Step, what: "on" | "off", locale?: string): void {
+  void sendSecondStepEmail({ to: step.user.email, what, locale }).catch(() => undefined);
 }
 
 /** With a fresh code: does something to the second step and uses the code up in the same transaction. */
@@ -138,8 +148,9 @@ export async function renewRecoveryCodes(who: Account, code: string | undefined)
 /** The person came in with a recovery code just now: the device is lost, and it may have been the last code. */
 const cameByRecovery = (who: AuthPayload) => who.byRecoveryCode === true && freshSignIn(who);
 
-export async function switchOff(who: AuthPayload, code: string | undefined): Promise<void> {
+export async function switchOff(who: AuthPayload, code: string | undefined, locale?: string): Promise<void> {
   const { userId, tenantId } = who;
+  const step = await stepOf(who);
   const remove = async (tx: Prisma.TransactionClient) => {
     const { count } = await tx.secondStep.deleteMany({ where: { userId, tenantId, confirmedAt: { not: null } } });
     if (count !== 1) throw notOn();
@@ -147,17 +158,23 @@ export async function switchOff(who: AuthPayload, code: string | undefined): Pro
   };
   if (!code && cameByRecovery(who)) await tenantTx(remove);
   else await withCode(who, code, remove);
+  if (step) tell(step, "off", locale);
 }
 
 /** Support, after checking who asks (docs/runbooks/second-step-lost.md). Can be repeated until the sessions are over. */
 export async function removeForLostDevice(who: Account, by: { reference: string; decidedBy: string }): Promise<{ removed: boolean; sessionsEnded: boolean }> {
   const { userId, tenantId } = who;
   const removed = await tenantTx(async (tx) => {
+    await holdTenant(tx, tenantId);
     const { count } = await tx.secondStep.deleteMany({ where: { userId, tenantId } });
     if (!count) return false;
     // Also with the other switch off: a permission may have been given from the lost device.
     await tx.user.updateMany({ where: { id: userId, tenantId }, data: { ...endSessionsData(), authorityVersion: { increment: 1 } } });
     await tx.scopedPermission.updateMany({ where: { tenantId, userId, revokedAt: null }, data: { revokedAt: await grantClockIn(tx) } });
+    // The lost device gets no more notifications, and a chat that was linked from it no more answers.
+    await tx.pushSession.deleteMany({ where: { tenantId, userId } });
+    await tx.device.deleteMany({ where: { userId, user: { tenantId } } });
+    await tx.telegramLink.updateMany({ where: { tenantId, userId, revokedAt: null }, data: { revokedAt: new Date() } });
     await log(tx, who, "removed", by, "system");
     return true;
   });

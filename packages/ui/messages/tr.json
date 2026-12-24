@@ -2572,8 +2572,8 @@
       "useCode": "Uygulamadaki kodu kullan",
       "back": "Girişe dön",
       "wrong": "Bu kod doğru değil ya da daha önce kullanıldı. Sıradaki kodu dene.",
-      "expired": "Çok uzun sürdü. Lütfen yeniden giriş yap.",
-      "tooMany": "Çok fazla deneme oldu. 15 dakika bekle ya da bir kurtarma kodu kullan.",
+      "expired": "Bu giriş sona erdi. Lütfen yeniden giriş yap.",
+      "tooMany": "Çok fazla deneme oldu. Bir süre bekle ya da bir kurtarma kodu kullan.",
       "unavailable": "Şu anda yapılamıyor. Lütfen birazdan yeniden dene.",
       "failed": "Bir şeyler ters gitti. Lütfen yeniden dene.",
       "wrongPassword": "Şifre doğru değil.",
@@ -2603,7 +2603,8 @@
       "download": "Dosya olarak kaydet",
       "saved": "Kaydettim",
       "renewNote": "On yeni kod alırsın. Eskileri geçersiz olur.",
-      "offNote": "Girişte yalnız ilk adım sorulur. Kurtarma kodların geçersiz olur."
+      "offNote": "Girişte yalnız ilk adım sorulur. Kurtarma kodların geçersiz olur.",
+      "codesUnseen": "Açıldı, ama kurtarma kodların gösterilemedi. Şimdi yenilerini al."
     }
   },
   "footer": {

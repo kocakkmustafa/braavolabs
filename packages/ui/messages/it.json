@@ -2572,8 +2572,8 @@
       "useCode": "Usa il codice dell’app",
       "back": "Torna all’accesso",
       "wrong": "Questo codice non è corretto o è già stato usato. Prova con il prossimo.",
-      "expired": "È passato troppo tempo. Accedi di nuovo.",
-      "tooMany": "Troppi tentativi. Aspetta 15 minuti o usa un codice di recupero.",
+      "expired": "Questo accesso è terminato. Accedi di nuovo.",
+      "tooMany": "Troppi tentativi. Attendi un po’ o usa un codice di recupero.",
       "unavailable": "Al momento non è possibile. Riprova tra poco.",
       "failed": "Qualcosa è andato storto. Riprova.",
       "wrongPassword": "La password non è corretta.",
@@ -2603,7 +2603,8 @@
       "download": "Salva come file",
       "saved": "Li ho salvati",
       "renewNote": "Ricevi dieci codici nuovi. Quelli vecchi non valgono più.",
-      "offNote": "L’accesso chiederà di nuovo solo il primo passaggio. I tuoi codici di recupero non varranno più."
+      "offNote": "L’accesso chiederà di nuovo solo il primo passaggio. I tuoi codici di recupero non varranno più.",
+      "codesUnseen": "È attivo, ma i codici di recupero non sono stati mostrati. Richiedine subito di nuovi."
     }
   },
   "footer": {

@@ -2572,8 +2572,8 @@
       "useCode": "Code aus der App verwenden",
       "back": "Zurück zur Anmeldung",
       "wrong": "Dieser Code stimmt nicht oder wurde schon benutzt. Versuch es mit dem nächsten.",
-      "expired": "Das hat zu lange gedauert. Bitte melde dich noch einmal an.",
-      "tooMany": "Zu viele Versuche. Warte 15 Minuten oder verwende einen Wiederherstellungscode.",
+      "expired": "Diese Anmeldung ist beendet. Bitte melde dich noch einmal an.",
+      "tooMany": "Zu viele Versuche. Warte eine Weile oder nimm einen Wiederherstellungscode.",
       "unavailable": "Das geht gerade nicht. Bitte versuch es gleich noch einmal.",
       "failed": "Etwas ist schiefgegangen. Bitte versuch es noch einmal.",
       "wrongPassword": "Das Passwort stimmt nicht.",
@@ -2603,7 +2603,8 @@
       "download": "Als Datei speichern",
       "saved": "Ich habe sie gesichert",
       "renewNote": "Du bekommst zehn neue Codes. Die alten gelten nicht mehr.",
-      "offNote": "Die Anmeldung fragt dann nur noch nach dem ersten Schritt. Deine Wiederherstellungscodes gelten nicht mehr."
+      "offNote": "Die Anmeldung fragt dann nur noch nach dem ersten Schritt. Deine Wiederherstellungscodes gelten nicht mehr.",
+      "codesUnseen": "Es ist an, aber deine Wiederherstellungscodes wurden nicht angezeigt. Hol dir jetzt neue."
     }
   },
   "footer": {

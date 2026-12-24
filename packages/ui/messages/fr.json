@@ -2572,8 +2572,8 @@
       "useCode": "Utiliser le code de l’application",
       "back": "Retour à la connexion",
       "wrong": "Ce code n’est pas correct ou a déjà servi. Essayez le suivant.",
-      "expired": "Cela a pris trop de temps. Veuillez vous reconnecter.",
-      "tooMany": "Trop d’essais. Attendez 15 minutes ou utilisez un code de récupération.",
+      "expired": "Cette connexion est terminée. Veuillez vous reconnecter.",
+      "tooMany": "Trop d’essais. Patientez un moment ou utilisez un code de récupération.",
       "unavailable": "Ce n’est pas possible pour le moment. Réessayez dans un instant.",
       "failed": "Un problème est survenu. Veuillez réessayer.",
       "wrongPassword": "Le mot de passe n’est pas correct.",
@@ -2603,7 +2603,8 @@
       "download": "Enregistrer dans un fichier",
       "saved": "Je les ai enregistrés",
       "renewNote": "Vous recevez dix nouveaux codes. Les anciens ne fonctionnent plus.",
-      "offNote": "La connexion ne demandera plus que la première étape. Vos codes de récupération ne fonctionneront plus."
+      "offNote": "La connexion ne demandera plus que la première étape. Vos codes de récupération ne fonctionneront plus.",
+      "codesUnseen": "C’est activé, mais vos codes de récupération n’ont pas été affichés. Obtenez-en de nouveaux maintenant."
     }
   },
   "footer": {

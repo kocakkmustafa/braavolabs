@@ -4,6 +4,7 @@ import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type R
 import { useTranslations } from "next-intl";
 import { qrPath } from "../lib/qr";
 import { secondStepApi, secondStepErrorKey, type SecondStepState } from "../lib/second-step";
+import { captureAuthSession, isAuthSessionCurrent, useAppStore, type AuthSessionSnapshot } from "../lib/store";
 import { CodeField } from "./SecondStepForm";
 
 export type SecondStepView =
@@ -57,12 +58,12 @@ export function SecondStepPanel({ state, view, busy, error, onView, onSend }: {
     setRecovery(false);
     setCopied(null);
     // The pressed button goes away. Views with a field focus it themselves.
-    if (view.at === "idle" || view.at === "codes" || view.at === "off") heading.current?.focus();
-  }, [view.at]);
+    if (view.at === "idle" || view.at === "codes" || (view.at === "off" && !state.codeNeeded)) heading.current?.focus();
+  }, [view.at, state.codeNeeded]);
   // A code that was refused is no use a second time.
   useEffect(() => { if (error) setValue(""); }, [error]);
 
-  const send = (event: FormEvent) => { event.preventDefault(); if (!busy) onSend(value.trim()); };
+  const send = (event: FormEvent) => { event.preventDefault(); if (busy) return; onSend(value.trim()); setValue(""); };
   const text = error && t(error);
   const alert = <p role="alert" className="text-sm text-error empty:hidden">{text}</p>;
   const form = (children: ReactNode, button: string, danger = false) => (
@@ -161,26 +162,43 @@ export function SecondStepPanel({ state, view, busy, error, onView, onSend }: {
   );
 }
 
+/** Codes that nobody has confirmed as saved, in memory only: another tab of the settings must not lose them. */
+let unsaved: { session: AuthSessionSnapshot; codes: string[] } | null = null;
+const unsavedCodes = () => (unsaved && isAuthSessionCurrent(unsaved.session) ? unsaved.codes : null);
+
 /** Nothing while the server does not offer it. */
 export default function SecondStepCard({ token }: { token: string }) {
   const [state, setState] = useState<SecondStepState | null>(null);
-  const [view, setView] = useState<SecondStepView>({ at: "idle" });
+  const [view, setView] = useState<SecondStepView>(() => {
+    const codes = unsavedCodes();
+    return codes ? { at: "codes", codes } : { at: "idle" };
+  });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const here = useRef(true);
   useEffect(() => { here.current = true; return () => { here.current = false; }; }, []);
   const load = useCallback(async () => {
     try {
-      const next = await secondStepApi.state(token);
+      // The newest one: the token of this page may have been renewed while a request ran.
+      const next = await secondStepApi.state(useAppStore.getState().token ?? token);
       if (here.current) setState(next);
+      return next;
     } catch {
       // Off, or not reachable: the card stays as it was.
+      return null;
     }
   }, [token]);
   useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    if (view.at !== "codes") return;
+    const ask = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener("beforeunload", ask);
+    return () => window.removeEventListener("beforeunload", ask);
+  }, [view.at]);
   if (!state) return null;
 
   function show(next: SecondStepView) {
+    if (next.at === "idle") unsaved = null;
     setError(null);
     setView(next);
   }
@@ -202,17 +220,29 @@ export default function SecondStepCard({ token }: { token: string }) {
     if (!value && view.at === "password") return setError("wrongPassword");
     setBusy(true);
     setError(null);
+    const session = captureAuthSession();
     try {
       const after = await next(value);
+      if (after.at === "codes") unsaved = { session, codes: after.codes };
       if (!here.current) return;
       show(after);
+      // What the answer says is true at once, also when the state cannot be read now.
+      if (view.at === "key" || view.at === "renew") setState((old) => old && { ...old, on: true, recoveryCodesLeft: after.at === "codes" ? after.codes.length : 0, codeNeeded: true });
+      if (view.at === "off") setState((old) => old && { ...old, on: false, recoveryCodesLeft: 0, codeNeeded: false });
       await load();
     } catch (err) {
       if (!here.current) return;
-      const key = secondStepErrorKey(err);
-      // These end the view: the person starts again from what is true now.
-      if (key === "changed" || key === "setupExpired") { await load(); if (here.current) setView({ at: "idle" }); }
-      if (here.current) setError(key);
+      let key = secondStepErrorKey(err);
+      // There is no recovery code to use yet.
+      if (key === "tooMany" && !state?.on) key = "unavailable";
+      // These end the view: the person starts again from what is true now. A lost answer may have switched it on.
+      const lost = view.at === "key" && (key === "changed" || key === "failed" || key === "unavailable");
+      // Ten minutes after a recovery code a code is needed again: the field comes back.
+      const now = lost || key === "changed" || key === "setupExpired" || (key === "wrong" && !state?.codeNeeded) ? await load() : null;
+      if (!here.current) return;
+      if (lost && now?.on) key = "codesUnseen";
+      if (key === "changed" || key === "setupExpired" || key === "codesUnseen") setView({ at: "idle" });
+      setError(key);
     } finally {
       if (here.current) setBusy(false);
     }

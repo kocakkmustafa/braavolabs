@@ -142,7 +142,7 @@ describe("the second step in the settings", () => {
 
   it("has every text in every language", () => {
     const keys = Object.keys(text);
-    expect(keys).toHaveLength(43);
+    expect(keys).toHaveLength(44);
     for (const file of readdirSync(dir)) {
       const own = messages(file).auth.secondStep as Record<string, string>;
       expect(Object.keys(own), file).toEqual(keys);

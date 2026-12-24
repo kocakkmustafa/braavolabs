@@ -2572,8 +2572,8 @@
       "useCode": "Gunakan kode dari aplikasi",
       "back": "Kembali ke halaman masuk",
       "wrong": "Kode ini salah atau sudah dipakai. Coba kode berikutnya.",
-      "expired": "Waktunya habis. Silakan masuk lagi.",
-      "tooMany": "Terlalu banyak percobaan. Tunggu 15 menit atau gunakan kode pemulihan.",
+      "expired": "Proses masuk ini telah berakhir. Silakan masuk lagi.",
+      "tooMany": "Terlalu banyak percobaan. Tunggu beberapa saat atau gunakan kode pemulihan.",
       "unavailable": "Saat ini belum bisa. Coba lagi sebentar lagi.",
       "failed": "Terjadi kesalahan. Silakan coba lagi.",
       "wrongPassword": "Kata sandi salah.",
@@ -2603,7 +2603,8 @@
       "download": "Simpan sebagai file",
       "saved": "Sudah saya simpan",
       "renewNote": "Anda mendapat sepuluh kode baru. Kode lama tidak berlaku lagi.",
-      "offNote": "Saat masuk hanya langkah pertama yang diminta lagi. Kode pemulihan Anda tidak berlaku lagi."
+      "offNote": "Saat masuk hanya langkah pertama yang diminta lagi. Kode pemulihan Anda tidak berlaku lagi.",
+      "codesUnseen": "Sudah aktif, tetapi kode pemulihan tidak ditampilkan. Ambil kode baru sekarang."
     }
   },
   "footer": {

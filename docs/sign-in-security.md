@@ -101,7 +101,8 @@ not count: a new `token_version` and nothing else. The events below that must co
   and only a later one is accepted, in one conditional write.
 - **Tries:** counted before the code is looked at. 5 for a handle, 5 in 15 minutes and 20 a day for an account. The
   count of an account belongs to its password: a reset starts it again, so somebody who learned the password cannot
-  keep the owner out. When Redis cannot count, nobody passes (503).
+  keep the owner out. A third count, 60 a day, belongs to the person whatever the password is, so somebody who reads
+  the mail does not get new tries with each reset. A right code gives its own try back. When Redis cannot count, nobody passes (503).
 - **Recovery codes:** ten, 80 random bits each, shown once, stored as digests, each works once. They are not under the
   limit of the account, so somebody who knows the password cannot use up the tries and lock the owner out.
 - **The secret** is encrypted with the tenant key (`encryptForTenant`), bound to the account. No new key, no service.
@@ -111,9 +112,17 @@ not count: a new `token_version` and nothing else. The events below that must co
 - **Switching off and new recovery codes** need a fresh code each. Who came in with a recovery code less than 10
   minutes ago may switch off without another one: it may have been the last.
 - **An address that is not verified** cannot switch it on: whoever registers with a foreign address could otherwise shut
-  out its owner.
-- **Known limits:** switching on leaves other open sessions alone, and no mail tells the person that it was switched on
-  or off; the activity log does.
+  out its owner. That holds after a company sign-in too: a company vouches for the address, not for the mailbox.
+- **A mail** tells the address of the account when it is switched on or off (`docs/account-mail.md`). After a removal
+  support writes itself.
+- **The recovery codes are shown once.** The page keeps them in memory until the person says they are saved, also when
+  another tab of the settings is opened. When the answer with the codes is lost, the page says so and offers new ones.
+- **The personal export** says that it is on and since when, also while the switch is off. Never the key, the codes or
+  their digests.
+- **Known limits:** switching on leaves other open sessions alone. Who knows the password of an account without a
+  second step can switch it on with an own app; the owner gets the mail and turns to support. The same holds for a
+  person who registered with a foreign address when its owner then opened the link in the verification mail. With
+  sessions in cookies a reload of the page renews the session, so the ten minutes after a recovery code end early.
 
 ## Nobody is locked out
 

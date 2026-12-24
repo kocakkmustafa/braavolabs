@@ -11,6 +11,9 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { totpCode, totpStep } from "../../lib/totp";
 import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant } from "./db-harness";
 
+const { mail } = vi.hoisted(() => ({ mail: vi.fn(async (_mail: { to: string; what: string; locale?: string }) => undefined) }));
+vi.mock("../../integrations/email-templates", async (original) => ({ ...await original<object>(), sendSecondStepEmail: mail }));
+
 bindEnvToTestDb();
 const redisUrl = process.env.TEST_REDIS_URL;
 const PASSWORD = randomUUID();
@@ -179,6 +182,74 @@ describe.skipIf(!hasTestDb || !redisUrl)("the second step of a sign-in over HTTP
     expect((await step(again, now(g.appKey))).status).toBe(200);
   });
 
+  it("new passwords do not give new tries for ever: the person has a count of the day of its own", async () => {
+    const g = await guarded();
+    const { redis } = await import("../../lib/redis");
+    const count = `second-step:tries:person:${createHash("sha256").update(JSON.stringify([g.person.id])).digest("hex")}`;
+    let password = PASSWORD;
+    const renewed = async () => {
+      password = `A1${randomUUID()}`;
+      await db.user.update({ where: { id: g.person.id }, data: { passwordHash: await bcrypt.hash(password, 4) } });
+    };
+    const half = async () => (await signIn(g.person, password)).body.details.secondStepHandle as string;
+    expect(await redis.get(count)).toBeNull();
+    for (let round = 0; round < 2; round++) {
+      const handle = await half();
+      for (let i = 0; i < 3; i++) expect((await step(handle, wrongCode(g.appKey))).status).toBe(400);
+      await renewed();
+    }
+    expect(await redis.get(count)).toBe("6");
+    // A right code was no guess: it gives back its own try and no other.
+    expect((await step(await half(), now(g.appKey))).status).toBe(200);
+    expect(await redis.get(count)).toBe("6");
+    await later(g.person);
+    await redis.set(count, 60, "KEEPTTL");
+    await renewed();
+    const last = await half();
+    expect(await step(last, now(g.appKey))).toMatchObject({ status: 429, body: { code: "SECOND_STEP_TOO_MANY" } });
+    expect((await step(last, g.paper[0]!)).status).toBe(200);
+    expect(await redis.ttl(count)).toBeGreaterThan(0);
+  });
+
+  it("right codes do not use up the tries of the day", async () => {
+    const g = await guarded();
+    const { redis } = await import("../../lib/redis");
+    for (let i = 0; i < 3; i++) {
+      expect((await step(await handleOf(g.person), now(g.appKey))).status).toBe(200);
+      await later(g.person);
+    }
+    const hashNow = (await db.user.findUniqueOrThrow({ where: { id: g.person.id } })).passwordHash;
+    const day = createHash("sha256").update(JSON.stringify([g.person.id, hashNow])).digest("hex");
+    expect(await redis.get(`second-step:tries:86400:${day}`)).toBe("0");
+  });
+
+  it("a right password ends the count of wrong ones, also when the code is asked next", async () => {
+    const g = await guarded();
+    for (const wrong of [4, 1]) {
+      for (let i = 0; i < wrong; i++) expect((await signIn(g.person, randomUUID())).status).toBe(401);
+      await handleOf(g.person);
+    }
+  });
+
+  it("the mailbox hears of on and off in the language of the request, not of a refused try", async () => {
+    mail.mockClear();
+    const p = await person();
+    const s = (await signIn(p)).body as Session;
+    const german = { "Accept-Language": "de" };
+    const { key } = (await own(s, "setup", { password: PASSWORD })).body;
+    await own(s, "confirm", { code: wrongCode(key) });
+    expect(mail).not.toHaveBeenCalled();
+    const done = await call("POST", "/auth/second-step/confirm", s.token, { code: now(key) }, german);
+    expect(done.status).toBe(200);
+    expect(mail.mock.calls).toEqual([[{ to: p.email, what: "on", locale: "de" }]]);
+    await own(s, "off", { code: wrongCode(key) });
+    expect(mail).toHaveBeenCalledTimes(1);
+    // A mail that is refused changes nothing.
+    mail.mockRejectedValueOnce(new Error("refused"));
+    expect((await call("POST", "/auth/second-step/off", s.token, { code: done.body.recoveryCodes[0] }, german)).status).toBe(200);
+    expect(mail.mock.calls[1]).toEqual([{ to: p.email, what: "off", locale: "de" }]);
+  });
+
   it("lost device: a recovery code opens once, in any spelling, and is never stored as it is", async () => {
     const g = await guarded();
     expect(g.paper).toHaveLength(10);
@@ -324,6 +395,9 @@ describe.skipIf(!hasTestDb || !redisUrl)("the second step of a sign-in over HTTP
     expect((await own(s, "confirm", { code: now(second.body.key, 1) })).status).toBe(409);
     expect(await own((await signIn(await person({ emailVerifiedAt: null }))).body, "setup", { password: PASSWORD }))
       .toMatchObject({ status: 409, body: { code: "VERIFY_EMAIL_FIRST" } });
+    // A company vouches for an address, not for the mailbox: its owner may come later with a provider.
+    expect(await own((await signIn(await person({ emailVerifiedAt: null, oidcSubject: randomUUID() }))).body, "setup", { password: PASSWORD }))
+      .toMatchObject({ status: 409, body: { code: "VERIFY_EMAIL_FIRST" } });
   });
 
   it("the code that switched it on opens no sign-in, and an old set-up is refused", async () => {
@@ -417,9 +491,14 @@ describe.skipIf(!hasTestDb || !redisUrl)("the second step of a sign-in over HTTP
     expect((await ask(helper, { ...body, email: `${randomUUID()}@example.invalid` })).status).toBe(404);
     const version = async () => (await db.user.findUniqueOrThrow({ where: { id: g.person.id } })).authorityVersion!;
     const before = await version();
+    const pushed = await db.pushSession.count({ where: { userId: g.person.id } });
+    expect(pushed).toBeGreaterThan(0);
+    await db.device.create({ data: { userId: g.person.id, platform: "ios", pushToken: randomUUID() } });
     expect((await ask(helper, body)).body).toEqual({ removed: true, sessionsEnded: true });
     // What was given from the lost device ends as well (user-authority-version.db.test.ts).
     expect(await version()).toBe(before + 1);
+    expect(await db.pushSession.count({ where: { userId: g.person.id } })).toBe(0);
+    expect(await db.device.count({ where: { userId: g.person.id } })).toBe(0);
     expect(await me(g.session)).toBe(401);
     expect((await signIn(g.person)).status).toBe(200);
     expect((await ask(helper, body)).body.removed).toBe(false);

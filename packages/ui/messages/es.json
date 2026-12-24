@@ -2572,8 +2572,8 @@
       "useCode": "Usar el código de la aplicación",
       "back": "Volver al inicio de sesión",
       "wrong": "Este código no es correcto o ya se ha usado. Prueba con el siguiente.",
-      "expired": "Ha tardado demasiado. Inicia sesión de nuevo.",
-      "tooMany": "Demasiados intentos. Espera 15 minutos o usa un código de recuperación.",
+      "expired": "Este inicio de sesión ha terminado. Vuelve a iniciar sesión.",
+      "tooMany": "Demasiados intentos. Espera un rato o usa un código de recuperación.",
       "unavailable": "Ahora mismo no es posible. Inténtalo de nuevo en breve.",
       "failed": "Algo ha salido mal. Inténtalo de nuevo.",
       "wrongPassword": "La contraseña no es correcta.",
@@ -2603,7 +2603,8 @@
       "download": "Guardar como archivo",
       "saved": "Los he guardado",
       "renewNote": "Recibirás diez códigos nuevos. Los anteriores dejarán de funcionar.",
-      "offNote": "Al iniciar sesión se pedirá solo el primer paso. Tus códigos de recuperación dejarán de funcionar."
+      "offNote": "Al iniciar sesión se pedirá solo el primer paso. Tus códigos de recuperación dejarán de funcionar.",
+      "codesUnseen": "Está activado, pero no se han mostrado tus códigos de recuperación. Obtén códigos nuevos ahora."
     }
   },
   "footer": {

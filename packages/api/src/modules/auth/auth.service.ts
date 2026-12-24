@@ -611,6 +611,12 @@ export async function login(
     throw new AppError(401, "Invalid email or password");
   }
 
+  // The password was right: also when the second step is asked next.
+  try {
+    await redis.del(failKey);
+    await redis.del(lockKey);
+  } catch { /* Redis failure — skip */ }
+
   await prisma.activityLog.create({
     data: {
       tenantId: user!.tenantId,
@@ -627,11 +633,6 @@ export async function login(
     role: user!.role,
     tokenVersion: user!.tokenVersion,
   });
-
-  try {
-    await redis.del(failKey);
-    await redis.del(lockKey);
-  } catch { /* Redis failure — skip */ }
 
   return {
     token,

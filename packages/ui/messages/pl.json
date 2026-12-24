@@ -2572,8 +2572,8 @@
       "useCode": "Użyj kodu z aplikacji",
       "back": "Wróć do logowania",
       "wrong": "Ten kod jest nieprawidłowy lub został już użyty. Spróbuj następnego.",
-      "expired": "Trwało to zbyt długo. Zaloguj się ponownie.",
-      "tooMany": "Zbyt wiele prób. Odczekaj 15 minut lub użyj kodu odzyskiwania.",
+      "expired": "To logowanie zostało zakończone. Zaloguj się ponownie.",
+      "tooMany": "Zbyt wiele prób. Odczekaj chwilę lub użyj kodu odzyskiwania.",
       "unavailable": "Teraz nie jest to możliwe. Spróbuj ponownie za chwilę.",
       "failed": "Coś poszło nie tak. Spróbuj ponownie.",
       "wrongPassword": "Hasło jest nieprawidłowe.",
@@ -2603,7 +2603,8 @@
       "download": "Zapisz jako plik",
       "saved": "Kody są zapisane",
       "renewNote": "Otrzymasz dziesięć nowych kodów. Stare przestaną działać.",
-      "offNote": "Logowanie znów będzie wymagać tylko pierwszego kroku. Twoje kody odzyskiwania przestaną działać."
+      "offNote": "Logowanie znów będzie wymagać tylko pierwszego kroku. Twoje kody odzyskiwania przestaną działać.",
+      "codesUnseen": "Włączono, ale kody odzyskiwania nie zostały pokazane. Pobierz teraz nowe."
     }
   },
   "footer": {

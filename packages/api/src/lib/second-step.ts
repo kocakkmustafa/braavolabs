@@ -26,6 +26,8 @@ const HANDLE_SECONDS = 600;
 const TRIES_OF_A_HANDLE = 5;
 /** Tries with codes of the app, for the account. A recovery code cannot be guessed and is not counted here. */
 const TRIES_OF_AN_ACCOUNT = [{ seconds: 15 * 60, tries: 5 }, { seconds: 24 * 60 * 60, tries: 20 }] as const;
+/** For the person whatever the password is: who reads the mail can set new passwords, which start the counts above again. */
+const TRIES_OF_A_PERSON = { seconds: 24 * 60 * 60, tries: 60 } as const;
 
 const digest = (...parts: unknown[]) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
 const unavailable = () => new AppError(503, "Authentication service temporarily unavailable");
@@ -71,7 +73,7 @@ export const secondStepRequired = (handle: string) =>
   new AppError(403, secondStepMessage("en"), { secondStepHandle: handle }, SECOND_STEP_REQUIRED);
 
 type Half = Account & { state: string };
-/** Redis never sees the handle itself. */
+/** Not the handle itself. Only the one-time code of a web sign-in through a provider holds it, for a minute. */
 const handleKey = (handle: string) => `second-step:half:${digest(handle)}`;
 
 /** Counts before the code is looked at, in one command with the time limit. Throws when it cannot count. */
@@ -83,6 +85,9 @@ async function countTry(key: string, seconds: number): Promise<number> {
   } catch { /* below */ }
   throw unavailable();
 }
+
+/** A right code was no guess. An ended count stays ended: a new one without a time limit would never end. */
+const GIVE_BACK = "if redis.call('EXISTS', KEYS[1]) == 1 then redis.call('DECR', KEYS[1]) end return 0";
 
 /** The account a handle belongs to. Every call is a try. */
 export async function halfSignIn(handle: string): Promise<Half> {
@@ -119,13 +124,16 @@ export async function checkCode(step: Step, code: string): Promise<GoodCode> {
   if (/^\d{6}$/.test(typed)) {
     // The count belongs to the password it was made under: a reset gives the tries back to the owner.
     const account = digest(step.userId, step.user.passwordHash);
-    for (const { seconds, tries } of TRIES_OF_AN_ACCOUNT) {
-      if (await countTry(`second-step:tries:${seconds}:${account}`, seconds) > tries) throw tooMany();
+    const [short, day] = TRIES_OF_AN_ACCOUNT.map((of) => ({ ...of, key: `second-step:tries:${of.seconds}:${account}` }));
+    const person = { ...TRIES_OF_A_PERSON, key: `second-step:tries:person:${digest(step.userId)}` };
+    // The person last: who knows only the password stops before it and cannot use it up.
+    for (const { key, seconds, tries } of [short!, day!, person]) {
+      if (await countTry(key, seconds) > tries) throw tooMany();
     }
     const timeStep = matchTotp(openAppKey(step), typed, step.lastStep);
     if (timeStep === null) throw wrongCode();
-    // A success gives back the short count, never the one of the day.
-    await redis.del(`second-step:tries:${TRIES_OF_AN_ACCOUNT[0].seconds}:${account}`).catch(() => undefined);
+    // A success ends the short count. Of the long ones it gives back only its own try, never the wrong ones.
+    await Promise.all([redis.del(short!.key), ...[day!, person].map(({ key }) => redis.eval(GIVE_BACK, 1, key))]).catch(() => undefined);
     return { by: "app", timeStep };
   }
   const recovery = recoveryDigest(step.userId, code);

@@ -2572,8 +2572,8 @@
       "useCode": "Usar o código do aplicativo",
       "back": "Voltar ao login",
       "wrong": "Este código não está certo ou já foi usado. Tente o próximo.",
-      "expired": "Demorou demais. Entre novamente.",
-      "tooMany": "Tentativas demais. Espere 15 minutos ou use um código de recuperação.",
+      "expired": "Este login terminou. Entre novamente.",
+      "tooMany": "Muitas tentativas. Aguarde um pouco ou use um código de recuperação.",
       "unavailable": "Não é possível agora. Tente de novo em instantes.",
       "failed": "Algo deu errado. Tente de novo.",
       "wrongPassword": "A senha não está certa.",
@@ -2603,7 +2603,8 @@
       "download": "Salvar como arquivo",
       "saved": "Já guardei",
       "renewNote": "Você recebe dez códigos novos. Os antigos deixam de funcionar.",
-      "offNote": "O login voltará a pedir só a primeira etapa. Seus códigos de recuperação deixam de funcionar."
+      "offNote": "O login voltará a pedir só a primeira etapa. Seus códigos de recuperação deixam de funcionar.",
+      "codesUnseen": "Está ativado, mas seus códigos de recuperação não foram mostrados. Gere novos agora."
     }
   },
   "footer": {

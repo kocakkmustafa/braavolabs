@@ -2572,8 +2572,8 @@
       "useCode": "Use the code from the app",
       "back": "Back to sign in",
       "wrong": "This code is not right, or it was used already. Try the next one.",
-      "expired": "This took too long. Please sign in again.",
-      "tooMany": "Too many tries. Wait 15 minutes, or use a recovery code.",
+      "expired": "This sign-in has ended. Please sign in again.",
+      "tooMany": "Too many tries. Wait a while, or use a recovery code.",
       "unavailable": "This is not possible right now. Please try again shortly.",
       "failed": "Something went wrong. Please try again.",
       "wrongPassword": "The password is not right.",
@@ -2603,7 +2603,8 @@
       "download": "Save as a file",
       "saved": "I have saved them",
       "renewNote": "You get ten new codes. The old ones stop working.",
-      "offNote": "Signing in will ask only for the first step again. Your recovery codes stop working."
+      "offNote": "Signing in will ask only for the first step again. Your recovery codes stop working.",
+      "codesUnseen": "It is on, but your recovery codes were not shown. Get new ones now."
     }
   },
   "footer": {

@@ -446,7 +446,7 @@ authRouter.post("/second-step/setup", secondStepOnly, authMiddleware, ownStepLim
 // POST /api/v1/auth/second-step/confirm — the first code switches it on
 authRouter.post("/second-step/confirm", secondStepOnly, authMiddleware, ownStepLimit, noStore, async (req, res, next) => {
   try {
-    res.json({ recoveryCodes: await confirm(req.auth!, z.object({ code: typedCode }).parse(req.body).code) });
+    res.json({ recoveryCodes: await confirm(req.auth!, z.object({ code: typedCode }).parse(req.body).code, notificationLocaleFromHeader(req.headers["accept-language"])) });
   } catch (err) { next(err); }
 });
 
@@ -460,7 +460,7 @@ authRouter.post("/second-step/recovery-codes", secondStepOnly, authMiddleware, o
 // POST /api/v1/auth/second-step/off
 authRouter.post("/second-step/off", secondStepOnly, authMiddleware, ownStepLimit, noStore, async (req, res, next) => {
   try {
-    await switchOff(req.auth!, ownCode.parse(req.body ?? {}).code);
+    await switchOff(req.auth!, ownCode.parse(req.body ?? {}).code, notificationLocaleFromHeader(req.headers["accept-language"]));
     res.json({ message: "The second step is off." });
   } catch (err) { next(err); }
 });

@@ -47,6 +47,9 @@ export function SecondStepForm({ handle, onSignedIn, onClosed, onBack }: {
   const here = useRef(true);
   useEffect(() => { here.current = true; return () => { here.current = false; }; }, []);
   const over = error === "expired";
+  const back = useRef<HTMLButtonElement>(null);
+  // The field and its button are gone: the only way on takes the focus.
+  useEffect(() => { if (over) back.current?.focus(); }, [over]);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -76,7 +79,7 @@ export function SecondStepForm({ handle, onSignedIn, onClosed, onBack }: {
       <CodeField recovery={recovery} value={code} onChange={setCode} error={error && t(error)} disabled={over}
         onSwitch={over ? undefined : () => { setRecovery(!recovery); setCode(""); setError(null); }} />
       {!over && <button type="submit" className="bv-btn bv-btn-primary justify-center min-h-11" aria-disabled={busy}>{t(busy ? "busy" : "submit")}</button>}
-      <button type="button" className="text-sm text-primary hover:underline min-h-11" autoFocus={over} onClick={onBack}>{t("back")}</button>
+      <button ref={back} type="button" className="text-sm text-primary hover:underline min-h-11" onClick={onBack}>{t("back")}</button>
     </form>
   );
 }
