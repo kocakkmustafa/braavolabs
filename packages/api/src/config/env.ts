@@ -314,6 +314,9 @@ const envShape = z.object({
   // BIL-02: an agent may ask for one action on its owner's computer (modules/run/executor-contract.md). Default OFF; also needs the
   // execution grants with all their switches. Read from process.env per step, declared here so a mistyped value stops the boot.
   COMPUTER_ACTIONS: z.enum(["true", "false", ""]).optional(),
+  // BIL-02: the agent of such a step may also be shown the app, when its owner ticked it (docs/computer-look.md). Default OFF; also needs
+  // COMPUTER_ACTIONS. Read from process.env per request, declared here so a mistyped value stops the boot.
+  COMPUTER_LOOK: z.enum(["true", "false", ""]).optional(),
   // KOD-02: start a run for one named computer of its owner (modules/run/computer-target.md). Default OFF; also needs the executor
   // contract, WORK_SESSIONS and EXECUTION_GRANTS. Read from process.env per request, declared here so a mistyped value stops the boot.
   COMPUTER_TARGET: z.enum(["true", "false", ""]).optional(),

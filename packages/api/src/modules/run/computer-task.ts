@@ -20,7 +20,7 @@ export function computerTaskInput(pipeline: Pipe): Prisma.InputJsonObject | null
   const input = onlyComputerStep(pipeline)?.input;
   if (!input || typeof input !== "object" || Array.isArray(input)) return null;
   const { kind } = input as { kind?: unknown };
-  return typeof kind === "string" && /^[a-z][a-z0-9.-]{0,63}$/.test(kind) && !["computer.effect", "computer.look"].includes(kind)
+  return typeof kind === "string" && /^[a-z][a-z0-9.-]{0,63}$/.test(kind) && !["computer.effect", "computer.look", "computer.picture", "computer.open"].includes(kind)
     ? input as Prisma.InputJsonObject : null;
 }
 

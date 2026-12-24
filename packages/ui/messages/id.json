@@ -914,6 +914,8 @@
       "computer": "Komputer",
       "choose": "Pilih komputer",
       "gone": "Komputer yang tidak lagi terhubung",
+      "look": "Agen juga boleh melihat aplikasi ini",
+      "lookNote": "Hanya aplikasi yang terbuka sebagai uji coba di komputer Anda, dan hanya jendelanya. Anda ditanya dulu di komputer. Gambar dikirim melalui server kami ke perusahaan yang menjalankan model langkah ini (saat ini hanya Anthropic). Kolom kata sandi dan bentuk kunci yang dikenal dihitamkan; nama, pesan, dan teks pribadi lainnya tidak dikenali. Jika ini aktif, agen harus melihat sebelum setiap tindakan.",
       "save": "Simpan",
       "remove": "Hapus",
       "saved": "Tersimpan.",

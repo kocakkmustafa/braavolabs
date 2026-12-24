@@ -18,12 +18,12 @@ const draw = (found: ComputerScopes, locale = "en") => renderToStaticMarkup(
 
 describe("the scope of a step on a person's computer (BRA-455)", () => {
   it("reads what a person wrote and refuses what the server would refuse", () => {
-    const draft = { apps: " com.apple.Notes, com.apple.mail;com.apple.Notes ", window: " Two  spaces ", computerId: "" };
+    const draft = { apps: " com.apple.Notes, com.apple.mail;com.apple.Notes ", window: " Two  spaces ", computerId: "", look: false };
     expect(scopeOf(draft)).toEqual({ apps: ["com.apple.Notes", "com.apple.mail"], window: " Two  spaces " });
     expect(scopeOf({ ...draft, window: "", computerId: id })).toEqual({ apps: ["com.apple.Notes", "com.apple.mail"], computerId: id });
     for (const apps of ["", " , ", "Notes/../x", "a".repeat(201), Array.from({ length: 21 }, (_, i) => `a.b${i}`).join(",")]) expect(scopeOf({ ...draft, apps })).toBeNull();
     expect(scopeOf({ ...draft, window: "w".repeat(501) })).toBeNull();
-    const stored = { apps: ["a.b", "c.d"], window: "x", computerId: id };
+    const stored = { apps: ["a.b", "c.d"], window: "x", computerId: id, look: true as const };
     expect(scopeOf(draftOf(stored))).toEqual(stored);
     expect(scopeOf(draftOf(null))).toBeNull();
   });
@@ -37,6 +37,14 @@ describe("the scope of a step on a person's computer (BRA-455)", () => {
     // One that was named and is gone stays visible instead of silently becoming "any".
     expect(draw({ computers: [], steps: [{ step: "write", scope: { apps: ["a.b"], computerId: id }, definition: "d", changed: false, reads: null }] })).toContain("no longer connected");
   });
+  it("offers looking only where the server has it on, unticked until the person ticks it", () => {
+    expect(draw({ computers: two, steps })).not.toContain('type="checkbox"');
+    const on = draw({ computers: two, looks: true, steps: [{ ...steps[0], scope: { apps: ["a.b"], look: true } }, steps[1]] });
+    expect(on.match(/type="checkbox"/g)).toHaveLength(2);
+    expect(on.match(/checked=""/g)).toHaveLength(1);
+    expect(on).toContain("are not recognised");
+    expect(scopeOf({ ...draftOf(null), apps: "a.b" })).toEqual({ apps: ["a.b"] });
+  });
   it("says why a step can no longer ask, only for the step that changed", () => {
     expect(draw({ computers: two, steps })).not.toContain("have changed since");
     expect(draw({ computers: two, steps: [{ ...steps[0], changed: true }, steps[1]] }).match(/have changed since you allowed it/g)).toHaveLength(1);
@@ -49,5 +57,5 @@ describe("the scope of a step on a person's computer (BRA-455)", () => {
     expect(html).not.toContain("<details open");
     expect(draw({ computers: [], steps: [{ ...steps[0], reads, changed: true }] })).toContain("<details open");
   });
-  it.each([...locales])("has all its words in %s", locale => expect(draw({ computers: two, steps: steps.map(s => ({ ...s, changed: true, reads: { ...reads, model: "m" } })) }, locale)).not.toContain("computerScope"));
+  it.each([...locales])("has all its words in %s", locale => expect(draw({ computers: two, looks: true, steps: steps.map(s => ({ ...s, changed: true, reads: { ...reads, model: "m" } })) }, locale)).not.toContain("computerScope"));
 });
