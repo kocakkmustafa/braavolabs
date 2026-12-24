@@ -3,16 +3,17 @@
 -- NOT a migration yet: it is the text for the next schema batch, and packages/db/tests/rls/60_fail_closed.test.sql runs it
 -- inside a rolled-back transaction, so it cannot go stale. Why, order of the roll-out and rollback: docs/rls-phase2.md.
 --
--- Changes nothing while the switch is off. Every policy keeps its own expression; only the escape
+-- Changes nothing while the switch is off, except that a bound tenant sees only its own email_suppressions. Every policy keeps its own expression; only the escape
 -- `current_tenant_id() IS NULL` becomes `rls_open()`, which is the same as long as `app.rls_fail_closed` is not on.
 -- With the switch on, a query without a tenant sees and writes nothing unless its transaction declared
 -- `app.system_scope` (lib/db.ts does that for runWithoutTenant when RLS_BIND_SYSTEM_SCOPE is "true").
 -- A bound tenant always wins: system scope never widens a query that has one.
 --
 -- The policies are read from the catalog, so a table that arrives before this runs is covered as well. Running it twice
--- changes nothing. It takes ACCESS EXCLUSIVE on each table until commit; lock_timeout fails fast and leaves nothing half done.
+-- changes nothing. It takes ACCESS EXCLUSIVE on each table until commit; lock_timeout counts for each table and leaves
+-- nothing half done.
 
-SET LOCAL lock_timeout = '10s';
+SET LOCAL lock_timeout = '3s';
 
 CREATE OR REPLACE FUNCTION public.rls_fail_closed() RETURNS boolean LANGUAGE sql STABLE AS $$
   SELECT lower(coalesce(current_setting('app.rls_fail_closed', true), '')) IN ('on', 'true', '1');

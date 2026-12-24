@@ -1,8 +1,9 @@
 # Row security, phase 2: closed without a tenant (BRA-112)
 
 Today most tenant policies let a query through that has no tenant bound (`current_tenant_id() IS NULL`). Phase 2 puts a
-switch in that place. Off, nothing changes. On, such a query sees and writes nothing, unless its transaction declared
-system scope. The newer tables (pairing, spend, permissions and others) are always closed and stay as they are.
+switch in that place. Off, nothing changes. On, such a query sees and writes nothing in those tables, unless its transaction
+declared system scope. Not covered, as today: `tenants` (looked up before a tenant is known; delete needs the tenant) and
+the tables without row security that `tests/rls/00_catalog.test.sql` lists, `referrals` among them. The newer tables (pairing, spend, permissions and others) are always closed and stay as they are.
 
 | Piece | Where | State |
 |---|---|---|
@@ -37,6 +38,11 @@ always wins; system scope never widens it.
 
 Back: `ALTER DATABASE <db> RESET app.rls_fail_closed;` and restart. No data changes in any step. Turn the database off
 before the API: the other way round sign-in and all workers see no rows. `/health` and `/ready` fail in that state.
+
+The switch belongs to the database, not to its content: a dump does not carry it. After every restore run step 3 and 4
+again, otherwise the restored database is open and nothing reports it.
+
+The worker has no such check of its own. Compose gives api and worker the same variable; change both together.
 
 `FORCE` is of use only once the owner is no superuser. Before that step: backups need a role with `BYPASSRLS`, and the
 owner's `SECURITY DEFINER` functions must have been tested with that owner. That test does not exist yet.

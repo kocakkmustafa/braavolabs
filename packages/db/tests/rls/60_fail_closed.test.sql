@@ -4,7 +4,9 @@
 BEGIN;
 \ir _helpers.sql
 \ir _fixtures.sql
-CREATE TEMP TABLE before_switch AS SELECT tablename, policyname, qual, with_check FROM pg_policies WHERE schemaname = 'public';
+-- Written with the old escape, so that the file also holds once the switch is a migration.
+CREATE TEMP TABLE before_switch AS SELECT tablename, policyname, replace(qual, 'rls_open()', '(current_tenant_id() IS NULL)') AS qual,
+  replace(with_check, 'rls_open()', '(current_tenant_id() IS NULL)') AS with_check FROM pg_policies WHERE schemaname = 'public' AND tablename <> 'email_suppressions';
 \ir ../../scripts/rls-fail-closed.sql
 \ir ../../scripts/rls-fail-closed.sql
 CREATE TEMP TABLE modes(m text);
