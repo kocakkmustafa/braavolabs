@@ -1,7 +1,7 @@
 import { teamDispatch } from "./team-model-policy";
 import { assertMemberPayerConfig, currentMemberPayer } from "../lib/member-key-scope";
 import { consumeSingleSend, markWire, unmarkWire, type SingleSend } from "../lib/single-send";
-import { reportedModel } from "../lib/modelPricing";
+import { answeredUnlisted, reportedModel } from "../lib/modelPricing";
 /**
  * Unified AI Client — routes to the correct provider based on tenant config.
  *
@@ -106,6 +106,8 @@ export type ChatStopReason = "stop" | "tool_calls" | "length" | "unknown";
 export interface ChatCompletionResult {
   /** Exact catalog id from the wire only. Never use configured fallback for attribution. */
   reportedModel?: string;
+  /** The wire named another model that the catalog does not list: `model` is then only what was asked for. */
+  answeredUnlisted?: true;
   content: string;
   inputTokens: number;
   outputTokens: number;
@@ -928,7 +930,7 @@ async function callOpenAICompatible(
     inputTokens: inputTokens ?? 0,
     outputTokens: outputTokens ?? 0,
     ...(inputTokens == null || outputTokens == null ? { usageIncomplete: true as const } : {}),
-    ...(process.env.RUN_COST_ATTRIBUTION === "true" ? { reportedModel: reportedModel(data.model) } : {}),
+    ...(process.env.RUN_COST_ATTRIBUTION === "true" ? { reportedModel: reportedModel(data.model), ...(answeredUnlisted(data.model, config.model) ? { answeredUnlisted: true as const } : {}) } : {}),
     model: config.model,
     provider: config.provider,
     ...(toolCalls.length > 0 ? { toolCalls } : {}),
@@ -1009,7 +1011,7 @@ async function callGoogle(
     inputTokens: usage.promptTokenCount ?? 0,
     outputTokens: usage.candidatesTokenCount ?? 0,
     ...(usage.promptTokenCount == null || usage.candidatesTokenCount == null ? { usageIncomplete: true as const } : {}),
-    ...(process.env.RUN_COST_ATTRIBUTION === "true" ? { reportedModel: reportedModel(data.modelVersion) } : {}),
+    ...(process.env.RUN_COST_ATTRIBUTION === "true" ? { reportedModel: reportedModel(data.modelVersion), ...(answeredUnlisted(data.modelVersion, config.model) ? { answeredUnlisted: true as const } : {}) } : {}),
     model: config.model,
     provider: "GOOGLE",
     ...(toolCalls.length > 0 ? { toolCalls } : {}),
