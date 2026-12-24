@@ -45,6 +45,7 @@ it.skipIf(!hasTestDb)("closes only anchors past their deadline, in every tenant,
     app.use("/runs", runRouter);
     app.use("/dashboard", dashboardRouter);
     app.use("/billing", billingRouter);
+    app.use("/pipelines", (await import("../../pipeline/router")).pipelineRouter);
     app.use(errorHandler);
     server.removeAllListeners("request");
     server.on("request", app);
@@ -62,13 +63,14 @@ it.skipIf(!hasTestDb)("closes only anchors past their deadline, in every tenant,
     expect(recent.total).toBe(2);
     expect((recent.runs as { id: string }[]).map(r => r.id).sort()).toEqual(mine);
     expect(JSON.stringify(await read("/dashboard/usage"))).toMatch(/"(?:total|totalRuns)":2\b/);
+    expect((await read(`/pipelines/${one.pipelineId}`)).runs.map((r: { id: string }) => r.id).sort()).toEqual(mine);
     expect((await read("/billing/usage")).live.runs).toBe(2);
     const summary = await runWithTenant(one.tenantId, () => buildCompanySummary(one.tenantId, one.companyId));
     expect(Object.values(summary.buckets).reduce((a, b) => a + b, 0)).toBe(2);
 
     const { sweepLapsedAnchors } = await import("../anchor-sweep");
-    const sweep = () => runWithoutTenant("cron:anchor-sweeper", () => sweepLapsedAnchors());
-    expect(await sweep()).toBeGreaterThanOrEqual(3);
+    const sweep = () => runWithoutTenant("cron:anchor-sweeper", () => sweepLapsedAnchors({ tenantId: { in: [one.tenantId, two.tenantId] } }));
+    expect(await sweep()).toBe(3);
     for (const id of lapsed) expect(await status(id)).toBe("CANCELLED");
     expect([await status(live), await status(waiting), await status(running)]).toEqual(["WAITING_APPROVAL", "WAITING_APPROVAL", "RUNNING"]);
     expect(await sweep()).toBe(0);

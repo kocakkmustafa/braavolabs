@@ -35,7 +35,7 @@ the exact JSON array built by `statement.*` in `executor-contract.ts`:
 lowercase UUIDs (uppercase is rejected, not normalised), `issuedAtMs` at most
 30 s old and 5 s ahead. Replay is also closed in the database (enroll by
 computer, claim by attempt, report by sequence, settle by effect). `fetch`
-(MOB-04 c) is a read and is fresh only, not once-only.
+(MOB-04 c) is a read; its one use is recorded in Redis.
 
 | op | Signed fields after tenant, user |
 |---|---|

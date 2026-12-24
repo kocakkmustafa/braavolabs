@@ -4,8 +4,8 @@ import { freshness } from "./executor-contract";
 
 type Store = { set(name: string, value: string, px: "PX", ttl: number, nx: "NX"): Promise<unknown> };
 
-/** Longer than a proof can stay fresh, also when the clocks of two API hosts differ a little. */
-const keepMs = freshness.pastMs + freshness.futureMs + 25_000;
+/** Longer than a proof can stay fresh, also when clocks differ or a copy that was still fresh waited long for the database. */
+const keepMs = freshness.pastMs + freshness.futureMs + 600_000;
 const answerMs = 2_000;
 
 /**
