@@ -5,6 +5,7 @@ import { closeLapsedProposals } from "../run/proposal-end";
 import { DelayedError, type Job } from "bullmq";
 import type { Prisma } from "@prisma/client";
 import * as cron from "node-cron";
+import { measureRunCpu } from "../../lib/hosted-usage";
 import { prisma, tenantTx } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import { redis } from "../../lib/redis";
@@ -184,7 +185,8 @@ function processRunTracked(policy?: ScheduledFailurePolicy) {
   return async (job: Job<RunJobData>, token?: string): Promise<void> => {
     try {
       // MAL-11: dispatch under team model policy only as the run's own owner.
-      await withRunOwnerActor(job.data.runId, job.data.tenantId, () => withJobPlan(() => processRun(job, token)));
+      await measureRunCpu(job.data.tenantId, () => // EK4-06: measurement only, HOSTED_USAGE_METER
+        withRunOwnerActor(job.data.runId, job.data.tenantId, () => withJobPlan(() => processRun(job, token))));
       if (policy && job.data.tenantId) {
         const tenantId = job.data.tenantId;
         // A terminal redelivery can repair a missed pause. Reconciliation

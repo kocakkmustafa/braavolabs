@@ -176,6 +176,8 @@ const envShape = z.object({
   // GOZ-10: a customer's own evaluations (/bench/evaluations) on their own key.
   // Active only together with PROVIDER_SPEND_CAP; read from process.env per request.
   BENCH_TENANT_EVAL: z.string().optional(),
+  // EK4-06: measures CPU, stored media and notifications per tenant and day, and opens GET /quotas. Limits nothing.
+  HOSTED_USAGE_METER: z.string().optional(),
   ENCRYPTION_KEY: z.string().min(32),
   // Sentry — leave unset in dev, set in prod. The SDK no-ops when missing.
   // Empty string tolerated (docker-compose default substitution).

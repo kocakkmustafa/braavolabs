@@ -45,6 +45,7 @@ import { closeLapsedReviews, isOrderedReviewGateEnabled } from "../pipeline/orde
 import { sweepLapsedProposals } from "../run/proposal-end";
 import { enqueueRun } from "../pipeline/runner";
 import { revertRunAfterEnqueueFailure } from "../run/resume";
+import { sampleStoredBytes } from "../../lib/hosted-usage";
 
 const EXPIRY_INTERVAL_MS = 60 * 60 * 1000; // run hourly
 const APPROVAL_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
@@ -62,6 +63,8 @@ export async function runApprovalExpiry(): Promise<void> {
     }
     // BIL-02: actions on a computer whose process went away while it waited.
     await sweepLapsedProposals().catch((err) => logger.error({ err }, "Closing lapsed computer actions failed"));
+    // EK4-06 (HOSTED_USAGE_METER, default OFF): the daily sample of stored bytes.
+    await sampleStoredBytes().catch((err) => logger.error({ err }, "Sampling stored bytes failed"));
     return runApprovalExpiryImpl();
   });
 }

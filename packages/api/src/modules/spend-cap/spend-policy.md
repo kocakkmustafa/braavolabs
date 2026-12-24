@@ -441,3 +441,23 @@ budgets.
 
 A client session on the customer's own key can reserve one call before it sends
 it, so devices side by side cannot pass a budget together: `session-holds.md`.
+
+## Measured use beside the quotas (EK4-06, `GET /api/v1/quotas`)
+
+`HOSTED_USAGE_METER=true` on api and worker (default off, then 404 and nothing is
+written). A report only: no limit, no admission, no bill. ADMIN and OWNER.
+
+- `hosted_usage` holds one number per tenant, measure and UTC day: CPU time of the
+  worker while runs are worked on (shared evenly between the runs active at that
+  moment, because Node cannot tell them apart; API requests are not counted),
+  notifications handed to the push service (delivered or not), and once a day the
+  size of the generated media in the database. No quota exists for them.
+- The answer covers this UTC month. CPU and notifications are sums, stored bytes
+  are the latest sample (`storedOn`). `measured: null` with `not-measured` means
+  no measurement, never zero.
+- Spend comes from the spend store per payer (open holds at their worst case) and
+  is compared with the zero cap of the platform route and with each company's own
+  monthly budget. `routes: null` means spend was not measured, because
+  `PROVIDER_SPEND_CAP` is off. Subscription and local calls cost nothing here and
+  are not listed.
+- A failed write is logged and never fails a run or a notification.
