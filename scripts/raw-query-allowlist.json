@@ -1,5 +1,11 @@
 [
   {
+    "file": "packages/api/src/modules/run/computer-target.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "KOD-02 launch transaction (tenantTx) only. Locks the caller's own live computer FOR SHARE so that it cannot be revoked before the run is written. Tenant, user and computer are bound. Bound values only."
+  },
+  {
     "file": "packages/api/src/lib/usage-report-store.ts",
     "kind": "queryRaw",
     "count": 1,
