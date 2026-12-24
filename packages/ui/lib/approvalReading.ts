@@ -4,7 +4,7 @@
  * server keeps to itself is named, never shown. Rejecting is always possible.
  */
 export interface ReadableApproval {
-  type?: string;
+  type?: string | null;
   details?: unknown;
   artifact?: { title?: string; body: string; source?: string; guessed?: boolean; cut?: boolean; shows?: string[] } | null;
   /** The agent's own words of a sandbox escape. */
