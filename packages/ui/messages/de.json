@@ -2011,7 +2011,7 @@
           },
           {
             "title": "Cookies, die wir nutzen",
-            "body": "Strikt notwendig: deine Anmeldesitzung, die in Cookies oder im Local Storage deines Browsers gespeichert wird, und kurzlebige Cookies, die die Anmeldung über einen anderen Dienst schützen. Deine Analytics-Auswahl, dein Design und ein nicht abgeschlossener Einrichtungsentwurf werden ebenfalls in deinem Browser gespeichert. Präferenz: NEXT_LOCALE zur Speicherung deiner Sprache. Wir setzen keine Werbe-Tracking-Cookies. Analytics ist opt-in (Plausible, standardmäßig cookie-frei)."
+            "body": "Strikt notwendig: deine Anmeldesitzung, die in Cookies oder im Local Storage deines Browsers gespeichert wird, und kurzlebige Cookies, die die Anmeldung über einen anderen Dienst schützen. Deine Analytics-Auswahl, dein Design und ein nicht abgeschlossener Einrichtungsentwurf werden ebenfalls in deinem Browser gespeichert. Präferenz: NEXT_LOCALE zur Speicherung deiner Sprache. Wir setzen keine Cookies zur gezielten Werbeansprache. Analytics ist opt-in (Plausible, standardmäßig cookie-frei)."
           },
           {
             "title": "Drittanbieter-Cookies",
@@ -2032,7 +2032,7 @@
         ]
       },
       "integrations": {
-        "title": "Datenschutz: Integrationen, Outreach und Anrufe",
+        "title": "Datenschutz: Integrationen, Kontaktaufnahme und Anrufe",
         "date": "Dezember 2026",
         "sections": [
           {
@@ -3438,7 +3438,7 @@
         },
         "data-protection-contact": {
           "title": "Datenschutzkontakt",
-          "body": "Nutze gdpr@braavolabs.com für Datenschutzanfragen. Diese Seite benennt weder einen Datenschutzbeauftragten noch einen Vertreter in der EU."
+          "body": "Nutze gdpr@braavolabs.com für Datenschutzanfragen. Diese Seite nennt weder einen Datenschutzbeauftragten noch einen Vertreter in der EU."
         }
       }
     },

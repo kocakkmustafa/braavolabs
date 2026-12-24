@@ -1931,7 +1931,7 @@
           },
           {
             "title": "Services tiers",
-            "body": "Nous utilisons Apple App Store et Google Play pour la facturation en boutique, Stripe pour la facturation web (actuellement non proposée), Expo pour la livraison push, SendGrid pour les e-mails transactionnels, Google OAuth pour l'authentification optionnelle et HubSpot pour le CRM avec opt-in. Amazon Web Services héberge nos serveurs et stocke les copies de sauvegarde. Cloudflare diffuse et protège nos sites web et notre API. Si vous choisissez de vous connecter avec Apple ou GitHub, cette société nous confirme votre identité. Apple et Google transmettent les notifications push à votre téléphone et peuvent traiter votre parole lorsque votre téléphone ne peut pas la reconnaître sur l'appareil. Les photos de profil provenant de Google ou de GitHub sont chargées depuis leurs serveurs. Si vous autorisez l'analytique, Plausible mesure les visites sur nos sites web. Sentry peut recevoir des événements de crash, de trace et de diagnostic de session. Chaque fournisseur traite les données selon ses propres conditions et réglages. En tant que prestataires, Anthropic ainsi que Groq (pour un nombre limité d'exécutions de démarrage dans les espaces de travail sans abonnement) traitent les requêtes d'IA effectuées avec nos clés."
+            "body": "Nous utilisons Apple App Store et Google Play pour la facturation en boutique, Stripe pour la facturation web (actuellement non proposée), Expo pour la livraison push, SendGrid pour les emails transactionnels, Google OAuth pour l'authentification optionnelle et HubSpot pour l'intégration CRM, uniquement avec votre consentement. Amazon Web Services héberge nos serveurs et stocke les copies de sauvegarde. Cloudflare diffuse et protège nos sites web et notre API. Si vous choisissez de vous connecter avec Apple ou GitHub, cette société nous confirme votre identité. Apple et Google transmettent les notifications push à votre téléphone et peuvent traiter votre voix lorsque votre téléphone ne peut pas la reconnaître sur l'appareil. Les photos de profil provenant de Google ou de GitHub sont chargées depuis leurs serveurs. Si vous autorisez l'analytique, Plausible mesure les visites sur nos sites web. Sentry peut recevoir des événements de crash, de trace et de diagnostic de session. Chaque fournisseur traite les données selon ses propres conditions et réglages. En tant que prestataires, Anthropic ainsi que Groq (pour un nombre limité d'exécutions de démarrage dans les espaces de travail sans abonnement) traitent les requêtes d'IA effectuées avec nos clés."
           },
           {
             "title": "Vos droits",
@@ -2011,7 +2011,7 @@
           },
           {
             "title": "Cookies que nous utilisons",
-            "body": "Strictement nécessaires : votre session de connexion, conservée dans des cookies ou dans le stockage local de votre navigateur, et des cookies de courte durée qui protègent la connexion via un autre service. Votre choix concernant l'analytique, votre thème et un brouillon de configuration inachevé sont également conservés dans votre navigateur. Préférence : NEXT_LOCALE pour mémoriser votre langue. Nous n'utilisons pas de cookies de ciblage publicitaire. L'analytique est opt-in (Plausible, sans cookie par défaut)."
+            "body": "Strictement nécessaires : votre session de connexion, conservée dans des cookies ou dans le stockage local de votre navigateur, et des cookies de courte durée qui protègent la connexion via un autre service. Votre choix concernant l'analytique, votre thème et un brouillon de configuration inachevé sont également conservés dans votre navigateur. Préférence : NEXT_LOCALE pour mémoriser votre langue. Nous n'utilisons pas de cookies de ciblage publicitaire. L'analytique n'est activée qu'avec votre consentement (Plausible, sans cookie par défaut)."
           },
           {
             "title": "Cookies tiers",
@@ -2032,7 +2032,7 @@
         ]
       },
       "integrations": {
-        "title": "Confidentialité : intégrations, outreach et appels",
+        "title": "Confidentialité : intégrations, prospection et appels",
         "date": "Décembre 2026",
         "sections": [
           {
@@ -2073,7 +2073,7 @@
           },
           {
             "title": "Vos droits (KVKK et RGPD)",
-            "body": "En vertu de la loi turque sur la protection des données personnelles (KVKK, loi n° 6698) et du RGPD de l'UE, vous pouvez demander si vos données sont traitées, en demander l'accès, la correction ou la suppression, vous opposer au traitement et demander la portabilité lorsque la loi la prévoit. Si le traitement repose sur votre consentement, vous pouvez le retirer à tout moment. Vous pouvez également déposer une plainte auprès d'une autorité de contrôle : l'Autorité de protection des données personnelles (KVKK) en Turquie ou votre autorité locale dans l'UE. Si vous avez reçu un email ou un appel d'un espace de travail sur Braavolabs, c'est cet espace de travail qui a choisi de vous contacter ; envoyez-nous votre demande, nous la transmettrons et y donnerons suite lorsque nous le pouvons. La Politique de Confidentialité indique le responsable du traitement des données de compte Braavolabs. Nous nous efforçons de répondre sous 30 jours."
+            "body": "En vertu de la loi turque sur la protection des données personnelles (KVKK, loi n° 6698) et du RGPD de l'UE, vous pouvez demander si vos données sont traitées, demander l'accès à ces données, leur correction ou leur suppression, vous opposer au traitement et demander la portabilité lorsque la loi la prévoit. Si le traitement repose sur votre consentement, vous pouvez le retirer à tout moment. Vous pouvez également déposer une plainte auprès d'une autorité de contrôle : l'Autorité de protection des données personnelles (KVKK) en Turquie ou votre autorité locale dans l'UE. Si vous avez reçu un email ou un appel d'un espace de travail sur Braavolabs, c'est cet espace de travail qui a choisi de vous contacter ; envoyez-nous votre demande, nous la transmettrons et y donnerons suite lorsque nous le pouvons. La Politique de Confidentialité indique le responsable du traitement des données de compte Braavolabs. Nous nous efforçons de répondre sous 30 jours."
           },
           {
             "title": "Modifications",
@@ -2715,7 +2715,7 @@
     "med3b20e61c41": "Vous pouvez supprimer vous-même votre compte dans l’application mobile Braavolabs, dans les Paramètres. Si vous êtes le dernier membre, l’espace de travail est également supprimé ; si d’autres membres restent, son contenu est conservé. Vous pouvez aussi nous le demander par e-mail, ce qui nous permet de vérifier la propriété du compte et de confirmer la demande par écrit.",
     "m1b2db4796a78": "Envoyez un message depuis l’adresse e-mail associée à votre compte à",
     "m442ce29a97e5": "avec pour objet",
-    "m3142da1ab41a": "\"Demande de suppression de compte\"",
+    "m3142da1ab41a": "« Demande de suppression de compte »",
     "mc804e0a279e5": ". Indiquez l’e-mail du compte ou le nom d’utilisateur, mais n’envoyez jamais de mot de passe, clé API, jeton d’accès ou identifiant de paiement.",
     "m38ad53145e92": "Nous pouvons demander des informations supplémentaires pour vérifier que vous contrôlez le compte. Nous confirmerons la demande et communiquerons son statut par le canal e-mail vérifié. Les délais légaux applicables restent en vigueur ; cette page ne promet pas de délai de traitement automatique.",
     "m29f4515a2181": "Ce site public ne publie aucun formulaire de suppression distinct. Dans l’application mobile Braavolabs, vous pouvez supprimer vous-même votre compte dans l’application, sous Paramètres ; la suppression prend effet immédiatement et est irréversible. Sinon, utilisez le canal e-mail vérifié ci-dessus afin que la demande ne soit pas perdue ou envoyée via un sujet de contact sans rapport.",
@@ -3438,7 +3438,7 @@
         },
         "data-protection-contact": {
           "title": "Contact pour la protection des données",
-          "body": "Utilisez gdpr@braavolabs.com pour les questions de confidentialité. Cette page ne désigne ni délégué à la protection des données ni représentant dans l'UE."
+          "body": "Utilisez gdpr@braavolabs.com pour les questions de confidentialité. Cette page ne mentionne ni délégué à la protection des données ni représentant dans l'UE."
         }
       }
     },

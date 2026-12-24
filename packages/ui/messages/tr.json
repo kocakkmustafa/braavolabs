@@ -1931,7 +1931,7 @@
           },
           {
             "title": "Üçüncü Taraf Hizmetler",
-            "body": "Mağaza faturalaması için Apple App Store ve Google Play; şu anda sunulmayan web faturalaması için Stripe; push iletimi için Expo; işlemsel e-posta için SendGrid; isteğe bağlı kimlik doğrulama için Google OAuth ve opt-in CRM entegrasyonu için HubSpot kullanıyoruz. Amazon Web Services sunucularımızı barındırır ve yedek kopyaları saklar. Cloudflare web sitelerimizi ve API'mizi iletir ve korur. Apple veya GitHub ile giriş yapmayı seçersen kimliğini bize o şirket doğrular. Apple ve Google bildirimleri telefonuna iletir ve telefonun konuşmanı cihazda tanıyamadığında onu işleyebilir. Google veya GitHub profil resimleri onların sunucularından yüklenir. Analitiğe izin verirsen Plausible web sitelerimize yapılan ziyaretleri ölçer. Sentry çökme, trace ve oturum tanılama olaylarını alabilir. Her sağlayıcı veriyi kendi şartları ve ayarları kapsamında işler. Kendi anahtarlarımızla yapılan AI isteklerini hizmet sağlayıcılarımız olarak Anthropic ve abonelik olmayan çalışma alanlarındaki sınırlı sayıda başlangıç çalıştırması için Groq işler."
+            "body": "Mağaza faturalaması için Apple App Store ve Google Play; şu anda sunulmayan web faturalaması için Stripe; push iletimi için Expo; işlemsel e-posta için SendGrid; isteğe bağlı kimlik doğrulama için Google OAuth ve onayına bağlı CRM entegrasyonu için HubSpot kullanıyoruz. Amazon Web Services sunucularımızı barındırır ve yedek kopyaları saklar. Cloudflare web sitelerimizi ve API'mizi iletir ve korur. Apple veya GitHub ile giriş yapmayı seçersen kimliğini bize o şirket doğrular. Apple ve Google bildirimleri telefonuna iletir ve telefonun konuşmanı cihazda tanıyamadığında onu işleyebilir. Google veya GitHub profil resimleri onların sunucularından yüklenir. Analitiğe izin verirsen Plausible web sitelerimize yapılan ziyaretleri ölçer. Sentry çökme, trace ve oturum tanılama olaylarını alabilir. Her sağlayıcı veriyi kendi şartları ve ayarları kapsamında işler. Kendi anahtarlarımızla yapılan AI isteklerini hizmet sağlayıcılarımız olarak Anthropic ve abonelik olmayan çalışma alanlarındaki sınırlı sayıda başlangıç çalıştırması için Groq işler."
           },
           {
             "title": "Hakların",
@@ -2011,7 +2011,7 @@
           },
           {
             "title": "Kullandığımız Çerezler",
-            "body": "Kesinlikle gerekli: çerezlerde veya tarayıcının yerel depolamasında tutulan giriş oturumun ve başka bir hizmetle girişi koruyan kısa ömürlü çerezler. Analitik tercihin, teman ve yarım kalan kurulum taslağın da tarayıcında tutulur. Tercih: dil tercihini hatırlamak için NEXT_LOCALE. Reklam hedefleme çerezleri çalıştırmıyoruz. Analitik opt-in (Plausible, varsayılan olarak çerezsiz)."
+            "body": "Kesinlikle gerekli: çerezlerde veya tarayıcının yerel depolamasında tutulan giriş oturumun ve başka bir hizmetle girişi koruyan kısa ömürlü çerezler. Analitik tercihin, teman ve yarım kalan kurulum taslağın da tarayıcında tutulur. Tercih: dil tercihini hatırlamak için NEXT_LOCALE. Reklam hedefleme çerezleri çalıştırmıyoruz. Analitik yalnızca onayınla çalışır (Plausible, varsayılan olarak çerezsiz)."
           },
           {
             "title": "Üçüncü Taraf Çerezleri",
@@ -2081,7 +2081,7 @@
           },
           {
             "title": "İletişim",
-            "body": "Bu sayfayla ilgili soru veya talepleriniz için yula@yulalab.com adresine yazın. İşletmeci ve veri sorumlusu Gizlilik Politikası'nda belirtilmiştir."
+            "body": "Bu sayfayla ilgili soru veya talepleriniz için yula@yulalab.com adresine yazın. Hizmet sağlayıcı ve veri sorumlusu Gizlilik Politikası'nda belirtilmiştir."
           }
         ]
       }

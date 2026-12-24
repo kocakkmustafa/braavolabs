@@ -1923,7 +1923,7 @@
           },
           {
             "title": "Sposób wykorzystania danych",
-            "body": "Przetwarzamy dane konta i obszaru roboczego powiązane z tenantem, aby udostępniać zamówione funkcje platformy, wykonywać przepływy pracy, zachowywać historię obszaru i wykonań, mierzyć użycie, zarządzać uprawnieniami do usług i obsługiwać konto. Gdy korzystasz z funkcji AI, odpowiednie prompty i treści trafiają do dostawcy AI na jeden z dwóch sposobów. Z własnym kluczem dostawcy przekazanie następuje na Twoje żądanie do wybranego przez Ciebie dostawcy, który przetwarza treści zgodnie z własnymi warunkami i ustawieniami: klucz dodany do obszaru roboczego jest używany na naszych serwerach i nigdy nie jest przechowywany w aplikacji mobilnej ani z niej wysyłany; w trybie bezpośrednim aplikacji desktopowej klucz pozostaje w pęku kluczy systemu, a żądanie trafia z Twojego komputera bezpośrednio do tego dostawcy. Bez Twojego klucza używamy własnych kluczy, a nasi usługodawcy przetwarzają treści w naszym imieniu: Anthropic oraz Groq w przypadku ograniczonej liczby przebiegów startowych w obszarach roboczych bez subskrypcji. Nie sprzedajemy Twoich danych, nie używamy ich do reklam ani do trenowania własnych modeli."
+            "body": "Przetwarzamy dane konta i obszaru roboczego powiązane z tenantem, aby udostępniać zamówione funkcje platformy, wykonywać przepływy pracy, zachowywać historię obszaru i wykonań, mierzyć użycie, zarządzać uprawnieniami do usług i obsługiwać konto. Gdy korzystasz z funkcji AI, odpowiednie prompty i treści trafiają do dostawcy AI na jeden z dwóch sposobów. Z własnym kluczem dostawcy przekazanie następuje na Twoje żądanie do wybranego przez Ciebie dostawcy, który przetwarza treści zgodnie z własnymi warunkami i ustawieniami: klucz dodany do obszaru roboczego jest używany na naszych serwerach i nigdy nie jest przechowywany w aplikacji mobilnej ani z niej wysyłany; w trybie bezpośrednim aplikacji desktopowej klucz pozostaje w pęku kluczy systemu, a żądanie trafia z Twojego komputera bezpośrednio do tego dostawcy. Bez Twojego klucza używamy własnych kluczy, a nasi usługodawcy przetwarzają treści w naszym imieniu: Anthropic oraz Groq w przypadku ograniczonej liczby wykonań startowych w obszarach roboczych bez subskrypcji. Nie sprzedajemy Twoich danych, nie używamy ich do reklam ani do trenowania własnych modeli."
           },
           {
             "title": "Przechowywanie danych",
@@ -1931,7 +1931,7 @@
           },
           {
             "title": "Usługi podmiotów trzecich",
-            "body": "Używamy Apple App Store i Google Play do rozliczeń sklepowych; Stripe do rozliczeń internetowych, które nie są obecnie oferowane; Expo do powiadomień push; SendGrid do e-maili transakcyjnych; Google OAuth do opcjonalnego uwierzytelniania; oraz HubSpot do dobrowolnej integracji CRM. Amazon Web Services hostuje nasze serwery i przechowuje kopie zapasowe. Cloudflare dostarcza i chroni nasze witryny oraz API. Jeśli zdecydujesz się logować przez Apple lub GitHub, ta firma potwierdza nam Twoją tożsamość. Apple i Google dostarczają powiadomienia push na Twój telefon i mogą przetwarzać Twoją mowę, gdy telefon nie potrafi rozpoznać jej na urządzeniu. Zdjęcia profilowe z Google lub GitHub są ładowane z ich serwerów. Jeśli zezwolisz na analitykę, Plausible mierzy odwiedziny naszych witryn. Sentry może otrzymywać zdarzenia diagnostyczne awarii, śladów i sesji. Każdy dostawca przetwarza dane zgodnie z własnymi warunkami i ustawieniami. Jako nasi usługodawcy Anthropic oraz Groq (w przypadku ograniczonej liczby przebiegów startowych w obszarach roboczych bez subskrypcji) przetwarzają żądania AI wykonywane z użyciem naszych kluczy."
+            "body": "Używamy Apple App Store i Google Play do rozliczeń sklepowych; Stripe do rozliczeń internetowych, które nie są obecnie oferowane; Expo do powiadomień push; SendGrid do e-maili transakcyjnych; Google OAuth do opcjonalnego uwierzytelniania; oraz HubSpot do dobrowolnej integracji CRM. Amazon Web Services hostuje nasze serwery i przechowuje kopie zapasowe. Cloudflare dostarcza i chroni nasze witryny oraz API. Jeśli zdecydujesz się logować przez Apple lub GitHub, ta firma potwierdza nam Twoją tożsamość. Apple i Google dostarczają powiadomienia push na Twój telefon i mogą przetwarzać Twoją mowę, gdy telefon nie potrafi rozpoznać jej na urządzeniu. Zdjęcia profilowe z Google lub GitHub są ładowane z ich serwerów. Jeśli zezwolisz na analitykę, Plausible mierzy odwiedziny naszych witryn. Sentry może otrzymywać zdarzenia diagnostyczne awarii, śladów i sesji. Każdy dostawca przetwarza dane zgodnie z własnymi warunkami i ustawieniami. Jako nasi usługodawcy Anthropic oraz Groq (w przypadku ograniczonej liczby wykonań startowych w obszarach roboczych bez subskrypcji) przetwarzają żądania AI wykonywane z użyciem naszych kluczy."
           },
           {
             "title": "Twoje prawa",
@@ -2049,7 +2049,7 @@
           },
           {
             "title": "Połączenie ze Slack",
-            "body": "Aplikacja Braavolabs dla Slack nie została jeszcze opublikowana. Po połączeniu z obszarem roboczym Slack otrzymuje wzmianki o aplikacji i wysyłane do niej wiadomości bezpośrednie oraz może publikować wiadomości. Nasze serwery przechowują instalację, w tym jej token dostępu w postaci zaszyfrowanej, oraz zapis, że nadeszło zdarzenie, ale nie tekst wiadomości. Usunięcie aplikacji ze Slack usuwa instalację; zapisy zdarzeń pozostają w obszarze roboczym. Jeśli dodasz token Slack lub adres webhooka do obszaru roboczego w ustawieniach internetowych, nasze serwery przechowują te dane w postaci zaszyfrowanej, dopóki nie usuniesz połączenia. W CLI możesz zamiast tego podłączyć własną aplikację Slack: jej tokeny pozostają na Twoim komputerze (w systemie macOS w pęku kluczy, w innych systemach w pliku, który może odczytać tylko Twoje konto użytkownika), a wiadomości przechodzą bezpośrednio między Slack a Twoim komputerem. Tekst przekazany agentowi może trafić do dostawcy AI używanego do zadania. Slack przetwarza dane na własnych warunkach."
+            "body": "Aplikacja Braavolabs dla Slack nie została jeszcze opublikowana. Po połączeniu z obszarem roboczym Slack aplikacja otrzymuje wzmianki o niej i wysyłane do niej wiadomości bezpośrednie oraz może publikować wiadomości. Nasze serwery przechowują instalację, w tym jej token dostępu w postaci zaszyfrowanej, oraz zapis, że nadeszło zdarzenie, ale nie tekst wiadomości. Usunięcie aplikacji ze Slack usuwa instalację; zapisy zdarzeń pozostają w obszarze roboczym. Jeśli dodasz token Slack lub adres webhooka do obszaru roboczego w ustawieniach internetowych, nasze serwery przechowują te dane w postaci zaszyfrowanej, dopóki nie usuniesz połączenia. W CLI możesz zamiast tego podłączyć własną aplikację Slack: jej tokeny pozostają na Twoim komputerze (w systemie macOS w pęku kluczy, w innych systemach w pliku, który może odczytać tylko Twoje konto użytkownika), a wiadomości przechodzą bezpośrednio między Slack a Twoim komputerem. Tekst przekazany agentowi może trafić do dostawcy AI używanego do zadania. Slack przetwarza dane na własnych warunkach."
           },
           {
             "title": "CLI, aplikacja desktopowa i wyzwalacze",
@@ -2072,8 +2072,8 @@
             "body": "Nie publikujemy jednego stałego okresu przechowywania dla wszystkich zapisów. Treści obszaru roboczego, zapisy połączeń i zapisy e-maili pozostają do czasu usunięcia na Twoją prośbę lub wraz z obszarem roboczym, jak opisano w Polityce prywatności. Wpisy na liście wykluczeń są przechowywane, aby respektować rezygnacje. Bufor sesji zdalnej jest usuwany godzinę po ostatnim wpisie. Dane przechowywane przez GitHub, Slack lub inne platformy podlegają ich własnym politykom."
           },
           {
-            "title": "Twoje prawa (KVKK i GDPR)",
-            "body": "Na podstawie tureckiej ustawy o ochronie danych osobowych (KVKK, ustawa nr 6698) oraz unijnego GDPR możesz zapytać, czy Twoje dane są przetwarzane, poprosić o dostęp, sprostowanie lub usunięcie, sprzeciwić się przetwarzaniu oraz poprosić o przeniesienie danych, gdy przewiduje to prawo. Jeśli przetwarzanie opiera się na Twojej zgodzie, możesz ją w każdej chwili wycofać. Możesz również złożyć skargę do organu nadzorczego: Urzędu Ochrony Danych Osobowych (KVKK) w Turcji lub lokalnego organu w UE. Jeśli otrzymasz e-mail lub połączenie od obszaru roboczego w Braavolabs, to ten obszar roboczy zdecydował się z Tobą skontaktować; wyślij swój wniosek do nas, a my go przekażemy i podejmiemy działania tam, gdzie możemy. Polityka prywatności wskazuje administratora danych kont Braavolabs. Staramy się odpowiadać w ciągu 30 dni."
+            "title": "Twoje prawa (KVKK i RODO)",
+            "body": "Na podstawie tureckiej ustawy o ochronie danych osobowych (KVKK, ustawa nr 6698) oraz unijnego RODO (GDPR) możesz zapytać, czy Twoje dane są przetwarzane, poprosić o dostęp, sprostowanie lub usunięcie, sprzeciwić się przetwarzaniu oraz poprosić o przeniesienie danych, gdy przewiduje to prawo. Jeśli przetwarzanie opiera się na Twojej zgodzie, możesz ją w każdej chwili wycofać. Możesz również złożyć skargę do organu nadzorczego: Urzędu Ochrony Danych Osobowych (KVKK) w Turcji lub lokalnego organu w UE. Jeśli otrzymasz e-mail lub połączenie od obszaru roboczego w Braavolabs, to ten obszar roboczy zdecydował się z Tobą skontaktować; wyślij swój wniosek do nas, a my go przekażemy i podejmiemy działania tam, gdzie możemy. Polityka prywatności wskazuje administratora danych kont Braavolabs. Staramy się odpowiadać w ciągu 30 dni."
           },
           {
             "title": "Zmiany",
@@ -3372,7 +3372,7 @@
     "legal": {
       "previewNotice": "Ta strona nie podaje jeszcze podstawy prawnej każdej czynności przetwarzania ani zabezpieczenia transferu dla każdego dostawcy. Pytania można wysyłać na adres podany na tej stronie.",
       "kvkkTitle": "Informacje KVKK",
-      "gdprTitle": "Informacje GDPR",
+      "gdprTitle": "Informacje RODO (GDPR)",
       "kvkk": {
         "veri-sorumlusu": {
           "title": "Administrator danych",
@@ -3410,7 +3410,7 @@
       "gdpr": {
         "data-controller": {
           "title": "Administrator danych",
-          "body": "Braavolabs jest nazwą produktu. Administrator danych i jego adres pocztowy są wskazane poniżej. W sprawach GDPR napisz na gdpr@braavolabs.com."
+          "body": "Braavolabs jest nazwą produktu. Administrator danych i jego adres pocztowy są wskazane poniżej. W sprawach RODO napisz na gdpr@braavolabs.com."
         },
         "personal-data": {
           "title": "Dane i cele",
@@ -3434,7 +3434,7 @@
         },
         "security": {
           "title": "Informacje o bezpieczeństwie",
-          "body": "Granice przechowywania poświadczeń i wykonania różnią się między serwerem, desktopem, CLI i aplikacją mobilną. Przed wysłaniem wrażliwych danych sprawdź właściwą ścieżkę i uprawnienia. Ta strona nie zapewnia certyfikacji, pełnej gwarancji działania offline ani ochrony przed każdym incydentem."
+          "body": "Granice przechowywania poświadczeń i wykonania różnią się między serwerem, desktopem, CLI i aplikacją mobilną. Przed wysłaniem wrażliwych danych sprawdź właściwą ścieżkę danych i uprawnienia. Ta strona nie potwierdza certyfikacji, pełnej gwarancji działania offline ani ochrony przed każdym incydentem."
         },
         "data-protection-contact": {
           "title": "Kontakt w sprawie ochrony danych",

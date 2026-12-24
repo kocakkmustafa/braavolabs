@@ -1923,7 +1923,7 @@
           },
           {
             "title": "Cómo usamos tus datos",
-            "body": "Procesamos los datos de cuenta y del espacio de trabajo vinculado al tenant para prestar las funciones solicitadas, ejecutar flujos, conservar el historial, medir uso, gestionar derechos de acceso y atender operaciones de cuenta. Cuando usas funciones de IA, los prompts y el contenido correspondientes llegan a un proveedor de IA por una de dos vías. Con tu propia clave de proveedor, la transferencia se hace a petición tuya al proveedor que elegiste, que trata el contenido según sus propios términos y ajustes: una clave añadida a tu espacio de trabajo se resuelve en nuestros servidores y nunca se guarda en la app móvil ni se envía desde ella; en el modo directo de la app de escritorio, tu clave queda en el llavero del sistema y la solicitud va desde tu ordenador directamente a ese proveedor. Sin una clave tuya, usamos nuestras propias claves y nuestros proveedores de servicios tratan el contenido por cuenta nuestra: Anthropic, y Groq para un número limitado de ejecuciones iniciales en espacios de trabajo sin suscripción. No vendemos tus datos, no los usamos para publicidad y no los usamos para entrenar modelos propios."
+            "body": "Procesamos los datos de cuenta y del espacio de trabajo vinculado al tenant para prestar las funciones solicitadas, ejecutar flujos, conservar el historial, medir uso, gestionar derechos de acceso y atender operaciones de cuenta. Cuando usas funciones de IA, los prompts y el contenido correspondientes llegan a un proveedor de IA por una de dos vías. Con tu propia clave de proveedor, la transferencia se hace a petición tuya al proveedor que elegiste, que trata el contenido según sus propios términos y ajustes: una clave añadida a tu espacio de trabajo se resuelve en nuestros servidores y nunca se guarda en la app móvil ni se envía desde ella; en el modo directo de la app de escritorio, tu clave queda en el llavero del sistema y la solicitud va desde tu computadora directamente a ese proveedor. Sin una clave tuya, usamos nuestras propias claves y nuestros proveedores de servicios tratan el contenido por cuenta nuestra: Anthropic, y Groq para un número limitado de ejecuciones iniciales en espacios de trabajo sin suscripción. No vendemos tus datos, no los usamos para publicidad y no los usamos para entrenar modelos propios."
           },
           {
             "title": "Almacenamiento de datos",
@@ -1931,7 +1931,7 @@
           },
           {
             "title": "Servicios de terceros",
-            "body": "Usamos Apple App Store y Google Play para facturación de tienda; Stripe para facturación web, que actualmente no se ofrece; Expo para entregar notificaciones push; SendGrid para correo transaccional; Google OAuth para autenticación opcional y HubSpot para CRM con opt-in. Amazon Web Services aloja nuestros servidores y almacena copias de seguridad. Cloudflare entrega y protege nuestros sitios web y nuestra API. Si eliges iniciar sesión con Apple o GitHub, esa empresa nos confirma tu identidad. Apple y Google entregan las notificaciones push a tu teléfono y pueden tratar tu voz cuando tu teléfono no puede reconocerla en el dispositivo. Las fotos de perfil de Google o GitHub se cargan desde sus servidores. Si permites la analítica, Plausible mide las visitas a nuestros sitios web. Sentry puede recibir eventos de fallos, trazas y diagnóstico de sesión. Cada proveedor trata datos según sus propios términos y ajustes. Como proveedores de servicios nuestros, Anthropic y Groq (para un número limitado de ejecuciones iniciales en espacios de trabajo sin suscripción) tratan las solicitudes de IA hechas con nuestras claves."
+            "body": "Usamos Apple App Store y Google Play para facturación de tienda; Stripe para facturación web, que actualmente no se ofrece; Expo para entregar notificaciones push; SendGrid para correo transaccional; Google OAuth para autenticación opcional y HubSpot para la integración con CRM, solo con tu consentimiento. Amazon Web Services aloja nuestros servidores y almacena copias de seguridad. Cloudflare entrega y protege nuestros sitios web y nuestra API. Si eliges iniciar sesión con Apple o GitHub, esa empresa nos confirma tu identidad. Apple y Google entregan las notificaciones push a tu teléfono y pueden tratar tu voz cuando tu teléfono no puede reconocerla en el dispositivo. Las fotos de perfil de Google o GitHub se cargan desde sus servidores. Si permites la analítica, Plausible mide las visitas a nuestros sitios web. Sentry puede recibir eventos de fallos, trazas y diagnóstico de sesión. Cada proveedor trata datos según sus propios términos y ajustes. Como proveedores de servicios nuestros, Anthropic y Groq (para un número limitado de ejecuciones iniciales en espacios de trabajo sin suscripción) tratan las solicitudes de IA hechas con nuestras claves."
           },
           {
             "title": "Tus derechos",
@@ -2011,7 +2011,7 @@
           },
           {
             "title": "Cookies que Usamos",
-            "body": "Estrictamente necesarias: tu sesión iniciada, que se guarda en cookies o en el almacenamiento local de tu navegador, y cookies de corta duración que protegen el inicio de sesión a través de otro servicio. Tu elección sobre la analítica, tu tema y un borrador de configuración sin terminar también se guardan en tu navegador. Preferencia: NEXT_LOCALE para recordar tu idioma. No usamos cookies de targeting publicitario. La analítica es opt-in (Plausible, sin cookies por defecto)."
+            "body": "Estrictamente necesarias: tu sesión iniciada, que se guarda en cookies o en el almacenamiento local de tu navegador, y cookies de corta duración que protegen el inicio de sesión a través de otro servicio. Tu elección sobre la analítica, tu tema y un borrador de configuración sin terminar también se guardan en tu navegador. Preferencia: NEXT_LOCALE para recordar tu idioma. No usamos cookies de targeting publicitario. La analítica solo se activa con tu consentimiento (Plausible, sin cookies por defecto)."
           },
           {
             "title": "Cookies de Terceros",
@@ -2032,7 +2032,7 @@
         ]
       },
       "integrations": {
-        "title": "Privacidad: integraciones, outreach y llamadas",
+        "title": "Privacidad: integraciones, contacto comercial y llamadas",
         "date": "Diciembre 2026",
         "sections": [
           {
@@ -2073,7 +2073,7 @@
           },
           {
             "title": "Tus derechos (KVKK y RGPD)",
-            "body": "Conforme a la Ley turca de Protección de Datos Personales (KVKK, Ley n.º 6698) y al RGPD de la UE, puedes preguntar si se tratan tus datos, solicitar su acceso, corrección o eliminación, oponerte al tratamiento y pedir la portabilidad cuando la ley la contemple. Si el tratamiento se basa en tu consentimiento, puedes retirarlo en cualquier momento. También puedes presentar una reclamación ante una autoridad de control: la Autoridad de Protección de Datos Personales (KVKK) en Turquía o tu autoridad local en la UE. Si recibiste un correo o una llamada de un espacio de trabajo en Braavolabs, ese espacio de trabajo decidió contactarte; envíanos tu solicitud y la trasladaremos y actuaremos al respecto cuando podamos. La Política de Privacidad identifica al responsable del tratamiento de los datos de cuenta de Braavolabs. Procuramos responder en un plazo de 30 días."
+            "body": "Conforme a la Ley turca de Protección de Datos Personales (KVKK, Ley n.º 6698) y al RGPD de la UE, puedes preguntar si se tratan tus datos, solicitar el acceso a ellos, su corrección o su eliminación, oponerte al tratamiento y pedir la portabilidad cuando la ley la contemple. Si el tratamiento se basa en tu consentimiento, puedes retirarlo en cualquier momento. También puedes presentar una reclamación ante una autoridad de control: la Autoridad de Protección de Datos Personales (KVKK) en Turquía o tu autoridad local en la UE. Si recibiste un correo o una llamada de un espacio de trabajo en Braavolabs, ese espacio de trabajo decidió contactarte; envíanos tu solicitud y la trasladaremos y actuaremos al respecto cuando podamos. La Política de Privacidad identifica al responsable del tratamiento de los datos de cuenta de Braavolabs. Procuramos responder en un plazo de 30 días."
           },
           {
             "title": "Cambios",
@@ -3438,7 +3438,7 @@
         },
         "data-protection-contact": {
           "title": "Contacto de protección de datos",
-          "body": "Usa gdpr@braavolabs.com para consultas de privacidad. Esta página no designa un delegado de protección de datos ni un representante en la UE."
+          "body": "Usa gdpr@braavolabs.com para consultas de privacidad. Esta página no menciona un delegado de protección de datos ni un representante en la UE."
         }
       }
     },

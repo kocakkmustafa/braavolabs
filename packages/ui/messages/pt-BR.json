@@ -2011,7 +2011,7 @@
           },
           {
             "title": "Cookies que usamos",
-            "body": "Estritamente necessários: sua sessão de login, mantida em cookies ou no armazenamento local do navegador, e cookies de curta duração que protegem o login por meio de outro serviço. Sua escolha sobre as análises, seu tema e um rascunho de configuração inacabado também são mantidos no seu navegador. Preferência: NEXT_LOCALE para lembrar seu idioma. Não usamos cookies de segmentação publicitária. As análises são opcionais (Plausible, sem cookies por padrão)."
+            "body": "Estritamente necessários: sua sessão de login, mantida em cookies ou no armazenamento local do navegador, e cookies de curta duração que protegem o login por meio de outro serviço. Sua escolha sobre as análises, seu tema e um rascunho de configuração inacabado também são mantidos no seu navegador. Preferência: NEXT_LOCALE para lembrar seu idioma. Não usamos cookies de segmentação publicitária. As análises só são ativadas com o seu consentimento (Plausible, sem cookies por padrão)."
           },
           {
             "title": "Cookies de terceiros",
@@ -2081,7 +2081,7 @@
           },
           {
             "title": "Contato",
-            "body": "Para dúvidas ou solicitações sobre esta página, escreva para yula@yulalab.com. A Política de Privacidade indica o operador e controlador dos dados."
+            "body": "Para dúvidas ou solicitações sobre esta página, escreva para yula@yulalab.com. A Política de Privacidade indica quem opera o Braavolabs e o controlador dos dados."
           }
         ]
       }
