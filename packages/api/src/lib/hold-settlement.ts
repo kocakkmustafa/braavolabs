@@ -164,7 +164,10 @@ export function anyOpenHold(): Promise<boolean> {
         const open = await runWithTenant(tenantId, () => tenantTx(async tx =>
           await tx.spendHold.findFirst({
             where: { tenantId, state: "open", OR: CUSTOMER_PAYERS.map(p => ({ keySource: p, payer: p })) }, select: { callId: true },
-          }) ?? await tx.spendSessionHold.findFirst({ where: { tenantId, sessionKind: "code", state: "open" }, select: { callId: true } })));
+          }) ?? await tx.spendSessionHold.findFirst({ where: { tenantId, sessionKind: "code", state: "open" }, select: { callId: true } }))).catch((err) => {
+            logger.error({ err, tenantId }, "hold settlement: look failed, sweeping"); // the sweep handles each tenant's fault alone
+            return true;
+          });
         if (open) return true;
       }
       if (page.length < TENANT_PAGE) return false;

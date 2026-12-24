@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const db = vi.hoisted(() => ({ open: new Set<string>(), sessionOpen: new Set<string>(), fail: false, listed: 0, tenants: [{ id: "a" }, { id: "b" }] }));
+const db = vi.hoisted(() => ({ open: new Set<string>(), sessionOpen: new Set<string>(), fail: false, listed: 0, broken: "", tenants: [{ id: "a" }, { id: "b" }] }));
 vi.mock("./db", () => {
-  const first = (set: Set<string>) => vi.fn(async ({ where }: any) => (where.state === "open" && set.has(where.tenantId) ? { callId: "c" } : null));
+  const first = (set: Set<string>) => vi.fn(async ({ where }: any) => { if (where.tenantId === db.broken) throw new Error("unreadable"); return (where.state === "open" && set.has(where.tenantId) ? { callId: "c" } : null); });
   const tx = { spendHold: { findMany: vi.fn(async () => []), findFirst: first(db.open) }, spendSessionHold: { findFirst: first(db.sessionOpen) } };
   return {
     prisma: { tenant: { findMany: vi.fn(async ({ where, cursor, take }: any) => {
@@ -23,7 +23,7 @@ const sweeps = () => vi.mocked(sweepSessionHolds).mock.calls.length; // one per 
 const hour = () => vi.advanceTimersByTimeAsync(HOLD_SETTLEMENT_INTERVAL_MS);
 
 describe("hold settlement timer", () => {
-  beforeEach(() => { vi.useFakeTimers(); db.open.clear(); db.sessionOpen.clear(); db.fail = false; db.listed = 0; db.tenants = [{ id: "a" }, { id: "b" }]; vi.clearAllMocks(); });
+  beforeEach(() => { vi.useFakeTimers(); db.open.clear(); db.sessionOpen.clear(); db.fail = false; db.listed = 0; db.broken = ""; db.tenants = [{ id: "a" }, { id: "b" }]; vi.clearAllMocks(); });
   afterEach(() => { stopHoldSettlement(); vi.useRealTimers(); vi.unstubAllEnvs(); });
 
   it("keeps ticking while the cap is on", async () => {
@@ -66,7 +66,15 @@ describe("hold settlement timer", () => {
     expect(sweeps()).toBe(2);
   });
 
-  it("looks past the first page of tenants, by id and not by the place of a row that may be gone", async () => {
+  it("one tenant that cannot be read does not keep the others from the sweep", async () => {
+    vi.stubEnv("PROVIDER_SPEND_CAP", "");
+    db.broken = "a";
+    initHoldSettlement();
+    await hour();
+    expect(sweeps()).toBe(2);
+  });
+
+  it("looks past the first page of tenants", async () => {
     db.tenants = Array.from({ length: 501 }, (_, i) => ({ id: `t${String(i).padStart(4, "0")}` }));
     db.open.add("t0500");
     expect(await anyOpenHold()).toBe(true);
