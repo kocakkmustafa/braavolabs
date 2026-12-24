@@ -1553,7 +1553,7 @@ function remoteScripts(text) {
   const lines = text.split("\n");
   const out = [];
   lines.forEach((l, i) => {
-    // deploy-look sends its script through `cat`, behind a first line that carries the deploy script.
+    // deploy-look sends its script through `cat`, behind lines that carry the switch names and the deploy script.
     const m = l.match(/(?:'bash -s'|^\s*cat) <<'(REMOTE[A-Z_]*)'/);
     if (!m) return;
     const end = lines.findIndex((x, j) => j > i && x.trim() === m[1]);
