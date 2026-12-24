@@ -304,6 +304,8 @@ services:
       RUN_MAX_AGENT_MESSAGES: ${RUN_MAX_AGENT_MESSAGES:-}
       EXECUTOR_DISPATCH_KEY: ${EXECUTOR_DISPATCH_KEY:-}
       EXECUTOR_DISPATCH_KID: ${EXECUTOR_DISPATCH_KID:-}
+      # Only after a change of the skill registry key: the public statement clients follow (docs/skill-registry-key-change.md)
+      SKILL_REGISTRY_ROTATION: ${SKILL_REGISTRY_ROTATION:-}
       TELEGRAM_BOT_ID: ${TELEGRAM_BOT_ID:-}
       TELEGRAM_BOT_USERNAME: ${TELEGRAM_BOT_USERNAME:-}
       TELEGRAM_WEBHOOK_SECRET: ${TELEGRAM_WEBHOOK_SECRET:-}

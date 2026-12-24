@@ -15,7 +15,6 @@
   "pendingPolicy": [
     { "table": "company_templates", "reason": "tenant data; policy migration pending (YENI-14b)" },
     { "table": "connectors", "reason": "tenant data; policy migration pending (YENI-14b)" },
-    { "table": "email_suppressions", "reason": "tenant data; policy migration pending (YENI-14b)" },
     { "table": "referrals", "reason": "tenant data; policy migration pending (YENI-14b)" }
   ]
 }

@@ -176,6 +176,21 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
         return `/executor/v1/assignments/${assignmentId}/effect?` + new URLSearchParams({ ...q,
           issuedAtMs: String(q.issuedAtMs), signature }).toString();
       };
+      // The phone answers one question as its owner tapped.
+      const answer = async (approvalId: string, decision: "APPROVED" | "REJECTED") => {
+        const asked = await db.pairedApproval.findUniqueOrThrow({ where: { approvalId } });
+        const review = (await runWithTenant(tenantId, () => transaction((tx) => readPairedReview(tx, phoneA.phone, approvalId))))!;
+        const payload = { ...ownerA.scope, deviceId: review.deviceId, keyId: review.keyId, nonce: review.nonce,
+          approvalId, decision, runId: asked.runId, actionHash: asked.actionHash,
+          actionId: asked.localActionId, expiresAtMs: review.binding.expiresAt.getTime() };
+        const envelope = { protocol: "braavo.signed-approval", version: 1, algorithm: "ES256", payload,
+          signature: await phoneA.sign(signedApproval.signingInput(payload)!) };
+        expect(await runWithTenant(tenantId, () => transaction((tx) =>
+          commitPairedDecision(tx, phoneA.phone, approvalId, decision, envelope)))).toBe(true);
+        return review;
+      };
+      const anchorOf = async (approvalId: string) => (await db.run.findUniqueOrThrow({ where: {
+        id: (await db.pairedApproval.findUniqueOrThrow({ where: { approvalId } })).runId } })).status;
       const anchors = () => db.run.findMany({ where: { tenantId, id: { startsWith: "pex_" } },
         select: { id: true, status: true, state: true, workspaceId: true, pipelineId: true, ownerUserId: true,
           deadline: true, completedAt: true }, orderBy: { createdAt: "asc" } });
@@ -261,6 +276,41 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       expect(await db.approval.count({ where: { tenantId } })).toBe(0);
       await setInput({ path: "notes.md", text: "synthetic" });
 
+      // A question the phone denied, one that was taken back and one nobody answered in time: each ends its anchor
+      // and lets the computer ask again. None of them releases the work.
+      const askPhone = async () => {
+        const response = await ask(ownerA.secret, phoneA);
+        expect(response.status).toBe(201);
+        return ((await response.json()) as { approvalId: string }).approvalId;
+      };
+      const denied = await askPhone();
+      expect((await ask(ownerA.secret, phoneA)).status).toBe(409);
+      await answer(denied, "REJECTED");
+      expect(await anchorOf(denied)).toBe("WAITING_APPROVAL");
+      expect((await request(await effectPath(), "")).status).toBe(204);
+      expect(await anchorOf(denied)).toBe("CANCELLED");
+      const asOwner = (work: (tx: Parameters<Parameters<typeof db.$transaction>[0]>[0]) => Promise<unknown>) => db.$transaction(async (tx) => {
+        await tx.$executeRaw`SET LOCAL session_replication_role = replica`;
+        await work(tx);
+      });
+      const revoked = await askPhone();
+      await answer(revoked, "APPROVED");
+      await asOwner(tx => tx.pairedApproval.update({ where: { approvalId: revoked }, data: { revokedAt: new Date() } }));
+      expect((await request(await effectPath(), "")).status).toBe(204);
+      expect(await anchorOf(revoked)).toBe("CANCELLED");
+      const unanswered = await askPhone();
+      expect((await ask(ownerA.secret, phoneA)).status).toBe(409);
+      const past = new Date(Date.now() - 1_000);
+      await asOwner(async tx => {
+        const { runId } = await tx.pairedApproval.update({ where: { approvalId: unanswered }, data: { expiresAt: past } });
+        await tx.run.update({ where: { id: runId }, data: { deadline: past } });
+      });
+      expect((await request(await effectPath(), "")).status).toBe(204);
+      expect(await anchorOf(unanswered)).toBe("WAITING_APPROVAL");
+      const asked = await db.approval.count({ where: { tenantId } });
+      expect(asked).toBe(3);
+      expect(await db.approval.count({ where: { tenantId, consumedAt: { not: null } } })).toBe(0);
+
       // The one phone of owner session A: sent, with sender and target record.
       // BIL-02: a request that prompted nobody does not use its id up, so a host
       // that lost the reply reaches the phone by repeating the same id.
@@ -271,6 +321,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       const out = (await sent.json()) as { approvalId: string; effectId: string; phone: { deviceId: string; keyId: string } };
       expect(out).toEqual({ approvalId: expect.stringMatching(/^p16_/), effectId: dispatched.effectId, phone: phoneA.binding });
       expect((await db.run.findUniqueOrThrow({ where: { id: stale } })).status).toBe("CANCELLED");
+      expect(await anchorOf(unanswered)).toBe("CANCELLED");
       const bound = await db.pairedApproval.findUniqueOrThrow({ where: { approvalId: out.approvalId } });
       expect(bound).toMatchObject({ ownerSessionId: ownerA.scope.sessionId, phoneSessionId: phoneA.phone.sessionId,
         publicKey: phoneA.publicKey, relaySessionId, surface: "desktop", localTaskId: assignmentId,
@@ -283,25 +334,18 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       const { transitionRun } = await import("../transition");
       expect(await db.$transaction((tx) => transitionRun(tx, bound.runId, "RESUMING", { tenantId })))
         .toMatchObject({ ok: false, reason: "illegal_transition" });
-      expect(await db.pairedOutbox.findMany({ where: { tenantId }, select: { approvalId: true, deviceId: true, keyId: true } }))
+      expect(await db.pairedOutbox.findMany({ where: { tenantId, approvalId: out.approvalId }, select: { approvalId: true, deviceId: true, keyId: true } }))
         .toEqual([{ approvalId: out.approvalId, ...phoneA.binding }]);
       // The same request id, or a second grant while this one is live, refuses.
       expect((await ask(ownerA.secret, phoneA, { requestId })).status).toBe(409);
       expect((await ask(ownerA.secret, phoneA)).status).toBe(409);
-      expect(await db.approval.count({ where: { tenantId } })).toBe(1);
+      expect(await db.approval.count({ where: { tenantId } })).toBe(asked + 1);
 
       // Undecided: the computer still gets nothing.
       expect((await request(await effectPath(), "")).status).toBe(204);
       // The phone approves.
-      const review = (await runWithTenant(tenantId, () => transaction((tx) => readPairedReview(tx, phoneA.phone, out.approvalId))))!;
+      const review = await answer(out.approvalId, "APPROVED");
       expect(review.action.toolName).toBe("run.executor.effect.v1");
-      const payload = { ...ownerA.scope, deviceId: review.deviceId, keyId: review.keyId, nonce: review.nonce,
-        approvalId: out.approvalId, decision: "APPROVED", runId: bound.runId, actionHash: bound.actionHash,
-        actionId: bound.localActionId, expiresAtMs: review.binding.expiresAt.getTime() };
-      const envelope = { protocol: "braavo.signed-approval", version: 1, algorithm: "ES256", payload,
-        signature: await phoneA.sign(signedApproval.signingInput(payload)!) };
-      expect(await runWithTenant(tenantId, () => transaction((tx) =>
-        commitPairedDecision(tx, phoneA.phone, out.approvalId, "APPROVED", envelope)))).toBe(true);
 
       // A forged fetch (right values, another key) or the bare connection id gets nothing.
       const forger = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
@@ -314,8 +358,11 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
 
       // The signed fetch consumes the grant once and releases the work; the
       // anchor is closed.
-      const released = await request(await effectPath(), "");
+      const signedFetch = await effectPath();
+      const released = await request(signedFetch, "");
       expect(released.status).toBe(200);
+      // The address of that request, read in a log a moment later, gets nothing, while the computer goes on below.
+      expect((await request(signedFetch, "")).status).toBe(204);
       const work = (await released.json()) as { effectId: string; grant: { approvalId: string; startBy: string; startWithinMs: number } };
       expect(work).toMatchObject({ effectId: dispatched.effectId, grant: { approvalId: out.approvalId } });
       expect(work.grant.startWithinMs).toBeGreaterThan(0);
@@ -328,12 +375,42 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       // A lost reply re-reads the same work under the same grant.
       const again = (await (await request(await effectPath(), "")).json()) as typeof work;
       expect(again.grant.approvalId).toBe(out.approvalId);
+      // AJS-08: the phone's signed Stop names the executing run, not the closed approval anchor.
+      vi.stubEnv("PAIRED_PHONE_STOP", "true");
+      const { readPairedStop, commitPairedStop, rereadPairedStop } = await import("../../device-pairing/stop-claim");
+      const { stopSigningInput } = await import("../../device-pairing/stop-authority");
+      const fields = (await runWithTenant(tenantId, () => transaction(tx => readPairedStop(tx, phoneA.phone, out.approvalId))))!;
+      expect(fields).toEqual({ ...ownerA.scope, ...phoneA.binding, runId: executing.id, relaySessionId });
+      const signStop = async (over: object = {}) => {
+        const stop = { ...fields, nonce: randomUUID().replace(/-/g, ""), expiresAtMs: Date.now() + 60_000, ...over };
+        return { protocol: "braavo.signed-stop", version: 1, algorithm: "ES256", payload: stop,
+          signature: await phoneA.sign(stopSigningInput(stop)!) };
+      };
+      const stopWith = (stop: unknown) => runWithTenant(tenantId, () => transaction(tx =>
+        commitPairedStop(tx, phoneA.phone, out.approvalId, stop)));
+      expect(await stopWith(await signStop({ runId: bound.runId }))).toBeNull();
+      // Straight at the definer: a third run of the same owner and pipeline has no part in this grant.
+      const third = await db.run.create({ data: { ...data, trigger: "manual", status: "RUNNING" } });
+      const claimed = (runId: string) => runWithTenant(tenantId, () => transaction(tx => tx.$queryRaw<{ id: string | null }[]>`
+        SELECT public.commit_signed_paired_stop(${tenantId},${userId},${ownerA.scope.sessionId},${phoneA.phone.sessionId},
+          ${phoneA.publicKey},${phoneA.binding.deviceId},${phoneA.binding.keyId},${runId},${relaySessionId},
+          ${randomUUID().replace(/-/g, "")},${BigInt(Date.now() + 60_000)})::text AS id`));
+      expect(await claimed(third.id)).toEqual([{ id: null }]);
+      const stop = await signStop();
+      expect(await stopWith(stop)).toMatchObject({ receipt: { decision: "STOPPED" },
+        attempt: { runId: executing.id, nonce: stop.payload.nonce } });
+      expect(await stopWith(stop)).toBeNull();
+      expect(await runWithTenant(tenantId, () => transaction(tx =>
+        rereadPairedStop(tx, phoneA.phone, out.approvalId, stop.payload.nonce)))).toMatchObject({ attempt: { runId: executing.id } });
+      expect(await db.$queryRaw`SELECT run_id FROM paired_audit.stops WHERE tenant_id = ${tenantId}`)
+        .toEqual([{ run_id: executing.id }]);
+      expect((await db.run.findUniqueOrThrow({ where: { id: executing.id } })).status).toBe("RUNNING"); // a record only
       // Now settled: no further grant can be asked for this assignment.
       const body = { ...host, effectId: dispatched.effectId, outcome: "succeeded", resultHash: "a".repeat(64), issuedAtMs: Date.now() };
       expect(await x.settleEffect(account, { ...body, signature: await csign(statement.settle(account,
         { ...body, assignmentId, effectHash: dispatched.effectHash })) })).toMatchObject({ status: "settled" });
       expect((await ask(ownerA.secret, phoneA)).status).toBe(409);
-      expect(await db.approval.count({ where: { tenantId } })).toBe(1);
+      expect(await db.approval.count({ where: { tenantId } })).toBe(asked + 1);
     } finally {
       server.close();
       await db.approval.deleteMany({ where: { tenantId } });

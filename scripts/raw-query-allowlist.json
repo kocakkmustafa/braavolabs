@@ -216,6 +216,12 @@
     "reason": "Parameterized member and session locks within tenantTx plus a transaction-local validated UUID consumed by the run insert trigger."
   },
   {
+    "file": "packages/api/src/modules/pipeline/schedule-session.ts",
+    "kind": "queryRaw",
+    "count": 2,
+    "reason": "OTO-06, both inside the caller's tenantTx. One reads the membership of the schedule's owner FOR SHARE by bound company, tenant and user id, so that it holds until the run is written. The other is set_config with a bound session id, local to the transaction."
+  },
+  {
     "file": "packages/api/src/modules/pipeline/schedule-policy.ts",
     "kind": "queryRaw",
     "count": 1,
@@ -261,7 +267,7 @@
     "file": "packages/api/src/index.ts",
     "kind": "queryRaw",
     "count": 1,
-    "reason": "/health liveness probe `SELECT 1`: touches no tenant row and must answer even when tenant context is unavailable; fixed SQL, no parameters."
+    "reason": "/health and /ready probe: a constant or one database setting (app.rls_fail_closed), touches no tenant row and must answer even when tenant context is unavailable; fixed SQL, no parameters."
   },
   {
     "file": "packages/api/src/lib/task-effects.ts",
@@ -548,8 +554,8 @@
   {
     "file": "packages/api/src/modules/user/erasure-tombstones.ts",
     "kind": "queryRaw",
-    "count": 2,
-    "reason": "Due-count reads before the erasure deletes (same transaction as the deletes); bound parameters."
+    "count": 3,
+    "reason": "Reads of the due ids and counts before the erasure deletes (same transaction as the deletes); bound parameters."
   },
   {
     "file": "packages/api/src/modules/user/erasure-tombstones.ts",

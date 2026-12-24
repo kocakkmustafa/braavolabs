@@ -199,9 +199,7 @@ Any other value is a stop (§8). The `api_db_user_matches_probe_role` row is pri
 probe's role, `false` otherwise, `unavailable` when it cannot be read). The live figures in
 §1 come from the read-out run cited there, not from a file in this repository.
 
-Recalculate the counts before each separately approved policy change. For example,
-adding RLS to `email_suppressions` alone would bring the repository inventory in §10
-from 52 to 53 enabled tables. Count forced tables separately from enabled tables.
+Recalculate the counts before each separately approved policy change. Count forced tables separately from enabled tables.
 PostgreSQL 17 and later add a `MAINTAIN` table privilege
 that the setup and verify scripts neither revoke nor count; it does not exist on the
 production PostgreSQL 16.
@@ -287,16 +285,15 @@ separate steps with their own rollbacks (`docs/rls-phase2.md`, #281, when it mer
 
 ## 10. Row-level security inventory (YENI-14)
 
-Of the **67 application tables**, **52** have RLS enabled and at least one policy.
-Of the **15 without RLS**, **4** await policies and **11** have documented exemptions.
-These counts come from the Prisma schema and migrations. The role switch alone
+Of the **124 application tables**, **110** have RLS enabled and at least one policy.
+Of the **14 without RLS**, **3** await policies and **11** have documented exemptions.
+These counts come from the Prisma schema and migrations (schema batch 6). The role switch alone
 does not change them.
 
 ### Tables without RLS
 
 | Status in [rls-exemptions.json](../rls-exemptions.json) | Access model | Tables |
 |---|---|---|
-| Pending (YENI-14b) | Direct tenant ownership through `tenant_id` | `email_suppressions` |
 | Pending (YENI-14b) | Private and shared catalog entries with nullable `publisher_tenant_id`. Preserve visibility, approval and install or rating updates. | `company_templates`, `connectors` |
 | Pending (YENI-14b) | Cross-tenant referral codes link `referrer_tenant_id` to an optional `referred_tenant_id`. | `referrals` |
 | Exempt | Global benchmark catalog and results | `bench_suites`, `bench_runs` |
@@ -319,7 +316,7 @@ still counts every ordinary table in `public`.
 | Scope | Total | RLS enabled | Without RLS |
 |---|---:|---:|---:|
 | Historical reading in §1, including the ledger | 68 | 51 | 17 |
-| Current repository, application tables only | 67 | 52 | 15 |
+| Repository at the time of that reading, application tables only | 67 | 52 | 15 |
 | Same repository with the ledger present and no other tables | 68 | 52 | 16 |
 
 The other change is the [tenants migration](../prisma/migrations/20261212100000_tenants_delete_policy/migration.sql)
@@ -331,9 +328,9 @@ The repository counts do not establish which migrations are live.
 
 Run `node scripts/check-rls-coverage.mjs` from the repository root. The check reports
 pending policies separately and allows them to pass. The [pgTAP catalog test](../tests/rls/00_catalog.test.sql)
-pins the same 15 names. Its separate check for columns named `tenant_id` or `company_id`
-finds only `email_suppressions` among them because the other three pending tables use
-the publisher and referral columns above.
+pins the same 14 names. Its separate check for columns named `tenant_id` or `company_id`
+finds none of them, because the three pending tables use the publisher and referral
+columns above.
 
 When adding a policy, remove its pending entry, update the catalog expectations and
 test the intended access in the same change. RLS migrations require a separately
