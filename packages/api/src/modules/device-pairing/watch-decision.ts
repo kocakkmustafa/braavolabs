@@ -57,8 +57,8 @@ const uuid = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const approvalId = z.string().regex(new RegExp("^p16_" + uuid + "$"));
 const grantId = z.string().regex(new RegExp("^wg1_" + uuid + "$"));
 const decision = z.enum(["APPROVED", "REJECTED"]);
-/** Tenant and user ids the phone accepts in a grant (mobile scopeIdSource): never a device namespace. */
-const scopeId = /^(?!(phone|key|watch|wkey):)[A-Za-z0-9_:-]{1,200}$/;
+/** Tenant and user ids the phone accepts in a grant (mobile scopeIdSource): never a device namespace, in any case. */
+const scopeId = /^(?!(phone|key|watch|wkey):)[A-Za-z0-9_:-]{1,200}$/i;
 
 export const revokeSchema = z.strictObject({ watchKeyId, confirmed: z.literal(true) });
 export const grantSchema = z.strictObject({ approvalId, watchKeyId });

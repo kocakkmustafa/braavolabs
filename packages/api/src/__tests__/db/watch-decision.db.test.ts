@@ -14,6 +14,7 @@ it.skipIf(!hasTestDb || !pairingUrl)("MOB-12: Watch key, single-use grant, verif
   const {
     enrollWatchKey, issueWatchGrant, decideWithWatch, readWatchReceipt, revokeWatchKey, watchInput,
   } = await import("../../modules/device-pairing/watch-decision");
+  const { enrollmentInput, possessionInput } = await import("../../modules/device-pairing/watch-enrollment");
   const db = makeClient();
   const pairing = new PrismaClient({ datasources: { db: { url: pairingUrl } } });
   const tenants: string[] = [];
@@ -34,7 +35,8 @@ it.skipIf(!hasTestDb || !pairingUrl)("MOB-12: Watch key, single-use grant, verif
     const phoneSession = "ps-f-" + randomUUID();
     const otherPhone = "ps-f-" + randomUUID();
     const hex = (n: string) => "04" + n.repeat(128);
-    const phoneKey = hex("3");
+    const phonePair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+    const phoneKey = Buffer.from(await crypto.subtle.exportKey("raw", phonePair.publicKey)).toString("hex");
     const approvalId = "p16_" + randomUUID();
     const actionHash = "v1:" + "e".repeat(64);
     await db.$transaction([
@@ -74,7 +76,15 @@ it.skipIf(!hasTestDb || !pairingUrl)("MOB-12: Watch key, single-use grant, verif
       { name: "ECDSA", hash: "SHA-256" }, key.privateKey, new TextEncoder().encode(input))).toString("base64url");
     const watchDeviceId = "watch:" + "a".repeat(32);
     const watchKeyId = "wkey:" + "a".repeat(32);
-    const enrol = { publicKey: watchKey, phonePublicKey: phoneKey, watchDeviceId, watchKeyId, validForSec: 7 * 24 * 3600 };
+    // Signed by the phone's key and the Watch's own (watch-enrollment.ts).
+    const enrolWith = async (key: CryptoKeyPair, publicKey: string, deviceId: string, keyId: string) => {
+      const e = { tenantId, userId, phoneDeviceId: "phone:a", phoneKeyId: "key:a", watchDeviceId: deviceId, watchKeyId: keyId,
+        publicKey, validForSec: 7 * 24 * 3600, expiresAtMs: Date.now() + 90_000 };
+      return { publicKey, phonePublicKey: phoneKey, watchDeviceId: deviceId, watchKeyId: keyId, validForSec: e.validForSec,
+        expiresAtMs: e.expiresAtMs, phoneSignature: await sign(phonePair, enrollmentInput(e)),
+        watchSignature: await sign(key, possessionInput(e)) };
+    };
+    const enrol = await enrolWith(pair, watchKey, watchDeviceId, watchKeyId);
 
     // Enrolment: only through this phone session's own phone key; a phone key is never a Watch key.
     expect(await enrollWatchKey(transaction, stranger, enrol)).toBeNull();
@@ -118,6 +128,16 @@ it.skipIf(!hasTestDb || !pairingUrl)("MOB-12: Watch key, single-use grant, verif
     expect(await decideWithWatch(transaction, actor, { approvalId, envelope: good })).toBeNull();
     await ownerLive(true);
 
+    // This approval is seeded without a stored review, so where commit_watch_decision exists (schema
+    // part 2) nothing can be decided; that path is watch-whole-path.db.test.ts. Below: recording only.
+    const [part2] = await db.$queryRaw<{ there: boolean }[]>`
+      SELECT to_regprocedure('public.commit_watch_decision(text,text,text,text,text)') IS NOT NULL AS there`;
+    if (part2?.there) {
+      expect(await decideWithWatch(transaction, actor, { approvalId, envelope: good })).toBeNull();
+      expect(await db.watchDecision.count({ where: { tenantId } })).toBe(0);
+      return;
+    }
+
     // Accepted once: the receipt is the recorded Watch decision, not an applied approval.
     const receipt = await decideWithWatch(transaction, actor, { approvalId, envelope: good });
     expect(receipt).toMatchObject({ grantId: grant!.grantId, approvalId, actionHash, watchKeyId, decision: "APPROVED", committed: false });
@@ -128,7 +148,7 @@ it.skipIf(!hasTestDb || !pairingUrl)("MOB-12: Watch key, single-use grant, verif
     expect(await readWatchReceipt(transaction, stranger, { approvalId })).toBeNull();
     // One Watch decision per approval: no further grant.
     expect(await issueWatchGrant(transaction, actor, { approvalId, watchKeyId })).toBeNull();
-    // The approval itself is untouched (no definer applies a Watch decision yet).
+    // The approval itself is untouched (this schema only records).
     const approval = await db.approval.findUniqueOrThrow({ where: { id: approvalId } });
     expect(approval).toMatchObject({ status: "PENDING", decidedAt: null });
 
@@ -152,7 +172,7 @@ it.skipIf(!hasTestDb || !pairingUrl)("MOB-12: Watch key, single-use grant, verif
         VALUES (${approval2}, ${tenantId}, ${seed.companyId}, ${seed.pipelineId}, ${runId}, ${userId}, ${ownerSession},
         ${phoneSession}, ${phoneKey}, 'cli', 'relay-1', 'action-2', 'task-2', ${actionHash}, now() + interval '10 minutes', now())`,
     ]);
-    expect(await enrollWatchKey(transaction, actor, { ...enrol, publicKey: watch2Key, watchDeviceId: "watch:" + "c".repeat(32), watchKeyId: watch2Id }))
+    expect(await enrollWatchKey(transaction, actor, await enrolWith(watch2, watch2Key, "watch:" + "c".repeat(32), watch2Id)))
       .not.toBeNull();
     const grant2 = await issueWatchGrant(transaction, actor, { approvalId: approval2, watchKeyId: watch2Id });
     expect(grant2).not.toBeNull();

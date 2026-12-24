@@ -200,11 +200,27 @@ in this order: `pairing-role-setup.sql`, `paired-delivery-grants.sql` (EXECUTE o
 `consume_watch_grant`), then `watch-decision-grants.sql` (Watch table privileges). The pairing
 executor refuses to start if `aicos_pairing` holds more than those privileges, and with the flag
 ON it also refuses to start without them. Routes live under `/api/v1/watch-decisions/v1` (phone
-side: access token plus pairing handle). A recorded Watch decision does NOT decide the approval
-yet: receipts say `committed: false` until a definer that applies it exists (follow-up schema
-request). Prerequisites as above: exact actions, paired outbox, paired phone decisions (the
-routes 404 without them). Grant issue and decide re-check the phone decision's live
-prerequisites (company member who may decide, both pairing sessions live, pending approval of a
-waiting run). Known gap before any apply: Watch enrolment is authorised by the phone's access
-token and pairing handle only; it carries no phone-key signature and no Watch proof of
-possession (no client contract yet), so a stolen token and handle could enrol a foreign key.
+side: access token plus pairing handle). Prerequisites as above: exact actions, paired outbox, paired
+phone decisions (the routes 404 without them). Grant issue and decide re-check the phone decision's
+live prerequisites (company member who may decide, both pairing sessions live, pending approval of
+a waiting run).
+
+**Enrolment** (`device-pairing/watch-enrollment.ts`) carries two ES256 signatures made at most two
+minutes earlier: the phone's enrolled key over the statement that names both devices, the Watch key
+and its validity, and the Watch key's own over the same devices. Access token and handle alone
+enrol nothing. A key stored without the phone's signature gets no grant and decides nothing.
+
+**Deciding.** With the definer `commit_watch_decision` (its own migration, then
+`watch-decision-grants.sql` again) the Watch decision and the approval change in one transaction and
+the receipt says `committed: true`; the flag is read back from the approval, never assumed. On a
+database without it a Watch decision is only recorded: `committed: false`, the approval stays
+pending. The API asks the database, so code and migration go out in any order.
+
+**What a Watch may decide** (`watchMay`): it may refuse a review. It may allow one only with
+`WATCH_APPROVALS` (OFF, its own switch), and never a click, an effect with a readable review, a site
+permission or an external control: those need the phone. The consumer of an execution grant accepts a
+Watch's yes only while that Watch key is live; the consumer of a click takes the phone's signature only.
+
+**Audit.** The same receipt fields under the protocol `braavo.watch-decision-audit`, `deviceRef` for
+the Watch, in a chain of its own. In a CSV the first column says `braavo_v1_watch` or
+`braavo_v2_watch`. Phone receipts, their chain and their CSV rows are unchanged.
