@@ -15,6 +15,7 @@ import { streamRun } from "../../../../../lib/runStream";
 import { useAppStore } from "../../../../../lib/store";
 import BrandMotion from "../../../../../components/BrandMotion";
 import { RunCostConsentLine } from "../../../../../components/cost/CostConsentDialog";
+import { WaitingForLine } from "../../../../../components/pipelines/StageGates";
 import { isLimitLost } from "../../../../../lib/run-cost/consent";
 import { runMotion } from "../../../../../lib/brandMotion";
 import { useTranslations } from "next-intl";
@@ -51,6 +52,8 @@ interface RunDetail {
   costUsd: number;
   /** MAL-02: the recorded approval of a cost limit; null or absent = none. */
   costConsent?: unknown;
+  /** AJS-09: what a paused run waits for; absent = nothing the server knows. */
+  waitingFor?: unknown;
   createdAt: string;
   completedAt: string | null;
   steps: RunStep[];
@@ -265,6 +268,7 @@ export default function RunDetailPage() {
             <span className="bv-caption" style={{ color: "var(--bv-text-faint)" }}>· {run.id}</span>
           </div>
           <RunCostConsentLine value={run.costConsent} />
+          <WaitingForLine value={run.waitingFor} />
         </div>
 
         <div className="bv-page-head-actions">

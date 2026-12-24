@@ -928,7 +928,19 @@
       "parallelHint": "I passaggi nella stessa fase vengono eseguiti in parallelo. Usa ∥ per unire un passaggio alla fase precedente.",
       "parallelToggleTitle": "Attiva/disattiva il parallelismo con il passaggio precedente",
       "viewList": "Elenco",
-      "viewGraph": "Grafo"
+      "viewGraph": "Grafo",
+      "gates": {
+        "group": "Controlli per “{name}”",
+        "milestone": "Traguardo: le fasi successive aspettano un controllo indipendente di questo passaggio",
+        "milestoneLast": "È l’ultima fase, quindi nulla aspetta questo controllo.",
+        "approvePlan": "Una persona approva il piano prima dell’inizio di questa fase",
+        "approveStage": "Una persona dà l’approvazione prima dell’inizio di questa fase",
+        "approveDelivery": "Una persona approva la consegna prima dell’inizio di quest’ultima fase",
+        "pillMilestone": "Traguardo",
+        "pillApproval": "Prima l’approvazione",
+        "waiting": "In pausa: si attende il controllo indipendente di “{name}”. Riprendi l’esecuzione quando il controllo è finito.",
+        "waitingUnnamed": "In pausa: si attende un controllo indipendente. Riprendi l’esecuzione quando il controllo è finito."
+      }
     },
     "connections": {
       "connectFailed": "Connessione non riuscita",
@@ -1934,7 +1946,8 @@
       "send": "Invia di nuovo",
       "sending": "Invio in corso…",
       "sent": "Abbiamo inviato un nuovo link a {email}. Controlla anche la cartella spam.",
-      "failed": "Impossibile inviare l'e-mail. Riprova più tardi o scrivi a {support}."
+      "failed": "Impossibile inviare l'e-mail. Riprova più tardi o scrivi a {support}.",
+      "verifiedTitle": "Il tuo indirizzo e-mail è verificato"
     },
     "orderedReviews": {
       "title": "Revisioni firmate",
@@ -2409,7 +2422,8 @@
       "loading": "Aggiornamento…",
       "successTitle": "Password aggiornata!",
       "successDesc": "Reindirizzamento all’accesso…",
-      "back": "← Torna all’accesso"
+      "back": "← Torna all’accesso",
+      "linkDead": "Questo link è scaduto o è già stato usato. Richiedine uno nuovo qui."
     },
     "brandPanel": {
       "footer": "© 2026 Braavolabs. Realizzato con Claude."

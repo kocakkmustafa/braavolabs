@@ -928,7 +928,19 @@
       "parallelHint": "同じ段階のステップは並列実行されます。∥を使うと、ステップを直前の段階にまとめられます。",
       "parallelToggleTitle": "直前のステップとの並列実行を切り替え",
       "viewList": "一覧",
-      "viewGraph": "グラフ"
+      "viewGraph": "グラフ",
+      "gates": {
+        "group": "「{name}」の確認",
+        "milestone": "マイルストーン：以降の段階は、このステップの独立した確認が終わるまで待ちます",
+        "milestoneLast": "最後の段階のため、この確認を待つものはありません。",
+        "approvePlan": "この段階の開始前に、担当者が計画を承認します",
+        "approveStage": "この段階の開始前に、担当者が承認します",
+        "approveDelivery": "この最後の段階の開始前に、担当者が納品を承認します",
+        "pillMilestone": "マイルストーン",
+        "pillApproval": "事前承認",
+        "waiting": "一時停止中：「{name}」の独立した確認を待っています。確認が終わったら実行を再開してください。",
+        "waitingUnnamed": "一時停止中：独立した確認を待っています。確認が終わったら実行を再開してください。"
+      }
     },
     "connections": {
       "connectFailed": "接続できませんでした",
@@ -1934,7 +1946,8 @@
       "send": "もう一度送信",
       "sending": "送信中…",
       "sent": "{email} に新しいリンクを送信しました。迷惑メールフォルダもご確認ください。",
-      "failed": "メールを送信できませんでした。後でもう一度お試しいただくか、{support} までご連絡ください。"
+      "failed": "メールを送信できませんでした。後でもう一度お試しいただくか、{support} までご連絡ください。",
+      "verifiedTitle": "メールアドレスは確認済みです"
     },
     "orderedReviews": {
       "title": "署名付きレビュー",
@@ -2409,7 +2422,8 @@
       "loading": "更新中…",
       "successTitle": "パスワードを更新しました",
       "successDesc": "ログイン画面へ移動中…",
-      "back": "← ログインに戻る"
+      "back": "← ログインに戻る",
+      "linkDead": "このリンクは有効期限が切れているか、すでに使用されています。ここで新しいリンクをリクエストしてください。"
     },
     "brandPanel": {
       "footer": "© 2026 Braavolabs. Claudeで構築。"

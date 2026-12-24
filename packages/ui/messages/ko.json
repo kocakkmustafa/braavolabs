@@ -928,7 +928,19 @@
       "parallelHint": "같은 스테이지의 단계는 병렬로 실행됩니다. ∥를 사용하여 단계를 위 스테이지에 병합하세요.",
       "parallelToggleTitle": "위 단계와 병렬 실행 전환",
       "viewList": "목록",
-      "viewGraph": "그래프"
+      "viewGraph": "그래프",
+      "gates": {
+        "group": "“{name}” 확인 항목",
+        "milestone": "마일스톤: 이후 스테이지는 이 단계의 독립적인 확인을 기다립니다",
+        "milestoneLast": "마지막 스테이지이므로 이 확인을 기다리는 스테이지가 없습니다.",
+        "approvePlan": "이 스테이지가 시작되기 전에 담당자가 계획을 승인합니다",
+        "approveStage": "이 스테이지가 시작되기 전에 담당자가 승인합니다",
+        "approveDelivery": "이 마지막 스테이지가 시작되기 전에 담당자가 전달을 승인합니다",
+        "pillMilestone": "마일스톤",
+        "pillApproval": "승인 먼저",
+        "waiting": "일시 중지됨: “{name}”의 독립적인 확인을 기다리고 있습니다. 확인이 끝나면 실행을 재개하세요.",
+        "waitingUnnamed": "일시 중지됨: 독립적인 확인을 기다리고 있습니다. 확인이 끝나면 실행을 재개하세요."
+      }
     },
     "connections": {
       "connectFailed": "연결하지 못했습니다",
@@ -1934,7 +1946,8 @@
       "send": "다시 보내기",
       "sending": "보내는 중…",
       "sent": "{email}(으)로 새 링크를 보냈습니다. 스팸함도 확인해 주세요.",
-      "failed": "이메일을 보내지 못했습니다. 나중에 다시 시도하거나 {support}(으)로 문의해 주세요."
+      "failed": "이메일을 보내지 못했습니다. 나중에 다시 시도하거나 {support}(으)로 문의해 주세요.",
+      "verifiedTitle": "이메일 주소가 인증되었습니다"
     },
     "orderedReviews": {
       "title": "서명 검토",
@@ -2409,7 +2422,8 @@
       "loading": "업데이트 중…",
       "successTitle": "비밀번호를 변경했습니다!",
       "successDesc": "로그인 화면으로 이동 중…",
-      "back": "← 로그인으로 돌아가기"
+      "back": "← 로그인으로 돌아가기",
+      "linkDead": "이 링크는 만료되었거나 이미 사용되었습니다. 여기에서 새 링크를 요청하세요."
     },
     "brandPanel": {
       "footer": "© 2026 Braavolabs. Claude로 제작했습니다."

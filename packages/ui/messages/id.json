@@ -928,7 +928,19 @@
       "parallelHint": "Langkah dalam tahap yang sama berjalan paralel. Gunakan ∥ untuk menggabungkan langkah ke tahap di atasnya.",
       "parallelToggleTitle": "Aktifkan/nonaktifkan paralel dengan langkah di atas",
       "viewList": "Daftar",
-      "viewGraph": "Graf"
+      "viewGraph": "Graf",
+      "gates": {
+        "group": "Pemeriksaan untuk “{name}”",
+        "milestone": "Tonggak: tahap berikutnya menunggu pemeriksaan independen atas langkah ini",
+        "milestoneLast": "Ini tahap terakhir, jadi tidak ada yang menunggu pemeriksaan ini.",
+        "approvePlan": "Seseorang menyetujui rencana sebelum tahap ini dimulai",
+        "approveStage": "Seseorang memberi persetujuan sebelum tahap ini dimulai",
+        "approveDelivery": "Seseorang menyetujui penyerahan hasil sebelum tahap terakhir ini dimulai",
+        "pillMilestone": "Tonggak",
+        "pillApproval": "Persetujuan dulu",
+        "waiting": "Dijeda: menunggu pemeriksaan independen atas “{name}”. Lanjutkan eksekusi setelah pemeriksaan selesai.",
+        "waitingUnnamed": "Dijeda: menunggu pemeriksaan independen. Lanjutkan eksekusi setelah pemeriksaan selesai."
+      }
     },
     "connections": {
       "connectFailed": "Gagal terhubung",
@@ -1934,7 +1946,8 @@
       "send": "Kirim lagi",
       "sending": "Mengirim…",
       "sent": "Kami mengirim tautan baru ke {email}. Periksa juga folder spam.",
-      "failed": "Email tidak dapat dikirim. Coba lagi nanti atau tulis ke {support}."
+      "failed": "Email tidak dapat dikirim. Coba lagi nanti atau tulis ke {support}.",
+      "verifiedTitle": "Alamat email Anda sudah diverifikasi"
     },
     "orderedReviews": {
       "title": "Tinjauan bertanda tangan",
@@ -2409,7 +2422,8 @@
       "loading": "Memperbarui…",
       "successTitle": "Kata sandi diperbarui!",
       "successDesc": "Mengalihkan ke halaman masuk…",
-      "back": "← Kembali ke halaman masuk"
+      "back": "← Kembali ke halaman masuk",
+      "linkDead": "Tautan ini sudah kedaluwarsa atau sudah digunakan. Minta tautan baru di sini."
     },
     "brandPanel": {
       "footer": "© 2026 Braavolabs. Dibuat dengan Claude."
