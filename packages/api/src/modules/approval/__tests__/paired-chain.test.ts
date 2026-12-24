@@ -6,7 +6,7 @@ import { verifyPairedChain } from "../paired-chain";
 const stream = "a".repeat(32);
 const zero = "0".repeat(64);
 const midnight = Date.UTC(2027, 1, 1);
-function fixture(times: number[], stopAt = -1) {
+function fixture(times: number[], stopAt = -1, watchFrom = Infinity) {
   let previous = zero;
   let previousDay = zero;
   let lastDay = -1;
@@ -23,9 +23,10 @@ function fixture(times: number[], stopAt = -1) {
     count++;
     const stop = { ...approved, protocol: "braavo.stop-audit", decision: "STOPPED", receiptRef: "d".repeat(32),
       scope: { ...approved.scope, approvalRef: "e".repeat(32), actionRef: "f".repeat(32) } };
-    const r = i === stopAt ? stop : i === 0 ? approved : i === 1 ? rejected : {
+    const plain = i === stopAt ? stop : i === 0 ? approved : i === 1 ? rejected : {
       ...approved, receiptRef: "b".repeat(32), scope: { ...approved.scope, approvalRef: "c".repeat(32) },
     };
+    const r = i >= watchFrom ? { ...plain, protocol: "braavo.watch-decision-audit" } : plain;
     const digest = createHash("sha256").update([
       "braavo.daily.v1", stream, position, recordedMs, day, count, previousDay, previous,
       r.protocol, 1, r.receiptRef, r.actorRef, r.deviceRef, r.sessionRef,
@@ -50,6 +51,16 @@ it("links occupied UTC days across midnight, same milliseconds and gaps", () => 
     }
     expect(verifyPairedChain(rows, { ...head, digest: zero })).toBe(false);
   }
+});
+
+it("keeps Watch decisions in a chain of their own", () => {
+  const watch = fixture([midnight, midnight + 1, midnight + 2], -1, 0);
+  expect(verifyPairedChain(watch.rows, watch.head)).toBe(true);
+  const mixed = fixture([midnight, midnight + 1, midnight + 2], -1, 1);
+  expect(verifyPairedChain(mixed.rows, mixed.head)).toBe(false);
+  // The protocol is part of the digest: a Watch link does not pass as a phone's.
+  const renamed = watch.rows.map(row => ({ ...row, receipt: { ...row.receipt, protocol: "braavo.decision-audit" } }));
+  expect(verifyPairedChain(renamed, watch.head)).toBe(false);
 });
 
 it("rejects edits, extra fields, unsigned stop substitution and stale anchors", () => {

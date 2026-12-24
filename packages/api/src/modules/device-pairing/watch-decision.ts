@@ -1,20 +1,22 @@
 /**
  * MOB-12 (BRA-435): Watch decisions on the schema batch 2 tables (#809).
  *
- * A Watch key is enrolled through the user's live, enrolled phone key and its
- * live phone pairing session; the phone asks for one short single-use grant per
+ * A Watch key is enrolled with the signature of the user's live, enrolled phone key
+ * (watch-enrollment.ts) and its live phone pairing session; the phone asks for one short single-use grant per
  * paired approval and Watch key; the Watch signs the exact input below with its
  * own key; the server verifies ES256 over that input rebuilt from its own rows
- * and spends the grant once through consume_watch_grant, which records an
- * immutable Watch decision (wr1_ receipt).
+ * and spends the grant once.
  *
  *   ["braavo.watch-decision",1,"ES256",tenantId,userId,watchDeviceId,watchKeyId,
  *    grantId,approvalId,actionHash,nonce,expiresAtMs,decision]
  *
- * NOT done here: applying the recorded decision to the approval. Only the
- * signed phone-decision definer can decide a paired approval today, so every
- * receipt says committed:false (the mobile committedWatchDecision check then
- * fails closed) until a follow-up definer exists (MOB-12-schema-request.md).
+ * commit_watch_decision (MOB-12 part 2) records the Watch decision (wr1_ receipt) and decides
+ * the approval in one transaction. On a database without it consume_watch_grant only records:
+ * the receipt then says committed:false, which the phone never shows as a decision.
+ *
+ * What a Watch may decide (watchMay): it may refuse a review, and with WATCH_APPROVALS (its own
+ * switch, OFF) allow one that can be read on a wrist. A click's picture, an effect with a
+ * readable review, a site permission and an external control stay with the phone.
  *
  * Everything runs in the pairing executor's transaction (aicos_pairing, tenant
  * bound). Every refusal is null; callers answer one generic 404.
@@ -26,36 +28,38 @@ import type { Prisma } from "@prisma/client";
 import type { AuthorityTransaction } from "../../lib/device-credential-store";
 import { roleCan } from "../../lib/rbac";
 import { grantClockIn } from "../approval/grant-clock";
+import { phonePermissionTool } from "../approval/phone-permission";
+import { needsReadableScreen } from "../run/effect-review";
 import type { Scope } from "./contract";
+import { enrollSchema, verifyEnrollment, verifyEs256 } from "./watch-enrollment";
 
 export const WATCH_FLAG = "WATCH_DECISIONS";
 export const watchDecisionsEnabled = (env: NodeJS.ProcessEnv = process.env) => env[WATCH_FLAG] === "true";
+/** A Watch may also say yes. Without it a Watch can only refuse. */
+export const watchApprovalsEnabled = (env: NodeJS.ProcessEnv = process.env) => env.WATCH_APPROVALS === "true";
+
+/** The phone's verdict on these is copied by phone-signed code of its own, so a Watch may not even refuse them. */
+const phoneOnly = new Set<unknown>([phonePermissionTool, "external_control.n8n.v1"]);
+export function watchMay(action: { toolName?: unknown; input: unknown }, choice: "APPROVED" | "REJECTED"): boolean {
+  if (typeof action.toolName !== "string" || phoneOnly.has(action.toolName)) return false;
+  return choice === "REJECTED" || (watchApprovalsEnabled() && !needsReadableScreen(action));
+}
 
 export const WATCH_PROTOCOL = "braavo.watch-decision";
 /** Grant lifetime asked of the issuer; the table and the phone allow at most 120 s (20 s for phone clock skew). */
 export const WATCH_GRANT_MS = 100_000;
 /** A grant shorter than this is not worth issuing (the Watch needs a user gesture). */
 export const MIN_GRANT_MS = 10_000;
-/** Watch key validity: the table allows at most 30 days after enrolment. */
-export const MAX_WATCH_VALID_SEC = 30 * 24 * 3600 - 300;
 
-const x963 = z.string().regex(/^04[0-9a-f]{128}$/);
 const watchDeviceId = z.string().regex(/^watch:[a-f0-9]{32}$/);
 const watchKeyId = z.string().regex(/^wkey:[a-f0-9]{32}$/);
 const uuid = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const approvalId = z.string().regex(new RegExp("^p16_" + uuid + "$"));
 const grantId = z.string().regex(new RegExp("^wg1_" + uuid + "$"));
 const decision = z.enum(["APPROVED", "REJECTED"]);
-/** Tenant and user ids the phone accepts in a grant (mobile scopeIdSource): never a device namespace. */
-const scopeId = /^(?!(phone|key|watch|wkey):)[A-Za-z0-9_:-]{1,200}$/;
+/** Tenant and user ids the phone accepts in a grant (mobile scopeIdSource): never a device namespace, in any case. */
+const scopeId = /^(?!(phone|key|watch|wkey):)[A-Za-z0-9_:-]{1,200}$/i;
 
-export const enrollSchema = z.strictObject({
-  publicKey: x963,
-  phonePublicKey: x963,
-  watchDeviceId,
-  watchKeyId,
-  validForSec: z.number().int().min(3600).max(MAX_WATCH_VALID_SEC),
-});
 export const revokeSchema = z.strictObject({ watchKeyId, confirmed: z.literal(true) });
 export const grantSchema = z.strictObject({ approvalId, watchKeyId });
 export const envelopeSchema = z.strictObject({
@@ -99,8 +103,8 @@ export interface WatchReceipt {
   watchKeyId: string;
   decision: "APPROVED" | "REJECTED";
   decidedAtMs: number;
-  /** The approval itself is not decided by a Watch decision yet (see header). */
-  committed: false;
+  /** The approval itself carries this decision (read back, not assumed). */
+  committed: boolean;
 }
 
 /** The exact bytes the Watch signs (mobile lib/watchDecision.ts watchInput). */
@@ -109,23 +113,7 @@ export function watchInput(g: WatchGrant, choice: "APPROVED" | "REJECTED"): stri
     g.grantId, g.approvalId, g.actionHash, g.nonce, g.expiresAtMs, choice]);
 }
 
-async function importKey(hex: string) {
-  try {
-    return await crypto.subtle.importKey("raw", new Uint8Array(Buffer.from(hex, "hex")),
-      { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
-  } catch {
-    return null;
-  }
-}
-
-/** ES256 raw r||s (64 bytes, base64url) over the UTF-8 input. */
-export async function verifyWatchSignature(publicKeyHex: string, input: string, signature: string): Promise<boolean> {
-  const key = await importKey(publicKeyHex);
-  const sig = Buffer.from(signature, "base64url");
-  if (!key || sig.length !== 64 || sig.toString("base64url") !== signature) return false;
-  return crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, key, new Uint8Array(sig),
-    new TextEncoder().encode(input));
-}
+export const verifyWatchSignature = verifyEs256;
 
 type Tx = Prisma.TransactionClient;
 type PairedFacts = { approvalId: string; actionHash: string; runId: string; companyId: string; pipelineId: string;
@@ -174,30 +162,35 @@ async function refuseOnError<T>(work: () => Promise<T | null>): Promise<T | null
   }
 }
 
-/** Enrol a Watch key through this phone session's own live phone key. */
+/** Enrol a Watch key: signed by this phone session's own live phone key and by the Watch key itself. */
 export function enrollWatchKey(transaction: AuthorityTransaction, actor: Scope, body: unknown) {
   const input = enrollSchema.safeParse(body).data;
-  if (!input || input.publicKey === input.phonePublicKey) return Promise.resolve(null);
-  return refuseOnError(async () => {
-    if (!await importKey(input.publicKey)) return null;
-    return transaction(async tx => {
-      const now = await grantClockIn(tx);
-      const phone = await tx.deviceCredential.findFirst({
-        where: { publicKey: input.phonePublicKey, tenantId: actor.tenantId, userId: actor.userId,
-          phoneSession: actor.sessionId, enrolledAt: { lte: now }, revokedAt: null },
-        select: { publicKey: true },
-      });
-      if (!phone) return null;
-      // The guard trigger re-checks the phone key and live phone session and stamps enrolled_at.
-      const row = await tx.watchCredential.create({
-        data: { publicKey: input.publicKey, tenantId: actor.tenantId, userId: actor.userId,
-          phonePublicKey: phone.publicKey, phoneSession: actor.sessionId, deviceId: input.watchDeviceId,
-          keyId: input.watchKeyId, validUntil: new Date(now.getTime() + input.validForSec * 1000) },
-        select: { deviceId: true, keyId: true, validUntil: true },
-      });
-      return { watchDeviceId: row.deviceId, watchKeyId: row.keyId, validUntilMs: row.validUntil.getTime() };
+  if (!input || input.publicKey === input.phonePublicKey || !scopeId.test(actor.tenantId) || !scopeId.test(actor.userId)) {
+    return Promise.resolve(null);
+  }
+  return refuseOnError(() => transaction(async tx => {
+    const now = await grantClockIn(tx);
+    const phone = await tx.deviceCredential.findFirst({
+      where: { publicKey: input.phonePublicKey, tenantId: actor.tenantId, userId: actor.userId,
+        phoneSession: actor.sessionId, enrolledAt: { lte: now }, revokedAt: null },
+      select: { publicKey: true, deviceId: true, keyId: true },
     });
-  });
+    if (!phone) return null;
+    const signed = { tenantId: actor.tenantId, userId: actor.userId, phoneDeviceId: phone.deviceId, phoneKeyId: phone.keyId,
+      watchDeviceId: input.watchDeviceId, watchKeyId: input.watchKeyId, publicKey: input.publicKey,
+      validForSec: input.validForSec, expiresAtMs: input.expiresAtMs };
+    if (!await verifyEnrollment(signed, phone.publicKey, input, now.getTime())) return null;
+    // The guard trigger re-checks the phone key and live phone session and stamps enrolled_at.
+    const row = await tx.watchCredential.create({
+      data: { publicKey: input.publicKey, tenantId: actor.tenantId, userId: actor.userId,
+        phonePublicKey: phone.publicKey, phoneSession: actor.sessionId, deviceId: input.watchDeviceId,
+        keyId: input.watchKeyId, validUntil: new Date(now.getTime() + input.validForSec * 1000),
+        phoneSignature: input.phoneSignature },
+      select: { deviceId: true, keyId: true, validUntil: true },
+    });
+    return { watchDeviceId: row.deviceId, watchKeyId: row.keyId, validUntilMs: row.validUntil.getTime(),
+      approvals: watchApprovalsEnabled() };
+  }));
 }
 
 /** Revoke one of this user's Watch keys enrolled through this phone session (one way). */
@@ -226,7 +219,7 @@ export function issueWatchGrant(transaction: AuthorityTransaction, actor: Scope,
     const now = await grantClockIn(tx);
     const watch = await tx.watchCredential.findFirst({
       where: { tenantId: actor.tenantId, userId: actor.userId, keyId: input.watchKeyId,
-        phoneSession: actor.sessionId, revokedAt: null, validUntil: { gt: now } },
+        phoneSession: actor.sessionId, phoneSignature: { not: null }, revokedAt: null, validUntil: { gt: now } },
       select: { publicKey: true, phonePublicKey: true, deviceId: true, keyId: true },
     });
     if (!watch) return null;
@@ -275,7 +268,8 @@ export async function decideWithWatch(transaction: AuthorityTransaction, actor: 
       where: { grantId: p.grantId, tenantId: actor.tenantId, approvalId: input.approvalId,
         consumedAt: null, revokedAt: null, expiresAt: { gt: now },
         watch: { tenantId: actor.tenantId, userId: actor.userId, phoneSession: actor.sessionId,
-          keyId: p.watchKeyId, deviceId: p.watchDeviceId, revokedAt: null, validUntil: { gt: now } } },
+          keyId: p.watchKeyId, deviceId: p.watchDeviceId, phoneSignature: { not: null }, revokedAt: null,
+          validUntil: { gt: now } } },
       select: { grantId: true, approvalId: true, actionHash: true, nonce: true, expiresAt: true, watchPublicKey: true,
         watch: { select: { deviceId: true, keyId: true } } },
     });
@@ -293,6 +287,21 @@ export async function decideWithWatch(transaction: AuthorityTransaction, actor: 
       select: pairedSelect,
     });
     if (!paired || !await decidable(tx, actor, paired, now)) return null;
+    const [ready] = await tx.$queryRaw<{ commits: boolean }[]>`
+      SELECT coalesce(has_function_privilege(
+        to_regprocedure('public.commit_watch_decision(text,text,text,text,text)'), 'EXECUTE'), false) AS commits`;
+    if (ready?.commits === true) {
+      // The same locked, hash-checked review and live computer as a phone decision.
+      const { readPairedReview } = await import("../../lib/paired-outbox");
+      const review = await readPairedReview(tx, actor, grant.approvalId);
+      if (!review || review.binding.actionHash !== grant.actionHash || !watchMay(review.action, p.decision)) return null;
+      const [done] = await tx.$queryRaw<{ receipt: string | null }[]>`
+        SELECT public.commit_watch_decision(${grant.grantId}, ${actor.tenantId}, ${grant.watchPublicKey},
+          ${p.decision}, ${signature}) AS receipt`;
+      return done?.receipt ?? null;
+    }
+    // Only recorded here, and there is one record per approval: so never a yes that was not checked above.
+    if (p.decision !== "REJECTED") return null;
     const [row] = await tx.$queryRaw<{ receipt: string | null }[]>`
       SELECT public.consume_watch_grant(${grant.grantId}, ${actor.tenantId}, ${grant.watchPublicKey},
         ${p.decision}, ${signature}) AS receipt`;
@@ -316,7 +325,9 @@ export function readWatchReceipt(transaction: AuthorityTransaction, actor: Scope
         decision: true, decidedAt: true },
     });
     if (!row || (row.decision !== "APPROVED" && row.decision !== "REJECTED")) return null;
+    const decided = await tx.approval.count({ where: { id: row.approvalId, tenantId: actor.tenantId,
+      actionHash: row.actionHash, status: row.decision, decidedBy: actor.userId, decidedAt: row.decidedAt } });
     return { receiptId: row.receiptId, grantId: row.grantId, approvalId: row.approvalId, actionHash: row.actionHash,
-      watchKeyId: row.watchKeyId, decision: row.decision, decidedAtMs: row.decidedAt.getTime(), committed: false };
+      watchKeyId: row.watchKeyId, decision: row.decision, decidedAtMs: row.decidedAt.getTime(), committed: decided === 1 };
   }));
 }

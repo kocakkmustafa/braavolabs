@@ -3,7 +3,7 @@ import type { Request } from "express";
 import { z } from "zod";
 import { pairedAudit, pairedTaskSource } from "./paired-approval";
 import { pairedLink, verifyPairedChain } from "./paired-chain";
-import { hash, hex } from "./audit-export-csv";
+import { csvFormat, hash, hex } from "./audit-export-csv";
 
 export const chainSelection = z.strictObject({
   approvalIds: z.array(z.string().regex(/^p16_[a-f0-9-]{36}$/)).min(2).max(64),
@@ -42,7 +42,7 @@ export async function chainCsv(req: Request, { approvalIds, challenge }: z.infer
   let previous = hash("braavo.audit.csv.v2\n" + challenge + "\n" + header);
   let csv = header;
   for (const { position, day, count, recordedMs, receipt: r } of links) {
-    const row = ["braavo_v2", position, day, count, "ms_" + recordedMs, "ref_" + r.receiptRef,
+    const row = [csvFormat("braavo_v2", r.protocol), position, day, count, "ms_" + recordedMs, "ref_" + r.receiptRef,
       "ref_" + r.scope.approvalRef, "ms_" + r.decidedAtMs, r.decision, "sha256_" + previous].join(",");
     previous = hash(row);
     csv += row + ",sha256_" + previous + "\r\n";

@@ -3,7 +3,7 @@ import type { Request } from "express";
 import type { AuthorityTransaction } from "../../lib/device-credential-store";
 import { currentTenantId } from "../../lib/tenant-context";
 import { type AppRole, roleCan } from "../../lib/rbac";
-import { receiptV1 } from "../device-pairing/decision-receipt";
+import { auditedDecision } from "../device-pairing/decision-receipt";
 import { isExactActionApprovalEnabled } from "./exact-action";
 
 // Keep the lookup ID out of access-log URLs.
@@ -20,5 +20,5 @@ export async function readPairedAudit(req: Request, transaction?: AuthorityTrans
 
   const rows = await transaction(tx => tx.$queryRaw<{ receipt: unknown }[]>`
     SELECT public.read_paired_receipt(${actor.tenantId}, ${target}, ${actor.userId}) AS receipt`);
-  return rows.length === 1 ? receiptV1.safeParse(rows[0]?.receipt).data ?? null : null;
+  return rows.length === 1 ? auditedDecision.safeParse(rows[0]?.receipt).data ?? null : null;
 }
