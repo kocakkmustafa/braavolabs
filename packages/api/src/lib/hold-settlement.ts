@@ -26,6 +26,7 @@ import { spendStore } from "./spend-store";
 import { sweepSessionHolds } from "./session-hold-store";
 import { resolveHold } from "../modules/spend-cap/reservation";
 import { HOLD_IDENTITY_MISMATCH } from "./provider-reservation";
+import { addSweptModelCost, modelCostsEnabled } from "../modules/pipeline/model-cost";
 
 type Tx = Prisma.TransactionClient;
 
@@ -87,6 +88,21 @@ export async function settleTenantHolds(tenantId: string, opts: { now?: number; 
             // The failed turn never wrote its cost, so add the settled amount there too, else it would vanish from budgets.
             const usd = new Prisma.Decimal(row.maximum.toString()).div(1_000_000);
             const own = { pipeline: { company: { tenantId } } };
+            // GOZ-04: a leg that is still paying writes absolute figures over this amount, and its per-model record
+            // with them: wait for a later tick. A pause or a stop changes the run at once while the turn goes on, so
+            // the steps count too. The run is locked first (the order of every run writer), so none starts in between.
+            // Only what began within the grace can still be paying: a crashed worker leaves its step row RUNNING for
+            // good (the retry opens a new one), and that must not keep the worst case in the budgets for ever.
+            if (modelCostsEnabled()) {
+              await tx.$queryRaw`
+                SELECT r.id FROM runs r JOIN pipelines p ON p.id = r.pipeline_id JOIN companies c ON c.id = p.company_id
+                WHERE r.id = ${row.runId} AND c.tenant_id = ${tenantId} FOR NO KEY UPDATE OF r`;
+              const fresh = { gt: new Date((opts.now ?? Date.now()) - graceMs) };
+              if (await tx.run.count({ where: { id: row.runId, ...own, OR: [
+                { status: "RUNNING", OR: [{ startedAt: fresh }, { steps: { some: { OR: [{ startedAt: fresh }, { createdAt: fresh }] } } }] },
+                { steps: { some: { status: "RUNNING", startedAt: fresh } } },
+              ] } })) return false;
+            }
             const step = await tx.runStep.findFirst({ where: { id: row.stepId, runId: row.runId, run: own }, select: { costUsd: true } });
             const run = await tx.run.findFirst({ where: { id: row.runId, ...own }, select: { costUsd: true } });
             if (!step || !run) return false;
@@ -94,6 +110,9 @@ export async function settleTenantHolds(tenantId: string, opts: { now?: number; 
             await tx.runStep.updateMany({ where: { id: row.stepId, runId: row.runId, run: own },
               data: { costUsd: step.costUsd === null ? usd : { increment: usd } } });
             await tx.run.updateMany({ where: { id: row.runId, ...own }, data: { costUsd: run.costUsd === null ? usd : { increment: usd } } });
+            // GOZ-04: and to the same step's per-model record, or the match would show this call as missing there.
+            await addSweptModelCost(tx, { tenantId, runId: row.runId, stepId: row.stepId, model: row.model,
+              micros: row.maximum, priorStepUsd: Number(step.costUsd ?? 0) });
             await tx.activityLog.create({ data: {
               tenantId, actor: "system", resource: "run", resourceId: row.runId, action: "model.hold.settled-worst-case",
               details: { callId: row.callId, runStepId: row.stepId, maximumMicros: row.maximum.toString(),
