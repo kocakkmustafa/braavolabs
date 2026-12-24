@@ -109,7 +109,7 @@ describe("what is found", () => {
     "06 07 12 34 56 10 h", "01 02 03 04 05 06 07", "0231 1234567-0", "0211 123 4567-12", "0231 1234567\u20130", "+39&nbsp;347 123 4567", "+90&nbsp;532 123 45 67", String.raw`+39\u00a0347 123 4567`, "+39 **347 123 4567**",
     "ada@x.com\uc73c\ub85c", "\u9023\u7d61\u306fada@x.com", "\u0648ada@x.com", "ada@x.com\u0648", "ada.love=\nlace@x.com", "ada@x.co=\r\nm", "m=C3=BCller@x.com", "email=3Dada@x.com",
     "0231 1234567-0 44137 Dortmund", "0231 1234567-0 10-18 Uhr", "0231 1234567-12 2. OG", "0231 123 45 67-0", "0221 123 45 67-890",
-    "\u90ae\u7bb1123456789@x.com", String.raw`ada.love=\r\nlace@x.com`, String.raw`ada@x.co=\r\nm`, "m=FCller@x.com", "=20ada@x.com",
+    "\u90ae\u7bb1123456789@x.com", String.raw`ada.love=\r\nlace@x.com`, String.raw`ada@x.co=\r\nm`, "m=FCller@x.com", "=20ada@x.com", "ada.<wbr>love@x.com", "ada@x.com<wbr>.tr", "01 02 03 04 05 06 07 08 09 10 11 12 ".repeat(9),
     "0211 123 45 67 89", "0211-123-45-67-89", "(0211) 123 45 67 89", "01512 345678 90", "+44 800 123456 5", "+44 (0)800 123456 5", "49\u2013532 123 45 67", "49\u2009532 123 45 67",
   ])("no mark for a value whose begin or end is unclear: %s", (text) => expect(one(text)).toBe(text));
 

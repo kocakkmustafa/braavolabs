@@ -117,8 +117,9 @@ const mixed = (value: string) => {
   const name = value.slice(0, value.indexOf("@"));
   return /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]/u.test(name) && /[A-Za-z\d]/.test(name) || (/[A-Za-z]/.test(name) && /[^\p{Script=Latin}\p{Script=Common}\p{Script=Inherited}]/u.test(name)) || /\.[A-Za-z][A-Za-z\d-]*[^\p{ASCII}][^.]*$/u.test(value);
 };
-/** Raw mail (quoted-printable): a line broken with = inside the address, or a sign written as =C3=BC. */
-const rawMail = (text: string, start: number, end: number) =>
+/** Inside the address a <wbr>, or, in raw mail (quoted-printable), a line broken with = or a sign written as =C3=BC. */
+const broken = (text: string, start: number, end: number) =>
+  /<wbr ?\/?>$/i.test(text.slice(Math.max(0, start - 7), start)) || /^<wbr/i.test(text.slice(end, end + 4)) ||
   /=(?:\r?\n|(?:\\{1,16}[rn]){1,2})$|=[\dA-F]{2}=$/.test(text.slice(Math.max(0, start - 36), start)) || /^=(?:\r?\n|\\{1,16}[rn])/.test(text.slice(end, end + 18))
   || (text[start - 1] === "=" && /^(?:3D|[2-7C-F][\dA-F](?=[a-z]))/.test(text.slice(start, start + 3)));
 
@@ -137,7 +138,7 @@ function emails(text: string, found: Found[]) {
     if (!/^[\p{L}\p{N}_+]/u.test(value) || value.includes("..") || /\.\p{L}{2,}\.\p{Lu}\p{Ll}+$/u.test(value)) continue;
     // _ada@x.com writes_: the first sign belongs to the phrase, not to the name.
     if (value.startsWith("_") && /^[^_\n]{0,200}[^\s_]_+(?![\p{L}\p{N}_])/u.test(text.slice(end, end + 204))) continue;
-    if (/^git@/i.test(value) || FILE.test(value) || (!dots && beganEarlier(text, start)) || goesOn(text, end) || mixed(value) || rawMail(text, start, end)) continue;
+    if (/^git@/i.test(value) || FILE.test(value) || (!dots && beganEarlier(text, start)) || goesOn(text, end) || mixed(value) || broken(text, start, end)) continue;
     found.push({ start, end, kind: "EMAIL" });
   }
 }
@@ -334,7 +335,12 @@ function numbers(text: string, found: Found[]) {
     const length = !joined && abroad ? international(view) : 0;
     const inside = last === "(";
     const hit = length ? { length, kind: "PHONE" as const } : joined || abroad ? null : numberAt(view, () => digitsBefore(text, at, lastEnd));
-    if (hit && !hit.kind) { start.lastIndex = at + hit.length; continue; }
+    if (hit && !hit.kind) {
+      let end = at + hit.length; // a long list of pairs goes on behind the part that was looked at
+      for (const sign = text[end]; sign && /^[ .\-\u00a0]\d{2}(?!\d)/.test(text.slice(end, end + 4)) && text[end] === sign;) end += 3;
+      start.lastIndex = end;
+      continue;
+    }
     const value = hit ? text.slice(at, at + hit.length) : "";
     // 532) 123 45 67 behind a bracket is a part of something else.
     if (hit && !(inside && value.includes(")") && !value.includes("("))) {
