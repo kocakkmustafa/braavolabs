@@ -49,6 +49,7 @@ step that needs approval. As for every approval, answering needs no Team seat; s
 | The plan changed since the run started | the run ends `FAILED`, also when the approval was already given |
 | An earlier result, the input or an agent of this or a later stage changed before the stage opened | the approval is worth nothing, the run asks again |
 | `/retry` (needs JOB_STATE_DUAL_WRITE) | another attempt: asks again; a recovery after a crash does not |
+| `POST /runs/:id/continue` (another provider takes the run over) | the same attempt: a stage that was approved is not asked about again while its approval is valid. The new provider and model are not part of what was approved |
 | Earlier milestone without its record | the run waits for the record first, then a person is asked |
 | Rerun of one step of such a stage | 409 `stage_approval_requires_retry` |
 | Manager run | refused (`FAILED`), as for milestones |
@@ -65,6 +66,13 @@ The step editor of the workflow page. `GET /pipelines/:id` carries `stageGates: 
 it the form is not shown. A save then takes `true` or `false` (422 `stage_gate_invalid`), and only in a pipeline that runs
 its steps in order (422 `stage_gate_needs_order`). A step keeps its other
 settings when it is edited, moved or renamed. Restoring an old version takes the steps as they were.
+
+Deleting or moving a step never puts steps of different stages into one, so an approval stays with the steps that had it.
+Only the parallel button joins stages, and the approval of either then holds for both.
+
+A template and a team file carry both gates; a value that is not `true` or `false` refuses the export or the import. The
+gates are asked about only where the switch is on. A signed package has no place for them and refuses such a company
+(409 `bundle_not_portable`).
 
 ## Manager (hierarchical) runs
 

@@ -36,7 +36,7 @@ import { useTranslations } from "next-intl";
 import dynamic from "next/dynamic";
 import { ComputerScopeCard } from "../../../components/ComputerScopeCard";
 import { GatePill, StageGateFields } from "../../../components/pipelines/StageGates";
-import { draftFrom, hasGate, orderOf, spreadApproval, stageOf, stepsToSave, type StepDraft } from "../../../lib/stage-gates";
+import { draftFrom, hasGate, orderOf, spreadApproval, stageOf, stepsToSave, withoutStep, withStepMoved, type StepDraft } from "../../../lib/stage-gates";
 
 // React Flow measures the DOM, so load the canvas client-only — never during
 // SSR/prerender. Light shimmer while the chunk loads.
@@ -255,21 +255,15 @@ export default function PipelineDetailPage() {
     setStepDraft((d) => [...d, { name: t("app.pipelineDetail.newStep"), agentRole: agents[0]?.role ?? "", parallel: false }]);
   }
   function removeStep(i: number) {
-    restage((d) => d.filter((_, idx) => idx !== i));
+    restage((d) => withoutStep(d, i));
   }
   /** Toggle whether step i shares the previous step's stage (runs in parallel). */
   function toggleParallel(i: number) {
     if (i === 0) return;
     restage((d) => d.map((s, idx) => (idx === i ? { ...s, parallel: !s.parallel } : s)));
   }
-  function moveStep(i: number, dir: number) {
-    restage((d) => {
-      const j = i + dir;
-      if (j < 0 || j >= d.length) return d;
-      const copy = [...d];
-      [copy[i], copy[j]] = [copy[j], copy[i]];
-      return copy;
-    });
+  function moveStep(i: number, dir: -1 | 1) {
+    restage((d) => withStepMoved(d, i, dir));
   }
   async function saveSteps() {
     if (!token || !pipelineId) return;

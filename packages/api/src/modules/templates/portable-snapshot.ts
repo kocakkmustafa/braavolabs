@@ -46,6 +46,9 @@ const step = z.object({
   order: z.number(),
   config: z.object({
     needsApproval: z.boolean().optional(),
+    // AJS-09: the gates of a stage (pipeline/milestone-evidence.md).
+    approveBefore: z.boolean().optional(),
+    milestone: z.boolean().optional(),
     risk: z.string().trim().toLowerCase().pipe(z.enum(["low", "medium", "high"])).optional(),
   }).nullish(),
 });

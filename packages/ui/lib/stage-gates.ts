@@ -33,6 +33,27 @@ export function stageOf(draft: ReadonlyArray<{ parallel: boolean }>, i: number):
   return stage;
 }
 
+/** Without row i. Was it the first of its stage, the next row of that stage becomes the first; it does not join the stage above. */
+export const withoutStep = (draft: readonly StepDraft[], i: number): StepDraft[] =>
+  draft.flatMap((s, k) => (k === i ? [] : [k === i + 1 && !draft[i].parallel ? { ...s, parallel: false } : s]));
+
+/**
+ * Row i one place up (-1) or down (1). Inside a stage only the order of the rows changes. Across the border of two stages
+ * both rows stand alone afterwards and what is left of either stage stays together: a move never puts steps of different
+ * stages into one, so no approval reaches a step that did not have it. Joining is the job of the parallel button.
+ */
+export function withStepMoved(draft: readonly StepDraft[], i: number, dir: -1 | 1): StepDraft[] {
+  const top = Math.min(i, i + dir);
+  const [upper, lower] = [draft[top], draft[top + 1]];
+  if (!upper || !lower) return [...draft];
+  const together = lower.parallel;
+  return draft.map((s, k) => {
+    if (k === top) return { ...lower, parallel: together && upper.parallel };
+    if (k === top + 1) return { ...upper, parallel: together };
+    return k === top + 2 && !together ? { ...s, parallel: false } : s;
+  });
+}
+
 function withGate(step: StepDraft, gate: Gate, on: boolean): StepDraft {
   const { [gate]: _old, ...rest } = step.config ?? {};
   const { config: _config, ...plain } = step;

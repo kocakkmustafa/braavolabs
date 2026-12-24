@@ -158,6 +158,31 @@ describe("portable company definitions", () => {
   });
 });
 
+describe("AJS-09: the gates of a stage travel with the definition", () => {
+  const gated = [
+    { name: "design", agentRole: "worker", order: 0, config: { milestone: true } },
+    { name: "send", agentRole: "worker", order: 1, config: { needsApproval: true, risk: "high", approveBefore: true, milestone: false } },
+  ];
+
+  it("from the company through the template into the new company", async () => {
+    m.pipelineFindMany.mockResolvedValue([pipelineRow(gated)]);
+    const exported = await exportCompanyToTemplate("co-1", "tenant-1");
+    expect(exported.pipelines[0].steps).toEqual(gated);
+    await materialiseTemplate("tpl", "tenant-2", exported, {}, "user", { role: "OWNER" });
+    expect(m.pipelineCreate.mock.calls[0][0].data.steps).toEqual(gated);
+  });
+
+  it.each(["approveBefore", "milestone"])("a %s that is not true or false is refused, not dropped", async gate => {
+    for (const value of ["yes", 1, null, {}]) {
+      const steps = [{ name: "send", agentRole: "worker", order: 0, config: { [gate]: value } }];
+      m.pipelineFindMany.mockResolvedValue([pipelineRow(steps)]);
+      await expect(exportCompanyToTemplate("co-1", "tenant-1")).rejects.toMatchObject({ statusCode: 400 });
+      await expect(materialiseTemplate("tpl", "tenant", snapshot(steps), {}, "user", { role: "OWNER" })).rejects.toMatchObject({ statusCode: 400 });
+    }
+    expect(m.tenantTx).not.toHaveBeenCalled();
+  });
+});
+
 it("rejects malformed approval config before any write", async () => {
   const bad = snapshot([{ name: "x", agentRole: "lead", order: 1, config: { risk: { secret: "private" } } }]);
   await expect(materialiseTemplate("tpl", "tenant", bad, {}, "user", { role: "OWNER" }))
