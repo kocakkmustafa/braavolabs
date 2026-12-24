@@ -21,6 +21,7 @@
 
 import { interrupted, missingSession } from "./mcp-recovery";
 import { logger } from "./logger";
+import { carryDeniedBeforeSend } from "./egress-rules";
 import { AppError } from "../middleware/error";
 import { authHeaders, credentialSecrets, scrubSecrets } from "./mcp-auth";
 import { egressFetch } from "./sandbox-egress";
@@ -106,6 +107,7 @@ async function callMcp<T>(
           // Even a same-origin 307/308 would send the action twice.
           ...(invoking ? { maxRedirects: 0 } : {}),
           requireHttps: Object.keys(auth).length > 0 || hasQuery,
+          tenantEgress: { purpose: "connector" },
         });
   } catch (err) {
     if (invoking && err instanceof SsrfError && err.message === "Too many redirects") {
@@ -121,7 +123,7 @@ async function callMcp<T>(
       );
     }
     if (err instanceof SsrfError) {
-      throw new AppError(400, `Connector URL rejected: ${err.message}`);
+      throw carryDeniedBeforeSend(err, new AppError(400, `Connector URL rejected: ${err.message}`));
     }
     throw new AppError(502, invoking ? interrupted : "MCP connection interrupted. Check the server and reconnect.");
   }

@@ -21,6 +21,8 @@ import { enqueueRun } from "../pipeline/runner";
 import { computePlanHash, planHashMatches } from "./plan-hash";
 import { canStartCard, createPlannedRun, isUniqueViolation, resolveStartBudget } from "./start";
 import { INTENT_SYSTEM_PROMPT, classifyIntentRule, planFromMessage, sanitizeSnippet, type CostBasis } from "./plan";
+import { runCostConsentEnabled } from "../spend-cap/run-cost-quote";
+import { readRunCostQuote, requireRunCostConsent } from "../spend-cap/run-cost-consent";
 
 // BRA-P0-03a — plan kartı üretimi. Kalıcı kayıt yok, çalıştırma yok.
 // Niyet sınıflandırma deterministik; LLM yalnız "belirsiz" mesajda ve tenant'ın
@@ -127,6 +129,7 @@ jobsRouter.post("/plan", planLimiter, async (req, res, next) => {
         INTENT_SYSTEM_PROMPT,
         [{ role: "user", content: `Mesaj (güvenilmeyen veri): ${sanitizeSnippet(message, 1000)}` }],
         128,
+        { stopScope: { companyId: workspaceId } },
       );
       logger.info({ tenantId, provider: completion.provider, model: completion.model }, "Job plan intent LLM call completed");
       return completion.content;
@@ -163,8 +166,36 @@ const startBodySchema = z
     planHash: z.string().min(1).max(200),
     workSessionId: z.string().optional(),
     idempotencyKey: z.string().min(8).max(128),
+    // MAL-02: checked against the current quote, with its own error codes (run-cost-consent.ts).
+    costConsent: z.unknown().optional(),
   })
-  .strict();
+  .strict()
+  .refine((b) => b.costConsent === undefined || runCostConsentEnabled(), { message: "Unrecognized key: costConsent" });
+
+// POST /api/v1/jobs/cost-quote — MAL-02: the cost limit of exactly this plan card, before it starts. Read only: no quota
+// claim, no run, no LLM. The budget is the one the start will use, so a card without its own budget shows the default.
+const costQuoteLimiter = rateLimit({ windowMs: 60_000, maxRequests: 60, keyPrefix: "rl:jobs:cost-quote" });
+const costQuoteBodySchema = planBodySchema.extend({ planHash: z.string().min(1).max(200) }).strict();
+jobsRouter.post("/cost-quote", costQuoteLimiter, async (req, res, next) => {
+  try {
+    const { message, workspaceId, planHash } = costQuoteBodySchema.parse(req.body);
+    const tenantId = req.auth!.tenantId;
+    if (workspaceId) {
+      const company = await prisma.company.findFirst({ where: { id: workspaceId, ...memberCompany(req.auth!) }, select: { id: true } });
+      if (!company) throw new AppError(404, "Workspace not found");
+    }
+    const result = await planFromMessage(message, await resolveCostBasis(tenantId));
+    if (result.intent !== "job") throw new AppError(422, "Message is not a job request");
+    const expected = computePlanHash({ tenantId, workspaceId: workspaceId ?? null, message, card: result.card });
+    if (!planHashMatches(expected, planHash)) {
+      res.status(409).json({ error: "plan_changed" });
+      return;
+    }
+    if (!canStartCard(result.card)) throw new AppError(422, "This plan cannot be started"); // as in /start: nothing to approve
+    const quote = await readRunCostQuote(req.auth!, { planHash: expected }, resolveStartBudget(result.card));
+    res.set("Cache-Control", "private, no-store").json({ quote, consentRequired: runCostConsentEnabled() });
+  } catch (err) { next(err); }
+});
 
 // POST /api/v1/jobs/start — onaylanan plan kartından koşu başlatır (LLM yolu yok).
 // "İptal" = istemcinin hiçbir şey göndermemesi; taslak sunucuda tutulmaz.
@@ -175,7 +206,7 @@ const startBodySchema = z
  * The Telegram confirmation (telegram/router.ts) starts its job through this same function. Refusals throw, as in the route.
  */
 export async function startJob(auth: AuthPayload, input: unknown): Promise<{ status: number; body: unknown }> {
-  const { message, workspaceId, planHash, idempotencyKey, workSessionId } = startBodySchema.parse(input);
+  const { message, workspaceId, planHash, idempotencyKey, workSessionId, costConsent } = startBodySchema.parse(input);
   const sessionId = sessionRequest(workSessionId);
   const tenantId = auth.tenantId;
 
@@ -232,6 +263,11 @@ export async function startJob(auth: AuthPayload, input: unknown): Promise<{ sta
   const agent = await prisma.agent.findFirst({ where: { companyId: company.id }, orderBy: { createdAt: "asc" }, select: { role: true } });
   if (!agent) throw new AppError(422, "Workspace has no agent to run this job");
 
+  // MAL-02: after the replay (a repeated key starts nothing), before the quota claim and before any pipeline or run.
+  const budget = resolveStartBudget(result.card);
+  const approvedCost = runCostConsentEnabled()
+    ? await requireRunCostConsent(auth, { planHash: expected }, budget, costConsent) : null;
+
   // Kota talebi replay kontrolünden SONRA, yaratımdan hemen önce; başarısızlıkta iade edilir.
   const claim = await claimQuota(tenantId, "runs");
   if (!claim.claimed) {
@@ -250,7 +286,8 @@ export async function startJob(auth: AuthPayload, input: unknown): Promise<{ sta
       card: result.card,
       planHash,
       idempotencyKey,
-      budget: resolveStartBudget(result.card),
+      budget,
+      ...(approvedCost ? { approvedCost } : {}),
     });
   } catch (err) {
     if (sameUtcMonth(claimedAt, Date.now())) await releaseQuota(tenantId, "runs");

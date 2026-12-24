@@ -11,7 +11,7 @@ export type ConfigRead = { id: string; tenantId: string; updatedAt: Date; config
  * other writer; moving `updatedAt` at least 1 ms forward makes a writer that read the old row lose
  * its own `updatedAt` comparison, also when that writer compares nothing else.
  *
- * Every writer of Company.config uses this (company PATCH, budget, model mode, webhook secrets).
+ * Every writer of Company.config uses this (company PATCH, budget, model mode, webhook secrets, deploy probes).
  */
 export function configSwap(read: ConfigRead, config: Record<string, unknown>) {
   return {

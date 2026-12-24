@@ -3,10 +3,7 @@
 import { useState, useEffect, useRef } from "react";
 import { useTranslations } from "next-intl";
 import { clearCookieConsent } from "../../components/CookieConsent";
-
-function slugify(s: string): string {
-  return s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "");
-}
+import { legalSectionId } from "../../lib/legal-section-ids";
 
 export default function CookiesPage() {
   const t = useTranslations();
@@ -39,7 +36,7 @@ export default function CookiesPage() {
   // TOC includes the preferences section as a virtual entry
   const prefId = "cookie-preferences";
   const allTocSections = [
-    ...sections.map((s) => ({ id: slugify(s.title), title: s.title })),
+    ...sections.map((s, i) => ({ id: legalSectionId("cookies", i), title: s.title })),
     { id: prefId, title: preferences("preferencesTitle") },
   ];
 
@@ -280,7 +277,7 @@ export default function CookiesPage() {
           style={{ maxWidth: "72ch", paddingBottom: 0 }}
         >
           {sections.map((section, i) => {
-            const id = slugify(section.title);
+            const id = legalSectionId("cookies", i);
             return (
               <div key={id} style={{ marginTop: i === 0 ? 0 : 36 }}>
                 <h2

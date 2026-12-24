@@ -1,0 +1,36 @@
+/** ONY-09: an outbound call the egress rules refused before sending does not use up the hourly limit. */
+import { beforeEach, expect, it, vi } from "vitest";
+
+const { place, slots } = vi.hoisted(() => ({ place: vi.fn(), slots: new Set<string>() }));
+vi.mock("../../../lib/db", () => ({ prisma: {
+  voiceAgent: { findFirst: async () => ({ id: "va", provider: "VAPI", isActive: true, outboundPerHour: 1, phoneNumber: null, company: {} }) },
+  voiceCall: { create: async () => ({ id: "call" }) },
+  activityLog: { create: async () => ({}) },
+} }));
+vi.mock("../../../lib/redis", () => ({ redis: {
+  zremrangebyscore: async () => 0, zcard: async () => slots.size, expire: async () => 1,
+  zadd: async (_k: string, _s: number, m: string) => { slots.add(m); }, zrem: async (_k: string, m: string) => { slots.delete(m); },
+} }));
+vi.mock("../../../lib/logger", () => ({ logger: { error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn() } }));
+vi.mock("../providers/vapi", () => ({ vapiAdapter: { placeOutboundCall: place } }));
+
+import { deniedBeforeSend } from "../../../lib/egress-rules";
+import { placeOutboundCall } from "../voice.service";
+
+beforeEach(() => {
+  vi.stubEnv("VOICE_AGENT_ENABLED", "true");
+  vi.stubEnv("VOICE_AI_DISCLOSURE_TEXT", "This is an automated AI assistant calling.");
+  vi.stubEnv("VOICE_CALL_WINDOW", "00:00-23:59");
+  slots.clear();
+});
+
+it("gives the slot back only for a refusal before sending", async () => {
+  const call = () => placeOutboundCall({ tenantId: "t", voiceAgentId: "va", calleeNumber: "+14155550101", prompt: "p" } as never);
+  place.mockRejectedValueOnce(deniedBeforeSend(new Error("denied")));
+  await expect(call()).rejects.toThrow("denied");
+  expect(slots.size).toBe(0);
+  place.mockRejectedValueOnce(new Error("lost"));
+  await expect(call()).rejects.toThrow("lost");
+  expect(slots.size).toBe(1);
+  await expect(call()).rejects.toMatchObject({ statusCode: 429 });
+});

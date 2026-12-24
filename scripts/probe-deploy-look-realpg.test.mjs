@@ -271,9 +271,10 @@ const NOT_A_SWITCH = {
   RUN_WORKER_DRAIN_TIMEOUT_MS: "a number, only read by the separate worker",
   OTEL_WORKER_SERVICE_NAME: "a name in the traces, only read by the separate worker",
   BACKUP_OFFSITE_INTERVAL: "the seconds between two rounds of the off-site copier",
+  SKILL_REGISTRY_ROTATION: "a public, signed statement; empty until the registry key is changed",
 };
 /** In the list although the default is not false or 0: only empty is off there. The value is the default in compose. */
-const EMPTY_ONLY = { MARKETPLACE_ADMIN_EMAILS: "", GOAL_REVIEW_DIR: "/dev/null" };
+const EMPTY_ONLY = { MARKETPLACE_ADMIN_EMAILS: "", GOAL_REVIEW_DIR: "/dev/null", MILESTONE_EVIDENCE_DIR: "/dev/null" };
 const NAMES_LIST = [...REMOTE.matchAll(/^names="(?:\$names )?([A-Z0-9_ ]+)"$/gm)].flatMap((m) => m[1].split(" "));
 /** Every name a compose file takes from the .env file, with its default (undefined: none). $${X} belongs to a shell in a container. */
 const passed = (compose) => [...compose.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n").matchAll(/(?<!\$)\$(?:\{([A-Z0-9_]+)(?::?-([^{}$]*)|:?\?)?|([A-Z][A-Z0-9_]*))/g)].map((m) => ({ name: m[1] ?? m[3], off: m[2] }));
@@ -292,9 +293,12 @@ const file = (path) => readFileSync(join(ROOT, path), "utf8");
 
 test("text: every on/off switch that compose or the deploy script reads now and the last live release did not is in the list, and nothing else", () => {
   const compose = file("ENV/compose.prod.yaml"), deploy = file("scripts/deploy-platform.sh");
-  assert.deepEqual(listFaults(NAMES_LIST, compose, deploy), { missing: [], extra: [], stale: [] }, "missing: a new switch goes into `names` of the mode deploy-look (and its count), any other new name into NOT_A_SWITCH with a reason. extra: a name in `names` must be new and have the default false or 0; a switch that is off by another word needs its own rule in the look first (see EMPTY_ONLY)");
+  assert.deepEqual(listFaults(NAMES_LIST, compose, deploy), { missing: [], extra: [], stale: [] }, "missing: a new switch goes into `names` of the mode deploy-look, any other new name into NOT_A_SWITCH with a reason. extra: a name in `names` must be new and have the default false or 0; a switch that is off by another word needs its own rule in the look first (see EMPTY_ONLY)");
   assert.equal(new Set(NAMES_LIST).size, NAMES_LIST.length);
-  assert.ok(REMOTE.includes(`\nlook_env ${NAMES_LIST.length} "$names" api ui && switches=go-on\n`), `the count in the workflow must be ${NAMES_LIST.length}`);
+  // The count is taken from the list itself, right before the call: two branches that each add a switch merge without a wrong number.
+  assert.ok(REMOTE.includes('\nset -- $names\nlook_env "$#" "$names" api ui && switches=go-on\n'), "the workflow counts its own list");
+  const counted = spawnSync("bash", ["-c", `set -u\n${REMOTE.match(/^names="[\s\S]*?(?=^no_zero=)/m)[0]}\nset -- $names\nprintf '%s' "$#"`], { encoding: "utf8" });
+  assert.equal(counted.stdout, String(NAMES_LIST.length), "the shell counts every name of the list");
   // The check itself: it sees a forgotten switch in every form, and a name that is no longer passed.
   for (const n of ["CONNECTOR_SPEND_TABLE", "SEPARATE_WORKER", "NEXT_PUBLIC_UX_INBOX"]) assert.deepEqual(listFaults(NAMES_LIST.filter((x) => x !== n), compose, deploy).missing, [n]);
   for (const form of ["${BRAND_NEW:-false}", "${BRAND_NEW:-true}", "${BRAND_NEW-0}", "${BRAND_NEW:-}", "${BRAND_NEW}", "$BRAND_NEW", "${BRAND_NEW:-shadow}", '"${BRAND_NEW:-1}"',
@@ -335,6 +339,9 @@ test("text: the .env filter answers the same in every awk of this machine (awk, 
     const r = spawnSync("bash", ["-c", "set -u -o pipefail; export LC_ALL=C\n" + filter.replace(" awk -v kind", ` ${awk} -v kind`), "x", kind], { input, encoding: "utf8" });
     assert.deepEqual([r.status, r.stdout, r.stderr], [code, "", ""], `${awk} ${kind} ${JSON.stringify(input.slice(0, 60))}`);
   }
+  // The count comes from the list, so an empty list would agree with itself: it is refused on its own.
+  const none = spawnSync("bash", ["-c", "set -u -o pipefail; export LC_ALL=C\n" + filter.replace(/\nall_off "\$1" .*\n$/, '\nall_off file 0 ""\n')], { input: "A=1\n", encoding: "utf8" });
+  assert.deepEqual([none.status, none.stdout, none.stderr], [1, "", ""], "an empty list is no go-on");
 });
 
 test("text: the tables and columns it reads are those of the schema", () => {
@@ -405,12 +412,17 @@ for (const table of ["external_runs", "activity_log"]) {
 test("transactions: open for more than 3 s, prepared, or a role that cannot see others: stop; after the end go-on", T, async () => {
   const step = okVersion();
   const other = spawn(pg("psql"), conn("aicos_prod"), { stdio: ["pipe", "pipe", "ignore"] });
-  other.stdin.write("begin;\nselect 'open';\n");
-  await new Promise((done) => other.stdout.once("data", done));
-  await new Promise((done) => setTimeout(done, 3500));
-  expectLook(log("transactions"), { step }, "open");
-  other.stdin.end("rollback;\n");
-  await new Promise((done) => other.once("close", done));
+  // Ended in every case: a psql that stays behind after a failed comparison keeps this file, and with it the CI job, open for ever.
+  try {
+    other.stdin.write("begin;\nselect 'open';\n");
+    await new Promise((done) => other.stdout.once("data", done));
+    await new Promise((done) => setTimeout(done, 3500));
+    expectLook(log("transactions"), { step }, "open");
+  } finally {
+    const ended = new Promise((done) => other.once("close", done));
+    other.stdin.end("rollback;\n");
+    await ended;
+  }
   expectLook(log(), { step }, "ended");
   sql("begin; insert into users values ('u9', 't9'); prepare transaction 'p1'");
   try { expectLook(log("transactions"), { step }, "prepared"); } finally { sql("rollback prepared 'p1'"); }
@@ -520,7 +532,7 @@ test("switches: 0 is stop where the API or the deploy script refuses it, empty a
   const step = okVersion();
   const env = readFileSync(join(fx, "env"), "utf8");
   const strict = REMOTE.match(/^no_zero="([A-Z0-9_ ]+)"$/m)[1].split(" ");
-  assert.equal(strict.length, 10);
+  assert.ok(strict.length >= 10, "the exact list is compared with the API and the deploy script in the text test above");
   for (const n of strict) for (const line of [`${n}=0`, `${n}="0"`]) {
     writeFileSync(join(fx, "env"), `${env}${line}\n`);
     expectLook(log("switches"), { step }, line);
@@ -530,15 +542,15 @@ test("switches: 0 is stop where the API or the deploy script refuses it, empty a
   expectLook(log(), { step }, "empty and false");
 });
 
-test("switches: a filled list of administrators or a set folder of goal reviews is stop, empty is go-on", T, () => {
+test("switches: a filled list of administrators or a set folder of goal reviews or stage evidence is stop, empty is go-on", T, () => {
   const step = okVersion();
   const env = readFileSync(join(fx, "env"), "utf8");
   for (const line of ["MARKETPLACE_ADMIN_EMAILS=leak@example.test", 'MARKETPLACE_ADMIN_EMAILS="a@example.test, b@example.test"', "MARKETPLACE_ADMIN_EMAILS=false", "MARKETPLACE_ADMIN_EMAILS=0",
-    "GOAL_REVIEW_DIR=/srv/reviews", "GOAL_REVIEW_DIR=false"]) {
+    "GOAL_REVIEW_DIR=/srv/reviews", "GOAL_REVIEW_DIR=false", "MILESTONE_EVIDENCE_DIR=/srv/stages", "MILESTONE_EVIDENCE_DIR=0"]) {
     writeFileSync(join(fx, "env"), `${env}${line}\n`);
     expectLook(log("switches"), { step }, line);
   }
-  writeFileSync(join(fx, "env"), `${env}MARKETPLACE_ADMIN_EMAILS=\nMARKETPLACE_ADMIN_EMAILS=""\nGOAL_REVIEW_DIR=\n`);
+  writeFileSync(join(fx, "env"), `${env}MARKETPLACE_ADMIN_EMAILS=\nMARKETPLACE_ADMIN_EMAILS=""\nGOAL_REVIEW_DIR=\nMILESTONE_EVIDENCE_DIR=\n`);
   writeFileSync(join(fx, "aicos-api"), box("MARKETPLACE_ADMIN_EMAILS="));
   expectLook(log(), { step }, "empty");
   writeFileSync(join(fx, "aicos-api"), box("MARKETPLACE_ADMIN_EMAILS=leak@example.test"));

@@ -25,7 +25,8 @@ vi.mock("../../../lib/logger", () => ({
 }));
 
 import { executeMcpTool } from "../dynamic-tools";
-import { __resetOAuthRefreshState } from "../oauth-refresh";
+import { deniedBeforeSend, isDeniedBeforeSend } from "../../../lib/egress-rules";
+import { __resetOAuthRefreshState, ensureFreshCredentials } from "../oauth-refresh";
 
 const mkInstall = (url = "https://mcp.acme.example/rpc") => ({
   id: "inst-1",
@@ -252,6 +253,19 @@ describe("OAuth2 refresh", () => {
     await executeMcpTool("t", "acme", "x", {});
     expect(safeFetch).toHaveBeenCalledTimes(1);
     expect(callTool).toHaveBeenCalledTimes(1);
+  });
+
+  it("ONY-09: a refusal by the egress rules keeps its mark and is not remembered; any other failure is", async () => {
+    decrypt.mockReturnValue(JSON.stringify(expired));
+    safeFetch.mockRejectedValueOnce(deniedBeforeSend(new Error("denied")));
+    const refresh = () => ensureFreshCredentials("t", mkInstall(), expired).then(() => undefined, (e: unknown) => e);
+    const refused = await refresh();
+    expect(refused).toMatchObject({ name: "OAuthRefreshError" });
+    expect(isDeniedBeforeSend(refused)).toBe(true);
+    safeFetch.mockRejectedValueOnce(new Error("timeout"));
+    expect(isDeniedBeforeSend(await refresh())).toBe(false);
+    await refresh();
+    expect(safeFetch).toHaveBeenCalledTimes(2);
   });
 
   it("backward compat: OAUTH2 creds without refreshToken are used as-is, even if expired", async () => {

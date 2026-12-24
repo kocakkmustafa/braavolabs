@@ -9,7 +9,7 @@
  * Kiracı kapsamı çok halkalı: şirket {id, tenantId} ile router'da doğrulanır; ajan ve adım
  * sorguları ayrıca company.tenantId ile kısıtlanır.
  */
-import type { ModelOverviewItem, ModelsOverview, ModelSource } from "@ai-company-os/core";
+import type { ModelAccessMode, ModelOverviewItem, ModelsOverview, ModelSource } from "@ai-company-os/core";
 import { prisma, tenantTx } from "../../lib/db";
 import {
   PROVIDER_MODELS,
@@ -18,6 +18,7 @@ import {
   type AIProviderType,
 } from "../../services/ai-client";
 
+import type { ModelAuthorityView } from "./model-authority";
 import { isSecretLike, parseAutoSelectionEnabled, parseCompanyModelMode } from "./model-mode-settings";
 
 const SCALE = 6;
@@ -69,6 +70,14 @@ function inferProvider(model: string): AIProviderType | null {
   return null;
 }
 
+/** read_write only where the server would take the write; a reached limit is a state of the budget, not of the access. */
+function accessMode(authority: Pick<ModelAuthorityView, "canChange" | "refusal"> | undefined, model: string): ModelAccessMode | null {
+  if (!authority) return null;
+  if (!authority.canChange) return "read";
+  const refusal = authority.refusal(model);
+  return refusal === null || refusal === "budget" ? "read_write" : "read";
+}
+
 interface StepAggRow {
   agent_id: string;
   cost: unknown;
@@ -79,6 +88,8 @@ export async function buildModelsOverview(
   tenantId: string,
   companyId: string,
   now: Date = new Date(),
+  /** MAL-08: set only while AGENT_MODEL_AUTHORITY is on; without it `access.mode` stays null (not reported). */
+  authority?: Pick<ModelAuthorityView, "canChange" | "refusal">,
 ): Promise<ModelsOverview> {
   const from = monthStartUtc(now);
 
@@ -155,7 +166,7 @@ export async function buildModelsOverview(
         id,
         provider,
         source,
-        access: { scope: "agent", mode: null },
+        access: { scope: "agent", mode: accessMode(authority, id) },
         // Maliyet verisi hiç yazılmamışsa 0 uydurulmaz.
         costThisMonthUsd: acc.hasCost ? microToText(acc.micro) : null,
         runCountThisMonth: acc.runs,

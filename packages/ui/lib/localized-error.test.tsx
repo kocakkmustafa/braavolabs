@@ -24,6 +24,13 @@ describe("safe localized error envelopes", () => {
     expect(classifyFailure(error)).toBe(kind);
     expect(useLocalizedFailure()(error, "Action failed")).not.toContain("PRIVATE_UPSTREAM_DETAIL");
   });
+  it("names the global Stop by its code, in every language", () => {
+    const error = Object.assign(new Error("Global stop is engaged (company)"), { status: 409, code: "SCOPE_STOPPED" });
+    expect(classifyFailure(error)).toBe("stopped");
+    const texts = locales.map(locale => { context.locale = locale; return useLocalizedFailure()(error, "Action failed"); });
+    expect(new Set(texts).size).toBe(locales.length);
+    expect(texts.join()).not.toContain("engaged");
+  });
   it("recognizes the real deadline code and retains uncertain-outcome guidance", () => {
     const message = useLocalizedFailure()({ code: "REQUEST_TIMEOUT", message: "PRIVATE" });
     expect(message).toContain("outcome may be uncertain"); expect(message).toContain("before retrying");

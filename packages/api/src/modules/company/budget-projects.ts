@@ -7,6 +7,7 @@
  * Bu ay koşusu olmayan pipeline listelenmez. Okuma erişimi /summary ile aynı (router-wide authMiddleware).
  */
 import { prisma } from "../../lib/db";
+import { draftAnchorPrefix } from "../run/anchor-run";
 import { computeBudgetStatus, parseMonthlyBudget, type BudgetStatus } from "./budget";
 import { monthStartUtc, toMicro, microToText } from "./models-overview";
 
@@ -93,7 +94,8 @@ export async function buildProjectBudget(
   // Tek groupBy (N+1 yok); kiracı kapsamı summary.ts ile aynı.
   const grouped = await prisma.run.groupBy({
     by: ["pipelineId"],
-    where: { pipeline: { companyId, company: { tenantId } }, createdAt: { gte: from, lt: to } },
+    where: { pipeline: { companyId, company: { tenantId } }, createdAt: { gte: from, lt: to },
+      NOT: { id: { startsWith: draftAnchorPrefix } } }, // a draft being read on the phone is no run
     _count: { _all: true },
     _sum: { costUsd: true },
     _max: { createdAt: true },

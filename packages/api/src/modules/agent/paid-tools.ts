@@ -11,6 +11,7 @@
  * runs while the flag is off.
  */
 import { RESEARCH_LIMITS } from "../research/research-limits";
+import { isDeniedBeforeSend } from "../../lib/egress-rules";
 
 export class PaidInputError extends Error {
   constructor(message: string) {
@@ -148,6 +149,9 @@ export async function callProvider(url: string, init: RequestInit, timeoutMs: nu
   try {
     response = await fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
   } catch (err) {
+    // The egress rules refused it before anything was sent: not undecided. The
+    // executor needs the marked error itself to release the estimate.
+    if (isDeniedBeforeSend(err)) throw err;
     const timedOut = err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
     return { ok: false, failure: { status: "UNKNOWN", error: timedOut ? "the provider did not answer in time" : "the connection to the provider was lost" } };
   }

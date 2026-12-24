@@ -117,6 +117,7 @@ import {
   CHECKPOINT_STALE_MS,
 } from "../handoff.service";
 import { maybeOpenAutoHandoff } from "../handoff.trigger";
+import { currentTenantId, runWithoutTenant } from "../../../lib/tenant-context";
 import { ProviderExhaustedError } from "../../../services/provider-chain";
 
 const RUN_CTX = {
@@ -319,6 +320,17 @@ describe("createHandoff", () => {
     expect([embTenant, embMem]).toEqual(["tenant-1", "mem-1"]);
     // the runner opens a real tenantTx (mock: hands the callback TX) and returns the callback's result
     await expect(runInTx(async (tx: unknown) => tx)).resolves.toBe(TX);
+  });
+
+  it("reads GitHub as the run's tenant, also from a worker without one (ONY-09)", async () => {
+    getActiveIntegrationMock.mockResolvedValue({ token: "t", owner: "o", repo: "r", branch: "main" });
+    const seen: unknown[] = [];
+    vi.stubGlobal("fetch", async () => { seen.push(currentTenantId()); return new Response("[]", { status: 200 }); });
+    try {
+      await runWithoutTenant("worker:test", () => createHandoff({ runId: "run-1", reason: "MANUAL", fromProvider: "ANTHROPIC", fromModel: "m" }));
+    } finally { vi.unstubAllGlobals(); }
+    expect(seen.length).toBeGreaterThan(0);
+    expect(new Set(seen)).toEqual(new Set(["tenant-1"]));
   });
 
   it("gitState is null when the company has no GITHUB integration", async () => {

@@ -194,6 +194,19 @@ d("global Stop and agent locks on a real Postgres (BRA-230 / ONY-05)", () => {
     expect((await gate(b1, B.tenantId)).allowed).toBe(true);
   });
 
+  it("SW-6: a call that belongs to no run is refused while its tenant or its company is stopped, and only then", async () => {
+    const { refuseStoppedWork } = await import("../../modules/governance/stopped-work");
+    const { runWithTenant } = await import("../../lib/tenant-context");
+    const may = (tenantId: string, companyId?: string) => runWithTenant(tenantId, () => refuseStoppedWork({ companyId })).then(() => true, () => false);
+    expect(await may(A.tenantId, A.companyId)).toBe(true);
+    await call(engage, { auth: authA(), body: { scope: "company", id: A.companyId } }, A.tenantId);
+    expect([await may(A.tenantId, A.companyId), await may(A.tenantId, secondCompany.companyId), await may(A.tenantId)]).toEqual([false, true, true]);
+    await call(engage, { auth: authA(), body: { scope: "tenant" } }, A.tenantId);
+    expect([await may(A.tenantId, secondCompany.companyId), await may(A.tenantId), await may(B.tenantId, B.companyId)]).toEqual([false, false, true]);
+    for (const body of [{ scope: "tenant" }, { scope: "company", id: A.companyId }]) await call(release, { auth: authA(), body }, A.tenantId);
+    expect(await may(A.tenantId, A.companyId)).toBe(true);
+  });
+
   it("agent lock: cancels only runs that can reach the agent and keeps refusing them; other agents' runs go on", async () => {
     const w = await seedRun(db, writerPipe, "RUNNING");
     const s = await seedRun(db, salesPipe, "RUNNING");

@@ -14,6 +14,8 @@ import { api, apiFetch } from "../../../../../lib/api";
 import { streamRun } from "../../../../../lib/runStream";
 import { useAppStore } from "../../../../../lib/store";
 import BrandMotion from "../../../../../components/BrandMotion";
+import { RunCostConsentLine } from "../../../../../components/cost/CostConsentDialog";
+import { isLimitLost } from "../../../../../lib/run-cost/consent";
 import { runMotion } from "../../../../../lib/brandMotion";
 import { useTranslations } from "next-intl";
 
@@ -47,6 +49,8 @@ interface RunDetail {
    * (since the 2026-04-28 fix); previously always null on FAILED runs. */
   error: string | null;
   costUsd: number;
+  /** MAL-02: the recorded approval of a cost limit; null or absent = none. */
+  costConsent?: unknown;
   createdAt: string;
   completedAt: string | null;
   steps: RunStep[];
@@ -152,7 +156,7 @@ export default function RunDetailPage() {
       const updated = await api.getRun(token, run.id);
       setRun(updated);
     } catch (e) {
-      setError(describeFailure(e, t("app.runDetail.actionFailed")));
+      setError(isLimitLost(e) ? t("app.runCost.limitLost") : describeFailure(e, t("app.runDetail.actionFailed")));
     } finally {
       setActionLoading(null);
     }
@@ -166,7 +170,7 @@ export default function RunDetailPage() {
       const updated = await api.getRun(token, run!.id);
       setRun(updated);
     } catch (e) {
-      setError(describeFailure(e, t("app.runDetail.stepActionFailed")));
+      setError(isLimitLost(e) ? t("app.runCost.limitLost") : describeFailure(e, t("app.runDetail.stepActionFailed")));
     } finally {
       setActionLoading(null);
     }
@@ -260,6 +264,7 @@ export default function RunDetailPage() {
             <span className={statusPillCls}>{stateLabel(run.status)}</span>
             <span className="bv-caption" style={{ color: "var(--bv-text-faint)" }}>· {run.id}</span>
           </div>
+          <RunCostConsentLine value={run.costConsent} />
         </div>
 
         <div className="bv-page-head-actions">
@@ -325,7 +330,7 @@ export default function RunDetailPage() {
               {t("app.runDetail.runFailed")}
             </p>
             <p className="text-sm whitespace-pre-wrap break-words" style={{ color: "#fecaca" }}>
-              {run.error}
+              {isLimitLost(run.error) ? t("app.runCost.limitLost") : run.error}
             </p>
             {run.error.toLowerCase().includes("api") && run.error.toLowerCase().includes("key") && (
               <a href="/settings#ai_provider" className="inline-block mt-3 bv-micro underline" style={{ color: "var(--color-error)" }}>

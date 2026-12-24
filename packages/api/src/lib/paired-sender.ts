@@ -4,6 +4,7 @@ import type { PairedApprovalSource } from "../modules/approval/paired-approval";
 import { configureDestinationChallenge, withPairedPushTarget } from "../modules/device-pairing/destination";
 import { pairedOutbox } from "./paired-outbox";
 import { prisma } from "./db";
+import { countNotificationAttempts } from "./hosted-usage";
 import { notificationText } from "./notificationCopy";
 import { buildDeepLink } from "./notificationDeepLink";
 import type { PushDevice } from "./pushOwnership";
@@ -34,6 +35,7 @@ async function send(device: PushDevice, data: Challenge | { kind: "approval"; id
       ? { data, _contentAvailable: true }
       : { data: buildDeepLink(data), channelId: "approvals", sound: "default",
           title: notificationText(device.locale, "push.toolApprovalTitle"), ...lockWake() };
+    void countNotificationAttempts([device.userId]); // EK4-06: measurement only, never awaited
     const response = await fetch("https://exp.host/--/api/v2/push/send", {
       method: "POST", redirect: "error", signal,
       headers: { "Content-Type": "application/json", Accept: "application/json" },

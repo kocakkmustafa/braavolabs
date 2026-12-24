@@ -86,7 +86,9 @@ export type ConversationUsage =
       openCalls: 0; totalMicroUsd: string; calls: number; cancelled: number;
       tokens: { inputTokens: string; outputTokens: string } | null };
 
-export interface CallRow { state: string; actualMicros: bigint | null; inputTokens: bigint | null; outputTokens: bigint | null }
+/** `hold`: the reservation of the same call (spend_session_holds), when the cap was on for it. */
+export interface CallRow { state: string; actualMicros: bigint | null; inputTokens: bigint | null; outputTokens: bigint | null;
+  hold?: { state: string; actual: bigint | null } }
 
 /** Pure total of one conversation's calls. Only settled calls carry an amount. */
 export function matchConversationCalls(conversationId: string, closed: boolean, rows: CallRow[] | null): ConversationUsage {
@@ -98,6 +100,8 @@ export function matchConversationCalls(conversationId: string, closed: boolean, 
   let open = 0, calls = 0, cancelled = 0, total = 0n, input = 0n, output = 0n, tokens = true;
   for (const row of rows) {
     if (row.state === "open") { open++; continue; }
+    // Two records of one call that disagree: neither amount is shown.
+    if (row.hold && (row.hold.state !== row.state || row.hold.actual !== row.actualMicros)) return unknown("unreadable", null);
     if (row.state === "cancelled" && row.actualMicros === null) { cancelled++; continue; }
     if (row.state !== "settled" || row.actualMicros === null || row.actualMicros < 0n) return unknown("unreadable", null);
     calls++;
@@ -124,10 +128,16 @@ export async function readConversationUsage(actor: ConversationActor, id: string
     if (!conversation) return null;
     const rows = await tx.conversationCall.findMany({
       where: { tenantId: actor.tenantId, conversationId: id },
-      select: { state: true, actualMicros: true, inputTokens: true, outputTokens: true },
+      select: { callId: true, state: true, actualMicros: true, inputTokens: true, outputTokens: true },
       orderBy: { callId: "asc" }, take: CONVERSATION_CALL_READ_CAP + 1,
     });
-    return matchConversationCalls(id, conversation.closedAt !== null, rows.length > CONVERSATION_CALL_READ_CAP ? null : rows);
+    if (rows.length > CONVERSATION_CALL_READ_CAP) return matchConversationCalls(id, conversation.closedAt !== null, null);
+    // MAL-01: the holds of the same calls (same ids). A call made while the cap was off has none.
+    const holds = new Map((rows.length === 0 ? [] : await tx.spendSessionHold.findMany({
+      where: { tenantId: actor.tenantId, sessionKind: "cascade", callId: { in: rows.map(r => r.callId) } },
+      select: { callId: true, state: true, actual: true },
+    })).map(h => [h.callId, h]));
+    return matchConversationCalls(id, conversation.closedAt !== null, rows.map(r => ({ ...r, hold: holds.get(r.callId) })));
   }, { isolationLevel: "RepeatableRead" }));
 }
 
@@ -209,12 +219,13 @@ export function conversationRecorder(tenantId: string, conversationId: string): 
         logger.warn({ err, callId }, "conversation call settle failed; left open");
       }
     },
-    // Cancelled only when the spend gate refused it before the send (proven no
+    // Cancelled only when the spend gate or the global Stop refused it before the send (proven no
     // charge). Any other failure may have reached the provider: left open. Never throws.
     async failed(callId, err) {
       try {
         const { SpendBlocked } = await import("../../lib/provider-reservation");
-        if (!(err instanceof SpendBlocked)) return;
+        const { ScopeStopError } = await import("../pipeline/scope-stop-guard");
+        if (!(err instanceof SpendBlocked || (err instanceof ScopeStopError && !err.afterSend))) return;
         await inTenant(tenantId, tx => tx.conversationCall.updateMany({
           where: { tenantId, callId, conversationId, state: "open" },
           data: { state: "cancelled", closedAt: new Date() },

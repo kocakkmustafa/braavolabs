@@ -1,3 +1,4 @@
+import { draftAnchorPrefix } from "../run/anchor-run";
 import { memberCompany } from "../../lib/company-scope";
 /**
  * Onboarding Router — Faz 8
@@ -13,6 +14,7 @@ import { authMiddleware } from "../../middleware/auth";
 import { rateLimit } from "../../middleware/rateLimit";
 import { prisma, tenantTx } from "../../lib/db";
 import { logger } from "../../lib/logger";
+import { ScopeStopError } from "../pipeline/scope-stop-guard";
 import { AppError } from "../../middleware/error";
 import {
   chatCompletion,
@@ -38,7 +40,7 @@ onboardingRouter.get("/status", async (req, res, next) => {
     const [companyCount, hasRuns] = await Promise.all([
       prisma.company.count({ where: { ...memberCompany(req.auth!) } }),
       prisma.run.count({
-        where: { pipeline: { company: memberCompany(req.auth!) } },
+        where: { pipeline: { company: memberCompany(req.auth!) }, NOT: { id: { startsWith: draftAnchorPrefix } } },
         take: 1,
       }),
     ]);
@@ -313,6 +315,7 @@ onboardingRouter.post("/validate-key", validateKeyLimiter, async (req, res, next
       );
       res.json({ valid: true, provider });
     } catch (err) {
+      if (err instanceof ScopeStopError) throw err; // says nothing about the key
       const classification = classifyProviderError(err);
       const rawMessage = err instanceof Error ? err.message : "Unknown error";
       const reason = sanitizeValidationReason(rawMessage, apiKey);

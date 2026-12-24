@@ -162,10 +162,10 @@ describe("composeAgent — provider resolution honesty (D-013)", () => {
       model: "deepseek-chat",
     });
 
-    const result = await composeAgent("tenant-1", "a support agent that answers billing questions");
+    const result = await composeAgent("tenant-1", "a support agent that answers billing questions", "co-1");
 
     expect(resolveTenantCompletionLinkMock).toHaveBeenCalledWith("tenant-1");
-    expect(chatCompletionMock).toHaveBeenCalledWith(resolvedConfig, expect.any(String), expect.any(Array), 4096);
+    expect(chatCompletionMock).toHaveBeenCalledWith(resolvedConfig, expect.any(String), expect.any(Array), 4096, { stopScope: { companyId: "co-1" } });
     expect(result.agent.role).toBe("billing_support");
     expect(result.provider).toBe("DEEPSEEK");
     // BYOK source → the trial counter is never touched.

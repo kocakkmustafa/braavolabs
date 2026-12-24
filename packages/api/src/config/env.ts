@@ -17,6 +17,7 @@ const envShape = z.object({
   DATABASE_URL: z.string(),
   PAIRING_PASSWORD_SESSIONS: z.enum(["true", "false"]).optional(),
   PAIRED_APPROVAL_OUTBOX: z.enum(["true", "false"]).optional(),
+  ARTIFACT_REVIEW: z.string().optional(), // KOD-07: only "true" opens it
   // Once provisioned this separate pool is required on every API, including
   // during rollback, to retire sessions on logout. Never echo a supplied URL.
   PAIRING_DATABASE_URL: z.string().optional().refine(value => {
@@ -176,6 +177,8 @@ const envShape = z.object({
   // GOZ-10: a customer's own evaluations (/bench/evaluations) on their own key.
   // Active only together with PROVIDER_SPEND_CAP; read from process.env per request.
   BENCH_TENANT_EVAL: z.string().optional(),
+  // EK4-06: measures CPU, stored media and notifications per tenant and day, and opens GET /quotas. Limits nothing.
+  HOSTED_USAGE_METER: z.string().optional(),
   ENCRYPTION_KEY: z.string().min(32),
   // Sentry — leave unset in dev, set in prod. The SDK no-ops when missing.
   // Empty string tolerated (docker-compose default substitution).
@@ -290,6 +293,9 @@ const envShape = z.object({
   // ENT-06 b: write runs.budget_usd at run admission from the audited project/agent monthly limits
   // (modules/spend-cap/run-budget.md). Default OFF; read from process.env per run, declared here so a mistyped value stops the boot.
   RUN_BUDGET_SOURCE: z.enum(["true", "false", ""]).optional(),
+  // MAL-08: check who may put which model on an agent, and GET /companies/:id/models/options
+  // (modules/company/model-authority.md). Default OFF; read from process.env per request.
+  AGENT_MODEL_AUTHORITY: z.enum(["true", "false", ""]).optional(),
   // AJS-03: push committed budget alerts to company admins (modules/spend-cap/scope-limits.md). Default OFF;
   // read from process.env at start, declared here so a mistyped value stops the boot.
   BUDGET_ALERT_DELIVERY: z.enum(["true", "false", ""]).optional(),
@@ -305,6 +311,9 @@ const envShape = z.object({
   // ENT-06 d: connector costs are written to tenant_connector_spend only (modules/marketplace/connector-spend.md). Default OFF; turn
   // it on only when every process runs a release that reads that table.
   CONNECTOR_SPEND_TABLE: z.enum(["true", "false", ""]).optional(),
+  // MOB-07: relay commands v2 (modules/relay/relay-commands-v2.md). Default OFF; read from process.env per request,
+  // declared here so a mistyped value stops the boot.
+  RELAY_COMMAND_RECEIPTS: z.enum(["true", "false", ""]).optional(),
   // BRA-P1-03-N1: /tenant-repos allowlist routes. Default-off (404). Needs the v* migration first.
   TENANT_REPOS_ENABLED: z.string().optional().default("false").transform((v) => v === "true"),
   // BRA-P2-02e: POST /agents/:id/worktree/plan (dry-run preview, no persistence). Default-off: 404 while false.
@@ -379,6 +388,8 @@ const envShape = z.object({
   // Default OFF. lib/egress-rules.ts reads process.env per call; declared here so
   // that a mistyped value that reaches the process ("1", "TRUE") stops the boot instead of leaving it OFF.
   EGRESS_RULES_ENFORCE: z.enum(["true", "false", ""]).optional(),
+  // ONY-09: owners approve their tenant's own destinations (/egress-rules, 404 while OFF). Changes no outbound request.
+  EGRESS_RULES_APPROVAL: z.enum(["true", "false", ""]).optional(),
   // ── Native tool-use kill-switch (E2/T3) ──
   // Comma-separated allowlist of providers permitted to use NATIVE
   // function-calling (OpenAI `tools`, Gemini `functionDeclarations`).

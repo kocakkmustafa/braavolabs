@@ -33,7 +33,8 @@ selected body rejects it, both exactly as before), so nothing changes. Synthetic
     is null when any settled call has no tokens; the amount is kept.
   - else `status: "unknown"` with `reason`: `open` (conversation not closed),
     `call-open` (`openCalls` > 0), `unreadable` (over 1000 calls or a malformed
-    row). Never an amount.
+    row, or a call whose hold in `spend_session_holds` is in another state or
+    has another amount). Never an amount.
   - Owner and tenant only; anyone else gets 404.
 
 ## One row per provider attempt, counted once
@@ -58,7 +59,7 @@ selected body rejects it, both exactly as before), so nothing changes. Synthetic
 - A transport retry inside one attempt is the same call. A client retry of the
   whole request is a new provider call and a new row: it really was charged.
 - A failed send is cancelled only when the spend gate refused it before the
-  send (`SpendBlocked`, proven no charge). Any other failure may have reached
+  send (`SpendBlocked`, or a global Stop with nothing sent before it; proven no charge). Any other failure may have reached
   the provider, so the row stays open and the total stays unknown, never zero.
 - An unknown price leaves the row open for the same reason. Settlement errors
   are logged and never fail the response (a failure there would invite a
@@ -79,9 +80,11 @@ an id gets the normal 409 before any provider call and opens a new one.
 
 ## Not covered (remaining)
 
-- No #731 ledger posting: chat calls are ungoverned (no run, no hold), so the
-  conversation total is the call table itself, not matched against a second
-  record. Run-less holds (`spend_session_holds`, the MAL-01 task) add that.
+- The second record of a chat call is its hold (`spend-cap/session-holds.md`),
+  written only with `PROVIDER_SPEND_CAP=true`. Without it the total is the call
+  table itself.
+- A call that closed its hold at the maximum (lost answer, Gemini) counts against
+  the budgets, but its row here stays open: the total stays unknown.
 - A row left open (unknown price, missing usage, or a failure that is not a
   proven pre-send refusal, e.g. a team-policy denial or an unsupported effort,
   which may also come on a transport retry after a send) keeps the conversation
@@ -97,4 +100,4 @@ an id gets the normal 409 before any provider call and opens a new one.
 - No provider-side readback: amounts are our list price over reported tokens
   (founder test with a real key).
 - Research and compare sessions (`/research`, `/research/compare`) are not
-  conversation calls and are not recorded here.
+  conversation calls and are not recorded here; under the cap their holds are.

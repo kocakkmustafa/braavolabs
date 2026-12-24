@@ -10,6 +10,7 @@ import type { AddressInfo } from "node:net";
 import express from "express";
 import { describe, expect, it, vi } from "vitest";
 import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant } from "./db-harness";
+import { OUTSIDE_CASCADE, seedDetached, tablesOutsideCascade } from "./detached-fixture";
 
 bindEnvToTestDb();
 
@@ -118,9 +119,17 @@ describe.skipIf(!hasTestDb || !redisUrl)("BRA-067 — account deletion over HTTP
     const erasedOwner = { kind: "user", hash: hash(owner.userId) };
     await checkTombstones([erasedOwner]);
 
+    // Tables without a foreign key to the tenant or the user: the cascade alone would leave these rows behind.
+    const detached = await seedDetached(db, primary, admin.userId, other);
+    t.onTestFinished(() => detached.drop());
+    const neighbours = await detached.neighbours();
+    expect(neighbours.installs).toHaveLength(detached.otherInstalls);
+
     const solo = await erase(last.token);
     expect(solo.status).toBe(200);
     expect(await solo.json()).toMatchObject({ success: true, tenantDeleted: true });
+    expect(await detached.left()).toEqual(detached.erased);
+    expect(await detached.neighbours()).toEqual(neighbours);
     await checkSessionClosed(last);
     expect(await sessions()).toBe(0);
     expect(await db.tenant.count({ where: { id: tenantId } })).toBe(0);
@@ -136,4 +145,11 @@ describe.skipIf(!hasTestDb || !redisUrl)("BRA-067 — account deletion over HTTP
       where: { id: other.pipelineId, company: { id: other.companyId, tenantId: other.tenantId } },
     })).toBe(1);
   }, 30_000);
+
+  it("knows every table that a deleted tenant does not cascade into", async (t) => {
+    const db = makeClient();
+    t.onTestFinished(() => db.$disconnect());
+    // Fails for a new table without a required cascading key: add the key, or handle the table in detached-data.ts.
+    expect((await tablesOutsideCascade(db)).sort()).toEqual(Object.keys(OUTSIDE_CASCADE).sort());
+  });
 });
