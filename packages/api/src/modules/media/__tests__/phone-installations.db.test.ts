@@ -93,6 +93,8 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("EK1-06 the lasting k
     return (await send(p, "POST", path, body, await proof(p, "POST " + path, body, by))).status;
   }
   const row = (id: string) => db.phoneInstallation.findFirstOrThrow({ where: { installationId: id } });
+  // CI's first pass runs before the runtime role exists; its second pass runs this file again with the role (TEST_RUNTIME_DATABASE_URL).
+  let appRole = false;
   // One statement as a restricted role, whichever role the API runs as here.
   const as = <T,>(role: "aicos_app" | "aicos_pairing", tenant: string, work: (tx: Prisma.TransactionClient) => Promise<T>) =>
     db.$transaction(async tx => {
@@ -103,6 +105,8 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("EK1-06 the lasting k
 
   beforeAll(async () => {
     db = makeClient();
+    [{ there: appRole }] = await db.$queryRaw<[{ there: boolean }]>`SELECT to_regrole('aicos_app') IS NOT NULL AS there`;
+    if (process.env.TEST_RUNTIME_DATABASE_URL) expect(appRole).toBe(true);
     vi.stubEnv("REDIS_URL", process.env.TEST_REDIS_URL!);
     vi.stubEnv("JWT_SECRET", randomUUID() + randomUUID());
     ({ tenantId } = await seedTenant(db, "ek106-phone"));
@@ -323,9 +327,9 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("EK1-06 the lasting k
     // Neither the owner of the table nor the runtime role brings it back, changes it or deletes it.
     const where = { tenantId, installationId: mine.installationId };
     await expect(db.phoneInstallation.updateMany({ where, data: { revokedAt: null } })).rejects.toThrow("immutable phone installation");
-    await expect(as("aicos_app", tenantId, tx => tx.phoneInstallation.updateMany({ where, data: { revokedAt: null } }))).rejects.toThrow();
+    if (appRole) await expect(as("aicos_app", tenantId, tx => tx.phoneInstallation.updateMany({ where, data: { revokedAt: null } }))).rejects.toThrow();
     await expect(db.phoneInstallation.updateMany({ where, data: { pushSession: randomUUID() } })).rejects.toThrow("immutable phone installation");
-    await expect(as("aicos_app", tenantId, tx => tx.phoneInstallation.deleteMany({ where }))).rejects.toThrow("retained ledger row");
+    if (appRole) await expect(as("aicos_app", tenantId, tx => tx.phoneInstallation.deleteMany({ where }))).rejects.toThrow("retained ledger row");
   });
 
   it("ends with the paired phone that vouched for it, also in the middle of an enrollment", async () => {
@@ -489,19 +493,19 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("EK1-06 the lasting k
     const phone = await pair(me);
     const mine = await enrolled(me, phone);
     const where = { installationId: mine.installationId };
-    for (const role of ["aicos_app", "aicos_pairing"] as const) {
+    for (const role of appRole ? ["aicos_app", "aicos_pairing"] as const : ["aicos_pairing"] as const) {
       expect(await as(role, tenantId, tx => tx.phoneInstallation.count({ where }))).toBe(1);
       expect(await as(role, otherTenant, tx => tx.phoneInstallation.count())).toBe(0);
       expect(await as(role, "", tx => tx.phoneInstallation.count())).toBe(0);
     }
     const revoke = (role: "aicos_app" | "aicos_pairing", tenant: string) =>
       as(role, tenant, tx => tx.phoneInstallation.updateMany({ where, data: { revokedAt: new Date() } }));
-    expect((await revoke("aicos_app", otherTenant)).count).toBe(0);
+    if (appRole) expect((await revoke("aicos_app", otherTenant)).count).toBe(0);
     await expect(revoke("aicos_pairing", tenantId)).rejects.toThrow("permission denied");
     const fresh = async () => ({ installationId: randomUUID(), tenantId, userId: me.id, keyId: randomUUID(), publicKey: (await newKey()).publicKey,
       deviceKey: phone.key.publicKey, pushSession: randomUUID() });
     const one = await fresh();
-    await expect(as("aicos_app", tenantId, tx => tx.phoneInstallation.create({ data: one }))).rejects.toThrow("row-level security");
+    if (appRole) await expect(as("aicos_app", tenantId, tx => tx.phoneInstallation.create({ data: one }))).rejects.toThrow("row-level security");
     await expect(as("aicos_pairing", otherTenant, tx => tx.phoneInstallation.create({ data: one }))).rejects.toThrow("row-level security");
     await expect(as("aicos_pairing", tenantId, tx => tx.phoneInstallation.deleteMany({ where }))).rejects.toThrow("permission denied");
     await as("aicos_pairing", tenantId, tx => tx.phoneInstallation.create({ data: one }));

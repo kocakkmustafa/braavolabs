@@ -121,7 +121,8 @@ describe("route-marker census", () => {
     // the assertion below vacuous.
     const { routes } = census();
     expect(routes.length).toBeGreaterThan(180);
-    expect(routes.length).toBeLessThan(400);
+    // 415 real routes on 2026-12-24 (each needs its marker in the next test); the ceiling only catches a parser that counts twice.
+    expect(routes.length).toBeLessThan(500);
   });
 
   it("every route declares authMiddleware or systemScope", () => {

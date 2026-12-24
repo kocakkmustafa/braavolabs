@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { runInNewContext } from "node:vm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { SIGNATURE_HEADERS } from "../../modules/webhook/provider-signature";
 
 const sentryMocks = vi.hoisted(() => ({
   init: vi.fn(),
@@ -484,6 +485,15 @@ describe("Sentry exception values: validation and database errors (BRA-205)", ()
     const out = sentryOptions.beforeSend({ message: "plain message", extra: { a: 1 } }, {});
     expect(out.message).toBe("plain message");
   });
+});
+
+it("masks every webhook signature header before error reporting", () => {
+  const names = [...Object.values(SIGNATURE_HEADERS), "X-HubSpot-Signature", "x-vapi-signature", "x-braavo-voice-signature",
+    "x-webhook-signature", "stripe-signature", "x-bench-worker-token"]
+    .filter((name) => name.toLowerCase() !== "x-slack-signature"); // an event with Slack's header is dropped whole, see below
+  // A value each: one masked value is masked wherever it appears.
+  const { request } = sentryOptions.beforeSend({ request: { headers: Object.fromEntries(names.map((name) => [name, "made-up-" + name])) } });
+  expect(names.filter((name) => request.headers[name] !== REDACTED)).toEqual([]);
 });
 
 it("removes pairing handles and QR text before error reporting", () => {

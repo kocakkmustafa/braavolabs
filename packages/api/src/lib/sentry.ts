@@ -47,8 +47,6 @@ const SENSITIVE_KEY_NAMES = new Set([
   "apikey",
   "xapikey",
   "xhealthprobekey",
-  "xwebhooksignature",
-  "stripesignature",
   "password",
   "passwordhash",
   "token",
@@ -83,6 +81,11 @@ const SENSITIVE_KEY_SUFFIXES = [
   "credentials",
   "serviceaccount",
   "serviceaccountjson",
+  // Webhook signature headers of every provider (OTO-09 b).
+  "signature",
+  "signature256",
+  "signaturev3",
+  "hmacsha256",
 ];
 
 const INLINE_CREDENTIAL_KEY =
