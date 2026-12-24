@@ -9,6 +9,7 @@
 
 import crypto from "node:crypto";
 import { prisma } from "../../../lib/db";
+import { carryDeniedBeforeSend } from "../../../lib/egress-rules";
 import { decrypt } from "../../../lib/encryption";
 import { AppError } from "../../../middleware/error";
 import { logger } from "../../../lib/logger";
@@ -75,10 +76,10 @@ export const customAdapter: VoiceProviderAdapter = {
           }),
           signal: AbortSignal.timeout(15_000),
         },
-        { requireHttps: true, maxResponseBytes: 1024 * 1024 },
+        { requireHttps: true, maxResponseBytes: 1024 * 1024, tenantEgress: { purpose: "voice" } },
       );
     } catch (err) {
-      if (err instanceof SsrfError) throw new AppError(400, `Voice endpoint rejected: ${err.message}`);
+      if (err instanceof SsrfError) throw carryDeniedBeforeSend(err, new AppError(400, `Voice endpoint rejected: ${err.message}`));
       throw err;
     }
     if (!res.ok) {

@@ -43,6 +43,9 @@ vi.mock("../../../lib/redis", async () => {
     expires: Map<string, number>;
     publishFailure?: "abort" | "error";
     pauseExec?: Promise<void>;
+    failRead?: boolean;
+    duringRead?: () => Promise<void>;
+    connections: Set<Map<string, Set<() => void>>>;
   }
 
   function expireIfNeeded(shared: Shared, key: string) {
@@ -62,12 +65,16 @@ vi.mock("../../../lib/redis", async () => {
 
   function createClient(shared: Shared) {
     const messageHandlers: Array<(ch: string, msg: string) => void> = [];
+    const lifecycle = new Map<string, Set<() => void>>();
+    shared.connections.add(lifecycle);
     const localSubs = new Map<string, (msg: string) => void>();
 
     const client: any = {
       get: async (key: string) => { registryOp(shared); expireIfNeeded(shared, key); return shared.strings.get(key) ?? null; },
-      set: async (key: string, value: string, mode: string, seconds: number) => {
+      set: async (key: string, value: string, mode: string, seconds: number, only?: "NX") => {
         registryOp(shared);
+        expireIfNeeded(shared, key);
+        if (only === "NX" && shared.strings.has(key)) return null;
         shared.strings.set(key, value);
         if (mode === "EX") shared.expires.set(key, shared.now + seconds); else shared.expires.delete(key);
         return "OK";
@@ -92,8 +99,13 @@ vi.mock("../../../lib/redis", async () => {
         return 1;
       },
       lrange: async (key: string) => {
+        if (shared.failRead) throw new Error("simulated queue read failure");
         expireIfNeeded(shared, key);
-        return shared.lists.get(key) ?? [];
+        const answer = shared.lists.get(key) ?? [];
+        const during = shared.duringRead;
+        shared.duringRead = undefined;
+        await during?.();
+        return answer;
       },
       eval: async (_script: string, keys: number, key: string, ...args: (string | number)[]) => {
         expireIfNeeded(shared, key);
@@ -161,10 +173,12 @@ vi.mock("../../../lib/redis", async () => {
       quit: async () => {},
       on: (event: string, cb: any) => {
         if (event === "message") messageHandlers.push(cb);
+        else lifecycle.set(event, (lifecycle.get(event) ?? new Set()).add(cb));
         return client;
       },
       removeAllListeners: (event: string) => {
         if (event === "message") messageHandlers.length = 0;
+        else lifecycle.delete(event);
         return client;
       },
       duplicate: () => createClient(shared),
@@ -172,11 +186,26 @@ vi.mock("../../../lib/redis", async () => {
     return client;
   }
 
-  const shared: Shared = { lists: new Map(), counters: new Map(), strings: new Map(), sets: new Map(), failRegistry: false, channels: new Map(), forceExecError: false, now: 0, expires: new Map() };
+  const shared: Shared = { lists: new Map(), counters: new Map(), strings: new Map(), sets: new Map(), failRegistry: false, channels: new Map(), forceExecError: false, now: 0, expires: new Map(), connections: new Set() };
   return {
     redis: createClient(shared),
     __relayTestControls: {
       loseNextNotification: () => { shared.channels.clear(); },
+      /** Subscribers lose their connection: what is published now reaches none of them. */
+      dropConnections: () => {
+        shared.channels.clear();
+        for (const c of shared.connections) c.get("close")?.forEach(cb => cb());
+      },
+      restoreConnections: () => { for (const c of shared.connections) c.get("ready")?.forEach(cb => cb()); },
+      /** One channel stays silent until the returned function is called. */
+      mute: (channel: string) => {
+        const heard = shared.channels.get(channel);
+        shared.channels.delete(channel);
+        return () => { if (heard) shared.channels.set(channel, heard); };
+      },
+      /** Runs once, after the next queue read was answered and before the reader has the answer. */
+      duringNextRead: (run: () => Promise<void>) => { shared.duringRead = run; },
+      setReadFailure: (v: boolean) => { shared.failRead = v; },
       setForceExecError: (v: boolean) => { shared.forceExecError = v; },
       setClock: (seconds: number) => { shared.now = seconds; },
       setPublishFailure: (failure?: Shared["publishFailure"]) => { shared.publishFailure = failure; },
@@ -204,9 +233,11 @@ vi.mock("../../../lib/redis", async () => {
   };
 });
 
+import { createHash } from "node:crypto";
 import { relayRouter, relayState } from "../router";
 import { registerSession as coreRegisterSession, authorizeCommand, DEFAULT_MAX_SESSIONS_PER_TENANT } from "../relay.core";
-import { __relayTestControls } from "../../../lib/redis";
+import { __relayTestControls, redis } from "../../../lib/redis";
+import { getBufferedControlCommands } from "../bus";
 
 function getHandler(router: Router, method: string, path: string) {
   const layer = (router as any).stack.find(
@@ -1188,5 +1219,349 @@ describe("relay router — transport smoke (mocked Redis)", () => {
       await getEventsSSE(overflowReq, overflowRes);
       expect(overflowRes.statusCode).toBe(429);
     }, 20_000);
+  });
+});
+
+describe("relay commands v2 (RELAY_COMMAND_RECEIPTS)", () => {
+  const register = getHandler(relayRouter, "post", "/sessions");
+  const postEvent = getHandler(relayRouter, "post", "/sessions/:id/events");
+  const poll = getHandler(relayRouter, "get", "/sessions/:id/events/poll");
+  const stream = getHandler(relayRouter, "get", "/sessions/:id/events");
+  const postCommand = getHandler(relayRouter, "post", "/sessions/:id/commands");
+  const commandId = "cmd-0123456789abcdef";
+
+  beforeEach(() => {
+    relayState.sessions.clear();
+    __relayTestControls.setForceExecError(false);
+    __relayTestControls.setPublishFailure();
+    __relayTestControls.setRegistryFailure(false);
+    __relayTestControls.clearRegistry();
+    vi.stubEnv("RELAY_COMMAND_RECEIPTS", "true");
+  });
+  afterEach(() => { vi.unstubAllEnvs(); });
+
+  async function session(tenantId: string) {
+    const auth = { tenantId, userId: "u", role: "member" };
+    const { res } = await invoke(register, mockReq({ auth, body: { surface: "cli" } }));
+    const id = res.body.sessionId as string;
+    const send = (body: unknown, handler = postCommand) => invoke(handler, mockReq({ auth, params: { id }, body }));
+    const read = async (include?: string) => (await invoke(poll, mockReq({
+      auth, params: { id }, query: include ? { include } : {},
+    }))).res.body.events as Array<Record<string, unknown>>;
+    const published = async () => (await getBufferedControlCommands(id, tenantId)) as unknown as Array<Record<string, unknown>>;
+    return { id, auth, send, read, published };
+  }
+
+  describe("instruction queue across a Redis reconnect (SOH-04)", () => {
+    const stream = getHandler(relayRouter, "get", "/sessions/:id/commands");
+    const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+    const open: Array<{ __close(): void }> = [];
+    afterEach(() => { open.splice(0).forEach(r => r.__close()); __relayTestControls.setReadFailure(false); vi.useRealTimers(); });
+    const host = async (s: Awaited<ReturnType<typeof session>>, lastEventId?: number) => {
+      const req = mockReq({ auth: s.auth, params: { id: s.id }, query: lastEventId ? { lastEventId: String(lastEventId) } : {} });
+      const res = mockRes();
+      open.push(req);
+      await stream(req, res);
+      const got = () => res.chunks.filter((c: string) => c.includes("data: {\"")).map((c: string) => JSON.parse(c.split("data: ")[1]!));
+      return { res, got, words: () => got().map((c: any) => c.message ?? c.type) };
+    };
+    const steer = (message: string, n?: number) => ({ type: "steer", message, ...(n ? { commandId: `cmd_0000000${n}` } : {}) });
+
+    it.each(["true", "false"])("hands over what was sent meanwhile, once and in order (receipts %s)", async receipts => {
+      vi.stubEnv("RELAY_COMMAND_RECEIPTS", receipts);
+      const s = await session("q-gap-" + receipts), h = await host(s);
+      await s.send(steer("one"));
+      __relayTestControls.dropConnections();
+      await s.send(steer("two"));
+      await s.send(steer("three"));
+      expect(h.words()).toEqual(["one"]);
+      __relayTestControls.restoreConnections();
+      await settle();
+      expect(h.words()).toEqual(["one", "two", "three"]);
+      await s.send(steer("four"));
+      __relayTestControls.dropConnections();
+      __relayTestControls.restoreConnections();
+      await settle();
+      expect(h.words()).toEqual(["one", "two", "three", "four"]);
+      expect(h.got().map((c: any) => c.seq)).toEqual([1, 2, 3, 4]);
+    });
+
+    it("a missing sequence is read from the queue before the newer command is written", async () => {
+      const s = await session("q-hole"), h = await host(s);
+      const channel = `relay:sess:cmds:q-hole:${s.id}`;
+      const deliver = __relayTestControls.mute(channel);
+      await s.send(steer("lost on the way"));
+      deliver();
+      await s.send(steer("newer"));
+      await settle();
+      expect(h.words()).toEqual(["lost on the way", "newer"]);
+    });
+
+    it("a Stop sent meanwhile arrives and ends the stream; the message before it is not carried out", async () => {
+      const s = await session("q-stop"), h = await host(s);
+      __relayTestControls.dropConnections();
+      await s.send(steer("too late"));
+      await s.send({ type: "kill" });
+      __relayTestControls.restoreConnections();
+      await settle();
+      expect(h.words()).toEqual(["kill"]);
+      expect(h.res.chunks.join("")).toContain("event: done");
+    });
+
+    it.each(["first read", "read after a reconnect"])("loses nothing when the connection drops and returns during the %s", async when => {
+      const s = await session("q-during-" + when);
+      const h = when === "first read" ? undefined : await host(s);
+      await s.send(steer("one"));
+      __relayTestControls.duringNextRead(async () => {
+        __relayTestControls.dropConnections();
+        await s.send(steer("two"));
+        __relayTestControls.restoreConnections();
+        await s.send(steer("three"));
+      });
+      if (h) { __relayTestControls.dropConnections(); __relayTestControls.restoreConnections(); }
+      const { words } = h ?? await host(s);
+      await settle();
+      expect(words()).toEqual(["one", "two", "three"]);
+    });
+
+    it.each([true, false])("a Stop sent during the first read is handed over although its message was missed (dropped: %s)", async dropped => {
+      const s = await session("q-stop-first-" + dropped);
+      __relayTestControls.duringNextRead(async () => {
+        if (dropped) __relayTestControls.dropConnections(); else __relayTestControls.loseNextNotification();
+        await s.send({ type: "kill" });
+      });
+      const h = await host(s);
+      expect(h.words()).toEqual(["kill"]);
+      expect(h.res.chunks.join("")).toContain("event: done");
+    });
+
+    it("a queue that cannot be read ends the connection without done, and the host resumes at its cursor", async () => {
+      const s = await session("q-unread"), h = await host(s);
+      await s.send(steer("one"));
+      __relayTestControls.dropConnections();
+      await s.send(steer("two"));
+      __relayTestControls.setReadFailure(true);
+      __relayTestControls.restoreConnections();
+      await settle();
+      expect(h.res.ended).toBe(true);
+      expect(h.res.chunks.join("")).not.toContain("event: done");
+      const failed = await host(s, 1); // not taken for an empty queue
+      expect(failed.res.ended).toBe(true);
+      expect(failed.res.chunks.join("")).not.toContain("event: done");
+      __relayTestControls.setReadFailure(false);
+      expect((await host(s, 1)).words()).toEqual(["two"]);
+    });
+
+    it("an instruction that waited more than 10 minutes is told as expired, once, and not handed over", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      const s = await session("q-old");
+      await s.send(steer("old", 1));
+      await s.send(steer("answered", 2));
+      await s.send({ type: "command-receipt", commandId: "cmd_00000002", outcome: "written" }, getHandler(relayRouter, "post", "/sessions/:id/events"));
+      vi.setSystemTime(Date.now() + 10 * 60_000);
+      expect((await host(s)).words()).toEqual(["old", "answered"]); // not yet
+      vi.setSystemTime(Date.now() + 1);
+      await s.send(steer("fresh", 3));
+      expect((await host(s)).words()).toEqual(["fresh"]);
+      expect((await host(s)).words()).toEqual(["fresh"]);
+      await settle();
+      expect((await s.read("turn,command-receipt")).map(e => [e.commandId, e.outcome])).toEqual([["cmd_00000002", "written"], ["cmd_00000001", "refused_expired"]]);
+    });
+
+    it("a Stop never expires, and with the switch off nothing does", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      const off = await session("q-old-off");
+      vi.stubEnv("RELAY_COMMAND_RECEIPTS", "false");
+      await off.send(steer("old", 1));
+      vi.setSystemTime(Date.now() + 30 * 60_000);
+      expect((await host(off)).words()).toEqual(["old"]);
+      vi.stubEnv("RELAY_COMMAND_RECEIPTS", "true");
+      const s = await session("q-old-stop");
+      await s.send({ type: "kill", commandId });
+      vi.setSystemTime(Date.now() + 30 * 60_000);
+      expect((await host(s)).words()).toEqual(["kill"]);
+    });
+  });
+
+  it.each([undefined, "", "false", "1", "TRUE"])("switch %j drops the fields and answers as before", async (value) => {
+    vi.stubEnv("RELAY_COMMAND_RECEIPTS", value);
+    const s = await session("v2-off-" + String(value));
+    for (let i = 0; i < 2; i++) {
+      const { res } = await s.send({ type: "steer", message: "go", commandId, turnId: "turn-1" });
+      expect(res.statusCode).toBe(202);
+      expect(res.body).toEqual({ success: true });
+    }
+    expect((await s.send({ type: "steer", message: "go", commandId: "x" })).res.body).toEqual({ success: true });
+    const sent = await s.published();
+    expect(sent).toHaveLength(3);
+    expect(sent.every(c => !("commandId" in c) && !("turnId" in c))).toBe(true);
+  });
+
+  it("acknowledges a command once, repeats the answer for a retry and refuses other content", async () => {
+    const s = await session("v2-idem");
+    const body = { type: "steer", message: "go", commandId, turnId: "turn-1" };
+    const first = await s.send(body);
+    expect(first.res.statusCode).toBe(202);
+    expect(first.res.body).toEqual({ success: true, commandId, duplicate: false });
+    const retry = await s.send(body);
+    expect(retry.res.statusCode).toBe(202);
+    expect(retry.res.body).toEqual({ success: true, commandId, duplicate: true });
+    for (const other of [{ ...body, message: "stop" }, { ...body, turnId: "turn-2" }, { type: "kill", commandId }]) {
+      expect((await s.send(other)).nextErr?.statusCode).toBe(409);
+    }
+    expect(await s.published()).toHaveLength(1);
+    expect(await s.published()).toMatchObject([{ type: "steer", message: "go", commandId, turnId: "turn-1" }]);
+  });
+
+  it("keeps only a hash of the command, under tenant, session and commandId, for the buffer lifetime", async () => {
+    const s = await session("v2-claim");
+    await s.send({ type: "steer", message: "a private sentence", commandId });
+    const key = `relay:sess:cmds:id:v2-claim:${s.id}:${commandId}`;
+    expect(await redis.get(key)).toMatch(/^done:[0-9a-f]{64}$/);
+    expect(__relayTestControls.ttl(key)).toBe(3600);
+  });
+
+  it("releases the claim when the publish fails, so a retry is delivered", async () => {
+    const s = await session("v2-release");
+    const body = { type: "steer", message: "go", commandId };
+    __relayTestControls.setForceExecError(true);
+    expect((await s.send(body)).nextErr?.statusCode).toBe(503);
+    __relayTestControls.setForceExecError(false);
+    expect((await s.send(body)).res.body).toEqual({ success: true, commandId, duplicate: false });
+    expect(await s.published()).toHaveLength(1);
+  });
+
+  it("answers 503 while the first request is still publishing", async () => {
+    const s = await session("v2-race");
+    const body = { type: "steer", message: "go", commandId };
+    const resume = __relayTestControls.pauseNextExec();
+    const first = s.send(body);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    expect((await s.send(body)).nextErr?.statusCode).toBe(503);
+    resume();
+    expect((await first).res.body).toEqual({ success: true, commandId, duplicate: false });
+    expect(await s.published()).toHaveLength(1);
+  });
+
+  const claimKey = (tenantId: string, id: string) => `relay:sess:cmds:id:${tenantId}:${id}:${commandId}`;
+  const killHash = createHash("sha256").update(JSON.stringify(["kill"])).digest("hex");
+
+  it("publishes a Stop again when its claim was left pending by a request that never finished", async () => {
+    const s = await session("v2-stop-pending");
+    await redis.set(claimKey("v2-stop-pending", s.id), `pending:${killHash}`, "EX", 3600);
+    expect((await s.send({ type: "kill", commandId })).res.body).toEqual({ success: true, commandId, duplicate: false });
+    expect(await s.published()).toMatchObject([{ type: "kill", commandId }]);
+    expect(await redis.get(claimKey("v2-stop-pending", s.id))).toBe(`done:${killHash}`);
+  });
+
+  it("publishes a Stop although the claim store is unavailable", async () => {
+    const s = await session("v2-stop-noclaim");
+    __relayTestControls.setRegistryFailure(true);
+    expect((await s.send({ type: "kill", commandId })).res.body).toEqual({ success: true, commandId, duplicate: false });
+    __relayTestControls.setRegistryFailure(false);
+    expect(await s.published()).toHaveLength(1);
+  });
+
+  it("does not hold a repeated Stop back behind one that is still publishing, and answers both", async () => {
+    const s = await session("v2-stop-race");
+    const resume = __relayTestControls.pauseNextExec();
+    const first = s.send({ type: "kill", commandId });
+    await new Promise(resolve => setTimeout(resolve, 10));
+    expect((await s.send({ type: "kill", commandId })).res.body).toEqual({ success: true, commandId, duplicate: false });
+    resume();
+    expect((await first).res.body).toEqual({ success: true, commandId, duplicate: true });
+    expect(await s.published()).toHaveLength(1);
+    expect(await redis.get(claimKey("v2-stop-race", s.id))).toBe(`done:${killHash}`);
+  });
+
+  it("still answers 503 for a Stop whose publish fails, and a retry is delivered", async () => {
+    const s = await session("v2-stop-fail");
+    __relayTestControls.setForceExecError(true);
+    expect((await s.send({ type: "kill", commandId })).nextErr?.statusCode).toBe(503);
+    __relayTestControls.setForceExecError(false);
+    expect((await s.send({ type: "kill", commandId })).res.body).toEqual({ success: true, commandId, duplicate: false });
+  });
+
+  it("frees a steer claim left pending after a short time, not after the buffer lifetime", async () => {
+    const s = await session("v2-steer-pending");
+    const body = { type: "steer", message: "go", commandId };
+    const resume = __relayTestControls.pauseNextExec();
+    const lost = s.send(body);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    try {
+      expect(__relayTestControls.ttl(claimKey("v2-steer-pending", s.id))).toBe(30);
+      expect((await s.send(body)).nextErr?.statusCode).toBe(503);
+      __relayTestControls.setClock(31);
+      expect((await s.send(body)).res.body).toEqual({ success: true, commandId, duplicate: false });
+      expect(__relayTestControls.ttl(claimKey("v2-steer-pending", s.id))).toBe(31 + 3600);
+    } finally {
+      __relayTestControls.setClock(0);
+      resume();
+      await lost;
+    }
+  });
+
+  it("repeats the answer for a retried Stop although the first one ended the session", async () => {
+    const s = await session("v2-stop");
+    expect((await s.send({ type: "kill", commandId })).res.body).toEqual({ success: true, commandId, duplicate: false });
+    expect((await s.send({ type: "kill", commandId })).res.body).toEqual({ success: true, commandId, duplicate: true });
+    expect((await s.send({ type: "kill", commandId: "another-command" })).nextErr?.statusCode).toBe(404);
+    expect(await s.published()).toHaveLength(1);
+  });
+
+  it("leaves a command without commandId as before and still passes turnId on", async () => {
+    const s = await session("v2-noid");
+    expect((await s.send({ type: "steer", message: "go", turnId: "turn-1" })).res.body).toEqual({ success: true });
+    expect(await s.published()).toMatchObject([{ turnId: "turn-1" }]);
+  });
+
+  it.each([
+    { type: "steer", message: "go", commandId: "short" },
+    { type: "steer", message: "go", commandId: "has space here" },
+    { type: "steer", message: "go", turnId: "-leading" },
+    { type: "steer", message: "go", turnId: "t".repeat(129) },
+    { type: "kill", commandId: "x".repeat(65) },
+  ])("refuses a malformed id with 400: %j", async (body) => {
+    const s = await session("v2-bad");
+    const { nextErr } = await s.send(body);
+    expect(nextErr?.name).toBe("ZodError");
+    expect(await s.published()).toHaveLength(0);
+  });
+
+  it("carries turn and receipt events, ids only, to apps that opted in", async () => {
+    const s = await session("v2-events");
+    for (const body of [
+      { type: "turn", turnId: "turn-1", text: "dropped" },
+      { type: "command-receipt", commandId, outcome: "written", turnId: "turn-1", message: "dropped" },
+      { type: "command-receipt", commandId, outcome: "refused_stale_turn" },
+      { type: "turn", turnId: null },
+    ]) expect((await s.send(body, postEvent)).res.statusCode).toBe(202);
+    expect(await s.read()).toEqual([]);
+    const events = await s.read("turn,command-receipt");
+    expect(events.map(e => e.type)).toEqual(["turn", "command-receipt", "command-receipt", "turn"]);
+    expect(JSON.stringify(events)).not.toContain("dropped");
+    expect((await s.read("turn")).map(e => e.type)).toEqual(["turn", "turn"]);
+
+    const req = mockReq({ auth: s.auth, params: { id: s.id }, query: { include: "command-receipt" } });
+    const res = mockRes();
+    await stream(req, res);
+    req.__close();
+    expect(res.chunks.join("")).toContain('"outcome":"written"');
+    expect(res.chunks.join("")).not.toContain('"type":"turn"');
+
+    for (const body of [
+      { type: "command-receipt", commandId, outcome: "ran" },
+      { type: "command-receipt", commandId: "short", outcome: "written" },
+      { type: "turn" },
+    ]) expect((await s.send(body, postEvent)).nextErr?.name).toBe("ZodError");
+  });
+
+  it("refuses the new event types like any unknown type while the switch is off", async () => {
+    vi.stubEnv("RELAY_COMMAND_RECEIPTS", "false");
+    const s = await session("v2-events-off");
+    for (const body of [{ type: "turn", turnId: null }, { type: "command-receipt", commandId, outcome: "written" }]) {
+      expect((await s.send(body, postEvent)).nextErr?.name).toBe("ZodError");
+    }
+    expect(await s.read("turn,command-receipt")).toEqual([]);
   });
 });

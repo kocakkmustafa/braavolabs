@@ -4,11 +4,8 @@ import { useTranslations as useLegacyTranslations } from "next-intl";
 
 
 import { useTranslations } from "next-intl";
+import { legalSectionId } from "../../lib/legal-section-ids";
 import { useState, useEffect, useRef } from "react";
-
-function slugify(s: string) {
-  return s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "");
-}
 
 const DOC_KEYS = ["privacy", "terms", "cookies", "gdpr", "kvkk", "deletion"] as const;
 type DocKey = (typeof DOC_KEYS)[number];
@@ -171,8 +168,8 @@ export default function TermsPage() {
         >
           <p className="bv-micro mb-3">{legal("onThisPage")}</p>
           <div className="flex flex-col">
-            {sections.map(({ title }) => {
-              const id = slugify(title);
+            {sections.map(({ title }, index) => {
+              const id = legalSectionId("terms", index);
               const isActive = activeSection === id;
               return (
                 <a
@@ -202,7 +199,7 @@ export default function TermsPage() {
           {activeDoc === "terms" ? (
             /* Render from i18n keys when on the "terms" doc */
             sections.map(({ title, body }, index) => {
-              const id = slugify(title);
+              const id = legalSectionId("terms", index);
               return (
                 <section key={id} className="mb-8">
                   <h2

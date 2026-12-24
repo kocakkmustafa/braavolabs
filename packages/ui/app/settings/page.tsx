@@ -19,6 +19,7 @@ import { useAuthGuard } from "../../lib/useAuthGuard";
 import { settingsTabFromSearch } from "../../lib/settingsTab";
 import { openBillingPortal } from "../../lib/billing-portal";
 import { useToast } from "../../components/Toast";
+import EgressRulesCard from "../../components/EgressRulesCard";
 
 interface BillingUsage {
   plan: string;
@@ -42,7 +43,7 @@ interface BillingSubscription {
 import { PLAN_LIMITS as SHARED_PLAN_LIMITS } from "@ai-company-os/core";
 import AppSubscribeBox, { appSubscribeCopy } from "../../components/plan/AppSubscribeBox";
 import { planLabelView, showAppSubscribeBox } from "../../lib/plan-gate";
-import { subscriptionLine, subscriptionLineText, guardPlanView, planUnavailable, type EntitlementView } from "../../lib/subscription-line";
+import { subscriptionLine, subscriptionLineText, guardPlanView, planUnavailable, stripeBlocked, type EntitlementView } from "../../lib/subscription-line";
 
 const PLAN_LIMITS: Record<string, { runs: number; companies: number }> = Object.fromEntries(
   (Object.keys(SHARED_PLAN_LIMITS) as Array<keyof typeof SHARED_PLAN_LIMITS>).map((plan) => [
@@ -242,6 +243,7 @@ function SettingsContent() {
   const [companies, setCompanies] = useState<any[]>([]);
   const [selectedCompanyId, setSelectedCompanyId] = useState<string>("");
   const [providers, setProviders] = useState<any[]>([]);
+  const [stripeRefused, setStripeRefused] = useState(false);
   const [integrations, setIntegrations] = useState<any[]>([]);
   const [intLoading, setIntLoading] = useState(false);
   const [editProvider, setEditProvider] = useState<string | null>(null);
@@ -264,7 +266,7 @@ function SettingsContent() {
     const initialDraft = { ...aiDraft.current };
     const publish = () => active && current();
     const usageRead = api.billingUsage(token).then(value => { if (publish()) setBillingUsage(value); }).catch(() => {});
-    const subscriptionRead = api.billingSubscription(token).then(value => { if (publish()) setSubscription(value); }).catch(() => {});
+    const subscriptionRead = api.billingSubscription(token).then(value => { if (publish()) { setSubscription(value); setStripeRefused(false); } }).catch(e => { if (publish()) setStripeRefused(stripeBlocked(e)); });
     const entitlementRead = api.billingEntitlement(token).then(value => { if (publish()) setEntitlement(value); }).catch(() => {});
     void Promise.all([usageRead, subscriptionRead, entitlementRead]).then(() => { if (publish()) setBillingSettled(true); });
     api.getReferral(token).then(value => { if (publish()) setReferral(value); }).catch(() => {});
@@ -800,6 +802,7 @@ function SettingsContent() {
                     <span className="bv-pill bv-pill-cyan">{planName}{planView.kind === "named" && <>{" "}{uiText("m5836e3f6f284")}</>}</span>
                     )}
                     {planIsUnavailable && <span className="bv-caption" data-testid="settings-plan-unavailable">{t("app.billing.planUnavailable")}</span>}
+                    {stripeRefused && <span role="status" className="bv-caption" data-testid="settings-stripe-blocked">{t("app.billing.stripeBlocked")}</span>}
                     {settingsLine && (
                       <span className="bv-caption">
                         {subscriptionLineText(settingsLine, t, (iso) => formatDisplayDateTime(iso, displayLocale, { timeZone: displayTimeZone(), dateStyle: "medium" }))}
@@ -1006,6 +1009,7 @@ function SettingsContent() {
                 </div>
               </ForgeSection>
             )}
+            {active === "governance" && token && <EgressRulesCard token={token} />}
 
             {/* ── AI Provider ── */}
             {active === "ai_provider" && (

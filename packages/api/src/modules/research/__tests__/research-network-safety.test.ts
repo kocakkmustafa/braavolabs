@@ -47,6 +47,10 @@ vi.mock("../../../lib/ssrf", () => ({
   SsrfError: ssrfMock.SsrfError,
 }));
 
+const refuseStoppedWorkMock = vi.hoisted(() => vi.fn());
+vi.mock("../../governance/stopped-work", () => ({ refuseStoppedWork: (...args: unknown[]) => refuseStoppedWorkMock(...args) }));
+
+import { ScopeStopError } from "../../pipeline/scope-stop-guard";
 import { startResearch, setSearchProviderForTests, TavilyProvider } from "../research.service";
 
 const originalResearchProvider = process.env.WEB_RESEARCH_PROVIDER;
@@ -298,5 +302,36 @@ describe("research network safety — socket-bound robots and page retrieval", (
 
     expect(maximumActivePages).toBe(5);
     expect(sourceCreateMock).toHaveBeenCalledTimes(6);
+  });
+});
+
+describe("global Stop (ONY-05)", () => {
+  it("is asked with the company before the paid search; refused, nothing is searched or sent", async () => {
+    refuseStoppedWorkMock.mockRejectedValueOnce(new Error("Global stop is engaged (company)"));
+    await runWithHit("https://public.example/article");
+    await waitForTerminalSession();
+    expect(refuseStoppedWorkMock).toHaveBeenCalledWith({ tenantId: "tenant-1", companyId: "company-1" });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(runAgentLoopMock).not.toHaveBeenCalled();
+    expect(sessionMock.update).toHaveBeenLastCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ status: "FAILED", error: "Global stop is engaged (company)" }) }));
+  });
+
+  it("refused at the model, the research ends FAILED with the Stop as its reason", async () => {
+    safeExternalFetchMock.mockResolvedValueOnce(robotsResponse()).mockResolvedValueOnce(pageResponse());
+    runAgentLoopMock.mockRejectedValueOnce(Object.defineProperty(new ScopeStopError("Global stop is engaged (company)"), "costSoFarUsd", { value: 0 }));
+    await runWithHit("https://public.example/article");
+    await waitForTerminalSession();
+    expect(sessionMock.update).toHaveBeenLastCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ status: "FAILED", error: "Global stop is engaged (company)" }) }));
+  });
+
+  it("every model call of a research names its company, the last summary too", async () => {
+    safeExternalFetchMock.mockResolvedValueOnce(robotsResponse()).mockResolvedValueOnce(pageResponse());
+    runAgentLoopMock.mockResolvedValueOnce({ finalContent: "no JSON", totalCostUsd: 0 }).mockResolvedValueOnce({ finalContent: "no JSON", totalCostUsd: 0 });
+    await runWithHit("https://public.example/article");
+    await waitForTerminalSession();
+    expect(runAgentLoopMock).toHaveBeenCalledTimes(2);
+    for (const [config] of runAgentLoopMock.mock.calls) expect(config).toMatchObject({ tenantId: "tenant-1", companyId: "company-1" });
   });
 });

@@ -9,7 +9,7 @@
  *   B7   the reservation's lock limit does not leak onto the connection
  * Price figures and the minute map are the code's named constants, NOT verified list prices.
  */
-import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi, onTestFinished } from "vitest";
 import { PrismaClient } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 import { approvalPauseText } from "../../modules/agent/approval-pause";
@@ -62,7 +62,7 @@ d("BRA-227 PR-4b: the four paid tools, end to end", () => {
   let createPaidSpend: typeof import("../../modules/approval/paid-spend").createPaidSpend;
   let inTenant: <T>(fn: () => Promise<T>) => Promise<T>;
   let fetchCalls: Array<{ url: string; body: unknown }>;
-  let fetchMode: { kind: "ok" } | { kind: "http"; code: number } | { kind: "timeout" } | { kind: "network" };
+  let fetchMode: { kind: "ok" } | { kind: "http"; code: number } | { kind: "timeout" } | { kind: "network" } | { kind: "denied" };
   const inputOf = (n: Name): Record<string, unknown> => ({
     generate_image: { companyId: "", prompt: "a cat", size: "1024x1024" },
     generate_video: { companyId: "", prompt: "a cat", duration: 6 },
@@ -104,6 +104,7 @@ d("BRA-227 PR-4b: the four paid tools, end to end", () => {
     await db.integration.updateMany({ where: { companyId: seed.companyId }, data: { status: "ACTIVE" } });
     vi.stubGlobal("fetch", vi.fn(async (url: string, init: { body: string }) => {
       fetchCalls.push({ url, body: JSON.parse(init.body) });
+      if (fetchMode.kind === "denied") throw new (await import("../../lib/egress-guard")).EgressDeniedError();
       if (fetchMode.kind === "timeout") throw new DOMException(`The operation timed out ${MARK}`, "TimeoutError");
       if (fetchMode.kind === "network") throw Object.assign(new TypeError(`fetch failed ${MARK}`), { cause: new Error(MARK) });
       if (fetchMode.kind === "http") return new Response(JSON.stringify({ error: { message: MARK } }), { status: fetchMode.code });
@@ -262,6 +263,38 @@ d("BRA-227 PR-4b: the four paid tools, end to end", () => {
         expect(dump).toContain(String(code));
       });
     }
+    it("ONY-09: refused by the egress rules before sending: not run, not unknown, and the estimate no longer counts", async () => {
+      const { sumRecordedSpend } = await import("../../modules/approval/paid-spend");
+      const total = async (runId: string) => sumRecordedSpend(await db.activityLog.findMany({
+        where: { tenantId: seed.tenantId, resourceId: runId, action: { in: ["tool.spend", "tool.spend.adjust"] } } }) as never, { tenantId: seed.tenantId, runId } as never);
+      const { r, approvalId, out } = await run3({ kind: "denied" })();
+      expect(out.outcomes[0].state).toBe("NOT_RUN");
+      expect(((await rowsOf(r.runId, "tool.spend.result"))[0].details as Record<string, unknown>).outcome).toBe("failed");
+      expect((await db.approval.findUniqueOrThrow({ where: { id: approvalId, tenantId: seed.tenantId } })).metadata).toMatchObject({ execution: { state: "NOT_RUN", notSent: true } });
+      expect(await total(r.runId)).toEqual({ micros: 0, count: 1 });
+      expect(JSON.stringify(out.messages)).not.toMatch(/unknown/i);
+      // SW-5: a step cut and resumed again meets the used approval: the same answer, and no second request.
+      const sentBefore = fetchCalls.length;
+      const again = await replay(r, approvalId, "generate_image");
+      expect(again.outcomes[0]).toMatchObject({ state: "NOT_RUN", notSent: true });
+      expect(again.outcomes[0].mayHaveRun).toBeUndefined();
+      expect(JSON.stringify(again.messages)).toMatch(/Nothing was sent/);
+      expect(JSON.stringify(again.messages)).not.toMatch(/may have run|unknown/i);
+      expect(fetchCalls).toHaveLength(sentBefore);
+      // Any other failure keeps it.
+      const sent = await run3({ kind: "http", code: 400 })();
+      expect((await total(sent.r.runId)).micros).toBeGreaterThan(0);
+    });
+    it("SW-5: with RUN_TASK_EFFECTS the refused call gives its mark back; a call that was sent keeps it", async () => {
+      vi.stubEnv("RUN_TASK_EFFECTS", "true");
+      onTestFinished(() => { vi.unstubAllEnvs(); });
+      const marks = (runId: string) => db.taskEffect.count({ where: { tenantId: seed.tenantId, runId } });
+      const refused = await run3({ kind: "denied" })();
+      expect(fetchCalls).toHaveLength(1);
+      expect(await marks(refused.r.runId)).toBe(0);
+      const sent = await run3({ kind: "http", code: 400 })();
+      expect(await marks(sent.r.runId)).toBe(1);
+    });
     for (const kind of ["timeout", "network"] as const) {
       it(`${kind}: spend result unknown, the approval says "result unknown" (NOT ran-and-failed, NOT not-run-cleanly), estimate stays, the SAME approval never runs again`, async () => {
         const { r, approvalId, out } = await run3({ kind })();

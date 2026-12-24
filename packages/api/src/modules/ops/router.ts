@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { authMiddleware } from "../../middleware/auth";
 import { AppError } from "../../middleware/error";
-import { prisma } from "../../lib/db";
+import { isPlatformAdmin } from "../../lib/platform-admin";
 import { isJobStateDualWriteEnabled } from "../run/transition";
 import { isExactActionApprovalEnabled } from "../approval/exact-action";
 import { isStepApprovalGateEnabled } from "../pipeline/step-approval";
@@ -17,15 +17,6 @@ import { isStepApprovalGateEnabled } from "../pipeline/step-approval";
 
 export const opsRouter: Router = Router();
 
-export function isPlatformAdminEmail(email: string | null | undefined, env: NodeJS.ProcessEnv = process.env): boolean {
-  if (!email) return false;
-  const admins = (env.MARKETPLACE_ADMIN_EMAILS ?? "")
-    .split(",")
-    .map((e) => e.trim().toLowerCase())
-    .filter(Boolean);
-  return admins.includes(email.toLowerCase());
-}
-
 export function serverFlagState(env: NodeJS.ProcessEnv = process.env): Array<{ name: string; enabled: boolean }> {
   return [
     { name: "JOB_STATE_DUAL_WRITE", enabled: isJobStateDualWriteEnabled(env) },
@@ -36,9 +27,7 @@ export function serverFlagState(env: NodeJS.ProcessEnv = process.env): Array<{ n
 
 opsRouter.get("/flags", authMiddleware, async (req, res, next) => {
   try {
-    const me = await prisma.user.findUnique({ where: { id: req.auth!.userId }, select: { email: true, emailVerifiedAt: true } });
-    // Fail-closed: e-posta listede olsa bile doğrulanmamış hesap yönetici sayılmaz.
-    if (!me?.emailVerifiedAt || !isPlatformAdminEmail(me.email)) {
+    if (!(await isPlatformAdmin(req.auth!))) {
       throw new AppError(403, "Restricted to platform admins");
     }
     res.set("Cache-Control", "no-store");

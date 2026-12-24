@@ -36,12 +36,15 @@ export function isOrderedReviewGateEnabled(env: NodeJS.ProcessEnv = process.env)
 
 /** Everything an agent's own definition gives the model loop. */
 const agentFields = { id: true, name: true, role: true, systemPrompt: true, tools: true, model: true, maxTokens: true,
-  autonomy: true, modelMode: true, modelModeConfig: true } as const;
+  autonomy: true, modelMode: true, modelModeConfig: true, reasoningEffort: true } as const;
 export type ReviewedAgent = Record<keyof typeof agentFields, unknown>;
 
-/** The signed fields of an agent row, without the rest of it. */
+/**
+ * The signed fields of an agent row, without the rest of it. An effort is signed only when one is set: without it the
+ * hash is the one of before the field, so no review that is already waiting has to be asked again.
+ */
 export function reviewedAgent(agent: ReviewedAgent): ReviewedAgent {
-  return Object.fromEntries(Object.keys(agentFields).map(k => [k, agent[k as keyof ReviewedAgent] ?? null])) as ReviewedAgent;
+  return Object.fromEntries(Object.keys(agentFields).filter(k => k !== "reasoningEffort" || agent.reasoningEffort != null).map(k => [k, agent[k as keyof ReviewedAgent] ?? null])) as ReviewedAgent;
 }
 
 /** The plan alone: what stays frozen once a run holds a review. */

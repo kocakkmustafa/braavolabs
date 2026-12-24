@@ -8,11 +8,20 @@ import { currentTenantContext, runWithTenant } from "../../lib/tenant-context";
 // tenantTx is replaced by a recorder: every tagged $executeRaw call is captured
 // with its SQL text, bound values and the tenant context it ran under.
 const calls: Array<{ sql: string; values: unknown[]; context: unknown }> = [];
-const counts = vi.hoisted(() => ({ next: [] as number[], due: [] as number[] }));
+const counts = vi.hoisted(() => ({ next: [] as number[], due: [] as number[], people: [] as string[] }));
+const detached = vi.hoisted(() => ({ tenant: vi.fn(), user: vi.fn() }));
+vi.mock("./detached-data", () => ({ eraseDetachedTenantData: detached.tenant, eraseDetachedUserData: detached.user }));
+// Marked people, then the tenants that are due (their ids), then the number of users still due.
+const due = (strings: TemplateStringsArray) => {
+  const sql = strings.join("?");
+  if (/^SELECT u\.id/.test(sql)) return Promise.resolve(counts.people.map((id) => ({ id })));
+  const n = counts.due.shift() ?? 0;
+  return Promise.resolve(/^SELECT t\.id/.test(sql) ? Array.from({ length: n }, (_, i) => ({ id: `due-${i}` })) : [{ n }]);
+};
 vi.mock("../../lib/db", () => ({
   tenantTx: async (fn: (tx: unknown) => Promise<unknown>) => {
     const context = currentTenantContext();
-    const tx = { $queryRaw: () => Promise.resolve([{ n: counts.due.shift() ?? 0 }]), $executeRaw: (strings: TemplateStringsArray, ...values: unknown[]) => {
+    const tx = { $queryRaw: due, $executeRaw: (strings: TemplateStringsArray, ...values: unknown[]) => {
       calls.push({ sql: strings.join("?").replace(/\s+/g, " ").trim(), values, context });
       return Promise.resolve(counts.next.shift() ?? 0);
     } };
@@ -25,7 +34,7 @@ const { TOMBSTONE_RETENTION_DAYS, parseLedger, reapplyErasures, recordErasureTom
 const now = new Date("2026-10-22T00:00:00.000Z");
 const expires = new Date(now.getTime() + TOMBSTONE_RETENTION_DAYS * 86_400_000);
 
-beforeEach(() => { calls.length = 0; counts.next = []; counts.due = []; });
+beforeEach(() => { calls.length = 0; counts.next = []; counts.due = []; counts.people = []; detached.tenant.mockClear(); detached.user.mockClear(); });
 
 describe("erasure tombstones", () => {
   it("hashes ids exactly like PostgreSQL encode(sha256(convert_to(id,'UTF8')),'hex')", () => {
@@ -62,7 +71,7 @@ describe("erasure tombstones", () => {
     const dir = mkdtempSync(join(tmpdir(), "braavo-erasure-ledger-"));
     const ledgerPath = join(dir, "erasure-ledger.jsonl");
     const own: unknown[][] = [];
-    const tx = { $queryRaw: () => Promise.resolve([{ n: counts.due.shift() ?? 0 }]), $executeRaw: (_s: TemplateStringsArray, ...v: unknown[]) => { own.push(v); return Promise.resolve(1); } };
+    const tx = { $queryRaw: due, $executeRaw: (_s: TemplateStringsArray, ...v: unknown[]) => { own.push(v); return Promise.resolve(1); } };
     const out = await recordErasureTombstones([{ kind: "user", id: "user-a" }], { now, ledgerPath, tx });
     expect(own).toHaveLength(1);
     expect(calls).toHaveLength(0); // the module's own tenantTx was not used
@@ -114,10 +123,14 @@ describe("erasure tombstones", () => {
 
   it("runs on the supplied owner client (not tenantTx) when one is given", async () => {
     const seen: string[] = [];
-    const tx = { $queryRaw: () => Promise.resolve([{ n: 1 }]), $executeRaw: (s: TemplateStringsArray) => { seen.push(s.join("?").trim().split(" ").slice(0, 3).join(" ")); return Promise.resolve(1); } };
+    counts.due = [1, 1]; counts.people = ["marked"];
+    const tx = { $queryRaw: due, $executeRaw: (s: TemplateStringsArray) => { seen.push(s.join("?").trim().split(" ").slice(0, 3).join(" ")); return Promise.resolve(1); } };
     const client = { $transaction: async (fn: (t: unknown) => Promise<unknown>) => fn(tx) };
     await reapplyErasures({ now, client: client as never });
     expect(seen).toEqual(["DELETE FROM tenants", "DELETE FROM users", "DELETE FROM erasure_tombstones"]);
+    // Rows outside the cascade go in the same transaction, for the matched ids only.
+    expect(detached.user.mock.calls).toEqual([[tx, "marked"]]);
+    expect(detached.tenant.mock.calls).toEqual([[tx, "due-0"]]);
     expect(calls).toHaveLength(0);
   });
 

@@ -10,6 +10,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useLocale, useTranslations } from "next-intl";
 import { api } from "../../lib/api";
+import { useCostConsent } from "../cost/useCostConsent";
 import { useAuthGuard } from "../../lib/useAuthGuard";
 import { makeGuard, needsWorkspaceChoice, submitPlan, submitStart, workspaceForRequest, type PlanDeps, type PlanState } from "../../lib/planFlow";
 import { canSendAgain, confirmDraft, requestDraft, type ComposeDeps } from "../../lib/ux-agents/agents";
@@ -37,6 +38,8 @@ export default function StartIntent() {
   const [agent, setAgent] = useState<AgentState>({ phase: "idle" });
   const [notice, setNotice] = useState<"workspaceRequired" | "noCompany" | null>(null);
   const seq = useRef(makeGuard());
+  const costConsent = useCostConsent();
+  const running = useRef<number | null>(null); // the start on its way: a second click in the same moment sends nothing
   const draftedFor = useRef(""); // the shown draft belongs to this company, whatever the list or the choice says later
 
   const loadCompanies = () => {
@@ -65,10 +68,17 @@ export default function StartIntent() {
     if (seq.current.isCurrent(my)) setState(next);
   };
   const start = async () => {
-    if (state.phase !== "ready" && state.phase !== "startError") return;
+    if (!token || (state.phase !== "ready" && state.phase !== "startError")) return;
+    if (running.current !== null && seq.current.isCurrent(running.current)) return;
     const my = seq.current.next();
+    running.current = my;
     setState({ ...state, phase: "starting", error: undefined });
-    const next = await submitStart(deps, state, ws, count);
+    const { planHash } = state;
+    const next = await submitStart({ ...deps, start: (body) => costConsent.start(token, {
+      subject: { planHash }, isCurrent: () => seq.current.isCurrent(my),
+      send: (current, consent) => api.jobStart(current, consent ? { ...body, costConsent: consent } : body),
+    }) }, state, ws, count);
+    if (running.current === my) running.current = null;
     if (!seq.current.isCurrent(my)) return;
     setState(next);
     if (next.phase === "started") router.push("/inbox");
@@ -147,6 +157,7 @@ export default function StartIntent() {
           onStart={() => void start()} onCancel={reset} onReplan={() => void suggest(card.message)} />
       )}
       <AgentPanel state={agent} t={t} agentsHref={`/companies/${encodeURIComponent(draftedFor.current)}`} onDraft={() => void draftAgent()} onCreate={() => void createAgent()} onCancel={reset} />
+      {costConsent.dialog}
     </main>
   );
 }

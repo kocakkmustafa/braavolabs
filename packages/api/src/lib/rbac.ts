@@ -65,6 +65,10 @@ export const PRIVILEGED_ACTIONS = {
   "settings:ai-config": "ADMIN",
   "governance:hard-stop": "ADMIN",
   "sso:configure": "ADMIN",
+  // ONY-09: administrators edit the settings that name a destination, so only
+  // the owner widens where they may point. Seeing and removing narrows.
+  "egress:approve": "OWNER",
+  "egress:manage": "ADMIN",
 
   // Approval rows can authorize SPEND and EXTERNAL_CONTROL actions and resume
   // runs. The schema has no assigned approver or per-row requiredRole, so a
@@ -81,6 +85,10 @@ export const PRIVILEGED_ACTIONS = {
   // (Orchestration 2026-12-02): ADMIN. Moving the bar to OWNER is this one value; the tests read the bar from
   // here, they do not hard-code it. Tool classification and the plan layer: modules/agent/tool-policy.ts.
   "agent:assign-elevated-tool": "ADMIN",
+
+  // MAL-08: choosing the model of an agent decides which paid model the tenant's key is billed for. Used only behind
+  // AGENT_MODEL_AUTHORITY (modules/company/model-authority.ts); same bar as the limits and the provider settings.
+  "agent:model": "ADMIN",
 
   // BRA-243: installing, removing, revoking or refreshing a tenant connector decides which remote tools run with the
   // tenant's stored credentials and spend cap. Listing installed connectors stays open to members.

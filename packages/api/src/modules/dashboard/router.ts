@@ -1,7 +1,7 @@
 import { memberActivity } from "../../lib/member-activity";
 import { toPublicRun } from "../run/public-run";
 import { publicPipeline } from "../pipeline/public-pipeline";
-import { proposalPrefix, publicRun } from "../run/anchor-run";
+import { notAnchorRun, ordinaryRuns, publicRun } from "../run/anchor-run";
 import { memberCompany } from "../../lib/company-scope";
 import { monthStartUtc } from "../company/models-overview";
 import { downloadDecision } from "./audit-download";
@@ -67,8 +67,8 @@ dashboardRouter.get("/usage", async (req, res, next) => {
 
     // BRA-121: one transaction instead of three.
     const { totalRuns, completedRuns, failedRuns } = await tenantTx(async (tx) => {
-      // One action on a computer (BIL-02) is no run of a pipeline.
-      const base = { createdAt: { gte: periodStart }, pipeline: { company: memberCompany(req.auth!) }, NOT: { id: { startsWith: proposalPrefix } } };
+      // One action on a computer (BIL-02), a draft being read (KOD-07) or a question to the phone (MOB-04) is no run of a pipeline.
+      const base = { createdAt: { gte: periodStart }, pipeline: { company: memberCompany(req.auth!) }, ...ordinaryRuns };
       return {
         totalRuns: await tx.run.count({ where: base }),
         completedRuns: await tx.run.count({ where: { ...base, status: "COMPLETED" } }),
@@ -96,7 +96,7 @@ dashboardRouter.get("/runs", async (req, res, next) => {
     // BRA-121: rows and total in one transaction (one BEGIN/COMMIT; READ COMMITTED, so the two statements are not one snapshot).
     const { runs, total } = await tenantTx(async (tx) => ({
       runs: await tx.run.findMany({
-        where: { pipeline: { company: memberCompany(req.auth!) } },
+        where: { pipeline: { company: memberCompany(req.auth!) }, ...notAnchorRun },
         include: {
           pipeline: { include: { company: { select: { id: true, name: true } } } },
           _count: { select: { steps: true } },
@@ -105,7 +105,7 @@ dashboardRouter.get("/runs", async (req, res, next) => {
         take: limit,
         skip: offset,
       }),
-      total: await tx.run.count({ where: { pipeline: { company: memberCompany(req.auth!) } } }),
+      total: await tx.run.count({ where: { pipeline: { company: memberCompany(req.auth!) }, ...notAnchorRun } }),
     }));
 
     res.json({ runs: runs.map(r => ({ ...toPublicRun(publicRun(r)), pipeline: publicPipeline(r.pipeline) })), total, limit, offset });

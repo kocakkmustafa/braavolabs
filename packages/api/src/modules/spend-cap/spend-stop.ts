@@ -27,6 +27,9 @@ export type SpendStop = Readonly<{
 const isScope = (value: unknown): value is Scope =>
   typeof value === "string" && (scopes as readonly string[]).includes(value);
 
+/** Any SpendBlocked, by its message: nothing was sent. Duck-typed, so callers import no DB code. */
+export const isSpendBlocked = (err: unknown): boolean => err instanceof Error && err.message.startsWith(SPEND_BLOCKED_PREFIX);
+
 /** Limit scope of a SpendBlocked reason, or null when the refusal is not a limit stop. */
 export function spendStopScope(reason: unknown): Scope | null {
   return isScope(reason) ? reason : null;
@@ -46,6 +49,12 @@ export function spendStopScopeOfError(err: unknown): Scope | null {
 export function spendStopScopeOfStepError(error: unknown): Scope | null {
   if (typeof error !== "string" || !error.startsWith(SPEND_BLOCKED_PREFIX)) return null;
   return spendStopScope(error.slice(SPEND_BLOCKED_PREFIX.length));
+}
+
+/** Extra fields of a STEP_FAILED event: the code and the limit when the step error is a limit refusal, otherwise none. */
+export function spendStopEventFields(error: unknown): { code: typeof SPEND_STOPPED; scope: Scope } | Record<never, never> {
+  const scope = spendStopScopeOfStepError(error);
+  return scope ? { code: SPEND_STOPPED, scope } : {};
 }
 
 type StepLike = { id?: string; status: string; error: string | null; stepIndex: number; createdAt?: Date | string | null };

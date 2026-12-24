@@ -60,6 +60,7 @@ export function compareHarness(file = resolve(process.cwd(), "components/Compare
       if (name === "react/jsx-runtime") return {jsx: element, jsxs: element, Fragment: "Fragment"};
       if (name === "next-intl") return {useLocale: () => "en", useTranslations: () => Object.assign((key: string) => key, {rich: (key: string) => key})};
       if (name === "next/navigation") return {useParams: () => ({id: h.companyId})};
+      if (name.endsWith("/useCostConsent")) return { useCostConsent: () => ({ dialog: null }) }; // run starts: see run-cost/
       if (name.endsWith("/useAuthGuard")) return {useAuthGuard: () => ({token: h.session.token, hydrated: true})};
       if (name.endsWith("/Toast")) return {useToast: () => ({toast() {}})};
       if (name.endsWith("/api")) return {api};

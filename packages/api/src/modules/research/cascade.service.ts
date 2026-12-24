@@ -57,8 +57,10 @@
  * router below turns it into a normal error response.
  */
 
+import { randomUUID } from "node:crypto";
 import { runAgentLoop } from "../agent/claude";
 import { AppError } from "../../middleware/error";
+import { isSpendBlocked } from "../spend-cap/spend-stop";
 import { listTenantProviderLinks, isCloudBlockedByLocalDefault, LOCAL_DEFAULT_CLOUD_BLOCKED_MESSAGE, type ProviderChainLink } from "../../services/provider-chain";
 import { resolveModelSelections, type ModelSelection } from "../../services/multi-model";
 import {
@@ -177,8 +179,12 @@ export interface TenantCascadeOptions {
   budgetUsdCap?: number;
   /** Per-attempt output-token cap. Default 1024. */
   maxTokensPerAttempt?: number;
+  /** ONY-05: the company the question is for; its Stop refuses every attempt. */
+  companyId?: string;
   /** EK1-04 b: records each provider attempt once under a conversation (flag OFF). */
   calls?: CascadeCallRecorder;
+  /** MAL-01: the company (checked by the caller) and person each attempt is held against under the cap. */
+  scope?: { companyId?: string; userId?: string; sessionId?: string };
 }
 
 /** One row per provider attempt: opened before the send, closed once after it. */
@@ -303,6 +309,7 @@ async function runCascadeWithLinks(
   const req: RouteRequest = { taskType: "cascade", requiredCapabilities: ["chat"] };
   const maxTokens = opts.maxTokensPerAttempt ?? DEFAULT_MAX_TOKENS_PER_ATTEMPT;
 
+  const { sessionId = randomUUID(), ...scope } = opts.scope ?? {};
   let effectiveReasoningEffort: ModelSelection["reasoningEffort"];
   const run: CascadeRunner = async (model) => {
     const link = linkByModelId.get(model.id);
@@ -329,6 +336,8 @@ async function runCascadeWithLinks(
         // MAL-01: the tenant link's own source and tenant, so the cap classifies it as the customer's key.
         overrideSource: link.source,
         tenantId,
+        ...(opts.companyId ? { companyId: opts.companyId } : {}),
+        callSession: { ...scope, kind: "cascade", id: sessionId, ...(callId ? { callId } : {}) },
         ...(selection ? {rejectToolCalls: true} : {}),
         ...(selection?.reasoningEffort !== undefined ? {reasoningEffort: selection.reasoningEffort} : {}),
       });
@@ -363,6 +372,7 @@ async function runCascadeWithLinks(
     confidenceThreshold: opts.confidenceThreshold,
     secondOpinion: opts.secondOpinion,
     budgetUsdCap: opts.budgetUsdCap,
+    ...(process.env.PROVIDER_SPEND_CAP === "true" ? { refused: isSpendBlocked } : {}),
   };
 
   const result = await runCascade(req, models, run, cascadeOpts);

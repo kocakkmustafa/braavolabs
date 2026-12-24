@@ -7,6 +7,8 @@ const log = vi.hoisted(() => ({ info: vi.fn(), warn: vi.fn() }));
 vi.mock("../lib/db", () => ({ prisma: db }));
 vi.mock("../lib/logger", () => ({ logger: log }));
 vi.mock("../lib/pushOwnership", () => ({ currentPushDevices: ownership.currentDevices, withCurrentPushDelivery: ownership.withDelivery }));
+const counted = vi.hoisted(() => vi.fn(async () => undefined));
+vi.mock("../lib/hosted-usage", () => ({ countNotificationAttempts: counted }));
 import { notifyTenantUsers, notifyUser, type NotifyPayload } from "./push";
 import type { PushDevice } from "../lib/pushOwnership";
 import { NOTIFICATION_LOCALES } from "../lib/notificationLocale";
@@ -84,6 +86,18 @@ describe("per-device push rendering", () => {
     await notifyUser("owner-A", "approval", payload);
     expect(messagesAt()).toEqual([expect.objectContaining({ to: "synthetic-live", title: notificationText("ar", "push.agentInputTitle") })]);
     expect(deadFromDeliveries).toEqual([[]]);
+  });
+
+  it("counts the destinations that were handed over, also when the request fails, and none that were not (EK4-06)", async () => {
+    await notifyUser("owner-A", "approval", payload);
+    expect(counted).toHaveBeenLastCalledWith(currentDevices.map(() => "owner-A"));
+    fetchStub.mockRejectedValueOnce(new Error("offline"));
+    await notifyUser("owner-A", "approval", payload);
+    expect(counted).toHaveBeenCalledTimes(2);
+    expect(counted).toHaveBeenLastCalledWith(currentDevices.map(() => "owner-A"));
+    ownership.withDelivery.mockResolvedValue(undefined); // no live device
+    await notifyUser("owner-A", "approval", payload);
+    expect(counted).toHaveBeenLastCalledWith([]);
   });
 
   it("does not contact the provider when the ownership adapter finds no live device", async () => {

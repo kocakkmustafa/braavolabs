@@ -33,22 +33,52 @@ run (tenant scoped, no computer identity): `steps[]` of
 `successVerified`. It covers dispatched computer effects only (server-only
 steps have none). It is true only when the run is `COMPLETED`, no effect of the
 run is `unknown`, and every step that has an effect has a `succeeded` effect for
-its current attempt. Absent `executorSettlement` means no computer effect was
+its current attempt, or took an earlier one over (below). Absent `executorSettlement` means no computer effect was
 dispatched (or the contract is off), not success of a computer step. Clients must not show
 a computer step as succeeded unless `successVerified` is true, whatever the run
 row's own status says. An unreadable settlement is `successVerified: false`.
 
 ## Scheduled runs
 
-`link_work_session` links manual runs only, so a scheduled run never has a
-work session and no executor can claim it: its steps run on the server worker
-and the computer projection stays `unknown` / `none`. Running a scheduled step
-on a computer needs a scheduled-run session binding (shared schema, not here).
+A schedule can use the computer of the person who set it up (`modules/pipeline/schedule-session.ts`), without an approval
+per run. Active only with `WORK_SESSIONS` and the executor contract on (both OFF); otherwise a scheduled run has no owner
+and its computer steps fail closed, as before.
+
+- **Who:** the person who last created the schedule, changed its steps, trigger or time, restored a revision or switched
+  it on again. They must be a member of the company with an open account. Pausing ends nothing; whoever resumes lends their
+  own computer. A change of the name alone, or a save that changes nothing, takes a schedule from nobody. Allowing a step to
+  ask for actions (`computer-scope`) binds only a schedule without a step that runs on a computer; taking it back never binds.
+- **When:** only for a pipeline with a step that runs on a computer (`config.executionHost`), or one whose owner allowed a
+  step to ask for actions there (`computer-scope`).
+- **What was agreed to:** a digest of the steps and the time, in `activity_log` (`schedule_session.bind`). At every tick,
+  under the schedule's lock, the digest and the membership are checked again. On a mismatch the session closes
+  (`schedule_session.close`, with the reason) and the run goes on without a computer until a person saves the schedule again.
+- **The run** gets that person as its owner and joins the schedule's work session in the same transaction. A session is
+  replaced after 50 runs, or when the owner of one of its runs was changed.
+- **Money:** the company pays for the model calls. The owner's own provider key is never used for a run of a schedule.
+- **Approvals of risky actions are unchanged:** an action an agent asks for inside a scheduled run is read and signed by
+  its owner. It is a run of its own in the same session and counts neither as an attempt of the schedule nor for a digest.
+- `GET /pipelines/scheduled` gives that person, and nobody else, the schedule's newest run as `computerRun`, when it is theirs.
+- **Also follows from the owner:** team rules for models apply to that person's role, and job alerts of the run go to them.
+
+Pipelines written by an import, a template or a script have no session until a person saves or resumes the schedule.
+
+## Adopted results
+
+An attempt that finds the effect of its step already settled as succeeded takes that result over and never runs it again
+(`executor-worker.ts`). The step's output names the effect, and `successVerified` accepts it when it is a succeeded effect
+of this very step.
 
 ## Open
 
-- Scheduled-run binding to a work session or another executor-claimable scope.
-- Worker integration (MOB-04 b): until the worker waits for signed settlement,
-  a run row can say COMPLETED while `successVerified` is false.
-- Mobile and desktop do not read `executorState` or `executorSettlement` yet.
+- An action an agent asked for is settled on its own run (`pca_`). The run that asked shows no `executorSettlement` for it,
+  neither proven nor not proven; the question itself shows its result.
+- The digest of a schedule covers its steps and time, not the agent that does them: after a change of the agent's
+  instructions by another member the schedule keeps its session. Risky actions are still read and signed by the owner.
+- A schedule whose session passes to somebody else between the first read of a tick and its locks can meet the closing of
+  that person's account in the opposite lock order; Postgres then ends one of the two, and a tick lost so is not repeated.
+- With `COMPUTER_TARGET` on (KOD-02, `computer-target.md`), a schedule whose only step runs on a computer and stores its own
+  work (`config.input` with a `kind`) is skipped at every tick with the reason `computer_task`, also when it has a session: such
+  a task waits for a person to choose the computer. It fails closed. Before both are switched on, a schedule needs a named
+  computer of its owner, or this skip must let schedules with a session through.
 - No device, live or usability evidence.

@@ -18,6 +18,7 @@ import { z } from "zod";
 import { authMiddleware } from "../../middleware/auth";
 import { rateLimit } from "../../middleware/rateLimit";
 import { AppError } from "../../middleware/error";
+import { ScopeStopError } from "../pipeline/scope-stop-guard";
 import { prisma } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import { roleCan, type AppRole } from "../../lib/rbac";
@@ -317,6 +318,7 @@ onboardingForgeRouter.post("/validate", requireForgeSaveRole, validateLimiter, a
         8,
       );
     } catch (err) {
+      if (err instanceof ScopeStopError) throw err; // says nothing about the key
       const classification = classifyProviderError(err);
       const rawMessage = err instanceof Error ? err.message : "Unknown error";
       const reason = sanitizeValidationReason(rawMessage, parsed.apiKey);
