@@ -61,8 +61,8 @@ const runTriggerLimiter = rateLimit({ windowMs: 60_000, maxRequests: 30, keyPref
 
 export const pipelineRouter = Router();
 pipelineRouter.use("/ordered-reviews", orderedReviewRouter); // EKP-08 c: own auth, 404 while ORDERED_REVIEW_GATE is OFF
+pipelineRouter.use("/code-jobs", codeJobsRouter); // KOD-02: own auth, 404 while COMPUTER_TARGET is OFF
 pipelineRouter.use(authMiddleware);
-pipelineRouter.use("/code-jobs", codeJobsRouter); // KOD-02: 404 while COMPUTER_TARGET is OFF
 
 const createSchema = z.object({
   companyId: z.string(),

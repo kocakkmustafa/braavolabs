@@ -71,10 +71,12 @@ describe("EK1-06 list of routes that ask for the calling app", () => {
       "post /starters/:id/clone",
       // Changes the limits of a schedule that is on already.
       "patch /pipelines/:id/digest",
+      // Changes after how many failures a schedule stops by itself; the switch found there is the one of pause and resume below it.
+      "put /pipelines/:id/schedule/failure-policy",
     ];
     const prefixes: Record<string, string> = {
       "approval/router.ts": "/approvals", "digest/digest-router.ts": "/pipelines", "jobs/router.ts": "/jobs",
-      "pipeline/router.ts": "/pipelines",
+      "pipeline/router.ts": "/pipelines", "pipeline/code-jobs.router.ts": "/pipelines/code-jobs",
       "run/router.ts": "/runs", "starter/starter.router.ts": "/starters", "webhook/router.ts": "/hooks",
     };
     const known = new Set([...exempt, ...generationRoutes.map(r => r.join(" "))]);

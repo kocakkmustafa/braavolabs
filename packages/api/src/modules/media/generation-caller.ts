@@ -50,6 +50,7 @@ export const generationRoutes: ReadonlyArray<readonly ["post" | "patch" | "put",
   ["patch", "/runs/:id/chat/:messageId"],
   // makes something that starts runs by itself
   ["post", "/pipelines"],
+  ["post", "/pipelines/code-jobs"],
   ["patch", "/pipelines/:id"],
   ["post", "/pipelines/:id/revisions/restore"],
   ["post", "/pipelines/:id/schedule/resume"],
