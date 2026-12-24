@@ -214,6 +214,7 @@ researchRouter.post("/cascade", cascadeLimiter, async (req, res, next) => {
       confidenceThreshold: body.confidenceThreshold,
       secondOpinion: body.secondOpinion,
       budgetUsdCap: body.budgetUsdCap,
+      ...(body.companyId ? { companyId: body.companyId } : {}),
       ...calls,
       ...scope,
     }));
@@ -257,6 +258,7 @@ researchRouter.post("/cascade/selected", cascadeLimiter, async (req, res, next) 
       confidenceThreshold: body.confidenceThreshold,
       secondOpinion: body.secondOpinion,
       budgetUsdCap: body.budgetUsdCap,
+      ...(body.companyId ? { companyId: body.companyId } : {}),
       ...calls,
       ...scope,
     }));

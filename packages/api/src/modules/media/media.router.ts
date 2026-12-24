@@ -21,6 +21,7 @@ import { Router } from "express";
 import { z } from "zod";
 import { authMiddleware } from "../../middleware/auth";
 import { AppError } from "../../middleware/error";
+import { refuseStoppedWork } from "../governance/stopped-work";
 import { isDeniedBeforeSend } from "../../lib/egress-rules";
 import { prisma } from "../../lib/db";
 import { logger } from "../../lib/logger";
@@ -204,6 +205,7 @@ mediaRouter.post("/generate", requireVerifiedCaller(mediaGenerateOperation), asy
     await requireMediaAccess(req, {
       provider: mediaProvider, model: effectiveModel, voice: body.kind === "tts" ? body.voice : undefined,
     }, body.kind === "image" ? body.prompt : body.text);
+    await refuseStoppedWork({ tenantId: req.auth!.tenantId });
 
     if (body.kind === "image") {
       const model = body.model;

@@ -204,7 +204,7 @@ export default function CompanyDetailPage() {
 
   // A clear refusal keeps the server's reason; a lost or unreadable answer gets a translated sentence, never "Failed to fetch".
   const composerFailure = (e: any): string => describeFailure(e,
-    e?.status === 409 ? t("app.agents.error.badDraft") : mayBeSaved(classifyAgentFailure(e)) ? t("app.agents.error.generic") : e?.message ?? t("app.companyDetail.composerFailed"));
+    classifyAgentFailure(e) === "stopped" ? t("app.agents.error.stopped") : e?.status === 409 ? t("app.agents.error.badDraft") : mayBeSaved(classifyAgentFailure(e)) ? t("app.agents.error.generic") : e?.message ?? t("app.companyDetail.composerFailed"));
 
   // Step 1 only drafts: nothing is saved until the person presses Create under the shown draft (handleCreateComposed).
   const handleCompose = async () => {

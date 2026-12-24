@@ -20,6 +20,8 @@ import { authMiddleware } from "../../middleware/auth";
 import { prisma, tenantTx } from "../../lib/db";
 import { tenantTxDb } from "../../lib/tenant-tx-db";
 import { AppError } from "../../middleware/error";
+import { ScopeStopError } from "../pipeline/scope-stop-guard";
+import { scopeStopEnabled } from "../governance/scope-stop";
 import { rateLimit } from "../../middleware/rateLimit";
 import { logger } from "../../lib/logger";
 import { redis } from "../../lib/redis";
@@ -308,6 +310,10 @@ runRouter.post("/:id/explain", explainLimiter, async (req, res, next) => {
       throw new AppError(400, "This run has no recorded error to explain.");
     }
 
+    const company = scopeStopEnabled()
+      ? await prisma.pipeline.findFirst({ where: { id: run.pipelineId, company: { tenantId: req.auth!.tenantId } }, select: { companyId: true } })
+      : null;
+
     // Resolve the tenant's D-009 chain head (BYOK → counted trial → opt-in/
     // PAID system → honest error). If NOTHING may serve (BYOK-less FREE with a
     // spent trial, unusable-key tenant that never opted into system fallback,
@@ -345,6 +351,7 @@ runRouter.post("/:id/explain", explainLimiter, async (req, res, next) => {
         systemPrompt,
         [{ role: "user", content: userMessage }],
         512,
+        ...(company ? [{ stopScope: { companyId: company.companyId } }] : []),
       );
     } catch (err) {
       logger.warn(
@@ -354,6 +361,7 @@ runRouter.post("/:id/explain", explainLimiter, async (req, res, next) => {
       // Refund an unused hosted-trial cost reservation before rethrowing —
       // symmetric with the commit below (exactly one of the two must fire).
       await refundTrialCompletion(req.auth!.tenantId, link.source);
+      if (err instanceof ScopeStopError) throw err;
       throw new AppError(502, "Couldn't reach your AI provider to generate an explanation. Try again shortly.");
     }
     // Count the trial slot only after a successful serve (D-009/D-013 parity).

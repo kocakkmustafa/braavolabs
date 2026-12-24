@@ -1892,6 +1892,7 @@
         "noProvider": "Nenhum provedor de IA configurado. Adicione um em Configurações e tente de novo.",
         "badDraft": "O rascunho não foi aceito. Descreva o agente de outro jeito e crie outro rascunho.",
         "badResponse": "A resposta do servidor não foi entendida. Nada foi mostrado como salvo.",
+        "stopped": "A parada global está ativada, por isso isto não foi feito. Um administrador pode retirá-la; depois, tente novamente.",
         "generic": "Ocorreu um erro inesperado. Tente de novo."
       },
       "refreshList": "Atualizar lista",
@@ -3609,6 +3610,7 @@
       "network": "Não foi possível acessar o servidor. Confira a conexão e tente novamente.",
       "rateLimit": "Muitas solicitações. Aguarde antes de tentar novamente.",
       "timeout": "A solicitação excedeu o tempo limite. O resultado pode ser incerto; confira o estado atual antes de repetir uma ação.",
+      "stopped": "A parada global está ativada, por isso isto não foi feito. Um administrador pode retirá-la; depois, tente novamente.",
       "generic": "Ocorreu um erro inesperado. Tente novamente ou contate o suporte com a referência exibida."
     },
     "forecast": {

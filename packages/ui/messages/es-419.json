@@ -1892,6 +1892,7 @@
         "noProvider": "No hay proveedor de IA configurado. Añade uno en Ajustes y reintenta.",
         "badDraft": "No se aceptó el borrador. Describe el agente de otra forma y crea otro borrador.",
         "badResponse": "No se entendió la respuesta del servidor. No se mostró nada como guardado.",
+        "stopped": "La detención global está activada, por eso no se realizó. Un administrador puede quitarla; luego, inténtalo de nuevo.",
         "generic": "Ocurrió un error inesperado. Reintenta."
       },
       "refreshList": "Actualizar lista",
@@ -3609,6 +3610,7 @@
       "network": "No se pudo acceder al servidor. Revisa la conexión y vuelve a intentarlo.",
       "rateLimit": "Demasiadas solicitudes. Espera antes de volver a intentarlo.",
       "timeout": "Se agotó el tiempo de espera de la solicitud. Su resultado puede ser incierto; revisa el estado actual antes de reintentar una acción.",
+      "stopped": "La detención global está activada, por eso no se realizó. Un administrador puede quitarla; luego, inténtalo de nuevo.",
       "generic": "Ocurrió un error inesperado. Vuelve a intentarlo o contacta a soporte con la referencia mostrada."
     },
     "forecast": {

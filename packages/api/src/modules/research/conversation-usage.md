@@ -59,7 +59,7 @@ selected body rejects it, both exactly as before), so nothing changes. Synthetic
 - A transport retry inside one attempt is the same call. A client retry of the
   whole request is a new provider call and a new row: it really was charged.
 - A failed send is cancelled only when the spend gate refused it before the
-  send (`SpendBlocked`, proven no charge). Any other failure may have reached
+  send (`SpendBlocked`, or a global Stop with nothing sent before it; proven no charge). Any other failure may have reached
   the provider, so the row stays open and the total stays unknown, never zero.
 - An unknown price leaves the row open for the same reason. Settlement errors
   are logged and never fail the response (a failure there would invite a

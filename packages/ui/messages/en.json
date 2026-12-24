@@ -1892,6 +1892,7 @@
         "noProvider": "No AI provider is configured. Add one in Settings, then try again.",
         "badDraft": "The draft was not accepted. Describe the agent differently and draft again.",
         "badResponse": "The server reply was not understood. Nothing was shown as saved.",
+        "stopped": "The global Stop is on, so this was not done. An admin can lift the Stop; then try again.",
         "generic": "An unexpected error occurred. Try again."
       },
       "refreshList": "Refresh list",
@@ -3609,6 +3610,7 @@
       "network": "The server could not be reached. Check the connection and retry.",
       "rateLimit": "Too many requests. Wait before trying again.",
       "timeout": "The request timed out. Its outcome may be uncertain; check current state before retrying an action.",
+      "stopped": "The global Stop is on, so this was not done. An admin can lift the Stop; then try again.",
       "generic": "An unexpected error occurred. Try again or contact support with the reference shown."
     },
     "forecast": {

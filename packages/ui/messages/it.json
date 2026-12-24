@@ -1892,6 +1892,7 @@
         "noProvider": "Nessun provider IA configurato. Aggiungine uno nelle Impostazioni e riprova.",
         "badDraft": "La bozza non è stata accettata. Descrivi l'agente in altro modo e crea una nuova bozza.",
         "badResponse": "La risposta del server non è stata compresa. Nulla è stato mostrato come salvato.",
+        "stopped": "L'arresto globale è attivo, quindi l'operazione non è stata eseguita. Un amministratore può revocarlo; poi riprova.",
         "generic": "Si è verificato un errore imprevisto. Riprova."
       },
       "refreshList": "Aggiorna elenco",
@@ -3609,6 +3610,7 @@
       "network": "Impossibile raggiungere il server. Controlla la connessione e riprova.",
       "rateLimit": "Troppe richieste. Attendi prima di riprovare.",
       "timeout": "La richiesta è scaduta. L’esito potrebbe essere incerto; verifica lo stato attuale prima di riprovare un’azione.",
+      "stopped": "L'arresto globale è attivo, quindi l'operazione non è stata eseguita. Un amministratore può revocarlo; poi riprova.",
       "generic": "Si è verificato un errore imprevisto. Riprova o contatta l’assistenza con il riferimento mostrato."
     },
     "forecast": {

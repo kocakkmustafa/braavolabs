@@ -32,6 +32,7 @@
  * registry.ts.
  */
 
+import { ScopeStopError } from "../modules/pipeline/scope-stop-guard";
 import { logger } from "../lib/logger";
 import type { CallSession } from "../lib/session-call-hold";
 import { runAgentLoop } from "../modules/agent/claude";
@@ -134,6 +135,8 @@ export interface CompareOptions {
    * MAX_DEBATE_ROUNDS. Requires ≥2 surviving candidates (nothing to debate with 1).
    */
   debateRounds?: number;
+  /** ONY-05: the company the comparison is for; its Stop refuses every call of it. */
+  companyId?: string;
   /** MAL-01: what every model call of the compare is held against under the cap. */
   callSession?: CallSession;
 }
@@ -366,6 +369,7 @@ export async function compareAcrossModels(
   );
   const maxTokensPerCandidate = opts.maxTokensPerCandidate ?? DEFAULT_MAX_TOKENS_PER_CANDIDATE;
   const maxCostUsd = opts.maxCostUsd ?? DEFAULT_MAX_COST_USD;
+  const scope = { tenantId, ...(opts.companyId ? { companyId: opts.companyId } : {}) };
 
   const links = await listTenantProviderLinks(tenantId);
   if (links.length === 0) {
@@ -400,7 +404,7 @@ export async function compareAcrossModels(
         aiConfigOverride: link.config,
         // MAL-01: the tenant link's own source and tenant (customer's key under the cap).
         overrideSource: link.source,
-        tenantId,
+        ...scope,
         callSession: opts.callSession,
         ...(reasoningEffort !== undefined ? {reasoningEffort} : {}),
       });
@@ -430,7 +434,7 @@ export async function compareAcrossModels(
     } else {
       const spent = failedLoopSpend(s.reason);
       failedCandidateCost += spent ?? 0;
-      const message = spent !== undefined ? "Candidate model call failed" :
+      const message = spent !== undefined && !(s.reason instanceof ScopeStopError) ? "Candidate model call failed" :
         s.reason instanceof Error ? s.reason.message : String(s.reason);
       failed.push({
         ...(spent !== undefined ? { [failedCallCostUsd]: spent } : {}),
@@ -481,7 +485,7 @@ export async function compareAcrossModels(
             budgetUsd: roundBudget,
             aiConfigOverride: perModelCandidates[idx].link.config,
             overrideSource: perModelCandidates[idx].link.source,
-            tenantId,
+            ...scope,
             callSession: opts.callSession,
             ...(perModelCandidates[idx].reasoningEffort !== undefined
               ? {reasoningEffort: perModelCandidates[idx].reasoningEffort} : {}),
@@ -554,7 +558,7 @@ export async function compareAcrossModels(
       toolNames: [],
       maxTurns: 1,
       budgetUsd: synthesisBudget,
-      tenantId,
+      ...scope,
       callSession: opts.callSession,
     });
     const parsed = parseSynthesisReply(synth.finalContent);
@@ -582,7 +586,7 @@ export async function compareAcrossModels(
     // Candidate answers are already paid for — a dead synthesizer degrades
     // the result instead of discarding it.
     const spent = failedLoopSpend(err);
-    const message = spent !== undefined ? "Synthesis model call failed" :
+    const message = spent !== undefined && !(err instanceof ScopeStopError) ? "Synthesis model call failed" :
       err instanceof Error ? err.message : String(err);
     logger.warn(
       { tenantId, err: message.slice(0, 300) },

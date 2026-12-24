@@ -1,4 +1,5 @@
 import { teamDispatch } from "./team-model-policy";
+import { refuseStoppedWork } from "../modules/governance/stopped-work";
 import { assertMemberPayerConfig, currentMemberPayer } from "../lib/member-key-scope";
 import { consumeSingleSend, markWire, unmarkWire, type SingleSend } from "../lib/single-send";
 import { answeredUnlisted, reportedModel } from "../lib/modelPricing";
@@ -129,6 +130,8 @@ export interface ChatCompletionOptions {
   reasoningEffort?: ReasoningEffort;
   /** MAL-11 w: tenant the caller already acts for. A queue worker has no request tenant, so the team policy needs it. */
   tenantId?: string;
+  /** ONY-05: the company this call is for, when it belongs to no run; false = a run, which has its own stop gate. */
+  stopScope?: { companyId?: string } | false;
   /** MAL-01: single-use capability (lib/single-send). One wire request, no transport retries. */
   singleSend?: SingleSend;
   /** Normalized tool definitions. When the provider/model cannot do native
@@ -1058,6 +1061,7 @@ export async function chatCompletion(
 ): Promise<ChatCompletionResult> {
   // EKP-03 c: inside a loop on a member's own key no other credential is dialed (no-op elsewhere).
   assertMemberPayerConfig(config);
+  if (options.stopScope !== false) await refuseStoppedWork({ tenantId: options.tenantId, companyId: options.stopScope?.companyId });
   // This transport has no all-in price guarantee. Only the offline path
   // enforces a local destination on every hop, even for CUSTOM endpoints.
   // MAL-01: a governed send carries a single-use token (one request, no retries).

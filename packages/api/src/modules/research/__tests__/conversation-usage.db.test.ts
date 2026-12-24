@@ -42,7 +42,12 @@ describe.skipIf(!hasTestDb)("conversation usage", () => {
       await rec.failed(a, new SpendBlocked("platform-off"));
       await rec.failed(c, new Error("socket hang up"));
       expect((await db.conversationCall.findFirst({ where: { tenantId, callId: c } }))?.state).toBe("open");
-      await rec.failed(c, new SpendBlocked("platform-off"));
+      // A global Stop: open when an earlier try had left, else proven no charge.
+      const { ScopeStopError } = await import("../../pipeline/scope-stop-guard");
+      await rec.failed(c, Object.assign(new ScopeStopError("stop"), { afterSend: true }));
+      expect((await db.conversationCall.findFirst({ where: { tenantId, callId: c } }))?.state).toBe("open");
+      await rec.failed(c, new ScopeStopError("stop"));
+      expect((await db.conversationCall.findFirst({ where: { tenantId, callId: c } }))?.state).toBe("cancelled");
       // An unknown price leaves the call open rather than guessing.
       const d = await rec.open("OPENAI", "no-such-model-x");
       await rec.settle(d, { model: "no-such-model-x", inputTokens: 1, outputTokens: 1 });

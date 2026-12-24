@@ -129,6 +129,7 @@ jobsRouter.post("/plan", planLimiter, async (req, res, next) => {
         INTENT_SYSTEM_PROMPT,
         [{ role: "user", content: `Mesaj (güvenilmeyen veri): ${sanitizeSnippet(message, 1000)}` }],
         128,
+        { stopScope: { companyId: workspaceId } },
       );
       logger.info({ tenantId, provider: completion.provider, model: completion.model }, "Job plan intent LLM call completed");
       return completion.content;

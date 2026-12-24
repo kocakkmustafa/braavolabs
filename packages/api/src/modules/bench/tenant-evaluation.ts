@@ -22,6 +22,7 @@ import { memberCompany, requireMemberCompany } from "../../lib/company-scope";
 import { ROLE_RANK, roleCan, type AppRole } from "../../lib/rbac";
 import { tenantBudgetSet } from "../../lib/provider-authority";
 import { SpendBlocked } from "../../lib/provider-reservation";
+import { ScopeStopError } from "../pipeline/scope-stop-guard";
 import { AppError } from "../../middleware/error";
 import { isModelCompatibleWithProvider, LOCAL_PROVIDERS, type AIProviderType } from "../../services/ai-client";
 import { listTenantProviderLinks, type ProviderChainLink } from "../../services/provider-chain";
@@ -235,11 +236,12 @@ async function execute(
       result = await runAgentLoop({
         systemPrompt, userMessage, toolNames: [], maxTurns: 1, maxTokens: MAX_OUTPUT_TOKENS,
         budgetUsd: Math.max(1, cap - before - spent) / 1e6,
-        aiConfigOverride: link.config, overrideSource: link.source, tenantId,
+        aiConfigOverride: link.config, overrideSource: link.source, tenantId, companyId: req.companyId,
         ...(want.reasoningEffort ? { reasoningEffort: want.reasoningEffort } : {}),
       });
     } catch (err) {
-      const notSent = err instanceof SpendBlocked || err instanceof TeamModelDenied || err instanceof UnsupportedReasoningEffortError;
+      const notSent = err instanceof SpendBlocked || err instanceof TeamModelDenied || err instanceof UnsupportedReasoningEffortError
+        || (err instanceof ScopeStopError && !err.afterSend);
       if (notSent) d.costMicros = spent;
       else if (!free) d.costEstimated = true; // It may have reached the provider: the worst case stays counted.
       throw err;
@@ -310,6 +312,7 @@ function refusalOf(err: unknown): EvaluationError {
   if (err instanceof Refused) return err.code;
   if (err instanceof TeamModelDenied) return "MODEL_NOT_ALLOWED";
   if (err instanceof UnsupportedReasoningEffortError) return "UNSUPPORTED_EFFORT";
+  if (err instanceof ScopeStopError) return "STOPPED";
   if (err instanceof SpendBlocked) return err.reason.startsWith("budget") ? "BUDGET_SET" : "RUN_ERROR";
   return "RUN_ERROR";
 }

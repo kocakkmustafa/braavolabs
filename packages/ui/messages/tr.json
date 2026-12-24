@@ -1892,6 +1892,7 @@
         "noProvider": "Yapay zekâ sağlayıcısı ayarlı değil. Ayarlar'dan ekle, sonra yeniden dene.",
         "badDraft": "Taslak kabul edilmedi. Ajanı farklı anlatıp yeniden taslak hazırla.",
         "badResponse": "Sunucu yanıtı anlaşılamadı. Hiçbir şey kayıtlı gösterilmedi.",
+        "stopped": "Genel Durdurma açık olduğu için bu işlem yapılmadı. Bir yönetici Durdurma'yı kaldırabilir; ardından yeniden deneyin.",
         "generic": "Beklenmeyen bir hata oluştu. Yeniden dene."
       },
       "refreshList": "Listeyi yenile",
@@ -3609,6 +3610,7 @@
       "network": "Sunucuya ulaşılamadı. Bağlantınızı kontrol edip yeniden deneyin.",
       "rateLimit": "Çok fazla istek gönderildi. Yeniden denemeden önce bekleyin.",
       "timeout": "İstek zaman aşımına uğradı. Sonucu belirsiz olabilir; bir işlemi yeniden denemeden önce güncel durumu kontrol edin.",
+      "stopped": "Genel Durdurma açık olduğu için bu işlem yapılmadı. Bir yönetici Durdurma'yı kaldırabilir; ardından yeniden deneyin.",
       "generic": "Beklenmeyen bir hata oluştu. Tekrar deneyin veya gösterilen referansla destek ekibine başvurun."
     },
     "forecast": {
