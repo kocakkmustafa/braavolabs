@@ -32,7 +32,7 @@ import { AppError } from "../../middleware/error";
 import { logger } from "../../lib/logger";
 import { rateLimit } from "../../middleware/rateLimit";
 import { BundleError, buildBundle, bundleBytes, bundleDigest, frontmatter, LIMITS, NAME_RE, readTarGz, SEMVER_RE, selectFiles, type FileInfo } from "./bundle";
-import { catalogEntry, skillStoreEnabled, type CatalogSkill } from "./catalog";
+import { catalogEntry, reviewFacts, skillStoreEnabled, type CatalogSkill } from "./catalog";
 import { scanBundle, worst, type Finding } from "./scan";
 import { activeRotation, maySign, servedSignature, signCanonical, signingConfigured } from "./signing";
 
@@ -160,9 +160,9 @@ async function readCatalog(): Promise<Catalog> {
   // In small pages: a package holds up to 256 KB.
   for (let after = "", seen = 0; ;) {
     const page = await prisma.skillPackage.findMany({
-      where: { name: { gt: after }, trust: { in: ["OFFICIAL", "VERIFIED"] }, versions: { some: { state: "APPROVED" } } },
+      where: { name: { gt: after }, trust: { in: ["OFFICIAL", "VERIFIED"] }, versions: { some: { state: { in: ["APPROVED", "REVOKED"] } } } },
       orderBy: { name: "asc" }, take: 20,
-      select: { name: true, publisher: { select: { status: true } }, versions: { where: { state: { in: ["APPROVED", "REVOKED"] } }, orderBy: { createdAt: "desc" }, take: 1, select: { state: true, reviewedBy: true, version: true, bundle: true, sha256: true, signedManifest: true, signature: true } } },
+      select: { name: true, publisher: { select: { status: true } }, versions: { where: { state: { in: ["APPROVED", "REVOKED"] } }, orderBy: { createdAt: "desc" }, take: 1, select: { state: true, reviewedBy: true, sourceRepo: true, version: true, bundle: true, sha256: true, signedManifest: true, signature: true } } },
     });
     for (const { versions: [version], ...pkg } of page) {
       if (!version) continue; // pulled between the two reads
@@ -337,11 +337,24 @@ authed.post("/:name/report", async (req, res, next) => {
 authed.get("/admin/queue", async (req, res, next) => {
   try {
     await assertAdmin(req.auth!);
-    const [pending, reports] = await Promise.all([
-      prisma.skillVersion.findMany({ where: { state: "NEEDS_REVIEW" }, orderBy: { createdAt: "asc" }, take: 100, select: { id: true, version: true, sha256: true, sourceRepo: true, sourceRef: true, findings: true, skillMd: true, files: true, createdAt: true, package: { select: { name: true, publisher: { select: { handle: true, verified: true } } } } } }),
+    const select = { id: true, version: true, sha256: true, sourceRepo: true, sourceRef: true, findings: true, skillMd: true, files: true, bundle: true, createdAt: true, package: { select: { name: true, publisher: { select: { handle: true, verified: true } } } } } as const;
+    // The bundle is read for the licence and the declared source only. In small pages: it holds up to 256 KB.
+    const waiting = async (where: { state: "NEEDS_REVIEW" | "APPROVED"; reviewedBy?: string }) => {
+      const rows = [];
+      for (let skip = 0; skip < 100; skip += 20) {
+        const page = await prisma.skillVersion.findMany({ where, orderBy: [{ createdAt: "asc" }, { id: "asc" }], skip, take: 20, select });
+        rows.push(...page.map(({ bundle, ...row }) => ({ ...row, ...reviewFacts({ bundle, sourceRepo: row.sourceRepo }) })));
+        if (page.length < 20) break;
+      }
+      return rows;
+    };
+    const [pending, unconfirmed, reports] = await Promise.all([
+      waiting({ state: "NEEDS_REVIEW" }),
+      // Released without a person: they can be installed, but enter the catalog only after an approval.
+      waiting({ state: "APPROVED", reviewedBy: "auto" }),
       prisma.skillReport.findMany({ where: { status: "OPEN" }, orderBy: { createdAt: "asc" }, take: 100, include: { version: { select: { version: true, package: { select: { name: true } } } } } }),
     ]);
-    res.json({ pending, reports });
+    res.json({ pending, unconfirmed, reports });
   } catch (err) { next(err); }
 });
 
@@ -363,6 +376,14 @@ authed.post("/:name/versions/:version/approve", async (req, res, next) => {
     await assertAdmin(req.auth!);
     requireSigning();
     const v = await versionFor(req.params.name, req.params.version);
+    // A version that was released automatically gets its person here. Its signature stays: people have installed it.
+    if (v.state === "APPROVED" && v.reviewedBy === "auto") {
+      try { await prisma.skillVersion.update({ where: { id: v.id, state: "APPROVED", reviewedBy: "auto" }, data: { reviewedBy: req.auth!.userId, reviewedAt: new Date() } }); }
+      catch (err) { if (isStale(err)) throw new AppError(409, "version changed state; reload and retry"); throw err; }
+      catalogCache = null;
+      await audit(req, "skill.confirm", v.id, { name: v.package.name, version: v.version });
+      return void res.json({ state: "APPROVED" });
+    }
     if (v.state !== "NEEDS_REVIEW") throw new AppError(409, `version is ${v.state}`);
     const publisher = v.package.publisher;
     const approvedAt = new Date().toISOString();

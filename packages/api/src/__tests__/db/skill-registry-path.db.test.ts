@@ -164,10 +164,19 @@ it.skipIf(!hasTestDb)("a skill goes from publishing to revocation, across a chan
       expect(all.code).toBe(0);
       expect(JSON.parse((await cli.run("store", name, "--json")).out)).toMatchObject({ ok: true, samples: [{ name, version: "1.2.0", trust: "VERIFIED", sourceRepo: "acme/skills" }] });
     }
-    expect((await api("POST", `/skills/${name}/versions/1.2.0/revoke`, { reason: "synthetic" })).status).toBe(200);
+    // A clean update of a verified publisher is released at once, but a person has to confirm it for the catalog.
+    expect((await api("POST", "/skills/publish", { name, version: "1.3.0", repo: "acme/skills", ref: "v1.3.0" })).body.state).toBe("APPROVED");
+    const released = (await api("GET", `/skills/${name}/versions/1.3.0`)).body;
     expect(await catalog()).toEqual([]);
-    expect((await api("GET", "/skills/admin/catalog")).body.excluded).toContainEqual({ name, version: "1.2.0", reason: "revoked" });
-    if (cli) expect((await cli.run("store", name)).code).not.toBe(0);
+    expect((await api("GET", "/skills/admin/queue")).body.unconfirmed).toContainEqual(expect.objectContaining({ version: "1.3.0", license: "MIT", sourceMatches: true }));
+    expect((await api("POST", `/skills/${name}/versions/1.3.0/approve`, {})).body).toEqual({ state: "APPROVED" });
+    expect(await catalog()).toEqual(["1.3.0"]);
+    expect((await api("GET", `/skills/${name}/versions/1.3.0`)).body).toEqual(released); // same signature for those who have it
+    expect((await api("POST", `/skills/${name}/versions/1.3.0/approve`, {})).status).toBe(409);
+    expect((await api("POST", `/skills/${name}/versions/1.3.0/revoke`, { reason: "synthetic" })).status).toBe(200);
+    expect(await catalog()).toEqual([]);
+    expect((await api("GET", "/skills/admin/catalog")).body.excluded).toContainEqual({ name, version: "1.3.0", reason: "revoked" });
+    if (cli) expect((await cli.run("store", name)).code).toBe(6); // not in the catalog
 
     // The new version is revoked: refused at install, switched off where it is installed.
     expect((await api("POST", `/skills/${name}/versions/1.1.0/revoke`, { reason: "synthetic" })).body).toEqual({ state: "REVOKED" });

@@ -15,8 +15,11 @@ There is no hand-written list. The catalog is the newest approved version of eve
 | today's security scan does not refuse it | "today's security scan refuses it" |
 | `license:` in SKILL.md is Apache-2.0, BSD-2-Clause, BSD-3-Clause, CC-BY-4.0, CC0-1.0, ISC or MIT | "SKILL.md names no licence", "the licence is not on the list" |
 | `catalog.json` in the package is exactly `{"access":"free","sourceRef":"<40 hex>","sourceRepo":"<owner>/<repo>"}` | "catalog.json does not name the source repository and commit" |
+| `sourceRepo` is the repository the version was published from | "catalog.json names another repository than the one it was published from" |
 
 `sourceRef` is the commit the content was taken from. It is the publisher's own statement, checked by the person who approves; the registry does not fetch it.
+
+A clean update of a verified publisher is released automatically and can be installed, but it stays out of the catalog until a person approves it. `GET /api/v1/skills/admin/queue` lists these versions under `unconfirmed`, and shows for every version its licence, the declared source and whether that is the repository it was published from. `POST /skills/<name>/versions/<version>/approve` confirms them; the signature does not change.
 
 If the newest version fails or was revoked, an older one does not take its place ("revoked"). More than 500 skills in the catalog, or more than 5000 to look through: 503 for the list and for the report, never a shortened one; a failure is kept for a minute. The list is kept for five minutes; an approval, a revocation and a change of a publisher renew it at once on that server.
 
