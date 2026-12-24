@@ -71,7 +71,7 @@ jobs:
     # skipped unless REDIS_TEST_URL is set). Everything else mocks Redis.
     services:
       redis:
-        image: redis:7-alpine
+        image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
         ports:
           - 6379:6379
         options: >-
@@ -206,7 +206,7 @@ jobs:
     # catch-wrapped, so the server binds and serves 200 without them.
     services:
       postgres:
-        image: pgvector/pgvector:pg16
+        image: pgvector/pgvector:pg16@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f
         env:
           POSTGRES_USER: test
           POSTGRES_PASSWORD: test
@@ -219,7 +219,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
       redis:
-        image: redis:7-alpine
+        image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
         ports:
           - 6379:6379
         options: >-
@@ -308,7 +308,7 @@ jobs:
     needs: lint-and-typecheck
     services:
       postgres:
-        image: pgvector/pgvector:pg16
+        image: pgvector/pgvector:pg16@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f
         env:
           POSTGRES_USER: aicos
           POSTGRES_PASSWORD: aicos_ci
@@ -321,7 +321,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
       redis:
-        image: redis:7-alpine
+        image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
         ports:
           - 6379:6379
         options: >-
@@ -545,7 +545,7 @@ jobs:
     needs: lint-and-typecheck
     services:
       postgres:
-        image: pgvector/pgvector:pg16
+        image: pgvector/pgvector:pg16@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f
         env:
           POSTGRES_USER: test
           POSTGRES_PASSWORD: test
@@ -558,7 +558,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
       redis:
-        image: redis:7-alpine
+        image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
         ports:
           - 6379:6379
         options: >-
@@ -722,6 +722,9 @@ jobs:
       # BRA-548: every uses: in workflows/composite actions is a 40-hex SHA + version comment.
       - name: Action pin gate
         run: node --test scripts/check-action-pins.test.mjs && node scripts/check-action-pins.mjs
+      # GUV-04: every image in Dockerfiles, Compose files and workflows is name:tag@sha256:<digest>.
+      - name: Image pin gate
+        run: node --test scripts/check-image-pins.test.mjs && node scripts/check-image-pins.mjs
       # BRA-204: raw SQL and bare $transaction calls must be in the reasoned allowlist.
       - name: Raw query gate
         run: node --test scripts/check-raw-queries.test.mjs && node scripts/check-raw-queries.mjs
