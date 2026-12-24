@@ -940,6 +940,18 @@
         "pillApproval": "Prima l’approvazione",
         "waiting": "In pausa: si attende il controllo indipendente di “{name}”. Riprendi l’esecuzione quando il controllo è finito.",
         "waitingUnnamed": "In pausa: si attende un controllo indipendente. Riprendi l’esecuzione quando il controllo è finito."
+      },
+      "reviewers": {
+        "note": "Firmano sui loro telefoni, uno dopo l’altro; solo allora il passaggio inizia. Chi avvia l’esecuzione non può revisionarla. Se il flusso parte automaticamente, è l’ultima persona che lo ha modificato.",
+        "none": "Nessun revisore: il passaggio inizia senza firme.",
+        "add": "Aggiungi un revisore",
+        "nobody": "Non è ancora possibile scegliere nessuno. Un revisore appartiene a questa azienda, può approvare e ha un indirizzo e-mail confermato.",
+        "lost": "Non può più approvare. Sostituisci questa persona, altrimenti il passaggio non verrà eseguito.",
+        "unreadable": "I revisori salvati non sono leggibili. Il passaggio non verrà eseguito finché non li rimuovi o li scegli di nuovo.",
+        "loadFailed": "Impossibile caricare l’elenco delle persone. Chiudi l’editor e riaprilo.",
+        "pill": "Revisori: {count}",
+        "errorNotAllowed": "Un revisore scelto non può più approvare in questa azienda. Modifica i passaggi e sostituiscilo.",
+        "errorRequester": "Rispondi tu di questa esecuzione, quindi non puoi revisionarla. Scegli qualcun altro o falla avviare a un’altra persona."
       }
     },
     "connections": {

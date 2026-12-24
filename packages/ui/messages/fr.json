@@ -940,6 +940,18 @@
         "pillApproval": "Accord préalable",
         "waiting": "En pause : le contrôle indépendant de « {name} » est attendu. Reprenez l’exécution une fois le contrôle terminé.",
         "waitingUnnamed": "En pause : un contrôle indépendant est attendu. Reprenez l’exécution une fois le contrôle terminé."
+      },
+      "reviewers": {
+        "note": "Ils signent sur leur téléphone, l’un après l’autre ; l’étape ne commence qu’ensuite. La personne qui lance l’exécution ne peut pas la réviser. Si le workflow s’exécute automatiquement, c’est la dernière personne à l’avoir modifié.",
+        "none": "Aucun réviseur : l’étape commence sans signature.",
+        "add": "Ajouter un réviseur",
+        "nobody": "Personne ne peut encore être choisi. Un réviseur appartient à cette entreprise, peut approuver et a une adresse e-mail confirmée.",
+        "lost": "Ne peut plus approuver. Remplacez cette personne, sinon l’étape ne s’exécutera pas.",
+        "unreadable": "Les réviseurs enregistrés sont illisibles. L’étape ne s’exécutera pas tant que vous ne les aurez pas retirés ou choisis à nouveau.",
+        "loadFailed": "La liste des personnes n’a pas pu être chargée. Fermez l’éditeur et rouvrez-le.",
+        "pill": "Réviseurs : {count}",
+        "errorNotAllowed": "Un réviseur choisi ne peut plus approuver dans cette entreprise. Modifiez les étapes et remplacez-le.",
+        "errorRequester": "Vous répondez de cette exécution et ne pouvez donc pas la réviser. Choisissez quelqu’un d’autre ou laissez une autre personne la lancer."
       }
     },
     "connections": {

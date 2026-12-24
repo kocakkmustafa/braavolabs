@@ -43,6 +43,8 @@ import { estimatePipelineCostUsd } from "../../lib/modelPricing";
 import { assertNoReservedStepNames } from "./reserved-step-names";
 import { isMilestoneEvidenceGateEnabled } from "./milestone-evidence";
 import { assertGatesCanBeKept } from "./stage-approval";
+import { assertNotOwnReviewer, assertReviewersCanSign, reviewerChoice } from "./reviewer-choice";
+import { isOrderedReviewGateEnabled } from "./ordered-review";
 import { orderedReviewRouter } from "./ordered-review-router";
 import { foreignStart } from "./foreign-data";
 import { planLimitHint } from "../../lib/subscription-copy";
@@ -461,6 +463,10 @@ pipelineRouter.post("/", async (req, res, next) => {
       }
     }
 
+    // EKP-08: only people who may approve, and never the one a run by itself would answer for.
+    await assertReviewersCanSign({ tenantId: req.auth!.tenantId, companyId: company.id, steps: data.steps, pipelineType: data.pipelineType, requester: null });
+    assertNotOwnReviewer(req.auth!.userId, { trigger: data.trigger, enabled: true, steps: data.steps });
+
     const pipeline = await prisma.pipeline.create({ data: { ...data, steps: data.steps as any } });
 
     // E4 — register the BullMQ schedule immediately so a runtime-created
@@ -528,6 +534,9 @@ const startPipeline = (reviewOnly: boolean, onComputer = false): import("express
         "This import can't be run yet — it has no runnable steps. Materialize or edit its steps first.",
       );
     }
+
+    // EKP-08: said before anything is paid for; the runner checks it again when the step is reached.
+    await assertReviewersCanSign({ tenantId: req.auth!.tenantId, companyId: pipeline.companyId, steps: pipeline.steps, pipelineType: pipeline.pipelineType, requester: req.auth!.userId });
 
     // KOD-02: a target sent to another route is refused, never dropped: the run would go to any computer or none.
     if (!onComputer && req.body?.targetComputerId !== undefined) throw new AppError(409, "Use run-on-computer");
@@ -761,7 +770,20 @@ pipelineRouter.get("/:id", async (req, res, next) => {
       throw new AppError(404, "Pipeline not found");
     }
     // AJS-09: absent while the switch is off, so the editor offers no gate that nothing would keep.
-    res.json({ ...publicPipeline(pipeline), ...(isMilestoneEvidenceGateEnabled() ? { stageGates: true } : {}), ...computerTaskField(pipeline), runs: pipeline.runs?.map(run => toPublicRun(publicRun(run))), company: toPublicCompany(pipeline.company) });
+    res.json({ ...publicPipeline(pipeline), ...(isMilestoneEvidenceGateEnabled() ? { stageGates: true } : {}), ...(isOrderedReviewGateEnabled() ? { stepReviewers: true } : {}), ...computerTaskField(pipeline), runs: pipeline.runs?.map(run => toPublicRun(publicRun(run))), company: toPublicCompany(pipeline.company) });
+  } catch (err) { next(err); }
+});
+
+// GET /api/v1/pipelines/:id/reviewers — EKP-08: who can be chosen as a reviewer of a step (docs/ordered-review.md). 404
+// while ORDERED_REVIEW_GATE is OFF. The same people and names GET /companies/:id/members shows.
+pipelineRouter.get("/:id/reviewers", async (req, res, next) => {
+  try {
+    if (!isOrderedReviewGateEnabled()) throw new AppError(404, "Not found");
+    const pipeline = await prisma.pipeline.findFirst({
+      where: { id: req.params.id, company: memberCompany(req.auth!) }, select: { companyId: true, steps: true },
+    });
+    if (!pipeline) throw new AppError(404, "Pipeline not found");
+    res.json(await reviewerChoice(req.auth!.tenantId, pipeline.companyId, pipeline.steps));
   } catch (err) { next(err); }
 });
 
@@ -835,6 +857,11 @@ pipelineRouter.patch("/:id", async (req, res, next) => {
     assertPlaybookEdit(pipeline.config, patchData); // EK1-08: a playbook stays MANUAL and frozen
     assertGatesCanBeKept(patchData.steps, pipeline.pipelineType); // AJS-09
     await assertSeatToAutomate(req.auth!, { trigger: patchData.trigger ?? pipeline.trigger, enabled: patchData.enabled ?? pipeline.enabled });
+
+    if (patchData.steps !== undefined) {
+      await assertReviewersCanSign({ tenantId: req.auth!.tenantId, companyId: pipeline.companyId, steps: patchData.steps, pipelineType: pipeline.pipelineType, requester: null });
+    }
+    assertNotOwnReviewer(req.auth!.userId, { trigger: patchData.trigger ?? pipeline.trigger, enabled: patchData.enabled ?? pipeline.enabled, steps: patchData.steps ?? pipeline.steps });
 
     // SOH-09 b: a digest cannot be moved to a schedule that fires more often than a digest may run.
     if (patchData.trigger !== undefined || patchData.schedule !== undefined) {
@@ -1005,6 +1032,9 @@ pipelineRouter.post("/:id/revisions/restore", async (req, res, next) => {
     if (!snapshot) throw new AppError(422, "This revision has no step snapshot to restore");
     // BRA-111b: an older snapshot may predate the reserved-name rule; restoring must not bring such a name back.
     assertNoReservedStepNames(snapshot);
+    // EKP-08: nor a reviewer who may not approve any more.
+    await assertReviewersCanSign({ tenantId: req.auth!.tenantId, companyId: pipeline.companyId, steps: snapshot, pipelineType: pipeline.pipelineType, requester: null });
+    assertNotOwnReviewer(req.auth!.userId, { trigger: pipeline.trigger, enabled: pipeline.enabled, steps: snapshot });
 
     // Snapshot the CURRENT steps as a new revision so the restore is reversible,
     // then apply the chosen snapshot — both in one transaction.
@@ -1087,6 +1117,7 @@ async function setScheduleEnabled(
     //    response is 500 but enabled=false already holds (safe direction: the
     //    tick re-checks enabled and no-ops) and an idempotent retry completes it.
     if (enable) await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS)
+    if (enable) assertNotOwnReviewer(req.auth!.userId, { ...pipeline, enabled: true }); // EKP-08
     if (policyEnabled() && enable) await tenantTx(tx => checkScheduleEdit(tx, req.auth!, pipeline));
     if (enable) {
       await registerSchedule({ id: pipeline.id, schedule: pipeline.schedule });

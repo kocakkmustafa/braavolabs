@@ -940,6 +940,18 @@
         "pillApproval": "Aprovação antes",
         "waiting": "Pausada: aguardando a verificação independente de “{name}”. Retome a execução quando a verificação terminar.",
         "waitingUnnamed": "Pausada: aguardando uma verificação independente. Retome a execução quando a verificação terminar."
+      },
+      "reviewers": {
+        "note": "Eles assinam nos seus celulares, um após o outro; só então a etapa começa. Quem inicia a execução não pode revisá-la. Se o fluxo é executado automaticamente, é a última pessoa que o alterou.",
+        "none": "Sem revisores: a etapa começa sem assinaturas.",
+        "add": "Adicionar um revisor",
+        "nobody": "Ainda não há ninguém para escolher. Um revisor pertence a esta empresa, pode aprovar e tem um e-mail confirmado.",
+        "lost": "Não pode mais aprovar. Substitua esta pessoa ou a etapa não será executada.",
+        "unreadable": "Não é possível ler os revisores salvos. A etapa não será executada até você removê-los ou escolhê-los de novo.",
+        "loadFailed": "Não foi possível carregar a lista de pessoas. Feche o editor e abra-o novamente.",
+        "pill": "Revisores: {count}",
+        "errorNotAllowed": "Um revisor escolhido não pode mais aprovar nesta empresa. Edite as etapas e substitua-o.",
+        "errorRequester": "Você responde por esta execução, então não pode revisá-la. Escolha outra pessoa ou deixe que outra a inicie."
       }
     },
     "connections": {

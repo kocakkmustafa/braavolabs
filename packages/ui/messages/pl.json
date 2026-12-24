@@ -940,6 +940,18 @@
         "pillApproval": "Najpierw zgoda",
         "waiting": "Wstrzymano: trwa oczekiwanie na niezależną kontrolę „{name}”. Wznów wykonanie po jej zakończeniu.",
         "waitingUnnamed": "Wstrzymano: trwa oczekiwanie na niezależną kontrolę. Wznów wykonanie po jej zakończeniu."
+      },
+      "reviewers": {
+        "note": "Podpisują na swoich telefonach, jedna osoba po drugiej; dopiero potem krok się zaczyna. Osoba, która uruchamia, nie może być recenzentem. Jeśli przepływ działa automatycznie, jest to osoba, która zmieniła go jako ostatnia.",
+        "none": "Brak recenzentów: krok zaczyna się bez podpisów.",
+        "add": "Dodaj recenzenta",
+        "nobody": "Na razie nie można nikogo wybrać. Recenzent należy do tej firmy, może zatwierdzać i ma potwierdzony adres e-mail.",
+        "lost": "Nie może już zatwierdzać. Zastąp tę osobę, inaczej krok się nie uruchomi.",
+        "unreadable": "Nie można odczytać zapisanych recenzentów. Krok nie uruchomi się, dopóki ich nie usuniesz lub nie wybierzesz ponownie.",
+        "loadFailed": "Nie udało się wczytać listy osób. Zamknij edytor i otwórz go ponownie.",
+        "pill": "Recenzenci: {count}",
+        "errorNotAllowed": "Wybrany recenzent nie może już zatwierdzać w tej firmie. Edytuj kroki i zastąp go.",
+        "errorRequester": "Odpowiadasz za to uruchomienie, więc nie możesz go recenzować. Wybierz kogoś innego albo poproś inną osobę o uruchomienie."
       }
     },
     "connections": {

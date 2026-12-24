@@ -940,6 +940,18 @@
         "pillApproval": "Erst Freigabe",
         "waiting": "Pausiert: Die unabhängige Prüfung von „{name}“ steht noch aus. Setze den Lauf fort, wenn die Prüfung abgeschlossen ist.",
         "waitingUnnamed": "Pausiert: Eine unabhängige Prüfung steht noch aus. Setze den Lauf fort, wenn die Prüfung abgeschlossen ist."
+      },
+      "reviewers": {
+        "note": "Sie unterschreiben nacheinander auf ihren Telefonen; erst dann beginnt der Schritt. Wer den Lauf startet, kann ihn nicht prüfen. Läuft der Workflow automatisch, ist das die Person, die ihn zuletzt geändert hat.",
+        "none": "Keine Prüfenden: Der Schritt beginnt ohne Unterschriften.",
+        "add": "Prüfende Person hinzufügen",
+        "nobody": "Noch kann niemand ausgewählt werden. Wer prüft, gehört zu diesem Unternehmen, darf genehmigen und hat eine bestätigte E-Mail-Adresse.",
+        "lost": "Darf nicht mehr genehmigen. Ersetzen Sie diese Person, sonst läuft der Schritt nicht.",
+        "unreadable": "Die gespeicherten Prüfenden sind nicht lesbar. Der Schritt läuft erst, wenn Sie sie entfernen oder neu auswählen.",
+        "loadFailed": "Die Personenliste konnte nicht geladen werden. Schließen Sie den Editor und öffnen Sie ihn erneut.",
+        "pill": "Prüfende: {count}",
+        "errorNotAllowed": "Eine ausgewählte prüfende Person darf in diesem Unternehmen nicht mehr genehmigen. Bearbeiten Sie die Schritte und ersetzen Sie sie.",
+        "errorRequester": "Sie sind für diesen Lauf verantwortlich und können ihn deshalb nicht prüfen. Wählen Sie jemand anderen oder lassen Sie eine andere Person starten."
       }
     },
     "connections": {

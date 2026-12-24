@@ -8,6 +8,17 @@ Flag: `ORDERED_REVIEW_GATE`, OFF by default; only the literal `true` turns it on
 the API, the pipeline worker and the web server (its pages answer 404 without it). The phone app has its own build switch,
 `EXPO_PUBLIC_ORDERED_REVIEWS=1`. The API needs `JOB_STATE_DUAL_WRITE=true`; without that, ordered steps are refused.
 
+## Choosing the reviewers
+
+With the flag ON the step editor of the web page offers them (`stepReviewers` in `GET /pipelines/:id`). `GET /pipelines/:id/reviewers`
+answers `{ candidates, lost }`: the members of the company who may approve now and have a confirmed address, and the people
+chosen earlier who may not any more. Creating a pipeline, saving its steps and restoring an older version refuse (422)
+- `reviewers_invalid`: not one to 32 different people, or a pipeline with a manager;
+- `reviewer_not_allowed`: somebody who may not approve in this company;
+- `reviewer_is_requester`: a scheduled, webhook or event pipeline that is switched on would answer to the person who saves it.
+Starting a run by hand checks all of it before anything is paid for, with the person who starts it as the requester. A run that
+starts by itself is checked at the step only. None of this gives a right: the step checks everybody again, as below.
+
 ## Flow
 
 1. The run reaches the step. The step gate (`requireStepApproval`) parks the run as `WAITING_APPROVAL` / `NEEDS_APPROVAL`,

@@ -36,6 +36,8 @@ import { useTranslations } from "next-intl";
 import dynamic from "next/dynamic";
 import { ComputerScopeCard } from "../../../components/ComputerScopeCard";
 import { GatePill, StageGateFields } from "../../../components/pipelines/StageGates";
+import { ReviewersPill, StepReviewers } from "../../../components/pipelines/StepReviewers";
+import { reviewerFailureKey, type ReviewerChoice } from "../../../lib/step-reviewers";
 import { draftFrom, hasGate, orderOf, spreadApproval, stageOf, stepsToSave, withoutStep, withStepMoved, type StepDraft } from "../../../lib/stage-gates";
 
 // React Flow measures the DOM, so load the canvas client-only — never during
@@ -93,6 +95,8 @@ interface PipelineDetail {
   steps?: PipelineStep[];
   /** AJS-09: the server keeps milestones and approvals before a stage; absent while its switch is off. */
   stageGates?: boolean;
+  /** EKP-08: the server runs steps with named reviewers; absent while its switch is off. */
+  stepReviewers?: boolean;
   company?: { id?: string; name?: string };
   runs?: PipelineRun[];
 }
@@ -145,6 +149,8 @@ export default function PipelineDetailPage() {
   // is ignored. order is recomputed from these flags on save.
   const [stepDraft, setStepDraft] = useState<StepDraft[]>([]);
   const [agents, setAgents] = useState<Array<{ id: string; name: string; role: string }>>([]);
+  /** EKP-08: undefined while it loads, null when it could not be read. */
+  const [reviewers, setReviewers] = useState<ReviewerChoice | null | undefined>(undefined);
   const [savingSteps, setSavingSteps] = useState(false);
   const [stepsErr, setStepsErr] = useState<string | null>(null);
   // Pre-run cost ESTIMATE (D3). Advisory only — labelled as an estimate; live
@@ -191,6 +197,12 @@ export default function PipelineDetailPage() {
     return () => { cancelled = true; };
   }, [token, pipelineId, pipeline?.steps?.length, pipeline?.pipelineType]);
 
+  /** EKP-08: a refusal about the reviewers says what to do; everything else as before. */
+  const failureText = (e: unknown, fallback: string) => {
+    const key = reviewerFailureKey(e);
+    return key ? t(`app.pipelineDetail.reviewers.${key}`) : describeFailure(e, fallback);
+  };
+
   async function handleRun() {
     if (!token || !pipelineId) return;
     setRunning(true);
@@ -202,7 +214,7 @@ export default function PipelineDetailPage() {
       });
       if (run?.id) router.push(`/runs/${run.id}`);
     } catch (e) {
-      if (!(e instanceof CostConsentStopped)) setRunErr(describeFailure(e, t("app.pipelineDetail.runFailed")));
+      if (!(e instanceof CostConsentStopped)) setRunErr(failureText(e, t("app.pipelineDetail.runFailed")));
       setRunning(false);
     }
   }
@@ -228,7 +240,7 @@ export default function PipelineDetailPage() {
       setPipeline(fresh);
       setEditing(false);
     } catch (e) {
-      setSettingsErr(describeFailure(e, t("app.pipelineDetail.saveFailed")));
+      setSettingsErr(failureText(e, t("app.pipelineDetail.saveFailed")));
     } finally {
       setSavingSettings(false);
     }
@@ -243,6 +255,10 @@ export default function PipelineDetailPage() {
     restage(() => draftFrom(pipeline.steps ?? []));
     setStepsErr(null);
     setEditingSteps(true);
+    if (pipeline.stepReviewers) {
+      setReviewers(undefined);
+      api.pipelineReviewers(token, pipelineId).then(setReviewers, () => setReviewers(null));
+    }
     const companyId = pipeline.company?.id;
     if (companyId) {
       try { setAgents(await api.listAgents(token, companyId)); } catch { setAgents([]); }
@@ -280,7 +296,7 @@ export default function PipelineDetailPage() {
       setPipeline(fresh);
       setEditingSteps(false);
     } catch (e) {
-      setStepsErr(describeFailure(e, t("app.pipelineDetail.saveStepsFailed")));
+      setStepsErr(failureText(e, t("app.pipelineDetail.saveStepsFailed")));
     } finally {
       setSavingSteps(false);
     }
@@ -820,6 +836,7 @@ export default function PipelineDetailPage() {
                         <span className="material-symbols-outlined" style={{ fontSize: 16 }}>close</span>
                       </button>
                       {pipeline.stageGates && <StageGateFields draft={stepDraft} index={i} onChange={setStepDraft} />}
+                      {pipeline.stepReviewers && <StepReviewers draft={stepDraft} index={i} choice={reviewers} onChange={setStepDraft} />}
                     </div>
                   ))}
                 </div>
@@ -1516,6 +1533,7 @@ function StepRow({ step, gates }: { step: PipelineStep; gates?: boolean }) {
         <div className="bv-mono" style={{ fontSize: 10, color: "var(--color-outline)" }}>{step.agentRole}</div>
       </div>
       {gates && hasGate(step.config, "milestone") && <GatePill kind="milestone" />}
+      <ReviewersPill config={step.config} />
     </div>
   );
 }

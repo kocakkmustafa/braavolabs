@@ -940,6 +940,18 @@
         "pillApproval": "Aprobación previa",
         "waiting": "En pausa: falta la verificación independiente de “{name}”. Reanuda la ejecución cuando esté lista.",
         "waitingUnnamed": "En pausa: falta una verificación independiente. Reanuda la ejecución cuando esté lista."
+      },
+      "reviewers": {
+        "note": "Firman en sus teléfonos, una persona tras otra; solo entonces empieza el paso. Quien inicia la ejecución no puede revisarla. Si el flujo se ejecuta automáticamente, es la última persona que lo cambió.",
+        "none": "Sin revisores: el paso empieza sin firmas.",
+        "add": "Agregar un revisor",
+        "nobody": "Todavía no se puede elegir a nadie. Un revisor pertenece a esta empresa, puede aprobar y tiene un correo electrónico confirmado.",
+        "lost": "Ya no puede aprobar. Reemplace a esta persona o el paso no se ejecutará.",
+        "unreadable": "No se pueden leer los revisores guardados. El paso no se ejecutará hasta que los quite o los elija de nuevo.",
+        "loadFailed": "No se pudo cargar la lista de personas. Cierre el editor y vuelva a abrirlo.",
+        "pill": "Revisores: {count}",
+        "errorNotAllowed": "Un revisor elegido ya no puede aprobar en esta empresa. Edite los pasos y reemplácelo.",
+        "errorRequester": "Usted responde por esta ejecución, así que no puede revisarla. Elija a otra persona o deje que otra la inicie."
       }
     },
     "connections": {

@@ -782,6 +782,9 @@ export const api = {
   // Pipeline CRUD
   getPipeline: (token: string, id: string) =>
     apiFetch<any>(`/pipelines/${id}`, { token }),
+  /** EKP-08: who can review a step; 404 while the server switch is off. */
+  pipelineReviewers: (token: string, id: string) =>
+    apiFetch<import("./step-reviewers").ReviewerChoice>(`/pipelines/${id}/reviewers`, { token }),
   updatePipeline: (token: string, id: string, data: Record<string, unknown>) =>
     apiFetch<any>(`/pipelines/${id}`, { method: "PATCH", body: JSON.stringify(data), token }),
   deletePipeline: (token: string, id: string) =>

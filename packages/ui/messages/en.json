@@ -940,6 +940,18 @@
         "pillApproval": "Approval first",
         "waiting": "Paused: waiting for the independent check of “{name}”. Resume the run when the check is done.",
         "waitingUnnamed": "Paused: waiting for an independent check. Resume the run when the check is done."
+      },
+      "reviewers": {
+        "note": "They sign on their phones, one after another; only then does the step start. The person who starts the run cannot review it. If the workflow runs automatically, that is the person who changed it last.",
+        "none": "No reviewer: the step starts without signatures.",
+        "add": "Add a reviewer",
+        "nobody": "Nobody can be chosen yet. A reviewer belongs to this company, may approve and has a confirmed email address.",
+        "lost": "May not approve any more. Replace this person, or the step will not run.",
+        "unreadable": "The saved reviewers cannot be read. The step will not run until you remove or choose them again.",
+        "loadFailed": "The list of people could not be loaded. Close the editor and open it again.",
+        "pill": "Reviewers: {count}",
+        "errorNotAllowed": "A chosen reviewer may not approve in this company any more. Edit the steps and replace them.",
+        "errorRequester": "You answer for this run, so you cannot review it. Choose somebody else, or let another person start it."
       }
     },
     "connections": {

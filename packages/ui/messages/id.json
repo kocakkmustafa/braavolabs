@@ -940,6 +940,18 @@
         "pillApproval": "Persetujuan dulu",
         "waiting": "Dijeda: menunggu pemeriksaan independen atas “{name}”. Lanjutkan eksekusi setelah pemeriksaan selesai.",
         "waitingUnnamed": "Dijeda: menunggu pemeriksaan independen. Lanjutkan eksekusi setelah pemeriksaan selesai."
+      },
+      "reviewers": {
+        "note": "Mereka menandatangani di ponsel masing-masing, satu per satu; baru setelah itu langkah dimulai. Orang yang memulai proses tidak dapat meninjaunya. Jika alur kerja berjalan otomatis, itu adalah orang yang terakhir mengubahnya.",
+        "none": "Tanpa peninjau: langkah dimulai tanpa tanda tangan.",
+        "add": "Tambahkan peninjau",
+        "nobody": "Belum ada yang dapat dipilih. Peninjau adalah anggota perusahaan ini, boleh menyetujui, dan alamat emailnya sudah dikonfirmasi.",
+        "lost": "Tidak boleh menyetujui lagi. Ganti orang ini, jika tidak langkah tidak akan berjalan.",
+        "unreadable": "Peninjau yang tersimpan tidak dapat dibaca. Langkah tidak akan berjalan sampai Anda menghapus atau memilihnya lagi.",
+        "loadFailed": "Daftar orang tidak dapat dimuat. Tutup editor lalu buka lagi.",
+        "pill": "Peninjau: {count}",
+        "errorNotAllowed": "Seorang peninjau yang dipilih tidak boleh lagi menyetujui di perusahaan ini. Edit langkah dan ganti orangnya.",
+        "errorRequester": "Anda bertanggung jawab atas proses ini, jadi Anda tidak dapat meninjaunya. Pilih orang lain, atau biarkan orang lain memulainya."
       }
     },
     "connections": {
