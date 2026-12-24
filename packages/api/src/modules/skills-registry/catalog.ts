@@ -21,7 +21,7 @@ export interface CatalogSkill {
   sourceRepo: string; sourceRef: string; access: "free"; license: string;
 }
 export interface CatalogRow {
-  version: string; bundle: string; sha256: string; signedManifest: string | null; signature: string | null;
+  state: string; reviewedBy: string | null; version: string; bundle: string; sha256: string; signedManifest: string | null; signature: string | null;
   package: { name: string; publisher: { status: string } };
 }
 
@@ -35,6 +35,10 @@ export function catalogEntry(row: CatalogRow, revoked: Array<{ name: string; ver
   if (!NAME_RE.test(name) || !VERSION.test(row.version)) return { reason: "name or version is not a plain release" };
   if (row.package.publisher.status !== "ACTIVE") return { reason: "the publisher is suspended" };
   if (revoked.some(r => r.name === name && (r.version === row.version || r.sha256 === row.sha256))) return { reason: "revoked" };
+  // An older version does not step in: it may have the same fault.
+  if (row.state !== "APPROVED") return { reason: "the newest version was revoked" };
+  // The source and the licence are the publisher's own words, so a person has to have read them.
+  if (!row.reviewedBy || row.reviewedBy === "auto") return { reason: "approved automatically; a person has not looked at this version" };
   const signature = servedSignature({ ...row, name });
   if (!row.signedManifest || !signature || !verifyCanonical(row.signedManifest, signature, publicKeyB64(registryKey()))) return { reason: "the registry's signature is missing or does not verify" };
   try {
@@ -50,8 +54,8 @@ export function catalogEntry(row: CatalogRow, revoked: Array<{ name: string; ver
     const declared = bundle.files.filter(f => f.path.toLowerCase() === "catalog.json");
     const noSource = { reason: "catalog.json does not name the source repository and commit" };
     if (declared.length !== 1 || declared[0]!.path !== "catalog.json") return noSource;
-    const { sourceRepo, sourceRef } = JSON.parse(declared[0]!.content) as Record<string, string>;
-    if (!REPO.test(sourceRepo) || !COMMIT.test(sourceRef) || declared[0]!.content !== JSON.stringify({ access: "free", sourceRef, sourceRepo })) return noSource;
+    const { sourceRepo, sourceRef } = JSON.parse(declared[0]!.content) as Record<string, unknown>;
+    if (typeof sourceRepo !== "string" || typeof sourceRef !== "string" || !REPO.test(sourceRepo) || !COMMIT.test(sourceRef) || declared[0]!.content !== JSON.stringify({ access: "free", sourceRef, sourceRepo })) return noSource;
     return { name, publisher: manifest.publisher, version: row.version, sha256: row.sha256, sourceRepo, sourceRef, access: "free", license };
   } catch { return { reason: "the package cannot be read" }; }
 }
