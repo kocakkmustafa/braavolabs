@@ -35,7 +35,7 @@ export async function sweepAbandonedRuns(opts: { tenantId?: string; now?: number
   const before = new Date((opts.now ?? Date.now()) - OWNER_SWEEP_GRACE_MS);
   const rows = await prisma.run.findMany({
     where: { ...abandoned(before), pipeline: { company: opts.tenantId ? { tenantId: opts.tenantId } : {} } },
-    select: { id: true, ownerFence: true, ownerSweeps: true, costUsd: true, pipeline: { select: { company: { select: { tenantId: true } } } } },
+    select: { id: true, ownerFence: true, ownerSweeps: true, pipeline: { select: { company: { select: { tenantId: true } } } } },
     orderBy: { updatedAt: "asc" }, take: BATCH,
   });
   const runs = rows.filter((r) => !nonExecutableRun(r.id));
@@ -49,9 +49,10 @@ export async function sweepAbandonedRuns(opts: { tenantId?: string; now?: number
     try {
       await runWithTenant(tenantId, async () => {
         if (run.ownerSweeps >= OWNER_SWEEP_MAX) {
-          if (!await endOrphan(tenantId, run.id, run.ownerFence, RUN_ORPHANED)) return;
+          const costUsd = await endOrphan(tenantId, run.id, run.ownerFence, abandoned(before), RUN_ORPHANED);
+          if (costUsd === null) return;
           result.ended++;
-          await publishRunEvent(run.id, { type: "RUN_FAILED", error: RUN_ORPHANED, costUsd: Number(run.costUsd ?? 0) });
+          await publishRunEvent(run.id, { type: "RUN_FAILED", error: RUN_ORPHANED, costUsd });
           return;
         }
         // Of two sweeps at once one counts and queues. It also starts the grace anew (updated_at).

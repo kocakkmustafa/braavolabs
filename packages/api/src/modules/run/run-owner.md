@@ -11,13 +11,16 @@ With the switch on, exactly one worker works on a run at a time. Off, nothing be
   `RUNNING` + the step's own `startedAt`, and run writes require the fence number, so a worker that comes back late changes nothing.
 - A parked step with saved turns goes on after the last saved one. Without saved turns it starts again. A step on the member's own
   computer keeps its own binding (`executor-worker.ts`); a manager's row is decided by `recordManagerDispatch`.
-- The step rerun route owns the run as well: `409 RUN_BUSY` while a worker has it, `409 RUN_RECOVERING` while it waits for recovery.
+- The step rerun route owns the run as well: `409 RUN_BUSY` while a worker has it, `409 RUN_RECOVERING` while it waits for recovery,
+  and once `409 RERUN_UNKNOWN` after a rerun that was cut off inside an outside action.
 
 ## Outside actions
 
 Directly before a tool runs that may leave a trace, `run_steps.outside_action_at` is set; saving the turn with its results clears it in
 the same write. If the next owner finds it set, nobody knows whether the action happened: the run ends as `FAILED` with a plain text
-and the action is not repeated. New built-in tools count as leaving a trace unless they are in `NO_TRACE`.
+and the action is not repeated. In a manager run the manager's row carries the mark as well until the manager's own turn is saved, because
+a manager that is asked again may word the task differently. A handoff leg that was cut off after a turn of its own ends too: it could only
+start at the checkpoint of the handoff again. A turn that called tools and could not be saved ends the step. New built-in tools count as leaving a trace unless they are in `NO_TRACE`.
 
 `RUN_TASK_EFFECTS` is not required: this note works without it. With both on, both apply.
 

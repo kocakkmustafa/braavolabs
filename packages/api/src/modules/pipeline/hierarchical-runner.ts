@@ -19,6 +19,7 @@ import { prisma } from "../../lib/db";
 import { fenceForeignData, fenceManagerTask, isEmptyInput, startedByMember, type RunOrigin } from "./foreign-data";
 import { logger } from "../../lib/logger";
 import { writeLifecycle } from "../run/write-lifecycle";
+import { currentRunOwner } from "../run/owner-context";
 import { outsideActionSaved, ownedWrite, stillOwnsRun } from "../run/run-owner";
 import { beatRun } from "../run/heartbeat";
 import { tenantKeyProviderAuthority } from "../../lib/provider-authority";
@@ -651,8 +652,10 @@ export async function processHierarchicalRun(opts: {
   // An approval can be decided before the opening worker parks. Wait outside
   // the transaction, then let BullMQ retry if the row is still in flight.
   while (dispatch?.kind === "busy") {
-    if (Date.now() >= deadline) {
-      if (dispatch.owner && await opts.ownerFinished?.(dispatch.owner.jobId)) {
+    // GUV-03: this worker owns the run, so whoever holds that row is gone.
+    const mine = !!currentRunOwner(runId);
+    if (mine || Date.now() >= deadline) {
+      if (dispatch.owner && (mine || await opts.ownerFinished?.(dispatch.owner.jobId))) {
         dispatch = await acquire(dispatch.owner);
         if (dispatch.kind !== "busy") break;
       }

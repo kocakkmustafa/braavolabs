@@ -5,6 +5,7 @@ import { prisma, tenantTx } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import { runWithTenant } from "../../lib/tenant-context";
 import { AppError } from "../../middleware/error";
+import { approvalIdFromPauseError } from "../agent/approval-pause";
 import { ResumeClaimError } from "../agent/resume-claim";
 import { buildApprovalPauseMarker, readCheckpointMessages, readResumeClaim } from "../pipeline/approval-resume";
 import { currentRunOwner, runAsOwner, type RunOwner } from "./owner-context";
@@ -19,6 +20,9 @@ export const OWNER_LEASE = { leaseMs: 90_000, renewMs: 20_000 };
 export const OUTSIDE_UNKNOWN =
   "The worker stopped while an action outside Braavo was under way, so its result is not known. " +
   "It was not repeated. Check there whether it happened, then start the run again.";
+
+/** The `reasoning` of a step that was cut off (parkSteps); executor.ts knows such a row by it. */
+export const CUT_OFF = "The worker stopped before the step ended; another one continues it.";
 
 export type TakeResult =
   | { kind: "taken"; owner: RunOwner }
@@ -62,6 +66,20 @@ function onComputer(steps: unknown, stepIndex: number): boolean {
   return defs[stepIndex]?.host === "computer";
 }
 
+/** Approvals the last saved turn asked for: the worker may have stopped between that save and the one that parks the step for them. */
+function askedInLastTurn(messages: ReturnType<typeof readCheckpointMessages>): string[] {
+  const ids: string[] = [];
+  for (const m of [...(messages ?? [])].reverse()) {
+    if (m.role !== "tool") break;
+    try {
+      const { error } = JSON.parse(String(m.content)) as { error?: unknown };
+      const id = typeof error === "string" ? approvalIdFromPauseError(error) : null;
+      if (id) ids.unshift(id);
+    } catch { /* a plain result */ }
+  }
+  return ids;
+}
+
 /**
  * Nobody works on the RUNNING steps of a run that is free: whoever did is gone, or lost it. They stop being RUNNING in the same
  * transaction that gives the run away, so every later write by the old worker (`status RUNNING` + its `startedAt`) finds no row.
@@ -81,15 +99,17 @@ async function parkSteps(tx: Tx, tenantId: string, runId: string, row: Row): Pro
     const older = !row.hierarchical && seen.has(r.stepIndex);
     seen.add(r.stepIndex);
     // With its saved turns the step goes on from there; without them no turn was finished and it starts again.
-    const goesOn = !row.hierarchical && !older && !onComputer(row.steps, r.stepIndex) && readCheckpointMessages(r.transcript) !== null;
+    const messages = readCheckpointMessages(r.transcript);
+    const goesOn = !row.hierarchical && !older && !onComputer(row.steps, r.stepIndex) && messages !== null;
+    const approvalIds = [...new Set([...(readResumeClaim(r.output)?.approvalIds ?? []), ...askedInLastTurn(messages)])];
     await tx.runStep.updateMany({
       where: { id: r.id, status: "RUNNING", ...ownRunStep(tenantId) },
       data: older
         ? { status: "FAILED", error: "The worker stopped; a newer attempt of this step goes on.", completedAt: new Date() }
         : {
           status: "PENDING", startedAt: null, completedAt: null, error: null,
-          reasoning: "The worker stopped before the step ended; another one continues it.",
-          ...(goesOn ? { output: buildApprovalPauseMarker(readResumeClaim(r.output)?.approvalIds ?? []) as unknown as Prisma.InputJsonValue } : {}),
+          reasoning: CUT_OFF,
+          ...(goesOn ? { output: buildApprovalPauseMarker(approvalIds) as unknown as Prisma.InputJsonValue } : {}),
         },
     });
   }
@@ -100,18 +120,28 @@ const failSteps = (tx: Tx, tenantId: string, runId: string, error: string) => tx
   where: { runId, status: "RUNNING", ...ownRunStep(tenantId) }, data: { status: "FAILED", error, completedAt: new Date() },
 });
 
-/** Ends a run nobody owns and raises its number, so that a worker which comes back late changes nothing any more. */
-async function endRun(tx: Tx, tenantId: string, runId: string, error: string, reason: string): Promise<boolean> {
+/** What the run has cost by its rows: the run's own figure is only written when a step ends, a manager's when it closes. */
+async function costSoFar(tx: Tx, tenantId: string, runId: string, recorded: number): Promise<number> {
+  const rows = await tx.runStep.findMany({ where: { runId, ...ownRunStep(tenantId) }, select: { costUsd: true, name: true, status: true, transcript: true } });
+  const steps = rows.reduce((sum, r) => sum + Math.max(0, Number(r.costUsd ?? 0) || 0), 0);
+  const manager = rows.filter((r) => r.name === "manager:dispatch" && r.status === "RUNNING")
+    .map((r) => Number((r.transcript as { managerUsage?: { costUsd?: unknown } } | null)?.managerUsage?.costUsd));
+  return Math.max(recorded, steps, ...manager.filter((n) => Number.isFinite(n)));
+}
+
+/** Ends a run nobody owns and raises its number, so that a worker which comes back late changes nothing any more. Returns its cost, or null. */
+async function endRun(tx: Tx, tenantId: string, runId: string, row: Row, error: string, reason: string): Promise<number | null> {
+  const costUsd = await costSoFar(tx, tenantId, runId, Number(row.costUsd ?? 0));
   const o = await transitionRun(tx, runId, "FAILED", {
-    tenantId, legacyUnchecked: true, onlyIfStatus: ["PENDING", "RUNNING"], extra: { error, completedAt: new Date() },
+    tenantId, legacyUnchecked: true, onlyIfStatus: ["PENDING", "RUNNING"], extra: { error, completedAt: new Date(), costUsd },
   });
-  if (!o.ok || o.noop) return false;
+  if (!o.ok || o.noop) return null;
   await failSteps(tx, tenantId, runId, error);
   await tx.run.updateMany({
     where: { id: runId, pipeline: { company: { tenantId } } }, data: { ownerFence: { increment: 1 }, ownerUntil: null, ownerSweeps: 0 },
   });
   await tx.activityLog.create({ data: { tenantId, actor: "system", action: "run.failed", resource: "run", resourceId: runId, details: { reason } } });
-  return true;
+  return costUsd;
 }
 
 /** Takes a run for one worker: of several at once exactly one gets it. */
@@ -121,19 +151,21 @@ export function takeRun(tenantId: string, runId: string): Promise<TakeResult> {
     if (!row || (row.status !== "PENDING" && row.status !== "RUNNING")) return { kind: "idle" };
     if (row.waitMs > 0) return { kind: "held", waitMs: row.waitMs };
     if (!await parkSteps(tx, tenantId, runId, row)) {
-      if (!await endRun(tx, tenantId, runId, OUTSIDE_UNKNOWN, "outside_action_unknown")) throw new Error("Run could not be ended");
-      return { kind: "ended", error: OUTSIDE_UNKNOWN, costUsd: Number(row.costUsd ?? 0) };
+      const costUsd = await endRun(tx, tenantId, runId, row, OUTSIDE_UNKNOWN, "outside_action_unknown");
+      if (costUsd === null) throw new Error("Run could not be ended");
+      return { kind: "ended", error: OUTSIDE_UNKNOWN, costUsd };
     }
     return { kind: "taken", owner: await setOwner(tx, tenantId, runId, row) };
   }));
 }
 
-/** Ends a run the sweep queued again and again in vain. False: it changed meanwhile. */
-export function endOrphan(tenantId: string, runId: string, fence: number, error: string): Promise<boolean> {
+/** Ends a run the sweep queued again and again in vain, and returns its cost. Null: it changed meanwhile (`still` no longer fits). */
+export function endOrphan(tenantId: string, runId: string, fence: number, still: Prisma.RunWhereInput, error: string): Promise<number | null> {
   return runWithTenant(tenantId, () => tenantTx(async (tx) => {
     const row = await lockRun(tx, tenantId, runId);
-    if (!row || row.fence !== fence || row.waitMs > 0) return false;
-    return endRun(tx, tenantId, runId, error, "run_orphaned");
+    if (!row || row.fence !== fence || row.waitMs > 0) return null;
+    if (!await tx.run.count({ where: { ...still, id: runId, pipeline: { company: { tenantId } } } })) return null;
+    return endRun(tx, tenantId, runId, row, error, "run_orphaned");
   }));
 }
 
@@ -151,6 +183,10 @@ export async function stillOwnsRun(runId: string): Promise<boolean> {
   const owner = currentRunOwner(runId);
   return !owner || renew(owner);
 }
+
+/** What to throw when a turn could not be saved: lost, or (still the owner) a failed write. */
+export const unsavedTurn = async (runId: string): Promise<ResumeClaimError> =>
+  new ResumeClaimError(!await stillOwnsRun(runId).catch(() => true));
 
 async function giveBack(o: RunOwner): Promise<void> {
   await runWithTenant(o.tenantId, () => tenantTx((tx) => tx.$executeRaw`
@@ -195,6 +231,13 @@ export async function ownsRunIn(tx: Tx, runId: string): Promise<boolean> {
   return rows.length === 1;
 }
 
+/** The reason a paid call may not start when this worker lost the run. The caller already holds a lock on the run row. */
+export async function lostRunRefusal(tx: Tx, runId: string): Promise<string | null> {
+  const o = currentRunOwner(runId);
+  if (!o || await tx.run.count({ where: { id: runId, ownerFence: o.fence, pipeline: { company: { tenantId: o.tenantId } } } })) return null;
+  return "another worker has the run; the action was not run";
+}
+
 /** A write that must not land once another worker has the run (ResumeClaimError, lost). Without an owner: the plain client, as before. */
 export function ownedWrite<T>(runId: string, write: (db: Tx) => Promise<T>): Promise<T> {
   const o = currentRunOwner(runId);
@@ -227,36 +270,55 @@ const NO_TRACE = new Set([
 /**
  * Directly before a tool runs: notes on the step that an outside action begins. The saved turn clears it (persistTurnCheckpoint). If the
  * worker is gone in between, nobody can know whether the action happened, and the next owner ends the run instead of repeating it.
+ * `delegated`: the manager may word the task differently when it is asked again, so its row carries the note too, until the turn of the
+ * manager that holds the result is saved.
  */
-export async function noteOutsideAction(runId: string | null | undefined, stepId: string | null | undefined, tool: string, dynamic = false): Promise<void> {
+export async function noteOutsideAction(
+  runId: string | null | undefined, stepId: string | null | undefined, tool: string, dynamic = false, delegated = false,
+): Promise<void> {
   const o = currentRunOwner(runId);
   if (!o || (!dynamic && NO_TRACE.has(tool))) return;
-  const { count } = await ownedWrite(o.runId, (tx) => tx.runStep.updateMany({
-    where: { id: stepId ?? "", runId: o.runId, status: "RUNNING", ...ownRunStep(o.tenantId) }, data: { outsideActionAt: new Date() },
-  }));
-  if (count !== 1) throw new ResumeClaimError(true);
+  await ownedWrite(o.runId, async (tx) => {
+    const mark = (where: Prisma.RunStepWhereInput) => tx.runStep.updateMany({
+      where: { ...where, runId: o.runId, status: "RUNNING", ...ownRunStep(o.tenantId) }, data: { outsideActionAt: new Date() },
+    });
+    if ((await mark({ id: stepId ?? "" })).count !== 1) throw new ResumeClaimError(true);
+    if (delegated && (await mark({ stepIndex: 0, name: "manager:dispatch" })).count !== 1) throw new ResumeClaimError(true);
+  });
 }
 
 /** The turn with its results is saved in the same write. Empty without an owner. */
 export const outsideActionSaved = (runId: string | null | undefined): { outsideActionAt?: null } =>
   currentRunOwner(runId) ? { outsideActionAt: null } : {};
 
+const RERUN_UNKNOWN =
+  "The last rerun was cut off while an action outside Braavo was under way, so its result is not known. Check there whether it happened, then rerun the step.";
+
 /** A step rerun works outside the queue; it owns the run like a worker does. */
 export async function rerunAsOwner<T>(tenantId: string, runId: string, fn: () => Promise<T>): Promise<T> {
   if (!runSingleOwnerEnabled()) return fn();
-  const owner = await runWithTenant(tenantId, () => tenantTx(async (tx) => {
+  const owner = await runWithTenant(tenantId, () => tenantTx(async (tx): Promise<RunOwner | null> => {
     const row = await lockRun(tx, tenantId, runId);
     if (!row) throw new AppError(404, "Run step not found");
     if (row.waitMs > 0) throw new AppError(409, "This run is being worked on; try again when it has stopped", undefined, "RUN_BUSY");
     if (row.dirty) {
-      if (["PENDING", "RUNNING", "PAUSED", "WAITING_APPROVAL"].includes(row.status)) {
+      if (row.status === "PAUSED" || row.status === "WAITING_APPROVAL") {
+        throw new AppError(409, "This run was cut off while it was waiting; continue or stop the run first, then rerun the step", undefined, "RUN_RECOVERING");
+      }
+      if (row.status === "PENDING" || row.status === "RUNNING") {
         throw new AppError(409, "This run was cut off and is being recovered; rerun the step after that", undefined, "RUN_RECOVERING");
       }
-      // An earlier rerun of a finished run was cut off.
-      await failSteps(tx, tenantId, runId, "The rerun was cut off; what it had started outside is not known. Check there before the next one.");
+      // An earlier rerun of a finished run was cut off. Inside an outside action: this request only says so, the next one runs.
+      const unknown = await tx.runStep.count({ where: { runId, status: "RUNNING", outsideActionAt: { not: null }, ...ownRunStep(tenantId) } });
+      await failSteps(tx, tenantId, runId, unknown ? RERUN_UNKNOWN : "The rerun was cut off.");
+      if (unknown) {
+        await tx.run.updateMany({ where: { id: runId, pipeline: { company: { tenantId } } }, data: { ownerFence: { increment: 1 }, ownerUntil: null } });
+        return null;
+      }
     }
     return setOwner(tx, tenantId, runId, row);
   }));
+  if (!owner) throw new AppError(409, RERUN_UNKNOWN, undefined, "RERUN_UNKNOWN");
   return workAsOwner(owner, fn);
 }
 

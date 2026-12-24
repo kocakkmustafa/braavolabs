@@ -18,6 +18,10 @@ vi.mock("../../modules/agent/claude", async (importOriginal) => {
   return { ...actual, runAgentLoop: (...a: unknown[]) => loopMock(...a) };
 });
 vi.mock("../../services/push", () => ({ notifyTenantUsers: vi.fn().mockResolvedValue(undefined) }));
+vi.mock("../../services/takeover-config", async (original) => ({
+  ...(await original<typeof import("../../services/takeover-config")>()),
+  resolveTakeoverConfig: async () => ({ provider: "DEEPSEEK", model: "m", apiKey: randomUUID() }),
+}));
 vi.mock("../../modules/run/handoff.trigger", () => ({ maybeOpenAutoHandoff: vi.fn() }));
 
 const dRedis = hasTestDb && TEST_REDIS_URL ? describe : describe.skip;
@@ -307,6 +311,58 @@ dRedis("GUV-03: one owner per run (real PostgreSQL, two workers)", () => {
     expect((await steps(unknown)).map((s) => s.status)).toEqual(["FAILED", "FAILED"]);
   }, 60_000);
 
+  it("a delegate's outside action is noted on the manager as well, until the manager's own turn is saved", async () => {
+    const runId = await newRun();
+    const got = await take(runId);
+    if (got.kind !== "taken") throw new Error("not taken");
+    const row = (stepIndex: number, name: string) => db.runStep.create({ data: { runId, agentId, stepIndex, name, status: "RUNNING", reasoning: "", startedAt: new Date() } });
+    const [manager, worker] = [await row(0, "manager:dispatch"), await row(1, "delegate:Worker")];
+    await inTenant(() => ctx.runAsOwner(got.owner, () => owner.noteOutsideAction(runId, worker.id, PROBE, false, true)));
+    expect((await steps(runId)).every((s) => s.outsideActionAt !== null)).toBe(true);
+    // The delegate ended; the manager's turn with its answer was never saved.
+    await db.runStep.update({ where: { id: worker.id, run: { tenantId: seed.tenantId } }, data: { status: "COMPLETED", outsideActionAt: null, costUsd: 0.5 } });
+    await cutOff(runId);
+    expect(await take(runId)).toMatchObject({ kind: "ended", costUsd: 0.5 });
+    expect(Number((await readRun(runId)).costUsd)).toBe(0.5);
+    expect((await steps(runId)).find((s) => s.id === manager.id)!.status).toBe("FAILED");
+  }, 60_000);
+
+  it("a worker that stopped between an approval request and the pause: the approval is kept with the step", async () => {
+    const approvalId = randomUUID();
+    const { approvalPauseText } = await import("../../modules/agent/approval-pause");
+    const asked = { ...saved, messages: [saved.messages[0], { role: "assistant", content: "", toolCalls: [{ id: "c1", name: PROBE, input: {} }] },
+      { role: "tool", toolCallId: "c1", content: JSON.stringify({ error: approvalPauseText(approvalId) }) }] };
+    const { runId } = await deadWorker({ transcript: asked });
+    expect((await take(runId)).kind).toBe("taken");
+    expect((await steps(runId))[0].output).toMatchObject({ approvalPause: { approvalIds: [approvalId] } });
+  }, 60_000);
+
+  it("a step cut off after a handoff ends instead of doing its turns again", async () => {
+    const { runId, stepId } = await deadWorker({ transcript: saved });
+    const ledger = await db.handoffLedger.create({ data: { tenantId: seed.tenantId, runId, stepIndex: 0, status: "CLAIMED", claimedAt: new Date(Date.now() - 60_000),
+      reason: "MANUAL", fromProvider: "ANTHROPIC", fromModel: "m", toProvider: "DEEPSEEK", checkpoint: { messages: [saved.messages[0]], turn: 0 } } as never });
+    await enqueue(runId);
+    await waitFor(async () => (await readRun(runId)).status === "FAILED", "run FAILED");
+    expect(loopMock).not.toHaveBeenCalled();
+    expect((await steps(runId)).map((s) => [s.id, s.status])).toEqual([[stepId, "FAILED"]]);
+    expect((await db.handoffLedger.findFirstOrThrow({ where: { id: ledger.id, tenantId: seed.tenantId } })).status).toBe("FAILED");
+  }, 60_000);
+
+  it("a worker that lost the run spends no approval", async () => {
+    const runId = await newRun();
+    const first = await take(runId);
+    if (first.kind !== "taken") throw new Error("not taken");
+    await cutOff(runId);
+    expect((await take(runId)).kind).toBe("taken");
+    const { prisma } = await import("../../lib/db");
+    await inTenant(() => ctx.runAsOwner(first.owner, async () => {
+      const spend = vi.fn();
+      await expect(owner.ownedWrite(runId, spend)).rejects.toMatchObject({ lost: true });
+      expect(spend).not.toHaveBeenCalled();
+      expect(await owner.lostRunRefusal(prisma as never, runId)).toContain("another worker has the run");
+    }));
+  }, 60_000);
+
   it("a step on the owner's computer is asked again, never resumed as a conversation", async () => {
     const { runId, stepId } = await deadWorker({ transcript: saved });
     await setSteps([{ name: "work", order: 0, config: { executionHost: "computer" } }]);
@@ -365,6 +421,13 @@ dRedis("GUV-03: one owner per run (real PostgreSQL, two workers)", () => {
       expect(await readRun(runId)).toMatchObject({ status: "FAILED", error: sweeper.RUN_ORPHANED, ownerFence: 2, ownerSweeps: 0, ownerUntil: null });
       expect((await steps(runId)).map((s) => s.status)).toEqual(["FAILED"]);
     }, 60_000);
+
+    it("does not end a run that somebody continued meanwhile", async () => {
+      const runId = await orphan({ ownerSweeps: 3 });
+      expect(await owner.endOrphan(seed.tenantId, runId, 1, { updatedAt: { lt: new Date(Date.now() - 60 * 60_000) } }, "x")).toBeNull();
+      expect((await readRun(runId)).status).toBe("RUNNING");
+      await patch(runId, { status: "CANCELLED" });
+    }, 60_000);
   });
 
   it("a step rerun owns the run: refused beside a worker or a recovery, free again afterwards", async () => {
@@ -378,8 +441,11 @@ dRedis("GUV-03: one owner per run (real PostgreSQL, two workers)", () => {
     await patch(runId, { status: "FAILED" });
     await db.runStep.create({ data: { runId, agentId, stepIndex: 0, name: "work", status: "RUNNING", reasoning: "", startedAt: new Date(), outsideActionAt: new Date() } });
     expect(fn).not.toHaveBeenCalled();
-    expect(await rerun()).toBe("ran");
+    // Cut off inside an outside action: said once, before anything runs again.
+    await expect(rerun()).rejects.toMatchObject({ statusCode: 409, code: "RERUN_UNKNOWN" });
     expect((await steps(runId)).map((s) => s.status)).toEqual(["FAILED"]);
+    expect(fn).not.toHaveBeenCalled();
+    expect(await rerun()).toBe("ran");
     expect((await readRun(runId)).ownerUntil).toBeNull();
     await expect(owner.rerunAsOwner(other.tenantId, runId, fn)).rejects.toMatchObject({ statusCode: 404 });
     expect(fn).toHaveBeenCalledTimes(1);

@@ -61,7 +61,8 @@ import { publishRunEvent } from "../../lib/runEvents";
 import { recordAssistantReply, type DrainedSteer } from "../run/chat-reply";
 import { buildContextSummary, NO_PRIOR_CONTEXT } from "../run/handoff-summary";
 import { ownRunStep } from "../run/own-run-step";
-import { outsideActionSaved } from "../run/run-owner";
+import { currentRunOwner } from "../run/owner-context";
+import { outsideActionSaved, unsavedTurn } from "../run/run-owner";
 import { createPaidSpend, type PaidSpend } from "../approval/paid-spend";
 
 /**
@@ -803,6 +804,8 @@ async function checkTurnBoundaryInterrupt(
 
   const checkpoint = buildCheckpoint();
   const persisted = await persistTurnCheckpoint(govContext, checkpoint);
+  // GUV-03: with a run owner as well, or a worker that lost the run could freeze its old transcript into the handoff below.
+  if (!persisted && currentRunOwner(govContext.runId)) throw await unsavedTurn(govContext.runId);
   if (!persisted && govContext.toolGuard) throw new ResumeClaimError(false);
 
   // A handoff stops every sibling. Only the targeted step can freeze its
@@ -1716,6 +1719,8 @@ async function runProviderAgentLoopInner(
         // precedence even on the very last turn (the runner checks its latch).
         !govContext.toolGuard?.paused && (!continuing || turn + 1 >= effectiveMaxTurns) ? result.content ?? "" : undefined,
       );
+      // GUV-03: with a run owner a turn that acted must be on record before anything goes on; else a resume could repeat it.
+      if (!saved && requestedCalls.length > 0 && currentRunOwner(govContext.runId)) throw await unsavedTurn(govContext.runId);
       if (!saved && govContext.toolGuard) throw new ResumeClaimError(false);
     }
 

@@ -53,7 +53,8 @@ import { runApprovedPausedCalls } from "./approved-calls";
 import { createStepCostTail, writeStepCostFloor } from "./step-cost";
 import { createModelCosts, type ModelCosts } from "./model-cost";
 import { currentRunOwner } from "../run/owner-context";
-import { outsideActionSaved, ownedWrite, stillOwnsRun } from "../run/run-owner";
+import { ownRunStep } from "../run/own-run-step";
+import { CUT_OFF, outsideActionSaved, ownedWrite, stillOwnsRun } from "../run/run-owner";
 import type { ComputerOutcome } from "../run/executor-worker";
 
 /**
@@ -63,6 +64,7 @@ import type { ComputerOutcome } from "../run/executor-worker";
  * of executeStep; null on every normal (non-handoff) step.
  */
 interface StepTakeover {
+  claimedAt: Date | null;
   ledgerId: string;
   aiConfig: AIClientConfig;
   resumeMessages: ChatMessage[];
@@ -128,7 +130,38 @@ async function resolveStepTakeover(
         ]
       : [];
 
-  return { ledgerId: ledger.id, aiConfig, resumeMessages };
+  return { ledgerId: ledger.id, claimedAt: ledger.claimedAt, aiConfig, resumeMessages };
+}
+
+/**
+ * GUV-03: a handoff leg always starts at the checkpoint of the handoff. One that was cut off after a turn of its own would do that turn
+ * again, so it ends here instead.
+ */
+async function failCutTakeover(runId: string, stepIndex: number, tenantId: string, takeover: StepTakeover): Promise<StepExecutionResult | null> {
+  const error = "The worker stopped after the handoff of this step, and the step cannot go on from there. " +
+    "Nothing was repeated. Check what it had already done, then start the run again.";
+  const row = await prisma.runStep.findFirst({
+    where: {
+      runId, stepIndex, status: "PENDING", reasoning: CUT_OFF, transcript: { not: Prisma.DbNull },
+      ...(takeover.claimedAt ? { createdAt: { gte: takeover.claimedAt } } : {}), ...ownRunStep(tenantId),
+    },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { id: true },
+  });
+  if (!row) return null;
+  const { count } = await ownedWrite(runId, async (db) => {
+    const closed = await db.runStep.updateMany({
+      where: { id: row.id, status: "PENDING", ...ownRunStep(tenantId) }, data: { status: "FAILED", reasoning: error, error, completedAt: new Date() },
+    });
+    if (closed.count) {
+      await db.handoffLedger.updateMany({ where: { id: takeover.ledgerId, runId, status: "CLAIMED" }, data: { status: "FAILED", completedAt: new Date() } });
+    }
+    return closed;
+  }).catch((err) => { if (err instanceof ResumeClaimError && err.lost) return { count: 0 }; throw err; });
+  if (count !== 1) {
+    return { stepId: row.id, status: "INTERRUPTED", lostOwnership: true, reasoning: "Another worker has the run", output: null, costUsd: 0, toolCallIds: [] };
+  }
+  await publishRunEvent(runId, { type: "STEP_FAILED", stepId: row.id, error });
+  return { stepId: row.id, status: "FAILED", reasoning: error, output: null, costUsd: 0, toolCallIds: [] };
 }
 
 /**
@@ -517,7 +550,10 @@ export async function executeStep(
     ...(hasOrderedReview(stepDef) ? {
       received: { input, memory: readMemory(stepDef, sharedMemory), companyName: run.pipeline.company.name, memberInput: isMemberInput(run, input) },
       companyConfig: run.pipeline.company.config, delivery } : {}),
-  });
+  }).catch((err) => { if (err instanceof ResumeClaimError && err.lost) return null; throw err; });
+  if (!gate) {
+    return { stepId: "", status: "INTERRUPTED", lostOwnership: true, reasoning: "Another worker has the run", output: null, costUsd: 0, toolCallIds: [] };
+  }
   // The finished row's own output and cost (its tool calls were counted by the worker that finished it): the runner restores it
   // when THIS job carries the run (a parallel group whose finisher exits on a parked sibling), or stands down (`lateCompleted`).
   const finishedElsewhere = (stepId: string, output: unknown, costUsd: number) => ({
@@ -564,6 +600,10 @@ export async function executeStep(
   const toolGuard = process.env.RUN_TOOL_LOOP === "true" ? {agentId:agent.id,paused:false} : undefined;
   // GUV-03: the owner of a run also goes on with a step whose worker stopped.
   const runOwner = currentRunOwner(runId);
+  if (runOwner && takeover) {
+    const cut = await failCutTakeover(runId, stepIndex, run.pipeline.company.tenantId, takeover);
+    if (cut) return cut;
+  }
   if ((exactOn || toolGuard || runOwner) && !takeover) {
     const claim = await claimPausedStepRow(runId, stepIndex, run.pipeline.company.tenantId, { ...delivery, currentGeneration: run.retryCount ?? 0 })
       .catch((err): PausedStepClaim => { if (err instanceof ResumeClaimError && err.lost) return { kind: "lost" }; throw err; });
