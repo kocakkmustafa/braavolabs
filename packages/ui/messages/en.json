@@ -871,6 +871,8 @@
       "computer": "Computer",
       "choose": "Choose a computer",
       "gone": "A computer that is no longer connected",
+      "look": "The agent may also look at these apps",
+      "lookNote": "Only an app that is open as a trial on your computer, and only its window. You are asked on the computer first. The pictures go through our server to the company that runs the step's model (now only Anthropic). Password fields and known key forms are blacked out; names, messages and other private text are not recognised. With this on, the agent has to look before every action.",
       "save": "Save",
       "remove": "Remove",
       "saved": "Saved.",

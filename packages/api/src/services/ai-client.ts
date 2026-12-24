@@ -1,3 +1,4 @@
+import type { Picture } from "../modules/agent/sight";
 import { teamDispatch } from "./team-model-policy";
 import { refuseStoppedWork } from "../modules/governance/stopped-work";
 import { assertMemberPayerConfig, currentMemberPayer } from "../lib/member-key-scope";
@@ -97,6 +98,8 @@ export interface ChatMessage {
   content: string;
   /** role:"tool" only — id of the ChatToolCall this message answers. */
   toolCallId?: string;
+  /** role:"tool" only: a picture for this one request (agent/sight.ts). Written as JSON it is only its hash and size. */
+  image?: Picture;
   /** role:"assistant" only — tool calls the model requested in that turn. */
   toolCalls?: ChatToolCall[];
 }
@@ -615,10 +618,12 @@ export function toAnthropicMessages(messages: ChatMessage[]): MessageParam[] {
   for (const m of messages) {
     if (m.role === "system") continue;
     if (m.role === "tool") {
+      const data = m.image?.base64();
       const block = {
         type: "tool_result" as const,
         tool_use_id: m.toolCallId ?? "",
-        content: m.content,
+        content: data ? [{ type: "text" as const, text: m.content },
+          { type: "image" as const, source: { type: "base64" as const, media_type: "image/png" as const, data } }] : m.content,
       };
       const last = out[out.length - 1];
       if (

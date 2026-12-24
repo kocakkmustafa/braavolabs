@@ -12,6 +12,7 @@ import {
 import { enrollmentCodeEnabled, spendEnrollmentCode } from "./enrollment-code";
 import { effectInputRefused } from "./effect-input";
 import { firstFetchUse } from "./fetch-once";
+import { isSight } from "./look-input";
 import { liveProposal } from "./proposal-run";
 import { current, enabled as assignmentsEnabled, endedBy, reportIn, reserveIn, scoped } from "./execution-assignment";
 
@@ -234,7 +235,7 @@ export async function dispatchEffect(actor: Actor, assignmentId: string) {
       sessionId: a.session_id, revision: Number(a.revision) };
     const step = await tx.runStep.findFirst({ where: { id: a.step_id, runId: a.run_id, run: { tenantId } },
       select: { stepIndex: true, name: true, input: true } });
-    if (!step || effectInputRefused(step.input)) return null;
+    if (!step || isSight(step.input) || effectInputRefused(step.input)) return null;
     const prior = await priorIn(tx, actor, a.run_id, step.name);
     if (prior.unknown || prior.succeeded) return null;
     const hash = effectHash(binding, step);

@@ -13,6 +13,7 @@ import { joinSession } from "../pipeline/schedule-session";
 import { proposalPrefix } from "./anchor-run";
 import { effectInputRefused, effectInputSchema, effectInputVersion } from "./effect-input";
 import { bundleId, permittedScope, teamOf, type ComputerScope } from "./computer-scope";
+import { proposalsOf, Turns, turnsLeft } from "./computer-turns";
 import { endedBy, scoped } from "./execution-assignment";
 import { assignmentConsent, executionGrantsRequired } from "./execution-gate";
 import { executionGrantEnabled } from "./execution-grant";
@@ -67,7 +68,9 @@ export type Asker = { tenantId: string; companyId: string; pipelineId: string; u
   stepIndex: number; stepName: string; attempt: Date; agentId: string;
   /** The definition this attempt runs with (computer-scope.ts): the one its owner allowed. */
   definition: string };
-type Written = { runId: string; stepId: string; attempt: Date; click: boolean };
+type Written = { runId: string; stepId: string; attempt: Date; click: boolean; number: number };
+/** `input` is made under the lock, where the number of a look is known. */
+export type Request = { app: string; action: string; sight?: "picture" | "open"; input: (number: number) => Prisma.InputJsonObject };
 
 /** Reads committed rows after the lock, which a repeatable-read snapshot would not. */
 const locked = <T>(tenantId: string, work: (tx: Tx) => Promise<T>) =>
@@ -79,18 +82,11 @@ const locked = <T>(tenantId: string, work: (tx: Tx) => Promise<T>) =>
  * and would ask for the same action again.
  */
 async function doneEarlier(tx: Tx, asker: Asker): Promise<boolean> {
-  const { tenantId, userId } = asker;
-  const closed = await tx.run.findMany({ where: { id: { startsWith: proposalPrefix }, tenantId, ownerUserId: userId, pipelineId: asker.pipelineId,
-    completedAt: { not: null }, input: { path: ["computerAction", "parentRunId"], equals: asker.runId } }, select: { id: true, input: true, status: true } });
-  const before = closed.flatMap(run => {
-    const marker = markerOf(run.input);
-    return marker && !(marker.parentStepId === asker.stepId && marker.parentAttemptMs === asker.attempt.getTime()) ? [{ ...run, marker }] : [];
-  });
-  if (!before.length) return false;
-  // A step that is started again has a row of its own; its name is unique in the pipeline (canAsk).
-  const same = new Set((await tx.runStep.findMany({ where: { id: { in: before.map(r => r.marker.parentStepId) }, runId: asker.runId, name: asker.stepName,
-    run: { tenantId, ownerUserId: userId } }, select: { id: true } })).map(s => s.id));
-  const mine = before.filter(r => same.has(r.marker.parentStepId));
+  const { tenantId } = asker;
+  // A look did nothing on the computer. A step that is started again has a row of its own (proposalsOf).
+  const mine = (await proposalsOf(tx, asker, { completedAt: { not: null } })).filter(({ marker }) => !marker.sight &&
+    !(marker.parentStepId === asker.stepId && marker.parentAttemptMs === asker.attempt.getTime()));
+  if (!mine.length) return false;
   if (mine.some(r => r.status === "COMPLETED" || r.status === "FAILED")) return true;
   // Closed as "nothing was done" while the computer was at it.
   return await tx.executionEffect.count({ where: { tenantId, settledAt: { not: null }, resultHash: { not: abandonedResultHash },
@@ -103,6 +99,12 @@ export async function writeProposal(asker: Asker, proposed: Proposed, ordinal: n
   if (!computerActionsEnabled()) return "off";
   const input = proposedInput(proposed);
   if (!input) return "invalid";
+  return writeRequest(asker, { app: proposed.app, action: proposed.action, input: () => input }, ordinal, told);
+}
+
+/** The same for a look (computer-picture.ts): one place decides who may ask for anything on this computer. */
+export async function writeRequest(asker: Asker, ask: Request, ordinal: number, told = false): Promise<Written | AnswerStatus> {
+  if (!computerActionsEnabled()) return "off";
   const { tenantId, userId, companyId, pipelineId } = asker;
   const actor = { tenantId, userId };
   const over: string[] = [];
@@ -116,7 +118,7 @@ export async function writeProposal(asker: Asker, proposed: Proposed, ordinal: n
     const found = permittedScope(parent.run.pipeline, await teamOf(tx, tenantId, companyId), userId, asker.stepIndex, asker.stepName);
     if (found && (found.changed || found.definition !== asker.definition)) return "changed";
     const scope = found?.scope;
-    if (!scope || !scope.apps.includes(proposed.app)) return "not_allowed";
+    if (!scope || !scope.apps.includes(ask.app) || (ask.sight && !scope.look)) return "not_allowed";
     // What somebody else wrote to the running step (steering, chat, an answer) stands in its prompt as an instruction.
     // Read by this step: taken in since its row was made, whichever attempt; a minute more for two clocks.
     if (await tx.steeringMessage.findFirst({ where: { runId: asker.runId, run: { tenantId }, consumedAt: { gte: new Date(parent.createdAt.getTime() - 60_000) },
@@ -143,7 +145,10 @@ export async function writeProposal(asker: Asker, proposed: Proposed, ordinal: n
       const theirs = markerOf(other.input)?.computerId ?? null;
       if (theirs === null || computerId === null || theirs === computerId) return "busy";
     }
-    if (!told && await doneEarlier(tx, asker)) return "earlier";
+    if (!ask.sight && !told && await doneEarlier(tx, asker)) return "earlier";
+    // The supervisor's limits, for a step that may look.
+    const number = scope.look ? await turnsLeft(tx, asker, ask.sight) : 1;
+    if (number === null) return "turns_over";
     // The same proposal again (a repeated call of the same attempt) writes nothing.
     const idempotencyKey = `computer-action:${asker.stepId}:${asker.attempt.getTime()}:${ordinal}`;
     if (await tx.run.findFirst({ where: { tenantId, idempotencyKey }, select: { id: true } })) return "busy";
@@ -157,18 +162,20 @@ export async function writeProposal(asker: Asker, proposed: Proposed, ordinal: n
     else await joinWorkSession(tx, actor, companyId, session.sessionId);
     const now = await grantClockIn(tx);
     const marker: ProposalMarker = { v: 1, parentRunId: asker.runId, parentStepId: asker.stepId,
-      parentAttemptMs: asker.attempt.getTime(), computerId, window: scope.window ?? null };
+      parentAttemptMs: asker.attempt.getTime(), computerId, window: scope.window ?? null,
+      ...(ask.sight ? { sight: ask.sight } : {}) };
     const run = await tx.run.create({ data: { id: proposalPrefix + randomUUID(), tenantId, workspaceId: companyId, pipelineId,
       ownerUserId: userId, trigger: scheduled ? "scheduled" : "manual", status: "PENDING", input: { computerAction: marker } as Prisma.InputJsonObject, idempotencyKey,
       deadline: new Date(now.getTime() + proposalMs) }, select: { id: true } });
     await tx.run.updateMany({ where: { id: run.id, tenantId }, data: { status: "RUNNING", state: "RUNNING", startedAt: now } });
     const step = await tx.runStep.create({ data: { runId: run.id, agentId: asker.agentId, stepIndex: 0, name: asker.stepName,
-      status: "RUNNING", input, startedAt: now,
-      reasoning: "The agent of this step asked for one action on the owner's computer. It waits for the owner's approval." },
+      status: "RUNNING", input: ask.input(number), startedAt: now,
+      reasoning: ask.sight ? "The agent of this step asked to see an app on the owner's computer. It waits for the owner there."
+        : "The agent of this step asked for one action on the owner's computer. It waits for the owner's approval." },
     select: { id: true } });
     await tx.activityLog.create({ data: { tenantId, actor: `agent:${asker.agentId}`, action: "computer_action.proposed", resource: "run",
-      resourceId: run.id, details: { parentRunId: asker.runId, parentStepId: asker.stepId, app: proposed.app, action: proposed.action } } });
-    return { runId: run.id, stepId: step.id, attempt: now, click: proposed.action === "click" };
+      resourceId: run.id, details: { parentRunId: asker.runId, parentStepId: asker.stepId, app: ask.app, action: ask.action } } });
+    return { runId: run.id, stepId: step.id, attempt: now, click: ask.action === "click", number };
   });
   // Their questions still stand on the phone, which shows one after the other: they would hold up the next.
   for (const runId of over) await closeAnchors({ tenantId, userId, runId }).catch(() => undefined);
@@ -196,8 +203,8 @@ class Over extends Error {
   constructor(readonly status: AnswerStatus) { super(status); }
 }
 
-type Target = { tenantId: string; userId: string; runId: string; stepId: string; attempt: Date };
-const liveAssignment = (t: Target) => scoped(t.tenantId, async tx => {
+export type Target ={ tenantId: string; userId: string; runId: string; stepId: string; attempt: Date };
+export const liveAssignment =(t: Target) => scoped(t.tenantId, async tx => {
   const a = await tx.executionAssignment.findFirst({ where: { tenantId: t.tenantId, userId: t.userId, runId: t.runId, stepId: t.stepId,
     attempt: t.attempt }, select: { id: true, ended: true, expiresAt: true, computerId: true } });
   return a && { id: a.id, computerId: a.computerId, lapsedMs: (await grantClockIn(tx)).getTime() - a.expiresAt.getTime(), ended: a.ended };
@@ -359,10 +366,7 @@ async function closeAnchors(t: Pick<Target, "tenantId" | "userId" | "runId">) {
 
 export const computerActionTool = "computer_action";
 /** The one tool of a step whose owner allowed it apps on a computer. Never in the global registry. */
-export function computerActionFor(asker: Asker, scope: ComputerScope, opts = waits()): ToolDefinition {
-  let ordinal = 0;
-  let waiting = false;
-  let told = false;
+export function computerActionFor(asker: Asker, scope: ComputerScope, opts = waits(), turns = new Turns()): ToolDefinition {
   const refused = new Set<string>();
   return ownTool({
     name: computerActionTool,
@@ -389,19 +393,22 @@ export function computerActionFor(asker: Asker, scope: ComputerScope, opts = wai
       const same = JSON.stringify(proposedInput(proposed.data));
       // A no is a no: neither the same question again, nor one question after the other.
       if (refused.has(same) || refused.size >= 3) return answer("declined");
-      if (waiting) return answer("busy");
-      waiting = true;
+      if (turns.waiting) return answer("busy");
+      const no = turns.mayAct();
+      if (no) return answer(no);
+      turns.waiting = true;
       try {
         if (!computerActionsEnabled()) return answer("off");
         if (await unknownBefore(asker)) return answer("unknown");
-        const written = await writeProposal(asker, proposed.data, ++ordinal, told);
-        if (written === "earlier") told = true;
+        const written = await writeProposal(asker, proposed.data, ++turns.ordinal, turns.told);
+        if (written === "earlier") turns.told = true;
         if (typeof written === "string") return answer(written);
         const status = await follow(written, asker, opts);
         if (status === "declined") refused.add(same);
+        turns.acted(status);
         return answer(status);
       } finally {
-        waiting = false;
+        turns.waiting = false;
       }
     },
   });

@@ -46,6 +46,13 @@ export const settleSchema = identitySchema.extend({
   effectId: uuid, outcome: z.enum(["succeeded", "failed"]),
   resultHash: hex64.refine(h => h !== abandonedResultHash), ...proof,
 });
+// BIL-02: the answer to a look (docs/computer-look.md, section 10). Everything but the bytes is signed; the hash binds those.
+const side = z.number().int().nonnegative().max(65_535);
+export const seenSchema = identitySchema.extend({
+  outcome: z.enum(["picture", "opened", "declined", "not_shown", "no_picture"]),
+  width: side, height: side, pointsWidth: side, pointsHeight: side, hidden: side,
+  pngSha256: z.union([hex64, z.literal("")]), pngBase64: z.string().min(1).max(Math.ceil((512 * 1024) / 3) * 4).optional(), ...proof,
+});
 export const abandonSchema = z.strictObject({ effectHash: hex64 });
 // MOB-04 c: proof of possession for reading a dispatched effect while
 // EXECUTION_GRANTS is on. Sent as query values, so issuedAtMs arrives as a
@@ -96,6 +103,11 @@ export const statement = {
   power: (a: Actor, b: Identity & { v: number; assignmentId: string; event: string; issuedAtMs: number }) =>
     JSON.stringify([executorDomain, executorVersion, "ES256", "power", a.tenantId, a.userId,
       b.computerId, b.keyId, b.connectionId, b.v, b.assignmentId, b.event, b.issuedAtMs]),
+  seen: (a: Actor, b: Identity & { assignmentId: string; outcome: string; width: number; height: number; pointsWidth: number;
+    pointsHeight: number; hidden: number; pngSha256: string; issuedAtMs: number }) =>
+    JSON.stringify([executorDomain, executorVersion, "ES256", "seen", a.tenantId, a.userId,
+      b.computerId, b.keyId, b.connectionId, b.assignmentId, b.outcome, b.width, b.height, b.pointsWidth, b.pointsHeight,
+      b.hidden, b.pngSha256, b.issuedAtMs]),
   // MOB-04 c: reading the dispatched effect of one assignment (and so
   // consuming its execution grant) is signed by the enrolled computer key for
   // the connection that signed the claim. Fresh and once-only (fetch-once.ts).

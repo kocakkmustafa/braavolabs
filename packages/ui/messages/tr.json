@@ -871,6 +871,8 @@
       "computer": "Bilgisayar",
       "choose": "Bir bilgisayar seçin",
       "gone": "Artık bağlı olmayan bir bilgisayar",
+      "look": "Ajan bu uygulamalara bakabilsin de",
+      "lookNote": "Yalnızca bilgisayarınızda deneme olarak açık olan uygulama ve yalnızca onun penceresi. Önce bilgisayarda size sorulur. Resimler sunucumuz üzerinden adımın modelini çalıştıran şirkete gider (şimdilik yalnızca Anthropic). Parola alanları ve bilinen anahtar biçimleri karartılır; adlar, mesajlar ve diğer özel metinler tanınmaz. Bu açıkken ajan her işlemden önce bakmak zorundadır.",
       "save": "Kaydet",
       "remove": "Kaldır",
       "saved": "Kaydedildi.",

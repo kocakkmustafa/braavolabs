@@ -1,0 +1,70 @@
+// BIL-02, docs/computer-look.md: the one picture of the owner's app that the next model request may carry.
+// It lives here, beside the loop, and never in the loop's messages: those are saved at every turn boundary.
+import type { AIClientConfig, ChatMessage } from "../../services/ai-client";
+
+export const lookTool = "computer_look";
+/** First version: only this company, and only at its own address. */
+export const sightProvider = "ANTHROPIC";
+export const canCarryPicture = (config: Pick<AIClientConfig, "provider"> | null) =>
+  config?.provider === sightProvider && !process.env.ANTHROPIC_BASE_URL?.trim();
+
+export type PictureFacts = { number: number; width: number; height: number; pngSha256: string };
+/** Whatever writes this as JSON (a checkpoint, a log, the binding of a paid call) gets the facts, never the bytes. */
+export class Picture {
+  #png: Buffer | null;
+  constructor(readonly facts: Readonly<PictureFacts>, png: Buffer) { this.#png = png; }
+  /** null once it was taken back. */
+  base64(): string | null { return this.#png?.toString("base64") ?? null; }
+  drop() { this.#png = null; }
+  toJSON() { return { sha256: this.facts.pngSha256, width: this.facts.width, height: this.facts.height }; }
+}
+
+export class Sight {
+  #picture: Picture | null = null;
+  #sent = false;
+  #to: Pick<AIClientConfig, "provider"> | null = null;
+  /** The model answered a request that carried a picture, and no action has used that up. */
+  unused = false;
+  /** Looks since the last action. */
+  looks = 0;
+  /** `allowed`: may a picture still go out? Asked right before every send. */
+  constructor(private readonly allowed: () => Promise<boolean>) {}
+
+  /** A new loop has seen nothing. */
+  begin() { this.drop(); this.unused = false; this.looks = 0; }
+  hold(picture: Picture) { this.drop(); this.#picture = picture; }
+  drop() { this.#picture?.drop(); this.#picture = null; this.#sent = false; }
+  /** Whether the provider of the running loop could be shown a picture. */
+  sees() { return canCarryPicture(this.#to); }
+
+  /** The messages of one request: a copy with the picture at the answer of its look, or the messages as they are. */
+  project(messages: ChatMessage[], config: Pick<AIClientConfig, "provider">): ChatMessage[] {
+    this.#to = config;
+    const picture = this.#picture;
+    if (!picture) return messages;
+    const at = canCarryPicture(config) ? answerOf(messages, picture.facts.number) : -1;
+    if (at < 0) { this.drop(); return messages; }
+    this.#sent = true;
+    return messages.map((m, n) => n === at ? { ...m, image: picture } : m);
+  }
+  /** Right before a send, also a repeated one. Not allowed any more, or not known: the request goes without the bytes. */
+  async recheck() {
+    if (this.#picture && !await this.allowed().catch(() => false)) this.drop();
+  }
+  /** The model answered. */
+  answered() {
+    if (this.#picture && this.#sent) this.unused = true;
+    this.drop();
+  }
+}
+
+/** The answer to this look in the last round of calls. */
+function answerOf(messages: ChatMessage[], number: number): number {
+  let last = messages.length - 1;
+  while (last >= 0 && messages[last].role !== "assistant") last--;
+  const ids = new Set(messages[last]?.toolCalls?.filter(c => c.name === lookTool).map(c => c.id));
+  return messages.findIndex((m, n) => n > last && m.role === "tool" && ids.has(m.toolCallId ?? "") && numberIn(m.content) === number);
+}
+function numberIn(content: string): unknown {
+  try { return (JSON.parse(content) as { picture?: { number?: unknown } }).picture?.number; } catch { return undefined; }
+}

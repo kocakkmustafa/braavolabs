@@ -871,6 +871,8 @@
       "computer": "Ordenador",
       "choose": "Elige un ordenador",
       "gone": "Un ordenador que ya no está conectado",
+      "look": "El agente también puede mirar estas apps",
+      "lookNote": "Solo una app abierta como prueba en tu ordenador, y solo su ventana. Primero se te pregunta en el ordenador. Las imágenes pasan por nuestro servidor a la empresa que ejecuta el modelo del paso (por ahora solo Anthropic). Los campos de contraseña y los formatos de clave conocidos se tapan en negro; los nombres, mensajes y otros textos privados no se reconocen. Con esto activado, el agente debe mirar antes de cada acción.",
       "save": "Guardar",
       "remove": "Quitar",
       "saved": "Guardado.",
