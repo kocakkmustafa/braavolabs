@@ -26,11 +26,12 @@ import { pairedApproval } from "../approval/paired-approval";
  * degrades to the in-memory map (the earlier single-process behaviour). The
  * event/command CHANNELS already run over Redis pub/sub.
  */
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { Router } from "express";
 import { authMiddleware } from "../../middleware/auth";
 import { AppError } from "../../middleware/error";
 import { rateLimit } from "../../middleware/rateLimit";
+import { getCookieAccessToken } from "../../lib/authCookies";
 import { logger } from "../../lib/logger";
 import { isAccountClosed } from "../../lib/account-closure";
 import { runWithTenant } from "../../lib/tenant-context";
@@ -216,20 +217,36 @@ relayRouter.get("/sessions", async (req, res, next) => {
 // removed phone whose access token still runs cannot use up what the computer needs): content
 // events are frequent but cheap (cached host liveness); key frames, commands
 // and the peer directory each read the pairing store.
-const bySealedLogin = (req: any): string => `${req.auth!.tenantId}:${req.auth!.userId}:${req.auth!.pushSessionId ?? "-"}`;
+//
+// A login without an id (its session row could not be written, or an older one) is told apart by its access token, so
+// that two of them do not share one bound. All logins of a user together have a ceiling as well: a new login or a
+// new token is no fresh start. It is asked second, so that what one login is refused does not count for the others.
+const bySealedUser = (req: any): string => `${req.auth!.tenantId}:${req.auth!.userId}`;
+const bySealedLogin = (req: any): string => `${bySealedUser(req)}:${req.auth!.pushSessionId ?? tokenMark(req)}`;
+/** Of the signed part only: the signature has more than one spelling. A digest, because Redis must not hold a token. */
+function tokenMark(req: any): string {
+  const header: unknown = req.headers?.authorization;
+  const token = typeof header === "string" && header.startsWith("Bearer ") ? header.slice(7) : getCookieAccessToken(req);
+  return token ? `t-${createHash("sha256").update(token.slice(0, token.lastIndexOf("."))).digest("base64url").slice(0, 22)}` : "-";
+}
 export const SEALED_EVENTS_PER_MINUTE = 1_200;
 export const SEALED_LOOKUPS_PER_MINUTE = 180;
-const sealedEventLimit = rateLimit({
-  keyPrefix: "rl:relay:sealed-events", windowMs: 60_000, maxRequests: SEALED_EVENTS_PER_MINUTE, identify: bySealedLogin,
-});
-const sealedLookupLimit = rateLimit({
-  keyPrefix: "rl:relay:sealed-lookups", windowMs: 60_000, maxRequests: SEALED_LOOKUPS_PER_MINUTE, identify: bySealedLogin,
-});
-/** Run a limiter inside a handler: false when it has already answered. */
-async function within(limit: ReturnType<typeof rateLimit>, req: any, res: any): Promise<boolean> {
-  let passed = false;
-  await limit(req, res, () => { passed = true; });
-  return passed;
+/** The ceiling of a user is that of this many logins: the eight phones a session can have, and two computers. */
+export const SEALED_LOGINS_PER_USER = 10;
+const sealedLimits = (keyPrefix: string, perLogin: number) => [
+  rateLimit({ keyPrefix, windowMs: 60_000, maxRequests: perLogin, identify: bySealedLogin }),
+  rateLimit({ keyPrefix: `${keyPrefix}-user`, windowMs: 60_000, maxRequests: perLogin * SEALED_LOGINS_PER_USER, identify: bySealedUser }),
+];
+const sealedEventLimit = sealedLimits("rl:relay:sealed-events", SEALED_EVENTS_PER_MINUTE);
+const sealedLookupLimit = sealedLimits("rl:relay:sealed-lookups", SEALED_LOOKUPS_PER_MINUTE);
+/** Run limiters inside a handler, one after the other: false when one of them has already answered. */
+async function within(limits: ReturnType<typeof rateLimit>[], req: any, res: any): Promise<boolean> {
+  for (const limit of limits) {
+    let passed = false;
+    await limit(req, res, () => { passed = true; });
+    if (!passed) return false;
+  }
+  return true;
 }
 
 async function postSealed(req: any, res: any, direction: "events" | "commands"): Promise<void> {

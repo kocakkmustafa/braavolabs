@@ -10,7 +10,7 @@
  */
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { randomBytes, type KeyObject } from "node:crypto";
+import { randomBytes, randomUUID, type KeyObject } from "node:crypto";
 import { ZodError } from "zod";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Router } from "express";
@@ -77,7 +77,7 @@ vi.mock("../../media/caller-identity", () => {
 import * as redisModule from "../../../lib/redis";
 import * as callerModule from "../../media/caller-identity";
 import { AppError } from "../../../middleware/error";
-import { relayRouter, relayState, SEALED_EVENTS_PER_MINUTE, SEALED_LOOKUPS_PER_MINUTE, SEALED_STREAM_MAX_MS } from "../router";
+import { relayRouter, relayState, SEALED_EVENTS_PER_MINUTE, SEALED_LOGINS_PER_USER, SEALED_LOOKUPS_PER_MINUTE, SEALED_STREAM_MAX_MS } from "../router";
 import { SealedFrameSchema, SealedKeyFrameSchema, frameContext, wrapContext, SEALED_APPROVAL_PLACEHOLDER, type SealedKeyFrame } from "../sealed";
 import { createRedisRegistryStore } from "../registry-store";
 import { HOST_LIVE_CACHE_MS } from "../sealed-session";
@@ -116,12 +116,12 @@ const events = handler(relayRouter, "get", "/sessions/:id/events");
  * Status as the app's error middleware would send it; any other error fails the test. `login`: the phone whose login
  * asks (null: a login with no phone key); by default the phone that made the frame, else the first phone.
  */
-async function call(h: any, req: { params?: any; body?: any; query?: any; user?: string; login?: string | null }) {
+async function call(h: any, req: { params?: any; body?: any; query?: any; user?: string; login?: string | null; token?: string }) {
   const login = req.login === undefined ? req.body?.kid ?? req.body?.sender?.keyId ?? PHONE_1 : req.login;
   const res: any = { statusCode: 200, headers: {}, status(c: number) { this.statusCode = c; return this; },
     json(b: unknown) { this.body = b; return this; }, setHeader() { return this; }, set(k: string, v: string) { this.headers[k] = v; return this; } };
   let err: unknown;
-  await h({ params: req.params ?? {}, query: req.query ?? {}, headers: {}, body: req.body ?? {},
+  await h({ params: req.params ?? {}, query: req.query ?? {}, headers: req.token ? { authorization: `Bearer ${req.token}` } : {}, body: req.body ?? {},
     auth: { tenantId: "tenant-a", userId: req.user ?? "user-1", role: "member", pushSessionId: login === null ? undefined : "login " + login },
     on: () => {} }, res, (e?: unknown) => { err = e; });
   if (err instanceof AppError) return { status: err.statusCode, code: err.code, body: undefined, headers: {} as Record<string, string> };
@@ -614,6 +614,35 @@ describe("increment 4: the session is bound to the lasting phone key", () => {
     for (let i = 0; i <= SEALED_LOOKUPS_PER_MINUTE; i++) await call(peersRoute(), { params: { id: sessionId } });
     expect((await call(peersRoute(), { params: { id: sessionId } })).status).toBe(429);
     expect((await call(peersRoute(), { params: { id: sessionId }, login: null })).status).toBe(200);
+  });
+
+  it("two logins without an id do not share one bound, and no token stands in Redis", async () => {
+    const look = (token: string) => call(peersRoute(), { params: { id: sessionId }, login: null, token });
+    const [one, two] = [randomUUID(), randomUUID()].map(id => `head.${id}.sign`) as [string, string];
+    for (let i = 0; i <= SEALED_LOOKUPS_PER_MINUTE; i++) await look(one);
+    expect((await look(one)).status).toBe(429);
+    expect((await look(one.replace(/sign$/, "sigm"))).status).toBe(429); // another spelling of the signature is the same login
+    expect((await look(two)).status).toBe(200);
+    expect([...counters.keys()].join()).not.toContain(one.split(".")[1]!);
+  });
+
+  it("all logins of a user together have a ceiling; what one login is refused does not count for the others", async () => {
+    const look = (login: string, user?: string) => call(peersRoute(), { params: { id: sessionId }, login, user });
+    const total = "rl:relay:sealed-lookups-user:tenant-a:user-1";
+    counters.clear();
+    for (let i = 0; i < SEALED_LOOKUPS_PER_MINUTE + 50; i++) await look(PHONE_1);
+    expect(counters.get(total)).toBe(SEALED_LOOKUPS_PER_MINUTE);
+    counters.set(total, SEALED_LOOKUPS_PER_MINUTE * SEALED_LOGINS_PER_USER);
+    expect((await look("a new login")).status).toBe(429);
+    expect((await look("a new login", "user-2")).status).toBe(404); // another user of the workspace is not affected
+    const content = (n: number) => sealFrame(contentKey, sessionId, "events", 1, host.keyId, n, { type: "agent-turn", summary: "x" });
+    await ev(keyFrame(host, sessionId, 1, contentKey, wrapFor(phone)));
+    counters.clear();
+    await ev(keyFrame(host, sessionId, 1, contentKey, wrapFor(phone)));
+    expect((await ev(content(1))).status).toBe(202);
+    counters.set("rl:relay:sealed-events-user:tenant-a:user-1", SEALED_EVENTS_PER_MINUTE * SEALED_LOGINS_PER_USER);
+    expect((await ev(content(2))).status).toBe(429);
+    expect((await cmd({ type: "kill" })).status).toBe(202);
   });
 
   it("only the login of the key reads and writes: not another login of the same person, not one without an id", async () => {
