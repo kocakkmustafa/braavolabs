@@ -18,7 +18,7 @@ import { AppError } from "../../middleware/error";
 import { rateLimit } from "../../middleware/rateLimit";
 import { systemScope } from "../../middleware/system-scope";
 import { checkClosure, closeAccount, reopenAccount, type Subject } from "../user/account-closure";
-import { isPlatformAdminEmail } from "./router";
+import { isPlatformAdmin, isPlatformAdminEmail } from "../../lib/platform-admin";
 
 export const accountClosureRouter: Router = Router();
 
@@ -38,9 +38,7 @@ const platformAdmin: RequestHandler = async (req, res, next) => {
     await authMiddleware(req, res, () => { signedIn = true; });
     if (!signedIn) return; // answered by authMiddleware
     const { userId, tenantId } = req.auth!;
-    const me = await runWithTenant(tenantId, async () =>
-      prisma.user.findFirst({ where: { id: userId, tenantId }, select: { email: true, emailVerifiedAt: true } }));
-    if (!me?.emailVerifiedAt || !isPlatformAdminEmail(me.email)) throw new AppError(403, "Restricted to platform admins");
+    if (!(await runWithTenant(tenantId, () => isPlatformAdmin({ userId, tenantId })))) throw new AppError(403, "Restricted to platform admins");
     res.set("Cache-Control", "no-store");
     next();
   } catch (err) { next(err); }
