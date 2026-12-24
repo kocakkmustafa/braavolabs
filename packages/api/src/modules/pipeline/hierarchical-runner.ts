@@ -36,6 +36,7 @@ import {
   trackDelegation,
   clearDelegationCounter,
 } from "./hierarchical";
+import { createModelCosts } from "./model-cost";
 import { delegationKey, loadDelegationResumePlan, startingCost, takeInterrupted, takeReusable, type DelegationResumePlan, type InterruptedDelegation } from "./hierarchical-resume";
 
 // Register the `delegate` tool exactly once on module load. The
@@ -383,6 +384,8 @@ function ensureDelegateToolRegistered(): void {
       // row on this delegation's run-step) and the loop honours pause/cancel at turn boundaries.
       const workerKey = { id: stepRowId, status: "RUNNING" as const, startedAt, ...owned };
       const workerSpend = loopSpend(resumedRow);
+      const workerModels = createModelCosts({ tenantId: ctx.tenantId, runId: ctx.runId, stepId: stepRowId,
+        claim: { id: stepRowId, startedAt }, priorUsd: priorRowCostUsd });
       let workerResult: Awaited<ReturnType<typeof runAgentLoop>>;
       try {
         const resumeMessages = resumedRow
@@ -409,12 +412,15 @@ function ensureDelegateToolRegistered(): void {
             ...(process.env.RUN_TOOL_LOOP === "true" ? {toolGuard:{agentId:worker.id,paused:false}} : {}),
             ...(ctx.assertManager ? { assertResumeClaim: ctx.assertManager } : {}),
             approvalStop: ctx.runStop,
-            onPaid: workerSpend.onPaid,
+            onPaid: (delta, model) => { workerSpend.onPaid(delta); workerModels.add(delta, model); },
             onUsage: workerSpend.onUsage,
           },
         });
       } catch (err) {
-        if (err instanceof ResumeClaimError && err.lost) throw err;
+        if (err instanceof ResumeClaimError && err.lost) {
+          await workerModels.finish();
+          throw err;
+        }
         if (!isTurnBoundaryInterrupt(err)) {
           // BRA-210: the crashed loop's completed turns were PAID. Count them on
           // the run counter (the next delegation's budget gate and the final write see them) and on the row (a resume's
@@ -423,6 +429,7 @@ function ensureDelegateToolRegistered(): void {
           const paidUsd = workerSpend.onFailure(err);
           ctx.totalCost.value += paidUsd;
           if (err && typeof err === "object") ctx.countedWorkerErrors.add(err);
+          await workerModels.finish(); // GOZ-04: after the budget counter, while the row is still this worker's claim
           // A crashed worker must not leave its step RUNNING: it would hide from the loop stop's FAILED chain.
           // A worker the global stop refused did not fail: PENDING keeps its checkpoint, and five refused workers do not
           // read as a failure loop once the stop is released.
@@ -455,6 +462,7 @@ function ensureDelegateToolRegistered(): void {
         // and the job budget can be spent twice.
         const paidUsd = workerSpend.onFailure(err);
         ctx.totalCost.value += paidUsd;
+        await workerModels.finish();
         ctx.runStop.status ??= (await stoppedFromOutside(ctx.runId, ctx.tenantId)) ?? "PAUSED";
         await prisma.runStep.update({
           where: workerKey,
@@ -475,6 +483,7 @@ function ensureDelegateToolRegistered(): void {
       }
       workerSpend.onResult(workerResult);
       ctx.totalCost.value += workerResult.totalCostUsd ?? 0;
+      await workerModels.finish(); // GOZ-04: a parallel delegation's budget check already sees this cost
 
       // BRA-111: a gated tool call opened an approval and the run is WAITING_APPROVAL. That is a pause,
       // not a failure: the step is marked PENDING so it neither poisons the loop stop's FAILED chain nor looks
@@ -694,10 +703,16 @@ export async function processHierarchicalRun(opts: {
 
   const managerSpend = loopSpend(dispatch.kind === "start" ? undefined : dispatch);
   let managerCheckpoint: TranscriptCheckpoint | undefined;
-  const settle = (outcome: ManagerOutcome, observedStop = false) => closeManagerDispatch({
-    runId, tenantId, managerId: manager.id, id: managerStepId, startedAt: claimedAt,
-    costUsd: ctx.totalCost.value, ...managerSpend.tokens(), outcome, observedStop,
-  });
+  // GOZ-04: the manager's own calls per model, a figure of its own beside the run-level total.
+  const managerModels = createModelCosts({ tenantId, runId, stepId: null, claim: { id: managerStepId, startedAt: claimedAt },
+    priorUsd: Math.max(0, startingCost(resume) - resume.delegationCost) });
+  const settle = async (outcome: ManagerOutcome, observedStop = false) => {
+    await managerModels.finish();
+    return closeManagerDispatch({
+      runId, tenantId, managerId: manager.id, id: managerStepId, startedAt: claimedAt,
+      costUsd: ctx.totalCost.value, ...managerSpend.tokens(), outcome, observedStop,
+    });
+  };
   const park = (beforeLocalStart = false) => settle({
     kind: "park",
     ...(beforeLocalStart ? { checkpoint: { beforeLocalStart: true } } : {}),
@@ -748,7 +763,7 @@ export async function processHierarchicalRun(opts: {
         // No dispatch row → no safe place to record calls: fail closed rather than run ungoverned.
         govContext: {
           ...requireManagerGovContext(ctx, manager.autonomy),
-          onPaid: managerSpend.onPaid,
+          onPaid: (delta, model) => { managerSpend.onPaid(delta); managerModels.add(delta, model); },
           onUsage: managerSpend.onUsage,
           claimStartedAt: claimedAt,
           ...(process.env.PROVIDER_SPEND_CAP === "true" ? { providerAuthority: tenantKeyProviderAuthority() } : {}),
