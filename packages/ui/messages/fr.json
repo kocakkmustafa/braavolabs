@@ -238,7 +238,37 @@
       "nlCreate": "Créer",
       "nlCreating": "Création…",
       "nlNeedCompany": "Créez d'abord un espace de travail pour ajouter un pipeline.",
-      "nlCancel": "Annuler"
+      "nlCancel": "Annuler",
+      "codeJob": {
+        "title": "Tâche de code pour votre ordinateur",
+        "intro": "Une seule commande que votre propre ordinateur exécute sur un serveur ou dans un conteneur. La créer ne lance rien : vous la lancez dans l’application mobile et y approuvez la commande exacte.",
+        "name": "Nom",
+        "place": "Où elle s’exécute",
+        "ssh": "Serveur (SSH)",
+        "docker": "Conteneur (Docker)",
+        "targetSsh": "Adresse du serveur",
+        "targetDocker": "Nom du conteneur",
+        "targetHint": "Cet emplacement doit aussi être autorisé sur votre ordinateur.",
+        "targetBad": "Utilisez un nom ou une adresse simple, sans espace ni option.",
+        "task": "Ce qu’elle fait",
+        "own": "Ma propre commande",
+        "command": "Commande",
+        "commandHint": "Tout le monde dans l’espace de travail peut lire ceci. N’y écrivez ni mot de passe ni clé.",
+        "folder": "Dossier du projet (facultatif)",
+        "folderHint": "Un chemin sur ce serveur ou dans ce conteneur.",
+        "folderBad": "Utilisez un chemin sans espace et sans ~ (A–Z a–z 0–9 / . _ - @ % + : ,).",
+        "preview": "Commande qui sera exécutée",
+        "noAgent": "Cet espace de travail n’a pas encore d’agent. Ajoutez-en un d’abord ; la tâche est inscrite à son nom.",
+        "commandBad": "Cette commande ne peut pas s’exécuter sur un ordinateur. Utilisez des mots simples, sans tube, redirection, variable ni saut de ligne.",
+        "startOnPhone": "Cette tâche s’exécute sur votre propre ordinateur. Lancez-la dans l’application mobile.",
+        "tasks": {
+          "npm-test": "Lancer les tests (npm)",
+          "npm-build": "Compiler le projet (npm)",
+          "make-test": "Lancer les tests (make)",
+          "pytest": "Lancer les tests (pytest)",
+          "git-status": "Afficher l’état Git"
+        }
+      }
     },
     "settings": {
       "navProfile": "Profil",
@@ -951,7 +981,9 @@
         "loadFailed": "La liste des personnes n’a pas pu être chargée. Fermez l’éditeur et rouvrez-le.",
         "pill": "Réviseurs : {count}",
         "errorNotAllowed": "Un réviseur choisi ne peut plus approuver dans cette entreprise. Modifiez les étapes et remplacez-le.",
-        "errorRequester": "Vous répondez des exécutions de ce workflow, vous ne pouvez donc pas les relire. Choisissez quelqu’un d’autre. S’il est lancé à la main, une autre personne peut le lancer."
+        "errorRequester": "Vous répondez des exécutions de ce workflow, vous ne pouvez donc pas les relire. Choisissez quelqu’un d’autre. S’il est lancé à la main, une autre personne peut le lancer.",
+        "errorUnconfirmed": "Confirmez d’abord votre propre adresse e-mail. Sans cela, vous ne pouvez pas lancer un workflow avec des réviseurs.",
+        "errorChanged": "Non enregistré. Les étapes ont été modifiées entre-temps. Rechargez la page et refaites votre modification."
       }
     },
     "connections": {

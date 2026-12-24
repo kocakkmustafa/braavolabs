@@ -238,7 +238,37 @@
       "nlCreate": "Create",
       "nlCreating": "Creating…",
       "nlNeedCompany": "Create a workspace first to add a pipeline.",
-      "nlCancel": "Cancel"
+      "nlCancel": "Cancel",
+      "codeJob": {
+        "title": "Code job for your computer",
+        "intro": "One command that your own computer runs on a server or in a container. Creating it starts nothing: you start it in the phone app and approve the exact command there.",
+        "name": "Name",
+        "place": "Where it runs",
+        "ssh": "Server (SSH)",
+        "docker": "Container (Docker)",
+        "targetSsh": "Server address",
+        "targetDocker": "Container name",
+        "targetHint": "This place must also be allowed on your computer.",
+        "targetBad": "Use a plain name or address, without spaces or options.",
+        "task": "What it does",
+        "own": "My own command",
+        "command": "Command",
+        "commandHint": "Everyone in the workspace can read this. Do not write a password or a key here.",
+        "folder": "Project folder (optional)",
+        "folderHint": "A path on that server or in that container.",
+        "folderBad": "Use a path without spaces and without ~ (A–Z a–z 0–9 / . _ - @ % + : ,).",
+        "preview": "This will run",
+        "noAgent": "This workspace has no agent yet. Add one first; the job is written to its name.",
+        "commandBad": "This command cannot run on a computer. Use plain words, without pipes, redirects, variables or line breaks.",
+        "startOnPhone": "This job runs on your own computer. Start it in the phone app.",
+        "tasks": {
+          "npm-test": "Run the tests (npm)",
+          "npm-build": "Build the project (npm)",
+          "make-test": "Run the tests (make)",
+          "pytest": "Run the tests (pytest)",
+          "git-status": "Show the Git status"
+        }
+      }
     },
     "settings": {
       "navProfile": "Profile",
@@ -951,7 +981,9 @@
         "loadFailed": "The list of people could not be loaded. Close the editor and open it again.",
         "pill": "Reviewers: {count}",
         "errorNotAllowed": "A chosen reviewer may not approve in this company any more. Edit the steps and replace them.",
-        "errorRequester": "You answer for the runs of this workflow, so you cannot review them. Choose somebody else. If it is started by hand, another person can start it."
+        "errorRequester": "You answer for the runs of this workflow, so you cannot review them. Choose somebody else. If it is started by hand, another person can start it.",
+        "errorUnconfirmed": "Confirm your own email address first. Without it you cannot start a workflow with reviewers.",
+        "errorChanged": "Not saved. The steps were changed in the meantime. Reload the page and make your change again."
       }
     },
     "connections": {

@@ -238,7 +238,37 @@
       "nlCreate": "Utwórz",
       "nlCreating": "Tworzenie…",
       "nlNeedCompany": "Najpierw utwórz obszar roboczy, aby dodać pipeline.",
-      "nlCancel": "Anuluj"
+      "nlCancel": "Anuluj",
+      "codeJob": {
+        "title": "Zadanie z kodem dla twojego komputera",
+        "intro": "Jedno polecenie, które twój własny komputer wykonuje na serwerze lub w kontenerze. Utworzenie niczego nie uruchamia: uruchamiasz je w aplikacji na telefonie i tam zatwierdzasz dokładnie to polecenie.",
+        "name": "Nazwa",
+        "place": "Gdzie działa",
+        "ssh": "Serwer (SSH)",
+        "docker": "Kontener (Docker)",
+        "targetSsh": "Adres serwera",
+        "targetDocker": "Nazwa kontenera",
+        "targetHint": "To miejsce musi być dozwolone także na twoim komputerze.",
+        "targetBad": "Podaj zwykłą nazwę lub adres, bez spacji i opcji.",
+        "task": "Co robi",
+        "own": "Własne polecenie",
+        "command": "Polecenie",
+        "commandHint": "Każdy w obszarze roboczym może to przeczytać. Nie wpisuj tu hasła ani klucza.",
+        "folder": "Folder projektu (opcjonalnie)",
+        "folderHint": "Ścieżka na tym serwerze lub w tym kontenerze.",
+        "folderBad": "Podaj ścieżkę bez spacji i bez ~ (A–Z a–z 0–9 / . _ - @ % + : ,).",
+        "preview": "Zostanie wykonane",
+        "noAgent": "Ten obszar roboczy nie ma jeszcze agenta. Najpierw go dodaj; zadanie jest zapisywane na jego nazwę.",
+        "commandBad": "Tego polecenia nie można wykonać na komputerze. Użyj zwykłych słów, bez potoków, przekierowań, zmiennych i podziałów wiersza.",
+        "startOnPhone": "To zadanie działa na twoim własnym komputerze. Uruchom je w aplikacji na telefonie.",
+        "tasks": {
+          "npm-test": "Uruchom testy (npm)",
+          "npm-build": "Zbuduj projekt (npm)",
+          "make-test": "Uruchom testy (make)",
+          "pytest": "Uruchom testy (pytest)",
+          "git-status": "Pokaż stan Git"
+        }
+      }
     },
     "settings": {
       "navProfile": "Profil",
@@ -951,7 +981,9 @@
         "loadFailed": "Nie udało się wczytać listy osób. Zamknij edytor i otwórz go ponownie.",
         "pill": "Recenzenci: {count}",
         "errorNotAllowed": "Wybrany recenzent nie może już zatwierdzać w tej firmie. Edytuj kroki i zastąp go.",
-        "errorRequester": "Odpowiadasz za uruchomienia tego przepływu, więc nie możesz ich sprawdzać. Wybierz kogoś innego. Jeśli jest uruchamiany ręcznie, może go uruchomić inna osoba."
+        "errorRequester": "Odpowiadasz za uruchomienia tego przepływu, więc nie możesz ich sprawdzać. Wybierz kogoś innego. Jeśli jest uruchamiany ręcznie, może go uruchomić inna osoba.",
+        "errorUnconfirmed": "Najpierw potwierdź własny adres e-mail. Bez tego nie uruchomisz przepływu pracy z recenzentami.",
+        "errorChanged": "Nie zapisano. Kroki zostały w międzyczasie zmienione. Odśwież stronę i wprowadź zmianę ponownie."
       }
     },
     "connections": {

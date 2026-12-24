@@ -4,12 +4,14 @@
  * and at each signature (ordered-review.ts, lockReviewScope); this only says so before work is done and paid for.
  * Switch ORDERED_REVIEW_GATE (docs/ordered-review.md), OFF: nothing is checked or offered here.
  */
+import { createHash } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { closedUserIds } from "../../lib/account-closure-ledger";
 import { prisma } from "../../lib/db";
 import { roleCan, type AppRole } from "../../lib/rbac";
 import { AppError } from "../../middleware/error";
+import { canonicalJson } from "../skills-registry/signing";
 import { isOrderedReviewGateEnabled } from "./ordered-review";
 
 type Reader = Pick<Prisma.TransactionClient, "companyMember" | "user" | "activityLog">;
@@ -50,12 +52,17 @@ const chosenIn = (steps: unknown) => (Array.isArray(steps) ? steps : []).flatMap
  * Every named reviewer of these steps could sign now, and none of them is `requester`: the person the run answers for, who
  * never approves their own work (requesterOf). `requester` null: nobody knows yet who will start it. `before`: the saved
  * steps. A list that already stands there is not refused again, so that one lost reviewer does not block every other edit;
- * the editor shows them as lost, and neither a start nor the step accepts them.
+ * it counts once for each step that has it, so it cannot be copied to another one. The editor shows them as lost, and neither
+ * a start nor the step accepts them.
  */
 export async function assertReviewersCanSign(input: { tenantId: string; companyId: string; steps: unknown; requester: string | null; pipelineType?: string; before?: unknown }) {
   if (!isOrderedReviewGateEnabled()) return;
-  const kept = new Set(chosenIn(input.before).map(({ chosen }) => JSON.stringify(chosen)));
-  const named = chosenIn(input.steps).filter(({ chosen }) => !kept.has(JSON.stringify(chosen)));
+  const kept = chosenIn(input.before).map(({ chosen }) => JSON.stringify(chosen));
+  const named = chosenIn(input.steps).filter(({ chosen }) => {
+    const at = kept.indexOf(JSON.stringify(chosen));
+    if (at >= 0) kept.splice(at, 1);
+    return at < 0;
+  });
   if (!named.length) return;
   if (input.pipelineType === "HIERARCHICAL") return refuse(named[0]!.step, "reviewers work only in a pipeline that runs its steps in order.", "reviewers_invalid");
   const able = new Set((await reviewerCandidates(prisma as unknown as Reader, input.tenantId, input.companyId)).map(one => one.userId));
@@ -65,6 +72,29 @@ export async function assertReviewersCanSign(input: { tenantId: string; companyI
     if (list.data.some(id => !able.has(id))) return refuse(step, "a chosen reviewer may not approve in this company any more. Choose the reviewers again.", "reviewer_not_allowed");
     if (input.requester && list.data.includes(input.requester)) return refuse(step, "the person a run answers for cannot review it.", "reviewer_is_requester");
   }
+  // The step asks for the confirmed address of the requester too (lockReviewScope).
+  if (input.requester && !await prisma.companyMember.findFirst({
+    where: { tenantId: input.tenantId, companyId: input.companyId, userId: input.requester, user: { tenantId: input.tenantId, emailVerifiedAt: { not: null } } }, select: { id: true },
+  })) refuse(named[0]!.step, "confirm your own e-mail address before you start it.", "reviewer_requester_unconfirmed");
+}
+
+/** Whether a change makes a pipeline start by itself that did not before: then nobody is there to see a refused step. */
+export const startsAlone = (before: { trigger: string; enabled: boolean }, after: { trigger: string; enabled: boolean }) =>
+  after.enabled && after.trigger !== "MANUAL" && (!before.enabled || before.trigger !== after.trigger);
+
+/** An import comes from elsewhere: its ids name nobody here, and without them the step would run unsigned. */
+export function assertNoReviewers(steps: unknown) {
+  const [named] = isOrderedReviewGateEnabled() ? chosenIn(steps) : [];
+  if (named) refuse(named.step, "an import cannot name reviewers. Remove them and choose them here.", "reviewers_invalid");
+}
+
+/** The saved steps as the editor read them: whoever saves an older copy would remove reviewers that somebody chose since. */
+export const stepsRevision = (steps: unknown) => createHash("sha256").update(JSON.stringify(steps ?? null)).digest("hex");
+/** By content: the database returns the keys of a step in its own order, and a save without a change is no part in a run. */
+export const sameSteps = (a: unknown, b: unknown) => canonicalJson(JSON.parse(JSON.stringify(a))) === canonicalJson(JSON.parse(JSON.stringify(b)));
+export const stepsChangedError = () => new AppError(409, "The workflow was changed in the meantime", undefined, "pipeline_steps_changed");
+export function assertStepsUnchanged(read: unknown, steps: unknown) {
+  if (read !== undefined && isOrderedReviewGateEnabled() && read !== stepsRevision(steps)) throw stepsChangedError();
 }
 
 /**
@@ -75,6 +105,15 @@ export function assertNotOwnReviewer(actor: string, pipeline: { trigger: string;
   if (!isOrderedReviewGateEnabled() || pipeline.trigger === "MANUAL" || !pipeline.enabled) return;
   const own = chosenIn(pipeline.steps).find(({ chosen }) => Array.isArray(chosen) && chosen.includes(actor));
   if (own) refuse(own.step, "the person a run answers for cannot review it.", "reviewer_is_requester");
+}
+
+/** Resuming a company switches all its pipelines on again: the same rule for each of them. */
+export async function assertNotOwnReviewerInCompany(actor: string, tenantId: string, companyId: string) {
+  if (!isOrderedReviewGateEnabled()) return;
+  const alone = await prisma.pipeline.findMany({
+    where: { companyId, company: { tenantId, status: "PAUSED" }, enabled: true, trigger: { not: "MANUAL" } }, select: { trigger: true, enabled: true, steps: true },
+  });
+  for (const pipeline of alone) assertNotOwnReviewer(actor, pipeline);
 }
 
 /**

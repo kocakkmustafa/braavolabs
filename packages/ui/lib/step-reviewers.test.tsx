@@ -17,8 +17,8 @@ const CHOICE: ReviewerChoice = {
   lost: [{ userId: "c", name: "Cy" }, { userId: "gone", name: null }],
 };
 
-async function editor(config: unknown, more: { offered?: boolean; choice?: unknown } = {}) {
-  const pipeline = { id: PIPELINE, name: "Weekly", enabled: true, runs: [], ...(more.offered === false ? {} : { stepReviewers: true }),
+async function editor(config: unknown, more: { offered?: boolean; choice?: unknown; revision?: string } = {}) {
+  const pipeline = { id: PIPELINE, name: "Weekly", enabled: true, runs: [], ...(more.offered === false ? {} : { stepReviewers: true, ...(more.revision ? { stepsRevision: more.revision } : {}) }),
     steps: [{ name: "draft", agentRole: "dev", order: 0 }, { name: "send", agentRole: "dev", order: 1, config }] };
   const h = mountScreen("app/pipelines/[id]/page.tsx", { params: { id: PIPELINE },
     get: (call) => (call.path === `/pipelines/${PIPELINE}` ? pipeline : call.path.endsWith("/reviewers") ? more.choice ?? CHOICE : []) });
@@ -69,6 +69,21 @@ describe("the editor", () => {
     expect(list).not.toContain(PILL);
     expect(h.calls.some((c) => c.path.endsWith("/reviewers"))).toBe(false);
     expect(await saved()).toEqual([undefined, { orderedApprovers: ["a"] }]);
+    expect(h.calls.find((c) => c.method === "PATCH")!.body).not.toHaveProperty("stepsRevision");
+  });
+
+  it("sends the state of the steps it was opened with, and says when they were changed since", async () => {
+    const { h, saved } = await editor({ orderedApprovers: ["a"] }, { revision: "as-read" });
+    const send = globalThis.fetch;
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      const done = await send(url, init);
+      return init.method === "PATCH" ? new Response(JSON.stringify({ error: "server words", code: "pipeline_steps_changed" }), { status: 409 }) : done;
+    });
+    await saved();
+    expect(h.calls.find((c) => c.method === "PATCH")!.body.stepsRevision).toBe("as-read");
+    expect(h.text()).toContain(words.errorChanged);
+    expect(h.text()).not.toContain("server words");
+    expect(h.text()).toContain(copy.saveSteps); // the editor stays open with what was typed
   });
 });
 
@@ -84,7 +99,7 @@ it("every refusal and every state has a text in every language", () => {
   expect(locales).toHaveLength(15);
   for (const locale of locales) {
     const own = messagesOf(locale).app.pipelineDetail.reviewers;
-    for (const code of ["reviewers_invalid", "reviewer_not_allowed", "reviewer_is_requester"]) expect(own[reviewerFailureKey({ code })!]).toBeTruthy();
+    for (const code of ["reviewers_invalid", "reviewer_not_allowed", "reviewer_is_requester", "reviewer_requester_unconfirmed", "pipeline_steps_changed"]) expect(own[reviewerFailureKey({ code })!]).toBeTruthy();
     for (const choice of [CHOICE, null, undefined, { candidates: [], lost: [] }]) {
       const html = renderToStaticMarkup(
         <NextIntlClientProvider locale={locale} messages={messagesOf(locale)} timeZone="UTC">

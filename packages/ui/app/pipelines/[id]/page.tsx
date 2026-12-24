@@ -97,6 +97,10 @@ interface PipelineDetail {
   stageGates?: boolean;
   /** EKP-08: the server runs steps with named reviewers; absent while its switch is off. */
   stepReviewers?: boolean;
+  /** EKP-08: sent back with the steps, so that an older copy does not remove what somebody saved since. */
+  stepsRevision?: string;
+  /** KOD-02: a job for the person's own computer: only the phone starts it. Absent while the server switch is off. */
+  computerTask?: boolean;
   company?: { id?: string; name?: string };
   runs?: PipelineRun[];
 }
@@ -152,6 +156,7 @@ export default function PipelineDetailPage() {
   /** EKP-08: undefined while it loads, null when it could not be read. */
   const [reviewers, setReviewers] = useState<ReviewerChoice | null | undefined>(undefined);
   const reviewersAsked = useRef(0);
+  const stepsRead = useRef<string | undefined>(undefined);
   const [savingSteps, setSavingSteps] = useState(false);
   const [stepsErr, setStepsErr] = useState<string | null>(null);
   // Pre-run cost ESTIMATE (D3). Advisory only — labelled as an estimate; live
@@ -255,6 +260,7 @@ export default function PipelineDetailPage() {
   async function startEditSteps() {
     if (!pipeline || !token) return;
     restage(() => draftFrom(pipeline.steps ?? []));
+    stepsRead.current = pipeline.stepsRevision;
     setStepsErr(null);
     setEditingSteps(true);
     if (pipeline.stepReviewers) {
@@ -296,7 +302,8 @@ export default function PipelineDetailPage() {
       // express the engine's same-order ⇒ concurrent semantics.
       // The other settings of a step (its config) go back with it: saving a name must not remove an approval.
       const steps = stepsToSave(stepDraft, (i) => runtimeCopy("m0bbeaac0b690", { value0: i + 1 }), pipeline?.stageGates === true);
-      await api.updatePipeline(token, pipelineId, { steps });
+      const saved = await api.updatePipeline(token, pipelineId, { steps, ...(stepsRead.current ? { stepsRevision: stepsRead.current } : {}) });
+      if (saved?.stepsRevision) stepsRead.current = saved.stepsRevision; // also when the page cannot be read again below
       const fresh = await api.getPipeline(token, pipelineId);
       setPipeline(fresh);
       setEditingSteps(false);
@@ -339,7 +346,7 @@ export default function PipelineDetailPage() {
       setRevisions(next);
     } catch (e) {
       // Restored, but the page could not be read again: that is not a refusal.
-      setRestoreErr(describeFailure(e, t(restored ? "app.pipelineDetail.loadFailed" : restoreFailureKey(e))));
+      setRestoreErr(restored ? describeFailure(e, t("app.pipelineDetail.loadFailed")) : failureText(e, t(restoreFailureKey(e))));
     } finally {
       setRestoringId(null);
     }
@@ -670,7 +677,8 @@ export default function PipelineDetailPage() {
               {/* Run now */}
               <button
                 onClick={handleRun}
-                disabled={running || !pipeline}
+                disabled={running || !pipeline || pipeline.computerTask === true}
+                aria-describedby={pipeline?.computerTask ? "computer-task-note" : undefined}
                 className="bv-btn bv-btn-primary bv-btn-sm"
               >
                 {running ? (
@@ -685,6 +693,10 @@ export default function PipelineDetailPage() {
               </button>
             </div>
           </div>
+
+          {pipeline?.computerTask && (
+            <p id="computer-task-note" className="bv-caption" style={{ margin: "0 16px 10px" }}>{t("app.pipelines.codeJob.startOnPhone")}</p>
+          )}
 
           {/* Run error: beside the button that failed, also where the inspector stands under the canvas */}
           {runErr && (
@@ -746,7 +758,8 @@ export default function PipelineDetailPage() {
                   <h2 className="bv-title">{t("app.pipelineDetail.stepsTitle")}</h2>
                 </header>
 
-                <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                {/* What is changed while the save is on its way would be lost when the editor closes. */}
+                <fieldset disabled={savingSteps} style={{ display: "flex", flexDirection: "column", gap: 8, minWidth: 0, margin: 0, padding: 0, border: "none" }}>
                   {stepDraft.map((s, i) => (
                     <div
                       key={i}
@@ -849,7 +862,7 @@ export default function PipelineDetailPage() {
                       {pipeline.stepReviewers && <StepReviewers draft={stepDraft} index={i} choice={reviewers} onChange={setStepDraft} />}
                     </div>
                   ))}
-                </div>
+                </fieldset>
 
                 <p style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11, color: "var(--color-outline)", margin: "4px 0" }}>
                   <span className="material-symbols-outlined" style={{ fontSize: 14, color: "var(--color-primary)" }}>call_split</span>
@@ -857,6 +870,7 @@ export default function PipelineDetailPage() {
                 </p>
                 <button
                   onClick={addStep}
+                  disabled={savingSteps}
                   className="bv-btn bv-btn-ghost bv-btn-sm"
                   style={{ alignSelf: "flex-start" }}
                 >

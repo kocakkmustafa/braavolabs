@@ -238,7 +238,37 @@
       "nlCreate": "Buat",
       "nlCreating": "Membuat…",
       "nlNeedCompany": "Buat ruang kerja terlebih dahulu untuk menambahkan pipeline.",
-      "nlCancel": "Batal"
+      "nlCancel": "Batal",
+      "codeJob": {
+        "title": "Tugas kode untuk komputer Anda",
+        "intro": "Satu perintah yang dijalankan komputer Anda sendiri di server atau di dalam kontainer. Membuatnya tidak memulai apa pun: Anda memulainya di aplikasi ponsel dan menyetujui perintah persisnya di sana.",
+        "name": "Nama",
+        "place": "Tempat berjalan",
+        "ssh": "Server (SSH)",
+        "docker": "Kontainer (Docker)",
+        "targetSsh": "Alamat server",
+        "targetDocker": "Nama kontainer",
+        "targetHint": "Tempat ini juga harus diizinkan di komputer Anda.",
+        "targetBad": "Gunakan nama atau alamat biasa, tanpa spasi atau opsi.",
+        "task": "Yang dilakukan",
+        "own": "Perintah saya sendiri",
+        "command": "Perintah",
+        "commandHint": "Semua orang di ruang kerja dapat membaca ini. Jangan menulis kata sandi atau kunci di sini.",
+        "folder": "Folder proyek (opsional)",
+        "folderHint": "Jalur di server atau kontainer tersebut.",
+        "folderBad": "Gunakan jalur tanpa spasi dan tanpa ~ (A–Z a–z 0–9 / . _ - @ % + : ,).",
+        "preview": "Ini yang akan dijalankan",
+        "noAgent": "Ruang kerja ini belum memiliki agen. Tambahkan dahulu; tugas ditulis atas namanya.",
+        "commandBad": "Perintah ini tidak dapat berjalan di komputer. Gunakan kata biasa, tanpa pipe, pengalihan, variabel, atau ganti baris.",
+        "startOnPhone": "Tugas ini berjalan di komputer Anda sendiri. Mulai di aplikasi ponsel.",
+        "tasks": {
+          "npm-test": "Jalankan pengujian (npm)",
+          "npm-build": "Bangun proyek (npm)",
+          "make-test": "Jalankan pengujian (make)",
+          "pytest": "Jalankan pengujian (pytest)",
+          "git-status": "Tampilkan status Git"
+        }
+      }
     },
     "settings": {
       "navProfile": "Profil",
@@ -951,7 +981,9 @@
         "loadFailed": "Daftar orang tidak dapat dimuat. Tutup editor lalu buka lagi.",
         "pill": "Peninjau: {count}",
         "errorNotAllowed": "Seorang peninjau yang dipilih tidak boleh lagi menyetujui di perusahaan ini. Edit langkah dan ganti orangnya.",
-        "errorRequester": "Anda bertanggung jawab atas proses alur kerja ini, jadi Anda tidak dapat meninjaunya. Pilih orang lain. Jika dimulai secara manual, orang lain dapat memulainya."
+        "errorRequester": "Anda bertanggung jawab atas proses alur kerja ini, jadi Anda tidak dapat meninjaunya. Pilih orang lain. Jika dimulai secara manual, orang lain dapat memulainya.",
+        "errorUnconfirmed": "Konfirmasi alamat email Anda terlebih dahulu. Tanpa itu Anda tidak dapat memulai alur kerja dengan peninjau.",
+        "errorChanged": "Tidak disimpan. Langkah-langkahnya telah diubah sementara itu. Muat ulang halaman dan ulangi perubahan Anda."
       }
     },
     "connections": {

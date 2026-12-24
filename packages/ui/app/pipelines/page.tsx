@@ -18,6 +18,8 @@ import { api } from "../../lib/api";
 import { useAuthGuard } from "../../lib/useAuthGuard";
 import { useCostConsent } from "../../components/cost/useCostConsent";
 import { timeAgo } from "../../lib/timeAgo";
+import { CodeJob } from "../../components/pipelines/CodeJob";
+import type { CodeJobTemplate } from "../../lib/code-job";
 
 const TRIGGER_ICONS: Record<string, string> = {
   manual: "touch_app",
@@ -103,6 +105,9 @@ export default function PipelinesPage() {
   const [createDesc, setCreateDesc] = useState("");
   const [creating, setCreating] = useState(false);
   const [createErr, setCreateErr] = useState<string | null>(null);
+  // KOD-02: null while the server offers no code jobs; then the form shows nothing of it.
+  const [codeJobs, setCodeJobs] = useState<CodeJobTemplate[] | null>(null);
+  const [asCodeJob, setAsCodeJob] = useState(false);
   const costConsent = useCostConsent();
 
   useEffect(() => {
@@ -137,7 +142,9 @@ export default function PipelinesPage() {
     setCreateErr(null);
     setCreateDesc("");
     setCreateCompanyId(companies[0]?.id ?? "");
+    setAsCodeJob(false);
     setShowCreate(true);
+    if (token) api.codeJobTemplates(token).then((res) => setCodeJobs(Array.isArray(res?.templates) ? res.templates : null), () => setCodeJobs(null));
   }
 
   async function handleCreatePipeline() {
@@ -170,6 +177,7 @@ export default function PipelinesPage() {
     return true;
   });
 
+  const codeForm = asCodeJob && codeJobs !== null && companies.length > 0;
   const stats = {
     total: pipelines.length,
     active: pipelines.filter((p) => p.status === "active").length,
@@ -458,12 +466,12 @@ export default function PipelinesPage() {
                   className="material-symbols-outlined"
                   style={{ fontSize: 18, color: "var(--bv-cobalt-glow)" }}
                 >
-                  auto_awesome
+                  {codeForm ? "terminal" : "auto_awesome"}
                 </span>
               </div>
               <div>
                 <p className="bv-micro" style={{ color: "var(--bv-steel-mid)" }}>{uiText("m6c64bc8fd052")}</p>
-                <h2 className="bv-title">{t("app.pipelines.nlTitle")}</h2>
+                <h2 className="bv-title">{t(codeForm ? "app.pipelines.codeJob.title" : "app.pipelines.nlTitle")}</h2>
               </div>
               <button
                 onClick={() => setShowCreate(false)}
@@ -484,9 +492,17 @@ export default function PipelinesPage() {
               </p>
             ) : (
               <>
-                <label className="bv-micro block mb-1.5">{t("app.pipelines.nlCompanyLabel")}</label>
+                {codeJobs && (
+                  <button type="button" onClick={() => { setAsCodeJob(!codeForm); setCreateErr(null); }} disabled={creating} className="bv-btn bv-btn-ghost bv-btn-sm mb-4">
+                    <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 15 }}>{codeForm ? "auto_awesome" : "terminal"}</span>
+                    {t(codeForm ? "app.pipelines.nlTitle" : "app.pipelines.codeJob.title")}
+                  </button>
+                )}
+                <label htmlFor="create-company" className="bv-micro block mb-1.5">{t("app.pipelines.nlCompanyLabel")}</label>
                 <select
+                  id="create-company"
                   value={createCompanyId}
+                  disabled={creating}
                   onChange={(e) => setCreateCompanyId(e.target.value)}
                   className="w-full mb-4 px-3 py-2.5 rounded-xl text-sm outline-none"
                   style={{
@@ -501,6 +517,16 @@ export default function PipelinesPage() {
                   ))}
                 </select>
 
+                {codeForm && token ? (
+                  <CodeJob
+                    token={token}
+                    companyId={createCompanyId}
+                    templates={codeJobs}
+                    onBusy={setCreating}
+                    onCancel={() => setShowCreate(false)}
+                    onCreated={(id) => { setShowCreate(false); router.push(`/pipelines/${id}`); }}
+                  />
+                ) : (<>
                 <label className="bv-micro block mb-1.5">{t("app.pipelines.nlDescLabel")}</label>
                 <textarea
                   value={createDesc}
@@ -516,15 +542,17 @@ export default function PipelinesPage() {
                     resize: "vertical",
                   }}
                 />
+                </>)}
               </>
             )}
 
-            {createErr && (
+            {!codeForm && createErr && (
               <p className="bv-caption mt-2" style={{ color: "var(--bv-status-failed)" }}>
                 {createErr}
               </p>
             )}
 
+            {!codeForm && (<>
             <div className="bv-divider mt-4 mb-4" />
 
             <div className="flex justify-end gap-2">
@@ -543,6 +571,7 @@ export default function PipelinesPage() {
                 {creating ? t("app.pipelines.nlCreating") : t("app.pipelines.nlCreate")}
               </button>
             </div>
+            </>)}
           </div>
         </div>
       )}

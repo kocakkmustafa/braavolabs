@@ -238,7 +238,37 @@
       "nlCreate": "Oluştur",
       "nlCreating": "Oluşturuluyor…",
       "nlNeedCompany": "Pipeline eklemek için önce bir çalışma alanı oluşturun.",
-      "nlCancel": "İptal"
+      "nlCancel": "İptal",
+      "codeJob": {
+        "title": "Bilgisayarın için kod işi",
+        "intro": "Kendi bilgisayarının bir sunucuda ya da kapsayıcıda çalıştırdığı tek bir komut. Oluşturmak hiçbir şeyi başlatmaz: işi telefon uygulamasından başlatır ve komutu orada onaylarsın.",
+        "name": "Ad",
+        "place": "Nerede çalışır",
+        "ssh": "Sunucu (SSH)",
+        "docker": "Kapsayıcı (Docker)",
+        "targetSsh": "Sunucu adresi",
+        "targetDocker": "Kapsayıcı adı",
+        "targetHint": "Bu yere bilgisayarında da izin verilmiş olmalı.",
+        "targetBad": "Boşluk ya da seçenek içermeyen düz bir ad veya adres yaz.",
+        "task": "Ne yapar",
+        "own": "Kendi komutum",
+        "command": "Komut",
+        "commandHint": "Bunu çalışma alanındaki herkes okuyabilir. Buraya parola ya da anahtar yazma.",
+        "folder": "Proje klasörü (isteğe bağlı)",
+        "folderHint": "O sunucudaki ya da kapsayıcıdaki yol.",
+        "folderBad": "Boşluk ve ~ içermeyen bir yol yaz (A–Z a–z 0–9 / . _ - @ % + : ,).",
+        "preview": "Çalışacak komut",
+        "noAgent": "Bu çalışma alanında henüz ajan yok. Önce bir ajan ekle; iş onun adına yazılır.",
+        "commandBad": "Bu komut bir bilgisayarda çalışamaz. Boru, yönlendirme, değişken ve satır sonu olmadan düz sözcükler kullan.",
+        "startOnPhone": "Bu iş kendi bilgisayarında çalışır. Telefon uygulamasından başlat.",
+        "tasks": {
+          "npm-test": "Testleri çalıştır (npm)",
+          "npm-build": "Projeyi derle (npm)",
+          "make-test": "Testleri çalıştır (make)",
+          "pytest": "Testleri çalıştır (pytest)",
+          "git-status": "Git durumunu göster"
+        }
+      }
     },
     "settings": {
       "navProfile": "Profil",
@@ -951,7 +981,9 @@
         "loadFailed": "Kişi listesi yüklenemedi. Düzenleyiciyi kapatıp yeniden açın.",
         "pill": "İnceleyen: {count}",
         "errorNotAllowed": "Seçilen inceleyenlerden biri artık bu şirkette onay veremez. Adımları düzenleyip yerine başkasını seçin.",
-        "errorRequester": "Bu iş akışının çalıştırmalarından siz sorumlusunuz, bu yüzden onları inceleyemezsiniz. Başka birini seçin. Elle başlatılıyorsa başka biri başlatabilir."
+        "errorRequester": "Bu iş akışının çalıştırmalarından siz sorumlusunuz, bu yüzden onları inceleyemezsiniz. Başka birini seçin. Elle başlatılıyorsa başka biri başlatabilir.",
+        "errorUnconfirmed": "Önce kendi e-posta adresinizi doğrulayın. Doğrulanmadan, inceleyenleri olan bir iş akışını başlatamazsınız.",
+        "errorChanged": "Kaydedilmedi. Adımlar bu arada değiştirilmiş. Sayfayı yenileyin ve değişikliğinizi yeniden yapın."
       }
     },
     "connections": {

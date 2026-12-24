@@ -238,7 +238,37 @@
       "nlCreate": "Erstellen",
       "nlCreating": "Wird erstellt…",
       "nlNeedCompany": "Erstelle zuerst einen Arbeitsbereich, um eine Pipeline hinzuzufügen.",
-      "nlCancel": "Abbrechen"
+      "nlCancel": "Abbrechen",
+      "codeJob": {
+        "title": "Code-Auftrag für deinen Computer",
+        "intro": "Ein einzelner Befehl, den dein eigener Computer auf einem Server oder in einem Container ausführt. Das Erstellen startet nichts: Du startest ihn in der Handy-App und gibst dort genau diesen Befehl frei.",
+        "name": "Name",
+        "place": "Wo er läuft",
+        "ssh": "Server (SSH)",
+        "docker": "Container (Docker)",
+        "targetSsh": "Serveradresse",
+        "targetDocker": "Containername",
+        "targetHint": "Dieser Ort muss auch auf deinem Computer erlaubt sein.",
+        "targetBad": "Verwende einen einfachen Namen oder eine Adresse ohne Leerzeichen und Optionen.",
+        "task": "Was er tut",
+        "own": "Eigener Befehl",
+        "command": "Befehl",
+        "commandHint": "Alle im Arbeitsbereich können das lesen. Schreibe hier kein Passwort und keinen Schlüssel hinein.",
+        "folder": "Projektordner (optional)",
+        "folderHint": "Ein Pfad auf diesem Server oder in diesem Container.",
+        "folderBad": "Verwende einen Pfad ohne Leerzeichen und ohne ~ (A–Z a–z 0–9 / . _ - @ % + : ,).",
+        "preview": "Das wird ausgeführt",
+        "noAgent": "In diesem Arbeitsbereich gibt es noch keinen Agenten. Füge zuerst einen hinzu; der Auftrag wird auf seinen Namen geschrieben.",
+        "commandBad": "Dieser Befehl kann nicht auf einem Computer laufen. Verwende einfache Wörter ohne Pipes, Umleitungen, Variablen und Zeilenumbrüche.",
+        "startOnPhone": "Dieser Auftrag läuft auf deinem eigenen Computer. Starte ihn in der Handy-App.",
+        "tasks": {
+          "npm-test": "Tests ausführen (npm)",
+          "npm-build": "Projekt bauen (npm)",
+          "make-test": "Tests ausführen (make)",
+          "pytest": "Tests ausführen (pytest)",
+          "git-status": "Git-Status anzeigen"
+        }
+      }
     },
     "settings": {
       "navProfile": "Profil",
@@ -951,7 +981,9 @@
         "loadFailed": "Die Personenliste konnte nicht geladen werden. Schließen Sie den Editor und öffnen Sie ihn erneut.",
         "pill": "Prüfende: {count}",
         "errorNotAllowed": "Eine ausgewählte prüfende Person darf in diesem Unternehmen nicht mehr genehmigen. Bearbeiten Sie die Schritte und ersetzen Sie sie.",
-        "errorRequester": "Sie sind für die Läufe dieses Workflows verantwortlich und können sie daher nicht prüfen. Wählen Sie jemand anderen. Wird er von Hand gestartet, kann ihn eine andere Person starten."
+        "errorRequester": "Sie sind für die Läufe dieses Workflows verantwortlich und können sie daher nicht prüfen. Wählen Sie jemand anderen. Wird er von Hand gestartet, kann ihn eine andere Person starten.",
+        "errorUnconfirmed": "Bestätigen Sie zuerst Ihre eigene E-Mail-Adresse. Sonst können Sie keinen Workflow mit prüfenden Personen starten.",
+        "errorChanged": "Nicht gespeichert. Die Schritte wurden inzwischen geändert. Laden Sie die Seite neu und nehmen Sie Ihre Änderung noch einmal vor."
       }
     },
     "connections": {

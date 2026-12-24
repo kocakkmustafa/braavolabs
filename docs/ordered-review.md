@@ -15,10 +15,16 @@ answers `{ candidates, lost }`: the members of the company who may approve now a
 chosen earlier who may not any more. Creating a pipeline, saving its steps and restoring an older version refuse (422)
 - `reviewers_invalid`: not one to 32 different people, or a pipeline with a manager;
 - `reviewer_not_allowed`: somebody who may not approve in this company. Saving steps refuses this only in a list that is new or
-  changed: a reviewer who lost the right later is shown as lost and does not block other edits;
+  changed: a reviewer who lost the right later is shown as lost and does not block other edits. The old list counts once for
+  each step that had it, so it cannot be copied, and it does not count when the change makes the pipeline start by itself;
 - `reviewer_is_requester`: a scheduled, webhook or event pipeline that is switched on would answer to the person who saves it.
+  Installing a webhook template, declaring its events and allowing a sender are checked in the same way;
+- `reviewer_requester_unconfirmed` (only a start by hand): the person who starts it has no confirmed address of their own.
+`GET /pipelines/:id` also gives `stepsRevision`. The editor sends it back with the steps; if they were changed since, the answer
+is 409 `pipeline_steps_changed`, also for two saves at one moment, so that an older copy does not remove reviewers. A client that does not send it saves as before.
+An import cannot name reviewers (`reviewers_invalid`), because its ids mean nobody here. A paired review of such a step is refused (409).
 Starting a run by hand checks all of it before anything is paid for, with the person who starts it as the requester; a
-person who named themselves in such a pipeline therefore cannot start it. A paired review runs no step and is not checked. A run that
+person who named themselves in such a pipeline therefore cannot start it. A run that
 starts by itself is checked at the step only. None of this gives a right: the step checks everybody again, as below.
 
 ## Flow
@@ -72,8 +78,22 @@ Not covered: what a tool does on the other side, and what a model answers.
 
 ## Who answers for a run
 
-A person who started the run is its requester. A scheduled or webhook run has none, so the last person who created or changed
-its pipeline before the run was made is the requester. A run for which nobody is on record is refused. The requester can
+A person who started the run is its requester. A scheduled or webhook run has none, so the last person who created or saved
+its pipeline (also a save that changes only its name), installed its webhook template, declared its events or allowed a sender before the run was made is the
+requester. That also holds for a scheduled run that works on somebody's computer; the owner of that computer cannot be a
+reviewer either, and this is only found out at the step. Resuming a paused company counts like switching its pipelines on; a
+reviewer named in one that starts by itself cannot do it.
+
+Nor can somebody review a run in which they took part: who changed or restored the steps after the run was made (a save
+without a change does not count), and, for a webhook run, who made the company's webhook secret (a template install, on any
+pipeline) or gave out or set an intake or signature credential that was valid when the run was made or in the ten minutes
+before. The run is refused at the step. For later runs let somebody else make a new secret, or choose other reviewers.
+
+On no record, so not refused: whoever got a secret from somebody else, and a reviewer whose own account is an allowed sender.
+Give neither to a reviewer. A reviewer may retry a run or send it a message (steer) and still review a later step; both stand
+in the run's log with their name.
+
+A run for which nobody is on record is refused. The requester can
 never be one of the reviewers.
 
 ## Parallel steps
@@ -97,6 +117,7 @@ a time, each with the input and the shared memory the group started with. Once o
 
 ## Limits
 
+- A pipeline made from a template comes without the reviewers of the original. Nothing says so; choose them again.
 - A manager cannot stop at a named step, so a hierarchical pipeline with such a step is refused before anything runs, with
   the flag ON or OFF; with the flag ON also a run that already holds a review and was switched to a manager.
 - A rejected or lapsed review is final. A review that lapses while the run waits or is paused is closed by the hourly

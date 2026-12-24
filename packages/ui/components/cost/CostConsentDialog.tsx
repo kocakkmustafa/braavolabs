@@ -148,11 +148,12 @@ export function CostConsentDialog({ quote, stale, onAnswer }: { quote: RunCostQu
 }
 
 /** malformed: the offer could not be read, nothing was started. failed: an approved start got no good answer. */
-export function CostNoticeDialog({ kind, onClose }: { kind: "malformed" | "failed"; onClose: () => void }) {
+export function CostNoticeDialog({ kind, onClose }: { kind: "malformed" | "failed" | "computer"; onClose: () => void }) {
   const t = useTranslations("app.runCost");
+  const job = useTranslations("app.pipelines.codeJob");
   return (
     <Modal title={t("noticeTitle")} icon="error" onClose={onClose}>
-      <p style={text}>{t(kind)}</p>
+      <p style={text}>{kind === "computer" ? job("startOnPhone") : t(kind)}</p>
       <div className="flex">
         <button type="button" className="bv-btn bv-btn-primary" style={button} onClick={onClose}>
           {t("close")}

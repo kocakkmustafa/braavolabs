@@ -238,7 +238,37 @@
       "nlCreate": "Crear",
       "nlCreating": "Creando…",
       "nlNeedCompany": "Crea primero un espacio de trabajo para añadir un pipeline.",
-      "nlCancel": "Cancelar"
+      "nlCancel": "Cancelar",
+      "codeJob": {
+        "title": "Tarea de código para tu computadora",
+        "intro": "Un solo comando que tu propia computadora ejecuta en un servidor o en un contenedor. Crearla no inicia nada: la inicias en la aplicación del teléfono y allí apruebas el comando exacto.",
+        "name": "Nombre",
+        "place": "Dónde se ejecuta",
+        "ssh": "Servidor (SSH)",
+        "docker": "Contenedor (Docker)",
+        "targetSsh": "Dirección del servidor",
+        "targetDocker": "Nombre del contenedor",
+        "targetHint": "Este lugar también debe estar permitido en tu computadora.",
+        "targetBad": "Usa un nombre o una dirección simple, sin espacios ni opciones.",
+        "task": "Qué hace",
+        "own": "Mi propio comando",
+        "command": "Comando",
+        "commandHint": "Todas las personas del espacio de trabajo pueden leer esto. No escribas aquí una contraseña ni una clave.",
+        "folder": "Carpeta del proyecto (opcional)",
+        "folderHint": "Una ruta en ese servidor o en ese contenedor.",
+        "folderBad": "Usa una ruta sin espacios y sin ~ (A–Z a–z 0–9 / . _ - @ % + : ,).",
+        "preview": "Se ejecutará esto",
+        "noAgent": "Este espacio de trabajo aún no tiene ningún agente. Agrega uno primero; la tarea se escribe a su nombre.",
+        "commandBad": "Este comando no puede ejecutarse en una computadora. Usa palabras simples, sin tuberías, redirecciones, variables ni saltos de línea.",
+        "startOnPhone": "Esta tarea se ejecuta en tu propia computadora. Iníciala en la aplicación del teléfono.",
+        "tasks": {
+          "npm-test": "Ejecutar las pruebas (npm)",
+          "npm-build": "Compilar el proyecto (npm)",
+          "make-test": "Ejecutar las pruebas (make)",
+          "pytest": "Ejecutar las pruebas (pytest)",
+          "git-status": "Mostrar el estado de Git"
+        }
+      }
     },
     "settings": {
       "navProfile": "Perfil",
@@ -951,7 +981,9 @@
         "loadFailed": "No se pudo cargar la lista de personas. Cierre el editor y vuelva a abrirlo.",
         "pill": "Revisores: {count}",
         "errorNotAllowed": "Un revisor elegido ya no puede aprobar en esta empresa. Edite los pasos y reemplácelo.",
-        "errorRequester": "Usted responde por las ejecuciones de este flujo, así que no puede revisarlas. Elija a otra persona. Si se inicia a mano, otra persona puede iniciarlo."
+        "errorRequester": "Usted responde por las ejecuciones de este flujo, así que no puede revisarlas. Elija a otra persona. Si se inicia a mano, otra persona puede iniciarlo.",
+        "errorUnconfirmed": "Confirme primero su propia dirección de correo. Sin eso no puede iniciar un flujo con revisores.",
+        "errorChanged": "No se guardó. Los pasos cambiaron mientras tanto. Vuelva a cargar la página y repita su cambio."
       }
     },
     "connections": {
