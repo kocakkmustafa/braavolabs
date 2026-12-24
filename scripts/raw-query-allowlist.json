@@ -1,5 +1,11 @@
 [
   {
+    "file": "packages/api/src/lib/hosted-usage.ts",
+    "kind": "executeRaw",
+    "count": 2,
+    "reason": "EK4-06 tenant transactions (runWithTenant + tenantTx) only. An atomic add to one counter row, and the first sample of the day of the tenant's media size; both are ON CONFLICT writes that Prisma cannot express. tenant_id is bound in each. Bound values only."
+  },
+  {
     "file": "packages/api/src/lib/hold-settlement.ts",
     "kind": "queryRaw",
     "count": 1,

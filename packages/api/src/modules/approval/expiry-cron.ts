@@ -46,6 +46,7 @@ import { sweepLapsedProposals } from "../run/proposal-end";
 import { pairingAuthority } from "../../lib/device-credential-store";
 import { enqueueRun } from "../pipeline/runner";
 import { revertRunAfterEnqueueFailure } from "../run/resume";
+import { sampleStoredBytes } from "../../lib/hosted-usage";
 
 const EXPIRY_INTERVAL_MS = 60 * 60 * 1000; // run hourly
 const APPROVAL_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
@@ -67,7 +68,12 @@ export async function runApprovalExpiry(): Promise<void> {
     if (pairingAuthority()) {
       await import("./artifact-review-mount").then(m => m.sweepLeftDrafts()).catch((err) => logger.error({ err }, "Erasing left drafts failed"));
     }
-    return runApprovalExpiryImpl();
+    try {
+      await runApprovalExpiryImpl();
+    } finally {
+      // EK4-06 (HOSTED_USAGE_METER, default OFF): the daily sample of stored bytes, after the work that matters.
+      await sampleStoredBytes().catch((err) => logger.error({ err }, "Sampling stored bytes failed"));
+    }
   });
 }
 
