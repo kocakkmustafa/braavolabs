@@ -2,6 +2,7 @@ import * as cron from "node-cron";
 import { z } from "zod";
 import { CONNECTOR_TOOL_NAME_PATTERN } from "../agent/tool-policy-config";
 import { AppError } from "../../middleware/error";
+import { JobBudgetSchema, type JobBudget } from "../run/job-budget";
 import { pilotScenarioSnapshot } from "../template-pilot/pilot-scenario";
 import { unsafeTemplateText } from "./micro-app-manifest";
 import type { CompanyTemplateSnapshot } from "./templates.service";
@@ -77,6 +78,16 @@ const tool = z.union([z.string().regex(CONNECTOR_TOOL_NAME_PATTERN), identifier,
   name: identifier.refine(v => !CONNECTOR_TOOL_NAME_PATTERN.test(v)).optional(), connector: identifier.optional(), scopes: z.array(scope).optional(),
 })]);
 
+// EK1-08: the one setting of a pipeline that travels is a playbook's replay limit. Everything else in config is dropped,
+// but a limit that cannot be read refuses the file: dropping it would turn the playbook into an unlimited job.
+const pipelineConfig = z.unknown().transform((config, ctx): { playbookCap?: JobBudget } => {
+  if (!config || typeof config !== "object" || !Object.hasOwn(config, "playbookCap")) return {};
+  const cap = JobBudgetSchema.safeParse((config as Record<string, unknown>).playbookCap);
+  if (cap.success) return { playbookCap: cap.data };
+  ctx.addIssue({ code: "custom", message: "Invalid playbook limit" });
+  return z.NEVER;
+});
+
 // Unmarked snapshots predate versioning. Upgrade without mutating storage.
 const definition = z.object({
   schemaVersion: z.literal(1).default(1),
@@ -99,7 +110,8 @@ const definition = z.object({
     managerAgentHandle: reference.optional(),
     maxDelegationDepth: z.number().int().min(0).max(10),
     steps: z.array(step),
-  })),
+    config: pipelineConfig,
+  }).refine(p => !p.config?.playbookCap || p.trigger === "MANUAL")),
 });
 
 export function portableSnapshot(raw: unknown): CompanyTemplateSnapshot & { schemaVersion: 1 } {
@@ -124,10 +136,10 @@ export function portableSnapshot(raw: unknown): CompanyTemplateSnapshot & { sche
   }
   return { ...company, name: company.name ?? "Company",
     agents: portableAgents,
-    pipelines: pipelines.map((p, i) => ({
+    pipelines: pipelines.map(({ config, ...p }, i) => ({
       ...p, name: p.name ?? `Pipeline-${i + 1}`,
       managerAgentHandle: p.managerAgentHandle ? handles.get(p.managerAgentHandle) : undefined,
-      schedule: p.trigger === "SCHEDULED" ? p.schedule ?? undefined : undefined, config: {},
+      schedule: p.trigger === "SCHEDULED" ? p.schedule ?? undefined : undefined, config: config ?? {},
     })), memorySeeds: [],
   };
 }

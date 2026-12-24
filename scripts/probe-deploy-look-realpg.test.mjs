@@ -271,6 +271,7 @@ const NOT_A_SWITCH = {
   RUN_WORKER_DRAIN_TIMEOUT_MS: "a number, only read by the separate worker",
   OTEL_WORKER_SERVICE_NAME: "a name in the traces, only read by the separate worker",
   BACKUP_OFFSITE_INTERVAL: "the seconds between two rounds of the off-site copier",
+  SKILL_REGISTRY_ROTATION: "a public, signed statement; empty until the registry key is changed",
 };
 /** In the list although the default is not false or 0: only empty is off there. The value is the default in compose. */
 const EMPTY_ONLY = { MARKETPLACE_ADMIN_EMAILS: "", GOAL_REVIEW_DIR: "/dev/null" };
@@ -520,7 +521,7 @@ test("switches: 0 is stop where the API or the deploy script refuses it, empty a
   const step = okVersion();
   const env = readFileSync(join(fx, "env"), "utf8");
   const strict = REMOTE.match(/^no_zero="([A-Z0-9_ ]+)"$/m)[1].split(" ");
-  assert.equal(strict.length, 9);
+  assert.equal(strict.length, 10);
   for (const n of strict) for (const line of [`${n}=0`, `${n}="0"`]) {
     writeFileSync(join(fx, "env"), `${env}${line}\n`);
     expectLook(log("switches"), { step }, line);

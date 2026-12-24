@@ -145,6 +145,8 @@ export const genericAdapter: ExternalAdapter = {
       },
       body: JSON.stringify({ source: "braavolabs", triggeredAt: new Date().toISOString() }),
     });
+    // Not a ProviderStatusError: behind a webhook the automation itself can answer 4xx after it has done its work,
+    // so no status says that nothing happened. The outcome stays unknown (types.ts, controlFailure).
     if (!res.ok) throw new Error(`Trigger webhook returned ${res.status}`);
     return { ok: true, detail: "Webhook triggered" };
   },
