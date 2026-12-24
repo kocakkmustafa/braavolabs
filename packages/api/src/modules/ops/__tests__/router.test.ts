@@ -14,7 +14,8 @@ vi.mock("../../../lib/db", () => ({
   prisma: { user: { findUnique: (...a: unknown[]) => userFindUnique(...a) } },
 }));
 
-import { opsRouter, isPlatformAdminEmail, serverFlagState } from "../router";
+import { opsRouter, serverFlagState } from "../router";
+import { isPlatformAdminEmail } from "../../../lib/platform-admin";
 
 function routeStack(router: Router, path: string) {
   for (const layer of (router as any).stack) {

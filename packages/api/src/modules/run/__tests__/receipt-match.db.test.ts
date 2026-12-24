@@ -100,7 +100,8 @@ describe.skipIf(!hasTestDb)("run receipt match", () => {
       // Same run total, worker row records 5 more than its receipts: the manager then looks 5 short.
       await db.runStep.update({ where: { id: work.id }, data: { costUsd: "0.00004" } });
       const shifted = await read();
-      expect(shifted.coverage).toMatchObject({ outsideMicroUsd: "0", covered: true });
+      // The totals are equal, but 5 of the worker's cost has no receipt: coverage says so (it read "covered" before).
+      expect(shifted.coverage).toMatchObject({ outsideMicroUsd: "5", covered: false });
       expect(shifted.match).toMatchObject({
         status: "differs",
         unassignedMicroUsd: "0",

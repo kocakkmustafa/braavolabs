@@ -11,6 +11,7 @@ import { releaseAssignedWork } from "./execution-gate";
 import { requestEffectGrant } from "./execution-grant-request";
 import { requestClick } from "./click-request";
 import { computerOffers } from "./executor-worker";
+import { computerTargetEnabled, listComputers, renameComputer } from "./computer-target";
 import { powerEventsEnabled, reportPower } from "./executor-power";
 import { readStalls, stallEventsEnabled } from "./executor-stall";
 
@@ -48,6 +49,15 @@ export function executorRouter() {
     if (out === "revoked") return res.json({ status: out });
     if (out === "conflict") return res.status(503).set("Retry-After", "1").json({ status: out });
     return refused(res);
+  }));
+
+  // KOD-02: the owner's computers and their names (computer-target.md). 404 while COMPUTER_TARGET is off.
+  r.get("/computers", wrap(async (req, res) =>
+    computerTargetEnabled() ? res.json(await listComputers(actorOf(req))) : res.sendStatus(404)));
+  r.patch("/computers/:computerId", wrap(async (req, res) => {
+    if (!computerTargetEnabled()) return res.sendStatus(404);
+    const out = await renameComputer(actorOf(req), String(req.params.computerId), req.body);
+    return out ? res.json(out) : refused(res);
   }));
 
   // Claimable attempts with the exact values the computer must sign.
