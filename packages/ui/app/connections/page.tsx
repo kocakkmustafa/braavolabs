@@ -147,13 +147,14 @@ export default function ConnectionsPage() {
     setCtlMsg((p) => ({ ...p, [id]: undefined as any }));
     try {
       const res = await api.controlExternalConnection(token, id, { type, targetId, ...confirmed });
-      setCtlMsg((p) => ({ ...p, [id]: { ok: true, text: (!confirmed && res.detail) || t("app.connections.controlOk") } }));
+      setCtlMsg((p) => ({ ...p, [id]: { ok: true, text: confirmed && res.detail ? `${t("app.connections.controlOk")} · ${res.detail}` : res.detail || t("app.connections.controlOk") } }));
       load();
       const conn = conns.find((c) => c.id === id);
       if (conn?.capabilities?.discover) discover(id);
       if (confirmed) loadRuns(id);
     } catch (e) {
       controlFailed(id, e);
+      if (confirmed) { load(); loadRuns(id); } // what can still be done may have changed
     } finally {
       setCtlBusy(null);
     }

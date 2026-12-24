@@ -7,6 +7,7 @@
  * Switch EXTERNAL_TARGET_LIST, OFF: the tool does not exist.
  */
 import { prisma, tenantTx } from "../../lib/db";
+import { runWithTenant } from "../../lib/tenant-context";
 import { getToolCallContext } from "../../lib/tool-call-context";
 import { executionControlEnabled, needsPinnedApproval, runAuthorityEnabled, type ExternalActionType } from "./adapters/types";
 import { capabilitiesFor, listExternalWorkflows } from "./control";
@@ -21,14 +22,17 @@ const MAX_CONNECTIONS = 50;
 const MAX_FLOWS = 200;
 const MAX_EXECUTIONS = 25;
 
-/** A name from outside as one short line without addresses. */
+/** A name from outside as one short line without addresses. Cut first: the patterns are slow on a very long word. */
 export function plainName(value: unknown): string {
-  return String(value ?? "")
+  return String(value ?? "").slice(0, 300)
     .replace(/[\p{C}\p{Zl}\p{Zp}]+/gu, " ")
     .replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, "[address]")
     .replace(/\S+@\S+/g, "[address]")
     .replace(/\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\S*/g, "[address]")
-    .replace(/(?:[\p{L}\p{N}-]+\.)+\p{L}{2,}(?::\d+)?(?:\/\S*)?/gu, "[address]")
+    .replace(/\[[0-9a-f:.]*:[0-9a-f:.]*\]\S*/gi, "[address]")
+    .replace(/(?:[\p{L}\p{N}-]+\.)+[\p{L}\p{N}-]{2,}(?::\d+)?(?:[/?#]\S*)?/gu, part => /\.(?:\p{L}{2}|xn--)[\p{L}\p{N}-]*(?:[:/?#]|$)/iu.test(part) ? "[address]" : part)
+    .replace(/[\p{L}\p{N}-]+:\d{2,5}(?:[/?#]\S*)/gu, "[address]")
+    .replace(/\blocalhost\b\S*/gi, "[address]")
     .trim().slice(0, 120);
 }
 
@@ -49,6 +53,11 @@ export async function listAgentTargets(input: unknown) {
   // The acting tenant, company and run come from the executor, never from the model.
   const { tenantId, companyId, runId, runStepId } = getToolCallContext() ?? {};
   if (!tenantId || !runId || !runStepId) throw new Error("This needs a pipeline run");
+  // A worker runs its jobs without a tenant; the row policies need one (the person of the run is read under them).
+  return runWithTenant(tenantId, () => targetsOf({ tenantId, companyId, runId, runStepId }, input));
+}
+
+async function targetsOf({ tenantId, companyId, runId, runStepId }: { tenantId: string; companyId?: string | null; runId: string; runStepId: string }, input: unknown) {
   const { connectionId } = (input ?? {}) as { connectionId?: unknown };
   const mayPin = !!companyId && !!await tenantTx(tx => runActorIn(tx, { tenantId, companyId, runId, runStepId }), { isolationLevel: "RepeatableRead" });
   const where = { tenantId, enabled: true, OR: companyScope(companyId || null) };
@@ -91,7 +100,7 @@ export async function listAgentTargets(input: unknown) {
       take: MAX_EXECUTIONS,
     });
     return rows.filter(row => allowedTarget(conn, action, row.externalId)).map(row => ({
-      targetId: row.externalId, flowId: row.workflowId, flow: plainName(row.workflowName), startedAt: row.startedAt?.toISOString() ?? null,
+      targetId: row.externalId, flowId: /^[a-zA-Z0-9_-]{1,128}$/.test(row.workflowId ?? "") ? row.workflowId : null, flow: plainName(row.workflowName), startedAt: row.startedAt?.toISOString() ?? null,
     }));
   };
   return {

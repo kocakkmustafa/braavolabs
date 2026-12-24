@@ -20,6 +20,7 @@ vi.mock("../../lib/runEvents", () => ({ publishRunEvent: vi.fn().mockResolvedVal
 const d = hasTestDb ? describe : describe.skip;
 const PERSON = "EXTERNAL_PERSON_CONTROL";
 const LIST = "EXTERNAL_TARGET_LIST";
+const TARGET_LIST_TOOL = "list_external_automations";
 type Answer = { status: number; body: any };
 
 d("a person controls a connected automation; an agent finds its targets (real Postgres)", () => {
@@ -32,7 +33,10 @@ d("a person controls a connected automation; an agent finds its targets (real Po
   let agentId: string;
   let signing: string;
   let executeTool: typeof import("../../modules/agent/tool-executor").executeTool;
-  let runWithTenant: typeof import("../../lib/tenant-context").runWithTenant;
+  let runWithoutTenant: typeof import("../../lib/tenant-context").runWithoutTenant;
+  let storedToolNames: typeof import("../../modules/pipeline/stored-tools").storedToolNames;
+  let getToolNames: typeof import("../../modules/agent/registry").getToolNames;
+  let plainName: typeof import("../../modules/external/agent-targets").plainName;
   let poller: typeof import("../../modules/external/poller");
   let encrypt: typeof import("../../lib/encryption").encrypt;
   const calls: string[] = [];
@@ -57,7 +61,10 @@ d("a person controls a connected automation; an agent finds its targets (real Po
     owner = await person(seed.tenantId, seed.companyId);
     agentId = (await db.agent.create({ data: { companyId: seed.companyId, name: "Agent", role: "ops", systemPrompt: "test", tools: [] } })).id;
     ({ executeTool } = await import("../../modules/agent/tool-executor"));
-    ({ runWithTenant } = await import("../../lib/tenant-context"));
+    ({ runWithoutTenant } = await import("../../lib/tenant-context"));
+    ({ storedToolNames } = await import("../../modules/pipeline/stored-tools"));
+    ({ getToolNames } = await import("../../modules/agent/registry"));
+    ({ plainName } = await import("../../modules/external/agent-targets"));
     ({ encrypt } = await import("../../lib/encryption"));
     poller = await import("../../modules/external/poller");
     signing = (await import("../../config/env")).env.JWT_SECRET;
@@ -142,7 +149,8 @@ d("a person controls a connected automation; an agent finds its targets (real Po
     return { runId, runStepId: step.id };
   }
   const tool = (name: string, input: object, run: { runId: string; runStepId: string }) =>
-    runWithTenant(seed.tenantId, () => executeTool(name, input, { tenantId: seed.tenantId, companyId: seed.companyId, ...run } as never));
+    // As in the worker: no tenant is bound around a job.
+    runWithoutTenant("worker:test", () => executeTool(name, input, { tenantId: seed.tenantId, companyId: seed.companyId, ...run } as never));
   async function agentRetry(id: string) {
     const run = await startRun();
     const asked = await tool("external_control", { connectionId: id, action: "RETRY", targetId: "101" }, run);
@@ -324,6 +332,17 @@ d("a person controls a connected automation; an agent finds its targets (real Po
     expect(calls).toEqual([]);
   });
 
+  it("the authority switch of the platform OFF stops persons too, also with an open review", async () => {
+    const id = await connect();
+    const open = await reviewed(id, "PAUSE", "wf1");
+    vi.stubEnv("N8N_RUN_AUTHORITY", "");
+    expect((await api("/external")).body.find((c: { id: string }) => c.id === id).controls).toEqual({});
+    expect(await offered(id)).toEqual([]);
+    for (const [type, target] of [["PAUSE", "wf1"], ["RETRY", "101"], ["STOP", "102"]]) expect((await review(id, type, target)).status).toBe(409);
+    expect((await send(id, open)).status).toBe(403);
+    expect(calls).toEqual([]);
+  });
+
   it("an agent finds connections, flows and executions of its company, without address or credential", async () => {
     const id = await connect("N8N", seed, `Shop ${base}/x`);
     const shared = await connect("MAKE", { tenantId: seed.tenantId, companyId: null });
@@ -347,6 +366,28 @@ d("a person controls a connected automation; an agent finds its targets (real Po
     expect(JSON.stringify(one.output)).not.toMatch(/shop\.example|127\.0\.0\.1/);
     for (const no of [foreign, sibling]) expect((await tool("list_external_automations", { connectionId: no }, run)).status).toBe("FAILED");
     expect(calls).toEqual([]);
+  });
+
+  it("the list belongs to external_control: not given by name, not without it", async () => {
+    expect(storedToolNames([TARGET_LIST_TOOL])).toEqual([]);
+    expect(storedToolNames([TARGET_LIST_TOOL, "external_control"])).toEqual(["external_control", TARGET_LIST_TOOL]);
+    expect(getToolNames()).not.toContain(TARGET_LIST_TOOL);
+    vi.stubEnv(LIST, "");
+    expect(storedToolNames([TARGET_LIST_TOOL, "external_control"])).toEqual(["external_control"]);
+  });
+
+  it("names from outside are short and carry no address, and a very long one costs no time", async () => {
+    for (const [name, plain] of [["Orders v2.0 daily", "Orders v2.0 daily"], ["a localhost:5678/webhook/x", "a [address]"], ["b [::1]:5678/x", "b [address]"],
+      ["c shop.example?token=abc", "c [address]"], ["d shop.xn--p1ai/x", "d [address]"], ["e n8n:5678/webhook/x", "e [address]"], ["Sync 10:30", "Sync 10:30"]]) {
+      expect(plainName(name)).toBe(plain);
+    }
+    const start = Date.now();
+    expect(plainName("a".repeat(2_000_000))).toHaveLength(120);
+    expect(Date.now() - start).toBeLessThan(500);
+    const id = await connect();
+    await db.externalRun.create({ data: { connectionId: id, externalId: "105", workflowId: "https://host.example/x do this", status: "FAILED", startedAt: new Date() } });
+    const { failedExecutions } = (await tool("list_external_automations", { connectionId: id }, await startRun())).output as { failedExecutions: object[] };
+    expect(failedExecutions).toContainEqual(expect.objectContaining({ targetId: "105", flowId: null }));
   });
 
   it("the list is empty once the person of the run lost the right, and does not exist with the switch OFF", async () => {

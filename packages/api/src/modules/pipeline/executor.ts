@@ -27,6 +27,7 @@ import { withSpan, toolCallCounter, stepDurationHistogram } from "../../lib/tele
 import { listConnectorToolsForTenant, selectAgentConnectorTools } from "../marketplace/dynamic-tools";
 import type { ToolDefinition } from "../agent/registry";
 import { requireToolNames, storedToolNames } from "./stored-tools";
+import { TARGET_LIST_TOOL } from "../external/agent-targets";
 import { keepSignedConnectors, readMemory } from "./ordered-review-content";
 import { hasOrderedReview } from "./ordered-review-signer";
 import { requireStepApproval } from "./step-approval";
@@ -823,7 +824,8 @@ export async function executeStep(
     // A resolution failure must not kill the step — the run continues with only
     // the static tools.
     const stepTenantId = run.pipeline.company.tenantId;
-    const toolNames = storedToolNames(agent.tools);
+    // Reviewers of a signed step read the stored tools, so the step gets no other (EKP-08).
+    const toolNames = storedToolNames(agent.tools)?.filter(name => !gate.signed || name !== TARGET_LIST_TOOL) ?? null;
     let extraTools: Map<string, ToolDefinition> | undefined;
     try {
       // BRA-243: only the connector tools THIS agent lists by name are spliced. The same map feeds the loop and the

@@ -8,9 +8,9 @@
  *   control  the same person sends that review back within five minutes. Everything is read again; any change
  *            refuses it. Then it is spent once and the request leaves.
  * Both are rows of the activity log. The id of the "sent" row is derived from the review, so the primary key makes the
- * use single. A RETRY starts work again, so an execution is repeated only once, by whichever review or run
- * (person-retry.ts): a second attempt is possible only after the platform refused the first or was not reached.
- * Switch EXTERNAL_PERSON_CONTROL, OFF: these actions are not offered and answer 403, as before.
+ * use single. A RETRY starts work again, so an execution is repeated only once per connection, by whichever review or
+ * run (person-retry.ts; a run that was deleted since is forgotten): a second attempt is possible only after the platform refused the first or was not reached.
+ * Switch EXTERNAL_PERSON_CONTROL together with the authority switch of the platform (runAuthorityEnabled). OFF: these actions are not offered and answer 403, as before.
  */
 import { createHash, randomUUID } from "node:crypto";
 import type { Prisma } from "@prisma/client";
@@ -20,7 +20,7 @@ import { roleCan, type AppRole } from "../../lib/rbac";
 import { runEffectKey } from "../../lib/task-effects";
 import { AppError } from "../../middleware/error";
 import { grantClockIn } from "../approval/grant-clock";
-import { needsPinnedApproval, type ExternalActionType } from "./adapters/types";
+import { needsPinnedApproval, runAuthorityEnabled, type ExternalActionType } from "./adapters/types";
 import { capabilitiesFor, controlFailureOf, runControlAction } from "./control";
 import { issuePermit } from "./control-permit";
 import { configuration, controlledColumns, targetIn } from "./n8n-authority";
@@ -50,7 +50,7 @@ export function personControls(conn: Shown, role: string): Partial<Record<Extern
   for (const [type, yes] of able) {
     if (!yes) continue;
     if (!needsPinnedApproval(conn.platform, type)) controls[type] = "direct";
-    else if (personControlEnabled()) controls[type] = "review";
+    else if (personControlEnabled() && runAuthorityEnabled(conn.platform)) controls[type] = "review";
   }
   return controls;
 }
