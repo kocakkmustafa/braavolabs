@@ -86,7 +86,7 @@ it.each([
       } else {
         const instruments = group.scopeMetrics[0].metrics;
         expect(instruments.map((m: { name: string }) => m.name).sort()).toEqual([
-          "governance.stops", "http.client_errors", "http.read.duration_ms", "iap.apple_notify_rejected",
+          "account_mail.failed", "governance.stops", "http.client_errors", "http.read.duration_ms", "iap.apple_notify_rejected",
           "iap.apple_scope_refused", "runs.completed", "runs.cost_usd", "runs.duration_ms",
           "runs.failed", "runs.total", "steps.duration_ms", "tool_calls.total",
         ].map(name => "aicos." + name));

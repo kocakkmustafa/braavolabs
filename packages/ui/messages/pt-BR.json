@@ -1859,6 +1859,14 @@
       },
       "refreshList": "Atualizar lista",
       "loading": "Carregando…"
+    },
+    "verifyEmail": {
+      "title": "Seu endereço de e-mail não foi verificado",
+      "body": "Alguns recursos, como execuções gratuitas e aprovações pelo celular, exigem um endereço verificado. O link é enviado para {email}.",
+      "send": "Enviar de novo",
+      "sending": "Enviando…",
+      "sent": "Enviamos um novo link para {email}. Confira também a pasta de spam.",
+      "failed": "Não foi possível enviar o e-mail. Tente mais tarde ou escreva para {support}."
     }
   },
   "static": {
@@ -2235,7 +2243,8 @@
       "loading": "Enviando...",
       "successTitle": "Verifique seu e-mail",
       "successDesc": "Se o endereço estiver cadastrado, enviamos um link de redefinição. Verifique também a pasta de spam.",
-      "backToLogin": "Voltar ao login"
+      "backToLogin": "Voltar ao login",
+      "noMail": "O e-mail não chegou após alguns minutos? Escreva para {email} e ajudaremos você."
     },
     "reset": {
       "title": "Definir nova senha",

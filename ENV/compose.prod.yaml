@@ -332,6 +332,8 @@ services:
       VOICE_CALL_WINDOW: "09:00-20:00 Europe/Istanbul"
       REVENUECAT_WEBHOOK_SECRET: ${REVENUECAT_WEBHOOK_SECRET:-}
       # Email
+      EMAIL_PROVIDER: ${EMAIL_PROVIDER:-}
+      EMAIL_API_KEY: ${EMAIL_API_KEY:-}
       SENDGRID_API_KEY: ${SENDGRID_API_KEY:-}
       SENDGRID_FROM_EMAIL: ${SENDGRID_FROM_EMAIL:-noreply@braavolabs.com}
       # Sentry — wired in lib/sentry.ts. SDK is no-op when SENTRY_DSN unset.
@@ -567,6 +569,8 @@ services:
       RUN_WORKER_CONCURRENCY: ${RUN_WORKER_CONCURRENCY:-1}
       RUN_WORKER_DRAIN_TIMEOUT_MS: ${RUN_WORKER_DRAIN_TIMEOUT_MS:-30000}
       # Email tool credentials (agent tools reach integrations/email.ts); empty = off.
+      EMAIL_PROVIDER: ${EMAIL_PROVIDER:-}
+      EMAIL_API_KEY: ${EMAIL_API_KEY:-}
       SENDGRID_API_KEY: ${SENDGRID_API_KEY:-}
       SENDGRID_FROM_EMAIL: ${SENDGRID_FROM_EMAIL:-noreply@braavolabs.com}
       # Outbound legal texts: lib/outbound-gates.ts and the footer are read by agent tools (this

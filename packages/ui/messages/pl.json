@@ -1859,6 +1859,14 @@
       },
       "refreshList": "Odśwież listę",
       "loading": "Wczytywanie…"
+    },
+    "verifyEmail": {
+      "title": "Twój adres e-mail nie jest zweryfikowany",
+      "body": "Niektóre funkcje, takie jak darmowe uruchomienia i zatwierdzanie z telefonu, wymagają zweryfikowanego adresu. Link wysyłamy na {email}.",
+      "send": "Wyślij ponownie",
+      "sending": "Wysyłanie…",
+      "sent": "Wysłaliśmy nowy link na {email}. Sprawdź też folder ze spamem.",
+      "failed": "Nie udało się wysłać wiadomości. Spróbuj później lub napisz na {support}."
     }
   },
   "static": {
@@ -2235,7 +2243,8 @@
       "loading": "Wysyłanie…",
       "successTitle": "Sprawdź pocztę",
       "successDesc": "Jeśli ten adres jest zarejestrowany, wysłaliśmy link do resetowania hasła. Sprawdź też folder spamu.",
-      "backToLogin": "Wróć do logowania"
+      "backToLogin": "Wróć do logowania",
+      "noMail": "Brak wiadomości po kilku minutach? Napisz na {email}, pomożemy."
     },
     "reset": {
       "title": "Ustaw nowe hasło",

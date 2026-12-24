@@ -9,6 +9,7 @@ import crypto from "crypto";
 import jwt from "jsonwebtoken";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import { sendWelcomeEmail, sendPasswordResetEmail, sendVerifyEmail } from "../../integrations/email-templates";
+import { accountMailMayArrive } from "../../integrations/account-mail";
 import { OAuth2Client, type TokenPayload } from "google-auth-library";
 import { prisma, tenantTx } from "../../lib/db";
 import { redis } from "../../lib/redis";
@@ -839,9 +840,9 @@ export async function googleCallback(
  * leaked when the real path had a warm-connection SendGrid round-trip
  * (~260ms) that the decoy's 400-1000ms jitter overshot.
  *
- * Trade-off: if SendGrid is briefly down, the user sees "success" but
- * receives no email. They can re-request — reset tokens are single-use
- * anyway. The new internal logger.error makes operator triage easy.
+ * Trade-off: if the provider refuses, the user sees "success" but receives
+ * no email. The page names the support address to everybody for that case;
+ * the refusal is logged and counted for the operator (account-mail.ts).
  */
 export async function requestPasswordReset(email: string, locale?: string): Promise<void> {
   // Match the canonicalisation applied at register/login — otherwise a user
@@ -870,13 +871,8 @@ export async function requestPasswordReset(email: string, locale?: string): Prom
   // Fire-and-forget the SendGrid call — the HTTP response now returns in
   // DB-write time regardless of email-existence. SendGrid latency
   // (200-1100ms warm/cold) used to be the timing oracle.
-  void sendPasswordResetEmail({ to: email, resetUrl, locale }).catch(async (err) => {
-    const { logger } = await import("../../lib/logger");
-    logger.error(
-      { email: email.replace(/(?<=.{2}).+(?=@)/, "***"), error: err },
-      "Failed to send password reset email — token written to DB but email not delivered",
-    );
-  });
+  // A refusal is logged and counted in integrations/account-mail.ts, without the address.
+  void sendPasswordResetEmail({ to: email, resetUrl, locale }).catch(() => { /* reported there */ });
 }
 
 /**
@@ -1599,32 +1595,35 @@ export async function verifyEmail(rawToken: string): Promise<{ email: string }> 
  * calling twice replaces the old token, so the latest email is the
  * one that works.
  *
- * Always returns success — never reveals whether the user is already
- * verified, which would let an attacker probe account state via this
- * endpoint.
+ * An already verified user gets the same success as a sent mail. A mail that
+ * could not be sent is an error (EMAIL_NOT_SENT), and the link sent before
+ * stays valid then.
  */
-export async function resendVerifyEmail(userId: string, locale?: string): Promise<void> {
+export async function resendVerifyEmail(userId: string, locale?: string): Promise<{ alreadyVerified: boolean }> {
   const user = await prisma.user.findUnique({ where: { id: userId } });
-  if (!user) return;
-  if (user.emailVerifiedAt) return; // Already verified — no-op silently.
+  if (!user || user.emailVerifiedAt) return { alreadyVerified: !!user }; // Nothing to send.
 
   const rawToken = crypto.randomBytes(32).toString("hex");
   const tokenHash = crypto.createHash("sha256").update(rawToken).digest("hex");
-  const expires = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
-
-  await prisma.user.update({
-    where: { id: user.id },
-    data: {
-      emailVerifyTokenHash: tokenHash,
-      emailVerifyTokenExpiresAt: expires,
-    },
-  });
 
   // API origin route, not APP_URL — see the comment in register() above.
   const verifyUrl = `${env.API_PUBLIC_URL}/api/v1/auth/verify-email?token=${rawToken}`;
-  await sendVerifyEmail({ to: user.email, verifyUrl, locale }).catch(() => {
-    /* non-critical — user can re-request */
-  });
+  let sent = false;
+  let mayArrive = false;
+  try {
+    sent = await sendVerifyEmail({ to: user.email, verifyUrl, locale });
+  } catch (err) {
+    mayArrive = accountMailMayArrive(err);
+  }
+  // Stored only now: a mail that was refused leaves the earlier link as it is, also when two requests overlap.
+  if (sent || mayArrive) {
+    await prisma.user.updateMany({
+      where: { id: user.id, tenantId: user.tenantId, emailVerifiedAt: null },
+      data: { emailVerifyTokenHash: tokenHash, emailVerifyTokenExpiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000) },
+    });
+  }
+  if (!sent) throw new AppError(503, "The email could not be sent. Please try again later.", undefined, "EMAIL_NOT_SENT");
+  return { alreadyVerified: false };
 }
 
 // ─── Apple Sign-In (Web) ────────────────────────────────────────────

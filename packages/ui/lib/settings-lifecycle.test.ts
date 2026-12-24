@@ -95,6 +95,7 @@ function settingsHarness() {
     if (name.endsWith("/store")) return { useAppStore: store, captureAuthSession: () => ({ ...h.session }), isAuthSessionCurrent: current };
     if (name.endsWith("/useAuthGuard")) return { useAuthGuard: () => ({ token: h.session.token, hydrated: true }) };
     if (name.endsWith("/Toast")) return { useToast: () => ({ toast: (...args: any[]) => h.feedback.push(args) }) };
+    if (name.endsWith("/EmailNotVerified")) return { default: () => null };
     if (name.endsWith("/plan-entitlements")) return { planAllowsLocalProvider: () => true };
     // BRA-006: the settings page renders the shared "subscribe in the app" box; it is not under test here.
     if (name.endsWith("/AppSubscribeBox")) return { default: () => null, appSubscribeCopy: () => ({}) };

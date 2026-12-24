@@ -1859,6 +1859,14 @@
       },
       "refreshList": "Actualizar lista",
       "loading": "Cargando…"
+    },
+    "verifyEmail": {
+      "title": "Tu dirección de correo no está verificada",
+      "body": "Algunas funciones, como las ejecuciones gratuitas y las aprobaciones desde el teléfono, necesitan una dirección verificada. El enlace se envía a {email}.",
+      "send": "Enviar de nuevo",
+      "sending": "Enviando…",
+      "sent": "Enviamos un enlace nuevo a {email}. Revisa también la carpeta de spam.",
+      "failed": "No se pudo enviar el correo. Inténtalo más tarde o escribe a {support}."
     }
   },
   "static": {
@@ -2235,7 +2243,8 @@
       "loading": "Enviando...",
       "successTitle": "Revisa tu correo",
       "successDesc": "Si esa dirección está registrada, hemos enviado un enlace. Revisa también la carpeta de spam.",
-      "backToLogin": "Volver al login"
+      "backToLogin": "Volver al login",
+      "noMail": "¿No llegó el correo después de unos minutos? Escribe a {email} y te ayudaremos."
     },
     "reset": {
       "title": "Establecer nueva contraseña",

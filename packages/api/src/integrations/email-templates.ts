@@ -1,5 +1,5 @@
 /** Transactional copy is local, escaped and selected per triggering request. */
-import { sendEmail } from "./email";
+import { sendAccountEmail } from "./account-mail";
 import { notificationText, type NotificationCopyKey, type NotificationParameters } from "../lib/notificationCopy";
 import { resolveNotificationLocale, type NotificationLocale } from "../lib/notificationLocale";
 
@@ -34,7 +34,7 @@ function fallbackUrl(url: string, locale: NotificationLocale): string {
   return paragraph(`${escapeHtml(notificationText(locale, "common.copyUrl"))}<br><code dir="ltr" style="font-family:monospace;word-break:break-all;">${escapeHtml(url)}</code>`);
 }
 
-/** Best effort; delivery failure must not change completed registration. */
+/** Best effort; a delivery failure is logged and counted, and must not change completed registration. */
 export async function sendWelcomeEmail(params: {
   to: string; name: string; tenantName: string; locale?: string;
 }): Promise<void> {
@@ -52,7 +52,7 @@ export async function sendWelcomeEmail(params: {
     + `<ol style="margin:24px 0;padding-inline-start:20px;font-size:14px;">${items.map(([title, body]) => `<li style="margin-bottom:10px;"><strong>${text(title)}</strong> — ${text(body)}</li>`).join("")}</ol>`
     + button(`${APP_URL}/dashboard`, notificationText(locale, "welcome.cta")) + paragraph(text("welcome.help"));
   try {
-    await sendEmail({ to, subject: notificationText(locale, "welcome.subject", values), body: shell(content, notificationText(locale, "welcome.preheader", values), locale), tracking: false });
+    await sendAccountEmail("welcome", { to, subject: notificationText(locale, "welcome.subject", values), body: shell(content, notificationText(locale, "welcome.preheader", values), locale) });
   } catch { /* Existing best-effort welcome behavior. */ }
 }
 
@@ -62,16 +62,16 @@ export async function sendPasswordResetEmail(params: { to: string; resetUrl: str
   const text = escapedCopy(locale);
   const content = heading(text("reset.heading")) + paragraph(text("reset.body"))
     + button(params.resetUrl, notificationText(locale, "reset.cta")) + paragraph(text("reset.expiry")) + fallbackUrl(params.resetUrl, locale);
-  await sendEmail({ to: params.to, subject: notificationText(locale, "reset.subject"), body: shell(content, notificationText(locale, "reset.preheader"), locale), tracking: false });
+  await sendAccountEmail("reset", { to: params.to, subject: notificationText(locale, "reset.subject"), body: shell(content, notificationText(locale, "reset.preheader"), locale) });
 }
 
-/** Existing verification callback and seven-day server-side expiry are preserved. */
-export async function sendVerifyEmail(params: { to: string; verifyUrl: string; locale?: string }): Promise<void> {
+/** Existing verification callback and seven-day server-side expiry are preserved. False: only noted in the log. */
+export async function sendVerifyEmail(params: { to: string; verifyUrl: string; locale?: string }): Promise<boolean> {
   const locale = resolveNotificationLocale(params.locale);
   const text = escapedCopy(locale);
   const content = heading(text("verify.heading")) + paragraph(text("verify.body"))
     + button(params.verifyUrl, notificationText(locale, "verify.cta")) + paragraph(text("verify.expiry")) + fallbackUrl(params.verifyUrl, locale);
-  await sendEmail({ to: params.to, subject: notificationText(locale, "verify.subject"), body: shell(content, notificationText(locale, "verify.preheader"), locale), tracking: false });
+  return sendAccountEmail("verify", { to: params.to, subject: notificationText(locale, "verify.subject"), body: shell(content, notificationText(locale, "verify.preheader"), locale) });
 }
 
 /** EK1-06: the code a person types to connect a computer. Never logged, never in the subject. */

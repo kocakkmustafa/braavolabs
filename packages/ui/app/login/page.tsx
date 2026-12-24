@@ -4,7 +4,9 @@ import { useTranslations as useLegacyTranslations } from "next-intl";
 
 import { useState, useEffect, useId, useRef } from "react";
 import { useRouter } from "next/navigation";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
+import { bidiIsolate } from "../../i18n/locales";
+import { SUPPORT_EMAIL } from "../../lib/contact";
 import { apiFetch, api, ApiRequestError } from "../../lib/api";
 import { authErrorKey } from "../../lib/auth-errors";
 import { closedAccountPass } from "../../lib/closed-account";
@@ -48,6 +50,7 @@ export default function LoginPage() {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [pwStrength, setPwStrength] = useState(0);
+  const locale = useLocale();
   const forgotTrigger = useRef<HTMLButtonElement>(null);
   const forgotDialog = useRef<HTMLDialogElement>(null);
   const forgotInput = useRef<HTMLInputElement>(null);
@@ -648,6 +651,8 @@ export default function LoginPage() {
                     {t("auth.forgot.successTitle")}
                   </p>
                   <p className="bv-caption">{t("auth.forgot.successDesc")}</p>
+                  {/* Shown to everybody, so that it tells nobody whether the address has an account. */}
+                  <p className="bv-caption mt-2">{t("auth.forgot.noMail", { email: bidiIsolate(SUPPORT_EMAIL, locale) })}</p>
                 </div>
                 <button
                   autoFocus

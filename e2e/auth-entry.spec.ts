@@ -347,7 +347,7 @@ test("password reset: Enter submits once, announces a localized error and lets t
   await page.keyboard.press("Enter");
   const back = dialog.getByText(forgot.backToLogin, { exact: true });
   await expect(back).toBeFocused();
-  await expect(back).toHaveAccessibleDescription(`${forgot.successTitle} ${forgot.successDesc}`);
+  await expect(back).toHaveAccessibleDescription(`${forgot.successTitle} ${forgot.successDesc} ${forgot.noMail.replace("{email}", "support@yulalab.com")}`);
   await expect(dialog).not.toContainText("Private server detail");
   await page.keyboard.press("Enter");
   await expect(trigger).toBeFocused();

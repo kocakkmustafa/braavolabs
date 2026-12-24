@@ -267,6 +267,7 @@ const NOT_A_SWITCH = {
   SLACK_CLIENT_ID: "used only with SLACK_CUSTOMER_OAUTH", SLACK_CLIENT_SECRET: "used only with SLACK_CUSTOMER_OAUTH", SLACK_SIGNING_SECRET: "used only with SLACK_CUSTOMER_OAUTH",
   SLACK_APP_ID: "used only with SLACK_CUSTOMER_OAUTH", SLACK_INSTALL_KEY: "used only with SLACK_CUSTOMER_OAUTH",
   HEALTH_PROBE_KEY: "a key of a read-only health answer",
+  EMAIL_PROVIDER: "a name; empty keeps the mail service of today", EMAIL_API_KEY: "a key, used only with another EMAIL_PROVIDER",
   BACKUP_OFFSITE_TEST_ALARM: "sends one test alarm of the off-site copier; changes nothing in the product",
   RUN_WORKER_DRAIN_TIMEOUT_MS: "a number, only read by the separate worker",
   OTEL_WORKER_SERVICE_NAME: "a name in the traces, only read by the separate worker",

@@ -1859,6 +1859,14 @@
       },
       "refreshList": "刷新列表",
       "loading": "加载中…"
+    },
+    "verifyEmail": {
+      "title": "您的邮箱地址尚未验证",
+      "body": "免费运行、手机审批等部分功能需要已验证的地址。链接会发送到 {email}。",
+      "send": "重新发送",
+      "sending": "正在发送…",
+      "sent": "我们已向 {email} 发送新链接。也请查看垃圾邮件文件夹。",
+      "failed": "邮件未能发送。请稍后重试，或写信至 {support}。"
     }
   },
   "static": {
@@ -2235,7 +2243,8 @@
       "loading": "正在发送…",
       "successTitle": "请检查邮箱",
       "successDesc": "如果该地址已注册，我们已发送重置链接。也请检查垃圾邮件文件夹。",
-      "backToLogin": "返回登录"
+      "backToLogin": "返回登录",
+      "noMail": "几分钟后仍未收到邮件？请写信至 {email}，我们会帮助您。"
     },
     "reset": {
       "title": "设置新密码",

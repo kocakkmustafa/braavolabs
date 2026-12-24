@@ -1,0 +1,122 @@
+/** Account mail: counted, reported without personal data, through an exchangeable provider. No request leaves. */
+import { randomUUID } from "node:crypto";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+const log = vi.hoisted(() => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }));
+const env = vi.hoisted(() => ({ NODE_ENV: "production", OFFLINE_MODE: false, API_PUBLIC_URL: "https://api.example.test" }));
+vi.mock("../../lib/logger", () => ({ logger: log }));
+vi.mock("../../config/env", () => ({ env }));
+
+import { accountMailReport, accountMailState, resetAccountMailForTests, sendAccountEmail } from "../account-mail";
+import { sendPasswordResetEmail, sendVerifyEmail, sendWelcomeEmail } from "../email-templates";
+import { emailProvider, emailProviderName } from "../email-providers";
+import { guardedDestinationAllowed } from "../../lib/egress-rules";
+
+const TO = "person@example.test";
+const mail = { to: TO, subject: "Hello Synthetic Person", body: "<p>Hi</p>" };
+const request = vi.fn();
+const logged = () => JSON.stringify([log.info.mock.calls, log.warn.mock.calls, log.error.mock.calls]);
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  resetAccountMailForTests();
+  env.NODE_ENV = "production";
+  env.OFFLINE_MODE = false;
+  vi.stubGlobal("fetch", request);
+  vi.stubEnv("SENDGRID_API_KEY", randomUUID());
+  vi.stubEnv("EMAIL_PROVIDER", "");
+  vi.stubEnv("EMAIL_API_KEY", "");
+  request.mockReset().mockImplementation(async () => new Response(null, { status: 202, headers: { "x-message-id": "m1" } }));
+});
+afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
+
+it("counts a mail the provider took", async () => {
+  expect(accountMailState()).toBe("none-yet");
+  expect(await sendAccountEmail("verify", mail)).toBe(true);
+  expect(accountMailReport()).toMatchObject({
+    state: "ok", provider: "sendgrid", keySet: true, counts: { verify: { sent: 1, failed: 0 }, reset: { sent: 0, failed: 0 } }, lastReason: null,
+  });
+});
+
+it("logs and counts a refusal without the address, the subject or the provider's text", async () => {
+  request.mockImplementation(async () => new Response(`{"errors":["${TO} is not allowed"]}`, { status: 401 }));
+  await expect(sendPasswordResetEmail({ to: TO, resetUrl: "https://app.example.test/r?token=x" })).rejects.toThrow();
+  await expect(sendVerifyEmail({ to: TO, verifyUrl: "https://app.example.test/v?token=x" })).rejects.toThrow();
+  await sendWelcomeEmail({ to: TO, name: "Synthetic Person", tenantName: "Synthetic Ltd" });
+  expect(log.error.mock.calls).toEqual(["reset", "verify", "welcome"].map(kind => [{ kind, reason: "http_401" }, "Account mail was not sent"]));
+  expect(logged()).not.toMatch(/person@|Synthetic|not allowed/);
+  expect(accountMailReport()).toMatchObject({ state: "failing", lastReason: "http_401", counts: { welcome: { failed: 1 }, verify: { failed: 1 }, reset: { failed: 1 } } });
+  expect(JSON.stringify(accountMailReport())).not.toContain("person@");
+});
+
+it("is ok again after the next mail that leaves, and keeps the time of the failure", async () => {
+  request.mockRejectedValueOnce(Object.assign(new TypeError("fetch failed"), { cause: { code: "ENOTFOUND" } }));
+  await expect(sendAccountEmail("reset", mail)).rejects.toThrow();
+  expect(accountMailReport().lastReason).toBe("ENOTFOUND");
+  await sendAccountEmail("reset", mail);
+  expect(accountMailState()).toBe("ok");
+  expect(accountMailReport().lastFailedAt).toEqual(expect.any(String));
+});
+
+it("gives a silent provider up and calls it a timeout", async () => {
+  request.mockImplementation(async (_url, init) => { expect(init.signal).toBeInstanceOf(AbortSignal); throw new DOMException("late", "TimeoutError"); });
+  await expect(sendAccountEmail("verify", mail)).rejects.toThrow();
+  expect(accountMailReport().lastReason).toBe("timeout");
+});
+
+it("without a key: production fails and names nobody, offline and development only note it", async () => {
+  vi.stubEnv("SENDGRID_API_KEY", "");
+  await expect(sendAccountEmail("welcome", mail)).rejects.toThrow("EMAIL DISABLED");
+  expect(accountMailReport()).toMatchObject({ state: "failing", keySet: false, lastReason: "no_key" });
+  resetAccountMailForTests();
+  env.OFFLINE_MODE = true;
+  expect(await sendAccountEmail("welcome", mail)).toBe(false);
+  expect(logged()).not.toMatch(/person@|Synthetic/);
+  env.NODE_ENV = "development";
+  env.OFFLINE_MODE = false;
+  expect(await sendAccountEmail("welcome", mail)).toBe(false);
+  expect(accountMailState()).toBe("none-yet");
+  expect(request).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["resend", "https://api.resend.com/emails", "id", (key: string) => ({ Authorization: `Bearer ${key}` }),
+    { from: "noreply@braavolabs.com", to: [TO], subject: mail.subject, html: mail.body }],
+  ["postmark", "https://api.postmarkapp.com/email", "MessageID", (key: string) => ({ "X-Postmark-Server-Token": key }),
+    { From: "noreply@braavolabs.com", To: TO, Subject: mail.subject, HtmlBody: mail.body, TrackOpens: false, TrackLinks: "None" }],
+] as const)("EMAIL_PROVIDER=%s uses its own address, key and body", async (name, url, idField, auth, body) => {
+  const key = randomUUID();
+  vi.stubEnv("EMAIL_PROVIDER", ` ${name.toUpperCase()} `);
+  vi.stubEnv("EMAIL_API_KEY", key);
+  vi.stubEnv("SENDGRID_FROM_EMAIL", undefined);
+  request.mockImplementation(async () => Response.json({ [idField]: "m2" }));
+  expect(await sendAccountEmail("verify", mail)).toBe(true);
+  expect(request.mock.calls[0][0]).toBe(url);
+  expect(request.mock.calls[0][1].headers).toMatchObject(auth(key));
+  expect(JSON.parse(request.mock.calls[0][1].body)).toEqual(body);
+  expect(guardedDestinationAllowed(url, "POST")).toBe(true);
+  request.mockImplementation(async () => Response.json({ ErrorCode: 406, Message: "inactive" }));
+  await expect(sendAccountEmail("verify", mail)).rejects.toThrow("did not confirm");
+  expect(accountMailReport()).toMatchObject({ provider: name, keySet: true, lastReason: "no_confirmation" });
+});
+
+it("does not use another provider's key, and an unknown name sends nothing", async () => {
+  vi.stubEnv("EMAIL_PROVIDER", "resend");
+  await expect(sendAccountEmail("verify", mail)).rejects.toThrow("EMAIL_API_KEY");
+  for (const name of ["sendgird", "constructor", "__proto__"]) {
+    vi.stubEnv("EMAIL_PROVIDER", name);
+    expect(emailProviderName()).toBeUndefined();
+    await expect(sendAccountEmail("verify", mail)).rejects.toThrow("not a known mail service");
+  }
+  expect(accountMailReport()).toMatchObject({ provider: "unknown", keySet: false, lastReason: "unknown_provider" });
+  expect(request).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["sendgrid", { reply_to: { email: "r@example.test" }, headers: { "X-Note": "1" } }],
+  ["resend", { reply_to: "r@example.test", headers: { "X-Note": "1" } }],
+  ["postmark", { ReplyTo: "r@example.test", Headers: [{ Name: "X-Note", Value: "1" }] }],
+] as const)("%s gets the reply address and the extra headers in its own form", (name, part) => {
+  const body = emailProvider(name).payload({ from: "f@example.test", to: TO, subject: "s", html: "h", tracking: false, replyTo: "r@example.test", headers: { "X-Note": "1" } });
+  expect(JSON.parse(JSON.stringify(body))).toMatchObject(part);
+});

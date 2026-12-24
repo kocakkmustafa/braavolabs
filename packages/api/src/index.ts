@@ -78,6 +78,7 @@ import { benchCompareRouter } from "./modules/bench/bench-compare.router";
 import { opsRouter, serverFlagState } from "./modules/ops/router";
 import { accountClosureRouter } from "./modules/ops/account-closure.router";
 import { createReadLatencyMetrics } from "./middleware/readLatency";
+import { accountMailState } from "./integrations/account-mail";
 import { createHealthHandlers, markShuttingDown, isShuttingDown, readyDrainDelayMs } from "./lib/health";
 import { seedBenchSuites } from "./modules/bench/bench.service";
 import { userRouter } from "./modules/user/user.router";
@@ -260,6 +261,7 @@ const { healthHandler, readyHandler } = createHealthHandlers({
   checkRedis: () => redis.ping(),
   flagState: () => serverFlagState(),
   release: () => getReleaseInfo(),
+  accountMail: accountMailState,
 });
 
 app.get("/health", healthHandler);
