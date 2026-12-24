@@ -50,6 +50,7 @@ vi.mock("../../../lib/ssrf", () => ({
 const refuseStoppedWorkMock = vi.hoisted(() => vi.fn());
 vi.mock("../../governance/stopped-work", () => ({ refuseStoppedWork: (...args: unknown[]) => refuseStoppedWorkMock(...args) }));
 
+import { ScopeStopError } from "../../pipeline/scope-stop-guard";
 import { startResearch, setSearchProviderForTests, TavilyProvider } from "../research.service";
 
 const originalResearchProvider = process.env.WEB_RESEARCH_PROVIDER;
@@ -312,6 +313,15 @@ describe("global Stop (ONY-05)", () => {
     expect(refuseStoppedWorkMock).toHaveBeenCalledWith({ tenantId: "tenant-1", companyId: "company-1" });
     expect(fetch).not.toHaveBeenCalled();
     expect(runAgentLoopMock).not.toHaveBeenCalled();
+    expect(sessionMock.update).toHaveBeenLastCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ status: "FAILED", error: "Global stop is engaged (company)" }) }));
+  });
+
+  it("refused at the model, the research ends FAILED with the Stop as its reason", async () => {
+    safeExternalFetchMock.mockResolvedValueOnce(robotsResponse()).mockResolvedValueOnce(pageResponse());
+    runAgentLoopMock.mockRejectedValueOnce(Object.defineProperty(new ScopeStopError("Global stop is engaged (company)"), "costSoFarUsd", { value: 0 }));
+    await runWithHit("https://public.example/article");
+    await waitForTerminalSession();
     expect(sessionMock.update).toHaveBeenLastCalledWith(expect.objectContaining({
       data: expect.objectContaining({ status: "FAILED", error: "Global stop is engaged (company)" }) }));
   });

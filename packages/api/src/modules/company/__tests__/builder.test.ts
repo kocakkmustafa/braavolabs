@@ -118,6 +118,23 @@ describe("startBuildSession — provider resolution honesty (D-013)", () => {
     expect(refundTrialCompletionMock).toHaveBeenCalledWith("tenant-stopped", "trial");
   });
 
+  it("an answer refused by the Stop uses no turn and is not kept twice", async () => {
+    resolveTenantCompletionLinkMock.mockResolvedValue({ provider: "GROQ", source: "byok-default", config: { provider: "GROQ", model: "m" } });
+    const question = { content: JSON.stringify({ ready: false, questions: ["which one?"] }), provider: "GROQ", inputTokens: 1, outputTokens: 1 };
+    chatCompletionMock.mockReset();
+    chatCompletionMock.mockResolvedValueOnce(question);
+    const started = await startBuildSession("tenant-stopped", "local builder test");
+    const [turn, kept] = [started.turn, started.messages.length];
+    const stop = new ScopeStopError("Global stop is engaged (tenant)");
+    chatCompletionMock.mockRejectedValueOnce(stop);
+    await expect(continueBuildSession(started.sessionId, "tenant-stopped", "my answer")).rejects.toBe(stop);
+    expect([started.turn, started.messages.length]).toEqual([turn, kept]);
+    chatCompletionMock.mockResolvedValueOnce(question);
+    const next = await continueBuildSession(started.sessionId, "tenant-stopped", "my answer");
+    expect(next.turn).toBe(turn + 1);
+    expect(next.messages.filter((m) => m.content === "my answer")).toHaveLength(1);
+  });
+
   it("preserves the existing error response at the company cap before a first completion", async () => {
     tenantFindUnique.mockResolvedValue({ plan: "INDIVIDUAL", companies: Array.from({ length: 5 }, (_, index) => ({ id: `co-${index}` })) });
     await expect(startBuildSession("tenant-full", "local builder test")).resolves.toMatchObject({ status: "error", turn: 0, messages: [] });

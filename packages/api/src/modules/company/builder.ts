@@ -467,10 +467,20 @@ export async function continueBuildSession(
     throw new AppError(402, `Company limit reached for your current plan.${planLimitHint(capacity.limit)}`);
   }
 
+  // A refusal by the global Stop leaves the session as it was: the same answer can be sent again and uses no turn.
+  const before = { messages: session.messages.length, turn: session.turn };
+  const ask = () => callAI(SYSTEM_PROMPT, session.messages, session.tenantId).catch((err: unknown) => {
+    if (err instanceof ScopeStopError) {
+      session.messages.length = before.messages;
+      session.turn = before.turn;
+    }
+    throw err;
+  });
+
   session.messages.push({ role: "user", content: userResponse });
   session.turn++;
 
-  const assistantText = await callAI(SYSTEM_PROMPT, session.messages, session.tenantId);
+  const assistantText = await ask();
 
   session.messages.push({ role: "assistant", content: assistantText });
 
@@ -488,7 +498,7 @@ export async function continueBuildSession(
         "No more questions. Please create the company with your best judgment based on the information provided so far. Output the JSON spec now.",
     });
 
-    const finalText = await callAI(SYSTEM_PROMPT, session.messages, session.tenantId);
+    const finalText = await ask();
 
     session.messages.push({ role: "assistant", content: finalText });
     session.turn++;

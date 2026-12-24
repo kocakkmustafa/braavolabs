@@ -33,6 +33,7 @@ import { logger } from "../../lib/logger";
 import { AppError } from "../../middleware/error";
 import { safeExternalFetch, SsrfError } from "../../lib/ssrf";
 import { runAgentLoop } from "../agent/claude";
+import { ScopeStopError } from "../pipeline/scope-stop-guard";
 import { refuseStoppedWork } from "../governance/stopped-work";
 import { closureOfWork } from "../../lib/account-closure";
 import { FailedComparison, failedLoopSpend, RESEARCH_LIMITS, remainingResearchBudget } from "./research-limits";
@@ -537,6 +538,7 @@ async function runResearchLoop(sessionId: string, multiModel = false, startedByU
       const spent = failedLoopSpend(err);
       if (spent === undefined) throw err;
       cost += spent;
+      if (err instanceof ScopeStopError) throw err; // its text is ours and names the Stop
       throw new Error("Research model call failed");
     }
   };

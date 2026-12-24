@@ -32,6 +32,7 @@
  * registry.ts.
  */
 
+import { ScopeStopError } from "../modules/pipeline/scope-stop-guard";
 import { logger } from "../lib/logger";
 import { runAgentLoop } from "../modules/agent/claude";
 import { FailedComparison, failedLoopSpend, remainingResearchBudget } from "../modules/research/research-limits";
@@ -429,7 +430,7 @@ export async function compareAcrossModels(
     } else {
       const spent = failedLoopSpend(s.reason);
       failedCandidateCost += spent ?? 0;
-      const message = spent !== undefined ? "Candidate model call failed" :
+      const message = spent !== undefined && !(s.reason instanceof ScopeStopError) ? "Candidate model call failed" :
         s.reason instanceof Error ? s.reason.message : String(s.reason);
       failed.push({
         ...(spent !== undefined ? { [failedCallCostUsd]: spent } : {}),
@@ -579,7 +580,7 @@ export async function compareAcrossModels(
     // Candidate answers are already paid for — a dead synthesizer degrades
     // the result instead of discarding it.
     const spent = failedLoopSpend(err);
-    const message = spent !== undefined ? "Synthesis model call failed" :
+    const message = spent !== undefined && !(err instanceof ScopeStopError) ? "Synthesis model call failed" :
       err instanceof Error ? err.message : String(err);
     logger.warn(
       { tenantId, err: message.slice(0, 300) },

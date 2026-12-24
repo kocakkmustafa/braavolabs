@@ -50,6 +50,7 @@ vi.mock("../../../lib/modelPricing", () => ({
 }));
 
 import { jobsRouter } from "../router";
+import { ScopeStopError } from "../../pipeline/scope-stop-guard";
 import { ACTION_VERB_LIST, classifyIntentRule, sanitizeSnippet, detectHighRisk, normalizeVariants, PlanCardSchema } from "../plan";
 
 function routeHandler(router: Router, path: string) {
@@ -201,6 +202,14 @@ describe("güvenilmeyen girdi", () => {
     expect(chatCompletionMock).toHaveBeenCalledTimes(1);
     expect(res.body.intent).toBe("job");
     expect(PlanCardSchema.safeParse(res.body.card).success).toBe(true);
+  });
+
+  it("a global Stop reaches the person; no plan is made without the model", async () => {
+    resolveLinkMock.mockResolvedValue({ config: {}, source: "byok-default" });
+    const stop = new ScopeStopError("Global stop is engaged (company)");
+    chatCompletionMock.mockRejectedValueOnce(stop);
+    const { nextErr } = await post({ message: "yeni müşteri sözleşmesi şablonu hakkında bazı fikirler" });
+    expect(nextErr).toBe(stop);
   });
 
   it("LLM şema dışı alan döndürürse yok sayılır (strict)", async () => {
