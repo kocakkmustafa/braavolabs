@@ -136,9 +136,10 @@ is closed in code, B is a second net only.
   override without a source stays refused as platform.
 - **Customer-key calls outside a run** (research, compare, cascade) under
   `PROVIDER_SPEND_CAP=true`: the customer's own key only, one wire request
-  (single-send token, no retries), and only while no tenant or company budget
-  is set (`tenantBudgetSet`, fail closed). There is no run to hold against;
-  run-less holds are a schema request (below). Flag off: unchanged.
+  (single-send token, no retries), held against the tenant and company budget
+  before the send (MAL-01, `session-holds.md`). A call that names no session
+  goes out only while no such budget is set (`tenantBudgetSet`, fail closed).
+  Flag off: unchanged.
 - **No platform-imposed allowance.** `modelAllowanceMicros` replaces
   `Run.budgetUsd ?? 1` in the sequential executor, its step share and the
   manual rerun gate: the allowance is the customer's task budget (lower of
@@ -148,8 +149,8 @@ is closed in code, B is a second net only.
   5 % floor when there is no budget, and the agent's `budgetUsdCap` bounds the
   first CASCADE / COMPARE leg in that case. `reservedProviderCall` itself now
   refuses any non-tenant source (`platform-off`).
-- **Ambiguous failures** (`lib/hold-settlement.ts`): an hourly sweep (only
-  with the cap flag) settles an open tenant-key hold older than 24 h at its
+- **Ambiguous failures** (`lib/hold-settlement.ts`): an hourly sweep (with
+  the cap flag off it looks every hour and sweeps only while a hold is open) settles an open tenant-key hold older than 24 h at its
   own maximum, the pre-call worst case the gateway approved, recorded as
   `model.hold.settled-worst-case` plus the usual `model.spend`, and adds the
   same amount to the run and step cost (budgets treat settled holds as inside
@@ -248,7 +249,7 @@ from the session, never from the body.
 |---|---|
 | ADMIN, OWNER (`billing:budget`) | any company, project, agent, run of the tenant |
 | MEMBER, with `scope.runId` (and its `projectId`) | a run they own (`runs.owner_user_id`), while a member of its company; `agentId` only if that agent has a step in the run |
-| MEMBER, without `scope.runId` | `route: "tenant-key"` only, `scope: { companyId }` only (no project or agent), and only for a provider they registered their own key for (`member_provider_keys`, EKP-03; registering needs `MEMBER_PROVIDER_KEYS=true`, so with that flag OFF this row answers 404 unless a key is already stored) |
+| MEMBER, without `scope.runId` | `route: "tenant-key"` only, `scope: { companyId }` only (no project or agent), for a company they belong to; a key registered with the server is not needed |
 
 Answers: 201 `recorded`, 200 `duplicate` (both with `costMicros`, a string or
 null = unknown), 400 `invalid`, 404 `unknown-scope` (also for a scope the
@@ -256,8 +257,8 @@ member may not use), 409 `conflict`, 429 `quota`. A client must use random,
 unguessable call ids (they are unique per tenant) and resend the identical
 report on retry. At most 10,000 new rows per tenant and 2,000 per member in a
 rolling 24 h; a redelivery is still answered when full, as long as the member
-may still use that scope (after leaving the company, losing the run or
-revoking the key it is 404, though the first report stays counted). A member's
+may still use that scope (after leaving the company or losing the run
+it is 404, though the first report stays counted). A member's
 report is `invalid` above 2,000,000 tokens in either direction, and `quota`
 while 20 of their own unknown-cost reports of this month are unsettled (send
 it again after they are settled). More than 240 requests per person per minute
@@ -270,7 +271,7 @@ activity row naming the reporter.
 (EK2-08): the stored reports of a run, of everything whose call id starts with
 `<source>.` (16 to 160 characters, no `_`), or of one call, ordered by call id,
 100 per page: route, provider, model, tokens, and `costMicros` as the ledger
-counts it (`costSource` `priced` or `settled`; both null = unknown). ADMIN: any
+counts it (`costSource` `priced`, `settled` or `corrected`; both null = unknown). ADMIN: any
 company of the tenant. MEMBER: a company they belong to and, by run, only a run
 they own (otherwise 404 `unknown-scope`); by source or call, only the reports
 they sent. Reports of somebody else are left out without a word, so they cannot
@@ -290,17 +291,47 @@ report's fingerprint, and counts as spend in the month the report was
 received. It is final. An unreadable or mismatched statement refuses metered
 calls instead of being skipped.
 
-Known limits: a MEMBER whose key exists only on their own machine and who
-reports outside a run gets 404, so that usage stays uncounted (nothing on the
-server ties the call to them). One open unknown-cost report of any member
-stops budgeted metered calls in the whole tenant, other companies included,
-until an administrator settles it; there is no bulk settlement. A report
-refused by the 20-open cap (or a quota) leaves no trace on the server: if the
-client does not send it again, that spend stays uncounted. Token counts
-are the member's claim, so inflated reports can fill a budget (the reporter is
-named), and a report of KNOWN cost cannot be corrected: the way out is a higher
-budget (at most 1,000,000 USD), no budget, or the next month, and removing the
-member from the company stops further reports.
+`POST /api/v1/spend/usage-reports/settlements` (ADMIN), body
+`{ version: "usage-report-settlements.v1", settlements: [{ callId, costMicros, reason }] }`:
+1 to 100 different reports, each decided on its own by the rules of the single
+settlement. Answer 200 `{ version: "usage-report-settlement-results.v1",
+results: [{ callId, status, … }], remaining }`; `remaining` counts the reports
+that still wait.
+
+`GET /api/v1/spend/usage-reports/known-cost?after=<callId>` (ADMIN): the
+tenant-key reports whose cost is known, newest first, 100 per page, with
+`costMicros`, `settledCostMicros` and `correctedCostMicros`.
+
+`POST /api/v1/spend/usage-reports/:callId/correction` (ADMIN), body
+`{ version: "usage-report-correction.v1", expectedCostMicros, costMicros, reason }`:
+replaces the cost that counts for a report of known cost (priced, settled or
+corrected before). `expectedCostMicros` is the amount the administrator saw: when
+another amount counts by now, the answer is 409 `conflict` with the current
+`costMicros`, so an administrator never replaces an amount they did not see (it
+compares the amount, not the revision). 201 `corrected`,
+200 `duplicate`, 409 `cost-unknown` (settle it instead), 404 `unknown-report`.
+The report row is immutable; every correction is a `usage.report.correct`
+activity row and the newest one counts, in the month and the scopes of the
+report. Readers get `costSource: "corrected"`. An unreadable correction refuses
+metered calls instead of being skipped.
+
+`GET /api/v1/spend/usage-reports/refused?after=<id>` (ADMIN): reports a cap
+turned away (`usage.report.refused` activity rows): call id, person, provider,
+model, tokens, `reason` (`tenant-daily`, `member-daily`, `open-unknown`,
+`token-cap`) and `storedSince`, true once the same report was accepted after all
+(other content under the call id does not count). One row per report and person, at most 200 per person in 24 hours. The refused
+client gets the same `reason` and `traced` (false when that limit is reached).
+A trace is never counted as spend: it is an unverified claim.
+
+A MEMBER whose key exists only on their own machine may report outside a run
+too: the report counts, and its activity row says `keyRegistered: false`.
+
+Known limits: one open unknown-cost report of any member stops budgeted metered
+calls in the whole tenant, other companies included, until an administrator
+settles it. Token counts are the member's claim, so inflated reports can fill a
+budget until an administrator corrects them; the reporter is named, and
+removing the member from the company stops further reports. The comparison of a
+goal's cost with the CLI's own record uses the stored cost, not a correction.
 
 ## Member keys (EKP-03 c, `services/member-key-route.ts`)
 
@@ -387,9 +418,9 @@ budgets.
    the executor's.
 2. **Agent budget storage**: closed by AJS-03 b (`agents.monthly_budget_usd`,
    read by the spend store through `scope-limits.ts`).
-3. **Run-less holds**: `spend_holds` requires run/step/agent ids, so research
-   / compare / cascade calls outside a run cannot be held against a customer
-   budget; they stop when one is set. Schema request filed.
+3. **Run-less holds**: closed by MAL-01 for research, compare and chat
+   (`session-holds.md`). Evaluations and the builder name no session and stop
+   while a budget is set.
 4. **Server store for client UsageReports**: MAL-01 b (2026-12-21) wired
    `usage_reports` (schema batch 1): `lib/usage-report-store.ts` and
    `POST /api/v1/spend/usage-reports` (404 unless `PROVIDER_SPEND_CAP=true`).
@@ -406,12 +437,8 @@ budgets.
    agent's included (fail closed: until an administrator settles that report,
    the month ends, or the budget is removed). A retry must resend the identical report (same
    `reportedAt`), else it is a conflict. Still open: token counts are the customer's
-   own claim (they can only tighten the customer's own budget); no pre-call
-   server reservation for client calls (a client `BudgetQuery` endpoint and
-   the MAL-04 phone flow). Tenant-wide checks outside a run
-   (`tenantBudgetSet`) do not read client usage on purpose: with a budget set
-   they already refuse, with none there is nothing to compare; letting such a
-   call through under a budget needs run-less holds (gap 3).
+   own claim (they can only tighten the customer's own budget). Reservation
+   before a client call: `session-holds.md`.
 5. **Media and voice** (`media.service.ts`) use the tenant's own keys but are
    not metered; with `PROVIDER_SPEND_CAP=true` they stay refused (409).
 6. **Flag-on regressions (fail closed)**: a governed error does not fail over
@@ -427,9 +454,9 @@ budgets.
    development only) runs before the tenant-less refusal and on the server's
    own CLI account; it is not a production route.
 9. **Run-initiated research / compare budgets**: outside a run only tenant
-   and company budgets are checked; a run or project budget of the run that
-   started a research session is not visible there (moot while web search on
-   platform keys is off; needs run-less holds).
+   and company budgets are checked. When the run that started the session has a
+   task, project or agent budget of its own, the call is refused (`run-budget`),
+   because that budget is measured per run and cannot see it.
 10. **Period read cost**: the outside ledger reads all period run ids and
    sums holds per 5,000-id chunk on every metered turn; a very large tenant
    (≈100k runs/month) pays ≈80 aggregate queries per turn. Correct and fail

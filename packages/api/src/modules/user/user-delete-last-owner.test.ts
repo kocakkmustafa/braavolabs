@@ -76,6 +76,8 @@ vi.mock("./apple-revocation", async (orig) => ({
   ...(await orig<typeof import("./apple-revocation")>()),
   revokeAppleAccess: vi.fn().mockResolvedValue("NOT_APPLICABLE"),
 }));
+const detached = vi.hoisted(() => ({ tenant: vi.fn(), user: vi.fn() }));
+vi.mock("./detached-data", () => ({ eraseDetachedTenantData: detached.tenant, eraseDetachedUserData: detached.user }));
 vi.mock("./erasure-tombstones", () => ({
   recordErasureTombstones: (...a: unknown[]) => tombstoneMock(...a),
   appendErasureLedger: vi.fn(async () => undefined),
@@ -212,6 +214,10 @@ describe("DELETE /users/me sahiplik devri", () => {
     const { res, err } = await del();
     expect(err).toBeUndefined();
     expect(prismaMock.tenant.delete).toHaveBeenCalledWith({ where: { id: "t1" } });
+    // Rows outside the cascade go first, in the same transaction.
+    expect(detached.user).toHaveBeenCalledWith(expect.anything(), "u1");
+    expect(detached.tenant).toHaveBeenCalledWith(expect.anything(), "t1");
+    expect(detached.tenant.mock.invocationCallOrder[0]!).toBeLessThan(prismaMock.tenant.delete.mock.invocationCallOrder[0]!);
     expect(res.body).toMatchObject({ tenantDeleted: true });
     expect(st.logs).toEqual([]);
   });

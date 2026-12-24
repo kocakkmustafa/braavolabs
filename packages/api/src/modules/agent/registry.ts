@@ -1,10 +1,11 @@
 import { z } from "zod";
 import { companyScope, webhookId } from "../external/webhook";
-import { retryStopEnabled } from "../external/adapters/types";
+import { executionControlEnabled, retryStopEnabled } from "../external/adapters/types";
 import { prisma } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import { zodIssueSummary } from "../../lib/validation-log";
 import { withMemoryTool } from "../memory/access";
+import { notAnchorRun } from "../run/anchor-run";
 import { getToolCallContext } from "../../lib/tool-call-context";
 import {
   IMAGE_DEFAULT_SIZE, IMAGE_TIMEOUT_MS, SPEECH_TIMEOUT_MS, VIDEO_TIMEOUT_MS,
@@ -352,12 +353,14 @@ registerTool({
     if (metric === "runs" || metric === "all") {
       const runs = await prisma.run.count({
         where: {
+          ...notAnchorRun,
           pipeline: { companyId },
           createdAt: { gte: since },
         },
       });
       const completed = await prisma.run.count({
         where: {
+          ...notAnchorRun,
           pipeline: { companyId },
           status: "COMPLETED",
           createdAt: { gte: since },
@@ -417,7 +420,7 @@ registerTool({
     since.setDate(since.getDate() - days);
 
     const [runCount, draftCount, stepCount] = await Promise.all([
-      prisma.run.count({ where: { pipeline: { companyId, company: { tenantId } }, createdAt: { gte: since } } }),
+      prisma.run.count({ where: { ...notAnchorRun, pipeline: { companyId, company: { tenantId } }, createdAt: { gte: since } } }),
       prisma.draft.count({ where: { companyId, company: { tenantId }, createdAt: { gte: since } } }),
       prisma.runStep.count({
         where: { run: { pipeline: { companyId, company: { tenantId } } }, createdAt: { gte: since } },
@@ -465,10 +468,11 @@ registerTool({
 
     const [currentRuns, previousRuns] = await Promise.all([
       prisma.run.count({
-        where: { pipeline: { companyId, company: { tenantId } }, createdAt: { gte: currentStart } },
+        where: { ...notAnchorRun, pipeline: { companyId, company: { tenantId } }, createdAt: { gte: currentStart } },
       }),
       prisma.run.count({
         where: {
+          ...notAnchorRun,
           pipeline: { companyId, company: { tenantId } },
           createdAt: { gte: previousStart, lt: currentStart },
         },
@@ -1666,7 +1670,7 @@ registerTool({
         return retryStopEnabled() ? ["TRIGGER", "PAUSE", "RESUME", "RETRY", "STOP"] : ["TRIGGER", "PAUSE", "RESUME"];
       }, get description() {
         return "TRIGGER a run, PAUSE the automation, or RESUME it." + (retryStopEnabled()
-          ? " n8n only: RETRY one FAILED execution or STOP one RUNNING execution; each needs its own approval and RETRY is never a TRIGGER."
+          ? (executionControlEnabled("MAKE") ? " n8n and Make only:" : " n8n only:") + " RETRY one FAILED execution or STOP one RUNNING execution; each needs its own approval and RETRY is never a TRIGGER."
           : "");
       } },
       targetId: { type: "string", get description() {

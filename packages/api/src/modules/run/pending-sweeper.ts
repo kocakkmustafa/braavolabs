@@ -42,6 +42,7 @@ import { runWithTenant, runWithoutTenant } from "../../lib/tenant-context";
 import { releaseQuota } from "../billing/metering";
 import { sameUtcMonth } from "../billing/period";
 import { enqueueRun } from "../pipeline/runner";
+import { sweepLapsedAnchors } from "./anchor-sweep";
 import type { JobState } from "./job-state";
 import { isJobStateDualWriteEnabled, tryWriteReceipt } from "./transition";
 
@@ -82,7 +83,7 @@ export interface PendingSweepOptions {
  * `complete=false`: tarama sınıra dayandı, daha eski canlı iş görünmemiş olabilir → çağıran
  * yeniden kuyruğa almaz (çift enqueue'dan kaçınmak için güvenli taraf).
  */
-async function scanLiveRunIds(): Promise<{ ids: Set<string>; complete: boolean }> {
+export async function scanLiveRunIds(): Promise<{ ids: Set<string>; complete: boolean }> {
   const jobs = await runQueue.getJobs(["waiting", "active", "delayed", "prioritized"], 0, LIVE_SCAN_LIMIT - 1);
   const ids = new Set<string>();
   for (const j of jobs) {
@@ -217,6 +218,9 @@ export function initPendingSweeper(): void {
   if (sweepTimer) return;
   sweepTimer = setInterval(() => {
     runPendingSweep().catch((err) => logger.error({ err }, "PENDING sweeper tick failed"));
+    // MOB-04: approval anchors nobody can sign for any more.
+    runWithoutTenant("cron:anchor-sweeper", () => sweepLapsedAnchors())
+      .catch((err) => logger.error({ err: (err as Error)?.name }, "Approval anchor sweep failed"));
   }, PENDING_SWEEP_INTERVAL_MS);
   sweepTimer.unref();
   logger.info("PENDING sweeper initialized (5 min tick, 10 min grace, 24 h max age)");

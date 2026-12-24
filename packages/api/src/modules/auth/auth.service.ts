@@ -805,8 +805,8 @@ export async function googleCallback(
         await applySignupReferral({
           code: ref,
           newTenantId: user!.tenantId,
-          periodStart: new Date(now.getFullYear(), now.getMonth(), 1),
-          periodEnd: new Date(now.getFullYear(), now.getMonth() + 1, 1),
+          periodStart: new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)),
+          periodEnd: new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)),
           logSignup: false,
         });
       } catch {

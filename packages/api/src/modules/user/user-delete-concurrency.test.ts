@@ -70,6 +70,8 @@ vi.mock("./apple-revocation", async (orig) => ({
   ...(await orig<typeof import("./apple-revocation")>()),
   revokeAppleAccess: vi.fn(async () => { st.netInTx += st.inTx; return "NOT_APPLICABLE"; }),
 }));
+const detached = vi.hoisted(() => ({ tenant: vi.fn(), user: vi.fn() }));
+vi.mock("./detached-data", () => ({ eraseDetachedTenantData: detached.tenant, eraseDetachedUserData: detached.user }));
 vi.mock("./erasure-tombstones", () => ({
   recordErasureTombstones: vi.fn(async () => { if (st.failTombstone) throw new Error("tombstone failed"); return [{ kind: "user", hash: "h", erasedAt: new Date(), expiresAt: new Date() }]; }),
   appendErasureLedger: vi.fn(async () => { st.ledgerCalls.push(st.inTx); }),

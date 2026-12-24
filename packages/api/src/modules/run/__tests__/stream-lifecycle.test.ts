@@ -166,6 +166,24 @@ it("replaces receipt totals on fresh revisions without advancing the replay curs
   expect(frames.at(-1)).toBe("event: done\ndata: {}\n\n");
 });
 
+it("replaces the frame when coverage or match changed at an unchanged receipt revision, and only then", async () => {
+  vi.stubEnv("RUN_RECEIPT_USAGE", "true");
+  const h = fixture();
+  const snap = (revision: number, status: string, covered: boolean) => ({ revision, operation: "replace", coverage: { covered }, match: { status } });
+  const live = snap(2, "pending", false);
+  const finished = snap(2, "matched", true);
+  usage.mockResolvedValueOnce(live).mockResolvedValueOnce(live).mockResolvedValueOnce(snap(1, "differs", false)).mockResolvedValueOnce(finished);
+  await handler(h.req, h.res);
+  for (const seq of [1, 2, 3]) {
+    h.sub.emit("message", "", JSON.stringify({ ...event(seq), type: seq === 3 ? "RUN_COMPLETED" : "COST_UPDATE" }));
+    await vi.advanceTimersByTimeAsync(0);
+  }
+  expect(usage).toHaveBeenCalledTimes(4);
+  // The unchanged read and the one from an older revision send nothing; the finished match comes before the end of the stream.
+  expect(h.res.write.mock.calls.map(([f]) => f as string).filter(f => !f.startsWith("id:"))).toEqual(
+    [...[live, finished].map(s => `event: run-receipts\ndata: ${JSON.stringify(s)}\n\n`), "event: done\ndata: {}\n\n"]);
+});
+
 it("refreshes after a concurrent terminal event and never emits the obsolete read", async () => {
   vi.stubEnv("RUN_RECEIPT_USAGE", "true");
   const h = fixture();

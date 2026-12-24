@@ -1290,6 +1290,7 @@
       "steerSend": "Kirim",
       "steerSent": "Pesan terkirim.",
       "actionOk": "Tindakan terkirim.",
+      "stopAlreadySent": "Dihentikan. Satu tindakan yang disetujui mungkin sudah terkirim ke platform yang terhubung; periksa di sana.",
       "actionFailed": "Tindakan gagal. Coba lagi.",
       "actionForbidden": "Anda tidak memiliki izin untuk tindakan ini.",
       "conflict": {
@@ -1918,23 +1919,23 @@
         "sections": [
           {
             "title": "Data yang kami kumpulkan",
-            "body": "Braavolabs tidak ditujukan untuk anak di bawah usia 13 tahun. Kami mengumpulkan detail akun (nama, email, nama organisasi), konten ruang kerja yang terikat tenant (termasuk prompt, masukan agen dan pipeline, keluaran, catatan eksekusi, pesan pengarahan, laporan, dan aktivitas penggunaan), serta detail perangkat untuk notifikasi (token push, platform, dan versi OS). Untuk langganan Apple App Store atau Google Play, kami menyimpan produk, transaksi atau token pembelian, tanda terima, status, dan tanggal langganan. Kami tidak menerima detail kartu mentah; penagihan toko ditangani oleh Apple atau Google."
+            "body": "Braavolabs hanya untuk orang berusia 18 tahun ke atas. Kami mengumpulkan detail akun (nama, email, nama organisasi), konten ruang kerja yang terikat tenant (termasuk prompt, masukan agen dan pipeline, keluaran, catatan eksekusi, pesan pengarahan, laporan, dan aktivitas penggunaan), serta detail perangkat untuk notifikasi (token push, platform, dan versi OS). Untuk langganan Apple App Store atau Google Play, kami menyimpan produk, transaksi atau token pembelian, tanda terima, status, dan tanggal langganan. Kami tidak menerima detail kartu mentah; penagihan toko ditangani oleh Apple atau Google."
           },
           {
             "title": "Cara kami menggunakan data Anda",
-            "body": "Kami memproses data akun dan ruang kerja yang terikat tenant untuk menyediakan fitur platform yang diminta, menjalankan alur kerja, mempertahankan riwayat ruang kerja dan eksekusi, mengukur penggunaan, mengelola hak akses, dan mendukung operasi akun. Saat Anda menggunakan fitur AI, prompt dan konten terkait sampai ke penyedia AI melalui salah satu dari dua cara. Dengan kunci penyedia Anda sendiri, transfer dilakukan atas permintaan Anda ke penyedia yang Anda pilih, yang memproses konten berdasarkan ketentuan dan pengaturannya sendiri: kunci yang ditambahkan ke ruang kerja diproses di server kami dan tidak pernah disimpan di atau dikirim dari aplikasi seluler; dalam mode langsung aplikasi desktop, kunci Anda tetap di keychain sistem dan permintaan dikirim dari komputer Anda langsung ke penyedia tersebut. Tanpa kunci Anda sendiri, kami memakai kunci kami dan penyedia layanan kami memproses konten atas nama kami: Anthropic, serta Groq untuk sejumlah terbatas eksekusi awal di ruang kerja tanpa langganan."
+            "body": "Kami memproses data akun dan ruang kerja yang terikat tenant untuk menyediakan fitur platform yang diminta, menjalankan alur kerja, mempertahankan riwayat ruang kerja dan eksekusi, mengukur penggunaan, mengelola hak akses, dan mendukung operasi akun. Saat Anda menggunakan fitur AI, prompt dan konten terkait sampai ke penyedia AI melalui salah satu dari dua cara. Dengan kunci penyedia Anda sendiri, transfer dilakukan atas permintaan Anda ke penyedia yang Anda pilih, yang memproses konten berdasarkan ketentuan dan pengaturannya sendiri: kunci yang ditambahkan ke ruang kerja diproses di server kami dan tidak pernah disimpan di atau dikirim dari aplikasi seluler; dalam mode langsung aplikasi desktop, kunci Anda tetap di keychain sistem dan permintaan dikirim dari komputer Anda langsung ke penyedia tersebut. Tanpa kunci Anda sendiri, kami memakai kunci kami dan penyedia layanan kami memproses konten atas nama kami: Anthropic, serta Groq untuk sejumlah terbatas eksekusi awal di ruang kerja tanpa langganan. Kami tidak menjual data Anda, tidak menggunakannya untuk iklan, dan tidak menggunakannya untuk melatih model kami sendiri."
           },
           {
             "title": "Penyimpanan data",
-            "body": "Catatan akun dan perangkat tetap terikat pada pengguna, sedangkan catatan ruang kerja, aktivitas, dan langganan tetap terikat pada tenant, tanpa periode retensi tetap yang dipublikasikan. Menghapus akun pengguna akan menghapus catatan pengguna Anda. Jika Anda anggota terakhir tenant, catatan ruang kerja tenant dihapus melalui hubungan akun; jika masih ada anggota lain, konten ruang kerja, aktivitas, dan catatan langganan toko tetap berada pada tenant tersebut. Penghapusan token notifikasi saat keluar diupayakan sebaik mungkin, dan penghapusan akun menghapus perangkat tersisa yang terikat pada pengguna."
+            "body": "Catatan akun dan perangkat tetap terikat pada pengguna, sedangkan catatan ruang kerja, aktivitas, dan langganan tetap terikat pada tenant, tanpa periode retensi tetap yang dipublikasikan. Menghapus akun pengguna akan menghapus catatan pengguna Anda. Jika Anda anggota terakhir tenant, catatan ruang kerja tenant dihapus melalui hubungan akun; jika masih ada anggota lain, konten ruang kerja, aktivitas, dan catatan langganan toko tetap berada pada tenant tersebut. Penghapusan token notifikasi saat keluar diupayakan sebaik mungkin, dan penghapusan akun menghapus perangkat tersisa yang terikat pada pengguna. Jika Anda satu-satunya pemilik perusahaan di ruang kerja yang masih digunakan anggota lain, pemilik atau administrator ruang kerja tersebut akan mengambil alihnya; jika tidak ada, perusahaan tetap tanpa pemilik. Riwayat riset web belum dihapus secara otomatis: hubungi kami secara tertulis agar riwayat itu dihapus. Setelah penghapusan, kami menyimpan catatan terpisah dengan pengenal yang di-hash, tanpa nama atau alamat email Anda, yang membantu kami menerapkan kembali penghapusan jika salinan cadangan dipulihkan. Data yang dihapus dapat tetap ada dalam salinan cadangan yang sudah ada."
           },
           {
             "title": "Layanan pihak ketiga",
-            "body": "Kami menggunakan Apple App Store dan Google Play untuk penagihan toko; Stripe untuk penagihan web, yang saat ini tidak ditawarkan; Expo untuk pengiriman push; SendGrid untuk email transaksional; Google OAuth untuk autentikasi opsional; dan HubSpot untuk integrasi CRM berdasarkan persetujuan. Sentry dapat menerima kejadian diagnostik crash, trace, dan sesi. Setiap penyedia memproses data berdasarkan ketentuan dan pengaturannya sendiri. Sebagai penyedia layanan kami, Anthropic serta Groq (untuk sejumlah terbatas eksekusi awal di ruang kerja tanpa langganan) memproses permintaan AI yang dibuat dengan kunci kami."
+            "body": "Kami menggunakan Apple App Store dan Google Play untuk penagihan toko; Stripe untuk penagihan web, yang saat ini tidak ditawarkan; Expo untuk pengiriman push; SendGrid untuk email transaksional; Google OAuth untuk autentikasi opsional; dan HubSpot untuk integrasi CRM berdasarkan persetujuan. Amazon Web Services menghosting server kami dan menyimpan salinan cadangan. Cloudflare menyalurkan dan melindungi situs web serta API kami. Jika Anda memilih masuk dengan Apple atau GitHub, perusahaan tersebut mengonfirmasi identitas Anda kepada kami. Apple dan Google mengirimkan notifikasi push ke ponsel Anda, dan dapat memproses ucapan Anda ketika ponsel tidak dapat mengenalinya di perangkat. Foto profil dari Google atau GitHub dimuat dari server mereka. Jika Anda mengizinkan analitik, Plausible mengukur kunjungan ke situs web kami. Sentry dapat menerima kejadian diagnostik crash, trace, dan sesi. Setiap penyedia memproses data berdasarkan ketentuan dan pengaturannya sendiri. Sebagai penyedia layanan kami, Anthropic serta Groq (untuk sejumlah terbatas eksekusi awal di ruang kerja tanpa langganan) memproses permintaan AI yang dibuat dengan kunci kami."
           },
           {
             "title": "Hak Anda",
-            "body": "Anda dapat meminta akses, ekspor, koreksi, atau penghapusan dengan menghubungi privacy@braavolabs.com. Penghapusan akun mengikuti perilaku keanggotaan tenant yang dijelaskan di atas; pembatalan langganan Apple App Store atau Google Play merupakan tindakan terpisah. Kami akan merespons dalam 30 hari."
+            "body": "Anda dapat meminta akses, ekspor, koreksi, penghapusan, atau pembatasan data Anda, meminta agar data ditransfer ke layanan lain, mengajukan keberatan atas pemrosesannya, dan menarik persetujuan yang telah Anda berikan, dengan menghubungi privacy@braavolabs.com. Anda juga dapat mengunduh sendiri salinan data akun Anda di aplikasi web melalui Pengaturan. Penghapusan akun mengikuti perilaku keanggotaan tenant yang dijelaskan di atas; pembatalan langganan Apple App Store atau Google Play merupakan tindakan terpisah. Kami akan merespons dalam 30 hari. Anda juga dapat mengajukan pengaduan kepada otoritas perlindungan data: di Turki kepada Otoritas Perlindungan Data Pribadi (KVKK), di UE kepada otoritas di negara Anda."
           },
           {
             "title": "Keamanan",
@@ -1956,7 +1957,7 @@
         "sections": [
           {
             "title": "1. Penerimaan",
-            "body": "Dengan membuat akun atau menggunakan Braavolabs, Anda menyetujui Ketentuan Layanan ini. Jika menggunakan platform atas nama organisasi, Anda menyatakan memiliki kewenangan untuk mengikat organisasi tersebut pada ketentuan ini."
+            "body": "Dengan membuat akun atau menggunakan Braavolabs, Anda menyetujui Ketentuan Layanan ini. Anda harus berusia minimal 18 tahun untuk membuat akun atau menggunakan Braavolabs. Jika menggunakan platform atas nama organisasi, Anda menyatakan memiliki kewenangan untuk mengikat organisasi tersebut pada ketentuan ini."
           },
           {
             "title": "2. Deskripsi layanan",
@@ -1972,7 +1973,7 @@
           },
           {
             "title": "5. Paket berbayar",
-            "body": "Langganan dalam aplikasi ditagih oleh Apple melalui App Store atau Google melalui Google Play dan tunduk pada aturan penagihan, pembatalan, dan pengembalian dana toko tersebut. Kelola atau batalkan melalui kanal tempat Anda berlangganan. Pembatalan tidak dengan sendirinya menghapus akun atau data ruang kerja tenant."
+            "body": "Langganan dalam aplikasi ditagih oleh Apple melalui App Store atau Google melalui Google Play dan tunduk pada aturan penagihan, pembatalan, dan pengembalian dana toko tersebut. Kelola atau batalkan melalui kanal tempat Anda berlangganan. Pembatalan tidak dengan sendirinya menghapus akun atau data ruang kerja tenant. Langganan diperpanjang secara otomatis setiap periode dengan harga yang ditampilkan di toko, kecuali Anda membatalkannya. Di App Store, batalkan setidaknya 24 jam sebelum periode berakhir."
           },
           {
             "title": "6. Kepemilikan data",
@@ -2010,11 +2011,11 @@
           },
           {
             "title": "Cookie yang kami gunakan",
-            "body": "Sangat diperlukan: token sesi JWT untuk autentikasi. Preferensi: NEXT_LOCALE untuk mengingat bahasa. Kami tidak menjalankan cookie penargetan iklan. Analitik memerlukan persetujuan (Plausible, tanpa cookie secara default)."
+            "body": "Sangat diperlukan: sesi masuk Anda, yang disimpan dalam cookie atau penyimpanan lokal browser Anda, dan cookie berumur pendek yang melindungi proses masuk melalui layanan lain. Pilihan analitik, tema, dan draf penyiapan Anda yang belum selesai juga disimpan di browser Anda. Preferensi: NEXT_LOCALE untuk mengingat bahasa. Kami tidak menjalankan cookie penargetan iklan. Analitik memerlukan persetujuan (Plausible, tanpa cookie secara default)."
           },
           {
             "title": "Cookie pihak ketiga",
-            "body": "Piksel pelacakan HubSpot hanya berjalan jika Anda menyetujuinya. Google atau GitHub OAuth menetapkan cookie sendiri selama proses masuk — tunduk pada kebijakan masing-masing."
+            "body": "Google, GitHub, atau Apple dapat menetapkan cookie mereka sendiri saat Anda masuk dengan layanan tersebut; cookie itu tunduk pada kebijakan mereka sendiri."
           },
           {
             "title": "Cara mengelola cookie",
@@ -2031,56 +2032,56 @@
         ]
       },
       "integrations": {
-        "title": "Privacy: Integrations, Outreach and Calls",
-        "date": "23 November 2026",
+        "title": "Privasi: Integrasi, Penjangkauan, dan Panggilan",
+        "date": "Desember 2026",
         "sections": [
           {
-            "title": "Scope",
-            "body": "This page supplements the Braavolabs Privacy Policy (/privacy) and explains how personal data is handled when you use Braavolabs outside the web app: through the Chrome extension, the GitHub App, the Slack App and the command-line (CLI) tooling, and when a workspace uses the outbound email (outreach) and AI voice call features. Braavolabs is a product of Yula Lab. Where this page and the main Privacy Policy overlap, the more specific statement here applies to these integrations. Some of these integrations may be released in stages; a section describes how we handle data if you use that integration."
+            "title": "Cakupan",
+            "body": "Halaman ini melengkapi Kebijakan Privasi Braavolabs (/privacy). Halaman ini menjelaskan bagaimana data pribadi ditangani saat Anda menggunakan Braavolabs melalui ekstensi Chrome, koneksi GitHub atau Slack, alat baris perintah (CLI), atau aplikasi desktop, dan saat ruang kerja mengirim email atau melakukan panggilan suara AI. Belum semua fitur ini tersedia; setiap bagian menjelaskan apa yang terjadi pada data Anda saat Anda menggunakan fitur tersebut. Jika halaman ini lebih spesifik daripada Kebijakan Privasi, halaman ini yang berlaku."
           },
           {
-            "title": "Chrome extension",
-            "body": "The Braavolabs Chrome extension connects your browser to your Braavolabs account. To work, it may process the following: an authentication token that identifies your account, and the page address, selected text or page content that you choose to send to Braavolabs for an action you request. The extension has not been published yet and its code is not part of this repository, so what follows describes planned design principles, not a current guarantee: data would be used to carry out your request and show you the result, and the extension would not be designed to read pages in the background or collect your browsing history. When the extension is published, this page will be updated and the binding statement will be made then. The content you send is handled like other workspace content described in the Privacy Policy, including any AI provider you have chosen or that we use on our behalf. You will be able to remove the extension at any time, which stops new data from being sent, and you may ask us to delete data already stored in your workspace."
+            "title": "Ekstensi Chrome",
+            "body": "Ekstensi Chrome Braavolabs belum dipublikasikan. Ekstensi ini direncanakan hanya mengirim alamat halaman, teks yang dipilih, atau konten halaman yang Anda pilih, dan tidak membaca halaman di latar belakang atau mengumpulkan riwayat penelusuran Anda. Saat ekstensi dipublikasikan, bagian ini akan diperbarui untuk menjelaskan apa yang sebenarnya dilakukannya."
           },
           {
-            "title": "GitHub App",
-            "body": "If you install the Braavolabs GitHub App on an account or organization, GitHub gives Braavolabs access to the repositories you grant and the permissions you approve. We may process repository metadata (names, branches, issues, pull requests, commit information) and repository content that an agent or pipeline needs for a task you start. The GitHub App has not been published yet and its code is not part of this repository, so this describes planned design principles, not a current guarantee: data would be used to perform the task you request, such as reading code or opening a pull request. When the App is published, this page will be updated and the binding statement will be made then. Content you grant access to may be passed to the AI provider used for that task. You control access through GitHub: you can change the granted repositories or uninstall the App in your GitHub settings, which ends our access. GitHub processes data under its own terms."
+            "title": "Koneksi GitHub",
+            "body": "Aplikasi GitHub Braavolabs belum dipublikasikan; sampai saat itu, koneksi GitHub di CLI hanya berfungsi dengan aplikasi GitHub milik Anda sendiri. Koneksi tersebut bekerja dari komputer Anda sendiri: token akses disimpan di sana (di Keychain pada macOS, di sistem lain dalam file yang hanya dapat dibaca oleh akun pengguna Anda) dan tidak dikirim ke server Braavolabs. CLI membaca data repositori yang diperlukannya langsung dari GitHub dan membuat perubahan di sana hanya setelah Anda menyetujuinya. Jika Anda menambahkan token GitHub ke ruang kerja melalui pengaturan web sebagai gantinya, server kami menyimpannya dalam bentuk terenkripsi dan menggunakannya untuk tugas ruang kerja tersebut sampai Anda menghapus koneksinya. Konten yang diperlukan suatu tugas dapat diteruskan ke penyedia AI yang digunakan untuk tugas itu. Anda dapat mengubah atau mencabut akses di pengaturan GitHub Anda kapan saja. GitHub memproses data berdasarkan ketentuannya sendiri."
           },
           {
-            "title": "Slack App",
-            "body": "If you add the Braavolabs Slack App to a Slack workspace, Slack gives Braavolabs access to the channels and permissions that you or your workspace administrator approve. We may process messages, commands and files that you send to the App or that the App is configured to read, together with Slack workspace, channel and user identifiers, to carry out the actions you request and to post results back. The Slack App has not been published yet and its code is not part of this repository, so this describes planned design principles, not a current guarantee: Slack content would be used to provide the requested feature. When the App is published, this page will be updated and the binding statement will be made then. Content may be passed to the AI provider used for the task. A Slack workspace administrator can remove the App at any time, which ends our access. Slack processes data under its own terms."
+            "title": "Koneksi Slack",
+            "body": "Aplikasi Slack Braavolabs belum dipublikasikan. Saat terhubung ke ruang kerja Slack, aplikasi ini menerima penyebutan aplikasi dan pesan langsung yang dikirim kepadanya, serta dapat memposting pesan. Server kami menyimpan instalasi, termasuk token aksesnya dalam bentuk terenkripsi, dan catatan bahwa suatu kejadian telah masuk, tetapi tidak menyimpan teks pesannya. Menghapus aplikasi dari Slack akan menghapus instalasi tersebut; catatan kejadian tetap ada di ruang kerja. Jika Anda menambahkan token Slack atau alamat webhook ke ruang kerja melalui pengaturan web, server kami menyimpannya dalam bentuk terenkripsi sampai Anda menghapus koneksinya. Di CLI, sebagai gantinya Anda dapat menghubungkan aplikasi Slack milik Anda sendiri: tokennya tetap di komputer Anda (di Keychain pada macOS, di sistem lain dalam file yang hanya dapat dibaca oleh akun pengguna Anda) dan pesan berpindah langsung antara Slack dan komputer Anda. Teks yang diberikan kepada agen dapat diteruskan ke penyedia AI yang digunakan untuk tugas tersebut. Slack memproses data berdasarkan ketentuannya sendiri."
           },
           {
-            "title": "CLI and triggers",
-            "body": "The Braavolabs CLI and desktop tooling connect to your account with credentials you provide. When you use the remote session feature, events and commands between your local session and your phone or browser pass through Braavolabs servers and are held in a temporary replay buffer for up to one hour. Commands run on your own computer; the content of the files on it is not uploaded unless you or an agent you run sends it as part of a request. Triggers that start a run from an external event (for example a webhook from GitHub or Slack) process the event data that the external service sends. If you use your own AI provider key in direct mode in the desktop app, your key stays in your system keychain and requests go from your computer to that provider."
+            "title": "CLI, aplikasi desktop, dan pemicu",
+            "body": "CLI dan aplikasi desktop Braavolabs terhubung ke akun Anda dengan kredensial yang Anda berikan. Saat Anda menggunakan fitur sesi jarak jauh, kejadian dan perintah antara komputer Anda dan ponsel atau browser Anda melewati server Braavolabs dan disimpan di buffer sementara, yang dihapus satu jam setelah entri terakhir. Nama dan jalur folder sesi disimpan hingga 24 jam setelah aktivitas terakhirnya. Perintah berjalan di komputer Anda sendiri; isi file di dalamnya tidak diunggah kecuali Anda atau agen yang Anda jalankan mengirimkannya sebagai bagian dari permintaan. Pemicu yang memulai eksekusi dari kejadian luar, seperti webhook, memproses data kejadian yang dikirim layanan lain tersebut. Jika Anda menggunakan kunci penyedia AI sendiri dalam mode langsung di aplikasi desktop, kunci tetap di keychain sistem Anda dan permintaan dikirim dari komputer Anda ke penyedia tersebut."
           },
           {
-            "title": "Outbound email and opting out",
-            "body": "A workspace may use Braavolabs to send email to contacts, for example outreach sequences. The workspace that sends the email decides who is contacted; Braavolabs sends it on that workspace's behalf. For this we process the recipient's email address and name, the message content and status, and records of sends, replies and opt-outs. Every such email includes an unsubscribe link and the sender's postal address. It also carries standard List-Unsubscribe headers for one-click unsubscribe. If you use the link, a confirmation page asks you to confirm, and then your address is added to a suppression list for that workspace and your active sequences are stopped. Today only an unsubscribe is written to the suppression list automatically; bounces and complaints are not added to it automatically (a failed send only marks the sequence as bounced). An address on the suppression list is not emailed again by that workspace, and we keep these entries so that your opt-out continues to be honoured. Open and click tracking is switched on by default for these emails. We also stop a sequence once three emails have been sent to the same address; reply detection is not available yet, so this limit counts sends. Unsubscribe links expire after about 400 days. To opt out in another way, or to ask what we hold about you, write to yula@yulalab.com."
+            "title": "Email keluar dan berhenti berlangganan",
+            "body": "Ruang kerja dapat menggunakan Braavolabs untuk mengirim email ke kontaknya. Ruang kerja menentukan siapa yang dihubungi; Braavolabs mengirim email atas namanya. Untuk ini kami memproses alamat email dan nama penerima, isi dan status pesan, serta catatan pengiriman dan permintaan berhenti berlangganan. Setiap email semacam itu menampilkan Braavolabs sebagai pengirim, menyatakan bahwa pengguna Braavolabs yang mengirimnya, dan menyertakan tautan berhenti berlangganan, serta memuat header standar untuk berhenti berlangganan dengan satu klik. Saat Anda berhenti berlangganan, alamat Anda ditambahkan ke daftar blokir pengiriman untuk ruang kerja itu, urutan email Anda yang aktif dihentikan, dan ruang kerja itu tidak mengirimi Anda email lagi. Kami menyimpan entri tersebut agar pilihan Anda untuk berhenti berlangganan tetap dihormati. Email yang terpental dan keluhan tidak ditambahkan ke daftar secara otomatis. Pelacakan pembukaan dan klik aktif secara default untuk email ini. Urutan email berhenti setelah tiga emailnya ke alamat yang sama tidak mendapat balasan yang tercatat; batas ini tidak mencakup email yang dikirim satu per satu. Tautan berhenti berlangganan kedaluwarsa setelah sekitar 400 hari. Untuk berhenti berlangganan dengan cara lain, atau untuk menanyakan data apa yang kami simpan tentang Anda, kirim email ke yula@yulalab.com."
           },
           {
-            "title": "AI voice calls",
-            "body": "A workspace may use Braavolabs to place outbound calls with an AI voice agent through a telephony and voice provider. At the start of every call, the voice agent identifies itself as an AI. Calls are placed only within an allowed calling window set by the operator. For a call we process the phone numbers involved, the call time, duration, status and cost, and, where the provider supplies them, a transcript and a recording link. If you do not want to receive calls, tell the caller or write to yula@yulalab.com; we will pass the request to the workspace concerned and work to have your number excluded. Braavolabs does not yet keep a central do-not-call list for phone numbers. The voice and telephony providers process call data under their own terms."
+            "title": "Panggilan suara AI",
+            "body": "Ruang kerja dapat menggunakan Braavolabs untuk melakukan panggilan dengan agen suara AI melalui penyedia telepon dan suara. Agen disiapkan untuk mengatakan di awal panggilan yang dilakukannya bahwa ia adalah AI, dan ia hanya melakukan panggilan dalam rentang waktu panggilan yang ditetapkan oleh operator. Untuk suatu panggilan, kami memproses nomor telepon yang terlibat, waktu, durasi, status, dan biaya panggilan serta, jika disediakan oleh penyedia, transkrip dan tautan rekaman. Jika Anda menelepon nomor yang dijawab oleh agen semacam itu, kami memproses data yang sama; pemberitahuan AI otomatis hanya mencakup panggilan yang dilakukan agen. Jika Anda tidak ingin menerima panggilan, beri tahu penelepon atau kirim email ke yula@yulalab.com; kami akan meneruskan permintaan Anda ke ruang kerja terkait. Braavolabs belum memiliki daftar larangan panggilan terpusat. Penyedia suara dan telepon memproses data panggilan berdasarkan ketentuan mereka sendiri."
           },
           {
-            "title": "Service providers and transfers",
-            "body": "Depending on the feature, we may use service providers such as an email delivery provider (SendGrid), voice and telephony providers, AI providers, and the platforms you connect (Google Chrome and the Chrome Web Store, GitHub, Slack). These providers may process data outside your country, including outside Türkiye and the European Economic Area. Where the law requires it, transfers rely on the safeguards it provides, such as standard contractual clauses or the explicit consent mechanism of KVKK. We do not sell personal data."
+            "title": "Penyedia layanan dan transfer",
+            "body": "Bergantung pada fiturnya, data dikirim ke penyedia pengiriman email (SendGrid), penyedia suara dan telepon, penyedia AI, serta platform yang Anda hubungkan, seperti GitHub dan Slack. Penyedia ini dapat memproses data di luar negara Anda, termasuk di luar Turki dan Wilayah Ekonomi Eropa. Kami tidak menjual data pribadi."
           },
           {
-            "title": "Retention",
-            "body": "We do not publish a fixed retention period for every record. Workspace content, call records and outreach records stay in the workspace until they are deleted by the workspace or when the account or workspace is deleted, as the Privacy Policy describes. Suppression-list entries are kept to honour opt-outs. The remote-session replay buffer holds data for up to one hour. Data held by GitHub, Slack, Google or other platforms is kept under their policies."
+            "title": "Retensi",
+            "body": "Kami tidak memublikasikan satu periode retensi yang tetap untuk setiap catatan. Konten ruang kerja, catatan panggilan, dan catatan email tetap ada sampai dihapus atas permintaan Anda atau bersama ruang kerja, seperti dijelaskan dalam Kebijakan Privasi. Entri daftar blokir pengiriman disimpan untuk menghormati permintaan berhenti berlangganan. Buffer sesi jarak jauh dihapus satu jam setelah entri terakhir. Data yang disimpan oleh GitHub, Slack, atau platform lain disimpan berdasarkan kebijakan mereka sendiri."
           },
           {
-            "title": "Your rights (KVKK and GDPR)",
-            "body": "Under the Turkish Personal Data Protection Law (KVKK, Law No. 6698) and the EU GDPR, you may ask whether your data is processed, request access to it, ask for correction or deletion, object to processing, and ask for data portability where the law provides it. If processing is based on your consent, you may withdraw it at any time. You may also lodge a complaint with a supervisory authority: the Personal Data Protection Authority (KVKK Kurumu) in Türkiye or your local EU authority. If you are the recipient of an email or call sent by a Braavolabs workspace, the workspace chooses whom to contact and we process that contact data to provide the service; send your request to us and we will help route it and act on it where we can. Yula Lab is the data controller for Braavolabs account data, as shown in the operator record on the Privacy Policy. We aim to respond within 30 days."
+            "title": "Hak Anda (KVKK dan GDPR)",
+            "body": "Berdasarkan Undang-Undang Perlindungan Data Pribadi Turki (KVKK, Undang-Undang No. 6698) dan GDPR UE, Anda dapat menanyakan apakah data Anda diproses, meminta akses, koreksi, atau penghapusan, mengajukan keberatan atas pemrosesan, dan meminta portabilitas jika diatur oleh hukum. Jika pemrosesan didasarkan pada persetujuan Anda, Anda dapat menariknya kapan saja. Anda juga dapat mengajukan pengaduan kepada otoritas pengawas: Otoritas Perlindungan Data Pribadi (KVKK) di Turki atau otoritas setempat Anda di UE. Jika Anda menerima email atau panggilan dari ruang kerja di Braavolabs, ruang kerja itulah yang memilih untuk menghubungi Anda; kirim permintaan Anda kepada kami, lalu kami akan meneruskannya dan menindaklanjutinya jika kami bisa. Kebijakan Privasi menyebutkan pengendali data untuk data akun Braavolabs. Kami berupaya merespons dalam 30 hari."
           },
           {
-            "title": "Changes",
-            "body": "We may update this page as the integrations change. The date at the top shows the latest update. We will give notice of significant changes in the way described in the Privacy Policy."
+            "title": "Perubahan",
+            "body": "Kami dapat memperbarui halaman ini seiring perubahan integrasi. Tanggal di bagian atas menunjukkan pembaruan terakhir. Kami akan memberitahukan perubahan penting dengan cara yang dijelaskan dalam Kebijakan Privasi."
           },
           {
-            "title": "Contact",
-            "body": "For questions or requests about this page, write to yula@yulalab.com. The Privacy Policy lists the operator and data controller."
+            "title": "Kontak",
+            "body": "Untuk pertanyaan atau permintaan tentang halaman ini, kirim email ke yula@yulalab.com. Kebijakan Privasi menyebutkan pengelola dan pengendali data."
           }
         ]
       }
@@ -2711,10 +2712,10 @@
     "m3977aafcc314": "Perusahaan",
     "mf519587a824a": "Blog",
     "m46ce898e63fc": "Kontak",
-    "med3b20e61c41": "Anda dapat meminta Braavolabs menghapus akun dan data pribadi terkait. Kanal permohonan publik saat ini adalah email, yang memungkinkan kami memverifikasi kepemilikan akun dan mengonfirmasi permohonan secara tertulis.",
+    "med3b20e61c41": "Anda dapat menghapus sendiri akun Anda di aplikasi seluler Braavolabs, melalui Pengaturan. Jika Anda anggota terakhir, ruang kerja juga dihapus; jika masih ada anggota lain, kontennya tetap ada. Anda juga dapat memintanya kepada kami lewat email, yang memungkinkan kami memverifikasi kepemilikan akun dan mengonfirmasi permohonan secara tertulis.",
     "m1b2db4796a78": "Kirim pesan dari alamat email yang terkait dengan akun Anda ke",
     "m442ce29a97e5": "dengan subjek",
-    "m3142da1ab41a": "\"Permohonan penghapusan akun\"",
+    "m3142da1ab41a": "“Permohonan penghapusan akun”",
     "mc804e0a279e5": ". Cantumkan email akun atau nama pengguna, tetapi jangan pernah mengirim kata sandi, kunci API, token akses, atau kredensial pembayaran.",
     "m38ad53145e92": "Kami mungkin meminta informasi tambahan yang diperlukan untuk memverifikasi kendali Anda atas akun. Kami akan mengonfirmasi permohonan dan menyampaikan statusnya melalui kanal email terverifikasi. Batas waktu tanggapan menurut hukum yang berlaku tetap berlaku; halaman ini tidak menjanjikan waktu penyelesaian otomatis.",
     "m29f4515a2181": "Situs publik ini tidak menyediakan formulir penghapusan terpisah. Di aplikasi seluler Braavolabs, Anda dapat menghapus akun sendiri di dalam aplikasi pada Pengaturan; penghapusan berlaku segera dan tidak dapat dibatalkan. Jika tidak, gunakan kanal email terverifikasi di atas agar permohonan tidak hilang atau dikirim melalui topik kontak yang tidak terkait.",
@@ -2733,7 +2734,7 @@
     "mcf0d0c778c1f": ". Untuk permintaan hak data yang lebih luas (akses, portabilitas, perbaikan), lihat",
     "m29492eb1f9b7": "Pernyataan GDPR",
     "m79a0490687e1": "dan",
-    "mf75327b3ab03": "Pratinjau informasi privasi KVKK",
+    "mf75327b3ab03": "Informasi KVKK",
     "m3b525be54f32": "Penghapusan akun dan data",
     "m22af538371f7": "Siap menghapus akun Anda?",
     "mb5f06ea86d5e": "Kirim permohonan dari alamat email yang terkait dengan akun Anda.",
@@ -3369,67 +3370,67 @@
   },
   "surface": {
     "legal": {
-      "previewNotice": "Pratinjau informasi privasi. Halaman ini belum merupakan pemberitahuan lengkap untuk pengumpulan data pribadi publik. Pengelola yang bertanggung jawab tercantum di bawah; pemrosesan dan penerima sebenarnya, retensi, serta perlindungan yang berlaku harus diselesaikan sebelum pendaftaran publik.",
-      "kvkkTitle": "Pratinjau informasi KVKK",
-      "gdprTitle": "Pratinjau informasi GDPR",
+      "previewNotice": "Halaman ini belum menyebutkan dasar hukum untuk setiap kegiatan pemrosesan atau perlindungan transfer untuk setiap penyedia. Pertanyaan dapat dikirim ke alamat yang tercantum di halaman ini.",
+      "kvkkTitle": "Informasi KVKK",
+      "gdprTitle": "Informasi GDPR",
       "kvkk": {
         "veri-sorumlusu": {
-          "title": "Pengelola yang bertanggung jawab",
-          "body": "Braavolabs adalah nama produk. Pengelola yang bertanggung jawab (pengendali data) dan alamat posnya tercantum di bawah. Perwakilan yang berlaku masih harus diidentifikasi sebelum pengumpulan data pribadi publik. Kanal kontak saat ini adalah kvkk@braavolabs.com."
+          "title": "Pengendali data",
+          "body": "Braavolabs adalah nama produk. Pengendali data dan alamat posnya tercantum di bawah. Untuk urusan KVKK, kirim email ke kvkk@braavolabs.com."
         },
         "islenen-kisisel-veriler": {
           "title": "Data dan cara pengumpulan",
-          "body": "Formulir akun dan penggunaan layanan dapat menghasilkan catatan identitas, kontak, organisasi, sesi, penggunaan, dan eksekusi. Prompt, hasil, file, dan koneksi opsional dapat memuat data pribadi tambahan. Pemberitahuan lengkap harus menjelaskan data dan metode pengumpulan yang sebenarnya untuk penerapan aktif."
+          "body": "Kami memproses detail akun (nama, alamat email, nama organisasi, foto profil), konten ruang kerja seperti prompt, masukan, hasil, file, dan catatan eksekusi, catatan sesi dan penggunaan, detail perangkat untuk notifikasi, catatan langganan toko, serta laporan kesalahan. Kami mengumpulkan data ini secara elektronik: melalui situs web, aplikasi, dan alat baris perintah kami, dari layanan yang Anda gunakan untuk masuk atau yang Anda hubungkan, dan dari toko aplikasi."
         },
         "isleme-amaclari": {
           "title": "Tujuan pemrosesan",
-          "body": "Pengoperasian akun, pekerjaan model atau agen yang diminta, dukungan, dan keamanan melibatkan kegiatan pemrosesan berbeda. Penagihan dan pemasaran opsional hanya boleh dijelaskan saat diaktifkan. Nama fitur tidak memberikan izin untuk memproses data pribadi yang tidak terkait."
+          "body": "Kami memproses data ini untuk menjalankan akun Anda, melaksanakan pekerjaan model dan agen yang Anda minta, menyimpan riwayat ruang kerja Anda, mengukur penggunaan dan mengelola langganan, mengirim notifikasi dan email layanan, menjawab permintaan dukungan dan permohonan hak, menjaga keamanan layanan, serta menemukan kesalahan. Kami tidak menjualnya atau menggunakannya untuk iklan."
         },
         "hukuki-sebepler": {
           "title": "Dasar hukum",
-          "body": "Dasar hukum yang tepat harus dinilai untuk setiap kegiatan pemrosesan sebenarnya menurut hukum yang berlaku. Pratinjau ini tidak menyatakan bahwa persetujuan, kebutuhan kontrak, kewajiban hukum, atau kepentingan sah mencakup setiap penggunaan layanan."
+          "body": "Dasar hukum bergantung pada kegiatannya. Kebijakan Cookie menyebutkan dasar untuk cookie dan analitik. Untuk pertanyaan tentang kegiatan lainnya, kirim email ke kvkk@braavolabs.com."
         },
         "ucuncu-taraf-aktarimlari": {
           "title": "Penerima dan transfer internasional",
-          "body": "Penyedia model yang dikonfigurasi, hosting, dan integrasi opsional dapat melibatkan penerima atau negara lain. Pemberitahuan akhir harus mengidentifikasi penerima aktif, tujuan, dan perlindungannya. Tersedianya mekanisme kontrak standar dalam hukum tidak berarti kontrak yang diperlukan sudah ditandatangani atau diberitahukan untuk layanan ini."
+          "body": "Kebijakan Privasi mencantumkan penyedia layanan utama kami dan apa yang dilakukan masing-masing. Sebagian di antaranya memproses data di luar Turki. Jika Anda menambahkan kunci penyedia sendiri atau menghubungkan layanan lain, data dikirim ke penyedia yang Anda pilih. Halaman ini tidak mengklaim bahwa kontrak standar telah ditandatangani atau diberitahukan untuk penyedia tertentu mana pun."
         },
         "saklama-suresi": {
           "title": "Retensi dan penghapusan",
-          "body": "Retensi harus ditentukan menurut kategori data, tujuan, dan persyaratan hukum yang berlaku, termasuk log dan cadangan. Pratinjau ini tidak menjanjikan satu periode sepuluh tahun yang universal atau penghapusan langsung setiap salinan. Penghapusan akun dan pembatalan langganan eksternal adalah tindakan terpisah."
+          "body": "Kami tidak memublikasikan satu periode retensi yang tetap. Catatan pengguna Anda dihapus saat Anda menghapus akun. Jika Anda anggota terakhir, ruang kerja ikut dihapus; jika masih ada anggota lain, konten dan log aktivitasnya tetap ada. Riwayat riset web belum dihapus secara otomatis: hubungi kami secara tertulis agar riwayat itu dihapus. Data yang dihapus dapat tetap ada dalam salinan cadangan yang sudah ada. Kami menyimpan catatan terpisah dengan pengenal yang di-hash, yang membantu kami menerapkan kembali penghapusan jika salinan cadangan dipulihkan. Pembatalan langganan toko adalah tindakan terpisah."
         },
         "haklariniz": {
           "title": "Hak berdasarkan KVKK",
-          "body": "Jika KVKK berlaku, Pasal 11 memberikan hak terkait informasi, perbaikan, penghapusan atau pemusnahan, pemberitahuan kepada penerima, keberatan atas analisis otomatis yang merugikan, dan kompensasi atas pemrosesan yang melanggar hukum. Pelaksanaannya bergantung pada kondisi yang berlaku; hubungi pengelola yang bertanggung jawab melalui kanal permohonan yang disebutkan."
+          "body": "Berdasarkan Pasal 11 KVKK, Anda dapat mengetahui apakah data Anda diproses, meminta informasi tentang hal itu, mengetahui tujuan pemrosesan dan apakah data digunakan sesuai tujuan tersebut, mengetahui penerima di Turki dan di luar negeri, meminta perbaikan, penghapusan, atau pemusnahan serta meminta agar penerima diberi tahu tentang hal itu, mengajukan keberatan atas hasil yang merugikan Anda yang timbul semata-mata dari analisis otomatis, dan menuntut kompensasi atas kerugian akibat pemrosesan yang melanggar hukum."
         },
         "basvuru": {
           "title": "Permohonan",
-          "body": "Hubungi kvkk@braavolabs.com untuk permohonan hak tanpa menyertakan kata sandi akun atau kunci penyedia. Menurut Pasal 13 KVKK, permohonan harus diselesaikan secepat yang sesuai dan dalam 30 hari. Aturan umumnya tanpa biaya; biaya tambahan hanya dapat dikenakan menurut tarif Dewan. Identitas dan cakupan permohonan mungkin perlu diperjelas."
+          "body": "Kirim email ke kvkk@braavolabs.com tanpa menyertakan kata sandi akun atau kunci penyedia. Permohonan diselesaikan sesegera mungkin dan paling lambat dalam 30 hari, tanpa biaya kecuali jika tarif Dewan memperbolehkan biaya. Kami dapat meminta Anda mengonfirmasi identitas. Jika Anda tidak puas dengan jawabannya, Anda dapat mengadu kepada Dewan Perlindungan Data Pribadi."
         }
       },
       "gdpr": {
         "data-controller": {
-          "title": "Pengelola yang bertanggung jawab",
-          "body": "Braavolabs adalah nama produk. Pengelola yang bertanggung jawab (pengendali data) dan alamat posnya tercantum di bawah. Perwakilan yang berlaku masih harus diidentifikasi sebelum pengumpulan data pribadi publik. Kanal kontak saat ini adalah gdpr@braavolabs.com."
+          "title": "Pengendali data",
+          "body": "Braavolabs adalah nama produk. Pengendali data dan alamat posnya tercantum di bawah. Untuk urusan GDPR, kirim email ke gdpr@braavolabs.com."
         },
         "personal-data": {
           "title": "Data dan tujuan",
-          "body": "Informasi akun, catatan sesi dan penggunaan, prompt, hasil, file, serta integrasi opsional dapat melibatkan data pribadi. Pemberitahuan lengkap harus menjelaskan tujuan pemrosesan aktif, sumber data, penerima, dan apakah penyediaan setiap kategori diwajibkan."
+          "body": "Kami memproses detail akun, konten ruang kerja seperti prompt, masukan, hasil, file, dan catatan eksekusi, catatan sesi dan penggunaan, detail perangkat untuk notifikasi, catatan langganan toko, serta laporan kesalahan. Kami menggunakan data ini untuk menjalankan akun Anda, melaksanakan pekerjaan model dan agen yang Anda minta, mengukur penggunaan dan mengelola langganan, mengirim notifikasi dan email layanan, menjawab permintaan dukungan dan permohonan hak, menjaga keamanan layanan, serta menemukan kesalahan. Detail akun diperlukan untuk membuat akun; apa yang Anda masukkan ke ruang kerja terserah Anda."
         },
         "lawful-bases": {
           "title": "Dasar pemrosesan yang sah",
-          "body": "Dasar pemrosesan yang sah harus dinilai untuk setiap kegiatan sebenarnya. Pratinjau ini tidak menyatakan bahwa kebutuhan kontrak, kepentingan sah, kewajiban hukum, atau persetujuan otomatis mencakup setiap penggunaan. Pemasaran opsional serta penggunaan sensitif atau pengambilan keputusan otomatis memerlukan penilaian tersendiri."
+          "body": "Dasar pemrosesan yang sah bergantung pada kegiatannya. Kebijakan Cookie menyebutkan dasar untuk cookie dan analitik. Untuk pertanyaan tentang kegiatan lainnya, kirim email ke gdpr@braavolabs.com."
         },
         "cross-border-transfers": {
           "title": "Penerima dan transfer",
-          "body": "Penyedia dan infrastruktur yang dikonfigurasi dapat memproses data di negara lain. Penerima, tujuan, dan perlindungan transfer yang sebenarnya harus didokumentasikan untuk penerapan aktif. Halaman ini tidak mengklaim bahwa perjanjian atau perlindungan penyedia yang belum diverifikasi sudah berlaku."
+          "body": "Kebijakan Privasi mencantumkan penyedia layanan utama kami dan apa yang dilakukan masing-masing. Sebagian di antaranya memproses data di luar Wilayah Ekonomi Eropa. Jika Anda menambahkan kunci penyedia sendiri atau menghubungkan layanan lain, data dikirim ke penyedia yang Anda pilih. Halaman ini tidak mengklaim bahwa perjanjian atau perlindungan penyedia yang belum diverifikasi sudah berlaku."
         },
         "your-rights": {
           "title": "Hak dan permohonan",
-          "body": "Hak yang berlaku dapat mencakup akses, perbaikan, penghapusan, pembatasan, portabilitas, keberatan, dan penarikan persetujuan, sesuai ketentuan hukum. Hubungi gdpr@braavolabs.com tanpa mengirim kata sandi atau kunci penyedia. Permohonan biasanya memerlukan tanggapan dalam satu bulan; perpanjangan yang diizinkan hingga dua bulan tambahan harus dijelaskan dalam bulan pertama. Pemeriksaan identitas serta pengecualian biaya atau penolakan yang sah dapat berlaku. Anda dapat mengadu kepada otoritas pengawas yang berwenang."
+          "body": "Dengan syarat yang ditetapkan hukum, Anda dapat meminta akses, perbaikan, penghapusan, pembatasan, atau portabilitas, mengajukan keberatan atas pemrosesan, dan menarik persetujuan. Kirim email ke gdpr@braavolabs.com tanpa mengirim kata sandi atau kunci penyedia. Kami menjawab dalam satu bulan; untuk permohonan yang rumit, hukum memperbolehkan hingga dua bulan tambahan, dan kami akan memberitahukannya kepada Anda dalam bulan pertama. Kami dapat meminta Anda mengonfirmasi identitas. Anda dapat mengadu kepada otoritas pengawas yang berwenang."
         },
         "retention": {
           "title": "Retensi",
-          "body": "Pemberitahuan lengkap harus menyebutkan periode atau kriteria bermakna menurut kategori data, mencakup catatan aktif, log, cadangan, dan pemroses eksternal. Permohonan penghapusan dapat memiliki pengecualian hukum. Menghapus akun tidak dengan sendirinya membatalkan langganan eksternal terpisah."
+          "body": "Kami tidak memublikasikan satu periode retensi yang tetap. Catatan pengguna Anda dihapus saat Anda menghapus akun. Jika Anda anggota terakhir, ruang kerja ikut dihapus; jika masih ada anggota lain, konten dan log aktivitasnya tetap ada. Riwayat riset web belum dihapus secara otomatis: hubungi kami secara tertulis agar riwayat itu dihapus. Data yang dihapus dapat tetap ada dalam salinan cadangan yang sudah ada. Kami menyimpan catatan terpisah dengan pengenal yang di-hash, yang membantu kami menerapkan kembali penghapusan jika salinan cadangan dipulihkan. Pembatalan langganan toko adalah tindakan terpisah."
         },
         "security": {
           "title": "Informasi keamanan",
@@ -3437,7 +3438,7 @@
         },
         "data-protection-contact": {
           "title": "Kontak perlindungan data",
-          "body": "Gunakan gdpr@braavolabs.com untuk pertanyaan privasi. Kebutuhan petugas perlindungan data atau perwakilan harus dinilai untuk pengelola dan kegiatan pemrosesan yang sebenarnya. Pratinjau ini tidak mengklaim adanya pengecualian."
+          "body": "Gunakan gdpr@braavolabs.com untuk pertanyaan privasi. Halaman ini tidak menyebutkan petugas perlindungan data atau perwakilan di UE."
         }
       }
     },

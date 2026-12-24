@@ -68,6 +68,9 @@ describe("sealed frame schemas", () => {
 
   it("only content travels sealed: approve, reject, kill, approval-request and status stay cleartext", () => {
     expect(checkInner("commands", { type: "steer", message: "hi" })).toEqual({ type: "steer", message: "hi" });
+    const yes = { type: "approve", actionId: "a1", dialog: "A".repeat(43) };
+    expect(checkInner("commands", yes)).toEqual(yes);
+    for (const bad of [{ ...yes, dialog: undefined }, { ...yes, dialog: "text" }, { ...yes, note: "x" }]) expect(() => checkInner("commands", bad)).toThrow();
     for (const cmd of [{ type: "approve", actionId: "a1" }, { type: "reject", actionId: "a1" }, { type: "kill" }]) {
       expect(() => checkInner("commands", cmd)).toThrow();
     }

@@ -1,4 +1,5 @@
-import type { Prisma } from "@prisma/client";
+import { assertPlaybookEdit } from "../templates/playbook";
+import { Prisma } from "@prisma/client";
 import { memberCompany } from "../../lib/company-scope";
 import { Router, raw } from "express";
 import crypto from "crypto";
@@ -42,6 +43,7 @@ import { AppError } from "../../middleware/error";
 import { env } from "../../config/env";
 import { redis } from "../../lib/redis";
 import { holdTenant } from "../telegram/ownership";
+import { onlyOnComputer } from "../run/computer-task";
 
 const webhookParamsSchema = z.object({
   companySlug: z.string().min(1).max(100).regex(/^[a-z0-9-]+$/),
@@ -416,7 +418,7 @@ webhookRouter.post(
       let elsewhere = false;
       const refused: Array<{
         pipelineId: string;
-        reason: TriggerRefusal | IntakeRefusal | ProviderRefusal | EmailRefusal | "intake_sender_not_allowed" | "credential_changed";
+        reason: TriggerRefusal | IntakeRefusal | ProviderRefusal | EmailRefusal | "intake_sender_not_allowed" | "credential_changed" | "computer_task";
       }> = [];
       const mails: Array<{ pipelineId: string; signedBy: string }> = [];
       const message = !inboundMail ? undefined
@@ -496,6 +498,11 @@ webhookRouter.post(
         // ENT-07 w: rotated or revoked while this delivery was being handled.
         if (credential && !await credentialIsCurrent(credential)) {
           refused.push({ pipelineId: pipeline.id, reason: "credential_changed" });
+          continue;
+        }
+        // KOD-02 (COMPUTER_TARGET, default OFF): a person chooses the computer of such a task; a delivery has nobody to ask.
+        if (await onlyOnComputer(pipeline)) {
+          refused.push({ pipelineId: pipeline.id, reason: "computer_task" });
           continue;
         }
         if (gate) permitted++;
@@ -664,7 +671,7 @@ webhookRouter.post(
         }).catch((auditErr: unknown) => logger.warn({ err: auditErr, companySlug, event }, "Webhook origin gate audit write failed"));
         if (refused.length > 0) logger.info({ companySlug, event, refused }, "Webhook origin gate refused pipelines");
       } else if (refused.length > 0) {
-        logger.info({ companySlug, event, refused }, "Webhook source grant refused pipelines");
+        logger.info({ companySlug, event, refused }, "Webhook refused pipelines");
       }
 
       // KOD-13 (BRA-520): a permitted merged-PR delivery becomes a merge record; a permitted
@@ -805,6 +812,7 @@ webhookTemplateRouter.post("/templates/:id/install", async (req, res, next) => {
       if (!fresh) throw new AppError(404, "Company not found");
       const target = await tx.pipeline.findFirst({ where: { id: pipeline.id, companyId: company.id } });
       if (!target) throw new AppError(404, "Pipeline not found for this company");
+      assertPlaybookEdit(target.config, { trigger: "WEBHOOK" }); // EK1-08: a playbook runs only when started by hand
       if (policyEnabled()) await checkScheduleEdit(tx, req.auth!, target);
       const switched = await tx.pipeline.updateMany({
         where: { id: pipeline.id, companyId: company.id, updatedAt: target.updatedAt },

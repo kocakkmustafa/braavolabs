@@ -82,6 +82,7 @@ const API_FLAGS = [
   "PAIRED_PRIVATE_PUSH",
   "PLAYBOOK_CAPTURE",
   "PROVIDER_SPEND_CAP",
+  "RELAY_COMMAND_RECEIPTS",
   "RELAY_SEALED_ENVELOPE",
   "RUN_BUDGET_SOURCE",
   "RUN_COST_ATTRIBUTION",
@@ -98,6 +99,7 @@ const API_FLAGS = [
   "TELEGRAM_CHANNEL",
   "TENANT_REPOS_ENABLED",
   "WATCH_DECISIONS",
+  "COMPUTER_TARGET",
   "WORK_SESSIONS",
 ];
 // Flags the optional run worker reads as well: same name, same value as the api.
@@ -142,6 +144,7 @@ const WORKER_FLAGS = [
   "SCHEDULE_FAILURE_POLICY",
   "TEAM_APPROVAL_DEFAULTS",
   "WATCH_DECISIONS",
+  "COMPUTER_TARGET",
   "WORK_SESSIONS",
 ];
 // Values a flag needs, not flags: passed through empty, so an unset host .env configures nothing.
