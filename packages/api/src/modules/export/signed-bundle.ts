@@ -9,7 +9,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { AppError } from "../../middleware/error";
-import { registeredNames } from "../agent/tool-policy";
+import { classifyTool } from "../agent/tool-policy";
 import { CONNECTOR_TOOL_NAME_PATTERN, MAX_TOOLS_PER_AGENT } from "../agent/tool-policy-config";
 import { parseConnectorToolName } from "../marketplace/dynamic-tools";
 import { stepAgent } from "../pipeline/step-agent";
@@ -81,9 +81,9 @@ export function signBundle(manifest: MicroAppBundle, snapshot: CompanyTemplateSn
   const steps = stepsOf(manifest, snapshot);
   assertClientReads(manifest);
   assertSnapshotPublishable(snapshotOf(manifest, steps));
-  const known = registeredNames();
-  if (manifest.agents.some(a => a.toolNames.some(name => !known.has(name)))) {
-    throw notPortable("An agent has a tool that no longer exists; remove it first");
+  if (manifest.pluginRequests.length) throw notPortable("Packages with plugins cannot be applied");
+  if (manifest.agents.some(a => a.toolNames.some(name => [null, "paid"].includes(classifyTool(name))))) {
+    throw notPortable("An agent has a tool that no longer exists or that nobody can assign; remove it first");
   }
   const { text, signature } = signCanonical({
     version: 1, kind: BUNDLE_KIND, issuedAt: now.toISOString(), steps,

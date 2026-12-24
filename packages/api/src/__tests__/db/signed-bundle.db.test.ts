@@ -146,7 +146,7 @@ describe.skipIf(!hasTestDb)("signed packages", { timeout: 180_000 }, () => {
       ["a tool the package did not ask for", apply(bundle, [{ agent: "agent-1", tools: [tool("read"), tool("write")] }]), 403],
       ["an unknown agent", apply(bundle, [{ agent: "agent-9", tools: [tool("read")] }]), 400],
       ["a connector tool on an agent", apply(resign(d => { d.manifest.agents[0].toolNames = [tool("read")]; })), 400],
-      ["a plugin", apply(await exported({ ...requests(), pluginRequests: [{ name: "helper", version: "1.0.0", permissions: ["files.read"] }] })), 409],
+      ["a plugin", apply(resign(d => { d.manifest.pluginRequests = [{ name: "helper", version: "1.0.0", permissions: ["files.read"] }]; })), 409],
       ["a skill that needs more", apply(await exported({ ...requests(), skillRequests: [{ name: skill, version: "1.0.0", permissions: ["web.read"] }] })), 403],
       ["a skill nobody released", apply(await exported({ ...requests(), skillRequests: [{ name: skill, version: "9.9.9", permissions: ["files.read"] }] })), 409],
       ["a member without the right", apply(bundle, undefined, member), 403],
@@ -182,6 +182,7 @@ describe.skipIf(!hasTestDb)("signed packages", { timeout: 180_000 }, () => {
     expect(Object.fromEntries(made.agents.map(a => [a.role, a.tools]))).toEqual({ writer: ["recall_memory"], reviewer: [] });
 
     const refused = async (what: string, body?: object) => expect(await sign(body), what).toMatchObject({ status: 409, body: { code: "bundle_not_portable" } });
+    await refused("a plugin", { ...nothing, pluginRequests: [{ name: "helper", version: "1.0.0", permissions: ["files.read"] }] });
     await refused("a scope the command line would refuse", { ...nothing, connectorRequests: [{ provider: slug, scopes: ["token.read"] }] });
     const set = (data: object) => db.pipeline.update({ where: { id: job.id, company: { tenantId: source.tenantId } }, data });
     const { importedPlaybookConfig } = await import("../../modules/templates/playbook");
@@ -195,6 +196,8 @@ describe.skipIf(!hasTestDb)("signed packages", { timeout: 180_000 }, () => {
     await set({ steps });
     const old = await agent("Old", "helper", ["no_such_tool"]);
     await refused("a tool that is gone");
+    await db.agent.update({ where: { id: old.id, company: { tenantId: source.tenantId } }, data: { tools: ["generate_image"] } });
+    await refused("a tool that nobody can assign");
     await db.agent.update({ where: { id: old.id, company: { tenantId: source.tenantId } }, data: { name: "Checker", role: "reviewer", tools: [] } });
     await refused("two agents that a step cannot tell apart");
   });

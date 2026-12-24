@@ -92,6 +92,7 @@ export async function exportCompanyToTemplate(
   const [companyAgents, companyPipelines] = await Promise.all([
     prisma.agent.findMany({ where: { companyId: company.id },
       select: { id: true, name: true, role: true, model: true, maxTokens: true, tools: true },
+      orderBy: { id: "asc" }, // the order in which a run looks for the agent of a step
     }),
     prisma.pipeline.findMany({ where: { companyId: company.id },
       select: { name: true, description: true, trigger: true, schedule: true, pipelineType: true,

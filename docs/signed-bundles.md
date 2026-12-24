@@ -9,7 +9,7 @@ A micro-app package (agents, jobs, requested connections, skills and plugins) th
 
 `signedBundle` is the exact signed text: `{version: 1, kind: "micro-app-bundle", issuedAt, steps, manifest}`; `steps` holds the agent and the order of each step, which the manifest lacks. `kind`, and the missing name and hash at the top, keep it from being read as a manifest, a catalog, a revocation list or a run statement, which the same key signs. The signature says that Braavolabs exported exactly this text. It is no review of the content.
 
-Export refuses (409 `bundle_not_portable`) what a package would lose or nobody could apply: a playbook (its spending limit does not travel), more than 50 jobs or 100 steps, two agents that a step cannot tell apart, a tool that no longer exists, a name that the command line takes for a secret. Left out without a refusal: instructions, schedule failure thresholds and ordered approvers.
+Export refuses (409 `bundle_not_portable`) what a package would lose or nobody could apply: a playbook (its spending limit does not travel), more than 50 jobs or 100 steps, two agents that a step cannot tell apart, a tool that no longer exists or costs money per call, plugins, a name that the command line takes for a secret. Left out without a refusal: instructions, descriptions, step risks, connector tools of the agents, schedule failure thresholds and ordered approvers; a name that is not a plain label becomes `Agent-1` or `Pipeline-1`. Whether a skill is released is checked when the package is applied.
 
 What apply enforces:
 
