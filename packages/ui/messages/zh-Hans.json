@@ -1251,7 +1251,11 @@
       "confirmRestore": "是否将步骤恢复到此版本？当前步骤会先保存为新的修订版本。",
       "latest": "最新",
       "versionN": "版本 {n}",
-      "stepCount": "{n} 个步骤"
+      "stepCount": "{n} 个步骤",
+      "restoreFailed": "无法恢复此版本。请重试。",
+      "restoreFrozen": "此流水线是一个 playbook，其步骤已冻结，因此无法恢复早期版本。",
+      "restoreGone": "此版本已不可用。请关闭此窗口并重新打开历史记录。",
+      "restoreInvalid": "无法恢复此版本：它没有已保存的步骤，或其中某个步骤名称已不再允许使用。"
     },
     "compare": {
       "title": "对比模型",
@@ -2363,7 +2367,15 @@
       "nameRequired": "请输入姓名。",
       "orgRequired": "请输入组织名称。",
       "passwordsMismatch": "两次输入的密码不一致。",
-      "invalidResetLink": "重置链接无效。"
+      "invalidResetLink": "重置链接无效。",
+      "rules": {
+        "intro": "你的密码还需要：",
+        "min": "至少{n}个字符",
+        "max": "不超过{n}个字符",
+        "upper": "一个大写字母（A–Z）",
+        "lower": "一个小写字母（a–z）",
+        "digit": "一个数字（0–9）"
+      }
     },
     "strength": {
       "label": "密码强度：",

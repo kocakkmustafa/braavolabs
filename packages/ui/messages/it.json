@@ -1251,7 +1251,11 @@
       "confirmRestore": "Ripristinare i passaggi a questa versione? Prima verranno salvati come nuova revisione i passaggi attuali.",
       "latest": "Più recente",
       "versionN": "Versione {n}",
-      "stepCount": "{n} passaggi"
+      "stepCount": "{n} passaggi",
+      "restoreFailed": "Impossibile ripristinare questa versione. Riprova.",
+      "restoreFrozen": "Questa pipeline è un playbook. I suoi passaggi sono bloccati, quindi non si può ripristinare una versione precedente.",
+      "restoreGone": "Questa versione non è più disponibile. Chiudi questa finestra e riapri la cronologia.",
+      "restoreInvalid": "Questa versione non può essere ripristinata: non ha passaggi salvati oppure il nome di un passaggio non è più consentito."
     },
     "compare": {
       "title": "Confronta modelli",
@@ -2363,7 +2367,15 @@
       "nameRequired": "Nome e cognome sono obbligatori.",
       "orgRequired": "Il nome dell’organizzazione è obbligatorio.",
       "passwordsMismatch": "Le password non coincidono.",
-      "invalidResetLink": "Link di reimpostazione non valido."
+      "invalidResetLink": "Link di reimpostazione non valido.",
+      "rules": {
+        "intro": "Alla tua password manca:",
+        "min": "almeno {n} caratteri",
+        "max": "non più di {n} caratteri",
+        "upper": "una lettera maiuscola (A–Z)",
+        "lower": "una lettera minuscola (a–z)",
+        "digit": "una cifra (0–9)"
+      }
     },
     "strength": {
       "label": "Sicurezza della password:",

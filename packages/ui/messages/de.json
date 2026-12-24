@@ -1251,7 +1251,11 @@
       "confirmRestore": "Schritte auf diese Version zurücksetzen? Deine aktuellen Schritte werden zuerst als neue Version gespeichert.",
       "latest": "Aktuellste",
       "versionN": "Version {n}",
-      "stepCount": "{n} Schritte"
+      "stepCount": "{n} Schritte",
+      "restoreFailed": "Diese Version konnte nicht wiederhergestellt werden. Versuche es erneut.",
+      "restoreFrozen": "Diese Pipeline ist ein Playbook. Ihre Schritte sind eingefroren, deshalb lässt sich keine frühere Version wiederherstellen.",
+      "restoreGone": "Diese Version ist nicht mehr verfügbar. Schließe dieses Fenster und öffne den Verlauf erneut.",
+      "restoreInvalid": "Diese Version kann nicht wiederhergestellt werden: Sie hat keine gespeicherten Schritte, oder ein Schrittname ist nicht mehr erlaubt."
     },
     "compare": {
       "title": "Modelle vergleichen",
@@ -2363,7 +2367,15 @@
       "nameRequired": "Vollständiger Name ist erforderlich.",
       "orgRequired": "Organisationsname ist erforderlich.",
       "passwordsMismatch": "Passwörter stimmen nicht überein.",
-      "invalidResetLink": "Ungültiger Reset-Link."
+      "invalidResetLink": "Ungültiger Reset-Link.",
+      "rules": {
+        "intro": "Deinem Passwort fehlt noch:",
+        "min": "mindestens {n} Zeichen",
+        "max": "höchstens {n} Zeichen",
+        "upper": "ein Großbuchstabe (A–Z)",
+        "lower": "ein Kleinbuchstabe (a–z)",
+        "digit": "eine Ziffer (0–9)"
+      }
     },
     "strength": {
       "label": "Passwortstärke:",

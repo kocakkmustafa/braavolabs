@@ -1251,7 +1251,11 @@
       "confirmRestore": "Przywrócić kroki do tej wersji? Bieżące kroki zostaną najpierw zapisane jako nowa wersja.",
       "latest": "Najnowsza",
       "versionN": "Wersja {n}",
-      "stepCount": "Kroki: {n}"
+      "stepCount": "Kroki: {n}",
+      "restoreFailed": "Nie udało się przywrócić tej wersji. Spróbuj ponownie.",
+      "restoreFrozen": "Ten pipeline to playbook. Jego kroki są zamrożone, więc nie można przywrócić wcześniejszej wersji.",
+      "restoreGone": "Ta wersja nie jest już dostępna. Zamknij to okno i otwórz historię ponownie.",
+      "restoreInvalid": "Nie można przywrócić tej wersji: nie ma zapisanych kroków albo nazwa jednego z kroków nie jest już dozwolona."
     },
     "compare": {
       "title": "Porównaj modele",
@@ -2363,7 +2367,15 @@
       "nameRequired": "Imię i nazwisko są wymagane.",
       "orgRequired": "Nazwa organizacji jest wymagana.",
       "passwordsMismatch": "Hasła nie są zgodne.",
-      "invalidResetLink": "Nieprawidłowy link do resetowania hasła."
+      "invalidResetLink": "Nieprawidłowy link do resetowania hasła.",
+      "rules": {
+        "intro": "Twojemu hasłu brakuje jeszcze:",
+        "min": "co najmniej {n} znaków",
+        "max": "nie więcej niż {n} znaków",
+        "upper": "wielkiej litery (A–Z)",
+        "lower": "małej litery (a–z)",
+        "digit": "cyfry (0–9)"
+      }
     },
     "strength": {
       "label": "Siła hasła:",

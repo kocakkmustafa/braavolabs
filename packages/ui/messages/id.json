@@ -1251,7 +1251,11 @@
       "confirmRestore": "Pulihkan langkah ke versi ini? Langkah saat ini akan disimpan sebagai revisi baru terlebih dahulu.",
       "latest": "Terbaru",
       "versionN": "Versi {n}",
-      "stepCount": "{n} langkah"
+      "stepCount": "{n} langkah",
+      "restoreFailed": "Versi ini tidak dapat dipulihkan. Coba lagi.",
+      "restoreFrozen": "Pipeline ini adalah playbook. Langkah-langkahnya dibekukan, jadi versi sebelumnya tidak dapat dipulihkan.",
+      "restoreGone": "Versi ini tidak tersedia lagi. Tutup jendela ini dan buka riwayat lagi.",
+      "restoreInvalid": "Versi ini tidak dapat dipulihkan: tidak ada langkah tersimpan, atau salah satu nama langkahnya tidak lagi diizinkan."
     },
     "compare": {
       "title": "Bandingkan model",
@@ -2363,7 +2367,15 @@
       "nameRequired": "Nama lengkap wajib diisi.",
       "orgRequired": "Nama organisasi wajib diisi.",
       "passwordsMismatch": "Kata sandi tidak cocok.",
-      "invalidResetLink": "Tautan pengaturan ulang tidak valid."
+      "invalidResetLink": "Tautan pengaturan ulang tidak valid.",
+      "rules": {
+        "intro": "Kata sandi Anda masih memerlukan:",
+        "min": "minimal {n} karakter",
+        "max": "maksimal {n} karakter",
+        "upper": "satu huruf besar (A–Z)",
+        "lower": "satu huruf kecil (a–z)",
+        "digit": "satu angka (0–9)"
+      }
     },
     "strength": {
       "label": "Kekuatan kata sandi:",
