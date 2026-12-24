@@ -78,6 +78,10 @@ describe.skipIf(!hasTestDb)("work-session totals", () => {
       expect(await totals()).toMatchObject({ status: "unknown", reason: "not-covered", totalMicroUsd: null });
       await db.run.update({ where: { id: runA.id }, data: { costUsd: "0.001" } });
       await db.run.update({ where: { id: runB.id }, data: { costUsd: "0.00025" } });
+      // Equal run totals alone are not enough: the steps recorded nothing, so nothing says this cost is theirs.
+      expect(await totals()).toMatchObject({ status: "unknown", reason: "not-covered", totalMicroUsd: null });
+      await db.runStep.update({ where: { id: stepA.id }, data: { costUsd: "0.001" } });
+      await db.runStep.update({ where: { id: stepB.id }, data: { costUsd: "0.00025" } });
       const matched = { version: "work-session-totals.v1", status: "matched", final: true, totalMicroUsd: "1250", calls: 3,
         tokens: { inputTokens: 125, outputTokens: 12 } };
       expect(await totals()).toEqual(matched);

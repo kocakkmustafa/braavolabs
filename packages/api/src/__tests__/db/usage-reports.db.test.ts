@@ -188,7 +188,7 @@ describe.skipIf(!hasTestDb)("MAL-01 b client usage counts against the customer's
       await db.usageReport.createMany({ data: Array.from({ length: DAILY_REPORT_QUOTA }, (_, i) => ({
         tenantId: a.tenantId, callId: `fill-${i}`, binding: "x", companyId: a.companyId, route: "local", provider: "OLLAMA",
         model: "llama3", reportedAt: new Date() })) });
-      expect(await record(a.tenantId, report(a, { callId: "over" }))).toEqual({ status: "quota" });
+      expect(await record(a.tenantId, report(a, { callId: "over" }))).toEqual({ status: "quota", reason: "tenant-daily", traced: true });
       expect((await record(a.tenantId, report(a))).status).toBe("duplicate");
     } finally { await dropTenants(db, [a.tenantId]); await db.$disconnect(); }
   }, 60000);
@@ -285,7 +285,7 @@ describe.skipIf(!hasTestDb)("MAL-01 c a member reports only their own calls", ()
     } finally { await dropTenants(db, [a.tenantId]); await db.$disconnect(); }
   }, 30000);
 
-  it("accepts a run-less call only for the provider the member registered their own key for, on no project or agent", async () => {
+  it("accepts a member's run-less call whether or not the key is registered here, on no project or agent, and says which", async () => {
     const db = makeClient();
     const a = await seedTenant(db, "mal01c-k");
     try {
@@ -299,10 +299,19 @@ describe.skipIf(!hasTestDb)("MAL-01 c a member reports only their own calls", ()
         record(a.tenantId, report(a, { callId, ...extra }, scope), own(who));
       expect((await send("k1", {}, bare)).status).toBe("recorded");
       expect(await send("k2", {}, {})).toEqual({ status: "unknown-scope" });
-      expect(await send("k3", { provider: "OPENAI", model: "gpt-4o" }, bare)).toEqual({ status: "unknown-scope" });
-      expect(await send("k4", {}, bare, peer.userId)).toEqual({ status: "unknown-scope" });
+      // MAL-01: a key that lives only on the member's own machine is spent just the same.
+      expect((await send("k3", { provider: "OPENAI", model: "gpt-4o" }, bare)).status).toBe("recorded");
+      expect((await send("k4", {}, bare, peer.userId)).status).toBe("recorded");
       expect(await send("k5", { route: "subscription" }, bare)).toEqual({ status: "unknown-scope" });
-      expect(await db.usageReport.count({ where: { tenantId: a.tenantId } })).toBe(1);
+      const agent = await db.agent.create({ data: { companyId: a.companyId, name: "x", role: "t", systemPrompt: "" } });
+      expect(await send("k6", {}, { ...bare, agentId: agent.id }, peer.userId)).toEqual({ status: "unknown-scope" });
+      // Somebody outside the company still cannot report for it.
+      const outsider = randomUUID();
+      await db.user.create({ data: { id: outsider, tenantId: a.tenantId, email: `${outsider}@example.invalid`, role: "MEMBER" } });
+      expect(await send("k7", {}, bare, outsider)).toEqual({ status: "unknown-scope" });
+      const logs = await db.activityLog.findMany({ where: { tenantId: a.tenantId, action: "usage.report.record" }, orderBy: { resourceId: "asc" } });
+      expect(logs.map(l => (l.details as { keyRegistered?: boolean }).keyRegistered)).toEqual([true, false, false]);
+      expect(await db.usageReport.count({ where: { tenantId: a.tenantId } })).toBe(3);
     } finally { await dropTenants(db, [a.tenantId]); await db.$disconnect(); }
   }, 30000);
 
@@ -318,15 +327,15 @@ describe.skipIf(!hasTestDb)("MAL-01 c a member reports only their own calls", ()
         record(a.tenantId, report(a, { callId, ...extra }, { runId: run }), own(me.userId));
       const unknown = { model: "deepseek-v9-preview" };
       for (let i = 0; i < MEMBER_OPEN_UNKNOWN; i++) expect((await send(`o${i}`, unknown)).status).toBe("recorded");
-      expect(await send("more", unknown)).toEqual({ status: "quota" });
+      expect(await send("more", unknown)).toEqual({ status: "quota", reason: "open-unknown", traced: true });
       expect((await send("o0", unknown)).status).toBe("duplicate");
       expect((await send("priced")).status).toBe("recorded");
       await settle(a.tenantId, "o0", "1");
       expect((await send("more", unknown)).status).toBe("recorded");
-      expect(await send("more2", unknown)).toEqual({ status: "quota" });
+      expect(await send("more2", unknown)).toEqual({ status: "quota", reason: "open-unknown", traced: true });
       expect((await send("big", { inputTokens: MEMBER_MAX_TOKENS })).status).toBe("recorded");
-      expect(await send("big2", { inputTokens: MEMBER_MAX_TOKENS + 1 })).toEqual({ status: "invalid" });
-      expect(await send("big3", { outputTokens: MEMBER_MAX_TOKENS + 1 })).toEqual({ status: "invalid" });
+      expect(await send("big2", { inputTokens: MEMBER_MAX_TOKENS + 1 })).toEqual({ status: "too-large", reason: "token-cap", traced: true });
+      expect(await send("big3", { outputTokens: MEMBER_MAX_TOKENS + 1 })).toEqual({ status: "too-large", reason: "token-cap", traced: true });
     } finally { await dropTenants(db, [a.tenantId]); await db.$disconnect(); }
   }, 60000);
 
@@ -353,7 +362,7 @@ describe.skipIf(!hasTestDb)("MAL-01 c a member reports only their own calls", ()
       const send = (callId: string) =>
         record(a.tenantId, report(a, { callId, model: "deepseek-v9-preview" }, { runId: run }), own(me.userId));
       expect((await send("last")).status).toBe("recorded");
-      expect(await send("over")).toEqual({ status: "quota" });
+      expect(await send("over")).toEqual({ status: "quota", reason: "open-unknown", traced: true });
     } finally { await dropTenants(db, [a.tenantId]); await db.$disconnect(); }
   }, 60000);
 
@@ -369,7 +378,7 @@ describe.skipIf(!hasTestDb)("MAL-01 c a member reports only their own calls", ()
         actor: me.userId, action: "usage.report.record", resource: "usage-report", resourceId: `old-${i}` })) });
       const send = (callId: string) => record(a.tenantId, report(a, { callId }, { runId: run }), own(me.userId));
       expect((await send("s1")).status).toBe("recorded");
-      expect(await send("s2")).toEqual({ status: "quota" });
+      expect(await send("s2")).toEqual({ status: "quota", reason: "member-daily", traced: true });
       expect((await send("s1")).status).toBe("duplicate");
       expect((await record(a.tenantId, report(a, { callId: "s2" }))).status).toBe("recorded");
     } finally { await dropTenants(db, [a.tenantId]); await db.$disconnect(); }
