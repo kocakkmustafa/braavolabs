@@ -11,11 +11,18 @@ const templates: CodeJobTemplate[] = [
   { id: "from-a-newer-server", folder: "make -C {folder}", plain: "make" },
 ];
 
-async function form(offer: unknown = { templates }, made: unknown = { id: "job-1", name: "x" }) {
+/** The harness answers 200 to everything but a start. */
+function refuse(path: string, status: number, code?: string) {
+  const inner = fetch;
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => (String(url).endsWith(path) ? new Response(JSON.stringify({ error: "x", code }), { status }) : inner(url, init)));
+}
+
+async function form(offer: unknown = { templates }, made: unknown = { id: "job-1", name: "x" }, off = false) {
   const h = mountScreen("app/pipelines/page.tsx", {
     get: (call) => (call.path === "/companies" ? [{ id: "c1", name: "One" }, { id: "c2", name: "Two" }]
       : call.path === "/pipelines/code-jobs/templates" ? offer : call.path === "/pipelines/code-jobs" ? made : []),
   });
+  if (off) refuse("/pipelines/code-jobs/templates", 404);
   await h.mount();
   const early = h.calls.some((c) => c.path.includes("code-jobs"));
   await h.press(copy.nlButton);
@@ -72,11 +79,34 @@ describe("the form", () => {
     expect(sent()).toEqual([]);
   });
 
+  it.each([["CODE_JOB_AGENT", words.noAgent], ["CODE_JOB_COMMAND", words.commandBad]])("says what to repair for %s, and nothing of it for another workspace", async (code, said) => {
+    const { h, type, submit } = await form();
+    refuse("/pipelines/code-jobs", 409, code);
+    await h.press(words.title);
+    await type(words.name, "x");
+    await type(words.targetSsh, "host");
+    await submit();
+    await h.settle();
+    expect(h.text()).toContain(said);
+    expect(h.pushed).toEqual([]);
+    await type(copy.nlCompanyLabel, "c2");
+    expect(h.text()).not.toContain(said);
+  });
+
   it("a server that offers nothing: no trace of it", async () => {
-    const { h } = await form({ error: "Not found" });
+    const { h } = await form(undefined, undefined, true);
     expect(h.text()).not.toContain(words.title);
     expect(h.text()).toContain(copy.nlDescLabel);
   });
+});
+
+it("Run in the list says that the phone starts such a job", async () => {
+  const h = mountScreen("app/pipelines/page.tsx", { get: (call) => (call.path === "/pipelines" ? [{ id: PIPELINE, name: "Job", steps: [] }] : []) });
+  h.replies.push({ status: 409, body: { error: "x", code: "COMPUTER_REQUIRED" } });
+  await h.mount();
+  await h.press(copy.runButton);
+  await h.settle();
+  expect(h.dialogText()).toContain(words.startOnPhone);
 });
 
 describe("the page of such a job", () => {

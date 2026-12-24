@@ -256,7 +256,7 @@
         "commandHint": "Każdy w obszarze roboczym może to przeczytać. Nie wpisuj tu hasła ani klucza.",
         "folder": "Folder projektu (opcjonalnie)",
         "folderHint": "Ścieżka na tym serwerze lub w tym kontenerze.",
-        "folderBad": "Podaj ścieżkę bez spacji i bez ~.",
+        "folderBad": "Podaj ścieżkę bez spacji i bez ~ (A–Z a–z 0–9 / . _ - @ % + : ,).",
         "preview": "Zostanie wykonane",
         "noAgent": "Ten obszar roboczy nie ma jeszcze agenta. Najpierw go dodaj; zadanie jest zapisywane na jego nazwę.",
         "commandBad": "Tego polecenia nie można wykonać na komputerze. Użyj zwykłych słów, bez potoków, przekierowań, zmiennych i podziałów wiersza.",

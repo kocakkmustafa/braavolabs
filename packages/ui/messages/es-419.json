@@ -256,7 +256,7 @@
         "commandHint": "Todas las personas del espacio de trabajo pueden leer esto. No escribas aquí una contraseña ni una clave.",
         "folder": "Carpeta del proyecto (opcional)",
         "folderHint": "Una ruta en ese servidor o en ese contenedor.",
-        "folderBad": "Usa una ruta sin espacios y sin ~.",
+        "folderBad": "Usa una ruta sin espacios y sin ~ (A–Z a–z 0–9 / . _ - @ % + : ,).",
         "preview": "Se ejecutará esto",
         "noAgent": "Este espacio de trabajo aún no tiene ningún agente. Agrega uno primero; la tarea se escribe a su nombre.",
         "commandBad": "Este comando no puede ejecutarse en una computadora. Usa palabras simples, sin tuberías, redirecciones, variables ni saltos de línea.",

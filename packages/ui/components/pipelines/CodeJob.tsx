@@ -35,7 +35,7 @@ export function CodeJob({ token, companyId, templates, onCreated, onCancel, onBu
   const [folder, setFolder] = useState("");
   const [command, setCommand] = useState("");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ text: string; companyId: string } | null>(null);
 
   const own = template === OWN;
   const at = target.trim(), dir = folder.trim();
@@ -57,7 +57,7 @@ export function CodeJob({ token, companyId, templates, onCreated, onCancel, onBu
       onCreated(made.id);
     } catch (e) {
       const key = codeJobFailureKey(e);
-      setError(key ? t(key) : describeFailure(e));
+      setError({ text: key ? t(key) : describeFailure(e), companyId });
     } finally {
       setBusy(false);
       onBusy(false);
@@ -95,12 +95,12 @@ export function CodeJob({ token, companyId, templates, onCreated, onCancel, onBu
         </Field>
       )}
       {preview !== null && (
-        <div>
-          <p className="bv-micro mb-1.5">{t("preview")}</p>
+        <div role="group" aria-labelledby={`${id}-preview`}>
+          <p id={`${id}-preview`} className="bv-micro mb-1.5">{t("preview")}</p>
           <pre dir="ltr" style={{ ...field, margin: 0, padding: 12, borderRadius: 12, fontFamily: "var(--bv-font-mono, monospace)", fontSize: 12, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{preview}</pre>
         </div>
       )}
-      {error && <p role="alert" className="bv-caption mt-2" style={{ color: "var(--color-error)" }}>{error}</p>}
+      {error?.companyId === companyId && <p role="alert" className="bv-caption mt-2" style={{ color: "var(--color-error)" }}>{error.text}</p>}
       <div className="bv-divider mt-4 mb-4" />
       <div className="flex justify-end gap-2">
         <button type="button" onClick={onCancel} disabled={busy} className="bv-btn bv-btn-ghost bv-btn-sm">{word("nlCancel")}</button>

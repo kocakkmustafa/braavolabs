@@ -256,7 +256,7 @@
         "commandHint": "Alle im Arbeitsbereich können das lesen. Schreibe hier kein Passwort und keinen Schlüssel hinein.",
         "folder": "Projektordner (optional)",
         "folderHint": "Ein Pfad auf diesem Server oder in diesem Container.",
-        "folderBad": "Verwende einen Pfad ohne Leerzeichen und ohne ~.",
+        "folderBad": "Verwende einen Pfad ohne Leerzeichen und ohne ~ (A–Z a–z 0–9 / . _ - @ % + : ,).",
         "preview": "Das wird ausgeführt",
         "noAgent": "In diesem Arbeitsbereich gibt es noch keinen Agenten. Füge zuerst einen hinzu; der Auftrag wird auf seinen Namen geschrieben.",
         "commandBad": "Dieser Befehl kann nicht auf einem Computer laufen. Verwende einfache Wörter ohne Pipes, Umleitungen, Variablen und Zeilenumbrüche.",

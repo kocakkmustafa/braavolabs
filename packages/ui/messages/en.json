@@ -256,7 +256,7 @@
         "commandHint": "Everyone in the workspace can read this. Do not write a password or a key here.",
         "folder": "Project folder (optional)",
         "folderHint": "A path on that server or in that container.",
-        "folderBad": "Use a path without spaces and without ~.",
+        "folderBad": "Use a path without spaces and without ~ (A–Z a–z 0–9 / . _ - @ % + : ,).",
         "preview": "This will run",
         "noAgent": "This workspace has no agent yet. Add one first; the job is written to its name.",
         "commandBad": "This command cannot run on a computer. Use plain words, without pipes, redirects, variables or line breaks.",

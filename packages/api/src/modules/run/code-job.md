@@ -14,6 +14,8 @@ Switch: `COMPUTER_TARGET`, OFF, with everything it needs. While it is off both r
 
 Refusals: 400 for a body of another form, 404 for a company the caller is no member of, 409 `CODE_JOB_AGENT` (the runner writes every step
 to an agent, and the company has none), 422 `CODE_JOB_COMMAND` (pipes, redirects, variables, several lines: the computer would refuse it).
+One exception, the same as in the executor contract: for a server, a command that is quoted as a whole (`'cd app && npm test'`) goes to that
+server's shell as it stands, and the phone shows it as it stands.
 
 Templates: `npm-test`, `npm-build`, `make-test`, `pytest`, `git-status`. They run what the project itself defines under that name, so a
 project's own test script decides what happens there. The web form is under "New pipeline" on the workflows page.
@@ -23,7 +25,7 @@ project's own test script decides what happens there. The web form is under "New
 - Everybody who can read the workspace can read the command. No password or key belongs in it; the form says so, nothing checks it.
 - ssh options (`-p`, `-l`) are not offered here. A step written through the pipeline API may carry them.
 - A folder with a space, or one that starts with `~`, is refused.
-- The web cannot start the job; only the phone can.
+- The web has no button that starts the job; the phone app has.
 
 ## A job that starts a coding agent: not possible today
 

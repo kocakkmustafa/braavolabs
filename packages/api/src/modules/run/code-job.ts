@@ -7,7 +7,7 @@ import { remoteExecKind, remoteStep, type RemoteInput } from "./remote-input";
 // work a host carries out today, `computer.remote-exec`: a command in a container or on a server that the person named on
 // that computer. It gives no authority: starting it still needs run-on-computer, and the command the phone's yes.
 
-/** `{folder}`: the project folder there, always one bare word. No template changes anything but build output, and none starts a coding agent. */
+/** `{folder}`: the project folder there, always one bare word. Each runs what the project itself defines under that name; none starts a coding agent. */
 export const codeJobTemplates = [
   { id: "npm-test", folder: "npm --prefix {folder} test", plain: "npm test" },
   { id: "npm-build", folder: "npm --prefix {folder} run build", plain: "npm run build" },
@@ -30,6 +30,8 @@ export const codeJobSchema = z.strictObject({
 }).refine((job) => (job.template === "own") === (job.command !== undefined) && (job.template !== "own" || job.folder === undefined));
 export type CodeJob = z.infer<typeof codeJobSchema>;
 
+const unquoted = (text: string) => text.replace(/'([^']+)'|"([^"]+)"/g, (_all, one, two) => one ?? two);
+
 /** The work in the exact form of the host, or a refusal: nothing is stored that the phone could not show and the computer would refuse. */
 export function codeJobWork(job: CodeJob): RemoteInput {
   const template = codeJobTemplates.find(({ id }) => id === job.template);
@@ -37,7 +39,7 @@ export function codeJobWork(job: CodeJob): RemoteInput {
   const command = `${job.remote === "ssh" ? "ssh" : "docker exec"} ${job.target} ${inner}`;
   // The operation as the executor compares it: what the server's shell gets (ssh), or the whole command without its quotes (docker).
   const quoted = /^(?:'([^']+)'|"([^"$`\\]+)")$/.exec(inner);
-  const operation = job.remote === "docker" ? command.replace(/['"]/g, "") : quoted ? (quoted[1] ?? quoted[2])! : inner.replace(/['"]/g, "");
+  const operation = job.remote === "docker" ? unquoted(command) : quoted ? (quoted[1] ?? quoted[2])! : unquoted(inner);
   const work = remoteStep({ kind: remoteExecKind, remote: job.remote, target: job.target, operations: [operation], command });
   if (!work) throw new AppError(422, "This command cannot run on a computer: use plain words without redirects, pipes or variables.", undefined, "CODE_JOB_COMMAND");
   return work;

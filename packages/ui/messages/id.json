@@ -256,7 +256,7 @@
         "commandHint": "Semua orang di ruang kerja dapat membaca ini. Jangan menulis kata sandi atau kunci di sini.",
         "folder": "Folder proyek (opsional)",
         "folderHint": "Jalur di server atau kontainer tersebut.",
-        "folderBad": "Gunakan jalur tanpa spasi dan tanpa ~.",
+        "folderBad": "Gunakan jalur tanpa spasi dan tanpa ~ (A–Z a–z 0–9 / . _ - @ % + : ,).",
         "preview": "Ini yang akan dijalankan",
         "noAgent": "Ruang kerja ini belum memiliki agen. Tambahkan dahulu; tugas ditulis atas namanya.",
         "commandBad": "Perintah ini tidak dapat berjalan di komputer. Gunakan kata biasa, tanpa pipe, pengalihan, variabel, atau ganti baris.",

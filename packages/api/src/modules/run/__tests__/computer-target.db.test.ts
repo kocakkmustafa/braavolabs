@@ -325,6 +325,7 @@ describe.skipIf(!hasTestDb)("a run for one named computer", { timeout: 60_000 },
     expect(await db.pipeline.findUniqueOrThrow({ where: { id: made.body.id } })).toMatchObject({ companyId: seed.companyId, trigger: "MANUAL", schedule: null,
       steps: [{ agentRole: "worker", config: { executionHost: "computer", input: { command: "docker exec web npm --prefix app test" } } }] });
     expect((await call(owner, "GET", `/pipelines/${made.body.id}`)).body).toMatchObject({ computerTask: true, computerWork: made.body.computerWork });
+    expect(await db.activityLog.findFirst({ where: { tenantId: seed.tenantId, resourceId: made.body.id } })).toMatchObject({ actor: owner.userId, action: "pipeline.create" });
     const started = await call(owner, "POST", `/pipelines/${made.body.id}/run-on-computer`, { targetComputerId: mine.computerId, workHash: made.body.computerWork.hash });
     expect(started.status, JSON.stringify(started.body)).toBe(201);
     expect((await db.run.findUniqueOrThrow({ where: { id: started.body.id } })).input).toMatchObject({ kind: "computer.remote-exec", target: "web" });
@@ -332,6 +333,9 @@ describe.skipIf(!hasTestDb)("a run for one named computer", { timeout: 60_000 },
     const all = () => db.pipeline.count({ where: { company: { tenantId: { in: [seed.tenantId, foreign.tenantId] } } } });
     const before = await all();
     expect((await call(stranger, "POST", path, job)).status).toBe(404);
+    const outside = await person(seed, "ADMIN");
+    await db.companyMember.deleteMany({ where: { companyId: seed.companyId, userId: outside.userId } });
+    expect((await call(outside, "POST", path, job, "ADMIN")).status).toBe(404); // same tenant, not a member of this company
     expect(await call(stranger, "POST", path, { ...job, companyId: foreign.companyId })).toMatchObject({ status: 409, body: { code: "CODE_JOB_AGENT" } });
     expect(await call(owner, "POST", path, { ...job, template: "own", folder: undefined, command: "a | b" })).toMatchObject({ status: 422, body: { code: "CODE_JOB_COMMAND" } });
     expect((await call(owner, "POST", path, { ...job, target: "-v" })).status).toBe(400);
