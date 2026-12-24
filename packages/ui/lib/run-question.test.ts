@@ -24,7 +24,7 @@ async function open(...approvals: object[]) {
   await h.mount();
   const field = () => h.all((n) => n.type === "input" && n.props.placeholder === words.runDetail.answerPlaceholder)[0]!;
   const type = async (value: string) => { field().el.value = value; await h.fire(field(), "onChange", { target: { value } }); };
-  const enter = (native = {}) => h.fire(field(), "onKeyDown", { key: "Enter", shiftKey: false, nativeEvent: native });
+  const enter = (native = {}, keyCode = 13) => h.fire(field(), "onKeyDown", { key: "Enter", shiftKey: false, keyCode, nativeEvent: native });
   const sent = () => h.calls.filter((c: any) => c.method === "POST").map((c: any) => [c.path.split("/")[2], c.body.decision, c.body.note]);
   return Object.assign(h, { run, net, field, type, enter, sent });
 }
@@ -67,6 +67,7 @@ describe("the question of an agent on the run page", () => {
     h.run.approvals = [question("b"), question("a", { status: "APPROVED" })];
     await h.press(words.runDetail.sendAnswer);
     expect(h.text()).toContain("Question b");
+    expect(h.text()).not.toContain(words.runDetail.answerFailed);
     expect(h.field().props).toMatchObject({ value: "", autoFocus: false });
   });
 
@@ -74,6 +75,7 @@ describe("the question of an agent on the run page", () => {
     const h = await open(question("a"));
     await h.type("yes");
     await h.enter({ isComposing: true });
+    await h.enter({}, 229); // Safari ends the composition before this key
     expect(h.sent()).toEqual([]);
     let go = () => {};
     h.net.hold = new Promise((done) => { go = done; });

@@ -199,6 +199,7 @@ export default function RunDetailPage() {
     }
   }
 
+  const [answerFor, setAnswerFor] = useState<string | null>(null); // the message belongs to this question
   const answering = useRef(false);
   const askedId = useRef<string | null>(null);
   const firstAsked = useRef<string | null>(null);
@@ -208,6 +209,7 @@ export default function RunDetailPage() {
     answering.current = true;
     setAnswerBusy(true);
     setAnswerMsg(null);
+    setAnswerFor(approvalId);
     try {
       await api.decideApproval(token, approvalId, decision, decision === "APPROVED" ? answer : undefined);
       setAnswers((all) => ({ ...all, [approvalId]: "" }));
@@ -216,12 +218,11 @@ export default function RunDetailPage() {
     } catch (e) {
       setAnswerOk(false);
       setAnswerMsg(describeFailure(e, t("app.runDetail.answerFailed")));
-    } finally {
-      answering.current = false;
-      setAnswerBusy(false);
     }
     // Also after a refusal: the question can be decided elsewhere. A failed read says nothing about the answer.
     await api.getRun(token, run.id).then(setRun, () => undefined);
+    answering.current = false;
+    setAnswerBusy(false);
   }
 
   if (!token) return (
@@ -398,7 +399,7 @@ export default function RunDetailPage() {
                   key={asked.id}
                   value={answers[asked.id] ?? ""}
                   onChange={(e) => { const id = asked.id, text = e.target.value; setAnswers((all) => ({ ...all, [id]: text })); }}
-                  onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) handleAnswer(asked.id); }}
+                  onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) handleAnswer(asked.id); }}
                   placeholder={t("app.runDetail.answerPlaceholder")}
                   className="flex-1 rounded-xl px-4 py-3 text-sm outline-none"
                   style={{
@@ -419,7 +420,7 @@ export default function RunDetailPage() {
                   {t("app.approvals.reject")}
                 </button>
               </div>
-              {answerMsg && (
+              {answerMsg && answerFor === asked.id && (
                 <p className="bv-caption mt-2" style={{ color: answerOk ? "var(--bv-cobalt-glow)" : "var(--bv-status-failed)" }}>{answerMsg}</p>
               )}
             </div>

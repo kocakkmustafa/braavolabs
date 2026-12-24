@@ -54,7 +54,7 @@ export async function enrollmentCards(tenantId: string, inputs: unknown[]): Prom
       title: `${input.sequenceName} → ${input.contactName} <${input.recipientEmail}>`,
     };
     const basis = `“${input.consentBasis}”`;
-    if (!sequence || !contact || !steps || !sameTarget(input, sequence, contact)) return { ...asked, body: basis, cut: true, changed: true };
+    if (!sequence || !contact || !steps || !sameTarget(input, sequence, contact)) return { ...asked, title: asked.title.slice(0, 300), body: basis, cut: true, changed: true };
     const names = { contactName: input.contactName, companyName: sequence.company.name };
     const mails = steps.flatMap((s, i) => s.email
       ? [`${i + 1} · +${s.delayMs / 3_600_000} h · ${interpolateTemplate(s.subject ?? "", names)}\n${interpolateTemplate(s.body, names)}`]
