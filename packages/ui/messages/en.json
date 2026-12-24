@@ -1925,6 +1925,14 @@
       "refreshList": "Refresh list",
       "loading": "Loading…"
     },
+    "verifyEmail": {
+      "title": "Your email address is not verified",
+      "body": "Some features, such as free runs and approvals from your phone, need a verified address. The link goes to {email}.",
+      "send": "Send again",
+      "sending": "Sending…",
+      "sent": "We sent a new link to {email}. Check your spam folder too.",
+      "failed": "The email could not be sent. Please try again later or write to {support}."
+    },
     "orderedReviews": {
       "title": "Signed reviews",
       "intro": "Steps that start only after the named people have signed, one after another.",
@@ -2386,7 +2394,8 @@
       "loading": "Sending...",
       "successTitle": "Check your email",
       "successDesc": "If that address is registered, we sent a reset link. Check your spam folder too.",
-      "backToLogin": "Back to login"
+      "backToLogin": "Back to login",
+      "noMail": "No email after a few minutes? Write to {email} and we will help."
     },
     "reset": {
       "title": "Set new password",

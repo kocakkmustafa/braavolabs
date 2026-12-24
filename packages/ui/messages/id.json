@@ -1925,6 +1925,14 @@
       "refreshList": "Muat ulang daftar",
       "loading": "Memuat…"
     },
+    "verifyEmail": {
+      "title": "Alamat email Anda belum diverifikasi",
+      "body": "Beberapa fitur, seperti eksekusi gratis dan persetujuan dari ponsel, memerlukan alamat yang terverifikasi. Tautan dikirim ke {email}.",
+      "send": "Kirim lagi",
+      "sending": "Mengirim…",
+      "sent": "Kami mengirim tautan baru ke {email}. Periksa juga folder spam.",
+      "failed": "Email tidak dapat dikirim. Coba lagi nanti atau tulis ke {support}."
+    },
     "orderedReviews": {
       "title": "Tinjauan bertanda tangan",
       "intro": "Langkah yang baru dimulai setelah orang yang ditunjuk menandatangani satu per satu.",
@@ -2386,7 +2394,8 @@
       "loading": "Mengirim…",
       "successTitle": "Periksa email Anda",
       "successDesc": "Jika alamat tersebut terdaftar, kami telah mengirimkan tautan pengaturan ulang. Periksa juga folder spam.",
-      "backToLogin": "Kembali ke halaman masuk"
+      "backToLogin": "Kembali ke halaman masuk",
+      "noMail": "Belum ada email setelah beberapa menit? Tulis ke {email} dan kami akan membantu."
     },
     "reset": {
       "title": "Tetapkan kata sandi baru",

@@ -1925,6 +1925,14 @@
       "refreshList": "Liste aktualisieren",
       "loading": "Wird geladen…"
     },
+    "verifyEmail": {
+      "title": "Deine E-Mail-Adresse ist nicht bestätigt",
+      "body": "Einige Funktionen, etwa kostenlose Läufe und Freigaben vom Telefon, brauchen eine bestätigte Adresse. Der Link geht an {email}.",
+      "send": "Erneut senden",
+      "sending": "Wird gesendet…",
+      "sent": "Wir haben einen neuen Link an {email} gesendet. Sieh auch im Spam-Ordner nach.",
+      "failed": "Die E-Mail konnte nicht gesendet werden. Versuch es später erneut oder schreib an {support}."
+    },
     "orderedReviews": {
       "title": "Signierte Prüfungen",
       "intro": "Schritte, die erst beginnen, wenn die genannten Personen nacheinander unterschrieben haben.",
@@ -2386,7 +2394,8 @@
       "loading": "Wird gesendet...",
       "successTitle": "Prüfe deine E-Mails",
       "successDesc": "Wenn diese Adresse registriert ist, haben wir einen Reset-Link gesendet. Schau auch im Spam-Ordner nach.",
-      "backToLogin": "Zurück zum Login"
+      "backToLogin": "Zurück zum Login",
+      "noMail": "Nach ein paar Minuten keine E-Mail? Schreib an {email}, wir helfen dir."
     },
     "reset": {
       "title": "Neues Passwort setzen",

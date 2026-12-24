@@ -190,7 +190,9 @@ export async function apiFetchWithHeaders<T>(path: string, options: FetchOptions
   const { token, headers, signal, timeoutMs = 180_000, ...rest } = options;
   const session = captureAuthSession();
   const requestLocale = activeRequestLocale();
-  if (token && token !== session.token && !path.startsWith("/auth/")) throw new SessionChangedError();
+  // A 401 under /auth/* is a real credential failure, except on the one route there that takes the session.
+  const usesSession = !path.startsWith("/auth/") || path === "/auth/verify-email/resend";
+  if (token && token !== session.token && usesSession) throw new SessionChangedError();
 
   const deadline = requestDeadline(timeoutMs, signal);
   try {
@@ -228,7 +230,7 @@ export async function apiFetchWithHeaders<T>(path: string, options: FetchOptions
   // 401 on an authenticated call → try one refresh + replay. /auth/*
   // endpoints are excluded: a 401 there is a real credential failure
   // (bad password, dead refresh token), not an expired access token.
-  if (res.status === 401 && token && !path.startsWith("/auth/")) {
+  if (res.status === 401 && token && usesSession) {
     const newToken = await deadline.wait(refreshOnce(session));
     assertSession(session);
     if (!newToken) {
@@ -330,6 +332,9 @@ export const api = {
     apiFetch<{ message: string }>("/auth/forgot-password", {
       method: "POST", body: JSON.stringify({ email }),
     }),
+  /** Sends the address check again. Refused with EMAIL_NOT_SENT when the mail did not leave. */
+  resendVerifyEmail: (token: string) =>
+    apiFetch<{ message: string; alreadyVerified?: boolean }>("/auth/verify-email/resend", { method: "POST", token, timeoutMs: 30_000 }),
   resetPassword: (token: string, password: string) =>
     apiFetch<{ message: string }>("/auth/reset-password", {
       method: "POST", body: JSON.stringify({ token, password }),

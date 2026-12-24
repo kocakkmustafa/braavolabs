@@ -144,6 +144,10 @@ const envShape = z.object({
     z.string().url().optional(),
   ),
 
+  // Mail service behind sendEmail, checked in integrations/email-providers.ts: sendgrid (default,
+  // key SENDGRID_API_KEY), resend or postmark (key EMAIL_API_KEY). An unknown name sends nothing.
+  EMAIL_PROVIDER: z.string().optional(),
+  EMAIL_API_KEY: z.string().optional(),
   SENDGRID_API_KEY: z.string().optional(),
   SENDGRID_FROM_EMAIL: z.string().optional(),
   // BYPASS_BILLING: z.coerce.boolean() coerces ANY non-empty string to true

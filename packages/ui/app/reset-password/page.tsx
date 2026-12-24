@@ -5,7 +5,9 @@ import { useTranslations as useLegacyTranslations } from "next-intl";
 
 import { Suspense, useState, useId, useEffect } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
+import { bidiIsolate } from "../../i18n/locales";
+import { SUPPORT_EMAIL } from "../../lib/contact";
 import { api } from "../../lib/api";
 
 // ── Password-strength helpers ─────────────────────────────────────
@@ -79,6 +81,7 @@ function ResetPasswordInner() {
   const describeFailure = useLocalizedFailure();
   const uiText = useLegacyTranslations("uiCopy");
   const t = useTranslations();
+  const locale = useLocale();
   const router = useRouter();
   const searchParams = useSearchParams();
   const token = searchParams.get("token") ?? "";
@@ -271,7 +274,9 @@ function ResetPasswordInner() {
                   <h2 className="font-headline font-bold text-lg text-on-surface mb-2">
                     {t("auth.forgot.successTitle")}
                   </h2>
-                  <p className="text-sm text-on-surface-variant mb-6">{t("auth.forgot.successDesc")}</p>
+                  <p className="text-sm text-on-surface-variant mb-3">{t("auth.forgot.successDesc")}</p>
+                  {/* Shown to everybody, so that it tells nobody whether the address has an account. */}
+                  <p className="text-sm text-on-surface-variant mb-6">{t("auth.forgot.noMail", { email: bidiIsolate(SUPPORT_EMAIL, locale) })}</p>
                   <a
                     href="/login"
                     className="text-sm font-semibold text-primary hover:opacity-80 transition-opacity"
