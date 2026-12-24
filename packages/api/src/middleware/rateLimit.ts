@@ -61,7 +61,9 @@ export function rateLimit(options: RateLimitOptions) {
         // sınırsız açılmasın. Yan etki: Redis kesintisinde publish 503 verir (okuma uçları etkilenmez).
         keyPrefix === "rl:skills:publish" ||
         // GOZ-10: an evaluation spends the customer's own money; a Redis outage must not lift the limit.
-        keyPrefix === "rl:bench:evaluation"
+        keyPrefix === "rl:bench:evaluation" ||
+        // ENT-11: each call gives out a signature and writes a receipt.
+        keyPrefix === "rl:managed-decision"
       ) {
         res.status(503).json({ error: "Service temporarily unavailable" });
         return;

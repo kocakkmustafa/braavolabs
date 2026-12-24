@@ -40,8 +40,9 @@ describe.skipIf(!hasTestDb)("managed agent decisions", { timeout: 180_000 }, () 
     vi.resetModules();
     db = makeClient();
     const { approvalRouter } = await import("../../modules/approval/router");
+    const { userRouter } = await import("../../modules/user/user.router");
     const { errorHandler } = await import("../../middleware/error");
-    const server = express().use(express.json({ limit: "1mb" })).use("/api/v1/approvals", approvalRouter).use(errorHandler).listen(0, "127.0.0.1");
+    const server = express().use(express.json({ limit: "1mb" })).use("/api/v1/approvals", approvalRouter).use("/api/v1/users", userRouter).use(errorHandler).listen(0, "127.0.0.1");
     await once(server, "listening");
     port = (server.address() as AddressInfo).port;
     close = () => new Promise<void>(done => server.close(() => done()));
@@ -145,11 +146,14 @@ globalThis.fetch = async (url, init) => { const u = new URL(url); if (u.hostname
       });
       const id = await line("ASKED");
       const before = (await receipts()).length;
-      expect((await run(id, "--yes")).code).not.toBe(0); // a member
+      const asMember = await run(id, "--yes");
+      expect(asMember.code).not.toBe(0);
+      expect(asMember.out).toContain("Only an administrator of the organization can approve");
       signIn(admin.token);
       const shown = await run(id);
       expect(shown.code).not.toBe(0); // no confirmation
       expect(shown.out).toContain('command = "make release"');
+      expect(shown.out).toContain('"kind":"execute"');
       expect(existsSync(told)).toBe(false);
       expect(await receipts()).toHaveLength(before);
       const done = await run(id, "--yes");
@@ -161,7 +165,7 @@ globalThis.fetch = async (url, init) => { const u = new URL(url); if (u.hostname
     } finally { daemon.kill(); }
   });
 
-  it("answers 404 while the switch is off and signs nothing without a key", async () => {
+  it("answers 404 while the switch is off and signs nothing while its key cannot be read", async () => {
     vi.stubEnv("MANAGED_AGENT_DECISIONS", "false");
     expect((await sign(admin.token, ask())).status).toBe(404);
     vi.stubEnv("MANAGED_AGENT_DECISIONS", "true");
