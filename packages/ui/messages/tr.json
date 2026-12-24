@@ -1296,7 +1296,11 @@
       "confirmRestore": "Adımlar bu sürüme geri yüklensin mi? Mevcut adımların önce yeni bir sürüm olarak kaydedilir.",
       "latest": "En son",
       "versionN": "Sürüm {n}",
-      "stepCount": "{n} adım"
+      "stepCount": "{n} adım",
+      "restoreFailed": "Bu sürüm geri yüklenemedi. Tekrar dene.",
+      "restoreFrozen": "Bu pipeline bir playbook. Adımları dondurulmuş, bu yüzden önceki bir sürüm geri yüklenemez.",
+      "restoreGone": "Bu sürüm artık yok. Bu pencereyi kapatıp geçmişi yeniden aç.",
+      "restoreInvalid": "Bu sürüm geri yüklenemez: kayıtlı adımı yok ya da adımlarından birinin adına artık izin verilmiyor."
     },
     "compare": {
       "title": "Modelleri karşılaştır",
@@ -2408,7 +2412,15 @@
       "nameRequired": "Ad soyad zorunlu.",
       "orgRequired": "Organizasyon adı zorunlu.",
       "passwordsMismatch": "Şifreler eşleşmiyor.",
-      "invalidResetLink": "Geçersiz sıfırlama bağlantısı."
+      "invalidResetLink": "Geçersiz sıfırlama bağlantısı.",
+      "rules": {
+        "intro": "Şifreni düzelt. Şunlar olmalı:",
+        "min": "en az {n} karakter",
+        "max": "en fazla {n} karakter",
+        "upper": "bir büyük harf (A–Z)",
+        "lower": "bir küçük harf (a–z)",
+        "digit": "bir rakam (0–9)"
+      }
     },
     "strength": {
       "label": "Şifre gücü:",

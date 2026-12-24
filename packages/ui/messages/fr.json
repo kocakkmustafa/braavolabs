@@ -1296,7 +1296,11 @@
       "confirmRestore": "Restaurer les étapes à cette version ? Vos étapes actuelles sont d'abord enregistrées comme nouvelle révision.",
       "latest": "La plus récente",
       "versionN": "Version {n}",
-      "stepCount": "{n} étapes"
+      "stepCount": "{n} étapes",
+      "restoreFailed": "Cette version n’a pas pu être restaurée. Réessayez.",
+      "restoreFrozen": "Ce pipeline est un playbook. Ses étapes sont figées, aucune version antérieure ne peut donc être restaurée.",
+      "restoreGone": "Cette version n’est plus disponible. Fermez cette fenêtre et rouvrez l’historique.",
+      "restoreInvalid": "Cette version ne peut pas être restaurée : elle n’a aucune étape enregistrée, ou le nom d’une de ses étapes n’est plus autorisé."
     },
     "compare": {
       "title": "Comparer les modèles",
@@ -2408,7 +2412,15 @@
       "nameRequired": "Le nom complet est obligatoire.",
       "orgRequired": "Le nom de l'organisation est obligatoire.",
       "passwordsMismatch": "Les mots de passe ne correspondent pas.",
-      "invalidResetLink": "Lien de réinitialisation invalide."
+      "invalidResetLink": "Lien de réinitialisation invalide.",
+      "rules": {
+        "intro": "Modifiez votre mot de passe. Il doit contenir :",
+        "min": "au moins {n} caractères",
+        "max": "pas plus de {n} caractères",
+        "upper": "une lettre majuscule (A–Z)",
+        "lower": "une lettre minuscule (a–z)",
+        "digit": "un chiffre (0–9)"
+      }
     },
     "strength": {
       "label": "Force du mot de passe :",

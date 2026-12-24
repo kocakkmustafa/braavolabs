@@ -1296,7 +1296,11 @@
       "confirmRestore": "Restore the steps to this version? Your current steps are saved as a new revision first.",
       "latest": "Latest",
       "versionN": "Version {n}",
-      "stepCount": "{n} steps"
+      "stepCount": "{n} steps",
+      "restoreFailed": "This version could not be restored. Try again.",
+      "restoreFrozen": "This pipeline is a playbook. Its steps are frozen, so no earlier version can be restored.",
+      "restoreGone": "This version is no longer available. Close this window and open the history again.",
+      "restoreInvalid": "This version cannot be restored: it has no saved steps, or one of its step names is no longer allowed."
     },
     "compare": {
       "title": "Compare models",
@@ -2408,7 +2412,15 @@
       "nameRequired": "Full name is required.",
       "orgRequired": "Organization name is required.",
       "passwordsMismatch": "Passwords do not match.",
-      "invalidResetLink": "Invalid reset link."
+      "invalidResetLink": "Invalid reset link.",
+      "rules": {
+        "intro": "Please adjust your password. It must have:",
+        "min": "at least {n} characters",
+        "max": "no more than {n} characters",
+        "upper": "an uppercase letter (A–Z)",
+        "lower": "a lowercase letter (a–z)",
+        "digit": "a digit (0–9)"
+      }
     },
     "strength": {
       "label": "Password strength:",
