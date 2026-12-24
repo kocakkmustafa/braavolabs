@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { classifyCoverage, readRunCoverage, sessionCoverage, OWN_ENDPOINT_ACTION, UNPRICED_ACTION } from "../receipt-coverage";
+import { classifyCoverage, readRunCoverage, readRunEntries, sessionCoverage, OWN_ENDPOINT_ACTION, UNPRICED_ACTION } from "../receipt-coverage";
 import { sessionChanges } from "../../spend-cap/work-session";
 
 const scope = { tenantId: "t", runId: "r" };
@@ -45,7 +45,8 @@ describe("run receipt coverage", () => {
       run: { findFirst: async () => ({ costUsd: null, status: "COMPLETED" }) },
       runStep: { aggregate: async () => ({ _sum: { costUsd: null } }), count: async () => 0 },
     };
-    const view = await readRunCoverage(tx as never, "t", "r", { heldCalls: 0, pending: 0, settledMicros: 0n });
+    const view = await readRunCoverage(tx as never, "t", "r", { heldCalls: 0, pending: 0, settledMicros: 0n },
+      (await readRunEntries(tx as never, "t", "r"))!, null);
     expect(view).toMatchObject({ unpricedCalls: 1, unpricedTokens: null, covered: false });
   });
 
@@ -62,6 +63,16 @@ describe("run receipt coverage", () => {
     const tool = { id: "x", action: "tool.spend", details: { estimatedMicros: 500 } };
     expect(classifyCoverage({ heldCalls: 1, pending: 0, settledMicros: 73n }, [tool],
       { run: "0.000073", steps: null, terminal: true }, scope)).toMatchObject({ toolCharges: 1, outsideMicroUsd: "500", covered: false });
+  });
+
+  it("is not covered when the step and model detail shows a gap that equal totals hide", () => {
+    const held = { heldCalls: 1, pending: 0, settledMicros: 73n };
+    const equal = { run: "0.000073", steps: "0.000073", terminal: true };
+    expect(classifyCoverage(held, [], { ...equal, detail: 0n }, scope)).toMatchObject({ outsideMicroUsd: "0", covered: true });
+    expect(classifyCoverage(held, [], { ...equal, detail: 40n }, scope)).toMatchObject({ outsideMicroUsd: "40", covered: false });
+    // Detail that could not be told is unknown, never a zero; it never lowers the gap of the totals.
+    expect(classifyCoverage(held, [], { ...equal, detail: null }, scope)).toMatchObject({ outsideMicroUsd: null, covered: false });
+    expect(classifyCoverage(held, [], { ...equal, run: "0.000100", detail: 5n }, scope)).toMatchObject({ outsideMicroUsd: "27", covered: false });
   });
 
   it("refuses malformed input instead of guessing", () => {
