@@ -36,6 +36,8 @@ import { resumeAfterEscapeDenied } from "./escape-denied";
 import { hasGate } from "./open-gate";
 import { permissionQuestion, withdrawPhoneQuestion } from "./site-permission-request";
 import { readOrderedCard, requireOrderedCard } from "./ordered-card";
+import { managedDecisionsEnabled, signManagedDecision } from "./managed-decision";
+import { rateLimit } from "../../middleware/rateLimit";
 import {
   type ApprovalArtifact,
   extractArtifactFromInput,
@@ -47,6 +49,17 @@ approvalRouter.use(capturePairingHandle);
 approvalRouter.use(authMiddleware);
 approvalRouter.post("/paired/audit-export", auditHandler("download"));
 approvalRouter.post("/paired/audit-export/verify", auditHandler("verify"));
+
+// ENT-11 (MANAGED_AGENT_DECISIONS, off): an administrator's signed yes for a coding agent on a managed computer (managed-decision.ts).
+approvalRouter.post("/managed/sign", (_req, _res, next) => {
+  next(managedDecisionsEnabled() ? undefined : new AppError(404, "Not found"));
+}, rateLimit({ windowMs: 60_000, maxRequests: 30, keyPrefix: "rl:managed-decision", identify: req => req.auth?.userId }),
+requirePermission("approval:decide"), async (req, res, next) => {
+  try {
+    const { tenantId, userId } = req.auth!;
+    res.set("Cache-Control", "private, no-store").json(await signManagedDecision({ tenantId, userId }, req.body));
+  } catch (err) { next(err); }
+});
 
 // Separate from tenant-wide list access. Binding proof is request-local.
 approvalRouter.get("/:id/recipient", async (req, res) => {
