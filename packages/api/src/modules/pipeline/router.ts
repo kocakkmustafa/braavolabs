@@ -536,7 +536,8 @@ const startPipeline = (reviewOnly: boolean, onComputer = false): import("express
     }
 
     // EKP-08: said before anything is paid for; the runner checks it again when the step is reached.
-    await assertReviewersCanSign({ tenantId: req.auth!.tenantId, companyId: pipeline.companyId, steps: pipeline.steps, pipelineType: pipeline.pipelineType, requester: req.auth!.userId });
+    // A paired review runs none of the steps.
+    if (!reviewOnly) await assertReviewersCanSign({ tenantId: req.auth!.tenantId, companyId: pipeline.companyId, steps: pipeline.steps, pipelineType: pipeline.pipelineType, requester: req.auth!.userId });
 
     // KOD-02: a target sent to another route is refused, never dropped: the run would go to any computer or none.
     if (!onComputer && req.body?.targetComputerId !== undefined) throw new AppError(409, "Use run-on-computer");
@@ -859,7 +860,7 @@ pipelineRouter.patch("/:id", async (req, res, next) => {
     await assertSeatToAutomate(req.auth!, { trigger: patchData.trigger ?? pipeline.trigger, enabled: patchData.enabled ?? pipeline.enabled });
 
     if (patchData.steps !== undefined) {
-      await assertReviewersCanSign({ tenantId: req.auth!.tenantId, companyId: pipeline.companyId, steps: patchData.steps, pipelineType: pipeline.pipelineType, requester: null });
+      await assertReviewersCanSign({ tenantId: req.auth!.tenantId, companyId: pipeline.companyId, steps: patchData.steps, before: pipeline.steps, pipelineType: pipeline.pipelineType, requester: null });
     }
     assertNotOwnReviewer(req.auth!.userId, { trigger: patchData.trigger ?? pipeline.trigger, enabled: patchData.enabled ?? pipeline.enabled, steps: patchData.steps ?? pipeline.steps });
 

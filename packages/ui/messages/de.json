@@ -951,7 +951,7 @@
         "loadFailed": "Die Personenliste konnte nicht geladen werden. Schließen Sie den Editor und öffnen Sie ihn erneut.",
         "pill": "Prüfende: {count}",
         "errorNotAllowed": "Eine ausgewählte prüfende Person darf in diesem Unternehmen nicht mehr genehmigen. Bearbeiten Sie die Schritte und ersetzen Sie sie.",
-        "errorRequester": "Sie sind für diesen Lauf verantwortlich und können ihn deshalb nicht prüfen. Wählen Sie jemand anderen oder lassen Sie eine andere Person starten."
+        "errorRequester": "Sie sind für die Läufe dieses Workflows verantwortlich und können sie daher nicht prüfen. Wählen Sie jemand anderen. Wird er von Hand gestartet, kann ihn eine andere Person starten."
       }
     },
     "connections": {

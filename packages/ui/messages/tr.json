@@ -951,7 +951,7 @@
         "loadFailed": "Kişi listesi yüklenemedi. Düzenleyiciyi kapatıp yeniden açın.",
         "pill": "İnceleyen: {count}",
         "errorNotAllowed": "Seçilen inceleyenlerden biri artık bu şirkette onay veremez. Adımları düzenleyip yerine başkasını seçin.",
-        "errorRequester": "Bu çalıştırmadan siz sorumlusunuz, bu yüzden onu inceleyemezsiniz. Başka birini seçin ya da çalıştırmayı başkası başlatsın."
+        "errorRequester": "Bu iş akışının çalıştırmalarından siz sorumlusunuz, bu yüzden onları inceleyemezsiniz. Başka birini seçin. Elle başlatılıyorsa başka biri başlatabilir."
       }
     },
     "connections": {

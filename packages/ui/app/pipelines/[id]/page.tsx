@@ -151,6 +151,7 @@ export default function PipelineDetailPage() {
   const [agents, setAgents] = useState<Array<{ id: string; name: string; role: string }>>([]);
   /** EKP-08: undefined while it loads, null when it could not be read. */
   const [reviewers, setReviewers] = useState<ReviewerChoice | null | undefined>(undefined);
+  const reviewersAsked = useRef(0);
   const [savingSteps, setSavingSteps] = useState(false);
   const [stepsErr, setStepsErr] = useState<string | null>(null);
   // Pre-run cost ESTIMATE (D3). Advisory only — labelled as an estimate; live
@@ -257,7 +258,10 @@ export default function PipelineDetailPage() {
     setEditingSteps(true);
     if (pipeline.stepReviewers) {
       setReviewers(undefined);
-      api.pipelineReviewers(token, pipelineId).then(setReviewers, () => setReviewers(null));
+      // Only the answer to the last opening counts.
+      const asked = ++reviewersAsked.current;
+      const take = (choice: ReviewerChoice | null) => { if (asked === reviewersAsked.current) setReviewers(choice); };
+      api.pipelineReviewers(token, pipelineId).then(take, () => take(null));
     }
     const companyId = pipeline.company?.id;
     if (companyId) {
@@ -1001,13 +1005,13 @@ export default function PipelineDetailPage() {
                               }}
                             >
                               {stage.steps.map((s, j) => (
-                                <StepRow key={`${stage.order}-${j}`} step={s} gates={pipeline.stageGates} />
+                                <StepRow key={`${stage.order}-${j}`} step={s} gates={pipeline.stageGates} reviewers={pipeline.stepReviewers} />
                               ))}
                             </div>
                           )}
 
                           {!parallel && stage.steps.map((s, j) => (
-                            <StepRow key={`${stage.order}-${j}`} step={s} gates={pipeline.stageGates} />
+                            <StepRow key={`${stage.order}-${j}`} step={s} gates={pipeline.stageGates} reviewers={pipeline.stepReviewers} />
                           ))}
                         </li>
                       );
@@ -1510,7 +1514,7 @@ function RevisionHistoryModal({
 }
 
 /** Single step row used in the sequential stage list. */
-function StepRow({ step, gates }: { step: PipelineStep; gates?: boolean }) {
+function StepRow({ step, gates, reviewers }: { step: PipelineStep; gates?: boolean; reviewers?: boolean }) {
   return (
     <div style={{ display: "flex", alignItems: "center", gap: 10, paddingTop: 4 }}>
       <span
@@ -1533,7 +1537,7 @@ function StepRow({ step, gates }: { step: PipelineStep; gates?: boolean }) {
         <div className="bv-mono" style={{ fontSize: 10, color: "var(--color-outline)" }}>{step.agentRole}</div>
       </div>
       {gates && hasGate(step.config, "milestone") && <GatePill kind="milestone" />}
-      <ReviewersPill config={step.config} />
+      {reviewers && <ReviewersPill config={step.config} />}
     </div>
   );
 }

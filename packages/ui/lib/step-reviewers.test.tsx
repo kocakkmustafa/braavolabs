@@ -11,6 +11,7 @@ import { movedReviewer, reviewerFailureKey, reviewersOf, setReviewers, type Revi
 afterEach(() => vi.unstubAllGlobals());
 const copy = messagesOf("en").app.pipelineDetail;
 const words = copy.reviewers;
+const PILL = words.pill.split("{")[0]!;
 const CHOICE: ReviewerChoice = {
   candidates: [{ userId: "a", name: "Ada" }, { userId: "b", name: "Bo" }],
   lost: [{ userId: "c", name: "Cy" }, { userId: "gone", name: null }],
@@ -22,6 +23,7 @@ async function editor(config: unknown, more: { offered?: boolean; choice?: unkno
   const h = mountScreen("app/pipelines/[id]/page.tsx", { params: { id: PIPELINE },
     get: (call) => (call.path === `/pipelines/${PIPELINE}` ? pipeline : call.path.endsWith("/reviewers") ? more.choice ?? CHOICE : []) });
   await h.mount();
+  const list = h.text();
   await h.press(copy.editSteps);
   await h.settle();
   const saved = async () => {
@@ -30,7 +32,7 @@ async function editor(config: unknown, more: { offered?: boolean; choice?: unkno
   };
   const press = async (label: string) => h.fire(h.all((n) => n.type === "button" && n.props["aria-label"] === label)[0]!, "onClick");
   const pick = async (row: number, value: string) => h.fire(h.all((n) => n.type === "select" && n.props["aria-label"] === words.add)[row]!, "onChange", { target: { value } });
-  return { h, saved, press, pick };
+  return { h, list, saved, press, pick };
 }
 
 describe("the editor", () => {
@@ -38,17 +40,18 @@ describe("the editor", () => {
     const { saved, press, pick } = await editor({ needsApproval: true });
     await pick(1, "a");
     await pick(1, "b");
-    await press(`${copy.moveUp}: Bo`);
+    await press(`${copy.moveUp}: 2. Bo`);
     await pick(0, "a");
-    await press(`${copy.remove}: Ada`);
+    await press(`${copy.remove}: 1. Ada`);
     expect(await saved()).toEqual([undefined, { needsApproval: true, orderedApprovers: ["b", "a"] }]);
   });
 
   it("shows who lost the right, also without a name, and lets them be removed", async () => {
-    const { h, saved, press } = await editor({ orderedApprovers: ["c", "a", "gone"] });
+    const { h, list, saved, press } = await editor({ orderedApprovers: ["c", "a", "gone"] });
+    expect(list).toContain(`${PILL}3`);
     expect(h.text().split(words.lost)).toHaveLength(3);
     expect(h.text()).toContain(messagesOf("en").app.orderedReviews.unknownPerson);
-    await press(`${copy.remove}: Cy`);
+    await press(`${copy.remove}: 1. Cy`);
     expect(await saved()).toEqual([undefined, { orderedApprovers: ["a", "gone"] }]);
   });
 
@@ -61,8 +64,9 @@ describe("the editor", () => {
   });
 
   it("without the server's offer nothing is drawn or asked, and what is stored goes back", async () => {
-    const { h, saved } = await editor({ orderedApprovers: ["a"] }, { offered: false });
+    const { h, list, saved } = await editor({ orderedApprovers: ["a"] }, { offered: false });
     expect(h.text()).not.toContain(words.none);
+    expect(list).not.toContain(PILL);
     expect(h.calls.some((c) => c.path.endsWith("/reviewers"))).toBe(false);
     expect(await saved()).toEqual([undefined, { orderedApprovers: ["a"] }]);
   });

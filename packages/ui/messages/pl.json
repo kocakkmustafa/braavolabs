@@ -951,7 +951,7 @@
         "loadFailed": "Nie udało się wczytać listy osób. Zamknij edytor i otwórz go ponownie.",
         "pill": "Recenzenci: {count}",
         "errorNotAllowed": "Wybrany recenzent nie może już zatwierdzać w tej firmie. Edytuj kroki i zastąp go.",
-        "errorRequester": "Odpowiadasz za to uruchomienie, więc nie możesz go recenzować. Wybierz kogoś innego albo poproś inną osobę o uruchomienie."
+        "errorRequester": "Odpowiadasz za uruchomienia tego przepływu, więc nie możesz ich sprawdzać. Wybierz kogoś innego. Jeśli jest uruchamiany ręcznie, może go uruchomić inna osoba."
       }
     },
     "connections": {

@@ -951,7 +951,7 @@
         "loadFailed": "Daftar orang tidak dapat dimuat. Tutup editor lalu buka lagi.",
         "pill": "Peninjau: {count}",
         "errorNotAllowed": "Seorang peninjau yang dipilih tidak boleh lagi menyetujui di perusahaan ini. Edit langkah dan ganti orangnya.",
-        "errorRequester": "Anda bertanggung jawab atas proses ini, jadi Anda tidak dapat meninjaunya. Pilih orang lain, atau biarkan orang lain memulainya."
+        "errorRequester": "Anda bertanggung jawab atas proses alur kerja ini, jadi Anda tidak dapat meninjaunya. Pilih orang lain. Jika dimulai secara manual, orang lain dapat memulainya."
       }
     },
     "connections": {

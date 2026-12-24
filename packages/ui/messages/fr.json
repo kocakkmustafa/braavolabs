@@ -951,7 +951,7 @@
         "loadFailed": "La liste des personnes n’a pas pu être chargée. Fermez l’éditeur et rouvrez-le.",
         "pill": "Réviseurs : {count}",
         "errorNotAllowed": "Un réviseur choisi ne peut plus approuver dans cette entreprise. Modifiez les étapes et remplacez-le.",
-        "errorRequester": "Vous répondez de cette exécution et ne pouvez donc pas la réviser. Choisissez quelqu’un d’autre ou laissez une autre personne la lancer."
+        "errorRequester": "Vous répondez des exécutions de ce workflow, vous ne pouvez donc pas les relire. Choisissez quelqu’un d’autre. S’il est lancé à la main, une autre personne peut le lancer."
       }
     },
     "connections": {

@@ -951,7 +951,7 @@
         "loadFailed": "Impossibile caricare l’elenco delle persone. Chiudi l’editor e riaprilo.",
         "pill": "Revisori: {count}",
         "errorNotAllowed": "Un revisore scelto non può più approvare in questa azienda. Modifica i passaggi e sostituiscilo.",
-        "errorRequester": "Rispondi tu di questa esecuzione, quindi non puoi revisionarla. Scegli qualcun altro o falla avviare a un’altra persona."
+        "errorRequester": "Lei risponde delle esecuzioni di questo flusso, quindi non può revisionarle. Scelga un’altra persona. Se viene avviato a mano, può avviarlo un’altra persona."
       }
     },
     "connections": {

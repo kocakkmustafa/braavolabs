@@ -48,11 +48,14 @@ const chosenIn = (steps: unknown) => (Array.isArray(steps) ? steps : []).flatMap
 
 /**
  * Every named reviewer of these steps could sign now, and none of them is `requester`: the person the run answers for, who
- * never approves their own work (requesterOf). `requester` null: nobody knows yet who will start it.
+ * never approves their own work (requesterOf). `requester` null: nobody knows yet who will start it. `before`: the saved
+ * steps. A list that already stands there is not refused again, so that one lost reviewer does not block every other edit;
+ * the editor shows them as lost, and neither a start nor the step accepts them.
  */
-export async function assertReviewersCanSign(input: { tenantId: string; companyId: string; steps: unknown; requester: string | null; pipelineType?: string }) {
+export async function assertReviewersCanSign(input: { tenantId: string; companyId: string; steps: unknown; requester: string | null; pipelineType?: string; before?: unknown }) {
   if (!isOrderedReviewGateEnabled()) return;
-  const named = chosenIn(input.steps);
+  const kept = new Set(chosenIn(input.before).map(({ chosen }) => JSON.stringify(chosen)));
+  const named = chosenIn(input.steps).filter(({ chosen }) => !kept.has(JSON.stringify(chosen)));
   if (!named.length) return;
   if (input.pipelineType === "HIERARCHICAL") return refuse(named[0]!.step, "reviewers work only in a pipeline that runs its steps in order.", "reviewers_invalid");
   const able = new Set((await reviewerCandidates(prisma as unknown as Reader, input.tenantId, input.companyId)).map(one => one.userId));

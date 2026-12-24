@@ -14,9 +14,11 @@ With the flag ON the step editor of the web page offers them (`stepReviewers` in
 answers `{ candidates, lost }`: the members of the company who may approve now and have a confirmed address, and the people
 chosen earlier who may not any more. Creating a pipeline, saving its steps and restoring an older version refuse (422)
 - `reviewers_invalid`: not one to 32 different people, or a pipeline with a manager;
-- `reviewer_not_allowed`: somebody who may not approve in this company;
+- `reviewer_not_allowed`: somebody who may not approve in this company. Saving steps refuses this only in a list that is new or
+  changed: a reviewer who lost the right later is shown as lost and does not block other edits;
 - `reviewer_is_requester`: a scheduled, webhook or event pipeline that is switched on would answer to the person who saves it.
-Starting a run by hand checks all of it before anything is paid for, with the person who starts it as the requester. A run that
+Starting a run by hand checks all of it before anything is paid for, with the person who starts it as the requester; a
+person who named themselves in such a pipeline therefore cannot start it. A paired review runs no step and is not checked. A run that
 starts by itself is checked at the step only. None of this gives a right: the step checks everybody again, as below.
 
 ## Flow

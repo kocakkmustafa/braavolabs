@@ -120,6 +120,11 @@ describe.skipIf(!hasTestDb)("EKP-08 choosing the reviewers of a step (real Postg
       const { candidates, lost } = await choice();
       expect(candidates.some(one => one.userId === second.userId)).toBe(false);
       expect(lost).toEqual([{ userId: second.userId, name: expect.stringContaining("Name") }, { userId: "gone", name: null }]);
+      // Another edit of the same steps is not blocked by it; a new list with that person is.
+      const kept = steps(second.userId, "gone");
+      expect((await save({ steps: [...kept, { name: "more", agentRole: "dev", order: 9 }], enabled: false })).status).toBe(200);
+      expect(await save({ steps: steps(first.userId, second.userId) })).toMatchObject({ status: 422, body: { code: "reviewer_not_allowed" } });
+      expect((await save({ steps: kept, enabled: true })).status).toBe(200);
       const used = await db.usageMeter.findMany({ where: { tenantId: seed.tenantId } });
       expect(await start()).toMatchObject({ status: 422, body: { code: "reviewer_not_allowed" } });
       expect(await db.usageMeter.findMany({ where: { tenantId: seed.tenantId } })).toEqual(used);
