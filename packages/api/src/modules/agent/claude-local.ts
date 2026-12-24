@@ -37,7 +37,7 @@ interface LocalCallbacks {
    * EKP-05: the run and step of a governed loop. `recordCalls` is set for a manager or worker loop: the hierarchical
    * runner writes no tool_calls rows itself, while the sequential executor writes one per call of the result (logToolCalls).
    */
-  audit?: { runId?: string; runStepId?: string; recordCalls: boolean };
+  audit?: { runId?: string; runStepId?: string; recordCalls: boolean; delegated?: boolean };
   /** AJS-12: the acting company of an ungoverned call; a governed one has it in `approval`. */
   companyId?: string;
 }
@@ -380,7 +380,7 @@ async function executeLocalTurn(
       }
 
       if (callbacks.assertResumeClaim) await callbacks.assertResumeClaim();
-      await noteOutsideAction(callbacks.audit?.runId, callbacks.audit?.runStepId, call.name);
+      await noteOutsideAction(callbacks.audit?.runId, callbacks.audit?.runStepId, call.name, false, callbacks.audit?.delegated);
       try {
         const output = await registeredTool.handler(
           registeredTool.meta?.injectTenantId && tenantId

@@ -62,7 +62,7 @@ import {
   type ApprovalStamp,
   type ExactAction,
 } from "../approval/exact-action";
-import { grantClock } from "../approval/grant-clock";
+import { grantClock, grantClockIn } from "../approval/grant-clock";
 import { currentRunOwner } from "../run/owner-context";
 import { lostRunRefusal, noteOutsideAction, ownedWrite } from "../run/run-owner";
 
@@ -1334,7 +1334,7 @@ export async function executeTool(
             exactStamp = buildApprovalStamp(action);
           }
         } else {
-          const grant = await ownedWrite(context.runId!, (db) => consumeGrant(db, expectedGrant, grantClock, { useWindow: true, ...(context.replayApprovalId !== undefined ? { approvalId: context.replayApprovalId } : {}) }));
+          const grant = await ownedWrite(context.runId!, (db) => consumeGrant(db, expectedGrant, currentRunOwner(context.runId) ? () => grantClockIn(db) : grantClock, { useWindow: true, ...(context.replayApprovalId !== undefined ? { approvalId: context.replayApprovalId } : {}) }));
           if (grant.ok) {
             grantConsumed = true;
             mcpGrantSpent = !!runPin && context.replayApproved === true;
@@ -1592,6 +1592,8 @@ export async function executeTool(
     if (paidError) return { output, status: "FAILED", durationMs, error: paidError, ...(paidBase === "unknown" ? { outcomeUnknown: true as const } : {}), ...(toolCallId ? { toolCallId } : {}) };
     return { output, status: "COMPLETED", durationMs, ...(toolCallId ? { toolCallId } : {}) };
   } catch (err) {
+    // GUV-03: a delegate that could not save what it did, or lost the run, is no tool error the manager may try again.
+    if (err instanceof ResumeClaimError && currentRunOwner(context.runId)) throw err;
     const error = err instanceof Error ? err.message : String(err);
     const durationMs = Date.now() - start;
     if (ran) {

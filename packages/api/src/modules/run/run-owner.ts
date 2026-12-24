@@ -263,7 +263,7 @@ export async function saveRunCost(runId: string, costUsd: number): Promise<boole
 
 /** Built-in tools that only read, or that keep their own record of what ran. Anything else may leave a trace somewhere. */
 const NO_TRACE = new Set([
-  "delegate", "ask_user", "get_github_pr_status", "get_github_branch_status", "list_webhook_targets", "fetch_metrics",
+  "delegate", "ask_user", "get_github_pr_status", "get_github_branch_status", "list_webhook_targets", "list_external_automations", "fetch_metrics",
   "compare_performance", "recall_memory", "crm_search_contacts", "social_get_analytics", "knowledge_base_search",
 ]);
 

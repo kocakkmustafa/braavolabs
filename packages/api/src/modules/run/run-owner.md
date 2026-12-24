@@ -26,6 +26,8 @@ start at the checkpoint of the handoff again. A turn that called tools and could
 
 A model answer that was paid for but never arrived cannot be recognised; that turn is asked again, once per takeover.
 
+A manager run that ends here can show a little less than it cost: the larger of its last saved total and the sum of its steps.
+
 ## Sweep
 
 Once a minute, a `RUNNING` run that had an owner, has had none for two minutes and has no live job gets one (`PENDING` runs belong to

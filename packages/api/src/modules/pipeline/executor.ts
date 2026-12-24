@@ -65,6 +65,8 @@ import type { ComputerOutcome } from "../run/executor-worker";
  * of executeStep; null on every normal (non-handoff) step.
  */
 interface StepTakeover {
+  /** The row the handoff interrupted; the leg after it has a row of its own. */
+  leftStepId: string | null;
   claimedAt: Date | null;
   ledgerId: string;
   aiConfig: AIClientConfig;
@@ -131,7 +133,7 @@ async function resolveStepTakeover(
         ]
       : [];
 
-  return { ledgerId: ledger.id, claimedAt: ledger.claimedAt, aiConfig, resumeMessages };
+  return { ledgerId: ledger.id, leftStepId: ledger.runStepId, claimedAt: ledger.claimedAt, aiConfig, resumeMessages };
 }
 
 /**
@@ -144,7 +146,9 @@ async function failCutTakeover(runId: string, stepIndex: number, tenantId: strin
   const row = await prisma.runStep.findFirst({
     where: {
       runId, stepIndex, status: "PENDING", reasoning: CUT_OFF, transcript: { not: Prisma.DbNull },
-      ...(takeover.claimedAt ? { createdAt: { gte: takeover.claimedAt } } : {}), ...ownRunStep(tenantId),
+      // A minute of room: the two times come from two machines.
+      ...(takeover.claimedAt ? { createdAt: { gte: new Date(takeover.claimedAt.getTime() - 60_000) } } : {}),
+      ...(takeover.leftStepId ? { id: { not: takeover.leftStepId } } : {}), ...ownRunStep(tenantId),
     },
     orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { id: true },
   });
