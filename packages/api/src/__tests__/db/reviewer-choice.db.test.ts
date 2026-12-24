@@ -199,6 +199,16 @@ describe.skipIf(!hasTestDb)("EKP-08 choosing the reviewers of a step (real Postg
     expect(await db.webhookSenderGrant.count({ where: { tenantId: seed.tenantId, grantedBy: first.userId } })).toBe(0);
   });
 
+  it("an import cannot name reviewers, and one without them comes in as before", async () => {
+    const bring = (config: unknown) => call("POST", "/automation-imports", { companyId: seed.companyId, source: "generic", payload: JSON.stringify({ nodes: [{ id: "a", type: "note", config }], edges: [] }) });
+    const count = () => db.pipeline.count({ where: { companyId: seed.companyId } });
+    const before = await count();
+    expect(await bring({ orderedApprovers: [first.userId] })).toMatchObject({ status: 422, body: { code: "reviewers_invalid" } });
+    expect(await count()).toBe(before);
+    expect((await bring({ note: "x" })).status).toBe(201);
+    expect(await count()).toBe(before + 1);
+  });
+
   it("nobody reviews a run they answer for: by hand the starter, by itself the last one who changed it", async () => {
     expect(await start(first)).toMatchObject({ status: 422, body: { code: "reviewer_is_requester" } });
     expect((await start(second)).status).toBe(201);
