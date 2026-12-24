@@ -252,12 +252,15 @@ export function deriveApprovalDetails(type: unknown, metadata: unknown): Approva
       }
       const tool = matching(m.toolName, TOOL_NAME);
       const fields = inputFieldNames(m.input);
+      const named = m.input && typeof m.input === "object" && !Array.isArray(m.input) ? Object.keys(m.input).length : 0;
+      const unlisted = named - (tool ? fields.length : 0);
       return {
         risk: deriveApprovalRisk(type, metadata),
         permissions: list([tool]),
         dataTransfer: tool && fields.length ? list([clamp(`${tool} ← girdi alanları: ${fields.join(", ")}`)]) : null,
         reversible: asBool(m.reversible),
         ...(tool && fields.length ? { dataTransferStructured: { kind: "input_fields" as const, tool, fields } } : {}),
+        ...(unlisted > 0 ? { unlistedFields: unlisted } : {}),
       };
     }
     if (type === "EXTERNAL_CONTROL") {

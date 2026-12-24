@@ -36,7 +36,7 @@ export async function resumeToRunning(
   runId: string,
   tenantId: string,
   opts: { rejectIfAlreadyRunning: boolean; explicit?: boolean },
-): Promise<{ from: JobState }> {
+): Promise<{ from: JobState; cleared?: { completedAt: Date | null } }> {
   const illegal = { status: 409, message: "Run cannot be resumed from its current state" };
   const first = await transitionRun(tx, runId, "RESUMING", { tenantId, legacyUnchecked: true });
   assertTransitioned(first, illegal);
@@ -59,9 +59,20 @@ export async function resumeToRunning(
     }
   }
   if (isJobStateDualWriteEnabled()) {
-    assertTransitioned(await transitionRun(tx, runId, "RUNNING", { tenantId }), illegal);
+    // A failed run that another provider takes over is going again: the end of its last try goes, as in /retry.
+    // Read here, under the row lock of the write above: what the route read before may be older than that end.
+    const cleared = first.ok && first.from === "FAILED" ? await endOfLastTry(tx, runId, tenantId) : undefined;
+    assertTransitioned(await transitionRun(tx, runId, "RUNNING", { tenantId, ...(cleared ? { extra: { completedAt: null } } : {}) }), illegal);
+    if (cleared && first.ok) return { from: first.from, cleared };
   }
   return { from: first.ok ? first.from : "PAUSED" };
+}
+
+/** The end time a new start is about to clear, for the undo. Only after this transaction has written the run (row lock). */
+export async function endOfLastTry(tx: RunTransitionClient, runId: string, tenantId: string): Promise<{ completedAt: Date | null }> {
+  const run = (await tx.run.findFirst({ where: { id: runId, pipeline: { company: { tenantId } } }, select: { completedAt: true } })) as
+    { completedAt?: Date | null } | null;
+  return { completedAt: run?.completedAt ?? null };
 }
 
 /** Where an undo should put a run that THIS request moved from `from` to RUNNING (never called for RUNNING/RESUMING). */

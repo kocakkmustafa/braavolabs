@@ -9,7 +9,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PrismaClient } from "@prisma/client";
-import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant, type Seed } from "../../../__tests__/db/db-harness";
+import { bindEnvToTestDb, buyTeam, dropTenants, hasTestDb, makeClient, moveSeats, seedTenant, type Seed } from "../../../__tests__/db/db-harness";
 
 vi.mock("../../../lib/redis", () => ({ redis: {} }));
 vi.mock("../../../lib/runEvents", async importOriginal => ({
@@ -390,6 +390,146 @@ describe.skipIf(!hasTestDb)("executor worker integration", { timeout: 30_000 }, 
       vi.stubEnv("GOVERNANCE_SCOPE_STOP", "false");
       await stop();
       await completes("5".repeat(64));
+    });
+  });
+
+  // EK4-04. One seat in the team: the owner of the runs has it, or a colleague.
+  describe("a run that began by itself, whose owner loses the Team seat", () => {
+    const why = /has no seat in this team any more/;
+    let colleague: string;
+    let other: Seed;
+    const lose = () => moveSeats(actor, ["revoke", userId], ["assign", colleague]);
+    const regain = () => moveSeats(actor, ["revoke", colleague], ["assign", userId]);
+    const scheduledRun = async () => {
+      const session = await db.workSession.findFirstOrThrow({ where: { tenantId: seed.tenantId, schedulePipelineId: seed.pipelineId, closed: false } });
+      const { id } = await db.$transaction(async tx => {
+        await tx.$queryRaw`SELECT set_config('app.work_session', ${session.id}, true)`;
+        return tx.run.create({ data: { tenantId: seed.tenantId, workspaceId: seed.companyId, ownerUserId: userId,
+          pipelineId: seed.pipelineId, trigger: "scheduled", status: "PENDING" } });
+      });
+      await db.run.update({ where: { id }, data: { status: "RUNNING" } });
+      return id;
+    };
+    const effects = (runId: string) => db.executionEffect.count({ where: { tenantId: seed.tenantId, assignment: { runId } } });
+    const assignments = (runId: string) => db.executionAssignment.count({ where: { tenantId: seed.tenantId, runId } });
+    const completes = async (runId: string, resultHash: string) => {
+      const running = step(runId, {});
+      const { assignmentId } = await claim(runId);
+      const work = await until(() => x.readAssignedWork(actor, assignmentId, me.computerId));
+      await settle(work, "succeeded", resultHash);
+      expect(await running).toMatchObject({ status: "COMPLETED", output: { resultHash } });
+    };
+
+    beforeAll(async () => {
+      colleague = randomUUID();
+      await db.user.create({ data: { id: colleague, tenantId: seed.tenantId, email: colleague + "@example.test", role: "ADMIN", emailVerifiedAt: new Date() } });
+      await buyTeam(db, seed.tenantId, 1);
+      other = await seedTenant(db, "executor-worker-other");
+      const { bindSchedule } = await import("../../pipeline/schedule-session");
+      await bindSchedule(actor, await db.pipeline.update({ where: { id: seed.pipelineId }, data: { trigger: "SCHEDULED", schedule: "0 9 * * *" } }));
+    });
+    beforeEach(async () => {
+      vi.stubEnv("TEAM_SEATS", "true");
+      const { readSeats } = await import("../../team-seats/store");
+      const { match } = await runWithTenant(seed.tenantId, () => readSeats(seed.tenantId));
+      if (!match.active.includes(userId)) await regain();
+    });
+    afterEach(() => { vi.stubEnv("TEAM_SEATS", "false"); vi.stubEnv("EXECUTOR_POLL_MS", "25"); });
+    afterAll(() => dropTenants(db, [other.tenantId]));
+
+    it("before the step starts: it fails at once with the reason and writes nothing; with the seat back a retry completes", async () => {
+      const runId = await scheduledRun();
+      await lose();
+      const began = Date.now();
+      const refused = await step(runId, {});
+      expect(refused).toMatchObject({ status: "FAILED", reasoning: expect.stringMatching(why) });
+      expect(Date.now() - began).toBeLessThan(4000); // not the claim wait
+      expect(await db.runStep.findUniqueOrThrow({ where: { id: refused.stepId } })).toMatchObject({ status: "FAILED", reasoning: expect.stringMatching(why),
+        completedAt: expect.any(Date) });
+      expect([await assignments(runId), await effects(runId)]).toEqual([0, 0]);
+      await regain();
+      await completes(runId, "6".repeat(64));
+      expect(await effects(runId)).toBe(1);
+      expect(loopMock).not.toHaveBeenCalled();
+    });
+
+    it("while the step waits for a computer: no offer, no claim, and the step ends with the reason", async () => {
+      const runId = await scheduledRun();
+      vi.stubEnv("EXECUTOR_POLL_MS", "10000"); // the loss lands before the step looks again
+      const running = step(runId, {});
+      const { about: _about, ...attempt } = (await until(async () => (await w.computerOffers(actor, runId))[0]))!;
+      await lose();
+      expect(await w.computerOffers(actor, runId)).toEqual([]);
+      // A run started by hand, left over from a test above, may still be offered.
+      expect((await w.computerOffers(actor)).filter(o => o.runId === runId)).toEqual([]);
+      const binding = { ...actor, ...attempt };
+      const body = { ...me, issuedAtMs: Date.now() };
+      expect(await x.claimAssignment(actor, binding, { ...body, signature: await key.sign(c.statement.claim(binding, body)) })).toBeNull();
+      expect(await running).toMatchObject({ status: "FAILED", reasoning: expect.stringMatching(why) });
+      expect([await assignments(runId), await effects(runId)]).toEqual([0, 0]);
+    });
+
+    it("after the claim: nothing is dispatched", async () => {
+      const runId = await scheduledRun();
+      vi.stubEnv("EXECUTOR_POLL_MS", "10000");
+      const running = step(runId, {});
+      const { assignmentId } = await claim(runId);
+      await lose();
+      expect(await x.dispatchEffect(actor, assignmentId)).toBeNull();
+      expect(await x.readDispatch(actor, assignmentId)).toBeNull();
+      expect(await running).toMatchObject({ status: "FAILED", reasoning: expect.stringMatching(why) });
+      expect(await effects(runId)).toBe(0);
+      expect(await db.executionAssignment.findUniqueOrThrow({ where: { id: assignmentId } })).toMatchObject({ ended: true });
+    });
+
+    it("after the work was handed out: it is not handed out again, but what the computer did is settled and the step completes", async () => {
+      const runId = await scheduledRun();
+      const running = step(runId, {});
+      const { assignmentId } = await claim(runId);
+      const work = await until(() => x.readAssignedWork(actor, assignmentId, me.computerId));
+      await lose();
+      const { releaseAssignedWork } = await import("../execution-gate");
+      expect(await x.readAssignedWork(actor, assignmentId, me.computerId)).toBeNull();
+      expect(await releaseAssignedWork(actor, assignmentId, { computerId: me.computerId })).toBeNull();
+      // Without grants nobody can tell whether it was read: never taken back.
+      expect(await x.takeBackEffect(actor, work.effectId, assignmentId)).toBe(false);
+      await new Promise(r => setTimeout(r, 300)); // the step looks a few times more and goes on waiting
+      expect(await x.readSettlement(actor, work.effectId)).toMatchObject({ status: "unknown" });
+      expect(await settle(work, "succeeded", "7".repeat(64))).toMatchObject({ status: "settled", outcome: "succeeded" });
+      expect(await running).toMatchObject({ status: "COMPLETED", output: { resultHash: "7".repeat(64) } });
+    });
+
+    it("handed out and never settled: the step ends as unknown, and a retry is blocked by that, not by the seat", async () => {
+      vi.stubEnv("EXECUTOR_SETTLE_WAIT_MS", "600");
+      const runId = await scheduledRun();
+      const running = step(runId, {});
+      const { assignmentId } = await claim(runId);
+      await until(() => x.readAssignedWork(actor, assignmentId, me.computerId));
+      await lose();
+      expect(await running).toMatchObject({ status: "FAILED", reasoning: expect.stringMatching(/effect is unknown/) });
+      vi.stubEnv("EXECUTOR_CLAIM_WAIT_MS", "300");
+      expect(await step(runId, {})).toMatchObject({ status: "FAILED", reasoning: expect.stringMatching(/still unknown/) });
+      expect(await effects(runId)).toBe(1);
+    });
+
+    it("unchanged: a run started by hand, the switch off, and a seat lost in another tenant", async () => {
+      await lose();
+      await completes(await newRun(), "8".repeat(64)); // by hand, without a seat
+      const scheduled = await scheduledRun();
+      expect(await x.withoutSeat(actor, scheduled)).toBe(true);
+      vi.stubEnv("TEAM_SEATS", "false");
+      await completes(scheduled, "9".repeat(64));
+      vi.stubEnv("TEAM_SEATS", "true");
+      await regain();
+
+      const stranger = { tenantId: other.tenantId, userId: randomUUID() };
+      await db.user.create({ data: { id: stranger.userId, tenantId: other.tenantId, email: stranger.userId + "@example.test", role: "OWNER", emailVerifiedAt: new Date() } });
+      await buyTeam(db, other.tenantId, 1);
+      await moveSeats(stranger, ["revoke", stranger.userId]);
+      const here = await scheduledRun();
+      // The person without a seat there reaches nothing here, not even through the run of somebody with one.
+      expect([await x.withoutSeat(stranger, here), await x.withoutSeat(actor, here)]).toEqual([true, false]);
+      await completes(here, "a".repeat(64));
     });
   });
 });

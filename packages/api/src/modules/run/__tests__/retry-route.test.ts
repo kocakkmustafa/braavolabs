@@ -174,6 +174,18 @@ describe("POST /runs/:id/retry", () => {
     expect(store.row).toMatchObject({ status: "FAILED", state: "FAILED", retryCount: 0 });
   });
 
+  it("a pause that ended as a failure between the read and the start → a failed enqueue puts back that failure and its end", async () => {
+    setRun("PAUSED", "PAUSED", { completedAt: null });
+    const ended = new Date("2026-12-20T11:00:00Z");
+    // The last read before the transaction.
+    approvalFindFirst.mockImplementationOnce(async () => { Object.assign(store.row, { status: "FAILED", state: "FAILED", completedAt: ended }); return null; });
+    let going: unknown;
+    enqueueRunMock.mockImplementationOnce(async () => { going = store.row.completedAt; throw new Error("redis down"); });
+    expect((await invoke(retry)).nextErr?.message).toBe("redis down");
+    expect(going).toBeNull();
+    expect(store.row).toMatchObject({ status: "FAILED", state: "FAILED", retryCount: 0, completedAt: ended });
+  });
+
   it("enqueue fails but a concurrent /stop moved the run on → not revived, retry not refunded over a foreign state", async () => {
     enqueueRunMock.mockImplementationOnce(async () => { store.row.status = "CANCELLED"; store.row.state = "CANCELLED"; throw new Error("timeout"); });
     const { nextErr } = await invoke(retry);
@@ -350,10 +362,11 @@ describe("POST /runs/:id/retry", () => {
     await invoke(retry);
     expect(store.row).toMatchObject({ status: "FAILED", retryCount: 2 });
     // retryCount moved by someone else (e.g. crash recovery) while still RUNNING: run reverted, refund NOT applied
-    setRun("FAILED", "FAILED", { retryCount: 0 });
+    const ended = new Date("2026-12-20T10:00:00Z");
+    setRun("FAILED", "FAILED", { retryCount: 0, completedAt: ended });
     enqueueRunMock.mockImplementationOnce(async () => { store.row.retryCount = 5; throw new Error("timeout"); });
     await invoke(retry);
-    expect(store.row).toMatchObject({ status: "FAILED", retryCount: 5 });
+    expect(store.row).toMatchObject({ status: "FAILED", retryCount: 5, completedAt: ended }); // the end time does not hang on the refund
     // run already moved on (not RUNNING): nothing reverted, nothing refunded, never below zero
     setRun("FAILED", "FAILED", { retryCount: 0 });
     enqueueRunMock.mockImplementationOnce(async () => { store.row.status = "COMPLETED"; store.row.state = "COMPLETED"; throw new Error("x"); });

@@ -43,6 +43,9 @@ import { estimatePipelineCostUsd } from "../../lib/modelPricing";
 import { assertNoReservedStepNames } from "./reserved-step-names";
 import { isMilestoneEvidenceGateEnabled } from "./milestone-evidence";
 import { assertGatesCanBeKept } from "./stage-approval";
+import { codeJobsRouter } from "./code-jobs.router";
+import { assertNotOwnReviewer, assertReviewersCanSign, assertStepsUnchanged, reviewerChoice, sameSteps, startsAlone, stepsChangedError, stepsRevision } from "./reviewer-choice";
+import { isOrderedReviewGateEnabled } from "./ordered-review";
 import { orderedReviewRouter } from "./ordered-review-router";
 import { foreignStart } from "./foreign-data";
 import { planLimitHint } from "../../lib/subscription-copy";
@@ -58,6 +61,7 @@ const runTriggerLimiter = rateLimit({ windowMs: 60_000, maxRequests: 30, keyPref
 
 export const pipelineRouter = Router();
 pipelineRouter.use("/ordered-reviews", orderedReviewRouter); // EKP-08 c: own auth, 404 while ORDERED_REVIEW_GATE is OFF
+pipelineRouter.use("/code-jobs", codeJobsRouter); // KOD-02: own auth, 404 while COMPUTER_TARGET is OFF
 pipelineRouter.use(authMiddleware);
 
 const createSchema = z.object({
@@ -244,6 +248,10 @@ Rules:
     // BRA-111b: step names the hierarchical runner uses for its own rows are not allowed in user/AI-written steps.
     assertNoReservedStepNames(pipelineConfig.steps);
 
+    // EKP-08: a model names no reviewer that a person could not choose.
+    await assertReviewersCanSign({ tenantId: req.auth!.tenantId, companyId: companyId, steps: pipelineConfig.steps, pipelineType: "SEQUENTIAL", requester: null });
+    assertNotOwnReviewer(req.auth!.userId, { trigger: pipelineConfig.trigger ?? "MANUAL", enabled: true, steps: pipelineConfig.steps });
+
     // Use provided name if given
     if (name) pipelineConfig.name = name;
 
@@ -297,6 +305,8 @@ const updatePipelineSchema = z.object({
     order: z.number(),
     config: z.record(z.string(), z.unknown()).optional(),
   })).optional(),
+  /** EKP-08: `stepsRevision` of the GET these steps were edited from; 409 when somebody saved others since. */
+  stepsRevision: z.unknown().optional(),
 }).superRefine((val, ctx) => {
   // When a PATCH explicitly sets trigger=SCHEDULED it must carry a valid cron
   // schedule in the same request (SCHED-06). When it only supplies a schedule
@@ -461,6 +471,10 @@ pipelineRouter.post("/", async (req, res, next) => {
       }
     }
 
+    // EKP-08: only people who may approve, and never the one a run by itself would answer for.
+    await assertReviewersCanSign({ tenantId: req.auth!.tenantId, companyId: company.id, steps: data.steps, pipelineType: data.pipelineType, requester: null });
+    assertNotOwnReviewer(req.auth!.userId, { trigger: data.trigger, enabled: true, steps: data.steps });
+
     const pipeline = await prisma.pipeline.create({ data: { ...data, steps: data.steps as any } });
 
     // E4 — register the BullMQ schedule immediately so a runtime-created
@@ -528,6 +542,10 @@ const startPipeline = (reviewOnly: boolean, onComputer = false): import("express
         "This import can't be run yet — it has no runnable steps. Materialize or edit its steps first.",
       );
     }
+
+    // EKP-08: said before anything is paid for; the runner checks it again when the step is reached.
+    // A paired review runs none of the steps.
+    if (!reviewOnly) await assertReviewersCanSign({ tenantId: req.auth!.tenantId, companyId: pipeline.companyId, steps: pipeline.steps, pipelineType: pipeline.pipelineType, requester: req.auth!.userId });
 
     // KOD-02: a target sent to another route is refused, never dropped: the run would go to any computer or none.
     if (!onComputer && req.body?.targetComputerId !== undefined) throw new AppError(409, "Use run-on-computer");
@@ -761,7 +779,20 @@ pipelineRouter.get("/:id", async (req, res, next) => {
       throw new AppError(404, "Pipeline not found");
     }
     // AJS-09: absent while the switch is off, so the editor offers no gate that nothing would keep.
-    res.json({ ...publicPipeline(pipeline), ...(isMilestoneEvidenceGateEnabled() ? { stageGates: true } : {}), ...computerTaskField(pipeline), runs: pipeline.runs?.map(run => toPublicRun(publicRun(run))), company: toPublicCompany(pipeline.company) });
+    res.json({ ...publicPipeline(pipeline), ...(isMilestoneEvidenceGateEnabled() ? { stageGates: true } : {}), ...(isOrderedReviewGateEnabled() ? { stepReviewers: true, stepsRevision: stepsRevision(pipeline.steps) } : {}), ...computerTaskField(pipeline), runs: pipeline.runs?.map(run => toPublicRun(publicRun(run))), company: toPublicCompany(pipeline.company) });
+  } catch (err) { next(err); }
+});
+
+// GET /api/v1/pipelines/:id/reviewers — EKP-08: who can be chosen as a reviewer of a step (docs/ordered-review.md). 404
+// while ORDERED_REVIEW_GATE is OFF. The same people and names GET /companies/:id/members shows.
+pipelineRouter.get("/:id/reviewers", async (req, res, next) => {
+  try {
+    if (!isOrderedReviewGateEnabled()) throw new AppError(404, "Not found");
+    const pipeline = await prisma.pipeline.findFirst({
+      where: { id: req.params.id, company: memberCompany(req.auth!) }, select: { companyId: true, steps: true },
+    });
+    if (!pipeline) throw new AppError(404, "Pipeline not found");
+    res.json(await reviewerChoice(req.auth!.tenantId, pipeline.companyId, pipeline.steps));
   } catch (err) { next(err); }
 });
 
@@ -830,11 +861,19 @@ pipelineRouter.patch("/:id", async (req, res, next) => {
       throw new AppError(404, "Pipeline not found");
     }
 
-    const patchData = updatePipelineSchema.parse(req.body);
+    const { stepsRevision: read, ...patchData } = updatePipelineSchema.parse(req.body);
+    if (patchData.steps !== undefined) assertStepsUnchanged(read, pipeline.steps); // EKP-08
     assertNoReservedStepNames(patchData.steps); // BRA-111b
     assertPlaybookEdit(pipeline.config, patchData); // EK1-08: a playbook stays MANUAL and frozen
     assertGatesCanBeKept(patchData.steps, pipeline.pipelineType); // AJS-09
     await assertSeatToAutomate(req.auth!, { trigger: patchData.trigger ?? pipeline.trigger, enabled: patchData.enabled ?? pipeline.enabled });
+
+    const result = { trigger: patchData.trigger ?? pipeline.trigger, enabled: patchData.enabled ?? pipeline.enabled, steps: patchData.steps ?? pipeline.steps };
+    const alone = startsAlone(pipeline, result);
+    if (patchData.steps !== undefined || alone) {
+      await assertReviewersCanSign({ tenantId: req.auth!.tenantId, companyId: pipeline.companyId, steps: result.steps, before: alone ? undefined : pipeline.steps, pipelineType: pipeline.pipelineType, requester: null });
+    }
+    assertNotOwnReviewer(req.auth!.userId, result);
 
     // SOH-09 b: a digest cannot be moved to a schedule that fires more often than a digest may run.
     if (patchData.trigger !== undefined || patchData.schedule !== undefined) {
@@ -844,11 +883,14 @@ pipelineRouter.patch("/:id", async (req, res, next) => {
     // D4 — revision history. When the patch changes `steps`, snapshot the
     // PREVIOUS steps into activity_log so the edit is reversible. No new table:
     // activity_log already exists and is tenant-scoped + indexed by resourceId.
+    const reviewing = isOrderedReviewGateEnabled();
     const stepsChanged =
       patchData.steps !== undefined &&
-      JSON.stringify(patchData.steps) !== JSON.stringify(pipeline.steps ?? []);
+      (reviewing ? !sameSteps(patchData.steps, pipeline.steps ?? []) : JSON.stringify(patchData.steps) !== JSON.stringify(pipeline.steps ?? []));
 
-    const update = { where: { id: pipeline.id }, data: { ...patchData, steps: patchData.steps as any } };
+    // EKP-08: the steps, who changed them and the check above count together: nothing may have changed since the read.
+    const update = { where: { id: pipeline.id, company: { tenantId: req.auth!.tenantId }, ...(reviewing ? { updatedAt: pipeline.updatedAt } : {}) }, data: { ...patchData, steps: patchData.steps as any } };
+    const record = { data: { tenantId: req.auth!.tenantId, actor: req.auth!.userId, action: "pipeline.update", resource: "pipeline", resourceId: pipeline.id } };
     const revision = { data: {
       tenantId: req.auth!.tenantId,
       actor: req.auth!.userId,
@@ -864,12 +906,15 @@ pipelineRouter.patch("/:id", async (req, res, next) => {
       } as any,
     } };
     // EKP-03 c: a member's key trusts this record to know who changed the plan, so both commit together.
-    const revisionInTx = stepsChanged && memberKeysOn();
-    const updated = policyEnabled() || revisionInTx ? await tenantTx(async tx => {
+    const revisionInTx = stepsChanged && (memberKeysOn() || reviewing);
+    const updated = policyEnabled() || revisionInTx || reviewing ? await tenantTx(async tx => {
       if (policyEnabled()) await checkScheduleEdit(tx, req.auth!, pipeline);
-      const row = await tx.pipeline.update(update);
-      if (revisionInTx) {
-        await tx.activityLog.create(revision);
+      const row = await tx.pipeline.update(update).catch((err: unknown) => {
+        throw reviewing && (err as { code?: unknown } | null)?.code === "P2025" ? stepsChangedError() : err;
+      });
+      if (reviewing) await tx.activityLog.create(record);
+      if (revisionInTx) await tx.activityLog.create(revision);
+      if (stepsChanged && memberKeysOn()) {
         await carryPlanConsent(tx, { tenantId: req.auth!.tenantId, pipelineId: pipeline.id, before: pipeline.steps, after: row.steps }, req.auth!.userId);
       }
       return row;
@@ -894,17 +939,9 @@ pipelineRouter.patch("/:id", async (req, res, next) => {
 
     if (stepsChanged && !revisionInTx) await prisma.activityLog.create(revision);
 
-    await prisma.activityLog.create({
-      data: {
-        tenantId: req.auth!.tenantId,
-        actor: req.auth!.userId,
-        action: "pipeline.update",
-        resource: "pipeline",
-        resourceId: pipeline.id,
-      },
-    });
+    if (!reviewing) await prisma.activityLog.create(record);
 
-    res.json(publicPipeline(updated));
+    res.json({ ...publicPipeline(updated), ...(reviewing ? { stepsRevision: stepsRevision(updated.steps) } : {}) });
   } catch (err) { next(err); }
 });
 
@@ -1005,6 +1042,9 @@ pipelineRouter.post("/:id/revisions/restore", async (req, res, next) => {
     if (!snapshot) throw new AppError(422, "This revision has no step snapshot to restore");
     // BRA-111b: an older snapshot may predate the reserved-name rule; restoring must not bring such a name back.
     assertNoReservedStepNames(snapshot);
+    // EKP-08: nor a reviewer who may not approve any more.
+    await assertReviewersCanSign({ tenantId: req.auth!.tenantId, companyId: pipeline.companyId, steps: snapshot, pipelineType: pipeline.pipelineType, requester: null });
+    assertNotOwnReviewer(req.auth!.userId, { trigger: pipeline.trigger, enabled: pipeline.enabled, steps: snapshot });
 
     // Snapshot the CURRENT steps as a new revision so the restore is reversible,
     // then apply the chosen snapshot — both in one transaction.
@@ -1026,10 +1066,11 @@ pipelineRouter.post("/:id/revisions/restore", async (req, res, next) => {
           } as any,
         },
       });
+      const reviewing = isOrderedReviewGateEnabled(); // EKP-08: as in the save above
       const updated = await tx.pipeline.update({
-        where: { id: pipeline.id },
+        where: { id: pipeline.id, company: { tenantId: req.auth!.tenantId }, ...(reviewing ? { updatedAt: pipeline.updatedAt } : {}) },
         data: { steps: snapshot as any },
-      });
+      }).catch((err: unknown) => { throw reviewing && (err as { code?: unknown } | null)?.code === "P2025" ? stepsChangedError() : err; });
       await carryPlanConsent(tx, { tenantId: req.auth!.tenantId, pipelineId: pipeline.id, before: pipeline.steps, after: snapshot }, req.auth!.userId);
       await tx.activityLog.create({
         data: {
@@ -1087,6 +1128,10 @@ async function setScheduleEnabled(
     //    response is 500 but enabled=false already holds (safe direction: the
     //    tick re-checks enabled and no-ops) and an idempotent retry completes it.
     if (enable) await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS)
+    if (enable) { // EKP-08
+      assertNotOwnReviewer(req.auth!.userId, { ...pipeline, enabled: true });
+      if (!pipeline.enabled) await assertReviewersCanSign({ tenantId: req.auth!.tenantId, companyId: pipeline.companyId, steps: pipeline.steps, pipelineType: pipeline.pipelineType, requester: null });
+    }
     if (policyEnabled() && enable) await tenantTx(tx => checkScheduleEdit(tx, req.auth!, pipeline));
     if (enable) {
       await registerSchedule({ id: pipeline.id, schedule: pipeline.schedule });

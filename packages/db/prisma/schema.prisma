@@ -767,6 +767,7 @@ model Run {
   @@index([tenantId, state])
   @@index([pipelineId])
   @@index([status])
+  @@index([pipelineId, createdAt(sort: Desc)])
   @@map("runs")
 }
 
@@ -856,6 +857,7 @@ model RunStep {
   handoffs  HandoffLedger[]
 
   @@index([runId])
+  @@index([agentId, createdAt])
   @@map("run_steps")
 }
 
@@ -874,6 +876,7 @@ model ToolCall {
 
   @@index([runStepId])
   @@index([toolName])
+  @@index([toolName, createdAt])
   @@map("tool_calls")
 }
 
@@ -1036,6 +1039,7 @@ model HandoffLedger {
 
   @@index([tenantId, status])
   @@index([runId])
+  @@index([runStepId])
   @@map("handoff_ledger")
 }
 
@@ -1066,6 +1070,7 @@ model MemoryItem {
 
   @@index([companyId])
   @@index([type, status])
+  @@index([companyId, status, lastUsedAt(sort: Desc), createdAt(sort: Desc)])
   @@map("memory_items")
 }
 
@@ -1096,6 +1101,7 @@ model MemoryEdge {
   to   MemoryItem @relation("edge_to", fields: [toId], references: [id], onDelete: Cascade)
 
   @@unique([fromId, toId, relation])
+  @@index([toId])
   @@map("memory_edges")
 }
 
@@ -2877,6 +2883,7 @@ model RunLoopReceipt {
 
   @@id([tenantId, runId, eventId])
   @@unique([tenantId, runId, sequence])
+  @@index([runId])
   @@map("run_loop_receipts")
 }
 
@@ -2911,6 +2918,7 @@ model ArtifactReview {
   run        Run       @relation(fields: [runId], references: [id], onDelete: Cascade, onUpdate: NoAction)
 
   @@index([tenantId, runId])
+  @@index([runId])
   @@map("artifact_reviews")
 }
 
@@ -3134,6 +3142,7 @@ model RunToolCompletion {
 
   @@id([tenantId, runId, eventId])
   @@unique([tenantId, runId, sequence])
+  @@index([runId])
   @@map("run_tool_completions")
 }
 

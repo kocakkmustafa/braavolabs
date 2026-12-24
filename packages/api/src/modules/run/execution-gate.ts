@@ -3,7 +3,7 @@ import { runWithTenant } from "../../lib/tenant-context";
 import { computeActionHash } from "../approval/exact-action";
 import { consumeExecutionGrant, executionAction, grantReviews, type Effect } from "./execution-grant";
 import { uuidSchema, type Actor } from "./executor-contract";
-import { readAssignedWork, readSettlement, signDispatch, verifyFetch } from "./executor-dispatch";
+import { readAssignedWork, readSettlement, signDispatch, verifyFetch, withoutSeat } from "./executor-dispatch";
 import { effectInputRefused, effectReviewed, grantShows } from "./effect-input";
 import { grantClockIn } from "../approval/grant-clock";
 import { closeGrantAnchor } from "./execution-grant-request";
@@ -157,6 +157,11 @@ export async function releaseAssignedWork(actor: Actor, assignmentId: string, qu
   // BIL-02: and a text, keys or a scroll only under a grant that shows exactly them.
   const binds = (g: Grant) => grantBindsEffect(actor.tenantId, g, work) && grantShows(work.step.input, g.review);
   const serve = async (approvalId: string, startBy: Date): Promise<ReleasedWork | null> => {
+    // The consumption locks the run of the action, not the run of the agent that asked: a Stop there, a scope taken
+    // back or a seat that went (EK4-04) since the first look. The grant is spent, nothing is handed out. Asked for every
+    // way out: a second fetch at the same moment may be served under the grant the first one used.
+    if (isProposal(work.runId) && !await scoped(actor.tenantId, tx => liveProposal(tx, actor, work.runId))) return null;
+    if (await withoutSeat(actor, work.runId)) return null;
     const within = startBy.getTime() - (await clock()).getTime();
     if (within <= 0) return null;
     const grant = { approvalId, startBy: startBy.toISOString(), startWithinMs: within };
@@ -186,9 +191,6 @@ export async function releaseAssignedWork(actor: Actor, assignmentId: string, qu
       // The approval anchor run is needed WAITING_APPROVAL only up to this
       // commit; close it so it no longer holds the pipeline's scheduled ticks.
       await closeGrantAnchor(actor, g.runId).catch(() => undefined);
-      // The consumption locks the run of the action, not the run of the agent that asked: a Stop
-      // there, or a scope taken back, since the first look. The grant is spent, nothing is handed out.
-      if (isProposal(work.runId) && !await scoped(actor.tenantId, tx => liveProposal(tx, actor, work.runId))) return null;
       return serve(g.approvalId, horizon);
     }
   }

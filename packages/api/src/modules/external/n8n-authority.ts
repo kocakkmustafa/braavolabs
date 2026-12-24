@@ -84,6 +84,24 @@ export async function authorityIn(tx: Prisma.TransactionClient, scope: ControlSc
   const platforms = grantable(scope);
   if (!platforms.length) return null;
   const { tenantId, companyId, runId, runStepId, connectionId, action, targetId } = scope;
+  const actor = await runActorIn(tx, scope);
+  const conn = await tx.externalConnection.findFirst({
+    where: { id: connectionId, tenantId, platform: { in: platforms }, enabled: true, OR: [{ companyId: null }, { companyId }] },
+    select: controlledColumns,
+  });
+  if (!actor || !conn) return null;
+  const about = await targetIn(tx, conn, action, targetId);
+  if (!about) return null;
+  const revision = createHash("sha256").update(JSON.stringify([
+    versions[conn.platform as "N8N" | "MAKE"], tenantId, companyId, runId, runStepId, actor.agentId, actor.userId, actor.role, actor.memberId,
+    ...configuration(conn), ...about,
+  ])).digest("hex");
+  return { userId: actor.userId, revision };
+}
+
+/** The person a run acts for, while that person may still control automations in the company of the run; else null. */
+export async function runActorIn(tx: Prisma.TransactionClient, scope: Pick<ControlScope, "tenantId" | "companyId" | "runId" | "runStepId">) {
+  const { tenantId, companyId, runId, runStepId } = scope;
   const run = await tx.run.findFirst({
     where: {
       id: runId, tenantId, trigger: "manual", status: { in: ["RUNNING", "WAITING_APPROVAL"] },
@@ -106,20 +124,26 @@ export async function authorityIn(tx: Prisma.TransactionClient, scope: ControlSc
     where: { tenantId, companyId, userId, company: { tenantId, status: "ACTIVE" } },
     select: { id: true },
   });
-  const conn = await tx.externalConnection.findFirst({
-    where: { id: connectionId, tenantId, platform: { in: platforms }, enabled: true, OR: [{ companyId: null }, { companyId }] },
-    select: {
-      id: true, tenantId: true, platform: true, enabled: true, companyId: true, label: true, baseUrl: true, encryptedCredentials: true,
-      pollIntervalSec: true, configVersion: true,
-    },
-  });
-  if (!step?.agentId || !user || !member || !conn) return null;
+  if (!step?.agentId || !user || !member) return null;
+  return { userId, role: user.role, memberId: member.id, agentId: step.agentId };
+}
+
+export const controlledColumns = {
+  id: true, tenantId: true, platform: true, enabled: true, companyId: true, label: true, baseUrl: true, encryptedCredentials: true,
+  pollIntervalSec: true, configVersion: true,
+} as const;
+export type Controlled = Prisma.ExternalConnectionGetPayload<{ select: typeof controlledColumns }>;
+
+/** Everything of a connection that a review is bound to. */
+export const configuration = (conn: Controlled) => [
+  conn.id, conn.companyId, conn.label, conn.baseUrl, conn.encryptedCredentials, conn.pollIntervalSec, conn.configVersion.toString(),
+];
+
+/** What a review binds about its target now; null when this action cannot mean this target. */
+export async function targetIn(tx: Prisma.TransactionClient, conn: Controlled, action: string, targetId: string): Promise<unknown[] | null> {
+  const { tenantId } = conn;
+  const bound: unknown[] = [];
   if (conn.platform === "MAKE" && !allowedTarget(conn, action, targetId)) return null;
-  const bound: unknown[] = [
-    versions[conn.platform as "N8N" | "MAKE"], tenantId, companyId, runId, runStepId, step.agentId, userId, user.role, member.id,
-    conn.id, conn.companyId, conn.label, conn.baseUrl, conn.encryptedCredentials, conn.pollIntervalSec,
-    conn.configVersion.toString(),
-  ];
   if (action === "RETRY" || action === "STOP") {
     // OTO-03: one execution of this connection, in the only state the
     // action can mean (RETRY a FAILED run, STOP a RUNNING one), under the
@@ -139,6 +163,5 @@ export async function authorityIn(tx: Prisma.TransactionClient, scope: ControlSc
     if (!epoch) return null;
     bound.push(executionVersion, action, targetId, run.id, run.status, epoch);
   }
-  const revision = createHash("sha256").update(JSON.stringify(bound)).digest("hex");
-  return { userId, revision };
+  return bound;
 }

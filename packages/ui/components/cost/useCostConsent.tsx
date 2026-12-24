@@ -13,7 +13,7 @@ import { CostConsentDialog, CostNoticeDialog } from "./CostConsentDialog";
 
 type Item =
   | { id: number; kind: "offer"; quote: RunCostQuote; stale: boolean; answer: (approved: boolean) => void }
-  | { id: number; kind: "malformed" | "failed"; trigger: HTMLElement | null };
+  | { id: number; kind: "malformed" | "failed" | "computer"; trigger: HTMLElement | null };
 
 export interface CostStart<T> {
   subject: CostSubject;
@@ -58,7 +58,7 @@ export function useCostConsent(scope = "") {
   );
 
   const remove = (id: number) => setItems((all) => all.filter((x) => x.id !== id));
-  const notify = (kind: "malformed" | "failed", trigger: HTMLElement | null) => {
+  const notify = (kind: "malformed" | "failed" | "computer", trigger: HTMLElement | null) => {
     const id = ++nextId.current;
     setItems((all) => [...all, { id, kind, trigger }]);
   };
@@ -104,7 +104,8 @@ export function useCostConsent(scope = "") {
       if (live()) {
         if (error instanceof CostConsentStopped) {
           if (error.reason === "malformed") notify("malformed", trigger);
-        } else if (approved && announceFailure) notify("failed", trigger);
+        } else if (announceFailure && (error as { code?: unknown } | null)?.code === "COMPUTER_REQUIRED") notify("computer", trigger); // KOD-02
+        else if (approved && announceFailure) notify("failed", trigger);
       }
       throw error;
     } finally {

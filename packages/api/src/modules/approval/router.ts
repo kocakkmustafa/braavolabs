@@ -27,7 +27,7 @@ import { notTheirComputer } from "../run/computer-task";
 import { z } from "zod";
 import { afterCursorWhere, decodeCursor, encodeCursor, LIST_ORDER, parseLimit } from "../run/list-cursor";
 import { toPublicCompany } from "../company/redact";
-import { APPROVAL_LIST_SELECT, projectApprovalRow, withEscapeDisplay } from "./list-select";
+import { APPROVAL_LIST_SELECT, projectApprovalRow, withEscapeDisplay, withWholeQuestion } from "./list-select";
 import { expiryNotificationsEnabled } from "./expiry-notifications";
 import { withApprovalDetails } from "./details";
 import { ENROLL_TOOL, enrollmentCards } from "../outreach/approval-card";
@@ -124,8 +124,9 @@ const isEnrollment = (a: { metadata: unknown }) => (a.metadata as { toolName?: u
  *      asking to act on, already tenant-scoped via the approval lookup.
  *   2. The `drafts` table — if the run that owns this approval produced drafts,
  *      surface the most recent one (tenant-scoped through the run's company).
+ *      Nothing ties that draft to the approval, so it carries `guessed: true`.
  */
-async function attachArtifacts<T extends { id: string; runId: string; metadata: unknown }>(
+async function attachArtifacts<T extends { id: string; runId: string; status: string; metadata: unknown }>(
   approvals: T[],
   tenantId: string,
 ): Promise<Array<T & { artifact: ApprovalArtifact | null }>> {
@@ -137,7 +138,9 @@ async function attachArtifacts<T extends { id: string; runId: string; metadata: 
       a.metadata && typeof a.metadata === "object" && !Array.isArray(a.metadata)
         ? (a.metadata as Record<string, unknown>)
         : {};
-    const artifact = isEnrollment(a) ? cards[enrolling.indexOf(a)] : extractArtifactFromInput(meta.input);
+    const card = isEnrollment(a) ? cards[enrolling.indexOf(a)] ?? null : null;
+    // A change after the decision says nothing about what the person decided on.
+    const artifact = isEnrollment(a) ? (card?.changed && a.status !== "PENDING" ? null : card) : extractArtifactFromInput(meta.input);
     return { approval: a, artifact, runId: a.runId };
   });
 
@@ -150,7 +153,7 @@ async function attachArtifacts<T extends { id: string; runId: string; metadata: 
   if (needsDraft.length > 0) {
     const runIds = [...new Set(needsDraft.map((o) => o.runId))];
     const runs = await prisma.run.findMany({
-      where: { id: { in: runIds } },
+      where: { id: { in: runIds }, pipeline: { company: { tenantId } } },
       select: { id: true, pipeline: { select: { companyId: true } }, createdAt: true },
     });
     const runToCompany = new Map(runs.map((r) => [r.id, r.pipeline.companyId]));
@@ -168,14 +171,15 @@ async function attachArtifacts<T extends { id: string; runId: string; metadata: 
       let pending = draftByCompany.get(companyId);
       if (!pending) {
         pending = prisma.draft.findFirst({
-          where: { companyId, status: { in: ["PENDING", "APPROVED"] } },
+          where: { companyId, company: { tenantId }, status: { in: ["PENDING", "APPROVED"] } },
           orderBy: { createdAt: "desc" },
           select: { type: true, title: true, channel: true, content: true },
         });
         draftByCompany.set(companyId, pending);
       }
       const draft = await pending;
-      if (draft) o.artifact = artifactFromDraft(draft);
+      const artifact = draft && artifactFromDraft(draft);
+      if (artifact) o.artifact = { ...artifact, guessed: true };
     }
   }
 
@@ -237,7 +241,7 @@ approvalRouter.get("/", async (req, res, next) => {
       },
     }));
     // artifact ham metadata'dan çıkarılır, sonra metadata yalnız toolName'e indirilir (BRA-P0-04h).
-    const withArtifacts = (await attachArtifacts(safe, req.auth!.tenantId)).map(withApprovalDetails).map(withEscapeDisplay).map(projectApprovalRow);
+    const withArtifacts = (await attachArtifacts(safe, req.auth!.tenantId)).map(withApprovalDetails).map(withEscapeDisplay).map(withWholeQuestion).map(projectApprovalRow);
 
     if (groupBy === "run") {
       const groups = new Map<string, { runId: string; runTitle: string | null; approvals: unknown[] }>();
@@ -710,9 +714,9 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
         // no second enqueue); a run that cannot start (finished meanwhile, lost
         // CAS) gives the ledger back, with our own claim token only (02c-3).
         let alreadyRunning = false;
-        let startedFrom: JobState = "FAILED";
+        let started: Awaited<ReturnType<typeof resumeToRunning>> = { from: "FAILED" };
         try {
-          startedFrom = (await tenantTx(async (tx) => {
+          started = await tenantTx(async (tx) => {
             const resumed = await resumeToRunning(tx, approval.runId, tenantId, { rejectIfAlreadyRunning: isJobStateDualWriteEnabled() });
             await holdRunResumes(tx, approval.runId, tenantId);
             // ENT-10 d: same mark as an approval that restarts the run (read by n8n-approval.ts).
@@ -723,7 +727,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
             }
             await recordRunConsent(tx, { tenantId, runId: approval.runId }, req.auth!.userId);
             return resumed;
-          })).from;
+          });
         } catch (e) {
           if (e instanceof AlreadyRunningError) {
             alreadyRunning = true;
@@ -744,7 +748,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
             // put the run back where this decision found it (only while it is still
             // RUNNING) and, ONLY then, give the ledger back by our own claim token.
             const reverted = await tenantTx((tx) =>
-              revertRunAfterEnqueueFailure(tx, approval.runId, tenantId, startedFrom),
+              revertRunAfterEnqueueFailure(tx, approval.runId, tenantId, started.from, started.cleared),
             ).catch(() => false);
             if (reverted && claimed?.claimedAt instanceof Date) {
               await reopenClaimedHandoff(claimed.id, claimed.claimedAt).catch((re) =>

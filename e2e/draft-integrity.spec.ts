@@ -72,6 +72,11 @@ test("draft review uses real statuses, owned active actions and authoritative de
   await expect(page.getByText("Hello reviewer")).toBeVisible();
   await expect(page.getByText("#one")).toBeVisible();
   await expect(page.getByText("private@example.com")).toHaveCount(0);
+  // The draft carries more than its text: nobody approves before all of it was open.
+  await expect(page.getByRole("button", { name: "Approve and send" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Reject" })).toBeVisible();
+  await page.getByRole("button", { name: "Show the whole text" }).click();
+  await expect(page.getByText("private@example.com")).toBeVisible();
   await expect(page.getByRole("button", { name: "Approve and send" })).toBeVisible();
 
   await page.getByRole("button", { name: "Approve and send" }).click();
@@ -104,10 +109,12 @@ test("draft review uses real statuses, owned active actions and authoritative de
   await context.addCookies([{ name: "NEXT_LOCALE", value: "es", url: UI }]);
   await page.reload();
   await expect(page.getByText("3 pendientes")).toBeVisible();
+  await page.getByRole("button", { name: "Mostrar todo el texto" }).click();
   await expect(page.getByRole("button", { name: "Aprobar y enviar" })).toBeVisible();
 
   await context.addCookies([{ name: "NEXT_LOCALE", value: "tr", url: UI }]);
   await page.reload();
   await expect(page.getByText("3 beklemede")).toBeVisible();
+  await page.getByRole("button", { name: "Metnin tamamını göster" }).click();
   await expect(page.getByRole("button", { name: "Onayla ve gönder" })).toBeVisible();
 });

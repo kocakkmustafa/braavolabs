@@ -6,6 +6,7 @@ import { IMAGE_PRICES } from "../../lib/mediaPricing";
 import { authMiddleware } from "../../middleware/auth";
 import { AppError } from "../../middleware/error";
 import { rateLimit } from "../../middleware/rateLimit";
+import { relaySealedEnvelopeEnabled } from "../relay/sealed";
 import { holdTenant } from "../telegram/ownership";
 import { unsafeTemplateText } from "../templates/micro-app-manifest";
 
@@ -94,7 +95,10 @@ const fields = { id: true, userId: true, applicationId: true, operation: true, p
 
 export const callerGrantsRouter = Router();
 callerGrantsRouter.use(authMiddleware);
-callerGrantsRouter.use((_req, _res, next) => next(enabled() ? undefined : new AppError(404, "Not found")));
+// ONY-15: with only the sealed relay on, one's own installations can be listed (a lost phone is removed by its id), no grant.
+const mayList = (method: string, path: string) =>
+  relaySealedEnvelopeEnabled() && method === "GET" && /^\/installations\/?$/.test(path);
+callerGrantsRouter.use((req, _res, next) => next(enabled() || mayList(req.method, req.path) ? undefined : new AppError(404, "Not found")));
 callerGrantsRouter.use(rateLimit({ keyPrefix: "rl:caller-grants", windowMs: 60_000, maxRequests: 60 }));
 
 // The person's own live grants; the workspace owner sees everybody's.

@@ -58,6 +58,18 @@ export function projectApprovalRow<T extends { metadata: unknown }>(row: T): Omi
   return { ...row, metadata: publicApprovalMetadata(row.metadata) };
 }
 
+/** The stored description of a question holds its first 2,000 characters without a sign; the whole one is in the metadata. */
+const MAX_QUESTION = 20_000;
+export function withWholeQuestion<T extends { type?: unknown; description?: unknown; metadata: unknown }>(row: T): T & { descriptionCut?: true } {
+  if (row.type !== "INPUT" || typeof row.description !== "string" || !row.metadata || typeof row.metadata !== "object" || Array.isArray(row.metadata)) return row;
+  const { question } = row.metadata as Record<string, unknown>;
+  if (typeof question !== "string" || question.length <= row.description.length || !question.startsWith(row.description)) return row;
+  return question.length <= MAX_QUESTION ? { ...row, description: question } : { ...row, description: question.slice(0, MAX_QUESTION) + "…", descriptionCut: true };
+}
+
+/** Longer than any honest reason; the phone offers no yes for one that is cut (it ends in "…" behind this length). */
+const MAX_AGENT_TEXT = 2_000;
+
 /**
  * An approval inside the run detail: the same public form as a row of the approval list. The run page and the phone read two
  * things more: the whole question of an agent, and that the server closed the approval because its time was over.
@@ -83,6 +95,7 @@ export function runDetailApproval<T extends { type?: unknown; metadata: unknown 
 export function withEscapeDisplay<T extends { type?: unknown; description?: unknown; details?: { dataTransfer?: string[] | null } }>(row: T): T {
   if (row.type !== "SANDBOX_ESCAPE") return row;
   const shown = row.details?.dataTransfer?.[0] ?? "sandbox escape";
-  const extra = typeof row.description === "string" ? row.description.replace(/\s+/g, " ").trim().slice(0, 200) : "";
+  const said = typeof row.description === "string" ? row.description.replace(/\s+/g, " ").trim() : "";
+  const extra = said.length > MAX_AGENT_TEXT ? said.slice(0, MAX_AGENT_TEXT) + "…" : said;
   return { ...row, description: `Sandbox escape: ${shown}`, additionalText: extra || null };
 }

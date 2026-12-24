@@ -1,5 +1,6 @@
 "use client";
 import { useStateLabel } from "../../lib/useStateLabel";
+import RunPlace from "../../components/RunPlace";
 
 import { useDisplayFormats } from "../../lib/useDisplayFormats";
 
@@ -515,6 +516,7 @@ function RecentRunsPanel(props: {
                   {/* status */}
                   <span>
                     <StatusLabel status={st as Lowercase<RunStatus>} />
+                    <RunPlace run={r} />
                   </span>
                   {/* started */}
                   <span className="bv-runs-started">{runStartedRel(r, relativeLocale)}</span>

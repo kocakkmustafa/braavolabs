@@ -125,7 +125,16 @@
       "loadErrorBody": "Server tidak merespons dengan benar, jadi mungkin ada persetujuan yang menunggu. Ini bukan daftar kosong. Coba lagi.",
       "refreshErrorTitle": "Persetujuan tidak dapat diperbarui",
       "refreshErrorBody": "Daftar di bawah mungkin sudah usang. Coba lagi.",
-      "retryLoad": "Coba lagi"
+      "retryLoad": "Coba lagi",
+      "reading": {
+        "makeReplay": "Make mengulang ini dengan data lama pada versi skenario saat ini.",
+        "target": "Target lengkap",
+        "agentText": "Teks dari agen",
+        "valuesHidden": "Nilai bidang berikut tidak ditampilkan di sini:",
+        "valuesUnnamed": "Nilai input lain yang tidak ditampilkan di sini: {n}",
+        "changed": "Kontak atau rangkaian email telah berubah sejak agen bertanya, jadi emailnya tidak ditampilkan dan permintaan ini tidak dapat disetujui. Anda tetap dapat menolaknya; agen dapat bertanya lagi.",
+        "cut": "Teks ini lebih panjang daripada yang ditampilkan di sini, jadi tidak dapat disetujui di sini. Anda tetap dapat menolaknya dan meminta teks yang lebih pendek."
+      }
     },
     "companies": {
       "title": "Ruang kerja",
@@ -238,7 +247,37 @@
       "nlCreate": "Buat",
       "nlCreating": "Membuat…",
       "nlNeedCompany": "Buat ruang kerja terlebih dahulu untuk menambahkan pipeline.",
-      "nlCancel": "Batal"
+      "nlCancel": "Batal",
+      "codeJob": {
+        "title": "Tugas kode untuk komputer Anda",
+        "intro": "Satu perintah yang dijalankan komputer Anda sendiri di server atau di dalam kontainer. Membuatnya tidak memulai apa pun: Anda memulainya di aplikasi ponsel dan menyetujui perintah persisnya di sana.",
+        "name": "Nama",
+        "place": "Tempat berjalan",
+        "ssh": "Server (SSH)",
+        "docker": "Kontainer (Docker)",
+        "targetSsh": "Alamat server",
+        "targetDocker": "Nama kontainer",
+        "targetHint": "Tempat ini juga harus diizinkan di komputer Anda.",
+        "targetBad": "Gunakan nama atau alamat biasa, tanpa spasi atau opsi.",
+        "task": "Yang dilakukan",
+        "own": "Perintah saya sendiri",
+        "command": "Perintah",
+        "commandHint": "Semua orang di ruang kerja dapat membaca ini. Jangan menulis kata sandi atau kunci di sini.",
+        "folder": "Folder proyek (opsional)",
+        "folderHint": "Jalur di server atau kontainer tersebut.",
+        "folderBad": "Gunakan jalur tanpa spasi dan tanpa ~ (A–Z a–z 0–9 / . _ - @ % + : ,).",
+        "preview": "Ini yang akan dijalankan",
+        "noAgent": "Ruang kerja ini belum memiliki agen. Tambahkan dahulu; tugas ditulis atas namanya.",
+        "commandBad": "Perintah ini tidak dapat berjalan di komputer. Gunakan kata biasa, tanpa pipe, pengalihan, variabel, atau ganti baris.",
+        "startOnPhone": "Tugas ini berjalan di komputer Anda sendiri. Mulai di aplikasi ponsel.",
+        "tasks": {
+          "npm-test": "Jalankan pengujian (npm)",
+          "npm-build": "Bangun proyek (npm)",
+          "make-test": "Jalankan pengujian (make)",
+          "pytest": "Jalankan pengujian (pytest)",
+          "git-status": "Tampilkan status Git"
+        }
+      }
     },
     "settings": {
       "navProfile": "Profil",
@@ -788,7 +827,10 @@
       "typeEmail": "Email",
       "typeBlog": "Postingan blog",
       "typeAd": "Naskah iklan",
-      "typeVideo": "Naskah video"
+      "typeVideo": "Naskah video",
+      "showAll": "Tampilkan seluruh teks",
+      "tags": "Tagar",
+      "changed": "Draf berubah setelah ditampilkan kepada Anda. Persetujuan ini tidak dicatat dan tidak ada yang dikirim. Baca drafnya lagi."
     },
     "runDetail": {
       "title": "Detail eksekusi",
@@ -941,6 +983,20 @@
         "pillApproval": "Persetujuan dulu",
         "waiting": "Dijeda: menunggu pemeriksaan independen atas “{name}”. Lanjutkan eksekusi setelah pemeriksaan selesai.",
         "waitingUnnamed": "Dijeda: menunggu pemeriksaan independen. Lanjutkan eksekusi setelah pemeriksaan selesai."
+      },
+      "reviewers": {
+        "note": "Mereka menandatangani di ponsel masing-masing, satu per satu; baru setelah itu langkah dimulai. Orang yang memulai proses tidak dapat meninjaunya. Jika alur kerja berjalan otomatis, itu adalah orang yang terakhir mengubahnya.",
+        "none": "Tanpa peninjau: langkah dimulai tanpa tanda tangan.",
+        "add": "Tambahkan peninjau",
+        "nobody": "Belum ada yang dapat dipilih. Peninjau adalah anggota perusahaan ini, boleh menyetujui, dan alamat emailnya sudah dikonfirmasi.",
+        "lost": "Tidak boleh menyetujui lagi. Ganti orang ini, jika tidak langkah tidak akan berjalan.",
+        "unreadable": "Peninjau yang tersimpan tidak dapat dibaca. Langkah tidak akan berjalan sampai Anda menghapus atau memilihnya lagi.",
+        "loadFailed": "Daftar orang tidak dapat dimuat. Tutup editor lalu buka lagi.",
+        "pill": "Peninjau: {count}",
+        "errorNotAllowed": "Seorang peninjau yang dipilih tidak boleh lagi menyetujui di perusahaan ini. Edit langkah dan ganti orangnya.",
+        "errorRequester": "Anda bertanggung jawab atas proses alur kerja ini, jadi Anda tidak dapat meninjaunya. Pilih orang lain. Jika dimulai secara manual, orang lain dapat memulainya.",
+        "errorUnconfirmed": "Konfirmasi alamat email Anda terlebih dahulu. Tanpa itu Anda tidak dapat memulai alur kerja dengan peninjau.",
+        "errorChanged": "Tidak disimpan. Langkah-langkahnya telah diubah sementara itu. Muat ulang halaman dan ulangi perubahan Anda."
       }
     },
     "connections": {
@@ -981,7 +1037,28 @@
       "triggerWebhook": "Picu webhook",
       "webhookUrlPlaceholder": "https://hooks.zapier.com/…",
       "controlOk": "Selesai",
-      "controlFailed": "Tindakan gagal"
+      "controlFailed": "Tindakan gagal",
+      "retry": "Ulangi",
+      "stop": "Hentikan",
+      "askPause": "Jeda otomatisasi ini?",
+      "askResume": "Lanjutkan otomatisasi ini?",
+      "askRetry": "Ulangi eksekusi ini?",
+      "askStop": "Hentikan eksekusi ini?",
+      "effectPause": "Otomatisasi ini tidak memulai apa pun sendiri sampai Anda melanjutkannya.",
+      "effectResume": "Otomatisasi ini berjalan sendiri lagi sesuai jadwal atau pemicunya.",
+      "effectRetry": "Eksekusi yang gagal dijalankan lagi. Langkah yang sudah terjadi bisa terjadi untuk kedua kalinya. Dari sini Anda hanya bisa mengulanginya sekali.",
+      "effectStop": "Eksekusi berakhir sekarang. Yang sudah dilakukan tetap berlaku.",
+      "reason": "Alasan",
+      "cancel": "Batal",
+      "controlExpired": "Konfirmasi ini tidak berlaku lagi. Tidak ada yang dikirim. Coba lagi.",
+      "controlChanged": "Ada yang berubah sementara itu. Tidak ada yang dikirim. Muat ulang halaman dan periksa.",
+      "controlAlready": "Ini sudah pernah dikirim sekali. Periksa platform sebelum melakukan hal lain.",
+      "controlUnknown": "Platform tidak memberi jawaban yang jelas. Mungkin sudah terjadi. Periksa platform sebelum mencoba lagi.",
+      "controlNotReached": "Platform tidak dapat dihubungi. Tidak ada yang berubah.",
+      "controlRefused": "Platform tidak menerima ini. Tidak ada yang berubah.",
+      "makePause": "Make juga menghentikan skenario ini jika sedang berjalan sekarang.",
+      "makeResume": "Make mungkin langsung menjalankan skenario ini.",
+      "makeRetry": "Make mengulanginya dengan versi terbaru skenario."
     },
     "runsList": {
       "activity": "Aktivitas",
@@ -1264,7 +1341,11 @@
       "confirmRestore": "Pulihkan langkah ke versi ini? Langkah saat ini akan disimpan sebagai revisi baru terlebih dahulu.",
       "latest": "Terbaru",
       "versionN": "Versi {n}",
-      "stepCount": "{n} langkah"
+      "stepCount": "{n} langkah",
+      "restoreFailed": "Versi ini tidak dapat dipulihkan. Coba lagi.",
+      "restoreFrozen": "Pipeline ini adalah playbook. Langkah-langkahnya dibekukan, jadi versi sebelumnya tidak dapat dipulihkan.",
+      "restoreGone": "Versi ini tidak tersedia lagi. Tutup jendela ini dan buka riwayat lagi.",
+      "restoreInvalid": "Versi ini tidak dapat dipulihkan: tidak ada langkah tersimpan, atau salah satu nama langkahnya tidak lagi diizinkan."
     },
     "compare": {
       "title": "Bandingkan model",
@@ -2035,6 +2116,12 @@
       "failed": "Permintaan mulai gagal. Periksa eksekusi Anda sebelum mencoba lagi, siapa tahu sudah dimulai.",
       "recordedVerified": "Biaya disetujui hingga {amount} pada {date}",
       "recordedUnverified": "Biaya disetujui tanpa batas terverifikasi pada {date}"
+    },
+    "runPlace": {
+      "label": "Berjalan di",
+      "server": "Server cloud",
+      "computer": "Komputer Anda",
+      "unknown": "Lokasi eksekusi tidak diketahui"
     }
   },
   "static": {
@@ -2376,7 +2463,15 @@
       "nameRequired": "Nama lengkap wajib diisi.",
       "orgRequired": "Nama organisasi wajib diisi.",
       "passwordsMismatch": "Kata sandi tidak cocok.",
-      "invalidResetLink": "Tautan pengaturan ulang tidak valid."
+      "invalidResetLink": "Tautan pengaturan ulang tidak valid.",
+      "rules": {
+        "intro": "Sesuaikan kata sandi Anda. Kata sandi harus memiliki:",
+        "min": "minimal {n} karakter",
+        "max": "maksimal {n} karakter",
+        "upper": "satu huruf besar (A–Z)",
+        "lower": "satu huruf kecil (a–z)",
+        "digit": "satu angka (0–9)"
+      }
     },
     "strength": {
       "label": "Kekuatan kata sandi:",
