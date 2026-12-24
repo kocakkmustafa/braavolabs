@@ -186,6 +186,15 @@ draftRouter.post("/", async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
+/** The draft is no longer the one the client showed: nothing was approved or sent, read it again. */
+const draftChanged = () => new AppError(409, "The draft changed after it was shown. Read it again.", undefined, "DRAFT_CHANGED");
+
+const approveDraftSchema = z.object({
+  send: z.boolean().optional(),
+  // `updatedAt` of the draft the person read. Absent (older clients): no comparison.
+  expectedUpdatedAt: z.string().datetime({ offset: true }).optional(),
+});
+
 const updateDraftSchema = z.object({
   title: z.string().optional(),
   content: z.any().optional(),
@@ -254,7 +263,10 @@ draftRouter.post("/:id/approve", async (req, res, next) => {
       throw new AppError(409, "Activate the company before approving or publishing drafts.");
     }
 
-    const { send } = z.object({ send: z.boolean().optional() }).parse(req.body ?? {});
+    const { send, expectedUpdatedAt } = approveDraftSchema.parse(req.body ?? {});
+    // The claim below matches this same updatedAt, so an edit after this line stops it too.
+    const expected = expectedUpdatedAt === undefined ? null : new Date(expectedUpdatedAt).getTime();
+    if (expected !== null && expected !== draft.updatedAt.getTime()) throw draftChanged();
     // B-06: email to CRM contacts stays off until OUTBOUND_EMAIL_ENABLED=true.
     // Refuse before any claim, quota or provider call; approve-only still works.
     if (send) assertOutboundFeatureEnabled("email");
@@ -300,7 +312,15 @@ draftRouter.post("/:id/approve", async (req, res, next) => {
       },
       data: { status: "APPROVED" },
     });
-    if (claim.count !== 1) throw new AppError(409, "Draft was already decided or the company is inactive.");
+    if (claim.count !== 1) {
+      // Nothing was written. Only the reason is looked up: an edit in between, or a decision.
+      const now = expected === null ? null : await prisma.draft.findUnique({
+        where: { id: draft.id, company: memberCompany(req.auth!) },
+        select: { status: true, updatedAt: true },
+      });
+      if (now?.status === "PENDING" && now.updatedAt.getTime() !== expected) throw draftChanged();
+      throw new AppError(409, "Draft was already decided or the company is inactive.");
+    }
 
     let published = false;
     if (content) {
