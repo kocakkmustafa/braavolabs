@@ -148,8 +148,8 @@ is closed in code, B is a second net only.
   5 % floor when there is no budget, and the agent's `budgetUsdCap` bounds the
   first CASCADE / COMPARE leg in that case. `reservedProviderCall` itself now
   refuses any non-tenant source (`platform-off`).
-- **Ambiguous failures** (`lib/hold-settlement.ts`): an hourly sweep (only
-  with the cap flag) settles an open tenant-key hold older than 24 h at its
+- **Ambiguous failures** (`lib/hold-settlement.ts`): an hourly sweep (with
+  the cap flag off it runs on until no hold is open, then it stops) settles an open tenant-key hold older than 24 h at its
   own maximum, the pre-call worst case the gateway approved, recorded as
   `model.hold.settled-worst-case` plus the usual `model.spend`, and adds the
   same amount to the run and step cost (budgets treat settled holds as inside
