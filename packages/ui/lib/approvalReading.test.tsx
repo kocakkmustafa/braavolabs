@@ -24,6 +24,7 @@ describe("the rule", () => {
     expect(contentCut(row({ artifact: own() }))).toBe(false);
     expect(contentCut(row({ artifact: own({ cut: true }) }))).toBe(true);
     expect(contentCut(row({ descriptionCut: true }))).toBe(true);
+    expect(contentCut(row({ artifact: own({ changed: true }) }))).toBe(true);
     expect(contentCut(row({ additionalText: "x".repeat(2_000) + "…" }))).toBe(true);
     expect(contentCut(row({ additionalText: "short …" }))).toBe(false);
     expect(contentCut(row())).toBe(false);

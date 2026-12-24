@@ -30,7 +30,7 @@ const A_LOW = {
 const A_DANGER = {
   id: "a2", runId: "run-bbbbbbbb", type: "SPEND", status: "PENDING", description: "Müşteriye e-posta gönder", amountUsd: "12.50", // Prisma Decimal JSON'da METİN gelir
   createdAt: T0, expiresAt: null, metadata: { toolName: "send_email" }, run: run("run-bbbbbbbb"),
-  artifact: { kind: "email", title: "Haftalık özet", body: "Merhaba,\nBu hafta 14 e-posta yanıtlandı.", source: "draft" },
+  artifact: { kind: "email", title: "Haftalık özet", body: "Merhaba,\nBu hafta 14 e-posta yanıtlandı.", source: "action" }, // onayın kendi içeriği; bağı belli olmayan taslak ayrı testte
   details: { risk: "high", permissions: ["send_email"], dataTransfer: ["send_email ← girdi alanları: to, subject, body"], reversible: false },
 };
 const A_OLD = {
@@ -122,6 +122,15 @@ test.describe("bayrak KAPALI: /approvals eski ekranla birebir", () => {
     expect(existsSync(GOLDEN), "altın dosya yok: önce UX_APPROVALS_UPDATE_GOLDEN=1 ile ESKİ derlemede üret").toBe(true);
     const golden = JSON.parse(readFileSync(GOLDEN, "utf8")) as { list: string };
     expect(html).toBe(golden.list);
+  });
+
+  test("onaya bağlı olmayan taslak içerik diye gösterilmez", async ({ page }) => {
+    await prepare(page, "dark");
+    await mockApi(page, { list: [A_DANGER, { ...A_DANGER, id: "a5", description: "Bağsız taslak", artifact: { ...A_DANGER.artifact, title: "Başka bir işin özeti", source: "draft", guessed: true } }] });
+    await page.goto(`${UI}/approvals`);
+    await expect(page.getByText("Bağsız taslak")).toBeVisible();
+    await expect(page.getByText("Haftalık özet")).toBeVisible();
+    await expect(page.getByText("Başka bir işin özeti")).toHaveCount(0);
   });
 
   test("bayrak kapalı ve açık sunucuda oturumsuz /approvals aynı davranır (login'e yönlenir)", async ({ page }) => {

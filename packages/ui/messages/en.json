@@ -131,6 +131,7 @@
         "agentText": "Text from the agent",
         "valuesHidden": "Not shown here are the values of these fields:",
         "valuesUnnamed": "Further input values that are not shown here: {n}",
+        "changed": "The contact or the email sequence has changed since the agent asked, so the emails are not shown and this cannot be approved. You can still reject it; the agent can then ask again.",
         "cut": "This text is longer than what is shown here, so it cannot be approved here. You can still reject it and ask for a shorter text."
       }
     },
