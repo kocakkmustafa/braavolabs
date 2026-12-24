@@ -1934,7 +1934,8 @@
       "send": "다시 보내기",
       "sending": "보내는 중…",
       "sent": "{email}(으)로 새 링크를 보냈습니다. 스팸함도 확인해 주세요.",
-      "failed": "이메일을 보내지 못했습니다. 나중에 다시 시도하거나 {support}(으)로 문의해 주세요."
+      "failed": "이메일을 보내지 못했습니다. 나중에 다시 시도하거나 {support}(으)로 문의해 주세요.",
+      "verifiedTitle": "이메일 주소가 인증되었습니다"
     },
     "orderedReviews": {
       "title": "서명 검토",
@@ -2409,7 +2410,8 @@
       "loading": "업데이트 중…",
       "successTitle": "비밀번호를 변경했습니다!",
       "successDesc": "로그인 화면으로 이동 중…",
-      "back": "← 로그인으로 돌아가기"
+      "back": "← 로그인으로 돌아가기",
+      "linkDead": "이 링크는 만료되었거나 이미 사용되었습니다. 여기에서 새 링크를 요청하세요."
     },
     "brandPanel": {
       "footer": "© 2026 Braavolabs. Claude로 제작했습니다."

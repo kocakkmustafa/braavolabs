@@ -1934,7 +1934,8 @@
       "send": "Renvoyer",
       "sending": "Envoi…",
       "sent": "Nous avons envoyé un nouveau lien à {email}. Regardez aussi dans les spams.",
-      "failed": "L'e-mail n'a pas pu être envoyé. Réessayez plus tard ou écrivez à {support}."
+      "failed": "L'e-mail n'a pas pu être envoyé. Réessayez plus tard ou écrivez à {support}.",
+      "verifiedTitle": "Votre adresse e-mail est vérifiée"
     },
     "orderedReviews": {
       "title": "Revues signées",
@@ -2409,7 +2410,8 @@
       "loading": "Mise à jour...",
       "successTitle": "Mot de passe mis à jour !",
       "successDesc": "Redirection vers la connexion...",
-      "back": "← Retour à la connexion"
+      "back": "← Retour à la connexion",
+      "linkDead": "Ce lien a expiré ou a déjà été utilisé. Demandez-en un nouveau ici."
     },
     "brandPanel": {
       "footer": "© 2026 Braavolabs. Conçu avec Claude."

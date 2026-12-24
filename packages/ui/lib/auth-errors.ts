@@ -1,5 +1,10 @@
 import { ApiRequestError } from "./api";
 
+/** The reset link ended or was used. The text is what a server before the code answers. */
+export const isDeadResetLink = (error: unknown): boolean =>
+  error instanceof ApiRequestError && error.status === 400 &&
+  (error.code === "RESET_LINK_INVALID" || error.serverError === "Invalid or expired reset token");
+
 /** Public auth forms expose localized categories, never raw server messages. */
 export function authErrorKey(error: unknown, options: { credentials?: boolean } = {}) {
   if (error instanceof ApiRequestError) {

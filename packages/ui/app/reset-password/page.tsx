@@ -3,12 +3,13 @@ import { useLocalizedFailure } from "../../lib/localized-error";
 
 import { useTranslations as useLegacyTranslations } from "next-intl";
 
-import { Suspense, useState, useId, useEffect } from "react";
+import { Suspense, useState, useId, useEffect, useRef } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useLocale, useTranslations } from "next-intl";
 import { bidiIsolate } from "../../i18n/locales";
 import { SUPPORT_EMAIL } from "../../lib/contact";
 import { api } from "../../lib/api";
+import { isDeadResetLink } from "../../lib/auth-errors";
 
 // ── Password-strength helpers ─────────────────────────────────────
 function calcStrength(v: string): number {
@@ -93,7 +94,7 @@ function ResetPasswordInner() {
 
   // Re-check token whenever searchParams change (client navigation)
   useEffect(() => {
-    if (token) setView("new-password");
+    if (token) { setLinkDead(false); setView("new-password"); }
   }, [token]);
 
   // ── request-email state ────────────────────────────────────────
@@ -122,6 +123,11 @@ function ResetPasswordInner() {
   const [error, setError] = useState<string | null>(null);
   const strength = calcStrength(password);
 
+  // The link ended or was used: say so and offer the form for a new one. The keyboard goes with it.
+  const [linkDead, setLinkDead] = useState(false);
+  const deadNote = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (linkDead) deadNote.current?.focus(); }, [linkDead]);
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (password.length < 8) { setError(t("auth.validation.passwordMin")); return; }
@@ -136,6 +142,17 @@ function ResetPasswordInner() {
       // replace — consumed token; back-button shouldn't re-fire reset.
       setTimeout(() => router.replace("/login"), 2500);
     } catch (err) {
+      if (isDeadResetLink(err)) {
+        setPassword("");
+        setConfirm("");
+        setStatus("idle");
+        setReqStatus("idle");
+        setLinkDead(true);
+        setView("request");
+        // Without the dead link in the address, a reload stays at the form for a new one.
+        router.replace("/reset-password");
+        return;
+      }
       setError(describeFailure(err, t("auth.errors.generic")));
       setStatus("error");
     }
@@ -281,11 +298,22 @@ function ResetPasswordInner() {
                     href="/login"
                     className="text-sm font-semibold text-primary hover:opacity-80 transition-opacity"
                   >
-                    ← {t("auth.reset.back")}
+                    {t("auth.reset.back")}
                   </a>
                 </div>
               ) : (
                 <form onSubmit={handleRequestSubmit} className="space-y-4" noValidate>
+                  {linkDead && (
+                    <div
+                      ref={deadNote}
+                      role="alert"
+                      tabIndex={-1}
+                      className="px-4 py-3 rounded-xl text-sm text-on-surface"
+                      style={{ background: "rgba(245,158,11,0.10)", border: "1px solid rgba(245,158,11,0.35)" }}
+                    >
+                      {t("auth.reset.linkDead")}
+                    </div>
+                  )}
                   {reqError && (
                     <div
                       className="px-4 py-3 rounded-xl text-sm"
@@ -324,7 +352,7 @@ function ResetPasswordInner() {
 
                   <div className="text-center pt-1">
                     <a href="/login" className="text-xs text-on-surface-variant hover:text-primary transition-colors">
-                      ← {t("auth.reset.back")}
+                      {t("auth.reset.back")}
                     </a>
                   </div>
                 </form>

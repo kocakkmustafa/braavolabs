@@ -1934,7 +1934,8 @@
       "send": "重新发送",
       "sending": "正在发送…",
       "sent": "我们已向 {email} 发送新链接。也请查看垃圾邮件文件夹。",
-      "failed": "邮件未能发送。请稍后重试，或写信至 {support}。"
+      "failed": "邮件未能发送。请稍后重试，或写信至 {support}。",
+      "verifiedTitle": "您的邮箱地址已验证"
     },
     "orderedReviews": {
       "title": "签名审核",
@@ -2409,7 +2410,8 @@
       "loading": "正在更新…",
       "successTitle": "密码已更新！",
       "successDesc": "正在跳转至登录页面…",
-      "back": "← 返回登录"
+      "back": "← 返回登录",
+      "linkDead": "此链接已过期或已被使用。请在此处申请新链接。"
     },
     "brandPanel": {
       "footer": "© 2026 Braavolabs。使用 Claude 构建。"

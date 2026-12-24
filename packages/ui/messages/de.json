@@ -1934,7 +1934,8 @@
       "send": "Erneut senden",
       "sending": "Wird gesendet…",
       "sent": "Wir haben einen neuen Link an {email} gesendet. Sieh auch im Spam-Ordner nach.",
-      "failed": "Die E-Mail konnte nicht gesendet werden. Versuch es später erneut oder schreib an {support}."
+      "failed": "Die E-Mail konnte nicht gesendet werden. Versuch es später erneut oder schreib an {support}.",
+      "verifiedTitle": "Deine E-Mail-Adresse ist bestätigt"
     },
     "orderedReviews": {
       "title": "Signierte Prüfungen",
@@ -2409,7 +2410,8 @@
       "loading": "Wird aktualisiert...",
       "successTitle": "Passwort aktualisiert!",
       "successDesc": "Weiterleitung zum Login...",
-      "back": "← Zurück zum Login"
+      "back": "← Zurück zum Login",
+      "linkDead": "Dieser Link ist abgelaufen oder wurde bereits verwendet. Fordere hier einen neuen an."
     },
     "brandPanel": {
       "footer": "© 2026 Braavolabs. Mit Claude gebaut."
