@@ -1328,7 +1328,11 @@
       "confirmRestore": "是否将步骤恢复到此版本？当前步骤会先保存为新的修订版本。",
       "latest": "最新",
       "versionN": "版本 {n}",
-      "stepCount": "{n} 个步骤"
+      "stepCount": "{n} 个步骤",
+      "restoreFailed": "无法恢复此版本。请重试。",
+      "restoreFrozen": "此流水线是一个 playbook，其步骤已冻结，因此无法恢复早期版本。",
+      "restoreGone": "此版本已不可用。请关闭此窗口并重新打开历史记录。",
+      "restoreInvalid": "无法恢复此版本：它没有已保存的步骤，或其中某个步骤名称已不再允许使用。"
     },
     "compare": {
       "title": "对比模型",
@@ -2011,7 +2015,8 @@
       "send": "重新发送",
       "sending": "正在发送…",
       "sent": "我们已向 {email} 发送新链接。也请查看垃圾邮件文件夹。",
-      "failed": "邮件未能发送。请稍后重试，或写信至 {support}。"
+      "failed": "邮件未能发送。请稍后重试，或写信至 {support}。",
+      "verifiedTitle": "您的邮箱地址已验证"
     },
     "orderedReviews": {
       "title": "签名审核",
@@ -2439,7 +2444,15 @@
       "nameRequired": "请输入姓名。",
       "orgRequired": "请输入组织名称。",
       "passwordsMismatch": "两次输入的密码不一致。",
-      "invalidResetLink": "重置链接无效。"
+      "invalidResetLink": "重置链接无效。",
+      "rules": {
+        "intro": "请修改密码。密码要求：",
+        "min": "至少{n}个字符",
+        "max": "不超过{n}个字符",
+        "upper": "一个大写字母（A–Z）",
+        "lower": "一个小写字母（a–z）",
+        "digit": "一个数字（0–9）"
+      }
     },
     "strength": {
       "label": "密码强度：",
@@ -2486,7 +2499,8 @@
       "loading": "正在更新…",
       "successTitle": "密码已更新！",
       "successDesc": "正在跳转至登录页面…",
-      "back": "← 返回登录"
+      "back": "← 返回登录",
+      "linkDead": "此链接已过期或已被使用。请在此处申请新链接。"
     },
     "brandPanel": {
       "footer": "© 2026 Braavolabs。使用 Claude 构建。"

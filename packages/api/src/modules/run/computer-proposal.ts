@@ -18,7 +18,8 @@ import { assignmentConsent, executionGrantsRequired } from "./execution-gate";
 import { executionGrantEnabled } from "./execution-grant";
 import { closeGrantAnchor } from "./execution-grant-request";
 import { abandonedResultHash } from "./executor-contract";
-import { readDispatch } from "./executor-dispatch";
+import { mayRunUseComputer } from "../team-seats/gate";
+import { readDispatch, withoutSeat } from "./executor-dispatch";
 import { runStepOnComputer, waits, type ComputerOutcome } from "./executor-worker";
 import { lookKind, lookSchema } from "./look-input";
 import { answers, closeIn, leftBehind, type AnswerStatus } from "./proposal-end";
@@ -125,6 +126,7 @@ export async function writeProposal(asker: Asker, proposed: Proposed, ordinal: n
     const owner = await tx.user.findFirst({ where: { id: userId, tenantId, emailVerifiedAt: { not: null }, role: { in: ["ADMIN", "OWNER"] } },
       select: { id: true } });
     if (!owner) return "no_computer";
+    if (!await mayRunUseComputer(actor, asker.runId, tx)) return "no_seat";
     const computers = await tx.executorCredential.findMany({ where: { tenantId, userId, revokedAt: null,
       ...(scope.computerId ? { computerId: scope.computerId } : {}) }, select: { computerId: true }, distinct: ["computerId"], take: 2 });
     // None yet: the first start enrolls one. Two: a person has to name one of them in the step.
@@ -208,8 +210,10 @@ async function stillWaiting(t: Target) {
   const state = await scoped(t.tenantId, tx => proposalState(tx, t, t.runId));
   if (!state || state === "changed") throw new Over(state ?? "stopped");
   const a = await liveAssignment(t);
+  const consent = a && await assignmentConsent(t, a.id);
+  // What was handed over is waited for; before that a lost seat ends it (EK4-04).
+  if (consent !== "used" && await withoutSeat(t, t.runId)) throw new Over("no_seat");
   if (!a) return;
-  const consent = await assignmentConsent(t, a.id);
   if (consent === "used") {
     if ((a.ended || a.lapsedMs > silentMs) && !await settled(t, a.id)) throw new Over("unknown");
     return;
@@ -284,7 +288,7 @@ async function approvedClick(t: Target, assignmentId: string) {
 
 const outcomes: Record<ComputerOutcome["status"], AnswerStatus> = { succeeded: "done", failed: "failed", unknown: "unknown",
   unbound: "unknown", blocked: "unknown", unclaimed: "not_started", disabled: "off", invalid: "invalid", not_running: "stopped",
-  interrupted: "stopped", lost: "stopped" };
+  interrupted: "stopped", lost: "stopped", no_seat: "no_seat" };
 
 /** Waits for the end of one written proposal and closes it. Never throws: the answer is a result. */
 async function follow(written: Written, asker: Asker, opts: ReturnType<typeof waits>): Promise<AnswerStatus> {
@@ -341,7 +345,7 @@ async function released(t: Target, status: AnswerStatus): Promise<AnswerStatus> 
 }
 
 /** The phone questions of this action are over with it: their runs hold nothing any more. */
-async function closeAnchors(t: Pick<Target, "tenantId" | "userId" | "runId">) {
+export async function closeAnchors(t: Pick<Target, "tenantId" | "userId" | "runId">) {
   const transaction = pairingAuthority();
   if (!transaction) return;
   const ids = await scoped(t.tenantId, tx => tx.executionAssignment.findMany({ where: { tenantId: t.tenantId, userId: t.userId, runId: t.runId },

@@ -13,7 +13,7 @@ import { scoped } from "./execution-assignment";
 import { executionGrantEnabled, liveApprovalFor, sendToPhone } from "./execution-grant";
 import { anchorPrefix, closeExpiredAnchors, closeGrantAnchor, verifiedOwner } from "./execution-grant-request";
 import { uuidSchema } from "./executor-contract";
-import { assignmentStopped } from "./executor-dispatch";
+import { assignmentRefused } from "./executor-dispatch";
 import { lookSchema } from "./look-input";
 import { liveProposal } from "./proposal-run";
 
@@ -67,7 +67,7 @@ export async function requestClick(req: Request, assignmentId: string): Promise<
   const { preview, ...body } = parsed.data;
   return runWithTenant(actor.tenantId, async () => {
     // ONY-05: the look was claimed before a global Stop or an agent lock; nobody is asked after it.
-    if (await assignmentStopped(actor, assignmentId)) return null;
+    if (await assignmentRefused(actor, assignmentId)) return null;
     await closeExpiredAnchors(actor);
     if (await transaction(tx => liveApprovalFor(tx, actor.tenantId, assignmentId))) return null;
     const asked = await scoped(actor.tenantId, async tx => {

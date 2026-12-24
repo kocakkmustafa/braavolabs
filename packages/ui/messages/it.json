@@ -1328,7 +1328,11 @@
       "confirmRestore": "Ripristinare i passaggi a questa versione? Prima verranno salvati come nuova revisione i passaggi attuali.",
       "latest": "Più recente",
       "versionN": "Versione {n}",
-      "stepCount": "{n} passaggi"
+      "stepCount": "{n} passaggi",
+      "restoreFailed": "Impossibile ripristinare questa versione. Riprova.",
+      "restoreFrozen": "Questa pipeline è un playbook. I suoi passaggi sono bloccati, quindi non si può ripristinare una versione precedente.",
+      "restoreGone": "Questa versione non è più disponibile. Chiudi questa finestra e riapri la cronologia.",
+      "restoreInvalid": "Questa versione non può essere ripristinata: non ha passaggi salvati oppure il nome di un passaggio non è più consentito."
     },
     "compare": {
       "title": "Confronta modelli",
@@ -2011,7 +2015,8 @@
       "send": "Invia di nuovo",
       "sending": "Invio in corso…",
       "sent": "Abbiamo inviato un nuovo link a {email}. Controlla anche la cartella spam.",
-      "failed": "Impossibile inviare l'e-mail. Riprova più tardi o scrivi a {support}."
+      "failed": "Impossibile inviare l'e-mail. Riprova più tardi o scrivi a {support}.",
+      "verifiedTitle": "Il tuo indirizzo e-mail è verificato"
     },
     "orderedReviews": {
       "title": "Revisioni firmate",
@@ -2439,7 +2444,15 @@
       "nameRequired": "Nome e cognome sono obbligatori.",
       "orgRequired": "Il nome dell’organizzazione è obbligatorio.",
       "passwordsMismatch": "Le password non coincidono.",
-      "invalidResetLink": "Link di reimpostazione non valido."
+      "invalidResetLink": "Link di reimpostazione non valido.",
+      "rules": {
+        "intro": "Modifica la password. Deve avere:",
+        "min": "almeno {n} caratteri",
+        "max": "non più di {n} caratteri",
+        "upper": "una lettera maiuscola (A–Z)",
+        "lower": "una lettera minuscola (a–z)",
+        "digit": "una cifra (0–9)"
+      }
     },
     "strength": {
       "label": "Sicurezza della password:",
@@ -2486,7 +2499,8 @@
       "loading": "Aggiornamento…",
       "successTitle": "Password aggiornata!",
       "successDesc": "Reindirizzamento all’accesso…",
-      "back": "← Torna all’accesso"
+      "back": "← Torna all’accesso",
+      "linkDead": "Questo link è scaduto o è già stato usato. Richiedine uno nuovo qui."
     },
     "brandPanel": {
       "footer": "© 2026 Braavolabs. Realizzato con Claude."

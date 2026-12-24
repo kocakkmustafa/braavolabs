@@ -1328,7 +1328,11 @@
       "confirmRestore": "Restaurar as etapas para esta versão? As etapas atuais serão salvas primeiro como uma nova revisão.",
       "latest": "Mais recente",
       "versionN": "Versão {n}",
-      "stepCount": "{n} etapas"
+      "stepCount": "{n} etapas",
+      "restoreFailed": "Não foi possível restaurar esta versão. Tente de novo.",
+      "restoreFrozen": "Este pipeline é um playbook. As etapas dele estão congeladas, então nenhuma versão anterior pode ser restaurada.",
+      "restoreGone": "Esta versão não está mais disponível. Feche esta janela e abra o histórico de novo.",
+      "restoreInvalid": "Esta versão não pode ser restaurada: ela não tem etapas salvas ou o nome de uma das etapas não é mais permitido."
     },
     "compare": {
       "title": "Comparar modelos",
@@ -2011,7 +2015,8 @@
       "send": "Enviar de novo",
       "sending": "Enviando…",
       "sent": "Enviamos um novo link para {email}. Confira também a pasta de spam.",
-      "failed": "Não foi possível enviar o e-mail. Tente mais tarde ou escreva para {support}."
+      "failed": "Não foi possível enviar o e-mail. Tente mais tarde ou escreva para {support}.",
+      "verifiedTitle": "Seu endereço de e-mail foi verificado"
     },
     "orderedReviews": {
       "title": "Revisões assinadas",
@@ -2439,7 +2444,15 @@
       "nameRequired": "O nome completo é obrigatório.",
       "orgRequired": "O nome da organização é obrigatório.",
       "passwordsMismatch": "As senhas não coincidem.",
-      "invalidResetLink": "Link de redefinição inválido."
+      "invalidResetLink": "Link de redefinição inválido.",
+      "rules": {
+        "intro": "Ajuste sua senha. Ela precisa ter:",
+        "min": "pelo menos {n} caracteres",
+        "max": "no máximo {n} caracteres",
+        "upper": "uma letra maiúscula (A–Z)",
+        "lower": "uma letra minúscula (a–z)",
+        "digit": "um dígito (0–9)"
+      }
     },
     "strength": {
       "label": "Força da senha:",
@@ -2486,7 +2499,8 @@
       "loading": "Atualizando...",
       "successTitle": "Senha atualizada!",
       "successDesc": "Redirecionando para o login...",
-      "back": "← Voltar ao login"
+      "back": "← Voltar ao login",
+      "linkDead": "Este link expirou ou já foi usado. Solicite um novo aqui."
     },
     "brandPanel": {
       "footer": "© 2026 Braavolabs. Criado com Claude."

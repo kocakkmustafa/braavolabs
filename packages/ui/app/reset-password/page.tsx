@@ -3,12 +3,14 @@ import { useLocalizedFailure } from "../../lib/localized-error";
 
 import { useTranslations as useLegacyTranslations } from "next-intl";
 
-import { Suspense, useState, useId, useEffect } from "react";
+import { Suspense, useState, useId, useEffect, useRef } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useLocale, useTranslations } from "next-intl";
 import { bidiIsolate } from "../../i18n/locales";
 import { SUPPORT_EMAIL } from "../../lib/contact";
 import { api } from "../../lib/api";
+import { isDeadResetLink } from "../../lib/auth-errors";
+import { PASSWORD_MAX, PASSWORD_MIN, unmetPasswordRules } from "../../lib/password-rules";
 
 // ── Password-strength helpers ─────────────────────────────────────
 function calcStrength(v: string): number {
@@ -36,6 +38,8 @@ function Field({
   onChange,
   placeholder,
   autoComplete,
+  inputRef,
+  describedBy,
 }: {
   label: string;
   type: string;
@@ -43,6 +47,9 @@ function Field({
   onChange: (v: string) => void;
   placeholder?: string;
   autoComplete?: string;
+  inputRef?: React.Ref<HTMLInputElement>;
+  /** The id of the note that says what is wrong with the value. */
+  describedBy?: string;
 }) {
   const fieldId = useId();
   return (
@@ -52,6 +59,9 @@ function Field({
       </label>
       <input
         id={fieldId}
+        ref={inputRef}
+        aria-invalid={describedBy ? true : undefined}
+        aria-describedby={describedBy}
         type={type}
         value={value}
         onChange={(e) => onChange(e.target.value)}
@@ -84,7 +94,10 @@ function ResetPasswordInner() {
   const locale = useLocale();
   const router = useRouter();
   const searchParams = useSearchParams();
-  const token = searchParams.get("token") ?? "";
+  // A link without its token, or with one longer than the server takes, is dead before it is tried.
+  const given = searchParams.get("token");
+  const cutLink = given !== null && (given === "" || given.length > 256);
+  const token = cutLink ? "" : given ?? "";
 
   // UI state: "request" when no token, "new-password" when token present
   const [view, setView] = useState<"request" | "new-password" | "done">(
@@ -93,7 +106,7 @@ function ResetPasswordInner() {
 
   // Re-check token whenever searchParams change (client navigation)
   useEffect(() => {
-    if (token) setView("new-password");
+    if (token) { setLinkDead(false); setView("new-password"); }
   }, [token]);
 
   // ── request-email state ────────────────────────────────────────
@@ -121,10 +134,21 @@ function ResetPasswordInner() {
   const [status, setStatus] = useState<"idle" | "loading" | "done" | "error">("idle");
   const [error, setError] = useState<string | null>(null);
   const strength = calcStrength(password);
+  // After a refusal the note stays, and shortens while the person types, until every rule is met.
+  const [refused, setRefused] = useState(false);
+  const unmet = refused ? unmetPasswordRules(password) : [];
+  const passwordField = useRef<HTMLInputElement>(null);
+  const rulesId = useId();
+
+  // The link ended or was used: say so and offer the form for a new one. The keyboard goes with it.
+  const [linkDead, setLinkDead] = useState(cutLink);
+  const deadNote = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (linkDead) deadNote.current?.focus(); }, [linkDead]);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (password.length < 8) { setError(t("auth.validation.passwordMin")); return; }
+    if (unmetPasswordRules(password).length) { setError(null); setRefused(true); passwordField.current?.focus(); return; }
+    setRefused(false);
     if (password !== confirm) { setError(t("auth.validation.passwordsMismatch")); return; }
     if (!token) { setError(t("auth.validation.invalidResetLink")); return; }
     setError(null);
@@ -136,6 +160,18 @@ function ResetPasswordInner() {
       // replace — consumed token; back-button shouldn't re-fire reset.
       setTimeout(() => router.replace("/login"), 2500);
     } catch (err) {
+      if (isDeadResetLink(err)) {
+        setPassword("");
+        setConfirm("");
+        setRefused(false);
+        setStatus("idle");
+        setReqStatus("idle");
+        setLinkDead(true);
+        setView("request");
+        // Without the dead link in the address, a reload stays at the form for a new one.
+        router.replace("/reset-password");
+        return;
+      }
       setError(describeFailure(err, t("auth.errors.generic")));
       setStatus("error");
     }
@@ -281,11 +317,22 @@ function ResetPasswordInner() {
                     href="/login"
                     className="text-sm font-semibold text-primary hover:opacity-80 transition-opacity"
                   >
-                    ← {t("auth.reset.back")}
+                    {t("auth.reset.back")}
                   </a>
                 </div>
               ) : (
                 <form onSubmit={handleRequestSubmit} className="space-y-4" noValidate>
+                  {linkDead && (
+                    <div
+                      ref={deadNote}
+                      role="alert"
+                      tabIndex={-1}
+                      className="px-4 py-3 rounded-xl text-sm text-on-surface"
+                      style={{ background: "rgba(245,158,11,0.10)", border: "1px solid rgba(245,158,11,0.35)" }}
+                    >
+                      {t("auth.reset.linkDead")}
+                    </div>
+                  )}
                   {reqError && (
                     <div
                       className="px-4 py-3 rounded-xl text-sm"
@@ -324,7 +371,7 @@ function ResetPasswordInner() {
 
                   <div className="text-center pt-1">
                     <a href="/login" className="text-xs text-on-surface-variant hover:text-primary transition-colors">
-                      ← {t("auth.reset.back")}
+                      {t("auth.reset.back")}
                     </a>
                   </div>
                 </form>
@@ -363,7 +410,19 @@ function ResetPasswordInner() {
                     onChange={setPassword}
                     placeholder={t("auth.reset.newPasswordPlaceholder")}
                     autoComplete="new-password"
+                    inputRef={passwordField}
+                    describedBy={unmet.length ? rulesId : undefined}
                   />
+                  {unmet.length > 0 && (
+                    <div id={rulesId} role="alert" className="mt-2 text-sm" style={{ color: "#FF8A8A" }}>
+                      <p>{t("auth.validation.rules.intro")}</p>
+                      <ul className="list-disc" style={{ paddingInlineStart: 20 }}>
+                        {unmet.map((rule) => (
+                          <li key={rule}>{t(`auth.validation.rules.${rule}`, { n: rule === "max" ? PASSWORD_MAX : PASSWORD_MIN })}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
                   {/* Strength meter */}
                   {password && (
                     <div className="mt-2">

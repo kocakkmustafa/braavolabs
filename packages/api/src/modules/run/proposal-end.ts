@@ -27,6 +27,7 @@ export const answers = {
   invalid: "This action is not possible: the key combination, the text or the position is not allowed, or the text is too long to be read on a phone.",
   not_allowed: "This step may not act in that app.",
   no_computer: "No computer is set for this step, or its owner cannot approve actions on it.",
+  no_seat: "The owner of this computer has no seat in this team any more, so work that starts by itself cannot use it. Nothing was done. Do not ask again; go on without it.",
   no_session: "This run is not part of a work session, so no computer can take its actions.",
   off: "Actions on a computer are switched off.",
 } as const;

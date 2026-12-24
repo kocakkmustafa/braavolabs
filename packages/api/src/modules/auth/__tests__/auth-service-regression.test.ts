@@ -305,7 +305,45 @@ describe("refresh token consumption", () => {
   });
 });
 
+/** One answer for unknown, ended, used and superseded links: it says nothing about an account. */
+const DEAD_LINK = { statusCode: 400, code: "RESET_LINK_INVALID", message: "Invalid or expired reset token", details: undefined };
+
 describe("password reset single-use boundary", () => {
+  // ONY-15: a sealed relay session of a phone ends with the login it was opened in.
+  describe("with sealed sessions on", () => {
+    beforeEach(() => { vi.stubEnv("RELAY_SEALED_ENVELOPE", "true"); });
+    afterEach(() => { vi.unstubAllEnvs(); });
+    const mine = { where: { userId: "user-a", tenantId: "tenant-a" } };
+
+    it("ends the person's logins before the new password counts, and once more after it", async () => {
+      const at: string[] = [];
+      db.pushSession.deleteMany.mockImplementation(async () => { at.push(users[0].passwordHash); return { count: 1 }; });
+      await resetPassword(resetToken, "NewPassword1");
+      expect(at).toEqual(["old-password-hash", "test-hash:NewPassword1"]);
+      expect(db.pushSession.deleteMany.mock.calls).toEqual([[mine], [mine]]);
+    });
+
+    it("changes nothing and keeps the link when the logins cannot be ended", async () => {
+      db.pushSession.deleteMany.mockRejectedValueOnce(new Error("unavailable"));
+      await expect(resetPassword(resetToken, "NewPassword1")).rejects.toThrow("unavailable");
+      expect(users[0].passwordHash).toBe("old-password-hash");
+      db.pushSession.deleteMany.mockResolvedValue({ count: 0 });
+      await resetPassword(resetToken, "NewPassword1");
+      expect(users[0].passwordHash).toBe("test-hash:NewPassword1");
+    });
+
+    it("stays done when only the second look fails", async () => {
+      db.pushSession.deleteMany.mockResolvedValueOnce({ count: 1 }).mockRejectedValueOnce(new Error("unavailable"));
+      await resetPassword(resetToken, "NewPassword1");
+      expect(users[0].passwordHash).toBe("test-hash:NewPassword1");
+    });
+  });
+
+  it("leaves the logins alone while sealed sessions are off", async () => {
+    await resetPassword(resetToken, "NewPassword1");
+    expect(db.pushSession.deleteMany).not.toHaveBeenCalled();
+  });
+
   it("allows exactly one concurrent reset and does not overwrite its winning password", async () => {
     const outcomes = await Promise.allSettled([
       resetPassword(resetToken, "FirstPassword1"),
@@ -313,7 +351,7 @@ describe("password reset single-use boundary", () => {
     ]);
     expect(outcomes.filter((o) => o.status === "fulfilled")).toHaveLength(1);
     const rejected = outcomes.find((o) => o.status === "rejected") as PromiseRejectedResult;
-    expect(rejected.reason).toMatchObject({ statusCode: 400 });
+    expect(rejected.reason).toMatchObject(DEAD_LINK);
     expect(users[0].passwordHash).toBe("test-hash:FirstPassword1");
     expect(users[0].resetTokenHash).toBeNull();
     expect(db.activityLog.create).toHaveBeenCalledOnce();
@@ -324,7 +362,7 @@ describe("password reset single-use boundary", () => {
       users[0].resetTokenExpiresAt = new Date(0);
       return "late-password-hash";
     });
-    await expect(resetPassword(resetToken, "NewPassword1")).rejects.toMatchObject({ statusCode: 400 });
+    await expect(resetPassword(resetToken, "NewPassword1")).rejects.toMatchObject(DEAD_LINK);
     expect(users[0].passwordHash).toBe("old-password-hash");
   });
 
@@ -333,19 +371,19 @@ describe("password reset single-use boundary", () => {
       users[0].resetTokenHash = "new-reset-hash";
       return "stale-password-hash";
     });
-    await expect(resetPassword(resetToken, "NewPassword1")).rejects.toMatchObject({ statusCode: 400 });
+    await expect(resetPassword(resetToken, "NewPassword1")).rejects.toMatchObject(DEAD_LINK);
     expect(users[0].resetTokenHash).toBe("new-reset-hash");
     expect(users[0].passwordHash).toBe("old-password-hash");
   });
 
   it("preserves a normal reset and rejects expired, invalid and replayed links", async () => {
-    await expect(resetPassword("unknown-reset-token", "NewPassword1")).rejects.toMatchObject({ statusCode: 400 });
+    await expect(resetPassword("unknown-reset-token", "NewPassword1")).rejects.toMatchObject(DEAD_LINK);
     users[0].resetTokenExpiresAt = new Date(0);
-    await expect(resetPassword(resetToken, "NewPassword1")).rejects.toMatchObject({ statusCode: 400 });
+    await expect(resetPassword(resetToken, "NewPassword1")).rejects.toMatchObject(DEAD_LINK);
     users[0].resetTokenExpiresAt = new Date(Date.now() + 60_000);
     await resetPassword(resetToken, "NewPassword1");
     expect(users[0].passwordHash).toBe("test-hash:NewPassword1");
-    await expect(resetPassword(resetToken, "AnotherPassword2")).rejects.toMatchObject({ statusCode: 400 });
+    await expect(resetPassword(resetToken, "AnotherPassword2")).rejects.toMatchObject(DEAD_LINK);
   });
 });
 

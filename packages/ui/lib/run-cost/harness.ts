@@ -64,13 +64,16 @@ export function mountScreen(
     locale = "en",
     get = () => ({}),
     props = {},
-  }: { params?: Record<string, string>; locale?: string; get?: (call: Call) => unknown; props?: any } = {},
+    search = "",
+  }: { params?: Record<string, string>; locale?: string; get?: (call: Call) => unknown; props?: any; search?: string } = {},
 ) {
   const clock = { now: NOW };
   const messages = messagesOf(locale);
   const h = {
     clock,
     params,
+    /** The query of the address; a router call to another query changes it, as the browser does. */
+    search,
     calls: [] as Call[],
     replies: [] as Reply[],
     pushed: [] as string[],
@@ -120,6 +123,7 @@ export function mountScreen(
       });
     },
     forwardRef: (render: any) => (p: any) => render(p, null),
+    Suspense: ({ children }: any) => children,
   };
 
   // ── A document with focus and native dialogs ──
@@ -177,7 +181,12 @@ export function mountScreen(
     }
     return translate.get(key);
   };
-  const router = { push: (to: string) => h.pushed.push(to), replace: (to: string) => h.pushed.push(to) };
+  const go = (to: string) => {
+    h.pushed.push(to);
+    h.search = to.split("?")[1] ?? "";
+    dirty = true;
+  };
+  const router = { push: go, replace: go };
   const jsx = (type: any, p: any, key?: any) => ({ jsx: true, type, props: p ?? {}, key });
   const store = Object.assign((select: any) => select(auth.useAppStore.getState()), { getState: auth.useAppStore.getState });
   const cache = new Map<string, any>();
@@ -200,10 +209,10 @@ export function mountScreen(
       if (name === "@ai-company-os/core") return core;
       if (name === "next/link") return { __esModule: true, default: "a" };
       if (name === "next/dynamic") return { __esModule: true, default: () => () => null };
-      if (name === "next/navigation") return { useParams: () => h.params, useRouter: () => router };
+      if (name === "next/navigation") return { useParams: () => h.params, useSearchParams: () => new URLSearchParams(h.search), useRouter: () => router };
       if (STUBS.test(name)) return new Proxy({ __esModule: true }, { get: (o: any, k) => (k in o ? o[k] : () => null) });
       if (name.endsWith("/Toast")) return { useToast: () => ({ toast() {} }) };
-      if (name.endsWith("/lib/api")) return transport;
+      if (name.endsWith("/lib/api") || (name === "./api" && dirname(path) === resolve(UI, "lib"))) return transport;
       if (name.endsWith("/lib/store")) return { ...auth, useAppStore: store };
       if (name.endsWith("/useAuthGuard")) return { useAuthGuard: () => ({ token: auth.useAppStore.getState().token, hydrated: true }) };
       if (name.endsWith(".json")) return JSON.parse(readFileSync(resolve(dirname(path), name), "utf8"));

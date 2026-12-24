@@ -171,6 +171,7 @@ export default function PipelineDetailPage() {
   const [revisions, setRevisions] = useState<PipelineRevision[]>([]);
   const [revisionsLoading, setRevisionsLoading] = useState(false);
   const [restoringId, setRestoringId] = useState<string | null>(null);
+  const [restoreErr, setRestoreErr] = useState<string | null>(null);
   const costConsent = useCostConsent(pipelineId);
 
   // The form opens in the inspector, which stands under the canvas on a narrow page.
@@ -315,6 +316,7 @@ export default function PipelineDetailPage() {
   // D4 — revision history. Open the panel and lazy-load prior step snapshots.
   async function openHistory() {
     setShowHistory(true);
+    setRestoreErr(null);
     if (!token || !pipelineId) return;
     setRevisionsLoading(true);
     try {
@@ -331,15 +333,19 @@ export default function PipelineDetailPage() {
     if (!token || !pipelineId) return;
     if (!window.confirm(t("app.revisions.confirmRestore"))) return;
     setRestoringId(revisionId);
+    setRestoreErr(null);
+    let restored = false;
     try {
       await api.restorePipelineRevision(token, pipelineId, revisionId);
+      restored = true;
       const fresh = await api.getPipeline(token, pipelineId);
       setPipeline(fresh);
       // Refresh the list — the restore itself created a new revision.
       const { revisions: next } = await api.pipelineRevisions(token, pipelineId);
       setRevisions(next);
-    } catch {
-      /* surfaced via the list staying as-is; keep the panel open */
+    } catch (e) {
+      // Restored, but the page could not be read again: that is not a refusal.
+      setRestoreErr(describeFailure(e, t(restored ? "app.pipelineDetail.loadFailed" : restoreFailureKey(e))));
     } finally {
       setRestoringId(null);
     }
@@ -1400,6 +1406,7 @@ export default function PipelineDetailPage() {
           revisions={revisions}
           loading={revisionsLoading}
           restoringId={restoringId}
+          error={restoreErr}
           onRestore={restoreRevision}
           onClose={() => setShowHistory(false)}
           t={t}
@@ -1407,6 +1414,15 @@ export default function PipelineDetailPage() {
       )}
     </div>
   );
+}
+
+/** Why the server refused a restore (api: pipeline/router.ts, POST /:id/revisions/restore). Its own words are never shown. */
+function restoreFailureKey(error: unknown): string {
+  const { status, code } = (error ?? {}) as { status?: unknown; code?: unknown };
+  if (code === "playbook_frozen") return "app.revisions.restoreFrozen";
+  if (status === 404) return "app.revisions.restoreGone";
+  if (status === 422) return "app.revisions.restoreInvalid";
+  return "app.revisions.restoreFailed";
 }
 
 /* ── Revision history modal (D4) ───────────────────────────────────────────
@@ -1417,6 +1433,7 @@ function RevisionHistoryModal({
   revisions,
   loading,
   restoringId,
+  error,
   onRestore,
   onClose,
   t,
@@ -1424,6 +1441,7 @@ function RevisionHistoryModal({
   revisions: PipelineRevision[];
   loading: boolean;
   restoringId: string | null;
+  error: string | null;
   onRestore: (id: string) => void;
   onClose: () => void;
   t: ReturnType<typeof useTranslations>;
@@ -1464,6 +1482,22 @@ function RevisionHistoryModal({
             <span className="material-symbols-outlined" style={{ fontSize: 18 }}>close</span>
           </button>
         </div>
+
+        {/* Above the list, so that it is seen wherever the list stands. */}
+        {error && (
+          <div
+            role="alert"
+            style={{
+              margin: "12px 22px 0",
+              padding: "10px 12px",
+              borderRadius: 10,
+              background: "rgba(255,77,77,0.08)",
+              border: "1px solid rgba(255,77,77,0.2)",
+            }}
+          >
+            <p style={{ margin: 0, color: "var(--color-error)", fontSize: 12 }}>{error}</p>
+          </div>
+        )}
 
         {/* Body */}
         <div style={{ overflowY: "auto", padding: "16px 22px" }}>

@@ -1328,7 +1328,11 @@
       "confirmRestore": "Przywrócić kroki do tej wersji? Bieżące kroki zostaną najpierw zapisane jako nowa wersja.",
       "latest": "Najnowsza",
       "versionN": "Wersja {n}",
-      "stepCount": "Kroki: {n}"
+      "stepCount": "Kroki: {n}",
+      "restoreFailed": "Nie udało się przywrócić tej wersji. Spróbuj ponownie.",
+      "restoreFrozen": "Ten pipeline to playbook. Jego kroki są zamrożone, więc nie można przywrócić wcześniejszej wersji.",
+      "restoreGone": "Ta wersja nie jest już dostępna. Zamknij to okno i otwórz historię ponownie.",
+      "restoreInvalid": "Nie można przywrócić tej wersji: nie ma zapisanych kroków albo nazwa jednego z kroków nie jest już dozwolona."
     },
     "compare": {
       "title": "Porównaj modele",
@@ -2011,7 +2015,8 @@
       "send": "Wyślij ponownie",
       "sending": "Wysyłanie…",
       "sent": "Wysłaliśmy nowy link na {email}. Sprawdź też folder ze spamem.",
-      "failed": "Nie udało się wysłać wiadomości. Spróbuj później lub napisz na {support}."
+      "failed": "Nie udało się wysłać wiadomości. Spróbuj później lub napisz na {support}.",
+      "verifiedTitle": "Twój adres e-mail jest zweryfikowany"
     },
     "orderedReviews": {
       "title": "Podpisywane przeglądy",
@@ -2439,7 +2444,15 @@
       "nameRequired": "Imię i nazwisko są wymagane.",
       "orgRequired": "Nazwa organizacji jest wymagana.",
       "passwordsMismatch": "Hasła nie są zgodne.",
-      "invalidResetLink": "Nieprawidłowy link do resetowania hasła."
+      "invalidResetLink": "Nieprawidłowy link do resetowania hasła.",
+      "rules": {
+        "intro": "Popraw hasło. Musi mieć:",
+        "min": "co najmniej {n} znaków",
+        "max": "nie więcej niż {n} znaków",
+        "upper": "wielką literę (A–Z)",
+        "lower": "małą literę (a–z)",
+        "digit": "cyfrę (0–9)"
+      }
     },
     "strength": {
       "label": "Siła hasła:",
@@ -2486,7 +2499,8 @@
       "loading": "Aktualizowanie…",
       "successTitle": "Hasło zaktualizowane!",
       "successDesc": "Przekierowanie do logowania…",
-      "back": "← Wróć do logowania"
+      "back": "← Wróć do logowania",
+      "linkDead": "Ten link wygasł lub został już użyty. Poproś tutaj o nowy."
     },
     "brandPanel": {
       "footer": "© 2026 Braavolabs. Stworzone z Claude."

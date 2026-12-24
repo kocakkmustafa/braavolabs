@@ -20,6 +20,7 @@ import { isPushSessionId } from "../../lib/pushCleanup";
 import { logger } from "../../lib/logger";
 import { accountClosedError, refuseSessionOfClosedAccount, type ClosedAccountPass } from "../../lib/account-closure-pass";
 import { bindGoogleAuthClient } from "../../lib/egress-guard";
+import { relaySealedEnvelopeEnabled } from "../relay/sealed";
 import { applySignupReferral } from "./referral-signup";
 import type { AuthPayload } from "../../middleware/auth";
 
@@ -878,6 +879,9 @@ export async function requestPasswordReset(email: string, locale?: string): Prom
 /**
  * Reset password with token.
  */
+/** One answer for a link that never existed, ended, was used or belongs to a closed account: it tells nothing about an address. */
+const deadResetLink = () => new AppError(400, "Invalid or expired reset token", undefined, "RESET_LINK_INVALID");
+
 export async function resetPassword(token: string, newPassword: string): Promise<void> {
   const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
 
@@ -888,9 +892,17 @@ export async function resetPassword(token: string, newPassword: string): Promise
     },
   });
 
-  if (!user) throw new AppError(400, "Invalid or expired reset token");
+  if (!user) throw deadResetLink();
 
   const passwordHash = await hashPassword(newPassword, 12);
+
+  // ONY-15: a sealed relay session of a phone lives as long as the login row it was opened in, so a new password
+  // ends those rows too. Before the write: when they cannot be removed, the link stays valid and is tried again.
+  // Once more after it, for a sign-in with the old password in between.
+  const endLogins = async () => {
+    if (relaySealedEnvelopeEnabled()) await prisma.pushSession.deleteMany({ where: { userId: user.id, tenantId: user.tenantId } });
+  };
+  await endLogins();
 
   const count = await resetWithRetirement({ userId: user.id, tenantId: user.tenantId }, async tx => {
     const reset = await (tx ?? prisma).user.updateMany({
@@ -903,7 +915,8 @@ export async function resetPassword(token: string, newPassword: string): Promise
     });
     return reset.count;
   });
-  if (count !== 1) throw new AppError(400, "Invalid or expired reset token");
+  if (count !== 1) throw deadResetLink();
+  await endLogins().catch(error => logger.warn({ error }, "Logins could not be ended a second time after a password reset"));
 
   // Revoke every refresh token issued before this reset. Without this,
   // an attacker who stole a refresh token before the user reset their

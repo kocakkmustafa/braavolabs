@@ -8,6 +8,7 @@ import { AppError } from "../../middleware/error";
 import { rateLimit } from "../../middleware/rateLimit";
 import { bindingSchema } from "../device-pairing/contract";
 import { derivedId, enrollSchema, fresh, signatureSchema, uuidSchema, verifyStatement } from "../run/executor-contract";
+import { relaySealedEnvelopeEnabled } from "../relay/sealed";
 import { holdTenant } from "../telegram/ownership";
 import { callerEnabled, livePairedKey } from "./caller-identity";
 import { generationCallerEnabled } from "./generation-caller";
@@ -89,7 +90,7 @@ export const phoneInstallationsRouter = Router();
 phoneInstallationsRouter.use(authMiddleware);
 phoneInstallationsRouter.use((_req: Request, res: Response, next: NextFunction) => {
   res.set("Cache-Control", "private, no-store");
-  next(callerEnabled() || generationCallerEnabled() ? undefined : new AppError(404, "Not found"));
+  next(callerEnabled() || generationCallerEnabled() || relaySealedEnvelopeEnabled() ? undefined : new AppError(404, "Not found"));
 });
 
 phoneInstallationsRouter.post("/", limit("enroll"), async (req, res, next) => {

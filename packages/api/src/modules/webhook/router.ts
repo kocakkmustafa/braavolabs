@@ -410,6 +410,8 @@ webhookRouter.post(
           trigger: "WEBHOOK",
           enabled: true,
         },
+        // Oldest first: with little quota left the same pipelines start every time, and the record lists them in this order.
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
       });
 
       const runs: string[] = [];
