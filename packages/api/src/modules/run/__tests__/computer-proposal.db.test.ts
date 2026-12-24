@@ -290,7 +290,7 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
       return { ...body, signature: Buffer.from(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key.privateKey,
         new TextEncoder().encode(text(body)))).toString("base64url") };
     };
-    me = { computerId: computerIdFor(account, raw), keyId: "contract" };
+    me = { computerId: computerIdFor(account, raw), keyId: `contract-${randomUUID()}` };
     expect((await http("POST", "/executor/v1/enroll", await signed({ ...me, publicKey: raw }, b => statement.enroll(account, b)))).status).toBe(201);
   }
   async function computer(over: { preview?: object; title?: string; settle?: boolean; keepPicture?: boolean; background?: true } = {}) {
@@ -1478,6 +1478,71 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
       await db.run.update({ where: { id: real.id }, data: { startedAt: new Date(Date.now() - 31 * 60_000) } });
       expect([await left("picture"), await left()]).toEqual([null, null]);
     }, 180_000);
+
+    // The real desktop client (its tests/whole_path/look.rs): the yes, its limits, the blacked out places and the pixels are
+    // its own code; the window and the person at the computer are made up. The password in that window is red, nothing else is.
+    const open: Ask = ["computer_open", { app }];
+    const unasked = "picture this look needs a yes on this computer first";
+    type Case = { what: string; no?: true; stopAt?: number; turns: Ask[][]; says: string[]; did: string[]; asked: number; sent: string[]; pictures: number };
+    const cases: Case[] = [
+      { what: "open, look, act, look", turns: [[look], [open], [look], [act(actions.key)], [look]], says: ["not_shown", "opened", "looked", "done", "looked"],
+        did: ["picture not_shown", "open opened", "picture picture", "key applied", "picture picture"], asked: 1, sent: ["cmd+s"], pictures: 2 },
+      { what: "a no", no: true, turns: [[open], [look], [look], [act(actions.key)]], says: ["opened", "look_declined", "look_declined", "look_first"],
+        did: ["open opened", "picture declined"], asked: 1, sent: [], pictures: 0 },
+      { what: "Stop while it is opened", stopAt: 0, turns: [[open], [look], [act(actions.key)]], says: ["not_started", "not_started", "look_first"],
+        did: ["open stopped", unasked], asked: 0, sent: [], pictures: 0 },
+      { what: "Stop during the first look", stopAt: 1, turns: [[open], [look], [act(actions.key)]], says: ["opened", "not_started", "look_first"],
+        did: ["open opened", "picture stopped"], asked: 0, sent: [], pictures: 0 },
+      { what: "Stop while the phone is asked, and a late yes", stopAt: 2, turns: [[open], [look], [act(actions.key)], [look]], says: ["opened", "looked", "not_started", "not_started"],
+        did: ["open opened", "picture picture", "key stopped", unasked], asked: 1, sent: [], pictures: 1 },
+      { what: "Stop during a look nobody started", stopAt: 3, turns: [[open], [look], [act(actions.key)], [look], [act(actions.key)]],
+        says: ["opened", "looked", "done", "not_started", "look_first"], did: ["open opened", "picture picture", "key applied", "picture stopped"], asked: 1, sent: ["cmd+s"], pictures: 1 },
+    ];
+    it.skipIf(!desktop).each(cases)("the real desktop client: $what", async c => {
+      if (me) { expect((await http("DELETE", `/executor/v1/computers/${me.computerId}`)).status).toBe(200); me = undefined; }
+      // What nobody starts after a Stop is waited for in full.
+      if (c.stopAt !== undefined) vi.stubEnv("EXECUTOR_CLAIM_WAIT_MS", "5000");
+      const folder = mkdtempSync(join(tmpdir(), "whole-path-"));
+      const has = (name: string) => existsSync(join(folder, name));
+      const json = (name: string) => JSON.parse(readFileSync(join(folder, name), "utf8"));
+      writeFileSync(join(folder, "given.json"), JSON.stringify({ url, token, ip, handle: owner.handle, ...account, kid: "whole-path", publicKey, phone: named,
+        no: c.no, stopAt: c.stopAt }));
+      let ended: { code: unknown; log: string } | undefined;
+      execFile(desktop!, ["computer_executor::tests::whole_path::look::looks_with_the_real_platform", "--exact", "--ignored", "--nocapture"],
+        { env: { PATH: process.env.PATH, HOME: folder, TMPDIR: folder, BRAAVO_WHOLE_PATH: folder }, timeout: 200_000 },
+        (error, stdout, stderr) => { ended = { code: error ? error.code ?? "killed" : 0, log: stdout + stderr }; });
+      const over = () => vi.waitFor(() => { if (!ended) throw new Error("still running"); }, { timeout: 30_000, interval: 100 });
+      try {
+        await vi.waitFor(() => { if (!has("computer.json")) throw new Error(ended?.log ?? "still running"); }, { timeout: 60_000, interval: 100 });
+        const asked = person(async () => {
+          if (c.stopAt === 2) {
+            writeFileSync(join(folder, "asked"), "");
+            await until(async () => has("stopped"));
+          }
+          return "APPROVED" as const;
+        }, c.stopAt === 2 ? { closed: false, answered: () => undefined } : undefined);
+        const a = await agent(c.turns);
+        expect((await a.ended).status).toBe("COMPLETED");
+        writeFileSync(join(folder, "over"), "");
+        await over();
+        expect(ended!.code, ended!.log).toBe(0);
+        const told = json("ended.json") as { done: string[][]; asked: number; kept: string[]; sent: string[] };
+        expect(a.statuses(), JSON.stringify(told)).toEqual(c.says);
+        expect(told.done.map(d => d.join(" "))).toEqual(c.did);
+        expect([told.asked, told.sent, told.kept.length]).toEqual([c.asked, c.sent, c.pictures]);
+        // The phone is asked about the action only, never about a look.
+        expect(asked.map(q => q.toolName)).toEqual(c.did.some(d => d.startsWith("key ")) ? ["run.executor.effect.v1"] : []);
+        // Each picture went to one request, and what stays on the computer is that very picture.
+        expect(a.carried.every(x => x.length < 2)).toBe(true);
+        expect(a.carried.flat().map(b => createHash("sha256").update(Buffer.from(b, "base64")).digest("hex"))).toEqual(told.kept);
+      } finally {
+        vi.stubEnv("EXECUTOR_CLAIM_WAIT_MS", "60000");
+        writeFileSync(join(folder, "over"), "");
+        await over().catch(() => undefined);
+        if (has("computer.json")) await http("DELETE", `/executor/v1/computers/${json("computer.json").computerId}`);
+        rmSync(folder, { recursive: true, force: true });
+      }
+    }, 240_000);
 
     it("off, or without the owner's tick: no tool, no route, no tick to give, and actions as before", async () => {
       expect((await http("GET", scopePath())).body.looks).toBe(true);

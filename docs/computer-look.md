@@ -25,10 +25,12 @@ Native code, in memory, no file, before hashing and sending:
 1. The accessibility tree of the window is read before and after the capture. Solid black, 6 points wider on each side, over the places
    of both readings: every password field, and every element whose value, title, description, help or placeholder holds
    one of: a private key block, a known key prefix (`sk-`, `ghp_`, `AKIA`, `xox`, `eyJ` with two dots), 24 or more letters and digits mixed without a
-   space, a card number that passes its check digit, an IBAN that passes its check.
+   space, a card number that passes its check digit, an IBAN that passes its check (in the digits of any script, with spaces, dashes, dots or slashes
+   between them; a longer number that holds such a run by chance is covered too).
 2. **No picture at all** when: not exactly one window of the process has the place, size and title of the captured one; an element cannot be read
-   (every answer but "no value" and "not supported" counts as that); there is nothing in it but the title bar; the tree has more than
-   3000 elements or takes longer than 2 s; something to black out has no place; the two readings differ in window, title or in what is blacked out;
+   (every answer but "no value" and "not supported" counts as that); there is nothing in it but the title bar and the toolbar; a part of it says nothing about what it draws; the tree has more than
+   3000 elements or 200,000 characters, or takes longer than 2 s; something to black out has no place or a wrong one; the readings (two, half a second apart, before the
+   capture and one after it) differ in window, title or in what is blacked out;
    an element belongs to another process; or macOS says that secure input is on.
 3. Longest side 1024, PNG with pixels only (`inspectPng`), at most 512 KiB. Too large: made smaller, never sent raw. No file.
 
@@ -42,7 +44,7 @@ The question tells the owner, in short words, what is **not** recognised:
 | Place | How long |
 |---|---|
 | Computer, memory | until it is sent |
-| Computer, private folder of the account (only for the report, section 8): the same redacted bytes | until the owner deletes it or this computer is forgotten, at most 30 days; the question says so |
+| Computer, private folder of the account (only for the report, section 8): the same redacted bytes | until the owner deletes it or this computer is forgotten, at most 30 days, in no backup; the question says so. Also a picture whose arrival the server did not confirm |
 | Our API over TLS, then Redis, encrypted | taken once; at most 60 s |
 | The process that runs the step, memory | one model request; under `PROVIDER_SPEND_CAP` that is one send, without the cap also its retries at the same provider |
 | The model company of this step | by that company's terms; the question on the computer names the company and says this |
@@ -64,9 +66,9 @@ another provider or a changed base address gets the answer `cannot_see`, before 
    the same digest of the step. Off by default. Nobody else can tick it; a changed step ends it.
 2. **For the run, on the computer:** the first look waits like any step until the owner starts it there. Then a native question
    (not the web page) names the app, the window if one was named, the step, the model company, what is not recognised, the 30 days of section 3, and "up to 12 pictures
-   until <time>": the earliest of 10 minutes, the end of the trial and the end of the control session. The yes holds for exactly this asking attempt, app, trial process, model
+   for so many minutes": the earliest of 10 minutes, the end of the trial and the end of the control session. The yes holds for exactly this asking attempt, app, trial process, model
    company, control session and sign-in. Further looks of it start without a click; the pane shows "The agent is looking (3 of 12)" and Stop.
-3. A no ends looking for the attempt. The phone is not asked about looks; it stays the only place for a yes to an action.
+3. A no ends looking for the attempt; a question nobody answers is only over. The phone is not asked about looks; it stays the only place for a yes to an action.
 
 The yes lives in native memory only. Native counts pictures and time itself (both clocks) and ignores any number the server sends; a restart of the app
 ends it. Offers are not signed, as today: the yes is therefore a yes to at most 12 pictures of this window **to Braavolabs' server**, and which company gets them is what that server
@@ -96,7 +98,7 @@ The older `agent/computer-loop.ts` (relay path, before the executor contract) ke
 ## 7. Stop
 | Moment | What is checked |
 |---|---|
-| computer: before the question, before the capture, before sending | Stop, control session, sign-in, lease, the trial's process, native's own count and time |
+| computer: before the question, before the capture, right before every send; its sleep ends the yes | Stop, control session, sign-in, lease, the trial's process, native's own count and time |
 | server: when the picture arrives | live proposal, live assignment, `COMPUTER_LOOK`, the owner's tick, global Stop and agent lock (`runStopped`) |
 | server: right before the send to the model company | the asking run, step and attempt still run, the scope with its tick still stands and allows this app, window and computer, `runStopped` |
 
