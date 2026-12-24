@@ -49,6 +49,47 @@ The host starts a new epoch when a phone is revoked or paired, when the host res
 - **Trust in the computer:** the phone learns the host key from the server, which could serve another key. So the phone does not use a computer key until the owner has approved it on the phone; see "Approving a computer".
 - **Vectors:** `hostIdentityHex` is the vector host key in the served form; `sealedKidExamples` holds valid and invalid kids. The reference has `identityKeyFromHex`. The v1 frame vectors keep their original key ids (`host-key-1`, `phone-key-1`): the crypto is the same for any kid, but on a sealed session the relay accepts only sealed kids, so clients must bind with those.
 
+## Increment 4: the session is bound to the lasting phone key
+
+Why: a paired phone key counts for at most five minutes, because its pairing sessions end then. A sealed session needs a key that lives as long as the phone's login and dies with it. That key exists: `phone_installations` (`media/caller-identity.md`, "The phone's lasting key"). No migration, no new wire frame, no new cryptography.
+
+**Key id.** A phone is `phone.<installationId>.<keyId>` (both lowercase UUIDs). It signs the unchanged agreement statement. The paired key (`device.…`) is no longer an identity of a sealed session: the relay refuses it with `409` and the code `LASTING_KEY_REQUIRED`, a computer never offers it to the owner, and a phone never signs with it. So there is one kind of phone and one rule for its life.
+
+**Live** means, read from the database at every use and never cached: an eligible owner; the installation unrevoked; the paired key that vouched for it unrevoked; and the login it was enrolled in still there (`push_sessions`: same id, person and workspace, not expired). The computer asks from another login, so the login row stands in for the phone's token. Pairing sessions are not asked. `livePhoneKeys` in `media/caller-identity.ts` is this rule; `liveCallerKey` for `device`, `executor` and `phone` stays as it is, so approvals, reviews, signed Stop and model access live exactly as long as before.
+
+| The phone was | What ends | When |
+|---|---|---|
+| removed in the app or on the web, or its paired key revoked, or the account closed, or the owner lost the role | the installation (or the owner's eligibility) | with that write |
+| signed out | the login row (`/auth/logout`), also when the app could not remove its key | with that write |
+| replaced by a new key in the same login | the old installation | with that insert |
+| removed on the computer | the computer's own list | at the computer's next frame |
+
+**At once, not at the next renewal.** The relay cannot open a frame, but it knows which keys a content key was wrapped for:
+1. *Writing:* a phone's frame needs its key live **and** the request in that key's own login.
+2. *Reading:* `include=sealed` on the event stream and poll delivers sealed frames only to a login with a live lasting key, checked at every poll and before every write of a stream. Otherwise the poll says `"sealed": "refused"`, and readable control frames go on.
+3. *What comes next:* with each admitted host key frame the relay notes its readers (key ids only, one Redis set per session and epoch, written before the frame is published). A content frame is taken only while the note is there and every reader in it is live; else `409`, nothing stored. The computer then reads the phones again, starts a new epoch without the lost phone and sends that event again. Nothing written after the removal is ever encrypted with a key the removed phone holds.
+4. *Yes:* before the computer acts on a Yes it reads the phones again. A Yes of a phone that is gone counts for nothing.
+
+**No inheritance.** Another key is another installation id and so another key id: the owner has to allow it on the computer by its letters again. Entries of paired keys in a computer's list are ignored.
+
+**Old and new beside each other** (`sealed-peers` answers a new field `you`: the key id of the calling login's live lasting key, or `null`):
+
+| Pair | What happens |
+|---|---|
+| old phone, new server | its announcement is refused (`LASTING_KEY_REQUIRED`); it shows no content and stays "not joined" |
+| new phone, old server | no `you` in the answer: the phone says that this server is too old for it and signs nothing |
+| new phone, new server, key not known there | `you` is `null`: the phone says that it has to be connected again |
+| new computer, old server | no `you`: the computer says so once and lets no phone in; Stop and No go on |
+| old computer, new server | works; after a removal its frames are refused until its own look (at most 30 seconds) starts a new epoch |
+
+None of them ever falls back to readable content: that stays refused by the relay and by both ends.
+
+**The phone's native key** gets a third text beside its two: the agreement statement for its own `phone.<installationId>.<keyId>`, nothing else. It asks for no fingerprint, so the phone joins a later epoch of a session the owner opened by itself. The fingerprint was given once, when the paired key vouched for it; it works only while the phone is unlocked. Enrollment (`/media/phone-installations`) is therefore also open while `RELAY_SEALED_ENVELOPE` is on.
+
+**A sealed Yes** has the strength of the readable Yes of an ordinary relay session (a signed-in, unlocked phone), plus: which allowed phone, and to which text. It is no signed approval: paired approvals keep asking for the paired key and a fingerprint.
+
+**Not covered:** a phone keeps what it already showed. A lost phone that nobody removes stays live until its login ends (at most 7 days after its last refresh). A changed password ends the refresh tokens but not the login row; the phone can read until its access token runs out. At most the 8 newest live phones take part.
+
 ## Client contract (increment 3)
 
 The relay cannot check anything in this section: it holds no key. Every client must.
