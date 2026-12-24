@@ -632,14 +632,14 @@ d("webhook intake with every switch on", () => {
     expect((await status("delivered")).body.triggeredRuns).toHaveLength(1);
 
     const label = await hookPipeline({ webhookSource: "sendgrid", webhookEvents: ["delivered"] });
-    // A changed row moves behind the others in the table: the order of the record must not follow it.
-    await owner.pipeline.updateMany({ where: { id: deals, companyId: a.companyId }, data: { description: "changed later" } });
+    // Written last, but the oldest: the record follows the age, not the place in the table.
+    await owner.pipeline.updateMany({ where: { id: label, companyId: a.companyId }, data: { createdAt: new Date(0) } });
     expect((await relay("delivered", { id: 1 }, companySecret)).body.triggeredRuns).toEqual([]);
     const [last] = await owner.activityLog.findMany({ where: { tenantId: a.tenantId, action: "webhook.origin_gate" }, orderBy: { createdAt: "desc" }, take: 1 });
     expect((last.details as any).refused).toEqual([
+      { pipelineId: label, reason: "email_origin_unverified" },
       { pipelineId: deals, reason: "event_not_bound" },
       { pipelineId: texts, reason: "event_not_bound" },
-      { pipelineId: label, reason: "email_origin_unverified" },
     ]);
   });
 
