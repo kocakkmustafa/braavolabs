@@ -17,6 +17,10 @@ for that one request; it is neither stored nor logged. A provider that repeats t
 is measured on the text that is sent. With the switch on `/media/generate` refuses text with the same kinds of values, beside what
 it refused before (a voice cannot speak a mark). Code: `lib/personal-data.ts` (the detector), `lib/model-text.ts` (a request).
 
+The eight signs are the same from one request to the next; when they already stand in a text of the request, new ones are drawn. So a mark
+copied from an earlier conversation stands for nothing. One that a text hides in a code (`\u005bEMAIL_…`) is not noticed: a model that
+decodes and repeats it would name a value of its own request. Masking does not stop what a model does with a hostile text.
+
 A mark always stands for a whole value, because a model that writes to a cut address writes to somebody else. Where the begin or
 the end of a value is not certain, the value is left as it is and goes to the model.
 
@@ -41,12 +45,17 @@ Nobody may promise more than the list above.
 - names, user names, postal addresses, birth dates, health or other free descriptions of a person;
 - identity, passport, tax and customer numbers of other countries; bank account numbers that are no IBAN; IP addresses;
 - e-mail addresses with other characters in the name (`o'brien@`, `a&b@`, `a!b@`, `a#b@`), two addresses with only a hyphen between, in quotes, on a bare IP, or glued to more
-  text; with a letter written as a code (`ay\u015fe@`, `m&uuml;ller@`) or a hidden character inside; with the full-width `＠`; right
+  text; with a letter written as a code (`ay\u015fe@`, `m&uuml;ller@`), a sign written as a code (`john&#95;doe@`), a backslash of Markdown (`mary\_ann@`),
+  a tag (`ada.<wbr>lovelace@`) or a hidden character inside (signs of the writing direction too), broken or coded by raw mail (`=3D`, a line before it that ends with `=`), glued to a word of another script; with the full-width `＠`; right
   before a word with a capital and only a point between (`ada@example.com.Please`), so also with a capital ending (`Ada@Firma.Com.Tr`); with
-  an `@` before it; right behind a quote, plus or Markdown sign that touches a word (`name+'ada@…'`, `**Mail.**ada@…`). The signs `|`, `=`, `/`, `?`, `{` and the backtick count as the end of
+  an `@` before it; right behind a quote, plus, short dash or Markdown sign that touches a word (`name+'ada@…'`, `**Mail.**ada@…`, `Mail–ada@…`). The signs `|`, `=`, `/`, `?`, `{` and the backtick count as the end of
   what stands before: of `ops/eu@x.com` only `eu@x.com` becomes a mark;
+- a number of another country with more digits behind a space, tab, bracket or dash (`+49 30 1234567–12`); a national number with an extension
+  of up to four digits behind a dash (`0231 1234567-0`; but `0212 123 45 67-68` counts as a Turkish number and a second line); a national number in groups, other
+  than a Turkish mobile one, with one more pair of digits behind the same sign (`0211 123 45 67 89`, also `0212 123 45 67 10 adet`),
+  because longer German numbers look like that; British numbers with a digit less (`+44 800 123456`);
 - service numbers abroad (`+90 444 …`, `+31 800 …`, `+61 13…`); IBANs with dashes or hard spaces, cards with points; numbers with
-  narrow hard spaces (U+202F), double spaces or tabs inside; a mobile number without 0 right behind another group of digits
+  narrow hard spaces (U+202F), double spaces or tabs inside; a mobile number without 0 right behind another group of digits, also with a short dash or `**` between
   (`10:00:01 532 123 45 67`, `1) 532 123 45 67`); two cards joined by a hyphen; numbers in the coding of web addresses (`%2B90532…`); or right behind a letter or `_` (`tel_0532…`);
 - numbers in another shape: ten Turkish digits without the 0 and without spaces, German and other national numbers in groups, foreign
   numbers in more groups than above, a national number right behind its country code without `+`, digits written as words or in
@@ -65,6 +74,11 @@ Nobody may promise more than the list above.
 - A value that stood as a bare number in JSON comes back as text when the model repeats it; a tool that insists on a number refuses it.
 - In plain text a backslash and n, r or t right before an address reads as a line end: `CORP\nancy@…` would give `ancy@…`. JSON text,
   where this is right, is far more common.
+- A longer German number that begins like a Turkish mobile number or like a number in one piece becomes a mark for that part only
+  (`0531 123 45 67 89`, `0301234567 89`), and so does one with a single digit more (`0211 123 4567 8`), with an extension behind a stroke or a dash
+  with spaces (`0231 1234567 - 12`), or with a tag, a coded dash, or a coded space and an own 0
+  behind the country code (`+39 <b>347 123 4567</b>`, `+33&nbsp;01 23 45 67 89`). `00` behind a price or a time is no prefix (`3,00 90 532 123 45 67`).
+- Of a web address with a password (`https://user:pw@host.com`) the part `pw@host.com` becomes an e-mail mark.
 - A Turkish number with 90 in front of letters (`902121234567abcd`), and the last group of an unclear foreign number behind a
   stroke (`+49 / 03012345678`), becomes a mark for these digits only.
 - A decimal behind a comma or a part of a list in one piece can look like a number of ten, eleven or 13 to 19 digits.
