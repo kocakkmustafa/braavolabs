@@ -221,7 +221,7 @@ describe.skipIf(!hasTestDb || !REDIS)("outreach sequence from enrollment to mail
     });
     expect(seen).toHaveLength(1);
     expect(seen[0].artifact ?? null).toEqual(right
-      ? { kind: "email", source: "action", title: `s → Lead <${t.contact.email}>`, body: "“asked for news”\n\n1 · +0 h · Hello\nOne Lead" }
+      ? { kind: "email", source: "action", shows: ["sequenceName", "contactName", "recipientEmail", "consentBasis"], title: `s → Lead <${t.contact.email}>`, body: "“asked for news”\n\n1 · +0 h · Hello\nOne Lead" }
       : null);
     await db.approval.update({ where: { id: approval.id }, data: { status: "APPROVED", decidedAt: new Date() } });
     await db.run.update({ where: { id: runId }, data: { status: "RUNNING" } });
