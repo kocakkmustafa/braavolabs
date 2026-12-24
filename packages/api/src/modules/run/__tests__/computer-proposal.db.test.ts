@@ -42,6 +42,15 @@ vi.mock("../execution-grant", async original => {
     return horizon;
   } };
 });
+const race = vi.hoisted(() => ({ lost: 0 }));
+// A row lock lost to another transaction, as often as a test asks for.
+vi.mock("../proposal-end", async original => {
+  const real = await original<typeof import("../proposal-end")>();
+  return { ...real, closeIn: async (...a: Parameters<typeof real.closeIn>) => {
+    if (race.lost > 0) { race.lost--; throw new Error("deadlock detected"); }
+    return real.closeIn(...a);
+  } };
+});
 vi.mock("../../../services/takeover-config", async original => {
   const real = await original<typeof import("../../../services/takeover-config")>();
   return { ...real, resolveTakeoverConfig: vi.fn(real.resolveTakeoverConfig) };
@@ -1389,6 +1398,31 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
       expect(a.statuses()).toEqual(["cannot_see"]);
       expect(got).toEqual([]);
       expect(await proposals(a.runId)).toEqual([]);
+    }, 180_000);
+
+    it("a step that goes on after a pause can look again at once; a lost race for the row leaves no look open", async () => {
+      const { computerSightTools, sightFor } = await import("../computer-picture");
+      const { Turns } = await import("../computer-turns");
+      const { got } = await seer();
+      const statuses: string[] = [];
+      const a = await agent([], { before: async (_turn, runId) => {
+        const row = await db.runStep.findFirstOrThrow({ where: { runId, status: "RUNNING" } });
+        const { definition } = (await http("GET", scopePath())).body.steps[0];
+        const asker = { ...account, companyId: seed.companyId, pipelineId: seed.pipelineId, runId, stepId: row.id, stepName: "write", stepIndex: 0,
+          agentId, attempt: row.startedAt!, definition } as unknown as Asker;
+        // Each leg has its own memory and the same attempt.
+        for (const lost of [0, 0, 2]) {
+          const sight = sightFor(asker);
+          sight.project([], { provider: "ANTHROPIC" });
+          race.lost = lost;
+          const [tool] = computerSightTools(asker, { apps: [app], window, look: true }, new Turns(sight));
+          statuses.push((await tool.handler({ app }) as Result).status);
+        }
+      } });
+      await a.ended;
+      expect(statuses).toEqual(["looked", "looked", "looked"]);
+      expect([race.lost, got.length]).toEqual([0, 3]);
+      expect((await proposals(a.runId)).every(p => p.completedAt)).toBe(true);
     }, 180_000);
 
     it("the limits count all rows of the step, whichever attempt or row wrote them", async () => {

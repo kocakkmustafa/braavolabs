@@ -52,7 +52,8 @@ the moment of the send, never into the loop's messages, because those are saved 
 of provider and before the fallback without tools.
 
 Never in Postgres, `tool_calls`, the transcript, a checkpoint, an event, a log, an error report or a trace. A step that goes on
-later, or a second request, has only the line "picture 3 was shown here"; the agent looks again if it must.
+later, or a second request, has only the line "Picture 3 was here and is gone"; the agent looks again if it must.
+The owner's tick stays stored while the switch is off and counts again when it is on: the computer still asks for every attempt.
 The picture goes only to the provider that was named in the question. A fallback to another provider or a handoff
 drops it. The loop tells the tool which provider it is using at that moment. First version: Anthropic at its own address only;
 another provider or a changed base address gets the answer `cannot_see`, before anything is asked.

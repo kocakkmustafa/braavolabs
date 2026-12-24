@@ -65,6 +65,8 @@ export async function receiveSight(actor: Actor, assignmentId: string, body: unk
     const a = await tx.executionAssignment.findFirst({ where: { id: assignmentId, tenantId, userId, computerId: b.computerId, connectionId: b.connectionId,
       ended: false, sequence: { gt: 0 }, expiresAt: { gt: at } }, select: { runId: true, stepId: true, attempt: true } });
     if (!a) return null;
+    // The run first, as everything that closes one does: a Stop at this moment waits its turn.
+    await tx.$queryRaw`SELECT id FROM runs WHERE id = ${a.runId} AND tenant_id = ${tenantId} FOR UPDATE`;
     // Reads the owner's tick and the switches again.
     const marker = await liveProposal(tx, actor, a.runId);
     if (!marker || marker === "other" || !marker.sight || !fits[marker.sight].has(b.outcome)) return null;
@@ -127,7 +129,13 @@ async function follow(t: Target, asker: Asker, opts: ReturnType<typeof waits>): 
   const end = status;
   try {
     // Whoever closes it first decides: an answer of the computer that came in meanwhile counts.
-    if (await runWithTenant(t.tenantId, () => tenantTx(tx => closeIn(tx, t, t.runId, end), { isolationLevel: "ReadCommitted" }))) return end;
+    // Reports lock the same rows: a lost race is only tried again, or the look would keep the next one out until its deadline.
+    for (let tries = 0; ; tries++) {
+      try {
+        if (await runWithTenant(t.tenantId, () => tenantTx(tx => closeIn(tx, t, t.runId, end), { isolationLevel: "ReadCommitted" }))) return end;
+        break;
+      } catch (err) { if (tries === 4) throw err; await sleep(100); }
+    }
     const run = await scoped(t.tenantId, tx => tx.run.findFirst({ where: { id: t.runId, tenantId: t.tenantId, ownerUserId: t.userId }, select: { input: true } }));
     return markerOf(run?.input)?.seen ?? end;
   } catch (err) {

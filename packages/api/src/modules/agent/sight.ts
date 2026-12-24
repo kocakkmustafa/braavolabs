@@ -41,11 +41,12 @@ export class Sight {
   project(messages: ChatMessage[], config: Pick<AIClientConfig, "provider">): ChatMessage[] {
     this.#to = config;
     const picture = this.#picture;
-    if (!picture) return messages;
-    const at = canCarryPicture(config) ? answerOf(messages, picture.facts.number) : -1;
-    if (at < 0) { this.drop(); return messages; }
-    this.#sent = true;
-    return messages.map((m, n) => n === at ? { ...m, image: picture } : m);
+    const at = picture && canCarryPicture(config) ? answerOf(messages, picture.facts.number) : -1;
+    if (at < 0) this.drop();
+    else this.#sent = true;
+    const past = pastLooks(messages, at);
+    if (at < 0 && !past.size) return messages;
+    return messages.map((m, n) => n === at ? { ...m, image: picture! } : past.has(n) ? { ...m, content: past.get(n)! } : m);
   }
   /** Right before a send, also a repeated one. Not allowed any more, or not known: the request goes without the bytes. */
   async recheck() {
@@ -64,6 +65,16 @@ function answerOf(messages: ChatMessage[], number: number): number {
   while (last >= 0 && messages[last].role !== "assistant") last--;
   const ids = new Set(messages[last]?.toolCalls?.filter(c => c.name === lookTool).map(c => c.id));
   return messages.findIndex((m, n) => n > last && m.role === "tool" && ids.has(m.toolCallId ?? "") && numberIn(m.content) === number);
+}
+/** Every other answer of a look: it still says that its picture is attached, which is no longer true. */
+function pastLooks(messages: ChatMessage[], but: number): Map<number, string> {
+  const ids = new Set(messages.flatMap(m => m.toolCalls ?? []).filter(c => c.name === lookTool).map(c => c.id));
+  const past = new Map<number, string>();
+  messages.forEach((m, n) => {
+    const number = n !== but && m.role === "tool" && ids.has(m.toolCallId ?? "") ? numberIn(m.content) : undefined;
+    if (typeof number === "number") past.set(n, `Picture ${number} was here and is gone. Look again if you need to see the app.`);
+  });
+  return past;
 }
 function numberIn(content: string): unknown {
   try { return (JSON.parse(content) as { picture?: { number?: unknown } }).picture?.number; } catch { return undefined; }

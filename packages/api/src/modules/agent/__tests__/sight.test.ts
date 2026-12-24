@@ -34,7 +34,10 @@ describe("the picture of a look", () => {
     sight.answered();
     expect(sight.unused).toBe(true);
     expect(carried(sending)).toEqual([]);
-    expect(sight.project(messages, claude)).toBe(messages);
+    // Later requests say that it is gone, the messages of the loop stay as they were.
+    expect(sight.project(messages, claude)[2].content).toBe("Picture 1 was here and is gone. Look again if you need to see the app.");
+    expect(messages).toEqual(talk());
+    expect(sight.project(messages.slice(0, 1), claude)).toEqual(messages.slice(0, 1));
   });
 
   it("becomes the picture block of that tool answer, and plain text once it was taken back", () => {
@@ -46,6 +49,18 @@ describe("the picture of a look", () => {
       { type: "image", source: { type: "base64", media_type: "image/png", data: bytes.toString("base64") } }]);
     sight.drop();
     expect(last()).toBe(sending[2].content);
+  });
+
+  it("two looks in one answer: only the last is shown, and only that one says so", () => {
+    const sight = new Sight(async () => true);
+    const messages: ChatMessage[] = [{ role: "user", content: "write" },
+      { role: "assistant", content: "", toolCalls: ["a", "b"].map(id => ({ id, name: lookTool, argumentsJson: "{}" })) },
+      ...["a", "b"].map((toolCallId, n) => ({ role: "tool" as const, toolCallId, content: JSON.stringify({ status: "looked", picture: { number: n + 1 } }) }))];
+    sight.hold(shown());
+    sight.hold(new Picture({ ...facts, number: 2 }, Buffer.from(bytes)));
+    const sending = sight.project(messages, claude);
+    expect(sending.map(m => Boolean(m.image))).toEqual([false, false, false, true]);
+    expect(sending[2].content).toMatch(/^Picture 1 was here and is gone/);
   });
 
   it("is not for another company, another address, another look or an older answer", () => {

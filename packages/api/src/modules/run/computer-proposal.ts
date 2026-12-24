@@ -150,7 +150,8 @@ export async function writeRequest(asker: Asker, ask: Request, ordinal: number, 
     const number = scope.look ? await turnsLeft(tx, asker, ask.sight) : 1;
     if (number === null) return "turns_over";
     // The same proposal again (a repeated call of the same attempt) writes nothing.
-    const idempotencyKey = `computer-action:${asker.stepId}:${asker.attempt.getTime()}:${ordinal}`;
+    // A step that goes on after a pause keeps its attempt but counts from one again: with looks the committed number is taken.
+    const idempotencyKey = `computer-action:${asker.stepId}:${asker.attempt.getTime()}:${scope.look ? `${ask.sight ?? "action"}-${number}` : ordinal}`;
     if (await tx.run.findFirst({ where: { tenantId, idempotencyKey }, select: { id: true } })) return "busy";
 
     const session = await readWorkSession(tx, actor, asker.runId);

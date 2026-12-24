@@ -389,7 +389,8 @@ const CREDENTIAL_BEARING_IAP_ROUTE =
   /\/(?:api\/v1\/)?billing\/iap\/(?:restore-owned|verify|manual-reviews\/[^/?#\s]+\/decide)(?:[/?#\s]|$)/i;
 
 // KOD-07: the body is a person's plan or spec, stored for minutes only. It never leaves with a trace or an error.
-const DRAFT_TEXT_ROUTE = /\/artifact-review\//i;
+// BIL-02: neither does a picture of a person's window (`/seen`, and the one for the phone).
+const PRIVATE_BODY_ROUTE = /\/artifact-review\/|\/approval-frames\/|\/assignments\/[^/?#\s]+\/seen(?:[/?#\s]|$)/i;
 
 function isSensitiveTrace(samplingContext: {
   name?: unknown;
@@ -407,7 +408,7 @@ function isSensitiveTrace(samplingContext: {
     attributes?.["url.full"],
   ];
   return candidates.some(
-    (candidate) => typeof candidate === "string" && (CREDENTIAL_BEARING_IAP_ROUTE.test(candidate) || DRAFT_TEXT_ROUTE.test(candidate) || hasChannelRoute(candidate)),
+    (candidate) => typeof candidate === "string" && (CREDENTIAL_BEARING_IAP_ROUTE.test(candidate) || PRIVATE_BODY_ROUTE.test(candidate) || hasChannelRoute(candidate)),
   );
 }
 
@@ -460,7 +461,7 @@ export function initSentry(): void {
     sendDefaultPii: false,
     beforeSend(event) {
       const safe = redactExceptionValues(scrubSentryPayload(event)); // a detached copy
-      if (safe?.request && DRAFT_TEXT_ROUTE.test(String(safe.request.url))) delete safe.request.data;
+      if (safe?.request && PRIVATE_BODY_ROUTE.test(String(safe.request.url))) delete safe.request.data;
       return safe;
     },
     beforeBreadcrumb(breadcrumb) {
