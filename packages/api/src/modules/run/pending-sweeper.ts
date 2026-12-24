@@ -82,7 +82,7 @@ export interface PendingSweepOptions {
  * `complete=false`: tarama sınıra dayandı, daha eski canlı iş görünmemiş olabilir → çağıran
  * yeniden kuyruğa almaz (çift enqueue'dan kaçınmak için güvenli taraf).
  */
-async function scanLiveRunIds(): Promise<{ ids: Set<string>; complete: boolean }> {
+export async function scanLiveRunIds(): Promise<{ ids: Set<string>; complete: boolean }> {
   const jobs = await runQueue.getJobs(["waiting", "active", "delayed", "prioritized"], 0, LIVE_SCAN_LIMIT - 1);
   const ids = new Set<string>();
   for (const j of jobs) {

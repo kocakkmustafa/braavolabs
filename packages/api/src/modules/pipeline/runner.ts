@@ -34,10 +34,11 @@ import { recoverCrashedRun } from "../run/crash-recovery";
 import { PENDING_MAX_AGE_MS } from "../run/pending-sweeper";
 import { jobStaleAfterMs } from "../run/job-bucket-query";
 import { parseJobBudget } from "../run/job-budget";
-import { playbookRunRefusal } from "../templates/playbook";
+import { playbookRunGate } from "../templates/playbook";
 import { incrementMeter, checkQuota, claimQuota } from "../billing/metering";
 import { admitDigest, digestAdmission, type DigestAdmission, type DigestSkipReason } from "../digest/digest-limit";
 import { lockCompanyDigests } from "../digest/digest-lock";
+import { onlyOnComputer, targetRunRefused } from "../run/computer-task";
 import { admitDigestRun } from "../digest/digest-run-budget";
 import { notifyDigestSkipped } from "../digest/digest-skip-notice";
 import {
@@ -267,8 +268,8 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
   }
 
   // EK1-08: a playbook executes only as a hand-started replay within its inherited cap, whatever path enqueued it
-  // (a webhook template install or the scheduler never passes POST /pipelines/:id/run). Fail closed, before any step.
-  const playbookRefusal = playbookRunRefusal(run);
+  // (a webhook or the scheduler never passes POST /pipelines/:id/run). Fail closed, before any step.
+  const playbookRefusal = await playbookRunGate(run, tenantId);
   if (playbookRefusal) {
     const failed = await prisma.run.updateMany({
       where: { id: runId, status: { in: ["PENDING", "RUNNING"] }, pipeline: { company: { tenantId } } },
@@ -298,6 +299,22 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
       await publishRunEvent(runId, { type: "RUN_FAILED", error, costUsd: Number(run.costUsd ?? 0) });
     }
     logger.warn({ runId, reason }, "Pipeline runner: digest run refused");
+    return;
+  }
+
+  // KOD-02: a run started for one computer never starts work on the server: its pipeline was changed since the launch.
+  if (targetRunRefused(run)) {
+    const error = "This run was started for a computer, and its workflow is no longer a computer task. Nothing was run.";
+    const failed = await prisma.run.updateMany({
+      where: { id: runId, status: { in: ["PENDING", "RUNNING"] }, pipeline: { company: { tenantId } } },
+      data: { status: "FAILED", ...(run.state ? { state: "FAILED" as const } : {}), error, completedAt: new Date() },
+    });
+    if (failed.count) {
+      await prisma.activityLog.create({ data: { tenantId, actor: "system", action: "run.failed", resource: "run", resourceId: runId,
+        details: { reason: "computer_task_changed" } } });
+      await publishRunEvent(runId, { type: "RUN_FAILED", error, costUsd: Number(run.costUsd ?? 0) });
+    }
+    logger.warn({ runId }, "Pipeline runner: run for a computer refused");
     return;
   }
 
@@ -1230,6 +1247,7 @@ export type TickSkipReason =
   | "overlap"
   | "admission_lost"
   | "scope_stop"
+  | "computer_task"
   | DigestSkipReason;
 
 /**
@@ -1365,6 +1383,7 @@ export async function processScheduledTick(
       trigger: true,
       schedule: true,
       companyId: true,
+      pipelineType: true, steps: true, // KOD-02: whether it is a task for a computer
       company: { select: { status: true, tenantId: true } },
     },
   });
@@ -1499,6 +1518,12 @@ export async function processScheduledTick(
   }
 
   const scope = { tenantId: pipeline.company.tenantId, companyId: pipeline.companyId, pipelineId };
+  // KOD-02 (COMPUTER_TARGET, default OFF): a person chooses the computer of such a task; a schedule has nobody to ask.
+  if (await onlyOnComputer(pipeline)) {
+    logger.info({ pipelineId, slotMs }, "Scheduled tick skipped — a computer task is started by a person");
+    await logTickSkip(scope.tenantId, pipelineId, "computer_task", { slotMs });
+    return;
+  }
   // ONY-05 b (GOVERNANCE_SCOPE_STOP, default OFF): under a global Stop or a lock on an agent this pipeline can reach,
   // no run is created: it would only be refused, burn quota and count toward the scheduled-failure pause.
   const stop = await checkScopeLatchForPipeline(pipelineId, scope.tenantId);

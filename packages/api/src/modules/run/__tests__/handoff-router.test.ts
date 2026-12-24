@@ -60,6 +60,7 @@ vi.mock("../../../lib/db", () => ({
     fn({
       run: { findFirst: async () => ({ status: "RUNNING" }), updateMany: (...a: unknown[]) => runUpdateMany(...a) },
       activityLog: { create: (...a: unknown[]) => activityLogCreate(...a) },
+      approval: { findMany: async () => [] }, // ENT-10: no decision whose job is still missing
     }),
 }));
 
